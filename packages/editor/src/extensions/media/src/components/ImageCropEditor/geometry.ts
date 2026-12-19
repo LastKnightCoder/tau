@@ -105,27 +105,35 @@ export function minCoverScale(frame: Rect, image: Size, center: Vec, radians: nu
   return required;
 }
 
-const covered = (state: CropViewState, image: Size, center = state.center) =>
-  minCoverScale(state.frame, image, center, rotationOf(state)) <= state.scale + 1e-9;
+const covered = (state: CropViewState, image: Size) =>
+  minCoverScale(state.frame, image, state.center, rotationOf(state)) <= state.scale + 1e-9;
 
-/** 平移图片：越界时沿「当前位置 → 目标位置」二分，停在仍能覆盖裁剪框的最远处 */
+/** 矩形旋转后的轴对齐包围盒尺寸 */
+function rotatedSize(size: Size, radians: number): Size {
+  const cos = Math.abs(Math.cos(radians));
+  const sin = Math.abs(Math.sin(radians));
+  return {
+    width: size.width * cos + size.height * sin,
+    height: size.width * sin + size.height * cos,
+  };
+}
+
+/** 在图片自身坐标系中分别限制两轴，碰到一条边后仍可沿边平移。 */
 export function clampCenter(state: CropViewState, image: Size, target: Vec): Vec {
-  if (covered(state, image, target)) {
-    return target;
-  }
-  let lo = 0;
-  let hi = 1;
-  const from = state.center;
-  for (let i = 0; i < 24; i++) {
-    const mid = (lo + hi) / 2;
-    const probe = { x: from.x + (target.x - from.x) * mid, y: from.y + (target.y - from.y) * mid };
-    if (covered(state, image, probe)) {
-      lo = mid;
-    } else {
-      hi = mid;
-    }
-  }
-  return { x: from.x + (target.x - from.x) * lo, y: from.y + (target.y - from.y) * lo };
+  const radians = rotationOf(state);
+  const center = frameCenter(state.frame);
+  const frame = rotatedSize(state.frame, -radians);
+  const maxX = Math.max(0, (image.width * state.scale - frame.width) / 2);
+  const maxY = Math.max(0, (image.height * state.scale - frame.height) / 2);
+  const local = rotate({ x: target.x - center.x, y: target.y - center.y }, -radians);
+  const offset = rotate(
+    {
+      x: Math.max(-maxX, Math.min(maxX, local.x)),
+      y: Math.max(-maxY, Math.min(maxY, local.y)),
+    },
+    radians
+  );
+  return { x: center.x + offset.x, y: center.y + offset.y };
 }
 
 /** 以 anchor 为不动点把图片缩放 k 倍 */
@@ -424,9 +432,6 @@ function resizeFrameWithin(
   return { x: left, y: top, width: right - left, height: bottom - top };
 }
 
-/** 不设边界的「舞台」：拖框时先按指针算出想要的框，再整体缩放放回舞台 */
-const UNBOUNDED: Rect = { x: -1e7, y: -1e7, width: 2e7, height: 2e7 };
-
 /** 拖动时保持不动的点：角把手取对角，边把手取对边中点 */
 const handleAnchor = (frame: Rect, handle: FrameHandle): Vec => ({
   x: handle.includes("w")
@@ -468,13 +473,21 @@ export function dragFrameHandle(
 ): CropViewState {
   const area = stageArea(stage);
   const anchor = handleAnchor(start.frame, handle);
+  // 先按图片外接矩形分别限位，避免自由拖角时一边触底就锁住另一边。
+  const size = rotatedSize(image, rotationOf(start));
+  const width = size.width * start.scale;
+  const height = size.height * start.scale;
+  const bounds = { x: start.center.x - width / 2, y: start.center.y - height / 2, width, height };
+  // 斜边仍可能限制外扩，二分时保留已能安全内收的那一轴。
+  const shrinkX = handle.includes("w") ? delta.x > 0 : delta.x < 0;
+  const shrinkY = handle.includes("n") ? delta.y > 0 : delta.y < 0;
   const build = (t: number): CropViewState => {
     const frame = resizeFrameWithin(
       start.frame,
       handle,
-      { x: delta.x * t, y: delta.y * t },
+      { x: shrinkX ? delta.x : delta.x * t, y: shrinkY ? delta.y : delta.y * t },
       start.aspect,
-      UNBOUNDED
+      bounds
     );
     const k = fitFactor(frame, anchor, area);
     return {

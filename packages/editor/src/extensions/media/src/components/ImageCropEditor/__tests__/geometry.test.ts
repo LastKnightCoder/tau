@@ -99,6 +99,29 @@ describe("覆盖约束", () => {
     expect(isCovered({ ...state, center: clamped })).toBe(true);
   });
 
+  it("图片上下贴边时，拖动中轻微的纵向偏移不会卡住横向平移", () => {
+    const square = applyAspect(fromTransform(identityTransform(IMAGE), STAGE), 1, IMAGE, STAGE);
+    const { x, y } = square.center;
+    let state = square;
+    for (const dx of [20, 80, 150, -60]) {
+      const center = clampCenter(state, IMAGE, { x: x + dx, y: y + 1 });
+      expect(center.x).toBeCloseTo(x + dx);
+      expect(center.y).toBeCloseTo(y);
+      state = { ...state, center };
+      expect(isCovered(state)).toBe(true);
+    }
+  });
+
+  it("旋转后沿图片边缘拖动，保留平行于边缘的位移", () => {
+    const tilted = setStraighten(fromTransform(identityTransform(IMAGE), STAGE), 30, IMAGE);
+    const { x, y } = tilted.center;
+    const center = clampCenter(tilted, IMAGE, { x: x + 80, y });
+    // 水平位移投影到倾斜 30° 的长边。
+    expect(center.x - x).toBeCloseTo(60);
+    expect(center.y - y).toBeCloseTo(20 * Math.sqrt(3));
+    expect(isCovered({ ...tilted, center })).toBe(true);
+  });
+
   it("缩小不能小于覆盖所需", () => {
     const state = fromTransform(identityTransform(IMAGE), STAGE);
     const zoomedOut = zoomAround(state, 0.3, { x: 500, y: 350 }, IMAGE);
@@ -277,6 +300,14 @@ describe("拖动裁剪框把手", () => {
     expect(isCovered(pulled)).toBe(true);
     expect(toTransform(pulled).cropWidth).toBeLessThanOrEqual(3000 + 1e-3);
     expect(pulled.scale).toBeLessThanOrEqual(start.scale + 1e-9);
+  });
+
+  it.each([0, 30])("图片倾斜 %i° 时，自由拖角一边抵住原图，另一边仍可继续内收", angle => {
+    const start = setStraighten(fromTransform(identityTransform(IMAGE), STAGE), angle, IMAGE);
+    const next = dragFrameHandle(start, "se", { x: -200, y: 1 }, IMAGE, STAGE);
+    expect(next.frame.width).toBeCloseTo(start.frame.width - 200);
+    expect(next.frame.height).toBeCloseTo(start.frame.height);
+    expect(isCovered(next)).toBe(true);
   });
 
   it("框缩回时画面不被放大", () => {

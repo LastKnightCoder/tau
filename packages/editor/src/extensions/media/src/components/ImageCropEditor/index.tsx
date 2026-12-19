@@ -381,7 +381,7 @@ const ImageCropEditor = ({
       role="dialog"
       aria-modal="true"
       aria-label={t("image.crop.title")}
-      className="fixed inset-0 z-[1100] flex flex-col bg-[#111113] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-white outline-none select-none"
+      className="app-region-no-drag fixed inset-0 z-[1100] flex flex-col bg-[#111113] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] text-white outline-none select-none"
       onKeyDown={handleKeyDown}
     >
       {/* 顶栏 */}

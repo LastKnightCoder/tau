@@ -267,6 +267,7 @@ export function Drawer({
       onKeyUp={isolateKeyboard ? e => e.stopPropagation() : undefined}
       style={{ width: currentWidth }}
       className={cn(
+        open && "app-region-no-drag",
         /* shadow-float 只向下沉，顶边几乎无影、与同色纸面糊在一起：补 1px 细边描轮廓 + 四周一圈淡影 */
         "bg-surface flex flex-col rounded-[14px] outline-none",
         "shadow-[0_0_0_1px_var(--tau-line-2),0_0_18px_-6px_var(--tau-overlay),var(--tau-shadow-float)]",
