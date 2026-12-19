@@ -57,6 +57,7 @@ final class InkSurfacePlugin: Plugin {
         }
         return invoke.resolve(["id": id] as JsonObject)
       case "watch":
+        self.meter.onFrame = { [weak self] time in self?.ink.advance(time) }
         self.meter.start()
         return invoke.resolve(self.meter.metrics())
       case "frames": return invoke.resolve(self.meter.metrics())

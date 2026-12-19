@@ -120,6 +120,10 @@ export class NativeInk {
   async accept(event) {
     const begin = performance.now();
     const { id, raw, cooked, epoch } = event;
+    if (event.kind === "interrupted") {
+      this.applied.set(id, { accepted: false, error: event.reason });
+      return;
+    }
     if (event.kind === "cancel" || event.kind === "erase") {
       if (epoch !== this.epoch || this.applied.has(id)) return;
       if (event.kind === "cancel") {

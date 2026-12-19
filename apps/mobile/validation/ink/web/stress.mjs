@@ -103,6 +103,8 @@ async function timed(native, rows) {
 
 export async function soak({ editor, native, request, record, flush, refresh, platform }) {
   const seconds = request.seconds ?? 30;
+  const driver = request.driver ?? "native";
+  check(["native", "web"].includes(driver), "回放驱动不可用");
   check(Number.isInteger(seconds) && seconds >= 5 && seconds <= 2400, "持续时间超出实验范围");
   const groups = Array.from({ length: 24 }, (_, i) => chord(i));
   const watch = summarize(await surface("watch"));
@@ -183,9 +185,14 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
       const start = performance.now();
       let sample;
       try {
-        sample = await timed(native, groups[count - first]);
+        const rows = groups[count - first];
+        sample =
+          driver === "web"
+            ? await timed(native, rows)
+            : await native.submit(rows, { phase: "paced" });
+        check(sample.points === rows.length / 4, "回放丢点");
       } catch (error) {
-        if (hiddenMs > 0 && restarts < 3) {
+        if ((hiddenMs > 0 || error.message === "background") && restarts < 3) {
           const metrics = await native.report();
           if (
             metrics.accepted === count &&
@@ -208,6 +215,7 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
     } while (elapsed() < seconds * 1000);
     if (last !== count) current = await checkpoint();
     return {
+      driver,
       requested: seconds,
       activeMs: Math.round(elapsed()),
       hiddenMs,

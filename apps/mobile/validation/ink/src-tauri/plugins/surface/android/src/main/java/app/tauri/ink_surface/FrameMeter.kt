@@ -5,10 +5,9 @@ import android.os.Build
 import android.os.Debug
 import android.os.PowerManager
 import android.view.Choreographer
-import android.view.View
 import kotlin.math.roundToInt
 
-class FrameMeter(private val ink: View) : Choreographer.FrameCallback {
+class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
     private var active = false
     private var previous = 0L
     private val buckets = mutableMapOf<Int,Int>()
@@ -54,6 +53,7 @@ class FrameMeter(private val ink: View) : Choreographer.FrameCallback {
                 buckets[bucket] = (buckets[bucket] ?: 0) + 1
             }
             previous = frameTimeNanos
+            ink.advance(frameTimeNanos)
         }
         Choreographer.getInstance().postFrameCallback(this)
     }

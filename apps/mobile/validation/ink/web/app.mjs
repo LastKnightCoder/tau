@@ -227,9 +227,21 @@ async function start() {
   nonce = request.nonce;
   scenario = request.case ?? "boot";
   trial = Boolean(nonce);
-  const existing = trial ? null : await record("board");
+  if (
+    trial &&
+    !["system", "boot", "input", "resume"].includes(scenario) &&
+    !Object.hasOwn(probes, scenario)
+  )
+    throw Error("未知自动化场景");
+  const existing = trial
+    ? scenario === "resume"
+      ? await record("fixture")
+      : null
+    : await record("board");
   editor = new Editor(get("paper"), filter);
   editor.reset(existing);
+  if (trial && scenario === "resume" && (existing === null || editor.save() !== existing))
+    throw Error("无法完整重开试验稿");
   if (existing !== null) current = null;
   controls();
   cancelInput = attachPointer(

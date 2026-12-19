@@ -139,6 +139,7 @@ class InkView(context: Context) : View(context) {
     private var owner = -1
     private var sequence = 0
     private var current: Trace? = null
+    private var playback: FloatArray? = null
     private val pending = mutableListOf<Trace>()
     private val counters = mutableMapOf<String, Int>()
 
@@ -185,6 +186,10 @@ class InkView(context: Context) : View(context) {
     private fun cancel(reason: String) {
         if (current == null) return
         count(reason)
+        if (playback != null) {
+            playback = null
+            channel?.sendObject(mapOf("kind" to "interrupted","id" to current?.id,"reason" to reason))
+        }
         current?.takeIf { it.spec.erasing }?.let {
             channel?.sendObject(mapOf("kind" to "cancel","epoch" to it.spec.epoch,"id" to it.id))
         }
@@ -303,11 +308,30 @@ class InkView(context: Context) : View(context) {
         return true
     }
 
+    fun advance(time: Long) {
+        val rows = playback ?: return
+        val trace = current ?: return
+        val elapsed = (time-trace.start) / 1000000.0
+        val start = trace.size
+        var end = start
+        while (end < rows.size && rows[end+3] <= elapsed+0.05) end += 4
+        if (end <= start || !append(rows.copyOfRange(start,end))) return
+        if (end == rows.size) {
+            playback = null
+            finish()
+        }
+    }
+
     fun simulate(rows: FloatArray, batch: Int, phase: String, source: String): Int? {
         if (phase == "cancel") { cancel("cancelled"); return sequence }
-        if (phase != "more" && phase != "end" && !begin(source, 0)) return null
+        if (phase != "more" && phase != "end" && !begin(source, System.nanoTime())) return null
         val trace = current ?: return null
         if (batch !in 1..4096 || rows.size % 4 != 0) return null
+        if (phase == "paced") {
+            if (rows.isEmpty() || rows.size > 16384) { cancel("invalid"); return null }
+            playback = rows
+            return trace.id
+        }
         for (i in rows.indices step batch * 4) {
             if (!append(rows.copyOfRange(i, minOf(i + batch * 4, rows.size)))) return null
         }

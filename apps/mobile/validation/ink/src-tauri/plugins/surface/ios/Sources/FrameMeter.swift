@@ -3,6 +3,7 @@ import UIKit
 
 // 只采样本进程与本机显示回调。WebContent 进程、合成器和屏幕发光不在此口径内。
 final class FrameMeter: NSObject {
+  var onFrame: ((TimeInterval) -> Void)?
   private var link: CADisplayLink?
   private var previous = 0.0
   private var histogram = [Int: Int]()
@@ -61,6 +62,7 @@ final class FrameMeter: NSObject {
       histogram[min(600000, Int((dt * 10).rounded())), default: 0] += 1
     }
     previous = time
+    onFrame?(time)
   }
 
   private func footprint() -> Int64 {

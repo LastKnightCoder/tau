@@ -117,6 +117,7 @@ final class InkView: UIView {
   private var owner: UITouch?
   private var sequence = 0
   private var current: Trace?
+  private var playback: [Float]?
   private var pending: [Trace] = []
   private var counters: [String: Int] = [:]
 
@@ -175,6 +176,10 @@ final class InkView: UIView {
   func cancel(_ reason: String) {
     guard current != nil else { return }
     count(reason)
+    if playback != nil, let trace = current {
+      playback = nil
+      channel?.send(["kind": "interrupted", "id": trace.id, "reason": reason] as JsonObject)
+    }
     if let trace = current, trace.spec.erasing {
       channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
     }
@@ -298,6 +303,19 @@ final class InkView: UIView {
     if let touch = owner, touches.contains(touch) { cancel("cancelled") }
   }
 
+  func advance(_ time: TimeInterval) {
+    guard let rows = playback, let trace = current else { return }
+    let elapsed = Float((time - trace.start) * 1000)
+    let start = trace.raw.count
+    var end = start
+    while end < rows.count && rows[end + 3] <= elapsed + 0.05 { end += 4 }
+    guard end > start, append(Array(rows[start..<end])) else { return }
+    if end == rows.count {
+      playback = nil
+      finish()
+    }
+  }
+
   func simulate(_ rows: [Float], batch: Int, phase: String, source: String) -> Int? {
     if phase == "cancel" {
       cancel("cancelled")
@@ -307,6 +325,14 @@ final class InkView: UIView {
       guard begin(source, CACurrentMediaTime()) else { return nil }
     }
     guard let trace = current, batch > 0, batch <= 4096, rows.count % 4 == 0 else { return nil }
+    if phase == "paced" {
+      guard !rows.isEmpty, rows.count <= 16384 else {
+        cancel("invalid")
+        return nil
+      }
+      playback = rows
+      return trace.id
+    }
     for i in stride(from: 0, to: rows.count, by: batch * 4) {
       if !append(Array(rows[i..<min(i + batch * 4, rows.count)])) { return nil }
     }

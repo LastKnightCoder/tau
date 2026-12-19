@@ -1,6 +1,17 @@
 import XCTest
 
 final class InkEvents: XCTestCase {
+  func testResume() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+  }
+
   func testPageCorners() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")

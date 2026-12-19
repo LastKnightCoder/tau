@@ -9,13 +9,15 @@ import uuid
 from devices import Device, ID, OS_TARGETS, OUT
 
 
-def run(device, case="boot", *, snapshot=True, timeout=35, folder=None, **options):
+def run(device, case="boot", *, snapshot=True, timeout=35, folder=None, on_launch=None, **options):
     before = device.manual_drafts()
     nonce = uuid.uuid4().hex
     request = dict(options, case=case, snapshot=snapshot, nonce=nonce, returnToDraft=device.target == "ipad")
     device.file("request.json", json.dumps(request).encode())
     started = time.monotonic()
     device.launch()
+    if on_launch:
+        on_launch(device, nonce)
     result = device.report(nonce, timeout)
     if device.target == "ipad":
         result["manualDraftsUnchanged"] = before == device.manual_drafts()
@@ -47,7 +49,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
     parser.add_argument("--install", action="store_true")
-    parser.add_argument("--case", default="boot", choices=("boot","input","system","edge","burst","arbitration","fault","soak","erase","pdf","brushes"))
+    parser.add_argument("--case", default="boot", choices=("boot","input","system","edge","burst","arbitration","fault","soak","erase","pdf","brushes","resume"))
+    parser.add_argument("--driver", choices=("native","web"),default="native")
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--no-snapshot", action="store_true")
     args = parser.parse_args()
@@ -55,5 +58,5 @@ if __name__ == "__main__":
         device = Device(target)
         if args.install:
             device.install()
-        run(device, args.case, snapshot=not args.no_snapshot, seconds=args.seconds,
+        run(device, args.case, snapshot=not args.no_snapshot, seconds=args.seconds, driver=args.driver,
             timeout=args.seconds + 150 if args.case == "soak" else 35)
