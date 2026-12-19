@@ -18,6 +18,12 @@ import { History, Import, Loader2, PenLine, Search, SearchX, X } from "lucide-re
 import { Button, IconButton, Loading, Tag, cn, toast } from "@tau/ui";
 import { FadeScroll } from "@tau/ui";
 import { usePage, usePageParams } from "@/page/PageProvider";
+import useSettingStore from "@/stores/useSettingStore";
+import {
+  estimateMomentVisibleLines,
+  normalizeDiaryCollapse,
+  type DiaryCollapseSetting,
+} from "@/utils/diaryCollapse";
 import {
   dayKey,
   dayStats,
@@ -63,6 +69,11 @@ export function DiaryView() {
   const [range, setRange] = useState<[string, string] | null>(null);
   const [query, setQuery] = useState("");
   const { hits, searching } = useDiarySearch(query);
+  const rawDiaryCollapse = useSettingStore(s => s.setting.appearance?.diaryCollapse);
+  const collapsePref = useMemo(() => normalizeDiaryCollapse(rawDiaryCollapse), [rawDiaryCollapse]);
+  const [expandedIds, setExpandedIds] = useState<ReadonlySet<number>>(() => new Set());
+  const collapseRuleKey = `${collapsePref.mode}:${collapsePref.lines}:${collapsePref.words}:${collapsePref.wordPreviewLines}`;
+  const prevCollapseRuleKey = useRef(collapseRuleKey);
   const [freshIds, setFreshIds] = useState<ReadonlySet<number>>(() => new Set());
   // 闪一下只是一次性提示：过了闪烁窗口就清掉，否则条目滚出（虚拟列表卸载）再滚回重挂时又闪一次。
   // 留 2 秒余量给跳转落定、目标挂上
@@ -165,10 +176,44 @@ export function DiaryView() {
   const virtualizer = useVirtualizer({
     count: groups.length,
     getScrollElement: () => scrollEl,
-    estimateSize: index => estimateDay(groups[index]),
+    estimateSize: index => estimateDay(groups[index], collapsePref),
     getItemKey: index => groups[index].day,
     overscan: 3,
   });
+
+  // 折叠规则在全局设置中调整后：清掉旧会话的手动展开态并重算估算高度，让新规则即时全量生效
+  useEffect(() => {
+    if (prevCollapseRuleKey.current === collapseRuleKey) return;
+    prevCollapseRuleKey.current = collapseRuleKey;
+    setExpandedIds(new Set());
+    virtualizer.measure();
+  }, [collapseRuleKey, virtualizer]);
+
+  const setMomentExpanded = useCallback(
+    (id: number, expanded: boolean, anchorEl?: HTMLElement | null) => {
+      const shouldRestoreScroll =
+        !expanded &&
+        anchorEl != null &&
+        scrollEl != null &&
+        anchorEl.getBoundingClientRect().top < scrollEl.getBoundingClientRect().top;
+      setExpandedIds(prev => {
+        if (expanded ? prev.has(id) : !prev.has(id)) return prev;
+        const next = new Set(prev);
+        if (expanded) next.add(id);
+        else next.delete(id);
+        return next;
+      });
+      if (shouldRestoreScroll && scrollEl) {
+        requestAnimationFrame(() => {
+          const target = scrollEl.querySelector<HTMLElement>(`[data-moment="${id}"]`);
+          if (!target) return;
+          const delta = target.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+          scrollEl.scrollTop += delta - 16;
+        });
+      }
+    },
+    [scrollEl]
+  );
 
   // 换筛选回顶
   useEffect(() => {
@@ -189,9 +234,16 @@ export function DiaryView() {
     if (exact >= 0) {
       pendingScroll.current = `moment:${params.moment}`;
       setFreshIds(new Set([live[idx].id]));
+      setExpandedIds(prev => new Set(prev).add(live[idx].id));
     } else if (idx >= 0) {
       pendingScroll.current = `day:${live[idx].day}`;
-      setFreshIds(new Set(live.filter(m => m.day === live[idx].day).map(m => m.id)));
+      const dayIds = live.filter(m => m.day === live[idx].day).map(m => m.id);
+      setFreshIds(new Set(dayIds));
+      setExpandedIds(prev => {
+        const next = new Set(prev);
+        for (const id of dayIds) next.add(id);
+        return next;
+      });
     }
     navigator.push("diary", { id: params.id ?? "" });
     // 只响应 date 参数本身
@@ -308,6 +360,7 @@ export function DiaryView() {
         });
         setQuery("");
         setRange(null);
+        setExpandedIds(prev => new Set(prev).add(moment.id));
         setFreshIds(new Set([moment.id]));
         scrollEl?.scrollTo({ top: 0, behavior: "smooth" });
       } catch {
@@ -531,6 +584,10 @@ export function DiaryView() {
                             <DaySection
                               group={group}
                               freshIds={freshIds}
+                              expandedIds={expandedIds}
+                              collapsePref={collapsePref}
+                              forceExpand={query.trim().length > 0}
+                              onSetExpanded={setMomentExpanded}
                               location={locationTarget}
                               today={today}
                               tags={tags}
@@ -690,12 +747,13 @@ function scrollSettled(
  * 一天的估算高度（虚拟列表未测量前的占位，越准跳转越少校正）：
  * 段落按每行约 42 字、行高约 27px 折算，加条目头 / 内边距 / 标签行与天的上下留白。
  */
-function estimateDay(group: DayGroup) {
+function estimateDay(group: DayGroup, collapsePref: DiaryCollapseSetting) {
   let height = 30;
   for (const moment of group.moments) {
-    const lines = plainText(moment.content)
+    const fullLines = plainText(moment.content)
       .split("\n")
       .reduce((n, line) => n + Math.max(1, Math.ceil(line.length / 42)), 0);
+    const lines = estimateMomentVisibleLines(collapsePref, fullLines, moment.words);
     height += 56 + Math.max(1, lines) * 27 + (moment.tags.length ? 30 : 0);
   }
   return Math.max(height, 130);

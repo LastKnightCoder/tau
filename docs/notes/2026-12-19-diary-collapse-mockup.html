@@ -1,0 +1,1825 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Tau 日记 · 长日记自动折叠（全局设置 + 克制纸面 v3）</title>
+<style>
+  /* ================= Tau Warm Paper Tokens (1:1 from @tau/themes) ================= */
+  :root,
+  [data-theme="paper"][data-mode="light"] {
+    color-scheme: light;
+    --tau-bg-page: #f3eee2;
+    --tau-bg-surface: #fffdf9;
+    --tau-bg-surface-hover: #f6f3ef;
+    --tau-bg-track: #e0d6c3;
+    --tau-bg-hover: rgba(67, 57, 44, 0.045);
+    --tau-bg-press: rgba(67, 57, 44, 0.085);
+    --tau-bg-selected: rgba(217, 119, 87, 0.12);
+
+    --tau-ink-1: #43392c;
+    --tau-ink-2: #6a5c49;
+    --tau-ink-3: #a89a85;
+    --tau-ink-inverse: #fff8ef;
+
+    --tau-line-1: #e9e1d2;
+    --tau-line-2: rgba(233, 225, 210, 0.55);
+
+    --tau-accent: hsl(22 58% 42%);
+    --tau-accent-hover: hsl(22 58% 35%);
+    --tau-accent-soft: hsla(22, 58%, 42%, 0.12);
+    --tau-accent-text: #a05236;
+    --tau-focus-ring: 0 0 0 3px rgba(217, 119, 87, 0.28);
+
+    --tau-ok: #61795f;
+    --tau-ok-soft: #e5ede2;
+    --tau-warn: #a38c4d;
+    --tau-warn-soft: #f6efd6;
+    --tau-danger: #b0564d;
+    --tau-danger-soft: #f6e3e0;
+    --tau-info: #5c7d99;
+    --tau-info-soft: #e2ebf3;
+    --tau-purple: #8a7aa6;
+    --tau-purple-soft: #ebe6f3;
+
+    --tau-shadow-card: 0 1px 2px rgba(120, 100, 70, 0.05), 0 10px 24px -14px rgba(120, 100, 70, 0.18);
+    --tau-shadow-float: 0 16px 40px -12px rgba(120, 100, 70, 0.36);
+
+    --tau-scroll-thumb: rgba(106, 92, 73, 0.22);
+    --tau-scroll-thumb-hover: rgba(106, 92, 73, 0.36);
+
+    --tau-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+    --tau-font-mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+    --tau-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-theme="paper"][data-mode="dark"] {
+    color-scheme: dark;
+    --tau-bg-page: #221d16;
+    --tau-bg-surface: #2e2820;
+    --tau-bg-surface-hover: #39332b;
+    --tau-bg-track: #463d31;
+    --tau-bg-hover: rgba(236, 226, 208, 0.055);
+    --tau-bg-press: rgba(236, 226, 208, 0.105);
+    --tau-bg-selected: hsla(22, 62%, 65%, 0.2);
+
+    --tau-ink-1: #ece2d0;
+    --tau-ink-2: #a89a85;
+    --tau-ink-3: #857768;
+    --tau-ink-inverse: #241a10;
+
+    --tau-line-1: #3a3227;
+    --tau-line-2: rgba(58, 50, 39, 0.55);
+
+    --tau-accent: hsl(22 62% 65%);
+    --tau-accent-hover: hsl(22 62% 72%);
+    --tau-accent-soft: hsla(22, 62%, 65%, 0.16);
+    --tau-accent-text: hsl(22 66% 70%);
+    --tau-focus-ring: 0 0 0 3px hsla(22, 62%, 65%, 0.4);
+
+    --tau-ok: #8cab87;
+    --tau-ok-soft: #243023;
+    --tau-warn: #c4a458;
+    --tau-warn-soft: #302917;
+    --tau-danger: #d97e66;
+    --tau-danger-soft: #34201a;
+    --tau-info: #83aecf;
+    --tau-info-soft: #1e2a35;
+    --tau-purple: #a596c8;
+    --tau-purple-soft: #292335;
+
+    --tau-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.32);
+    --tau-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.58);
+
+    --tau-scroll-thumb: rgba(236, 226, 208, 0.18);
+    --tau-scroll-thumb-hover: rgba(236, 226, 208, 0.32);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: var(--tau-font);
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--tau-ink-1);
+    background: var(--tau-bg-page);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button, input, textarea, select { font-family: inherit; font-size: inherit; color: inherit; background: none; border: none; outline: none; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; opacity: 0.4; }
+  .mono { font-family: var(--tau-font-mono); font-variant-numeric: tabular-nums; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .hidden { display: none !important; }
+
+  .tau-scroll::-webkit-scrollbar { width: 6px; height: 6px; }
+  .tau-scroll::-webkit-scrollbar-track { background: transparent; }
+  .tau-scroll::-webkit-scrollbar-thumb { background: var(--tau-scroll-thumb); border-radius: 999px; }
+  .tau-scroll::-webkit-scrollbar-thumb:hover { background: var(--tau-scroll-thumb-hover); }
+
+  /* ================= Review Top Bar ================= */
+  .app-shell {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .showcase-bar {
+    flex: none;
+    min-height: 48px;
+    padding: 6px 16px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    background: var(--tau-bg-surface);
+    border-bottom: 1px solid var(--tau-line-1);
+    z-index: 60;
+  }
+  .showcase-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+  }
+  .variant-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-hover);
+  }
+  .variant-tab {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--tau-ink-2);
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 140ms, color 140ms;
+  }
+  .variant-tab:hover { color: var(--tau-ink-1); }
+  .variant-tab.active {
+    background: var(--tau-bg-surface);
+    color: var(--tau-ink-1);
+    box-shadow: 0 1px 2px rgba(67, 57, 44, 0.1);
+  }
+  .variant-tab .rec {
+    font-size: 10.5px;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 999px;
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+    font-weight: 600;
+  }
+
+  .bar-spacer { flex: 1; }
+  .bar-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .chip-btn {
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    color: var(--tau-ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 140ms, color 140ms, border-color 140ms;
+  }
+  .chip-btn:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); border-color: var(--tau-ink-3); }
+  .chip-btn.primary {
+    background: var(--tau-accent);
+    border-color: transparent;
+    color: var(--tau-ink-inverse);
+  }
+  .chip-btn.primary:hover { background: var(--tau-accent-hover); color: var(--tau-ink-inverse); }
+  .chip-btn.active {
+    background: var(--tau-accent-soft);
+    border-color: transparent;
+    color: var(--tau-accent-text);
+  }
+
+  /* Rationale Strip */
+  .rationale-strip {
+    flex: none;
+    margin: 10px 16px 0;
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: var(--tau-bg-surface);
+    border: 1px solid var(--tau-line-1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--tau-ink-2);
+  }
+  .rationale-strip strong { color: var(--tau-ink-1); font-weight: 600; }
+  .rationale-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    font-size: 12px;
+    color: var(--tau-ink-3);
+  }
+  .rationale-meta b { color: var(--tau-ink-1); font-weight: 600; }
+
+  /* ================= Stage Container (Holds Diary Sheet + Settings Overlay) ================= */
+  .stage-wrap {
+    flex: 1;
+    min-height: 0;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ================= Desktop Paper Frame (1:1 DiaryView.tsx, Original Pure Toolbar!) ================= */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    padding: 10px 16px 16px;
+    display: flex;
+    justify-content: center;
+  }
+  .paper-sheet {
+    width: 100%;
+    max-width: 1480px;
+    min-height: 0;
+    background: var(--tau-bg-surface);
+    border-radius: 16px;
+    box-shadow: var(--tau-shadow-card);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Diary Toolbar: 100% original clean state, zero collapse setting button! */
+  .diary-toolbar {
+    flex: none;
+    height: 40px;
+    margin-top: 18px;
+    padding: 0 32px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    position: relative;
+    z-index: 20;
+  }
+  .diary-h1 {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--tau-ink-1);
+    white-space: nowrap;
+  }
+  .diary-metrics {
+    font-size: 12.5px;
+    color: var(--tau-ink-2);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+  }
+  .diary-metrics b { color: var(--tau-ink-1); font-weight: 600; }
+
+  .toolbar-ghost-btn {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--tau-ink-2);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 150ms var(--tau-ease-out), color 150ms var(--tau-ease-out);
+  }
+  .toolbar-ghost-btn:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--tau-ink-2);
+    position: relative;
+    transition: background 160ms var(--tau-ease-out), color 160ms var(--tau-ease-out);
+  }
+  .icon-btn:hover:not(:disabled) { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+
+  .toolbar-search {
+    height: 30px;
+    width: 220px;
+    border-radius: 10px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    padding: 0 8px 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--tau-ink-3);
+    font-size: 12.5px;
+    transition: border-color 160ms, box-shadow 160ms;
+  }
+  .toolbar-search:focus-within {
+    border-color: var(--tau-accent);
+    box-shadow: var(--tau-focus-ring);
+  }
+  .toolbar-search input { min-width: 0; flex: 1; color: var(--tau-ink-1); font-size: 12.5px; }
+  .toolbar-search input::placeholder { color: var(--tau-ink-3); }
+  .search-clear {
+    width: 18px;
+    height: 18px;
+    border-radius: 5px;
+    display: grid;
+    place-items: center;
+    color: var(--tau-ink-3);
+  }
+  .search-clear:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+
+  .search-notice {
+    margin: 12px auto 0;
+    max-width: 784px;
+    padding: 6px 12px;
+    border-radius: 9px;
+    background: var(--tau-bg-hover);
+    color: var(--tau-ink-2);
+    font-size: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  /* ================= Diary Body & Stream ================= */
+  .diary-body { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+  .diary-scroll { flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 24px; }
+  .diary-shell { max-width: 896px; margin: 0 auto; padding: 0 56px; }
+  .diary-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); column-gap: 28px; }
+
+  .day-section { padding-top: 26px; padding-bottom: 4px; }
+  .day-col { position: sticky; top: 18px; align-self: start; padding-top: 8px; }
+  .day-rel { font-size: 12.5px; font-weight: 500; color: var(--tau-accent-text); margin-bottom: 6px; }
+  .day-num { font-size: 32px; line-height: 1; font-weight: 600; letter-spacing: -0.02em; }
+  .day-sub { font-size: 12.5px; color: var(--tau-ink-2); margin-top: 6px; }
+  .day-stats { font-size: 11px; color: var(--tau-ink-3); margin-top: 3px; }
+
+  .moments-col { display: flex; flex-direction: column; gap: 2px; }
+  .moment {
+    position: relative;
+    margin: 0 -14px;
+    padding: 10px 14px 12px;
+    border-radius: 12px;
+    transition: background 500ms var(--tau-ease-out);
+  }
+  .moment:hover { background: var(--tau-bg-hover); }
+  .moment.editing { background: transparent; }
+  .moment.flash { background: var(--tau-accent-soft); transition-duration: 0ms; }
+
+  .moment-head { height: 22px; margin-bottom: 9px; display: flex; align-items: center; gap: 6px; }
+  .moment-time { font-size: 12.5px; font-weight: 500; color: var(--tau-ink-3); }
+  .moment-actions {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 160ms;
+  }
+  .moment:hover .moment-actions,
+  .moment:focus-within .moment-actions { opacity: 1; }
+  .moment-head-collapse {
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    color: var(--tau-ink-3);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    transition: background 140ms, color 140ms;
+  }
+  .moment-head-collapse:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+
+  /* Moment Body */
+  .moment-body-wrap { position: relative; }
+  .moment-content-clip {
+    position: relative;
+    overflow: hidden;
+    transition: max-height 240ms var(--tau-ease-out);
+  }
+  .moment-content-clip.is-collapsed {
+    cursor: pointer;
+    -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), rgba(0,0,0,0.08) 100%);
+    mask-image: linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), rgba(0,0,0,0.08) 100%);
+  }
+  .moment-content { font-size: 13.5px; line-height: 1.8; color: var(--tau-ink-1); word-break: break-word; }
+  .moment-content p + p { margin-top: 8px; }
+  .moment-content h4 { font-size: 14px; font-weight: 600; color: var(--tau-ink-1); margin: 10px 0 4px; }
+  .moment-content h4:first-child { margin-top: 0; }
+  .moment-content blockquote { margin: 8px 0; padding: 3px 0 3px 12px; border-left: 2.5px solid var(--tau-line-1); color: var(--tau-ink-2); }
+  .moment-content ul { margin: 6px 0; padding-left: 18px; }
+  .moment-content li { margin: 2px 0; }
+  .moment-content .checklist { list-style: none; padding-left: 0; }
+  .moment-content .checklist li { display: flex; align-items: flex-start; gap: 8px; }
+  .chk-box {
+    width: 14px; height: 14px; margin-top: 5px; border-radius: 4px;
+    border: 1.5px solid var(--tau-ink-3); flex-shrink: 0; display: grid; place-items: center;
+  }
+  .chk-box.done { background: var(--tau-ok); border-color: var(--tau-ok); color: var(--tau-ink-inverse); }
+  .chk-done-text { color: var(--tau-ink-3); text-decoration: line-through; }
+  .moment-content pre {
+    margin: 8px 0; padding: 10px 12px; border-radius: 9px; border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-hover); font-family: var(--tau-font-mono); font-size: 12px; line-height: 1.6; overflow-x: auto;
+  }
+  .moment-content mark { background: var(--tau-warn-soft); color: var(--tau-ink-1); padding: 0 2px; border-radius: 3px; }
+
+  .media-grid { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; }
+  .photo-card {
+    width: 224px; height: 138px; border-radius: 10px; border: 1px solid var(--tau-line-1);
+    overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end;
+    padding: 10px; color: rgba(255, 248, 239, 0.94); font-size: 11.5px; font-weight: 500;
+  }
+  .photo-sunset { background: linear-gradient(155deg, #d7976b 0%, #b76e54 46%, #5c4b47 100%); }
+  .photo-forest { background: linear-gradient(155deg, #95aa8d 0%, #647b60 52%, #39483a 100%); }
+  .photo-caption { text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); display: flex; justify-content: space-between; }
+
+  .file-card {
+    display: inline-flex; align-items: center; gap: 9px; margin-top: 8px;
+    padding: 7px 11px 7px 9px; border-radius: 10px; border: 1px solid var(--tau-line-1); background: var(--tau-bg-surface);
+  }
+  .file-card-icon {
+    width: 28px; height: 28px; border-radius: 7px; background: var(--tau-accent-soft);
+    color: var(--tau-accent-text); display: grid; place-items: center; flex-shrink: 0;
+  }
+  .file-card-name { font-size: 12.5px; font-weight: 500; color: var(--tau-ink-1); }
+  .file-card-size { font-size: 11px; color: var(--tau-ink-3); }
+
+  .moment-editor-box {
+    margin: -4px -8px; padding: 4px 8px; border-radius: 10px;
+    background: var(--tau-bg-surface); box-shadow: 0 0 0 1px var(--tau-accent), var(--tau-focus-ring);
+  }
+  .moment-editor-area { width: 100%; min-height: 110px; resize: vertical; font-size: 13.5px; line-height: 1.8; color: var(--tau-ink-1); }
+  .moment-editor-hint { margin-top: 4px; font-size: 11px; color: var(--tau-ink-3); display: flex; justify-content: space-between; }
+
+  /* ================= 3 Quiet Collapse Styles ================= */
+  .moment-footer { margin-top: 7px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; min-height: 22px; }
+  .quiet-inline-toggle {
+    display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 5px; border-radius: 6px;
+    font-size: 12px; font-weight: 400; color: var(--tau-ink-3);
+    transition: color 150ms var(--tau-ease-out), background 150ms var(--tau-ease-out);
+  }
+  .quiet-inline-toggle.push-right { margin-left: auto; }
+  .quiet-inline-toggle.flush-left { margin-left: -5px; }
+  .moment:hover .quiet-inline-toggle { color: var(--tau-ink-2); }
+  .quiet-inline-toggle:hover { color: var(--tau-ink-1) !important; background: var(--tau-bg-hover); }
+  .quiet-meta-hover { font-size: 11.5px; color: var(--tau-ink-3); opacity: 0; transition: opacity 160ms; }
+  .moment:hover .quiet-meta-hover { opacity: 1; }
+
+  .head-fold-btn {
+    display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 5px; border-radius: 5px;
+    font-size: 11.5px; color: var(--tau-ink-3); transition: color 140ms, background 140ms;
+  }
+  .moment:hover .head-fold-btn { color: var(--tau-ink-2); }
+  .head-fold-btn:hover { color: var(--tau-ink-1) !important; background: var(--tau-bg-hover); }
+  .head-dot { color: var(--tau-ink-3); opacity: 0.6; font-size: 11px; }
+
+  .quiet-chevron-bar {
+    width: 100%; height: 20px; margin-top: 1px; border-radius: 6px;
+    display: flex; align-items: center; justify-content: center; gap: 4px;
+    color: var(--tau-ink-3); transition: background 150ms, color 150ms;
+  }
+  .quiet-chevron-bar svg { opacity: 0.55; transition: opacity 150ms; }
+  .quiet-chevron-hint {
+    font-size: 11.5px; max-width: 0; overflow: hidden; opacity: 0; white-space: nowrap;
+    transition: max-width 200ms var(--tau-ease-out), opacity 160ms;
+  }
+  .moment:hover .quiet-chevron-bar svg { opacity: 0.9; }
+  .quiet-chevron-bar:hover { background: var(--tau-bg-hover); color: var(--tau-ink-2); }
+  .quiet-chevron-bar:hover .quiet-chevron-hint { max-width: 160px; opacity: 1; }
+
+  .moment-tags-only { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .tau-tag {
+    display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px;
+    border-radius: 999px; font-size: 11.5px; line-height: 1;
+  }
+  .tau-tag .t-dot { width: 6px; height: 6px; border-radius: 999px; }
+  .tau-tag[data-color="orange"] { background: var(--tau-accent-soft); color: var(--tau-accent-text); }
+  .tau-tag[data-color="orange"] .t-dot { background: var(--tau-accent); }
+  .tau-tag[data-color="green"] { background: var(--tau-ok-soft); color: var(--tau-ok); }
+  .tau-tag[data-color="green"] .t-dot { background: var(--tau-ok); }
+  .tau-tag[data-color="blue"] { background: var(--tau-info-soft); color: var(--tau-info); }
+  .tau-tag[data-color="blue"] .t-dot { background: var(--tau-info); }
+  .tau-tag[data-color="purple"] { background: var(--tau-purple-soft); color: var(--tau-purple); }
+  .tau-tag[data-color="purple"] .t-dot { background: var(--tau-purple); }
+
+  /* MonthRail & Composer */
+  .month-rail {
+    position: absolute; top: 14px; right: 10px; bottom: 14px; z-index: 5; width: 56px;
+    display: flex; flex-direction: column; align-items: flex-end; gap: 2px;
+  }
+  .month-rail-btn {
+    height: 22px; padding: 0 8px; border-radius: 7px; font-size: 11.5px; color: var(--tau-ink-3); opacity: 0.55;
+    transition: opacity 150ms, background 150ms, color 150ms;
+  }
+  .paper-sheet:hover .month-rail-btn { opacity: 1; }
+  .month-rail-btn:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+  .month-rail-btn.active { color: var(--tau-accent-text); font-weight: 600; opacity: 1; }
+
+  .composer-dock { flex: none; position: relative; z-index: 6; padding: 4px 0 14px; background: var(--tau-bg-surface); }
+  .composer-dock::before {
+    content: ""; pointer-events: none; position: absolute; left: 0; right: 0; bottom: 100%; height: 28px;
+    background: linear-gradient(to top, var(--tau-bg-surface), transparent);
+  }
+  .now-col { padding-top: 10px; }
+  .now-title { display: block; font-size: 13px; font-weight: 600; color: var(--tau-ink-1); }
+  .now-time { font-size: 12.5px; color: var(--tau-ink-3); }
+  .composer-box {
+    margin: 0 -14px; padding: 10px 14px 8px; border-radius: 14px; background: var(--tau-bg-surface);
+    box-shadow: 0 0 0 1px var(--tau-line-1); transition: box-shadow 160ms var(--tau-ease-out);
+  }
+  .composer-box:focus-within { box-shadow: 0 0 0 1px var(--tau-accent), var(--tau-focus-ring); }
+  .composer-textarea { width: 100%; min-height: 26px; max-height: 130px; resize: none; font-size: 13.5px; line-height: 1.75; color: var(--tau-ink-1); }
+  .composer-textarea::placeholder { color: var(--tau-ink-3); }
+  .composer-bar { margin-top: 6px; display: flex; align-items: center; gap: 8px; }
+  .composer-hint-left { font-size: 11.5px; color: var(--tau-ink-3); display: flex; align-items: center; gap: 8px; }
+  .sample-fill-btn {
+    height: 22px; padding: 0 8px; border-radius: 6px; border: 1px dashed var(--tau-line-1);
+    font-size: 11.5px; color: var(--tau-ink-2); transition: border-color 140ms, color 140ms, background 140ms;
+  }
+  .sample-fill-btn:hover { border-color: var(--tau-accent); color: var(--tau-accent-text); background: var(--tau-accent-soft); }
+  .send-btn {
+    margin-left: auto; height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12px; font-weight: 500;
+    background: var(--tau-bg-hover); color: var(--tau-ink-3); display: inline-flex; align-items: center; gap: 5px;
+  }
+  .send-btn.ready { background: var(--tau-accent); color: var(--tau-ink-inverse); }
+  .send-btn.ready:hover { background: var(--tau-accent-hover); }
+
+  /* =====================================================================
+     1:1 Global Settings Overlay (matches SettingsScreen.tsx + AppearanceSection.tsx)
+     ===================================================================== */
+  .settings-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 45;
+    background: var(--tau-bg-page);
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 160ms var(--tau-ease-out);
+  }
+  .settings-overlay.open {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* Left Settings Sidebar */
+  .settings-nav {
+    display: flex;
+    flex-direction: column;
+    padding: 16px 10px 14px;
+    overflow-y: auto;
+  }
+  .settings-back {
+    height: 32px;
+    padding: 0 10px;
+    margin-bottom: 10px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--tau-ink-2);
+    transition: background 150ms, color 150ms;
+  }
+  .settings-back:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+
+  .settings-group-label {
+    font-size: 11px;
+    color: var(--tau-ink-3);
+    padding: 12px 10px 5px;
+  }
+  .settings-nav-item {
+    height: 31px;
+    padding: 0 10px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+    color: var(--tau-ink-2);
+    text-align: left;
+    transition: background 150ms, color 150ms;
+  }
+  .settings-nav-item:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+  .settings-nav-item.active {
+    background: var(--tau-bg-selected);
+    color: var(--tau-ink-1);
+    font-weight: 500;
+  }
+
+  /* Right Settings Content Column */
+  .settings-content-scroll {
+    overflow-y: auto;
+    padding: 28px 40px 64px;
+  }
+  .settings-inner {
+    max-width: 780px;
+    margin: 0 auto;
+  }
+  .settings-header { margin-bottom: 26px; }
+  .settings-header h2 { font-size: 20px; font-weight: 600; color: var(--tau-ink-1); letter-spacing: -0.01em; }
+  .settings-header p { font-size: 12.5px; color: var(--tau-ink-2); margin-top: 4px; }
+
+  /* 1:1 SettingsGroup + Panel + SettingRow */
+  .sg-block { margin-bottom: 26px; }
+  .sg-block.dimmed { opacity: 0.52; pointer-events: none; }
+  .sg-head { padding: 0 4px 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .sg-head h3 { font-size: 14px; font-weight: 600; color: var(--tau-ink-1); }
+  .sg-head p { font-size: 12.5px; color: var(--tau-ink-2); margin-top: 2px; }
+  .sg-new-tag {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+  }
+
+  .sg-panel {
+    background: var(--tau-bg-surface);
+    border-radius: 14px;
+    box-shadow: var(--tau-shadow-card);
+    padding: 6px;
+  }
+  .sg-panel.highlight-ring {
+    box-shadow: var(--tau-shadow-card), 0 0 0 1px var(--tau-line-1);
+  }
+  .setting-row {
+    min-height: 52px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 20px;
+  }
+  .setting-row + .setting-row {
+    border-top: 1px solid var(--tau-line-2);
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+  .setting-row-text { min-width: 0; flex: 1; }
+  .setting-row-title { font-size: 13px; font-weight: 500; color: var(--tau-ink-1); }
+  .setting-row-desc { font-size: 12px; color: var(--tau-ink-2); margin-top: 2px; line-height: 1.5; }
+  .setting-row-ctrl { flex: none; display: flex; align-items: center; gap: 8px; }
+
+  /* Native-matched Controls inside Settings */
+  .tau-select {
+    height: 32px;
+    min-width: 152px;
+    padding: 0 28px 0 10px;
+    border-radius: 8px;
+    border: 1px solid var(--tau-line-1);
+    background-color: var(--tau-bg-surface);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='13' height='13' viewBox='0 0 24 24' fill='none' stroke='%23a89a85' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 9px center;
+    appearance: none;
+    font-size: 12.5px;
+    color: var(--tau-ink-1);
+    cursor: pointer;
+    transition: border-color 150ms, box-shadow 150ms;
+  }
+  .tau-select:hover { border-color: var(--tau-ink-3); }
+  .tau-select:focus { border-color: var(--tau-accent); box-shadow: var(--tau-focus-ring); }
+
+  /* 1:1 FontSizeStepper from AppearanceSection.tsx (upgraded to editable input + quick presets) */
+  .tau-stepper {
+    height: 32px;
+    border-radius: 8px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    display: inline-flex;
+    align-items: center;
+    overflow: hidden;
+    transition: border-color 150ms, box-shadow 150ms;
+  }
+  .tau-stepper:focus-within {
+    border-color: var(--tau-accent);
+    box-shadow: var(--tau-focus-ring);
+  }
+  .tau-stepper-btn {
+    width: 30px;
+    height: 30px;
+    display: grid;
+    place-items: center;
+    color: var(--tau-ink-2);
+    transition: background 140ms, color 140ms;
+  }
+  .tau-stepper-btn:hover:not(:disabled) { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+  .tau-stepper-val {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    padding: 0 4px;
+    min-width: 68px;
+  }
+  .tau-stepper-val input {
+    width: 42px;
+    text-align: right;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--tau-ink-1);
+  }
+  .tau-stepper-val span { font-size: 12px; color: var(--tau-ink-3); }
+
+  .quick-inline-presets {
+    display: inline-flex;
+    gap: 4px;
+  }
+  .quick-inline-chip {
+    height: 26px;
+    padding: 0 8px;
+    border-radius: 7px;
+    font-size: 12px;
+    color: var(--tau-ink-2);
+    background: var(--tau-bg-hover);
+    transition: background 140ms, color 140ms;
+  }
+  .quick-inline-chip:hover { background: var(--tau-bg-press); color: var(--tau-ink-1); }
+  .quick-inline-chip.active { background: var(--tau-accent-soft); color: var(--tau-accent-text); font-weight: 500; }
+
+  .fake-switch {
+    width: 34px; height: 20px; border-radius: 999px; background: var(--tau-accent);
+    position: relative;
+  }
+  .fake-switch::after {
+    content: ""; position: absolute; top: 2px; right: 2px; width: 16px; height: 16px;
+    border-radius: 999px; background: var(--tau-bg-surface);
+  }
+
+  .settings-back-cta {
+    margin-top: 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 4px;
+    font-size: 12px;
+    color: var(--tau-ink-3);
+  }
+  .settings-back-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
+    background: var(--tau-accent);
+    color: var(--tau-ink-inverse);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+  .settings-back-link:hover { background: var(--tau-accent-hover); }
+
+  /* Toast */
+  .toast-rack {
+    position: fixed; bottom: 20px; right: 24px; z-index: 90;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+  }
+  .toast-item {
+    padding: 9px 14px; border-radius: 10px; background: var(--tau-ink-1); color: var(--tau-ink-inverse);
+    font-size: 12.5px; box-shadow: var(--tau-shadow-float); animation: toastIn 180ms var(--tau-ease-out);
+  }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+  .feed-end { text-align: center; padding: 26px 0 8px; font-size: 12px; color: var(--tau-ink-3); }
+
+  @media (max-width: 820px) {
+    .diary-shell { padding: 0 22px; }
+    .diary-row { grid-template-columns: 76px minmax(0, 1fr); column-gap: 16px; }
+    .month-rail { display: none; }
+    .diary-toolbar { padding: 0 18px; }
+    .settings-overlay { grid-template-columns: 1fr; }
+    .settings-nav { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+  <!-- ================= Top Review Control Bar ================= -->
+  <header class="showcase-bar">
+    <div class="showcase-title">
+      <span>日记 · 长文自动折叠</span>
+      <span class="badge">全局设置版 v3</span>
+    </div>
+
+    <div class="variant-tabs" role="tablist" aria-label="视图切换">
+      <button class="variant-tab active" data-view="diary">日记页效果</button>
+      <button class="variant-tab" data-view="settings">全局设置 · 外观 ⌘,</button>
+    </div>
+
+    <div class="variant-tabs" id="schemeTabs" role="tablist" aria-label="折叠视觉方案">
+      <button class="variant-tab active" data-scheme="A" role="tab" aria-selected="true">
+        方案 1 · 融入底行 <span class="rec">推荐</span>
+      </button>
+      <button class="variant-tab" data-scheme="B" role="tab" aria-selected="false">
+        方案 2 · 融入时间行
+      </button>
+      <button class="variant-tab" data-scheme="C" role="tab" aria-selected="false">
+        方案 3 · 居中微符
+      </button>
+    </div>
+
+    <div class="bar-spacer"></div>
+
+    <div class="bar-group">
+      <button class="chip-btn" id="themeToggleBtn">☀ 暖纸浅色</button>
+    </div>
+  </header>
+
+  <!-- ================= Rationale Strip ================= -->
+  <div class="rationale-strip">
+    <div id="rationaleText"></div>
+    <div class="rationale-meta">
+      当前规则：<b id="currentRuleSummary">按行数 · 6 行</b>
+    </div>
+  </div>
+
+  <!-- ================= Main Stage (Diary + Settings Overlay) ================= -->
+  <div class="stage-wrap">
+    <!-- 1:1 Desktop Diary Page (Original Pure Toolbar — Zero Extra Settings Button!) -->
+    <main class="workspace">
+      <section class="paper-sheet" id="paperSheet">
+        <div class="diary-toolbar">
+          <h1 class="diary-h1">日记</h1>
+          <div class="diary-metrics">
+            <span>本月 <b class="tabular" id="metricMonth">6</b> 条</span>
+            <span style="color: var(--tau-ink-3)">·</span>
+            <span>连续记录 <b class="tabular">12</b> 天</span>
+          </div>
+
+          <span style="flex: 1"></span>
+
+          <button class="icon-btn" title="那年今日" onclick="showToast('打开那年今日（示意）')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+          </button>
+
+          <button class="toolbar-ghost-btn" onclick="showToast('打开导入向导（示意）')">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/></svg>
+            导入
+          </button>
+
+          <button class="icon-btn" title="按日期查看" onclick="showToast('打开热力月历浮层（示意）')">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/><path d="M8 14h.01"/><path d="M12 14h.01"/><path d="M16 14h.01"/><path d="M8 18h.01"/><path d="M12 18h.01"/><path d="M16 18h.01"/></svg>
+          </button>
+
+          <label class="toolbar-search">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input type="text" id="searchInput" placeholder="搜索" />
+            <button class="search-clear hidden" id="searchClear" title="清除搜索">
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            </button>
+          </label>
+        </div>
+
+        <div class="diary-body">
+          <div class="diary-scroll tau-scroll" id="diaryScroll">
+            <div class="diary-shell">
+              <div class="search-notice hidden" id="searchNotice">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                <span>搜索模式下已自动展开匹配的长日记，清空搜索后恢复折叠状态。</span>
+              </div>
+              <div id="diaryFeed"></div>
+              <p class="feed-end" id="feedEnd"></p>
+            </div>
+          </div>
+
+          <nav class="month-rail" aria-label="按月跳转">
+            <button class="month-rail-btn active">12月</button>
+            <button class="month-rail-btn">11月</button>
+            <button class="month-rail-btn">10月</button>
+            <button class="month-rail-btn">9月</button>
+          </nav>
+
+          <div class="composer-dock">
+            <div class="diary-shell">
+              <div class="diary-row">
+                <div class="now-col">
+                  <span class="now-title">此刻</span>
+                  <span class="now-time mono">16:20</span>
+                </div>
+                <div>
+                  <div class="composer-box">
+                    <textarea id="composerInput" class="composer-textarea" rows="1" placeholder="此刻在想什么？"></textarea>
+                    <div class="composer-bar">
+                      <div class="composer-hint-left">
+                        <button class="sample-fill-btn" id="fillLongSample">填入长日记示例</button>
+                        <span class="tabular" id="composerWordCount">0 字</span>
+                      </div>
+                      <button class="send-btn" id="sendBtn" disabled>
+                        发送
+                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ================= 1:1 Global Settings Overlay (SettingsScreen.tsx) ================= -->
+    <div class="settings-overlay" id="settingsOverlay" role="dialog" aria-modal="true" aria-label="全局设置">
+      <nav class="settings-nav tau-scroll">
+        <button class="settings-back" id="settingsBackBtn">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
+          <span>返回</span>
+        </button>
+
+        <div class="settings-group-label">通用</div>
+        <button class="settings-nav-item active">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+          外观
+        </button>
+        <button class="settings-nav-item" onclick="showToast('功能开关页（示意）')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/></svg>
+          功能
+        </button>
+        <button class="settings-nav-item" onclick="showToast('快捷键页（示意）')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect width="20" height="16" x="2" y="4" rx="2"/><path d="M6 8h.001"/><path d="M10 8h.001"/><path d="M14 8h.001"/><path d="M18 8h.001"/><path d="M8 12h.001"/><path d="M12 12h.001"/><path d="M16 12h.001"/><path d="M7 16h10"/></svg>
+          快捷键
+        </button>
+
+        <div class="settings-group-label">数据</div>
+        <button class="settings-nav-item" onclick="showToast('同步设置（示意）')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
+          同步
+        </button>
+        <button class="settings-nav-item" onclick="showToast('资源设置（示意）')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="22" x2="2" y1="12" y2="12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+          资源与附件
+        </button>
+
+        <div class="settings-group-label">AI 服务</div>
+        <button class="settings-nav-item" onclick="showToast('AI 模型设置（示意）')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/></svg>
+          模型
+        </button>
+      </nav>
+
+      <div class="settings-content-scroll tau-scroll">
+        <div class="settings-inner">
+          <header class="settings-header">
+            <h2>外观</h2>
+            <p>主题、字体、排版边距与内容块的默认显示方式</p>
+          </header>
+
+          <!-- Context: Existing Group above (CodeBlock, dimmed slightly for context) -->
+          <div class="sg-block dimmed">
+            <div class="sg-head">
+              <div>
+                <h3>代码块</h3>
+                <p>代码块未单独设置时的默认显示方式</p>
+              </div>
+            </div>
+            <div class="sg-panel">
+              <div class="setting-row">
+                <div class="setting-row-text">
+                  <div class="setting-row-title">自动换行</div>
+                </div>
+                <div class="setting-row-ctrl"><div class="fake-switch"></div></div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-row-text">
+                  <div class="setting-row-title">显示行号</div>
+                </div>
+                <div class="setting-row-ctrl"><div class="fake-switch"></div></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- NEW SettingsGroup: 日记 -->
+          <div class="sg-block">
+            <div class="sg-head">
+              <div>
+                <h3>日记</h3>
+                <p>日记时间流中长条目的默认折叠方式，修改后即时生效</p>
+              </div>
+              <span class="sg-new-tag">本次新增</span>
+            </div>
+
+            <div class="sg-panel highlight-ring">
+              <!-- Row 1: Mode -->
+              <div class="setting-row">
+                <div class="setting-row-text">
+                  <div class="setting-row-title">长日记自动折叠</div>
+                  <div class="setting-row-desc">超过设定长度的碎碎念默认收起，点击即可原地展开阅读</div>
+                </div>
+                <div class="setting-row-ctrl">
+                  <select class="tau-select" id="settingModeSelect" aria-label="长日记自动折叠">
+                    <option value="off">不折叠</option>
+                    <option value="lines" selected>按行数折叠</option>
+                    <option value="words">按字数折叠</option>
+                  </select>
+                </div>
+              </div>
+
+              <!-- Row 2A: Line Threshold -->
+              <div class="setting-row" id="settingLinesRow">
+                <div class="setting-row-text">
+                  <div class="setting-row-title">折叠行数</div>
+                  <div class="setting-row-desc">按视觉高度判定（图片、清单与代码块一并计入）；仅比阈值多 1–2 行时不折</div>
+                </div>
+                <div class="setting-row-ctrl">
+                  <div class="quick-inline-presets" id="settingLinePresets">
+                    <button class="quick-inline-chip" data-val="3">3 行</button>
+                    <button class="quick-inline-chip active" data-val="6">6 行</button>
+                    <button class="quick-inline-chip" data-val="10">10 行</button>
+                  </div>
+                  <div class="tau-stepper">
+                    <button class="tau-stepper-btn" id="setLineDec" aria-label="减少行数">−</button>
+                    <label class="tau-stepper-val">
+                      <input type="number" id="setLineInput" min="2" max="50" value="6" class="tabular" />
+                      <span>行</span>
+                    </label>
+                    <button class="tau-stepper-btn" id="setLineInc" aria-label="增加行数">+</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Row 2B: Word Threshold -->
+              <div class="setting-row hidden" id="settingWordsRow">
+                <div class="setting-row-text">
+                  <div class="setting-row-title">折叠字数</div>
+                  <div class="setting-row-desc">正文超过该字数时自动收起，保留原有富文本排版</div>
+                </div>
+                <div class="setting-row-ctrl">
+                  <div class="quick-inline-presets" id="settingWordPresets">
+                    <button class="quick-inline-chip" data-val="150">150</button>
+                    <button class="quick-inline-chip active" data-val="200">200</button>
+                    <button class="quick-inline-chip" data-val="400">400</button>
+                  </div>
+                  <div class="tau-stepper">
+                    <button class="tau-stepper-btn" id="setWordDec" aria-label="减少字数">−</button>
+                    <label class="tau-stepper-val">
+                      <input type="number" id="setWordInput" min="50" max="5000" step="50" value="200" class="tabular" />
+                      <span>字</span>
+                    </label>
+                    <button class="tau-stepper-btn" id="setWordInc" aria-label="增加字数">+</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Row 3B: Preview lines when collapsing by words -->
+              <div class="setting-row hidden" id="settingWordPreviewRow">
+                <div class="setting-row-text">
+                  <div class="setting-row-title">折叠后预览行数</div>
+                  <div class="setting-row-desc">达到字数阈值后，条目收起时展示的预览高度</div>
+                </div>
+                <div class="setting-row-ctrl">
+                  <select class="tau-select" id="settingWordPreviewSelect" aria-label="折叠后预览行数">
+                    <option value="4">4 行</option>
+                    <option value="6" selected>6 行</option>
+                    <option value="8">8 行</option>
+                    <option value="10">10 行</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="settings-back-cta">
+              <span>即时保存（对齐全局设置模型，无需点确认）</span>
+              <button class="settings-back-link" id="backToDiaryBtn">
+                返回日记看效果 →
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-rack" id="toastRack"></div>
+
+<script>
+  const INITIAL_DAYS = [
+    {
+      day: "2026-12-19",
+      rel: "今天",
+      dateNum: "19",
+      sub: "12月 · 周六",
+      moments: [
+        {
+          id: 101,
+          time: "21:40",
+          words: 586,
+          images: 0,
+          files: 0,
+          tags: [
+            { name: "产品思考", color: "orange" },
+            { name: "复盘", color: "purple" }
+          ],
+          plain: "年底重新梳理了一遍信息流与长文阅读之间的关系。用户最近提了一个很真实的反馈：平时随手记两三句碎碎念时，时间流翻起来非常轻快；可一旦某天写了一场深度复盘、或者粘了一大段读书摘录，整条日记拉到两三屏高，想往下翻前几天的记录就得滚半天滚轮。\n复盘了几种常见产品的做法：社交信息流喜欢在字数超限后硬截断成纯文本加省略号，但在富文本日记里，粗暴截断会破坏标题、列表和引用块的层次，而且图片多但字数少的时候根本折不住。另一派是彻底做成摘要卡片，点进去跳二级页——那又丢掉了 Tau 整张暖纸顺着时间慢慢往下读的心流。\n最平衡的方案还是原地视觉折叠：把阈值开关收进全局设置里，日记纸面保持绝对安静；同时支持按行数（实际内容高度）和按字数两种习惯。",
+          html: `
+            <p>年底重新梳理了一遍信息流与长文阅读之间的关系。用户最近提了一个很真实的反馈：平时随手记两三句碎碎念时，时间流翻起来非常轻快；可一旦某天写了一场深度复盘、或者粘了一大段读书摘录，整条日记拉到两三屏高，想往下翻前几天的记录就得滚半天滚轮。</p>
+            <h4>为什么不能直接截断成纯文本？</h4>
+            <p>复盘了几种常见产品的做法：社交信息流喜欢在字数超限后硬截断成纯文本加省略号，但在富文本日记里，粗暴截断会破坏标题、列表和引用块的层次，而且图片多但字数少的时候根本折不住。另一派是彻底做成摘要卡片，点进去跳二级页——那又丢掉了 Tau 整张暖纸顺着时间慢慢往下读的心流。</p>
+            <blockquote>好的折叠应该像把长信轻轻折起一角：扫读时齐整利落，想细读时顺手摊开，不离开当前这一页纸。</blockquote>
+            <h4>落地时最影响手感的三个细节</h4>
+            <ul>
+              <li><strong>留 2 行容差缓冲区</strong>：阈值 6 行时，刚好 7 行的日记不折叠，杜绝「点开只多出半行」的烦躁感。</li>
+              <li><strong>用 mask-image 做无缝渐隐</strong>：不盖背景色遮罩，悬停底色、定位高亮和暗色主题下都完全无接缝。</li>
+              <li><strong>编辑与搜索防打断</strong>：折叠态轻点正文先展开阅读，不直接误触进编辑；搜索命中与刚发布的新条目自动保持展开。</li>
+            </ul>
+            <p>把这些边界理顺之后，整个日记页既保留了碎碎念的轻，也兜得住长篇复盘的重。</p>
+          `
+        },
+        {
+          id: 102,
+          time: "14:15",
+          words: 148,
+          images: 0,
+          files: 0,
+          tags: [{ name: "日常", color: "green" }],
+          plain: "中午去楼下买了杯澳白，顺路在河边走了二十分钟。十二月的风虽然凉，但太阳照在背上意外地暖和，银杏叶差不多落干净了，只剩桥头那棵还挂着一点亮黄。\n回工位把上午卡住的虚拟列表测量问题顺手修掉了，发现核心原因只是浏览器原生的 overflow-anchor 和虚拟列表补偿打架，关掉之后滚动立马稳如磐石。\n下午打算把下周的行程清一清，留出完整半天不做杂事，专心把架构方案写完。",
+          html: `
+            <p>中午去楼下买了杯澳白，顺路在河边走了二十分钟。十二月的风虽然凉，但太阳照在背上意外地暖和，银杏叶差不多落干净了，只剩桥头那棵还挂着一点亮黄。</p>
+            <p>回工位把上午卡住的虚拟列表测量问题顺手修掉了，发现核心原因只是浏览器原生的 overflow-anchor 和虚拟列表补偿打架，关掉之后滚动立马稳如磐石。</p>
+            <p>下午打算把下周的行程清一清，留出完整半天不做杂事，专心把架构方案写完。</p>
+          `
+        },
+        {
+          id: 103,
+          time: "09:30",
+          words: 36,
+          images: 0,
+          files: 0,
+          tags: [],
+          plain: "早起没看手机，手冲了一壶耶加雪菲，窗外雾散得很快，今天状态不错。",
+          html: `<p>早起没看手机，手冲了一壶耶加雪菲，窗外雾散得很快，今天状态不错。</p>`
+        }
+      ]
+    },
+    {
+      day: "2026-12-18",
+      rel: "昨天",
+      dateNum: "18",
+      sub: "12月 · 周五",
+      moments: [
+        {
+          id: 201,
+          time: "22:05",
+          words: 112,
+          images: 2,
+          files: 1,
+          tags: [{ name: "摄影", color: "blue" }],
+          plain: "傍晚趁着没落日去西山拍了一组冬日余晖，云层压得很低，正好把山脊染成暖陶土色。顺手把调色预设和原片清单也打包存进来了，下次冬天出门拍照直接套用。",
+          html: `
+            <p>傍晚趁着没落日去西山拍了一组冬日余晖，云层压得很低，正好把山脊染成暖陶土色。顺手把调色预设和原片清单也打包存进来了，下次冬天出门拍照直接套用。</p>
+            <div class="media-grid">
+              <div class="photo-card photo-sunset">
+                <div class="photo-caption"><span>IMG_4821 · 西山日落</span><span>17:12</span></div>
+              </div>
+              <div class="photo-card photo-forest">
+                <div class="photo-caption"><span>IMG_4834 · 林间薄雾</span><span>17:28</span></div>
+              </div>
+            </div>
+            <div class="file-card">
+              <div class="file-card-icon">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>
+              </div>
+              <div>
+                <div class="file-card-name">冬日暖纸调色预设_2026.xmp</div>
+                <div class="file-card-size mono">48 KB · Lightroom Preset</div>
+              </div>
+            </div>
+          `
+        },
+        {
+          id: 202,
+          time: "16:40",
+          words: 146,
+          images: 0,
+          files: 0,
+          tags: [],
+          plain: "周末出门露营前要带的装备核对单：\n帐篷与地布\n充气防潮垫与气泵\n羽绒睡袋\n卡式炉 + 两罐高山气\n手冲咖啡壶与滤纸\n头灯与备用充电宝\n保暖抓绒与防风冲锋衣\n垃圾袋与湿巾\n折叠椅两把\n营地灯和防风绳",
+          html: `
+            <p>周末出门露营前要带的装备核对单：</p>
+            <ul class="checklist">
+              <li><span class="chk-box done">✓</span><span class="chk-done-text">帐篷与地布（已检查防雨胶条）</span></li>
+              <li><span class="chk-box done">✓</span><span class="chk-done-text">充气防潮垫与便携气泵</span></li>
+              <li><span class="chk-box done">✓</span><span class="chk-done-text">羽绒睡袋（舒适温标 0℃）</span></li>
+              <li><span class="chk-box"></span><span>卡式炉 + 两罐高山气</span></li>
+              <li><span class="chk-box"></span><span>手冲咖啡壶、磨豆机与滤纸</span></li>
+              <li><span class="chk-box"></span><span>头灯与两万毫安备用充电宝</span></li>
+              <li><span class="chk-box"></span><span>保暖抓绒与防风冲锋衣</span></li>
+              <li><span class="chk-box"></span><span>垃圾袋、湿巾与急救包</span></li>
+              <li><span class="chk-box"></span><span>轻量化折叠椅两把</span></li>
+              <li><span class="chk-box"></span><span>营地灯与反光防风绳</span></li>
+            </ul>
+          `
+        }
+      ]
+    },
+    {
+      day: "2026-12-17",
+      rel: "前天",
+      dateNum: "17",
+      sub: "12月 · 周四",
+      moments: [
+        {
+          id: 301,
+          time: "23:10",
+          words: 892,
+          images: 0,
+          files: 0,
+          tags: [
+            { name: "架构笔记", color: "purple" },
+            { name: "工程", color: "blue" }
+          ],
+          plain: "今天花了一整个下午排查桌面端增量同步的边界场景，顺手把思考过程完整记下来，免得过两周又忘了当初为什么这样取舍。\n核心矛盾在于离线编辑与多设备并发写入时的冲突收敛。当笔记本和手机同时在断网状态下修改了同一天的日记，如果按整天粒度合并，很容易互相覆盖；改成按 segment 片段粒度独立追踪 contentId 之后，同日新增的多条碎碎念天然无冲突。\n在实现层还踩了一个隐蔽的坑：前端虚拟列表在展开超长条目后再收起时，如果条目顶部已经滚出视口上方，容器突然变矮会导致视口内容猛地向上跳动。解决办法非常克制——收起前检测一下顶缘位置，收起后把 scrollTop 精准拉回条目顶部。",
+          html: `
+            <p>今天花了一整个下午排查桌面端增量同步的边界场景，顺手把思考过程完整记下来，免得过两周又忘了当初为什么这样取舍。</p>
+            <h4>1. 片段粒度与正文收敛</h4>
+            <p>核心矛盾在于离线编辑与多设备并发写入时的冲突收敛。当笔记本和手机同时在断网状态下修改了同一天的日记，如果按整天粒度合并，很容易互相覆盖；改成按 segment 片段粒度独立追踪 contentId 之后，同日新增的多条碎碎念天然无冲突，只有编辑同一条记录时才进入正文合并。</p>
+            <h4>2. 虚拟列表收起时的视口防跳飞</h4>
+            <p>在实现层还踩了一个隐蔽的坑：前端虚拟列表在展开超长条目后再收起时，如果条目顶部已经滚出视口上方，容器突然变矮会导致视口内容猛地向上跳动。解决办法非常克制——收起前检测条目顶缘是否已经滚出视口外，若是，则在收起后将滚动容器温柔拉回该条目顶部，留出 16px 呼吸余量。</p>
+<pre>function shouldCollapse(moment, measuredHeight, pref) {
+  if (pref.mode === "off") return false;
+  const LINE_PX = 24.3;
+  const GRACE_PX = LINE_PX * 2;
+  if (pref.mode === "lines") {
+    return measuredHeight > pref.lines * LINE_PX + GRACE_PX;
+  }
+  return moment.words > pref.words && measuredHeight > pref.wordPreviewLines * LINE_PX + 24;
+}</pre>
+            <blockquote>好的工具软件往往就藏在这些「不出问题时没人注意到，一旦出问题就极其难受」的微交互里。</blockquote>
+            <p>晚上十一点收工，虽然烧脑但把底层模型捋顺了特别踏实。</p>
+          `
+        }
+      ]
+    }
+  ];
+
+  const RATIONALES = {
+    A: `<strong>日记工具栏完全归零（无额外按钮）</strong> · <strong>方案 1（融入底行）</strong>：淡墨 <code>展开 ⌄</code> 直接并入标签行右侧（无标签时左对齐轻贴底缘），零额外行高、零橙色噪音，悬停才浮现字数。`,
+    B: `<strong>日记工具栏完全归零（无额外按钮）</strong> · <strong>方案 2（融入时间行）</strong>：正文渐隐后直接接标签，底部零控件；仅顶部时间戳旁轻标 <code>· 586 字 ⌄</code>，点渐隐正文或时间旁皆可展开。`,
+    C: `<strong>日记工具栏完全归零（无额外按钮）</strong> · <strong>方案 3（居中微符）</strong>：渐隐底缘仅留极淡细箭头 <code>⌄</code>，不放中文字干扰正文，悬停柔和浮现字数。`,
+    SETTINGS: `<strong>全局设置 → 通用 → 外观 → 日记</strong>：沿用现有 <code>SettingsGroup</code> + <code>SettingRow</code> + <code>Select</code> / 步进器（与「正文页边距」「代码块」同属内容展示设置），即时保存，点「返回」立即看日记流效果。`
+  };
+
+  const LINE_PX = 24.3;
+  const GRACE_LINES = 2;
+
+  const state = {
+    view: "diary", // 'diary' | 'settings'
+    scheme: "A",
+    themeMode: "light",
+    pref: {
+      mode: "lines", // 'off' | 'lines' | 'words'
+      lines: 6,
+      words: 200,
+      wordPreviewLines: 6
+    },
+    query: "",
+    days: JSON.parse(JSON.stringify(INITIAL_DAYS)),
+    manualExpanded: new Set(),
+    editingId: null,
+    freshId: null,
+    measuredHeights: new Map()
+  };
+
+  const $ = id => document.getElementById(id);
+  const feedEl = $("diaryFeed");
+  const scrollEl = $("diaryScroll");
+  const settingsOverlay = $("settingsOverlay");
+  const rationaleEl = $("rationaleText");
+  const searchInput = $("searchInput");
+  const searchClear = $("searchClear");
+  const searchNotice = $("searchNotice");
+  const composerInput = $("composerInput");
+  const composerWordCount = $("composerWordCount");
+  const sendBtn = $("sendBtn");
+
+  function countWords(text) {
+    const clean = text.trim();
+    if (!clean) return 0;
+    const cjk = (clean.match(/[\u4e00-\u9fff\u3040-\u30ff]/g) || []).length;
+    const latin = (clean.replace(/[\u4e00-\u9fff\u3040-\u30ff]/g, " ").match(/[A-Za-z0-9_]+/g) || []).length;
+    return cjk + latin;
+  }
+
+  function showToast(msg) {
+    const rack = $("toastRack");
+    const el = document.createElement("div");
+    el.className = "toast-item";
+    el.textContent = msg;
+    rack.appendChild(el);
+    setTimeout(() => {
+      el.style.opacity = "0";
+      el.style.transition = "opacity 200ms";
+      setTimeout(() => el.remove(), 220);
+    }, 2200);
+  }
+
+  function getPreviewHeightPx() {
+    if (state.pref.mode === "lines") return Math.round(state.pref.lines * LINE_PX);
+    if (state.pref.mode === "words") return Math.round(state.pref.wordPreviewLines * LINE_PX);
+    return Infinity;
+  }
+
+  function isEligibleForCollapse(moment) {
+    if (state.pref.mode === "off") return false;
+    const fullH = state.measuredHeights.get(moment.id) || 0;
+    const previewH = getPreviewHeightPx();
+    if (state.pref.mode === "lines") return fullH > previewH + Math.round(GRACE_LINES * LINE_PX);
+    if (state.pref.mode === "words") return moment.words > state.pref.words && fullH > previewH + Math.round(LINE_PX);
+    return false;
+  }
+
+  function isCollapsed(moment) {
+    if (state.query.trim()) return false;
+    if (state.editingId === moment.id) return false;
+    if (!isEligibleForCollapse(moment)) return false;
+    return !state.manualExpanded.has(moment.id);
+  }
+
+  function buildMetaSummary(moment) {
+    const parts = [`${moment.words} 字`];
+    if (moment.images > 0) parts.push(`${moment.images} 图`);
+    if (moment.files > 0) parts.push(`${moment.files} 附件`);
+    return parts.join(" · ");
+  }
+
+  function highlightHtml(html, q) {
+    if (!q) return html;
+    const safe = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return html.replace(/(>[^<]*<)/g, seg => seg.replace(new RegExp(safe, "gi"), m => `<mark>${m}</mark>`));
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  const CHEV_DOWN = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>`;
+  const CHEV_UP = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m18 15-6-6-6 6"/></svg>`;
+
+  function syncSettingsUI() {
+    const { mode, lines, words, wordPreviewLines } = state.pref;
+    $("settingModeSelect").value = mode;
+    $("settingLinesRow").classList.toggle("hidden", mode !== "lines");
+    $("settingWordsRow").classList.toggle("hidden", mode !== "words");
+    $("settingWordPreviewRow").classList.toggle("hidden", mode !== "words");
+
+    $("setLineInput").value = lines;
+    $("setLineDec").disabled = lines <= 2;
+    $("setLineInc").disabled = lines >= 50;
+    $("settingLinePresets").querySelectorAll(".quick-inline-chip").forEach(c => {
+      c.classList.toggle("active", Number(c.dataset.val) === lines);
+    });
+
+    $("setWordInput").value = words;
+    $("setWordDec").disabled = words <= 50;
+    $("setWordInc").disabled = words >= 5000;
+    $("settingWordPresets").querySelectorAll(".quick-inline-chip").forEach(c => {
+      c.classList.toggle("active", Number(c.dataset.val) === words);
+    });
+
+    $("settingWordPreviewSelect").value = String(wordPreviewLines);
+
+    $("currentRuleSummary").textContent =
+      mode === "off"
+        ? "不折叠"
+        : mode === "lines"
+          ? `按行数 · ${lines} 行`
+          : `按字数 · ${words} 字（预览 ${wordPreviewLines} 行）`;
+  }
+
+  function syncViewChrome() {
+    const isSettings = state.view === "settings";
+    settingsOverlay.classList.toggle("open", isSettings);
+    $("schemeTabs").classList.toggle("hidden", isSettings);
+    document.querySelectorAll("[data-view]").forEach(btn => {
+      btn.classList.toggle("active", btn.dataset.view === state.view);
+    });
+    rationaleEl.innerHTML = isSettings ? RATIONALES.SETTINGS : RATIONALES[state.scheme];
+  }
+
+  function render(isSecondPass = false) {
+    syncViewChrome();
+    syncSettingsUI();
+
+    const q = state.query.trim();
+    searchClear.classList.toggle("hidden", !q);
+
+    const filteredDays = state.days
+      .map(d => ({
+        ...d,
+        moments: q
+          ? d.moments.filter(m =>
+              m.plain.toLowerCase().includes(q.toLowerCase()) ||
+              m.tags.some(t => t.name.toLowerCase().includes(q.toLowerCase()))
+            )
+          : d.moments
+      }))
+      .filter(d => d.moments.length > 0);
+
+    const totalMoments = filteredDays.reduce((sum, d) => sum + d.moments.length, 0);
+    $("metricMonth").textContent = state.days.reduce((s, d) => s + d.moments.length, 0);
+
+    const anyLongInSearch = q && filteredDays.some(d => d.moments.some(m => isEligibleForCollapse(m)));
+    searchNotice.classList.toggle("hidden", !anyLongInSearch);
+
+    if (filteredDays.length === 0) {
+      feedEl.innerHTML = `<div style="text-align:center;padding:64px 0;color:var(--tau-ink-2)">没有找到包含「${escapeHtml(q)}」的碎碎念</div>`;
+      $("feedEnd").textContent = "";
+      return;
+    }
+
+    feedEl.innerHTML = filteredDays.map(day => {
+      const dayWords = day.moments.reduce((s, m) => s + m.words, 0);
+      return `
+        <section class="day-section diary-row" data-day="${day.day}">
+          <div class="day-col">
+            ${day.rel ? `<div class="day-rel">${day.rel}</div>` : ""}
+            <div class="day-num tabular">${day.dateNum}</div>
+            <div class="day-sub">${day.sub}</div>
+            <div class="day-stats tabular">${day.moments.length} 条 · ${dayWords.toLocaleString("zh-CN")} 字</div>
+          </div>
+          <div class="moments-col">
+            ${day.moments.map(m => renderMoment(m, q)).join("")}
+          </div>
+        </section>
+      `;
+    }).join("");
+
+    $("feedEnd").textContent = q
+      ? `共找到 ${totalMoments} 条匹配记录`
+      : `已经到最早的一条了 · 共 ${totalMoments} 条`;
+
+    let needsRerender = false;
+    feedEl.querySelectorAll("[data-measure-id]").forEach(el => {
+      const id = Number(el.dataset.measureId);
+      const h = el.scrollHeight;
+      const prev = state.measuredHeights.get(id);
+      if (!prev || Math.abs(prev - h) > 4) {
+        state.measuredHeights.set(id, h);
+        needsRerender = true;
+      }
+    });
+
+    if (needsRerender && !isSecondPass) render(true);
+  }
+
+  function renderMoment(m, q) {
+    const editing = state.editingId === m.id;
+    const eligible = isEligibleForCollapse(m);
+    const collapsed = isCollapsed(m);
+    const canToggle = eligible && !editing && !q;
+    const showTopCollapse = canToggle && !collapsed && state.scheme !== "B";
+    const flashCls = state.freshId === m.id ? "flash" : "";
+    const meta = buildMetaSummary(m);
+
+    const headFoldHtml = (canToggle && state.scheme === "B")
+      ? `
+        <span class="head-dot">·</span>
+        <button class="head-fold-btn tabular" data-action="${collapsed ? "expand" : "collapse"}" data-id="${m.id}">
+          ${collapsed ? `<span>${meta}</span>${CHEV_DOWN}` : `<span>收起</span>${CHEV_UP}`}
+        </button>
+      `
+      : "";
+
+    const bodyHtml = editing
+      ? `
+        <div class="moment-editor-box" data-editor-box="${m.id}">
+          <textarea class="moment-editor-area" data-editor-input="${m.id}">${escapeHtml(m.plain)}</textarea>
+          <div class="moment-editor-hint">
+            <span>正在编辑 · 编辑期间自动保持展开</span>
+            <span>Esc 或点外部退出</span>
+          </div>
+        </div>
+      `
+      : `
+        <div class="moment-content-clip ${collapsed ? "is-collapsed" : ""}" data-clip-id="${m.id}" style="${collapsed ? `max-height:${getPreviewHeightPx()}px` : ""}">
+          <div class="moment-content" data-measure-id="${m.id}" data-body-id="${m.id}">
+            ${highlightHtml(m.html, q)}
+          </div>
+        </div>
+      `;
+
+    const chevronBarHtml = (canToggle && state.scheme === "C")
+      ? `
+        <button class="quiet-chevron-bar" data-action="${collapsed ? "expand" : "collapse"}" data-id="${m.id}" title="${collapsed ? "展开" : "收起"}">
+          ${collapsed ? CHEV_DOWN : CHEV_UP}
+          <span class="quiet-chevron-hint tabular">${collapsed ? meta : "收起"}</span>
+        </button>
+      `
+      : "";
+
+    const tagsInner = m.tags
+      .map(t => `<span class="tau-tag" data-color="${t.color}"><span class="t-dot"></span>${escapeHtml(t.name)}</span>`)
+      .join("");
+
+    let footerHtml = "";
+    if (state.scheme === "A") {
+      const hasTags = m.tags.length > 0;
+      if (hasTags || canToggle) {
+        const toggleBtn = canToggle
+          ? `
+            <button
+              class="quiet-inline-toggle ${hasTags ? "push-right" : "flush-left"}"
+              data-action="${collapsed ? "expand" : "collapse"}"
+              data-id="${m.id}"
+            >
+              ${collapsed ? `<span class="quiet-meta-hover tabular">${meta} · </span><span>展开</span>${CHEV_DOWN}` : `<span>收起</span>${CHEV_UP}`}
+            </button>
+          `
+          : "";
+        footerHtml = `<div class="moment-footer">${tagsInner}${toggleBtn}</div>`;
+      }
+    } else if (m.tags.length > 0) {
+      footerHtml = `<div class="moment-tags-only">${tagsInner}</div>`;
+    }
+
+    return `
+      <article class="moment ${editing ? "editing" : ""} ${flashCls}" data-moment-id="${m.id}">
+        <div class="moment-head">
+          <span class="moment-time mono">${m.time}</span>
+          ${headFoldHtml}
+          <div class="moment-actions">
+            ${showTopCollapse ? `
+              <button class="moment-head-collapse" data-action="collapse" data-id="${m.id}" title="收起">
+                ${CHEV_UP}
+                <span>收起</span>
+              </button>
+            ` : ""}
+            <button class="icon-btn" style="width:24px;height:24px" title="标签" onclick="showToast('打开标签选择器（示意）')">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>
+            </button>
+            <button class="icon-btn" style="width:24px;height:24px" title="更多" onclick="showToast('复制 / 删除菜单（示意）')">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="moment-body-wrap">
+          ${bodyHtml}
+          ${chevronBarHtml}
+        </div>
+        ${footerHtml}
+      </article>
+    `;
+  }
+
+  function setPref(patch, resetManual = true) {
+    Object.assign(state.pref, patch);
+    if (resetManual) state.manualExpanded.clear();
+    render();
+  }
+
+  function setView(v) {
+    state.view = v;
+    render();
+  }
+
+  function toggleMoment(id, expand) {
+    if (expand) {
+      state.manualExpanded.add(id);
+      render();
+      return;
+    }
+    const article = feedEl.querySelector(`[data-moment-id="${id}"]`);
+    let needsScrollBack = false;
+    if (article) {
+      const sRect = scrollEl.getBoundingClientRect();
+      const aRect = article.getBoundingClientRect();
+      if (aRect.top < sRect.top) needsScrollBack = true;
+    }
+    state.manualExpanded.delete(id);
+    render();
+    if (needsScrollBack) {
+      requestAnimationFrame(() => {
+        const nextEl = feedEl.querySelector(`[data-moment-id="${id}"]`);
+        if (nextEl) {
+          const sRect = scrollEl.getBoundingClientRect();
+          const nRect = nextEl.getBoundingClientRect();
+          scrollEl.scrollTop += nRect.top - sRect.top - 16;
+        }
+      });
+    }
+  }
+
+  function exitEditing(save = true) {
+    if (state.editingId == null) return;
+    const id = state.editingId;
+    if (save) {
+      const input = feedEl.querySelector(`[data-editor-input="${id}"]`);
+      if (input) {
+        const text = input.value.trim();
+        for (const d of state.days) {
+          const m = d.moments.find(item => item.id === id);
+          if (m && text && text !== m.plain) {
+            m.plain = text;
+            m.words = countWords(text);
+            m.html = text.split(/\n+/).map(line => `<p>${escapeHtml(line)}</p>`).join("");
+            state.measuredHeights.delete(id);
+          }
+        }
+      }
+    }
+    state.manualExpanded.add(id);
+    state.editingId = null;
+    render();
+  }
+
+  // View Switcher & Shortcuts
+  document.querySelectorAll("[data-view]").forEach(btn => {
+    btn.addEventListener("click", () => setView(btn.dataset.view));
+  });
+  $("settingsBackBtn").addEventListener("click", () => setView("diary"));
+  $("backToDiaryBtn").addEventListener("click", () => setView("diary"));
+
+  document.addEventListener("keydown", e => {
+    if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+      e.preventDefault();
+      setView(state.view === "settings" ? "diary" : "settings");
+      return;
+    }
+    if (e.key === "Escape") {
+      if (state.view === "settings") setView("diary");
+      else if (state.editingId != null) exitEditing(true);
+    }
+  });
+
+  // Scheme Tabs
+  document.querySelectorAll("[data-scheme]").forEach(tab => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll("[data-scheme]").forEach(t => {
+        t.classList.remove("active");
+        t.setAttribute("aria-selected", "false");
+      });
+      tab.classList.add("active");
+      tab.setAttribute("aria-selected", "true");
+      state.scheme = tab.dataset.scheme;
+      render();
+    });
+  });
+
+  // Theme Toggle
+  $("themeToggleBtn").addEventListener("click", () => {
+    state.themeMode = state.themeMode === "light" ? "dark" : "light";
+    document.documentElement.setAttribute("data-mode", state.themeMode);
+    $("themeToggleBtn").textContent = state.themeMode === "light" ? "☀ 暖纸浅色" : "☾ 暖纸深色";
+  });
+
+  // Global Settings Controls
+  $("settingModeSelect").addEventListener("change", e => setPref({ mode: e.target.value }));
+  $("settingLinePresets").addEventListener("click", e => {
+    const c = e.target.closest(".quick-inline-chip");
+    if (c) setPref({ mode: "lines", lines: Number(c.dataset.val) });
+  });
+  $("setLineInput").addEventListener("input", e => {
+    setPref({ mode: "lines", lines: Math.max(2, Math.min(50, Number(e.target.value) || 2)) });
+  });
+  $("setLineDec").addEventListener("click", () => setPref({ mode: "lines", lines: Math.max(2, state.pref.lines - 1) }));
+  $("setLineInc").addEventListener("click", () => setPref({ mode: "lines", lines: Math.min(50, state.pref.lines + 1) }));
+
+  $("settingWordPresets").addEventListener("click", e => {
+    const c = e.target.closest(".quick-inline-chip");
+    if (c) setPref({ mode: "words", words: Number(c.dataset.val) });
+  });
+  $("setWordInput").addEventListener("input", e => {
+    setPref({ mode: "words", words: Math.max(50, Math.min(5000, Number(e.target.value) || 50)) });
+  });
+  $("setWordDec").addEventListener("click", () => setPref({ mode: "words", words: Math.max(50, state.pref.words - 50) }));
+  $("setWordInc").addEventListener("click", () => setPref({ mode: "words", words: Math.min(5000, state.pref.words + 50) }));
+
+  $("settingWordPreviewSelect").addEventListener("change", e => {
+    setPref({ wordPreviewLines: Number(e.target.value) }, false);
+  });
+
+  // Feed Interactions
+  feedEl.addEventListener("click", e => {
+    const actionBtn = e.target.closest("[data-action]");
+    if (actionBtn) {
+      const id = Number(actionBtn.dataset.id);
+      if (actionBtn.dataset.action === "expand") toggleMoment(id, true);
+      if (actionBtn.dataset.action === "collapse") toggleMoment(id, false);
+      return;
+    }
+    if (e.target.closest("[data-editor-box]")) return;
+    if (state.editingId != null) exitEditing(true);
+
+    const body = e.target.closest("[data-body-id]");
+    if (!body || window.getSelection()?.toString()) return;
+    const id = Number(body.dataset.bodyId);
+    const moment = state.days.flatMap(d => d.moments).find(m => m.id === id);
+    if (!moment) return;
+
+    if (isCollapsed(moment)) toggleMoment(id, true);
+    else {
+      state.editingId = id;
+      render();
+      const input = feedEl.querySelector(`[data-editor-input="${id}"]`);
+      if (input) {
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    }
+  });
+
+  searchInput.addEventListener("input", e => { state.query = e.target.value; render(); });
+  searchClear.addEventListener("click", () => { state.query = ""; searchInput.value = ""; render(); });
+
+  function syncComposer() {
+    composerInput.style.height = "auto";
+    composerInput.style.height = Math.min(130, composerInput.scrollHeight) + "px";
+    const words = countWords(composerInput.value);
+    composerWordCount.textContent = `${words} 字`;
+    const ready = composerInput.value.trim().length > 0;
+    sendBtn.disabled = !ready;
+    sendBtn.classList.toggle("ready", ready);
+  }
+  composerInput.addEventListener("input", syncComposer);
+
+  $("fillLongSample").addEventListener("click", () => {
+    composerInput.value = `刚才把折叠配置挪进了「全局设置 → 外观 → 日记」，日记纸顶的工具栏一下彻底干净了。\n\n平时写日记、翻历史的时候几乎感知不到任何多余的按钮，只有真正超长的条目才会轻轻折起一角；想改阈值时按 ⌘, 进全局设置调整即可。\n\n新发布的这条长日记默认保持展开，不会刚发完就在眼前缩回去。`;
+    syncComposer();
+    composerInput.focus();
+  });
+
+  sendBtn.addEventListener("click", () => {
+    const text = composerInput.value.trim();
+    if (!text) return;
+    const newId = Date.now();
+    const now = new Date();
+    const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    state.days[0].moments.unshift({
+      id: newId,
+      time,
+      words: countWords(text),
+      images: 0,
+      files: 0,
+      tags: [{ name: "产品思考", color: "orange" }],
+      plain: text,
+      html: text.split(/\n+/).map(p => `<p>${escapeHtml(p)}</p>`).join("")
+    });
+    state.manualExpanded.add(newId);
+    state.freshId = newId;
+    composerInput.value = "";
+    syncComposer();
+    render();
+    scrollEl.scrollTo({ top: 0, behavior: "smooth" });
+    showToast("已发布（新长日记默认保持展开）");
+    setTimeout(() => {
+      state.freshId = null;
+      const el = feedEl.querySelector(`[data-moment-id="${newId}"]`);
+      if (el) el.classList.remove("flash");
+    }, 1200);
+  });
+
+  render();
+  let resizeTimer = 0;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      state.measuredHeights.clear();
+      render();
+    }, 120);
+  });
+</script>
+</body>
+</html>

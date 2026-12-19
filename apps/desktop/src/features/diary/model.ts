@@ -87,6 +87,23 @@ export function plainText(content: Descendant[]): string {
 
 export const firstLine = (content: Descendant[]) => plainText(content).split("\n")[0] ?? "";
 
+/** 统计正文中的图片与文件附件数，用于折叠态悬停提示隐藏媒体 */
+export function countMediaBlocks(content: Descendant[]): { images: number; files: number } {
+  let images = 0;
+  let files = 0;
+  const walk = (node: SlateNode & { images?: unknown[] }) => {
+    if (node.type === "image") images += 1;
+    else if (node.type === "image-gallery") {
+      images += Array.isArray(node.images) && node.images.length > 0 ? node.images.length : 1;
+    } else if (node.type === "file-attachment") {
+      files += 1;
+    }
+    if (Array.isArray(node.children)) node.children.forEach(walk);
+  };
+  (content as Array<SlateNode & { images?: unknown[] }>).forEach(walk);
+  return { images, files };
+}
+
 const INLINE_TAG = /(^|\s)#([^\s#]+)(?=\s|$)/g;
 const SKIP_TAG_ELEMENT_TYPES = new Set([
   "code-block",

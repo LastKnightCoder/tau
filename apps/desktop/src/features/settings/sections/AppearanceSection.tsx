@@ -29,7 +29,7 @@ import {
   type HighlightStyle,
 } from "@tau/editor/extensions/text-formatting";
 import { useThemeStore } from "@tau/themes/react";
-import type { CSSProperties, ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import {
   DEFAULT_THEME_KEY,
   getTheme,
@@ -39,10 +39,23 @@ import {
   type ThemeDefinition,
 } from "@tau/themes";
 import { APP_LANGUAGES, normalizeLanguagePreference } from "@tau/shared/language";
-import { SettingRow, Select, Switch } from "@tau/ui";
+import { NumberInput, SettingRow, Select, Switch } from "@tau/ui";
 import useSettingStore, { type ISetting } from "@/stores/useSettingStore";
 import { getAllFonts } from "@/commands";
 import { normalizePageMargin, PAGE_MARGIN_SPECS, type PageMarginPreset } from "@/utils/pageMargin";
+import {
+  DIARY_COLLAPSE_LINE_PRESETS,
+  DIARY_COLLAPSE_LINES_MAX,
+  DIARY_COLLAPSE_LINES_MIN,
+  DIARY_COLLAPSE_WORD_PRESETS,
+  DIARY_COLLAPSE_WORD_PREVIEW_OPTIONS,
+  DIARY_COLLAPSE_WORDS_MAX,
+  DIARY_COLLAPSE_WORDS_MIN,
+  DIARY_COLLAPSE_WORDS_STEP,
+  normalizeDiaryCollapse,
+  type DiaryCollapseMode,
+  type DiaryCollapseSetting,
+} from "@/utils/diaryCollapse";
 import { FontSelect } from "../components/FontSelect";
 import { SettingsGroup } from "../components/SettingsGroup";
 
@@ -73,6 +86,12 @@ const APPEARANCE_OPTIONS: Array<{ value: Appearance; caption: AppearanceKey }> =
   { value: "system", caption: "mode.system" },
   { value: "light", caption: "mode.light" },
   { value: "dark", caption: "mode.dark" },
+];
+
+const DIARY_COLLAPSE_MODE_OPTIONS: Array<{ value: DiaryCollapseMode; label: AppearanceKey }> = [
+  { value: "off", label: "diary.collapse.off" },
+  { value: "lines", label: "diary.collapse.lines" },
+  { value: "words", label: "diary.collapse.words" },
 ];
 
 export function AppearanceSection() {
@@ -114,6 +133,7 @@ export function AppearanceSection() {
   const codeBlock = resolveCodeBlockDisplayDefaults(appearance?.codeBlock);
   const highlightStyle: HighlightStyle = appearance?.highlight?.style ?? "flat";
   const pageMargin: PageMarginPreset = normalizePageMargin(appearance?.pageMargin);
+  const diaryCollapse = normalizeDiaryCollapse(appearance?.diaryCollapse);
 
   const backdropEnabled = appearance?.backdrop?.enabled !== false;
   const backdropMotion = appearance?.backdrop?.motion !== false;
@@ -149,6 +169,18 @@ export function AppearanceSection() {
       setting: produce(s.setting, draft => {
         if (!draft.appearance) draft.appearance = {};
         draft.appearance.pageMargin = next;
+      }),
+    }));
+  };
+
+  const updateDiaryCollapse = (patch: Partial<DiaryCollapseSetting>) => {
+    useSettingStore.setState(s => ({
+      setting: produce(s.setting, draft => {
+        if (!draft.appearance) draft.appearance = {};
+        draft.appearance.diaryCollapse = normalizeDiaryCollapse({
+          ...draft.appearance.diaryCollapse,
+          ...patch,
+        });
       }),
     }));
   };
@@ -367,6 +399,78 @@ export function AppearanceSection() {
           />
         </SettingRow>
       </SettingsGroup>
+
+      <SettingsGroup title={t("diary.title")} description={t("diary.description")}>
+        <SettingRow title={t("diary.collapse.title")} description={t("diary.collapse.description")}>
+          <Select
+            aria-label={t("diary.collapse.title")}
+            className="w-[156px]"
+            value={diaryCollapse.mode}
+            options={DIARY_COLLAPSE_MODE_OPTIONS.map(option => ({
+              value: option.value,
+              label: t(option.label),
+            }))}
+            onValueChange={value => updateDiaryCollapse({ mode: value as DiaryCollapseMode })}
+          />
+        </SettingRow>
+        {diaryCollapse.mode === "lines" && (
+          <SettingRow
+            title={t("diary.collapse.linesTitle")}
+            description={t("diary.collapse.linesDescription")}
+          >
+            <ThresholdStepper
+              value={diaryCollapse.lines}
+              min={DIARY_COLLAPSE_LINES_MIN}
+              max={DIARY_COLLAPSE_LINES_MAX}
+              step={1}
+              presets={DIARY_COLLAPSE_LINE_PRESETS}
+              unit={t("diary.collapse.linesUnit")}
+              presetLabel={n => t("diary.collapse.linesOption", { count: n })}
+              decreaseLabel={t("diary.collapse.linesDecrease")}
+              increaseLabel={t("diary.collapse.linesIncrease")}
+              inputLabel={t("diary.collapse.linesTitle")}
+              onChange={lines => updateDiaryCollapse({ lines })}
+            />
+          </SettingRow>
+        )}
+        {diaryCollapse.mode === "words" && (
+          <>
+            <SettingRow
+              title={t("diary.collapse.wordsTitle")}
+              description={t("diary.collapse.wordsDescription")}
+            >
+              <ThresholdStepper
+                value={diaryCollapse.words}
+                min={DIARY_COLLAPSE_WORDS_MIN}
+                max={DIARY_COLLAPSE_WORDS_MAX}
+                step={DIARY_COLLAPSE_WORDS_STEP}
+                presets={DIARY_COLLAPSE_WORD_PRESETS}
+                unit={t("diary.collapse.wordsUnit")}
+                presetLabel={n => String(n)}
+                decreaseLabel={t("diary.collapse.wordsDecrease")}
+                increaseLabel={t("diary.collapse.wordsIncrease")}
+                inputLabel={t("diary.collapse.wordsTitle")}
+                onChange={words => updateDiaryCollapse({ words })}
+              />
+            </SettingRow>
+            <SettingRow
+              title={t("diary.collapse.previewLinesTitle")}
+              description={t("diary.collapse.previewLinesDescription")}
+            >
+              <Select
+                aria-label={t("diary.collapse.previewLinesTitle")}
+                className="w-[156px]"
+                value={String(diaryCollapse.wordPreviewLines)}
+                options={DIARY_COLLAPSE_WORD_PREVIEW_OPTIONS.map(count => ({
+                  value: String(count),
+                  label: t("diary.collapse.linesOption", { count }),
+                }))}
+                onValueChange={value => updateDiaryCollapse({ wordPreviewLines: Number(value) })}
+              />
+            </SettingRow>
+          </>
+        )}
+      </SettingsGroup>
     </>
   );
 }
@@ -530,6 +634,113 @@ function SplitPreview({ theme, lit }: { theme: ThemeDefinition; lit: boolean }) 
         />
       </div>
     </>
+  );
+}
+
+/** 阈值步进器：快捷档 + −/可键入数值/+，对齐 FontSizeStepper 视觉语言 */
+function ThresholdStepper({
+  value,
+  min,
+  max,
+  step,
+  presets,
+  unit,
+  presetLabel,
+  decreaseLabel,
+  increaseLabel,
+  inputLabel,
+  onChange,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  presets: readonly number[];
+  unit: string;
+  presetLabel: (n: number) => string;
+  decreaseLabel: string;
+  increaseLabel: string;
+  inputLabel: string;
+  onChange: (value: number) => void;
+}) {
+  // 失焦时若夹紧结果与当前值相同或为空，递增 key 让 NumberInput 草稿回正到真实值
+  const [resyncKey, setResyncKey] = useState(0);
+  const clamp = (n: number) => Math.max(min, Math.min(max, Math.round(n)));
+  const commitFromText = (raw: string) => {
+    const trimmed = raw.trim();
+    const parsed = Number(trimmed);
+    if (trimmed === "" || !Number.isFinite(parsed)) {
+      setResyncKey(k => k + 1);
+      return;
+    }
+    const clamped = clamp(parsed);
+    if (clamped !== value) onChange(clamped);
+    else if (String(clamped) !== trimmed) setResyncKey(k => k + 1);
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      <div className="flex items-center gap-1">
+        {presets.map(preset => (
+          <button
+            key={preset}
+            type="button"
+            aria-pressed={value === preset}
+            onClick={() => onChange(preset)}
+            className={clsx(
+              "text-tau-sm ease-tau-out h-7 rounded-[7px] px-2 tabular-nums transition-[background,color] duration-[140ms]",
+              value === preset
+                ? "bg-accent-soft text-accent-text font-medium"
+                : "bg-hover text-ink-2 hover:bg-press hover:text-ink-1"
+            )}
+          >
+            {presetLabel(preset)}
+          </button>
+        ))}
+      </div>
+      <div className="border-line-1 bg-surface rounded-tau-sm focus-within:border-accent flex h-8 items-center overflow-hidden border transition-[border-color,box-shadow] duration-[150ms] focus-within:shadow-[var(--tau-focus-ring)]">
+        <button
+          type="button"
+          onClick={() => onChange(clamp(value - step))}
+          disabled={value <= min}
+          aria-label={decreaseLabel}
+          className="text-ink-2 hover:bg-hover hover:text-ink-1 grid size-[30px] place-items-center disabled:pointer-events-none disabled:opacity-35"
+        >
+          <Minus size={13} strokeWidth={1.75} />
+        </button>
+        <div className="flex items-center gap-0.5 px-1">
+          <NumberInput
+            key={resyncKey}
+            variant="bare"
+            aria-label={inputLabel}
+            value={value}
+            wrapperClassName="w-11"
+            className="text-tau-sm text-right font-medium tabular-nums"
+            onValueChange={next => {
+              if (next != null && next >= min && next <= max) onChange(Math.round(next));
+            }}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                e.currentTarget.blur();
+              }
+            }}
+            onBlur={e => commitFromText(e.currentTarget.value)}
+          />
+          <span className="text-tau-sm text-ink-3 pr-0.5 whitespace-nowrap select-none">
+            {unit}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => onChange(clamp(value + step))}
+          disabled={value >= max}
+          aria-label={increaseLabel}
+          className="text-ink-2 hover:bg-hover hover:text-ink-1 grid size-[30px] place-items-center disabled:pointer-events-none disabled:opacity-35"
+        >
+          <Plus size={13} strokeWidth={1.75} />
+        </button>
+      </div>
+    </div>
   );
 }
 

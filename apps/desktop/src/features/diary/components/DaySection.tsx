@@ -11,13 +11,18 @@ import { keyDate, type DayGroup } from "../model";
 import { DIARY_ROW_GRID } from "./layout";
 import { MomentItem, type MomentItemProps } from "./MomentItem";
 
-type ItemProps = Omit<MomentItemProps, "moment" | "fresh">;
+type ItemProps = Omit<MomentItemProps, "moment" | "fresh" | "expanded">;
 
 export const DaySection = memo(function DaySection({
   group,
   freshIds,
+  expandedIds,
   ...item
-}: ItemProps & { group: DayGroup; freshIds: ReadonlySet<number> }) {
+}: ItemProps & {
+  group: DayGroup;
+  freshIds: ReadonlySet<number>;
+  expandedIds: ReadonlySet<number>;
+}) {
   const { t, locale } = useDiaryI18n();
   const d = keyDate(group.day);
   const rel = relativeDay(group.day, item.today, locale);
@@ -63,7 +68,13 @@ export const DaySection = memo(function DaySection({
       </div>
       <div className="min-w-0 space-y-0.5">
         {group.moments.map(m => (
-          <MomentItem key={m.id} moment={m} fresh={freshIds.has(m.id)} {...item} />
+          <MomentItem
+            key={m.id}
+            moment={m}
+            fresh={freshIds.has(m.id)}
+            expanded={expandedIds.has(m.id)}
+            {...item}
+          />
         ))}
       </div>
     </section>

@@ -73,6 +73,8 @@
   "moment.copied": "Copied",
   "moment.copy": "Copy text",
   "moment.delete": "Delete",
+  "moment.expand": "Expand",
+  "moment.collapse": "Collapse",
   "composer.now": "Now",
   "composer.suggestions": "Tag suggestions",
   "composer.input": "Write an entry",
@@ -109,5 +111,9 @@
   "tag.renameHint_one": "Press Enter to save and update {{amount}} entry",
   "tag.renameHint_other": "Press Enter to save and update {{amount}} entries",
   "tag.mergeHint_one": "“{{name}}” already exists ({{amount}} entry). Confirm to merge and keep its color.",
-  "tag.mergeHint_other": "“{{name}}” already exists ({{amount}} entries). Confirm to merge and keep its color."
+  "tag.mergeHint_other": "“{{name}}” already exists ({{amount}} entries). Confirm to merge and keep its color.",
+  "moment.images_one": "{{amount}} image",
+  "moment.images_other": "{{amount}} images",
+  "moment.attachments_one": "{{amount}} file",
+  "moment.attachments_other": "{{amount}} files"
 }

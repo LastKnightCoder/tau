@@ -9,17 +9,30 @@
 
 import { formatTime, shortDate } from "../format";
 import { useDiaryI18n } from "../i18n";
-import { forwardRef, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { forwardRef, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getContentKit } from "@/services/editorKit";
 import { Editor as SlateEditor, Transforms, type BasePoint, type Descendant } from "slate";
 import { ReactEditor } from "slate-react";
 import { useThrottleFn, useUnmount } from "ahooks";
-import { Copy, Hash, MoreHorizontal, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Copy, Hash, MoreHorizontal, Trash2 } from "lucide-react";
 import { Editor, type EditorRef } from "@tau/editor";
 import { IconButton, Menu, Tag, cn, toast, type TagColor } from "@tau/ui";
 import ContentEditor from "@/components/ContentEditor";
 import { ErrorBoundary } from "@tau/ui";
-import { dayKey, isBackfill, plainText, type DiaryMoment, type DiaryTag } from "../model";
+import {
+  countMediaBlocks,
+  dayKey,
+  isBackfill,
+  plainText,
+  type DiaryMoment,
+  type DiaryTag,
+} from "../model";
+import {
+  DIARY_DEFAULT_LINE_HEIGHT_PX,
+  computeCollapsePreviewHeight,
+  shouldCollapseMoment,
+  type DiaryCollapseSetting,
+} from "@/utils/diaryCollapse";
 import type { DiaryMutations } from "../queries";
 import { TagPicker } from "./TagPicker";
 import { parseEntityLocation, resolveLocationNode } from "@/entity/locate";
@@ -34,6 +47,10 @@ export interface MomentItemProps {
   tags: DiaryTag[];
   counts: Map<string, number>;
   fresh: boolean;
+  expanded: boolean;
+  collapsePref: DiaryCollapseSetting;
+  forceExpand: boolean;
+  onSetExpanded: (id: number, expanded: boolean, anchorEl?: HTMLElement | null) => void;
   mutations: DiaryMutations;
   onOpenTag: (name: string) => void;
   onDelete: (moment: DiaryMoment) => void;
@@ -48,6 +65,10 @@ export const MomentItem = memo(function MomentItem({
   tags,
   counts,
   fresh,
+  expanded,
+  collapsePref,
+  forceExpand,
+  onSetExpanded,
   mutations,
   onOpenTag,
   onDelete,
@@ -57,10 +78,38 @@ export const MomentItem = memo(function MomentItem({
   const { t, locale } = useDiaryI18n();
   const [mode, setMode] = useState<"reading" | "opening" | "editing">("reading");
   const bodyRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLDivElement>(null);
   const readerRef = useRef<EditorRef | null>(null);
   const editorRef = useRef<EditorRef | null>(null);
   const caretRef = useRef<BasePoint | null>(null);
   const at = location?.moment === String(moment.id) ? location.at : undefined;
+  const [metrics, setMetrics] = useState<{ height: number; lineHeight: number }>({
+    height: 0,
+    lineHeight: DIARY_DEFAULT_LINE_HEIGHT_PX,
+  });
+
+  useEffect(() => {
+    if (collapsePref.mode === "off" || mode === "editing") return;
+    const el = measureRef.current;
+    if (!el) return;
+    const measure = () => {
+      const height = el.scrollHeight;
+      const target = (el.querySelector<HTMLElement>("[data-slate-editor]") ?? el) as HTMLElement;
+      const computed = parseFloat(window.getComputedStyle(target).lineHeight);
+      const lineHeight =
+        Number.isFinite(computed) && computed > 0 ? computed : DIARY_DEFAULT_LINE_HEIGHT_PX;
+      setMetrics(prev =>
+        Math.abs(prev.height - height) > 1 || Math.abs(prev.lineHeight - lineHeight) > 0.5
+          ? { height, lineHeight }
+          : prev
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [collapsePref.mode, mode, moment.updateTime]);
   useEffect(() => {
     const target = parseEntityLocation(at);
     if (!target) return;
@@ -116,8 +165,14 @@ export const MomentItem = memo(function MomentItem({
     unsaved.current = content;
     throttledSave();
   };
+  const collapseEnabledRef = useRef(collapsePref.mode !== "off");
+  collapseEnabledRef.current = collapsePref.mode !== "off";
+  const onSetExpandedRef = useRef(onSetExpanded);
+  onSetExpandedRef.current = onSetExpanded;
+
   const exit = () => {
     saveNow();
+    if (collapseEnabledRef.current) onSetExpandedRef.current(moment.id, true);
     setMode("reading");
   };
   useUnmount(saveNow);
@@ -143,6 +198,49 @@ export const MomentItem = memo(function MomentItem({
   };
 
   const backfill = isBackfill(moment);
+  const eligibleForCollapse = shouldCollapseMoment({
+    pref: collapsePref,
+    words: moment.words,
+    contentHeightPx: metrics.height,
+    lineHeightPx: metrics.lineHeight,
+  });
+  const forceExpanded = forceExpand || Boolean(at) || mode !== "reading";
+  const isCollapsed = eligibleForCollapse && !forceExpanded && !expanded;
+  const showToggle = eligibleForCollapse && !forceExpanded;
+  const previewHeight = computeCollapsePreviewHeight(collapsePref, metrics.lineHeight);
+  const mediaCounts = useMemo(
+    () => (showToggle && isCollapsed ? countMediaBlocks(moment.content) : null),
+    [showToggle, isCollapsed, moment.content]
+  );
+  const collapseMeta = useMemo(() => {
+    if (!showToggle || !isCollapsed) return "";
+    const parts: string[] = [];
+    if (moment.words > 0) {
+      parts.push(
+        t("summary.words", {
+          count: moment.words,
+          amount: moment.words.toLocaleString(locale),
+        })
+      );
+    }
+    if (mediaCounts?.images) {
+      parts.push(
+        t("moment.images", {
+          count: mediaCounts.images,
+          amount: mediaCounts.images.toLocaleString(locale),
+        })
+      );
+    }
+    if (mediaCounts?.files) {
+      parts.push(
+        t("moment.attachments", {
+          count: mediaCounts.files,
+          amount: mediaCounts.files.toLocaleString(locale),
+        })
+      );
+    }
+    return parts.join(" · ");
+  }, [showToggle, isCollapsed, moment.words, mediaCounts, t, locale]);
 
   return (
     <article
@@ -175,7 +273,17 @@ export const MomentItem = memo(function MomentItem({
             · {t("moment.backfill", { date: shortDate(dayKey(moment.createTime), today, locale) })}
           </span>
         )}
-        <div className="ml-auto flex gap-0.5 opacity-0 transition-opacity duration-[160ms] group-hover/moment:opacity-100 focus-within:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+        <div className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity duration-[160ms] group-hover/moment:opacity-100 focus-within:opacity-100 has-[[aria-expanded=true]]:opacity-100">
+          {showToggle && !isCollapsed && (
+            <button
+              type="button"
+              onClick={() => onSetExpanded(moment.id, false, rootRef.current)}
+              className="text-tau-sm text-ink-3 hover:bg-hover hover:text-ink-1 mr-0.5 inline-flex h-[22px] items-center gap-0.5 rounded-[6px] px-1.5 transition-[background,color] duration-[140ms]"
+            >
+              <ChevronUp className="size-[13px]" strokeWidth={1.75} />
+              <span>{t("moment.collapse")}</span>
+            </button>
+          )}
           <TagPicker
             placement="bottom-end"
             selected={moment.tags}
@@ -233,10 +341,28 @@ export const MomentItem = memo(function MomentItem({
       >
         {mode !== "editing" && (
           <div
-            className="cursor-text"
+            style={
+              isCollapsed && previewHeight != null
+                ? {
+                    maxHeight: previewHeight,
+                    WebkitMaskImage:
+                      "linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), rgba(0, 0, 0, 0.08) 100%)",
+                    maskImage:
+                      "linear-gradient(to bottom, #000 0%, #000 calc(100% - 28px), rgba(0, 0, 0, 0.08) 100%)",
+                  }
+                : undefined
+            }
+            className={cn(isCollapsed ? "cursor-pointer overflow-hidden" : "cursor-text")}
             onClick={e => {
-              if (mode !== "reading" || (e.target as HTMLElement).closest("a,img,video,button"))
+              if (mode !== "reading") return;
+              const target = e.target as HTMLElement;
+              if (isCollapsed) {
+                if (target.closest("a,button")) return;
+                if (getSelection()?.toString()) return;
+                onSetExpanded(moment.id, true);
                 return;
+              }
+              if (target.closest("a,img,video,button")) return;
               const selection = getSelection();
               if (selection?.toString()) return;
               caretRef.current = readerCaret(readerRef.current, selection);
@@ -244,7 +370,9 @@ export const MomentItem = memo(function MomentItem({
               setMode("opening");
             }}
           >
-            <MomentReader ref={readerRef} content={moment.content} revision={moment.updateTime} />
+            <div ref={measureRef}>
+              <MomentReader ref={readerRef} content={moment.content} revision={moment.updateTime} />
+            </div>
           </div>
         )}
         {mode !== "reading" && (
@@ -273,8 +401,8 @@ export const MomentItem = memo(function MomentItem({
         )}
       </div>
 
-      {moment.tags.length > 0 && (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+      {(moment.tags.length > 0 || showToggle) && (
+        <div className="mt-2 flex min-h-[22px] flex-wrap items-center gap-1.5">
           {moment.tags.map(name => (
             <button
               key={name}
@@ -286,6 +414,34 @@ export const MomentItem = memo(function MomentItem({
               <Tag color={colorOf(name)}>{name}</Tag>
             </button>
           ))}
+          {showToggle && (
+            <button
+              type="button"
+              aria-expanded={!isCollapsed}
+              onClick={() => onSetExpanded(moment.id, isCollapsed, rootRef.current)}
+              className={cn(
+                "text-tau-sm text-ink-3 group-hover/moment:text-ink-2 hover:bg-hover hover:text-ink-1! ease-tau-out inline-flex h-[22px] items-center gap-0.5 rounded-[6px] px-1.5 transition-[color,background] duration-[150ms]",
+                moment.tags.length > 0 ? "ml-auto" : "-ml-1.5"
+              )}
+            >
+              {isCollapsed ? (
+                <>
+                  {collapseMeta && (
+                    <span className="text-tau-tiny text-ink-3 mr-0.5 tabular-nums opacity-0 transition-opacity duration-[160ms] group-focus-within/moment:opacity-100 group-hover/moment:opacity-100">
+                      {collapseMeta} ·
+                    </span>
+                  )}
+                  <span>{t("moment.expand")}</span>
+                  <ChevronDown className="size-[13px]" strokeWidth={1.75} />
+                </>
+              ) : (
+                <>
+                  <span>{t("moment.collapse")}</span>
+                  <ChevronUp className="size-[13px]" strokeWidth={1.75} />
+                </>
+              )}
+            </button>
+          )}
         </div>
       )}
     </article>

@@ -14,6 +14,11 @@ import {
 } from "@tau/editor/extensions/code-block/types";
 import type { HighlightStyle } from "@tau/editor/extensions/text-formatting/types";
 import { DEFAULT_PAGE_MARGIN, type PageMarginPreset } from "@/utils/pageMargin";
+import {
+  DEFAULT_DIARY_COLLAPSE,
+  normalizeDiaryCollapse,
+  type DiaryCollapseSetting,
+} from "@/utils/diaryCollapse";
 
 import type { TTSProviderSetting, TTSUsageConfig } from "@/types/tts";
 import type { EmbeddingSetting } from "@/types/embedding";
@@ -112,6 +117,11 @@ export const mergeSettingWithDefaults = (setting: Partial<ISetting> | ISetting):
     mergedSetting.ttsProviders = ttsProviders;
   }
   mergedSetting.language = normalizeLanguagePreference(mergedSetting.language);
+  if (mergedSetting.appearance) {
+    mergedSetting.appearance.diaryCollapse = normalizeDiaryCollapse(
+      mergedSetting.appearance.diaryCollapse
+    );
+  }
   normalizeImageGenerationConfig(mergedSetting);
   normalizeTransientSettingState(mergedSetting);
   normalizeTTSUsageConfig(mergedSetting);
@@ -141,6 +151,8 @@ export interface ISetting {
     };
     /** 正文左右留白档位：narrow / medium（默认）/ wide */
     pageMargin?: PageMarginPreset;
+    /** 日记时间流中长条目的默认折叠方式 */
+    diaryCollapse?: Partial<DiaryCollapseSetting>;
   };
   imageBed: {
     active: EImageBed;
@@ -405,6 +417,7 @@ const initialState: IState = {
       codeBlock: { ...DEFAULT_CODE_BLOCK_DISPLAY },
       backdrop: { enabled: true, motion: true },
       pageMargin: DEFAULT_PAGE_MARGIN,
+      diaryCollapse: { ...DEFAULT_DIARY_COLLAPSE },
     },
     imageBed: {
       active: EImageBed.Local,
