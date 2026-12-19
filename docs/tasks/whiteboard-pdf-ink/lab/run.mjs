@@ -13,7 +13,7 @@ import {
 } from "../../../../packages/ink/validation/shared.mjs";
 import {
   defaults,
-  initialSpeed,
+  continuousSpeed,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -145,7 +145,7 @@ if (process.argv.includes("--bench")) {
 }
 
 if (process.argv.includes("--fidelity")) {
-  const profile = { ...defaults, ...initialSpeed, width: 3 };
+  const profile = { ...defaults, ...continuousSpeed, width: 3 };
   for (const input of Object.values(fixtures)) {
     compare(input, profile, 5);
     const split = new Float32Array(input.length);
@@ -178,6 +178,22 @@ if (process.argv.includes("--fidelity")) {
   const { fidelity } = await import("./fidelity.mjs");
   const results = fidelity(filter);
   writeFileSync(join(output, "fidelity.json"), JSON.stringify(results, null, 2) + "\n");
+  const { raw, continuousSpeed: trial } = results;
+  const radius = profile.width / 2;
+  assert.ok(Math.abs(trial.minusSpan - raw.minusSpan) <= radius, "短横未达到抬笔位置");
+  assert.ok(trial.corner <= radius && trial.closure <= profile.width, "急转或闭环丢失");
+  assert.ok(
+    trial.lateralRms < raw.lateralRms / 2 && trial.roughRms < raw.roughRms / 2,
+    "慢线抖动未充分抑制"
+  );
+  assert.ok(
+    trial.terminalNoise < raw.terminalNoise && trial.lastStep < results.snapEnd.lastStep,
+    "抬笔噪声或末段跳变"
+  );
+  assert.ok(
+    trial.hz.every(({ error }) => error <= radius),
+    "采样率变化导致斜线终点偏离"
+  );
 }
 if (process.argv.includes("--holdout")) {
   const { checkUnseen } = await import("./fidelity.mjs");

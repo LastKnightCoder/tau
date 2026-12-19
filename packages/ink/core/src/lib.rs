@@ -9,11 +9,21 @@ pub struct Filter {
     position: [f32; 2],
     velocity: [f32; 2],
     moving: bool,
+    last_speed: [f32; 2],
 }
 
 fn alpha(cutoff_hz: f32, dt: f32) -> f32 {
     let omega = TAU * cutoff_hz * dt;
     omega / (1.0 + omega)
+}
+
+// 同向连续运动可抵消折返前的惯性。一个孤立的异常点不能单独抬高速率下界。
+fn common_speed([x, y]: [f32; 2], [u, v]: [f32; 2]) -> f32 {
+    let dot = x * u + y * v;
+    if dot <= 0.0 {
+        return 0.0;
+    }
+    dot / (x * x + y * y).max(u * u + v * v).sqrt()
 }
 
 impl Filter {
@@ -27,7 +37,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1 | 2)
-            || mode > 3
+            || mode > 4
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -59,17 +69,22 @@ impl Filter {
                     _ => {
                         // 旧笔保持原速度响应。新模式不让首段有效位移从静止状态缓慢起步。
                         let speed_weight = match mode {
-                            3 if !self.moving => 1.0,
-                            3 => alpha(4.0, dt),
+                            3 | 4 if !self.moving => 1.0,
+                            3 | 4 => alpha(4.0, dt),
                             _ => alpha(1.0, dt),
                         };
-                        for axis in 0..2 {
-                            let speed = (input[axis] - previous[axis]) / dt;
-                            self.velocity[axis] += speed_weight * (speed - self.velocity[axis]);
+                        let speed = [(input[0] - previous[0]) / dt, (input[1] - previous[1]) / dt];
+                        for (v, observed) in self.velocity.iter_mut().zip(speed) {
+                            *v += speed_weight * (observed - *v);
                         }
                         self.moving |= input[..2] != previous[..2];
                         let [vx, vy] = self.velocity;
-                        alpha(3.0 + beta * (vx * vx + vy * vy).sqrt(), dt)
+                        let mut rate = (vx * vx + vy * vy).sqrt();
+                        if mode == 4 {
+                            rate = rate.max(common_speed(speed, self.last_speed));
+                            self.last_speed = speed;
+                        }
+                        alpha(3.0 + beta * rate, dt)
                     }
                 };
                 for (position, value) in self.position.iter_mut().zip(input) {

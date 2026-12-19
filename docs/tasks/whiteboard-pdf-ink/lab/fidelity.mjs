@@ -1,5 +1,9 @@
 // 只比较空间保真。端点强制吸附和限距是离线对照，不改变默认算法或旧稿。
-import { defaults, initialSpeed } from "../../../../packages/ink/validation/session.mjs";
+import {
+  defaults,
+  initialSpeed,
+  continuousSpeed,
+} from "../../../../packages/ink/validation/session.mjs";
 import { compareSignals, trace } from "../../../../packages/ink/validation/shared.mjs";
 
 function constrain(samples, smoothed, radius) {
@@ -38,6 +42,7 @@ export function fidelity(filter) {
     raw: rows => filter(rows, { ...settings, mode: 0 }),
     current,
     initialSpeed: rows => filter(rows, { ...settings, ...initialSpeed }),
+    continuousSpeed: rows => filter(rows, { ...settings, ...continuousSpeed }),
     responsive: rows => filter(rows, { ...settings, beta: 0.25 }),
     snapEnd: rows => {
       const out = current(rows);
@@ -130,13 +135,49 @@ export function unseenExamples() {
       end: [-9, 12],
     });
   }
+  examples.push(
+    {
+      name: "return",
+      samples: trace(21, i => [i < 16 ? i * 3 : 45 - (i - 15) * 2, 6], 125),
+      end: [35, 6],
+      vertex: [45, 6],
+    },
+    {
+      name: "subscript-reverse",
+      samples: new Float32Array([
+        7, 15, -1, 0, 7, 11, -1, 8, 7, 7, -1, 16, 7, 3, -1, 25, 7, 1, -1, 32, 4, 3, -1, 38, 1, 5,
+        -1, 49,
+      ]),
+      vertex: [7, 1],
+      end: [1, 5],
+    },
+    {
+      name: "diamond",
+      samples: new Float32Array([
+        0, 0, -1, 0, 2, 2, -1, 6, 6, 6, -1, 17, 9, 9, -1, 23, 12, 12, -1, 33, 16, 8, -1, 46, 20, 4,
+        -1, 57, 24, 0, -1, 65, 17, -7, -1, 85, 12, -12, -1, 100, 5, -5, -1, 122, 0, 0, -1, 140,
+      ]),
+      end: [0, 0],
+      vertex: [12, 12],
+      closed: true,
+    },
+    {
+      name: "pause",
+      samples: new Float32Array([
+        0, 0, -1, 0, 4, 0, -1, 10, 7, 0, -1, 20, 7, 0, -1, 96, 7, 3, -1, 105, 7, 6, -1, 114, 7, 9,
+        -1, 123,
+      ]),
+      end: [7, 9],
+      vertex: [7, 0],
+    }
+  );
   return examples;
 }
 
 export function checkUnseen(filter, compare) {
   const result = [];
-  const profile = { ...defaults, ...initialSpeed, width: 3 };
-  for (const { name, samples, end, vertex } of unseenExamples()) {
+  const profile = { ...defaults, ...continuousSpeed, width: 3 };
+  for (const { name, samples, end, vertex, closed } of unseenExamples()) {
     compare(samples, profile, 1);
     const rows = filter(samples, profile);
     const single = new Float32Array(rows.length);
@@ -150,7 +191,7 @@ export function checkUnseen(filter, compare) {
       error,
       apex,
       stable,
-      pass: stable && Math.max(error, apex) <= profile.width * 0.5,
+      pass: stable && error <= profile.width * (closed ? 1 : 0.5) && apex <= profile.width * 0.5,
     });
   }
   return result;

@@ -1,5 +1,5 @@
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
-import { defaults, initialSpeed } from "../../../../../packages/ink/validation/session.mjs";
+import { defaults, continuousSpeed } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
 // 每一行使用相同的几何控制点。时间只用于计算，整笔提交不作为延迟样本。
@@ -258,7 +258,7 @@ function inspect(editor, groups) {
 
 export async function legibility({ editor, native, refresh, record, flush, request }) {
   const groups = request.candidate
-    ? [...lanes.slice(0, 2), { name: "initialSpeed", y: 400, ...initialSpeed, tick: 8 }]
+    ? [...lanes.slice(0, 2), { name: "continuousSpeed", y: 400, ...continuousSpeed, tick: 8 }]
     : lanes;
   let strokeCount = 0,
     pointCount = 0;
