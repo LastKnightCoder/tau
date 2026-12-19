@@ -337,6 +337,54 @@ it.each(["取消", "切库"])("卡组查询期间%s后不再执行写入", async
   expect(reads.flashcardCreateCards).not.toHaveBeenCalled();
 });
 
+it("更新闪卡按题干顺序解析图片和公式，只替换指定的答案字段", async () => {
+  const manage = FLASHCARD_TOOLS.find(tool => tool.name === "flashcard_manage");
+  if (!manage) throw new Error("manage missing");
+  const existing = {
+    id: 9,
+    deckId: 1,
+    type: "qa",
+    difficulty: "standard",
+    tags: [],
+    data: { answer: "旧答案", explanation: "原解析", srs: { lapses: 2 } },
+  };
+  reads.flashcardGetCard.mockResolvedValue(existing);
+  reads.flashcardUpdateCard.mockImplementation(async (id, patch) => ({
+    ...existing,
+    id,
+    ...patch,
+  }));
+  const url = "https://images.example.org/triangle.png";
+  const result = await manage.execute(
+    {
+      action: "update_card",
+      cardId: 9,
+      cardPatch: {
+        prompt: "已知 $x=3$\n![图](" + url + ")\n求面积",
+        detail: "$$x^2=9$$",
+        answer: "$\\frac{9}{2}$",
+      },
+    },
+    context()
+  );
+  expect(JSON.parse(result.content)).toMatchObject({ success: true });
+  expect(reads.flashcardUpdateCard.mock.calls.at(-1)?.[1]).toMatchObject({
+    prompt: [
+      { children: [{ text: "已知 " }, { type: "inline-math", tex: "x=3" }, { text: "" }] },
+      { type: "image", url, alt: "图" },
+      { children: [{ text: "求面积" }] },
+    ],
+    detail: [{ type: "block-math", tex: "x^2=9" }],
+    data: {
+      answerRich: [
+        { children: [{ text: "" }, { type: "inline-math", tex: "\\frac{9}{2}" }, { text: "" }] },
+      ],
+      explanation: "原解析",
+      srs: { lapses: 2 },
+    },
+  });
+});
+
 it("助手更新纯文本答案与解析后，显示内容不再沿用旧富文本", async () => {
   const manage = FLASHCARD_TOOLS.find(tool => tool.name === "flashcard_manage");
   if (!manage) throw new Error("manage missing");

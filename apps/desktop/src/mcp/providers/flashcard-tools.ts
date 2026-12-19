@@ -150,7 +150,15 @@ const parseReferences = (raw: unknown): FlashcardReferenceInput[] | undefined =>
 };
 
 const buildPromptDescendants = (type: FlashcardType, prompt: string) =>
-  type === "cloze" ? parseTextWithBlanks(prompt) : textToDescendants(prompt);
+  parseFlashcardPrompt(
+    prompt,
+    text =>
+      parseFlashcardMath(text, type === "cloze") ??
+      (type === "cloze" ? parseTextWithBlanks(text) : textToDescendants(text))
+  );
+
+const buildDetailDescendants = (text: string) =>
+  parseFlashcardMath(text) ?? textToDescendants(text);
 
 const buildCardData = (raw: Record<string, unknown>): FlashcardData => {
   const data: FlashcardData = {};
@@ -161,7 +169,7 @@ const buildCardData = (raw: Record<string, unknown>): FlashcardData => {
   if (typeof raw.referenceNotes === "string") data.referenceNotes = raw.referenceNotes;
   const options = parseOptions(raw.options);
   if (options !== undefined) data.options = options;
-  return data;
+  return Object.assign(data, flashcardMathAnswers(data, extractPlainText));
 };
 
 const buildCreateCardInputs = (
@@ -183,16 +191,12 @@ const buildCreateCardInputs = (
         : (() => {
             throw new Error(`无效的难度：${String(raw.difficulty)}`);
           })();
-  const prompt = parseFlashcardPrompt(
-    raw.prompt,
-    text => parseFlashcardMath(text, type === "cloze") ?? buildPromptDescendants(type, text)
-  );
+  const prompt = buildPromptDescendants(type, raw.prompt);
   const detail =
     typeof raw.detail === "string" && raw.detail.trim()
-      ? (parseFlashcardMath(raw.detail) ?? textToDescendants(raw.detail))
+      ? buildDetailDescendants(raw.detail)
       : undefined;
   const data = buildCardData(raw);
-  Object.assign(data, flashcardMathAnswers(data, extractPlainText));
   const tags = parseTags(raw.tags);
   const references = raw.references !== undefined ? parseReferences(raw.references) : undefined;
 
@@ -218,9 +222,8 @@ const buildCreateCardInputs = (
   );
 };
 
-async function prepareGeneratedCard(input: CreateFlashcardInput) {
-  const prepared = await prepareQuestionText({ ...input, detail: input.detail ?? [] });
-  const data = { ...input.data };
+async function prepareRichAnswers(input: FlashcardData) {
+  const data = { ...input };
   for (const field of ["answerRich", "explanationRich"] as const) {
     const content = data[field];
     if (!content) continue;
@@ -230,7 +233,12 @@ async function prepareGeneratedCard(input: CreateFlashcardInput) {
     data[field === "answerRich" ? "answerRichContracts" : "explanationRichContracts"] =
       document.contracts;
   }
-  return { ...prepared, data };
+  return data;
+}
+
+async function prepareGeneratedCard(input: CreateFlashcardInput) {
+  const prepared = await prepareQuestionText({ ...input, detail: input.detail ?? [] });
+  return { ...prepared, data: await prepareRichAnswers(input.data ?? {}) };
 }
 
 const formatCardSummary = (card: Flashcard) => ({
@@ -630,7 +638,7 @@ const createTools = (): ToolDefinition[] => [
           properties: {
             deckId: { type: "integer", minimum: 1 },
             type: { type: "string", enum: [...FLASHCARD_TYPES] },
-            prompt: { type: "string", minLength: 1 },
+            prompt: { type: "string", minLength: 1, description: flashcardPromptImageHelp },
             detail: { type: "string" },
             answer: { type: "string" },
             booleanAnswer: { type: "boolean" },
@@ -642,7 +650,9 @@ const createTools = (): ToolDefinition[] => [
             tags: { type: "array", items: { type: "string", minLength: 1 } },
           } as Record<string, ToolParameterSchema>,
           additionalProperties: false,
-          description: "action=update_card 时要修改的字段补丁。",
+          description:
+            "仅传需要修改的字段。传入 prompt 会替换完整题干，需保留的图片也要写入。" +
+            flashcardMathHelp,
         },
         suspended: {
           type: "boolean",
@@ -908,13 +918,14 @@ const createTools = (): ToolDefinition[] => [
                 ? buildPromptDescendants(nextType, raw.prompt)
                 : existing.prompt;
             const nextDetail =
-              typeof raw.detail === "string" ? textToDescendants(raw.detail) : existing.detail;
-            const mergedData: FlashcardData = { ...existing.data, ...buildCardData(raw) };
-            if (typeof raw.answer === "string") {
+              typeof raw.detail === "string" ? buildDetailDescendants(raw.detail) : existing.detail;
+            const changes = await prepareRichAnswers(buildCardData(raw));
+            const mergedData: FlashcardData = { ...existing.data, ...changes };
+            if (typeof raw.answer === "string" && !changes.answerRich) {
               delete mergedData.answerRich;
               delete mergedData.answerRichContracts;
             }
-            if (typeof raw.explanation === "string") {
+            if (typeof raw.explanation === "string" && !changes.explanationRich) {
               delete mergedData.explanationRich;
               delete mergedData.explanationRichContracts;
             }
@@ -943,10 +954,11 @@ const createTools = (): ToolDefinition[] => [
               type: nextType,
               ...(typeof raw.prompt === "string" ? { prompt: nextPrompt } : {}),
               ...(typeof raw.detail === "string" ? { detail: nextDetail } : {}),
-              data: mergedData,
+              ...(Object.keys(changes).length ? { data: mergedData } : {}),
               tags: nextTags,
               difficulty: nextDifficulty,
             };
+            context?.signal?.throwIfAborted();
             const updated = await commands.updateFlashcard(updatePayload);
             if (!updated) {
               return {

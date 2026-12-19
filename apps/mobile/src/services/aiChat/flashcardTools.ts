@@ -124,6 +124,25 @@ function parseOptions(raw: unknown): FlashcardOption[] | undefined {
   return out;
 }
 
+const buildPromptNodes = (type: FlashcardType, prompt: string) =>
+  parseFlashcardPrompt(
+    prompt,
+    text => parseFlashcardMath(text, type === "cloze") ?? textToPromptNodes(text, type === "cloze")
+  );
+
+const buildDetailNodes = (text: string) => parseFlashcardMath(text) ?? textToPromptNodes(text);
+
+function buildCardData(raw: Record<string, unknown>): FlashcardData {
+  const data: FlashcardData = {};
+  if (typeof raw.answer === "string") data.answer = raw.answer.trim();
+  if (typeof raw.booleanAnswer === "boolean") data.booleanAnswer = raw.booleanAnswer;
+  if (typeof raw.hint === "string") data.hint = raw.hint.trim();
+  if (typeof raw.explanation === "string") data.explanation = raw.explanation.trim();
+  const options = parseOptions(raw.options);
+  if (options) data.options = options;
+  return Object.assign(data, flashcardMathAnswers(data, mobileContentMetrics.extractText));
+}
+
 function formatCardSummary(card: Flashcard) {
   return {
     id: card.id,
@@ -395,10 +414,13 @@ const flashcardManageTool: HostTool = {
       },
       cardPatch: {
         type: "object",
+        description:
+          "仅传需要修改的字段。传入 prompt 会替换完整题干，需保留的图片也要写入。" +
+          flashcardMathHelp,
         properties: {
           deckId: { type: "integer", minimum: 1 },
           type: { type: "string", enum: [...FLASHCARD_TYPES] },
-          prompt: { type: "string", minLength: 1 },
+          prompt: { type: "string", minLength: 1, description: flashcardPromptImageHelp },
           detail: { type: "string" },
           answer: { type: "string" },
           booleanAnswer: { type: "boolean" },
@@ -476,29 +498,21 @@ const flashcardManageTool: HostTool = {
             : "standard";
           const detail =
             typeof obj.detail === "string" && obj.detail.trim()
-              ? (parseFlashcardMath(obj.detail.trim()) ?? textToPromptNodes(obj.detail.trim()))
+              ? buildDetailNodes(obj.detail.trim())
               : undefined;
-          const baseData: FlashcardData = {};
-          if (typeof obj.answer === "string") baseData.answer = obj.answer.trim();
-          if (typeof obj.booleanAnswer === "boolean") baseData.booleanAnswer = obj.booleanAnswer;
-          if (typeof obj.hint === "string") baseData.hint = obj.hint.trim();
-          if (typeof obj.explanation === "string") baseData.explanation = obj.explanation.trim();
-          const options = parseOptions(obj.options);
-          if (options) baseData.options = options;
           const tags = parseTags(obj.tags);
 
           try {
-            const prompt = parseFlashcardPrompt(
-              promptStr,
-              text =>
-                parseFlashcardMath(text, type === "cloze") ??
-                textToPromptNodes(text, type === "cloze")
-            );
-            Object.assign(
-              baseData,
-              flashcardMathAnswers(baseData, mobileContentMetrics.extractText)
-            );
-            const draft = { deckId, type, prompt, detail, data: { ...baseData }, difficulty, tags };
+            const prompt = buildPromptNodes(type, promptStr);
+            const draft = {
+              deckId,
+              type,
+              prompt,
+              detail,
+              data: { ...buildCardData(obj) },
+              difficulty,
+              tags,
+            };
             validateMobileFlashcard(draft);
             const cards = await commands.flashcardCreateCards(
               expandFlashcardDraft<unknown, typeof draft>(draft, {
@@ -567,38 +581,38 @@ const flashcardManageTool: HostTool = {
           ? (raw.type as FlashcardType)
           : existing.type;
         const nextPrompt =
-          typeof raw.prompt === "string" && raw.prompt.trim()
-            ? textToPromptNodes(raw.prompt.trim(), nextType === "cloze")
+          typeof raw.prompt === "string"
+            ? buildPromptNodes(nextType, raw.prompt.trim())
             : existing.prompt;
         const nextDetail =
-          typeof raw.detail === "string" ? textToPromptNodes(raw.detail.trim()) : existing.detail;
-        const nextData: FlashcardData = { ...existing.data };
+          typeof raw.detail === "string" ? buildDetailNodes(raw.detail.trim()) : existing.detail;
+        const changes = buildCardData(raw);
+        const nextData = { ...existing.data, ...changes };
         if (typeof raw.answer === "string") {
-          nextData.answer = raw.answer.trim();
-          delete nextData.answerRich;
+          if (!changes.answerRich) delete nextData.answerRich;
           delete nextData.answerRichContracts;
         }
-        if (typeof raw.booleanAnswer === "boolean") nextData.booleanAnswer = raw.booleanAnswer;
-        if (typeof raw.hint === "string") nextData.hint = raw.hint.trim();
         if (typeof raw.explanation === "string") {
-          nextData.explanation = raw.explanation.trim();
-          delete nextData.explanationRich;
+          if (!changes.explanationRich) delete nextData.explanationRich;
           delete nextData.explanationRichContracts;
         }
-        const opts = parseOptions(raw.options);
-        if (opts) nextData.options = opts;
         const patchFields = {
           deckId: parsePositiveInt(raw.deckId) ?? existing.deckId,
           type: nextType,
-          data: nextData as Record<string, unknown>,
           difficulty: FLASHCARD_DIFFICULTIES.includes(raw.difficulty as FlashcardDifficulty)
             ? (raw.difficulty as FlashcardDifficulty)
             : existing.difficulty,
           tags: raw.tags !== undefined ? parseTags(raw.tags) : existing.tags,
         };
-        validateMobileFlashcard({ ...patchFields, prompt: nextPrompt, detail: nextDetail });
+        validateMobileFlashcard({
+          ...patchFields,
+          prompt: nextPrompt,
+          detail: nextDetail,
+          data: nextData,
+        });
         const updated = await commands.flashcardUpdateCard(cardId, {
           ...patchFields,
+          ...(Object.keys(changes).length ? { data: nextData } : {}),
           ...(typeof raw.prompt === "string" ? { prompt: nextPrompt } : {}),
           ...(typeof raw.detail === "string" ? { detail: nextDetail } : {}),
         });
