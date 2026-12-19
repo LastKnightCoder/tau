@@ -73,6 +73,32 @@ export async function downloadChunkedPath(
 
 export const syncFileSize = (filePath: string) => fileCall<number>("sync:file-size", filePath);
 
+/** 本地分块读取会拒绝文件或其父目录为链接的情况。 */
+export async function readLocalFileBlob(
+  path: string,
+  type: string,
+  context: LibraryFileContext,
+  signal: AbortSignal
+) {
+  const call = bindDatabaseCommands({ invoke }, { ...context, signal }).invoke;
+  return withModule("file", async () => {
+    // 满屏图片同时取源时，避免为每张小图预分配完整同步分块。
+    const length = Math.min(CHUNK_BYTES, 512 * 1024);
+    const parts: Uint8Array<ArrayBuffer>[] = [];
+    for (let offset = 0; ; offset += length) {
+      const bytes = await call<Uint8Array<ArrayBuffer> | null>(
+        "sync:file-read-local",
+        path,
+        offset,
+        length
+      );
+      if (!bytes) return null;
+      parts.push(bytes);
+      if (bytes.byteLength < length) return new Blob(parts, { type });
+    }
+  });
+}
+
 export async function writeBlobToLocalFile(
   target: string,
   blob: Blob,

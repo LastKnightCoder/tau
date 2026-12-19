@@ -1,10 +1,11 @@
 import { IResourceService, type ResourceService } from "@tau/shared/host-services";
-import React, { forwardRef, useEffect, useState } from "react";
+import React, { forwardRef, useEffect, useRef, useState } from "react";
 import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
 import { useMemoizedFn } from "ahooks";
 import { remoteResourceToLocal } from "@/utils";
 import { isRemoteAttachmentUrl } from "@tau/shared/file-attachment";
-import { isOriginalUnavailable } from "@/utils/localMediaPath";
+import { isOriginalUnavailable, readLegacyImagePreview } from "@/utils/localMediaPath";
+import { logThrottled } from "@/utils/throttled-log";
 import useSettingStore from "@/stores/useSettingStore";
 import { useOptionalService } from "@tau/editor";
 import {
@@ -63,6 +64,7 @@ const LocalImage = forwardRef<HTMLImageElement, ILocalImageProps>((props, ref) =
     return () => clearTimeout(timer);
   }, [waiting, url, attempt]);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const recovery = useRef<AbortController | null>(null);
 
   const missing = useMissingSyncedResource(url, {
     resolveLibraryReference: resolveLibraryReference ?? resourceService?.resolveLibraryReference,
@@ -74,9 +76,10 @@ const LocalImage = forwardRef<HTMLImageElement, ILocalImageProps>((props, ref) =
   const { inspect } = missing;
 
   const reportMissing = useMemoizedFn(() => {
+    const current = recovery.current;
     if (missing.canInspect) {
       void inspect().then(found => {
-        if (!found) onLoadError?.();
+        if (!found && !current?.signal.aborted) onLoadError?.();
       });
       return;
     }
@@ -125,6 +128,8 @@ const LocalImage = forwardRef<HTMLImageElement, ILocalImageProps>((props, ref) =
     void prepare();
     return () => {
       active = false;
+      recovery.current?.abort();
+      recovery.current = null;
     };
   }, [
     cacheKey,
@@ -138,13 +143,37 @@ const LocalImage = forwardRef<HTMLImageElement, ILocalImageProps>((props, ref) =
     inspect,
   ]);
 
-  const onError = useMemoizedFn(() => {
+  const onError = useMemoizedFn(async () => {
     // 缓存的地址失效了（本地缓存文件被清等）就作废，下次挂载重新解析
     previewCache.delete(cacheKey);
     // 只有公网图片可以在缓存失效后直接重试原网址。
     if (previewUrl !== url && isRemoteAttachmentUrl(url)) {
       setPreviewUrl(url);
       return;
+    }
+    if (previewUrl?.startsWith("http:") && url.trim().startsWith("~")) {
+      if (recovery.current) return;
+      const controller = new AbortController();
+      recovery.current = controller;
+      const { signal } = controller;
+      try {
+        const blob = await readLegacyImagePreview(url, previewUrl, signal);
+        if (signal.aborted) return;
+        if (blob?.size) {
+          const local = URL.createObjectURL(blob);
+          signal.addEventListener("abort", () => URL.revokeObjectURL(local), { once: true });
+          logThrottled("image:local-read", "warn", "[image] 本机预览失败，已读取旧图片原件");
+          setPreviewUrl(local);
+          return;
+        }
+        if (blob !== undefined)
+          logThrottled("image:unavailable", "warn", "[image] 本机预览失败，旧图片不可读或为空");
+      } catch {
+        if (signal.aborted) return;
+        logThrottled("image:read-error", "warn", "[image] 旧图片读取失败");
+      }
+    } else if (recovery.current && previewUrl?.startsWith("blob:")) {
+      logThrottled("image:decode", "warn", "[image] 旧图片原件解码失败");
     }
     reportMissing();
   });

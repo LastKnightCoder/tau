@@ -4,6 +4,8 @@ import path from "node:path";
 import type { LibraryRegistry } from "./registry";
 import { containsPath } from "./files";
 import { isServableStaticPath } from "../../modules/server-access";
+import { warnThrottled } from "../../utils/throttled-log";
+import { libraryFileDiagnosticCode } from "./error";
 
 /** 挂载身份绑定本次库位置；敏感文件和越界的真实路径在送入静态中间件前拒绝。 */
 export function libraryStaticFiles(registry: LibraryRegistry): RequestHandler {
@@ -21,8 +23,22 @@ export function libraryStaticFiles(registry: LibraryRegistry): RequestHandler {
     const location = registry
       .snapshot()
       .libraries.find(item => !item.detached && item.locationId === match[1]);
-    if (!location) {
+    const unavailable = (reason: string) => {
+      if (match[2].startsWith("/resources/"))
+        warnThrottled(
+          "library-preview:" + reason,
+          "[library-preview] 本库资源预览失败",
+          undefined,
+          {
+            reason,
+            layout: location?.layout,
+            hasHistoricalRoot: Boolean(location?.historicalRoots.length),
+          }
+        );
       response.sendStatus(404);
+    };
+    if (!location) {
+      unavailable("unknown-location");
       return;
     }
     void (async () => {
@@ -30,17 +46,21 @@ export function libraryStaticFiles(registry: LibraryRegistry): RequestHandler {
       try {
         relative = decodeURIComponent(match[2]);
       } catch {
-        response.sendStatus(404);
+        unavailable("invalid-encoding");
         return;
       }
       const filename = path.resolve(location.root, "." + relative);
       if (!containsPath(location.root, filename)) {
-        response.sendStatus(404);
+        unavailable("outside-root");
         return;
       }
       const [root, real] = await Promise.all([fs.realpath(location.root), fs.realpath(filename)]);
-      if (!containsPath(root, real) || !(await fs.stat(real)).isFile()) {
-        response.sendStatus(404);
+      if (!containsPath(root, real)) {
+        unavailable("outside-real-root");
+        return;
+      }
+      if (!(await fs.stat(real)).isFile()) {
+        unavailable("not-file");
         return;
       }
       let serve = mounted.get(location.locationId);
@@ -53,11 +73,17 @@ export function libraryStaticFiles(registry: LibraryRegistry): RequestHandler {
       serve(request, response, error => {
         request.url = original;
         if (error) next(error);
-        else response.sendStatus(404);
+        else unavailable("static-miss");
       });
     })().catch(error => {
-      if (["ENOENT", "ENOTDIR"].includes(String(error?.code))) response.sendStatus(404);
-      else next(error);
+      if (error?.code === "ENOENT" || error?.code === "ENOTDIR") unavailable(error.code);
+      else {
+        warnThrottled("library-preview:io", "[library-preview] 本库文件读取异常", undefined, {
+          reason: libraryFileDiagnosticCode(error),
+          layout: location.layout,
+        });
+        next(error);
+      }
     });
   };
 }

@@ -33,7 +33,10 @@ vi.mock("@/components/DesktopAudio", () => ({
     return components.Audio;
   },
 }));
-vi.mock("@/commands/file", () => ({ getHomeDir: async () => "/home/test" }));
+vi.mock("@/commands/file", () => ({
+  getHomeDir: async () => "/home/test",
+  readBinaryFile: vi.fn(),
+}));
 vi.mock("@/utils", () => ({ remoteResourceToLocal: vi.fn() }));
 vi.mock("@/utils/markdown", () => ({ importFromMarkdown: vi.fn() }));
 vi.mock("@/hooks/useUploadResource", () => ({ uploadResource: vi.fn() }));
@@ -59,9 +62,9 @@ it("媒体组件晚于服务模块初始化时，插槽仍返回完整组件且�
   expect({ ...desktopEditorSlots }).toEqual(components);
 });
 
-it("本机与共享正文都沿用场景上传，共享时仅转换返回的本地路径", async () => {
+it("本机正文沿用场景上传，共享作者和成员都通过当前文档上传媒体", async () => {
   const upload = vi.fn(async () => "https://images.test/compressed.webp");
-  const managedUpload = vi.fn(async () => "tau-collab-asset:shared");
+  const managedUpload = vi.fn(async () => "https://images.test/shared.webp");
   const resolveResource = vi.fn(async () => "/cache/legacy.png");
   const prepareResource = vi.fn(async (reference: string) =>
     reference.startsWith("https:") ? reference : "tau-collab-asset:shared"
@@ -94,37 +97,29 @@ it("本机与共享正文都沿用场景上传，共享时仅转换返回的本�
     await expect(local.upload(file)).resolves.toBe("https://images.test/compressed.webp");
     expect(upload).toHaveBeenCalledWith(file);
     expect(managedUpload).not.toHaveBeenCalled();
-    await expect(local.remoteResourceToLocal!("tau-collab-local:legacy")).resolves.toBe(
+    await expect(local.remoteResourceToLocal?.("tau-collab-local:legacy")).resolves.toBe(
       "/cache/legacy.png"
     );
     expect(resolveResource).toHaveBeenCalledWith("tau-collab-local:legacy");
     const shared = collaborationKit({ ...binding, mode: "shared" }, kit).registry.get(
       IResourceService
     );
-    await expect(shared.upload(file)).resolves.toBe("https://images.test/compressed.webp");
-    expect(prepareResource).toHaveBeenLastCalledWith("https://images.test/compressed.webp");
-    upload.mockResolvedValueOnce("~/.editor/resources/compressed.webp");
+    await expect(shared.upload(file)).resolves.toBe("https://images.test/shared.webp");
+    expect(managedUpload).toHaveBeenCalledWith(file);
+    managedUpload.mockResolvedValueOnce("tau-collab-asset:shared");
     await expect(shared.upload(file)).resolves.toBe("tau-collab-asset:shared");
-    expect(prepareResource).toHaveBeenLastCalledWith("~/.editor/resources/compressed.webp");
-    expect(managedUpload).not.toHaveBeenCalled();
-    expect(upload).toHaveBeenCalledTimes(3);
-    upload.mockRejectedValueOnce(new Error("图床上传失败"));
+    managedUpload.mockRejectedValueOnce(new Error("图床上传失败"));
     await expect(shared.upload(file)).rejects.toThrow("图床上传失败");
-    expect(prepareResource).toHaveBeenCalledTimes(2);
     const member = collaborationKit(
       { ...binding, mode: "shared", role: "editor" },
       kit
     ).registry.get(IResourceService);
-    await expect(member.upload(file)).resolves.toBe("https://images.test/compressed.webp");
-    expect(managedUpload).not.toHaveBeenCalled();
-    expect(upload).toHaveBeenCalledTimes(5);
-    expect(prepareResource).toHaveBeenCalledTimes(3);
+    await expect(member.upload(file)).resolves.toBe("https://images.test/shared.webp");
     const video = new File(["video"], "clip.mp4", { type: "video/mp4" });
     await shared.upload(video);
-    expect(managedUpload).not.toHaveBeenCalled();
-    expect(upload).toHaveBeenCalledTimes(6);
-    expect(upload).toHaveBeenLastCalledWith(video);
-    expect(prepareResource).toHaveBeenLastCalledWith("https://images.test/compressed.webp");
+    expect(managedUpload).toHaveBeenLastCalledWith(video);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(prepareResource).not.toHaveBeenCalled();
     const portable = vi.fn(async () => "tau-collab-local:paired");
     const paired = collaborationKit({ ...binding, prepareResource: portable }, kit).registry.get(
       IResourceService

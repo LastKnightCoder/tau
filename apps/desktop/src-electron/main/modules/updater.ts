@@ -91,6 +91,8 @@ class UpdaterModule implements Module {
     try {
       const previousVersion = await recordLaunchVersion(currentVersion);
       this.versionChange = { previousVersion, currentVersion };
+      if (previousVersion && /^\d+\.\d+\.\d+$/.test(previousVersion))
+        log.info("[updater] 应用版本变化", { previousVersion, currentVersion });
     } catch (error) {
       log.error("updater record launch version failed:", error);
     }

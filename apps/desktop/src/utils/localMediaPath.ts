@@ -7,6 +7,7 @@ import {
 } from "@/commands/file";
 import { resolvePath } from "@/commands/extra";
 import {
+  libraryResourceUrl,
   normalizeLocalResourcePath,
   resolveLibraryResourcePath,
   isLegacyResourceUrl,
@@ -16,6 +17,7 @@ import { readLibraryFileContext, resolveLibraryResource } from "@/commands/libra
 import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
 import type { LibraryFileContext } from "@/commands/contracts/library-storage";
 import { bindDatabaseCommands } from "@/services/command-context";
+import { readLocalFileBlob } from "@/services/chunkedSync";
 
 const fileDirCache = new Map<string, string>();
 
@@ -81,6 +83,19 @@ export const getMediaMimeType = (ext: string): string => {
 };
 
 export type LocalMediaPreviewMethod = "localhost" | "blob";
+
+/** 旧图片只允许从原挂载对应的 resources 直属文件恢复，切库后不按同名文件重找。 */
+export async function readLegacyImagePreview(source: string, preview: string, signal: AbortSignal) {
+  const reference = normalizeLocalResourcePath(source.trim());
+  const match = /^~\/\.editor\/resources\/[^./:][^/:]*(\.[a-zA-Z\d]+)$/.exec(reference);
+  if (!match) return;
+  const type = getMediaMimeType(match[1]);
+  if (!type.startsWith("image/")) return;
+  const context = await readLibraryFileContext();
+  signal.throwIfAborted();
+  if (libraryResourceUrl(reference, context) !== preview) return;
+  return readLocalFileBlob(resolveLibraryResourcePath(reference, context), type, context, signal);
+}
 
 export const toLocalMediaPreviewUrl = async (
   absolutePath: string,
