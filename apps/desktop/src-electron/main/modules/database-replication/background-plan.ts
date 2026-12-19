@@ -257,8 +257,80 @@ export function desktopBackgroundVerification(
         chain: ImageContinuation;
       }
     | undefined;
+  async function readImage(
+    source: ReplicaStore,
+    plan: NonNullable<ReturnType<typeof prepareReplicaImage>>,
+    read: boolean
+  ) {
+    const { header, pages, pageSize, hashes } = plan;
+    let result: string | undefined;
+    // 关库会先取消规划。签发只在原连接仍有效、原水位未变时进行。
+    const active = read ? signal : undefined;
+    await runActivationWorker(
+      {
+        kind: "image",
+        ...plan.identity,
+        file: source.driver.db.name,
+        image: { header, pages, pageSize, hashes },
+        read,
+      },
+      active,
+      undefined,
+      source.diagnostics,
+      undefined,
+      {
+        imageDigest(digest, threadId) {
+          result = digest;
+          source.diagnostics.emit("plan", "prepared", {
+            step: "fact-receipt",
+            threadId,
+            role: "candidate",
+            count: pages,
+            bytes: pages * pageSize,
+          });
+        },
+      }
+    );
+    active?.throwIfAborted();
+    const digest = result;
+    if (!digest) throw new Error("REPLICA_PLAN_INVALID: 缺少映像摘要");
+    return digest;
+  }
   return {
     check,
+    async verifyPages(source, stamp, context, previous) {
+      const db = source.driver.db;
+      if (policies.schema_meta?.scope !== "local" || db.inTransaction) return false;
+      const prior = tracking;
+      if (previous !== undefined) {
+        if (
+          !prior ||
+          prior.source !== source ||
+          prior.stamp !== previous ||
+          prior.context !== context ||
+          !prior.chain.valid()
+        )
+          return false;
+      } else if (prior?.source === source && prior.stamp === stamp && prior.context === context)
+        return true;
+      const plan = prepareReplicaImage(host, db, source.profile.hash, context, "save");
+      const hashes = plan?.hashes;
+      if (!plan || !hashes) return false;
+      await readImage(source, plan, true);
+      check();
+      if (!db.open || db.inTransaction || tracking !== prior || source.driver.stamp() !== stamp)
+        return false;
+      // 只续接会话，不能为未观察的外部事务生成持久提交证明。
+      const chain = db.transaction(() => {
+        if (source.driver.stamp() !== stamp) return;
+        if (previous !== undefined && (!prior?.chain.valid() || !prior.chain.matches(hashes)))
+          return;
+        return plan.track(true);
+      })();
+      if (!chain?.valid() || source.driver.stamp() !== stamp) return false;
+      tracking = { source, stamp, context, chain };
+      return true;
+    },
     rolledBack(source, previous, stamp) {
       if (tracking?.source === source && tracking.stamp === previous) tracking.stamp = stamp;
     },
@@ -279,6 +351,7 @@ export function desktopBackgroundVerification(
       if (!staged) return;
       return {
         pages: staged.pages,
+        durable: staged.durable,
         confirm(stamp) {
           staged.confirm();
           if (staged.renew) renewImage.get(source)?.();
@@ -290,38 +363,7 @@ export function desktopBackgroundVerification(
       const db = source.driver.db;
       const plan = prepareReplicaImage(host, db, scope, context, operation, evidence);
       if (!plan) return;
-      const { header, pages, pageSize, hashes } = plan;
-      let result: string | undefined;
-      // 关库会先取消规划。签发只在原连接仍有效、原水位未变时进行。
-      const active = operation === "read" ? signal : undefined;
-      await runActivationWorker(
-        {
-          kind: "image",
-          ...plan.identity,
-          file: db.name,
-          image: { header, pages, pageSize, hashes },
-          read: operation === "read",
-        },
-        active,
-        undefined,
-        source.diagnostics,
-        undefined,
-        {
-          imageDigest(digest, threadId) {
-            result = digest;
-            source.diagnostics.emit("plan", "prepared", {
-              step: "fact-receipt",
-              threadId,
-              role: "candidate",
-              count: pages,
-              bytes: pages * pageSize,
-            });
-          },
-        }
-      );
-      active?.throwIfAborted();
-      const digest = result;
-      if (!digest) throw new Error("REPLICA_PLAN_INVALID: 缺少映像摘要");
+      const digest = await readImage(source, plan, operation === "read");
       return () => {
         const accepted = plan.finish(digest);
         tracking = undefined;

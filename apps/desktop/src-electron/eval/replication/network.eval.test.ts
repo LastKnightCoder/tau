@@ -400,8 +400,11 @@ it("自动通道如实报告准备等待，继续独立数据并从晚封存位�
   source.write(db => db.exec("UPDATE preparation_ready SET ready=1"));
   await sender.flush();
   await receiver.flush();
-  expect(sender.status.phase).toBe("idle");
+  // 接收端确认水位还会唤醒发送端，等这轮检查完成再核对最终状态。
+  await vi.waitFor(() => expect(sender.status.phase).toBe("idle"));
   expect(target.driver.db.prepare("SELECT body FROM notes").pluck().get()).toBe("prepared");
+  expect(canonicalJson(target.logicalRows())).toBe(canonicalJson(source.logicalRows()));
+  expect(target.outcomes()).toEqual(source.outcomes());
 });
 
 it("本地 HTTP 通道缺少组内一个对象时独立数据先到，补片后一次更新完整数据", async () => {

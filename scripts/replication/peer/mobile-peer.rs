@@ -1,11 +1,30 @@
 #[path = "../../../apps/mobile/src-tauri/src/database/capture.rs"]
 pub(crate) mod capture;
+#[path = "../../../apps/mobile/src-tauri/src/database/operation_counts.rs"]
+mod operation_counts;
 #[path = "../../../apps/mobile/src-tauri/src/database/replica_diagnostics.rs"]
 mod replica_diagnostics;
 // 独立进程只传完整 SQLite 映像，没有 Tauri 宿主的页回执缓存。
+#[path = "../../../apps/mobile/src-tauri/src/database"]
 mod replica_snapshot {
+    const INVALID: &str = "REPLICA_RECEIPT_INVALID";
+    #[path = "replica_commit_wal.rs"]
+    pub(crate) mod wal;
+
     pub(crate) mod receipt {
+        pub(crate) use super::wal;
         use rusqlite::Connection;
+
+        pub(crate) struct Install<'a>(&'a std::convert::Infallible);
+        impl Install<'_> {
+            pub(crate) fn stage(
+                &self,
+                _: &Connection,
+                _: &str,
+            ) -> Result<Option<wal::Evidence>, String> {
+                match *self.0 {}
+            }
+        }
 
         pub(crate) enum FirstCommit {}
         impl FirstCommit {
@@ -20,15 +39,28 @@ mod replica_snapshot {
         pub(crate) mod tail {
             use rusqlite::Connection;
 
-            pub(crate) enum Pending {}
+            #[derive(Clone, Default)]
+            pub(crate) struct Update;
+            impl Update {
+                pub(crate) fn confirm(self, _: &str, _: &str) {}
+            }
+            pub(crate) struct Pending {
+                pub(crate) first_write: Option<String>,
+            }
             pub(crate) fn pin(_: &Connection, _: &str) -> Option<Pending> {
                 None
             }
             impl Pending {
-                pub(crate) fn committed(self, _: &Connection, _: i64, _: &str) -> Option<()> {
-                    match self {}
+                pub(crate) fn stage(
+                    self,
+                    _: &Connection,
+                    _: i64,
+                    _: Update,
+                ) -> Option<super::wal::Evidence> {
+                    None
                 }
             }
+            pub(crate) fn after_commit(_: &Connection, _: &str) {}
         }
     }
 }
@@ -61,7 +93,6 @@ mod common {
 #[path = "../../../apps/mobile/src-tauri/src/database/plugin_events.rs"]
 pub(crate) mod plugin_events;
 mod database {
-    pub(crate) use super::capture;
     pub(crate) use super::plugin_events;
 }
 

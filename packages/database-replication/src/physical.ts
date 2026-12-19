@@ -355,12 +355,23 @@ export class PhysicalRows {
       (primary >= 0 && table.identity === "natural" && !this.knownRow(ref)
         ? this.binding(ref)
         : undefined);
+    return this.resolveColumn(table, ref, column, primary, existing, visiting);
+  }
+  private resolveColumn(
+    table: ReplicationTable,
+    ref: RowReference,
+    column: string,
+    primary: number,
+    existing: IdentityBinding | undefined,
+    visiting: Set<string>,
+    current?: LogicalRow
+  ): SqlValue {
     if (existing && primary >= 0) {
       const value = existing.local[primary];
       if (!value) throw new Error("复制本机主键列缺失");
       return value;
     }
-    const row = this.knownRow(ref);
+    const row = current ?? this.knownRow(ref);
     if (!row) throw new Error("复制引用行缺失");
     if (table.columnScopes[column]) {
       const binding = this.binding(ref);
@@ -409,6 +420,11 @@ export class PhysicalRows {
     if (!field || !value) throw new Error("复制列值缺失");
     const index = field.columns.indexOf(column);
     if (value.kind === "values") {
+      if (!field.codec && !field.codecReferences && !field.jsonReferences) {
+        const scalar = value.values[index];
+        if (!scalar) throw new Error("复制列值数量不匹配");
+        return scalar;
+      }
       const cached = this.decodedFields.get(row)?.get(field.id);
       if (cached) {
         const value = cached[index];
@@ -495,7 +511,24 @@ export class PhysicalRows {
   }
   values(row: LogicalRow): NativeScalar[] {
     const table = replicationTable(this.profile, row.ref.table);
-    return table.columns.map(column => nativeValue(this.column(row.ref, column.name)));
+    const binding = this.knownBinding(row.ref);
+    const current = this.knownRow(row.ref);
+    if (!binding || !current)
+      return table.columns.map(column => nativeValue(this.column(row.ref, column.name)));
+    const visiting = new Set<string>();
+    return table.columns.map(({ name }) =>
+      nativeValue(
+        this.resolveColumn(
+          table,
+          row.ref,
+          name,
+          table.primaryKey.indexOf(name),
+          binding,
+          visiting,
+          current
+        )
+      )
+    );
   }
 }
 

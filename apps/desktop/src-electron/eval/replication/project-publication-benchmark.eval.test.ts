@@ -871,6 +871,85 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
   }
 }, 30000);
 
+it("外部提交只改本机元数据时可续接，控制记录变化和并发业务改写仍须重验", async ({
+  onTestFinished,
+}) => {
+  const { directory, desktopBackgroundPlan, desktopBackgroundVerification } =
+    await upgradeWorkers(onTestFinished);
+  const file = join(directory, "external.db");
+  writeFileSync(file, await projectImage(8));
+  const db = new Database(file);
+  db.pragma("journal_mode=WAL");
+  const other = new Database(file);
+  const { policies } = auditMainReplicationCatalog(readReplicationCatalog(db));
+  const { signal } = new AbortController();
+  const planner = desktopIncrementalPlanner(
+    policies,
+    signal,
+    join(directory, "replica-incremental-worker.js")
+  );
+  let race = false,
+    audits = 0;
+  const store = await open(db, {
+    initialization: "resume",
+    onReconcileNeeded: () => undefined,
+    backgroundPlan: desktopBackgroundPlan(policies, () => undefined, signal),
+    incrementalPlanner: planner,
+    backgroundVerification: desktopBackgroundVerification(
+      { getPath: () => directory },
+      policies,
+      signal
+    ),
+    diagnostics: new ReplicaDiagnostics(configuration, event => {
+      if (event.step === "fact-audit" && event.action === "start") audits++;
+      if (race && event.step === "fact-receipt") {
+        race = false;
+        other.exec("UPDATE project SET title='outside' WHERE id=1");
+      }
+    }),
+  });
+  try {
+    await store.prepareOpening(yieldTask);
+    await store.warmIncrementalPlanner();
+    store.write(db => ProjectTable.recordOpen(db, 1, 2));
+    const frames = store.frames();
+    const initial = audits;
+    other.exec("INSERT INTO schema_meta VALUES('local-hint','v1',0)");
+    await store.prepareWrite();
+    expect(audits).toBe(initial);
+    expectSameFrames(store, frames);
+    // 与前一笔受管浏览写入共用页，不能因为该页已有脏页记录就放过外部改写。
+    const title = db.prepare("SELECT title FROM project WHERE id=1").pluck().get();
+    other.transaction(() => {
+      other.exec("UPDATE schema_meta SET value='local' WHERE key='local-hint'");
+      other.exec("UPDATE project SET title='mixed' WHERE id=1");
+    })();
+    await expect(store.prepareWrite()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+    expect(db.prepare("SELECT title FROM project WHERE id=1").pluck().get()).toBe("mixed");
+    expectSameFrames(store, frames);
+    other.prepare("UPDATE project SET title=? WHERE id=1").run(title);
+    await store.prepareWrite();
+    await store.warmIncrementalPlanner();
+    const beforeControl = audits;
+    other.exec("UPDATE schema_meta SET updated_at=updated_at+1 WHERE key='local_generation'");
+    await store.prepareWrite();
+    expect(audits).toBeGreaterThan(beforeControl);
+    await store.warmIncrementalPlanner();
+    const sequence = store.localSequence();
+    other.exec("UPDATE schema_meta SET value='v2' WHERE key='local-hint'");
+    race = true;
+    await expect(store.prepareWrite()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+    expect(race).toBe(false);
+    expect(store.localSequence()).toBe(sequence);
+    expect(db.prepare("SELECT title FROM project WHERE id=1").pluck().get()).toBe("outside");
+    expectSameFrames(store, frames);
+  } finally {
+    other.close();
+    await planner.drain();
+    store.close();
+  }
+}, 30000);
+
 function summarize(values: number[]) {
   const sorted = values.slice().sort((a, b) => a - b);
   if (!sorted.length) throw new Error("缺少测量样本");
@@ -965,6 +1044,7 @@ it.runIf(process.env.TAU_PROJECT_PUBLICATION_BENCH === "1")(
           maxChecks = 0;
         const measurements = events.length;
         const slowWrites = [];
+        let pageChecks = 0;
         for (let i = 0; i < 12; i++) {
           const firstEvent = events.length;
           const before = performance.now();
@@ -1009,6 +1089,7 @@ it.runIf(process.env.TAU_PROJECT_PUBLICATION_BENCH === "1")(
             other.close();
           }
           const started = performance.now();
+          const prior = events.length;
           let previous = started,
             longest = 0;
           const tick = () => {
@@ -1030,6 +1111,29 @@ it.runIf(process.env.TAU_PROJECT_PUBLICATION_BENCH === "1")(
           }
           wait.push(performance.now() - started);
           stall.push(longest);
+          const recovery = events.slice(prior);
+          if (
+            recovery.some(
+              event =>
+                event.step === "write-verification" &&
+                event.state === "complete" &&
+                event.outcome === "applied"
+            )
+          ) {
+            expect(
+              recovery.some(
+                event =>
+                  event.step === "fact-receipt" &&
+                  event.threadId !== threadId &&
+                  (event.count ?? 0) > 0
+              )
+            ).toBe(true);
+            pageChecks++;
+          } else {
+            expect(
+              recovery.some(event => event.step === "fact-audit" && event.action === "start")
+            ).toBe(true);
+          }
         }
         expectSameFrames(store, original);
         expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
@@ -1074,6 +1178,7 @@ it.runIf(process.env.TAU_PROJECT_PUBLICATION_BENCH === "1")(
           wait: summarize(wait),
           stall: summarize(stall),
           recoveries,
+          pageChecks,
           foreground,
           imagePages: images.reduce((sum, event) => sum + (event.count ?? 0), 0),
           audits: audits.length,
@@ -1107,7 +1212,7 @@ it.runIf(process.env.TAU_PROJECT_PUBLICATION_BENCH === "1")(
       for (const handoff of sample.handoffs)
         expect(handoff).toEqual({ physicalBytes: 0, rows: 0, bindings: 0, outcomes: 0, checks: 0 });
       expect(sample.workers).toBeGreaterThan(0);
-      expect(sample.audits).toBeGreaterThanOrEqual(sample.recoveries + 1);
+      expect(sample.audits + sample.pageChecks).toBeGreaterThanOrEqual(sample.recoveries + 1);
       expect(sample.replays).toBeGreaterThan(0);
       expect(sample.recoveries).toBe(sample.wait.count);
       expect(sample.project.p95).toBeLessThan(browseBudgetMs);

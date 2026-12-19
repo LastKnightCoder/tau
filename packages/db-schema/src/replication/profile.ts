@@ -825,8 +825,15 @@ export function isEmptyReplicationReference(
   );
 }
 
+const tableIndexes = new WeakMap<ReplicationProfile["tables"], Map<string, ReplicationTable>>();
+
 export function replicationTable(profile: ReplicationProfile, name: string): ReplicationTable {
-  const table = profile.tables.find(table => table.name === name);
+  let index = tableIndexes.get(profile.tables);
+  if (!index) {
+    index = new Map(profile.tables.map(table => [table.name, table]));
+    tableIndexes.set(profile.tables, index);
+  }
+  const table = index.get(name);
   if (!table) throw new Error(`未知复制表: ${name}`);
   return table;
 }

@@ -484,19 +484,22 @@ it("无关日记、发布范围与应用历史增长时，固定窗口和单行�
         scopes,
         confirmed,
         unconfirmed,
-        window: measure(() =>
-          expect(
-            window.select(db, [
-              {
-                ...event(size + 1),
-                actor: "late",
-                id: "late#1",
-                sequence: "1",
-                clock: String(size - 1),
-              },
-            ])?.beforeClock
-          ).toBe(BigInt(size - 8))
-        ),
+        window: measure(() => {
+          const selection = window.select(db, [
+            {
+              ...event(size + 1),
+              actor: "late",
+              id: "late#1",
+              sequence: "1",
+              clock: String(size - 1),
+            },
+          ]);
+          // 同钟事务与后继一起重算，更早的已核验前缀不参与。
+          expect(selection?.beforeClock).toBe(BigInt(size - 2));
+          expect(selection?.events.map(item => item.id).sort()).toEqual(
+            ["a#" + (size - 1), "a#" + size, "late#1"].sort()
+          );
+        }),
         actors: measure(() =>
           expect(peers.view().devices.map(d => d.actor)).toEqual(["a", "observer"])
         ),

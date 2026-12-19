@@ -20,6 +20,7 @@ async function responseBytes(response: Response, limit: number): Promise<Uint8Ar
   } finally {
     reader.releaseLock();
   }
+  if (chunks.length === 1 && chunks[0]) return chunks[0];
   const bytes = new Uint8Array(length);
   let offset = 0;
   for (const chunk of chunks) {

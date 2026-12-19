@@ -195,13 +195,12 @@ export function readLogicalRows(input: unknown, profile: ReplicationProfile): Lo
   if (!Array.isArray(input)) throw new Error("复制物化状态无效");
   const rows = input.map(input => {
     const value = readObject(input);
-    const ref = checkedReference(value.ref, profile);
+    const ref = readReference(value.ref);
+    const table = replicationTable(profile, ref.table);
     if (typeof value.deleted !== "boolean") throw new Error("复制删除状态无效");
     const fields = Object.fromEntries(
       Object.entries(readObject(value.fields)).map(([id, input]) => {
-        const definition = replicationTable(profile, ref.table).fields.find(
-          field => field.id === id
-        );
+        const definition = table.fields.find(field => field.id === id);
         if (!definition) throw new Error("复制检查点字段未知");
         const value = readObject(input);
         const sources = value.sources;
@@ -217,12 +216,13 @@ export function readLogicalRows(input: unknown, profile: ReplicationProfile): Lo
         ];
       })
     );
-    if (replicationTable(profile, ref.table).fields.some(field => !Object.hasOwn(fields, field.id)))
+    if (table.fields.some(field => !Object.hasOwn(fields, field.id)))
       throw new Error("复制检查点字段不完整");
-    assertPolymorphicReferences(
-      replicationTable(profile, ref.table),
-      Object.fromEntries(Object.entries(fields).map(([id, field]) => [id, field.value]))
-    );
+    if (table.fields.some(field => field.reference?.variants))
+      assertPolymorphicReferences(
+        table,
+        Object.fromEntries(Object.entries(fields).map(([id, field]) => [id, field.value]))
+      );
     return {
       ref,
       deleted: value.deleted,
@@ -231,7 +231,7 @@ export function readLogicalRows(input: unknown, profile: ReplicationProfile): Lo
       fields,
     };
   });
-  if (new Set(rows.map(row => referenceKey(row.ref))).size !== rows.length)
+  if (rows.length > 1 && new Set(rows.map(row => referenceKey(row.ref))).size !== rows.length)
     throw new Error("复制检查点行重复");
   return rows;
 }

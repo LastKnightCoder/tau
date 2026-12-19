@@ -64,6 +64,37 @@ export function replicaEventSchema(db: Database.Database) {
 export interface ImageContinuation {
   commits: CommitPages;
   valid(): boolean;
+  matches(hashes: Uint8Array): boolean;
+}
+
+// 只接受两棵单页的本机元数据树。溢出页、共享结构变化及复制控制键变化都要重新规划。
+function localMetadata(db: Database.Database) {
+  const roots = db
+    .prepare(`SELECT s.name,s.rootpage,p.pageno,p.pagetype FROM main.sqlite_schema s
+    CROSS JOIN dbstat('main') p ON p.name=s.name
+    WHERE s.tbl_name='schema_meta' AND s.type IN ('table','index')
+    LIMIT 3`)
+    .all() as { name: string; rootpage: bigint; pageno: bigint; pagetype: string }[];
+  roots.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (
+    roots.length !== 2 ||
+    roots.some(row => row.pageno !== row.rootpage || row.pagetype !== "leaf") ||
+    roots[0].name !== "schema_meta" ||
+    roots[1].name !== "sqlite_autoindex_schema_meta_1"
+  )
+    return;
+  const pages = roots.map(row => Number(row.rootpage));
+  if (pages.some(page => !Number.isSafeInteger(page) || page <= 1) || pages[0] === pages[1]) return;
+  const controls = db
+    .prepare(`SELECT hex(key),typeof(value),hex(value),typeof(updated_at),hex(updated_at)
+    FROM main.schema_meta NOT INDEXED
+    WHERE key <> 'replica:commit-pages' AND
+      (key GLOB 'replica*' OR key GLOB 'main_schema_*' OR key GLOB 'operation_daily_*'
+       OR key IN ('local_generation','calendar_records_storage'))
+    ORDER BY key`)
+    .raw()
+    .all();
+  return { pages, context: JSON.stringify([pages, controls]) };
 }
 
 interface ImageReceipt {
@@ -267,20 +298,46 @@ export function prepareReplicaImage(
     pages,
     pageSize,
     hashes,
-    track(): ImageContinuation | undefined {
+    track(memoryOnly = false): ImageContinuation | undefined {
       if (
         !hashes ||
-        !anchor ||
+        (!anchor && !memoryOnly) ||
         !matchesImageFile(db, identity) ||
         !db
           .prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name='schema_meta'")
           .get()
       )
         return;
-      const commits = new CommitPages(db, pageSize, hashes, anchor, commitWriter(folder, file));
+      const commits = new CommitPages(
+        db,
+        pageSize,
+        hashes,
+        anchor ?? "",
+        memoryOnly ? undefined : commitWriter(folder, file)
+      );
+      let metadata: ReturnType<typeof localMetadata>;
+      try {
+        metadata = localMetadata(db);
+      } catch {
+        // 未编入 dbstat 的宿主仍可使用原来的持久回执。
+      }
       return {
         commits,
         valid: () => temporarySchema(db) === schema && new Date().getTimezoneOffset() === zone,
+        matches(actual) {
+          if (
+            !metadata ||
+            !matchesImageFile(db, identity) ||
+            Number(db.pragma("main.page_size", { simple: true })) !== pageSize ||
+            metadata.context !== localMetadata(db)?.context ||
+            !commits.matches(actual, new Set(metadata.pages))
+          )
+            return false;
+          const checks = db.pragma("main.integrity_check('schema_meta')") as {
+            integrity_check: string;
+          }[];
+          return checks.length === 1 && checks[0]?.integrity_check === "ok";
+        },
       };
     },
     finish(digest: string): boolean | "day-changed" {

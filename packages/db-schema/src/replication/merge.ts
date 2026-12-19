@@ -100,21 +100,34 @@ type AppliedUnitObserver = (
   after: ReadonlyMap<string, LogicalRow>
 ) => void;
 
+// 同一轮规划只索引一次出生版本。候选可能被约束或整组回滚，命中后必须回到当前状态判断。
+class BirthIndex {
+  private keys?: Map<string, Set<string>>;
+  add(ref: RowReference, key: string) {
+    if (!this.keys) return;
+    const entity = entityKey(ref);
+    const versions = this.keys.get(entity);
+    if (versions) versions.add(key);
+    else this.keys.set(entity, new Set([key]));
+  }
+  versions(state: ReadonlyMap<string, LogicalRow>, ref: RowReference) {
+    if (!this.keys) {
+      this.keys = new Map();
+      for (const [id, row] of state) this.add(row.ref, id);
+    }
+    return this.keys.get(entityKey(ref)) ?? [];
+  }
+}
+
 function applyEvent(
   profile: ReplicationProfile,
   state: ReadonlyMap<string, LogicalRow>,
   event: ReplicaEvent,
   codecs: ReplicaCodecs,
-  decisions?: MergeDecisions
+  decisions?: MergeDecisions,
+  births = new BirthIndex()
 ): Map<string, LogicalRow> {
   const next = new Map(state);
-  // 同一实体可有多个已删除的出生版本，索引只保存键，存活状态以本次事务为准。
-  let births: Map<string, Set<string>> | undefined;
-  const index = (ref: RowReference, key: string) => {
-    if (!births) return;
-    const entity = entityKey(ref);
-    births.get(entity)?.add(key);
-  };
   const stamp: Stamp = { clock: event.clock, actor: event.actor, sequence: event.sequence };
   for (const mutation of event.mutations) {
     const key = referenceKey(mutation.row);
@@ -145,16 +158,8 @@ function applyEvent(
         throw new MergeConflict("unobserved-delete");
     }
     if (!keyed && mutation.kind !== "update") {
-      if (!births) {
-        births = new Map();
-        for (const candidate of event.mutations) {
-          if (candidate.kind === "create" || candidate.kind === "restore")
-            births.set(entityKey(candidate.row), new Set());
-        }
-        for (const [id, row] of next) index(row.ref, id);
-      }
       let previousBirth = false;
-      for (const id of births.get(entityKey(mutation.row)) ?? []) {
+      for (const id of births.versions(next, mutation.row)) {
         const other = next.get(id);
         if (!other || other.ref.birth === mutation.row.birth) continue;
         if (!other.deleted) throw new MergeConflict("identity-collision");
@@ -252,7 +257,7 @@ function applyEvent(
       }
       if (natural !== row.ref.key) throw new MergeConflict("key-mutated");
     }
-    if (!current) index(row.ref, key);
+    if (!current) births.add(row.ref, key);
     next.set(key, row);
   }
   const affected = new Set(
@@ -265,20 +270,22 @@ function applyEvent(
       .filter(mutation => mutation.kind === "delete")
       .map(mutation => mutation.row.table)
   );
-  const referringTables = new Set(
-    profile.tables
-      .filter(table =>
-        table.fields.some(field =>
-          field.codecReferences?.some(
-            reference => reference.required && removedTables.has(reference.targetTable)
+  if (removedTables.size) {
+    const referringTables = new Set(
+      profile.tables
+        .filter(table =>
+          table.fields.some(field =>
+            field.codecReferences?.some(
+              reference => reference.required && removedTables.has(reference.targetTable)
+            )
           )
         )
-      )
-      .map(table => table.name)
-  );
-  if (referringTables.size)
-    for (const row of next.values())
-      if (referringTables.has(row.ref.table)) affected.add(referenceKey(row.ref));
+        .map(table => table.name)
+    );
+    if (referringTables.size)
+      for (const row of next.values())
+        if (referringTables.has(row.ref.table)) affected.add(referenceKey(row.ref));
+  }
   for (const key of affected) {
     const row = next.get(key);
     if (!row) throw new MergeConflict("missing-codec-reference-owner");
@@ -366,7 +373,8 @@ export function reconcileReplicaEvents(
   publicationGroups: readonly ReplicaPublicationGroup[] = [],
   deferredEvents: ReadonlyMap<string, readonly string[]> = new Map(),
   onAppliedUnit?: AppliedUnitObserver,
-  references?: ReadonlyMap<ReplicaEvent, ReplicaReferenceInput>
+  references?: ReadonlyMap<ReplicaEvent, ReplicaReferenceInput>,
+  hasPublications = publicationGroups.length > 0
 ): MergePlan {
   const decisions: MergeDecisions = { codec: 0, lww: 0, deleteWins: 0, atomic: 0, yjs: 0, chat: 0 };
   if (checkpoint.profile !== profile.hash) throw new Error("复制检查点 schema 不兼容");
@@ -404,7 +412,7 @@ export function reconcileReplicaEvents(
         : (actorClocks.get(event.actor) ?? 0n)
     );
   }
-  if (publicationGroups.length)
+  if (hasPublications || publicationGroups.length)
     return reconcilePublications(
       profile,
       baseline,
@@ -421,6 +429,7 @@ export function reconcileReplicaEvents(
       references
     );
   const ordered = [...events.values()].filter(event => !invalid.has(event.id)).sort(compareStamp);
+  const births = new BirthIndex();
   const outcomes = new Map<string, EventOutcome>();
   for (const [event, reason] of invalid)
     outcomes.set(event, {
@@ -464,7 +473,7 @@ export function reconcileReplicaEvents(
       continue;
     }
     try {
-      const candidate = applyEvent(profile, state, event, codecs, decisions);
+      const candidate = applyEvent(profile, state, event, codecs, decisions, births);
       const issue = validate(sortedRows(candidate));
       if (issue) throw new MergeConflict(issue.code);
       onApplied?.(event, state, candidate);
@@ -603,6 +612,7 @@ function reconcilePublications(
   references?: ReadonlyMap<ReplicaEvent, ReplicaReferenceInput>
 ): MergePlan {
   let pending = publicationUnits(events, groups, knownApplied);
+  const births = new BirthIndex();
   const outcomes = new Map<string, EventOutcome>();
   let state: ReadonlyMap<string, LogicalRow> = baseline;
   const dependencies = new Map<string, readonly string[]>();
@@ -635,7 +645,9 @@ function reconcilePublications(
           ),
       ]),
     ].sort(compareText);
-  let progressed = true;
+  let progressed = true,
+    retrying = false,
+    reordered = false;
   while (pending.length && progressed) {
     progressed = false;
     const deferred: PublicationUnit[] = [];
@@ -674,7 +686,7 @@ function reconcilePublications(
           after: ReadonlyMap<string, LogicalRow>;
         }[] = [];
         for (const event of unit.events) {
-          const after = applyEvent(profile, candidate, event, codecs, decisions);
+          const after = applyEvent(profile, candidate, event, codecs, decisions, births);
           steps.push({ event, before: candidate, after });
           candidate = after;
         }
@@ -691,6 +703,9 @@ function reconcilePublications(
       }
       progressed = true;
     }
+    // 新增单元会排在首轮末尾，可能抢先占用此前在下一轮才通过的唯一键。
+    if (retrying && progressed) reordered = true;
+    retrying = true;
     pending = deferred;
   }
   for (const unit of pending)
@@ -702,6 +717,7 @@ function reconcilePublications(
         dependencies: waitingFor(unit),
       });
   return {
+    reordered,
     decisions,
     rows: sortedRows(state),
     outcomes: [...outcomes.values()].sort((a, b) => compareText(a.event, b.event)),

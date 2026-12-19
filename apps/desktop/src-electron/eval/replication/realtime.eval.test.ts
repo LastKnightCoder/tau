@@ -1394,6 +1394,32 @@ it("设备声明分批入库时切换目标，旧目录未接纳的声明不能�
   expect(new Set(f.target.knownPeerRecords(hashes).map(row => row.digest))).toEqual(accepted);
 });
 
+it("新设备水位写入后回读损坏时保持未确认，重新核对原件后才恢复资格", async () => {
+  const f = await setup();
+  await f.sync.syncNow();
+  const current = () => f.target.peerView().devices.find(device => device.current);
+  expect(current()?.state).toBe("active");
+  const get = f.provider.get.bind(f.provider);
+  const put = f.provider.putImmutable.bind(f.provider);
+  let pending: string | undefined;
+  f.provider.putImmutable = async (name, bytes) => {
+    await put(name, bytes);
+    if (name.includes("/peers/")) pending = name;
+  };
+  f.provider.get = name => (name === pending ? Promise.resolve(new Uint8Array([0])) : get(name));
+  f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('preserved')"));
+  const sequence = f.target.localSequence();
+  await expect(f.sync.syncNow()).rejects.toThrow("REPLICA_PEER_INVALID");
+  expect(current()?.state).toBe("unconfirmed");
+  expect(f.target.peerView().verified).toBe(false);
+  expect(f.visible()).toEqual(["preserved"]);
+  f.provider.get = get;
+  await f.sync.syncNow();
+  expect(current()?.state).toBe("active");
+  expect(current()?.watermark?.applied[f.target.configuration.actor]).toBe(sequence);
+  expect(f.target.localSequence()).toBe(sequence);
+});
+
 it("设备移除等待云端确认时收到本机编辑，确认后自动送达且旧身份不再参与同步", async () => {
   const f = await setup();
   const actor = f.source.configuration.actor;

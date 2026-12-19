@@ -460,6 +460,97 @@ it.runIf(process.env.TAU_REPLAY_PRESSURE === "1")(
   60000
 );
 
+it("旧唯一冲突不挡后续独立输入，落选行的依赖保持等待，迟到删除仍可改判", async () => {
+  const source = await peer(undefined, ":memory:", "writer", {
+    initialize: db => db.exec("INSERT INTO folders(title) VALUES('taken')"),
+  });
+  const target = await peer(source.checkpoint());
+  stores.push(source, target);
+  source.write(db => db.exec("DELETE FROM folders"));
+  source.write(db => db.exec("INSERT INTO folders(title) VALUES('taken')"));
+  source.write(db => db.exec("INSERT INTO opaque(wide) VALUES(17)"));
+  source.write(db =>
+    db.exec("INSERT INTO notes(folder_id,title,body) SELECT id,'child','kept' FROM folders")
+  );
+  const [deletion, creation, independent, child] = source.frames();
+  if (!deletion || !creation || !independent || !child) throw new Error("缺少离线修改");
+  await receive(target, [creation]);
+  await receive(target, [independent]);
+  expect(target.driver.db.prepare("SELECT wide FROM opaque").pluck().get()).toBe(17n);
+  expect(target.replayDiagnostics.events).toBeLessThan(target.outcomes().length);
+  await receive(target, [child]);
+  expect(target.outcomes()).toContainEqual(
+    expect.objectContaining({
+      event: "writer#4",
+      status: "waiting",
+      dependencies: ["writer#2"],
+    })
+  );
+  expect(target.driver.db.prepare("SELECT title FROM notes").all()).toEqual([]);
+  target.assertOriginalReplay();
+  await receive(target, [deletion]);
+  expect(target.outcomes()).toEqual(source.outcomes());
+  expect(canonicalJson(target.logicalRows())).toBe(canonicalJson(source.logicalRows()));
+  expect(target.driver.db.pragma("foreign_key_check")).toEqual([]);
+  target.assertOriginalReplay();
+});
+
+it("发布组使依赖者延至第二轮才安装时，后到的首轮创建仍可占用同一唯一键", async () => {
+  const source = await peer(undefined, ":memory:", "grouped");
+  const checkpoint = source.checkpoint();
+  const target = await peer(checkpoint);
+  const other = await peer(checkpoint, ":memory:", "other");
+  stores.push(source, target, other);
+  source.write(db => db.exec("INSERT INTO folders(title) VALUES('parent')"));
+  source.write(db =>
+    db.exec("INSERT INTO notes(folder_id,title,body) VALUES(1,'same','dependent')")
+  );
+  source.write(db => db.exec("INSERT INTO opaque(wide) VALUES(7)"));
+  source.registerPublication({ id: "parent", events: ["grouped#1", "grouped#3"] });
+  await receive(target, source.frames());
+  const read = target.driver.db.prepare("SELECT body FROM notes WHERE title='same'").pluck();
+  expect(read.get()).toBe("dependent");
+  other.write(db => db.exec("INSERT INTO notes(title,body) VALUES('same','independent')"));
+  const [original] = other.frames();
+  if (!original) throw new Error("缺少并发创建");
+  const event = decodeReplicaEvent(original, other.profile, other.limits);
+  await receive(target, [encodeReplicaEvent({ ...event, clock: "4" })]);
+  expect(read.get()).toBe("independent");
+  expect(target.outcomes()).toContainEqual(
+    expect.objectContaining({ event: "grouped#2", status: "conflict" })
+  );
+  target.assertOriginalReplay();
+});
+
+it("倒序补入等待链时遇到时钟倒退不能提前放行后继，修正前沿后仍与原件一致", async () => {
+  const source = await peer(undefined, ":memory:", "edits", {
+    initialize: db => db.exec("INSERT INTO notes(title,body) VALUES('note','start')"),
+  });
+  const target = await peer(source.checkpoint());
+  stores.push(source, target);
+  for (const body of ["first", "second", "third", "last"])
+    source.write(db => db.prepare("UPDATE notes SET body=?").run(body));
+  const [first, second, third, last] = source.frames();
+  if (!first || !second || !third || !last) throw new Error("缺少倒序修改");
+  const changed = encodeReplicaEvent({
+    ...decodeReplicaEvent(third, source.profile, source.limits),
+    clock: "5",
+  });
+  await receive(target, [first, last]);
+  await receive(target, [changed]);
+  expect(target.outcomes()).toContainEqual(
+    expect.objectContaining({
+      event: "edits#4",
+      status: "conflict",
+      reason: "actor-clock-regressed",
+    })
+  );
+  target.assertOriginalReplay();
+  await receive(target, [second]);
+  expect(target.driver.db.prepare("SELECT body FROM notes").pluck().get()).toBe("third");
+  target.assertOriginalReplay();
+});
+
 it("缺片组仍在已应用前缀之后时，补齐只重算等待尾段且与完整回放一致", async () => {
   const f = await missing();
   const target = await peer(f.checkpoint, ":memory:", "tail");

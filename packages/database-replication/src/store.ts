@@ -410,12 +410,18 @@ export interface ReplicaStoreOptions {
   readonly incrementalPlanner?: ReplicaIncrementalPlanner;
   readonly backgroundVerification?: {
     check(): void;
+    verifyPages?(
+      source: ReplicaStore,
+      stamp: string,
+      context: string,
+      previous?: string
+    ): Promise<boolean>;
     rolledBack?(source: ReplicaStore, previous: string, stamp: string): void;
     stageCommit?(
       source: ReplicaStore,
       previous: string,
       context: string
-    ): { pages: number; confirm(stamp: string): void } | undefined;
+    ): { pages: number; durable?: boolean; confirm(stamp: string): void } | undefined;
     image(
       source: ReplicaStore,
       scope: string,
@@ -490,6 +496,7 @@ interface PreparedData {
   readonly ancestors?: ReadonlySet<string>;
   readonly window?: ReplicaEventWindow;
   readonly windowed: boolean;
+  readonly reordered?: boolean;
   readonly adoption?: LocalAdoption;
 }
 /** 仅在受信任的宿主规划线程与所属连接之间传递，不能用作外部导入格式。 */
@@ -2864,7 +2871,7 @@ export class ReplicaStore {
       if (
         this.#ledger?.stamp === beforeWrite &&
         (verifiedStamp ||
-          (publication?.metadataOnly &&
+          ((publication?.metadataOnly || (event && this.#reconciledStamp === beforeWrite)) &&
             !retainedBindings.length &&
             !this.#publicationReplayRequired &&
             !this.driver.db
@@ -3270,7 +3277,7 @@ export class ReplicaStore {
       !this.isFreshPublication(group.events, local?.freshEvent) &&
       this.driver.db
         .prepare(`SELECT 1 FROM replica_publication_members m CROSS JOIN replica_applications a
-        ON a.event_id=m.event_id WHERE m.publication_id=? AND a.status='applied' LIMIT 1`)
+        ON a.event_id=m.event_id WHERE m.publication_id=? AND a.status IN ('applied','conflict') LIMIT 1`)
         .get(group.id)
     ) {
       this.#publicationReplayRequired = true;
@@ -5199,6 +5206,8 @@ export class ReplicaStore {
       replayRequired: false,
       warm: true,
     });
+    if (!this.#closed && this.driver.db.open && this.planningBase === mirror)
+      await this.verifySessionPages(this.driver.stamp());
     this.diagnostics.emit("plan", "summary", {
       step: "worker-open",
       role: "candidate",
@@ -5346,6 +5355,46 @@ export class ReplicaStore {
     this.#remotePlan = { stamp, done };
     return done;
   }
+  private async verifySessionPages(stamp: string, previous?: string) {
+    const verify = this.#backgroundVerification?.verifyPages;
+    const scope = this.#verificationScope?.();
+    const zone = new Date().getTimezoneOffset();
+    const base = this.planningBase;
+    const current = () =>
+      !this.#closed &&
+      this.driver.db.open &&
+      !this.driver.db.inTransaction &&
+      this.planningBase === base &&
+      this.#verifiedFactsStamp === (previous ?? stamp) &&
+      this.#reconciledStamp === this.#verifiedFactsStamp &&
+      !this.#publicationReplayRequired &&
+      !this.#projections.pending &&
+      this.#projectionScope === scope + ":" + zone &&
+      this.driver.stamp() === stamp &&
+      !this.#temporaryFactShadows.get(...this.profile.tables.map(table => table.name));
+    if (!base || !verify || !scope || !current()) return false;
+    try {
+      if (!(await verify(this, stamp, scope, previous))) return false;
+    } catch {
+      this.assertActive();
+      return false;
+    }
+    this.assertActive();
+    if (
+      !current() ||
+      scope !== this.#verificationScope?.() ||
+      zone !== new Date().getTimezoneOffset()
+    )
+      return false;
+    if (previous !== undefined) {
+      this.#verifiedFactsStamp = stamp;
+      this.#reconciledStamp = stamp;
+      this.#peers?.advanceFacts(previous, stamp);
+      if (this.#peerHorizon?.stamp === previous) this.#peerHorizon.stamp = stamp;
+      if (this.#ledger?.stamp === previous) this.#ledger.stamp = stamp;
+    }
+    return true;
+  }
   private async runRemotePlan(): Promise<void> {
     if (this.#verifiedFactsStamp === this.driver.stamp() && this.planningBase) {
       if (this.#incrementalPlanner) {
@@ -5372,9 +5421,14 @@ export class ReplicaStore {
     const detail = { step: "write-verification", role: this.#diagnosticRole, reason } as const;
     this.diagnostics.emit("plan", "start", detail);
     try {
-      await this.installBackgroundPlan(async () => undefined);
+      const verified =
+        reason === "external-commit" &&
+        previous &&
+        (await this.verifySessionPages(current, previous));
+      if (!verified) await this.installBackgroundPlan(async () => undefined);
       this.diagnostics.emit("plan", "summary", {
         ...detail,
+        ...(verified ? { state: "complete" as const } : {}),
         outcome: "applied",
         durationMs: performance.now() - started,
       });
@@ -5514,11 +5568,13 @@ export class ReplicaStore {
           state.profile_hash !== this.profile.hash ||
           (hasPublications && this.#publicationReplayRequired),
         this.#verifiedFactsStamp === before
-          ? id => {
-              if (!checkScopes || !this.#publicationPolicy) return true;
+          ? (id, recheckDeferred) => {
+              if (!checkScopes && !(recheckDeferred && this.#deferApply)) return true;
               const payload = stored.get(id) as Buffer | undefined;
               if (!payload) return false;
               const event = this.replayEvent(readPacket(this.driver.db, payload));
+              if (recheckDeferred && this.#deferApply?.(this, event).length) return false;
+              if (!checkScopes || !this.#publicationPolicy) return true;
               if (
                 event.actor === this.configuration.actor ||
                 metadataEvent(this.#publicationPolicy, event)
@@ -5684,14 +5740,26 @@ export class ReplicaStore {
       publications,
       deferredEvents,
     } = data;
+    // 完整重放已核对过的末段可供下一批迟到输入使用，不从未验证的旧会话恢复前值。
+    const replayStart =
+      allowWindow &&
+      !window &&
+      !incremental &&
+      !forceFull &&
+      !adoption &&
+      !deferredEvents.size &&
+      !quarantined.length &&
+      state.profile_hash === this.profile.hash
+        ? this.#eventWindow?.replayStart(this.driver.db, decoded.length)
+        : undefined;
     const nextWindow = deferredEvents.size
       ? this.#eventWindow?.empty()
       : this.#eventWindow &&
         (window
-          ? this.#eventWindow.empty(window.beforeClock)
+          ? this.#eventWindow.retainedPrefix(window)
           : incremental
             ? this.#eventWindow.fork()
-            : this.#eventWindow.empty());
+            : this.#eventWindow.empty(replayStart, false));
     this.#replay = {
       ...this.#replay,
       mode: window ? "window" : incremental || prefix ? "append" : "full",
@@ -5835,7 +5903,9 @@ export class ReplicaStore {
         publications,
         deferredEvents,
         progress ||
-          (nextWindow && !deferredEvents.size && (window || incremental || this.#lateEventPolicy))
+          (nextWindow &&
+            !deferredEvents.size &&
+            (window || incremental || this.#lateEventPolicy || replayStart !== undefined))
           ? (events, before) => {
               if (progress) {
                 replayed += events.length;
@@ -5844,6 +5914,17 @@ export class ReplicaStore {
               if (!nextWindow || deferredEvents.size) return;
               if (!window?.sparse && (window || incremental))
                 nextWindow.appendUnit(events, before, this.driver.db);
+              else if (
+                replayStart !== undefined &&
+                events.every(event => BigInt(event.clock) > replayStart)
+              ) {
+                // 延迟解码的 getter 引用规划连接，不能随窗口跨事务保留。
+                nextWindow.appendUnit(
+                  events.map(event => ({ ...event })),
+                  before,
+                  this.driver.db
+                );
+              }
               if (this.#replayByRow)
                 for (const event of events)
                   rememberAccess(nextWindow.tail, data.references?.get(event) ?? event);
@@ -5851,16 +5932,24 @@ export class ReplicaStore {
                 nextWindow.tail.remember(events, before, this.#lateEventPolicy);
             }
           : undefined,
-        data.references
+        data.references,
+        data.hasPublications
       );
       if (progress && replayed < plan.outcomes.length)
         progress({ stage: "applying", completed: plan.outcomes.length, total: decoded.length });
+      if (plan.reordered) nextWindow?.clear();
       if (plan.outcomes.some(outcome => outcome.status !== "applied")) {
-        nextWindow?.clear(
-          plan.outcomes.every(
-            outcome => outcome.status === "applied" || outcome.reason === "publication-dependency"
+        // 单纯缺少网络前序不会改变同批已安装单元的前值。重试时还须核对完整等待集和尾段。
+        if (
+          deferredEvents.size ||
+          plan.outcomes.some(
+            outcome =>
+              outcome.status !== "applied" &&
+              (outcome.status !== "waiting" ||
+                (outcome.reason !== "dependency" && outcome.reason !== "publication-dependency"))
           )
-        );
+        )
+          nextWindow?.clear();
         if (
           window &&
           plan.outcomes.some(
@@ -6019,6 +6108,7 @@ export class ReplicaStore {
         ancestors: noInstall ? undefined : relevant.ancestors,
         window: nextWindow,
         windowed: Boolean(window),
+        reordered: plan.reordered,
         adoption: cacheAdoption,
       });
       this.#verifiedFactsStamp = before;
@@ -6337,7 +6427,7 @@ export class ReplicaStore {
       if (projectionContext) this.#projectionScope = projectionContext;
       this.#projections.complete(verifiedStamp);
       this.#eventWindow = prepared.window;
-      this.#publicationReplayRequired = false;
+      this.#publicationReplayRequired = !!prepared.reordered;
       if (prepared.windowed) this.#replay.windowCommits++;
     }
     if (verifiedStamp) {
@@ -6522,7 +6612,7 @@ export class ReplicaStore {
       staged.confirm(stamp);
       this.diagnostics.emit("plan", "summary", {
         step: "receipt-save",
-        reason: "receipt-checkpoint",
+        reason: staged.durable === false ? "receipt-facts" : "receipt-checkpoint",
         role: "source",
         count: staged.pages,
         durationMs,

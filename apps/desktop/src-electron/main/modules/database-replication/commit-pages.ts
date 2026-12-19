@@ -106,11 +106,38 @@ export class CommitPages {
     private readonly pageSize: number,
     private readonly original: Uint8Array,
     private readonly base: string,
-    private readonly save: (slot: number, bytes: string) => void
+    private readonly save?: (slot: number, bytes: string) => void
   ) {
     this.pages = original.length / digestSize;
     this.identity = statSync(db.name, { bigint: true });
     this.marker = readMarker(db);
+  }
+
+  matches(actual: Uint8Array, localRoots: ReadonlySet<number>) {
+    if (actual.length !== this.pages * digestSize || this.marker !== readMarker(this.db))
+      return false;
+    // 大段未写入的摘要一次比较，主连接的循环只遍历有界的脏页。
+    const before = Buffer.from(
+      this.original.buffer,
+      this.original.byteOffset,
+      this.original.byteLength
+    );
+    const after = Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength);
+    let start = 0;
+    const changed = new Set([...this.updated.keys(), ...localRoots]);
+    for (const page of [...changed].sort((a, b) => a - b)) {
+      const offset = (page - 1) * digestSize;
+      if (
+        offset < start ||
+        offset >= after.length ||
+        !after.subarray(start, offset).equals(before.subarray(start, offset))
+      )
+        return false;
+      if (!localRoots.has(page) && leaf(actual, page).toString("hex") !== this.updated.get(page))
+        return false;
+      start = offset + digestSize;
+    }
+    return after.subarray(start).equals(before.subarray(start));
   }
 
   stage(read: (target: Buffer, pageSize: number) => number) {
@@ -120,24 +147,26 @@ export class CommitPages {
     if (this.identity.dev !== current.dev || this.identity.ino !== current.ino) return;
     if (
       readMarker(db) !== this.marker ||
-      db
-        .prepare(`SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='schema_meta' COLLATE NOCASE
+      (this.save &&
+        db
+          .prepare(`SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='schema_meta' COLLATE NOCASE
         UNION ALL SELECT 1 FROM temp.sqlite_schema WHERE type='trigger' AND tbl_name='schema_meta' COLLATE NOCASE`)
-        .get()
+          .get())
     )
       return;
 
     // 始终覆盖非活动槽。SQLite 回滚时，旧标记仍指向完整的上一份证明。
     const slot = this.marker?.startsWith("0/") ? 1 : 0;
-    const marker = slot + "/" + randomUUID();
+    const marker = this.save ? slot + "/" + randomUUID() : this.marker;
     const unsupported = Symbol();
     try {
-      return db.transaction(() => {
-        db.prepare(`INSERT INTO main.schema_meta(key,value,updated_at) VALUES(?,?,0)
+      const capture = () => {
+        if (this.save)
+          db.prepare(`INSERT INTO main.schema_meta(key,value,updated_at) VALUES(?,?,0)
           ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`).run(
-          markerKey,
-          marker
-        );
+            markerKey,
+            marker
+          );
         const pages = Number(db.pragma("main.page_count", { simple: true }));
         if (pages < this.pages || pages - this.pages > maxPages) throw unsupported;
         const stride = this.pageSize + 4;
@@ -155,39 +184,44 @@ export class CommitPages {
         for (let page = this.pages + 1; page <= pages; page++)
           if (!updated.has(page)) throw unsupported;
         if (updated.size > maxChanged) throw unsupported;
-        const from = this.original.length / digestSize;
-        const proof: Changes = {
-          marker,
-          base: this.base,
-          commits: this.commits + 1,
-          from,
-          to: pages,
-          changes: [...updated]
-            .sort(([a], [b]) => a - b)
-            .map(([number, after]) => [
-              number,
-              number > from ? null : leaf(this.original, number).toString("hex"),
-              after,
-            ]),
-        };
-        const body = JSON.stringify(proof);
-        const encoded = JSON.stringify({ body, checksum: hash("sha256", body) });
-        if (encoded.length > maxReceipt) throw unsupported;
-        this.save(slot, encoded);
+        const commits = this.commits + 1;
+        if (this.save) {
+          const from = this.original.length / digestSize;
+          const proof: Changes = {
+            marker,
+            base: this.base,
+            commits,
+            from,
+            to: pages,
+            changes: [...updated]
+              .sort(([a], [b]) => a - b)
+              .map(([number, after]) => [
+                number,
+                number > from ? null : leaf(this.original, number).toString("hex"),
+                after,
+              ]),
+          };
+          const body = JSON.stringify(proof);
+          const encoded = JSON.stringify({ body, checksum: hash("sha256", body) });
+          if (encoded.length > maxReceipt) throw unsupported;
+          this.save(slot, encoded);
+        }
         return {
           pages: count,
-          renew: proof.commits >= maxCommits * 0.75 || updated.size >= maxChanged * 0.75,
+          durable: !!this.save,
+          renew: commits >= maxCommits * 0.75 || updated.size >= maxChanged * 0.75,
           confirm: () => {
             this.marker = marker;
             this.updated = updated;
-            this.commits = proof.commits;
+            this.commits = commits;
             this.pages = pages;
           },
         };
-      })();
+      };
+      return this.save ? db.transaction(capture)() : capture();
     } catch (error) {
       // 超预算只撤销标记。已开始签发的证明若落盘失败，外层事务也必须回滚。
-      if (error !== unsupported) throw error;
+      if (this.save && error !== unsupported) throw error;
     }
   }
 }

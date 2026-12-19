@@ -16,7 +16,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../.."),
   cargo = join(output, "mobile");
 mkdirSync(cargo, { recursive: true });
 const product = readFileSync(join(root, "apps/mobile/src-tauri/Cargo.toml"), "utf8");
-const dependencies = ["rusqlite", "base64", "uuid", "regex", "sha2", "flate2"]
+const dependencies = ["rusqlite", "base64", "uuid", "regex", "sha2", "flate2", "chrono", "ring"]
   .map(name => {
     const line = product.match(new RegExp(`^${name} = .+$`, "m"))?.[0];
     if (!line) throw new Error(`Missing product dependency: ${name}`);

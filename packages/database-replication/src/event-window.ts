@@ -112,12 +112,30 @@ export class ReplicaEventWindow {
   fork(): ReplicaEventWindow {
     return ReplicaEventWindow.restore(this.snapshot());
   }
-  empty(beforeClock?: bigint): ReplicaEventWindow {
+  empty(beforeClock?: bigint, keepAccess = true): ReplicaEventWindow {
     const next = new ReplicaEventWindow(this);
     if (beforeClock !== undefined) {
-      next.tail.access = new Map(this.tail.access);
+      if (keepAccess) next.tail.access = new Map(this.tail.access);
       next.#beforeClock = beforeClock;
       next.#initialized = true;
+    }
+    return next;
+  }
+  replayStart(db: Database.Database, count: number): bigint | undefined {
+    if (count <= this.maxTransactions) return 0n;
+    return db
+      .prepare("SELECT lamport FROM replica_events ORDER BY lamport DESC LIMIT 1 OFFSET ?")
+      .safeIntegers(true)
+      .pluck()
+      .get(this.maxTransactions) as bigint | undefined;
+  }
+  retainedPrefix(selection: EventWindowSelection): ReplicaEventWindow {
+    if (selection.sparse) return this.empty(selection.beforeClock);
+    const next = this.empty(this.#beforeClock);
+    for (const entry of this.#entries) {
+      if (BigInt(entry.event.clock) > selection.beforeClock) break;
+      next.#entries.push(entry);
+      next.#bytes += entry.bytes;
     }
     return next;
   }
@@ -191,8 +209,9 @@ export class ReplicaEventWindow {
     database: Database.Database,
     pending: readonly ReplicaEvent[]
   ): EventWindowSelection | undefined {
+    const head = pending[0];
     if (
-      !pending.length ||
+      !head ||
       !this.#entries.length ||
       pending.some(event => BigInt(event.clock) <= this.#beforeClock)
     )
@@ -204,6 +223,21 @@ export class ReplicaEventWindow {
       )
       .all(this.#beforeClock, retained.size + 1) as { id: string }[];
     if (tail.length !== retained.size || tail.some(value => !retained.has(value.id))) return;
+    // 只撤回可能被插入的后缀。发布组的早期成员和同钟事务都不能跨切点。
+    let first = this.#entries.length;
+    let cut = pending.reduce((clock, event) => {
+      const value = BigInt(event.clock);
+      return value < clock ? value : clock;
+    }, BigInt(head.clock));
+    let beforeClock = this.#beforeClock;
+    for (const entry of [...this.#entries].reverse()) {
+      if (BigInt(entry.event.clock) < cut) {
+        beforeClock = BigInt(entry.event.clock);
+        break;
+      }
+      if (entry.firstClock < cut) cut = entry.firstClock;
+      first--;
+    }
     const previous = database
       .prepare(
         "SELECT e.sequence FROM replica_events e WHERE e.actor=? AND e.lamport<=? AND EXISTS(SELECT 1 FROM replica_applications a WHERE a.event_id=e.id AND a.status='applied') ORDER BY e.sequence DESC LIMIT 1"
@@ -212,10 +246,10 @@ export class ReplicaEventWindow {
     for (const event of pending)
       if (
         BigInt(event.sequence) <=
-        BigInt((previous.get(event.actor, this.#beforeClock) as bigint | number | undefined) ?? 0n)
+        BigInt((previous.get(event.actor, beforeClock) as bigint | number | undefined) ?? 0n)
       )
         return;
-    return selectEntries(this.#entries, pending, this.#beforeClock, false);
+    return selectEntries(this.#entries.slice(first), pending, beforeClock, false);
   }
 }
 

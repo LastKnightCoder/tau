@@ -2,7 +2,8 @@ import { bytesHash } from "./objects";
 import { affectedEvents } from "./affected-events";
 import { replicaWork } from "./diagnostics";
 import { boundedSize } from "./event-window";
-import { readPacket } from "./packet-storage";
+import { packetLengthSql, readPacket } from "./packet-storage";
+import settledEvent from "@tau/db-schema/src/replication/replica-event-settled.sql?raw";
 import { Buffer } from "./bytes";
 import { createHash } from "./crypto";
 import type Database from "better-sqlite3";
@@ -163,21 +164,121 @@ export interface InputLedger {
   waiting?: { dependencies: WaitingDependencies; publicationsOnly: boolean };
 }
 
+// 已生效的前缀不能因新原件改变排序。旧歧义只保留隔离结果，不能当作已应用依赖。
+function stableConflicts(
+  db: Database.Database,
+  pending: readonly StoredEvent[],
+  retain: (id: string, recheckDeferred?: boolean) => boolean
+) {
+  if (
+    pending.some(row => row.equivocated) ||
+    db.prepare("SELECT 1 FROM replica_publication_disputes LIMIT 1").get()
+  )
+    return false;
+  const conflicts = db
+    .prepare(`SELECT a.event_id AS id, ${packetLengthSql("e.payload")} AS bytes,
+      CASE WHEN e.equivocated=1 THEN json_extract(a.detail,'$.reason')='equivocation'
+        ELSE (${settledEvent}) END AS settled
+      FROM replica_applications a CROSS JOIN replica_events e ON e.id=a.event_id
+      WHERE a.status='conflict' LIMIT 129`)
+    .all() as { id: string; settled: bigint; bytes: bigint }[];
+  return (
+    conflicts.length > 0 &&
+    conflicts.length <= 128 &&
+    conflicts.reduce((bytes, row) => bytes + Number(row.bytes), 0) <= 8 * 1024 * 1024 &&
+    conflicts.every(row => row.settled === 1n && retain(row.id, true))
+  );
+}
+
+// 未物化的后继必须完整纳入重算，除非能证明新到前序本身仍被阻塞。
+function waitingSuffix(
+  db: Database.Database,
+  pending: readonly ReplicaEvent[],
+  decode: (bytes: Uint8Array) => ReplicaEvent,
+  retain: (id: string, recheckDeferred?: boolean) => boolean,
+  selected?: ReadonlyMap<string, ReplicaEvent>
+) {
+  if (
+    pending.length > 128 ||
+    db.prepare("SELECT 1 FROM replica_applications WHERE status='conflict' LIMIT 1").get() ||
+    db.prepare("SELECT 1 FROM replica_publication_disputes LIMIT 1").get()
+  )
+    return;
+  const waiting = db
+    .prepare(`SELECT a.event_id AS id, a.detail, e.actor, e.sequence, e.lamport,
+    ${packetLengthSql("e.payload")} AS bytes
+    FROM replica_applications a CROSS JOIN replica_events e ON e.id=a.event_id
+    WHERE a.status='waiting' LIMIT 129`)
+    .all() as {
+    id: string;
+    detail: string;
+    bytes: bigint;
+    actor: string;
+    sequence: bigint;
+    lamport: bigint;
+  }[];
+  if (!waiting.length || waiting.length + pending.length > 128) return;
+  let budget = 8 * 1024 * 1024;
+  for (const row of waiting) {
+    const receipt: EventOutcome = JSON.parse(row.detail);
+    budget -= Number(row.bytes);
+    if (
+      budget < 0 ||
+      row.bytes <= 0n ||
+      receipt.event !== row.id ||
+      (receipt.reason !== "dependency" && receipt.reason !== "publication-dependency") ||
+      !receipt.dependencies?.length ||
+      receipt.dependencies.some(id => !id.includes("#") || id.startsWith("local-preparation:")) ||
+      !retain(row.id)
+    )
+      return;
+  }
+  // 新到的一段本身也缺前序时，旧后继的依赖仍未满足。跨组或反向依赖不能沿用该结论。
+  if (!db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get()) {
+    const exists = db.prepare("SELECT 1 FROM replica_events WHERE id=?");
+    const arriving = new Set(pending.map(event => event.id));
+    if (
+      pending.every(
+        event =>
+          waiting.every(
+            row =>
+              row.lamport > BigInt(event.clock) &&
+              (row.actor !== event.actor || row.sequence > BigInt(event.sequence))
+          ) && event.dependencies.some(id => arriving.has(id) || !exists.get(id))
+      ) &&
+      waiting.every(row => retain(row.id, true))
+    )
+      return { retry: [], blocked: new Set(waiting.map(row => row.id)) };
+  }
+  const payload = db.prepare("SELECT payload FROM replica_events WHERE id=?").pluck();
+  return {
+    retry: waiting.map(
+      row => selected?.get(row.id) ?? decode(readPacket(db, payload.get(row.id) as Buffer))
+    ),
+  };
+}
+
 function waitingRemainsBlocked(
   db: Database.Database,
   pending: readonly ReplicaEvent[],
   retainWaiting: ((event: string) => boolean) | undefined,
-  ledger?: InputLedger
+  ledger?: InputLedger,
+  conflictsVerified = false
 ): boolean {
   if (
     !retainWaiting ||
-    db.prepare("SELECT 1 FROM replica_applications WHERE status='conflict' LIMIT 1").get() ||
+    (!conflictsVerified &&
+      db.prepare("SELECT 1 FROM replica_applications WHERE status='conflict' LIMIT 1").get()) ||
     db.prepare("SELECT 1 FROM replica_publication_disputes LIMIT 1").get()
   )
     return false;
   const selected = new Set(pending.map(event => event.id));
   if (ledger?.waiting) {
-    if (!pending.length && !ledger.waiting.publicationsOnly) return false;
+    if (
+      !ledger.waiting.publicationsOnly &&
+      (!pending.length || db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get())
+    )
+      return false;
     for (const id of selected) if (ledger.waiting.dependencies.has(id)) return false;
   } else {
     const waiting = db.prepare("SELECT detail FROM replica_applications WHERE status='waiting'");
@@ -190,7 +291,10 @@ function waitingRemainsBlocked(
     for (const row of waiting.iterate() as Iterable<{ detail: string }>) {
       found = true;
       const outcome = JSON.parse(row.detail) as EventOutcome;
-      if (outcome.reason !== "publication-dependency") publicationsOnly = false;
+      if (publicationsOnly && outcome.reason !== "publication-dependency") {
+        if (db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get()) return false;
+        publicationsOnly = false;
+      }
       if (!pending.length && !publicationsOnly) return false;
       if (!retainWaiting(outcome.event)) return false;
       const required = outcome.dependencies;
@@ -217,14 +321,14 @@ function waitingRemainsBlocked(
     .get(ids, ids);
 }
 
-/** 追加必须证明旧结果不变；新输入触及等待依据、迟到或冲突时仍完整重算。 */
+/** 追加必须证明旧裁决不变，无法确定重算边界时读取全部原件。 */
 export function readReplicaInputs(
   db: Database.Database,
   profile: ReplicationProfile,
   limits: ReplicaDecodeLimits,
   selectWindow?: (pending: readonly ReplicaEvent[]) => EventWindowSelection | undefined,
   forceFull = false,
-  retainWaiting?: (event: string) => boolean,
+  retainWaiting?: (event: string, recheckDeferred?: boolean) => boolean,
   decode: (bytes: Uint8Array) => ReplicaEvent = bytes => decodeReplicaEvent(bytes, profile, limits),
   beforeFull?: (reason: string) => void,
   late?: TailReader & { tail: PublicationTail },
@@ -280,11 +384,20 @@ export function readReplicaInputs(
     !db
       .prepare("SELECT 1 FROM replica_applications WHERE status IN('waiting','conflict') LIMIT 1")
       .get();
-  let incremental = complete && uncontested;
+  const canRetain = complete && ledger && stableScopes && retainWaiting;
+  const fixedConflicts =
+    !settled &&
+    canRetain &&
+    (!uncontested || decoded.length > 0) &&
+    stableConflicts(db, pending, canRetain) &&
+    (!db.prepare("SELECT 1 FROM replica_applications WHERE status='waiting' LIMIT 1").get() ||
+      waitingRemainsBlocked(db, decoded, id => canRetain(id, true), ledger, true));
+  let incremental = complete && (uncontested || !!fixedConflicts);
   // 缺片等待尚未产生物化结果。补齐时若整段仍晚于已应用前缀，可连同等待者按原组重算。
   const retryTail =
     incremental &&
     !settled &&
+    !fixedConflicts &&
     decoded.length > 0 &&
     retainWaiting &&
     !db.prepare("SELECT 1 FROM replica_applications WHERE status='conflict' LIMIT 1").get() &&
@@ -337,8 +450,8 @@ export function readReplicaInputs(
       if (all || touched.has(id)) decoded.push(decode(readPacket(db, payload.get(id) as Buffer)));
   }
   let highClock = 0n;
-  if (incremental && decoded.length) {
-    const prefix = retryTail ? " AND a.status='applied'" : "";
+  function followsPrefix(appliedOnly: boolean) {
+    const prefix = appliedOnly ? " AND a.status='applied'" : "";
     const clock =
       (db
         .prepare(
@@ -357,9 +470,11 @@ export function readReplicaInputs(
       if (!high.has(event.actor))
         high.set(event.actor, (sequence.get(event.actor) as bigint | undefined) ?? 0n);
       if (BigInt(event.clock) <= clock || BigInt(event.sequence) <= (high.get(event.actor) ?? 0n))
-        incremental = false;
+        return false;
     }
+    return true;
   }
+  if (incremental && decoded.length) incremental = followsPrefix(!!retryTail);
   // 已裁决的冲突不产生新输入。仍有等待、改组或范围无法证明时，旧裁决不能直接复用。
   const unchangedConflicts =
     !settled &&
@@ -371,16 +486,49 @@ export function readReplicaInputs(
       .prepare(`SELECT 1 WHERE EXISTS(SELECT 1 FROM replica_applications WHERE status='waiting')
       OR EXISTS(SELECT 1 FROM replica_publication_disputes)`)
       .get();
-  if (incremental && !settled && !retryTail && !unchangedConflicts)
+  if (incremental && !settled && !retryTail && !unchangedConflicts && !fixedConflicts)
     incremental = waitingRemainsBlocked(
       db,
       decoded,
       retainWaiting,
       stableScopes ? ledger : undefined
     );
-  let window = !incremental && settled ? selectWindow?.(decoded) : undefined;
+  let suffix: ReturnType<typeof waitingSuffix>;
+  let window: EventWindowSelection | undefined;
+  if (
+    !incremental &&
+    !settled &&
+    !fixedConflicts &&
+    uncontested &&
+    canRetain &&
+    decoded.length &&
+    decoded.length <= 128
+  ) {
+    // 已应用的独立事务可能夹在等待链中。只有能同时覆盖全部等待者和已应用后缀才允许撤回。
+    const incoming = retryTail ? decoded.slice(0, pending.length) : decoded;
+    suffix = waitingSuffix(
+      db,
+      incoming,
+      decode,
+      canRetain,
+      retryTail ? new Map(decoded.map(event => [event.id, event])) : undefined
+    );
+    if (suffix && !retryTail) {
+      decoded = [...incoming, ...suffix.retry];
+      incremental = followsPrefix(true);
+    }
+    if (suffix && !incremental && !suffix.blocked) {
+      const retry = retryTail ? [...incoming, ...suffix.retry] : decoded;
+      window = selectWindow?.(retry);
+    }
+  }
+  if (!incremental && settled) window = selectWindow?.(decoded);
   const selection =
-    !incremental && !window && late && retainWaiting && (settled || retryTail)
+    !incremental &&
+    !window &&
+    late &&
+    retainWaiting &&
+    (settled || retryTail || suffix?.retry.length)
       ? latePublication(db, decoded, highClock, late, settled && !!ledger)
       : undefined;
   if (selection === "waiting") incremental = true;
@@ -430,6 +578,8 @@ export function readReplicaInputs(
        CROSS JOIN replica_events e ON e.id=a.event_id WHERE a.status='applied'`
     );
     const ids = [...dependencies.keys()].filter(id => !selected.has(id));
+    if (suffix?.blocked && ids.some(id => suffix.blocked?.has(id)))
+      return allEvents("dependency-clock");
     for (let offset = 0; offset < ids.length; offset += 256) {
       const rows = status.all(JSON.stringify(ids.slice(offset, offset + 256))) as {
         id: string;
@@ -452,7 +602,7 @@ export function readReplicaInputs(
     references: undefined,
     quarantined,
     incremental,
-    appendOnly: incremental && !retryTail,
+    appendOnly: incremental && !retryTail && !suffix,
     knownApplied,
     window,
   };

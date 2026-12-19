@@ -113,9 +113,9 @@ export class ReplicaPeerChannel {
       hash = bytesHash(bytes);
     let saved = fresh
       ? undefined
-      : listed && this.provider.getListed
-        ? await this.provider.getListed(name)
-        : await this.provider.get(name);
+      : await (listed && this.provider.getListed
+          ? this.provider.getListed(name)
+          : this.provider.get(name));
     if (!saved) {
       await this.provider.putImmutable(name, bytes);
       saved = await (this.provider.getListed?.(name) ?? this.provider.get(name));
@@ -459,18 +459,44 @@ export class ReplicaPeerChannel {
     await this.endpoint.preparePeerHorizon?.("records");
     const records = await this.endpoint.peerRecords();
     const confirmed = new Set<string>();
-    if (changes) {
+    if (changes || records.length <= peerIntakeLimit) {
       for (const receipt of await this.endpoint.knownPeerRecords(records.map(bytesHash)))
         if (receipt.status === "known" && receipt.published === 1n) confirmed.add(receipt.digest);
     }
-    for (const record of records) {
+    // 只并行读取不可变声明。补传、回读确认和本机水位提交仍按原顺序执行。
+    const target = this.provider.targetIdentity;
+    for (let offset = 0; offset < records.length; offset += peerIntakeLimit) {
       check?.();
-      const digest = bytesHash(record);
-      if (!confirmed.has(digest)) await this.publish(record, false, listed.has(this.name(record)));
-      const value = decodeReplicaPeerRecord(record);
-      if (value.kind === "watermark" && value.actor === this.endpoint.configuration.actor)
-        this.currentDigest = digest;
-      retired ||= value.kind === "retirement" && value.actor === this.endpoint.configuration.actor;
+      const batch = records.slice(offset, offset + peerIntakeLimit);
+      const reads = await Promise.allSettled(
+        batch.map(async record => {
+          const digest = bytesHash(record);
+          if (changes && confirmed.has(digest)) return { digest, missing: false };
+          const name = this.name(record);
+          const saved = await (listed.has(name) && this.provider.getListed
+            ? this.provider.getListed(name)
+            : this.provider.get(name));
+          if (saved && bytesHash(saved) !== digest)
+            throw new Error("REPLICA_PEER_INVALID: 设备声明尚未确认");
+          return { digest, missing: !saved };
+        })
+      );
+      for (const [index, record] of batch.entries()) {
+        check?.();
+        if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
+          throw new ReplicaProviderSessionChanged("设备声明所属的同步目标已变化");
+        const read = reads[index];
+        if (!read) throw new Error("设备声明接收回执不匹配");
+        if (read.status === "rejected") throw read.reason;
+        const { digest, missing } = read.value;
+        if (missing) await this.publish(record, true);
+        else if (!confirmed.has(digest)) await this.endpoint.confirmPeer(digest);
+        const value = decodeReplicaPeerRecord(record);
+        if (value.kind === "watermark" && value.actor === this.endpoint.configuration.actor)
+          this.currentDigest = digest;
+        retired ||=
+          value.kind === "retirement" && value.actor === this.endpoint.configuration.actor;
+      }
     }
     check?.();
     let current = (await this.view()).devices.find(device => device.current);
@@ -515,7 +541,9 @@ export class ReplicaPeerChannel {
         now: Date.now(),
       });
       const confirmed = this.currentDigest === bytesHash(record);
-      if (!indexed || !confirmed) await this.publish(record, indexed, confirmed);
+      // 本轮刚确认过旧水位。新水位按内容寻址，写后仍从目标读回并核对原件。
+      if (!indexed || !confirmed)
+        await this.publish(record, indexed || (!confirmed && !!this.currentDigest), confirmed);
     }
     return this.view();
   }

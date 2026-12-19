@@ -1,0 +1,1379 @@
+{
+  "date": "2026-12-19",
+  "base": "3c2c485cc",
+  "node": "v24.21.0",
+  "platform": "darwin",
+  "arch": "arm64",
+  "cpu": "Apple M3 Pro",
+  "memoryGiB": 36,
+  "tests": {
+    "uniquePassed": 548,
+    "failed": 0,
+    "files": 30,
+    "passedByFile": {
+      "admission": 26,
+      "codec-references": 9,
+      "event-window": 35,
+      "inputs": 22,
+      "main-retention-roots": 17,
+      "project-publication-benchmark": 6,
+      "replication-work": 4,
+      "resource-input": 42,
+      "additive-schema": 16,
+      "backlog-pressure": 2,
+      "chunked-admission": 8,
+      "cold-restart": 1,
+      "commit-effects": 7,
+      "field-original": 2,
+      "history-admission": 5,
+      "history-gc-recovery": 2,
+      "large-field": 8,
+      "network": 28,
+      "peer-watermark": 6,
+      "planning-continuation": 58,
+      "publication-queue-pressure": 2,
+      "publication": 34,
+      "realtime": 68,
+      "recovery-rows": 14,
+      "rollup-join": 23,
+      "rollup": 8,
+      "scheduler": 26,
+      "store": 56,
+      "registration": 6,
+      "replay-matrix": 7
+    }
+  },
+  "faults": {
+    "backlog-pressure": {
+      "sourceTransactions": 448,
+      "rejectedInputs": 128,
+      "conflicts": 64,
+      "independentBinaryRows": 128,
+      "notes": 64,
+      "delayedFrames": 13,
+      "reopens": 5,
+      "rollbacks": 5,
+      "uniqueDownloads": 576,
+      "repeatedDownloads": 0,
+      "fullReplayEqual": true,
+      "incrementalDownloadsVerified": true,
+      "receiverObservations": {
+        "facts-unverified": 10,
+        "waiting-dependency": 19
+      }
+    },
+    "waiting-append-pressure": {
+      "independentGroups": 256,
+      "incrementalEventsPerPlan": 1,
+      "heldFragments": 1,
+      "oldWaiting": 2,
+      "postApplyRollbacks": 12,
+      "restarts": 8,
+      "sourceTargetVersionsEqual": true
+    },
+    "group": {
+      "documents": 96,
+      "events": 384,
+      "groups": 96,
+      "quarantinedDocuments": 16,
+      "remainingDocuments": 80,
+      "heldFragments": 24,
+      "duplicateReceipts": 67,
+      "restarts": 11,
+      "postApplyRollbacks": 14,
+      "committedObservations": 400
+    },
+    "publication-queue-pressure": {
+      "documents": 64,
+      "bodyWrites": 256,
+      "featureWrites": 64,
+      "independentWrites": 64,
+      "captureRollbacks": 19,
+      "restarts": 8
+    },
+    "history-admission-corrupt": {
+      "corruptGroupNeverInstalled": true,
+      "independentBodyApplied": true,
+      "duplicateAndReopen": true,
+      "nativePersistent": true,
+      "fullReplay": true
+    },
+    "coldRestart": {
+      "initial": 4205,
+      "launches": [
+        {
+          "mode": "crash-after-sync",
+          "exit": 98,
+          "eventPuts": 4205
+        },
+        {
+          "mode": "normal",
+          "exit": 0,
+          "eventPuts": 0
+        },
+        {
+          "mode": "crash-on-failure",
+          "exit": 97,
+          "eventPuts": 0
+        },
+        {
+          "mode": "normal",
+          "exit": 0,
+          "eventPuts": 1
+        },
+        {
+          "mode": "crash-on-failure",
+          "exit": 97,
+          "eventPuts": 1
+        },
+        {
+          "mode": "normal",
+          "exit": 0,
+          "eventPuts": 0
+        },
+        {
+          "mode": "normal",
+          "exit": 0,
+          "eventPuts": 1
+        }
+      ]
+    }
+  },
+  "multiProcess": [
+    {
+      "mode": "bounded",
+      "rounds": 30,
+      "devices": 5,
+      "transactions": 150,
+      "statements": 450,
+      "eventObjects": 171,
+      "verified": [
+        "startup-failure-reports-nonzero-exit",
+        "controller-disconnect-stops-worker-and-native-child",
+        "process-diagnostics-isolated-from-control-channel",
+        "multi-pc-multi-rust-phone-offline-inserts",
+        "concurrent-fields-and-native-connections-retained",
+        "crdt-text-counter-set-convergence",
+        "late-phone-backfill",
+        "rust-process-crash-rolls-back-then-retries-once",
+        "automatic-new-table-and-column-with-unchanged-provider",
+        "typed-json-references-cross-native-addresses",
+        "pc-phone-offline-owned-slot-node-document-convergence",
+        "native-wide-integers-blob-real-null",
+        "offline-delete-tombstone-prevents-resurrection",
+        "independent-relay-process-restart-and-backfill",
+        "multi-process-repeated-offline-restarts-stress",
+        "server-stores-immutable-event-union-without-echo"
+      ],
+      "roundMs": [
+        438.76, 472.88, 498.3, 497.99, 490.74, 524.21, 495, 507.66, 561.65, 606.09, 711.88, 621.25,
+        613.7, 604, 642.2, 663.85, 706.66, 736.45, 734.43, 765.95, 928, 737.92, 825.52, 862.82,
+        866.6, 812.12, 913.85, 930.61, 935.7, 933.38
+      ],
+      "summaryMs": {
+        "median": 685.26,
+        "p95": 933.38,
+        "max": 935.7,
+        "first10Mean": 509.33,
+        "last10Mean": 874.65
+      },
+      "preparedObserved": {
+        "window": 418,
+        "full": 2
+      },
+      "decodedEventsObserved": 796,
+      "fullStartsByTenRounds": [0, 1, 1],
+      "fullReasons": {
+        "outside-window": 2
+      },
+      "actorsWithFull": 1
+    },
+    {
+      "mode": "disabled",
+      "rounds": 30,
+      "devices": 5,
+      "transactions": 150,
+      "statements": 450,
+      "eventObjects": 171,
+      "verified": [
+        "startup-failure-reports-nonzero-exit",
+        "controller-disconnect-stops-worker-and-native-child",
+        "process-diagnostics-isolated-from-control-channel",
+        "multi-pc-multi-rust-phone-offline-inserts",
+        "concurrent-fields-and-native-connections-retained",
+        "crdt-text-counter-set-convergence",
+        "late-phone-backfill",
+        "rust-process-crash-rolls-back-then-retries-once",
+        "automatic-new-table-and-column-with-unchanged-provider",
+        "typed-json-references-cross-native-addresses",
+        "pc-phone-offline-owned-slot-node-document-convergence",
+        "native-wide-integers-blob-real-null",
+        "offline-delete-tombstone-prevents-resurrection",
+        "independent-relay-process-restart-and-backfill",
+        "multi-process-repeated-offline-restarts-stress",
+        "server-stores-immutable-event-union-without-echo"
+      ],
+      "roundMs": [
+        471.33, 528.61, 558.16, 567.08, 546.8, 683.93, 695.13, 652.77, 662.08, 766.11, 906.26,
+        805.38, 802.98, 810.4, 833.05, 933.24, 1104.1, 997.48, 1038.77, 1192.91, 1264.68, 1031.24,
+        1105.23, 1088.32, 1178.34, 1182.47, 1231.24, 1234.71, 1360.55, 1355.13
+      ],
+      "summaryMs": {
+        "median": 919.75,
+        "p95": 1355.13,
+        "max": 1360.55,
+        "first10Mean": 613.2,
+        "last10Mean": 1203.19
+      },
+      "preparedObserved": {
+        "full": 420
+      },
+      "decodedEventsObserved": 41490,
+      "fullStartsByTenRounds": [140, 140, 140],
+      "fullReasons": {
+        "outside-window": 420
+      },
+      "actorsWithFull": 5
+    }
+  ],
+  "replay": [
+    {
+      "name": "title-2",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 1,
+      "append": 0,
+      "planned": 3,
+      "decoded": 1,
+      "reasons": [],
+      "receiveMs": [0.18, 0.27, 0.2],
+      "reconcileMs": [3.01, 4.13, 3.63],
+      "medianReconcileMs": 3.63,
+      "before": {
+        "planned": 33,
+        "full": 0,
+        "medianReconcileMs": 7.43
+      }
+    },
+    {
+      "name": "warm-file",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 1,
+      "append": 0,
+      "planned": 3,
+      "decoded": 1,
+      "reasons": [],
+      "receiveMs": [1.01, 0.81, 0.81],
+      "reconcileMs": [5.05, 4.79, 3.41],
+      "medianReconcileMs": 4.79,
+      "before": {
+        "planned": 33,
+        "full": 0,
+        "medianReconcileMs": 7.52
+      }
+    },
+    {
+      "name": "reopen",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 1,
+      "window": 0,
+      "append": 0,
+      "planned": 321,
+      "decoded": 322,
+      "reasons": ["outside-window"],
+      "receiveMs": [1.2, 1.04, 0.8],
+      "reconcileMs": [55.82, 49.22, 45.58],
+      "medianReconcileMs": 49.22,
+      "before": {
+        "planned": 321,
+        "full": 1,
+        "medianReconcileMs": 44.64
+      }
+    },
+    {
+      "name": "no-window",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 1,
+      "window": 0,
+      "append": 0,
+      "planned": 321,
+      "decoded": 322,
+      "reasons": ["outside-window"],
+      "receiveMs": [0.22, 0.2, 0.2],
+      "reconcileMs": [49.02, 51.68, 43.41],
+      "medianReconcileMs": 49.02,
+      "before": {
+        "planned": 321,
+        "full": 1,
+        "medianReconcileMs": 45.35
+      }
+    },
+    {
+      "name": "wider-2",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 1,
+      "append": 0,
+      "planned": 3,
+      "decoded": 1,
+      "reasons": [],
+      "receiveMs": [0.17, 0.16, 0.17],
+      "reconcileMs": [3.59, 2.67, 2.68],
+      "medianReconcileMs": 2.68,
+      "before": {
+        "planned": 65,
+        "full": 0,
+        "medianReconcileMs": 9.88
+      }
+    },
+    {
+      "name": "title-32",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 1,
+      "append": 0,
+      "planned": 33,
+      "decoded": 1,
+      "reasons": [],
+      "receiveMs": [0.22, 0.17, 0.17],
+      "reconcileMs": [7.98, 7.19, 10.87],
+      "medianReconcileMs": 7.98,
+      "before": {
+        "planned": 33,
+        "full": 0,
+        "medianReconcileMs": 6.52
+      }
+    },
+    {
+      "name": "title-33",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 1,
+      "window": 0,
+      "append": 0,
+      "planned": 321,
+      "decoded": 322,
+      "reasons": ["late-policy"],
+      "receiveMs": [0.16, 0.18, 0.17],
+      "reconcileMs": [44.35, 46.64, 43.45],
+      "medianReconcileMs": 44.35,
+      "before": {
+        "planned": 321,
+        "full": 1,
+        "medianReconcileMs": 44.49
+      }
+    },
+    {
+      "name": "title-64",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 1,
+      "window": 0,
+      "append": 0,
+      "planned": 321,
+      "decoded": 322,
+      "reasons": ["late-policy"],
+      "receiveMs": [0.21, 0.21, 0.2],
+      "reconcileMs": [47.76, 42.99, 47.47],
+      "medianReconcileMs": 47.47,
+      "before": {
+        "planned": 321,
+        "full": 1,
+        "medianReconcileMs": 43.1
+      }
+    },
+    {
+      "name": "wider-64",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 1,
+      "append": 0,
+      "planned": 65,
+      "decoded": 1,
+      "reasons": [],
+      "receiveMs": [0.2, 0.18, 0.2],
+      "reconcileMs": [11.43, 12.13, 12.07],
+      "medianReconcileMs": 12.07,
+      "before": {
+        "planned": 65,
+        "full": 0,
+        "medianReconcileMs": 11.58
+      }
+    },
+    {
+      "name": "late-0",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 1,
+      "decoded": 1,
+      "reasons": [],
+      "receiveMs": [0.17, 0.2, 0.19],
+      "reconcileMs": [2.27, 4.04, 2.43],
+      "medianReconcileMs": 2.43,
+      "before": {
+        "planned": 1,
+        "full": 0,
+        "medianReconcileMs": 2.04
+      }
+    },
+    {
+      "name": "late-2",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 2,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 3,
+      "decoded": 3,
+      "reasons": [],
+      "receiveMs": [0.2, 0.2, 0.18],
+      "reconcileMs": [3.86, 3.99, 2.99],
+      "medianReconcileMs": 3.86,
+      "before": {
+        "planned": 320,
+        "full": 1,
+        "medianReconcileMs": 45.15
+      }
+    },
+    {
+      "name": "late-64",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 64,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 65,
+      "decoded": 65,
+      "reasons": [],
+      "receiveMs": [0.18, 0.19, 0.17],
+      "reconcileMs": [16.34, 11.66, 15.61],
+      "medianReconcileMs": 15.61,
+      "before": {
+        "planned": 320,
+        "full": 1,
+        "medianReconcileMs": 41.29
+      }
+    },
+    {
+      "name": "late-192",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 1,
+      "append": 0,
+      "planned": 1,
+      "decoded": 2,
+      "reasons": [],
+      "receiveMs": [0.2, 0.18, 0.21],
+      "reconcileMs": [3.89, 3.34, 3.44],
+      "medianReconcileMs": 3.44,
+      "before": {
+        "planned": 1,
+        "full": 0,
+        "medianReconcileMs": 3.77
+      }
+    },
+    {
+      "name": "late-wider",
+      "batch": 1,
+      "incoming": 1,
+      "waiting": 64,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 65,
+      "decoded": 65,
+      "reasons": [],
+      "receiveMs": [0.22, 0.18, 0.18],
+      "reconcileMs": [12.54, 11.69, 10.92],
+      "medianReconcileMs": 11.69,
+      "before": {
+        "planned": 320,
+        "full": 1,
+        "medianReconcileMs": 40.9
+      }
+    },
+    {
+      "name": "ordered",
+      "batch": 1,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 64,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [9.07, 8.72, 8.21],
+      "reconcileMs": [144.31, 127.68, 120.86],
+      "medianReconcileMs": 127.68,
+      "before": {
+        "planned": 64,
+        "full": 0,
+        "medianReconcileMs": 128.66
+      }
+    },
+    {
+      "name": "reverse",
+      "batch": 1,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 64,
+      "planned": 127,
+      "decoded": 127,
+      "reasons": [],
+      "receiveMs": [8.11, 8.82, 8.14],
+      "reconcileMs": [99.96, 116.04, 104.04],
+      "medianReconcileMs": 104.04,
+      "before": {
+        "planned": 18208,
+        "full": 63,
+        "medianReconcileMs": 3875.09
+      }
+    },
+    {
+      "name": "reverse",
+      "batch": 8,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 8,
+      "planned": 120,
+      "decoded": 120,
+      "reasons": [],
+      "receiveMs": [7.4, 7.3, 6.96],
+      "reconcileMs": [25.3, 24.12, 23.27],
+      "medianReconcileMs": 24.12,
+      "before": {
+        "planned": 2080,
+        "full": 7,
+        "medianReconcileMs": 275.97
+      }
+    },
+    {
+      "name": "reverse",
+      "batch": 32,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 2,
+      "planned": 96,
+      "decoded": 96,
+      "reasons": [],
+      "receiveMs": [9.03, 6.76, 6.84],
+      "reconcileMs": [17.3, 15.01, 13.53],
+      "medianReconcileMs": 15.01,
+      "before": {
+        "planned": 352,
+        "full": 1,
+        "medianReconcileMs": 47.04
+      }
+    },
+    {
+      "name": "reverse",
+      "batch": 64,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 0,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [7.16, 7.08, 6.95],
+      "reconcileMs": [16.78, 12.94, 12.47],
+      "medianReconcileMs": 12.94,
+      "before": {
+        "planned": 64,
+        "full": 0,
+        "medianReconcileMs": 11.85
+      }
+    },
+    {
+      "name": "unique",
+      "batch": 1,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 1,
+      "full": 0,
+      "window": 0,
+      "append": 64,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [18.48, 9.83, 8.3],
+      "reconcileMs": [229.01, 146.09, 119.3],
+      "medianReconcileMs": 146.09,
+      "before": {
+        "planned": 18528,
+        "full": 64,
+        "medianReconcileMs": 6099.75
+      }
+    },
+    {
+      "name": "unique",
+      "batch": 8,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 1,
+      "full": 0,
+      "window": 0,
+      "append": 8,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [7.36, 7.72, 7.16],
+      "reconcileMs": [27.14, 34.15, 24.41],
+      "medianReconcileMs": 27.14,
+      "before": {
+        "planned": 2344,
+        "full": 8,
+        "medianReconcileMs": 370.67
+      }
+    },
+    {
+      "name": "unique",
+      "batch": 64,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 1,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [7.94, 9.18, 6.9],
+      "reconcileMs": [12.27, 16.04, 14.25],
+      "medianReconcileMs": 14.25,
+      "before": {
+        "planned": 321,
+        "full": 1,
+        "medianReconcileMs": 45.65
+      }
+    },
+    {
+      "name": "equivocation",
+      "batch": 1,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 1,
+      "full": 0,
+      "window": 0,
+      "append": 64,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [14.47, 10.4, 11.68],
+      "reconcileMs": [169.44, 157.44, 117.52],
+      "medianReconcileMs": 157.44,
+      "before": {
+        "planned": 18464,
+        "full": 64,
+        "medianReconcileMs": 6097.43
+      }
+    },
+    {
+      "name": "equivocation",
+      "batch": 8,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 1,
+      "full": 0,
+      "window": 0,
+      "append": 8,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [7.32, 10.99, 7.02],
+      "reconcileMs": [25.63, 27.65, 23.61],
+      "medianReconcileMs": 25.63,
+      "before": {
+        "planned": 2336,
+        "full": 8,
+        "medianReconcileMs": 341.31
+      }
+    },
+    {
+      "name": "equivocation",
+      "batch": 64,
+      "incoming": 64,
+      "waiting": 0,
+      "conflicts": 1,
+      "full": 0,
+      "window": 0,
+      "append": 1,
+      "planned": 64,
+      "decoded": 64,
+      "reasons": [],
+      "receiveMs": [6.49, 6.75, 6.45],
+      "reconcileMs": [11.75, 11.72, 11.53],
+      "medianReconcileMs": 11.72,
+      "before": {
+        "planned": 320,
+        "full": 1,
+        "medianReconcileMs": 44.74
+      }
+    }
+  ],
+  "desktop": [
+    {
+      "size": 16,
+      "facts": 66,
+      "eventCount": 1,
+      "seedMs": 387,
+      "openMs": 333,
+      "project": {
+        "count": 6,
+        "p50": 1.94,
+        "p95": 3.84,
+        "max": 3.84
+      },
+      "walk": {
+        "count": 6,
+        "p50": 1.77,
+        "p95": 3.99,
+        "max": 3.99
+      },
+      "publication": {
+        "count": 12,
+        "p50": 0.22,
+        "p95": 0.71,
+        "max": 0.71
+      },
+      "maxRows": 2,
+      "maxChecks": 0,
+      "wait": {
+        "count": 3,
+        "p50": 338.32,
+        "p95": 347.5,
+        "max": 347.5
+      },
+      "stall": {
+        "count": 3,
+        "p50": 7.32,
+        "p95": 8.61,
+        "max": 8.61
+      },
+      "recoveries": 3,
+      "foreground": 0,
+      "imagePages": 1078,
+      "audits": 4,
+      "workers": 4,
+      "replays": 4
+    },
+    {
+      "size": 160,
+      "facts": 642,
+      "eventCount": 1,
+      "seedMs": 2996,
+      "openMs": 1681,
+      "project": {
+        "count": 6,
+        "p50": 4.59,
+        "p95": 6.81,
+        "max": 6.81
+      },
+      "walk": {
+        "count": 6,
+        "p50": 1.7,
+        "p95": 2.54,
+        "max": 2.54
+      },
+      "publication": {
+        "count": 12,
+        "p50": 0.19,
+        "p95": 0.29,
+        "max": 0.29
+      },
+      "maxRows": 2,
+      "maxChecks": 0,
+      "wait": {
+        "count": 3,
+        "p50": 1676.64,
+        "p95": 1680.14,
+        "max": 1680.14
+      },
+      "stall": {
+        "count": 3,
+        "p50": 35.46,
+        "p95": 36.27,
+        "max": 36.27
+      },
+      "recoveries": 3,
+      "foreground": 0,
+      "imagePages": 5861,
+      "audits": 4,
+      "workers": 4,
+      "replays": 4
+    },
+    {
+      "size": 160,
+      "facts": 72695,
+      "eventCount": 442,
+      "seedMs": 16312,
+      "openMs": 3581,
+      "project": {
+        "count": 6,
+        "p50": 4.84,
+        "p95": 5.76,
+        "max": 5.76
+      },
+      "walk": {
+        "count": 6,
+        "p50": 1.81,
+        "p95": 2.63,
+        "max": 2.63
+      },
+      "publication": {
+        "count": 12,
+        "p50": 0.22,
+        "p95": 0.42,
+        "max": 0.42
+      },
+      "maxRows": 2,
+      "maxChecks": 0,
+      "wait": {
+        "count": 1,
+        "p50": 3913.47,
+        "p95": 3913.47,
+        "max": 3913.47
+      },
+      "stall": {
+        "count": 1,
+        "p50": 64.14,
+        "p95": 64.14,
+        "max": 64.14
+      },
+      "recoveries": 1,
+      "foreground": 0,
+      "imagePages": 14386,
+      "audits": 2,
+      "workers": 2,
+      "replays": 2
+    }
+  ],
+  "delivery": {
+    "before": [
+      {
+        "name": "ordered",
+        "full": [0, 0, 0],
+        "times": [
+          41.141, 19.48, 19.232, 20.779, 16.792, 17.026, 16.331, 19.659, 18.253, 19.26, 25.363,
+          17.932, 17.224, 17.784, 17.187, 16.479, 16.79, 17.314, 20.278, 21.664, 24.468, 17.906,
+          16.853, 17.785, 16.526, 16.522, 18.509, 17.677, 17.54, 21.401
+        ],
+        "summaryMs": {
+          "median": 17.85,
+          "p95": 25.36
+        },
+        "writeMs": {
+          "median": 1.64,
+          "p95": 2
+        }
+      },
+      {
+        "name": "burst",
+        "full": [0, 0, 0],
+        "times": [
+          44.213, 37.157, 44.639, 34.11, 35.44, 34.705, 37.921, 40.864, 35.464, 37.207, 43.348,
+          35.216, 34.293, 34.027, 34.34, 39.215, 34.82, 64.074, 32.785, 33.553, 43.708, 34.944,
+          34.112, 34.11, 35.634, 42.7, 38.087, 36.767, 37.516, 37.787
+        ],
+        "summaryMs": {
+          "median": 36.2,
+          "p95": 44.64
+        },
+        "writeMs": {
+          "median": 10.61,
+          "p95": 13.6
+        }
+      },
+      {
+        "name": "large",
+        "full": [0, 0, 0],
+        "times": [
+          30.875, 29.324, 20.658, 21.045, 22.741, 22.482, 27.771, 22.276, 21.95, 21.182, 37.382,
+          22.235, 21.412, 20.793, 24.199, 22.389, 21.023, 21.042, 21.582, 30.319, 40.529, 24,
+          22.996, 23.798, 24.599, 23.551, 22.811, 21.513, 22.392, 24.481
+        ],
+        "summaryMs": {
+          "median": 22.61,
+          "p95": 37.38
+        },
+        "writeMs": {
+          "median": 3.09,
+          "p95": 5.29
+        }
+      },
+      {
+        "name": "reverse",
+        "full": [23, 23, 23],
+        "times": [1654.948, 1560.564, 1748.55],
+        "summaryMs": {
+          "median": 1654.95,
+          "p95": 1748.55
+        }
+      },
+      {
+        "name": "conflict",
+        "full": [20, 20, 20],
+        "times": [
+          140.141, 145.22, 159.555, 134.674, 130.277, 145.568, 135.262, 131.609, 138.809, 130.201,
+          138.062, 138.213, 131.12, 129.752, 136.791, 129.828, 131.093, 137.116, 136.711, 141.931,
+          133.868, 137.867, 130.206, 129, 136.363, 131.177, 130.408, 143.589, 131.33, 131.988
+        ],
+        "summaryMs": {
+          "median": 134.97,
+          "p95": 145.57
+        },
+        "writeMs": {
+          "median": 54.67,
+          "p95": 57.85
+        }
+      },
+      {
+        "name": "push-conflict",
+        "full": [20, 20, 20],
+        "times": [
+          261.511, 158.708, 158.925, 158.596, 154.676, 163.993, 158.098, 160.305, 161.065, 218.502,
+          260.269, 158.806, 153.898, 154.469, 153.499, 156.553, 156.69, 161.163, 162.403, 160.765,
+          257.984, 157.133, 153.606, 159.883, 156.642, 160.168, 159.367, 159.296, 163.107, 226.016
+        ],
+        "summaryMs": {
+          "median": 159.33,
+          "p95": 260.27
+        }
+      }
+    ],
+    "after": [
+      {
+        "name": "ordered",
+        "full": [0, 0, 0],
+        "times": [
+          25.414, 17.336, 20.517, 18.737, 18.375, 16.15, 18.028, 17.346, 17.722, 17.082, 24.955,
+          17.871, 17.05, 17.068, 17.278, 17.301, 17.622, 18.925, 16.685, 22.807, 28.027, 26.977,
+          18.832, 19.507, 31.58, 18.238, 21.415, 19.374, 19.909, 18.804
+        ],
+        "summaryMs": {
+          "median": 18.56,
+          "p95": 28.03
+        },
+        "writeMs": {
+          "median": 1.63,
+          "p95": 2.02
+        }
+      },
+      {
+        "name": "burst",
+        "full": [0, 0, 0],
+        "times": [
+          40.775, 43.782, 35.282, 34.688, 35.396, 35.007, 45.52, 38.389, 46.475, 50.128, 44.488,
+          34.055, 33.667, 34.631, 35.112, 39.782, 34.586, 34.931, 35.205, 37.337, 48.537, 39.972,
+          47.728, 35.155, 46.528, 38.509, 36.297, 43.747, 38.77, 36.382
+        ],
+        "summaryMs": {
+          "median": 37.86,
+          "p95": 48.54
+        },
+        "writeMs": {
+          "median": 11.21,
+          "p95": 15.72
+        }
+      },
+      {
+        "name": "large",
+        "full": [0, 0, 0],
+        "times": [
+          31.372, 43.61, 22.795, 21.953, 25.701, 24.884, 23.243, 24.017, 21.797, 21.487, 39.532,
+          22.776, 29.321, 30.477, 25.893, 23.041, 22.461, 21.375, 22.235, 25.039, 29.235, 31.148,
+          23.97, 21.89, 21.994, 22.059, 26.106, 27.736, 21.157, 20.754
+        ],
+        "summaryMs": {
+          "median": 23.61,
+          "p95": 39.53
+        },
+        "writeMs": {
+          "median": 3.14,
+          "p95": 4.47
+        }
+      },
+      {
+        "name": "reverse",
+        "full": [0, 0, 0],
+        "times": [272.484, 261.188, 304.599],
+        "summaryMs": {
+          "median": 272.48,
+          "p95": 304.6
+        }
+      },
+      {
+        "name": "conflict",
+        "full": [0, 0, 0],
+        "times": [
+          19.015, 19.211, 19.461, 17.709, 18.281, 18.002, 18.723, 18.128, 19.106, 18.264, 19.642,
+          22.704, 22.064, 17.539, 17.865, 17.781, 17.888, 18.458, 28.283, 18.86, 18.885, 17.256,
+          18.594, 17.144, 17.987, 21.218, 19.322, 19.359, 18.925, 18.456
+        ],
+        "summaryMs": {
+          "median": 18.66,
+          "p95": 22.7
+        },
+        "writeMs": {
+          "median": 1.98,
+          "p95": 2.45
+        }
+      },
+      {
+        "name": "push-conflict",
+        "full": [0, 0, 0],
+        "times": [
+          201.289, 74.394, 71.693, 72.521, 71.279, 61.221, 71.388, 73.258, 71.946, 73.458, 201.742,
+          72.642, 72.91, 71.478, 70.76, 70.751, 71.696, 70.874, 70.963, 72.077, 203.081, 73.827,
+          72.061, 72.956, 66.884, 71.828, 71.306, 73.53, 71.421, 68.321
+        ],
+        "summaryMs": {
+          "median": 71.89,
+          "p95": 201.74
+        }
+      }
+    ]
+  },
+  "deliveryAfterOtherCases": [
+    {
+      "name": "ordered",
+      "full": [0, 0, 0],
+      "times": [
+        51.781, 36.841, 30.212, 47.56, 21.395, 19.577, 21.115, 22.702, 24.582, 18.586, 30.992,
+        17.058, 17.703, 17.639, 16.425, 18.039, 16.621, 17.93, 17.992, 84.095, 23.665, 15.241,
+        16.701, 15.847, 16.183, 15.471, 16.464, 17.268, 16.069, 16.157
+      ],
+      "summaryMs": {
+        "median": 17.96,
+        "p95": 51.78
+      },
+      "writeMs": {
+        "median": 1.56,
+        "p95": 3.7
+      }
+    },
+    {
+      "name": "burst",
+      "full": [0, 0, 0],
+      "times": [
+        57.492, 41.917, 55.015, 44.155, 47.609, 38.555, 43.687, 45.456, 44.039, 45.705, 50.421,
+        39.068, 37.701, 49.15, 61.985, 56.364, 42.593, 62.93, 62.679, 77.037, 39.067, 34.493,
+        42.087, 33.117, 33.584, 33.704, 34.355, 38.964, 32.476, 33.542
+      ],
+      "summaryMs": {
+        "median": 43.14,
+        "p95": 62.93
+      },
+      "writeMs": {
+        "median": 11.79,
+        "p95": 21.51
+      }
+    },
+    {
+      "name": "large",
+      "full": [0, 0, 0],
+      "times": [
+        45.206, 29.904, 24.33, 23.552, 25.771, 22.713, 25.157, 22.754, 27.981, 24.8, 53.851, 28.651,
+        33.37, 32.454, 31.93, 39.969, 28.744, 27.082, 28.116, 26.817, 29.06, 21.659, 26.629, 21.426,
+        20.217, 22.083, 23.944, 19.307, 20.426, 20.223
+      ],
+      "summaryMs": {
+        "median": 26.2,
+        "p95": 45.21
+      },
+      "writeMs": {
+        "median": 3.27,
+        "p95": 4.99
+      }
+    },
+    {
+      "name": "reverse",
+      "full": [0, 0, 0],
+      "times": [248.902, 286.825, 247.784],
+      "summaryMs": {
+        "median": 248.9,
+        "p95": 286.82
+      }
+    },
+    {
+      "name": "conflict",
+      "full": [0, 0, 0],
+      "times": [
+        17.92, 16.47, 17.298, 32.366, 26.402, 17.828, 32.704, 22.383, 31.588, 18.766, 19.782,
+        19.173, 19.637, 19.988, 20.294, 21.114, 19.104, 19.92, 19.032, 19.659, 18.428, 27.707,
+        21.393, 53.471, 19.11, 16.844, 16.949, 17.059, 17.501, 16.879
+      ],
+      "summaryMs": {
+        "median": 19.41,
+        "p95": 32.7
+      },
+      "writeMs": {
+        "median": 2.03,
+        "p95": 10.49
+      }
+    },
+    {
+      "name": "push-conflict",
+      "full": [0, 0, 0],
+      "times": [
+        204.16, 72.431, 72.915, 71.145, 73.485, 73.337, 74.856, 72.381, 71.431, 108.142, 206.481,
+        79.479, 71.07, 72.13, 71.031, 72.435, 72.562, 71.55, 73.973, 71.719, 202.782, 74.003,
+        72.853, 73.135, 72.396, 71.501, 74.237, 117.987, 71.154, 72.066
+      ],
+      "summaryMs": {
+        "median": 72.71,
+        "p95": 204.16
+      }
+    }
+  ],
+  "coldPair": {
+    "before": [
+      {
+        "facts": 66,
+        "eventCount": 1,
+        "openMs": 345,
+        "wait": {
+          "count": 3,
+          "p50": 350,
+          "p95": 363.82,
+          "max": 363.82
+        },
+        "stall": {
+          "count": 3,
+          "p50": 8.9,
+          "p95": 8.94,
+          "max": 8.94
+        },
+        "project": {
+          "count": 6,
+          "p50": 2.43,
+          "p95": 5.36,
+          "max": 5.36
+        },
+        "walk": {
+          "count": 6,
+          "p50": 2.33,
+          "p95": 3.15,
+          "max": 3.15
+        },
+        "maxRows": 2,
+        "maxChecks": 0,
+        "foreground": 0
+      },
+      {
+        "facts": 642,
+        "eventCount": 1,
+        "openMs": 1757,
+        "wait": {
+          "count": 3,
+          "p50": 1777.69,
+          "p95": 1796.39,
+          "max": 1796.39
+        },
+        "stall": {
+          "count": 3,
+          "p50": 37.33,
+          "p95": 39.72,
+          "max": 39.72
+        },
+        "project": {
+          "count": 6,
+          "p50": 4.89,
+          "p95": 6.94,
+          "max": 6.94
+        },
+        "walk": {
+          "count": 6,
+          "p50": 1.88,
+          "p95": 2.24,
+          "max": 2.24
+        },
+        "maxRows": 2,
+        "maxChecks": 0,
+        "foreground": 0
+      },
+      {
+        "facts": 72695,
+        "eventCount": 442,
+        "openMs": 3807,
+        "wait": {
+          "count": 1,
+          "p50": 3634.76,
+          "p95": 3634.76,
+          "max": 3634.76
+        },
+        "stall": {
+          "count": 1,
+          "p50": 37.02,
+          "p95": 37.02,
+          "max": 37.02
+        },
+        "project": {
+          "count": 6,
+          "p50": 4.84,
+          "p95": 6.19,
+          "max": 6.19
+        },
+        "walk": {
+          "count": 6,
+          "p50": 1.99,
+          "p95": 2.94,
+          "max": 2.94
+        },
+        "maxRows": 2,
+        "maxChecks": 0,
+        "foreground": 0
+      }
+    ],
+    "after": [
+      {
+        "facts": 66,
+        "eventCount": 1,
+        "openMs": 347,
+        "wait": {
+          "count": 3,
+          "p50": 379.8,
+          "p95": 403.3,
+          "max": 403.3
+        },
+        "stall": {
+          "count": 3,
+          "p50": 9.5,
+          "p95": 10.01,
+          "max": 10.01
+        },
+        "project": {
+          "count": 6,
+          "p50": 2.17,
+          "p95": 4.69,
+          "max": 4.69
+        },
+        "walk": {
+          "count": 6,
+          "p50": 1.97,
+          "p95": 2.71,
+          "max": 2.71
+        },
+        "maxRows": 2,
+        "maxChecks": 0,
+        "foreground": 0
+      },
+      {
+        "facts": 642,
+        "eventCount": 1,
+        "openMs": 1736,
+        "wait": {
+          "count": 3,
+          "p50": 1756.56,
+          "p95": 1802.57,
+          "max": 1802.57
+        },
+        "stall": {
+          "count": 3,
+          "p50": 23.6,
+          "p95": 24.91,
+          "max": 24.91
+        },
+        "project": {
+          "count": 6,
+          "p50": 5.17,
+          "p95": 7.19,
+          "max": 7.19
+        },
+        "walk": {
+          "count": 6,
+          "p50": 2,
+          "p95": 2.4,
+          "max": 2.4
+        },
+        "maxRows": 2,
+        "maxChecks": 0,
+        "foreground": 0
+      },
+      {
+        "facts": 72695,
+        "eventCount": 442,
+        "openMs": 3900,
+        "wait": {
+          "count": 1,
+          "p50": 3661.99,
+          "p95": 3661.99,
+          "max": 3661.99
+        },
+        "stall": {
+          "count": 1,
+          "p50": 22.43,
+          "p95": 22.43,
+          "max": 22.43
+        },
+        "project": {
+          "count": 6,
+          "p50": 4.91,
+          "p95": 6.09,
+          "max": 6.09
+        },
+        "walk": {
+          "count": 6,
+          "p50": 1.97,
+          "p95": 2.75,
+          "max": 2.75
+        },
+        "maxRows": 2,
+        "maxChecks": 0,
+        "foreground": 0
+      }
+    ]
+  }
+}

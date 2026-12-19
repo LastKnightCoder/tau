@@ -226,12 +226,27 @@ async function framePage(
   if (restarted && manifest) manifest.last = undefined;
   if (cursor.schema !== schema)
     cursor = { events: "0", inbox: "0", publications: "0", member: "", schema };
+  const publicationFilter = `p.rowid>=${cursor.publications} AND (p.rowid>${cursor.publications} OR m.event_id>'${cursor.member.replaceAll("'", "''")}')`;
+  // 只排除游标后确实没有候选的流。未封组原件、收件变体和跨页清单仍按原分页规则处理。
+  const pending =
+    after && !restarted
+      ? (
+          await query(`SELECT
+        EXISTS(SELECT 1 FROM replica_events WHERE rowid>${cursor.events}) AS events,
+        EXISTS(SELECT 1 FROM replica_inbox WHERE rowid>${cursor.inbox}) AS inbox,
+        EXISTS(SELECT 1 FROM replica_publications p CROSS JOIN replica_publication_members m
+          ON m.publication_id=p.id WHERE ${publicationFilter}) AS publications`)
+        )[0]
+      : undefined;
+  const empty = (stream: "events" | "inbox" | "publications") =>
+    pending?.[stream] === 0n || pending?.[stream] === 0;
   const frames: Uint8Array[] = [];
   let hasMore = false;
   for (const [stream, table, filter] of [
     ["events", "replica_events", ""],
     ["inbox", "replica_inbox", "AND t.status IN('known','received') AND t.event_id IS NOT NULL"],
   ] as const) {
+    if (empty(stream)) continue;
     const eventId = stream === "events" ? "id" : "event_id";
     const page = await readStream(
       query,
@@ -254,27 +269,29 @@ async function framePage(
     frames.push(...page.frames);
     hasMore ||= page.hasMore;
   }
-  const publications = await readStream(
-    query,
-    "replica_events",
-    `SELECT p.rowid AS pos,m.event_id AS member,e.rowid AS record,p.rowid AS publication,
+  if (!empty("publications")) {
+    const publications = await readStream(
+      query,
+      "replica_events",
+      `SELECT p.rowid AS pos,m.event_id AS member,e.rowid AS record,p.rowid AS publication,
        length(e.payload) AS diskBytes,${packetLengthSql("e.payload")} AS payloadBytes
      FROM replica_publications p JOIN replica_publication_members m ON m.publication_id=p.id
      JOIN replica_events e ON e.id=m.event_id
-     WHERE p.rowid>=${cursor.publications} AND (p.rowid>${cursor.publications} OR m.event_id>'${cursor.member.replaceAll("'", "''")}')
+     WHERE ${publicationFilter}
      ORDER BY p.rowid,m.event_id`,
-    size,
-    manifest
-  );
-  if (publications.last) {
-    const { position, member } = publications.last;
-    if (typeof position !== "string" || typeof member !== "string")
-      throw new Error("复制发布分页位置损坏");
-    cursor.publications = position;
-    cursor.member = member;
+      size,
+      manifest
+    );
+    if (publications.last) {
+      const { position, member } = publications.last;
+      if (typeof position !== "string" || typeof member !== "string")
+        throw new Error("复制发布分页位置损坏");
+      cursor.publications = position;
+      cursor.member = member;
+    }
+    frames.push(...publications.frames);
+    hasMore ||= publications.hasMore;
   }
-  frames.push(...publications.frames);
-  hasMore ||= publications.hasMore;
   if (String((await query("PRAGMA schema_version"))[0]?.schema_version) !== schema) {
     if (attempt >= 2) throw new Error("复制发件期间结构持续变化，请稍后补传");
     return {

@@ -748,6 +748,18 @@ export class AutomaticReplicaSync {
     } else if (this.#running) this.publishPending();
     this.armLocalCommit(checkedMs);
   }
+  private canWakeIncrementally() {
+    return (
+      this.#watchState === "connected" &&
+      !!(this.#providerCursor || this.#receipt?.cursor) &&
+      this.#retryAt === undefined &&
+      !this.#replayError &&
+      !this.#blockedInput &&
+      !this.#rollupScan &&
+      !this.#pendingPrune &&
+      this.#backgroundUntil === undefined
+    );
+  }
   private armLocalCommit(checkedMs = 0): void {
     if (
       this.#retryAt !== undefined &&
@@ -763,7 +775,8 @@ export class AutomaticReplicaSync {
       (this.#pushAvailable || this.#replayError || this.#backgroundUntil !== undefined) &&
       !this.#localTimer
     ) {
-      const delay = Math.max(0, 150 - Math.max(0, checkedMs));
+      // 有可接续的游标时只合并同一小批编辑。目录重建和故障恢复仍沿用较长的合并期。
+      const delay = Math.max(0, (this.canWakeIncrementally() ? 24 : 150) - Math.max(0, checkedMs));
       this.#localTimer = setTimeout(() => {
         this.#localTimer = undefined;
         this.schedule("local");
@@ -1248,10 +1261,13 @@ export class AutomaticReplicaSync {
           if (this.#lastCheckedAt !== undefined && !this.#task && !this.#replayError) {
             if (!this.#pushTimer) {
               burst = 1;
-              this.#pushTimer = setTimeout(() => {
-                this.#pushTimer = undefined;
-                if (generation === this.#watchGeneration) this.schedule("push");
-              }, 32);
+              this.#pushTimer = setTimeout(
+                () => {
+                  this.#pushTimer = undefined;
+                  if (generation === this.#watchGeneration) this.schedule("push");
+                },
+                this.canWakeIncrementally() ? 8 : 32
+              );
               this.#pushTimer.unref?.();
               return;
             }

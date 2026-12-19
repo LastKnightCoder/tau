@@ -572,6 +572,45 @@ it("近期迟到修改只重算有界尾段，结果与关闭缓存的规范重�
   equal(warm, cold);
 });
 
+it("重开后的首次重放建立新尾段，连续两次迟到仍可回到较早的完整切点", async () => {
+  const checkpoint = await seed();
+  const directory = mkdtempSync(join(tmpdir(), "tau-window-restart-"));
+  directories.push(directory);
+  const file = join(directory, "receiver.db");
+  const source = await make(checkpoint, "source");
+  const receiver = await make(checkpoint, "receiver", undefined, file);
+  const oracle = await make(checkpoint, "oracle", false);
+  for (let index = 0; index < 48; index++)
+    source.write(db => db.prepare("UPDATE notes SET body=?").run("body-" + index));
+  const frames = source.frames();
+  await apply(receiver, frames);
+  receiver.close();
+  const reopened = await make(undefined, "receiver", undefined, file);
+  const received = [...frames];
+  for (const gap of [3, 2, 12]) {
+    const other = await make(checkpoint, "offline-" + gap);
+    await apply(other, frames.slice(0, -gap));
+    other.write(db => db.prepare("UPDATE notes SET title=?").run("title-" + gap));
+    const input = other
+      .frames()
+      .find(
+        bytes =>
+          decodeReplicaEvent(bytes, other.profile, other.limits).actor === other.configuration.actor
+      );
+    if (!input) throw new Error("缺少离线修改");
+    await apply(reopened, [input]);
+    received.push(input);
+    if (gap !== 3) expect(reopened.replayDiagnostics.events).toBeLessThan(frames.length);
+    reopened.assertOriginalReplay();
+  }
+  await apply(oracle, received);
+  equal(reopened, oracle);
+  expect(reopened.driver.db.prepare("SELECT title,body FROM notes").get()).toEqual({
+    title: "title-2",
+    body: "body-47",
+  });
+});
+
 it("尾段回退保留未改行的读取依赖，迟到写入使其失效时与完整重放一致", async () => {
   // 待办的迟到输入曾使一次小窗口核验整库。这里只通过校验器读取分组，没有外键提示。
   const validation: NonNullable<ReplicaValueCodec["rowValidation"]> = {

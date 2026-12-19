@@ -161,6 +161,8 @@ export interface MergeDecisions {
   deleteWins: number;
 }
 export interface MergePlan {
+  /** 后一轮才裁决的单元不能作为严格有序的追加前缀。 */
+  readonly reordered?: boolean;
   readonly decisions?: Readonly<MergeDecisions>;
   readonly rows: readonly LogicalRow[];
   readonly outcomes: readonly EventOutcome[];
