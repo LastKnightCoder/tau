@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AiSkillRegistry, type AiSkillSource } from "../index";
 import { INTERNAL_SKILLS } from "../internal";
-import { buildUserDocsSkillArtifacts } from "../../../../../scripts/build-user-docs-skill.mjs";
+import {
+  buildUserDocsSkillArtifacts,
+  cleanUserDocMarkdown,
+} from "../../../../../scripts/build-user-docs-skill.mjs";
 
 const internalSource: AiSkillSource = {
   id: "internal",
@@ -39,6 +42,15 @@ describe("内置使用文档 Skill 与官网文档对账", () => {
     }
   });
 
+  it("将站内文档链接改写为 Skill 资源路径并保留章节锚点", () => {
+    const markdown = cleanUserDocMarkdown(
+      "[全局快捷键](/docs/shortcuts/#全局)",
+      { title: "示例" },
+      new Set(["shortcuts"])
+    );
+    expect(markdown).toContain("](references/shortcuts.md#全局)");
+  });
+
   it("可通过 AiSkillRegistry 加载目录并按需读取清洗后的文档正文", async () => {
     const registry = new AiSkillRegistry();
     registry.registerSource(internalSource);
@@ -50,7 +62,14 @@ describe("内置使用文档 Skill 与官网文档对账", () => {
     const aiDoc = await snapshot.readResource("internal:tau-docs", "references/ai.md");
     expect(aiDoc.startsWith("# AI 对话\n")).toBe(true);
     expect(aiDoc).not.toContain("::demo{");
-    expect(aiDoc).toContain("](references/shortcuts.md#全局)");
+    const links = Array.from(
+      aiDoc.matchAll(/\]\((references\/[^)#]+\.md)(?:#[^)]+)?\)/g),
+      match => match[1]
+    );
+    expect(links.length).toBeGreaterThan(0);
+    for (const path of new Set(links)) {
+      expect(loaded.instructions).toContain(`](${path})`);
+    }
     expect(aiDoc).not.toContain("](/docs/");
   });
 });
