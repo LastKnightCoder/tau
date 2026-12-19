@@ -29,6 +29,7 @@ class Action {
 class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
     private var web: WebView? = null
     private val ink by lazy { InkView(host) }
+    private val meter by lazy { FrameMeter(ink) }
 
     override fun load(webView: WebView) {
         web = webView
@@ -47,6 +48,15 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                     "connect" -> ink.channel = args.onEvent
                     "layout" -> ink.configure(requireNotNull(args.layout), page)
                     "ack" -> ink.acknowledge(args.id, args.accepted)
+                    "watch" -> {
+                        meter.start()
+                        return@runOnUiThread invoke.resolveObject(meter.metrics())
+                    }
+                    "frames" -> return@runOnUiThread invoke.resolveObject(meter.metrics())
+                    "unwatch" -> {
+                        meter.stop()
+                        return@runOnUiThread invoke.resolveObject(meter.metrics())
+                    }
                     "metrics" -> return@runOnUiThread invoke.resolveObject(ink.metrics())
                     "simulate" -> {
                         val id = ink.simulate(args.rows, args.batch, args.phase, args.source)

@@ -68,7 +68,15 @@ export function renderRows(filter, stroke, config) {
   if (!stroke.cache.has(cacheKey)) {
     if (stroke.cache.size >= 3) stroke.cache.clear();
     const rows = filter(stroke.rows, config);
-    stroke.cache.set(cacheKey, { rows, outline: outline(rows, rows.length) });
+    const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < rows.length; i += 4) {
+      const r = rows[i + 2] / 2;
+      bounds[0] = Math.min(bounds[0], rows[i] - r);
+      bounds[1] = Math.min(bounds[1], rows[i + 1] - r);
+      bounds[2] = Math.max(bounds[2], rows[i] + r);
+      bounds[3] = Math.max(bounds[3], rows[i + 1] + r);
+    }
+    stroke.cache.set(cacheKey, { rows, outline: outline(rows, rows.length), bounds });
   }
   return stroke.cache.get(cacheKey);
 }
@@ -78,11 +86,11 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   ctx.clearRect(0, 0, w, h);
-  if (layer.width !== canvas.width || layer.height !== canvas.height) {
-    layer.width = canvas.width;
-    layer.height = canvas.height;
-  }
   const overlay = layer.getContext("2d");
+  function fit(value, current, maximum) {
+    const size = Math.min(maximum, Math.ceil(value / 64) * 64);
+    return current < size || current > size * 3 ? size : current;
+  }
   const bounds = [Infinity, Infinity, -Infinity, -Infinity];
   const modes = display.compare ? [0, 1, 2] : [config.mode];
   modes.forEach((mode, lane) => {
@@ -96,7 +104,11 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
     for (const stroke of strokes) {
       const time = display.time - elapsed;
       if (time < 0) break;
-      const { rows, outline: full } = renderRows(filter, stroke, filtersFor(stroke, mode, config));
+      const {
+        rows,
+        outline: full,
+        bounds: inkBounds,
+      } = renderRows(filter, stroke, filtersFor(stroke, mode, config));
       let limit = rows.length;
       while (limit && rows[limit - 1] > time) limit -= 4;
       elapsed += rows.at(-1) + 100;
@@ -105,12 +117,29 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
       ctx.translate(stroke.dx, stroke.dy);
       const shape = limit === rows.length ? full : outline(rows, limit);
       const target = stroke.cuts.length || stroke.tool === "high" ? overlay : ctx;
-      target.save();
+      let area;
       if (target === overlay) {
+        // 这里只存在平移和正缩放。蒙版与荧光笔每笔只清理并合成轮廓覆盖的像素。
+        const transform = ctx.getTransform();
+        const [x0, y0, x1, y1] = inkBounds;
+        const left = Math.max(0, Math.floor(x0 * transform.a + transform.e) - 2);
+        const top = Math.max(0, Math.floor(y0 * transform.d + transform.f) - 2);
+        const right = Math.min(canvas.width, Math.ceil(x1 * transform.a + transform.e) + 2);
+        const bottom = Math.min(canvas.height, Math.ceil(y1 * transform.d + transform.f) + 2);
+        if (right <= left || bottom <= top) {
+          ctx.restore();
+          continue;
+        }
+        area = [left, top, right - left, bottom - top];
+        const width = fit(area[2], layer.width, canvas.width);
+        const height = fit(area[3], layer.height, canvas.height);
+        if (layer.width !== width) layer.width = width;
+        if (layer.height !== height) layer.height = height;
+        target.save();
         target.setTransform(1, 0, 0, 1, 0, 0);
-        target.clearRect(0, 0, layer.width, layer.height);
-        target.setTransform(ctx.getTransform());
-      }
+        target.clearRect(0, 0, width, height);
+        target.setTransform(transform.a, 0, 0, transform.d, transform.e - left, transform.f - top);
+      } else target.save();
       target.fillStyle = display.colors[stroke.color];
       target.fill(shape);
       if (stroke.cuts.length) {
@@ -125,7 +154,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
       }
       if (target === overlay) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(layer, 0, 0);
+        ctx.drawImage(layer, 0, 0, area[2], area[3], ...area);
       }
       ctx.restore();
       if (display.raw) {
@@ -225,25 +254,97 @@ export function eraser(points, radius) {
   return path;
 }
 
-// 仅为实验页决定哪些笔接收蒙版。避免把一次空擦写到纸上所有笔。
-// 在当前分辨率核验可见像素，正式引擎的精确裁切仍需局部几何。
-export function touchesStroke(stroke, mask, filter, config, canvas, ctx) {
-  const { ratio, scale, x, y } = view(canvas);
-  const { outline } = renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
-  if (ctx.canvas.width !== canvas.width || ctx.canvas.height !== canvas.height) {
-    ctx.canvas.width = canvas.width;
-    ctx.canvas.height = canvas.height;
+export function eraseBounds(points, radius) {
+  const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of points) {
+    bounds[0] = Math.min(bounds[0], x - radius);
+    bounds[1] = Math.min(bounds[1], y - radius);
+    bounds[2] = Math.max(bounds[2], x + radius);
+    bounds[3] = Math.max(bounds[3], y + radius);
   }
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.save();
-  ctx.setTransform(scale * ratio, 0, 0, scale * ratio, x * ratio, y * ratio);
-  ctx.clip(mask);
-  ctx.translate(stroke.dx, stroke.dy);
-  ctx.fill(outline);
-  ctx.globalCompositeOperation = "destination-out";
-  for (const cut of stroke.cuts) ctx.fill(cut.shape);
-  ctx.restore();
-  const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
-  for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+  return bounds;
+}
+
+// 只在笔和橡皮的交集取样。空白区擦过一笔不应把整张平板画布逐笔读回。
+export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region) {
+  const { ratio, scale, x, y } = view(canvas);
+  const { rows, outline, bounds } = renderRows(
+    filter,
+    stroke,
+    filtersFor(stroke, config.mode, config)
+  );
+  const [x1, y1, x2, y2] = bounds;
+  const left = Math.max(x1 + stroke.dx, region?.[0] ?? -Infinity);
+  const right = Math.min(x2 + stroke.dx, region?.[2] ?? Infinity);
+  const top = Math.max(y1 + stroke.dy, region?.[1] ?? -Infinity);
+  const bottom = Math.min(y2 + stroke.dy, region?.[3] ?? Infinity);
+  if (left > right || top > bottom) return false;
+  const x0 = Math.floor((x + left * scale) * ratio) - 1;
+  const y0 = Math.floor((y + top * scale) * ratio) - 1;
+  const endX = Math.ceil((x + right * scale) * ratio) + 1;
+  const endY = Math.ceil((y + bottom * scale) * ratio) + 1;
+  // 全笔可见性不确定时保留原笔，避免缩放或屏幕外区域导致误删。
+  if (!mask && (x0 < 0 || y0 < 0 || endX > canvas.width || endY > canvas.height)) return true;
+  // 可见中心线上任一点被覆盖即为命中。仅擦到笔边或已有切口时再检查像素。
+  ctx.resetTransform();
+  const centerX = (left + right) / 2 - stroke.dx,
+    centerY = (top + bottom) / 2 - stroke.dy;
+  function visible(px, py) {
+    const worldX = px + stroke.dx,
+      worldY = py + stroke.dy;
+    if (worldX < left || worldX > right || worldY < top || worldY > bottom) return false;
+    if (
+      mask &&
+      ((x + worldX * scale) * ratio < 0 ||
+        (x + worldX * scale) * ratio >= canvas.width ||
+        (y + worldY * scale) * ratio < 0 ||
+        (y + worldY * scale) * ratio >= canvas.height ||
+        !ctx.isPointInPath(mask, worldX, worldY))
+    )
+      return false;
+    return !stroke.cuts.some(cut => ctx.isPointInPath(cut.shape, px, py));
+  }
+  for (let i = 0; i < rows.length; i += 4) {
+    if (visible(rows[i], rows[i + 1])) return true;
+    if (!i || !region) continue;
+    const px = rows[i - 4],
+      py = rows[i - 3],
+      dx = rows[i] - px,
+      dy = rows[i + 1] - py;
+    const len = dx * dx + dy * dy;
+    if (!len) continue;
+    const fraction = ((centerX - px) * dx + (centerY - py) * dy) / len;
+    if (fraction > 0 && fraction < 1 && visible(px + dx * fraction, py + dy * fraction))
+      return true;
+  }
+  const tile = 256;
+  if (ctx.canvas.width !== tile || ctx.canvas.height !== tile) {
+    ctx.canvas.width = tile;
+    ctx.canvas.height = tile;
+  }
+  ctx.resetTransform();
+  for (let v = Math.max(0, y0); v < Math.min(endY, canvas.height); v += tile) {
+    for (let u = Math.max(0, x0); u < Math.min(endX, canvas.width); u += tile) {
+      const width = Math.min(tile, endX - u, canvas.width - u);
+      const height = Math.min(tile, endY - v, canvas.height - v);
+      ctx.clearRect(0, 0, tile, tile);
+      ctx.save();
+      ctx.setTransform(scale * ratio, 0, 0, scale * ratio, x * ratio - u, y * ratio - v);
+      ctx.save();
+      ctx.translate(stroke.dx, stroke.dy);
+      ctx.fill(outline);
+      ctx.globalCompositeOperation = "destination-out";
+      for (const cut of stroke.cuts) ctx.fill(cut.shape);
+      ctx.restore();
+      // 若先 clip，已有切口也会被同一抗锯齿边缘裁掉一部分，导致透明区域误命中。
+      if (mask) {
+        ctx.globalCompositeOperation = "destination-in";
+        ctx.fill(mask);
+      }
+      ctx.restore();
+      const data = ctx.getImageData(0, 0, width, height).data;
+      for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+    }
+  }
   return false;
 }

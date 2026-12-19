@@ -31,16 +31,17 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         "page2" => "page2.json",
         "trial" => "trial.json",
         "replay" => "replay.json",
+        "fixture" => "fixture.json",
+        "copy1" => "copy1.json",
+        "copy2" => "copy2.json",
+        "progress" => "progress.json",
         "diagnostics" => "diagnostics.json",
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "未知实验区")),
     };
     let path = dir.join(name);
     if let Some(value) = data {
-        if action == "request" {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "只允许外部提供实验请求",
-            ));
+        if matches!(action, "request" | "trial" | "replay") {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "只读实验材料"));
         }
         replace(&path, value.as_bytes())?;
         return Ok(None);

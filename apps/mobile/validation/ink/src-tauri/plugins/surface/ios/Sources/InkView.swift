@@ -9,7 +9,7 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
-  let enabled, penOnly: Bool
+  let enabled, penOnly, erasing: Bool
 }
 
 private final class Trace {
@@ -20,6 +20,7 @@ private final class Trace {
   let path = CGMutablePath()
   var raw: [Float] = []
   var cooked: [Float] = []
+  var previewOffset = 0
   var batches = 0
   var filterUs = 0.0
 
@@ -77,11 +78,27 @@ private final class Trace {
     return true
   }
 
-  func draw(_ ctx: CGContext, width: CGFloat) {
+  func draw(_ ctx: CGContext, width: CGFloat, channel: Channel? = nil) {
     ctx.saveGState()
     let ratio = width / spec.units
     ctx.scaleBy(x: ratio, y: ratio)
     ctx.translateBy(x: -spec.originX, y: -spec.originY)
+    if spec.erasing {
+      defer { ctx.restoreGState() }
+      guard let channel, raw.count >= 4 else { return }
+      let x = CGFloat(raw[raw.count - 4])
+      let y = CGFloat(raw[raw.count - 3])
+      let r = CGFloat(spec.size) / 2
+      ctx.setStrokeColor(UIColor(red: 0.57, green: 0.27, blue: 0.16, alpha: 0.85).cgColor)
+      ctx.setLineWidth(1.3 / ratio)
+      ctx.strokeEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
+      if raw.count > previewOffset {
+        let rows = Array(raw[max(0, previewOffset - 4)...])
+        previewOffset = raw.count
+        channel.send(["kind": "erase", "epoch": spec.epoch, "id": id, "raw": rows] as JsonObject)
+      }
+      return
+    }
     ctx.setFillColor(
       red: CGFloat((spec.rgb >> 16) & 255) / 255, green: CGFloat((spec.rgb >> 8) & 255) / 255,
       blue: CGFloat(spec.rgb & 255) / 255, alpha: spec.alpha)
@@ -143,7 +160,7 @@ final class InkView: UIView {
   override func draw(_ rect: CGRect) {
     guard let ctx = UIGraphicsGetCurrentContext() else { return }
     for stroke in pending { stroke.draw(ctx, width: bounds.width) }
-    current?.draw(ctx, width: bounds.width)
+    current?.draw(ctx, width: bounds.width, channel: channel)
     if current != nil || !pending.isEmpty { count("draw") }
   }
 
@@ -154,6 +171,9 @@ final class InkView: UIView {
   func cancel(_ reason: String) {
     guard current != nil else { return }
     count(reason)
+    if let trace = current, trace.spec.erasing {
+      channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
+    }
     current = nil
     owner = nil
     setNeedsDisplay()

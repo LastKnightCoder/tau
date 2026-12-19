@@ -22,6 +22,7 @@
           <h1 id="title">自由书写</h1>
         </div>
         <div class="history">
+          <button id="grid" data-icon="grid" aria-label="点阵纸" aria-pressed="false"></button>
           <button id="undo" data-icon="undo" aria-label="撤销"></button>
           <button id="redo" data-icon="redo" aria-label="重做"></button>
           <button id="clear" data-icon="bin" aria-label="清空"></button>
@@ -51,7 +52,9 @@
       </div>
       <div class="meta">
         <button id="runtime" aria-label="切换书写引擎"></button><button id="pencil">仅用笔</button
-        ><button id="restore" hidden>试写副本</button><span id="store"></span>
+        ><select id="restore" hidden aria-label="选择手写稿">
+          <option value="board">书写稿</option></select
+        ><span id="store"></span>
       </div>
     </footer>
     <script type="module" src="./app.mjs"></script>

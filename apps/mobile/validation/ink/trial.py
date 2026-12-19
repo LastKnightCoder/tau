@@ -10,12 +10,17 @@ from devices import Device, ID, OS_TARGETS, OUT
 
 
 def run(device, case="boot", *, snapshot=True, timeout=35, folder=None, **options):
+    before = device.manual_drafts()
     nonce = uuid.uuid4().hex
-    request = dict(options, case=case, snapshot=snapshot, nonce=nonce)
+    request = dict(options, case=case, snapshot=snapshot, nonce=nonce, returnToDraft=device.target == "ipad")
     device.file("request.json", json.dumps(request).encode())
     started = time.monotonic()
     device.launch()
     result = device.report(nonce, timeout)
+    if device.target == "ipad":
+        result["manualDraftsUnchanged"] = before == device.manual_drafts()
+        if not result["manualDraftsUnchanged"]:
+            raise RuntimeError("手动试写区发生变化，停止自动化")
     result["hostRoundTripMs"] = round((time.monotonic() - started) * 1000, 1)
     base = (folder or OUT / "runs") / device.target / f"{case}-{nonce[:8]}"
     base.mkdir(parents=True, exist_ok=False)
@@ -42,11 +47,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
     parser.add_argument("--install", action="store_true")
-    parser.add_argument("--case", default="boot", choices=("boot","input","system"))
+    parser.add_argument("--case", default="boot", choices=("boot","input","system","edge","burst","arbitration","fault","soak","erase"))
+    parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--no-snapshot", action="store_true")
     args = parser.parse_args()
     for target in args.targets:
         device = Device(target)
         if args.install:
             device.install()
-        run(device, args.case, snapshot=not args.no_snapshot)
+        run(device, args.case, snapshot=not args.no_snapshot, seconds=args.seconds,
+            timeout=args.seconds + 150 if args.case == "soak" else 35)

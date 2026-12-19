@@ -17,4 +17,20 @@ final class InkEvents: XCTestCase {
         withVelocity: .fast, thenHoldForDuration: 0)
     }
   }
+
+  func testEraserGesture() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+    func drag(_ x: Double, _ y: Double, _ dx: Double, _ dy: Double) {
+      let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y))
+      let end = app.coordinate(withNormalizedOffset: CGVector(dx: dx, dy: dy))
+      start.press(
+        forDuration: 0.035, thenDragTo: end, withVelocity: .default, thenHoldForDuration: 0)
+    }
+    drag(0.22, 0.45, 0.78, 0.45)
+    app.coordinate(withNormalizedOffset: toolPosition).tap()
+    drag(0.50, 0.37, 0.50, 0.53)
+  }
 }

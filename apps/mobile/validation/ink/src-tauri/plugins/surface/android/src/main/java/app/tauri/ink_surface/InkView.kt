@@ -33,6 +33,7 @@ class InkLayout {
     var beta = 0f
     var rgb = 0
     var alpha = 1f
+    var erasing = false
     var enabled = false
     var penOnly = false
 }
@@ -51,6 +52,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     var size = 0
     var raw = FloatArray(256)
     var cooked = FloatArray(256)
+    var previewOffset = 0
     var batches = 0
     var filterUs = 0.0
 
@@ -100,12 +102,27 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         return true
     }
 
-    fun draw(canvas: Canvas, width: Int) {
+    fun draw(canvas: Canvas, width: Int, channel: Channel? = null) {
         canvas.save()
         val ratio = width / spec.units
         canvas.scale(ratio, ratio)
         canvas.translate(-spec.originX, -spec.originY)
-        canvas.drawPath(path, paint)
+        if (spec.erasing) {
+            if (channel != null && size >= 4) {
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2.6f / ratio
+                paint.color = 0xd9924529.toInt()
+                canvas.drawCircle(raw[size-4], raw[size-3], spec.size/2, paint)
+                if (size > previewOffset) {
+                    val rows = raw.copyOfRange(maxOf(0,previewOffset-4),size)
+                    previewOffset = size
+                    channel.sendObject(mapOf("kind" to "erase","epoch" to spec.epoch,
+                                              "id" to id,"raw" to rows))
+                }
+            }
+        } else {
+            canvas.drawPath(path, paint)
+        }
         canvas.restore()
     }
 }
@@ -146,7 +163,7 @@ class InkView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         for (trace in pending) trace.draw(canvas, width)
-        current?.draw(canvas, width)
+        current?.draw(canvas, width, channel)
         if (current != null || pending.isNotEmpty()) count("draw")
     }
 
@@ -162,6 +179,9 @@ class InkView(context: Context) : View(context) {
     private fun cancel(reason: String) {
         if (current == null) return
         count(reason)
+        current?.takeIf { it.spec.erasing }?.let {
+            channel?.sendObject(mapOf("kind" to "cancel","epoch" to it.spec.epoch,"id" to it.id))
+        }
         owner = -1
         current = null
         invalidate()

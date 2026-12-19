@@ -16,6 +16,7 @@ private struct Action: Decodable {
 
 final class InkSurfacePlugin: Plugin {
   private weak var web: WKWebView?
+  private lazy var meter = FrameMeter()
   private lazy var ink = InkView(frame: .zero)
 
   override func load(webview: WKWebView) {
@@ -44,6 +45,13 @@ final class InkSurfacePlugin: Plugin {
           return invoke.reject("未接收样本")
         }
         return invoke.resolve(["id": id] as JsonObject)
+      case "watch":
+        self.meter.start()
+        return invoke.resolve(self.meter.metrics())
+      case "frames": return invoke.resolve(self.meter.metrics())
+      case "unwatch":
+        self.meter.stop()
+        return invoke.resolve(self.meter.metrics())
       case "metrics": return invoke.resolve(self.ink.metrics)
       case "snapshot":
         do {

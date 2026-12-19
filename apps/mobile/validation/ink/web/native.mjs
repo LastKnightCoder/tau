@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
-import { colors } from "./editor.mjs";
+import { colors, eraseRadius } from "./editor.mjs";
 
 export const surface = (action, options = {}) =>
   invoke("surface", { payload: { action, ...options } });
@@ -16,6 +16,7 @@ export class NativeInk {
     this.receive = receive;
     this.failed = failed;
     this.epoch = 0;
+    this.layouts = new Map();
     this.backend = "native";
     this.penOnly = false;
     this.channel = new Channel();
@@ -37,6 +38,29 @@ export class NativeInk {
     this.trace = [];
   }
 
+  async settled() {
+    await document.fonts.ready;
+    let stable = 0,
+      prior;
+    const start = performance.now();
+    do {
+      await nextFrame();
+      const rect = this.editor.canvas.getBoundingClientRect();
+      const key = [innerWidth, innerHeight, rect.x, rect.y, rect.width, rect.height].join("/");
+      if (
+        key === prior &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        Math.abs(document.body.offsetHeight - innerHeight) <= 1
+      )
+        stable++;
+      else stable = 0;
+      prior = key;
+      if (stable >= 3) return true;
+    } while (performance.now() - start < 2500);
+    return false;
+  }
+
   async connect() {
     await invoke("connect", { onEvent: this.channel });
     await this.update();
@@ -47,28 +71,34 @@ export class NativeInk {
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return this.setup;
     const { scale, x, y } = view(canvas);
+    const erasing = tool === "erase" || tool === "remove";
+    const viewportHeight = document.body.offsetHeight || innerHeight;
     const layout = {
       x: rect.left / innerWidth,
-      y: rect.top / innerHeight,
+      y: rect.top / viewportHeight,
       width: rect.width / innerWidth,
-      height: rect.height / innerHeight,
+      height: rect.height / viewportHeight,
       originX: -x / scale,
       originY: -y / scale,
       units: rect.width / scale,
-      mode: config.mode,
-      size: config.width * (tool === "high" ? 3.5 : 1),
+      mode: erasing ? 0 : config.mode,
+      erasing,
+      size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
       response: tool === "pen" ? config.response : 0,
       beta: config.beta,
       alpha: tool === "high" ? 0.43 : 1,
       rgb: parseInt(colors[color].slice(1), 16),
-      enabled: this.backend === "native" && ["pen", "mono", "high"].includes(tool),
+      enabled:
+        this.backend === "native" && ["pen", "mono", "high", "erase", "remove"].includes(tool),
       penOnly: this.penOnly,
     };
-    const key = JSON.stringify([tool, layout]);
+    const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
     this.key = key;
     layout.epoch = ++this.epoch;
     this.layout = layout;
+    this.layouts.set(layout.epoch, { layout, tool, color, target: this.editor.target });
+    if (this.layouts.size > 32) this.layouts.delete(this.layouts.keys().next().value);
     this.setup = this.setup.catch(() => {}).then(() => surface("layout", { layout }));
     return this.setup;
   }
@@ -76,6 +106,21 @@ export class NativeInk {
   async accept(event) {
     const begin = performance.now();
     const { id, raw, cooked, epoch } = event;
+    if (event.kind === "cancel" || event.kind === "erase") {
+      if (epoch !== this.epoch || this.applied.has(id)) return;
+      if (event.kind === "cancel") {
+        this.editor.hidden = null;
+        this.editor.paint();
+      } else if (this.layout.erasing) {
+        try {
+          this.editor.gesture(raw, "合成", this.editor.tool, true);
+        } catch (error) {
+          this.editor.paint();
+          this.failed(error);
+        }
+      }
+      return;
+    }
     if (event.kind !== "stroke") {
       this.errors.push("采样失败");
       this.failed(Error("采样失败，上一版已保留"));
@@ -91,8 +136,11 @@ export class NativeInk {
     let accepted = false,
       error;
     try {
-      if (epoch !== this.epoch) throw Error("画布已变更，拒绝旧预览");
-      const layout = this.layout;
+      // 抬笔时已冻结内容坐标。仅布局改变不应丢弃在途动作，换页后绝不套到新目标。
+      const sourceLayout = this.layouts.get(epoch);
+      if (!sourceLayout || sourceLayout.target !== this.editor.target)
+        throw Error("页面已切换，拒绝旧预览");
+      const { layout, tool, color } = sourceLayout;
       const source = { touch: "触摸", pen: "笔", synthetic: "合成" }[event.source];
       if (!source || !raw?.length || !cooked?.length || raw.length !== cooked.length)
         throw Error("批次长度或来源异常");
@@ -110,7 +158,7 @@ export class NativeInk {
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
-      this.receive(input, source, this.editor.tool);
+      this.receive(input, source, tool, color);
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;

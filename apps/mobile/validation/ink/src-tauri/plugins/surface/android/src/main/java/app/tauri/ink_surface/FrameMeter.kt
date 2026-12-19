@@ -1,0 +1,70 @@
+package app.tauri.ink_surface
+
+import android.content.Context
+import android.os.Build
+import android.os.Debug
+import android.os.PowerManager
+import android.view.Choreographer
+import android.view.View
+import kotlin.math.roundToInt
+
+class FrameMeter(private val ink: View) : Choreographer.FrameCallback {
+    private var active = false
+    private var previous = 0L
+    private val buckets = mutableMapOf<Int,Int>()
+    private var longest = 0.0
+    private var interruptions = 0
+    private val expiry = Runnable { stop() }
+
+    fun start() {
+        stop()
+        buckets.clear()
+        longest = 0.0
+        previous = 0
+        interruptions = 0
+        active = true
+        ink.keepScreenOn = true
+        Choreographer.getInstance().postFrameCallback(this)
+        renew()
+    }
+
+    private fun renew() {
+        ink.removeCallbacks(expiry)
+        ink.postDelayed(expiry,75000)
+    }
+
+    fun stop() {
+        if (!active) return
+        active = false
+        ink.keepScreenOn = false
+        ink.removeCallbacks(expiry)
+        Choreographer.getInstance().removeFrameCallback(this)
+    }
+
+    override fun doFrame(frameTimeNanos: Long) {
+        if (!active) return
+        if (!ink.hasWindowFocus()) {
+            if (previous != 0L) interruptions++
+            previous = 0
+        } else {
+            if (previous != 0L && frameTimeNanos > previous) {
+                val dt = (frameTimeNanos - previous) / 1000000.0
+                longest = maxOf(dt,longest)
+                val bucket = minOf(600000,(dt*10).roundToInt())
+                buckets[bucket] = (buckets[bucket] ?: 0) + 1
+            }
+            previous = frameTimeNanos
+        }
+        Choreographer.getInstance().postFrameCallback(this)
+    }
+
+    fun metrics(): Map<String,Any> {
+        if (active) renew()
+        val power = ink.context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+        return mapOf("enabled" to active, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
+                     "thermal" to thermal, "maxHz" to (ink.display?.refreshRate ?: 0f),
+                     "interruptions" to interruptions, "histogram" to buckets.map { listOf(it.key,it.value) },
+                     "longest" to longest)
+    }
+}

@@ -87,6 +87,18 @@ class Device:
         if lock.get("passcodeRequired", True):
             raise RuntimeError("iPad 已锁定，停止设备写入和启动")
 
+    def manual_drafts(self):
+        """外部验证只看试写文件元数据，不回收私人内容。"""
+        if self.target != "ipad":
+            return {}
+        listing = dev("device", "info", "files", "--device", self.uid,
+                      "--domain-type", "appDataContainer", "--domain-identifier", ID,
+                      "--subdirectory", "Documents")
+        return {item["name"]: (item["metadata"]["size"], item["metadata"]["lastModDate"])
+                for item in listing["files"]
+                if item.get("name") in {"board.json", "trial.json", "replay.json", "copy1.json", "copy2.json",
+                                        "page1.json", "page2.json"}}
+
     def install(self):
         path = artifact(self.target)
         if (path.parent / ".incomplete").exists():
@@ -162,7 +174,7 @@ class Device:
                 pass
             if time.monotonic() >= deadline:
                 raise TimeoutError("未收到本次验证回执")
-            time.sleep(0.25)
+            time.sleep(12 if timeout > 180 else 0.25)
 
 
 if __name__ == "__main__":

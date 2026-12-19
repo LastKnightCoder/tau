@@ -2,6 +2,8 @@ import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtu
 import {
   drawPage,
   eraser,
+  eraseBounds,
+  view,
   line,
   selectedBy,
   touchesStroke,
@@ -13,6 +15,7 @@ import {
   serialize,
 } from "../../../../../packages/ink/validation/session.mjs";
 
+export const eraseRadius = tool => (tool === "remove" ? 14 : 24);
 export const colors = ["#382f29", "#b44826", "#28745f", "#396595", "#a44363", "#f4b42c"];
 
 export class Editor {
@@ -30,6 +33,7 @@ export class Editor {
   reset(json) {
     const data =
       json === null ? { strokes: preset("script"), config: { ...defaults } } : restore(json);
+    this.target = (this.target ?? 0) + 1;
     this.strokes = data.strokes;
     this.config = data.config;
     this.past = [];
@@ -97,7 +101,35 @@ export class Editor {
     );
   }
 
-  gesture(rows, source, tool, preview = false) {
+  previewErase(points, tool) {
+    const radius = eraseRadius(tool);
+    const shape = eraser(points, radius);
+    if (tool === "erase") {
+      const { ratio, scale, x, y } = view(this.canvas);
+      const ctx = this.canvas.getContext("2d");
+      ctx.save();
+      ctx.setTransform(ratio * scale, 0, 0, ratio * scale, x * ratio, y * ratio);
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fill(shape);
+      ctx.restore();
+    } else {
+      const region = eraseBounds(points, radius);
+      if (!this.hidden) this.hidden = new Set();
+      let changed = false;
+      for (const stroke of this.strokes) {
+        if (
+          !this.hidden.has(stroke) &&
+          touchesStroke(stroke, shape, this.filter, this.config, this.canvas, this.hit, region)
+        ) {
+          this.hidden.add(stroke);
+          changed = true;
+        }
+      }
+      if (changed) this.paint(Infinity, { strokes: this.strokes.filter(s => !this.hidden.has(s)) });
+    }
+  }
+
+  gesture(rows, source, tool, preview = false, color = this.color) {
     if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
     if (tool === "move") {
       const dx = rows.at(-4) - rows[0],
@@ -108,7 +140,7 @@ export class Editor {
       return this.replace(moved);
     }
     if (["pen", "high", "mono"].includes(tool)) {
-      const stroke = makeStroke(rows, tool, this.color, 1, source);
+      const stroke = makeStroke(rows, tool, color, 1, source);
       const next = this.strokes.concat(stroke);
       if (preview) return this.paint(Infinity, { strokes: next });
       return this.replace(next);
@@ -125,13 +157,16 @@ export class Editor {
       return false;
     }
     if (tool !== "erase" && tool !== "remove") throw Error("未知工具");
-    const radius = tool === "remove" ? 9 : 24;
+    if (preview) return this.previewErase(points, tool);
+    this.hidden = null;
+    const radius = eraseRadius(tool);
+    const region = eraseBounds(points, radius);
     const mask = eraser(points, radius);
-    if (preview) return this.paint(Infinity, { rubber: mask });
+
     const next = [];
     let changed = false;
     for (const stroke of this.strokes) {
-      if (!touchesStroke(stroke, mask, this.filter, this.config, this.canvas, this.hit)) {
+      if (!touchesStroke(stroke, mask, this.filter, this.config, this.canvas, this.hit, region)) {
         next.push(stroke);
         continue;
       }
@@ -139,7 +174,9 @@ export class Editor {
       if (tool === "erase") {
         const local = points.map(([x, y]) => [x - stroke.dx, y - stroke.dy]);
         if (local.some(pt => pt.some(v => Math.abs(v) > 10000))) throw Error("擦除超出范围");
-        next.push({ ...stroke, cuts: stroke.cuts.concat(cutMask(local, radius)) });
+        const updated = { ...stroke, cuts: stroke.cuts.concat(cutMask(local, radius)) };
+        if (touchesStroke(updated, null, this.filter, this.config, this.canvas, this.hit))
+          next.push(updated);
       }
     }
     return changed && this.replace(next);

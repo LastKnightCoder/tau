@@ -10,15 +10,18 @@ from devices import Device, HERE, OUT, SIM, ID, simulator, android
 from trial import run
 
 
-def ios_events():
+def ios_events(method="testShortStrokes", tool=(0, 0)):
     uid = simulator()
     project = OUT / "touch"
     project.mkdir(exist_ok=True)
     for name in ("project.yml", "InkEvents.swift"):
         shutil.copy2(HERE / "touch" / name, project / name)
+    with (project / "InkEvents.swift").open("a") as out:
+        out.write(f"\nprivate let toolPosition = CGVector(dx:{float(tool[0])},dy:{float(tool[1])})\n")
     sp.run(["xcodegen", "generate"], cwd=project, check=True)
     with (OUT / "touch.log").open("w") as log:
         sp.run(["xcodebuild", "test", "-project", "InkEvents.xcodeproj", "-scheme", "InkEvents",
+                "-only-testing:InkEvents/InkEvents/" + method,
                 "-destination", "platform=iOS Simulator,id=" + uid,
                 "-derivedDataPath", project / "build", "-parallel-testing-enabled", "NO"],
                cwd=project, stdout=log, stderr=sp.STDOUT, timeout=180, check=True)
@@ -36,6 +39,34 @@ def android_events(report):
     sp.run([*adb, "shell", " && ".join(commands)], check=True, timeout=60)
 
 
+def eraser_events(target, case):
+    device = Device(target)
+    report, folder = run(device, "system", snapshot=False)
+    tool = report["controls"][case]
+    if not all(0 < value < 1 for value in tool):
+        raise RuntimeError("工具不在可见区内")
+    if target == "sim":
+        ios_events("testEraserGesture", tool)
+    else:
+        adb = android()
+        width, height = [report[axis] * report["scale"] for axis in ("width", "height")]
+        def point(x, y):
+            return f"{round(width*x)} {round(height*y)}"
+        command = (f"input swipe {point(.22,.45)} {point(.78,.45)} 300 && input tap {point(*tool)}"
+                   f" && input swipe {point(.5,.37)} {point(.5,.53)} 180")
+        sp.run([*adb, "shell", command],check=True, timeout=12)
+    result = wait_for_input(device,report,folder,2)
+    if result.get("saved") != 2 or result["metrics"]["accepted"] != 2:
+        raise RuntimeError("写入或擦除没有收到回执 " + str(result))
+    strokes = json.loads(device.file("fixture.json"))["strokes"]
+    if case == "erase":
+        if len(strokes) != 1 or len(strokes[0]["cuts"]) != 1:
+            raise RuntimeError("局部橡皮未留下正确切口")
+    elif strokes:
+        raise RuntimeError("整笔橡皮未删除命中的笔")
+    print(target,case,"原生书写后切换并擦除通过")
+
+
 def events(target):
     device = Device(target)
     report, folder = run(device, "system", snapshot=False)
@@ -43,6 +74,12 @@ def events(target):
         ios_events()
     else:
         android_events(report)
+    result = wait_for_input(device,report,folder,24)
+    validate_strokes(device,report,folder,result)
+
+
+def wait_for_input(device,report,folder,expected):
+    target = device.target
     deadline = time.monotonic() + 12
     result = {}
     while time.monotonic() < deadline:
@@ -51,7 +88,7 @@ def events(target):
             if last.get("nonce") == report["nonce"]:
                 result = last
                 # 落盘和原生撤帧回执是两条独立队列，可以先看见 24 次保存和 23 次撤帧。
-                if result["saved"] >= 24 and result["metrics"]["pending"] == 0:
+                if result["saved"] >= expected and result["metrics"]["pending"] == 0:
                     break
         except (FileNotFoundError, json.JSONDecodeError):
             pass
@@ -63,13 +100,18 @@ def events(target):
         status = sp.check_output([*device.adb, "shell", "dumpsys", "window"])
         if any(ID.encode() in line and b"mCurrentFocus=" in line for line in status.splitlines()):
             (folder / "evidence.png").write_bytes(sp.check_output([*device.adb, "exec-out", "screencap", "-p"]))
+    return result
+
+
+def validate_strokes(device,report,folder,result):
+    target = device.target
     if result.get("saved") != 24 or result["writeFailures"]:
         raise RuntimeError("未收到全部落盘回执 " + str(result))
     metrics = result["metrics"]
     if (metrics["accepted"] != 24 or metrics["pending"] or metrics["different"]
             or metrics["counters"].get("ack") != 24):
         raise RuntimeError("预览与页面交接不符 " + str(metrics))
-    strokes = json.loads(device.file("replay.json"))["strokes"]
+    strokes = json.loads(device.file("fixture.json"))["strokes"]
     if len(strokes) != 24 or not all(s["source"] == "触摸" for s in strokes):
         raise RuntimeError("触摸笔迹未完整读回")
     frame = result["frame"]
@@ -94,4 +136,9 @@ def events(target):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    events(parser.parse_args().target)
+    parser.add_argument("--tool", choices=("pen", "erase", "remove"),default="pen")
+    args = parser.parse_args()
+    if args.tool == "pen":
+        events(args.target)
+    else:
+        eraser_events(args.target,args.tool)

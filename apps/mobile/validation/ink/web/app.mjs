@@ -4,6 +4,7 @@ import { palette, preset } from "../../../../../packages/ink/validation/fixtures
 import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
 import { timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { Editor, colors } from "./editor.mjs";
+import { probes } from "./probes.mjs";
 import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
@@ -17,6 +18,7 @@ let native,
   scenario = "boot",
   saved = 0,
   writeFailures = 0;
+let slot = "board";
 let trial = false,
   nonce,
   editor,
@@ -30,7 +32,7 @@ const tools = {
   mono: ["等宽笔", "pen"],
   high: ["荧光笔", "marker"],
   erase: ["局部橡皮", "rub"],
-  remove: ["整笔橡皮", "bin"],
+  remove: ["整笔橡皮", "wipe"],
   lasso: ["套索", "lasso"],
 };
 const input = document.querySelector("input");
@@ -76,7 +78,10 @@ function refresh() {
   get("counts").textContent = strokes.length + " 笔  ·  " + count.toLocaleString() + " 点";
   get("hint").textContent = selected.size
     ? "已选 " + selected.size + " 笔，拖动选框平移"
-    : tools[tool][0] + "  ·  " + (tool === "lasso" ? "圈选后拖动" : "可直接在画布上书写");
+    : tools[tool][0] +
+      "  ·  " +
+      ({ lasso: "圈选后拖动", erase: "擦去经过的部分", remove: "碰到即整笔删除" }[tool] ??
+        "可直接在画布上书写");
   get("undo").disabled = !editor.past.length;
   get("redo").disabled = !editor.future.length;
   get("clear").disabled = !strokes.length;
@@ -92,7 +97,8 @@ function refresh() {
 function save() {
   const json = editor.save();
   get("store").textContent = "保存中";
-  const write = saves.then(() => record(trial ? "replay" : "board", json));
+  const destination = trial ? "fixture" : slot;
+  const write = saves.then(() => record(destination, json));
   saves = write.then(
     () => {
       saved++;
@@ -124,6 +130,7 @@ function controls() {
     const node = button("samples", name, () =>
       edit(() => {
         current = id;
+        editor.target++;
         return editor.replace(preset(id));
       })
     );
@@ -158,6 +165,7 @@ function controls() {
     refresh();
   };
   input.onchange = () => save();
+  get("grid").onclick = () => pressed(get("grid"), get("sheet").classList.toggle("grid"));
   get("undo").onclick = () =>
     edit(() => {
       current = null;
@@ -224,12 +232,19 @@ async function start() {
   );
   native = new NativeInk(
     editor,
-    (rows, source, tool) => {
+    (rows, source, tool, color) => {
       if (playing) stop();
       current = null;
-      if (!editor.gesture(rows, source, tool)) throw Error("落笔未被接纳");
+      const changed = editor.gesture(rows, source, tool, false, color);
       refresh();
-      save();
+      if (tool === "erase" || tool === "remove") {
+        get("hint").textContent = changed
+          ? tool === "erase"
+            ? "已擦除局部 · 可撤销"
+            : "已删除命中的整笔 · 可撤销"
+          : "没有碰到可擦除的笔迹";
+      } else if (!changed) throw Error("落笔未被接纳");
+      if (changed) save();
     },
     failed
   );
@@ -243,19 +258,37 @@ async function start() {
       native.penOnly = !native.penOnly;
     });
   if (!trial) {
-    const draft = await record("trial");
-    if (draft !== null) {
-      get("restore").hidden = false;
-      get("restore").onclick = () =>
-        edit(() => {
-          const copy = new Editor(editor.canvas, editor.filter);
-          copy.reset(draft);
-          current = null;
-          return editor.replace(copy.strokes);
-        });
+    const select = get("restore");
+    const originals = { copy1: "trial", copy2: "replay" };
+    for (const [key, source] of Object.entries(originals)) {
+      if ((await record(source)) !== null) {
+        select.add(new Option(key === "copy1" ? "试写 A" : "试写 B", key));
+      }
     }
+    select.hidden = select.options.length === 1;
+    select.onchange = async () => {
+      const target = select.value;
+      if (!["board", "copy1", "copy2"].includes(target)) return;
+      stop();
+      try {
+        await saves;
+        const data =
+          (await record(target)) ?? (originals[target] ? await record(originals[target]) : null);
+        editor.reset(data);
+        current = null;
+        slot = target;
+        refresh();
+        get("store").textContent = "已切换手写稿";
+      } catch (error) {
+        select.value = slot;
+        failed(error);
+      }
+    };
   }
+  const stable = await native.settled();
+  if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
+  window.addEventListener("resize", () => native.update().catch(failed));
   let diagnostics = Promise.resolve();
   function summarize() {
     diagnostics = diagnostics
@@ -277,7 +310,7 @@ async function start() {
       })
       .catch(failed);
   }
-  native.onAck = summarize;
+  if (!trial || scenario === "system") native.onAck = summarize;
   const observer = new ResizeObserver(() => {
     stop();
     refresh();
@@ -308,6 +341,34 @@ async function start() {
     }
     await saves;
   }
+  let result;
+  if (trial && Object.hasOwn(probes, scenario)) {
+    editor.replace([]);
+    current = null;
+    refresh();
+    await native.update();
+    result = await probes[scenario]({
+      editor,
+      native,
+      refresh,
+      record,
+      save,
+      request,
+      platform,
+      flush: async () => {
+        await saves;
+        if (writeFailures) throw Error("保存失败");
+      },
+    });
+    refresh();
+    await painted();
+    get("store").textContent = "隔离回放";
+  }
+  if (trial && scenario === "system") {
+    await native.settled();
+    await native.update();
+    await painted();
+  }
   const metrics = await native.report();
   if (
     scenario === "input" &&
@@ -324,6 +385,7 @@ async function start() {
     case: scenario,
     platform,
     metrics,
+    result,
     webEvents,
     saved,
     writeFailures,
@@ -339,7 +401,23 @@ async function start() {
     scrollHeight: document.body.scrollHeight,
     bounds: editor.canvas.getBoundingClientRect().toJSON(),
     insets: probe,
+    controls: Object.fromEntries(
+      Array.from(get("tools").children, n => {
+        const r = n.getBoundingClientRect();
+        return [
+          n.dataset.tool,
+          [(r.x + r.width / 2) / innerWidth, (r.y + r.height / 2) / innerHeight],
+        ];
+      })
+    ),
   });
+  if (trial && request.returnToDraft) {
+    native.backend = "web";
+    await native.update();
+    const done = button("sheet", "开始试写", () => location.reload());
+    done.id = "return";
+    done.textContent = "回放已完成 · 轻点返回手写稿";
+  }
 }
 start().catch(error => {
   failed(error);
