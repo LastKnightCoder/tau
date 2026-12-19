@@ -147,7 +147,8 @@ export async function upgradeMobileReplica(
     );
     try {
       await step("confirm-original-capture", async () => {
-        await drainCapturedChanges(capture.planner, () => undefined);
+        if ((await drainCapturedChanges(capture.planner, () => undefined)) === "isolated")
+          throw new Error("REPLICA_CAPTURE_PENDING: 请先补齐原捕获中的资源");
       });
     } finally {
       await capture.planner.close();

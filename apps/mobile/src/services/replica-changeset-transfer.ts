@@ -202,6 +202,8 @@ export async function commitMobileBootstrapChanges(
 export type MobileChangesetTarget =
   | {
       kind: "capture";
+      recovery?: string;
+      isolation?: import("@tau/database-replication/captured-source").CaptureIsolation;
       witness?: string;
       receipts: readonly import("@tau/database-replication/captured-source").CapturedSourceReceipt[];
     }

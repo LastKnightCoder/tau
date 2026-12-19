@@ -11,14 +11,46 @@ pub(super) fn protect(
     root: &Path,
     scope: &CaptureScope,
 ) -> Result<PathBuf, String> {
+    save_protected(db, root, scope, &uuid::Uuid::new_v4().to_string())
+}
+
+// 首次隔离的副本保留不动。后续副本通过 quick_check 后原子轮替，不随队列摘要累积。
+pub(super) fn protect_capture(
+    db: &Connection,
+    root: &Path,
+    scope: &CaptureScope,
+    entering_isolation: bool,
+) -> Result<PathBuf, String> {
+    let key = crate::chunked_sync::hash(&serde_json::to_vec(scope).map_err(|_| INVALID)?);
+    let first = format!("{key}-first");
+    if entering_isolation
+        && !backup_directory(root, scope)
+            .join(format!("before-recovery-{first}.db"))
+            .try_exists()
+            .map_err(|_| "REPLICA_BACKUP_FAILED")?
+    {
+        return save_protected(db, root, scope, &first);
+    }
+    save_protected(db, root, scope, &format!("{key}-latest"))
+}
+
+fn backup_directory(root: &Path, scope: &CaptureScope) -> PathBuf {
+    root.join("backup")
+        .join(crate::chunked_sync::hash(scope.database.as_bytes()))
+}
+
+fn save_protected(
+    db: &Connection,
+    root: &Path,
+    scope: &CaptureScope,
+    key: &str,
+) -> Result<PathBuf, String> {
     replica_snapshot::validate_generation(db, scope)?;
     replica_exchange::validate_identity(db, scope)?;
-    let directory = root
-        .join("backup")
-        .join(crate::chunked_sync::hash(scope.database.as_bytes()));
-    let name = format!("before-recovery-{}.db", uuid::Uuid::new_v4());
+    let directory = backup_directory(root, scope);
+    let name = format!("before-recovery-{key}.db");
     let stamp = replica_commit::token(db)?;
-    replica_registration::save_backup(db, &directory, &name)?;
+    replica_registration::save_backup(db, &directory, &name, Some(scope))?;
     if replica_commit::token(db)? != stamp {
         return Err("REPLICA_PLAN_STALE".into());
     }

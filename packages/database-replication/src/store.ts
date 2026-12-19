@@ -2171,11 +2171,19 @@ export class ReplicaStore {
   }
 
   /** 原生捕获只提交元数据，远端事实必须留给包含物理变更的接收提交。 */
-  applyCaptured(bytes: Uint8Array | readonly Uint8Array[]): void {
+  applyCaptured(
+    bytes: Uint8Array | readonly Uint8Array[],
+    correction?: {
+      restore(): void;
+      normalize(): void;
+    }
+  ): void {
     this.writeTransaction(
       () => {
+        if (correction) withReplicaInstallScope(this.driver.db, correction.restore);
         if (isReplicaBytes(bytes)) this.driver.applyCaptured(bytes);
         else for (const batch of bytes) this.driver.applyCaptured(batch);
+        if (correction) withReplicaInstallScope(this.driver.db, correction.normalize);
       },
       undefined,
       true

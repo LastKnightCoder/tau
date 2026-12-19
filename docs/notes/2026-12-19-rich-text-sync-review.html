@@ -1,0 +1,1019 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>富文本资源与增量同步 · 发版风险审查</title>
+<style>
+:root{color-scheme:light;--ink:#302b26;--muted:#6b6359;--paper:#f8f6f0;--line:#dedad0;--red:#9c3823;--green:#22604d;--gold:#805814}*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}main,nav>div{width:min(1410px,94%);margin:auto}main{padding:24px 0 48px}header{display:flex;justify-content:space-between;align-items:center;gap:12px;border-top:3px solid var(--ink);padding:16px 0 10px;color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}header b{color:var(--ink)}h1,h2,h3,p{margin:0}h1{font-size:clamp(27px,3vw,43px);letter-spacing:-.03em;line-height:1.3;margin:14px 0}h2{font-size:22px;line-height:1.3;margin:25px 0 10px}h3{font-size:17px;margin:8px 0}p+p{margin-top:8px}.red{color:var(--red)}.intro{max-width:89ch}.muted,small{color:var(--muted);font-size:13px}.metrics{display:grid;grid-template-columns:repeat(4,1fr);margin-top:22px;border-block:1px solid var(--line)}.metrics>div{padding:16px 0}.metrics b{font-size:30px;line-height:1.2;display:block;font-variant-numeric:tabular-nums}.metrics span{font-size:13px;color:var(--muted)}.meter{display:flex;height:7px;gap:3px;border-radius:4px;overflow:hidden;margin:14px 0 7px}.meter i{background:var(--green);flex:26}.meter i:nth-child(2){background:var(--red);flex:6}.meter i:last-child{background:#b88429;flex:1}nav{position:sticky;top:0;z-index:2;background:var(--paper);border-bottom:1px solid var(--line);margin:20px 0 0;overflow:auto}nav>div{display:flex;gap:26px;width:100%}a{color:var(--green);text-decoration:underline;text-underline-offset:4px}nav a{color:var(--ink);padding:10px 0;white-space:nowrap;font-weight:600;text-decoration:none;border-bottom:2px solid transparent}nav a:hover{color:var(--red);border-color:currentColor}section{scroll-margin-top:60px}.issues{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:15px}article{padding:16px;background:#fffefa;border:1px solid var(--line);border-top:3px solid var(--red);border-radius:4px;overflow-wrap:anywhere}article p{font-size:14px}article p:last-child{border-top:1px solid var(--line);padding-top:10px}code{font:12px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere;color:#67544b}.tag{padding:3px 8px;border-radius:4px;white-space:nowrap;display:inline-block;font-size:12px;font-weight:600;background:#ebe8e2;color:#60584e}.fail{background:#f9e2d8;color:#902f1b}.ok{background:#deeee6;color:var(--green)}.warn{background:#f6ecca;color:var(--gold)}.bar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:12px 0 10px}.bar button,.bar select,.bar input{font:inherit;font-size:13px;color:var(--ink);background:#fffefa;border:1px solid #c7bfb2;border-radius:7px;padding:8px 11px;min-height:38px;max-width:100%}.bar input{flex:1;min-width:185px}.bar button{cursor:pointer}.bar button.primary{background:var(--ink);color:white}.bar button:hover{border-color:var(--red)}.bar output{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}.scroll{overflow:auto;max-height:min(73vh,780px);border:1px solid var(--line);border-radius:7px;background:#fffefa}table{width:100%;border-spacing:0;min-width:1160px;font-size:13px;line-height:1.55}th,td{text-align:left;padding:11px 10px;border-bottom:1px solid #e8e4dc;vertical-align:top;overflow-wrap:anywhere}th{position:sticky;top:0;background:#e9e5dc;white-space:nowrap;font-weight:600;z-index:1}tr:last-child td{border-bottom:0}td:first-child{font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}tr:hover td{background:#f6f1e7}#matrix td:nth-child(3){width:19%}#matrix td:nth-child(4){width:16%}#matrix td:nth-child(5){width:22%}#matrix td:nth-child(9){width:14%;font-size:12px;color:var(--muted)}#matrix td:nth-child(6){white-space:nowrap}#risk td:nth-child(9),#risk td:nth-child(4){width:17%}#risk td:nth-child(10){width:22%}#risk td:nth-child(8){font-weight:700}#resources table{min-width:790px}ol{padding-left:22px}li{margin:6px 0}.note{margin:15px 0;padding:12px 16px;border-left:3px solid #ae8039;background:#f3eddf}.line{border-top:1px solid var(--line);margin-top:25px}.end{font-size:12px;color:var(--muted);padding:15px 0}summary{cursor:pointer;font-weight:600;margin:10px 0}details{margin-top:10px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eeebe3;padding:14px;font-size:12px;max-height:420px;overflow:auto}
+@media(max-width:850px){.issues{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}header{align-items:flex-start;flex-direction:column;gap:3px}nav>div{gap:18px}main{padding-top:10px}.bar input{min-width:140px}}
+@media print{body{background:white}main{width:100%;padding:0}.scroll{overflow:visible;max-height:none;border:0}table,#resources table{min-width:0;font-size:8pt}th,td{padding:4px}th{position:static}nav,.bar,details{display:none}.issues{display:block}article,tr{break-inside:avoid}article{margin-bottom:8px}thead{display:table-header-group}tr[hidden]{display:table-row}section:not(:first-of-type){break-before:page}.tag{white-space:normal;font-size:8pt}@page{size:A4 landscape;margin:10mm}}
+</style></head><body><main>
+<header><b>TAU　/　发版风险审查　·　2026-12-19</b><span>桌面 0.77.12　/　手机 0.12.18　·　基线 88526edd0　·　协议第 1 代</span></header>
+<h1>富文本资源与增量同步 <span style="color:var(--green)">可进入小范围内测</span></h1>
+<p class="intro">三项 P1 和一项 P2 已修复并复测通过。原先六个失败场景均已恢复，备份不再随每次相关编辑新增。追加 32 组随机序列、独立卷满盘和 iPhone 16 原生升级验证均通过。建议先用正式候选包在两端内测，暂缓全量发布。</p>
+<div class="metrics"><div><b>33 / 33</b><span>原矩阵隔离库场景通过</span></div><div><b>10 / 10</b><span>故障注入符合预期，计入左侧</span></div><div><b>4 / 4</b><span>原审查问题已修复</span></div><div><b>32 / 32</b><span>追加随机序列通过</span></div></div>
+<div class="meter" aria-label="33 项均通过"><i style="background:var(--green)"></i></div>
+<p class="muted">另有 6 项未完成全链路验证。修复前有 26 项通过、6 项失败、1 项空间风险。修复后按每个编号最后一次有效断言统计。50 个资源组合包含在 3 个场景中。补件面板交互测试 S01 单列。</p>
+<nav><div><a href="#extra">追加验证</a><a href="#decision">四项修复</a><a href="#matrix">测试矩阵</a><a href="#risk">FMEA</a><a href="#resources">资源组合</a><a href="#proof">证据与范围</a></div></nav>
+<section id="extra"><h2>追加验证 · A01–A07</h2>
+<p><b>iPhone 16</b>　独立包从 0.12.17 覆盖安装到 0.12.18。升级前后 4 笔捕获及 10 张观察表的摘要一致。先放行 2 笔，补件写入时终止进程。重启后再次补件，队列清空，最终产生 5 个事件。换源后依旧能读回原始文件字节。</p>
+<p><b>旧桌面回传</b>　v0.77.11 接收手机换源后的 6 个事件。两端离线修改同一标题，桌面生成的事件回传到 iPhone 合并，再用旧桌面重放全部 8 个事件。标题收敛、双方历史保留，外链及节点身份相同。</p>
+<p><b>随机状态机</b>　24 组覆盖 6 类节点，350 笔修改和 52 次补件产生 402 个事件。另有 8 组交错编辑、网络故障和重启，48 次同字段编辑都能在历史中找到。种子与操作顺序见证据包 seeds.csv。</p>
+<p><b>故障与切库</b>　32 MiB 独立卷写至 0 可用字节。备份轮替失败时主库及两份副本摘要不变，释放空间后恢复成功。大文件分片切换和错误代次分别在手机服务层及两份原生隔离库验证。</p>
+<div class="note"><b>验收边界</b>　真机运行独立签名的原生测试程序，规划器在 Mac 上执行。使用合成数据与本地传输。测试程序已卸载，手机上原有 Tau 仍为 0.12.17。尚未验证正式应用的系统选件、切库与后台操作，以及 Android 真机、公网长期同步和真实媒体回收。</div></section>
+<section id="decision"><h2>修复前后对照</h2>
+<div class="issues">
+<article><span class="tag ok">P1 · F1　通过</span><h3>旧端小数写法不再阻塞换源</h3>
+<p>旧手机将裁剪偏移写为 <code>1e-6</code>。此前升级后留下两笔修改、零事件。复测后两笔均确认，重开仍为两个事件，裁剪参数一致。</p>
+<p>重绑按原字段保留数字写法。含 <code>1.0</code> 的正文及补件均恢复。重复键、精度损失和下溢仍拒绝，业务数据和原始分片保留。</p>
+<p><code>main/inline-capture.ts · preserveNumbers</code></p><p>E02、R01、R04、R08、R09</p></article>
+<article><span class="tag ok">P1 · F2　通过</span><h3>登记本机文件后可继续同步</h3>
+<p>原先存在隔离项时，打开另一份已下载文件可能导致端点无法初始化。复测安装分片并解析文件后，字节一致，重启可继续收发。</p>
+<p>当一次放行没有新增业务事件时，原生端逐行核对全部放行批次，只允许本机文件索引。无关编辑可继续发出，原待补件记录不变。</p>
+<p><code>database/inline_capture.rs · commit</code></p><p>R02、R06、R10、R12</p></article>
+<article><span class="tag ok">P1 · F3　通过</span><h3>相关编辑后备份从 9 份降至 2 份</h3>
+<p>同一项目留置后连续编辑 8 次，副本合计从 20,197,376 降至 4,485,120 字节。首份摘要未变，最新副本含 9 笔。改为独立编辑时仍只需 1 份。</p>
+<p>轮替目录只读时，主库和两份副本保持原样。恢复权限后重启重试通过。两份分别复制到新库后都能继续原生捕获。按库和捕获配置分别计数，轮替需要临时空间，旧备份不删。</p>
+<p><code>database/replica_recovery.rs · protect_capture</code></p><p>D01、D02、C03、U02</p></article>
+</div>
+<div class="note"><b>P2 · F11　补件清单读取失败时可以重读</b>　首次读取失败会显示提示。刷新失败保留上次记录并禁用补件，重新读取不触发同步。S01 已通过真实组件交互测试，文件选择器和系统权限仍需真机验证。</div>
+<p><b>数据保全边界</b>　无法证明独立的事务仍留置。远端事件先进入收件箱，解除隔离后再合并。损坏的分片、重复键或不可无损转换的值会阻止确认，不能承诺此类队列自动恢复。旧手机直接换源时仍可能拒写回滚，本轮覆盖已成功入队的修改。</p></section>
+<section id="matrix"><h2>回归测试矩阵</h2><p class="muted">共 61 项，51 项通过。其中原矩阵实测 33 项、补充复测 10 项、补件交互 1 项、追加验证 7 项。另有 2 项沿用既有证据、2 项代码审查限制、6 项待验证。可按场景编号搜索并导出筛选结果。</p><div class="dataset" data-name="matrix"><div class="bar"><input type="search" placeholder="搜索编号、场景或结果" aria-label="搜索当前表"><select data-col="1" aria-label="领域"><option value="">全部领域</option></select><select data-col="5" aria-label="证据"><option value="">全部证据</option></select><select data-col="6" aria-label="判定"><option value="">全部判定</option></select><select data-col="7" aria-label="风险编号"><option value="">全部风险编号</option></select><button class="risk" aria-pressed="false">仅看限制与待验</button><button class="reset">重置</button><output aria-live="polite"></output><button class="csv primary">导出 CSV</button></div><div class="scroll" tabindex="0"><table><thead><tr><th scope="col">编号</th><th scope="col">领域</th><th scope="col">场景 / 输入</th><th scope="col">验收条件</th><th scope="col">实测结果或缺口</th><th scope="col">证据</th><th scope="col">判定</th><th scope="col">风险</th><th scope="col">证据索引</th></tr></thead><tbody><tr><td>E01</td><td>旧手机升级</td><td>裁剪偏移 0.25，原图换源后新增牌组</td><td>保留裁剪参数，发出两笔</td><td>重开后 0 待处理，2 个事件</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored-crop.log · 0.25</td></tr>
+<tr><td>E02</td><td>旧手机升级</td><td>裁剪偏移 0.000001，旧端落库为 1e-6</td><td>数值等价，照常换源并发送无关牌组</td><td>重开前后均无错误，0 笔待处理，2 个事件，裁剪参数一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored-crop.log · 0.000001</td></tr>
+<tr><td>E03</td><td>旧手机升级</td><td>裁剪偏移 0.00001，与 E02 同路径</td><td>原图换源及牌组均可同步</td><td>两笔发出，重开裁剪参数相等</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored-crop.log · 0.00001</td></tr>
+<tr><td>E04</td><td>旧手机升级</td><td>裁剪偏移 1.2345678901234567</td><td>原图换源及牌组均可同步</td><td>两笔发出，重开裁剪参数相等</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored-crop.log · 1.2345678901234567</td></tr>
+<tr><td>M01</td><td>资源契约</td><td>6 类节点，20 个主字段及次字段组合，旧契约换源</td><td>节点顺序、正文、版本和资源依赖准确</td><td>保存和捕获通过，独立桌面库经回环传输后逻辑行一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F6</td><td>restored.log · M01</td></tr>
+<tr><td>M02</td><td>资源契约</td><td>6 类节点分别遇到临时网址、设备路径、缓存和缺清单</td><td>24 笔留在本机，独立牌组发出</td><td>留置 24 笔，1 个唯一发件，重开后问题一致，发件未带测试地址</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F6</td><td>restored.log · M02</td></tr>
+<tr><td>M03</td><td>资源契约</td><td>6 类节点各补入一个不同的测试文件</td><td>各自绑定正确原件并保持节点身份</td><td>6 个托管引用，12 个事件，两端逻辑行一致。未播放或解码媒体</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F7</td><td>restored.log · M03</td></tr>
+<tr><td>C01</td><td>故障注入</td><td>规划完成后、发起原生提交前终止测试进程</td><td>重启后旧记录全部在，重试只发独立项</td><td>10 张观察表摘要一致，1 笔留置，1 个事件</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>restored.log · C01</td></tr>
+<tr><td>C02</td><td>故障注入</td><td>隔离提交和补件恢复提交后丢回执，补件登记后终止进程</td><td>不能丢批次、重复发件或重复覆盖</td><td>两次原生退出码 94，重开重试稳定，桌面逻辑行一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>restored.log · C02</td></tr>
+<tr><td>C03</td><td>故障注入</td><td>备份目录被普通文件占用、错误库代次、规划时追加写入</td><td>均须拒绝旧候选，新编辑仍可重试</td><td>备份和跨代次均被拒，过期候选返回 stale，最终保留第 1、3 笔，发出 2 个事件</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>restored.log · C03</td></tr>
+<tr><td>C04</td><td>故障注入</td><td>插入补件清单时由 SQLite 触发器中止事务</td><td>决定、清单、队列一并回滚</td><td>原摘要与待补件信息未变，重试及桌面接收通过</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F7</td><td>restored.log · C04</td></tr>
+<tr><td>C05</td><td>故障注入</td><td>补件后删除原批次时中止事务</td><td>正文和事件不应半提交</td><td>原摘要一致，重开重试后清空已解决批次，桌面一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>restored.log · C05</td></tr>
+<tr><td>C06</td><td>故障注入</td><td>隔离中模拟 HTTP 503，服务端写入后丢确认</td><td>重试幂等且隔离内容不外发</td><td>各注入 1 次，桌面只见 1 个正常牌组，原留置分片不变</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F8</td><td>restored.log · C06</td></tr>
+<tr><td>C07</td><td>故障注入</td><td>大事务流式提交前在 SQLite 提交钩子退出</td><td>保留原始两笔，重试只放行独立编辑</td><td>退出码 96，重开后 0 事件、2 笔待处理，复试通过</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>restored.log · C07</td></tr>
+<tr><td>C08</td><td>故障注入</td><td>流式提交成功但返回前退出</td><td>重试不得产生重复事件</td><td>退出码 98，重开即有 1 事件、1 留置，复试保持不变</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>restored.log · C08</td></tr>
+<tr><td>C09</td><td>故障注入</td><td>SQLite 提交钩子拒绝流式变化</td><td>不能留下半份状态</td><td>10 张观察表摘要一致，重开后正常放行一次</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>restored.log · C09</td></tr>
+<tr><td>C10</td><td>故障注入</td><td>补件事务写入捕获头时终止原生进程</td><td>重新打开应仍要求同一文件</td><td>退出码 93，状态及问题一致，再次补件、桌面接收通过</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F7</td><td>restored.log · C10</td></tr>
+<tr><td>R01</td><td>边界回归</td><td>换源节点含数字 1.0，随后新增独立牌组</td><td>数字表示不应堵住合法独立编辑</td><td>含 1.0 的换源成功，2 个事件，重开后无积压</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored.log · R01</td></tr>
+<tr><td>R02</td><td>边界回归</td><td>已有留置后，仅插入 resource_local_files 本机位置</td><td>无需发件也应能打开同步端点</td><td>缓存批次确认，原留置和事件数不变，重启后端点打开成功</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F2</td><td>restored.log · R02</td></tr>
+<tr><td>R03</td><td>边界回归</td><td>已隔离后损坏一份测试库捕获分片</td><td>拒绝使用损坏原件，保留现场</td><td>分片校验报错，未继续确认，损坏现场未被改写</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F9</td><td>restored.log · R03</td></tr>
+<tr><td>R04</td><td>边界回归</td><td>异常字段所在 JSON 含 1.0，用户确认补件</td><td>补件后可重放，失败应有可操作提示</td><td>重开后队列为空，地址已指向托管原件，位置值保留</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored.log · R04</td></tr>
+<tr><td>R06</td><td>边界回归</td><td>先登记缓存，再写入牌组与缓存混合批次，模拟缺少事件</td><td>缓存本身无需后续业务来解除阻塞</td><td>缓存单独确认。删除候选事件时拒绝整笔混合事务且原表不变，重试后牌组正常发出，原异常仍留置</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F2</td><td>restored.log · R06</td></tr>
+<tr><td>R07</td><td>边界回归</td><td>同一行后来改成有效外链，用户持有旧补件决定</td><td>拒绝旧确认，重新确认后保留最新编辑</td><td>旧摘要遭拒，刷新并补件后最终网址、文字和桌面数据均正确</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>restored.log · R07</td></tr>
+<tr><td>R08</td><td>边界回归</td><td>待改 JSON 包含两个同名 width 键</td><td>不可静默合并重复键</td><td>保守拒绝，原始记录不变。只证明保全，不证明可继续同步</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F9</td><td>restored.log · R08</td></tr>
+<tr><td>R09</td><td>边界回归</td><td>含 1e-6 的节点补件后再新增独立编辑</td><td>新编辑应可单独发出</td><td>补件与新增独立编辑均已确认，裁剪值保留，4 个事件，端点可开</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F1</td><td>restored.log · R09</td></tr>
+<tr><td>R10</td><td>边界回归</td><td>无隔离项时只新增本机缓存位置</td><td>不生成业务事件，批次可以确认</td><td>队列清空，事件数未增加</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F2</td><td>restored.log · R10</td></tr>
+<tr><td>R11</td><td>边界回归</td><td>隔离期间删除原记录，再补入历史文件</td><td>保留历史，不能复活已删除记录</td><td>重开和桌面接收后记录仍为删除状态</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>restored.log · R11</td></tr>
+<tr><td>R12</td><td>边界回归</td><td>真实分片安装并解析无关文件，自动登记本机位置</td><td>文件可读，后续收发仍可打开</td><td>解析后核对文件字节，登记缓存后端点可打开，重启不新增事件，原异常仍保留</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F2</td><td>restored.log · R12</td></tr>
+<tr><td>R13</td><td>边界回归</td><td>隔离后修改同一记录标题，提交旧确认</td><td>拒绝过期界面决定，最新标题可恢复</td><td>旧请求被拒且库未变，刷新重试后两端一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>restored.log · R13</td></tr>
+<tr><td>R14</td><td>边界回归</td><td>原件摘要已知，先选错文件再选对文件</td><td>错误文件不得登记，正确文件保留身份</td><td>错误文件被拒、原库摘要不变，正确文件重开恢复，桌面一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F7</td><td>restored.log · R14</td></tr>
+<tr><td>R15</td><td>边界回归</td><td>同一失效地址连续两次编辑，第二次增加说明</td><td>各版历史均保留</td><td>初始 2 项，第一次补件后剩 1 项，再次补同一文件后两端一致</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F7</td><td>restored.log · R15</td></tr>
+<tr><td>D01</td><td>空间观测</td><td>1 笔留置，同一项目连续改标题 8 次，每次触发同步</td><td>两份以内，轮替失败保全旧备份，重启核对原始批次及分片</td><td>首次 1 份，随后稳定 2 份共 4,485,120 字节。第 8 次编辑注入轮替失败，两份副本及主库观察表未变。重启重试后最近副本含 9 笔待处理，首份摘要不变。两份分别复制后均可继续原生捕获，另经补件、重启和桌面接收验证</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F3</td><td>restored.log · D01</td></tr>
+<tr><td>D02</td><td>空间观测</td><td>相同初始状态，新增 8 个独立牌组并逐次同步</td><td>对照留置范围不变时的空间使用</td><td>始终 1 份备份，8 个事件，1 笔留置，首份完整性、摘要及复制后继续捕获均通过</td><td>本轮实测</td><td><span class="tag ok">通过</span></td><td>F3</td><td>restored.log · D02</td></tr>
+<tr><td>H01</td><td>兼容与生命周期</td><td>旧手机队首异常，后续独立牌组</td><td>先发 1 笔，补件后总计 2 笔</td><td>重开后两笔均完成</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>queued-inline/blocked/worker-restored.log · head</td></tr>
+<tr><td>H02</td><td>兼容与生命周期</td><td>队中异常与同一闪卡的后继编辑</td><td>先发 2 笔，其余联动保留</td><td>补件后 4 笔全部恢复</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>queued-inline/blocked/worker-restored.log · middle</td></tr>
+<tr><td>H03</td><td>兼容与生命周期</td><td>自动可修与需补件事务交错</td><td>同一条记录不能跨版本拆开</td><td>先发 1 笔，留置 3 笔，补件后共 4 笔</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>queued-inline/blocked/worker-restored.log · repairable</td></tr>
+<tr><td>H04</td><td>兼容与生命周期</td><td>正常旧队列重开</td><td>保持普通转换语义</td><td>3 笔正常发出，未隔离</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>queued-inline/blocked/worker-restored.log · control</td></tr>
+<tr><td>H05</td><td>兼容与生命周期</td><td>旧桌面及旧手机契约读取、改字回传</td><td>不丢节点位置与原有身份</td><td>已有契约、编辑器及回传样例；未跑全平台全字段编辑组合</td><td>既有实测</td><td><span class="tag warn">部分覆盖</span></td><td>F10</td><td>inline-resources/{matrix,edit2,back}.log</td></tr>
+<tr><td>H06</td><td>兼容与生命周期</td><td>旧手机直接换外链</td><td>区分既有局限与新增回归</td><td>旧路径曾拒写；本轮只覆盖已成功入队的修改</td><td>既有实测</td><td><span class="tag warn">已知限制</span></td><td>F10</td><td>inline-resources/old-switch2.log</td></tr>
+<tr><td>H07</td><td>兼容与生命周期</td><td>移动首次启用、旧批注和测验准备</td><td>保留原件及引用</td><td>普通登记、重试与后续修改已通过</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F6</td><td>queued-inline/fixedRegression.log · mobile-resource-input</td></tr>
+<tr><td>H08</td><td>回放与依赖</td><td>同一事务内的其他行及跨表共享原件</td><td>不能让相关事实提前发出</td><td>独立牌组先发，图片与音频分两次补，重启后确认</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F5</td><td>queued-inline/restoredHold.log · 跨表共用原件</td></tr>
+<tr><td>H09</td><td>回放与依赖</td><td>手机未解决时桌面修改同一字段</td><td>先保存收件，补件后合并并保留两侧历史</td><td>标题收敛，历史事件含双方编辑，未见临时网址</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F8</td><td>queued-inline/restoredHold.log · 远端冲突历史</td></tr>
+<tr><td>H10</td><td>回放与依赖</td><td>PDF、电子书、Notebook、闪卡及描述跨表回放</td><td>题干、补充、解析和答案均需保真</td><td>大字段分片传输及桌面逻辑行核对通过</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F6</td><td>queued-inline/restoredHold.log · 同一捕获</td></tr>
+<tr><td>H11</td><td>回放与依赖</td><td>换源后累计 257 笔编辑</td><td>跨页顺序、最后标题和发件数正确</td><td>257 笔已确认，末次标题保留</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F4</td><td>queued-inline/restoredHold.log · 多页离线</td></tr>
+<tr><td>H12</td><td>发版门禁</td><td>协议代次、结构、两端类型和生产构建</td><td>协议保持第 1 代</td><td>结构与指纹不变，构建通过。启动检查仍有 database-space:inspect 警告</td><td>补充复测</td><td><span class="tag ok">通过</span></td><td>F10</td><td>queued-inline/{fixedChecks,fixedBuild,fixedMobile}.log</td></tr>
+<tr><td>S01</td><td>补件交互</td><td>首次读取失败，重读后选件，再次读取失败</td><td>错误可见，禁止提交过期记录，重读不触发同步</td><td>原记录保留，选择和提交禁用，重读返回空清单后面板关闭</td><td>交互实测</td><td><span class="tag ok">通过</span></td><td>F11</td><td>fixedMobile.log · syncCenter.page</td></tr>
+<tr><td>S02</td><td>代码审查</td><td>留置期间远端无关更新</td><td>明确入库与可见性的差异</td><td>当前暂停整个远端合并；未证明无关远端记录可单独应用</td><td>仅代码审查</td><td><span class="tag warn">已知限制</span></td><td>F8</td><td>planned-endpoint.ts 937</td></tr>
+<tr><td>S03</td><td>代码审查</td><td>不透明或分块事务参与隔离</td><td>独立性证据不足时不拆分</td><td>不确定事务会随异常一起留置，不能承诺所有无关内容立即同步</td><td>仅代码审查</td><td><span class="tag warn">已知限制</span></td><td>F5</td><td>capture-isolation.ts 106–107、173–176</td></tr>
+<tr><td>A01</td><td>随机状态机</td><td>种子 4–27，六类资源各 4 组，每组随机选择 18 步</td><td>旧队列可重开，可恢复项补件后发出，删除不复活，接收端一致</td><td>24 组通过。350 笔修改和 52 次补件产生 402 个事件，192 个独立牌组，19 组含删除。补件后逐件核对文件字节</td><td>隔离库追加</td><td><span class="tag ok">通过</span></td><td>F5</td><td>seeds.csv · S4–S27</td></tr>
+<tr><td>A02</td><td>随机状态机</td><td>种子 1–8，桌面与手机离线改同一字段，每组三轮乱序操作</td><td>断网、回执丢失和进程中断后能收敛，双方历史均可查</td><td>8 组通过。22 次拒绝上传、16 次写入后丢确认，核对 48 次同字段编辑的历史，重复收发没有新增事件</td><td>隔离库追加</td><td><span class="tag ok">通过</span></td><td>F8</td><td>seeds.csv · N1–N8</td></tr>
+<tr><td>A03</td><td>存储故障</td><td>32 MiB 独立 HFS+ 测试卷写满，备份轮替失败</td><td>主库观察表和旧副本不变，释放空间后恢复</td><td>剩余 0 字节，写入返回 ENOSPC。两份备份摘要不变。重启后先发独立牌组，再补件，最终 5 个事件，桌面一致</td><td>隔离库追加</td><td><span class="tag ok">通过</span></td><td>F3</td><td>supplement.json · storage</td></tr>
+<tr><td>A04</td><td>真机升级</td><td>iPhone 16 独立测试包，旧端积压 4 笔后覆盖安装新版</td><td>升级保留原队列，相关事务留置，独立事务放行</td><td>安装前后 10 张表摘要一致。第 1、3 笔留置，另两笔产生 2 个事件。新版测试包未内置种子库</td><td>iPhone 原生实测</td><td><span class="tag ok">通过</span></td><td>F10</td><td>supplement.json · upgraded、isolated</td></tr>
+<tr><td>A05</td><td>真机补件</td><td>错误代次，补件写入捕获头时原生进程退出，再启动并重新补件</td><td>拒绝错库，未提交时原记录不变，重试只确认一次</td><td>退出码 93。重开仍保留同一问题。补件完成后 0 笔待处理、5 个事件，重开稳定。桌面接收一致，后续换成外链后仍读回原件字节</td><td>iPhone 原生实测</td><td><span class="tag ok">通过</span></td><td>F7</td><td>supplement.json · device.stages</td></tr>
+<tr><td>A06</td><td>跨版本冲突</td><td>iPhone 换成外链，桌面 v0.77.11 接收，两端离线改同一标题</td><td>无效事件为零，外链和节点身份保留，改动历史可查</td><td>旧桌面接收 6 个事件并生成一笔修改。回传手机再交旧桌面重放，8 个事件的逻辑行一致，两侧标题历史都在</td><td>iPhone 与旧桌面</td><td><span class="tag ok">通过</span></td><td>F8</td><td>supplement.json · device.cross</td></tr>
+<tr><td>A07</td><td>补件切库</td><td>8 MiB 加 19 字节，传输在第 1、16、33 块进入切库保护。另在两个同名不同代次的库重放过期决定</td><td>切换期间不能完成提交，旧库的补件决定不能写入新库</td><td>3 个通信边界用例中止旧提交。两个独立原生库拒绝错代次请求，回到原库重试后字节和桌面一致，另一库未改变</td><td>分层验证</td><td><span class="tag ok">通过</span></td><td>F5</td><td>fence.ts、switch.ts、supplement.json</td></tr>
+<tr><td>U01</td><td><span class="tag ">待验证</span></td><td>iOS 与 Android 真机选择文件、后台终止、切回</td><td>按钮、系统权限与后台生命周期可恢复</td><td>需覆盖文件选择取消、系统杀进程和重新授权</td><td>未覆盖</td><td><span class="tag ">待验证</span></td><td>F7</td><td>真机门禁</td></tr>
+<tr><td>U02</td><td><span class="tag ">待验证</span></td><td>设备满盘、写入中断电</td><td>保留最后好副本和原队列</td><td>A03 已验证专用卷满盘，手机存储耗尽及断电未验证</td><td>未覆盖</td><td><span class="tag ">待验证</span></td><td>F3</td><td>存储门禁</td></tr>
+<tr><td>U03</td><td><span class="tag ">待验证</span></td><td>旧版必须先做结构迁移，启动恢复页补件</td><td>原规则恢复后只迁移一次</td><td>A04 已验证同结构升级，跨结构迁移启动页仍待验</td><td>未覆盖</td><td><span class="tag ">待验证</span></td><td>F10</td><td>跨版本门禁</td></tr>
+<tr><td>U04</td><td><span class="tag ">待验证</span></td><td>真机切库中断大文件补件</td><td>不能误写另一个库</td><td>A05 和 A07 已分层验证，尚未在真机系统选件时切换</td><td>未覆盖</td><td><span class="tag ">待验证</span></td><td>F5</td><td>真机门禁</td></tr>
+<tr><td>U05</td><td><span class="tag ">待验证</span></td><td>多台设备、真实同步服务、离线删除与长时冲突</td><td>各端最终一致且能找回历史</td><td>A02 用本机回环，A06 经真机事件交换，未测公网长期多端</td><td>未覆盖</td><td><span class="tag ">待验证</span></td><td>F8</td><td>端到端门禁</td></tr>
+<tr><td>U06</td><td><span class="tag ">待验证</span></td><td>真实媒体播放、缓存逐出及云端回收</td><td>附件仍可读取，留置资产不被提前清理</td><td>本轮测试文件验证字节身份，未做真实媒体解码及大库回收</td><td>未覆盖</td><td><span class="tag ">待验证</span></td><td>F9</td><td>资源门禁</td></tr>
+</tbody></table></div></div></section>
+<section id="risk"><h2>FMEA 失效模式与影响分析</h2><p>每项按 1–5 分估计，风险优先数 RPN = 严重度 S × 发生可能性 O × 难检出度 D。分值用于排查排序，发版裁决还考虑故障能否复现、是否可恢复和已有保护。</p><p class="muted">S 从轻微不便到丢失原件或耗尽空间。O 从需特殊组合到常见操作即可触发。D 从立即明确提示到无可见信号。O 是基于触发条件的工程判断，没有使用线上事故率。已修项保留原分级，分数反映修复后的剩余风险。</p><div class="dataset" data-name="fmea"><div class="bar"><input type="search" placeholder="搜索编号、场景或结果" aria-label="搜索当前表"><select data-col="1" aria-label="分级"><option value="">全部分级</option></select><button class="reset">重置</button><output aria-live="polite"></output><button class="csv primary">导出 CSV</button></div><div class="scroll" tabindex="0"><table><thead><tr><th scope="col">编号</th><th scope="col">分级</th><th scope="col">失效模式</th><th scope="col">影响</th><th scope="col">S</th><th scope="col">O</th><th scope="col">D</th><th scope="col">RPN</th><th scope="col">当前保护 / 边界</th><th scope="col">控制措施与验收</th><th scope="col">关联场景</th></tr></thead><tbody><tr><td>F1</td><td><span class="tag ok">已修 P1</span></td><td>合法 JSON 被拒绝重放</td><td>指数或带小数点的数值让换源和补件停滞</td><td>4</td><td>1</td><td>2</td><td>8</td><td>仅接受十进制等值变化，按原字段恢复数值写法，原生逐行复核</td><td>重复键、精度损失和下溢均拒绝，保留原文与队列。异常内容仍需诊断</td><td>E02、R01、R04、R09、R08</td></tr>
+<tr><td>F2</td><td><span class="tag ok">已修 P1</span></td><td>本机文件索引被要求发件</td><td>打开已下载附件时同步端点无法初始化</td><td>4</td><td>1</td><td>2</td><td>8</td><td>原生遍历全部放行批次，只给本机文件索引行豁免新增事件</td><td>核对原留置不变，缓存不生成事件，独立业务仍发件</td><td>R02、R06、R10、R12</td></tr>
+<tr><td>F3</td><td><span class="tag ok">已修 P1</span></td><td>每次相关编辑增加一份整库备份</td><td>积压可能耗尽存储空间</td><td>5</td><td>2</td><td>2</td><td>20</td><td>每库每捕获配置保留首次隔离和最近副本，通过 quick_check 后原子替换，旧有备份不删</td><td>只读目录及独立卷满盘拒绝提交并保留旧副本，轮替需要临时空间</td><td>D01、D02、C03、A03、U02</td></tr>
+<tr><td>F4</td><td><span class="tag ok">守护</span></td><td>提交中断或确认丢失</td><td>原件先被清理或重复生成历史</td><td>5</td><td>2</td><td>2</td><td>20</td><td>原生事务、水位、整队摘要与回滚测试通过</td><td>保留提交前后退出及流式故障测试，逐次核对队列和事件</td><td>C01、C02、C05、C07–C09</td></tr>
+<tr><td>F5</td><td><span class="tag ok">守护</span></td><td>错误放行或过期确认</td><td>拆散原子事务、跨库替换、旧版本覆盖新版本</td><td>5</td><td>2</td><td>3</td><td>30</td><td>主键交集校验、依赖闭包、代次与补件身份核对</td><td>增加实体切库和复杂引用测试；依赖不确定时保留整组</td><td>A01、A07、C03、R07、R11、R13、H08</td></tr>
+<tr><td>F6</td><td><span class="tag ok">守护</span></td><td>引用丢失或临时地址被发送</td><td>外链与托管资源混合、设备地址残留</td><td>5</td><td>2</td><td>3</td><td>30</td><td>按内置版本和字段确认，异常样本未进入发件</td><td>保留六类节点矩阵，补测嵌套与插件自定义声明</td><td>M01、M02、H10</td></tr>
+<tr><td>F7</td><td><span class="tag ok">守护</span></td><td>错误或中断的补件</td><td>替换错误版本、清单与决定不同步</td><td>5</td><td>2</td><td>2</td><td>20</td><td>原件摘要、队列摘要及同事务写入已验证</td><td>保留用户确认。相同地址多次编辑仍逐版本处理</td><td>A05、C04、C10、M03、R14、R15</td></tr>
+<tr><td>F8</td><td><span class="tag warn">限制</span></td><td>冲突覆盖或远端内容长期不可见</td><td>隔离触发整库延后合并，事件交付顺序不同</td><td>4</td><td>3</td><td>3</td><td>36</td><td>入箱后再合并，现有冲突样例两侧历史均在</td><td>展示延后合并状态。补测多端延迟与离线删除，不提前应用有关联的收件</td><td>A02、A06、C06、H09、S02、U05</td></tr>
+<tr><td>F9</td><td><span class="tag ok">守护</span></td><td>原件损坏被误清除</td><td>损坏分片、重复键或缺字节无法安全重放</td><td>5</td><td>2</td><td>3</td><td>30</td><td>损坏时拒绝并保全现场，不能自动重建原件</td><td>补充可操作的修复提示及恢复演练；禁止跳过验证</td><td>R03、R08、U06</td></tr>
+<tr><td>F10</td><td><span class="tag ">待验</span></td><td>旧端编辑或升级入口不兼容</td><td>旧客户端无法写入、升级路径无法继续</td><td>4</td><td>3</td><td>3</td><td>36</td><td>iPhone 原生队列升级及旧桌面回传通过，完整包仍需验收</td><td>验证两种移动系统上真实安装升级、补件恢复和重开</td><td>A04、A06、H05–H07、H12、U03</td></tr>
+<tr><td>F11</td><td><span class="tag ok">已修 P2</span></td><td>补件清单读取失败后入口消失</td><td>无法区分暂不可读和无待办</td><td>3</td><td>1</td><td>1</td><td>3</td><td>首次失败提示重读，刷新失败保留旧记录并锁住操作</td><td>组件实测重读不会触发同步，待真机文件选择验证</td><td>S01、U01</td></tr>
+</tbody></table></div></div></section>
+<section id="resources"><h2>资源组合明细</h2><p class="muted">20 个有效组合覆盖 6 类节点的主字段及存在的次字段。24 个异常组合覆盖 6 类节点 × 4 种异常来源。另有 6 个独立补件样例。每组在同一场景内批量核验，不代表 50 次真机操作或完整正交覆盖。</p><div class="dataset" data-name="resources"><div class="bar"><input type="search" placeholder="搜索编号、场景或结果" aria-label="搜索当前表"><select data-col="1" aria-label="节点"><option value="">全部节点</option></select><select data-col="2" aria-label="主字段"><option value="">全部主字段</option></select><select data-col="3" aria-label="次字段"><option value="">全部次字段</option></select><button class="reset">重置</button><output aria-live="polite"></output><button class="csv primary">导出 CSV</button></div><div class="scroll" tabindex="0"><table><thead><tr><th scope="col">组合</th><th scope="col">节点</th><th scope="col">主字段</th><th scope="col">次字段</th><th scope="col">检查内容</th><th scope="col">判定</th><th scope="col">证据边界</th></tr></thead><tbody><tr><td>M01-01</td><td>块级图</td><td>外链</td><td>无</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-02</td><td>块级图</td><td>外链</td><td>外链</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-03</td><td>块级图</td><td>外链</td><td>托管</td><td>v3 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-04</td><td>块级图</td><td>托管</td><td>无</td><td>v1 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-05</td><td>块级图</td><td>托管</td><td>外链</td><td>v4 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-06</td><td>块级图</td><td>托管</td><td>托管</td><td>v1 · 2 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-07</td><td>行内图</td><td>外链</td><td>无</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-08</td><td>行内图</td><td>托管</td><td>无</td><td>v1 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-09</td><td>视频截图</td><td>外链</td><td>无</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-10</td><td>视频截图</td><td>托管</td><td>无</td><td>v1 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-11</td><td>音频</td><td>外链</td><td>无</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-12</td><td>音频</td><td>托管</td><td>无</td><td>v1 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-13</td><td>视频</td><td>外链</td><td>无</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-14</td><td>视频</td><td>托管</td><td>无</td><td>v1 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-15</td><td>文件附件</td><td>外链</td><td>无</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-16</td><td>文件附件</td><td>外链</td><td>外链</td><td>v2 · 0 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-17</td><td>文件附件</td><td>外链</td><td>托管</td><td>v3 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-18</td><td>文件附件</td><td>托管</td><td>无</td><td>v1 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-19</td><td>文件附件</td><td>托管</td><td>外链</td><td>v4 · 1 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M01-20</td><td>文件附件</td><td>托管</td><td>托管</td><td>v1 · 2 个托管引用</td><td><span class="tag ok">通过</span></td><td>逐组合核对契约，整组核对位置、依赖总数及桌面逻辑行</td></tr>
+<tr><td>M02-01</td><td>块级图</td><td>临时</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-02</td><td>块级图</td><td>设备路径</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-03</td><td>块级图</td><td>缓存</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-04</td><td>块级图</td><td>缺清单</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-05</td><td>行内图</td><td>临时</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-06</td><td>行内图</td><td>设备路径</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-07</td><td>行内图</td><td>缓存</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-08</td><td>行内图</td><td>缺清单</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-09</td><td>视频截图</td><td>临时</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-10</td><td>视频截图</td><td>设备路径</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-11</td><td>视频截图</td><td>缓存</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-12</td><td>视频截图</td><td>缺清单</td><td>无</td><td>隔离 url</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-13</td><td>音频</td><td>临时</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-14</td><td>音频</td><td>设备路径</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-15</td><td>音频</td><td>缓存</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-16</td><td>音频</td><td>缺清单</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-17</td><td>视频</td><td>临时</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-18</td><td>视频</td><td>设备路径</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-19</td><td>视频</td><td>缓存</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-20</td><td>视频</td><td>缺清单</td><td>无</td><td>隔离 src</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-21</td><td>文件附件</td><td>临时</td><td>无</td><td>隔离 filePath</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-22</td><td>文件附件</td><td>设备路径</td><td>无</td><td>隔离 filePath</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-23</td><td>文件附件</td><td>缓存</td><td>无</td><td>隔离 filePath</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M02-24</td><td>文件附件</td><td>缺清单</td><td>无</td><td>隔离 filePath</td><td><span class="tag ok">通过</span></td><td>每笔各有对应问题；24 笔一起验证原文、独立发件和重开</td></tr>
+<tr><td>M03-01</td><td>块级图</td><td>临时地址</td><td>无</td><td>补入独立原件</td><td><span class="tag ok">通过</span></td><td>检查节点身份、引用和接收端逻辑行；无真实媒体解码</td></tr>
+<tr><td>M03-02</td><td>行内图</td><td>临时地址</td><td>无</td><td>补入独立原件</td><td><span class="tag ok">通过</span></td><td>检查节点身份、引用和接收端逻辑行；无真实媒体解码</td></tr>
+<tr><td>M03-03</td><td>视频截图</td><td>临时地址</td><td>无</td><td>补入独立原件</td><td><span class="tag ok">通过</span></td><td>检查节点身份、引用和接收端逻辑行；无真实媒体解码</td></tr>
+<tr><td>M03-04</td><td>音频</td><td>临时地址</td><td>无</td><td>补入独立原件</td><td><span class="tag ok">通过</span></td><td>检查节点身份、引用和接收端逻辑行；无真实媒体解码</td></tr>
+<tr><td>M03-05</td><td>视频</td><td>临时地址</td><td>无</td><td>补入独立原件</td><td><span class="tag ok">通过</span></td><td>检查节点身份、引用和接收端逻辑行；无真实媒体解码</td></tr>
+<tr><td>M03-06</td><td>文件附件</td><td>临时地址</td><td>无</td><td>补入独立原件</td><td><span class="tag ok">通过</span></td><td>检查节点身份、引用和接收端逻辑行；无真实媒体解码</td></tr>
+</tbody></table></div></div></section>
+<section id="proof"><h2>证据与复测边界</h2>
+<p>工作分支 <code>codex/unify-rich-text-resource-sync</code>。范围为本地基线 88526edd0 加未提交变更，新增 3,295 行、删除 215 行。55 个文件含 8 个新增文件，本报告另计。相对上次审查快照，本轮涉及 13 个文件，包含 5 个运行时代码文件、3 个翻译文件、2 个测试文件和 3 个文档及生成文件。源文件集合指纹 <code>86f4b431ce982e24c49931d3065bb73a1638f6870a937219353a279bb7b94904</code>。</p>
+<ol>
+<li>使用新建 SQLite 隔离库、移动端 SQLite WASM、Rust 捕获测试进程和独立桌面接收库。E 组经 mobile-v0.12.17 写入及新版无头工作线程恢复，H01–H04 另复测队列位置和交错恢复。传输通过本机回环服务验证。</li>
+<li>C01–C10 注入提交前后进程退出、写入中止、备份失败、错误代次、网络错误和确认丢失。D01 还注入只读目录故障。未观察到原件或修改被静默删除。A03 在 Mac 独立测试卷触发实际 ENOSPC。真实断电、手机满盘和生产云服务未实测。</li>
+<li>原矩阵含 29 项隔离库和 4 项旧端写入。D01 首轮主库与备份的整数读取类型不同，导致摘要不等。统一为 bigint 后，最新备份与轮替前 10 张观察表摘要相同。进一步用副本重开原生端时发现 SQLite 复制重置了结构计数。临时副本校准后，首份从 1 笔续写至 2 笔，最近一份从 9 笔续写至 10 笔，另用独立拷贝补件、重启并同步到桌面，分别产生 2 个和 10 个事件，最新标题仍在，重试没有重复事件。原备份摘要未变。演练使用新版本生成的副本，历史备份未被自动改写或删除。证据包保留中间失败与最终复测。</li>
+<li>原生 Rust 948 项通过、25 项忽略。同步性能 156 项通过、1 项跳过。相关复制 122 项通过、14 项跳过。捕获集成 12 项、手机设置与请求 49 项通过。两端类型检查、前端生产构建、桌面启动及结构与协议检查通过。启动检查仍提示 database-space:inspect 未注册，文档检查有 5 条历史警告。定向 lint 仍有同步中心测试中的既有空函数和非空断言提示。</li>
+<li>全量发布前重点核对 U01–U06。使用正式候选包在 iOS、Android 核对安装升级、补件授权和后台中断恢复，再核对低空间、切库、多端冲突、真实媒体和回收。请保留旧设备、原始队列与所有已有备份。</li>
+</ol>
+<details><summary>展开原矩阵 33 个场景的观察值与执行批次</summary><pre>{
+  &quot;C01&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: native resource peer exited null&quot;,
+      &quot;events&quot;: 1,
+      &quot;held&quot;: [
+        1
+      ],
+      &quot;id&quot;: &quot;C01&quot;,
+      &quot;intact&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C02&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: native resource peer exited 94&quot;,
+      &quot;err2&quot;: &quot;Error: native resource peer exited 94&quot;,
+      &quot;events&quot;: 3,
+      &quot;exactlyOnce&quot;: true,
+      &quot;id&quot;: &quot;C02&quot;,
+      &quot;receiver&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C03&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: REPLICA_BACKUP_FAILED&quot;,
+      &quot;events&quot;: 2,
+      &quot;held&quot;: [
+        1,
+        3
+      ],
+      &quot;id&quot;: &quot;C03&quot;,
+      &quot;stale&quot;: &quot;stale&quot;,
+      &quot;wrong&quot;: &quot;Error: DATABASE_REPLACED: 资源准备上下文已失效&quot;
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C04&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: supply fault&quot;,
+      &quot;id&quot;: &quot;C04&quot;,
+      &quot;intact&quot;: true,
+      &quot;retry&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C05&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: native conversion fault&quot;,
+      &quot;id&quot;: &quot;C05&quot;,
+      &quot;intact&quot;: true,
+      &quot;retry&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C06&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: REPLICA_HTTP_503&quot;,
+      &quot;err2&quot;: &quot;Error: REPLICA_UPLOAD_ACK_LOST&quot;,
+      &quot;held&quot;: [
+        1
+      ],
+      &quot;id&quot;: &quot;C06&quot;,
+      &quot;loss&quot;: 1,
+      &quot;offline&quot;: 1,
+      &quot;receiver&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C07&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: native resource peer exited 96&quot;,
+      &quot;eventsBeforeRetry&quot;: 0,
+      &quot;heldBeforeRetry&quot;: [
+        1,
+        2
+      ],
+      &quot;id&quot;: &quot;C07&quot;,
+      &quot;same&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C08&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: native resource peer exited 98&quot;,
+      &quot;eventsBeforeRetry&quot;: 1,
+      &quot;heldBeforeRetry&quot;: [
+        1
+      ],
+      &quot;id&quot;: &quot;C08&quot;,
+      &quot;same&quot;: false
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C09&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: constraint failed&quot;,
+      &quot;eventsBeforeRetry&quot;: 0,
+      &quot;heldBeforeRetry&quot;: [
+        1,
+        2
+      ],
+      &quot;id&quot;: &quot;C09&quot;,
+      &quot;same&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;C10&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: native resource peer exited 93&quot;,
+      &quot;id&quot;: &quot;C10&quot;,
+      &quot;resume&quot;: true,
+      &quot;rollback&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;D01&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;id&quot;: &quot;D01&quot;,
+      &quot;main&quot;: 2260992,
+      &quot;n&quot;: 0,
+      &quot;nativeRestore&quot;: true,
+      &quot;remain&quot;: [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ],
+      &quot;resume&quot;: [
+        {
+          &quot;backupUnchanged&quot;: true,
+          &quot;batches&quot;: [
+            1
+          ],
+          &quot;id&quot;: &quot;D01-first&quot;,
+          &quot;pending&quot;: [],
+          &quot;receiver&quot;: true,
+          &quot;title&quot;: &quot;旧项目&quot;,
+          &quot;total&quot;: 2
+        },
+        {
+          &quot;backupUnchanged&quot;: true,
+          &quot;batches&quot;: [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9
+          ],
+          &quot;id&quot;: &quot;D01-latest&quot;,
+          &quot;pending&quot;: [],
+          &quot;receiver&quot;: true,
+          &quot;title&quot;: &quot;offline 8&quot;,
+          &quot;total&quot;: 10
+        }
+      ],
+      &quot;rotationFault&quot;: true,
+      &quot;snapshots&quot;: [
+        1,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2
+      ],
+      &quot;total&quot;: 4485120,
+      &quot;verified&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;D02&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;id&quot;: &quot;D02&quot;,
+      &quot;main&quot;: 2240512,
+      &quot;n&quot;: 8,
+      &quot;nativeRestore&quot;: true,
+      &quot;remain&quot;: [
+        1
+      ],
+      &quot;rotationFault&quot;: false,
+      &quot;snapshots&quot;: [
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      &quot;total&quot;: 2224128,
+      &quot;verified&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;E01&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;events&quot;: 2,
+      &quot;intact&quot;: false,
+      &quot;literal&quot;: &quot;0.25&quot;,
+      &quot;mode&quot;: &quot;0.25&quot;,
+      &quot;pending&quot;: 0,
+      &quot;retry&quot;: &quot;&quot;
+    },
+    &quot;run&quot;: &quot;restored-crop&quot;
+  },
+  &quot;E02&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;events&quot;: 2,
+      &quot;intact&quot;: false,
+      &quot;literal&quot;: &quot;1e-6&quot;,
+      &quot;mode&quot;: &quot;0.000001&quot;,
+      &quot;pending&quot;: 0,
+      &quot;retry&quot;: &quot;&quot;
+    },
+    &quot;run&quot;: &quot;restored-crop&quot;
+  },
+  &quot;E03&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;events&quot;: 2,
+      &quot;intact&quot;: false,
+      &quot;literal&quot;: &quot;0.00001&quot;,
+      &quot;mode&quot;: &quot;0.00001&quot;,
+      &quot;pending&quot;: 0,
+      &quot;retry&quot;: &quot;&quot;
+    },
+    &quot;run&quot;: &quot;restored-crop&quot;
+  },
+  &quot;E04&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;events&quot;: 2,
+      &quot;intact&quot;: false,
+      &quot;literal&quot;: &quot;1.2345678901234567&quot;,
+      &quot;mode&quot;: &quot;1.2345678901234567&quot;,
+      &quot;pending&quot;: 0,
+      &quot;retry&quot;: &quot;&quot;
+    },
+    &quot;run&quot;: &quot;restored-crop&quot;
+  },
+  &quot;M01&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;cases&quot;: [
+        [
+          &quot;image&quot;,
+          &quot;外链&quot;,
+          &quot;无&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;image&quot;,
+          &quot;外链&quot;,
+          &quot;外链&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;image&quot;,
+          &quot;外链&quot;,
+          &quot;托管&quot;,
+          3,
+          1
+        ],
+        [
+          &quot;image&quot;,
+          &quot;托管&quot;,
+          &quot;无&quot;,
+          1,
+          1
+        ],
+        [
+          &quot;image&quot;,
+          &quot;托管&quot;,
+          &quot;外链&quot;,
+          4,
+          1
+        ],
+        [
+          &quot;image&quot;,
+          &quot;托管&quot;,
+          &quot;托管&quot;,
+          1,
+          2
+        ],
+        [
+          &quot;inline-image&quot;,
+          &quot;外链&quot;,
+          &quot;无&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;inline-image&quot;,
+          &quot;托管&quot;,
+          &quot;无&quot;,
+          1,
+          1
+        ],
+        [
+          &quot;video-screenshot&quot;,
+          &quot;外链&quot;,
+          &quot;无&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;video-screenshot&quot;,
+          &quot;托管&quot;,
+          &quot;无&quot;,
+          1,
+          1
+        ],
+        [
+          &quot;audio&quot;,
+          &quot;外链&quot;,
+          &quot;无&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;audio&quot;,
+          &quot;托管&quot;,
+          &quot;无&quot;,
+          1,
+          1
+        ],
+        [
+          &quot;video&quot;,
+          &quot;外链&quot;,
+          &quot;无&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;video&quot;,
+          &quot;托管&quot;,
+          &quot;无&quot;,
+          1,
+          1
+        ],
+        [
+          &quot;file-attachment&quot;,
+          &quot;外链&quot;,
+          &quot;无&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;file-attachment&quot;,
+          &quot;外链&quot;,
+          &quot;外链&quot;,
+          2,
+          0
+        ],
+        [
+          &quot;file-attachment&quot;,
+          &quot;外链&quot;,
+          &quot;托管&quot;,
+          3,
+          1
+        ],
+        [
+          &quot;file-attachment&quot;,
+          &quot;托管&quot;,
+          &quot;无&quot;,
+          1,
+          1
+        ],
+        [
+          &quot;file-attachment&quot;,
+          &quot;托管&quot;,
+          &quot;外链&quot;,
+          4,
+          1
+        ],
+        [
+          &quot;file-attachment&quot;,
+          &quot;托管&quot;,
+          &quot;托管&quot;,
+          1,
+          2
+        ]
+      ],
+      &quot;events&quot;: 1,
+      &quot;id&quot;: &quot;M01&quot;,
+      &quot;receiver&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;M02&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;cases&quot;: [
+        [
+          &quot;1&quot;,
+          &quot;image&quot;,
+          &quot;url&quot;,
+          &quot;临时&quot;
+        ],
+        [
+          &quot;2&quot;,
+          &quot;image&quot;,
+          &quot;url&quot;,
+          &quot;设备路径&quot;
+        ],
+        [
+          &quot;3&quot;,
+          &quot;image&quot;,
+          &quot;url&quot;,
+          &quot;缓存&quot;
+        ],
+        [
+          &quot;4&quot;,
+          &quot;image&quot;,
+          &quot;url&quot;,
+          &quot;缺清单&quot;
+        ],
+        [
+          &quot;5&quot;,
+          &quot;inline-image&quot;,
+          &quot;url&quot;,
+          &quot;临时&quot;
+        ],
+        [
+          &quot;6&quot;,
+          &quot;inline-image&quot;,
+          &quot;url&quot;,
+          &quot;设备路径&quot;
+        ],
+        [
+          &quot;7&quot;,
+          &quot;inline-image&quot;,
+          &quot;url&quot;,
+          &quot;缓存&quot;
+        ],
+        [
+          &quot;8&quot;,
+          &quot;inline-image&quot;,
+          &quot;url&quot;,
+          &quot;缺清单&quot;
+        ],
+        [
+          &quot;9&quot;,
+          &quot;video-screenshot&quot;,
+          &quot;url&quot;,
+          &quot;临时&quot;
+        ],
+        [
+          &quot;10&quot;,
+          &quot;video-screenshot&quot;,
+          &quot;url&quot;,
+          &quot;设备路径&quot;
+        ],
+        [
+          &quot;11&quot;,
+          &quot;video-screenshot&quot;,
+          &quot;url&quot;,
+          &quot;缓存&quot;
+        ],
+        [
+          &quot;12&quot;,
+          &quot;video-screenshot&quot;,
+          &quot;url&quot;,
+          &quot;缺清单&quot;
+        ],
+        [
+          &quot;13&quot;,
+          &quot;audio&quot;,
+          &quot;src&quot;,
+          &quot;临时&quot;
+        ],
+        [
+          &quot;14&quot;,
+          &quot;audio&quot;,
+          &quot;src&quot;,
+          &quot;设备路径&quot;
+        ],
+        [
+          &quot;15&quot;,
+          &quot;audio&quot;,
+          &quot;src&quot;,
+          &quot;缓存&quot;
+        ],
+        [
+          &quot;16&quot;,
+          &quot;audio&quot;,
+          &quot;src&quot;,
+          &quot;缺清单&quot;
+        ],
+        [
+          &quot;17&quot;,
+          &quot;video&quot;,
+          &quot;src&quot;,
+          &quot;临时&quot;
+        ],
+        [
+          &quot;18&quot;,
+          &quot;video&quot;,
+          &quot;src&quot;,
+          &quot;设备路径&quot;
+        ],
+        [
+          &quot;19&quot;,
+          &quot;video&quot;,
+          &quot;src&quot;,
+          &quot;缓存&quot;
+        ],
+        [
+          &quot;20&quot;,
+          &quot;video&quot;,
+          &quot;src&quot;,
+          &quot;缺清单&quot;
+        ],
+        [
+          &quot;21&quot;,
+          &quot;file-attachment&quot;,
+          &quot;filePath&quot;,
+          &quot;临时&quot;
+        ],
+        [
+          &quot;22&quot;,
+          &quot;file-attachment&quot;,
+          &quot;filePath&quot;,
+          &quot;设备路径&quot;
+        ],
+        [
+          &quot;23&quot;,
+          &quot;file-attachment&quot;,
+          &quot;filePath&quot;,
+          &quot;缓存&quot;
+        ],
+        [
+          &quot;24&quot;,
+          &quot;file-attachment&quot;,
+          &quot;filePath&quot;,
+          &quot;缺清单&quot;
+        ]
+      ],
+      &quot;events&quot;: 1,
+      &quot;held&quot;: 24,
+      &quot;id&quot;: &quot;M02&quot;,
+      &quot;stable&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;M03&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;count&quot;: 6,
+      &quot;events&quot;: 12,
+      &quot;id&quot;: &quot;M03&quot;,
+      &quot;receiver&quot;: true,
+      &quot;refs&quot;: 6
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R01&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;err2&quot;: &quot;&quot;,
+      &quot;events&quot;: 2,
+      &quot;held&quot;: [],
+      &quot;id&quot;: &quot;R01&quot;,
+      &quot;panel&quot;: false,
+      &quot;unchanged&quot;: false
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R02&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;err2&quot;: &quot;&quot;,
+      &quot;events&quot;: 1,
+      &quot;held&quot;: [
+        2
+      ],
+      &quot;id&quot;: &quot;R02&quot;,
+      &quot;openErr&quot;: &quot;&quot;,
+      &quot;unchanged&quot;: false
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R03&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: 原生捕获分片顺序、长度或摘要不一致&quot;,
+      &quot;id&quot;: &quot;R03&quot;,
+      &quot;protected&quot;: true,
+      &quot;remaining&quot;: [
+        1
+      ]
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R04&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;err2&quot;: &quot;&quot;,
+      &quot;id&quot;: &quot;R04&quot;,
+      &quot;remaining&quot;: [],
+      &quot;unchanged&quot;: false
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R06&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;err2&quot;: &quot;&quot;,
+      &quot;events&quot;: 2,
+      &quot;id&quot;: &quot;R06&quot;,
+      &quot;missing&quot;: &quot;Error: REPLICA_CAPTURE_INVALID: 内联资源恢复范围或原文不符，保留原批次&quot;,
+      &quot;pending&quot;: [
+        2
+      ]
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R07&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;events&quot;: 3,
+      &quot;finalKept&quot;: true,
+      &quot;id&quot;: &quot;R07&quot;,
+      &quot;receiver&quot;: true,
+      &quot;staleRejected&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R08&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;Error: 内联捕获不能无损重写，保留原批次&quot;,
+      &quot;id&quot;: &quot;R08&quot;,
+      &quot;intact&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R09&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;again&quot;: &quot;&quot;,
+      &quot;err&quot;: &quot;&quot;,
+      &quot;events&quot;: 4,
+      &quot;id&quot;: &quot;R09&quot;,
+      &quot;open&quot;: &quot;&quot;,
+      &quot;remaining&quot;: []
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R10&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;events&quot;: 1,
+      &quot;held&quot;: [],
+      &quot;id&quot;: &quot;R10&quot;,
+      &quot;noFakeEvent&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R11&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;events&quot;: 4,
+      &quot;id&quot;: &quot;R11&quot;,
+      &quot;noResurrection&quot;: true,
+      &quot;receiver&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R12&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;err&quot;: &quot;&quot;,
+      &quot;id&quot;: &quot;R12&quot;,
+      &quot;intact&quot;: false,
+      &quot;pending&quot;: [
+        2,
+        3
+      ],
+      &quot;readVerified&quot;: true,
+      &quot;retry&quot;: &quot;&quot;
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R13&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;id&quot;: &quot;R13&quot;,
+      &quot;staleRejected&quot;: true,
+      &quot;successAfterRefresh&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R14&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;id&quot;: &quot;R14&quot;,
+      &quot;identity&quot;: true,
+      &quot;receiver&quot;: true,
+      &quot;repaired&quot;: true,
+      &quot;wrongRejected&quot;: true
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  },
+  &quot;R15&quot;: {
+    &quot;assertionsPassed&quot;: true,
+    &quot;observed&quot;: {
+      &quot;events&quot;: 3,
+      &quot;final&quot;: true,
+      &quot;id&quot;: &quot;R15&quot;,
+      &quot;initial&quot;: 2,
+      &quot;remaining&quot;: 1
+    },
+    &quot;run&quot;: &quot;restored&quot;
+  }
+}</pre></details>
+<details><summary>本轮修复涉及的 13 个文件</summary><pre>apps/desktop/src-electron/eval/replication/inline-capture.eval.test.ts
+apps/mobile/src-tauri/src/database/inline_capture.rs
+apps/mobile/src-tauri/src/database/replica_recovery.rs
+apps/mobile/src-tauri/src/database/replica_registration.rs
+apps/mobile/src/features/settings/sync/CaptureRepair.tsx
+apps/mobile/src/features/settings/sync/__tests__/syncCenter.page.test.tsx
+apps/mobile/src/features/settings/sync/locales/en-US.json
+apps/mobile/src/features/settings/sync/locales/zh-CN.json
+apps/mobile/src/features/settings/sync/locales/zh-TW.json
+apps/website/content/docs/incremental-sync.md
+docs/architecture/database-replication.md
+packages/ai/src/skills/internal/user-docs-resources.generated.ts
+packages/database-replication/src/main/inline-capture.ts</pre></details>
+<details><summary>展开 55 个源文件及 SHA-256</summary><pre>c29a98327a299ec40a2ffbda1f5493ca9ee72ea4a59eea74df409e1a670b0811  apps/desktop/release-notes/0.77.12.md
+b3b3b210debdf0db2f276c96c45a2b94c4e503d4018df45bac098ddae672bbdd  apps/desktop/src-electron/eval/replication/flashcard.eval.test.ts
+1b29b4883ddf6a19c018ad03de5ec3d22fe045c014f19ae72a43bfdc8624ec20  apps/desktop/src-electron/eval/replication/inline-capture.eval.test.ts
+eda4c26183f1df18a4c6f26a61935687ca7d83d84f90cdb31712a8215aeb564d  apps/desktop/src-electron/eval/replication/mobile-resource-input.eval.test.ts
+4f001286050ab1f4f21e4e691cbfc928631590a2467e022d66135c567742a2fe  apps/desktop/src-electron/main/modules/content-runtime/annotation-input.ts
+356c6d809db165b9c2db6e75d497f97fe8edac8b1328b984f62be3c689885a9c  apps/desktop/src-electron/main/modules/content-runtime/inline-input.ts
+1570ec771d18fffba5c0b9d486f2127d8dd11cbe584752fff1ebd7aab81cdff9  apps/desktop/src-electron/main/modules/content-runtime/question-input.ts
+d31401dfffe28c310fb5aa2c879bab165f62f3eea3f7ab6f2c35b69d5b916368  apps/desktop/src/features/flashcards/editorModel.ts
+8543456d57246f145fa7826d2fc268ff9095b0657eec3cb63292c7156f126ce8  apps/desktop/src/features/shared/cockpit/EntityDialog.tsx
+56868ea114754ebadf69634697a4a874b9ba6f7e8ef0687b6648443aa48c4da4  apps/desktop/src/features/shared/cockpit/types.ts
+565c032ef5fb509eb68bf8b5b7cd410e3bd92cc9f2c9270c60a03c7f6e4f1a8a  apps/mobile/release-notes/0.12.18.md
+ec13df23f69ed367c1e2ac012946397e2da5c940ea5943cf2b3c325cd8cf8c22  apps/mobile/src-tauri/src/database/capture_exchange.rs
+24f3cc98d6a3f7092853bbe3292ca74a57455b878ef4c872f266aad2a7d05164  apps/mobile/src-tauri/src/database/capture_isolation.rs
+4c44118f1f53cb1f38823d803c11d7186363dd275a2eb46044134771e95c78bf  apps/mobile/src-tauri/src/database/capture_tests.rs
+a199ef1a247569c2cc0fd357afe0706851092b82feb67c5f608c2e51e2e6b207  apps/mobile/src-tauri/src/database/inline_capture.rs
+3954e9eacbbe88be5df4d5aaf32e62237aec432fed025a5b909764943fe7ebe9  apps/mobile/src-tauri/src/database/mod.rs
+bdc8ac46d8ff9730d7a3ff4f2d9066d958c60ba170dddafcc414f989df26e59e  apps/mobile/src-tauri/src/database/replica_changeset_transfer.rs
+b5a1f05c5a9c300a84ff12dffcb13c80820fa20f52727e0d645d18181efd311d  apps/mobile/src-tauri/src/database/replica_exchange.rs
+3d9f0337eafff6e9ba06c1f9584c4a0833c46657258154af81f2b73445362969  apps/mobile/src-tauri/src/database/replica_native.rs
+110800d71552c338a3c146fe5742091619d8ea7d9babe80d36c3d3015fc1d321  apps/mobile/src-tauri/src/database/replica_pages.rs
+c075dab78d91d7bee3d4cae42a7acd8a0018358ef939305e5caeb4e9f2c51c5a  apps/mobile/src-tauri/src/database/replica_recovery.rs
+1a21e55f79f9c13d03c72462644b9e0bf36d5fc75e6e113bdc0f90c07fc1e988  apps/mobile/src-tauri/src/database/replica_registration.rs
+ea67d182a2a794b42b936a2114ffc93291e049002b0fa55dcc335d8e208633ff  apps/mobile/src-tauri/src/database/replica_snapshot.rs
+c3fc378a76422677565ec466ae241744bb86edb661377d01bb622f8d853b11c0  apps/mobile/src-tauri/src/lib.rs
+641fccd016932eeb6cdb1b1c52eba31a7cfc0da50b9926b943a90cd155f53264  apps/mobile/src-tauri/src/resource_upload.rs
+9f4616760b292ac6d28aa498caa1e05c8a683e9db79805dc06c9d5aaae514276  apps/mobile/src/app/LibraryRecovery.tsx
+270b7de7a99c57ea36592d3ef784423e8bb0f252c338100fcbcaba0be839ec3e  apps/mobile/src/app/plugins/flashcards.ts
+3daf06e803d21f6ca73c87fbc56e5dd6b6786c21f8e3a18de3a64d4784ae3003  apps/mobile/src/features/flashcard/CardEditPage.tsx
+9101af22ee09bf0e1727a9e471211b5b5577ee72e43716be9f0daa4a9aa4721a  apps/mobile/src/features/settings/sync/CaptureRepair.tsx
+5c82eafb180d41e2e49080dacd0e99b6e0fa4eb0667dd58901bb67dc50c63642  apps/mobile/src/features/settings/sync/SyncCenterSection.tsx
+b3ef2f908db75735a936d8bf4d92c68486948dd1250bb5dd0d9a602e12b35aed  apps/mobile/src/features/settings/sync/__tests__/syncCenter.page.test.tsx
+69dff022d37a389edbf18d64c926a89f6d183e7c04dec00b143b06bbb8487715  apps/mobile/src/features/settings/sync/locales/en-US.json
+721f44d7da5335beca8a92a1b922b07f37355bd17ed07faba8f5fb8926ee7a4f  apps/mobile/src/features/settings/sync/locales/zh-CN.json
+70aeb790567354218fa22892f2f79d7d0e4f677d61a0c02a2f00dea15b445a19  apps/mobile/src/features/settings/sync/locales/zh-TW.json
+9bc7f63107e642e510ef119666076d659fc2ee5c867c97a3dbd2575abe6a814d  apps/mobile/src/services/replica-capture-repair.ts
+a784271ed19ae66b83adbd64561de22d36be912319680a2da860ff2b363aec04  apps/mobile/src/services/replica-capture.ts
+ef8ccc07e91d96a633d41ea28ca78d2c675e146017e522505d0b499ea47556a7  apps/mobile/src/services/replica-changeset-transfer.ts
+eed307ece3b20fe4efa5953ebc593392a340b545adcfaccb4d86e2db16a3ab6a  apps/mobile/src/services/replica-endpoint.ts
+c08b2cec31d9048e52e9c604a526753498fcc774ab151b1b9d3323afdd9bbddd  apps/mobile/src/services/replica-worker/upgrade.ts
+19be41e695359d34a13941c821828b21ff827486a7c52d166a82a99724226ae7  apps/mobile/src/services/tauri.ts
+78bb2e5fd386ae98365dcc7f8f079ed39e4782908d13faea77caf42d0db93322  apps/website/content/docs/incremental-sync.md
+e0b23d9af1ba08cb60299433b2c239597bd741287e028e56c273ef64bb80d333  docs/architecture/database-replication.md
+7db40e37222a2a42af182ed05162305ac049275bcafbc950830ccf8e6943bd68  packages/ai/src/skills/internal/user-docs-resources.generated.ts
+cea2fe19b915b72cac4229dc90d5e2bda41e6cdc9b90a1696d42737136c6c15c  packages/database-replication/package.json
+d25909246cc9a7995d10593a31aafc2ba90fe40fb3f16d221f628bbbd67b7590  packages/database-replication/src/capture-isolation.ts
+e70e42d3197ea3f2b8e515d2dfb7f655bd56390e9be9f4ece4ff396eeed4148a  packages/database-replication/src/capture-registration.ts
+04691d747dccf83cc2b19b66c57dd674bfa30a94c22587f2ff333606c336ac6d  packages/database-replication/src/captured-source.ts
+df09a30a3f863ff5b0d70a9de972f26a85566290526fa3550fa0dabb95a594b4  packages/database-replication/src/main/inline-capture.ts
+e1c22edef6c1456bfd478ef26d01d42ce8ca23005558cca49c95a5514c8858d0  packages/database-replication/src/main/inline-documents.ts
+ad129a8d7e28968a1a51f7a8fc2aaa620a80f7b612246dc4eff22cbd2311551a  packages/database-replication/src/planned-endpoint.ts
+d616dd4fc33f61079a61e8a60dc96b75b0c74dc03d3bdf04fe0a6cb3755e0340  packages/database-replication/src/store.ts
+f979fde4542a76aeec8ac70023501718ab685cff9d2f17968dd5dbd7139e466b  packages/db-schema/flashcard-content.ts
+8d8ed809426c146e1a667a45067305a652660cd05f1706a57cc6d9e9696d16f8  packages/db-schema/inline-resources.ts
+3fcc0fb73914113e2ee41d8dfbc465d6cc62cd8c680332e07c03887a9b715695  packages/db-schema/package.json
+72521871994bdb2b549835cd877aa2ca573c1cc984b9e3478a3b0e67d5af6a95  packages/editor-collab/src/useTransientContentDocument.ts</pre></details>
+<p class="line end">一次性发版审查快照 · 修复后复测 · 未发布。CSV 导出仅包含当前表中筛选后的可见行。</p></section></main>
+<script>
+for(const box of document.querySelectorAll('.dataset')){
+ const rows=[...box.querySelectorAll('tbody tr')],bar=box.querySelector('.bar'),search=bar.querySelector('input'),filters=[...bar.querySelectorAll('select')],out=bar.querySelector('output'),risk=bar.querySelector('.risk');
+ let flagged=false;
+ const read=(r,i)=>r.cells[i].textContent.trim();
+ for(const select of filters)for(const value of new Set(rows.map(row=>read(row,select.dataset.col))))select.add(new Option(value,value));
+ function refresh(){
+  const q=search.value.trim().toLowerCase();const exact=q&&rows.some(row=>read(row,0).toLowerCase()===q);let total=0;
+  for(const row of rows){
+   row.hidden=!((exact?read(row,0).toLowerCase()===q:row.textContent.toLowerCase().includes(q))&&filters.every(f=>!f.value||read(row,f.dataset.col)===f.value)&&(!flagged||['失败','观察到风险','部分覆盖','已知限制','待验证'].includes(read(row,6))));
+   if(!row.hidden)total++;
+  }
+  out.textContent=total+' / '+rows.length+' 项';
+ }
+ search.oninput=refresh;for(const f of filters)f.onchange=refresh;
+ if(risk)risk.onclick=()=>{flagged=!flagged;risk.textContent=flagged?'取消筛选':'仅看限制与待验';risk.setAttribute('aria-pressed',String(flagged));refresh()};
+ bar.querySelector('.reset').onclick=()=>{search.value='';for(const f of filters)f.value='';if(flagged)risk.click();else refresh()};
+ bar.querySelector('.csv').onclick=()=>{
+  const content=[...box.querySelectorAll('tr')].filter(r=>!r.hidden).map(r=>[...r.cells].map(c=>'"'+c.textContent.replaceAll('"','""')+'"').join(',')).join('\r\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\uFEFF',content],{type:'text/csv;charset=utf-8'}));a.download=box.dataset.name+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+ };
+ refresh();
+}
+</script></body></html>

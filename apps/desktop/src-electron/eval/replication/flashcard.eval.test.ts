@@ -6,7 +6,7 @@ import schema from "@tau/db-schema/schema/main.sql?raw";
 import { mainReplicaBootstrapPreparation } from "@tau/database-replication/main/preparation";
 import { prepareReplicaQuestionInput } from "../../main/modules/content-runtime/question-input";
 import { inlineDocumentReferences } from "@tau/collaboration/replication";
-import { prepareFlashcardImages } from "@tau/db-schema/flashcard-content";
+import { prepareQuestionResources } from "@tau/db-schema/flashcard-content";
 import { prepareLegacyFlashcardSchedules } from "@tau/database-replication/main/flashcard-projection";
 import { flashcardReplicaProjection } from "@tau/database-replication/main/flashcard-projection";
 import { ReplicaStore } from "@tau/database-replication/store";
@@ -1031,7 +1031,7 @@ it("学习步跨端重放，重置与改期使用新起点且保留历史", asyn
 it("同一张图替换来源后只同步当前的库内文件，外链裁剪结果仍须同步", async () => {
   const url = "https://images.example.org/triangle.png";
   const local = "tau-resource:" + "a".repeat(64);
-  const original = await prepareFlashcardImages({
+  const original = await prepareQuestionResources({
     prompt: [{ type: "image", url, children: [{ type: "formatted", text: "" }] }],
     promptContracts: {},
   });
@@ -1045,7 +1045,7 @@ it("同一张图替换来源后只同步当前的库内文件，外链裁剪结�
   expect(resources(original)).toEqual(new Set());
   // 换图时编辑器会沿用旧节点的契约，不能靠创建新节点来通过测试。
   const replace = (card: typeof original, source: string, previewUrl = source) =>
-    prepareFlashcardImages({
+    prepareQuestionResources({
       ...card,
       prompt: [{ ...card.prompt[0], url: source, previewUrl }],
     });
@@ -1056,6 +1056,13 @@ it("同一张图替换来源后只同步当前的库内文件，外链裁剪结�
   expect(linked.prompt[0]).toMatchObject({ type: "image", url, previewUrl: url });
   const cropped = await replace(linked, url, local);
   expect(resources(cropped)).toEqual(required);
+  const originalOnly = await replace(cropped, local, url);
+  expect(resources(originalOnly)).toEqual(required);
+  expect(originalOnly.prompt[0]).toMatchObject({ url: local, previewUrl: url });
+  const cached = await replace(originalOnly, url, "~/.editor/remote-resources/preview.png");
+  expect(resources(cached)).toEqual(new Set());
+  expect(cached.prompt[0]).not.toHaveProperty("previewUrl");
+  expect(resources(originalOnly)).toEqual(required);
 });
 
 it("未启用同步的库也拒绝缺失清单的闪卡图片", async () => {

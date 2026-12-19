@@ -1,3 +1,5 @@
+import { bindInlineResources } from "@tau/db-schema/inline-resources";
+import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import { mobileFlashcardContractGroups } from "../../services/editor-base-extensions";
 import {
   validateMobileFlashcard,
@@ -133,6 +135,19 @@ export function createMobileFlashcards(
     }
     return result;
   };
+  const prepareField = async (
+    context: PluginContext,
+    nodes: PluginFlashcardDraft["prompt"],
+    contracts?: ContentContractDictionary
+  ) => {
+    const bound = await bindInlineResources(nodes, contracts);
+    check(context);
+    return data.prepareContent(
+      context,
+      { nodes: bound.content, contracts: bound.contracts },
+      mobileFlashcardContractGroups
+    );
+  };
   const prepareRichData = async (
     context: PluginContext,
     input: PluginFlashcardDraft["data"] &
@@ -147,15 +162,10 @@ export function createMobileFlashcards(
       const property = field === "answerRich" ? "answerRichContracts" : "explanationRichContracts";
       if (nodes === undefined) continue;
       assertContentNodes(nodes);
-      const prepared = await data.prepareContent(
+      const prepared = await prepareField(
         context,
-        {
-          nodes,
-          contracts: result[property] as
-            | import("@tau/db-schema/content-contracts").ContentContractDictionary
-            | undefined,
-        },
-        mobileFlashcardContractGroups
+        nodes,
+        result[property] as ContentContractDictionary | undefined
       );
       check(context);
       Object.assign(result, { [field]: prepared.nodes, [property]: prepared.contracts });
@@ -176,16 +186,8 @@ export function createMobileFlashcards(
     > = [];
     for (const input of inputs) {
       validateMobileFlashcard(input);
-      const prompt = await data.prepareContent(
-        context,
-        { nodes: input.prompt, contracts: input.promptContracts },
-        mobileFlashcardContractGroups
-      );
-      const detail = await data.prepareContent(
-        context,
-        { nodes: input.detail ?? [], contracts: input.detailContracts },
-        mobileFlashcardContractGroups
-      );
+      const prompt = await prepareField(context, input.prompt, input.promptContracts);
+      const detail = await prepareField(context, input.detail ?? [], input.detailContracts);
       check(context);
       prepared.push({
         ...input,

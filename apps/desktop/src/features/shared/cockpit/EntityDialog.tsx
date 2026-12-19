@@ -128,6 +128,7 @@ export function EntityDialog({
                   ref={editorRef}
                   kit={getDescriptionKit()}
                   initValue={desc}
+                  contracts={item?.descContracts}
                   readonly={false}
                   onChange={setDesc}
                   placeHolder={copy.descPlaceholder}

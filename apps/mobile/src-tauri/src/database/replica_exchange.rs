@@ -174,6 +174,30 @@ pub(crate) fn validate_state(db: &Connection, scope: &CaptureScope) -> Result<()
     Ok(())
 }
 
+// 只有准确对应隔离队列的收发端口可提交元数据。升级、回收、换机等仍要求真正的空队列。
+pub(super) fn validate_transport(
+    db: &Connection,
+    scope: &CaptureScope,
+    metadata_only: bool,
+) -> Result<(), String> {
+    if !metadata_only {
+        return validate_state(db, scope);
+    }
+    match validate_state(db, scope) {
+        Err(error) if error.starts_with("REPLICA_CAPTURE_PENDING:") => {
+            let Some(saved) = super::capture_isolation::read(db)? else {
+                return Err(error);
+            };
+            saved.check(db, scope)?;
+            if !saved.ready(db)? {
+                return Err(error);
+            }
+            Ok(())
+        }
+        other => other,
+    }
+}
+
 pub(super) fn commit_stream(
     db: &Connection,
     scope: &CaptureScope,
@@ -197,6 +221,7 @@ pub(super) fn commit_stream(
     })?;
     let proof = fields.preflight(db, &mut prepared)?;
     let counters = replica_commit::allocator_counters(sequences, allowed)?;
+    let metadata_only = tables.is_empty();
     let mut observed = allowed.clone();
     observed.extend(METADATA.iter().map(|n| n.to_string()));
     prepared.commit(
@@ -205,12 +230,12 @@ pub(super) fn commit_stream(
         &counters,
         &observed,
         || {
-            validate_state(db, scope)?;
+            validate_transport(db, scope, metadata_only)?;
             fields.prepare(db, &scope.configuration)
         },
         || {
             proof.verify(db)?;
-            validate_state(db, scope)
+            validate_transport(db, scope, metadata_only)
         },
     )
 }
@@ -305,15 +330,15 @@ pub(crate) fn execute_with_receipt(
         })?;
         let proof = fields.preflight(db, &mut prepared)?;
         let counters = replica_commit::allocator_counters(sequences, allowed)?;
-        validate_state(db, &input.scope)?;
+        validate_transport(db, &input.scope, tables.is_empty() && install.is_none())?;
         let mut observed = allowed.clone();
         observed.extend(METADATA.iter().map(|name| name.to_string()));
         let committed = replica_commit::commit_transaction(db, expected, install, || {
-            validate_state(db, &input.scope)?;
+            validate_transport(db, &input.scope, tables.is_empty() && install.is_none())?;
             fields.prepare(db, &input.scope.configuration)?;
             let timing = prepared.apply_in_transaction(db, &counters, &observed)?;
             proof.verify(db)?;
-            validate_state(db, &input.scope)?;
+            validate_transport(db, &input.scope, tables.is_empty() && install.is_none())?;
             Ok(timing)
         })?;
         if committed.is_none() {
@@ -337,7 +362,7 @@ pub(crate) fn execute_with_receipt(
         });
     }
     let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-    validate_state(&tx, &input.scope)?;
+    validate_transport(&tx, &input.scope, true)?;
     let value = match &input.request {
         ReplicaCommand::Stamp { previous } => {
             let token = replica_commit::token(&tx)?;

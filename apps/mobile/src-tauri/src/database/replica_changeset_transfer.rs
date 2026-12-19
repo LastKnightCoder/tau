@@ -27,6 +27,8 @@ pub(crate) fn resume_upgrade(
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Target {
     Capture {
+        recovery: Option<String>,
+        isolation: Option<super::capture_isolation::Isolation>,
         witness: Option<String>,
         receipts: Vec<super::capture_exchange::CaptureReceipt>,
     },
@@ -167,12 +169,20 @@ pub(crate) fn execute(
     request: Request,
     directory: &Path,
 ) -> Result<Value, String> {
-    execute_scoped(db, request, directory, &mut Default::default(), &mut None)
+    execute_scoped(
+        db,
+        request,
+        directory,
+        || Ok(directory.to_owned()),
+        &mut Default::default(),
+        &mut None,
+    )
 }
 fn execute_scoped(
     db: &rusqlite::Connection,
     request: Request,
     directory: &Path,
+    recovery_root: impl FnOnce() -> Result<PathBuf, String>,
     index: &mut super::reconcile::IndexScope,
     received_tables: &mut Option<Vec<String>>,
 ) -> Result<Value, String> {
@@ -228,7 +238,9 @@ fn execute_scoped(
                 Target::Capture { .. } => {
                     super::capture::verify_configuration(db, &scope.configuration)?
                 }
-                Target::Receive { .. } => super::replica_exchange::validate_state(db, &scope)?,
+                Target::Receive { .. } => {
+                    super::replica_exchange::validate_transport(db, &scope, true)?
+                }
             }
             let mut state = uploads()?;
             if state.files.len() >= 2 {
@@ -341,7 +353,32 @@ fn execute_scoped(
                 .map_err(|_| FAILURE)?;
             let upgrading = matches!(target, Target::Upgrade { .. });
             let result = match target {
-                Target::Capture { receipts, witness } => super::capture_exchange::commit_stream(
+                Target::Capture {
+                    receipts,
+                    witness,
+                    recovery: Some(digest),
+                    isolation,
+                } => {
+                    if !receipts.is_empty() {
+                        return Err(FAILURE.into());
+                    }
+                    super::inline_capture::commit(
+                        db,
+                        &recovery_root()?,
+                        &scope,
+                        expected,
+                        super::replica_commit::Changes::Stream(&mut changes),
+                        digest,
+                        witness.as_deref(),
+                        isolation.as_ref(),
+                    )
+                }
+                Target::Capture {
+                    receipts,
+                    witness,
+                    recovery: None,
+                    isolation: _,
+                } => super::capture_exchange::commit_stream(
                     db,
                     &scope,
                     expected,
@@ -438,7 +475,7 @@ pub async fn replica_changeset_transfer(
         if db.database_name()!=scope.database { return Err("DATABASE_REPLACED: 变化流资料库已切换".into()); }
         let mut index = super::reconcile::IndexScope::default();
         let mut received_tables = None;
-        let result=execute_scoped(&db,payload,&directory,&mut index,&mut received_tables)?;
+        let result=execute_scoped(&db,payload,&directory,|| crate::setting::resolve_app_dir(&app),&mut index,&mut received_tables)?;
         let tables = received_tables.as_ref().unwrap_or(&scope.configuration.tables);
         drop(db);
         if commit && result.is_string() && !tables.is_empty() {

@@ -82,6 +82,7 @@
     "./main/content-document": "./src/main/content-document.ts",
     "./main/content-projection": "./src/main/content-projection.ts",
     "./main/content-contracts": "./src/main/content-contracts.ts",
+    "./main/inline-capture": "./src/main/inline-capture.ts",
     "./main/inline-documents": "./src/main/inline-documents.ts",
     "./main/learning-resources": "./src/main/learning-resources.ts",
     "./main/unavailable-resources": "./src/main/unavailable-resources.ts",

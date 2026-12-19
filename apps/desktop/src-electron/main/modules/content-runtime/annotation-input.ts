@@ -1,5 +1,7 @@
 import { setImmediate } from "node:timers/promises";
-import { inlineDocumentPreparation } from "./inline-input";
+import type { Note } from "@/types/pdf";
+import { bindInlineResources } from "@tau/db-schema/inline-resources";
+import { checkInlineManifests, inlineDocumentPreparation } from "./inline-input";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
 import { canonicalJson } from "@tau/db-schema/replication";
 import type Database from "better-sqlite3";
@@ -7,15 +9,25 @@ import { preparePdfAnnotationMaterial } from "@tau/database-replication/main/pdf
 import { replicaDatabaseProfile } from "../database-replication/managed";
 
 export async function prepareReplicaAnnotationInput<
-  T extends { notes: unknown; areaData?: unknown },
+  T extends { notes: Note[]; areaData?: unknown },
 >(
   db: Database.Database,
   input: T,
   check: () => void = () => undefined,
   table = "pdf_annotations"
 ): Promise<T> {
-  if (!replicaDatabaseProfile(db)?.tables.some(item => item.name === table))
-    return structuredClone(input);
+  if (!replicaDatabaseProfile(db)?.tables.some(item => item.name === table)) {
+    const result = structuredClone(input);
+    for (const note of result.notes) {
+      const bound = await bindInlineResources(note.note, note.contracts);
+      if (!bound.hasResources) continue;
+      await checkInlineManifests(db, bound.content, check);
+      note.note = bound.content;
+      note.contracts = bound.contracts;
+    }
+    check();
+    return result;
+  }
   const prepared = await preparePdfAnnotationMaterial(input, inlineDocumentPreparation(db, check));
   return { ...structuredClone(input), notes: prepared.notes, areaData: prepared.areaData } as T;
 }

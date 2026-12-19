@@ -1,5 +1,6 @@
 import { mobilePluginState } from "../../../../app/plugins/content";
 import { mobileLocaleSource } from "../../../../services/i18n";
+import { RepairPanel } from "../CaptureRepair";
 import { syncTranslator } from "../i18n";
 import { createStorageRuntime } from "../../__tests__/storageProviders";
 import { MobilePluginsContext } from "../../../../app/plugins/context";
@@ -24,6 +25,7 @@ import "../../pages/syncProvider.page";
 import "../../pages/syncProviders.page";
 
 const tauriMock = vi.hoisted(() => ({
+  repair: vi.fn(),
   syncCheckVersions: vi.fn(),
   selectPluginProvider: vi.fn(),
   savePluginProviderConfig: vi.fn(),
@@ -43,6 +45,7 @@ vi.mock("@tauri-apps/api/core", async importOriginal => ({
       payload?: { backupBeforeCreate?: boolean };
     }
   ) => {
+    if (command === "replica_capture_repair") return tauriMock.repair();
     if (command === "database_generation") return "sync-center-generation";
     if (command === "replica_registration_observe" && input.payload?.backupBeforeCreate)
       await tauriMock.beforeBackup();
@@ -294,6 +297,7 @@ async function openCenter(app: AppContextValue): Promise<void> {
 
 describe("同步中心", () => {
   beforeEach(async () => {
+    tauriMock.repair.mockReset().mockResolvedValue(null);
     tauriMock.secrets.clear();
     setActiveDatabase("data.db");
     storageRuntime = await createStorageRuntime();
@@ -315,6 +319,61 @@ describe("同步中心", () => {
     host?.remove();
     document.body.innerHTML = "";
     setActiveDatabase("");
+  });
+
+  it("补件清单读取失败时保留上次记录并锁住提交，重新读取不会触发同步", async () => {
+    const container = document.createElement("div");
+    host = container;
+    document.body.appendChild(host);
+    const panel = createRoot(host);
+    root = panel;
+    const retry = vi.fn();
+    const render = (revision: number) =>
+      act(async () => {
+        panel.render(
+          <RepairPanel database="data.db" syncing={false} retry={retry} revision={revision} />
+        );
+      });
+    const input = () => container.querySelector<HTMLInputElement>('input[type="file"]');
+    const reload = () => container.querySelector<HTMLButtonElement>('[role="alert"] button');
+    tauriMock.repair
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValueOnce({
+        generation: "current",
+        digest: "first",
+        count: 1,
+        issues: [
+          {
+            table: "project",
+            row: "1",
+            batch: "1",
+            field: "desc",
+            node: "a",
+            path: "url",
+            kind: "image",
+            position: 1,
+          },
+        ],
+      })
+      .mockRejectedValueOnce(new Error("busy"));
+    await render(1);
+    await click(reload());
+    const file = input();
+    if (!file) throw new Error("重新读取后缺少补件入口");
+    expect(file.disabled).toBe(false);
+    await act(async () => {
+      Object.defineProperty(file, "files", { value: [new File(["data"], "image.png")] });
+      file.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const submit = container.querySelector("button");
+    expect(submit?.disabled).toBe(false);
+    await render(2);
+    expect(input()?.disabled).toBe(true);
+    expect(submit?.disabled).toBe(true);
+    await click(reload());
+    expect(input()).toBeNull();
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(retry).not.toHaveBeenCalled();
   });
 
   it("已有自动同步登记时隐藏整库动作，服务缺失仍可暂停且保留原登记", async () => {

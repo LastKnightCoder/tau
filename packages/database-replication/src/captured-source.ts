@@ -1,4 +1,10 @@
 import {
+  CaptureDependencies,
+  readIsolation,
+  UnresolvedCapture,
+  type CaptureIsolation,
+} from "./capture-isolation";
+import {
   canonicalJson,
   REPLICA_METADATA,
   replicaMetadataPolicies,
@@ -17,6 +23,7 @@ import { initializeReplicaMetadata } from "./metadata-maintenance";
 import { standaloneImage } from "./physical";
 import type { PlannedReplicaCommit } from "./planned-endpoint";
 import { ReplicaStore, type ReplicaStoreOptions } from "./store";
+export type { CaptureIsolation, CaptureIssue } from "./capture-isolation";
 export interface CapturedSourceConfiguration {
   readonly sourceId: string;
   readonly generation: string;
@@ -52,6 +59,7 @@ export interface CapturedSourceAccess {
   observe(): Promise<{
     stamp: string;
     pending: boolean;
+    isolated?: boolean;
   }>;
   tail(input: { expected: string; after: string }): Promise<CapturedSourceTail>;
   snapshot(): Promise<{
@@ -68,6 +76,8 @@ export interface CapturedSourceAccess {
   commit(input: {
     expected: string;
     bytes: Uint8Array;
+    recovery?: string;
+    isolation?: CaptureIsolation;
     receipt?: ReturnType<ReplicaStore["prepareCommitReceipt"]>;
     receipts: readonly CapturedSourceReceipt[];
     witness?: string;
@@ -76,6 +86,8 @@ export interface CapturedSourceAccess {
     create(): Promise<ReplicaDeltaSpool>;
     commit(input: {
       expected: string;
+      recovery?: string;
+      isolation?: CaptureIsolation;
       changes: ReplicaChangesetSource;
       receipts: readonly CapturedSourceReceipt[];
       witness?: string;
@@ -84,6 +96,17 @@ export interface CapturedSourceAccess {
   check(): void;
 }
 export interface CapturedSourceOptions {
+  readonly recovery?: {
+    readonly tables: readonly string[];
+    create(
+      db: Database.Database,
+      profile: ReplicaStore["profile"],
+      scan?: CaptureDependencies
+    ): (
+      changes: readonly CapturedRow[],
+      batch: string
+    ) => Promise<Parameters<ReplicaStore["applyCaptured"]>[1]>;
+  };
   readonly configuration: CapturedSourceConfiguration;
   readonly policies: Readonly<Record<string, TablePolicy>>;
   readonly codecs?: ReplicaCodecs;
@@ -93,6 +116,7 @@ export interface CapturedSourceOptions {
   readonly maxBytes?: number;
 }
 export type CapturedSourceResult =
+  | { readonly status: "isolated"; readonly converted: number }
   | {
       readonly status: "idle" | "stale";
       readonly converted: 0;
@@ -118,10 +142,10 @@ function replayLocalCapture(
   store: ReplicaStore,
   bytes: Uint8Array,
   policies: Readonly<Record<string, TablePolicy>>,
-  touched: Set<string>
+  touched: Set<string>,
+  changes: readonly CapturedRow[]
 ): boolean {
-  const driver = store.driver,
-    changes = driver.inspect(bytes);
+  const driver = store.driver;
   for (const row of changes) touched.add(row.table);
   if (!changes.length) return false;
   // 会话消息数等投影与事实共表，只有整批都未改动事实列才可按本机变化接续。
@@ -259,7 +283,8 @@ function reversedChange(row: CapturedRow): CapturedRow {
 async function openObservation(
   access: CapturedSourceAccess,
   options: CapturedSourceOptions,
-  prior?: { driver: ReplicaDriver; stamp: string }
+  prior?: { driver: ReplicaDriver; stamp: string },
+  recoveryTables?: readonly string[]
 ): Promise<CapturedObservation | undefined> {
   if (!prior) access.check();
   const started = Date.now();
@@ -313,6 +338,8 @@ async function openObservation(
       )
         throw new Error("原生捕获没有覆盖准确复制profile，原件保留");
     };
+    let dependencies: CaptureDependencies | undefined;
+    let inspect: ReturnType<NonNullable<CapturedSourceOptions["recovery"]>["create"]> | undefined;
     // 已证明空队列的写前分支无需逆放，可直接核对下方开库读取的完整目录。
     if (!prior || needWitness) {
       const profile = await databaseProfile(
@@ -327,7 +354,13 @@ async function openObservation(
       );
       access.check();
       checkProfile(profile);
+      if (recoveryTables && options.recovery) {
+        dependencies = new CaptureDependencies(driver.db, profile);
+        inspect = options.recovery.create(driver.db, profile, dependencies);
+      }
     }
+    // 从原生现状开始记录差量。逆放与正放互相抵消，最终只留下需要重绑的业务字段。
+    if (recoveryTables) driver.startDelta([...metadata, ...recoveryTables]);
     const verifiedAt = Date.now();
     let page = prior ? [] : readBatchPage(driver, configuration, true);
     const snapshotLast = prior ? "0" : page[0]!.id;
@@ -352,6 +385,15 @@ async function openObservation(
         const rows = driver.inspect(inverse);
         if (rows.some(row => !configuration.tables.includes(row.table)))
           throw new Error("逆向捕获超出已配置物理表");
+        if (dependencies && inspect) {
+          dependencies.observe(batch.id, rows);
+          try {
+            await inspect(rows, batch.id);
+          } catch (error) {
+            if (!(error instanceof UnresolvedCapture)) throw error;
+            dependencies.issue(error.issue);
+          }
+        }
         driver.db.transaction(() => {
           driver.db.exec("PRAGMA defer_foreign_keys=ON");
           const apply = () => driver.applyCaptured(inverse, access.localInverse);
@@ -374,7 +416,7 @@ async function openObservation(
           : [];
     }
     const invertedAt = Date.now();
-    driver.startDelta(metadata);
+    if (!recoveryTables) driver.startDelta(metadata);
     store = await ReplicaStore.open(
       driver,
       { source: configuration.sourceId, epoch: configuration.epoch, actor: configuration.actor },
@@ -405,6 +447,7 @@ async function openObservation(
       store,
       batches,
       after: snapshotLast,
+      partition: dependencies?.finish(),
       verifiedInverse,
       witness,
       nextPage: last && last.id !== snapshotLast ? { last: snapshotLast, tail: [] } : undefined,
@@ -422,6 +465,7 @@ async function openObservation(
   }
 }
 interface CapturedObservation {
+  partition?: ReturnType<CaptureDependencies["finish"]>;
   readonly driver: ReplicaDriver;
   readonly store: ReplicaStore;
   batches: Batch[];
@@ -619,6 +663,123 @@ export class CapturedSourcePlanner {
     this.#queue = task.catch(() => undefined);
     return task;
   }
+  /** 恢复必须覆盖整个观察，不能把修正后的前值和旧端未处理的尾段拼在一起。 */
+  private async recover(): Promise<CapturedSourceResult> {
+    this.discard();
+    const { recovery, configuration } = this.options;
+    if (!recovery) throw new Error("未配置捕获恢复");
+    const tables = recovery.tables.filter(name => configuration.tables.includes(name));
+    const observed = await openObservation(this.access, this.options, undefined, tables);
+    if (!observed) return { status: "stale", converted: 0 };
+    const { driver, store, stamp, witness } = observed;
+    let release: (() => Promise<void>) | undefined;
+    try {
+      const prepare = recovery.create(driver.db, store.profile);
+      const partition = observed.partition;
+      if (!partition) throw new Error("捕获隔离缺少核验结果");
+      const { first, held, issues } = partition;
+      const previous = readIsolation(driver.db);
+      const pending: Batch[] = [];
+      const ordered: Batch[] = [];
+      // 恢复跨越分页，回传整队有序回执的摘要，原生自行从库中读取并逐笔核对。
+      const digest = createHash("sha256");
+      let count = 0,
+        slice = Date.now();
+      let page = observed.batches,
+        corrected = false;
+      await store.preparePageFacts(this.options.storeOptions?.onBootstrapProgress);
+      while (page.length) {
+        for (const batch of page) {
+          this.check();
+          if (this.access.yieldToHost && Date.now() - slice >= 12) {
+            await this.access.yieldToHost();
+            this.check();
+            slice = Date.now();
+          }
+          digest.update(JSON.stringify([batch.id, batch.transactionId, batch.payloadHash]));
+          if (held.has(batch.id)) pending.push(batch);
+          else ordered.push(batch);
+        }
+        page = readBatchPage(driver, configuration, false, page[page.length - 1].id);
+      }
+      // 只有经用户补件的独立不可变清单可以提前，保证历史事件引用生成时已存在清单。
+      if (first.size) ordered.sort((a, b) => Number(first.has(b.id)) - Number(first.has(a.id)));
+      for (const batch of ordered) {
+        if (this.access.yieldToHost && Date.now() - slice >= 12) {
+          await this.access.yieldToHost();
+          slice = Date.now();
+        }
+        this.check();
+        const bytes = readBytes(driver, batch);
+        const correction = await prepare(driver.inspect(bytes), batch.id);
+        store.applyCaptured(bytes, correction);
+        corrected ||= !!correction;
+        count++;
+      }
+      // 用原始前值复查重排。留置批次只还原本机物理行，不产生事件，也不接受任何对其正文的覆盖。
+      for (const batch of pending) {
+        if (this.access.yieldToHost && Date.now() - slice >= 12) {
+          await this.access.yieldToHost();
+          slice = Date.now();
+        }
+        this.check();
+        const bytes = readBytes(driver, batch);
+        driver.db.transaction(() => {
+          driver.db.exec("PRAGMA defer_foreign_keys=ON");
+          driver.applyCaptured(bytes);
+        })();
+      }
+      this.check();
+      if ((!corrected && !pending.length && !previous) || (driver.pages && !driver.pages.valid()))
+        return { status: "stale", converted: 0 };
+      const delta = await readReplicaDelta(driver, this.access.stream?.create);
+      release = delta.release;
+      const length = delta.bytes ? delta.bytes.length : delta.changes.byteLength;
+      if (delta.bytes && length > maxCaptureBytes)
+        throw new Error("恢复增量超过提交预算，原批次保留");
+      this.check();
+      const isolation = pending.length
+        ? { held: pending.map(batch => batch.id), issues }
+        : undefined;
+      const proposal = {
+        expected: stamp,
+        receipts: [],
+        witness,
+        recovery: digest.digest("hex"),
+        isolation,
+      };
+
+      let committed: string | null;
+      if (delta.changes) {
+        if (!this.access.stream) throw new Error("捕获流不可用，保留原批次");
+        committed = await this.access.stream.commit({ ...proposal, changes: delta.changes });
+      } else committed = await this.access.commit({ ...proposal, bytes: delta.bytes });
+      if (committed === null) return { status: "stale", converted: 0 };
+      if (pending.length) {
+        this.#trace.emit("capture", "unconfirmed", {
+          role: "source",
+          count,
+          pending: pending.length,
+          bytes: length,
+        });
+        return { status: "isolated", converted: count };
+      }
+      this.#trace.emit("capture", "drained", { role: "source", count, bytes: length });
+      return {
+        status: "committed",
+        converted: count,
+        metadataBytes: length,
+        confirmedThrough: observed.after,
+        observedThrough: observed.after,
+        pending: false,
+      };
+    } finally {
+      driver.stopDelta();
+      store.close();
+      await release?.();
+    }
+  }
+
   private async run(previous?: string): Promise<CapturedSourceResult> {
     const started = Date.now();
     let committing = false;
@@ -640,7 +801,8 @@ export class CapturedSourcePlanner {
           if (!current.pending || !(await this.extend())) this.discard();
         } else this.#reuses++;
       }
-      if (!current.pending) return { status: "idle", converted: 0 };
+      if (!current.pending) return { status: current.isolated ? "isolated" : "idle", converted: 0 };
+      if (current.isolated && this.options.recovery) return await this.recover();
       // 已确认的空队列接收页可以提供写前映像。只有原生完整连续尾段才能推进它。
       const session = this.options.storeOptions?.pageSession;
       if (
@@ -715,6 +877,8 @@ export class CapturedSourcePlanner {
         driver.startDelta(metadata);
         observed.delta = true;
       }
+      const recovery = this.options.recovery;
+      let inspect: ReturnType<NonNullable<CapturedSourceOptions["recovery"]>["create"]> | undefined;
       const receipts: CapturedSourceReceipt[] = prepared ? [...prepared.receipts] : [];
       const touched = new Set<string>(prepared?.touched);
       const raw: Uint8Array[] = [...(observed.continuation?.confirmedLocal ?? [])];
@@ -735,7 +899,10 @@ export class CapturedSourcePlanner {
       let combined = false;
       if (candidates && groupEnds) {
         const changes = candidates.map(bytes => driver.inspect(bytes));
-        const ends = groupEnds(driver.db, store.profile, changes);
+        const ends =
+          recovery && changes.some(batch => batch.some(row => recovery.tables.includes(row.table)))
+            ? undefined
+            : groupEnds(driver.db, store.profile, changes);
         if (
           ends?.at(-1) === candidates.length &&
           ends.every((end, i) => Number.isSafeInteger(end) && end > (ends[i - 1] ?? 0))
@@ -768,7 +935,22 @@ export class CapturedSourcePlanner {
           slice = Date.now();
         }
         const bytes = candidates?.[index] ?? readBytes(driver, batch);
-        if (!combined && !replayLocalCapture(store, bytes, this.options.policies, touched)) {
+        const changes = combined ? [] : driver.inspect(bytes);
+        if (recovery && changes.some(change => recovery.tables.includes(change.table))) {
+          inspect ??= recovery.create(driver.db, store.profile);
+          let repair;
+          try {
+            repair = await inspect(changes, batch.id);
+          } catch (error) {
+            if (!(error instanceof UnresolvedCapture)) throw error;
+            repair = true;
+          }
+          if (repair) return await this.recover();
+        }
+        if (
+          !combined &&
+          !replayLocalCapture(store, bytes, this.options.policies, touched, changes)
+        ) {
           localOnly = false;
           await store.preparePageFacts(this.options.storeOptions?.onBootstrapProgress);
           this.check();
@@ -1143,4 +1325,38 @@ export async function convertCapturedSource(
   } finally {
     await planner.close();
   }
+}
+
+// 接收规划只读取已进入复制历史的事实。待补件原件在主库和规划副本中均保留，回收仍受阻。
+export function rewindIsolatedCapture(
+  driver: ReplicaDriver,
+  configuration: CapturedSourceConfiguration
+): boolean {
+  const saved = readIsolation(driver.db);
+  if (!saved) return false;
+  const digest = createHash("sha256");
+  let index = 0;
+  let page = readBatchPage(driver, configuration, false);
+  while (page.length) {
+    for (const item of page) {
+      if (item.id !== saved.held[index++])
+        throw new Error("REPLICA_CAPTURE_PENDING: 待处理修改已经变化");
+      digest.update(JSON.stringify([item.id, item.transactionId, item.payloadHash]));
+    }
+    page = readBatchPage(driver, configuration, false, page[page.length - 1].id);
+  }
+  if (saved.dirty || !index || index !== saved.held.length || digest.digest("hex") !== saved.digest)
+    throw new Error("REPLICA_CAPTURE_PENDING: 需要重新核验待处理修改");
+  page = readBatchPage(driver, configuration, true);
+  while (page.length) {
+    for (const item of page) {
+      const bytes = readBytes(driver, item);
+      driver.db.transaction(() => {
+        driver.db.exec("PRAGMA defer_foreign_keys=ON");
+        driver.applyCaptured(bytes, true);
+      })();
+    }
+    page = readBatchPage(driver, configuration, true, page[page.length - 1].id);
+  }
+  return true;
 }

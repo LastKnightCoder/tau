@@ -114,6 +114,12 @@ impl SqlValue {
     }
 }
 impl RowChange {
+    pub(super) fn changed_text(&self, column: usize) -> Option<(&str, &str)> {
+        match (self.old_values.get(column)?, self.new_values.get(column)?) {
+            (SqlValue::Text(old), SqlValue::Text(new)) => Some((old, new)),
+            _ => None,
+        }
+    }
     pub(super) fn new_blob(&self, column: usize) -> Option<&[u8]> {
         match self.new_values.get(column)? {
             SqlValue::Blob(bytes) => Some(bytes),

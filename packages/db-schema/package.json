@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./content-resources": "./content-resources.ts",
+    "./inline-resources": "./inline-resources.ts",
     "./content-contracts": "./content-contracts.ts",
     "./content-contracts-node": "./content-contracts-node.ts",
     "./content-identities": "./content-identities.ts",

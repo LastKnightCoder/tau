@@ -245,20 +245,10 @@ pub(super) fn commit_stream(
     )
 }
 
-fn confirm(
-    db: &Connection,
-    scope: &CaptureScope,
-    receipts: &[CaptureReceipt],
-    originals_verified: bool,
-) -> Result<(), String> {
-    verify_configuration(db, &scope.configuration)?;
-    let state:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)",params![scope.configuration.source_id,scope.configuration.epoch,scope.configuration.actor,scope.configuration.profile_hash],|row|row.get(0)).map_err(|e|e.to_string())?;
-    if !state {
-        return Err("REPLICA_CAPTURE_CONFLICT: 转换后的事件不属于捕获来源".into());
-    }
+pub(super) fn capture_heads(db: &Connection, limit: i64) -> Result<Vec<CaptureReceipt>, String> {
     let mut query=db.prepare("SELECT id,transaction_id,payload_hash FROM replica_capture_batches ORDER BY id LIMIT ?1").map_err(|e|e.to_string())?;
     let heads = query
-        .query_map([receipts.len()], |row| {
+        .query_map([limit], |row| {
             Ok(CaptureReceipt {
                 id: row.get::<_, i64>(0)?.to_string(),
                 transaction_id: row.get(1)?,
@@ -268,6 +258,33 @@ fn confirm(
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(|e| e.to_string())?;
+    Ok(heads)
+}
+
+pub(super) fn confirm(
+    db: &Connection,
+    scope: &CaptureScope,
+    receipts: &[CaptureReceipt],
+    originals_verified: bool,
+) -> Result<(), String> {
+    if super::capture_isolation::read(db)?.is_some() {
+        return Err(super::capture_isolation::INVALID.into());
+    }
+    confirm_except(db, scope, receipts, originals_verified, &Default::default())
+}
+pub(super) fn confirm_except(
+    db: &Connection,
+    scope: &CaptureScope,
+    receipts: &[CaptureReceipt],
+    originals_verified: bool,
+    held: &std::collections::HashSet<&str>,
+) -> Result<(), String> {
+    verify_configuration(db, &scope.configuration)?;
+    let state:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)",params![scope.configuration.source_id,scope.configuration.epoch,scope.configuration.actor,scope.configuration.profile_hash],|row|row.get(0)).map_err(|e|e.to_string())?;
+    if !state {
+        return Err("REPLICA_CAPTURE_CONFLICT: 转换后的事件不属于捕获来源".into());
+    }
+    let heads = capture_heads(db, receipts.len() as i64)?;
     if heads.len() != receipts.len()
         || heads.iter().zip(receipts).any(|(a, b)| {
             a.id != b.id || a.transaction_id != b.transaction_id || a.payload_hash != b.payload_hash
@@ -275,10 +292,12 @@ fn confirm(
     {
         return Err("REPLICA_CAPTURE_CONFLICT: 捕获确认不是准确队首".into());
     }
-    drop(query);
     for receipt in receipts {
         if !originals_verified {
             verify_batch(db, receipt, &scope.configuration, None)?;
+        }
+        if held.contains(receipt.id.as_str()) {
+            continue;
         }
         db.execute(
             "DELETE FROM replica_capture_batches WHERE id=?1",
@@ -301,6 +320,8 @@ pub struct InverseRequest {
 }
 #[derive(Deserialize)]
 pub struct CommitRequest {
+    pub recovery: Option<String>,
+    pub isolation: Option<super::capture_isolation::Isolation>,
     pub receipt: Option<super::replica_snapshot::receipt::CommitReceipt>,
     pub witness: Option<String>,
     pub scope: CaptureScope,
@@ -313,6 +334,7 @@ pub struct CommitRequest {
 pub struct CaptureObservation {
     pub stamp: String,
     pub pending: bool,
+    pub isolated: bool,
     #[serde(rename = "pendingBatches")]
     pub pending_batches: Option<usize>,
     #[serde(rename = "pendingLocal")]
@@ -334,7 +356,20 @@ pub(crate) fn observe(
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;
-    let pending = observed > 0;
+    let isolated = if observed > 0 {
+        super::capture_isolation::read(&tx)?
+    } else {
+        None
+    };
+    if let Some(saved) = isolated.as_ref() {
+        saved.check_config(&tx, configuration)?
+    }
+    let pending = observed > 0
+        && !isolated
+            .as_ref()
+            .map(|state| state.ready(&tx))
+            .transpose()?
+            .unwrap_or(false);
     let pending_batches = (observed <= PROGRESS_LIMIT).then_some(observed);
     let pending_local = if tx
         .table_exists(None, "replica_peer_records")
@@ -350,6 +385,7 @@ pub(crate) fn observe(
         pending
     };
     let observation = CaptureObservation {
+        isolated: isolated.is_some(),
         stamp: replica_commit::token(&tx)?,
         pending,
         pending_batches,
@@ -549,6 +585,19 @@ pub async fn replica_capture_commit(
             return Err("DATABASE_REPLACED: 捕获资料库已切换".into());
         }
         let bytes = STANDARD.decode(payload.bytes).map_err(|e| e.to_string())?;
+        if let Some(digest) = &payload.recovery {
+            if !payload.receipts.is_empty() {return Err("REPLICA_CAPTURE_INVALID".into())}
+            let root = crate::setting::resolve_app_dir(&app)?;
+            let result = super::inline_capture::commit(
+                &db, &root, &payload.scope, &payload.expected, replica_commit::Changes::Flat(&bytes),
+                digest, payload.witness.as_deref(),payload.isolation.as_ref(),
+            )?;
+            drop(db);
+            if result.is_some() {
+                let _=app.emit("database:replica-committed", serde_json::json!({"database":payload.scope.database,"generation":payload.scope.configuration.generation,"tables":payload.scope.configuration.tables}));
+            }
+            return Ok(result);
+        }
         let install = payload.receipt.as_ref().and_then(|proof| {
             let directory = super::replica_snapshot::receipt::directory(&app).ok()?;
             super::replica_snapshot::receipt::Install::new(

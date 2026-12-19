@@ -479,12 +479,13 @@ fn backup_before_create(db: &Connection, root: &std::path::Path, name: &str) -> 
     if registered && directory.join("before-incremental-sync.db").is_file() {
         return Ok(());
     }
-    save_backup(db, &directory, "before-incremental-sync.db")
+    save_backup(db, &directory, "before-incremental-sync.db", None)
 }
 pub(super) fn save_backup(
     db: &Connection,
     directory: &std::path::Path,
     filename: &str,
+    recovery: Option<&super::capture_exchange::CaptureScope>,
 ) -> Result<(), String> {
     use std::fs;
     let temporary = directory.join(format!("{}.tmp", uuid::Uuid::new_v4()));
@@ -492,6 +493,21 @@ pub(super) fn save_backup(
         fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
         let snapshot = Connection::open(&temporary).map_err(|e| e.to_string())?;
         super::replica_upgrade::copy_database(db, &snapshot)?;
+        if let Some(scope) = recovery {
+            // SQLite 在线复制会重设目标库的结构计数。只校准已核验来源的临时副本。
+            let cookie: i64 = db
+                .pragma_query_value(None, "schema_version", |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            let updated = snapshot.execute(
+                "UPDATE replica_capture_state SET schema_cookie=(SELECT schema_version FROM pragma_schema_version) WHERE id='main' AND schema_cookie=?1",
+                [cookie],
+            ).map_err(|e| e.to_string())?;
+            if updated != 1 {
+                return Err("REPLICA_CAPTURE_CONFLICT".into());
+            }
+            super::replica_snapshot::validate_generation(&snapshot, scope)?;
+            super::replica_exchange::validate_identity(&snapshot, scope)?;
+        }
         let check: String = snapshot
             .query_row("PRAGMA quick_check", [], |row| row.get(0))
             .map_err(|e| e.to_string())?;
@@ -570,6 +586,7 @@ pub(super) fn exit_to_overwrite(
         db,
         &backup,
         &format!("before-overwrite-{}.db", uuid::Uuid::new_v4()),
+        None,
     )?;
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)
         .map_err(|e| e.to_string())?;

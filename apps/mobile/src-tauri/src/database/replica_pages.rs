@@ -379,7 +379,7 @@ pub(crate) fn open(
             crate::database::capture::verify_configuration(&tx, &request.scope.configuration)?
         }
         SnapshotPurpose::Receive => {
-            crate::database::replica_exchange::validate_state(&tx, &request.scope)?
+            crate::database::replica_exchange::validate_transport(&tx, &request.scope, true)?
         }
         _ => return Err(INVALID.into()),
     }

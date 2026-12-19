@@ -89,6 +89,7 @@ export async function drainCapturedChanges(
     check();
     const result = await planner.convert(previous);
     check();
+    if (result.status === "isolated") return "isolated" as const;
     if (result.status === "idle") return;
     if (result.status === "committed") {
       if (result.continuation) advance?.(result.continuation);
@@ -123,7 +124,8 @@ export async function prepareCaptureRegistration(
     if (registration.pending) {
       const planner = await access.createPlanner(registration.configuration);
       try {
-        await drainCapturedChanges(planner, () => access.check());
+        if ((await drainCapturedChanges(planner, () => access.check())) === "isolated")
+          throw new Error("REPLICA_CAPTURE_PENDING: 请先补齐原捕获中的资源");
       } finally {
         await planner.close();
       }

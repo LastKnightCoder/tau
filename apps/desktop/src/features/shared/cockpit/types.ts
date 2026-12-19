@@ -6,6 +6,7 @@
  * 差异只在文案、类型色与「大数字」的口径，故以配置驱动同一套组件。
  */
 
+import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import type { Descendant } from "slate";
 import type { LucideIcon } from "lucide-react";
 
@@ -14,6 +15,7 @@ export interface CockpitItem {
   id: number;
   title: string;
   desc: Descendant[];
+  descContracts?: ContentContractDictionary;
   archived: boolean;
   pinned: boolean;
   createTime: number;
