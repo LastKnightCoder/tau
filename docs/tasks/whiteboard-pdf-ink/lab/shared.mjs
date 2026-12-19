@@ -1,0 +1,54 @@
+// 实验室与批量验证使用同一批量接口。prepare 后再取视图，避免内存增长使旧地址失效。
+export function createFilter(bytes) {
+  const { memory, prepare, process } = new WebAssembly.Instance(new WebAssembly.Module(bytes))
+    .exports;
+  return (samples, { mode = 2, width = 6, response = 0.8, beta = 0.075 } = {}, reset = true) => {
+    if (!samples.length || samples.length % 4) throw Error("每个样本需要四个分量");
+    const addr = prepare(samples.length / 4);
+    if (!addr) throw Error("批量大小超出实验范围");
+    new Float32Array(memory.buffer, addr, samples.length).set(samples);
+    if (!process(mode, width, response, beta, reset)) throw Error("非法笔迹输入");
+    return new Float32Array(memory.buffer, addr, samples.length).slice();
+  };
+}
+
+export function trace(count, point, hz = 120) {
+  const rows = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const [x, y, pressure = -1] = point(i);
+    rows.set([x, y, pressure, (i * 1000) / hz], i * 4);
+  }
+  return rows;
+}
+
+export function signals() {
+  return {
+    dot: trace(1, () => [7, 9, 0]),
+    pressure: trace(121, i => [i * 3, 0, i / 120]),
+    slow: trace(481, i => [i / 4, 0.8 * Math.sin(i * 1.7) + 0.3 * Math.sin(i * 2.4)]),
+    fast: trace(241, i => [i * 4, 0]),
+    corner: trace(121, i => [Math.min(i, 60) * 4, Math.max(0, i - 60) * 4]),
+    long: trace(2049, i => [i / 3, Math.sin(i / 24) * 15, (i % 101) / 100]),
+    duplicate: new Float32Array([0, 0, 0.5, 0, 0, 0, 1, 0, 1, 0, 0, 8, 2, 1, -1, 9]),
+  };
+}
+
+export function compareSignals(filter, options) {
+  const measure = signals();
+  const slow = filter(measure.slow, options);
+  const fast = filter(measure.fast, options);
+  const corner = filter(measure.corner, options);
+  let error = 0,
+    lag = 0,
+    nearest = Infinity;
+  for (let i = 120; i < slow.length / 4; i++) error += slow[i * 4 + 1] ** 2;
+  for (let i = 120; i < fast.length / 4; i++) lag += i * 4 - fast[i * 4];
+  for (let i = 0; i < corner.length; i += 4)
+    nearest = Math.min(nearest, Math.hypot(corner[i] - 240, corner[i + 1]));
+  return {
+    lateralRms: Math.sqrt(error / (slow.length / 4 - 120)),
+    lag: lag / (fast.length / 4 - 120),
+    nearestCorner: nearest,
+    tailDistance: Math.hypot(corner.at(-4) - 240, corner.at(-3) - 240),
+  };
+}

@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { performance } from "node:perf_hooks";
+import { createHash } from "node:crypto";
+import { createFilter, signals, trace, compareSignals } from "./shared.mjs";
+import { encode, decode, storageExperiment } from "./storage.mjs";
+
+const lab = fileURLToPath(new URL(".", import.meta.url));
+const output = fileURLToPath(new URL("../../../../output/ink-exploration/", import.meta.url));
+const target = join(output, "target");
+mkdirSync(output, { recursive: true });
+const options = { cwd: lab, env: { ...process.env, CARGO_TARGET_DIR: target } };
+function cargo(...args) {
+  const result = spawnSync("cargo", [...args, "--locked"], { ...options, stdio: "inherit" });
+  if (result.status !== 0) throw result.error ?? Error("Cargo 失败 " + args.join(" "));
+}
+
+cargo("build", "--release", "--bin", "reference");
+cargo("build", "--release", "--lib", "--target", "wasm32-unknown-unknown");
+if (process.argv.includes("--candidates")) {
+  cargo(
+    "check",
+    "--features",
+    "candidates",
+    "--target",
+    "wasm32-unknown-unknown",
+    "--target",
+    "aarch64-apple-ios",
+    "--target",
+    "aarch64-linux-android"
+  );
+  cargo("run", "--features", "candidates", "--bin", "candidates");
+}
+const bytes = readFileSync(join(target, "wasm32-unknown-unknown/release/ink_lab.wasm"));
+const filter = createFilter(bytes);
+const exe = join(target, "release", process.platform === "win32" ? "reference.exe" : "reference");
+function reference(rows, { mode, width, response, beta }, batch) {
+  const result = spawnSync(exe, [mode, width, response, beta, batch].map(String), {
+    ...options,
+    input: Buffer.from(rows.buffer, rows.byteOffset, rows.byteLength),
+    maxBuffer: 32 * 1024 * 1024,
+  });
+  if (result.status !== 0) throw result.error ?? Error(result.stderr.toString());
+  return { buffer: result.stdout, ms: Number(result.stderr.toString()) / 1000 };
+}
+
+const configs = [0, 1, 2].map(mode => ({ mode, width: 8, response: 1, beta: 0.075 }));
+function compare(rows, config, batch) {
+  const native = reference(rows, config, batch);
+  const start = performance.now();
+  const actual = filter(rows, config);
+  const wasmMs = performance.now() - start;
+  const size = rows.length;
+  assert.equal(native.buffer.byteLength, size * 4);
+  if (!native.buffer.equals(Buffer.from(actual.buffer))) {
+    const expected = new Float32Array(Uint8Array.from(native.buffer).buffer);
+    const index = actual.findIndex((v, i) => !Object.is(v, expected[i]));
+    throw Error("原生与 Wasm 第 " + index + " 项不同 " + expected[index] + " / " + actual[index]);
+  }
+  return { nativeMs: native.ms, wasmMs };
+}
+
+const fixtures = signals();
+const report = {
+  node: process.version,
+  platform: process.platform,
+  arch: process.arch,
+  wasmBytes: bytes.byteLength,
+  wasmDigest: createHash("sha256").update(bytes).digest("hex"),
+  pointsCompared: 0,
+  signals: {},
+  filters: configs.map(o => ({ mode: o.mode, ...compareSignals(filter, o) })),
+};
+for (const [id, rows] of Object.entries(fixtures)) {
+  report.signals[id] = rows.length / 4;
+  for (const config of configs) {
+    compare(rows, config, 37);
+    const one = filter(rows, config);
+    const parts = new Float32Array(rows.length);
+    for (let i = 0; i < rows.length; i += 4 * 17) {
+      parts.set(filter(rows.subarray(i, i + 4 * 17), config, i === 0), i);
+    }
+    assert.deepEqual(parts, one);
+    report.pointsCompared += rows.length / 4;
+  }
+}
+
+// 预期由夹具手算，避免两个构建复制同一错误。
+assert.deepEqual([...filter(fixtures.dot, configs[2])], [7, 9, 2, 0]);
+const pressure = filter(fixtures.pressure, configs[0]);
+assert.deepEqual([pressure[2], pressure[242], pressure.at(-2)], [2, 8, 14]);
+const duplicate = filter(fixtures.duplicate, configs[0]);
+assert.deepEqual([duplicate[2], duplicate[6], duplicate[10], duplicate[14]], [8, 14, 2, 8]);
+assert.throws(() => filter(new Float32Array([0, 1, 1, 5, 0, 1, 1, 2])), /非法/);
+assert.throws(() => filter(new Float32Array([NaN, 1, 1, 0])), /非法/);
+assert.throws(() => filter(new Float32Array([1, 1, 1])), /四个/);
+assert.deepEqual(decode(encode(fixtures.duplicate)), fixtures.duplicate);
+assert.throws(() => decode(encode(fixtures.duplicate).subarray(0, -1)), /不完整/);
+
+if (process.argv.includes("--bench")) {
+  const rows = trace(1_000_000, i => [
+    512 + 360 * Math.sin(i / 200),
+    360 + 200 * Math.cos(i / 48),
+    0.5 + 0.45 * Math.sin(i / 67),
+  ]);
+  compare(rows, configs[2], 256);
+  report.million = Array.from({ length: 5 }, () => compare(rows, configs[2], 256));
+  report.storage = storageExperiment();
+}
+
+const name = report.storage ? "benchmark.json" : "parity.json";
+writeFileSync(join(output, name), JSON.stringify(report, null, 2) + "\n");
+console.log(JSON.stringify(report, null, 2));
