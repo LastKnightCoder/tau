@@ -4,17 +4,46 @@ import {
   referenceKey,
   valueReferences,
   type LogicalRow,
+  type ReplicaCodecs,
   type ReplicationProfile,
   type RowReference,
 } from "@tau/db-schema/replication";
-import { replicaFieldReferencesTarget } from "./retention-roots";
+import { replicaFieldReferencesTarget, supplementalResourceRoots } from "./retention-roots";
 
 /** 只索引已知字段的公开稳定引用，不解释存储类型的业务JSON。 */
 export class ReplicaReferenceIndex {
   constructor(
     private readonly db: Database.Database,
-    private readonly profile: ReplicationProfile
-  ) {}
+    private readonly profile: ReplicationProfile,
+    private readonly codecs: ReplicaCodecs
+  ) {
+    this.supplemental = new Map(
+      profile.tables.map(table => [
+        table.name,
+        table.fields.filter(field => field.codec && codecs[field.codec]?.supplementalResources),
+      ])
+    );
+    // 本机缓存须区分补充资源规则，线上 profile 和旧事件身份不变。
+    this.indexKey = [...this.supplemental.values()].some(fields => fields.length)
+      ? profile.hash + ":declared-resources"
+      : profile.hash;
+  }
+
+  private readonly indexKey: string;
+
+  private *references(row: LogicalRow) {
+    for (const field of Object.values(row.fields))
+      for (const ref of valueReferences(field.value)) yield ref.target;
+    for (const field of this.supplemental.get(row.ref.table) ?? []) {
+      const value = row.fields[field.id]?.value;
+      if (value) yield* supplementalResourceRoots(this.codecs, field, value) ?? [];
+    }
+  }
+
+  private readonly supplemental: ReadonlyMap<
+    string,
+    ReplicationProfile["tables"][number]["fields"]
+  >;
 
   needs(target: string | boolean): boolean {
     if (typeof target === "string" && !this.profile.tables.some(table => table.name === target))
@@ -26,7 +55,7 @@ export class ReplicaReferenceIndex {
       .safeIntegers(true)
       .get() as { profile_hash: string; forward_schema: bigint } | undefined;
     if (!state) return target !== false;
-    if (state.profile_hash !== this.profile.hash) return true;
+    if (state.profile_hash !== this.indexKey) return true;
     if (typeof target === "boolean") return state.forward_schema !== BigInt(target);
     return (
       state.forward_schema !== 1n &&
@@ -34,7 +63,7 @@ export class ReplicaReferenceIndex {
         .prepare(
           "SELECT 1 FROM main.replica_reference_targets WHERE target_table=? AND profile_hash=?"
         )
-        .get(target, this.profile.hash)
+        .get(target, this.indexKey)
     );
   }
 
@@ -45,7 +74,7 @@ export class ReplicaReferenceIndex {
         .prepare(
           "SELECT 1 FROM main.replica_reference_index_state WHERE id='main' AND profile_hash=?"
         )
-        .get(this.profile.hash);
+        .get(this.indexKey);
     if (!current) {
       this.db.prepare("DELETE FROM main.replica_reference_index").run();
       this.db.prepare("DELETE FROM main.replica_reference_targets").run();
@@ -61,13 +90,13 @@ export class ReplicaReferenceIndex {
       .prepare(
         "INSERT INTO main.replica_reference_index_state VALUES('main',?,?) ON CONFLICT(id) DO UPDATE SET profile_hash=excluded.profile_hash,forward_schema=excluded.forward_schema"
       )
-      .run(this.profile.hash, Number(target === true));
+      .run(this.indexKey, Number(target === true));
     if (typeof target === "string")
       this.db
         .prepare(
           "INSERT INTO main.replica_reference_targets VALUES(?,?) ON CONFLICT(target_table) DO UPDATE SET profile_hash=excluded.profile_hash"
         )
-        .run(target, this.profile.hash);
+        .run(target, this.indexKey);
   }
 
   private collect(
@@ -91,10 +120,8 @@ export class ReplicaReferenceIndex {
         for (const row of page) {
           if (row.deleted) continue;
           const owner = referenceKey(row.ref);
-          for (const field of Object.values(row.fields))
-            for (const ref of valueReferences(field.value))
-              if (target === true || ref.target.table === target)
-                insert.run(owner, referenceKey(ref.target));
+          for (const ref of this.references(row))
+            if (target === true || ref.table === target) insert.run(owner, referenceKey(ref));
         }
       }
   }
@@ -169,7 +196,7 @@ export class ReplicaReferenceIndex {
       .prepare(
         "SELECT forward_schema FROM main.replica_reference_index_state WHERE id='main' AND profile_hash=?"
       )
-      .get(this.profile.hash) as { forward_schema: bigint } | undefined;
+      .get(this.indexKey) as { forward_schema: bigint } | undefined;
     if (!state) return;
     const targets =
       state.forward_schema === 1n
@@ -180,7 +207,7 @@ export class ReplicaReferenceIndex {
                 "SELECT target_table FROM main.replica_reference_targets WHERE profile_hash=?"
               )
               .pluck()
-              .all(this.profile.hash) as string[]
+              .all(this.indexKey) as string[]
           );
     if (targets?.size === 0) return;
     const read = this.db
@@ -209,10 +236,9 @@ export class ReplicaReferenceIndex {
     );
     for (const row of rows)
       if (!row.deleted)
-        for (const field of Object.values(row.fields))
-          for (const reference of valueReferences(field.value))
-            if (!targets || targets.has(reference.target.table))
-              insert.run(referenceKey(row.ref), referenceKey(reference.target));
+        for (const reference of this.references(row))
+          if (!targets || targets.has(reference.table))
+            insert.run(referenceKey(row.ref), referenceKey(reference));
   }
 
   update(rows: readonly LogicalRow[], scope?: ReadonlySet<string>): void {
@@ -221,14 +247,14 @@ export class ReplicaReferenceIndex {
         .prepare(
           "SELECT 1 FROM replica_reference_index_state WHERE id='main' AND profile_hash=? AND forward_schema=1"
         )
-        .get(this.profile.hash)
+        .get(this.indexKey)
     )
       this.replace(rows, scope);
     else {
       const targets = this.db
         .prepare("SELECT target_table FROM replica_reference_targets WHERE profile_hash=?")
         .pluck()
-        .all(this.profile.hash) as string[];
+        .all(this.indexKey) as string[];
       if (targets.length) this.replace(rows, scope, new Set(targets));
     }
   }

@@ -5,6 +5,8 @@ import {
   referenceKey,
   valueReferences,
   type ReplicationField,
+  type FieldValue,
+  type ReplicaCodecs,
   type RowReference,
   type TablePolicy,
 } from "@tau/db-schema/replication";
@@ -64,12 +66,24 @@ export function replicaFieldReferencesTarget(field: ReplicationField, target: st
   );
 }
 
+export function supplementalResourceRoots(
+  codecs: ReplicaCodecs,
+  field: ReplicationField,
+  value: FieldValue
+): readonly RowReference[] | null {
+  if (!field.codec || !field.codecReferences?.some(ref => ref.targetTable === "resource_blobs"))
+    return [];
+  const read = codecs[field.codec]?.supplementalResources;
+  return read ? read(value) : [];
+}
+
 /** 只消费公开类型化引用；本机材料须显式证明完整，未知或不透明材料不授予删除资格。 */
 export function readReplicaRetentionRoots(input: {
   readonly store: Pick<
     ReplicaStore,
     | "driver"
     | "profile"
+    | "codecs"
     | "configuration"
     | "logicalRowPages"
     | "logicalRow"
@@ -177,6 +191,11 @@ export function readReplicaRetentionRoots(input: {
             for (const field of fields) {
               const value = row.fields[field.id]?.value;
               if (!value) continue;
+              if (target === "resource_blobs") {
+                const extra = supplementalResourceRoots(store.codecs, field, value);
+                if (!extra) blockers.add("opaque-material");
+                else for (const ref of extra) retain(ref);
+              }
               for (const reference of valueReferences(value))
                 if (reference.target.table === target) retain(reference.target);
             }

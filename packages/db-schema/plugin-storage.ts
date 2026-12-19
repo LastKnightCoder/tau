@@ -1,6 +1,6 @@
 import {
   assertContentResourceSpecs,
-  contentResourceSlots,
+  declaredResourceSlots,
   isPersistentResourceUrl,
   type ContentResourceSpec,
 } from "./content-resources";
@@ -282,7 +282,7 @@ export function validatePluginStorageValue(
       parsePluginStoredAddress(reference, rule.kind);
       return reference;
     });
-  for (const slot of contentResourceSlots(value, declaration.resources))
+  for (const slot of declaredResourceSlots(value, declaration.resources))
     for (const field of [slot.field, ...(slot.spec.preview ? [slot.spec.preview] : [])]) {
       const reference = slot.owner[field];
       if (reference !== undefined && reference !== null && typeof reference !== "string")
@@ -299,7 +299,7 @@ export async function preparePluginStorageValue<T>(
     result = structuredClone(value);
   validatePluginStorageValue(result, declaration);
   const mapped = new Map<string, string>();
-  for (const slot of contentResourceSlots(result, declaration.resources)) {
+  for (const slot of declaredResourceSlots(result, declaration.resources)) {
     for (const field of [slot.field, ...(slot.spec.preview ? [slot.spec.preview] : [])]) {
       const reference = slot.owner[field];
       if (reference === undefined || reference === null || reference === "") continue;

@@ -2,7 +2,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("electron");
 vi.mock("../../main/modules/video-note-index-queue");
-import { canonicalJson, decodeReplicaEvent } from "@tau/db-schema/replication";
+import { replicaResourceFactSql } from "@tau/database-replication/resource-facts";
+import {
+  canonicalJson,
+  decodeReplicaEvent,
+  resourceValueReference,
+} from "@tau/db-schema/replication";
 import {
   pluginCreateInputStorage,
   preparePluginStorageValue,
@@ -916,7 +921,10 @@ it("插件迁移与编辑保留外链和预览，只有本地或临时输入需�
     "https://bucket.oss-cn-beijing-internal.aliyuncs.com/audio.mp3",
     remote + "?download=" + encodeURIComponent("https://cdn.example.org/audio?expires=123"),
   ];
+  // 插件业务字段与网页块重名时，声明的音频仍须单独托管。
   const input = {
+    type: "webview",
+    url: remote,
     tracks: [
       { url: remote, poster },
       { url: "~/.editor/resources/recording.mp3", poster },
@@ -928,6 +936,9 @@ it("插件迁移与编辑保留外链和预览，只有本地或临时输入需�
     if (value === remote || value === poster) throw new Error("外链不应进入原件读取");
     return managed;
   });
+  await expect(
+    preparePluginStorageValue({ ...input, tracks: [{ url: 42 }] }, declaration, async () => managed)
+  ).rejects.toThrow("插件声明资源必须是地址文本");
   expect(result.tracks).toEqual([
     { url: remote, poster },
     { url: managed, poster },
@@ -938,6 +949,61 @@ it("插件迁移与编辑保留外链和预览，只有本地或临时输入需�
       throw new Error("已有托管地址也必须核对清单");
     })
   ).rejects.toThrow("已有托管地址也必须核对清单");
+});
+
+it("同名网页业务记录沿旧事件格式重放，两端仅在声明持有时发布和保护原件", async () => {
+  const extra = { plugin_records: pluginRecordReplicationPolicy };
+  const left = await peer("plugin-origin", undefined, ":memory:", { fail: false }, false, extra);
+  const right = await peer(
+    "plugin-receiver",
+    left.checkpoint(),
+    ":memory:",
+    { fail: false },
+    true,
+    extra
+  );
+  const directory = resolve("../../output/replica-business/webview-storage", randomUUID());
+  mkdirSync(directory, { recursive: true });
+  const original = join(directory, "source.mp3");
+  writeFileSync(original, "test audio");
+  const files = new ReplicaResourceFiles(left, directory);
+  const file = await files.importFile(original);
+  const target = resourceValueReference(file).target;
+  const declaration = { version: 1, resources: [{ path: "file", kind: "audio" }] };
+  const raw = { type: "webview", url: "https://example.org", file };
+  left.write(db =>
+    db
+      .prepare(
+        "INSERT INTO plugin_records(id,plugin_id,collection,data,storage_contract,create_time,update_time) VALUES('owner','test','audio',?,?,1,1)"
+      )
+      .run(JSON.stringify(raw), JSON.stringify(declaration))
+  );
+  const check = async (held: boolean) => {
+    await exchange(left, right, true);
+    for (const side of [left, right]) {
+      await side.prepareReferenceTarget("resource_blobs");
+      const db = side.driver.db;
+      const eligible = db
+        .prepare("SELECT 1 WHERE " + replicaResourceFactSql(db, "?", { requireReference: true }))
+        .get(file.slice("tau-resource:".length));
+      expect(Boolean(eligible)).toBe(held);
+      const proof = side.retentionRoots("resource_blobs", {
+        read: () => ({ complete: true, roots: [] }),
+      });
+      expect(proof.complete).toBe(true);
+      expect(proof.roots.some(root => root.key === target.key)).toBe(held);
+      assertHealthy(side);
+    }
+  };
+  await check(true);
+  // 升级前的索引见证与线上 profile 相同，但网页同名记录的附件边尚不存在。
+  const prior = right.driver.db;
+  prior.exec("DELETE FROM replica_reference_index");
+  prior.prepare("UPDATE replica_reference_index_state SET profile_hash=?").run(right.profile.hash);
+  prior.prepare("UPDATE replica_reference_targets SET profile_hash=?").run(right.profile.hash);
+  await check(true);
+  left.write(db => db.prepare("DELETE FROM plugin_records WHERE id='owner'").run());
+  await check(false);
 });
 
 it("未安装和旧版插件无损接收，SDK插件迁移失败保全并重试后恢复双向增量", async () => {

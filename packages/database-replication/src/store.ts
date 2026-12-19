@@ -187,6 +187,7 @@ import {
 import {
   readReplicaRetentionRoots,
   replicaFieldReferencesTarget,
+  supplementalResourceRoots,
   type ReplicaRootContributor,
 } from "./retention-roots";
 import type { RollupReplayPrefix } from "./rollup-replay";
@@ -780,7 +781,7 @@ export class ReplicaStore {
     ).filter(epoch => epoch !== this.protocolEpoch);
     this.#getDeviceName = options.getDeviceName;
     this.#peers = new ReplicaPeers(driver, this.configuration);
-    this.#referenceIndex = new ReplicaReferenceIndex(driver.db, profile);
+    this.#referenceIndex = new ReplicaReferenceIndex(driver.db, profile, codecs);
     this.#unknownState = new ReplicaUnknownState(
       driver.db,
       profile,
@@ -1790,9 +1791,17 @@ export class ReplicaStore {
       if (!table.fields.some(field => replicaFieldReferencesTarget(field, target))) continue;
       for (const page of baseline.baselinePages(500, table.name))
         for (const row of page)
-          for (const field of Object.values(row.fields))
+          for (const [id, field] of Object.entries(row.fields)) {
             for (const ref of valueReferences(field.value))
               if (ref.target.table === target) yield ref.target;
+            if (target === "resource_blobs") {
+              const definition = table.fields.find(item => item.id === id);
+              if (!definition) throw opaqueOriginal();
+              const refs = supplementalResourceRoots(this.codecs, definition, field.value);
+              if (!refs) throw opaqueOriginal();
+              yield* refs;
+            }
+          }
     }
     const packets = this.driver.db.prepare(
       "SELECT e.id,e.payload,a.status FROM replica_events e JOIN replica_applications a ON a.event_id=e.id ORDER BY e.rowid"
@@ -1815,9 +1824,19 @@ export class ReplicaStore {
         if (opaque.has(mutation.row.table)) throw opaqueOriginal();
         if (packet.status === "conflict" && mutation.row.table === target) yield mutation.row;
         if (mutation.kind === "delete") continue;
-        for (const field of Object.values(mutation.fields))
+        for (const [id, field] of Object.entries(mutation.fields)) {
           for (const ref of valueReferences(field))
             if (ref.target.table === target) yield ref.target;
+          if (target === "resource_blobs") {
+            const definition = profile.tables
+              .find(table => table.name === mutation.row.table)
+              ?.fields.find(item => item.id === id);
+            if (!definition) throw opaqueOriginal();
+            const refs = supplementalResourceRoots(this.codecs, definition, field);
+            if (!refs) throw opaqueOriginal();
+            yield* refs;
+          }
+        }
       }
     }
   }
@@ -1871,7 +1890,7 @@ export class ReplicaStore {
       (typeof target === "boolean" && this.#history.hasFutureSchema !== target)
     )
       throw new Error("REPLICA_PLAN_INVALID");
-    await new ReplicaReferenceIndex(writer, this.profile).prepare(
+    await new ReplicaReferenceIndex(writer, this.profile, this.codecs).prepare(
       target,
       table => this.logicalRowPages(table),
       check,

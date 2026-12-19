@@ -192,7 +192,7 @@ export interface ContentResourceSlot {
 }
 
 // 网页块的普通网址是导航目标，不能随附件下载或改写。
-function isRemoteWebview(node: object) {
+export function isRemoteWebview(node: object) {
   const { type, url } = node as Record<string, unknown>;
   return type === "webview" && typeof url === "string" && /^https?:\/\//i.test(url);
 }
@@ -202,12 +202,33 @@ export function contentResourceSlots(
   node: unknown,
   specs: readonly ContentResourceSpec[] | undefined
 ): ContentResourceSlot[] {
-  if (!specs?.length || !node || typeof node !== "object" || isRemoteWebview(node)) return [];
+  if (node && typeof node === "object" && isRemoteWebview(node)) return [];
+  return resourceSlots(node, specs, false);
+}
+
+/** 存储声明只由字段路径决定，业务数据里的 type 和 url 不表示编辑器节点。 */
+export function declaredResourceSlots(
+  node: unknown,
+  specs: readonly ContentResourceSpec[] | undefined
+): ContentResourceSlot[] {
+  return resourceSlots(node, specs, true);
+}
+
+function resourceSlots(
+  node: unknown,
+  specs: readonly ContentResourceSpec[] | undefined,
+  strict: boolean
+): ContentResourceSlot[] {
+  if (!specs?.length) return [];
   const slots: ContentResourceSlot[] = [];
   for (const spec of specs) {
     const segments = parsePath(spec.path);
     const walk = (value: unknown, index: number) => {
-      if (!value || typeof value !== "object" || Array.isArray(value)) return;
+      if (value == null) return;
+      if (typeof value !== "object" || Array.isArray(value)) {
+        if (strict) throw new Error("插件声明资源路径要求对象");
+        return;
+      }
       const owner = value as Record<string, unknown>;
       const { key, each } = segments[index];
       if (index === segments.length - 1) {
@@ -217,6 +238,7 @@ export function contentResourceSlots(
       const next = owner[key];
       if (each) {
         if (Array.isArray(next)) for (const item of next) walk(item, index + 1);
+        else if (strict && next != null) throw new Error("插件声明资源路径要求数组");
       } else walk(next, index + 1);
     };
     walk(node, 0);

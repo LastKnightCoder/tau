@@ -104,6 +104,8 @@ export interface ReplicaValueCodec {
   /** 在引用还原后生成本机SQL表示。 */
   projectSql?(values: readonly SqlValue[]): readonly SqlValue[];
   references?(value: FieldValue): readonly ValueReference[];
+  /** 旧事件不能更改线上引用。补充原件仅用于本机索引和保留核验，无法核实时返回 null。 */
+  supplementalResources?(value: FieldValue): readonly RowReference[] | null;
   sqlReferences?(values: readonly SqlValue[]): readonly {
     readonly column: number;
     readonly definitions: readonly JsonReferenceDefinition[];

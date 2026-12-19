@@ -581,6 +581,31 @@ export function sqlSnapshotReplicaCodec(
         values: [value.values[0]!, ...Array.from({ length: width - 1 }, () => sqlValue(null))],
       };
     };
+    const storedSnapshot = (value: FieldValue) => {
+      const [stored] = register.toSql(unpad(value));
+      if (!stored) throw new Error("SQL快照寄存器无效");
+      return snapshot([stored, ...Array.from({ length: width - 1 }, () => sqlValue(null))]);
+    };
+    function* nestedFields(saved: Snapshot, supplementalOnly: boolean) {
+      for (const row of saved.rows) {
+        const table = replicationTable(profile, row.table);
+        for (const item of row.fields) {
+          const field = table.fields.find(field => field.id === item.id);
+          if (!field) throw new Error("SQL快照字段未声明");
+          if (!field.codec) continue;
+          const codec = codecs[field.codec];
+          if (!codec) throw new Error("SQL快照存储类型未声明");
+          if (supplementalOnly && !codec.supplementalResources) continue;
+          const value = codec.fromSql(item.values, undefined, {
+            actor: "sql-snapshot",
+            event: "sql-snapshot",
+            clock: "1",
+            sequence: "1",
+          });
+          yield { codec, value };
+        }
+      }
+    }
     return {
       prepareSql: pack,
       projectSql: project,
@@ -615,38 +640,32 @@ export function sqlSnapshotReplicaCodec(
       merge(left, right) {
         return pad(register.merge(unpad(left), unpad(right)));
       },
+      supplementalResources(value) {
+        const roots: RowReference[] = [];
+        for (const entry of nestedFields(storedSnapshot(value), true)) {
+          const refs = entry.codec.supplementalResources?.(entry.value);
+          if (!refs) return null;
+          for (const ref of refs) roots.push(ref);
+        }
+        return roots;
+      },
       references(value) {
-        const saved = snapshot([
-          register.toSql(unpad(value))[0]!,
-          ...Array.from({ length: width - 1 }, () => sqlValue(null)),
-        ]);
+        const saved = storedSnapshot(value);
         const addresses: ValueReference[] = saved.addresses.map(address => ({
           target: readReference(readObject(address.id).$tauRef),
           required: address.required,
         }));
-        for (const row of saved.rows)
-          for (const item of row.fields) {
-            const field = replicationTable(profile, row.table).fields.find(
-              field => field.id === item.id
-            )!;
-            if (!field.codec) continue;
-            const codec = codecs[field.codec]!;
-            const register = codec.fromSql(item.values, undefined, {
-              actor: "sql-snapshot",
-              event: "sql-snapshot",
-              clock: "1",
-              sequence: "1",
-            });
-            for (const reference of codec.references?.(register) ?? []) {
-              if (reference.target.birth === "sql-snapshot") {
-                const address = saved.addresses[Number(reference.target.key)];
-                if (!address || address.table !== reference.target.table)
-                  throw new Error("SQL快照存储引用没有对应槽");
-                continue;
-              }
-              addresses.push(reference);
+        for (const { codec, value: register } of nestedFields(saved, false)) {
+          for (const reference of codec.references?.(register) ?? []) {
+            if (reference.target.birth === "sql-snapshot") {
+              const address = saved.addresses[Number(reference.target.key)];
+              if (!address || address.table !== reference.target.table)
+                throw new Error("SQL快照存储引用没有对应槽");
+              continue;
             }
+            addresses.push(reference);
           }
+        }
         return orderedValueReferences(addresses);
       },
     };

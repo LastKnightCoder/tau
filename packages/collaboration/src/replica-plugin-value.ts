@@ -3,9 +3,15 @@ import {
   parsePluginStoredAddress,
   projectPluginStoredAddress,
   readPluginStorageDeclaration,
+  validatePluginStorageValue,
   type PluginStoredAddress,
 } from "@tau/db-schema/plugin-storage";
-import { contentResourceSlots, contentResourceValues } from "@tau/db-schema/content-resources";
+import {
+  contentResourceSlots,
+  contentResourceValues,
+  declaredResourceSlots,
+  isRemoteWebview,
+} from "@tau/db-schema/content-resources";
 import {
   canonicalJson,
   mapJsonPath,
@@ -22,6 +28,7 @@ import {
 } from "@tau/db-schema/replication";
 import { jsonValueReplicaCodec, readReplicaJson } from "./replica-json-value";
 import { isSafeResource } from "./resource-policy";
+import { hasLocalResourcePreview } from "./history-resources";
 
 interface Snapshot {
   version: 1;
@@ -219,12 +226,37 @@ export function pluginValueReplicaCodec(
     },
     toSql: decode,
     merge: (left, right) => pad(register.merge(inner(left), inner(right))),
+    supplementalResources(value) {
+      const { rules, payload } = project(decode(value), true);
+      if (!rules.resources?.length) return [];
+      const refs = [];
+      try {
+        validatePluginStorageValue(payload, rules);
+        const omitted = payload && typeof payload === "object" && isRemoteWebview(payload);
+        for (const slot of declaredResourceSlots(payload, rules.resources)) {
+          for (const reference of contentResourceValues(slot)) {
+            if (reference.startsWith("tau-resource:")) {
+              if (omitted) refs.push(resourceValueReference(reference).target);
+            } else if (
+              !/^https?:\/\//i.test(reference) ||
+              !isSafeResource(reference) ||
+              hasLocalResourcePreview(reference)
+            )
+              return null;
+          }
+        }
+      } catch {
+        return null;
+      }
+      return refs;
+    },
     references(value) {
       const { value: stored, rules, payload } = project(decode(value), true);
       const result: ValueReference[] = stored.addresses.map(address => ({
         target: readReference(readObject(address.id).$tauRef),
         required: false,
       }));
+      // 已发布的 @1 事件逐项核对依赖，不可用新的插件声明语义重写历史清单。
       for (const slot of contentResourceSlots(payload, rules.resources ?? []))
         for (const resource of contentResourceValues(slot)) {
           if (resource.startsWith("tau-resource:")) result.push(resourceValueReference(resource));
