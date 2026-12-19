@@ -23,6 +23,11 @@ import {
 } from "@tau/collaboration";
 import { ReactEditor } from "slate-react";
 import {
+  contentResourceSlots,
+  contentResourceValues,
+  contractResourceSpecs,
+} from "@tau/db-schema/content-resources";
+import {
   canEditElement,
   setElementVersionResolver,
   captureEditorSubmission,
@@ -60,6 +65,7 @@ export interface NodeTreeEditorConfiguration {
     textEdit?: import("@tau/collaboration").NodeTextEdit
   ) => void;
   canWrite?: () => boolean;
+  assertResourceInput?: (value: string) => void;
   normalizeOnConnect?: boolean;
   /** 宿主已校验的快照差分保留输入身份；普通编辑与粘贴仍分配新身份。 */
   preserveInsertedIdentities?: boolean;
@@ -504,6 +510,41 @@ export function withNodeTree<T extends Editor>(
           ? operation.node
           : withIdentities(operation.node, configuration.currentContract),
       };
+    // 新资源写进共享树后即使删除也能撤销，必须在第一笔本机变更前拦截。
+    const checkResource = configuration.assertResourceInput;
+    if (checkResource && (operation.type === "set_node" || operation.type === "insert_node")) {
+      const check = (node: Record<string, unknown>, id: unknown) => {
+        const contract = typeof id === "string" && tree.contracts.get(id);
+        if (!contract || contract.domain !== "editor-node") return;
+        for (const slot of contentResourceSlots(node, contractResourceSpecs(contract)))
+          for (const value of contentResourceValues(slot)) checkResource(value);
+      };
+      try {
+        if (operation.type === "insert_node") {
+          if (Element.isElement(operation.node))
+            for (const [element] of Node.elements(operation.node)) {
+              const node = properties(element);
+              check(node, node[NODE_CONTRACT_PROPERTY]);
+            }
+        } else {
+          const current = Node.get(editor, operation.path);
+          if (Element.isElement(current)) {
+            const next = properties(current);
+            for (const key of Object.keys(operation.properties)) delete next[key];
+            Object.assign(next, operation.newProperties);
+            check(
+              next,
+              next.type !== current.type && typeof next.type === "string"
+                ? configuration.currentContract?.(next.type)
+                : next[NODE_CONTRACT_PROPERTY]
+            );
+          }
+        }
+      } catch (error) {
+        notifierOf(editor).error(error instanceof Error ? error.message : String(error));
+        throw error;
+      }
+    }
     let mergeContract: string | undefined;
     if (operation.type === "merge_node") {
       const node = Node.get(editor, operation.path);

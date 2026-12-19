@@ -2,7 +2,12 @@ import { webcrypto } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { Node, Transforms, createEditor } from "slate";
-import { NodeTree, createNodeDocument, validateNodeDocument } from "@tau/collaboration";
+import {
+  NodeTree,
+  createNodeDocument,
+  validateNodeDocument,
+  assertContentResourceUrl,
+} from "@tau/collaboration";
 import {
   prepareContentContract,
   type ContentContractDefinition,
@@ -68,6 +73,32 @@ async function setup(
     },
   };
 }
+
+it("临时地址在写入共享树之前被拒，删除图片后仍可继续编辑", async () => {
+  const { tree, editor, contracts, exchange, dispose } = await setup([
+    { type: "image", kind: "block", dataVersion: 1, resources: [{ path: "url", kind: "image" }] },
+    { type: "paragraph", kind: "block", dataVersion: 1 },
+  ]);
+  try {
+    editor.configureNodeTree({
+      assertResourceInput: assertContentResourceUrl,
+      currentContract: type => contracts.find(item => item.contract.type === type)?.id,
+    });
+    const invalid = { url: "https://example.org/a?Expires=1" };
+    const before = Y.encodeStateAsUpdate(tree.doc);
+    expect(() => Transforms.setNodes(editor, invalid, { at: [0] })).toThrow();
+    expect(() =>
+      Transforms.insertNodes(editor, { ...editor.children[0], ...invalid }, { at: [0] })
+    ).toThrow();
+    expect(Y.encodeStateAsUpdate(tree.doc)).toEqual(before);
+    Transforms.removeNodes(editor, { at: [0] });
+    Transforms.insertText(editor, "新", { at: { path: [0, 0], offset: 0 } });
+    expect(Node.string(editor)).toBe("新乙");
+    await exchange();
+  } finally {
+    dispose();
+  }
+});
 
 describe("跨契约文本合段", () => {
   it.each(["backward", "forward", "range"])(

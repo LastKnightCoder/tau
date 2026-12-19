@@ -85,6 +85,21 @@ async function fixture() {
   return { doc, tree, native, head, base, checkpoint };
 }
 
+it("新增临时封面不写入检查点，替换成长期地址后可以继续保存", async () => {
+  const { doc, checkpoint, native, head } = await fixture();
+  const banner = doc.getMap("meta");
+  banner.set("bannerBg", "url(https://example.org/cover?Signature=temporary)");
+  await expect(checkpoint.save(native.save)).rejects.toThrow("本地附件");
+  expect((await native.load(7)).stateHash).toBe(head.stateHash);
+  banner.set("bannerBg", "https://example.org/cover");
+  const saved = await checkpoint.save(native.save);
+  const restored = track(new Y.Doc({ gc: false }));
+  const state = await native.read(saved);
+  if (!state) throw new Error("缺少保存后的检查点");
+  Y.applyUpdate(restored, base64ToBytes(state.state));
+  expect(readNodeDocument(restored).bannerBg).toBe("https://example.org/cover");
+});
+
 it.each(["详情", "提交通知"])("通过%s合入另一端的保存，保留本机尚未保存的输入", async via => {
   const f = await fixture(),
     peer = track(new Y.Doc({ gc: false }));

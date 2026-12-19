@@ -44,6 +44,8 @@ export interface NodeDocumentIdentity {
 export interface NodeDocumentOptions {
   /** 仅本机会话显式开启；服务器与共享候选始终使用默认资源校验。 */
   allowLocalResources?: boolean;
+  /** 随完整候选校验收集封面和可撤销节点，不依赖可见投影。 */
+  visitResource?(reference: string, field: string): void;
 }
 
 const fail = (code: string, message: string): never => {
@@ -369,6 +371,7 @@ async function validateCompleteDocument(
     )
       fail("BASELINE_CONFLICT", "普通增量不能切换文档基线");
   }
+  options.visitResource?.(String(meta.get("bannerBg")), "bannerBg");
   await validateNodeTree(doc, "content", previous, options);
   return encoded;
 }
@@ -443,9 +446,11 @@ export function validateNodeTreeWithContracts(
       }
       const payload = { ...properties.toJSON(), ...fields.toJSON() };
       for (const slot of contentResourceSlots(payload, contractResourceSpecs(contract)))
-        for (const value of contentResourceValues(slot))
+        for (const value of contentResourceValues(slot)) {
           if (!options.allowLocalResources && !isSafeResource(value))
             fail("INVALID_DOCUMENT", "共享资源包含本地路径或私有资源地址");
+          options.visitResource?.(value, "");
+        }
       const deletions = record.get("deletions");
       if (
         !identifier(record.get("creation")) ||

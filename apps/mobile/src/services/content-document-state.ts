@@ -8,6 +8,9 @@ import {
   readNodeDocument,
   contentProjectionsEqual,
   validateNodeDocument,
+  assertContentResourceUrl,
+  isTransientContentUrl,
+  visitStoredContentResources,
   materializeContentInitialState,
   assertContentInitialProjection,
   type ContentInitialState,
@@ -78,6 +81,7 @@ const conflict = (message: string) =>
 
 export class ContentSaveSnapshot {
   private prepared?: Promise<PreparedContentSnapshot>;
+  private readonly transientResources = new Map<string, string>();
 
   private constructor(
     private readonly state: Uint8Array<ArrayBuffer>,
@@ -246,9 +250,18 @@ export class ContentSaveSnapshot {
     }
   }
 
-  async prepare(): Promise<PreparedContentSnapshot> {
+  async prepare(retained?: (reference: string) => boolean): Promise<PreparedContentSnapshot> {
     this.prepared ??= this.validate();
-    return structuredClone(await this.prepared);
+    const prepared = await this.prepared;
+    if (retained) {
+      for (const [reference, field] of this.transientResources)
+        assertContentResourceUrl(reference, field, retained);
+      // 路径映射后的可见正文也要核实，不能用它替代完整状态。
+      visitStoredContentResources(prepared, reference =>
+        assertContentResourceUrl(reference, "", retained)
+      );
+    }
+    return structuredClone(prepared);
   }
 
   async assertCommitted(detail: ContentDetailResponse): Promise<void> {
@@ -275,6 +288,13 @@ export class ContentSaveSnapshot {
     let intentHistory: ContentDocumentStateWrite["intentHistory"];
     try {
       Y.applyUpdate(doc, this.state);
+      const options = {
+        allowLocalResources: true,
+        visitResource: (reference: string, field: string) => {
+          if (isTransientContentUrl(reference, field))
+            this.transientResources.set(reference, field);
+        },
+      };
       if (this.base && base) {
         const bytes = Uint8Array.from(base64ToBytes(this.base.state));
         const hash = Array.from(
@@ -314,16 +334,13 @@ export class ContentSaveSnapshot {
             state: bytesToBase64(entry.state),
           }));
         }
-        await validateNodeDocument(doc, readDocumentIdentity(base), base, {
-          allowLocalResources: true,
-        });
+        await validateNodeDocument(doc, readDocumentIdentity(base), base, options);
         const before = Y.encodeStateAsUpdate(doc);
         Y.applyUpdate(doc, Y.encodeStateAsUpdate(base));
         const after = Y.encodeStateAsUpdate(doc);
         if (before.length !== after.length || before.some((byte, index) => byte !== after[index]))
           throw conflict("正文候选未包含已观察检查点，原输入已保留");
-      } else
-        await validateNodeDocument(doc, this.identity, undefined, { allowLocalResources: true });
+      } else await validateNodeDocument(doc, this.identity, undefined, options);
       if (this.requiredState) {
         const before = Y.encodeStateAsUpdate(doc);
         Y.applyUpdate(doc, this.requiredState);

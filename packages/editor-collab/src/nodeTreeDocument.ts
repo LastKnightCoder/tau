@@ -33,6 +33,7 @@ export interface NodeTreeDocumentOptions {
   connectedEditors?: Set<NodeTreeEditor>;
   mutate?: import("./withNodeTree").NodeTreeEditorConfiguration["mutate"];
   canWrite?: () => boolean;
+  assertResourceInput?: (value: string) => void;
   normalizeOnConnect?: boolean;
   lineage?: string;
   readonly?: boolean;
@@ -67,6 +68,7 @@ export function createNodeTreeDocument(
     history: options.history,
     mutate: options.mutate,
     canWrite: options.canWrite,
+    assertResourceInput: options.assertResourceInput,
     normalizeOnConnect: options.normalizeOnConnect,
     readonly: options.readonly,
     resolveVersion: versions

@@ -13,7 +13,6 @@ import {
   contentProjectionsEqual,
   validateNodeDocument,
   assertContentResourceUrl,
-  visitStoredContentResources,
 } from "@tau/collaboration";
 import type { ContentDetailResponse } from "../types";
 import { priorLibraryResources } from "./library-content-resources";
@@ -314,6 +313,10 @@ export class LocalContentCheckpoint {
     });
   }
 
+  assertResourceInput(reference: string) {
+    assertContentResourceUrl(reference, "", priorLibraryResources(this.head, this.base));
+  }
+
   private async candidate(): Promise<{ snapshot: ContentSaveSnapshot; generation: number }> {
     if (this.base && (this.needsProjection || this.base.intents?.length)) {
       const restored = await ContentSaveSnapshot.reconcile(this.head, this.context, this.base);
@@ -359,12 +362,9 @@ export class LocalContentCheckpoint {
         }
         const receipt = this.receipt;
         try {
-          const prepared = await receipt.snapshot.prepare();
-          const retained = priorLibraryResources(this.head, this.base);
+          let prepared: PreparedContentSnapshot;
           try {
-            visitStoredContentResources(prepared, reference =>
-              assertContentResourceUrl(reference, "", retained)
-            );
+            prepared = await receipt.snapshot.prepare(priorLibraryResources(this.head, this.base));
           } catch (error) {
             // 尚未提交的候选必须可由下一次编辑纠正。
             this.receipt = undefined;

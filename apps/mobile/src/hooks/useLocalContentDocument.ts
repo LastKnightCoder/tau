@@ -639,6 +639,7 @@ export default function useLocalContentDocument(options: {
           normalizeOnConnect: false,
           readonly: !!storageError || !editorWritable(),
           canWrite: editorWritable,
+          assertResourceInput: reference => loaded.checkpoint.assertResourceInput(reference),
           preserveInputDraft: loaded.preserveDraft,
           onChange: value => {
             if (identity(latest.current) !== key || !editorWritable()) return;
