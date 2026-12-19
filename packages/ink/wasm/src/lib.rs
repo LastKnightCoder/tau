@@ -1,0 +1,37 @@
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::cell::RefCell;
+    use tau_ink_core::{Filter, MAX_SAMPLES};
+
+    thread_local! {
+        static BATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static FILTER: RefCell<Filter> = RefCell::new(Filter::default());
+    }
+
+    #[no_mangle]
+    pub extern "C" fn prepare(points: usize) -> *mut f32 {
+        if points == 0 || points > MAX_SAMPLES {
+            return std::ptr::null_mut();
+        }
+        BATCH.with_borrow_mut(|rows| {
+            rows.resize(points * 4, 0.0);
+            rows.as_mut_ptr()
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn process(
+        mode: u32,
+        width: f32,
+        response: f32,
+        beta: f32,
+        reset: bool,
+    ) -> bool {
+        FILTER.with_borrow_mut(|filter| {
+            if reset {
+                *filter = Filter::default();
+            }
+            BATCH.with_borrow_mut(|rows| filter.process(rows, mode, width, response, beta))
+        })
+    }
+}

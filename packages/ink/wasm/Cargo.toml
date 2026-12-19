@@ -1,0 +1,11 @@
+[package]
+name = "tau-ink-wasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+tau-ink-core = { path = "../core" }

@@ -1,4 +1,4 @@
-use ink_lab::{Filter, MAX_SAMPLES};
+use tau_ink_core::{Filter, MAX_SAMPLES};
 use std::{
     env,
     io::{self, Read, Write},

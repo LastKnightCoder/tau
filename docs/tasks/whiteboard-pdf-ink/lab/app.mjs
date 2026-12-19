@@ -1,7 +1,21 @@
-import { createFilter, compareSignals } from "./shared.mjs";
-import { makeStroke, palette, preset } from "./fixtures.mjs";
-import { drawPage, view, selectedBy, line, eraser, touchesStroke } from "./paper.mjs";
-import { defaults, timeSpan, cutMask, serialize, restore, pressurePlot } from "./session.mjs";
+import { createFilter, compareSignals } from "../../../../packages/ink/validation/shared.mjs";
+import { makeStroke, palette, preset } from "../../../../packages/ink/validation/fixtures.mjs";
+import {
+  drawPage,
+  view,
+  selectedBy,
+  line,
+  eraser,
+  touchesStroke,
+} from "../../../../packages/ink/validation/paper.mjs";
+import {
+  defaults,
+  timeSpan,
+  cutMask,
+  serialize,
+  restore,
+  pressurePlot,
+} from "../../../../packages/ink/validation/session.mjs";
 import { drawIcon } from "./icons.mjs";
 
 const get = id => document.getElementById(id);

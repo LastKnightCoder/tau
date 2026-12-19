@@ -38,7 +38,7 @@
 
 ## 可复跑的原生与 Wasm 实验
 
-根目录执行。需要 Node 24、Rust 1.93.0、Wasm 编译目标。百万点实验通过工作区的白板包定位已安装的 Yjs，五项候选额外检查需要两端 Rust 编译目标。源码 [命令入口](lab/run.mjs)、[共用输入](lab/shared.mjs)、[Rust 计算](lab/src/lib.rs)、[存储实验](lab/storage.mjs)、[依赖行为探针](lab/src/bin/candidates.rs)。报告输出在 `output/ink-exploration/`，后续运行覆盖同名报告，比较前保留前一版。
+根目录执行。需要 Node 24、Rust 1.93.0、Wasm 编译目标。百万点实验通过工作区的白板包定位已安装的 Yjs，五项候选额外检查需要两端 Rust 编译目标。源码 [命令入口](lab/run.mjs)、[共用输入](/packages/ink/validation/shared.mjs)、[Rust 计算](/packages/ink/core/src/lib.rs)、[Wasm 入口](/packages/ink/wasm/src/lib.rs)、[存储实验](lab/storage.mjs)、[依赖行为探针](lab/src/bin/candidates.rs)。报告输出在 `output/ink-exploration/`，后续运行覆盖同名报告，比较前保留前一版。
 
 ```sh
 node docs/tasks/whiteboard-pdf-ink/lab/run.mjs
@@ -93,7 +93,7 @@ node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --candidates
 可从仓库根运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --lab` 生成 `output/ink-exploration/Tau-Ink-Lab.html`。该文件内嵌此次 Rust/Wasm 产物、脚本与样本。构建时使用桌面已安装的 esbuild，运行时无需安装。源码中的 page.html 是模板。
 
 - Chrome 实测画布。默认花体、数学公式、抖动直角和荧光叠色已查看。1360 × 880、820 × 1024、390 × 844 检查布局，额外核对 320 到 1,440 多档页面无水平溢出。没有使用真实笔设备。
-- E1 的放大版在 [cut 样本](lab/fixtures.mjs)中运行。实验纸坐标取 (120 + 6x, 190 + 6y)。选择原始模式，擦除中段，套索圈移约 (120,60)，两步撤销再重做，导出后清空，再导回。初始三个内部点 alpha 为 255/255/255，切后为 255/0/255，移动后的左侧、切口、右侧和原位置依次为 255/0/255/0，重新导入相同。单点点击有墨。检查的是实际画面中独立点的透明度，只验证中心与两侧，未据此证明任意切口边缘正确。
+- E1 的放大版在 [cut 样本](/packages/ink/validation/fixtures.mjs)中运行。实验纸坐标取 (120 + 6x, 190 + 6y)。选择原始模式，擦除中段，套索圈移约 (120,60)，两步撤销再重做，导出后清空，再导回。初始三个内部点 alpha 为 255/255/255，切后为 255/0/255，移动后的左侧、切口、右侧和原位置依次为 255/0/255/0，重新导入相同。单点点击有墨。检查的是实际画面中独立点的透明度，只验证中心与两侧，未据此证明任意切口边缘正确。
 - 验证工具问题：Playwright CLI 默认尝试找缺失的 Chromium 1259，改用本机 Chrome。CLI 拒绝 file URL，使用只读、仅返回生成文件的回环地址。文件选择器在命令行模式可能暂时阻塞后继操作，使用明确的下载文件与上传动作完成往返。采样画面读像素触发浏览器读回性能提示，不拿验证时的耗时作帧性能。
 - 断网负例已验证。Chrome 加载后切离线，打开与关闭原轨迹和采样点、改变宽度与滤波、重置、输入错误 JSON 结构、指针取消和双倍速回放。原内容可恢复、失败导入未改变画面、取消无残笔、回放到末尾，期间无新网络请求或页面脚本异常。
 - 荧光叠色在真实 Canvas 取三个内部点。单笔自交、两笔相交与单笔未交叉的 alpha 字节依次为 110 / 173 / 110，符合单笔覆盖。仅对实验页面的 0.43 透明度成立。

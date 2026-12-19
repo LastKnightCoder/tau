@@ -5,7 +5,12 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
-import { createFilter, signals, trace, compareSignals } from "./shared.mjs";
+import {
+  createFilter,
+  signals,
+  trace,
+  compareSignals,
+} from "../../../../packages/ink/validation/shared.mjs";
 import { encode, decode, storageExperiment } from "./storage.mjs";
 
 const lab = fileURLToPath(new URL(".", import.meta.url));
@@ -19,7 +24,15 @@ function cargo(...args) {
 }
 
 cargo("build", "--release", "--bin", "reference");
-cargo("build", "--release", "--lib", "--target", "wasm32-unknown-unknown");
+cargo(
+  "build",
+  "--manifest-path",
+  "../../../../packages/ink/wasm/Cargo.toml",
+  "--release",
+  "--lib",
+  "--target",
+  "wasm32-unknown-unknown"
+);
 if (process.argv.includes("--candidates")) {
   cargo(
     "check",
@@ -34,7 +47,7 @@ if (process.argv.includes("--candidates")) {
   );
   cargo("run", "--features", "candidates", "--bin", "candidates");
 }
-const bytes = readFileSync(join(target, "wasm32-unknown-unknown/release/ink_lab.wasm"));
+const bytes = readFileSync(join(target, "wasm32-unknown-unknown/release/tau_ink_wasm.wasm"));
 const filter = createFilter(bytes);
 const exe = join(target, "release", process.platform === "win32" ? "reference.exe" : "reference");
 function reference(rows, { mode, width, response, beta }, batch) {

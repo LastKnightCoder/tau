@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { performance } from "node:perf_hooks";
-import { trace } from "./shared.mjs";
+import { trace } from "../../../../packages/ink/validation/shared.mjs";
 
 // 只估算局部 xy + 压力 + 时间的成本，坐标量化到 1/64，时间用 0.1 ms。
 const scales = [64, 64, 1024, 10];

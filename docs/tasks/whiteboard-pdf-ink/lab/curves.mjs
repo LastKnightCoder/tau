@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
-import { trace } from "./shared.mjs";
+import { trace } from "../../../../packages/ink/validation/shared.mjs";
 
 const { getStroke } = createRequire(
   new URL("../../../../packages/whiteboard/package.json", import.meta.url)
