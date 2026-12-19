@@ -4,10 +4,19 @@ import WebKit
 
 private struct Action: Decodable {
   let action: String
+  let onEvent: Channel?
+  let layout: InkLayout?
+  let id: Int?
+  let accepted: Bool?
+  let rows: [Float]?
+  let batch: Int?
+  let phase: String?
+  let source: String?
 }
 
 final class InkSurfacePlugin: Plugin {
   private weak var web: WKWebView?
+  private lazy var ink = InkView(frame: .zero)
 
   override func load(webview: WKWebView) {
     self.web = webview
@@ -17,15 +26,40 @@ final class InkSurfacePlugin: Plugin {
     let args = try invoke.parseArgs(Action.self)
     DispatchQueue.main.async {
       guard let web = self.web else { return invoke.reject("WebView 不可用") }
-      if args.action == "snapshot" {
+      switch args.action {
+      case "connect":
+        self.ink.channel = args.onEvent
+      case "layout":
+        guard let layout = args.layout else { return invoke.reject("缺少画布位置") }
+        self.ink.configure(layout, in: web)
+      case "ack":
+        guard let id = args.id else { return invoke.reject("缺少笔迹编号") }
+        self.ink.acknowledge(id: id, accepted: args.accepted == true)
+      case "simulate":
+        guard
+          let id = self.ink.simulate(
+            args.rows ?? [], batch: args.batch ?? 16, phase: args.phase ?? "complete",
+            source: args.source ?? "synthetic")
+        else {
+          return invoke.reject("未接收样本")
+        }
+        return invoke.resolve(["id": id] as JsonObject)
+      case "metrics": return invoke.resolve(self.ink.metrics)
+      case "snapshot":
         do {
           let url = try FileManager.default.url(
             for: .documentDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
           let data = UIGraphicsImageRenderer(bounds: web.bounds).pngData { _ in
             web.drawHierarchy(in: web.bounds, afterScreenUpdates: true)
+            if self.ink.superview != nil && !self.ink.isHidden {
+              self.ink.drawHierarchy(
+                in: self.ink.convert(self.ink.bounds, to: web), afterScreenUpdates: true)
+            }
           }
           try data.write(to: url.appendingPathComponent("evidence.png"), options: .atomic)
         } catch { return invoke.reject("无法回收测试画面") }
+      case "probe": break
+      default: return invoke.reject("未知动作")
       }
       invoke.resolve(["platform": "ios", "view": true] as JsonObject)
     }

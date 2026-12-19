@@ -42,7 +42,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
     parser.add_argument("--install", action="store_true")
-    parser.add_argument("--case", default="boot", choices=("boot",))
+    parser.add_argument("--case", default="boot", choices=("boot","input","system"))
     parser.add_argument("--no-snapshot", action="store_true")
     args = parser.parse_args()
     for target in args.targets:

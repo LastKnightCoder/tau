@@ -5,14 +5,30 @@ import android.webkit.WebView
 import android.view.WindowInsets
 import android.os.Build
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
+import app.tauri.plugin.Channel
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 
+@InvokeArg
+class Action {
+    lateinit var action: String
+    var onEvent: Channel? = null
+    var layout: InkLayout? = null
+    var id = 0
+    var accepted = false
+    var rows = floatArrayOf()
+    var batch = 16
+    var phase = "complete"
+    var source = "synthetic"
+}
+
 @TauriPlugin
 class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
     private var web: WebView? = null
+    private val ink by lazy { InkView(host) }
 
     override fun load(webView: WebView) {
         web = webView
@@ -20,7 +36,29 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun update(invoke: Invoke) {
+        val args = try { invoke.parseArgs(Action::class.java) } catch (_: Exception) {
+            invoke.reject("无效输入")
+            return
+        }
         host.runOnUiThread {
+            val page = web ?: return@runOnUiThread invoke.reject("页面不可用")
+            try {
+                when (args.action) {
+                    "connect" -> ink.channel = args.onEvent
+                    "layout" -> ink.configure(requireNotNull(args.layout), page)
+                    "ack" -> ink.acknowledge(args.id, args.accepted)
+                    "metrics" -> return@runOnUiThread invoke.resolveObject(ink.metrics())
+                    "simulate" -> {
+                        val id = ink.simulate(args.rows, args.batch, args.phase, args.source)
+                            ?: return@runOnUiThread invoke.reject("未接收样本")
+                        return@runOnUiThread invoke.resolveObject(mapOf("id" to id))
+                    }
+                    "probe" -> Unit
+                    else -> return@runOnUiThread invoke.reject("未知动作")
+                }
+            } catch (_: Exception) {
+                return@runOnUiThread invoke.reject("原生操作失败")
+            }
             val insets = web?.rootWindowInsets
             val density = host.resources.displayMetrics.density
             val bars = if (Build.VERSION.SDK_INT >= 30)

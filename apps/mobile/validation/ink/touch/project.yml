@@ -1,0 +1,24 @@
+name: InkEvents
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  InkEvents:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - InkEvents.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.txiong.tau.inklab.touch
+        SUPPORTED_PLATFORMS: iphonesimulator
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
+schemes:
+  InkEvents:
+    build:
+      targets:
+        InkEvents: [test]
+    test:
+      targets:
+        - InkEvents

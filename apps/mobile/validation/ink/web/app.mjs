@@ -4,12 +4,19 @@ import { palette, preset } from "../../../../../packages/ink/validation/fixtures
 import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
 import { timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { Editor, colors } from "./editor.mjs";
+import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
 const get = id => document.getElementById(id);
 const record = (action, data = null) => invoke("record", { action, data });
 const send = data => record("report", JSON.stringify({ id: "com.txiong.tau.inklab", ...data }));
 const started = performance.now();
+const webEvents = {};
+let native,
+  platform,
+  scenario = "boot",
+  saved = 0,
+  writeFailures = 0;
 let trial = false,
   nonce,
   editor,
@@ -55,6 +62,15 @@ function failed(error) {
 
 function refresh() {
   editor.paint();
+  if (native) {
+    native.update().catch(failed);
+    get("runtime").textContent =
+      (platform === "ios" ? "iOS" : "Android") +
+      " · " +
+      (native.backend === "native" ? "原生预览" : "WebView");
+    get("pencil").hidden = native.backend !== "native";
+    pressed(get("pencil"), native.penOnly);
+  }
   const { strokes, tool, selected } = editor;
   const count = strokes.reduce((n, s) => n + s.rows.length / 4, 0);
   get("counts").textContent = strokes.length + " 笔  ·  " + count.toLocaleString() + " 点";
@@ -76,10 +92,17 @@ function refresh() {
 function save() {
   const json = editor.save();
   get("store").textContent = "保存中";
-  const write = saves.then(() => record(trial ? "trial" : "board", json));
-  saves = write.then(() => {
-    if (saves === snapshot) get("store").textContent = "已存于本机";
-  }, failed);
+  const write = saves.then(() => record(trial ? "replay" : "board", json));
+  saves = write.then(
+    () => {
+      saved++;
+      if (saves === snapshot) get("store").textContent = trial ? "隔离回放" : "已存于本机";
+    },
+    error => {
+      writeFailures++;
+      failed(error);
+    }
+  );
   const snapshot = saves;
   return write;
 }
@@ -179,8 +202,10 @@ async function start() {
   for (const side of ["top", "left", "bottom", "right"]) {
     if (probe[side]) document.documentElement.style.setProperty("--" + side, probe[side] + "px");
   }
+  platform = probe.platform;
   const request = JSON.parse((await record("request")) ?? "{}");
   nonce = request.nonce;
+  scenario = request.case ?? "boot";
   trial = Boolean(nonce);
   const existing = trial ? null : await record("board");
   editor = new Editor(get("paper"), filter);
@@ -194,20 +219,101 @@ async function start() {
         current = null;
         return editor.gesture(rows, source, tool);
       }),
+    failed,
+    key => (webEvents[key] = (webEvents[key] ?? 0) + 1)
+  );
+  native = new NativeInk(
+    editor,
+    (rows, source, tool) => {
+      if (playing) stop();
+      current = null;
+      if (!editor.gesture(rows, source, tool)) throw Error("落笔未被接纳");
+      refresh();
+      save();
+    },
     failed
   );
+  if (request.backend === "web") native.backend = "web";
+  get("runtime").onclick = () =>
+    edit(() => {
+      native.backend = native.backend === "native" ? "web" : "native";
+    });
+  get("pencil").onclick = () =>
+    edit(() => {
+      native.penOnly = !native.penOnly;
+    });
+  if (!trial) {
+    const draft = await record("trial");
+    if (draft !== null) {
+      get("restore").hidden = false;
+      get("restore").onclick = () =>
+        edit(() => {
+          const copy = new Editor(editor.canvas, editor.filter);
+          copy.reset(draft);
+          current = null;
+          return editor.replace(copy.strokes);
+        });
+    }
+  }
+  await native.connect();
+  let diagnostics = Promise.resolve();
+  function summarize() {
+    diagnostics = diagnostics
+      .then(async () => {
+        await saves;
+        const metrics = await native.report();
+        await record(
+          "diagnostics",
+          JSON.stringify({
+            nonce,
+            metrics,
+            webEvents,
+            saved,
+            writeFailures,
+            strokes: editor.strokes.length,
+            frame: editor.canvas.getBoundingClientRect().toJSON(),
+          })
+        );
+      })
+      .catch(failed);
+  }
+  native.onAck = summarize;
   const observer = new ResizeObserver(() => {
     stop();
     refresh();
   });
   observer.observe(editor.canvas);
-  get("runtime").textContent =
-    (probe.platform === "ios" ? "iOS" : "Android") + "  ·  WebView  /  Rust Wasm";
   get("store").textContent = trial ? "隔离回放" : existing === null ? "合成样本" : "已从本机恢复";
   refresh();
   const samples = signals();
   const points = Object.values(samples).reduce((sum, rows) => sum + filter(rows).length / 4, 0);
+  await painted();
+  await native.update();
   const readyMs = performance.now() - started;
+  if (trial && scenario === "system") {
+    editor.reset(null);
+    editor.replace([]);
+    current = null;
+    refresh();
+  }
+  if (trial && scenario === "input") {
+    editor.replace([]);
+    current = null;
+    for (let i = 0; i < 12; i++) {
+      const x = 90 + i * 65;
+      await native.submit([x, 135, 0.2, 0, x + 12, 204, 0.8, 8, x + 23, 265, 0.43, 16], {
+        batch: 1,
+      });
+      await native.submit([x + 12, 330, -1, 0]);
+    }
+    await saves;
+  }
+  const metrics = await native.report();
+  if (
+    scenario === "input" &&
+    (metrics.accepted !== 24 || saved !== 24 || metrics.pending || writeFailures)
+  )
+    throw Error("笔迹或回执丢失");
   if (trial && request.snapshot && probe.platform === "ios") {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await invoke("surface", { payload: { action: "snapshot" } });
@@ -215,8 +321,13 @@ async function start() {
   await send({
     status: "ready",
     nonce,
-    case: "boot",
-    platform: probe.platform,
+    case: scenario,
+    platform,
+    metrics,
+    webEvents,
+    saved,
+    writeFailures,
+    backend: native.backend,
     wasmPoints: points,
     width: innerWidth,
     height: innerHeight,
@@ -232,5 +343,12 @@ async function start() {
 }
 start().catch(error => {
   failed(error);
-  void send({ status: "error", nonce, case: "boot", message: String(error).slice(0, 150) });
+  void send({
+    status: "error",
+    nonce,
+    case: scenario,
+    platform,
+    message: String(error).slice(0, 150),
+    stats: native?.stats,
+  });
 });

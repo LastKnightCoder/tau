@@ -386,3 +386,28 @@ output {
     display: none;
   }
 }
+[hidden] {
+  display: none !important;
+}
+.meta button {
+  font-size: inherit;
+  height: 36px;
+  min-width: 0;
+  padding: 0 8px;
+}
+.meta {
+  margin-top: 6px;
+  justify-content: center;
+  gap: 8px;
+}
+#store {
+  margin-left: auto;
+}
+@media (max-width: 550px) {
+  .meta {
+    gap: 1px;
+  }
+  .meta button {
+    padding: 0 4px;
+  }
+}

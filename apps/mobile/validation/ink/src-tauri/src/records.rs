@@ -30,6 +30,8 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         "page1" => "page1.json",
         "page2" => "page2.json",
         "trial" => "trial.json",
+        "replay" => "replay.json",
+        "diagnostics" => "diagnostics.json",
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "未知实验区")),
     };
     let path = dir.join(name);

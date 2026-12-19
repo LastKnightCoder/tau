@@ -1,0 +1,291 @@
+package app.tauri.ink_surface
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.os.Build
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
+import app.tauri.annotation.InvokeArg
+import app.tauri.plugin.Channel
+import kotlin.math.abs
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+@InvokeArg
+class InkLayout {
+    var epoch = 0
+    var x = 0f
+    var y = 0f
+    var width = 0f
+    var height = 0f
+    var originX = 0f
+    var originY = 0f
+    var units = 0f
+    var mode = 0
+    var size = 0f
+    var response = 0f
+    var beta = 0f
+    var rgb = 0
+    var alpha = 1f
+    var enabled = false
+    var penOnly = false
+}
+
+private object InkNative {
+    external fun filter(rows: FloatArray, start: Boolean, mode: Int,
+                        width: Float, response: Float, beta: Float): Boolean
+}
+
+private class Trace(val id: Int, val spec: InkLayout, val source: String, val start: Long) {
+    val path = Path()
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = spec.rgb or Color.BLACK
+        alpha = (255 * spec.alpha).roundToInt()
+    }
+    var size = 0
+    var raw = FloatArray(256)
+    var cooked = FloatArray(256)
+    var batches = 0
+    var filterUs = 0.0
+
+    fun append(input: FloatArray): Boolean {
+        if (input.isEmpty()) return true
+        if (input.size % 4 != 0 || size + input.size > 800000) return false
+        val geometry = input.copyOf()
+        val before = System.nanoTime()
+        if (!InkNative.filter(geometry, size == 0, spec.mode, spec.size, spec.response, spec.beta)) {
+            return false
+        }
+        filterUs += (System.nanoTime() - before) / 1000.0
+        batches++
+        if (size + input.size > raw.size) {
+            val capacity = maxOf(raw.size * 2, size + input.size)
+            raw = raw.copyOf(capacity)
+            cooked = cooked.copyOf(capacity)
+        }
+        input.copyInto(raw, size)
+        geometry.copyInto(cooked, size)
+        for (index in size until size + input.size step 4) {
+            val x = cooked[index]
+            val y = cooked[index+1]
+            val r = cooked[index+2] / 2
+            path.addCircle(x, y, r, Path.Direction.CW)
+            if (index == 0) continue
+            val px = cooked[index-4]
+            val py = cooked[index-3]
+            val old = cooked[index-2] / 2
+            val dx = x - px
+            val dy = y - py
+            val length = hypot(dx, dy)
+            if (length <= abs(old-r)) continue
+            val s = (old-r) / length
+            val c = sqrt(1-s*s)
+            val ax = (dx*s + dy*c) / length
+            val ay = (dy*s - dx*c) / length
+            val bx = (dx*s - dy*c) / length
+            val by = (dy*s + dx*c) / length
+            path.moveTo(px+ax*old, py+ay*old)
+            path.lineTo(x+ax*r, y+ay*r)
+            path.lineTo(x+bx*r, y+by*r)
+            path.lineTo(px+bx*old, py+by*old)
+            path.close()
+        }
+        size += input.size
+        return true
+    }
+
+    fun draw(canvas: Canvas, width: Int) {
+        canvas.save()
+        val ratio = width / spec.units
+        canvas.scale(ratio, ratio)
+        canvas.translate(-spec.originX, -spec.originY)
+        canvas.drawPath(path, paint)
+        canvas.restore()
+    }
+}
+
+class InkView(context: Context) : View(context) {
+    var channel: Channel? = null
+    private var spec: InkLayout? = null
+    private var owner = -1
+    private var sequence = 0
+    private var current: Trace? = null
+    private val pending = mutableListOf<Trace>()
+    private val counters = mutableMapOf<String, Int>()
+
+    fun metrics(): Map<String, Any> = mapOf(
+        "counters" to counters, "pending" to pending.size, "active" to (current != null),
+        "epoch" to (spec?.epoch ?: -1), "rect" to listOf(x, y, width, height)
+    )
+
+    fun configure(layout: InkLayout, web: WebView) {
+        val parent = web.parent as? ViewGroup ?: error("页面没有宿主")
+        require(layout.units > 0 && layout.width > 0 && layout.height > 0)
+        if ((spec?.epoch ?: -1) > layout.epoch) return
+        if (spec?.epoch != layout.epoch) cancel("changed")
+        if (this.parent !== parent) {
+            (this.parent as? ViewGroup)?.removeView(this)
+            parent.addView(this)
+        }
+        layoutParams = layoutParams.apply {
+            width = (web.width * layout.width).roundToInt()
+            height = (web.height * layout.height).roundToInt()
+        }
+        x = web.x + web.width * layout.x
+        y = web.y + web.height * layout.y
+        spec = layout
+        visibility = if (layout.enabled || pending.isNotEmpty()) VISIBLE else INVISIBLE
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        for (trace in pending) trace.draw(canvas, width)
+        current?.draw(canvas, width)
+        if (current != null || pending.isNotEmpty()) count("draw")
+    }
+
+    private fun count(name: String, n: Int = 1) {
+        counters[name] = (counters[name] ?: 0) + n
+    }
+
+    override fun onWindowFocusChanged(focus: Boolean) {
+        super.onWindowFocusChanged(focus)
+        if (!focus) cancel("background")
+    }
+
+    private fun cancel(reason: String) {
+        if (current == null) return
+        count(reason)
+        owner = -1
+        current = null
+        invalidate()
+    }
+
+    private fun begin(source: String, start: Long): Boolean {
+        val layout = spec ?: return false
+        if (!layout.enabled || channel == null) return false
+        if (source == "touch" && (layout.penOnly || current != null)) {
+            count("ignored")
+            return false
+        }
+        if (current != null) cancel("preempted")
+        current = Trace(++sequence, layout, source, start)
+        count("down")
+        return true
+    }
+
+    private fun append(input: FloatArray): Boolean {
+        val stroke = current ?: return false
+        if (!stroke.append(input)) {
+            cancel("invalid")
+            channel?.sendObject(mapOf("kind" to "error", "id" to stroke.id, "epoch" to stroke.spec.epoch))
+            return false
+        }
+        invalidate()
+        return true
+    }
+
+    private fun finish() {
+        val trace = current ?: return
+        if (trace.size == 0) return cancel("empty")
+        owner = -1
+        current = null
+        pending.add(trace)
+        count("up")
+        counters["maxPending"] = maxOf(counters["maxPending"] ?: 0, pending.size)
+        invalidate()
+        channel?.sendObject(mapOf(
+            "kind" to "stroke", "epoch" to trace.spec.epoch, "id" to trace.id,
+            "source" to trace.source, "raw" to trace.raw.copyOf(trace.size),
+            "cooked" to trace.cooked.copyOf(trace.size), "batches" to trace.batches,
+            "filterUs" to trace.filterUs
+        ))
+    }
+
+    fun acknowledge(id: Int, accepted: Boolean) {
+        if (!pending.removeAll { it.id == id }) {
+            count("staleAck")
+            return
+        }
+        count(if (accepted) "ack" else "rejected")
+        if (spec?.enabled == false && pending.isEmpty()) visibility = INVISIBLE
+        invalidate()
+    }
+
+    private fun sample(event: MotionEvent, index: Int) {
+        val trace = current ?: return
+        if (width == 0 || index < 0) return
+        val ratio = trace.spec.units / width
+        val rows = FloatArray((event.historySize + 1) * 4)
+        var used = 0
+        fun collect(localX: Float, localY: Float, pressure: Float, tick: Long) {
+            val px = localX * ratio + trace.spec.originX
+            val py = localY * ratio + trace.spec.originY
+            val p = if (trace.source == "pen") pressure.coerceIn(0f, 1f) else -1f
+            val elapsed = maxOf(0, tick - trace.start).toFloat()
+            val last = if (used == 0) trace.raw else rows
+            val n = if (used == 0) trace.size else used
+            if (n > 0) {
+                if (elapsed < last[n-1]) { count("late"); return }
+                if (elapsed == last[n-1] && last[n-4] == px && last[n-3] == py && last[n-2] == p) return
+            }
+            rows[used++] = px
+            rows[used++] = py
+            rows[used++] = p
+            rows[used++] = elapsed
+        }
+        for (i in 0 until event.historySize) {
+            collect(event.getHistoricalX(index, i), event.getHistoricalY(index, i),
+                    event.getHistoricalPressure(index, i), event.getHistoricalEventTime(i))
+        }
+        collect(event.getX(index), event.getY(index), event.getPressure(index), event.eventTime)
+        count("coalesced", maxOf(0, used / 4 - 1))
+        append(if (used == rows.size) rows else rows.copyOf(used))
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (spec?.enabled != true) return false
+        val index = event.actionIndex
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) cancel("interrupted")
+                val tool = event.getToolType(index)
+                val source = if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) "pen" else "touch"
+                if (begin(source, event.eventTime)) {
+                    parent.requestDisallowInterceptTouchEvent(true)
+                    owner = event.getPointerId(index)
+                    sample(event, index)
+                }
+            }
+            MotionEvent.ACTION_MOVE -> if (owner >= 0) sample(event, event.findPointerIndex(owner))
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(index) == owner) {
+                if (Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0) {
+                    cancel("cancelled")
+                } else {
+                    sample(event, index)
+                    finish()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> cancel("cancelled")
+        }
+        return true
+    }
+
+    fun simulate(rows: FloatArray, batch: Int, phase: String, source: String): Int? {
+        if (phase == "cancel") { cancel("cancelled"); return sequence }
+        if (phase != "more" && phase != "end" && !begin(source, 0)) return null
+        val trace = current ?: return null
+        if (batch !in 1..4096 || rows.size % 4 != 0) return null
+        for (i in rows.indices step batch * 4) {
+            if (!append(rows.copyOfRange(i, minOf(i + batch * 4, rows.size)))) return null
+        }
+        if (phase == "end" || phase == "complete") finish()
+        return trace.id
+    }
+}

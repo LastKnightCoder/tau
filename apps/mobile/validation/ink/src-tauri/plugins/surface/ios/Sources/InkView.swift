@@ -1,0 +1,290 @@
+import InkABI
+import Tauri
+import UIKit
+
+struct InkLayout: Decodable {
+  let epoch: Int
+  let x, y, width, height, originX, originY, units: CGFloat
+  let mode: UInt32
+  let size, response, beta: Float
+  let rgb: Int
+  let alpha: CGFloat
+  let enabled, penOnly: Bool
+}
+
+private final class Trace {
+  let id: Int
+  let spec: InkLayout
+  let source: String
+  let start: TimeInterval
+  let path = CGMutablePath()
+  var raw: [Float] = []
+  var cooked: [Float] = []
+  var batches = 0
+  var filterUs = 0.0
+
+  init(id: Int, layout: InkLayout, source: String, start: TimeInterval) {
+    self.id = id
+    self.spec = layout
+    self.source = source
+    self.start = start
+  }
+
+  func append(_ input: [Float]) -> Bool {
+    if input.isEmpty { return true }
+    guard input.count % 4 == 0, raw.count + input.count <= 800_000 else { return false }
+    var geometry = input
+    let before = CACurrentMediaTime()
+    let ok = geometry.withUnsafeMutableBufferPointer { buffer in
+      tau_ink_filter(
+        buffer.baseAddress, UInt32(buffer.count), raw.isEmpty ? 1 : 0, spec.mode,
+        spec.size, spec.response, spec.beta)
+    }
+    filterUs += (CACurrentMediaTime() - before) * 1_000_000
+    guard ok == 1 else { return false }
+    batches += 1
+    raw.append(contentsOf: input)
+    let offset = cooked.count
+    cooked.append(contentsOf: geometry)
+    for index in stride(from: offset, to: cooked.count, by: 4) {
+      let x = CGFloat(cooked[index])
+      let y = CGFloat(cooked[index + 1])
+      let r = CGFloat(cooked[index + 2]) / 2
+      path.move(to: CGPoint(x: x + r, y: y))
+      path.addArc(
+        center: CGPoint(x: x, y: y), radius: r, startAngle: 0,
+        endAngle: 2 * .pi, clockwise: false)
+      if index == 0 { continue }
+      let px = CGFloat(cooked[index - 4])
+      let py = CGFloat(cooked[index - 3])
+      let old = CGFloat(cooked[index - 2]) / 2
+      let dx = x - px
+      let dy = y - py
+      let length = hypot(dx, dy)
+      guard length > abs(old - r) else { continue }
+      let s = (old - r) / length
+      let c = sqrt(1 - s * s)
+      let ax = (dx * s + dy * c) / length
+      let ay = (dy * s - dx * c) / length
+      let bx = (dx * s - dy * c) / length
+      let by = (dy * s + dx * c) / length
+      path.move(to: CGPoint(x: px + ax * old, y: py + ay * old))
+      path.addLine(to: CGPoint(x: x + ax * r, y: y + ay * r))
+      path.addLine(to: CGPoint(x: x + bx * r, y: y + by * r))
+      path.addLine(to: CGPoint(x: px + bx * old, y: py + by * old))
+      path.closeSubpath()
+    }
+    return true
+  }
+
+  func draw(_ ctx: CGContext, width: CGFloat) {
+    ctx.saveGState()
+    let ratio = width / spec.units
+    ctx.scaleBy(x: ratio, y: ratio)
+    ctx.translateBy(x: -spec.originX, y: -spec.originY)
+    ctx.setFillColor(
+      red: CGFloat((spec.rgb >> 16) & 255) / 255, green: CGFloat((spec.rgb >> 8) & 255) / 255,
+      blue: CGFloat(spec.rgb & 255) / 255, alpha: spec.alpha)
+    ctx.addPath(path)
+    ctx.fillPath()
+    ctx.restoreGState()
+  }
+}
+
+final class InkView: UIView {
+  var channel: Channel?
+  private var spec: InkLayout?
+  private var owner: UITouch?
+  private var sequence = 0
+  private var current: Trace?
+  private var pending: [Trace] = []
+  private var counters: [String: Int] = [:]
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isMultipleTouchEnabled = true
+    isOpaque = false
+    backgroundColor = .clear
+    clipsToBounds = true
+    layer.cornerRadius = 18
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(background),
+      name: UIApplication.willResignActiveNotification, object: nil)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  var metrics: JsonObject {
+    [
+      "counters": counters, "pending": pending.count, "active": current != nil,
+      "epoch": spec?.epoch ?? -1,
+      "rect": [frame.minX, frame.minY, frame.width, frame.height],
+    ]
+  }
+
+  func configure(_ layout: InkLayout, in web: UIView) {
+    guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
+      return
+    }
+    if let spec, layout.epoch < spec.epoch { return }
+    if superview !== parent { parent.insertSubview(self, aboveSubview: web) }
+    if spec?.epoch != layout.epoch { cancel("changed") }
+    let bounds = web.bounds
+    let area = CGRect(
+      x: layout.x * bounds.width, y: layout.y * bounds.height,
+      width: layout.width * bounds.width, height: layout.height * bounds.height)
+    frame = web.convert(area, to: parent)
+    spec = layout
+    isUserInteractionEnabled = layout.enabled
+    isHidden = !layout.enabled && pending.isEmpty
+    setNeedsDisplay()
+  }
+
+  override func draw(_ rect: CGRect) {
+    guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    for stroke in pending { stroke.draw(ctx, width: bounds.width) }
+    current?.draw(ctx, width: bounds.width)
+    if current != nil || !pending.isEmpty { count("draw") }
+  }
+
+  private func count(_ name: String, _ n: Int = 1) { counters[name, default: 0] += n }
+
+  @objc private func background() { cancel("background") }
+
+  func cancel(_ reason: String) {
+    guard current != nil else { return }
+    count(reason)
+    current = nil
+    owner = nil
+    setNeedsDisplay()
+  }
+
+  private func begin(_ source: String, _ time: TimeInterval) -> Bool {
+    guard let spec, spec.enabled, channel != nil else { return false }
+    if source == "touch" && (spec.penOnly || current != nil) {
+      count("ignored")
+      return false
+    }
+    if current != nil { cancel("preempted") }
+    sequence += 1
+    current = Trace(id: sequence, layout: spec, source: source, start: time)
+    count("down")
+    return true
+  }
+
+  private func append(_ rows: [Float]) -> Bool {
+    guard let trace = current else { return false }
+    guard trace.append(rows) else {
+      cancel("invalid")
+      channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
+      return false
+    }
+    setNeedsDisplay()
+    return true
+  }
+
+  private func finish() {
+    guard let trace = current, !trace.raw.isEmpty else {
+      cancel("empty")
+      return
+    }
+    owner = nil
+    current = nil
+    pending.append(trace)
+    count("up")
+    counters["maxPending"] = max(counters["maxPending"] ?? 0, pending.count)
+    setNeedsDisplay()
+    channel?.send(
+      [
+        "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id,
+        "source": trace.source, "raw": trace.raw, "cooked": trace.cooked,
+        "batches": trace.batches, "filterUs": trace.filterUs,
+      ] as JsonObject)
+  }
+
+  func acknowledge(id: Int, accepted: Bool) {
+    guard let index = pending.firstIndex(where: { $0.id == id }) else {
+      count("staleAck")
+      return
+    }
+    pending.remove(at: index)
+    count(accepted ? "ack" : "rejected")
+    if spec?.enabled == false && pending.isEmpty { isHidden = true }
+    setNeedsDisplay()
+  }
+
+  private func sample(_ touch: UITouch, event: UIEvent?) {
+    guard let trace = current, bounds.width > 0 else { return }
+    let ratio = trace.spec.units / bounds.width
+    let batch = event?.coalescedTouches(for: touch) ?? []
+    var rows: [Float] = []
+    func collect(_ sample: UITouch) {
+      let point = sample.preciseLocation(in: self)
+      let p =
+        sample.type == .pencil && sample.maximumPossibleForce > 0
+        ? min(1, max(0, Float(sample.force / sample.maximumPossibleForce))) : -1
+      let elapsed = max(0, Float((sample.timestamp - trace.start) * 1000))
+      let x = Float(point.x * ratio + trace.spec.originX)
+      let y = Float(point.y * ratio + trace.spec.originY)
+      let last = rows.isEmpty ? trace.raw : rows
+      if let time = last.last {
+        if elapsed < time {
+          count("late")
+          return
+        }
+        if time == elapsed && last[last.count - 4] == x && last[last.count - 3] == y
+          && last[last.count - 2] == p
+        {
+          return
+        }
+      }
+      rows.append(contentsOf: [x, y, p, elapsed])
+    }
+    for item in batch { collect(item) }
+    collect(touch)
+    count("coalesced", max(0, rows.count / 4 - 1))
+    _ = append(rows)
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    let candidates = touches.sorted { $0.type == .pencil && $1.type != .pencil }
+    for touch in candidates {
+      let source = touch.type == .pencil ? "pen" : "touch"
+      if begin(source, touch.timestamp) {
+        owner = touch
+        sample(touch, event: event)
+      }
+    }
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard let touch = owner, touches.contains(touch) else { return }
+    sample(touch, event: event)
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard let touch = owner, touches.contains(touch) else { return }
+    sample(touch, event: event)
+    finish()
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = owner, touches.contains(touch) { cancel("cancelled") }
+  }
+
+  func simulate(_ rows: [Float], batch: Int, phase: String, source: String) -> Int? {
+    if phase == "cancel" {
+      cancel("cancelled")
+      return sequence
+    }
+    if phase != "more" && phase != "end" {
+      guard begin(source, CACurrentMediaTime()) else { return nil }
+    }
+    guard let trace = current, batch > 0, batch <= 4096, rows.count % 4 == 0 else { return nil }
+    for i in stride(from: 0, to: rows.count, by: batch * 4) {
+      if !append(Array(rows[i..<min(i + batch * 4, rows.count)])) { return nil }
+    }
+    if phase == "end" || phase == "complete" { finish() }
+    return trace.id
+  }
+}
