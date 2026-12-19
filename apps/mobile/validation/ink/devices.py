@@ -15,10 +15,15 @@ ROOT = HERE.parents[3]
 OUT = ROOT / "output/ink-mobile"
 OUT.mkdir(parents=True, exist_ok=True)
 ID = "com.txiong.tau.inklab"
-IOS_NAME = "TauInkLab_Air11"
+IOS_SIMS = {
+    "sim": ("TauInkLab_Air11", "ipad.txt", "iPad-Air-11-inch-M3"),
+    "phone": ("TauInkLab_Compact", "phone.txt", "iPhone-SE-3rd-generation"),
+}
 ANDROID_NAME = "TauInkLab_Tablet"
 ANDROID_SERIAL = "emulator-5582"
-OS_TARGETS = ("sim", "android", "ipad")
+BUILD_TARGETS = ("sim", "android", "ipad")
+OS_TARGETS = (*BUILD_TARGETS, "phone", "handset")
+ANDROID_TARGETS=("android","handset")
 SDK = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
 ADB = SDK / "platform-tools/adb"
 SIM = ["xcrun", "simctl"]
@@ -26,6 +31,10 @@ APP = "Tau Ink Lab.app"
 
 
 def artifact(target):
+    if target in IOS_SIMS:
+        target = "sim"
+    if target=="handset":
+        target="android"
     return OUT / "builds" / target / ("inklab.apk" if target == "android" else APP)
 
 
@@ -50,12 +59,13 @@ def wired_ipad():
     return devices[0]
 
 
-def simulator():
-    uid = (OUT / "ipad.txt").read_text().strip()
+def simulator(target="sim"):
+    name, file, _ = IOS_SIMS[target]
+    uid = (OUT / file).read_text().strip()
     records = json.loads(sp.check_output([*SIM, "list", "devices", "--json"]))["devices"]
-    if not any(d["udid"] == uid and d["name"] == IOS_NAME and d["state"] == "Booted"
+    if not any(d["udid"] == uid and d["name"] == name and d["state"] == "Booted"
                for devices in records.values() for d in devices):
-        raise RuntimeError("找不到已启动的指定 iPad 模拟器")
+        raise RuntimeError("找不到已启动的指定 iOS 模拟器")
     return uid
 
 
@@ -67,13 +77,34 @@ def android():
     return adb
 
 
+def handset():
+    selected=os.environ.get("INK_ANDROID_PHONE")
+    if not selected or selected.startswith("emulator-"):
+        raise RuntimeError("真机需要显式指定 INK_ANDROID_PHONE")
+    port=int(os.environ.get("INK_ADB_PORT","5037"))
+    if not 1024<=port<=65535: raise ValueError("本机 ADB 服务端口无效")
+    client=[ADB,"-P",str(port)]
+    lines=sp.check_output([*client,"devices"]).decode().splitlines()[1:]
+    if not any(row.split()==[selected,"device"] for row in lines):
+        raise RuntimeError("指定的手机未在线或尚未授权")
+    transport=sp.check_output([*client,"-s",selected,"get-state"],stderr=sp.DEVNULL,timeout=8)
+    if transport.strip()!=b"device":
+        raise RuntimeError("无法确认真机状态")
+    adb=[*client,"-s",selected]
+    def prop(key):
+        return sp.check_output([*adb,"shell","getprop",key],timeout=8).decode().strip()
+    if prop("ro.kernel.qemu")=="1" or "arm64-v8a" not in prop("ro.product.cpu.abilist").split(","):
+        raise RuntimeError("真机目标需要 ARM64 Android")
+    return adb
+
+
 class Device:
     def __init__(self, target):
         self.target = target
-        if target == "sim":
-            self.uid = simulator()
-        elif target == "android":
-            self.adb = android()
+        if target in IOS_SIMS:
+            self.uid = simulator(target)
+        elif target in ANDROID_TARGETS:
+            self.adb = android() if target=="android" else handset()
         elif target == "ipad":
             self.pad = wired_ipad()
             self.uid = self.pad["identifier"]
@@ -89,6 +120,16 @@ class Device:
 
     def manual_drafts(self):
         """外部验证只看试写文件元数据，不回收私人内容。"""
+        if self.target=="handset":
+            filenames=["files/"+name+".json" for name in ("board","trial","replay","copy1","copy2","page1","page2")]
+            script=('for f in '+' '.join(filenames)+'; do if test -f "$f"; then '
+                    'stat -c "%n %s %Y" "$f" || exit 1; fi; done')
+            args=[*self.adb,"shell","run-as",ID,"sh","-c","'"+script+"'"]
+            result=sp.run(args,capture_output=True,timeout=10)
+            if result.returncode:
+                raise RuntimeError("无法核对手写区元数据")
+            return {line.split()[0]:line.split()[1:] for line in result.stdout.decode().splitlines()
+                    if len(line.split())==3 and line.split()[0] in filenames}
         if self.target != "ipad":
             return {}
         listing = dev("device", "info", "files", "--device", self.uid,
@@ -103,7 +144,7 @@ class Device:
         path = artifact(self.target)
         if (path.parent / ".incomplete").exists():
             raise RuntimeError("本轮构建尚未完成")
-        if self.target == "android":
+        if self.target in ANDROID_TARGETS:
             aapt = next(iter(sorted((SDK / "build-tools").glob("*/aapt2"), reverse=True)))
             identity = sp.check_output([aapt, "dump", "badging", path]).decode().splitlines()[0]
             if not identity.startswith(f"package: name='{ID}' "):
@@ -114,16 +155,16 @@ class Device:
         platform = "iphoneos" if self.target == "ipad" else "iphonesimulator"
         if plist["CFBundleIdentifier"] != ID or plist["DTPlatformName"] != platform:
             raise RuntimeError("iOS 应用或平台不符")
-        if self.target == "sim":
+        if self.target in IOS_SIMS:
             sp.run([*SIM, "install", self.uid, path], check=True, timeout=60)
         else:
             self.check_pad()
             dev("device", "install", "app", "--device", self.uid, path, timeout=90)
 
     def launch(self):
-        if self.target == "sim":
+        if self.target in IOS_SIMS:
             sp.check_output([*SIM, "launch", "--terminate-running-process", self.uid, ID], timeout=30)
-        elif self.target == "android":
+        elif self.target in ANDROID_TARGETS:
             status = sp.check_output([*self.adb, "shell", "am", "start", "-S", "-W",
                                       "-n", ID + "/.MainActivity"], timeout=45)
             if b"Status: ok" not in status:
@@ -135,18 +176,23 @@ class Device:
     def file(self, name, data=None):
         if not re.fullmatch(r"[a-z][a-z0-9-]*\.(json|png)", name):
             raise ValueError("无效的实验文件名")
+        if data is None and name not in {
+                "fixture.json","fixture1.json","fixture2.json","evidence.png","diagnostics.json",
+                "progress.json","report.json"}:
+            raise ValueError("外部工具不回收个人手写稿")
         if data is not None and name != "request.json":
             raise ValueError("只允许放入实验请求")
-        if self.target == "sim":
+        if self.target in IOS_SIMS:
             base = sp.check_output([*SIM, "get_app_container", self.uid, ID, "data"]).decode().strip()
             path = Path(base) / "Documents" / name
             if data is None:
                 return path.read_bytes()
             path.write_bytes(data)
-        elif self.target == "android":
+        elif self.target in ANDROID_TARGETS:
             cmd = [*self.adb, "exec-out", "run-as", ID]
             if data is None:
                 return sp.check_output([*cmd, "cat", "files/" + name], timeout=12)
+            sp.run([*self.adb,"shell","run-as",ID,"mkdir","-p","files"],check=True,timeout=12)
             sp.run([*self.adb, "shell", "-T", "run-as", ID, "sh", "-c",
                     "'cat > files/request.json'"], input=data, check=True, timeout=15)
         else:

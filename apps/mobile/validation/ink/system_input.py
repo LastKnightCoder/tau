@@ -29,6 +29,31 @@ def ios_events(method="testShortStrokes", tool=(0, 0), anchors=()):
                cwd=project, stdout=log, stderr=sp.STDOUT, timeout=180, check=True)
 
 
+def landscape():
+    from PIL import Image
+    device = Device("sim")
+    for case in ("boot","pdf"):
+        report,folder = run(device,case,step="show",snapshot=False)
+        ios_events("testLandscape")
+        latest = max((OUT/"touch/build/Logs/Test").glob("*.xcresult"), key=lambda p:p.stat().st_mtime)
+        attachments = folder / "landscape"
+        sp.run(["xcrun","xcresulttool","export","attachments","--path",latest,
+                "--output-path",attachments], check=True)
+        screens = list(attachments.glob("*.png"))
+        if len(screens)!=1:
+            raise RuntimeError("未得到唯一横屏画面")
+        png=screens[0].read_bytes()
+        # XCUIScreen 可能返回竖向存储、以 EXIF 方向显示的横屏 PNG。
+        with Image.open(screens[0]) as image:
+            width,height=image.size
+            if image.getexif().get(274) in (5,6,7,8):
+                width,height=height,width
+        if width<=height:
+            raise RuntimeError("应用仍以竖屏范围截图")
+        (folder/"landscape.png").write_bytes(png)
+        print(case,width,height,flush=True)
+
+
 def android_events(report):
     adb = android()
     commands = []
@@ -175,11 +200,15 @@ def validate_strokes(device,report,folder,result):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf"),default="pen")
+    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape"),default="pen")
     parser.add_argument("--turn",type=int, choices=(0,1,2,3))
     parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
-    if args.tool == "pdf":
+    if args.tool == "landscape":
+        if args.target!="sim":
+            raise ValueError("这里只控制专用 iPad 模拟器的横屏")
+        landscape()
+    elif args.tool == "pdf":
         for turn in (range(4) if args.turn is None else (args.turn,)):
             page_events(args.target,turn,args.zoom)
     elif args.tool == "pen":

@@ -1,6 +1,26 @@
 import XCTest
 
 final class InkEvents: XCTestCase {
+  func testLandscape() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+    defer { XCUIDevice.shared.orientation = .portrait }
+    XCUIDevice.shared.orientation = .landscapeLeft
+    let rotated = expectation(
+      for: NSPredicate { _, _ in
+        guard app.state == .runningForeground else { return false }
+        return app.frame.width > app.frame.height
+      }, evaluatedWith: app)
+    wait(for: [rotated], timeout: 15)
+    XCTAssertEqual(app.state, .runningForeground)
+    let capture = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    capture.name = "ink-landscape"
+    capture.lifetime = .keepAlways
+    add(capture)
+  }
+
   func testResume() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")

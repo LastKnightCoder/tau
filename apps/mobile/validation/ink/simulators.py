@@ -6,7 +6,7 @@ import os
 import subprocess as sp
 import time
 
-from devices import ADB, ANDROID_NAME, ANDROID_SERIAL, IOS_NAME, OUT, SDK, SIM, android, simulator
+from devices import ADB, ANDROID_NAME, ANDROID_SERIAL, IOS_SIMS, OUT, SDK, SIM, android, simulator
 
 AVD = OUT / "avd"
 PORT = ANDROID_SERIAL.split("-")[-1]
@@ -14,15 +14,16 @@ ENV = dict(os.environ, ANDROID_AVD_HOME=str(AVD))
 IMAGE = "system-images;android-35;default;arm64-v8a"
 
 
-def ipad_sim(runtime):
-    path = OUT / "ipad.txt"
+def ios_sim(target,runtime):
+    name, file, model = IOS_SIMS[target]
+    path = OUT / file
     devices = [d for group in json.loads(sp.check_output([*SIM, "list", "devices", "--json"]))["devices"].values()
-               for d in group if d["name"] == IOS_NAME]
+               for d in group if d["name"] == name]
     if not path.is_file():
         if devices:
-            raise RuntimeError("发现同名的模拟器，恢复本次创建的 ipad.txt 后再试")
-        uid = sp.check_output([*SIM, "create", IOS_NAME,
-                               "com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M3",
+            raise RuntimeError("发现同名的模拟器，恢复本次创建的设备记录 后再试")
+        uid = sp.check_output([*SIM, "create", name,
+                               "com.apple.CoreSimulator.SimDeviceType."+model,
                                "com.apple.CoreSimulator.SimRuntime.iOS-" + runtime]).decode().strip()
         path.write_text(uid)
     else:
@@ -30,8 +31,8 @@ def ipad_sim(runtime):
         if not any(d["udid"] == uid for d in devices):
             raise RuntimeError("本地记录与模拟器不符")
     sp.run([*SIM, "bootstatus", uid, "-b"], check=True, timeout=150, stdout=sp.DEVNULL)
-    simulator()
-    print("iPad 模拟器已就绪")
+    simulator(target)
+    print(name,"已就绪")
 
 
 def emulator():
@@ -61,16 +62,16 @@ def emulator():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("start", "stop"))
-    parser.add_argument("targets", nargs="+", choices=("sim", "android"))
+    parser.add_argument("targets", nargs="+", choices=(*IOS_SIMS, "android"))
     parser.add_argument("--runtime", default="26-3")
     args = parser.parse_args()
     for target in args.targets:
         if args.action == "start":
-            if target == "sim":
-                ipad_sim(args.runtime)
+            if target in IOS_SIMS:
+                ios_sim(target,args.runtime)
             else:
                 emulator()
-        elif target == "sim":
-            sp.run([*SIM, "shutdown", simulator()], check=True)
+        elif target in IOS_SIMS:
+            sp.run([*SIM, "shutdown", simulator(target)], check=True)
         else:
             sp.run([*android(), "emu", "kill"], check=True)

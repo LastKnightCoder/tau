@@ -60,6 +60,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                     "connect" -> ink.channel = args.onEvent
                     "layout" -> ink.configure(requireNotNull(args.layout), page)
                     "ack" -> ink.acknowledge(args.id, args.accepted)
+                    "snapshot" -> return@runOnUiThread capturePage(host,page,invoke)
                     "watch" -> {
                         meter.start()
                         return@runOnUiThread invoke.resolveObject(meter.metrics())

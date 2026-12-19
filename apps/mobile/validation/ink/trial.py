@@ -6,20 +6,20 @@ import subprocess as sp
 import time
 import uuid
 
-from devices import Device, ID, OS_TARGETS, OUT
+from devices import Device, ID, OS_TARGETS, OUT, ANDROID_TARGETS
 
 
 def run(device, case="boot", *, snapshot=True, timeout=35, folder=None, on_launch=None, **options):
     before = device.manual_drafts()
     nonce = uuid.uuid4().hex
-    request = dict(options, case=case, snapshot=snapshot, nonce=nonce, returnToDraft=device.target == "ipad")
+    request = dict(options, case=case, snapshot=snapshot, nonce=nonce, returnToDraft=device.target in ("ipad","handset"), appSnapshot=device.target=="handset")
     device.file("request.json", json.dumps(request).encode())
     started = time.monotonic()
     device.launch()
     if on_launch:
         on_launch(device, nonce)
     result = device.report(nonce, timeout)
-    if device.target == "ipad":
+    if device.target in ("ipad","handset"):
         result["manualDraftsUnchanged"] = before == device.manual_drafts()
         if not result["manualDraftsUnchanged"]:
             raise RuntimeError("手动试写区发生变化，停止自动化")
@@ -27,7 +27,7 @@ def run(device, case="boot", *, snapshot=True, timeout=35, folder=None, on_launc
     base = (folder or OUT / "runs") / device.target / f"{case}-{nonce[:8]}"
     base.mkdir(parents=True, exist_ok=False)
     (base / "report.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
-    expected = "android" if device.target == "android" else "ios"
+    expected = "android" if device.target in ANDROID_TARGETS else "ios"
     if result.get("case") != case or result.get("platform") != expected or result.get("status") != "ready":
         raise RuntimeError("实验失败，请检查 " + str(base))
     if snapshot:
@@ -50,6 +50,7 @@ if __name__ == "__main__":
     parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--case", default="boot", choices=("boot","input","system","edge","burst","arbitration","fault","soak","erase","pdf","brushes","resume","dense","limits","cover"))
+    parser.add_argument("--theme",choices=("dark","light"))
     parser.add_argument("--driver", choices=("native","web"),default="native")
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--no-snapshot", action="store_true")
@@ -58,5 +59,5 @@ if __name__ == "__main__":
         device = Device(target)
         if args.install:
             device.install()
-        run(device, args.case, snapshot=not args.no_snapshot, seconds=args.seconds, driver=args.driver,
+        run(device, args.case, snapshot=not args.no_snapshot, seconds=args.seconds, driver=args.driver,theme=args.theme,
             timeout=args.seconds + 150 if args.case == "soak" else 150 if args.case=="dense" else 35)

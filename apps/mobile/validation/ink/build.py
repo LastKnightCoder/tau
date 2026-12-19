@@ -11,7 +11,7 @@ import re
 import shutil
 import subprocess as sp
 
-from devices import APP, HERE, ID, OS_TARGETS, OUT, ROOT, artifact, wired_ipad
+from devices import APP, HERE, ID, BUILD_TARGETS, OUT, ROOT, artifact, wired_ipad
 
 TAURI = HERE / "src-tauri"
 GEN = TAURI / "gen"
@@ -104,7 +104,7 @@ def build_ios(target):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
+    parser.add_argument("targets", nargs="+", choices=BUILD_TARGETS)
     args = parser.parse_args()
     if json.loads((TAURI / "tauri.conf.json").read_text())["identifier"] != ID:
         raise RuntimeError("拒绝构建非验证目标")

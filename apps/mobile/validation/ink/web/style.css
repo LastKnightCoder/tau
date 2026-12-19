@@ -551,3 +551,79 @@ body.switching * {
     font-size: 10px;
   }
 }
+.dark {
+  color-scheme: dark;
+  color: #f5ead9;
+  background: #201e1c;
+  --rule: #423c37;
+  --muted: #c2b6a9;
+  --accent: #f89d79;
+}
+.dark .tabs,
+.dark .toolbar {
+  background: #312e2a;
+  color: #dfd5c7;
+}
+.dark .history,
+.dark output {
+  color: #d9cec0;
+}
+.dark .tabs button[aria-pressed="true"],
+.dark #hosts button[aria-pressed="true"] {
+  background: #50453b;
+  color: #fff2df;
+}
+.dark button[aria-pressed="true"] {
+  color: #ffc4a8;
+  background: #54382c;
+}
+.dark #play {
+  background: #be5633;
+  color: #fff;
+}
+.dark #sheet:not(.pdf) {
+  background-color: #292725;
+  box-shadow: inset 0 0 0 1px #473f36;
+}
+.dark #sheet.grid:not(.pdf) {
+  background-image: radial-gradient(#544d45 0.9px, transparent 1px);
+}
+.dark #sheet.pdf {
+  background: #393632;
+}
+.dark #colors [aria-pressed="true"] i {
+  box-shadow:
+    0 0 0 2px #312e2a,
+    0 0 0 4px var(--swatch);
+}
+.dark #return {
+  background: #211f1de6;
+}
+.dark #colors i {
+  outline: 1px solid #ffffff50;
+}
+@media (max-width: 420px) {
+  .folio {
+    letter-spacing: 0.9px;
+    white-space: nowrap;
+    font-size: 10px;
+  }
+  .title {
+    padding: 10px 0 8px;
+  }
+  .meta {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+  .meta button,
+  .meta select {
+    height: 32px;
+    min-height: 32px;
+  }
+  #store {
+    max-width: 90px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

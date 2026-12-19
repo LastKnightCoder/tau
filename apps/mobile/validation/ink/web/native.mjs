@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { projection, occlusion } from "./viewport.mjs";
-import { colors, eraseRadius } from "./editor.mjs";
+import { eraseRadius } from "./editor.mjs";
 
 export const surface = (action, options = {}) =>
   invoke("surface", { payload: { action, ...options } });
@@ -93,7 +93,7 @@ export class NativeInk {
       response: tool === "pen" ? config.response : 0,
       beta: config.beta,
       alpha: tool === "high" ? 0.43 : 1,
-      rgb: parseInt(colors[color].slice(1), 16),
+      rgb: parseInt(this.editor.colors[color].slice(1), 16),
       enabled:
         !this.suspended &&
         !page?.pan &&

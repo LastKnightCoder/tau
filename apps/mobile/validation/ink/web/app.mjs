@@ -5,7 +5,7 @@ import { drawIcon } from "../../../../../packages/ink/validation/icons.mjs";
 import { palette, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
 import { timeSpan } from "../../../../../packages/ink/validation/session.mjs";
-import { Editor, colors } from "./editor.mjs";
+import { Editor } from "./editor.mjs";
 import { probes } from "./probes.mjs";
 import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
@@ -90,8 +90,11 @@ function refresh() {
   get("clear").disabled = !strokes.length;
   get("play").disabled = !strokes.length;
   for (const child of get("tools").children) pressed(child, child.dataset.tool === tool);
-  for (const child of get("colors").children)
-    pressed(child, Number(child.dataset.color) === editor.color);
+  for (const child of get("colors").children) {
+    const index = Number(child.dataset.color);
+    pressed(child, index === editor.color);
+    child.style.setProperty("--swatch", editor.colors[index]);
+  }
   for (const child of get("samples").children) pressed(child, child.dataset.id === current);
   get("curve").value = String(editor.config.curve ?? 1);
   get("curve").hidden = tool !== "pen";
@@ -178,7 +181,7 @@ function controls() {
       })
     );
     swatch.dataset.color = index;
-    swatch.style.setProperty("--swatch", colors[index]);
+    swatch.style.setProperty("--swatch", editor.colors[index]);
     swatch.append(document.createElement("i"));
   });
   input.oninput = () => {
@@ -258,6 +261,16 @@ async function start() {
     : await record("board");
   editor = new Editor(get("paper"), filter);
   editor.reset(existing);
+  const appearance = matchMedia("(prefers-color-scheme: dark)");
+  const theme = () => {
+    editor.dark = trial && request.theme ? request.theme === "dark" : appearance.matches;
+    document.documentElement.classList.toggle("dark", editor.dark);
+  };
+  theme();
+  appearance.addEventListener("change", () => {
+    theme();
+    refresh();
+  });
   if (trial && scenario === "resume" && (existing === null || editor.save() !== existing))
     throw Error("无法完整重开试验稿");
   if (existing !== null) current = null;
@@ -432,7 +445,7 @@ async function start() {
     (metrics.accepted !== 24 || saved !== 24 || metrics.pending || writeFailures)
   )
     throw Error("笔迹或回执丢失");
-  if (trial && request.snapshot && probe.platform === "ios") {
+  if (trial && request.snapshot && (probe.platform === "ios" || request.appSnapshot)) {
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     await invoke("surface", { payload: { action: "snapshot" } });
   }

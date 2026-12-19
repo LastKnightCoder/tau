@@ -16,9 +16,15 @@ import {
 } from "../../../../../packages/ink/validation/session.mjs";
 
 export const eraseRadius = tool => (tool === "remove" ? 14 : 24);
-export const colors = ["#382f29", "#b44826", "#28745f", "#396595", "#a44363", "#f4b42c"];
+const colors = ["#382f29", "#b44826", "#28745f", "#396595", "#a44363", "#f4b42c"];
+
+const night = ["#f4ebd8", "#ff9270", "#7bcbb0", "#8ebfec", "#f093be", "#f6c84d"];
 
 export class Editor {
+  get colors() {
+    return this.dark && !this.page ? night : colors;
+  }
+
   constructor(canvas, filter) {
     this.canvas = canvas;
     this.filter = filter;
@@ -52,7 +58,7 @@ export class Editor {
   paint(time = Infinity, extra = {}) {
     const { strokes = this.strokes, ...display } = extra;
     this.bounds = drawPage(this.canvas, this.layer, this.filter, this.config, strokes, {
-      colors,
+      colors: this.colors,
       selected: this.selected,
       time,
       ...display,

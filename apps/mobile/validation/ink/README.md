@@ -18,6 +18,12 @@ python3 trial.py sim android --install --case input
 
 只在获得设备授权、本人没有试写时使用 `ipad`。需要唯一一台数据线配对、已解锁、开发者模式开启的 iPad 和本机覆盖该设备与包名的开发描述文件。会替换并重启同名验证应用。`python3 build.py ipad` 后执行 `python3 trial.py ipad --install --case fault`。试验只传合成数据，结束后轻点画面返回书写稿。正常重开直接进手写区。试写期间停止外部驱动。
 
+### 真机与紧凑窗口
+
+- `phone` 为专用 iPhone SE 三代模拟器，复用 `sim` 包。运行 `python3 simulators.py start phone` 及 `python3 trial.py phone --install --case pdf`。用 `--theme dark` 检查深色，`python3 system_input.py sim --tool landscape` 检查专用 iPad 模拟器横屏，横屏步骤用 Pillow 读取图片的显示方向。
+- `handset` 为明确选定的 Android ARM64 手机。按 [Android 调试桥指引](https://developer.android.com/tools/adb#wireless)配对后，以手机无线调试主页当前连接端口连接。已配对仍无设备时先检查同一局域网与连接端口。不要重启正在跑别的任务的 ADB 服务。可用独立本机端口 `adb -P "$INK_ADB_PORT" start-server`，再用同一端口执行 `adb -P "$INK_ADB_PORT" connect "$INK_ANDROID_PHONE"`。端口、目标仅保留在本机环境变量中，勿写入脚本或共享日志。
+- 运行 `python3 build.py android`，确认终端内 `INK_ANDROID_PHONE` 为准确的已授权设备选择器，`INK_ADB_PORT` 默认为 5037。执行 `python3 trial.py handset --install --case input`。外部脚本只操作该包自己的沙箱。应用画面由自身 Window 的 PixelCopy 提供，Android 8 以下加 `--no-snapshot`。测试结束执行 `python3 devices.py handset launch` 进入普通试写，确认后释放本次专用 ADB 服务。不要在他人试写时重装或重启。真机不接收模拟器的系统手势注入。
+
 ## 试写
 
 顶部选择白板或 PDF。用笔时从底部选择「线性」或「柔和」，线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
