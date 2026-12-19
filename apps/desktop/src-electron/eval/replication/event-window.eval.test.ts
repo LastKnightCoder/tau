@@ -1104,6 +1104,52 @@ it.each([false, true])("迟到组只重算相交的完整发布组，涉及删�
   warm.assertOriginalReplay();
 });
 
+// 离线 iPad 的同键创建落在一组已封存的修改中间，后续有大量不相关的正文。
+it("迟到事件跨过完整发布组时逐条检查无关原件，组内前半段仍参与重算", async () => {
+  const { lateEventPolicy, replayByRow } = mainReplicaStoreOptions({}, {});
+  const open = async (actor: string, checkpoint?: ReplicaCheckpoint, full = false) => {
+    const store = await peer(checkpoint, ":memory:", actor, {
+      initialize(db) {
+        db.exec(
+          "CREATE TABLE walk_daily_decks(date TEXT PRIMARY KEY NOT NULL,items TEXT NOT NULL)"
+        );
+      },
+      policies: { ...policies, walk_daily_decks: { identity: "natural" } },
+      storeOptions: {
+        eventWindow: full ? false : { maxBytes: 24 * 1024 },
+        lateEventPolicy,
+        replayByRow,
+      },
+    });
+    stores.push(store);
+    return store;
+  };
+  const remote = await open("remote");
+  const checkpoint = remote.checkpoint();
+  const source = await open("source", checkpoint);
+  const warm = await open("warm", checkpoint);
+  const full = await open("full", checkpoint, true);
+  remote.write(db => db.exec("INSERT INTO opaque(wide) VALUES(1)"));
+  remote.write(db => db.exec("INSERT INTO walk_daily_decks VALUES('today','late')"));
+  source.write(db => db.exec("INSERT INTO walk_daily_decks VALUES('today','early')"));
+  source.write(db => db.exec("INSERT INTO opaque(wide) VALUES(2)"));
+  source.write(db => db.exec("INSERT INTO walk_daily_decks VALUES('tomorrow','group')"));
+  source.registerPublication({ id: "crossing", events: ["source#1", "source#3"] });
+  for (let i = 0; i < 8; i++)
+    source.write(db =>
+      db.prepare("INSERT INTO folders(title) VALUES(?)").run(i + "x".repeat(4096))
+    );
+  const [first, late] = remote.frames();
+  if (!first || !late) throw new Error("缺少离线端事件");
+  for (const store of [warm, full]) {
+    await apply(store, [first, ...source.frames()]);
+    await apply(store, [late]);
+  }
+  equal(warm, full);
+  expect(warm.replayDiagnostics.mode).toBe("window");
+  expect(warm.replayDiagnostics.events).toBeLessThan(source.frames().length);
+});
+
 // 普通窗口已被独立后台写入挤出，迟到正文仍须以整组前值撤回另一端编辑。
 it.each([true, false])("迟到正文只重算具有完整前值的编辑组，组预算足够=%s", async fits => {
   const checkpoint = await seed();

@@ -119,6 +119,17 @@ export function affectedEvents(
     if (cut === undefined || clock < cut) cut = clock;
   }
   if (!cut) return;
+  // 跨过切点的发布组可能通过更早成员间接关联其他组。查全历史才能证明独立性。
+  if (
+    cut > 1n &&
+    db
+      .prepare(`SELECT 1 FROM replica_events e JOIN replica_publication_members m ON m.event_id=e.id
+    JOIN replica_publication_members other ON other.publication_id=m.publication_id
+    JOIN replica_events sibling ON sibling.id=other.event_id
+    WHERE e.lamport>=? AND sibling.lamport<? LIMIT 1`)
+      .get(cut, cut)
+  )
+    cut = 1n;
   return selectAffected(db, pending, waitingForMembers, reader, allowed, cut, affected);
 }
 
@@ -141,26 +152,37 @@ function selectAffected(
     WHERE e.lamport>=? AND a.status='applied' ORDER BY e.lamport,e.actor,e.sequence LIMIT ?`)
     .all(cut, maxInspected + 1) as { id: string; publication: string | null }[];
   if (rows.length > maxInspected) return;
+  // 逐条解码的累计流量不占用重算原件的常驻预算。单条原件、地址集合和重算内容仍各自受限。
+  let scanBytes = Math.min(128 * 1024 * 1024, 16 * limits.maxBytes);
+  let addressBytes = limits.maxBytes;
   let remaining = limits.maxBytes;
   const units = new Map<string, Impact>();
   const size = db
     .prepare(`SELECT ${packetLengthSql("payload")} FROM replica_events WHERE id=?`)
     .pluck();
-  function load(id: string) {
+  function load(id: string, inspect = false) {
     const bytes = Number(size.get(id));
-    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > remaining) return;
-    remaining -= bytes;
+    if (!Number.isSafeInteger(bytes) || bytes <= 0 || bytes > limits.maxBytes) return;
+    if (inspect) {
+      scanBytes -= bytes;
+      if (scanBytes < 0) return;
+    } else {
+      remaining -= bytes;
+      if (remaining < 0) return;
+    }
     return reader.event(id);
   }
   const retained = new Map(reader.tail.access);
   for (const row of rows) {
     let access = retained.get(row.id);
     if (!access) {
-      const event = load(row.id);
+      const event = load(row.id, true);
       if (!event) return;
       access = rememberAccess(reader.tail, event);
     }
     const id = row.publication === null ? "e:" + row.id : "p:" + row.publication;
+    addressBytes -= boundedSize(access, addressBytes) + id.length + row.id.length;
+    if (addressBytes < 0) return;
     let unit = units.get(id);
     if (!unit) {
       unit = impact();
@@ -168,16 +190,6 @@ function selectAffected(
     }
     include(unit, row.id, access);
   }
-  // 横跨切点的组还有更早的成员，不能凭后半组宣称独立。
-  if (
-    db
-      .prepare(`SELECT 1 FROM replica_events e JOIN replica_publication_members m ON m.event_id=e.id
-    JOIN replica_publication_members other ON other.publication_id=m.publication_id
-    JOIN replica_events sibling ON sibling.id=other.event_id
-    WHERE e.lamport>=? AND sibling.lamport<? LIMIT 1`)
-      .get(cut, cut)
-  )
-    return;
   const previousEvents: ReplicaEvent[] = [];
   let singletons = true;
   let changed = true;
