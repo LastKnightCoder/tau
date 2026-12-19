@@ -87,7 +87,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
   const { ratio, scale, x, y, w, h, height } = view(canvas, display.compare);
   const ctx = canvas.getContext("2d");
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-  ctx.clearRect(0, 0, w, h);
+  if (!display.append) ctx.clearRect(0, 0, w, h);
   const overlay = layer.getContext("2d");
   function fit(value, current, maximum) {
     const size = Math.min(maximum, Math.ceil(value / 64) * 64);

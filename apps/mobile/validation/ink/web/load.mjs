@@ -8,6 +8,21 @@ function check(ok, reason) {
   if (!ok) throw Error(reason);
 }
 
+function verifyNewInk(editor, rows) {
+  const { canvas } = editor;
+  const scale = Math.min(canvas.width / 960, canvas.height / 500);
+  const ctx = canvas.getContext("2d");
+  for (const [x, y] of rows) {
+    const px = Math.round(canvas.width / 2 + (x - 480) * scale);
+    const py = Math.round(canvas.height / 2 + (y - 250) * scale);
+    const rgba = ctx.getImageData(px - 2, py - 2, 5, 5).data;
+    check(
+      rgba.some((v, i) => i % 4 === 3 && v > 0),
+      "模型有笔，显示层没有墨色"
+    );
+  }
+}
+
 function grid(count) {
   return Array.from({ length: count }, (_, i) => {
     const x = 28 + (i % 40) * 22.7,
@@ -71,6 +86,12 @@ export async function dense({ editor, native, writes, flush, record, refresh }) 
             !metrics.different,
           "密集书写交接失败"
         );
+        const anchors = editor.strokes.map(s => [s.rows[0], s.rows[1]]);
+        // 采集区间结束后查首笔和本轮所有落笔，重放与追加都必须能看见。
+        const points = size ? [anchors[0], ...anchors.slice(-n)] : anchors;
+        verifyNewInk(editor, points);
+        editor.paint();
+        verifyNewInk(editor, points);
         const json = await record("fixture");
         check(
           restore(json).strokes.length === size + n &&

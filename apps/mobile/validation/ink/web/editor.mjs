@@ -27,6 +27,14 @@ export class Editor {
 
   constructor(canvas, filter) {
     this.canvas = canvas;
+    this.presented = null;
+    canvas.addEventListener("contextlost", () => {
+      this.presented = null;
+    });
+    canvas.addEventListener("contextrestored", () => {
+      this.presented = null;
+      this.paint();
+    });
     this.filter = filter;
     this.layer = document.createElement("canvas");
     this.hit = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -57,12 +65,35 @@ export class Editor {
 
   paint(time = Infinity, extra = {}) {
     const { strokes = this.strokes, ...display } = extra;
-    this.bounds = drawPage(this.canvas, this.layer, this.filter, this.config, strokes, {
-      colors: this.colors,
-      selected: this.selected,
-      time,
-      ...display,
-    });
+    // 只在已呈现的不可变前缀后追加。手势草稿、缩放、选择框与剪切都需完整重画。
+    const stable = time === Infinity && !this.selected.size && !Object.keys(extra).length;
+    const { clientWidth, clientHeight } = this.canvas;
+    const size = [clientWidth, clientHeight, devicePixelRatio].join("/");
+    const prior = this.presented;
+    const append =
+      stable &&
+      prior &&
+      prior.target === this.target &&
+      prior.size === size &&
+      prior.palette === this.colors &&
+      strokes.length === prior.strokes.length + 1 &&
+      prior.strokes.every((s, i) => s === strokes[i]);
+    this.presented = null;
+    this.bounds = drawPage(
+      this.canvas,
+      this.layer,
+      this.filter,
+      this.config,
+      append ? strokes.slice(-1) : strokes,
+      {
+        append,
+        colors: this.colors,
+        selected: this.selected,
+        time,
+        ...display,
+      }
+    );
+    if (stable) this.presented = { size, strokes, palette: this.colors, target: this.target };
   }
 
   replace(strokes) {
@@ -113,6 +144,7 @@ export class Editor {
   }
 
   previewErase(points, tool) {
+    this.presented = null;
     const radius = eraseRadius(tool);
     const shape = eraser(points, radius);
     if (tool === "erase") {
