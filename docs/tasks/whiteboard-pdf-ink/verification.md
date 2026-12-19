@@ -83,6 +83,8 @@ pnpm --filter desktop exec playwright test e2e/whiteboard-pdf-pan.spec.ts
 
 ## 证据表
 
+**M1 工具链预检。** 在临时目录用 Rust 1.93.0 将一份无第三方依赖的整数圆形命中函数编译成 macOS 原生程序和 `wasm32-unknown-unknown` 的 cdylib。原生与 Node 24.21.0 加载 Wasm 均通过边界、外部、零半径和负半径四项手算输入。相同源文件另为 `aarch64-apple-ios`、`aarch64-linux-android` 分别生成 rlib 与 ARM64 目标文件。仅验证编译可行性，尚未接入 Swift、JNI、Electron、移动 WebView 或实际笔刷。后续验收按[跨端引擎提案](engine.md)执行。
+
 2026-12-20，`668bc7fe1` 对应产品代码，Apple M3 Pro、macOS 26.5.1 arm64、Node 24.21.0、pnpm 11.9.0。下述数据均为新工作树内的实测。S1 使用 `d083fdb1c` 修正后的[压测脚本](/apps/desktop/scripts/bench-whiteboard-ink.mjs)。
 
 | 入口                 | 实际结果                                                                                                                      | 不覆盖的部分                                             |

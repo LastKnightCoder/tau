@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>白板与 PDF 手写 · 跨端架构</title>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;   /* white-smoke */
+      --color-ink:     #2d3142;   /* jet-black */
+      --color-muted:   #4f5d75;   /* blue-slate */
+      --color-accent:  #eb6c36;
+      --font-sans:     'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+    }
+
+    body { background:var(--color-paper); color:var(--color-ink); font:15px/1.8 var(--font-sans); }
+    main { width:min(100% - 40px, 960px); margin:48px auto 64px; }
+    header { max-width:800px; margin:auto; }
+    .eyebrow { font:500 12px var(--font-sans); color:var(--color-muted); margin-bottom:12px; }
+    h1 { font:400 28px/1.4 var(--font-serif); margin:0 0 12px; }
+    .diagram-container { width:100%; overflow-x:auto; margin:12px 0; }
+    svg { width:100%; min-width:960px; display:block; }
+    svg text { font-family: var(--font-sans); font-size:12px; font-weight:600; fill:#2d3142; text-anchor:middle; }
+    svg .caption, svg .tag text, svg .key text { font-weight:500; fill:#4f5d75; }
+    svg .name { font-size:14px; }
+    svg .code { font-family:'Geist Mono',ui-monospace,monospace; font-size:10px; font-weight:500; fill:#4f5d75; }
+    @media print {
+      main { width:100%; margin:0; }
+      .diagram-container { overflow-x:visible; }
+      svg { min-width:0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">Tau　/　白板与 PDF 手写 · 架构提案</p>
+    <h1>两个书写场景，三种平台接入，一份 Rust 核心</h1>
+    <p>自上而下读依赖关系。每个客户端只运行自己对应的平台实现。移动端连续书写时，原生视图直接调用本机核心，页面只接收阶段性结果和已完成的操作。</p>
+  </header>
+  <div class="diagram-container" role="region" tabindex="0" aria-label="三端复用关系，可横向滚动">
+    <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="ink-engine-title ink-engine-desc">
+      <title id="ink-engine-title">手写引擎依赖关系</title>
+      <desc id="ink-engine-desc">白板与 PDF 适配器共用书写会话接口，各自持有保存与同步。桌面使用 Wasm，平板通过原生桥调用同一份 Rust 几何算法。</desc>
+      <defs>
+        <marker id="ink-engine-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+      </defs>
+      <rect width="100%" height="100%" fill="#f5f5f5"/>
+      <g stroke="#4f5d75" stroke-width="1.2" fill="none">
+        <path d="M208 104 V124 Q208 132 216 132 H328 Q336 132 336 140 V160" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M752 104 V124 Q752 132 744 132 H632 Q624 132 624 140 V160" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M264 228 V248 Q264 256 256 256 H184 Q176 256 176 264 V284" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M480 228 V284" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M696 228 V248 Q696 256 704 256 H776 Q784 256 784 264 V284" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M176 380 V404 Q176 412 184 412 H256 Q264 412 264 420 V444" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M480 380 V444" marker-end="url(#ink-engine-arrow)"/>
+        <path d="M784 380 V404 Q784 412 776 412 H704 Q696 412 696 420 V444" marker-end="url(#ink-engine-arrow)"/>
+      </g>
+      <rect x="48" y="32" width="320" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text class="name" x="208" y="60">白板适配器</text>
+      <text class="caption" x="208" y="84">画布变换、图层、文档保存与协作房间</text>
+      <rect x="592" y="32" width="320" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text class="name" x="752" y="60">PDF 适配器</text>
+      <text class="caption" x="752" y="84">原件身份、页坐标、个人批注与导出</text>
+      <rect x="48" y="160" width="864" height="68" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text class="name" x="480" y="188">共享 TypeScript 书写会话接口</text>
+      <text class="caption" x="480" y="212">打开与关闭视图、设置工具与变换、增量加载可见笔迹、交付编辑结果与确认</text>
+      <rect x="48" y="284" width="256" height="96" rx="6" fill="#ececec" stroke="#4f5d75"/>
+      <text class="name" x="176" y="312">桌面与 Web</text>
+      <text class="caption" x="176" y="336">指针事件采样，画布呈现</text>
+      <text class="code" x="176" y="360">TypeScript / WebAssembly</text>
+      <rect x="352" y="284" width="256" height="96" rx="6" fill="#ececec" stroke="#4f5d75"/>
+      <text class="name" x="480" y="312">iPad</text>
+      <text class="caption" x="480" y="336">UIKit 采样，原生视图呈现</text>
+      <text class="code" x="480" y="360">Swift / C ABI / Rust</text>
+      <rect x="656" y="284" width="256" height="96" rx="6" fill="#ececec" stroke="#4f5d75"/>
+      <text class="name" x="784" y="312">Android 平板</text>
+      <text class="caption" x="784" y="336">MotionEvent 采样，原生视图呈现</text>
+      <text class="code" x="784" y="360">Kotlin / JNI / Rust</text>
+      <rect x="48" y="444" width="864" height="84" rx="6" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+      <text class="name" x="480" y="476">共用 Rust 笔迹核心</text>
+      <text class="caption" x="480" y="504">样本处理、压感曲线、笔形生成、命中与套索、擦除几何　·　同一源码分别编译，在各端本地运行</text>
+      <g class="key">
+        <path d="M48 552 H912" stroke="#bfc0c0" stroke-width="0.8"/>
+        <rect x="192" y="568" width="20" height="16" rx="4" fill="#ffffff" stroke="#2d3142"/>
+        <text x="276" y="580">业务和会话接口</text>
+        <rect x="364" y="568" width="20" height="16" rx="4" fill="#ececec" stroke="#4f5d75"/>
+        <text x="432" y="580">平台实现</text>
+        <rect x="516" y="568" width="20" height="16" rx="4" fill="rgba(235,108,54,0.08)" stroke="#eb6c36"/>
+        <text x="584" y="580">共享算法</text>
+        <path d="M660 576 H696" stroke="#4f5d75" marker-end="url(#ink-engine-arrow)"/>
+        <text x="744" y="580">依赖方向</text>
+      </g>
+    </svg>
+  </div>
+</main>
+</body>
+</html>
