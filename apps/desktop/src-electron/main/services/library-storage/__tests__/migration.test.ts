@@ -96,6 +96,21 @@ afterEach(async () => {
 });
 
 describe("独立库迁移的提交边界与可重试恢复", () => {
+  it("安装目录里的旧库仍可迁出，但不能迁到安装目录的其他位置", async () => {
+    const install = path.dirname(source.root);
+    const packaged = new LibraryRegistry({
+      profileDirectory: () => profile,
+      appDirectory: () => path.join(root, "app"),
+      installDirectory: () => install,
+    });
+    const before = content(packaged.databasePath(source.name));
+    await expect(
+      migration(packaged).move({ ...request(), target: path.join(install, "其他位置") })
+    ).rejects.toMatchObject({ code: "install-directory" });
+    await migration(packaged).move(request());
+    expect(content(path.join(target, source.name))).toEqual(before);
+  });
+
   it("主库和附件完整迁移后才切登记，成功清理不留旧主库且重试不重复效果", async () => {
     const input = request();
     const before = content(path.join(source.root, source.name));

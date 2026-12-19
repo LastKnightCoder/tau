@@ -9,9 +9,6 @@ import { isDialogCancel, libraryFailure, type LibraryFailure } from "./errors";
 import { joinDirectory } from "./move-state";
 import { Banner, RawError, Route } from "./parts";
 
-/** 落在路径上的错误：换名称或换位置之前，同样的请求不会成功。 */
-const LOCATION_CODES = new Set(["conflict", "unavailable", "invalid-path"]);
-
 export function CreateLibraryForm({
   defaultParent,
   defaultName = "",
@@ -45,12 +42,24 @@ export function CreateLibraryForm({
   const base = name.trim().replace(/\.db$/i, "");
   const duplicate = names.some(value => value.toLowerCase() === `${base}.db`.toLowerCase());
   const finalDirectory = base && parent ? joinDirectory(parent, base) : "";
-  const locationFailure =
-    failure?.from === "create" && failure.code && LOCATION_CODES.has(failure.code) ? failure : null;
+  const locationError = () => {
+    if (failure?.from !== "create") return;
+    switch (failure.code) {
+      case "conflict":
+        return t("location.conflict", { path: finalDirectory });
+      case "unavailable":
+        return t("location.unavailable", { path: parent });
+      case "install-directory":
+        return t("location.installDirectory");
+      case "invalid-path":
+        return t("location.invalid");
+    }
+  };
+  const locationMessage = locationError();
   const nameFailure =
     failure?.from === "create" && failure.code === "invalid-name" ? failure : null;
-  const generalFailure = failure && !locationFailure && !nameFailure ? failure : null;
-  const blocked = !base || !parent || duplicate || Boolean(locationFailure) || Boolean(nameFailure);
+  const generalFailure = failure && !locationMessage && !nameFailure ? failure : null;
+  const blocked = !base || !parent || duplicate || Boolean(locationMessage) || Boolean(nameFailure);
 
   const choose = async () => {
     try {
@@ -98,14 +107,6 @@ export function CreateLibraryForm({
     }
   };
 
-  const locationError =
-    locationFailure?.code === "conflict"
-      ? t("location.conflict", { path: finalDirectory })
-      : locationFailure?.code === "unavailable"
-        ? t("location.unavailable", { path: parent })
-        : locationFailure
-          ? t("location.invalid")
-          : "";
   const openButton = (
     <Button variant="ghost" icon={FolderSearch} disabled={busy} onClick={() => void open()}>
       {inDialog ? t("action.openShort") : t("action.open")}
@@ -166,7 +167,7 @@ export function CreateLibraryForm({
               : []),
           ]}
         />
-        {locationError && <FieldError>{locationError}</FieldError>}
+        {locationMessage && <FieldError>{locationMessage}</FieldError>}
       </div>
       {generalFailure ? (
         <Banner tone="danger" className="mt-4">

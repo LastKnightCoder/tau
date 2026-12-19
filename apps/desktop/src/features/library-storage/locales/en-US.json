@@ -49,6 +49,7 @@
   "location.conflict": "{{path}} already has other content and will not be overwritten. Choose another name or location.",
   "location.unavailable": "Cannot write to {{path}}. Check that the disk is connected and writable, or choose another location.",
   "location.invalid": "A disk root or this location cannot be used. Choose a folder.",
+  "location.installDirectory": "Updates may remove files in the Tau installation folder. Choose a location outside that folder.",
   "create.failed": "The database was not created and existing data is unchanged. If the name and location stay the same, you can retry.",
   "open.wrong": "The selected folder is not a database folder. Choose the folder that contains the database file.",
   "action.create": "Create and open",

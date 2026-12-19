@@ -30,6 +30,7 @@ import {
 interface RegistryDirectories {
   profileDirectory(): string;
   appDirectory(): string;
+  installDirectory?(): string | undefined;
 }
 
 const token = (value: unknown): value is string =>
@@ -389,6 +390,12 @@ export class LibraryRegistry {
     const root = await canonicalDirectory(target);
     if (path.dirname(root) === root)
       throw new LibraryStorageError("invalid-path", "请选择数据库专用目录，不能直接使用磁盘根目录");
+    const install = this.directories.installDirectory?.();
+    if (install && containsPath(await canonicalDirectory(install), root))
+      throw new LibraryStorageError(
+        "install-directory",
+        "更新时可能清理安装目录中的文件，请选择 Tau 安装目录以外的位置"
+      );
     await this.assertSeparateRoot(root, this.snapshot().libraries, exceptId);
     return root;
   }

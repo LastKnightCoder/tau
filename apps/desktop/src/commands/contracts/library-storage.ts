@@ -241,6 +241,7 @@ export interface LibraryDirectoryMarker {
 export type LibraryStorageErrorCode =
   | "invalid-name"
   | "invalid-path"
+  | "install-directory"
   | "invalid-registry"
   | "not-registered"
   | "stale-location"

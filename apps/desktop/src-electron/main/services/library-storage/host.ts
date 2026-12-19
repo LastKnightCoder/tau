@@ -17,6 +17,11 @@ import { LibraryRemoteMap } from "./remote-map";
 export const libraryRegistry = new LibraryRegistry({
   profileDirectory: () => app.getPath("userData"),
   appDirectory: () => PathUtil.getAppDir(),
+  installDirectory: () => {
+    if (!app.isPackaged) return;
+    // macOS 更新会替换整个 .app，其他平台的 resources 直接位于安装目录。
+    return path.resolve(process.resourcesPath, process.platform === "darwin" ? "../.." : "..");
+  },
 });
 export const libraryExecution = new LibraryExecutionContext(libraryRegistry);
 export const libraryRemoteMap = new LibraryRemoteMap();

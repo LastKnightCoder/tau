@@ -108,6 +108,10 @@ export function MoveLibraryDialog({
         <b>{t("move.busy")}</b>
         {t("move.busyBody")}
       </Banner>
+    ) : failure?.code === "install-directory" ? (
+      <Banner tone="danger" actions={chooseOther}>
+        {t("location.installDirectory")}
+      </Banner>
     ) : problem === "other" && failure ? (
       <Banner tone="danger">{t("move.failed", { reason: failure.message })}</Banner>
     ) : null;

@@ -351,6 +351,30 @@ describe("实际建库与登记的跨文件提交", () => {
     expect(registry.snapshot().libraries.map(item => item.id)).toEqual([kept.id, rebuilt.id]);
   });
 
+  it("安装目录及其联接下不能建库，同名前缀的相邻目录仍可用", async () => {
+    const install = path.join(root, "Tau");
+    const linked = path.join(root, "安装目录联接");
+    await fs.mkdir(install);
+    await fs.symlink(install, linked, process.platform === "win32" ? "junction" : "dir");
+    const packaged = new LibraryRegistry({
+      profileDirectory: () => profile,
+      appDirectory: () => path.join(root, "legacy"),
+      installDirectory: () => install,
+    });
+    const create = openCreation(packaged);
+    for (const input of [
+      { ...request(), parent: root, name: "Tau" },
+      { ...request(), parent: install },
+      { ...request(), parent: path.join(linked, "尚未创建的目录") },
+    ]) {
+      await expect(create.create(input)).rejects.toMatchObject({ code: "install-directory" });
+    }
+    expect(await dataEntries(install)).toEqual([]);
+    expect(packaged.snapshot().libraries).toEqual([]);
+    const safe = await create.create({ ...request(), parent: path.join(root, "Tau Data") });
+    expect(readFixture(packaged.databasePath(safe.location.name)).integrity).toBe("ok");
+  });
+
   it("已有用户文件的同名目录在初始化前被拒绝，不覆盖也不遗留候选", async () => {
     const target = path.join(parent, "工作资料");
     await fs.mkdir(target, { recursive: true });

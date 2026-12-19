@@ -49,6 +49,7 @@
   "location.conflict": "{{path}} 已有其他內容，不會覆蓋。換一個名稱或位置。",
   "location.unavailable": "無法寫入 {{path}}。請檢查磁碟是否連線、是否有寫入許可權，或選擇其他位置。",
   "location.invalid": "不能直接放在磁碟根目錄或這個位置，請選擇一個資料夾。",
+  "location.installDirectory": "更新時可能清除安裝目錄中的檔案。請選擇 Tau 安裝目錄以外的位置。",
   "create.failed": "沒有建立成功，已有資料沒有任何改動。名稱和位置不變時可以直接重試。",
   "open.wrong": "所選資料夾不是資料庫資料夾，請選擇裡面有資料庫檔案的那個資料夾。",
   "action.create": "建立並開啟",
