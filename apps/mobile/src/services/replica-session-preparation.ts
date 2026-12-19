@@ -57,7 +57,8 @@ export function mobilePdfSessionSync(
   diagnostics?: ReplicaDiagnostics,
   resolve?: Access["resolve"],
   observations: SessionObservations = {},
-  shouldYield?: () => boolean
+  shouldYield?: () => boolean,
+  confirmWrites?: () => Promise<void>
 ) {
   const interrupted = Symbol("session preparation yielded");
   const captured = new Map<string, string>();
@@ -255,6 +256,7 @@ export function mobilePdfSessionSync(
                 ? Promise.resolve(undefined)
                 : resolve(reference)),
           install,
+          confirmWrites,
         },
         received
       )
@@ -344,6 +346,7 @@ async function sessionBytes(access: Access, id: string, revision: string, size: 
 }
 
 type SessionReceiver = Access & {
+  confirmWrites?: () => Promise<void>;
   install(
     id: string,
     revision: string,
@@ -428,7 +431,15 @@ async function receiveMobilePdfSessions(
       after = id;
       if (access.reuse?.(id, target)) continue;
       const result = await receiveSession(access, id, target, cache);
-      if (result === "installed") installed++;
+      if (result === "installed") {
+        installed++;
+        // 批量恢复可能超过原生捕获队列的证明槽位，给并发编辑留出余量。
+        if (access.confirmWrites && installed % 64 === 0) {
+          access.check();
+          await access.confirmWrites();
+          access.check();
+        }
+      }
       if (result === "retry") retry = true;
     }
   }

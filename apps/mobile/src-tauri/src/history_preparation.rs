@@ -609,6 +609,16 @@ pub(crate) fn start(app: AppHandle) {
                         reported = None;
                     }
                 }
+                Ok(Err(message)) if message.starts_with("REPLICA_UPGRADE_REQUIRED:") => {
+                    // 旧库升级时普通连接尚未开放，历史整理让行，不进入故障退避。
+                    if reported != Some("REPLICA_UPGRADE_REQUIRED") {
+                        crate::logger::info(
+                            "[history-preparation] step=yield reason=upgrade-pending",
+                        );
+                    }
+                    reported = Some("REPLICA_UPGRADE_REQUIRED");
+                    delay = (delay * 2).min(8);
+                }
                 failure => {
                     delay = (delay * 2).min(60);
                     let code = match failure {

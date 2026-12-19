@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { useStore } from "zustand";
 import appIcon from "../assets/app-icon.png";
+import { useKeepScreenAwake } from "../hooks/useKeepScreenAwake";
 import { startupUpgrade, upgradeStages } from "../services/replica-upgrade-progress";
 import { useShellI18n } from "./shell.i18n";
 
@@ -53,6 +54,7 @@ function Meter({
 export function StartupLoading() {
   const { t } = useShellI18n();
   const current = useStore(startupUpgrade, state => state.current);
+  useKeepScreenAwake(current !== null);
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const start = performance.now();

@@ -744,7 +744,8 @@ export class MobileReplicaHost {
           : undefined;
         let yieldSessions: (() => boolean) | undefined;
         const skipHistory = () => !!this.background || !isMobileForeground() || !!yieldSessions?.();
-        const sessions = worker.endpoint.profile.tables.some(
+        const endpoint = worker.endpoint;
+        const sessions = endpoint.profile.tables.some(
           table => table.name === "chat_session_records"
         )
           ? mobilePdfSessionSync(
@@ -754,10 +755,10 @@ export class MobileReplicaHost {
               this.diagnostics,
               resources && (reference => resources.resolve(reference, "session")),
               this.sessionObservations,
-              skipHistory
+              skipHistory,
+              endpoint.prepareLocal?.bind(endpoint)
             )
           : undefined;
-        const endpoint = worker.endpoint;
         const collection =
           resources && (endpoint.protocolEpoch ?? 1) >= 1
             ? new ReplicaResourceGcChannel(provider, {
