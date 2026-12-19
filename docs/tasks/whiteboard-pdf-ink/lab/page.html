@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Tau · 手写实验室</title>
+<link rel="icon" href="data:,">
+<style>/* EMBED_CSS */</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo" aria-hidden="true">τ</span><h1>手写实验室</h1></div>
+  <nav class="segment" aria-label="视图">
+    <button id="write" aria-pressed="true" data-icon="edit">试写</button>
+    <button id="compare" aria-pressed="false" data-icon="compare">同笔对照</button>
+  </nav>
+  <div class="actions">
+    <button id="import" data-icon="open">导入<span>样本</span></button><input type="file" id="file" accept=".json,application/json" hidden>
+    <button id="save" class="primary" data-icon="down">导出<span>样本</span></button>
+  </div>
+</header>
+<main>
+  <section class="paper" aria-label="试写纸">
+    <div class="ribbon">
+      <div id="tools" role="group" aria-label="工具">
+        <button data-tool="pen" data-icon="nib" aria-pressed="true">压感笔</button>
+        <button data-tool="mono" data-icon="pen" aria-pressed="false">等宽笔</button>
+        <button data-tool="high" data-icon="marker" aria-pressed="false">荧光笔</button>
+        <button data-tool="rub" data-icon="rub" aria-pressed="false">橡皮</button>
+        <button data-tool="lasso" data-icon="lasso" aria-pressed="false">套索</button>
+      </div>
+      <div id="colors" role="group" aria-label="新笔颜色"></div>
+      <div class="history">
+        <button id="undo" data-icon="undo" title="撤销" aria-label="撤销" disabled></button>
+        <button id="redo" data-icon="redo" title="重做" aria-label="重做" disabled></button>
+        <button id="clear" data-icon="bin" title="清空画纸" aria-label="清空画纸"></button>
+      </div>
+    </div>
+    <div id="stage">
+      <div class="rail">
+        <label class="picker"><span data-icon="sheet"></span>
+          <select id="sample" aria-label="切换输入样本">
+            <option value="script">花体连写</option><option value="formula">数学公式</option>
+            <option value="angle">抖动与直角</option><option value="mark">荧光叠色</option>
+            <option value="cut">擦除与平移</option><option value="blank">自由书写</option>
+          </select><span data-icon="drop"></span>
+        </label>
+        <div class="overlays">
+          <button id="raw" data-icon="curve" aria-pressed="false">原轨迹</button>
+          <button id="points" data-icon="dots" aria-pressed="false">采样点</button>
+        </div>
+      </div>
+      <div id="surface">
+        <canvas id="paper" aria-label="书写与对照画布"></canvas>
+        <div id="legend" hidden><span>原始</span><span>固定低通</span><span>自适应</span></div>
+        <div id="empty" hidden>在这里写下第一笔</div>
+      </div>
+      <div id="tips" role="status"></div>
+    </div>
+    <div class="transport">
+      <button id="play" class="round" data-icon="play" aria-label="回放" title="回放"></button>
+      <input id="timeline" aria-label="回放进度" type="range" min="0" max="1000" value="1000">
+      <output id="clock"></output>
+      <select id="speed" aria-label="回放速度"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option selected value="1">1×</option><option value="2">2×</option></select>
+    </div>
+  </section>
+  <aside>
+    <div class="section-title"><h2>笔触调校</h2><button id="reset" data-icon="reset">重置</button></div>
+    <p class="field">平滑方式</p>
+    <div class="segment" id="modes" role="group" aria-label="平滑方式">
+      <button data-mode="0" aria-pressed="false">原始</button><button data-mode="1" aria-pressed="false">固定低通</button><button data-mode="2" aria-pressed="true">自适应</button>
+    </div>
+    <label class="slider">基础笔宽 <output id="widthOut"></output><input id="width" type="range" min="1" max="22" step="0.5"></label>
+    <label class="slider">压感响应 <output id="responseOut"></output><input id="response" type="range" min="0" max="1" step="0.05"></label>
+    <label class="slider" title="速度越快时，越快跟随笔尖"><span>速度系数 β</span><output id="betaOut"></output><input id="beta" type="range" min="0" max="0.25" step="0.005"></label>
+    <div class="analysis">
+      <div class="section-title"><h2>采样分析</h2><span id="source"></span></div>
+      <div class="stats"><div>笔画<strong id="count"></strong></div><div>采样点<strong id="samples"></strong></div><div>时长<strong id="duration"></strong></div></div>
+      <div class="chartTitle"><span>输入压力</span><span id="pRange"></span></div>
+      <canvas id="chart" aria-label="按采样时间绘制的压力曲线"></canvas>
+    </div>
+    <div id="signals">
+      <div class="section-title"><h2>标准信号</h2><button id="about" data-icon="info" title="查看实验口径" aria-label="查看实验口径"></button></div>
+      <table><thead><tr><th>滤波</th><th>抖动</th><th>落后</th><th>角偏差</th></tr></thead><tbody id="values"></tbody></table>
+    </div>
+  </aside>
+</main>
+<footer><span id="engine">需要先构建实验页</span><span>只在本页处理 · 关闭前请导出样本</span></footer>
+<dialog id="details">
+  <div class="section-title"><h2>如何读这组结果</h2><button id="close" data-icon="close" aria-label="关闭"></button></div>
+  <p>上半区显示当前画纸的采样。标准信号表单独使用固定的 120 Hz 合成输入，便于每次调整速度系数后复测。</p>
+  <p><b>抖动</b> 是慢速直线的横向均方根误差。<b>落后</b> 是水平快线的平均空间差。<b>角偏差</b> 是离直角顶点最近的采样点距离。三者单位都是实验坐标，不能换算成真机出墨延迟。</p>
+  <p>压感笔根据样本中的真实或合成压力变宽。鼠标和无压感输入按等宽处理。调校作用于整张纸，颜色和工具仅作用于新笔。荧光笔以单笔为单位叠色。原轨迹和采样点会显示已擦掉的输入，关闭叠加后查看最终笔迹。</p>
+  <p>橡皮局部擦除。套索圈住可见笔迹后拖移，整笔一起移动。时间轴只回放写入顺序，应用最终擦除与位置。导出保留原始样本、参数和编辑结果，不含撤销历史。</p>
+</dialog>
+<script type="module">/* EMBED_JS */</script>
+</body></html>

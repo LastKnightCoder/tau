@@ -1,6 +1,6 @@
 # 手写技术取舍与依据
 
-[离线交接](exploration.md) · [引擎边界](engine.md) · [持久数据](data-and-sync.md)
+[离线交接与实测](exploration.md) · [引擎边界](engine.md) · [持久数据](data-and-sync.md)
 
 本轮核对日期为 2026-12-20。以下是针对 Tau 的工程判断。文中列出来源和验证条件，编译成功只证明候选可以进入下一轮实验。
 
@@ -44,7 +44,7 @@
 | [rstar 0.14.0](https://crates.io/crates/rstar/0.14.0)                         | MIT OR Apache-2.0 | 可见区域、套索、橡皮候选                                                                                 | 包围盒仅做粗筛。先对比现有 rbush 能否满足桌面需要，避免两个索引不同步                      |
 | [tiny-skia 0.12.0](https://crates.io/crates/tiny-skia/0.12.0)                 | BSD-3-Clause      | 参考栅格化、单笔覆盖蒙版、离线对照                                                                       | 大画面全尺寸缓存和重复合成占内存。只在需要的分区生成，不能据 CPU 栅格速度推断移动 GPU 性能 |
 
-独立探针使用 tiny-skia 的 std、关闭默认特性，其他四项用默认特性。`cargo check` 已覆盖 wasm32-unknown-unknown、aarch64-apple-ios、aarch64-linux-android。首次解析得到 30 个外部包，含 BSD-2-Clause 的 arrayref 与 BSD-3-Clause 的 tiny-skia-path。类型检查不等于设备链接，也不证明几何正确。
+独立探针使用 tiny-skia 的 std、关闭默认特性，其他四项用默认特性。`cargo check` 已覆盖 wasm32-unknown-unknown、aarch64-apple-ios、aarch64-linux-android。首次解析得到 30 个外部包，含 BSD-2-Clause 的 arrayref 与 BSD-3-Clause 的 tiny-skia-path。类型检查只覆盖编译阶段。另见[几何行为探针](exploration.md#第一次行为探针)与[旧笔刷、插值和缩放反例](exploration.md#曲线旧笔刷与坐标缩放)。
 
 **引入前的许可核对。** 当前仓库自身许可见 [LICENSE](/LICENSE)。perfect-freehand 安装包声明 MIT，Google Ink 和 [Ink Stroke Modeler](https://github.com/google/ink-stroke-modeler) 声明 Apache-2.0。若实际分发，按锁定依赖和启用特性核验每个直接与传递组件、文件头及额外字体纹理，保留所选许可文本、版权与免责说明。核对 [MIT](https://opensource.org/license/mit)、[BSD-3-Clause](https://opensource.org/license/bsd-3-clause)、[Apache-2.0 第 4 节](https://www.apache.org/licenses/LICENSE-2.0) 涉及的声明、修改标记和适用 NOTICE。系统 SDK 单独按平台条款处理。仅声明候选不构成分发审查结论。
 

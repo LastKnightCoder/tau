@@ -111,6 +111,16 @@ if (process.argv.includes("--bench")) {
   report.storage = storageExperiment();
 }
 
+if (process.argv.includes("--curves")) {
+  const { curves } = await import("./curves.mjs");
+  const results = curves(filter);
+  writeFileSync(join(output, "curves.json"), JSON.stringify(results, null, 2) + "\n");
+  console.log(results);
+}
 const name = report.storage ? "benchmark.json" : "parity.json";
 writeFileSync(join(output, name), JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(report, null, 2));
+if (process.argv.includes("--lab")) {
+  const { buildLab } = await import("./build.mjs");
+  buildLab(output, bytes);
+}

@@ -121,7 +121,18 @@ try {
 Invoke-TauInkCheck 'pdf-pan' 'pnpm' @('--filter','desktop','exec','playwright','test','e2e/whiteboard-pdf-pan.spec.ts')
 ```
 
-## 四、引擎实现后追加的验证
+## 四、可单独接手的 M0 实验室
+
+已有单页时直接打开 `Tau-Ink-Lab.html`，按[三分钟评审](laboratory.md#三分钟评审)复测。需要在 Windows 构建并核对原生与 Wasm 时，在仓库根使用本机 Rust 和 `wasm32-unknown-unknown` 目标，执行下面的命令。不要复制 Mac 原生产物。`--candidates` 额外检查两个移动目标，无相关工具链时无需为本次桌面验证执行。
+
+```powershell
+Invoke-TauInkCheck 'lab' 'node' @('docs/tasks/whiteboard-pdf-ink/lab/run.mjs','--lab','--curves')
+Invoke-TauInkCheck 'million' 'node' @('docs/tasks/whiteboard-pdf-ink/lab/run.mjs','--bench')
+```
+
+将本机 `output/ink-exploration/` 的 parity.json、curves.json 和 benchmark.json 连同本次提交号一起留存。与 [Mac 离线证据](exploration.md) 比较几何和行为。计时分开报告，跨平台差异先保留输入与第一个偏离位置。Windows 尚未执行这组验证。
+
+## 五、引擎实现后追加的验证
 
 从同一交接包读取输入样本版本、哈希、笔型版本和预期结果。Windows 用 `Get-FileHash -Algorithm SHA256` 核对传入文件。缺少新引擎、指定样本或运行入口时标为未执行。禁止用旧版白板、PDF 卡拖动或编译成功替代新功能通过。
 
@@ -129,7 +140,7 @@ Invoke-TauInkCheck 'pdf-pan' 'pnpm' @('--filter','desktop','exec','playwright','
 2. 在收到的 iPad 样本上擦除中段并保存，输出可移交的操作和笔迹文件给 Android 手机继续圈移，最后回 iPad 复核。测试副本用文件往返、真实增量、房间重放分别登记，不能互相代替。
 3. 在系统支持的 100%、125%、150% 等实际缩放下检查 PDF 旋转页、白板卡片遮挡、工具栏、笔迹交接和导出。记录实际可测档位，不擅改日常系统设置。若有 Windows 笔再测压感、手掌及长笔。
 
-## 五、怎样把结果交回去
+## 六、怎样把结果交回去
 
 由 Windows Agent 在 `$ReportDir` 写 `report.md`，结果字段如下。按授权将脱敏报告、最小失败样本和必要的输出包交回原工作区，附 SHA-256。不要提交大日志、真实库、设备序列号或账号信息。没有共享存储时提供本机文件路径和可复制的摘要，不声称另一台机器已收到。
 
