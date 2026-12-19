@@ -57,6 +57,7 @@ import {
   bytesHash,
   libraryObjectRoot,
   replicaObjectExists,
+  replicaObjectChallenge,
   schemaHistoryObjectName,
 } from "./objects";
 import { ReplicaPeerChannel, supportsReplicaPeers } from "./peer-transport";
@@ -72,8 +73,7 @@ import {
   scanReadableRollupNames,
   scanReplicaRollups,
 } from "./rollup-join";
-import { createHash } from "./crypto";
-import { receiveReplicaRollupPages } from "./rollup-receive";
+import { receiveReplicaRollupPages, type RollupStep } from "./rollup-receive";
 import { replicaRollupObjectRoot } from "./rollup-transfer";
 import {
   defaultReplicaSyncConfiguration,
@@ -97,11 +97,7 @@ async function confirmReplicaRollupCandidate(
   bytes: Uint8Array
 ) {
   if (!provider.proveObject) return false;
-  const nonce = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString("hex");
-  const digest = createHash("sha256")
-    .update(`tau-object-v1\n${nonce}\n${name}\n`)
-    .update(bytes)
-    .digest("hex");
+  const { nonce, digest } = replicaObjectChallenge(name, bytes);
   try {
     return (await provider.proveObject(name, nonce)) === digest;
   } catch (error) {
@@ -123,6 +119,42 @@ class RejectedReplicaInput extends Error {
 }
 export class ReplicaProviderCursorExpired extends Error {}
 export class ReplicaProviderSessionChanged extends Error {}
+
+// 提供方可能返回 HTTP 状态、插件错误码或 fetch 的底层网络错误。未知错误留给整轮处理。
+function transientRollupRead(error: unknown): boolean {
+  let network = false;
+  for (let depth = 0; depth < 3 && error && typeof error === "object"; depth++) {
+    if (error instanceof ReplicaProviderSessionChanged) return false;
+    const { name, message, code, status, statusCode, $metadata, cause } = error as {
+      name?: string;
+      message?: string;
+      code?: string;
+      status?: number;
+      statusCode?: number;
+      $metadata?: { httpStatusCode?: number };
+      cause?: unknown;
+    };
+    if (name === "AbortError" || code === "ABORT_ERR" || code === "ERR_CANCELED") return false;
+    const http =
+      status ??
+      statusCode ??
+      $metadata?.httpStatusCode ??
+      /^(?:SYNC|REPLICA)_HTTP_(\d{3})(?:$|:)/.exec(message ?? "")?.[1];
+    if (http !== undefined && ![408, 502, 503, 504].includes(Number(http))) return false;
+    network ||=
+      http !== undefined ||
+      message === "SYNC_NETWORK_UNAVAILABLE" ||
+      name === "TimeoutError" ||
+      name === "NetworkError" ||
+      (name === "TypeError" && (message === "Failed to fetch" || message === "Load failed")) ||
+      /^(?:SYNC_NETWORK_UNAVAILABLE|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/.test(
+        code ?? ""
+      );
+    error = cause;
+  }
+  return network;
+}
+
 export type ReplicaWatchState = "connected" | "reconnecting" | "disconnected" | "unsupported";
 export interface ReplicaObjectProvider {
   /** 目标重绑后，等传输任务撤销旧轮次并清空水位再放行请求。 */
@@ -376,7 +408,8 @@ export class AutomaticReplicaSync {
   #rollupUnion: Readonly<Record<string, string>> | undefined;
   #rollupNames: string | undefined;
   #rollupScan?: {
-    readonly pages: AsyncGenerator<void | "events", void>;
+    readonly pages: AsyncGenerator<RollupStep, void>;
+    intake?: boolean;
     readonly cursor?: string;
   };
   #rollupCache = new Map<string, Uint8Array>();
@@ -1725,7 +1758,11 @@ export class AutomaticReplicaSync {
     return {
       list: this.provider.list.bind(this.provider),
       get: async name => {
-        const bytes = await this.provider.get(name);
+        // 清单列明的归档原件必需存在，直接取回并校验。提供方在下载失败时仍会区分缺件与网络错误。
+        const bytes =
+          receive && kind === "rollup" && this.provider.getListed
+            ? await this.provider.getListed(name)
+            : await this.provider.get(name);
         if (receive && bytes && (kind !== "rollup" || !name.endsWith(".json"))) {
           this.revealTransfer({ stage: "downloading-changes" });
           this.transferred(kind, "download", bytes.byteLength);
@@ -2761,6 +2798,27 @@ export class AutomaticReplicaSync {
       this.#deferredLocal ||
       this.#pushQueuedAt !== undefined ||
       this.#backgroundUntil !== undefined;
+    // 大量普通事件可能依赖刚被裁剪的前序。先补本清单中的原包，避免在缺依赖时先做一次完整回放。
+    if (
+      this.#roundDownloaded >= 128 &&
+      index?.baseline &&
+      this.#rollupScan?.intake &&
+      !yieldToSync()
+    ) {
+      try {
+        await this.observe("rollup-read", () =>
+          this.receiveRollups(false, index.cursor, yieldToSync)
+        );
+      } catch (error) {
+        if (
+          this.#running &&
+          !(error instanceof ReplicaProviderSessionChanged) &&
+          !(error instanceof DOMException && error.name === "AbortError")
+        )
+          await this.applyReceived();
+        throw error;
+      }
+    }
     const stopReads =
       this.#roundDownloaded >= 128 && !yieldToSync() && this.endpoint.receivePeerBatch
         ? await peerRound?.prefetch?.()
@@ -3086,7 +3144,11 @@ export class AutomaticReplicaSync {
       this.#schemas.add(name);
     }
   }
-  private async receiveRollups(local: boolean, cursor?: string): Promise<void> {
+  private async receiveRollups(
+    local: boolean,
+    cursor?: string,
+    beforeMerge?: () => boolean
+  ): Promise<void> {
     const endpoint = this.endpoint;
     if (
       endpoint.protocolEpoch === undefined ||
@@ -3106,7 +3168,9 @@ export class AutomaticReplicaSync {
     };
     try {
       // 先收发普通事件，静默续传共用本轮检查。推送、本机提交或手动请求到达时逐页让出。
-      for (let operations = 0; operations < 16; operations++) {
+      this.#rollupScan.intake = false;
+      for (let operations = 0; operations < (beforeMerge ? 96 : 16); operations++) {
+        if (beforeMerge?.()) break;
         const step = await this.#rollupScan.pages.next();
         if (step.done) {
           this.#rollupScan = undefined;
@@ -3116,7 +3180,14 @@ export class AutomaticReplicaSync {
           this.#rollupCacheBytes = 0;
           break;
         }
-        if (step.value === "events") break;
+        if (step.value === "intake") {
+          this.#rollupScan.intake = true;
+          break;
+        }
+        if (step.value === "events" || (beforeMerge && step.value === "verify")) break;
+        if (beforeMerge) continue;
+        // 发现清单时被打断会误补传已裁剪的原包。先读完短清单，长目录和正文页仍须给新编辑让行。
+        if (!this.#receivingCoverage && cursor && operations < 4 && !this.#deferredLocal) continue;
         if (
           local ||
           this.#dirty ||
@@ -3135,7 +3206,7 @@ export class AutomaticReplicaSync {
   private async *discoverRollups(
     endpoint: ReplicaEndpoint & ReplicaRollupEndpoint,
     protocolEpoch: number
-  ): AsyncGenerator<void | "events", void> {
+  ): AsyncGenerator<RollupStep, void> {
     const target = this.provider.targetIdentity;
     const generation = this.#providerGeneration;
     const check = () => {
@@ -3170,6 +3241,47 @@ export class AutomaticReplicaSync {
     let union: Readonly<Record<string, string>> | undefined;
     let witnesses: readonly string[] = [];
     const provider = this.payloadProvider("rollup", true);
+    // 瞬时断线时仅补读同一目标的当前分片一次。缺件、坏页和取消仍由整轮处理。
+    const fetch = provider.get;
+    const repeated = new Set<string>();
+    provider.get = async name => {
+      check();
+      try {
+        return await fetch(name);
+      } catch (error) {
+        if (
+          !target ||
+          !name.includes("/rollups/parts/") ||
+          !transientRollupRead(error) ||
+          repeated.has(name) ||
+          repeated.size >= 4
+        )
+          throw error;
+        check();
+        repeated.add(name);
+        this.diagnostics.emit("transport", "start", { step: "fetch-repeat" });
+        const bytes = await fetch(name);
+        check();
+        return bytes;
+      }
+    };
+    if (this.provider.proveObjects) {
+      provider.proveObjects = async challenges => {
+        check();
+        try {
+          return (await this.provider.proveObjects?.(challenges)) ?? null;
+        } catch (error) {
+          if (
+            error instanceof ReplicaProviderSessionChanged ||
+            (error instanceof DOMException && error.name === "AbortError")
+          )
+            throw error;
+          return null;
+        } finally {
+          check();
+        }
+      };
+    }
     const confirm = this.provider.proveObject
       ? (name: string, bytes: Uint8Array) =>
           confirmReplicaRollupCandidate(this.provider, name, bytes)

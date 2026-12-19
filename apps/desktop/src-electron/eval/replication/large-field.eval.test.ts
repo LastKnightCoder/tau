@@ -8,6 +8,10 @@ import {
   replicaFieldRoots,
   type ReplicaFieldKind,
 } from "@tau/database-replication/large-field";
+import {
+  replicaFieldObjectName,
+  verifyReplicaFieldClosure,
+} from "@tau/database-replication/large-field-transport";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
@@ -102,6 +106,59 @@ it("独立规范向量能重建超大文本，缺页、乱序与超额引用均�
   ).toThrow("REPLICA_FIELD_INVALID");
   expect([...reads]).toEqual(["roots"]);
 }, 60000);
+
+it("归档分片的云端证明缺失时只回读该片，本机副本不能掩盖云端损坏或删除", async () => {
+  const local = new Map<string, Uint8Array>();
+  const root = "test/";
+  const wire = deflateReplicaFields(
+    Buffer.from(
+      canonicalJson({
+        mutations: [
+          {
+            fields: {
+              title: { kind: "values", values: [{ kind: "text", value: "x".repeat(mb + 1) }] },
+            },
+          },
+        ],
+      })
+    ),
+    (kind, hash, bytes) => local.set(replicaFieldObjectName(root, kind, hash), bytes)
+  );
+  const [hash] = replicaFieldRoots(wire);
+  const missing = [...local.keys()].find(name => name.includes("/chunks/"));
+  if (!hash || !missing) throw new Error("测试缺少大字段分片");
+  const remote = new Map(local);
+  const reads = new Set<string>();
+  const verify = () =>
+    verifyReplicaFieldClosure(
+      {
+        async get(name) {
+          reads.add(name);
+          return remote.get(name);
+        },
+        async proveObjects(batch) {
+          return batch.map(({ name, nonce }) => {
+            const bytes = remote.get(name);
+            if (!bytes || name === missing) return null;
+            return createHash("sha256")
+              .update(`tau-object-v1\n${nonce}\n${name}\n`)
+              .update(bytes)
+              .digest("hex");
+          });
+        },
+      },
+      root,
+      hash,
+      1,
+      { readFieldObject: (kind, digest) => local.get(replicaFieldObjectName(root, kind, digest)) }
+    );
+  await verify();
+  expect([...reads]).toEqual([missing]);
+  remote.set(missing, new Uint8Array([1]));
+  await expect(verify()).rejects.toThrow("REPLICA_FIELD_INVALID");
+  remote.delete(missing);
+  await expect(verify()).rejects.toThrow("REPLICA_FIELD_WAITING");
+});
 
 it.each(["node", "wasm"] as const)(
   "%s 通过普通自动同步按原事务安装超过 16 MiB 的字段，缺片期间不推进接纳水位",

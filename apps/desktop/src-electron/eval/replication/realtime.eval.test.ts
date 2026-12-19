@@ -267,6 +267,145 @@ it("正文核验失败后的空推送跨过退避期限也不重放，新收件�
   await vi.waitFor(() => expect(f.visible()).toEqual(["first", "second"]));
 });
 
+it.each(["静默", "本机修改", "远端推送"])(
+  "积压正文合并前仅在静默时补齐前序，损坏的归档不得接纳 (%s)",
+  async signal => {
+    const f = await setup();
+    f.source.write(db => db.exec("INSERT INTO folders(title) VALUES('archived')"));
+    f.source.write(db => db.exec("INSERT INTO folders(title) VALUES('second')"));
+    const sender = new AutomaticReplicaSync(
+      f.source,
+      { ...f.provider, watch: undefined },
+      1,
+      600000
+    );
+    try {
+      await sender.start();
+    } finally {
+      await sender.stop();
+    }
+    const rollup = await publishReplicaRollup(
+      f.provider,
+      await prepareReplicaRollupSource(f.source, 1)
+    );
+    const archived = new Set(f.source.frames().map(bytesHash));
+    for (let n = 0; n < 150; n++)
+      f.source.write(db => db.prepare("INSERT INTO folders(title)VALUES(?)").run(String(n)));
+    f.remote();
+    for (const hash of archived) f.objects.delete(f.sync.eventsRoot + hash + ".bin");
+    const state = rollup.manifest.parts.find(part => part.kind === "current");
+    if (!state) throw new Error("缺少归档状态分区");
+    const key = [...f.objects.keys()].find(name => name.endsWith("/" + state.hash + ".bin"));
+    if (!key) throw new Error("缺少归档对象");
+    if (signal === "静默") f.objects.set(key, new Uint8Array([0]));
+    f.provider.index = async (_scope, cursor) => ({
+      binding: "a".repeat(64),
+      baseline: !cursor,
+      cursor: "initial",
+      names: cursor
+        ? []
+        : [...f.objects.keys()].filter(
+            name => name.startsWith(f.sync.eventsRoot) || name.includes("/rollups/manifests/")
+          ),
+    });
+    let first: Set<string> | undefined;
+    let notified = false;
+    Object.assign(f.target, {
+      async receiveBatch(frames: Uint8Array[], epoch: number) {
+        const results = [];
+        for (const frame of frames) results.push(await f.target.receive(frame, epoch));
+        if (!notified) {
+          notified = true;
+          if (signal === "本机修改")
+            f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('priority')"));
+          if (signal === "远端推送") f.changed();
+        }
+        return results;
+      },
+      async reconcileRemote() {
+        first ??= new Set(f.target.knownEncodings([...archived]));
+        return f.target.reconcile();
+      },
+    });
+    if (signal === "静默") {
+      await expect(f.sync.syncNow()).rejects.toThrow("REPLICA_ROLLUP_INVALID");
+      expect(f.target.rollupReceipt()).toBeUndefined();
+      expect(first).toEqual(archived);
+    } else {
+      await f.sync.syncNow();
+      expect(first).toEqual(new Set());
+      expect(f.target.rollupReceipt()?.id).toBe(rollup.id);
+      if (signal === "本机修改") expect(f.visible()).toContain("priority");
+    }
+    expect(f.visible()).toContain("archived");
+  }
+);
+
+it.each([
+  ["瞬时断线", new Error("SYNC_NETWORK_UNAVAILABLE"), "成功"],
+  ["网关错误", new Error("SYNC_HTTP_502"), "成功"],
+  ["服务暂不可用", new Error("REPLICA_HTTP_503: 同步读取失败"), "成功"],
+  ["连接重置", new TypeError("fetch failed", { cause: { code: "ECONNRESET" } }), "成功"],
+  ["读取超时", Object.assign(new Error("timeout"), { status: 504 }), "成功"],
+  [
+    "对象存储超时",
+    Object.assign(new Error("timeout"), { $metadata: { httpStatusCode: 408 } }),
+    "成功",
+  ],
+  ["持续断线", new Error("SYNC_NETWORK_UNAVAILABLE"), "仍失败"],
+  ["回读损坏", new Error("SYNC_NETWORK_UNAVAILABLE"), "损坏"],
+  ["取消", new DOMException("Stopped", "AbortError"), "不重试"],
+  [
+    "包装过的取消",
+    new Error("SYNC_HTTP_503", { cause: new DOMException("Stopped", "AbortError") }),
+    "不重试",
+  ],
+  ["缺件", new Error("REPLICA_HTTP_404: 同步读取失败"), "不重试"],
+  ["权限错误", Object.assign(new TypeError("Failed to fetch"), { status: 403 }), "不重试"],
+  ["限流", new Error("SYNC_HTTP_429"), "不重试"],
+  ["未知错误", new TypeError("invalid response"), "不重试"],
+] as const)(
+  "归档分片遇到%s时只补读瞬时错误，核验通过才能接纳",
+  async (_reason, failure, outcome) => {
+    const f = await setup();
+    Object.assign(f.provider, { targetIdentity: "storage-A" });
+    await f.sync.syncNow();
+    f.source.write(db => db.exec("INSERT INTO folders(title)VALUES('archive')"));
+    const sender = new AutomaticReplicaSync(f.source, f.provider, 1, 600000);
+    try {
+      await sender.start();
+    } finally {
+      await sender.stop();
+    }
+    const rollup = await publishReplicaRollup(
+      f.provider,
+      await prepareReplicaRollupSource(f.source, 1)
+    );
+    const state = rollup.manifest.parts.find(part => part.kind === "current");
+    if (!state) throw new Error("测试归档缺少当前状态");
+    const get = f.provider.get.bind(f.provider);
+    let attempts = 0;
+    f.provider.get = async name => {
+      if (name.endsWith("/" + state.hash + ".bin")) {
+        if (++attempts === 1 || outcome === "仍失败") throw failure;
+        if (outcome === "损坏") return new Uint8Array([0]);
+      }
+      return get(name);
+    };
+    if (outcome === "成功") {
+      await f.sync.syncNow();
+      expect(f.target.rollupReceipt()?.id).toBe(rollup.id);
+      expect(f.visible()).toEqual(["archive"]);
+    } else {
+      await expect(f.sync.syncNow()).rejects.toThrow(
+        outcome === "损坏" ? "REPLICA_ROLLUP_INVALID" : failure.message
+      );
+      expect(f.target.rollupReceipt()).toBeUndefined();
+    }
+    expect(attempts).toBe(outcome === "不重试" ? 1 : 2);
+  }
+);
+
 it("滚动快照正文失败保留原件与未确认水位，手动重试可接纳同一份快照", async () => {
   let blocked = false;
   const f = await setup(true, () => {

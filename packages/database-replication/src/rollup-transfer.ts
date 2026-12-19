@@ -79,7 +79,8 @@ export interface VerifiedReplicaRollup {
   confirmRemote?(
     check: () => void,
     includeState: boolean,
-    confirm?: ConfirmRollupPart
+    confirm?: ConfirmRollupPart,
+    local?: Pick<ReplicaFieldObjects, "readFieldObject">
   ): AsyncGenerator<void, number>;
   fields?(item: Uint8Array, kind: ReplicaRollupSection, local?: ReplicaFieldObjects): Promise<void>;
   frameProtocolEpoch?(frame: Uint8Array): Promise<number>;
@@ -291,7 +292,7 @@ async function recoverField(source: PublicationSource, name: string) {
   return local;
 }
 
-type RollupReader = Pick<ReplicaObjectProvider, "get" | "prepareRollup">;
+type RollupReader = Pick<ReplicaObjectProvider, "get" | "prepareRollup" | "proveObjects">;
 
 // 仅在隔离恢复读到缺失时尝试补齐。已有字节一律交给原校验流程，不覆盖坏页。
 function recoveryReader(
@@ -522,7 +523,8 @@ function verified(
   async function* scan(
     kind: ReplicaRollupSection,
     options?: Parameters<VerifiedReplicaRollup["parts"]>[1],
-    confirm?: ConfirmRollupPart
+    confirm?: ConfirmRollupPart,
+    limit = TRANSFER_PAGES
   ) {
     if (onProgress && !report) {
       report = downloadProgress(manifest.parts, onProgress);
@@ -541,7 +543,7 @@ function verified(
       }
       const batch: ReplicaRollupPart[] = [];
       let size = 0;
-      while (offset < selected.length && batch.length < (options ? TRANSFER_PAGES : 1)) {
+      while (offset < selected.length && batch.length < (options ? limit : 1)) {
         const part = selected[offset];
         if (size && (size + part.bytes > TRANSFER_BYTES || windows?.has(part))) break;
         batch.push(part);
@@ -580,13 +582,14 @@ function verified(
   return {
     id,
     manifest,
-    async *confirmRemote(check, includeState, confirm) {
+    async *confirmRemote(check, includeState, confirm, local) {
       let count = 0;
       for (const kind of kinds) {
         // 原包总会逐页接收，完整接纳还会读取状态、来源和元数据。
         if (kind === "frames" || (!includeState && kind !== "anchor" && kind !== "profiles"))
           continue;
-        const remaining = scan(kind, { check }, confirm);
+        // 只读核验不解压、不提交，沿用相同的字节预算；原事件的接收窗口保持不变。
+        const remaining = scan(kind, { check }, confirm, local ? 8 : TRANSFER_PAGES);
         while (!(await remaining.next()).done) {
           check();
           yield;
@@ -595,7 +598,7 @@ function verified(
       }
       for (const hash of manifest.fieldRoots ?? []) {
         check();
-        await verifyReplicaFieldClosure(provider, libraryRoot, hash, manifest.protocolEpoch);
+        await verifyReplicaFieldClosure(provider, libraryRoot, hash, manifest.protocolEpoch, local);
         yield;
       }
       return count;

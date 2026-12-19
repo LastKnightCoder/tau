@@ -4,6 +4,14 @@ import { createHash } from "./crypto";
 import { canonicalJson } from "@tau/db-schema/replication";
 
 export const bytesHash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+export function replicaObjectChallenge(name: string, bytes: Uint8Array) {
+  const nonce = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString("hex");
+  const digest = createHash("sha256")
+    .update(`tau-object-v1\n${nonce}\n${name}\n`)
+    .update(bytes)
+    .digest("hex");
+  return { name, nonce, digest };
+}
 export function libraryObjectRoot(source: string, epoch: string): string {
   return `tau-replica-v1/${bytesHash(Buffer.from(canonicalJson([source, epoch])))}/`;
 }

@@ -9,7 +9,7 @@ import {
   replicaFieldReferences,
   type ReplicaFieldKind,
 } from "./large-field";
-import { bytesHash } from "./objects";
+import { bytesHash, replicaObjectChallenge } from "./objects";
 import type { ReplicaObjectProvider } from "./transport";
 
 type Result<T> = T | Promise<T>;
@@ -139,15 +139,42 @@ export function receiveReplicaFieldClosure(
   );
 }
 
-export function verifyReplicaFieldClosure(
-  provider: Pick<ReplicaObjectProvider, "get">,
+export async function verifyReplicaFieldClosure(
+  provider: Pick<ReplicaObjectProvider, "get" | "proveObjects">,
   libraryRoot: string,
   rootHash: string,
-  protocolEpoch = 1
+  protocolEpoch = 1,
+  local?: Pick<ReplicaFieldObjects, "readFieldObject">
 ) {
-  return transfer(rootHash, (kind, hash) =>
-    provider.get(replicaFieldObjectName(libraryRoot, kind, hash, protocolEpoch))
-  );
+  const pending = new Map<string, ReturnType<typeof replicaObjectChallenge> & { hash: string }>();
+  let size = 0;
+  const flush = async () => {
+    if (!pending.size) return;
+    const batch = [...pending.values()];
+    const proofs = await provider.proveObjects?.(batch.map(({ name, nonce }) => ({ name, nonce })));
+    for (const [index, { name, digest, hash }] of batch.entries()) {
+      if (proofs?.length === batch.length && proofs[index] === digest) continue;
+      const bytes = await provider.get(name);
+      if (!bytes) throw new ReplicaFieldWaiting();
+      if (bytesHash(bytes) !== hash) throw invalid();
+    }
+    pending.clear();
+    size = 0;
+  };
+  await transfer(rootHash, async (kind, hash) => {
+    const name = replicaFieldObjectName(libraryRoot, kind, hash, protocolEpoch);
+    if (!local || !provider.proveObjects) return provider.get(name);
+    const bytes = await local.readFieldObject(kind, hash);
+    if (!bytes || bytesHash(bytes) !== hash) return provider.get(name);
+    // 仅保留本次挑战的摘要，整字段仍按原顺序校验。未确认的项必须回读云端原件。
+    if (!pending.has(name)) {
+      if (pending.size === 16 || size + bytes.length > 8 * 1024 * 1024) await flush();
+      pending.set(name, { ...replicaObjectChallenge(name, bytes), hash });
+      size += bytes.length;
+    }
+    return bytes;
+  });
+  await flush();
 }
 
 export async function publishReplicaCheckpointRow(

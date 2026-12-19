@@ -6,6 +6,7 @@ import {
 import { decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import type { ReplicaFieldObjects } from "./large-field-transport";
 import { receiveReplicaFieldClosure } from "./large-field-transport";
+import { intakeBytes, intakeLimit } from "./receive-window";
 import { bytesHash, libraryObjectRoot } from "./objects";
 import { downloadProgress, type ReplicaProgressListener } from "./progress";
 import type { ReplicaRollupEndpoint, ReplicaRollupWitness } from "./rollup-installation";
@@ -151,6 +152,8 @@ export async function receiveReplicaRollup(
   }
 }
 
+export type RollupStep = void | "events" | "intake" | "verify";
+
 interface IncrementalReceive {
   provider: ReplicaObjectProvider;
   progress: ReplicaProgressListener;
@@ -187,7 +190,7 @@ async function* receivePages(
   takeRestored?: () => Pick<ReplicaObjectProvider, "get"> | undefined,
   confirmRemote = false,
   reconcile?: () => Promise<void>
-): AsyncGenerator<void | "events", { witness: ReplicaRollupWitness; adopted: boolean }> {
+): AsyncGenerator<RollupStep, { witness: ReplicaRollupWitness; adopted: boolean }> {
   const { manifest } = rollup;
   const witness = { id: rollup.id, manifest: canonicalJson(manifest) };
   const historical = endpoint.compatibleReadEpochs?.includes(manifest.protocolEpoch);
@@ -213,7 +216,9 @@ async function* receivePages(
   const report = downloadProgress(parts, progress =>
     incremental?.progress({ ...progress, stage: "verifying-rollup" })
   );
-  if (incremental) yield "events";
+  const sameProfile = !historical && manifest.current.profile === endpoint.profile.hash;
+  const fast = sameProfile && incremental;
+  if (incremental) yield fast && endpoint.receiveBatch ? "intake" : "events";
   report();
   // 已接纳但缺索引时只核对原包页。分叉补齐与维护核验仍须读取完整材料。
   const receipt =
@@ -236,8 +241,6 @@ async function* receivePages(
     endpoint.readFieldObject && endpoint.writeFieldObject
       ? (endpoint as ReplicaEndpoint & ReplicaFieldObjects)
       : undefined;
-  const sameProfile = !historical && manifest.current.profile === endpoint.profile.hash;
-  const fast = sameProfile && incremental;
   const local = sameProfile ? takeRestored?.() : undefined;
   const fieldProvider = fast ? fast.provider : local;
   if (fieldProvider) {
@@ -296,6 +299,24 @@ async function* receivePages(
     const page = readReplicaRollupPage(bytes, part);
     const known = new Set(await endpoint.knownEncodings(page.map(bytesHash)));
     check?.();
+    const pending: Uint8Array[] = [];
+    let size = 0,
+      epoch = manifest.protocolEpoch;
+    const flush = async () => {
+      if (!pending.length) return;
+      check?.();
+      const first = pending[0];
+      if (!first) throw new Error("REPLICA_ROLLUP_INVALID");
+      const results =
+        pending.length > 1 && endpoint.receiveBatch
+          ? await endpoint.receiveBatch(pending, epoch)
+          : [await endpoint.receive(first, epoch)];
+      check?.();
+      if (results.length !== pending.length || results.some(result => result !== "known"))
+        throw new Error("REPLICA_ROLLUP_INVALID: 原包未被接纳，原材料保留");
+      pending.length = 0;
+      size = 0;
+    };
     for (const frame of page) {
       check?.();
       await rollup.fields?.(frame, "frames", objects);
@@ -304,26 +325,36 @@ async function* receivePages(
         const input = readObject(JSON.parse(decodeUtf8(frame)));
         const body = input.kind === "publication" ? readObject(input.event) : input;
         if (body.profile !== endpoint.profile.hash) {
+          await flush();
           yield* readSchemas();
           schemasRead = true;
         }
       }
-      if (
-        (await endpoint.receive(
-          frame,
-          (await rollup.frameProtocolEpoch?.(frame)) ?? manifest.protocolEpoch
-        )) !== "known"
-      )
-        throw new Error("REPLICA_ROLLUP_INVALID: 原包未被接纳，原材料保留");
+      const nextEpoch = (await rollup.frameProtocolEpoch?.(frame)) ?? manifest.protocolEpoch;
+      if (epoch !== nextEpoch || size + frame.length > intakeBytes) await flush();
+      epoch = nextEpoch;
+      pending.push(frame);
+      size += frame.length;
+      if (!fast || !endpoint.receiveBatch || pending.length >= intakeLimit || size >= intakeBytes)
+        await flush();
     }
+    await flush();
+    check?.();
     await endpoint.indexRollupPart({ witness, part, bytes });
     completed++;
     report(part);
     if (completed < total) yield;
   }
+  if (fast && endpoint.receiveBatch) yield "verify";
   if (confirmRemote && sameProfile) {
     if (!rollup.confirmRemote) throw new Error("REPLICA_ROLLUP_INVALID: 缺少远端核验");
-    yield* rollup.confirmRemote(check ?? (() => undefined), !!fast);
+    yield* rollup.confirmRemote(
+      check ?? (() => undefined),
+      !!fast,
+      // 旧规则原件已从同一清单和当前提供方完整读取，仍需核对其他分区和全部大字段。
+      fast && schemasRead ? async (_name, part) => part.kind === "metadata" : undefined,
+      fast ? objects : undefined
+    );
   }
   check?.();
   incremental?.progress({ stage: "applying" });

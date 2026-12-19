@@ -400,6 +400,9 @@ it.each(["会话内重试", "重启后续传", "临时目录追赶", "归档中�
             };
           },
           async list(prefix, after) {
+            // iPad 升级时新通知打断了清单发现，旧库曾把刚裁剪的原包全部补传。
+            if (indexed && prefix.endsWith("/rollups/manifests/") && !reads.includes(prefix))
+              notify?.();
             reads.push(prefix);
             return provider.list(prefix, after);
           },
