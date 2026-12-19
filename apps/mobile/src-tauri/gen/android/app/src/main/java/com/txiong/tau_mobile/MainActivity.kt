@@ -75,8 +75,11 @@ private class AssetRangeWebViewClient(private val delegate: RustWebViewClient) :
 }
 
 class MainActivity : TauriActivity() {
+  private var appWebView: WebView? = null
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    appWebView = webView
     // Wry 在 onWebViewCreate 返回后才安装负责导航与 IPC 的客户端。
     webView.post {
       if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_CLIENT)) {
@@ -88,6 +91,23 @@ class MainActivity : TauriActivity() {
     webView.setOnScrollChangeListener { view, scrollX, scrollY, _, _ ->
       if (scrollX != 0 || scrollY != 0) view.scrollTo(0, 0)
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    appWebView?.postInvalidateOnAnimation()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus) return
+    val webView = appWebView ?: return
+    // 解锁时窗口恢复可能早于网页首帧就绪，等 WebView 可绘制后再补一帧。
+    webView.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+      override fun onComplete(requestId: Long) {
+        if (webView.isAttachedToWindow && webView.hasWindowFocus()) webView.postInvalidateOnAnimation()
+      }
+    })
   }
 
   fun exportRecovery(path: String, name: String): String {
@@ -129,18 +149,8 @@ class MainActivity : TauriActivity() {
     private var shareReceiver = WeakReference<MainActivity>(null)
   }
 
-  private fun resolveWebView(): WebView? {
-    return try {
-      val field = WryActivity::class.java.getDeclaredField("mWebView")
-      field.isAccessible = true
-      field.get(this) as? WebView
-    } catch (_: Throwable) {
-      null
-    }
-  }
-
   private fun publishKeyboardHeight(height: Int) {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       val location = IntArray(2)
       webView.getLocationInWindow(location)
@@ -180,7 +190,7 @@ class MainActivity : TauriActivity() {
         } catch (_) {}
       })();
     """.trimIndent()
-    val webView = resolveWebView()
+    val webView = appWebView
     webView?.post {
       webView.evaluateJavascript(js, null)
     }
@@ -242,7 +252,7 @@ class MainActivity : TauriActivity() {
 
   // 冷启动时 WebView 尚未加载，事件会丢失，由前端启动时主动 take 兜底
   private fun notifyIncomingFile() {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       webView.evaluateJavascript("window.dispatchEvent(new Event('tau:incoming-file'))", null)
     }
@@ -380,7 +390,7 @@ class MainActivity : TauriActivity() {
         batchDir?.deleteRecursively()
         android.util.Log.w("TauShare", "分享接收失败: ${failure.javaClass.simpleName}")
         runOnUiThread {
-          shareReceiver.get()?.resolveWebView()?.evaluateJavascript(
+          shareReceiver.get()?.appWebView?.evaluateJavascript(
             "window.dispatchEvent(new Event('tau:incoming-share-error'))", null
           )
         }
@@ -389,7 +399,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun notifyIncomingShare() {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       webView.evaluateJavascript("window.dispatchEvent(new Event('tau:incoming-share'))", null)
     }
@@ -422,7 +432,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun notifyQuickAction() {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       webView.evaluateJavascript("window.dispatchEvent(new Event('tau:quick-action'))", null)
     }
