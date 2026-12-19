@@ -260,6 +260,53 @@ it("附件失败沿用最长服务端冷却，旧版 WebDAV 的 503 也能进入
   expect(retry()).toMatchObject({ errorCode: "REPLICA_HTTP_503", retryMs: 60_000 });
 });
 
+it.each(["拒收输入", "发布失败"])("同轮出现%s时仍先遵守附件服务的等待期限", async cause => {
+  const f = await fixture(config({ pollIntervalMs: 60_000 }), undefined, async () => ({
+    examined: 1,
+    pending: 1,
+    failed: [{ id: "blob", error: "REPLICA_HTTP_429: Invalid response: Retry-After=420" }],
+  }));
+  if (cause === "拒收输入") await f.store.receive(Buffer.from('{"protocol":99}'));
+  else
+    vi.spyOn(f.store, "flushPublicationsRemote").mockResolvedValue({
+      pending: true,
+      sealed: [],
+      waiting: [],
+      failed: [{ event: "local", error: "offline" }],
+      hasMore: false,
+    });
+  await expect(f.sync.start()).rejects.toThrow("REPLICA_HTTP_429");
+  const before = f.lists.length;
+  await vi.advanceTimersByTimeAsync(419_999);
+  await f.sync.foreground();
+  expect(f.lists).toHaveLength(before);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.lists.length).toBeGreaterThan(before);
+});
+
+it("手动尝试失败和会话重建不会缩短服务端要求的自动等待时间", async () => {
+  const f = await fixture(config());
+  f.fail("REPLICA_HTTP_503: Retry-After=420");
+  await expect(f.sync.start()).rejects.toThrow("REPLICA_HTTP_503");
+  const deadline = Date.now() + 420_000;
+  await vi.advanceTimersByTimeAsync(1000);
+  const state = f.sync.retryState();
+  await f.sync.stop();
+  const g = await fixture(config());
+  g.sync.restoreRetryState(state);
+  await g.sync.start();
+  g.fail("REPLICA_HTTP_503");
+  await expect(g.sync.syncNow()).rejects.toThrow("REPLICA_HTTP_503");
+  expect(g.lists.length).toBeGreaterThan(0);
+  expect(g.sync.status.retryAt).toBe(deadline);
+  g.fail();
+  const before = g.lists.length;
+  await vi.advanceTimersByTimeAsync(deadline - Date.now() - 1);
+  expect(g.lists).toHaveLength(before);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(g.sync.status.retryAt).toBeUndefined();
+});
+
 it("动态改频率与开关保留队列和维护租约，不在配置写入时触发网络", async () => {
   const f = await fixture(config({ syncOnForeground: false }));
   await f.sync.start();

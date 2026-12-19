@@ -62,6 +62,7 @@ import { ReplicaRollupMaintenance } from "@tau/database-replication/rollup-maint
 import {
   defaultReplicaSyncConfiguration,
   readReplicaSyncConfiguration,
+  replicaResourceBackoff,
   type ReplicaSyncConfiguration,
   type ReplicaSyncConfigurationPort,
 } from "@tau/database-replication/schedule";
@@ -990,6 +991,7 @@ export class DesktopReplicaHost {
                   const progress = await resources.sync(check, undefined, context);
                   work.pending = progress.pending;
                   work.failed = progress.failed.length;
+                  if (replicaResourceBackoff(progress.failed)) return progress;
                   if (captureSessions && !context.continuation && !context.shouldYield?.()) {
                     const {
                       captureMediaSessionLogs,

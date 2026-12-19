@@ -13,6 +13,7 @@ import {
 import {
   defaultReplicaSyncConfiguration,
   readReplicaSyncConfiguration,
+  replicaResourceBackoff,
   replicaSyncRetryMilliseconds,
   type ReplicaSyncConfiguration,
   type ReplicaSyncConfigurationPort,
@@ -792,6 +793,7 @@ export class MobileReplicaHost {
                   failed: progress.failed.length,
                   durationMs,
                 });
+              if (replicaResourceBackoff(progress.failed)) return progress;
               if (sessions && !context.continuation && !skipHistory() && !context.shouldYield?.()) {
                 yieldSessions = context.shouldYield;
                 try {

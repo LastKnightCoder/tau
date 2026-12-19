@@ -51,7 +51,7 @@ export function replicaHttpFailure(error: unknown) {
   const message = error instanceof Error ? error.message : error;
   if (typeof message !== "string") return;
   const match =
-    /(?:^|: )(?:REPLICA_HTTP_|SYNC_HTTP_|Invalid response: )([45]\d{2})(?=[: ]|$)(?:: Retry-After=(\d+)$)?/.exec(
+    /(?:^|: )(?:REPLICA_HTTP_|SYNC_HTTP_|Invalid response: )([45]\d{2})(?=[: ]|$)(?:: Invalid response)?(?:: Retry-After=(\d+)$)?/.exec(
       message
     );
   if (!match) return;
@@ -61,6 +61,20 @@ export function replicaHttpFailure(error: unknown) {
   const retryAfterMs =
     backoff && Number.isSafeInteger(seconds) && seconds > 0 ? Math.min(seconds, 86_400) * 1000 : 0;
   return { status, backoff, retryAfterMs };
+}
+
+// 并发附件共用同一个服务，整批按最长等待时间让出。
+export function replicaResourceBackoff(failed: readonly { readonly error: string }[]) {
+  let longest = -1;
+  let reason: string | undefined;
+  for (const { error } of failed) {
+    const http = replicaHttpFailure(error);
+    if (http?.backoff && http.retryAfterMs > longest) {
+      longest = http.retryAfterMs;
+      reason = error;
+    }
+  }
+  return reason;
 }
 
 export function replicaSyncRetryMilliseconds(

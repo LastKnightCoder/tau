@@ -80,6 +80,7 @@ import {
   defaultReplicaSyncConfiguration,
   readReplicaSyncConfiguration,
   replicaHttpFailure,
+  replicaResourceBackoff,
   replicaSyncRetryMilliseconds,
   type ReplicaSyncConfiguration,
 } from "./schedule";
@@ -459,6 +460,7 @@ export class AutomaticReplicaSync {
   #pollOverride: number | undefined;
   #failures = 0;
   #retryAt: number | undefined;
+  #serverRetryAt: number | undefined;
   #failureError: string | undefined;
   #blockedInput?: RejectedReplicaInput;
   #replayError?: Error;
@@ -576,12 +578,14 @@ export class AutomaticReplicaSync {
     readonly failures: number;
     readonly retryAt?: number;
     readonly httpStatus?: number;
+    readonly serverRetryAt?: number;
     readonly replayError?: string;
     readonly waitingForRule?: boolean;
   } {
     return {
       failures: this.#failures,
-      retryAt: this.#retryAt,
+      retryAt: this.#retryAt ?? this.#serverRetryAt,
+      serverRetryAt: this.#serverRetryAt,
       httpStatus: replicaHttpFailure(this.#failureError)?.status,
       replayError: this.#replayError?.message,
       waitingForRule: this.#blockedInput?.code === "REPLICA_INPUT_INCOMPATIBLE" || undefined,
@@ -593,6 +597,10 @@ export class AutomaticReplicaSync {
       !Number.isSafeInteger(value.failures) ||
       value.failures < 0 ||
       (value.retryAt !== undefined && !Number.isSafeInteger(value.retryAt)) ||
+      (value.serverRetryAt !== undefined &&
+        (!Number.isSafeInteger(value.serverRetryAt) ||
+          value.retryAt === undefined ||
+          value.serverRetryAt > value.retryAt)) ||
       (value.httpStatus !== undefined &&
         (!Number.isInteger(value.httpStatus) ||
           value.httpStatus < 400 ||
@@ -602,6 +610,7 @@ export class AutomaticReplicaSync {
       throw new Error("REPLICA_SCHEDULE_INVALID");
     this.#failures = value.failures;
     this.#retryAt = value.retryAt;
+    this.#serverRetryAt = value.serverRetryAt;
     this.#failureError = value.httpStatus ? `REPLICA_HTTP_${value.httpStatus}` : undefined;
     if (value.waitingForRule === true) this.#blockedInput = new RejectedReplicaInput(false);
     this.#replayError = value.replayError === undefined ? undefined : new Error(value.replayError);
@@ -1291,6 +1300,7 @@ export class AutomaticReplicaSync {
         return;
       }
       // 新输入能补齐缺片或规则，不能越过网络故障的退避。
+      if (this.#serverRetryAt !== undefined && now < this.#serverRetryAt) return;
       if (!this.#replayError && !this.#blockedInput) return;
       if (trigger === "push" || trigger === "connected") {
         this.#pushQueuedAt ??= now;
@@ -1461,7 +1471,12 @@ export class AutomaticReplicaSync {
                       this.#status.error
                     );
               this.#failures++;
-              this.#retryAt = Date.now() + delay;
+              // 立即同步允许提前尝试一次，但失败时不能缩短服务端指定的自动重试期限。
+              const now = Date.now();
+              const retryAfter = replicaHttpFailure(this.#status.error)?.retryAfterMs;
+              if (retryAfter)
+                this.#serverRetryAt = Math.max(this.#serverRetryAt ?? 0, now + retryAfter);
+              this.#retryAt = Math.max(now + delay, this.#serverRetryAt ?? 0);
               this.#nextInputCheck = 0;
             }
             if (trigger !== "flush")
@@ -1485,6 +1500,7 @@ export class AutomaticReplicaSync {
         } while (this.#running && this.#dirty);
         this.#failures = 0;
         this.#retryAt = undefined;
+        this.#serverRetryAt = undefined;
         this.#failureError = undefined;
         this.#blockedInput = undefined;
         if (!this.#deferredLocal) this.#lastCheckedAt = Date.now();
@@ -2998,20 +3014,8 @@ export class AutomaticReplicaSync {
       throw new RejectedReplicaInput(this.#backlog.invalid);
     if (preparation?.failed.length)
       throw new Error(`部分数据等待准备，原修改已保留: ${preparation.failed[0]?.error}`);
-    if (runResources && this.#resources?.failed.length) {
-      const { failed } = this.#resources;
-      // 同批可能有多个失败，优先遵守最长的远端等待时间。
-      const throttled = failed.reduce<{ error: string; delay: number } | undefined>(
-        (best, item) => {
-          const http = replicaHttpFailure(item.error);
-          return http?.backoff && (!best || http.retryAfterMs > best.delay)
-            ? { error: item.error, delay: http.retryAfterMs }
-            : best;
-        },
-        undefined
-      );
-      throw new Error(`部分附件等待重试: ${throttled?.error ?? failed[0]?.error}`);
-    }
+    if (runResources && this.#resources?.failed.length)
+      throw new Error(`部分附件等待重试: ${this.#resources.failed[0]?.error}`);
     if (transfer && index && this.#running) {
       const publication = this.#resourcePublication;
       const receipt =
@@ -3147,6 +3151,9 @@ export class AutomaticReplicaSync {
         pending,
         failed: failed.length,
       });
+      // 在拒收输入、发布失败或补轮决定之前交还调度，避免覆盖服务端的等待时间。
+      const backoff = replicaResourceBackoff(failed);
+      if (backoff) throw new Error(`部分附件等待重试: ${backoff}`);
       // 分页是附件的让出点。仅在有新改动、失败或本页无法推进时交还调度。
       if (this.#dirty || !examined || !pending || pending >= previousPending || failed.length)
         return;
