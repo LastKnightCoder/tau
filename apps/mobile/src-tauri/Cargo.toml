@@ -77,3 +77,8 @@ rustix = { version = "1", features = ["fs"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
+objc2-ui-kit = { version = "0.3", default-features = false, features = [
+  "UIOrientation", "UIResponder", "UIScene", "UIView", "UIViewController", "UIWindow",
+  "UIWindowScene", "UIWindowSceneGeometry", "UIWindowSceneGeometryPreferences",
+  "UIWindowSceneGeometryPreferencesIOS", "block2",
+] }

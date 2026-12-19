@@ -31,6 +31,8 @@
   "retry": "Retry",
   "pause": "Pause",
   "play": "Play",
+  "fullscreen": "Fullscreen",
+  "fullscreen.exit": "Exit fullscreen",
   "back15": "Back 15 seconds",
   "forward15": "Forward 15 seconds",
   "captions.toggle": "Toggle captions",

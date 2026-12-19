@@ -23,6 +23,7 @@ dependencies = [
  "jieba-rs",
  "jni",
  "objc2",
+ "objc2-ui-kit",
  "ogg",
  "opusic-sys",
  "percent-encoding",

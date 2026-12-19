@@ -19,7 +19,9 @@ import {
   ChevronLeft,
   FastForward,
   Loader2,
+  Maximize,
   Mic,
+  Minimize,
   Pause,
   Play,
   Plus,
@@ -65,6 +67,7 @@ import {
   formatMediaDuration,
 } from "./model";
 import { useMediaCover, useMediaNoteDetailQuery, useMediaNoteMutations } from "./queries";
+import { useVideoFullscreen } from "./useVideoFullscreen";
 import { formatTimestampSec, registerActiveMediaPlayer } from "./editor/videoRefExtensions";
 import { MediaNoteEditor, type MediaNoteEditorHandle } from "./components/MediaNoteEditor";
 import { MediaTranscriptView } from "./components/MediaTranscriptView";
@@ -161,7 +164,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
   const [videoFrameReady, setVideoFrameReady] = useState(false);
-  const [videoRatio, setVideoRatio] = useState(16 / 9);
+  const [videoRatio, setVideoRatio] = useState<number>();
   const editorHandleRef = useRef<MediaNoteEditorHandle | null>(null);
   const [prep, setPrep] = useState<PlaybackPrepState>({ status: "idle" });
   const [playing, setPlaying] = useState(false);
@@ -181,6 +184,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   // 画面横滑和进度条共用预览，松手后才提交播放位置。
   const scrubPointerRef = useRef<number | null>(null);
   const [scrub, setScrub] = useState<{ time: number; swipeStart?: number } | null>(null);
+  const videoScreen = useVideoFullscreen(
+    kind === "video" && !!detail?.entry && pageContext?.phase !== "paused",
+    videoRatio,
+    playing,
+    scrub !== null
+  );
+  const { fullscreen, controlsHidden, rotation } = videoScreen;
 
   // 单段录音状态
   const [recordingId, setRecordingId] = useState<string | null>(null);
@@ -924,6 +934,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const attachVideo = useCallback((node: HTMLVideoElement | null) => {
     mediaRef.current = node;
     setVideoEl(node);
+    setVideoRatio(undefined);
     setVideoFrameReady(false);
     if (!node || typeof node.requestVideoFrameCallback !== "function") return;
 
@@ -992,27 +1003,32 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   // 通用指针拖拽进度条绑定（兼容点击和移动端触摸拖拽）
   const createScrubHandlers = () => {
-    const calcSec = (el: HTMLElement, clientX: number) => {
+    const calcSec = ({ currentTarget, clientX, clientY }: React.PointerEvent<HTMLDivElement>) => {
       if (durationSec <= 0) return 0;
-      const rect = el.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      return ratio * durationSec;
+      const rect = currentTarget.getBoundingClientRect();
+      const ratio =
+        rotation === 90
+          ? (clientY - rect.top) / rect.height
+          : rotation === -90
+            ? (rect.bottom - clientY) / rect.height
+            : (clientX - rect.left) / rect.width;
+      return Math.max(0, Math.min(1, ratio)) * durationSec;
     };
     return {
       onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
         if (durationSec <= 0 || videoGestureRef.current || scrubPointerRef.current !== null) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         scrubPointerRef.current = e.pointerId;
-        setScrub({ time: calcSec(e.currentTarget, e.clientX) });
+        setScrub({ time: calcSec(e) });
       },
       onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
         if (scrubPointerRef.current !== e.pointerId || durationSec <= 0) return;
-        setScrub({ time: calcSec(e.currentTarget, e.clientX) });
+        setScrub({ time: calcSec(e) });
       },
       onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
         if (scrubPointerRef.current !== e.pointerId) return;
         scrubPointerRef.current = null;
-        const nextSec = calcSec(e.currentTarget, e.clientX);
+        const nextSec = calcSec(e);
         setScrub(null);
         seekTo(nextSec, false);
         flushProgress(true);
@@ -1105,8 +1121,10 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const handleVideoPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const gesture = videoGestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
-    const dx = event.clientX - gesture.startX;
-    const dy = event.clientY - gesture.startY;
+    const offsetX = event.clientX - gesture.startX;
+    const offsetY = event.clientY - gesture.startY;
+    const dx = rotation ? Math.sign(rotation) * offsetY : offsetX;
+    const dy = rotation ? -Math.sign(rotation) * offsetX : offsetY;
 
     if (gesture.mode === "pending") {
       if (Math.hypot(dx, dy) < VIDEO_DRAG_THRESHOLD_PX) return;
@@ -1123,7 +1141,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     }
 
     if (gesture.mode === "seek") {
-      const width = event.currentTarget.getBoundingClientRect().width;
+      const rect = event.currentTarget.getBoundingClientRect();
+      const width = rotation ? rect.height : rect.width;
       if (width <= 0 || durationSec <= 0) return;
       const offset = (dx / width) * Math.min(durationSec, VIDEO_SWIPE_MAX_SECONDS);
       gesture.targetTime = Math.max(0, Math.min(durationSec, gesture.startTime + offset));
@@ -1131,7 +1150,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       setScrub({ time: gesture.targetTime, swipeStart: gesture.startTime });
     } else if (gesture.mode === "volume") {
       const rect = event.currentTarget.getBoundingClientRect();
-      const dragRange = Math.max(140, rect.height * 0.75);
+      const dragRange = Math.max(140, (rotation ? rect.width : rect.height) * 0.75);
       const next = gesture.startVolume + -dy / dragRange;
       applyVideoVolume(next);
     }
@@ -1167,12 +1186,17 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       return;
     }
 
-    if (!cancelled) togglePlay();
+    if (!cancelled) handleVideoTap();
+  };
+
+  const handleVideoTap = () => {
+    if (fullscreen && playing) videoScreen.toggleControls();
+    else togglePlay();
   };
 
   const handleVideoClick = () => {
     if (performance.now() < suppressVideoClickUntilRef.current) return;
-    togglePlay();
+    handleVideoTap();
   };
 
   const finishRef = useRef<() => Promise<void>>(async () => {});
@@ -1485,7 +1509,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   }, [ccEnabled, segments, displayTimeSec]);
 
   const editingSingleColumn =
-    !isWideTwoCol && activeSubTab === "notes" && !recordingId && keyboard.isKeyboardVisible;
+    !fullscreen &&
+    !isWideTwoCol &&
+    activeSubTab === "notes" &&
+    !recordingId &&
+    keyboard.isKeyboardVisible;
   const collapseToMiniPlayer = kind === "audio" && editingSingleColumn;
 
   const progressRatio = durationSec > 0 ? Math.min(1, displayTimeSec / durationSec) : 0;
@@ -1497,20 +1525,46 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   // 接缝进度条 + 单行轻播控，键盘弹起时进一步压缩为紧致条以留出正文写作空间。
   const renderVideoPlayer = () => (
-    <div
-      className={`bg-surface border-line-2 flex shrink-0 flex-col border-b ${
-        isWideTwoCol
-          ? "max-h-[65%]"
-          : editingSingleColumn
-            ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
-            : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
-      }`}
+    <dialog
+      ref={videoScreen.dialogRef}
+      open
+      role={fullscreen ? "dialog" : "group"}
+      aria-label={entry?.title}
+      aria-modal={fullscreen || undefined}
+      onCancel={event => {
+        event.preventDefault();
+        videoScreen.exit();
+      }}
+      data-theme={fullscreen ? "paper" : undefined}
+      data-mode={fullscreen ? "dark" : undefined}
+      style={
+        rotation
+          ? {
+              width: "100dvh",
+              height: "100dvw",
+              top: "50%",
+              left: "50%",
+              transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+            }
+          : undefined
+      }
+      className={
+        fullscreen
+          ? "fixed inset-0 m-0 flex h-full max-h-none w-full max-w-none flex-col overflow-hidden border-0 bg-black p-0 text-white backdrop:bg-black"
+          : `bg-surface border-line-2 relative m-0 flex h-auto w-full shrink-0 flex-col border-0 border-b p-0 text-inherit ${
+              isWideTwoCol
+                ? "max-h-[65%]"
+                : editingSingleColumn
+                  ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
+                  : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
+            }`
+      }
     >
       <div
-        className={`relative min-h-0 w-full overflow-hidden bg-black ${
+        className={`relative min-h-0 w-full overflow-hidden bg-black ${fullscreen ? "flex-1" : ""} ${
           prep.status === "ready" ? "touch-none select-none [-webkit-touch-callout:none]" : ""
         }`}
-        style={{ aspectRatio: prep.status === "ready" ? videoRatio : 16 / 9 }}
+        style={fullscreen ? undefined : { aspectRatio: videoRatio ?? 16 / 9 }}
         data-no-edge-back={prep.status === "ready" || undefined}
         data-no-tab-swipe
         onPointerDown={handleVideoPointerDown}
@@ -1532,6 +1586,10 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             playsInline
             preload="metadata"
             onLoadedMetadata={onMetadata}
+            onResize={event => {
+              const { videoWidth, videoHeight } = event.currentTarget;
+              if (videoWidth && videoHeight) setVideoRatio(videoWidth / videoHeight);
+            }}
             onLoadedData={onVideoData}
             onSeeked={onVideoData}
             onPlaying={onVideoData}
@@ -1633,146 +1691,187 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
         {/* CC 字幕浮层 */}
         {activeCaptionText && showVideoFrame && (
-          <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
-            <span className="rounded-lg bg-black/70 px-3 py-1 text-center text-[13px] leading-snug font-medium text-white">
+          <div
+            className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center"
+            style={
+              fullscreen
+                ? {
+                    bottom: `calc(var(--mobile-safe-bottom) + ${controlsHidden ? "1rem" : "4.75rem"})`,
+                  }
+                : undefined
+            }
+          >
+            <span
+              className={`rounded-lg bg-black/70 px-3 py-1 text-center leading-snug font-medium text-white ${fullscreen ? "text-tau-body-lg max-w-[90%]" : "text-[13px]"}`}
+            >
               {activeCaptionText}
             </span>
           </div>
         )}
       </div>
 
-      {/* 接缝进度条：横贯画面与底栏接缝，不额外占行 */}
       <div
-        data-no-edge-back
-        data-no-tab-swipe
-        className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
-        {...scrubHandlers}
+        className={
+          fullscreen
+            ? `absolute inset-x-0 bottom-0 flex flex-col bg-linear-to-t from-black/95 via-black/65 to-transparent pt-10 transition-opacity ${controlsHidden ? "pointer-events-none opacity-0" : ""}`
+            : "contents"
+        }
+        style={
+          fullscreen
+            ? {
+                paddingBottom: "var(--mobile-safe-bottom)",
+                paddingInline: "max(1rem, var(--mobile-safe-left), var(--mobile-safe-right))",
+              }
+            : undefined
+        }
+        inert={controlsHidden}
+        onClickCapture={fullscreen ? videoScreen.showControls : undefined}
       >
+        {/* 接缝进度条：横贯画面与底栏接缝，不额外占行 */}
         <div
-          className={`bg-track/85 relative w-full transition-[height] duration-150 ${
-            isScrubbing ? "h-[5px]" : "h-[3px]"
-          }`}
+          data-no-edge-back
+          data-no-tab-swipe
+          className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
+          {...scrubHandlers}
         >
           <div
-            className="bg-accent pointer-events-none absolute inset-y-0 left-0"
-            style={{ width: `${progressRatio * 100}%` }}
-          />
-          {durationSec > 0 &&
-            chapters.map((chap, idx) => {
-              const sec = chap.start / 1000;
-              if (sec <= 0) return null;
-              const pct = Math.max(0, Math.min(100, (sec / durationSec) * 100));
-              return (
-                <span
-                  key={`${chap.start}-${idx}`}
-                  className="bg-surface pointer-events-none absolute inset-y-0 z-10 w-[2px]"
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
-          {durationSec > 0 &&
-            noteMarkerSecs.map(sec => {
-              const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
-              return (
-                <span
-                  key={`vm-${sec}`}
-                  title={mediaT("note.at", { value: formatTimestampSec(sec) })}
-                  className="bg-info border-surface pointer-events-none absolute top-1/2 z-20 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border"
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
-        </div>
-        <span
-          className={`bg-accent border-surface pointer-events-none absolute top-1/2 z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform duration-150 ${
-            isScrubbing ? "scale-125" : "scale-90"
-          }`}
-          style={{ left: `${progressRatio * 100}%` }}
-        />
-        {isScrubbing && scrub.swipeStart === undefined && (
-          <span
-            className="bg-ink-1 text-ink-inverse pointer-events-none absolute -top-6 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
-            style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
-          >
-            {formatTimestampSec(displayTimeSec)}
-          </span>
-        )}
-      </div>
-
-      {/* 轻量暖纸播放控制条 */}
-      <div
-        className={`bg-hover/50 @container flex shrink-0 items-center justify-between gap-1.5 px-3 ${
-          editingSingleColumn ? "h-[38px]" : "h-[44px] pt-0.5"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-0.5">
-          <button
-            type="button"
-            disabled={prep.status !== "ready"}
-            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
-            onClick={togglePlay}
-            className="bg-hover text-ink-1 active:bg-press mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
-            aria-label={playing ? mediaT("pause") : mediaT("play")}
-          >
-            {playing ? (
-              <Pause size={15} fill="currentColor" strokeWidth={0} />
-            ) : (
-              <Play size={15} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
-            )}
-          </button>
-          <button
-            type="button"
-            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
-            onClick={() => seekBy(-15)}
-            className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
-            aria-label={mediaT("back15")}
-          >
-            <RotateCcw size={15} />
-          </button>
-          {!editingSingleColumn && (
-            <button
-              type="button"
-              onClick={() => seekBy(15)}
-              className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
-              aria-label={mediaT("forward15")}
-            >
-              <RotateCw size={15} />
-            </button>
-          )}
-          <span className="text-ink-2 ml-1 truncate font-mono text-[11.5px] font-medium tabular-nums">
-            {formatTimestampSec(displayTimeSec)}
-            <span className="text-ink-3"> / {formatTimestampSec(durationSec)}</span>
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {!editingSingleColumn && segments.length > 0 && (
-            <button
-              type="button"
-              aria-pressed={ccEnabled}
-              onClick={() => setCcEnabled(prev => !prev)}
-              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
-                ccEnabled ? "bg-hover text-ink-1" : "text-ink-3 hover:bg-hover active:bg-press"
-              }`}
-              aria-label={mediaT("captions.toggle")}
-            >
-              <Captions size={14} />
-              {ccEnabled && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
-            </button>
-          )}
-          <button
-            type="button"
-            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
-            onClick={cycleSpeed}
-            className={`active:bg-press h-7 min-w-8 rounded-lg px-1.5 font-mono text-[11.5px] font-semibold tabular-nums transition-colors ${
-              speed !== 1 ? "bg-hover text-ink-1" : "text-ink-2 hover:bg-hover"
+            className={`bg-track/85 relative w-full transition-[height] duration-150 ${
+              isScrubbing ? "h-[5px]" : "h-[3px]"
             }`}
           >
-            {speed}x
-          </button>
+            <div
+              className="bg-accent pointer-events-none absolute inset-y-0 left-0"
+              style={{ width: `${progressRatio * 100}%` }}
+            />
+            {durationSec > 0 &&
+              chapters.map((chap, idx) => {
+                const sec = chap.start / 1000;
+                if (sec <= 0) return null;
+                const pct = Math.max(0, Math.min(100, (sec / durationSec) * 100));
+                return (
+                  <span
+                    key={`${chap.start}-${idx}`}
+                    className="bg-surface pointer-events-none absolute inset-y-0 z-10 w-[2px]"
+                    style={{ left: `${pct}%` }}
+                  />
+                );
+              })}
+            {durationSec > 0 &&
+              noteMarkerSecs.map(sec => {
+                const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
+                return (
+                  <span
+                    key={`vm-${sec}`}
+                    title={mediaT("note.at", { value: formatTimestampSec(sec) })}
+                    className="bg-info border-surface pointer-events-none absolute top-1/2 z-20 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border"
+                    style={{ left: `${pct}%` }}
+                  />
+                );
+              })}
+          </div>
+          <span
+            className={`bg-accent border-surface pointer-events-none absolute top-1/2 z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform duration-150 ${
+              isScrubbing ? "scale-125" : "scale-90"
+            }`}
+            style={{ left: `${progressRatio * 100}%` }}
+          />
+          {isScrubbing && scrub.swipeStart === undefined && (
+            <span
+              className="bg-ink-1 text-ink-inverse pointer-events-none absolute -top-6 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
+              style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
+            >
+              {formatTimestampSec(displayTimeSec)}
+            </span>
+          )}
+        </div>
+
+        {/* 轻量暖纸播放控制条 */}
+        <div
+          className={`@container flex shrink-0 items-center justify-between gap-1 ${
+            fullscreen
+              ? "h-14 text-white [&_button]:min-h-10 [&_button]:min-w-10 [&_svg]:size-5"
+              : `bg-hover/50 px-2 ${editingSingleColumn ? "h-[38px]" : "h-[44px] pt-0.5"}`
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-0.5">
+            <button
+              type="button"
+              disabled={prep.status !== "ready"}
+              onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+              onClick={togglePlay}
+              className="bg-hover text-ink-1 active:bg-press mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
+              aria-label={playing ? mediaT("pause") : mediaT("play")}
+            >
+              {playing ? (
+                <Pause size={15} fill="currentColor" strokeWidth={0} />
+              ) : (
+                <Play size={15} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+              onClick={() => seekBy(-15)}
+              className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
+              aria-label={mediaT("back15")}
+            >
+              <RotateCcw size={15} />
+            </button>
+            {!editingSingleColumn && (
+              <button
+                type="button"
+                onClick={() => seekBy(15)}
+                className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
+                aria-label={mediaT("forward15")}
+              >
+                <RotateCw size={15} />
+              </button>
+            )}
+            <span className="text-ink-2 ml-1 truncate font-mono text-[11.5px] font-medium tabular-nums">
+              {formatTimestampSec(displayTimeSec)}
+              <span className="text-ink-3"> / {formatTimestampSec(durationSec)}</span>
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {!editingSingleColumn && segments.length > 0 && (
+              <button
+                type="button"
+                aria-pressed={ccEnabled}
+                onClick={() => setCcEnabled(prev => !prev)}
+                className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
+                  ccEnabled ? "bg-hover text-ink-1" : "text-ink-3 hover:bg-hover active:bg-press"
+                }`}
+                aria-label={mediaT("captions.toggle")}
+              >
+                <Captions size={14} />
+                {ccEnabled && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+              onClick={cycleSpeed}
+              className={`active:bg-press h-7 min-w-8 rounded-lg px-1.5 font-mono text-[11.5px] font-semibold tabular-nums transition-colors ${
+                speed !== 1 ? "bg-hover text-ink-1" : "text-ink-2 hover:bg-hover"
+              }`}
+            >
+              {speed}x
+            </button>
+            <button
+              type="button"
+              aria-label={mediaT(fullscreen ? "fullscreen.exit" : "fullscreen")}
+              aria-expanded={fullscreen}
+              disabled={!fullscreen && prep.status !== "ready"}
+              onClick={videoScreen.toggle}
+              className="text-ink-1 active:bg-press grid size-8 shrink-0 place-items-center rounded-lg disabled:opacity-45"
+            >
+              {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 
   const renderAudioPlayer = () => {

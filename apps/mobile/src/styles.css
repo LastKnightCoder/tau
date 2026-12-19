@@ -63,6 +63,7 @@
   --mobile-safe-top: max(env(safe-area-inset-top, 0px), var(--native-safe-top, 0px));
   --mobile-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--native-safe-bottom, 0px));
   --mobile-safe-left: env(safe-area-inset-left, 0px);
+  --mobile-safe-right: env(safe-area-inset-right, 0px);
   --kb-height: 0px;
   --kb-viewport-top: 0px;
   --kb-viewport-height: 100dvh;

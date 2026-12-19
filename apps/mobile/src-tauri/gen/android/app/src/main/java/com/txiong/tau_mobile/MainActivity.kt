@@ -2,10 +2,12 @@ package com.txiong.tau_mobile
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -14,7 +16,9 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import java.io.File
@@ -76,6 +80,34 @@ private class AssetRangeWebViewClient(private val delegate: RustWebViewClient) :
 
 class MainActivity : TauriActivity() {
   private var appWebView: WebView? = null
+  private data class VideoWindowState(val policy: Int, val barsBehavior: Int)
+  private var beforeVideoFullscreen: VideoWindowState? = null
+
+  fun setVideoFullscreen(enabled: Boolean, landscape: Boolean) {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (enabled) {
+      if (beforeVideoFullscreen == null) {
+        beforeVideoFullscreen = VideoWindowState(requestedOrientation, controller.systemBarsBehavior)
+      }
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+      // 强制竖屏会让部分系统重置用户锁定的横屏方向，锁定时仅在播放器内转向。
+      val rotationLocked = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 0
+      if (!rotationLocked && !isInMultiWindowMode) {
+        requestedOrientation = if (landscape) {
+          ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+          ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+      }
+    } else {
+      val previous = beforeVideoFullscreen ?: return
+      beforeVideoFullscreen = null
+      controller.systemBarsBehavior = previous.barsBehavior
+      controller.show(WindowInsetsCompat.Type.systemBars())
+      requestedOrientation = previous.policy
+    }
+  }
 
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
@@ -101,6 +133,9 @@ class MainActivity : TauriActivity() {
   override fun onWindowFocusChanged(hasFocus: Boolean) {
     super.onWindowFocusChanged(hasFocus)
     if (!hasFocus) return
+    if (beforeVideoFullscreen != null) {
+      WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+    }
     val webView = appWebView ?: return
     // 解锁时窗口恢复可能早于网页首帧就绪，等 WebView 可绘制后再补一帧。
     webView.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {

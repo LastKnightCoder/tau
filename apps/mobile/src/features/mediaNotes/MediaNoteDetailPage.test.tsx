@@ -516,7 +516,28 @@ it("视频手势区分长按、调音量和横滑定位，只有轻点切换播�
     expect(advanced).toBeLessThan(20);
     expect(video.paused).toBe(true);
 
+    // 进出全屏不能重建视频，否则会丢失横滑刚定位的帧和播放状态。
+    const fullscreenButton = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => fullscreenButton.click());
+    expect(fullscreenButton.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("video")?.currentTime).toBe(advanced);
+    expect(video.paused).toBe(true);
+
     paused = false;
+    await act(async () => video.dispatchEvent(new Event("play")));
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(fullscreenButton.closest("[inert]")).not.toBeNull();
+    await act(async () => {
+      firePointer("pointerdown", {});
+      firePointer("pointerup", {});
+    });
+    expect(fullscreenButton.closest("[inert]")).toBeNull();
+    expect(video.paused).toBe(false);
+    await act(async () => fullscreenButton.click());
+    expect(fullscreenButton.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(advanced);
+
     await act(async () => {
       firePointer("pointerdown", { clientX: 350 });
       firePointer("pointermove", { clientX: 30 });
@@ -531,6 +552,24 @@ it("视频手势区分长按、调音量和横滑定位，只有轻点切换播�
     });
     expect(video.currentTime).toBe(0);
     expect(video.paused).toBe(false);
+
+    // 竖屏锁定时横版画面在播放器内旋转，沿画面向右滑动仍是快进。
+    vi.stubGlobal("innerWidth", 375);
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("screen", { width: 375, height: 800 });
+    Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 } });
+    await act(async () => {
+      video.dispatchEvent(new Event("loadedmetadata"));
+      fullscreenButton.click();
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => {
+      firePointer("pointerdown", { clientY: 40 });
+      firePointer("pointermove", { clientY: 130 });
+      firePointer("pointerup", { clientY: 130 });
+    });
+    expect(video.currentTime).toBeGreaterThan(0);
+    expect(video.volume).toBe(volume);
   } finally {
     await act(async () => root.unmount());
     client.clear();

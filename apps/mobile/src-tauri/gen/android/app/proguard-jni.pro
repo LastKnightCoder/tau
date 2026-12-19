@@ -5,6 +5,7 @@
   public java.lang.String takeIncomingShare();
   public java.lang.String takeQuickAction();
   public void refreshWidgets();
+  public void setVideoFullscreen(boolean, boolean);
   public java.lang.String exportRecovery(java.lang.String, java.lang.String);
   public int installAppUpdate(java.lang.String);
   public int shareExportFile(java.lang.String, java.lang.String, java.lang.String);

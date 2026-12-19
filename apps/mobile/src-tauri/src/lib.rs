@@ -50,6 +50,7 @@ mod resource_upload;
 mod setting;
 mod sync;
 mod tts_settings;
+mod video_fullscreen;
 mod widget_bridge;
 
 use rusqlite::ffi::sqlite3_auto_extension;
@@ -595,6 +596,7 @@ pub fn run() {
             media_cache::media_cache_prepare,
             media_cache::media_cache_cancel,
             media_cache::media_audio_peaks,
+            video_fullscreen::set_video_fullscreen,
             request_background
         ])
         .setup(|app| {

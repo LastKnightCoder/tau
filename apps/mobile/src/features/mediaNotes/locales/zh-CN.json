@@ -31,6 +31,8 @@
   "retry": "重试",
   "pause": "暂停",
   "play": "播放",
+  "fullscreen": "全屏",
+  "fullscreen.exit": "退出全屏",
   "back15": "后退 15 秒",
   "forward15": "前进 15 秒",
   "captions.toggle": "切换字幕显示",

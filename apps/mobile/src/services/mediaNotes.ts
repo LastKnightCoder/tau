@@ -12,6 +12,20 @@ import { requestContentPreparation } from "../features/cards/contentSyncBus";
 export type MediaNoteKind = "video" | "audio";
 export type MediaWatchStatus = "unwatched" | "watching" | "done" | "archived";
 
+// 快速连续进出全屏时，退出必须在上一次转向完成后送达。
+let fullscreenChange = Promise.resolve();
+export function setVideoFullscreen(direction: "landscape" | "portrait" | null) {
+  if (!import.meta.env.TAURI_ENV_PLATFORM) return;
+  fullscreenChange = fullscreenChange
+    .then(() =>
+      invoke<void>("set_video_fullscreen", {
+        enabled: direction !== null,
+        landscape: direction === "landscape",
+      })
+    )
+    .catch(error => console.warn("[media-notes] 无法切换全屏方向", error));
+}
+
 export interface MediaNoteRef {
   kind: MediaNoteKind;
   id: number;
