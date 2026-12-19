@@ -77,3 +77,27 @@ export function canKeepTableResource(reference: string, field: string, local: bo
   if (/^https?:/i.test(reference)) return isPersistentResourceUrl(reference);
   return !reference.startsWith("tau-collab") && isSafeResource(reference, field);
 }
+
+/** 已发布历史仍按原协议读取。新正文只保留长期地址，网页导航由节点契约排除。 */
+export function isTransientContentUrl(reference: string, field = ""): boolean {
+  if (/^https?:/i.test(reference) || (/[\p{Cc}\s]/u.test(reference) && httpUrl(reference)))
+    return !isPersistentResourceUrl(reference);
+  if (field !== "bannerBg" || !/url\(/i.test(reference)) return false;
+  const urls = [...reference.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)];
+  return (
+    urls.length !== (reference.match(/url\(/gi)?.length ?? 0) ||
+    urls.some(match => !isPersistentResourceUrl(match[1].trim()))
+  );
+}
+
+export function assertContentResourceUrl(
+  reference: string,
+  field = "",
+  retained?: (reference: string) => boolean
+) {
+  if (
+    isTransientContentUrl(reference, field) &&
+    !(isSafeResource(reference, field) && retained?.(reference))
+  )
+    throw new Error("正文资源地址无法跨设备长期读取，请先保存为本地附件，原正文保留");
+}

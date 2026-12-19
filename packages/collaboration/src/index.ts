@@ -40,7 +40,11 @@ export * from "./cache-recovery";
 export * from "./cache-recovery-discovery";
 export * from "./document-history-edit";
 export * from "./history-resources";
-export { mapContractDocumentResources } from "./contract-resource-map";
+export {
+  mapContractDocumentResources,
+  storedContentResourceLookup,
+  visitStoredContentResources,
+} from "./contract-resource-map";
 
 export {
   exportWhiteboardTransfer,
@@ -51,6 +55,8 @@ export type { WhiteboardTransfer } from "./whiteboard-types";
 
 export {
   canKeepTableResource,
+  assertContentResourceUrl,
+  isTransientContentUrl,
   isSafeResource,
   isManagedResource,
   isVideoResource,

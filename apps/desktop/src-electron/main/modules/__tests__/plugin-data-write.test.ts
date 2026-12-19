@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Y from "yjs";
@@ -19,6 +20,11 @@ vi.mock("../database", () => ({
     databases: host.databases,
     getDatabase: (name: string) => host.databases.get(name),
     replicaIncludes: () => false,
+    replicaResourceContext: () => ({
+      locationId: "fixture",
+      directory: host.directory,
+      home: host.directory,
+    }),
     onDatabaseConnected: vi.fn(),
   },
 }));
@@ -41,6 +47,9 @@ vi.mock("../../services/content-execution", () => ({
   },
 }));
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
+import { compileReplicationProfile } from "@tau/db-schema/replication";
+import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import * as replica from "../database-replication/managed";
 import {
   createNodeDocument,
   WHITEBOARD_DOCUMENT_VERSION,
@@ -330,6 +339,79 @@ describe("PluginDataTable 写入", () => {
     });
     await expect(pending).rejects.toThrow("转换期间");
     expect(contentOf(card.contentId)).not.toContain("迟到修改");
+  });
+
+  it("插件替换正文时可沿用目标原有签名图，不能把其他文章的签名图带进来", async () => {
+    const url = "https://cdn.example.org/old.png?Signature=old";
+    const create = async (image: string) => {
+      const card = await PluginDataTable.create(
+        db,
+        {
+          ...scope,
+          entity: "card",
+          input: { content: { markdown: `![图](${image})\n\n说明` } },
+        },
+        ctx
+      );
+      const contentId = must(card.contentId, "card.contentId");
+      const content = must(ContentTable.getContentById(db, contentId), "content");
+      return {
+        contentId,
+        createdAt: content.createTime,
+        expectedRevision: must(content.revision, "revision"),
+      };
+    };
+    const target = await create(url),
+      other = await create(url + "2");
+    const profile = await compileReplicationProfile(
+      readReplicationCatalog(db).filter(table => table.name === "resource_blobs"),
+      {},
+      async bytes => createHash("sha256").update(bytes).digest("hex")
+    );
+    const active = vi.spyOn(replica, "replicaDatabaseProfile").mockReturnValue(profile);
+    try {
+      const edited = await PluginDataTable.editContent(
+        db,
+        {
+          ...scope,
+          ...target,
+          edit: { op: "replaceText", find: "说明", markdown: "新说明" },
+        },
+        ctx
+      );
+      expect(contentOf(target.contentId)).toContain(url);
+      expect(contentOf(target.contentId)).toContain("新说明");
+      const replaced = await PluginDataTable.editContent(
+        db,
+        {
+          ...scope,
+          ...target,
+          expectedRevision: edited.revision,
+          edit: { op: "replaceAll", content: { markdown: `![图](${url})\n\n正文` } },
+        },
+        ctx
+      );
+      const saved = ContentDocumentTable.read(db, target.contentId);
+      expect(contentOf(target.contentId)).toContain(url);
+      await expect(
+        PluginDataTable.editContent(
+          db,
+          {
+            ...scope,
+            ...target,
+            expectedRevision: replaced.revision,
+            edit: {
+              op: "replaceAll",
+              content: { copyOf: { contentId: other.contentId, createdAt: other.createdAt } },
+            },
+          },
+          ctx
+        )
+      ).rejects.toThrow("本地附件");
+      expect(ContentDocumentTable.read(db, target.contentId)).toEqual(saved);
+    } finally {
+      active.mockRestore();
+    }
   });
 
   it("插件冷写流水失败时保留正文与引用，来源只在同步写入内生效", async () => {

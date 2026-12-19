@@ -7,7 +7,10 @@ import { replaceColdContent } from "./content-replacement";
 import { getContentLength } from "@/utils/helper.ts";
 import type { SqliteRow } from "../../types/table";
 import { asynchronousDatabaseCommand, singleQueryCommand } from "../database-command";
-import { prepareReplicaContentInput } from "../content-runtime/resource-input";
+import {
+  prepareReplicaContentInput,
+  prepareReplicaContentUpdate,
+} from "../content-runtime/resource-input";
 
 export default class DailyNoteTable {
   static getListenEvents() {
@@ -18,7 +21,15 @@ export default class DailyNoteTable {
       ),
       "update-daily-note": asynchronousDatabaseCommand(
         async (db: Database.Database, input: Omit<DailyNote, "date">, ctx?: CommandContext) =>
-          this.updateDailyNote(db, await prepareReplicaContentInput(db, input), ctx)
+          this.updateDailyNote(
+            db,
+            await prepareReplicaContentUpdate(
+              db,
+              input,
+              () => this.getDailyNoteById(db, input.id).contentId
+            ),
+            ctx
+          )
       ),
       "delete-daily-note": this.deleteDailyNote.bind(this),
       "get-daily-note-by-id": singleQueryCommand(this.getDailyNoteById.bind(this)),

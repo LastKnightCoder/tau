@@ -5,7 +5,10 @@ import { contentExecutor } from "../../services/content-execution";
 import type { PluginContentSource } from "@/types/plugin-data";
 import ContentTable from "./content";
 import EntitySearchTable from "./entity-search";
-import { prepareReplicaContentInput } from "../content-runtime/resource-input";
+import {
+  prepareReplicaContentInput,
+  prepareReplicaContentUpdate,
+} from "../content-runtime/resource-input";
 
 const ADDRESSABLE_KINDS = new Set(["card", "article", "project-item"]);
 
@@ -64,7 +67,8 @@ export function sharedContentId(
 export async function resolvePluginContent(
   db: Database.Database,
   source: PluginContentSource | undefined,
-  fallback: readonly Descendant[]
+  fallback: readonly Descendant[],
+  replacementTarget?: number
 ): Promise<Pick<import("@/types/content").IContent, "content" | "contracts">> {
   let input:
     | { markdown: string }
@@ -91,5 +95,8 @@ export async function resolvePluginContent(
   const prepared = await contentExecutor.execute<
     Pick<import("@/types/content").IContent, "content" | "contracts">
   >({ operation: "prepare-content", input });
-  return prepareReplicaContentInput(db, prepared);
+  // 替换整篇时只能沿用目标正文已保存的地址，copyOf 的来源不能代为证明。
+  return replacementTarget === undefined
+    ? prepareReplicaContentInput(db, prepared)
+    : prepareReplicaContentUpdate(db, prepared, () => replacementTarget);
 }

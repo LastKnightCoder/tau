@@ -109,7 +109,11 @@ export function validateStoredContent(
 }
 
 export interface ContentDocumentAccess {
-  assertResources(db: Database.Database, value: ContentDocumentWrite): void;
+  assertResources(
+    db: Database.Database,
+    value: ContentDocumentWrite,
+    previous: () => StoredContentDocument
+  ): void;
   applyRelations(
     db: Database.Database,
     removed: readonly ContentEntityRelation[],
@@ -180,7 +184,6 @@ export function createContentDocumentTable(access: ContentDocumentAccess) {
         ) => void;
       }
     ): StoredContentDocument {
-      if (!options.projection && !options.installDocument) access.assertResources(db, value);
       if (!validId(value.documentId) || !Number.isSafeInteger(options.count) || options.count < 0)
         throw new Error("正文身份或字数无效");
       const contracts = validateContentContractsSync(value.contracts);
@@ -202,6 +205,7 @@ export function createContentDocumentTable(access: ContentDocumentAccess) {
           throw new Error("正文修订冲突");
         if (!options.installDocument) {
           if (!previous) throw new Error("正文尚未完成格式转换");
+          if (!options.projection) access.assertResources(db, value, () => previous);
           for (const [id, contract] of Object.entries(previous.contracts))
             if (
               !Object.hasOwn(contracts, id) ||

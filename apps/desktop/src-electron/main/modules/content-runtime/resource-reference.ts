@@ -2,7 +2,7 @@ import { activationDiagnostics } from "../database-replication/activation-diagno
 import type Database from "better-sqlite3";
 import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { isSafeResource } from "@tau/collaboration";
+import { assertContentResourceUrl, isSafeResource } from "@tau/collaboration";
 import { RESOURCE_REFERENCE_PREFIX, resourceReferenceId } from "@tau/db-schema/replication";
 import databaseModule from "../database";
 import { isLegacyResourcePreparation, preserveUnavailableResource } from "./legacy-resources";
@@ -16,7 +16,8 @@ export async function prepareLibraryResourceReference(
   reference: string,
   resolvePath: (reference: string) => string | null,
   check: () => void,
-  field = ""
+  field = "",
+  retained?: (reference: string) => boolean
 ): Promise<string> {
   const trace = activationDiagnostics();
   const detail = trace && {
@@ -54,6 +55,7 @@ export async function prepareLibraryResourceReference(
     preserveUnavailableResource(database.db, reference, assertCurrent, "legacy-source-unresolved");
   const path = resolvePath(reference);
   if (!path) {
+    assertContentResourceUrl(reference, field, retained);
     if (isSafeResource(reference, field) && !reference.startsWith("tau-collab")) return reference;
     if (isLegacyResourcePreparation(database.db)) return preserveUnresolved();
     throw new Error("本机资源来源不可用，原引用保留");

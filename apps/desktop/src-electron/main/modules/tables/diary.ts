@@ -1,4 +1,5 @@
 import { mediaSourceLocation } from "@tau/collaboration/replication";
+import { isTransientContentUrl } from "@tau/collaboration";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import { basename } from "node:path";
 import { fallbackCommandContext, type CommandContext } from "@tau/rpc";
@@ -19,6 +20,7 @@ import { reportStoredJsonFailure } from "../../utils/stored-json";
 import log from "electron-log";
 import {
   prepareReplicaContentInput,
+  prepareReplicaContentUpdate,
   prepareReplicaAppearanceInput,
 } from "../content-runtime/resource-input";
 import wordCountSql from "@tau/db-schema/src/diary/word-count.sql?raw";
@@ -187,18 +189,32 @@ export default class DiaryTable {
     };
     const prepareMetadata = async <T extends { weather?: string | null; mood?: string | null }>(
       db: Database.Database,
-      input: T
+      input: T,
+      entryId?: number
     ): Promise<T> => {
       const result = { ...input };
+      let previous: Pick<RawDiaryEntryRow, "weather" | "mood"> | undefined;
       for (const field of ["weather", "mood"] as const) {
         const raw = input[field];
         if (!raw) continue;
         const value = JSON.parse(raw);
-        if (value?.type === "image" && mediaSourceLocation(value))
+        if (value?.type === "image" && mediaSourceLocation(value)) {
+          if (entryId !== undefined && isTransientContentUrl(value.value)) {
+            previous ??= db
+              .prepare("SELECT weather,mood FROM diary_entries WHERE id=?")
+              .get(entryId) as typeof previous;
+            const current = previous?.[field];
+            const original = current && JSON.parse(current);
+            if (original?.type === "image" && original.value === value.value) {
+              delete result[field];
+              continue;
+            }
+          }
           result[field] = JSON.stringify({
             ...value,
             value: await prepareReplicaAppearanceInput(db, value.value),
           });
+        }
       }
       return result;
     };
@@ -227,7 +243,14 @@ export default class DiaryTable {
       "update-diary-entry": preparedWrite(this.updateDiaryEntry, async (db, input) =>
         prepareMetadata(
           db,
-          input.content === undefined ? input : await prepareReplicaContentInput(db, input)
+          input.content === undefined
+            ? input
+            : await prepareReplicaContentUpdate(
+                db,
+                input,
+                () => this.getDiarySegmentsByDiaryId(db, input.id)[0]?.contentId
+              ),
+          input.id
         )
       ),
       "delete-diary-entry": write(this.deleteDiaryEntry),
@@ -247,7 +270,13 @@ export default class DiaryTable {
       "get-diary-segments": snapshotQueryCommand(this.getDiarySegments.bind(this)),
       "create-diary-segment": preparedWrite(this.createDiarySegment, prepareReplicaContentInput),
       "update-diary-segment": preparedWrite(this.updateDiarySegment, (db, input) =>
-        input.content === undefined ? Promise.resolve(input) : prepareReplicaContentInput(db, input)
+        input.content === undefined
+          ? Promise.resolve(input)
+          : prepareReplicaContentUpdate(
+              db,
+              input,
+              () => this.getDiarySegmentById(db, input.segmentId)?.contentId
+            )
       ),
       "delete-diary-segment": write(this.deleteDiarySegment),
       // 碎碎念一步发布：确保当天 entry + 建段 + 段级标签（D-044）

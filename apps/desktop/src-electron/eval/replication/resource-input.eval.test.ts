@@ -74,6 +74,7 @@ import CalendarTable from "../../main/modules/tables/calendar";
 import CalendarEventTable from "../../main/modules/tables/calendar-event";
 import CardTable from "../../main/modules/tables/card";
 import ContentTable from "../../main/modules/tables/content";
+import { ContentDocumentTable } from "../../main/modules/tables/content-document";
 import { ContentDocumentStateTable } from "../../main/modules/tables/content-document-state";
 import ContentImportTable from "../../main/modules/tables/content-import";
 import DailyNoteTable from "../../main/modules/tables/daily-note";
@@ -1770,6 +1771,99 @@ it("导入、连接或业务事务失败时不创建半份正文，未准备的�
   inputLeaf.text = "调用方后来修改";
   const fixed = await prepared;
   expect(JSON.stringify(fixed.content)).not.toContain("调用方后来修改");
+});
+
+it("正文拒绝新增临时地址和无法归属的本机预览，原文和既有历史不变", async () => {
+  const side = await peer(pathFor("content-link-scope"), "left", noNetwork);
+  const owner = await create(side, "https://cdn.example.org/image.png?v=3");
+  const before = facts(side);
+  for (const url of [
+    "https://cdn.example.org/image.png?Expires=1&Signature=temporary",
+    "http://127.0.0.1:8200/resources/local.png",
+    "https://user:pass@cdn.example.org/image.png",
+  ]) {
+    await expect(write(side, owner.contentId, url, "错误写入")).rejects.toThrow("本地附件");
+    expect(facts(side)).toEqual(before);
+  }
+  const body = await input("https://cdn.example.org/image.png");
+  await expect(
+    prepareReplicaContentInput(side.db, {
+      ...body,
+      bannerBg: "url('http://localhost:8200/resources/local.png')",
+    })
+  ).rejects.toThrow("本地附件");
+  const result = await prepareReplicaContentInput(side.db, {
+    ...body,
+    bannerBg: "linear-gradient(red, blue)",
+  });
+  expect(result.bannerBg).toBe("linear-gradient(red, blue)");
+  expect(side.db.prepare("SELECT id FROM resource_blobs").all()).toEqual([]);
+  // 旧端曾把签名图片原样写入投影，修复后仍须允许修改旁边的文字。
+  const old = stored(side, owner.contentId);
+  const previous = "https://cdn.example.org/image.png?Signature=legacy";
+  old.content[0]!.url = previous;
+  ContentDocumentTable.commit(side.db, owner.contentId, old, {
+    projection: true,
+    expectedRevision: old.revision,
+    count: 5,
+  });
+  await write(side, owner.contentId, previous, "只改文字");
+  const edited = stored(side, owner.contentId);
+  expect(edited.content[0]?.url).toBe(previous);
+  expect(edited.content[1]?.children?.[0]?.text).toContain("只改文字");
+});
+
+it("整篇更新可保留本篇旧封面，不能把另一篇文章的旧签名图带回来", async () => {
+  const side = await peer(pathFor("article-cover-scope"), "left", noNetwork);
+  const first = await create(side, "https://cdn.example.org/image.png", "article");
+  const second = await create(side, "https://cdn.example.org/image.png", "article");
+  const old = "https://cdn.example.org/cover.png?Signature=old";
+  side.db.prepare("UPDATE articles SET banner_bg=? WHERE id=?").run(old, first.id);
+  const update = ArticleTable.getListenEvents()["update-article"];
+  const article = ArticleTable.getArticleById(side.db, first.id);
+  const saved = await executeDatabaseCommand(side.db, update, side.db, {
+    ...article,
+    tags: ["标签"],
+  });
+  expect(saved.tags).toEqual(["标签"]);
+  expect(saved.bannerBg).toBe(old);
+  const other = ArticleTable.getArticleById(side.db, second.id);
+  await expect(
+    executeDatabaseCommand(side.db, update, side.db, { ...other, bannerBg: old })
+  ).rejects.toThrow("本地附件");
+  expect(ArticleTable.getArticleById(side.db, second.id).bannerBg).toBe(other.bannerBg);
+});
+
+it("日记保留既有天气图片，不能把同一旧签名地址新增到心情", async () => {
+  const side = await peer(pathFor("diary-weather-scope"), "left", noNetwork);
+  host.directory = side.directory;
+  const command = DiaryTable.getListenEvents();
+  const entry = await executeDatabaseCommand(side.db, command["create-diary-entry"], side.db, {
+    ...(await input("https://cdn.example.org/daily.png")),
+    type: "daily" as const,
+    date: "2026-12-04",
+    weather: null,
+    mood: null,
+    tags: "[]",
+  });
+  const weather = JSON.stringify({
+    type: "image",
+    value: "https://cdn.example.org/weather?Signature=old",
+  });
+  side.db.prepare("UPDATE diary_entries SET weather=? WHERE id=?").run(weather, entry.id);
+  const saved = await executeDatabaseCommand(side.db, command["update-diary-entry"], side.db, {
+    id: entry.id,
+    weather,
+    tags: '["日记"]',
+  });
+  expect(saved.weather).toBe(weather);
+  expect(saved.tags).toBe('["日记"]');
+  await expect(
+    executeDatabaseCommand(side.db, command["update-diary-entry"], side.db, {
+      id: entry.id,
+      mood: weather,
+    })
+  ).rejects.toThrow("本地附件");
 });
 
 it("两个库的同名托管附件按发起连接解析，活动库改变不串库，旧位置预览拒绝导入", async () => {

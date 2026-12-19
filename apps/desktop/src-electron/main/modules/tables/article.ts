@@ -1,4 +1,5 @@
 import { fallbackCommandContext, type CommandContext } from "@tau/rpc";
+import { isTransientContentUrl } from "@tau/collaboration";
 import Database from "better-sqlite3";
 import {
   asynchronousDatabaseCommand,
@@ -70,15 +71,31 @@ export default class ArticleTable {
       ),
       "create-article-from-project-item": this.createArticleFromProjectItem.bind(this),
       "update-article": asynchronousDatabaseCommand(
-        async (db: Database.Database, article: IUpdateArticle, ctx?: CommandContext) =>
-          this.updateArticle(
+        async (db: Database.Database, article: IUpdateArticle, ctx?: CommandContext) => {
+          // 整篇保存也会带回未编辑的旧封面。只在同一篇文章原值未变时保留。
+          if (isTransientContentUrl(article.bannerBg, "bannerBg")) {
+            const current = db
+              .prepare(
+                "SELECT create_time FROM articles WHERE id=? AND content_id=? AND banner_bg=?"
+              )
+              .get(article.id, article.contentId, article.bannerBg) as
+              | { create_time: number }
+              | undefined;
+            if (
+              current &&
+              (!("create_time" in article) || article.create_time === current.create_time)
+            )
+              return this.updateArticle(db, article, ctx, current.create_time);
+          }
+          return this.updateArticle(
             db,
             {
               ...article,
               bannerBg: await prepareReplicaAppearanceInput(db, article.bannerBg),
             },
             ctx
-          )
+          );
+        }
       ),
       "delete-article": (db: Database.Database, articleId: number) =>
         this.deleteArticleById(db, articleId),
@@ -365,10 +382,18 @@ export default class ArticleTable {
   static updateArticle(
     db: Database.Database,
     article: IUpdateArticle,
-    ctx: CommandContext = fallbackCommandContext
+    ctx: CommandContext = fallbackCommandContext,
+    retainedBannerCreatedAt?: number
   ): IArticle {
     const { saved, publishTitle, related } = db.transaction(() => {
       const current = this.getArticleById(db, article.id);
+      if (
+        retainedBannerCreatedAt !== undefined &&
+        (current.create_time !== retainedBannerCreatedAt ||
+          current.contentId !== article.contentId ||
+          current.bannerBg !== article.bannerBg)
+      )
+        throw new Error("文章或原封面已变化，原文保留");
       // 整篇保存携带的旧标题不能覆盖同一正文尚未投影的实时输入。
       const rename = article.title !== current.title;
       const planned = rename

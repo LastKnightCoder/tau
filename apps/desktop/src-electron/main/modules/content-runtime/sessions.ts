@@ -10,6 +10,7 @@ import {
 import { readEntityReferences, type RetainedNodeState } from "./node-references";
 import databaseModule from "../database";
 import ContentTable from "../tables/content";
+import { readPriorSessionContent } from "./resource-preparation";
 import { bindingMatches } from "../collaboration/content-repository";
 import {
   contentProjectionChanges,
@@ -85,11 +86,15 @@ export function restore(runtime: ContentSessionRuntime, info: CollaborationSessi
   session.persistNodeUpdate = (update, candidate) => {
     const source = session.info.source,
       db = source && databaseModule.getDatabase(source.databaseName);
-    if (db && session.info.mode === "local")
-      assertReplicaContentResources(db, {
-        content: readNodeDocument(candidate).content,
-        contracts: candidate.getMap("node-tree:contracts").toJSON() as ContentContractDictionary,
-      });
+    if (db && source && session.info.mode === "local")
+      assertReplicaContentResources(
+        db,
+        {
+          content: readNodeDocument(candidate).content,
+          contracts: candidate.getMap("node-tree:contracts").toJSON() as ContentContractDictionary,
+        },
+        () => readPriorSessionContent(db, source)
+      );
     const store = runtime.store;
     store.db.transaction(() => {
       store.append(session.info.id, update);

@@ -1,5 +1,9 @@
 import type Database from "better-sqlite3";
-import { isSafeResource } from "@tau/collaboration";
+import {
+  assertContentResourceUrl,
+  isSafeResource,
+  storedContentResourceLookup,
+} from "@tau/collaboration";
 import {
   NODE_CONTRACT_PROPERTY,
   type ContentContractDictionary,
@@ -19,9 +23,11 @@ export function hasReplicaResources(db: Database.Database): boolean {
 /** 同步入口只接纳已保全的引用；文件读取交给事务外的准备阶段。 */
 export function assertReplicaContentResources(
   db: Database.Database,
-  value: { content?: readonly unknown[]; contracts?: ContentContractDictionary }
+  value: { content?: readonly unknown[]; contracts?: ContentContractDictionary },
+  previous?: () => { content: readonly unknown[]; contracts: ContentContractDictionary } | null
 ): void {
   if (!hasReplicaResources(db)) return;
+  const retained = previous && storedContentResourceLookup(previous);
   const walk = (input: unknown) => {
     if (!input || typeof input !== "object") return;
     const node = input as Record<string, unknown>,
@@ -42,8 +48,11 @@ export function assertReplicaContentResources(
               .get(resourceReferenceId(reference))
           )
             throw new Error("资源清单尚未准备，原正文保留");
-        } else if (reference.startsWith("tau-collab") || !isSafeResource(reference))
-          throw new Error("正文附件尚未保全，请通过资源准备入口重试");
+        } else {
+          assertContentResourceUrl(reference, "", retained);
+          if (reference.startsWith("tau-collab") || !isSafeResource(reference))
+            throw new Error("正文附件尚未保全，请通过资源准备入口重试");
+        }
       }
     if (Array.isArray(node.children)) for (const child of node.children) walk(child);
   };

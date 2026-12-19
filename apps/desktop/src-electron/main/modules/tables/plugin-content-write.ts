@@ -38,7 +38,7 @@ export function pluginContentRevision(
 
 async function applyEdit(
   db: Database.Database,
-  current: Pick<IContent, "content" | "contracts">,
+  current: Pick<IContent, "id" | "content" | "contracts">,
   edit: PluginContentEdit
 ): Promise<Pick<IContent, "content" | "contracts">> {
   switch (edit.op) {
@@ -54,7 +54,12 @@ async function applyEdit(
       };
     }
     case "replaceAll": {
-      const replacement = await resolvePluginContent(db, edit.content, DEFAULT_CARD_CONTENT);
+      const replacement = await resolvePluginContent(
+        db,
+        edit.content,
+        DEFAULT_CARD_CONTENT,
+        current.id
+      );
       return { ...replacement, contracts: { ...current.contracts, ...replacement.contracts } };
     }
     case "replaceText": {
@@ -69,7 +74,8 @@ async function applyEdit(
           markdown:
             markdown.slice(0, first) + edit.markdown + markdown.slice(first + edit.find.length),
         },
-        DEFAULT_CARD_CONTENT
+        DEFAULT_CARD_CONTENT,
+        current.id
       );
       return { ...replacement, contracts: { ...current.contracts, ...replacement.contracts } };
     }

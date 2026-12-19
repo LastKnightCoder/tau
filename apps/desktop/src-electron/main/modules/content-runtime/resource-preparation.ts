@@ -1,6 +1,15 @@
 import * as Y from "yjs";
-import { collectNodeDocumentResources, prepareNodeResourceUpdate } from "@tau/collaboration";
+import {
+  collectNodeDocumentResources,
+  prepareNodeResourceUpdate,
+  storedContentResourceLookup,
+  type SourceBinding,
+} from "@tau/collaboration";
+import type Database from "better-sqlite3";
+import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+import { ContentDocumentTable } from "../tables/content-document";
+import { ContentDocumentStateTable } from "../tables/content-document-state";
 import databaseModule from "../database";
 import type { ContentSessionRuntime } from ".";
 import type { RuntimeSession } from "../collaboration/types";
@@ -8,13 +17,41 @@ import type { CandidateResources } from "./node-references";
 import { isLegacyResourcePreparation } from "./legacy-resources";
 import { prepareLibraryResourceReference } from "./resource-reference";
 
+export function readPriorSessionContent(db: Database.Database, source: SourceBinding) {
+  if (
+    !source.contentDocumentId ||
+    !source.librarySourceId ||
+    source.librarySourceId !== ContentIdentityTable.library(db)?.sourceId
+  )
+    return null;
+  const binding = db
+    .prepare(`SELECT s.state_hash FROM contents c
+    JOIN content_documents d ON d.content_id=c.id
+    LEFT JOIN content_document_states s ON s.content_id=c.id AND s.projection_revision=d.revision
+    WHERE c.id=? AND c.create_time=? AND d.document_id=?`)
+    .get(source.contentId, source.contentCreatedAt, source.contentDocumentId) as
+    | { state_hash: string | null }
+    | undefined;
+  if (!binding) return null;
+  const previous = ContentDocumentTable.read(db, source.contentId);
+  return previous?.documentId === source.contentDocumentId
+    ? {
+        ...previous,
+        librarySourceId: source.librarySourceId,
+        stateHash: binding.state_hash,
+        checkpoint: () => ContentDocumentStateTable.read(db, source.contentId),
+      }
+    : null;
+}
+
 export async function prepareReplicaResourceReference(
   runtime: Pick<ContentSessionRuntime, "assets">,
   session: RuntimeSession,
   reference: string,
   check: () => void,
   field = "",
-  required = false
+  required = false,
+  retained?: (reference: string) => boolean
 ) {
   const source = session.info.source;
   if (
@@ -31,7 +68,8 @@ export async function prepareReplicaResourceReference(
     reference,
     value => runtime.assets.resolveLocalFile(value, session.info.id),
     check,
-    field
+    field,
+    retained
   );
 }
 
@@ -50,6 +88,7 @@ export async function prepareReplicaSessionResources(
     return;
   const database = databaseModule.getDatabase(source.databaseName);
   if (!database?.open) throw new Error("资源所属资料库未连接");
+  const retained = storedContentResourceLookup(() => readPriorSessionContent(database, source));
   const assertCurrent = () => {
     check();
     const db = databaseModule.getDatabase(source.databaseName);
@@ -77,8 +116,15 @@ export async function prepareReplicaSessionResources(
       let unchanged = true;
       for (const reference of references) {
         if (
-          (await prepareReplicaResourceReference(runtime, session, reference, assertCurrent)) !==
-          reference
+          (await prepareReplicaResourceReference(
+            runtime,
+            session,
+            reference,
+            assertCurrent,
+            "",
+            required,
+            retained
+          )) !== reference
         ) {
           unchanged = false;
           break;
@@ -103,7 +149,8 @@ export async function prepareReplicaSessionResources(
               reference,
               assertCurrent,
               field,
-              required
+              required,
+              retained
             ),
           assertCurrent
         ),
@@ -146,6 +193,9 @@ export async function prepareReplicaCandidateResources(
   )
     return null;
   const database = databaseModule.getDatabase(source.databaseName);
+  const retained = storedContentResourceLookup(() =>
+    database ? readPriorSessionContent(database, source) : null
+  );
   const assertCurrent = () => {
     check();
     if (
@@ -157,7 +207,15 @@ export async function prepareReplicaCandidateResources(
       throw new Error("资源准备期间正文来源已变化，原输入保留");
   };
   const prepare = (reference: string, field: string) =>
-    prepareReplicaResourceReference(runtime, session, reference, assertCurrent, field);
+    prepareReplicaResourceReference(
+      runtime,
+      session,
+      reference,
+      assertCurrent,
+      field,
+      false,
+      retained
+    );
   if (!resources) return prepareNodeResourceUpdate(state, prepare, assertCurrent);
 
   // 工作线程已遍历可撤销节点。仍核对每个资源，只在引用实际变化时回放正文。

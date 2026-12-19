@@ -136,7 +136,8 @@ export async function replaceContent(
       if (!db.open || contentSession(db, contentId))
         throw new Error("CONTENT_VERSION_CONFLICT: 正文会话已变化，请重新读取");
       assertContentIsLocal(db, contentId);
-    }
+    },
+    () => stored
   );
   const preparingWrite = prepareReplicaWrite(db);
   if (preparingWrite) await preparingWrite;

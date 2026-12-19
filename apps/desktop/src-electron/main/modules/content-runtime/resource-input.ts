@@ -6,13 +6,18 @@ import databaseModule from "../database";
 import { contentExecutor } from "../../services/content-execution";
 import { ContentDocumentTable } from "../tables/content-document";
 import { localResourcePath } from "../collaboration/local-resource-path";
-import { mapContractDocumentResources } from "@tau/collaboration";
+import { mapContractDocumentResources, storedContentResourceLookup } from "@tau/collaboration";
 import { hasReplicaResources } from "./resource-input-guard";
 import { prepareLibraryResourceReference } from "./resource-reference";
 
 export async function prepareReplicaContentInput<
   T extends { content?: Descendant[]; contracts?: ContentContractDictionary; bannerBg?: string },
->(db: Database.Database, input: T, checkScope: () => void = () => undefined): Promise<T> {
+>(
+  db: Database.Database,
+  input: T,
+  checkScope: () => void = () => undefined,
+  previous?: () => ReturnType<typeof ContentDocumentTable.read>
+): Promise<T> {
   if (!hasReplicaResources(db)) return input;
   if (db.inTransaction) throw new Error("正文资源准备不能持有业务写锁");
   const name = [...databaseModule.databases].find(([, connection]) => connection === db)?.[0];
@@ -39,6 +44,7 @@ export async function prepareReplicaContentInput<
           contracts: ContentContractDictionary;
         }>({ operation: "prepare-content", input: { nodes: content, contracts: value.contracts } });
   check();
+  const retained = previous && storedContentResourceLookup(previous);
   const mapped = await mapContractDocumentResources(
     {
       title: "",
@@ -53,7 +59,8 @@ export async function prepareReplicaContentInput<
         reference,
         value => localResourcePath(value, context),
         check,
-        field
+        field,
+        retained
       )
   );
   check();
@@ -63,6 +70,15 @@ export async function prepareReplicaContentInput<
     contracts: prepared.contracts,
     ...(value.bannerBg !== undefined ? { bannerBg: mapped.bannerBg } : {}),
   };
+}
+
+export function prepareReplicaContentUpdate<
+  T extends { content?: Descendant[]; contracts?: ContentContractDictionary },
+>(db: Database.Database, input: T, contentId: () => number | undefined) {
+  return prepareReplicaContentInput(db, input, undefined, () => {
+    const id = contentId();
+    return id === undefined ? null : ContentDocumentTable.read(db, id);
+  });
 }
 
 export async function prepareReplicaAppearanceInput(
