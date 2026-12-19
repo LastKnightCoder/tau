@@ -14,6 +14,7 @@ await build({
   base: "./",
   define: {
     __INK_WASM__: JSON.stringify(wasm.toString("base64")),
+    __PRACTICE__: JSON.stringify(readFileSync("fixtures/practice.pdf", "base64")),
     __WORKSHEET__: JSON.stringify(readFileSync("fixtures/worksheet.pdf", "base64")),
   },
   build: {

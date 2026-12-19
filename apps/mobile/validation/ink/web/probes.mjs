@@ -1,5 +1,5 @@
 import { cover } from "./cover.mjs";
-import { dense, limits } from "./load.mjs";
+import { dense, limits, volume } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -390,7 +390,39 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
   };
 }
 
+async function recovery({ editor, native, queue, flush, record, book }) {
+  await native.submit([110, 160, -1, 0, 800, 160, -1, 45]);
+  await flush();
+  const prefix = await record("fixture");
+  queue.interrupt = true;
+  await native.submit([110, 300, -1, 0, 800, 300, -1, 45]);
+  await rejected(flush, "中断的文件被当成保存完成");
+  const unsaved = editor.save();
+  requireResult(prefix !== unsaved && (await record("fixture")) === prefix, "替换前中断破坏了原件");
+  requireResult(
+    queue.failures === 1 && queue.failed && queue.saved === 1,
+    "失败计数或写入状态不符"
+  );
+  await rejected(() => book.open(1, true), "未保存时离开原画布");
+  requireResult(book.number() === 0 && editor.save() === unsaved, "翻页失败后丢失草稿");
+  document.getElementById("retry").click();
+  await flush();
+  requireResult(
+    queue.saved === 2 && !queue.failed && (await record("fixture")) === unsaved,
+    "重试未保存当前内容"
+  );
+  await book.open(1, true);
+  await book.open(0);
+  requireResult(
+    editor.save() === unsaved && editor.strokes.length === 2,
+    "重试后重新进入丢笔或重复"
+  );
+  return { simulatedFailure: "before-rename", committedPrefixRetained: true, recovered: true };
+}
+
 export const probes = {
+  volume,
+  recovery,
   cover,
   dense,
   limits,

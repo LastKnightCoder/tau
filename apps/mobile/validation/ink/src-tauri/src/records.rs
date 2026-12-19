@@ -7,7 +7,7 @@ use tauri::Manager;
 
 const LIMIT: u64 = 24 * 1024 * 1024;
 
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn replace(path: &Path, bytes: &[u8], interrupt: bool) -> io::Result<()> {
     if bytes.len() as u64 > LIMIT {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -18,11 +18,18 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::File::create(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
+    if interrupt {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "已在替换测试文件之前中断",
+        ));
+    }
     fs::rename(temp, path)
 }
 
 fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<String>> {
     fs::create_dir_all(dir)?;
+    let scoped;
     let name = match action {
         "request" => "request.json",
         "report" => "report.json",
@@ -31,13 +38,22 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         "page2" => "page2.json",
         "trial" => "trial.json",
         "replay" => "replay.json",
-        "fixture" => "fixture.json",
+        "fixture" | "interrupt-fixture" => "fixture.json",
         "fixture1" => "fixture1.json",
         "fixture2" => "fixture2.json",
         "copy1" => "copy1.json",
         "copy2" => "copy2.json",
         "progress" => "progress.json",
         "diagnostics" => "diagnostics.json",
+        key if key.starts_with("volume-") => {
+            let n = key[7..]
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=100).contains(n))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "练习页超出范围"))?;
+            scoped = format!("volume-{n}.json");
+            &scoped
+        }
         _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, "未知实验区")),
     };
     let path = dir.join(name);
@@ -45,7 +61,7 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         if matches!(action, "request" | "trial" | "replay") {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "只读实验材料"));
         }
-        replace(&path, value.as_bytes())?;
+        replace(&path, value.as_bytes(), action == "interrupt-fixture")?;
         return Ok(None);
     }
     let metadata = match fs::metadata(&path) {

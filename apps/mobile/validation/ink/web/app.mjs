@@ -1,3 +1,4 @@
+import { WriteQueue } from "./writes.mjs";
 import { showCard } from "./cover.mjs";
 import { createBook, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
@@ -18,17 +19,15 @@ const webEvents = {};
 let book,
   native,
   platform,
-  scenario = "boot",
-  saved = 0,
-  writeFailures = 0;
+  queue,
+  scenario = "boot";
 let slot = "board";
 let trial = false,
   nonce,
   editor,
   cancelInput,
   current = "script",
-  playing = 0,
-  saves = Promise.resolve();
+  playing = 0;
 const examples = { script: "签名", formula: "公式", angle: "折线", mark: "叠色", cut: "切口" };
 const tools = {
   pen: ["压感笔", "nib"],
@@ -62,7 +61,7 @@ function stop() {
 
 function failed(error) {
   get("hint").textContent = String(error).slice(0, 120);
-  get("store").textContent = "未保存";
+  if (!queue?.failed) get("store").textContent = "操作未完成";
 }
 
 function refresh() {
@@ -103,39 +102,11 @@ function refresh() {
   if (editor.page?.pan) get("hint").textContent = "拖动页面，轻点平移退出";
 }
 
-const writes = [];
 function save() {
-  const started = performance.now();
-  const number = book?.number() ?? 0;
-  const json = number ? pagePacket(number, editor.save()) : editor.save();
-  get("store").textContent = "保存中";
-  const destination = book.storage(number);
-  const encoded = performance.now();
-  let sent;
-  const write = saves.then(() => {
-    sent = performance.now();
-    return record(destination, json);
-  });
-  saves = write.then(
-    () => {
-      saved++;
-      if (trial) {
-        writes.push({
-          encodeMs: encoded - started,
-          queueMs: sent - encoded,
-          writeMs: performance.now() - sent,
-        });
-        if (writes.length > 120) writes.shift();
-      }
-      if (saves === snapshot) get("store").textContent = trial ? "隔离回放" : "已存于本机";
-    },
-    error => {
-      writeFailures++;
-      failed(error);
-    }
-  );
-  const snapshot = saves;
-  return write;
+  const begin = performance.now();
+  const number = book.number();
+  const json = number ? pagePacket(number, editor.save(), book.volume) : editor.save();
+  return queue.enqueue(book.storage(number), json, begin);
 }
 
 function edit(action) {
@@ -248,6 +219,22 @@ async function start() {
   nonce = request.nonce;
   scenario = request.case ?? "boot";
   trial = Boolean(nonce);
+  queue = new WriteQueue(record, trial, (state, error) => {
+    get("retry").hidden = state !== "error";
+    get("store").textContent =
+      state === "error"
+        ? "未保存"
+        : state === "writing"
+          ? "保存中"
+          : trial
+            ? "隔离回放"
+            : "已存于本机";
+    if (state === "error") failed(error);
+  });
+  get("retry").onclick = () => {
+    refresh();
+    save();
+  };
   if (
     trial &&
     !["system", "boot", "input", "resume"].includes(scenario) &&
@@ -326,29 +313,24 @@ async function start() {
       if (!["board", "copy1", "copy2"].includes(target)) return;
       stop();
       try {
-        await saves;
-        const data =
-          (await record(target)) ?? (originals[target] ? await record(originals[target]) : null);
-        editor.reset(data);
-        current = null;
-        slot = target;
-        refresh();
-        get("store").textContent = "已切换手写稿";
+        await book.open(0, false, target);
       } catch (error) {
         select.value = slot;
         failed(error);
       }
     };
   }
-  const flush = async () => {
-    await saves;
-    if (writeFailures) throw Error("保存失败");
-  };
+  const flush = () => queue.flush();
   book = createBook({
     editor,
     native,
     trial,
+    volume: trial && scenario === "volume",
     slot: () => slot,
+    selectSlot: key => {
+      slot = key;
+      current = null;
+    },
     flush,
     record,
     stop,
@@ -363,7 +345,7 @@ async function start() {
   function summarize() {
     diagnostics = diagnostics
       .then(async () => {
-        await saves;
+        await queue.pending;
         const metrics = await native.report();
         await record(
           "diagnostics",
@@ -371,8 +353,8 @@ async function start() {
             nonce,
             metrics,
             webEvents,
-            saved,
-            writeFailures,
+            saved: queue.saved,
+            writeFailures: queue.failures,
             strokes: editor.strokes.length,
             frame: editor.canvas.getBoundingClientRect().toJSON(),
           })
@@ -410,7 +392,7 @@ async function start() {
       });
       await native.submit([x + 12, 330, -1, 0]);
     }
-    await saves;
+    await queue.pending;
   }
   let result;
   if (trial && Object.hasOwn(probes, scenario)) {
@@ -427,7 +409,8 @@ async function start() {
       request,
       platform,
       book,
-      writes,
+      writes: queue.measurements,
+      queue,
       flush,
     });
     refresh();
@@ -440,6 +423,7 @@ async function start() {
     await painted();
   }
   const metrics = await native.report();
+  const { saved, failures: writeFailures } = queue;
   if (
     scenario === "input" &&
     (metrics.accepted !== 24 || saved !== 24 || metrics.pending || writeFailures)

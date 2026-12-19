@@ -32,7 +32,7 @@ python3 trial.py sim android --install --case input
 
 ## 练习纸与页角定位
 
-「PDF」打开随包的合成数学练习纸。01 与 02 分别保存批注，可逆时针旋转，切换 1、1.5、2 倍，放大后轻点「平移」拖动页面。再次轻点「平移」继续写。白板与 PDF 页的批注各自保存。仅允许内置两页，不能打开个人文件。
+「PDF」打开随包的合成数学练习纸。01 与 02 分别保存批注，可逆时针旋转，切换 1、1.5、2 倍，放大后轻点「平移」拖动页面。再次轻点「平移」继续写。白板与 PDF 页的批注各自保存。普通试写只允许内置两页，不能打开个人文件。写入失败时保留当前画面、提示未保存，在重试成功前无法切到其他页。退出进程可能丢失未保存的改动。
 
 ```sh
 python3 trial.py sim android --case pdf
@@ -55,6 +55,8 @@ python3 trial.py sim android --case edge
 python3 trial.py sim android --case burst
 python3 trial.py sim android --case arbitration
 python3 trial.py sim android --case fault
+python3 trial.py sim android --case recovery
+python3 trial.py sim android --case volume
 python3 trial.py sim android --case erase
 python3 trial.py sim android --case dense
 python3 trial.py sim --case limits
@@ -66,6 +68,7 @@ python3 system_input.py android --tool remove
 ```
 
 - `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理和历史。
+- `recovery` 在测试文件替换前模拟写入失败，核对旧文件、画面、换页限制和重试，最后重启读回。`volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
 - `dense` 按空板、240 笔和 800 笔分别预热后测三轮，每轮连续五笔。`limits` 校验实验室内部的笔数、采点边界，不代表正式数据库容量。`layers.py` 需要 Pillow，对比合成卡片前后、原生暂画及确认画面的内外采样区。
 - `system_input.py` 仅操作专用模拟器，用 XCUITest 和 ADB 从系统产生触摸，`--tool` 可选 `pen`、`erase` 或 `remove`。校验应用内接纳、撤帧、保存和读回。笔压、掌触硬件与真实笔尖延迟不在模拟器结论内。
 - `python3 trial.py sim --case soak --seconds 1800` 在前台持续回放，建议先用 10 秒试跑。默认由系统显示回调推进，传 `--driver web` 可对比逐批跨 WebView 传入样本的开销。`python3 lifecycle.py android --seconds 1800` 还会在专用模拟器中退后台并回到前台，结束后重新启动并检查文件，目标可换 `sim`。独立应用测量时保持亮屏，完成、失败或心跳停止后解除。每 24 笔重读，报告记录本进程内存、温控和调度帧，后台进程与实际显示延迟不在统计内。

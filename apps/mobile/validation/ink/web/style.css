@@ -627,3 +627,8 @@ body.switching * {
     white-space: nowrap;
   }
 }
+#retry {
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--light);
+}

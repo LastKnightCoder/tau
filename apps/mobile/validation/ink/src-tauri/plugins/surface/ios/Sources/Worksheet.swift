@@ -1,12 +1,13 @@
 import Tauri
 import UIKit
 
-// 输入仅为随验证包分发的两页练习纸。页号从 1 开始，输出空间为裁切后的页。
+// 输入仅为随验证包分发的固定练习纸。页号从 1 开始，输出空间为裁切后的页。
 func renderWorksheet(_ input: String, number: Int) -> JsonObject? {
-  guard number == 1 || number == 2, input.utf8.count <= 65536,
+  guard (1...100).contains(number), input.utf8.count <= 131072,
     let data = Data(base64Encoded: input),
     let provider = CGDataProvider(data: data as CFData), let book = CGPDFDocument(provider),
-    book.numberOfPages == 2, let page = book.page(at: number)
+    [2, 100].contains(book.numberOfPages), number <= book.numberOfPages,
+    let page = book.page(at: number)
   else { return nil }
   let crop = page.getBoxRect(.cropBox)
   guard crop.width == 960, crop.height == 500 else { return nil }

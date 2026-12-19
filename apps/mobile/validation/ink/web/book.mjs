@@ -4,31 +4,51 @@ import { defaults, serialize } from "../../../../../packages/ink/validation/sess
 
 const get = id => document.getElementById(id);
 const mark = (id, yes) => get(id).setAttribute("aria-pressed", String(yes));
-const workbook = "ink-lab-mathematics/1";
+const workbook = volume => (volume ? "ink-lab-practice/1" : "ink-lab-mathematics/1");
 
-export function pagePacket(number, json) {
-  return JSON.stringify({ workbook, number, ink: json });
+export function pagePacket(number, json, volume = false) {
+  return JSON.stringify({ workbook: workbook(volume), number, ink: json });
 }
 
-export function openPacket(number, raw) {
+export function openPacket(number, raw, volume = false) {
   if (raw === null) return serialize([], { ...defaults, width: 5 });
   const packet = JSON.parse(raw);
-  if (packet.workbook !== workbook || packet.number !== number || typeof packet.ink !== "string")
+  if (
+    packet.workbook !== workbook(volume) ||
+    packet.number !== number ||
+    typeof packet.ink !== "string"
+  )
     throw Error("练习纸与批注页不匹配");
   return packet.ink;
 }
 
-export function createBook({ editor, native, trial, slot, flush, record, stop, refresh, failed }) {
+export function createBook({
+  editor,
+  native,
+  trial,
+  volume = false,
+  slot,
+  selectSlot,
+  flush,
+  record,
+  stop,
+  refresh,
+  failed,
+}) {
   const world = get("world");
   const rasters = new Map();
   let busy = false,
     drag,
     last = 1;
   const number = () => editor.page?.number ?? 0;
-  const storage = n => (n ? (trial ? "fixture" : "page") + n : trial ? "fixture" : slot());
+  const storage = n =>
+    n ? (volume ? "volume-" : trial ? "fixture" : "page") + n : trial ? "fixture" : slot();
   async function render(n) {
     if (!rasters.has(n)) {
-      const result = await surface("pdf", { number: n, pdf: __WORKSHEET__ });
+      const result = await surface("pdf", {
+        number: n,
+        pdf: volume ? __PRACTICE__ : __WORKSHEET__,
+      });
       if (result.number !== n || result.width !== 960 || result.height !== 500)
         throw Error("PDF 裁切范围不符 " + result.width + "×" + result.height);
       const img = new Image();
@@ -36,6 +56,7 @@ export function createBook({ editor, native, trial, slot, flush, record, stop, r
       await img.decode();
       if (img.naturalWidth !== 1920 || img.naturalHeight !== 1000)
         throw Error("PDF 渲染分辨率不符");
+      if (rasters.size >= 2) rasters.delete(rasters.keys().next().value);
       rasters.set(n, img.src);
     }
     return rasters.get(n);
@@ -53,9 +74,10 @@ export function createBook({ editor, native, trial, slot, flush, record, stop, r
     get("pan").disabled = page?.zoom === 1;
   }
 
-  async function open(n, fresh = false) {
-    if (![0, 1, 2].includes(n) || busy) throw Error("无效翻页请求");
-    if (number() === n && !fresh) return;
+  async function open(n, fresh = false, destination = slot()) {
+    if (!Number.isInteger(n) || n < 0 || n > (volume ? 100 : 2) || busy)
+      throw Error("无效翻页请求");
+    if (number() === n && !fresh && destination === slot()) return;
     busy = true;
     stop();
     native.suspended = editor.suspended = true;
@@ -68,10 +90,16 @@ export function createBook({ editor, native, trial, slot, flush, record, stop, r
         await painted();
       }
       await flush();
-      const data = fresh ? null : await record(storage(n));
-      const json = n ? openPacket(n, data) : data;
+      const original = { copy1: "trial", copy2: "replay" }[destination];
+      const data = fresh
+        ? null
+        : n || trial
+          ? await record(storage(n))
+          : ((await record(destination)) ?? (original ? await record(original) : null));
+      const json = n ? openPacket(n, data, volume) : data;
       const src = n ? await render(n) : null;
       editor.reset(json);
+      selectSlot(destination);
       editor.page = n ? { number: n, turn: 0, zoom: 1, panX: 0, panY: 0, pan: false } : null;
       if (n) last = n;
       get("sheet").classList.toggle("pdf", !!n);
@@ -83,8 +111,11 @@ export function createBook({ editor, native, trial, slot, flush, record, stop, r
       get("pin").hidden = !!n;
       get("card").hidden = !!n || !editor.card;
       get("restore").hidden = !!n || get("restore").options.length === 1;
-      get("folio").textContent = n ? "0" + n + "   /   PDF" : "01   /   WHITEBOARD";
-      get("title").textContent = ["自由书写", "曲线的切线", "相似三角形"][n];
+      get("folio").textContent = n
+        ? String(n).padStart(2, "0") + "   /   PDF"
+        : "01   /   WHITEBOARD";
+      get("title").textContent =
+        volume && n ? "百页练习纸" : ["自由书写", "曲线的切线", "相似三角形"][n];
       update();
       refresh();
       get("store").textContent = trial
@@ -151,5 +182,5 @@ export function createBook({ editor, native, trial, slot, flush, record, stop, r
   new ResizeObserver(() => {
     if (editor.page) fitPage(world, editor.page);
   }).observe(sheet);
-  return { open, transform, storage, number, update };
+  return { open, transform, storage, number, update, volume };
 }

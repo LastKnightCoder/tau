@@ -23,10 +23,10 @@ function verifyNewInk(editor, rows) {
   }
 }
 
-function grid(count) {
+function grid(count, startY = 31) {
   return Array.from({ length: count }, (_, i) => {
     const x = 28 + (i % 40) * 22.7,
-      y = 31 + Math.floor(i / 40) * 17;
+      y = startY + Math.floor(i / 40) * 17;
     const rows = trace(
       21,
       j => [x + j * 0.76, y + Math.cos(0.34 * j + i * 0.6) * 5, 0.3 + 0.02 * j],
@@ -171,4 +171,110 @@ export async function limits({ editor, record, save, refresh }) {
     shortBytes: new TextEncoder().encode(checkpoint).length,
     longBytes: new TextEncoder().encode(full).length,
   };
+}
+
+// 校验格由 PDF 生成器直接写入文件，解出实际像素中的页码以发现缓存串页。
+async function pageIdentity() {
+  const image = document.getElementById("page");
+  await image.decode();
+  const patch = document.createElement("canvas");
+  patch.width = 216;
+  patch.height = 20;
+  const context = patch.getContext("2d", { willReadFrequently: true });
+  context.drawImage(image, 1370, 44, 216, 20, 0, 0, 216, 20);
+  const rgba = context.getImageData(0, 10, 216, 1).data;
+  let value = 0;
+  for (let bit = 0; bit < 7; bit++) {
+    if (rgba[(10 + 32 * bit) * 4] < 120) value |= 1 << bit;
+  }
+  return value;
+}
+
+export async function volume({
+  editor,
+  book,
+  native,
+  refresh,
+  flush,
+  record,
+  save,
+  request,
+  platform,
+}) {
+  const cold = request.step === "reopen";
+  const pages = cold ? [100, 1, 5, 10, 100] : Array.from({ length: 100 }, (_, i) => i + 1);
+  const arrival = [],
+    writes = [],
+    memory = [];
+  const stats = summarize(await surface("watch"));
+  try {
+    for (const n of pages) {
+      const start = performance.now();
+      await book.open(n, !cold);
+      await painted();
+      check((await pageIdentity()) === n, "实际 PDF 页码不符 " + n);
+      arrival.push(performance.now() - start);
+      const count = n === 100 ? 1000 : n <= 10 ? 100 : 0;
+      if (!cold && count) {
+        const rows = grid(count, 61);
+        for (const stroke of rows) stroke.color = (stroke.color + n) % 4;
+        editor.config.width = 4;
+        editor.replace(rows);
+        refresh();
+        const write = performance.now();
+        await save();
+        await flush();
+        const elapsed = performance.now() - write;
+        const raw = await record(book.storage(n));
+        writes.push({ n, elapsed, bytes: new TextEncoder().encode(raw).length });
+        check(JSON.parse(raw).ink === editor.save(), "页面与本地文件不一致 " + n);
+      }
+      check(editor.strokes.length === count, "页间带入了不属于当前页的数据 " + n);
+      if (count) check(editor.strokes[0].color === n % 4, "同笔数页面读取错误 " + n);
+      if (n === 1 || n % 10 === 0) {
+        const frame = summarize(await surface("frames"));
+        memory.push([n, frame.memoryKiB, frame.thermal]);
+        check(
+          (platform === "ios" ? frame.thermal < 2 : frame.thermal < 3) && frame.enabled,
+          "温控中止"
+        );
+      }
+    }
+    if (!cold) {
+      const unaffected = await record(book.storage(10));
+      await book.open(1);
+      editor.tool = "erase";
+      refresh();
+      await native.submit([20, 61, -1, 0, 155, 61, -1, 55]);
+      await flush();
+      check(editor.strokes.length < 100 && editor.strokes.length > 0, "页内局部擦除无效");
+      check((await record(book.storage(10))) === unaffected, "一页擦除改写别页");
+      editor.history(false);
+      refresh();
+      await save();
+      await book.open(100);
+      check(
+        editor.strokes.length === 1000 && (await pageIdentity()) === 100,
+        "回到密集页后数据错位"
+      );
+    }
+    await painted();
+    verifyNewInk(
+      editor,
+      [editor.strokes[0], editor.strokes.at(-1)].map(s => [s.rows[0], s.rows[1]])
+    );
+    return {
+      cold,
+      pages: pages.length,
+      firstMs: arrival[0],
+      arrivalMs: distribution(arrival),
+      writes,
+      memory,
+      measurement: stats.measurement,
+      totalInkBytes: writes.reduce((sum, w) => sum + w.bytes, 0),
+      frames: summarize(await surface("frames")).frames,
+    };
+  } finally {
+    await surface("unwatch");
+  }
 }

@@ -9,14 +9,14 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 
 fun renderWorksheet(context: Context, input: String, number: Int): Map<String,Any> {
-    require(number in 1..2 && input.length <= 65536)
+    require(number in 1..100 && input.length <= 131072)
     val file = File.createTempFile("worksheet-", ".pdf", context.cacheDir)
     try {
         file.writeBytes(Base64.decode(input, Base64.DEFAULT))
         val fd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         fd.use {
             PdfRenderer(fd).use { book ->
-                require(book.pageCount == 2)
+                require((book.pageCount == 2 || book.pageCount == 100) && number <= book.pageCount)
                 book.openPage(number-1).use { page ->
                     val bitmap = Bitmap.createBitmap(1920,1000,Bitmap.Config.ARGB_8888)
                     try {
