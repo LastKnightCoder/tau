@@ -1,0 +1,31 @@
+{
+  "tau.expense": {
+    "zh-CN": { "app.page.review": "回顾" },
+    "zh-TW": { "app.page.review": "回顧" },
+    "en-US": { "app.page.review": "Review" }
+  },
+  "tau.weight": {
+    "zh-CN": {
+      "ob.tip2Body": "在食物后写上热量，比如「奶茶一杯 380」。也可以点开记录补填或修改热量。",
+      "ql.estimating": "点开补填热量",
+      "tc.unsettled": " · {{count}} 条待补热量",
+      "tc.estimateFailed": "未填写热量",
+      "es.failedHint": "请手动填写热量，填一个大概的数就行。"
+    },
+    "zh-TW": {
+      "ob.tip2Body": "在食物後寫上熱量，例如「奶茶一杯 380」。也可以點開紀錄補填或修改熱量。",
+      "ql.estimating": "點開補填熱量",
+      "tc.unsettled": " · {{count}} 筆待補熱量",
+      "tc.estimateFailed": "未填寫熱量",
+      "es.failedHint": "請手動填寫熱量，填一個大概的數字就行。"
+    },
+    "en-US": {
+      "ob.tip2Body": "Add calories after the food name, like “Milk tea 380”. Tap an entry to add or edit its calories later.",
+      "ql.estimating": "Tap to add calories",
+      "tc.unsettled_one": " · {{count}} entry missing calories",
+      "tc.unsettled_other": " · {{count}} entries missing calories",
+      "tc.estimateFailed": "Calories missing",
+      "es.failedHint": "Enter the calories manually. A rough estimate is fine."
+    }
+  }
+}

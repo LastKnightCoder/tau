@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryStorage } from "@tau/plugins/host";
 import { createPluginEnvironmentStore } from "@tau/plugins/environment-host";
+import { version as appVersion } from "../../../package.json";
 import { mobileSharedPluginModules } from "./shared-modules";
 import { MobilePluginRuntime } from "./runtime";
 
@@ -33,6 +34,7 @@ function attachData(runtime: MobilePluginRuntime) {
     dispose: () => undefined,
   } as never;
   runtime.own = {
+    storageValues: { pending: async () => [] },
     records: {
       registerCollection: () => ({ dispose: () => undefined }),
       query: async () => ({ items: [] }),
@@ -43,8 +45,9 @@ function attachData(runtime: MobilePluginRuntime) {
 }
 
 function artifact() {
+  if (!zipPath) throw new Error("缺少 tau.expense 发行包");
   const read = (name: string) =>
-    execFileSync("unzip", ["-p", zipPath!, `tau.expense/${name}`], {
+    execFileSync("unzip", ["-p", zipPath, `tau.expense/${name}`], {
       encoding: "utf8",
       maxBuffer: 8 << 20,
     });
@@ -81,7 +84,7 @@ describe.skipIf(!zipPath)("记账插件在移动宿主上", () => {
         createMemoryStorage(),
         "A.db",
         { push: vi.fn() },
-        "0.2.16"
+        appVersion
       );
       attachData(runtime);
       try {
