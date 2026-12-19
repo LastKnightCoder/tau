@@ -19,7 +19,6 @@ import {
   Mic,
   Pause,
   Play,
-  Plus,
   RotateCcw,
   RotateCw,
   Square,
@@ -143,6 +142,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   // 播放状态
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [videoRatio, setVideoRatio] = useState(16 / 9);
   const editorHandleRef = useRef<MediaNoteEditorHandle | null>(null);
   const [prep, setPrep] = useState<PlaybackPrepState>({ status: "idle" });
   const [playing, setPlaying] = useState(false);
@@ -726,6 +726,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   );
   const onMetadata = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     const el = event.currentTarget;
+    if (el instanceof HTMLVideoElement && el.videoWidth && el.videoHeight) {
+      setVideoRatio(el.videoWidth / el.videoHeight);
+    }
     if (Number.isFinite(el.duration) && el.duration > 0) {
       setDurationSec(el.duration);
       const measured = Math.round(el.duration * 1000);
@@ -1163,7 +1166,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   const displayTimeSec = scrubTimeSec ?? currentTimeSec;
 
-  // 当前播放时刻对应的字幕句（供 16:9 画面 CC 浮层）
+  // 当前播放时刻对应的字幕句（供画面 CC 浮层）
   const activeCaptionText = useMemo(() => {
     if (!ccEnabled || segments.length === 0) return "";
     const ms = displayTimeSec * 1000;
@@ -1171,30 +1174,28 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     return hit?.text ?? "";
   }, [ccEnabled, segments, displayTimeSec]);
 
-  // 键盘弹起时在非宽屏、非录音的笔记页签自动收起大播放器为 54px MiniPlayerBar，并隐藏 Tab 行释放更多书写高度
-  const collapseToMiniPlayer =
+  const editingSingleColumn =
     !isWideTwoCol && activeSubTab === "notes" && !recordingId && keyboard.isKeyboardVisible;
+  const collapseToMiniPlayer = kind === "audio" && editingSingleColumn;
 
   const progressRatio = durationSec > 0 ? Math.min(1, displayTimeSec / durationSec) : 0;
   const gradient = useMemo(() => coverGradientForKey(`${kind}:${id}`), [kind, id]);
   const scrubHandlers = createScrubHandlers();
 
+  // 单栏给笔记页签、正文和工具栏留空间，键盘弹起时精简播放控件。
   const renderVideoPlayer = () => (
     <div
-      className={
-        collapseToMiniPlayer
-          ? "hidden"
-          : windowClass === "medium"
-            ? "bg-surface border-line-1 shrink-0 border-b px-4 pt-2 pb-3"
-            : "bg-surface border-line-1 shrink-0 border-b"
-      }
+      className={`bg-surface border-line-1 flex shrink-0 flex-col border-b ${
+        isWideTwoCol
+          ? "max-h-[65%]"
+          : editingSingleColumn
+            ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
+            : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
+      }`}
     >
       <div
-        className={
-          windowClass === "medium"
-            ? "relative mx-auto aspect-video w-full max-w-[540px] overflow-hidden rounded-2xl bg-black"
-            : "relative aspect-video w-full overflow-hidden bg-black"
-        }
+        className="relative min-h-0 w-full overflow-hidden bg-black"
+        style={{ aspectRatio: prep.status === "ready" ? videoRatio : 16 / 9 }}
       >
         {prep.status === "ready" ? (
           <video
@@ -1260,13 +1261,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
       {/* 暖纸色播放控制条 */}
       <div
-        className={`space-y-2 pt-2.5 ${
-          windowClass === "medium" ? "mx-auto max-w-[540px]" : "px-4 pb-3"
-        }`}
+        className={`@container shrink-0 px-4 ${editingSingleColumn ? "py-1" : "space-y-2 pt-2.5 pb-3"}`}
       >
         {/* 进度条 + 章节刻度 + 笔记时间点打点（支持触摸拖拽） */}
         <div
-          className="relative flex h-6 cursor-pointer touch-none items-center select-none"
+          className={`relative h-6 cursor-pointer touch-none items-center select-none ${editingSingleColumn ? "hidden" : "flex"}`}
           {...scrubHandlers}
         >
           <div className="bg-hover relative h-1.5 w-full overflow-hidden rounded-full">
@@ -1305,8 +1304,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           />
         </div>
 
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center justify-between gap-2 @max-xs:gap-1">
+          <div className="flex min-w-0 items-center gap-2 @max-xs:gap-0.5">
             <button
               type="button"
               disabled={prep.status !== "ready"}
@@ -1336,7 +1335,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             >
               <RotateCw size={15} />
             </button>
-            <span className="text-ink-2 font-mono text-[12px] font-medium tabular-nums">
+            <span className="text-ink-2 truncate font-mono text-[12px] font-medium tabular-nums">
               {formatTimestampSec(displayTimeSec)} / {formatTimestampSec(durationSec)}
             </span>
           </div>
@@ -1352,7 +1351,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                 aria-label={mediaT("captions.toggle")}
               >
                 <Captions size={13} />
-                <span>{mediaT("captions.label")}</span>
+                <span className="@max-xs:hidden">{mediaT("captions.label")}</span>
               </button>
             )}
             <button
@@ -1709,9 +1708,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       noteItems={missingTab && pinnedTab ? [...noteItems, pinnedTab] : noteItems}
       activeTabId={activeNoteTabId}
       onSelectTab={setActiveNoteTabId}
-      onCreateTab={async title => {
-        const created = await mutations.createNoteTab.mutateAsync({ kind, id, title });
-        await refetch();
+      onCreateTab={async () => {
+        const created = await mutations.createNoteTab.mutateAsync({ kind, id });
         setActiveNoteTabId(created.id);
       }}
       onRenameTab={async (itemId, title) => {
@@ -1763,7 +1761,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
 
   return (
-    <div className="bg-surface flex h-full flex-col overflow-hidden">
+    <div className="mobile-kb-screen bg-surface flex flex-col overflow-hidden">
       <PageHeader>
         <PageHeaderButton
           icon={<ChevronLeft size={22} strokeWidth={2.4} />}
@@ -1834,13 +1832,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         <div
           className={
             isWideTwoCol
-              ? "border-line-1 flex w-[46%] max-w-[540px] min-w-[340px] shrink-0 flex-col border-r"
+              ? "border-line-1 flex w-[46%] min-w-[340px] shrink-0 flex-col border-r"
               : "contents"
           }
         >
           {kind === "video" ? renderVideoPlayer() : renderAudioPlayer()}
           {renderMiniPlayerBar()}
-          {!isWideTwoCol && !collapseToMiniPlayer && (
+          {!isWideTwoCol && !editingSingleColumn && (
             <div className="border-line-1 bg-surface flex shrink-0 items-center border-b px-4">
               <button
                 type="button"
@@ -1868,16 +1866,6 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                   {activeSubTab === "transcript" && (
                     <span className="bg-accent absolute inset-x-0 bottom-0 h-[2.5px] rounded-full" />
                   )}
-                </button>
-              )}
-              {!recordingId && activeSubTab === "notes" && noteItems.length <= 1 && (
-                <button
-                  type="button"
-                  onClick={() => void editorHandleRef.current?.createTab()}
-                  className="text-ink-2 active:bg-press ml-auto inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[12px] font-semibold"
-                >
-                  <Plus size={13} />
-                  <span>{mediaT("note.new")}</span>
                 </button>
               )}
             </div>

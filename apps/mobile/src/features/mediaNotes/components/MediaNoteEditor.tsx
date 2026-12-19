@@ -10,7 +10,7 @@ import {
 } from "react";
 import type { Editor as SlateEditor } from "slate";
 import { Editor, type EditorRef } from "@tau/editor";
-import { Bold, Camera, Clock, Heading2, Keyboard, Pencil, Plus, Quote, Trash2 } from "lucide-react";
+import { Bold, Camera, Clock, Heading2, Keyboard, Plus, Quote, Trash2 } from "lucide-react";
 import type { ContentDetailResponse } from "../../../types";
 import type { MediaNoteKind, MediaNoteTabItem } from "../../../services/mediaNotes";
 import { useEditContent } from "../../../hooks/useEditContent";
@@ -20,7 +20,7 @@ import useLocalContentDocument, {
 import { useMobileContentKit } from "../../../services/editorKit";
 import { EditorKitPending } from "../../../components/EditorKitPending";
 import { useKeyboardViewport } from "../../../components/KeyboardViewportProvider";
-import BottomSheet from "../../../components/BottomSheet";
+import MobileConfirmDialog from "../../../components/MobileConfirmDialog";
 import { toast } from "../../../components/toast";
 import {
   extractNoteTimestampSeconds,
@@ -37,7 +37,6 @@ export interface MediaNoteEditorHandle {
   insertTimestamp: (timeSec: number) => void;
   insertQuote: (text: string, timeSec: number) => void;
   insertScreenshot: (url: string, timeSec: number) => void;
-  createTab: () => Promise<void>;
   ready: () => boolean;
   flush: () => Promise<boolean>;
 }
@@ -52,7 +51,7 @@ interface MediaNoteEditorProps {
   noteItems: MediaNoteTabItem[];
   activeTabId: number;
   onSelectTab: (itemId: number) => void;
-  onCreateTab: (title?: string) => Promise<void>;
+  onCreateTab: () => Promise<void>;
   onRenameTab: (itemId: number, title: string) => Promise<void>;
   onDeleteTab: (itemId: number) => Promise<void>;
   getCurrentTimeSec: () => number;
@@ -96,9 +95,15 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
     const localDocumentRef = useRef<LocalContentDocument | undefined>(undefined);
     const [detail, setDetail] = useState<ContentDetailResponse | null>(null);
     const [capturing, setCapturing] = useState(false);
-    const [creatingTab, setCreatingTab] = useState(false);
-    const [managingTab, setManagingTab] = useState<MediaNoteTabItem | null>(null);
-    const [renameDraft, setRenameDraft] = useState("");
+    const [creating, setCreating] = useState(false);
+    const [pendingDelete, setPendingDelete] = useState<{ id: number; label: string } | null>(null);
+    const [titleDraft, setTitleDraft] = useState<Pick<MediaNoteTabItem, "id" | "title">>();
+    const titleWrite = useRef<{ draft: typeof titleDraft; result: Promise<boolean> } | null>(null);
+    const selectedTabRef = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+      selectedTabRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }, [activeTab?.id]);
+
     const keyboard = useKeyboardViewport();
     const kit = useMobileContentKit("edit");
 
@@ -169,11 +174,35 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
     });
     localDocumentRef.current = localDocument;
 
+    const saveTitle = useCallback(() => {
+      const draft = titleDraft;
+      const pending = titleWrite.current;
+      if (!draft) return Promise.resolve(true);
+      // 点击页签会先触发失焦，切换时等待同一笔写入，连续改名按输入顺序提交。
+      if (pending?.draft === draft) return pending.result;
+      const result = (async () => {
+        if (pending) await pending.result;
+        try {
+          await onRenameTab(draft.id, draft.title.trim());
+          setTitleDraft(current => (current === draft ? undefined : current));
+          return true;
+        } catch {
+          toast({ type: "error", text: mediaT("note.retry") });
+          return false;
+        } finally {
+          if (titleWrite.current?.draft === draft) titleWrite.current = null;
+        }
+      })();
+      titleWrite.current = { draft, result };
+      return result;
+    }, [onRenameTab, titleDraft]);
+
     const switching = useRef(false);
     const flush = useCallback(async () => {
       if (switching.current) return false;
       switching.current = true;
       try {
+        if (!(await saveTitle())) return false;
         await localDocumentRef.current?.flush();
         if (await flushNow()) return true;
       } catch {
@@ -183,16 +212,16 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       }
       toast({ type: "error", text: mediaT("note.retry") });
       return false;
-    }, [flushNow]);
+    }, [flushNow, saveTitle]);
 
     const getSlate = useCallback(
       () => editorRef.current?.getEditor() as SlateEditor | undefined,
       []
     );
 
-    const handleCreateTab = useCallback(async () => {
-      if (creatingTab || switching.current) return;
-      setCreatingTab(true);
+    const createTab = async () => {
+      if (creating || switching.current) return;
+      setCreating(true);
       try {
         if (!(await flush())) return;
         switching.current = true;
@@ -201,9 +230,23 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
         toast({ type: "error", text: mediaT("save.failed") });
       } finally {
         switching.current = false;
-        setCreatingTab(false);
+        setCreating(false);
       }
-    }, [creatingTab, flush, onCreateTab]);
+    };
+
+    const deleteTab = async () => {
+      const target = pendingDelete;
+      setPendingDelete(null);
+      if (!target || !(await flush())) return;
+      switching.current = true;
+      try {
+        await onDeleteTab(target.id);
+      } catch {
+        toast({ type: "error", text: mediaT("delete.failed") });
+      } finally {
+        switching.current = false;
+      }
+    };
 
     useImperativeHandle(
       ref,
@@ -224,10 +267,9 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
           insertMobileVideoScreenshot(slate, url, timeSec, stamp);
         },
         ready: () => Boolean(stamp && getSlate()),
-        createTab: handleCreateTab,
         flush,
       }),
-      [flush, getSlate, handleCreateTab, stamp]
+      [flush, getSlate, stamp]
     );
 
     useEffect(() => {
@@ -274,63 +316,108 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       }
     };
 
-    const showTabStrip = noteItems.length > 1 || isWideTwoCol;
+    if (!activeTab) {
+      return (
+        <div className="flex min-h-0 flex-1 items-center justify-center">
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => void createTab()}
+            className="bg-accent text-ink-inverse text-tau-meta inline-flex items-center gap-1.5 rounded-full px-5 py-2.5 font-semibold"
+          >
+            <Plus size={16} />
+            {mediaT("note.new")}
+          </button>
+        </div>
+      );
+    }
+
+    const title = titleDraft?.id === activeTab.id ? titleDraft.title : activeTab.title;
+    const tabLabel = (item: MediaNoteTabItem, index: number) =>
+      (item.id === activeTab.id ? title.trim() : item.title) ||
+      mediaT("note.number", { number: index + 1 });
 
     return (
       <div className="bg-surface flex min-h-0 flex-1 flex-col">
-        {showTabStrip && (
-          <div className="border-line-1 flex shrink-0 items-center gap-1.5 overflow-x-auto border-b px-3 py-2">
-            {noteItems.map(item => {
-              const active = item.id === activeTab?.id;
+        <div className="border-line-1 flex shrink-0 items-center gap-1.5 border-b px-3 py-2">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
+            {noteItems.map((item, index) => {
+              const active = item.id === activeTab.id;
               return (
                 <button
                   key={item.id}
+                  ref={active ? selectedTabRef : undefined}
+                  aria-pressed={active}
                   type="button"
-                  onClick={() => {
-                    if (active) {
-                      setManagingTab(item);
-                      setRenameDraft(item.title);
-                    } else {
-                      void handleSwitchTab(item.id);
-                    }
-                  }}
+                  onClick={() => void handleSwitchTab(item.id)}
                   className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
                     active
                       ? "bg-accent-soft text-accent-text"
                       : "text-ink-2 hover:bg-hover active:bg-press"
                   }`}
                 >
-                  <span className="max-w-[120px] truncate">
-                    {item.title || mediaT("note.default")}
-                  </span>
-                  {active && <Pencil size={10} className="opacity-70" />}
+                  <span className="max-w-[120px] truncate">{tabLabel(item, index)}</span>
                 </button>
               );
             })}
+          </div>
+          <button
+            type="button"
+            disabled={creating}
+            onClick={() => void createTab()}
+            className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[12px] font-medium"
+          >
+            <Plus size={13} />
+            <span>{mediaT("note.new")}</span>
+          </button>
+          {noteItems.length > 1 && (
             <button
               type="button"
-              disabled={creatingTab}
-              onClick={() => void handleCreateTab()}
-              className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2 text-[12px] font-medium"
+              aria-label={mediaT("note.delete")}
+              onClick={() =>
+                setPendingDelete({
+                  id: activeTab.id,
+                  label: tabLabel(activeTab, noteItems.indexOf(activeTab)),
+                })
+              }
+              className="text-ink-3 active:bg-press grid h-7 w-8 shrink-0 place-items-center rounded-full"
             >
-              <Plus size={13} />
-              <span>{mediaT("note.new")}</span>
+              <Trash2 size={15} />
             </button>
-            {saving && (
-              <span className="text-ink-3 ml-auto shrink-0 text-[11px]">
-                {mediaT("meta.saving")}
-              </span>
-            )}
-          </div>
-        )}
+          )}
+          {saving && (
+            <span className="text-ink-3 ml-auto shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
+          )}
+        </div>
 
         <div
+          key={activeTab.id}
           className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-3 pb-6"
           data-allow-touchmove="true"
         >
+          <input
+            type="text"
+            value={title}
+            aria-label={mediaT("tab.name")}
+            placeholder={mediaT("note.untitled")}
+            onChange={event => {
+              const next = event.target.value;
+              setTitleDraft(
+                next === activeTab.title && !titleWrite.current
+                  ? undefined
+                  : { id: activeTab.id, title: next }
+              );
+            }}
+            onBlur={() => void saveTitle()}
+            onKeyDown={event => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              editorRef.current?.focus();
+            }}
+            className="mobile-reading-font text-tau-title-lg text-ink-1 placeholder:text-ink-3 caret-accent mb-3 w-full border-none bg-transparent p-0 font-semibold outline-none"
+          />
           {kit && localDocument ? (
             <Editor
-              key={contentId}
               kit={kit}
               ref={editorRef}
               document={localDocument}
@@ -344,6 +431,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
 
         <div
           className="border-line-1 bg-surface flex shrink-0 items-center gap-1.5 overflow-x-auto border-t px-3 py-2"
+          data-mobile-editor-toolbar="true"
           style={{
             paddingBottom: keyboard.isKeyboardVisible
               ? "8px"
@@ -437,69 +525,16 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
           )}
         </div>
 
-        <BottomSheet
-          open={managingTab !== null}
-          title={mediaT("tab")}
-          onClose={() => setManagingTab(null)}
-        >
-          {managingTab && (
-            <div className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-ink-2 block text-[12px] font-medium">
-                  {mediaT("tab.name")}
-                </label>
-                <input
-                  type="text"
-                  value={renameDraft}
-                  onChange={e => setRenameDraft(e.target.value)}
-                  className="bg-page border-line-1 text-ink-1 w-full rounded-xl border px-3 py-2.5 text-[14px] outline-none"
-                  placeholder={mediaT("tab.placeholder")}
-                />
-              </div>
-              <div className="flex items-center gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = renameDraft.trim();
-                    if (!next) return;
-                    const targetId = managingTab.id;
-                    setManagingTab(null);
-                    void onRenameTab(targetId, next).catch(() =>
-                      toast({ type: "error", text: mediaT("save.failed") })
-                    );
-                  }}
-                  className="bg-accent text-ink-inverse flex-1 rounded-xl py-2.5 text-[14px] font-semibold"
-                >
-                  {mediaT("tab.save")}
-                </button>
-                {noteItems.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetId = managingTab.id;
-                      setManagingTab(null);
-                      void flush().then(async ok => {
-                        if (!ok) return;
-                        switching.current = true;
-                        try {
-                          await onDeleteTab(targetId);
-                        } catch {
-                          toast({ type: "error", text: mediaT("delete.failed") });
-                        } finally {
-                          switching.current = false;
-                        }
-                      });
-                    }}
-                    className="bg-tag-5-soft text-tag-5 inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-[14px] font-semibold"
-                  >
-                    <Trash2 size={15} />
-                    <span>{mediaT("delete")}</span>
-                  </button>
-                )}
-              </div>
-            </div>
-          )}
-        </BottomSheet>
+        <MobileConfirmDialog
+          open={pendingDelete !== null}
+          title={mediaT("note.deleteConfirm", {
+            title: pendingDelete?.label ?? "",
+          })}
+          danger
+          confirmText={mediaT("delete")}
+          onConfirm={() => void deleteTab()}
+          onCancel={() => setPendingDelete(null)}
+        />
       </div>
     );
   }

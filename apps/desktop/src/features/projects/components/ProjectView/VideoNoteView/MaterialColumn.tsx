@@ -141,14 +141,14 @@ function VideoSlot({
   ) : null;
 
   return (
-    <div className="shrink-0 pr-3 pb-2 pl-4">
+    <div className="flex max-h-[65%] min-h-0 shrink-0 flex-col pr-3 pb-2 pl-4">
       {source.ready && source.src != null ? (
         source.useLocalVideo ? (
           <LocalVideo
             ref={setVideoRef}
             src={source.src}
             crossOrigin="anonymous"
-            className="w-full"
+            className="min-h-0 w-full"
             chapters={playerChapters}
             markers={markers}
           >
@@ -159,7 +159,7 @@ function VideoSlot({
             ref={setVideoRef}
             src={source.src}
             crossOrigin="anonymous"
-            className="w-full"
+            className="min-h-0 w-full"
             chapters={playerChapters}
             markers={markers}
           >
@@ -167,7 +167,7 @@ function VideoSlot({
           </VideoPlayer>
         )
       ) : (
-        <div className="rounded-tau-md shadow-card relative aspect-video w-full">
+        <div className="rounded-tau-md shadow-card relative aspect-video min-h-0 w-full">
           {source.loader}
         </div>
       )}

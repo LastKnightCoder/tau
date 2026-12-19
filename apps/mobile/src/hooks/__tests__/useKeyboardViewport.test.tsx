@@ -189,7 +189,7 @@ describe("useKeyboardViewportState", () => {
     });
   });
 
-  it("layout 与 visualViewport 同步收缩且存在可编辑焦点时应保留键盘高度", async () => {
+  it("聚焦时视口同步收缩再完全平移，键盘可见区始终贴合屏幕", async () => {
     setWindowInnerHeight(800);
     const visualViewport = createMockVisualViewport({
       height: 800,
@@ -232,6 +232,32 @@ describe("useKeyboardViewportState", () => {
       viewportHeight: 500,
       keyboardHeight: 300,
       isKeyboardVisible: true,
+    });
+
+    // iPad 把可见区一直平移到布局底边时，底部不再被遮挡，键盘仍在。
+    await act(async () => {
+      visualViewport.setMetrics({ offsetTop: 300 });
+      visualViewport.emit("scroll");
+    });
+    await flushRaf();
+    expect(latestState).toEqual({
+      viewportTop: 300,
+      viewportHeight: 500,
+      keyboardHeight: 0,
+      isKeyboardVisible: true,
+    });
+
+    await act(async () => {
+      setWindowInnerHeight(800);
+      visualViewport.setMetrics({ height: 800 });
+      visualViewport.emit("resize");
+    });
+    await flushRaf();
+    expect(latestState).toEqual({
+      viewportTop: 0,
+      viewportHeight: 800,
+      keyboardHeight: 0,
+      isKeyboardVisible: false,
     });
 
     await act(async () => {

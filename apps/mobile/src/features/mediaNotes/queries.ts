@@ -157,11 +157,20 @@ export function useMediaNoteMutations() {
   });
 
   const createNoteTab = useMutation({
-    mutationFn: (payload: { kind: MediaNoteKind; id: number; title?: string }) => {
+    mutationFn: (payload: MediaNoteRef) => {
       check();
       return createMediaNoteTab(payload);
     },
-    onSuccess: invalidateAll,
+    onSuccess: (created, ref) => {
+      queryClient.setQueryData<MediaNoteDetailResponse>(
+        mediaNoteDetailKey(db, ref.kind, ref.id),
+        old => {
+          if (!old || old.noteItems.some(item => item.id === created.id)) return old;
+          return { ...old, noteItems: [...old.noteItems, created] };
+        }
+      );
+      invalidateAll();
+    },
   });
 
   const renameNoteTab = useMutation({
@@ -169,7 +178,17 @@ export function useMediaNoteMutations() {
       check();
       return renameMediaNoteTab(payload);
     },
-    onSuccess: invalidateAll,
+    onSuccess: (updated, ref) => {
+      queryClient.setQueryData<MediaNoteDetailResponse>(
+        mediaNoteDetailKey(db, ref.kind, ref.id),
+        old =>
+          old && {
+            ...old,
+            noteItems: old.noteItems.map(item => (item.id === updated.id ? updated : item)),
+          }
+      );
+      invalidateAll();
+    },
   });
 
   const deleteNoteTab = useMutation({

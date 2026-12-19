@@ -100,30 +100,30 @@ function toKeyboardViewportState(previous: KeyboardViewportState): KeyboardViewp
   const viewportBottom = Math.max(0, Math.round(visualViewport.height + visualViewport.offsetTop));
   let baseHeight = Math.max(layoutViewportHeight, previousBaseHeight);
 
-  if (!isScaled) {
-    const editableFocused = hasKeyboardEditableFocus();
-    if (!editableFocused && viewportBottom >= layoutViewportHeight) {
-      baseHeight = layoutViewportHeight;
-    }
+  const editableFocused = hasKeyboardEditableFocus();
+  if (!isScaled && !editableFocused && viewportBottom >= layoutViewportHeight) {
+    baseHeight = layoutViewportHeight;
   }
 
   const keyboardHeight = isScaled
     ? previous.keyboardHeight
     : Math.max(0, Math.round(baseHeight - viewportBottom));
-  // 收键盘后 iOS 可能残留 offsetTop，不跟随。
-  const viewportTop =
-    keyboardHeight === 0
-      ? 0
-      : isScaled
-        ? previous.viewportTop
-        : Math.max(0, Math.round(visualViewport.offsetTop));
+  // iPad 可能平移整段键盘高度，此时底部遮挡为零。只跟随实际缩短的部分，忽略收起后的残余偏移。
+  const viewportTop = isScaled
+    ? previous.viewportTop
+    : keyboardHeight > 0 || editableFocused
+      ? Math.max(
+          0,
+          Math.round(Math.min(visualViewport.offsetTop, baseHeight - visualViewport.height))
+        )
+      : 0;
   const viewportHeight = Math.max(1, Math.round(baseHeight - keyboardHeight - viewportTop));
 
   return {
     viewportTop,
     viewportHeight,
     keyboardHeight,
-    isKeyboardVisible: keyboardHeight > 0,
+    isKeyboardVisible: keyboardHeight > 0 || viewportTop > 0,
   };
 }
 
