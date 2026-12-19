@@ -33,6 +33,12 @@
           <h1 id="title">自由书写</h1>
         </div>
         <div class="history">
+          <button
+            id="pin"
+            data-icon="sheet"
+            aria-label="查看题目卡片"
+            aria-pressed="false"
+          ></button>
           <button id="grid" data-icon="grid" aria-label="点阵纸" aria-pressed="false"></button>
           <button id="undo" data-icon="undo" aria-label="撤销"></button>
           <button id="redo" data-icon="redo" aria-label="重做"></button>
@@ -43,6 +49,10 @@
         <div id="world">
           <img id="page" alt="数学练习纸" hidden draggable="false" />
           <canvas id="paper" aria-label="书写区"></canvas>
+          <button id="card" hidden aria-label="查看第一题原页">
+            <span>PDF &nbsp; · &nbsp; 01</span><strong>曲线的切线</strong> <i>f (x) = x² / 4 + 1</i
+            ><small>打开原页 ↗</small>
+          </button>
         </div>
       </section>
       <div class="status">

@@ -10,7 +10,7 @@ function style({ mode, width, response, beta, curve = 1 }) {
   return { mode, width, response, beta, curve };
 }
 
-export function serialize(strokes, config) {
+export function serialize(strokes, config, cache) {
   const { mode, width, response, beta, curve } = style(config);
   const mixed =
     curve !== 1 ||
@@ -23,10 +23,14 @@ export function serialize(strokes, config) {
           brush.beta !== beta ||
           (brush.curve ?? 1) !== 1)
     );
-  return JSON.stringify({
-    format: mixed ? "tau-ink-lab/2" : "tau-ink-lab/1",
-    config: mixed ? style(config) : { mode, width, response, beta },
-    strokes: strokes.map(({ rows, dx, dy, color, tool, scale, source, cuts, brush }) => ({
+  const format = mixed ? "tau-ink-lab/2" : "tau-ink-lab/1";
+  const settings = mixed ? style(config) : { mode, width, response, beta };
+  const entries = strokes.map(stroke => {
+    // 移动会话的已提交笔只以新对象替换。撤销重用旧对象时可跳过原始数组的编码。
+    const previous = cache?.get(stroke);
+    if (previous?.format === format) return previous.entry;
+    const { rows, dx, dy, color, tool, scale, source, cuts, brush } = stroke;
+    const entry = JSON.stringify({
       brush: mixed ? style(brush ?? config) : undefined,
       rows: Array.from(rows),
       dx,
@@ -36,8 +40,19 @@ export function serialize(strokes, config) {
       scale,
       source,
       cuts: cuts.map(({ points, radius }) => ({ points, radius })),
-    })),
+    });
+    if (brush) cache?.set(stroke, { format, entry });
+    return entry;
   });
+  return (
+    '{"format":' +
+    JSON.stringify(format) +
+    ',"config":' +
+    JSON.stringify(settings) +
+    ',"strokes":[' +
+    entries.join(",") +
+    "]}"
+  );
 }
 
 const between = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;

@@ -1,3 +1,4 @@
+import { showCard } from "./cover.mjs";
 import { createBook, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { drawIcon } from "../../../../../packages/ink/validation/icons.mjs";
@@ -99,15 +100,30 @@ function refresh() {
   if (editor.page?.pan) get("hint").textContent = "拖动页面，轻点平移退出";
 }
 
+const writes = [];
 function save() {
+  const started = performance.now();
   const number = book?.number() ?? 0;
   const json = number ? pagePacket(number, editor.save()) : editor.save();
   get("store").textContent = "保存中";
   const destination = book.storage(number);
-  const write = saves.then(() => record(destination, json));
+  const encoded = performance.now();
+  let sent;
+  const write = saves.then(() => {
+    sent = performance.now();
+    return record(destination, json);
+  });
   saves = write.then(
     () => {
       saved++;
+      if (trial) {
+        writes.push({
+          encodeMs: encoded - started,
+          queueMs: sent - encoded,
+          writeMs: performance.now() - sent,
+        });
+        if (writes.length > 120) writes.shift();
+      }
       if (saves === snapshot) get("store").textContent = trial ? "隔离回放" : "已存于本机";
     },
     error => {
@@ -177,6 +193,8 @@ function controls() {
     refresh();
     save();
   };
+  get("pin").onclick = () => edit(() => showCard(editor, !editor.card));
+  get("card").onclick = () => book.open(1).catch(failed);
   get("grid").onclick = () => pressed(get("grid"), get("sheet").classList.toggle("grid"));
   get("undo").onclick = () =>
     edit(() => {
@@ -396,6 +414,7 @@ async function start() {
       request,
       platform,
       book,
+      writes,
       flush,
     });
     refresh();

@@ -49,7 +49,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
     parser.add_argument("--install", action="store_true")
-    parser.add_argument("--case", default="boot", choices=("boot","input","system","edge","burst","arbitration","fault","soak","erase","pdf","brushes","resume"))
+    parser.add_argument("--case", default="boot", choices=("boot","input","system","edge","burst","arbitration","fault","soak","erase","pdf","brushes","resume","dense","limits","cover"))
     parser.add_argument("--driver", choices=("native","web"),default="native")
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--no-snapshot", action="store_true")
@@ -59,4 +59,4 @@ if __name__ == "__main__":
         if args.install:
             device.install()
         run(device, args.case, snapshot=not args.no_snapshot, seconds=args.seconds, driver=args.driver,
-            timeout=args.seconds + 150 if args.case == "soak" else 35)
+            timeout=args.seconds + 150 if args.case == "soak" else 150 if args.case=="dense" else 35)

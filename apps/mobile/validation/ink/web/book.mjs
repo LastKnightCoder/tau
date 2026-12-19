@@ -80,6 +80,8 @@ export function createBook({ editor, native, trial, slot, flush, record, stop, r
       get("samples").hidden = !!n;
       get("pdfTools").hidden = !n;
       get("grid").hidden = !!n;
+      get("pin").hidden = !!n;
+      get("card").hidden = !!n || !editor.card;
       get("restore").hidden = !!n || get("restore").options.length === 1;
       get("folio").textContent = n ? "0" + n + "   /   PDF" : "01   /   WHITEBOARD";
       get("title").textContent = ["自由书写", "曲线的切线", "相似三角形"][n];

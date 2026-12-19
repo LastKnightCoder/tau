@@ -24,6 +24,7 @@ export class Editor {
     this.filter = filter;
     this.layer = document.createElement("canvas");
     this.hit = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    this.encoded = new WeakMap();
     this.selected = new Set();
     this.tool = "pen";
     this.color = 0;
@@ -45,7 +46,7 @@ export class Editor {
   }
 
   save() {
-    return serialize(this.strokes, this.config);
+    return serialize(this.strokes, this.config, this.encoded);
   }
 
   paint(time = Infinity, extra = {}) {

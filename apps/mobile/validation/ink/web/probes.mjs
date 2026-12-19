@@ -1,3 +1,5 @@
+import { cover } from "./cover.mjs";
+import { dense, limits } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -388,4 +390,17 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
   };
 }
 
-export const probes = { brushes, pdf, relay, edge, burst, arbitration, fault, soak, erase };
+export const probes = {
+  cover,
+  dense,
+  limits,
+  brushes,
+  pdf,
+  relay,
+  edge,
+  burst,
+  arbitration,
+  fault,
+  soak,
+  erase,
+};

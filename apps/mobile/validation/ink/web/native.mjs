@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { projection } from "./viewport.mjs";
+import { projection, occlusion } from "./viewport.mjs";
 import { colors, eraseRadius } from "./editor.mjs";
 
 export const surface = (action, options = {}) =>
@@ -84,6 +84,7 @@ export class NativeInk {
       cos,
       sin,
       pdfPage: Boolean(page),
+      occlusion: occlusion(this.editor.card && !page, rect),
       units: rect.width * unit,
       mode: erasing ? 0 : config.mode,
       curve: config.curve ?? 1,

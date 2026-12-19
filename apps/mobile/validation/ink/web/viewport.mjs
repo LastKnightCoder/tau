@@ -70,3 +70,15 @@ export function fitPage(world, page) {
     page.turn * 90 +
     "deg)";
 }
+
+export function occlusion(active, rect) {
+  const card = document.getElementById("card");
+  if (!active || card.hidden) return null;
+  const box = card.getBoundingClientRect();
+  return [
+    (box.left - rect.left) / rect.width,
+    (box.top - rect.top) / rect.height,
+    box.width / rect.width,
+    box.height / rect.height,
+  ];
+}

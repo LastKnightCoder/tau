@@ -6,6 +6,7 @@ struct InkLayout: Decodable {
   let epoch, turn: Int
   let cos, sin: CGFloat
   let pdfPage: Bool
+  let occlusion: [CGFloat]?
   let x, y, width, height, originX, originY, units: CGFloat
   let mode, curve: UInt32
   let size, response, beta: Float
@@ -162,8 +163,25 @@ final class InkView: UIView {
     setNeedsDisplay()
   }
 
+  private var cover: UIBezierPath? {
+    guard let box = spec?.occlusion, box.count == 4 else { return nil }
+    return UIBezierPath(
+      roundedRect: CGRect(
+        x: box[0] * bounds.width, y: box[1] * bounds.height,
+        width: box[2] * bounds.width, height: box[3] * bounds.height), cornerRadius: 12)
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    super.point(inside: point, with: event) && cover?.contains(point) != true
+  }
+
   override func draw(_ rect: CGRect) {
     guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    if let cover {
+      ctx.addRect(bounds)
+      ctx.addPath(cover.cgPath)
+      ctx.clip(using: .evenOdd)
+    }
     for stroke in pending { stroke.draw(ctx, width: bounds.width) }
     current?.draw(ctx, width: bounds.width, channel: channel)
     if current != nil || !pending.isEmpty { count("draw") }

@@ -3,6 +3,7 @@ package app.tauri.ink_surface
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.Paint
 import android.graphics.Path
 import android.os.Build
@@ -24,6 +25,7 @@ class InkLayout {
     var cos=1f
     var sin=0f
     var pdfPage=false
+    var occlusion: FloatArray? = null
     var x = 0f
     var y = 0f
     var width = 0f
@@ -168,7 +170,22 @@ class InkView(context: Context) : View(context) {
         invalidate()
     }
 
+    private fun cover(): RectF? {
+        val box = spec?.occlusion ?: return null
+        if (box.size != 4) return null
+        return RectF(box[0]*width,box[1]*height,(box[0]+box[2])*width,(box[1]+box[3])*height)
+    }
+
     override fun onDraw(canvas: Canvas) {
+        cover()?.let { box ->
+            val radius = 12f*resources.displayMetrics.density
+            val outside = Path().apply {
+                fillType = Path.FillType.EVEN_ODD
+                addRect(0f,0f,width.toFloat(),height.toFloat(),Path.Direction.CW)
+                addRoundRect(box,radius,radius,Path.Direction.CW)
+            }
+            canvas.clipPath(outside)
+        }
         for (trace in pending) trace.draw(canvas, width)
         current?.draw(canvas, width, channel)
         if (current != null || pending.isNotEmpty()) count("draw")
@@ -282,6 +299,7 @@ class InkView(context: Context) : View(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (spec?.enabled != true) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && cover()?.contains(event.x,event.y)==true) return false
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {

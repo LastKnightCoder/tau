@@ -30,7 +30,7 @@ function frames(segments, longest) {
   };
 }
 
-function captureFrames() {
+export function captureFrames() {
   let previous = 0,
     handle = 0,
     longest = 0;
@@ -74,7 +74,7 @@ function chord(index) {
   );
 }
 
-function summarize(meter) {
+export function summarize(meter) {
   const { histogram, longest, ...value } = meter;
   return { ...value, frames: frames(histogram, longest) };
 }
