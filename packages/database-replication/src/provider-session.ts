@@ -183,8 +183,15 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
     void task.finally(() => this.pending.delete(task)).catch(() => undefined);
     return task;
   }
-  index(scope: string, receipt?: ReplicaIndexCursor, prefixes?: readonly string[]) {
-    return this.request(async provider => provider.index?.(scope, receipt, prefixes));
+  index(
+    scope: string,
+    receipt?: ReplicaIndexCursor,
+    prefixes?: readonly string[],
+    archivedDeletes?: (names: readonly string[]) => Promise<boolean>
+  ) {
+    return this.request(async provider =>
+      provider.index?.(scope, receipt, prefixes, archivedDeletes)
+    );
   }
   get pruneCursor(): ReplicaObjectProvider["pruneCursor"] {
     return this.provider?.pruneCursor

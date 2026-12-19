@@ -1561,6 +1561,87 @@ it("重开复用本机传输回执，漏收与游标失效能补齐，换空间�
     expect(objects.get(switched.eventsRoot + bytesHash(bytes) + ".bin")).toEqual(bytes);
 });
 
+// 长期离线的 iPad 追平后，另一端逐批清理原包，连续重建目录曾触发游标失效。
+it.each(["已归档", "索引缺失", "未归档", "跨页混合"])(
+  "仅当删除记录全部被当前归档覆盖才沿用增量游标，%s",
+  async scenario => {
+    const f = await setup();
+    await f.sync.stop();
+    const { source, epoch } = f.source.configuration;
+    f.source.write(db => db.exec("INSERT INTO folders(title) VALUES('archived')"));
+    const sender = new AutomaticReplicaSync(f.source, f.provider, 1);
+    try {
+      await sender.start();
+      await publishReplicaRollup(f.provider, await prepareReplicaRollupSource(f.source, 1));
+      f.source.write(db => db.exec("INSERT INTO folders(title) VALUES('current')"));
+      await sender.flush();
+    } finally {
+      await sender.stop();
+    }
+    const deleted: string[] = [];
+    let listed = false;
+    const plugin = new PluginReplicaProvider(
+      libraryObjectRoot(source, epoch),
+      async (method, args) => {
+        const name = args[0] as string;
+        if (method === "listChanges") {
+          const start = name === undefined ? deleted.length : Number(name);
+          const page = deleted.slice(start, start + 1);
+          return {
+            cursor: String(start + page.length),
+            changes: page.map(path => ({ path, type: "delete" })),
+            hasMore: start + page.length < deleted.length,
+          };
+        }
+        if (method === "listFiles") {
+          if (name === sender.eventsRoot) listed = true;
+          return [...f.objects.keys()].filter(key => key.startsWith(name)).map(path => ({ path }));
+        }
+        if (method === "fileExists") return f.objects.has(name);
+        if (method === "downloadFile") return f.objects.get(name);
+        if (method === "createFileIfAbsent") {
+          if (f.objects.has(name)) return false;
+          f.objects.set(name, (args[1] as Uint8Array).slice());
+          return true;
+        }
+        throw new Error("unexpected operation");
+      },
+      async () => undefined,
+      undefined,
+      undefined,
+      { listChanges: true },
+      undefined,
+      { pluginId: "test.sync", config: {} }
+    );
+    const session = new ReplicaProviderSession(async () => plugin);
+    const reader = new AutomaticReplicaSync(f.target, session, 1);
+    cleanup.push(async () => {
+      await reader.stop();
+      await session.close();
+    });
+    await reader.start();
+    await reader.flush();
+    const [archived, current] = f.source.frames();
+    if (!archived || !current) throw new Error("缺少测试原包");
+    const archive = f.target.rollupReceipt({ requireFrameIndex: true });
+    if (!archive) throw new Error("测试归档缺少原包索引");
+    expect(f.target.transferReceipt()?.archive?.id).toBe(archive.id);
+    if (scenario === "索引缺失") f.target.driver.db.exec("DELETE FROM replica_rollup_frames");
+    if (scenario !== "未归档") deleted.push(sender.eventsRoot + bytesHash(archived) + ".bin");
+    const latest = sender.eventsRoot + bytesHash(current) + ".bin";
+    if (scenario === "跨页混合" || scenario === "未归档") deleted.push(latest);
+    for (const name of deleted) expect(f.objects.delete(name)).toBe(true);
+    listed = false;
+    await reader.flush();
+    expect(listed).toBe(scenario !== "已归档");
+    const available = f.objects.get(latest);
+    if (!available) throw new Error("未归档原件未补回");
+    expect(Buffer.from(available)).toEqual(Buffer.from(current));
+    expect(f.visible()).toEqual(["archived", "current"]);
+    expect(f.target.transferReceipt()?.cursor).toBe(String(deleted.length));
+  }
+);
+
 it("重绑失败只记录最终错误并保留手动触发来源", async () => {
   const f = await setup(false);
   f.provider.list = async () => {

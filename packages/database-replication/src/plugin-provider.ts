@@ -86,8 +86,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         if (identity) {
           const binding = (scope: string) =>
             createHash("sha256").update(identity).update(scope).digest("hex");
-          this.index = (scope, receipt, prefixes) =>
-            this.readIndex(binding(scope), receipt, prefixes);
+          this.index = (scope, receipt, prefixes, archivedDeletes) =>
+            this.readIndex(binding(scope), receipt, prefixes, archivedDeletes);
           if (this.deleteObjects)
             this.pruneCursor = async (scope, receipt, names) => {
               if (receipt.binding !== binding(scope)) return;
@@ -271,7 +271,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   private async readIndex(
     binding: string,
     receipt?: ReplicaIndexCursor,
-    prefixes?: readonly string[]
+    prefixes?: readonly string[],
+    archivedDeletes?: (names: readonly string[]) => Promise<boolean>
   ): Promise<ReplicaIndex> {
     const started = Date.now();
     let pages = 0;
@@ -280,6 +281,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       let cursor = receipt.cursor;
       const seen = new Set([cursor]);
       const names = new Set<string>();
+      const deleted = new Set<string>();
       for (;;) {
         const page = await this.changeBatch(cursor);
         pages++;
@@ -292,15 +294,20 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
           (seen.has(page.cursor) && (page.entries.length || page.cursor !== cursor))
         )
           throw new Error("同步变更游标没有前进");
-        let deleted = false;
         for (const item of page.entries) {
           if (!item.path.startsWith(this.root)) continue;
           this.name(item.path);
-          // 删除可能撤销先前的发布确认，须先核对远端现有原件再决定是否补传。
-          if (item.type === "delete") deleted = true;
+          if (item.type === "delete") deleted.add(item.path);
           else names.add(item.path);
         }
-        if (deleted) {
+        // 只在完整连续的变化页内核对旧包。其他写入可能改变归档依据，仍须重列。
+        if (
+          deleted.size &&
+          (!archivedDeletes ||
+            deleted.size > 2048 ||
+            [...names].some(name => !name.startsWith(this.root + "peers/")) ||
+            (!page.hasMore && !(await archivedDeletes([...deleted]))))
+        ) {
           rebuild = "deleted";
           break;
         }

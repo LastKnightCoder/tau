@@ -134,7 +134,8 @@ export interface ReplicaObjectProvider {
   index?(
     scope: string,
     receipt?: ReplicaIndexCursor,
-    prefixes?: readonly string[]
+    prefixes?: readonly string[],
+    archivedDeletes?: (names: readonly string[]) => Promise<boolean>
   ): Promise<ReplicaIndex | undefined>;
   /** 只读核对原游标后的完整变更是否恰好等于本批裁剪。 */
   pruneCursor?(
@@ -1938,6 +1939,55 @@ export class AutomaticReplicaSync {
     this.#earlyIndex = { receipt, target, wake, started, task };
     await task;
   }
+  private async archivedDeletes(receipt: ReplicaIndexCursor, names: readonly string[]) {
+    const archive = this.#receipt?.archive;
+    const target = this.provider.targetIdentity;
+    const generation = this.#providerGeneration;
+    if (
+      !archive ||
+      !target ||
+      receipt !== this.#receipt ||
+      this.#pendingPrune ||
+      this.#recheckArchive ||
+      this.#rollupPending ||
+      this.#rollupScan ||
+      this.#rollupUnion ||
+      !this.endpoint.archivedEncodings ||
+      !names.length ||
+      names.length > 2048
+    )
+      return false;
+    const hashes: string[] = [];
+    for (const name of names) {
+      if (!name.startsWith(this.eventsRoot)) return false;
+      const match = /^([a-f0-9]{64})\.bin$/.exec(name.slice(this.eventsRoot.length));
+      if (!match?.[1]) return false;
+      hashes.push(match[1]);
+    }
+    const local = await this.endpoint.rollupReceipt?.({ requireFrameIndex: true });
+    if (local?.id !== archive.id) return false;
+    for (let offset = 0; offset < hashes.length; offset += 512) {
+      const batch = hashes.slice(offset, offset + 512);
+      const known = new Set(
+        await this.endpoint.archivedEncodings({ id: archive.id, hashes: batch })
+      );
+      if (!batch.every(hash => known.has(hash))) return false;
+    }
+    if (
+      !this.#running ||
+      this.#receipt !== receipt ||
+      generation !== this.#providerGeneration ||
+      this.provider.targetIdentity !== target ||
+      this.provider.isCurrent?.() === false
+    )
+      return false;
+    this.diagnostics.emit("transport", "skip", {
+      step: "index-read",
+      reason: "index-archived",
+      count: hashes.length,
+    });
+    return true;
+  }
   private async remoteIndex(): Promise<RoundIndex | undefined> {
     if (
       !this.provider.index ||
@@ -1966,7 +2016,16 @@ export class AutomaticReplicaSync {
         Date.now() - early.started < 2000 &&
         !this.#pendingPrune;
       const started = reuse ? early.started : Date.now();
-      const result = await (reuse ? early.task : this.provider.index!(scope, receipt, prefixes));
+      const result = await (reuse
+        ? early.task
+        : this.provider.index?.(
+            scope,
+            receipt,
+            prefixes,
+            receipt && this.#receipt?.archive && receipt === this.#receipt
+              ? names => this.archivedDeletes(receipt, names)
+              : undefined
+          ));
       const durationMs = Date.now() - started;
       if (result && (result.baseline || durationMs >= 500))
         this.diagnostics.emit("transport", "summary", {
@@ -2037,7 +2096,7 @@ export class AutomaticReplicaSync {
     }
     return index;
   }
-  // 增量目录包含整个目标的变更。删除、换绑和游标过期均走基线重建，不能沿用旧证明。
+  // 已核对的归档原包删除不涉及资源。其他删除、换绑和游标过期均重建基线。
   private advanceResourcePublication(index: ReplicaIndex) {
     const target = this.provider.targetIdentity;
     if (!target || !this.syncResources) {

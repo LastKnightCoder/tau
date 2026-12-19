@@ -631,6 +631,7 @@ const reasons = new Set([
   "index-binding",
   "index-expired",
   "index-deleted",
+  "index-archived",
   "index-schema",
   "index-incremental",
   "short-calls",
