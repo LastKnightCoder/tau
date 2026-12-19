@@ -175,6 +175,7 @@
   "note.untitled": "Untitled note",
   "note.delete": "Delete note",
   "note.deleteConfirm": "Delete “{{title}}”?",
+  "note.manage": "Switch or manage notes",
   "stamp": "Timestamp",
   "capture.busy": "Capturing…",
   "capture": "Capture frame",

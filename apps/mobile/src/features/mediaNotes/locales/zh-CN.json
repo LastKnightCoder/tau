@@ -175,6 +175,7 @@
   "note.untitled": "无标题笔记",
   "note.delete": "删除笔记",
   "note.deleteConfirm": "确定删除「{{title}}」吗？",
+  "note.manage": "切换或管理笔记",
   "stamp": "时间点",
   "capture.busy": "截帧中…",
   "capture": "截帧",

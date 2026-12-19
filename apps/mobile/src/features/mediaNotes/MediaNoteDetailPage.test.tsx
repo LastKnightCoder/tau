@@ -377,3 +377,124 @@ it("并行会话共用监听，取消时立即拒绝续签且迟到结果不覆�
   }
   expect(events.size).toBe(0);
 });
+
+it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上下滑动调节音量", async () => {
+  setActiveDatabase("library");
+  vi.useFakeTimers();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  ipc.mockImplementation(async cmd => {
+    if (cmd === "database_generation") return "generation";
+    if (cmd === "media_note_get") {
+      return {
+        revision: { sourceHash: "v" },
+        entry: {
+          id: 9,
+          kind: "video",
+          key: "video:9",
+          createTime: 1,
+          title: "fractal",
+          sourceKind: "remote",
+          sourcePath: "https://example.org/v.mp4",
+          lastPositionMs: 0,
+          durationMs: 20000,
+          tags: [],
+        },
+        noteItems: [{ id: 1, contentId: 2, title: "课堂笔记" }],
+      };
+    }
+    if (cmd === "prepare_content_entity_reference")
+      return { sourceId: "library", kind: "video-note", entityId: "fractal" };
+  });
+
+  try {
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={client}>
+          <MediaNoteDetailPage kind="video" id={9} onBack={() => {}} onOpenProject={() => {}} />
+        </QueryClientProvider>
+      )
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const video = container.querySelector("video")!;
+    const stage = video.parentElement!;
+    let paused = false;
+    Object.defineProperty(video, "paused", { get: () => paused, configurable: true });
+    const playSpy = vi.spyOn(video, "play").mockImplementation(async () => {
+      paused = false;
+    });
+    const pauseSpy = vi.spyOn(video, "pause").mockImplementation(() => {
+      paused = true;
+    });
+    vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 375,
+      height: 200,
+      right: 375,
+      bottom: 200,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const firePointer = (type: string, init: Partial<PointerEventInit>) => {
+      const event = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        clientX: init.clientX ?? 100,
+        clientY: init.clientY ?? 100,
+      });
+      Object.defineProperty(event, "pointerId", { value: init.pointerId ?? 1 });
+      Object.defineProperty(event, "isPrimary", { value: true });
+      stage.dispatchEvent(event);
+    };
+
+    // 1. 长按触发 2x，松手后恢复 1x，即使紧跟 click 也不暂停
+    await act(async () => {
+      firePointer("pointerdown", { pointerId: 1, clientX: 120, clientY: 100 });
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(video.playbackRate).toBe(2);
+    expect(container.textContent).toContain("2x");
+
+    await act(async () => {
+      firePointer("pointerup", { pointerId: 1, clientX: 120, clientY: 100 });
+      video.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(video.playbackRate).toBe(1);
+    expect(pauseSpy).not.toHaveBeenCalled();
+
+    // 2. 向下滑动调低音量，松手不暂停
+    await act(async () => {
+      firePointer("pointerdown", { pointerId: 2, clientX: 120, clientY: 50 });
+      firePointer("pointermove", { pointerId: 2, clientX: 120, clientY: 125 });
+    });
+    expect(video.volume).toBeCloseTo(0.5, 1);
+    expect(container.textContent).toContain("50%");
+
+    await act(async () => {
+      firePointer("pointerup", { pointerId: 2, clientX: 120, clientY: 125 });
+      video.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    expect(pauseSpy).not.toHaveBeenCalled();
+
+    // 3. 轻点画面正常切换暂停
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+      firePointer("pointerdown", { pointerId: 3, clientX: 120, clientY: 100 });
+      firePointer("pointerup", { pointerId: 3, clientX: 120, clientY: 100 });
+    });
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(playSpy).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    client.clear();
+    vi.useRealTimers();
+  }
+});

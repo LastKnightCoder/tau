@@ -175,6 +175,7 @@
   "note.untitled": "無標題筆記",
   "note.delete": "刪除筆記",
   "note.deleteConfirm": "確定刪除「{{title}}」嗎？",
+  "note.manage": "切換或管理筆記",
   "stamp": "時間點",
   "capture.busy": "截幀中…",
   "capture": "截幀",

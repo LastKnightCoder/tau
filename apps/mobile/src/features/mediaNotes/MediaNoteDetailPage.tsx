@@ -13,16 +13,23 @@ import {
 import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
+  AlignLeft,
   Captions,
+  ChevronDown,
   ChevronLeft,
+  FastForward,
   Loader2,
   Mic,
   Pause,
   Play,
+  Plus,
   RotateCcw,
   RotateCw,
   Square,
   Undo2,
+  Volume1,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { isHlsSource, useHlsSource } from "@tau/shared";
 import type { VideoPlaybackSource } from "@tau/plugins";
@@ -98,6 +105,10 @@ function asVideoStream(
 }
 
 const SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75] as const;
+const VIDEO_LONG_PRESS_DELAY_MS = 380;
+const VIDEO_DRAG_THRESHOLD_PX = 10;
+const VIDEO_SUPPRESS_CLICK_MS = 350;
+const VIDEO_VOLUME_HUD_HIDE_MS = 700;
 
 async function resolvePlayableLocalUrl(
   rawPath: string
@@ -137,6 +148,10 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   const [activeSubTab, setActiveSubTab] = useState<"notes" | "transcript">("notes");
   const [activeNoteTabId, setActiveNoteTabId] = useState<number>(0);
+  const [noteSaving, setNoteSaving] = useState(false);
+  const [activeNoteTitleDraft, setActiveNoteTitleDraft] = useState<
+    { id: number; title: string } | undefined
+  >(undefined);
   const [metaSheetOpen, setMetaSheetOpen] = useState(false);
 
   // 播放状态
@@ -151,6 +166,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const [speedIndex, setSpeedIndex] = useState(0);
   const [ccEnabled, setCcEnabled] = useState(true);
   const [skipSilence, setSkipSilence] = useState(false);
+  const [videoVolume, setVideoVolume] = useState(1);
+  const [volumeHudVisible, setVolumeHudVisible] = useState(false);
+  const [longPressSpeed, setLongPressSpeed] = useState<number | null>(null);
   const [audioPeaks, setAudioPeaks] = useState<number[]>([]);
   const [noteMarkerSecs, setNoteMarkerSecs] = useState<number[]>([]);
   const [fetchingCaptions, setFetchingCaptions] = useState(false);
@@ -600,14 +618,112 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     ctx: AudioContext;
     analyser: AnalyserNode;
   } | null>(null);
+  const canUseVideoGain = useMemo(() => {
+    if (kind !== "video" || prep.status !== "ready" || window.location.origin === "null") {
+      return false;
+    }
+    if (prep.proxied) return true;
+    try {
+      return new URL(prep.src, window.location.href).origin === window.location.origin;
+    } catch {
+      return false;
+    }
+  }, [kind, prep]);
+  const videoGainGraphRef = useRef<{
+    el: HTMLMediaElement;
+    ctx: AudioContext;
+    gain: GainNode;
+  } | null>(null);
+  const volumeRef = useRef(1);
+  const volumeHudTimerRef = useRef<number | undefined>(undefined);
+  const longPressActiveRef = useRef(false);
+  const longPressTimerRef = useRef<number | undefined>(undefined);
+  const suppressVideoClickUntilRef = useRef(0);
+  const videoGestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startVolume: number;
+    mode: "pending" | "longpress" | "volume";
+    moved: boolean;
+  } | null>(null);
+
   const speed = SPEED_STEPS[speedIndex];
   const baseSpeedRef = useRef<number>(speed);
   baseSpeedRef.current = speed;
 
+  const applyVideoVolume = useCallback(
+    (nextVolume: number) => {
+      const clamped = Math.max(0, Math.min(1, Number(nextVolume.toFixed(2))));
+      volumeRef.current = clamped;
+      setVideoVolume(clamped);
+
+      const el = mediaRef.current;
+      if (!(el instanceof HTMLVideoElement)) return;
+
+      if (clamped <= 0.005) {
+        el.muted = true;
+        try {
+          el.volume = 0;
+        } catch {
+          // iOS WKWebView volume 为只读
+        }
+        if (videoGainGraphRef.current?.el === el) {
+          videoGainGraphRef.current.gain.gain.value = 0;
+        }
+        return;
+      }
+
+      el.muted = false;
+      if (videoGainGraphRef.current?.el === el) {
+        if (videoGainGraphRef.current.ctx.state === "suspended") {
+          void videoGainGraphRef.current.ctx.resume().catch(() => undefined);
+        }
+        videoGainGraphRef.current.gain.gain.value = clamped;
+        return;
+      }
+
+      let nativeApplied = false;
+      try {
+        el.volume = clamped;
+        nativeApplied = Math.abs(el.volume - clamped) < 0.005;
+      } catch {
+        nativeApplied = false;
+      }
+
+      // iOS WKWebView 上 video.volume 恒为只读 1：对同源或本机 CORS 代理视频用 GainNode 真实调节响度
+      if (!nativeApplied && canUseVideoGain) {
+        try {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (AudioCtx) {
+            if (videoGainGraphRef.current) {
+              void videoGainGraphRef.current.ctx.close().catch(() => undefined);
+            }
+            const ctx = new AudioCtx();
+            const gain = ctx.createGain();
+            const source = ctx.createMediaElementSource(el);
+            source.connect(gain);
+            gain.connect(ctx.destination);
+            videoGainGraphRef.current = { el, ctx, gain };
+            if (ctx.state === "suspended") {
+              void ctx.resume().catch(() => undefined);
+            }
+            gain.gain.value = clamped;
+          }
+        } catch {
+          // AudioContext 不可用时保留静音/非静音切换结果
+        }
+      }
+    },
+    [canUseVideoGain]
+  );
+
   useEffect(() => {
     const el = mediaRef.current;
     if (kind !== "audio" || !canAnalyzeAudio || !skipSilence || !playing || !el) {
-      if (el && el.playbackRate !== baseSpeedRef.current) {
+      if (kind === "audio" && el && el.playbackRate !== baseSpeedRef.current) {
         el.playbackRate = baseSpeedRef.current;
       }
       return;
@@ -672,10 +788,17 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   useEffect(() => {
     return () => {
+      window.clearTimeout(longPressTimerRef.current);
+      window.clearTimeout(volumeHudTimerRef.current);
       const graph = skipSilenceGraphRef.current;
       if (graph) {
         skipSilenceGraphRef.current = null;
         void graph.ctx.close().catch(() => undefined);
+      }
+      const gainGraph = videoGainGraphRef.current;
+      if (gainGraph) {
+        videoGainGraphRef.current = null;
+        void gainGraph.ctx.close().catch(() => undefined);
       }
     };
   }, []);
@@ -748,7 +871,12 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     } else if (!initialSeekDoneRef.current && currentTimeRef.current > 0)
       el.currentTime = currentTimeRef.current;
     initialSeekDoneRef.current = true;
-    el.playbackRate = speed;
+    el.playbackRate = longPressActiveRef.current
+      ? Math.min(4, Math.max(2, Number((baseSpeedRef.current * 2).toFixed(2))))
+      : speed;
+    if (el instanceof HTMLVideoElement && volumeRef.current < 1) {
+      applyVideoVolume(volumeRef.current);
+    }
   };
   const onTimeUpdate = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     const el = event.currentTarget;
@@ -860,9 +988,124 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const cycleSpeed = () => {
     const nextIdx = (speedIndex + 1) % SPEED_STEPS.length;
     setSpeedIndex(nextIdx);
-    if (mediaRef.current) {
+    if (mediaRef.current && !longPressActiveRef.current) {
       mediaRef.current.playbackRate = SPEED_STEPS[nextIdx];
     }
+  };
+
+  const stopLongPressSpeed = useCallback(() => {
+    window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = undefined;
+    if (!longPressActiveRef.current) return;
+    longPressActiveRef.current = false;
+    setLongPressSpeed(null);
+    const el = mediaRef.current;
+    if (el) {
+      el.playbackRate = baseSpeedRef.current;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (prep.status !== "ready") {
+      videoGestureRef.current = null;
+      stopLongPressSpeed();
+    }
+  }, [prep.status, stopLongPressSpeed]);
+
+  const handleVideoPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (prep.status !== "ready" || !event.isPrimary || event.button !== 0) return;
+    if (videoGestureRef.current) return;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    videoGestureRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startVolume: volumeRef.current,
+      mode: "pending",
+      moved: false,
+    };
+    window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = window.setTimeout(() => {
+      const gesture = videoGestureRef.current;
+      if (!gesture || gesture.mode !== "pending") return;
+      gesture.mode = "longpress";
+      longPressActiveRef.current = true;
+      const targetRate = Math.min(4, Math.max(2, Number((baseSpeedRef.current * 2).toFixed(2))));
+      setLongPressSpeed(targetRate);
+      const el = mediaRef.current;
+      if (el instanceof HTMLVideoElement) {
+        if (el.paused) {
+          void el.play().catch(() => undefined);
+        }
+        el.playbackRate = targetRate;
+      }
+    }, VIDEO_LONG_PRESS_DELAY_MS);
+  };
+
+  const handleVideoPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
+    const gesture = videoGestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    const dx = event.clientX - gesture.startX;
+    const dy = event.clientY - gesture.startY;
+
+    if (gesture.mode === "pending") {
+      if (Math.hypot(dx, dy) < VIDEO_DRAG_THRESHOLD_PX) return;
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = undefined;
+      gesture.moved = true;
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        gesture.mode = "volume";
+        window.clearTimeout(volumeHudTimerRef.current);
+        setVolumeHudVisible(true);
+      } else {
+        return;
+      }
+    }
+
+    if (gesture.mode === "volume") {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const dragRange = Math.max(140, rect.height * 0.75);
+      const next = gesture.startVolume + -dy / dragRange;
+      applyVideoVolume(next);
+    }
+  };
+
+  const finishVideoGesture = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const gesture = videoGestureRef.current;
+    if (!gesture || gesture.pointerId !== event.pointerId) return;
+    videoGestureRef.current = null;
+    window.clearTimeout(longPressTimerRef.current);
+    longPressTimerRef.current = undefined;
+
+    if (gesture.mode === "longpress") {
+      stopLongPressSpeed();
+      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
+      return;
+    }
+
+    if (gesture.mode === "volume") {
+      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
+      window.clearTimeout(volumeHudTimerRef.current);
+      volumeHudTimerRef.current = window.setTimeout(() => {
+        setVolumeHudVisible(false);
+      }, VIDEO_VOLUME_HUD_HIDE_MS);
+      return;
+    }
+
+    if (gesture.moved) {
+      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
+      return;
+    }
+
+    if (!cancelled) {
+      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
+      togglePlay();
+    }
+  };
+
+  const handleVideoClick = () => {
+    if (performance.now() < suppressVideoClickUntilRef.current) return;
+    togglePlay();
   };
 
   const finishRef = useRef<() => Promise<void>>(async () => {});
@@ -1182,10 +1425,12 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const gradient = useMemo(() => coverGradientForKey(`${kind}:${id}`), [kind, id]);
   const scrubHandlers = createScrubHandlers();
 
-  // 单栏给笔记页签、正文和工具栏留空间，键盘弹起时精简播放控件。
+  const isScrubbing = scrubTimeSec !== null;
+
+  // 接缝进度条 + 单行轻播控，键盘弹起时进一步压缩为紧致条以留出正文写作空间。
   const renderVideoPlayer = () => (
     <div
-      className={`bg-surface border-line-1 flex shrink-0 flex-col border-b ${
+      className={`bg-surface border-line-2 flex shrink-0 flex-col border-b ${
         isWideTwoCol
           ? "max-h-[65%]"
           : editingSingleColumn
@@ -1194,8 +1439,17 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       }`}
     >
       <div
-        className="relative min-h-0 w-full overflow-hidden bg-black"
+        className={`relative min-h-0 w-full overflow-hidden bg-black ${
+          prep.status === "ready" ? "touch-none select-none [-webkit-touch-callout:none]" : ""
+        }`}
         style={{ aspectRatio: prep.status === "ready" ? videoRatio : 16 / 9 }}
+        onPointerDown={handleVideoPointerDown}
+        onPointerMove={handleVideoPointerMove}
+        onPointerUp={event => finishVideoGesture(event, false)}
+        onPointerCancel={event => finishVideoGesture(event, true)}
+        onContextMenu={event => {
+          if (prep.status === "ready") event.preventDefault();
+        }}
       >
         {prep.status === "ready" ? (
           <video
@@ -1210,7 +1464,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             onPlay={() => setPlaying(true)}
             onPause={onPause}
             onEnded={onEnded}
-            onClick={togglePlay}
+            onClick={handleVideoClick}
             className="h-full w-full object-contain"
           />
         ) : prep.status === "loading" ? (
@@ -1249,6 +1503,42 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           </div>
         )}
 
+        {/* 长按倍速徽标 */}
+        {longPressSpeed !== null && prep.status === "ready" && (
+          <div
+            aria-live="polite"
+            className="bg-ink-1/90 text-ink-inverse shadow-float pointer-events-none absolute top-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1 rounded-full px-3 py-1 font-mono text-[12px] font-semibold tabular-nums"
+          >
+            <span>{longPressSpeed}x</span>
+            <FastForward size={12} fill="currentColor" strokeWidth={0} />
+          </div>
+        )}
+
+        {/* 上下滑动音量提示 */}
+        {volumeHudVisible && prep.status === "ready" && (
+          <div
+            aria-live="polite"
+            className="bg-ink-1/90 text-ink-inverse shadow-float pointer-events-none absolute top-1/2 left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-full px-3.5 py-2"
+          >
+            {videoVolume <= 0.005 ? (
+              <VolumeX size={15} />
+            ) : videoVolume < 0.5 ? (
+              <Volume1 size={15} />
+            ) : (
+              <Volume2 size={15} />
+            )}
+            <div className="h-1 w-20 overflow-hidden rounded-full bg-white/25">
+              <div
+                className="bg-accent h-full rounded-full"
+                style={{ width: `${Math.round(videoVolume * 100)}%` }}
+              />
+            </div>
+            <span className="w-8 text-right font-mono text-[11.5px] font-semibold tabular-nums">
+              {Math.round(videoVolume * 100)}%
+            </span>
+          </div>
+        )}
+
         {/* CC 字幕浮层 */}
         {activeCaptionText && prep.status === "ready" && (
           <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
@@ -1259,33 +1549,33 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         )}
       </div>
 
-      {/* 暖纸色播放控制条 */}
+      {/* 接缝进度条：横贯画面与底栏接缝，不额外占行 */}
       <div
-        className={`@container shrink-0 px-4 ${editingSingleColumn ? "py-1" : "space-y-2 pt-2.5 pb-3"}`}
+        className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
+        {...scrubHandlers}
       >
-        {/* 进度条 + 章节刻度 + 笔记时间点打点（支持触摸拖拽） */}
         <div
-          className={`relative h-6 cursor-pointer touch-none items-center select-none ${editingSingleColumn ? "hidden" : "flex"}`}
-          {...scrubHandlers}
+          className={`bg-track/85 relative w-full transition-[height] duration-150 ${
+            isScrubbing ? "h-[5px]" : "h-[3px]"
+          }`}
         >
-          <div className="bg-hover relative h-1.5 w-full overflow-hidden rounded-full">
-            <div
-              className="bg-accent h-full rounded-full"
-              style={{ width: `${progressRatio * 100}%` }}
-            />
-            {durationSec > 0 &&
-              chapters.map((chap, idx) => {
-                const sec = chap.start / 1000;
-                const pct = Math.max(0, Math.min(100, (sec / durationSec) * 100));
-                return (
-                  <span
-                    key={`${chap.start}-${idx}`}
-                    className="bg-surface absolute top-0 h-full w-[2px]"
-                    style={{ left: `${pct}%` }}
-                  />
-                );
-              })}
-          </div>
+          <div
+            className="bg-accent pointer-events-none absolute inset-y-0 left-0"
+            style={{ width: `${progressRatio * 100}%` }}
+          />
+          {durationSec > 0 &&
+            chapters.map((chap, idx) => {
+              const sec = chap.start / 1000;
+              if (sec <= 0) return null;
+              const pct = Math.max(0, Math.min(100, (sec / durationSec) * 100));
+              return (
+                <span
+                  key={`${chap.start}-${idx}`}
+                  className="bg-surface pointer-events-none absolute inset-y-0 z-10 w-[2px]"
+                  style={{ left: `${pct}%` }}
+                />
+              );
+            })}
           {durationSec > 0 &&
             noteMarkerSecs.map(sec => {
               const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
@@ -1293,75 +1583,99 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                 <span
                   key={`vm-${sec}`}
                   title={mediaT("note.at", { value: formatTimestampSec(sec) })}
-                  className="bg-info border-surface pointer-events-none absolute top-1/2 h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full border"
+                  className="bg-info border-surface pointer-events-none absolute top-1/2 z-20 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border"
                   style={{ left: `${pct}%` }}
                 />
               );
             })}
-          <span
-            className="bg-accent border-surface pointer-events-none absolute h-3.5 w-3.5 -translate-x-1/2 rounded-full border-2 shadow-xs"
-            style={{ left: `${progressRatio * 100}%` }}
-          />
         </div>
+        <span
+          className={`bg-accent border-surface pointer-events-none absolute top-1/2 z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform duration-150 ${
+            isScrubbing ? "scale-125" : "scale-90"
+          }`}
+          style={{ left: `${progressRatio * 100}%` }}
+        />
+        {isScrubbing && (
+          <span
+            className="bg-ink-1 text-ink-inverse pointer-events-none absolute -top-6 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
+            style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
+          >
+            {formatTimestampSec(displayTimeSec)}
+          </span>
+        )}
+      </div>
 
-        <div className="flex items-center justify-between gap-2 @max-xs:gap-1">
-          <div className="flex min-w-0 items-center gap-2 @max-xs:gap-0.5">
-            <button
-              type="button"
-              disabled={prep.status !== "ready"}
-              onClick={togglePlay}
-              className="bg-accent text-ink-inverse grid h-9 w-9 shrink-0 place-items-center rounded-full disabled:opacity-45"
-              aria-label={playing ? mediaT("pause") : mediaT("play")}
-            >
-              {playing ? (
-                <Pause size={16} fill="currentColor" strokeWidth={0} />
-              ) : (
-                <Play size={16} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => seekBy(-15)}
-              className="text-ink-2 active:bg-press grid h-8 w-8 place-items-center rounded-full"
-              aria-label={mediaT("back15")}
-            >
-              <RotateCcw size={15} />
-            </button>
+      {/* 轻量暖纸播放控制条 */}
+      <div
+        className={`bg-hover/50 @container flex shrink-0 items-center justify-between gap-1.5 px-3 ${
+          editingSingleColumn ? "h-[38px]" : "h-[44px] pt-0.5"
+        }`}
+      >
+        <div className="flex min-w-0 items-center gap-0.5">
+          <button
+            type="button"
+            disabled={prep.status !== "ready"}
+            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+            onClick={togglePlay}
+            className="bg-hover text-ink-1 active:bg-press mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
+            aria-label={playing ? mediaT("pause") : mediaT("play")}
+          >
+            {playing ? (
+              <Pause size={15} fill="currentColor" strokeWidth={0} />
+            ) : (
+              <Play size={15} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
+            )}
+          </button>
+          <button
+            type="button"
+            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+            onClick={() => seekBy(-15)}
+            className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
+            aria-label={mediaT("back15")}
+          >
+            <RotateCcw size={15} />
+          </button>
+          {!editingSingleColumn && (
             <button
               type="button"
               onClick={() => seekBy(15)}
-              className="text-ink-2 active:bg-press grid h-8 w-8 place-items-center rounded-full"
+              className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
               aria-label={mediaT("forward15")}
             >
               <RotateCw size={15} />
             </button>
-            <span className="text-ink-2 truncate font-mono text-[12px] font-medium tabular-nums">
-              {formatTimestampSec(displayTimeSec)} / {formatTimestampSec(durationSec)}
-            </span>
-          </div>
+          )}
+          <span className="text-ink-2 ml-1 truncate font-mono text-[11.5px] font-medium tabular-nums">
+            {formatTimestampSec(displayTimeSec)}
+            <span className="text-ink-3"> / {formatTimestampSec(durationSec)}</span>
+          </span>
+        </div>
 
-          <div className="flex items-center gap-1.5">
-            {segments.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setCcEnabled(prev => !prev)}
-                className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
-                  ccEnabled ? "bg-accent-soft text-accent-text" : "bg-hover text-ink-2"
-                }`}
-                aria-label={mediaT("captions.toggle")}
-              >
-                <Captions size={13} />
-                <span className="@max-xs:hidden">{mediaT("captions.label")}</span>
-              </button>
-            )}
+        <div className="flex shrink-0 items-center gap-1">
+          {!editingSingleColumn && segments.length > 0 && (
             <button
               type="button"
-              onClick={cycleSpeed}
-              className="bg-hover text-ink-1 rounded-lg px-2 py-1 font-mono text-[11.5px] font-semibold tabular-nums"
+              aria-pressed={ccEnabled}
+              onClick={() => setCcEnabled(prev => !prev)}
+              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
+                ccEnabled ? "bg-hover text-ink-1" : "text-ink-3 hover:bg-hover active:bg-press"
+              }`}
+              aria-label={mediaT("captions.toggle")}
             >
-              {speed}x
+              <Captions size={14} />
+              {ccEnabled && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
             </button>
-          </div>
+          )}
+          <button
+            type="button"
+            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+            onClick={cycleSpeed}
+            className={`active:bg-press h-7 min-w-8 rounded-lg px-1.5 font-mono text-[11.5px] font-semibold tabular-nums transition-colors ${
+              speed !== 1 ? "bg-hover text-ink-1" : "text-ink-2 hover:bg-hover"
+            }`}
+          >
+            {speed}x
+          </button>
         </div>
       </div>
     </div>
@@ -1370,11 +1684,14 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const renderAudioPlayer = () => {
     const isNeedsRecordStart =
       entry?.sourceKind === "recording" && !entry.sourcePath && !recordingId;
+    const hasAudioMediaBody = !recordingId && !isNeedsRecordStart && prep.status !== "error";
 
     return (
       <div
         className={
-          collapseToMiniPlayer ? "hidden" : "bg-surface border-line-1 shrink-0 border-b px-4 py-3"
+          collapseToMiniPlayer
+            ? "hidden"
+            : `bg-surface border-line-2 shrink-0 border-b ${hasAudioMediaBody ? "" : "px-4 py-2.5"}`
         }
       >
         {prep.status === "ready" && (
@@ -1494,63 +1811,109 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             </button>
           </div>
         ) : (
-          <div className="space-y-3">
-            {/* 波形轨道 + 笔记时间点竖针（支持触摸拖拽） */}
-            <div
-              className="relative flex h-12 cursor-pointer touch-none items-center gap-[3px] px-1 select-none"
-              {...scrubHandlers}
-            >
-              {!audioPeaks.length && (
-                <div className="bg-hover h-1 w-full overflow-hidden rounded-full">
-                  <div
-                    className="bg-accent h-full"
-                    style={{ width: String(progressRatio * 100) + "%" }}
-                  />
-                </div>
-              )}
-              {audioPeaks.map((val, idx) => {
-                const barRatio = idx / audioPeaks.length;
-                const active = barRatio <= progressRatio;
-                return (
-                  <span
-                    key={idx}
-                    className={`pointer-events-none flex-1 rounded-full transition-colors ${
-                      active ? "bg-accent" : "bg-ink-3/30"
-                    }`}
-                    style={{ height: `${Math.max(18, Math.round(val * 100))}%` }}
-                  />
-                );
-              })}
-              {durationSec > 0 &&
-                noteMarkerSecs.map(sec => {
-                  const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
+          <div className="flex flex-col">
+            {audioPeaks.length > 0 ? (
+              /* 真实音频波形轨道 + 笔记时间点竖针（支持触摸拖拽） */
+              <div
+                className="relative flex h-12 cursor-pointer touch-none items-center gap-[3px] px-4 pt-2 pb-1.5 select-none"
+                {...scrubHandlers}
+              >
+                {audioPeaks.map((val, idx) => {
+                  const barRatio = idx / audioPeaks.length;
+                  const active = barRatio <= progressRatio;
                   return (
                     <span
-                      key={`am-${sec}`}
-                      title={mediaT("note.at", { value: formatTimestampSec(sec) })}
-                      className="bg-info pointer-events-none absolute top-1 bottom-1 w-[2px] -translate-x-1/2 rounded-full"
-                      style={{ left: `${pct}%` }}
+                      key={idx}
+                      className={`pointer-events-none flex-1 rounded-full transition-colors ${
+                        active ? "bg-accent" : "bg-ink-3/30"
+                      }`}
+                      style={{ height: `${Math.max(18, Math.round(val * 100))}%` }}
                     />
                   );
                 })}
-            </div>
+                {durationSec > 0 &&
+                  noteMarkerSecs.map(sec => {
+                    const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
+                    return (
+                      <span
+                        key={`am-${sec}`}
+                        title={mediaT("note.at", { value: formatTimestampSec(sec) })}
+                        className="bg-info pointer-events-none absolute top-2 bottom-1.5 w-[2px] -translate-x-1/2 rounded-full"
+                        style={{ left: `${pct}%` }}
+                      />
+                    );
+                  })}
+                {isScrubbing && (
+                  <span
+                    className="bg-ink-1 text-ink-inverse pointer-events-none absolute top-0.5 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
+                    style={{ left: `${Math.max(10, Math.min(90, progressRatio * 100))}%` }}
+                  >
+                    {formatTimestampSec(displayTimeSec)}
+                  </span>
+                )}
+              </div>
+            ) : (
+              /* 无本地峰值时退化为贴边细进度条，不留空带 */
+              <div
+                className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
+                {...scrubHandlers}
+              >
+                <div
+                  className={`bg-track/85 relative w-full transition-[height] duration-150 ${
+                    isScrubbing ? "h-[5px]" : "h-[3px]"
+                  }`}
+                >
+                  <div
+                    className="bg-accent pointer-events-none absolute inset-y-0 left-0"
+                    style={{ width: `${progressRatio * 100}%` }}
+                  />
+                  {durationSec > 0 &&
+                    noteMarkerSecs.map(sec => {
+                      const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
+                      return (
+                        <span
+                          key={`am-${sec}`}
+                          title={mediaT("note.at", { value: formatTimestampSec(sec) })}
+                          className="bg-info border-surface pointer-events-none absolute top-1/2 z-20 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border"
+                          style={{ left: `${pct}%` }}
+                        />
+                      );
+                    })}
+                </div>
+                <span
+                  className={`bg-accent border-surface pointer-events-none absolute top-1/2 z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform duration-150 ${
+                    isScrubbing ? "scale-125" : "scale-90"
+                  }`}
+                  style={{ left: `${progressRatio * 100}%` }}
+                />
+                {isScrubbing && (
+                  <span
+                    className="bg-ink-1 text-ink-inverse pointer-events-none absolute top-5 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
+                    style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
+                  >
+                    {formatTimestampSec(displayTimeSec)}
+                  </span>
+                )}
+              </div>
+            )}
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            {/* 与视频同源的轻量暖纸播放控制条 */}
+            <div className="bg-hover/50 @container flex h-[44px] shrink-0 items-center justify-between gap-1.5 px-3 pt-0.5">
+              <div className="flex min-w-0 items-center gap-0.5">
                 <button
                   type="button"
                   disabled={prep.status !== "ready"}
                   onClick={togglePlay}
-                  className="bg-accent text-ink-inverse grid h-9 w-9 shrink-0 place-items-center rounded-full disabled:opacity-45"
+                  className="bg-hover text-ink-1 active:bg-press mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
                   aria-label={playing ? mediaT("pause") : mediaT("play")}
                 >
                   {prep.status === "loading" ? (
                     <Loader2 size={15} className="animate-spin" />
                   ) : playing ? (
-                    <Pause size={16} fill="currentColor" strokeWidth={0} />
+                    <Pause size={15} fill="currentColor" strokeWidth={0} />
                   ) : (
                     <Play
-                      size={16}
+                      size={15}
                       fill="currentColor"
                       strokeWidth={0}
                       className="translate-x-[1px]"
@@ -1560,7 +1923,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                 <button
                   type="button"
                   onClick={() => seekBy(-15)}
-                  className="text-ink-2 active:bg-press grid h-8 w-8 place-items-center rounded-full"
+                  className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
                   aria-label={mediaT("back15")}
                 >
                   <RotateCcw size={15} />
@@ -1568,22 +1931,28 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                 <button
                   type="button"
                   onClick={() => seekBy(15)}
-                  className="text-ink-2 active:bg-press grid h-8 w-8 place-items-center rounded-full"
+                  className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
                   aria-label={mediaT("forward15")}
                 >
                   <RotateCw size={15} />
                 </button>
-                <span className="text-ink-2 font-mono text-[12px] font-medium tabular-nums">
-                  {prep.status === "loading"
-                    ? prep.label
-                    : `${formatTimestampSec(displayTimeSec)} / ${formatTimestampSec(durationSec)}`}
+                <span className="text-ink-2 ml-1 truncate font-mono text-[11.5px] font-medium tabular-nums">
+                  {prep.status === "loading" ? (
+                    prep.label
+                  ) : (
+                    <>
+                      {formatTimestampSec(displayTimeSec)}
+                      <span className="text-ink-3"> / {formatTimestampSec(durationSec)}</span>
+                    </>
+                  )}
                 </span>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   disabled={!canAnalyzeAudio}
+                  aria-pressed={skipSilence}
                   onClick={() => {
                     const next = !skipSilence;
                     setSkipSilence(next);
@@ -1592,16 +1961,21 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                       text: next ? mediaT("skip.on") : mediaT("skip.off"),
                     });
                   }}
-                  className={`rounded-lg px-2 py-1 text-[11.5px] font-semibold transition-colors ${
-                    skipSilence ? "bg-accent-soft text-accent-text" : "bg-hover text-ink-2"
+                  className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors disabled:opacity-40 ${
+                    skipSilence
+                      ? "bg-hover text-ink-1"
+                      : "text-ink-2 hover:bg-hover active:bg-press"
                   }`}
                 >
-                  {mediaT("skip.action")}
+                  <span>{mediaT("skip.action")}</span>
+                  {skipSilence && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
                 </button>
                 <button
                   type="button"
                   onClick={cycleSpeed}
-                  className="bg-hover text-ink-1 rounded-lg px-2 py-1 font-mono text-[11.5px] font-semibold tabular-nums"
+                  className={`active:bg-press h-7 min-w-8 rounded-lg px-1.5 font-mono text-[11.5px] font-semibold tabular-nums transition-colors ${
+                    speed !== 1 ? "bg-hover text-ink-1" : "text-ink-2 hover:bg-hover"
+                  }`}
                 >
                   {speed}x
                 </button>
@@ -1616,13 +1990,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const renderMiniPlayerBar = () => {
     if (!collapseToMiniPlayer) return null;
     return (
-      <div className="bg-surface border-line-1 relative flex h-[54px] shrink-0 items-center gap-2 border-b px-3">
+      <div className="bg-hover/50 border-line-2 relative flex h-[48px] shrink-0 items-center gap-2 border-b px-3">
         <button
           type="button"
           disabled={prep.status !== "ready"}
           onMouseDown={e => e.preventDefault()}
           onClick={togglePlay}
-          className="bg-accent text-ink-inverse grid h-8 w-8 shrink-0 place-items-center rounded-full disabled:opacity-45"
+          className="bg-hover text-ink-1 active:bg-press grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
           aria-label={playing ? mediaT("pause") : mediaT("play")}
         >
           {playing ? (
@@ -1696,6 +2070,18 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     );
   }
 
+  const displayedNoteItems = missingTab && pinnedTab ? [...noteItems, pinnedTab] : noteItems;
+  const activeNoteIndex = Math.max(
+    0,
+    displayedNoteItems.findIndex(item => item.id === activeNoteTabId)
+  );
+  const activeNoteItem = displayedNoteItems[activeNoteIndex];
+  const activeNoteLabel = activeNoteItem
+    ? (activeNoteTitleDraft?.id === activeNoteItem.id
+        ? activeNoteTitleDraft.title.trim()
+        : activeNoteItem.title?.trim()) || mediaT("note.number", { number: activeNoteIndex + 1 })
+    : "";
+
   const openTranscript = async () => {
     if ((await editorHandleRef.current?.flush()) !== false) setActiveSubTab("transcript");
   };
@@ -1705,7 +2091,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       kind={kind}
       stamp={stamp}
       onReady={onEditorReady}
-      noteItems={missingTab && pinnedTab ? [...noteItems, pinnedTab] : noteItems}
+      noteItems={displayedNoteItems}
       activeTabId={activeNoteTabId}
       onSelectTab={setActiveNoteTabId}
       onCreateTab={async () => {
@@ -1731,6 +2117,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       hasTranscript={entry.transcriptStatus === "ready"}
       onOpenTranscript={openTranscript}
       isWideTwoCol={isWideTwoCol}
+      hideHeader={!isWideTwoCol}
+      onSavingChange={setNoteSaving}
+      onTitleDraftChange={setActiveNoteTitleDraft}
       onNoteMarkersChange={setNoteMarkerSecs}
     />
   );
@@ -1839,32 +2228,69 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           {kind === "video" ? renderVideoPlayer() : renderAudioPlayer()}
           {renderMiniPlayerBar()}
           {!isWideTwoCol && !editingSingleColumn && (
-            <div className="border-line-1 bg-surface flex shrink-0 items-center border-b px-4">
-              <button
-                type="button"
-                onClick={() => setActiveSubTab("notes")}
-                className={`relative mr-6 py-2.5 text-[14px] font-bold transition-colors ${
-                  activeSubTab === "notes" ? "text-accent-text" : "text-ink-2"
-                }`}
-              >
-                {mediaT("notes")}
-                {noteItems.length > 1 ? ` (${noteItems.length})` : ""}
-                {activeSubTab === "notes" && (
-                  <span className="bg-accent absolute inset-x-0 bottom-0 h-[2.5px] rounded-full" />
+            <div className="bg-surface flex h-[42px] shrink-0 items-center justify-between gap-2 px-3.5 pt-1.5 pb-0.5">
+              <div className="flex min-w-0 items-center gap-1.5">
+                {activeNoteItem ? (
+                  <button
+                    type="button"
+                    aria-label={mediaT("note.manage")}
+                    onClick={() => {
+                      if (activeSubTab === "transcript") {
+                        setActiveSubTab("notes");
+                      } else {
+                        editorHandleRef.current?.openNoteManager();
+                      }
+                    }}
+                    className={`active:bg-press hover:bg-hover inline-flex h-[30px] max-w-[220px] min-w-0 items-center gap-1 rounded-lg px-1.5 transition-colors ${
+                      activeSubTab === "notes" ? "text-ink-1 font-bold" : "text-ink-3 font-semibold"
+                    }`}
+                  >
+                    <span className="truncate text-[14px]">{activeNoteLabel}</span>
+                    {displayedNoteItems.length > 1 && (
+                      <span className="bg-hover text-ink-3 inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums">
+                        {activeNoteIndex + 1}/{displayedNoteItems.length}
+                      </span>
+                    )}
+                    <ChevronDown size={14} className="shrink-0 opacity-70" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => editorHandleRef.current?.createNote()}
+                    className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-[13px] font-semibold transition-colors"
+                  >
+                    <Plus size={14} />
+                    <span>{mediaT("note.new")}</span>
+                  </button>
                 )}
-              </button>
+                {noteSaving && activeSubTab === "notes" && (
+                  <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
+                )}
+              </div>
+
               {!recordingId && (
                 <button
                   type="button"
-                  onClick={openTranscript}
-                  className={`relative py-2.5 text-[14px] font-bold transition-colors ${
-                    activeSubTab === "transcript" ? "text-accent-text" : "text-ink-2"
+                  aria-pressed={activeSubTab === "transcript"}
+                  onClick={() => {
+                    if (activeSubTab === "transcript") {
+                      setActiveSubTab("notes");
+                    } else {
+                      void openTranscript();
+                    }
+                  }}
+                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
+                    activeSubTab === "transcript"
+                      ? "bg-ink-1 text-ink-inverse"
+                      : "bg-hover text-ink-2 active:bg-press"
                   }`}
                 >
-                  {mediaT("transcript")}
-                  {segments.length > 0 ? ` (${segments.length})` : ""}
-                  {activeSubTab === "transcript" && (
-                    <span className="bg-accent absolute inset-x-0 bottom-0 h-[2.5px] rounded-full" />
+                  <AlignLeft size={13} />
+                  <span>{mediaT("transcript")}</span>
+                  {segments.length > 0 && (
+                    <span className="font-mono text-[11px] tabular-nums opacity-75">
+                      {segments.length}
+                    </span>
                   )}
                 </button>
               )}
