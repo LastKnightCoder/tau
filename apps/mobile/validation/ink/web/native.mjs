@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import { view } from "../../../../../packages/ink/validation/paper.mjs";
+import { projection } from "./viewport.mjs";
 import { colors, eraseRadius } from "./editor.mjs";
 
 export const surface = (action, options = {}) =>
@@ -67,10 +67,10 @@ export class NativeInk {
   }
 
   update() {
-    const { canvas, config, tool, color } = this.editor;
-    const rect = canvas.getBoundingClientRect();
+    const { config, tool, color, page } = this.editor;
+    const { box: rect, cos, sin, turn, unit, originX, originY } = projection(this.editor);
     if (!rect.width || !rect.height) return this.setup;
-    const { scale, x, y } = view(canvas);
+
     const erasing = tool === "erase" || tool === "remove";
     const viewportHeight = document.body.offsetHeight || innerHeight;
     const layout = {
@@ -78,9 +78,13 @@ export class NativeInk {
       y: rect.top / viewportHeight,
       width: rect.width / innerWidth,
       height: rect.height / viewportHeight,
-      originX: -x / scale,
-      originY: -y / scale,
-      units: rect.width / scale,
+      originX,
+      originY,
+      turn,
+      cos,
+      sin,
+      pdfPage: Boolean(page),
+      units: rect.width * unit,
       mode: erasing ? 0 : config.mode,
       erasing,
       size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
@@ -89,7 +93,10 @@ export class NativeInk {
       alpha: tool === "high" ? 0.43 : 1,
       rgb: parseInt(colors[color].slice(1), 16),
       enabled:
-        this.backend === "native" && ["pen", "mono", "high", "erase", "remove"].includes(tool),
+        !this.suspended &&
+        !page?.pan &&
+        this.backend === "native" &&
+        ["pen", "mono", "high", "erase", "remove"].includes(tool),
       penOnly: this.penOnly,
     };
     const key = JSON.stringify([this.editor.target, tool, layout]);

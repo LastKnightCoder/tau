@@ -1,4 +1,4 @@
-import { view } from "../../../../../packages/ink/validation/paper.mjs";
+import { projection, toContent } from "./viewport.mjs";
 
 // WebView 对照组。触点所有权由落笔决定，非所属触点的取消不能中断正在书写的笔。
 export function attachPointer(editor, done, failed, count = () => {}) {
@@ -13,16 +13,13 @@ export function attachPointer(editor, done, failed, count = () => {}) {
     editor.paint();
   }
   function add(event) {
-    const { scale, x, y } = draft.view;
-    const rect = draft.rect;
     function push(e) {
       const pressure =
         e.pointerType === "pen" && Number.isFinite(e.pressure)
           ? Math.min(1, Math.max(0, e.pressure))
           : -1;
       const elapsed = Math.max(draft.rows.at(-1) ?? 0, e.timeStamp - draft.start);
-      const px = (e.clientX - rect.left - x) / scale,
-        py = (e.clientY - rect.top - y) / scale;
+      const [px, py] = toContent(draft.view, e.clientX, e.clientY);
       const rows = draft.rows;
       if (
         rows.at(-1) === elapsed &&
@@ -39,6 +36,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
     push(event);
   }
   canvas.onpointerdown = e => {
+    if (editor.page?.pan || editor.suspended) return;
     const pen = e.pointerType === "pen";
     if (!pen && (!e.isPrimary || draft?.pen)) {
       count("ignored");
@@ -61,8 +59,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       id: e.pointerId,
       rows: [],
       start: e.timeStamp,
-      rect: canvas.getBoundingClientRect(),
-      view: view(canvas),
+      view: projection(editor),
       source: pen ? "笔" : e.pointerType === "touch" ? "触摸" : "鼠标",
     };
     count("down");

@@ -20,6 +20,10 @@ import kotlin.math.sqrt
 @InvokeArg
 class InkLayout {
     var epoch = 0
+    var turn=0
+    var cos=1f
+    var sin=0f
+    var pdfPage=false
     var x = 0f
     var y = 0f
     var width = 0f
@@ -106,6 +110,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         canvas.save()
         val ratio = width / spec.units
         canvas.scale(ratio, ratio)
+        canvas.rotate(90f * spec.turn)
         canvas.translate(-spec.originX, -spec.originY)
         if (spec.erasing) {
             if (channel != null && size >= 4) {
@@ -245,8 +250,8 @@ class InkView(context: Context) : View(context) {
         val rows = FloatArray((event.historySize + 1) * 4)
         var used = 0
         fun collect(localX: Float, localY: Float, pressure: Float, tick: Long) {
-            val px = localX * ratio + trace.spec.originX
-            val py = localY * ratio + trace.spec.originY
+            val px = (localX*trace.spec.cos+localY*trace.spec.sin) * ratio + trace.spec.originX
+            val py = (localY*trace.spec.cos-localX*trace.spec.sin) * ratio + trace.spec.originY
             val p = if (trace.source == "pen") pressure.coerceIn(0f, 1f) else -1f
             val elapsed = maxOf(0, tick - trace.start).toFloat()
             val last = if (used == 0) trace.raw else rows

@@ -12,6 +12,8 @@ private struct Action: Decodable {
   let batch: Int?
   let phase: String?
   let source: String?
+  let pdf: String?
+  let number: Int?
 }
 
 final class InkSurfacePlugin: Plugin {
@@ -25,6 +27,15 @@ final class InkSurfacePlugin: Plugin {
 
   @objc public func update(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(Action.self)
+    if args.action == "pdf" {
+      DispatchQueue.global(qos: .userInitiated).async {
+        guard let result = renderWorksheet(args.pdf ?? "", number: args.number ?? 0) else {
+          return invoke.reject("练习纸无法读取")
+        }
+        invoke.resolve(result)
+      }
+      return
+    }
     DispatchQueue.main.async {
       guard let web = self.web else { return invoke.reject("WebView 不可用") }
       switch args.action {

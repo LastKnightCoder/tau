@@ -15,6 +15,8 @@ import app.tauri.plugin.Plugin
 @InvokeArg
 class Action {
     lateinit var action: String
+    var pdf = ""
+    var number = 0
     var onEvent: Channel? = null
     var layout: InkLayout? = null
     var id = 0
@@ -39,6 +41,16 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
     fun update(invoke: Invoke) {
         val args = try { invoke.parseArgs(Action::class.java) } catch (_: Exception) {
             invoke.reject("无效输入")
+            return
+        }
+        if (args.action == "pdf") {
+            kotlin.concurrent.thread {
+                try {
+                    invoke.resolveObject(renderWorksheet(host,args.pdf,args.number))
+                } catch (_: Exception) {
+                    invoke.reject("练习纸无法读取")
+                }
+            }
             return
         }
         host.runOnUiThread {

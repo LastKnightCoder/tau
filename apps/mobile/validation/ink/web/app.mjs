@@ -1,3 +1,4 @@
+import { createBook, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { drawIcon } from "../../../../../packages/ink/validation/icons.mjs";
 import { palette, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -13,7 +14,8 @@ const record = (action, data = null) => invoke("record", { action, data });
 const send = data => record("report", JSON.stringify({ id: "com.txiong.tau.inklab", ...data }));
 const started = performance.now();
 const webEvents = {};
-let native,
+let book,
+  native,
   platform,
   scenario = "boot",
   saved = 0,
@@ -92,12 +94,14 @@ function refresh() {
   for (const child of get("samples").children) pressed(child, child.dataset.id === current);
   input.value = editor.config.width;
   document.querySelector("output").textContent = input.value;
+  if (editor.page?.pan) get("hint").textContent = "拖动页面，轻点平移退出";
 }
 
 function save() {
-  const json = editor.save();
+  const number = book?.number() ?? 0;
+  const json = number ? pagePacket(number, editor.save()) : editor.save();
   get("store").textContent = "保存中";
-  const destination = trial ? "fixture" : slot;
+  const destination = book.storage(number);
   const write = saves.then(() => record(destination, json));
   saves = write.then(
     () => {
@@ -285,6 +289,21 @@ async function start() {
       }
     };
   }
+  const flush = async () => {
+    await saves;
+    if (writeFailures) throw Error("保存失败");
+  };
+  book = createBook({
+    editor,
+    native,
+    trial,
+    slot: () => slot,
+    flush,
+    record,
+    stop,
+    refresh,
+    failed,
+  });
   const stable = await native.settled();
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
@@ -310,7 +329,8 @@ async function start() {
       })
       .catch(failed);
   }
-  if (!trial || scenario === "system") native.onAck = summarize;
+  if (!trial || scenario === "system" || (scenario === "pdf" && request.step === "show"))
+    native.onAck = summarize;
   const observer = new ResizeObserver(() => {
     stop();
     refresh();
@@ -355,10 +375,8 @@ async function start() {
       save,
       request,
       platform,
-      flush: async () => {
-        await saves;
-        if (writeFailures) throw Error("保存失败");
-      },
+      book,
+      flush,
     });
     refresh();
     await painted();

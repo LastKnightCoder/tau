@@ -32,6 +32,8 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         "trial" => "trial.json",
         "replay" => "replay.json",
         "fixture" => "fixture.json",
+        "fixture1" => "fixture1.json",
+        "fixture2" => "fixture2.json",
         "copy1" => "copy1.json",
         "copy2" => "copy2.json",
         "progress" => "progress.json",

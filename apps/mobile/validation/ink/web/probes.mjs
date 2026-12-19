@@ -1,3 +1,4 @@
+import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
@@ -236,4 +237,93 @@ async function erase({ editor, native, refresh, flush, record, save }) {
   };
 }
 
-export const probes = { relay, edge, burst, arbitration, fault, soak, erase };
+async function pdf({ request, editor, book, native, flush, record, refresh }) {
+  if (request.step === "show") {
+    await book.open(request.number ?? 1, true);
+    await book.transform(request.turn ?? 0, request.zoom ?? 1);
+    await painted();
+    return { box: editor.canvas.getBoundingClientRect().toJSON(), number: book.number() };
+  }
+  const start = performance.now();
+  await book.open(1, true);
+  await painted();
+  const firstMs = performance.now() - start;
+  const image = document.getElementById("page");
+  const tmp = document.createElement("canvas");
+  tmp.width = 960;
+  tmp.height = 500;
+  const ctx = tmp.getContext("2d", { willReadFrequently: true });
+  function pixel(x, y) {
+    return Array.from(ctx.getImageData(x, y, 1, 1).data);
+  }
+  function sample(number) {
+    ctx.drawImage(image, 0, 0, 960, 500);
+    const corner = pixel(2, 2);
+    requireResult(
+      corner[0] > 230 && corner[1] > 230 && corner[2] > 230,
+      "PDF 露出裁切框 " + corner
+    );
+    const marks = [
+      [24, 24],
+      [936, 24],
+      [24, 476],
+      [936, 476],
+    ].map(([x, y]) => pixel(x + 4, y));
+    requireResult(
+      marks.every(([r, g, b]) => (number === 1 ? g > r + 30 && b > r + 30 : r > g + 50)),
+      "页角颜色或页号错 " + JSON.stringify(marks)
+    );
+    return marks;
+  }
+  const page1 = sample(1);
+  editor.tool = "mono";
+  editor.color = 1;
+  editor.config.width = 5;
+  refresh();
+  await native.submit([660, 397, -1, 0, 862, 195, -1, 45]);
+  await flush();
+  const json = await record("fixture1");
+  requireResult(alphaAt(editor.canvas, 768, 289) > 0, "第一页的切线不可见");
+  await native.submit([100, 200, -1, 0], { phase: "begin" });
+  await book.open(2, true);
+  await painted();
+  const page2 = sample(2);
+  requireResult(!editor.strokes.length, "翻页带入上一页");
+  await rejected(() => native.submit([130, 230, -1, 5], { phase: "end" }), "翻页后旧触点仍可结束");
+  await rejected(() => openPacket(2, json), "错误页码未拒绝");
+  editor.color = 3;
+  refresh();
+  await native.submit([720, 395, -1, 0, 840, 395, -1, 30]);
+  await flush();
+  const second = await record("fixture2");
+  requireResult(alphaAt(editor.canvas, 775, 395) > 0, "第二页未写入");
+  await book.open(1);
+  await painted();
+  requireResult(
+    editor.strokes.length === 1 && editor.save() === openPacket(1, json),
+    "回到第一页后丢笔或串页"
+  );
+  requireResult((await record("fixture2")) === second, "第二页被改写");
+  const rotations = [];
+  for (const turn of [0, 1, 2, 3]) {
+    for (const zoom of [1, 1.5]) {
+      await book.transform(turn, zoom);
+      await painted();
+      const rect = editor.canvas.getBoundingClientRect();
+      rotations.push([turn, zoom, rect.width, rect.height]);
+      requireResult(
+        Math.abs(rect.width / rect.height - (turn % 2 ? 500 / 960 : 960 / 500)) < 0.005,
+        "旋转比例错误"
+      );
+    }
+  }
+  await book.transform(0, 1);
+  requireResult(
+    (await record("fixture1")) === json && editor.save() === openPacket(1, json),
+    "视图改变写入了笔迹"
+  );
+  await painted();
+  return { firstMs, page1, page2, rotations };
+}
+
+export const probes = { pdf, relay, edge, burst, arbitration, fault, soak, erase };

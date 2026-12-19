@@ -1,6 +1,17 @@
 import XCTest
 
 final class InkEvents: XCTestCase {
+  func testPageCorners() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+    XCTAssertFalse(pageAnchors.isEmpty)
+    for anchor in pageAnchors {
+      app.coordinate(withNormalizedOffset: anchor).tap()
+    }
+  }
+
   func testShortStrokes() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")

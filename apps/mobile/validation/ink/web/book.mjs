@@ -1,0 +1,153 @@
+import { surface, painted } from "./native.mjs";
+import { fitPage } from "./viewport.mjs";
+import { defaults, serialize } from "../../../../../packages/ink/validation/session.mjs";
+
+const get = id => document.getElementById(id);
+const mark = (id, yes) => get(id).setAttribute("aria-pressed", String(yes));
+const workbook = "ink-lab-mathematics/1";
+
+export function pagePacket(number, json) {
+  return JSON.stringify({ workbook, number, ink: json });
+}
+
+export function openPacket(number, raw) {
+  if (raw === null) return serialize([], { ...defaults, width: 5 });
+  const packet = JSON.parse(raw);
+  if (packet.workbook !== workbook || packet.number !== number || typeof packet.ink !== "string")
+    throw Error("练习纸与批注页不匹配");
+  return packet.ink;
+}
+
+export function createBook({ editor, native, trial, slot, flush, record, stop, refresh, failed }) {
+  const world = get("world");
+  const rasters = new Map();
+  let busy = false,
+    drag,
+    last = 1;
+  const number = () => editor.page?.number ?? 0;
+  const storage = n => (n ? (trial ? "fixture" : "page") + n : trial ? "fixture" : slot());
+  async function render(n) {
+    if (!rasters.has(n)) {
+      const result = await surface("pdf", { number: n, pdf: __WORKSHEET__ });
+      if (result.number !== n || result.width !== 960 || result.height !== 500)
+        throw Error("PDF 裁切范围不符 " + result.width + "×" + result.height);
+      const img = new Image();
+      img.src = "data:image/png;base64," + result.png;
+      await img.decode();
+      if (img.naturalWidth !== 1920 || img.naturalHeight !== 1000)
+        throw Error("PDF 渲染分辨率不符");
+      rasters.set(n, img.src);
+    }
+    return rasters.get(n);
+  }
+
+  function update() {
+    const page = editor.page;
+    fitPage(world, page);
+    mark("first", number() === 1);
+    mark("second", number() === 2);
+    mark("pdf", !!page);
+    mark("board", !page);
+    mark("pan", !!page?.pan);
+    get("zoom").textContent = (page?.zoom ?? 1) + "×";
+    get("pan").disabled = page?.zoom === 1;
+  }
+
+  async function open(n, fresh = false) {
+    if (![0, 1, 2].includes(n) || busy) throw Error("无效翻页请求");
+    if (number() === n && !fresh) return;
+    busy = true;
+    stop();
+    native.suspended = editor.suspended = true;
+    document.body.classList.add("switching");
+    try {
+      await native.update();
+      const start = performance.now();
+      while ((await surface("metrics")).pending) {
+        if (performance.now() - start > 4000) throw Error("仍有笔迹等待确认");
+        await painted();
+      }
+      await flush();
+      const data = fresh ? null : await record(storage(n));
+      const json = n ? openPacket(n, data) : data;
+      const src = n ? await render(n) : null;
+      editor.reset(json);
+      editor.page = n ? { number: n, turn: 0, zoom: 1, panX: 0, panY: 0, pan: false } : null;
+      if (n) last = n;
+      get("sheet").classList.toggle("pdf", !!n);
+      get("page").hidden = !n;
+      if (n) get("page").src = src;
+      get("samples").hidden = !!n;
+      get("pdfTools").hidden = !n;
+      get("grid").hidden = !!n;
+      get("restore").hidden = !!n || get("restore").options.length === 1;
+      get("folio").textContent = n ? "0" + n + "   /   PDF" : "01   /   WHITEBOARD";
+      get("title").textContent = ["自由书写", "曲线的切线", "相似三角形"][n];
+      update();
+      refresh();
+      get("store").textContent = trial
+        ? "隔离回放"
+        : data
+          ? "已从本机恢复"
+          : n
+            ? "空白批注"
+            : "合成样本";
+    } finally {
+      native.suspended = editor.suspended = false;
+      document.body.classList.remove("switching");
+      busy = false;
+      await native.update();
+    }
+  }
+
+  async function transform(turn, zoom, panX = 0, panY = 0, pan = false) {
+    if (!editor.page || busy) return;
+    stop();
+    Object.assign(editor.page, { turn, zoom, panX, panY, pan });
+    update();
+    refresh();
+    await native.update();
+  }
+
+  for (const [id, n] of [
+    ["board", 0],
+    ["first", 1],
+    ["second", 2],
+    ["pdf", -1],
+  ]) {
+    get(id).onclick = () => open(n === -1 ? last : n).catch(failed);
+  }
+  get("zoom").onclick = () => {
+    const { turn, zoom } = editor.page;
+    transform(turn, zoom === 1 ? 1.5 : zoom === 1.5 ? 2 : 1).catch(failed);
+  };
+  get("rotate").onclick = () =>
+    transform((editor.page.turn + 3) % 4, editor.page.zoom).catch(failed);
+  get("pan").onclick = () => {
+    const { turn, zoom, panX, panY, pan } = editor.page;
+    transform(turn, zoom, panX, panY, !pan).catch(failed);
+  };
+  const sheet = get("sheet");
+  sheet.addEventListener("pointerdown", event => {
+    if (!editor.page?.pan) return;
+    sheet.setPointerCapture(event.pointerId);
+    drag = {
+      id: event.pointerId,
+      x: event.clientX - editor.page.panX,
+      y: event.clientY - editor.page.panY,
+    };
+  });
+  sheet.addEventListener("pointermove", event => {
+    if (!editor.page?.pan || event.pointerId !== drag?.id) return;
+    editor.page.panX = event.clientX - drag.x;
+    editor.page.panY = event.clientY - drag.y;
+    fitPage(world, editor.page);
+  });
+  sheet.addEventListener("lostpointercapture", () => {
+    drag = null;
+  });
+  new ResizeObserver(() => {
+    if (editor.page) fitPage(world, editor.page);
+  }).observe(sheet);
+  return { open, transform, storage, number, update };
+}

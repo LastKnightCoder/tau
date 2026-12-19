@@ -12,7 +12,10 @@ await build({
   configFile: false,
   root: "web",
   base: "./",
-  define: { __INK_WASM__: JSON.stringify(wasm.toString("base64")) },
+  define: {
+    __INK_WASM__: JSON.stringify(wasm.toString("base64")),
+    __WORKSHEET__: JSON.stringify(readFileSync("fixtures/worksheet.pdf", "base64")),
+  },
   build: {
     outDir: "../dist",
     emptyOutDir: true,

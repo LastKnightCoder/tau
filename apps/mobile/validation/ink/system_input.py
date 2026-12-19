@@ -10,7 +10,7 @@ from devices import Device, HERE, OUT, SIM, ID, simulator, android
 from trial import run
 
 
-def ios_events(method="testShortStrokes", tool=(0, 0)):
+def ios_events(method="testShortStrokes", tool=(0, 0), anchors=()):
     uid = simulator()
     project = OUT / "touch"
     project.mkdir(exist_ok=True)
@@ -18,6 +18,8 @@ def ios_events(method="testShortStrokes", tool=(0, 0)):
         shutil.copy2(HERE / "touch" / name, project / name)
     with (project / "InkEvents.swift").open("a") as out:
         out.write(f"\nprivate let toolPosition = CGVector(dx:{float(tool[0])},dy:{float(tool[1])})\n")
+        coords = ",".join(f"CGVector(dx:{float(x)},dy:{float(y)})" for x,y in anchors)
+        out.write("private let pageAnchors: [CGVector] = [" + coords + "]\n")
     sp.run(["xcodegen", "generate"], cwd=project, check=True)
     with (OUT / "touch.log").open("w") as log:
         sp.run(["xcodebuild", "test", "-project", "InkEvents.xcodeproj", "-scheme", "InkEvents",
@@ -37,6 +39,43 @@ def android_events(report):
         commands.extend([f"input tap {x} {round(height*0.39,4)}",
                          f"input swipe {x} {round(height*0.48,4)} {round(x+width*0.025,4)} {round(height*0.565,4)} 65"])
     sp.run([*adb, "shell", " && ".join(commands)], check=True, timeout=60)
+
+
+def page_events(target,turn,zoom):
+    device=Device(target)
+    report,folder=run(device,"pdf",step="show",number=1,turn=turn,zoom=zoom,snapshot=False)
+    box=report["result"]["box"]
+    w,h=report["width"],report["height"]
+    # 期待点直接用四角在裁切框中的比例给出，不调用应用坐标转换代码。
+    positions=[(24,24),(936,24),(936,476),(24,476)] if zoom==1 else [
+        (280,150),(680,150),(680,350),(280,350)]
+    anchors=[]
+    for px,py in positions:
+        a,b=px/960,py/500
+        x,y=[(a,b),(1-b,a),(1-a,1-b),(b,1-a)][turn]
+        anchors.append(((box["left"]+x*box["width"])/w,(box["top"]+y*box["height"])/h))
+    if not all(0<x<1 and 0<y<1 for x,y in anchors):
+        raise RuntimeError("页内锚点不在屏幕内")
+    if target=="sim":
+        ios_events("testPageCorners",anchors=anchors)
+    else:
+        adb=android()
+        commands=[f"input tap {x*w*report['scale']:.4f} {y*h*report['scale']:.4f}" for x,y in anchors]
+        sp.run([*adb,"shell"," && ".join(commands)],check=True,timeout=12)
+    stats=wait_for_input(device,report,folder,len(positions))
+    if stats.get("saved")!=len(positions) or stats["metrics"]["pending"]:
+        raise RuntimeError("页角点未全部落盘")
+    packet=json.loads(device.file("fixture1.json"))
+    strokes=json.loads(packet["ink"])["strokes"]
+    if packet["number"]!=1 or len(strokes)!=len(positions):
+        raise RuntimeError("页面或笔数不符")
+    pixels=report["scale"]*(box["width"] if turn%2==0 else box["height"])/960
+    errors=[max(abs(s["rows"][0]-x),abs(s["rows"][1]-y))*pixels
+            for s,(x,y) in zip(strokes,positions)]
+    (folder / "offsets.json").write_text(json.dumps(errors))
+    print(target,"PDF",turn*90,zoom,"最大单轴偏差 px",round(max(errors),4),flush=True)
+    if max(errors)>1.001:
+        raise RuntimeError("PDF 锚点偏差超过一个显示像素")
 
 
 def eraser_events(target, case):
@@ -136,9 +175,14 @@ def validate_strokes(device,report,folder,result):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove"),default="pen")
+    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf"),default="pen")
+    parser.add_argument("--turn",type=int, choices=(0,1,2,3))
+    parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
-    if args.tool == "pen":
+    if args.tool == "pdf":
+        for turn in (range(4) if args.turn is None else (args.turn,)):
+            page_events(args.target,turn,args.zoom)
+    elif args.tool == "pen":
         events(args.target)
     else:
         eraser_events(args.target,args.tool)

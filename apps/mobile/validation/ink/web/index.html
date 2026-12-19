@@ -12,6 +12,17 @@
   <body>
     <header>
       <div class="brand"><img src="../icon.svg" alt="" />Ink Lab</div>
+      <div id="hosts">
+        <button id="board" aria-pressed="true">白板</button
+        ><button id="pdf" aria-pressed="false">PDF</button>
+      </div>
+      <div class="tabs" id="pdfTools" hidden>
+        <button id="first" aria-label="第一页">01</button>
+        <button id="second" aria-label="第二页">02</button>
+        <button id="rotate" data-icon="reset" aria-label="逆时针旋转"></button>
+        <button id="zoom" aria-label="切换缩放倍数">1×</button>
+        <button id="pan" aria-label="拖动页面">平移</button>
+      </div>
       <div class="tabs" id="samples" aria-label="合成样本"></div>
       <button id="play" data-icon="play" aria-label="回放"><span>回放</span></button>
     </header>
@@ -29,7 +40,10 @@
         </div>
       </div>
       <section id="sheet">
-        <canvas id="paper" aria-label="书写区"></canvas>
+        <div id="world">
+          <img id="page" alt="数学练习纸" hidden draggable="false" />
+          <canvas id="paper" aria-label="书写区"></canvas>
+        </div>
       </section>
       <div class="status">
         <span id="hint" role="status">准备画布…</span><span id="counts"></span>

@@ -3,7 +3,9 @@ import Tauri
 import UIKit
 
 struct InkLayout: Decodable {
-  let epoch: Int
+  let epoch, turn: Int
+  let cos, sin: CGFloat
+  let pdfPage: Bool
   let x, y, width, height, originX, originY, units: CGFloat
   let mode: UInt32
   let size, response, beta: Float
@@ -82,6 +84,7 @@ private final class Trace {
     ctx.saveGState()
     let ratio = width / spec.units
     ctx.scaleBy(x: ratio, y: ratio)
+    ctx.rotate(by: CGFloat(spec.turn) * .pi / 2)
     ctx.translateBy(x: -spec.originX, y: -spec.originY)
     if spec.erasing {
       defer { ctx.restoreGState() }
@@ -151,6 +154,7 @@ final class InkView: UIView {
       x: layout.x * bounds.width, y: layout.y * bounds.height,
       width: layout.width * bounds.width, height: layout.height * bounds.height)
     frame = web.convert(area, to: parent)
+    layer.cornerRadius = layout.pdfPage ? 0 : 18
     spec = layout
     isUserInteractionEnabled = layout.enabled
     isHidden = !layout.enabled && pending.isEmpty
@@ -244,8 +248,10 @@ final class InkView: UIView {
         sample.type == .pencil && sample.maximumPossibleForce > 0
         ? min(1, max(0, Float(sample.force / sample.maximumPossibleForce))) : -1
       let elapsed = max(0, Float((sample.timestamp - trace.start) * 1000))
-      let x = Float(point.x * ratio + trace.spec.originX)
-      let y = Float(point.y * ratio + trace.spec.originY)
+      let x = Float(
+        (point.x * trace.spec.cos + point.y * trace.spec.sin) * ratio + trace.spec.originX)
+      let y = Float(
+        (point.y * trace.spec.cos - point.x * trace.spec.sin) * ratio + trace.spec.originY)
       let last = rows.isEmpty ? trace.raw : rows
       if let time = last.last {
         if elapsed < time {
