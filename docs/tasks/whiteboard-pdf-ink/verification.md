@@ -113,7 +113,7 @@ pnpm --filter desktop exec playwright test e2e/whiteboard-pdf-pan.spec.ts
 
 **M0 离线研究。** [原生与 Wasm 对账、压力探针及容量成本](exploration.md)使用隔离输入。已核对编辑 E1 的局部样本、跨构建计算、单笔叠色和浏览器导出读回。E1 仍缺真实三端编辑与持久化验证，S2 仍缺真实模型和文档预算验收。实验室不产生正式数据。
 
-**设备工具预检。** 2026-12-20，Mac 可调用 Xcode 26.2、devicectl、Instruments 和 ADB 36.0.2。仅做设备发现与工具核对。未安装测试包、未取设备画面、未跑 Windows。现有隔离验证应用可供参考，手写驱动尚待建立。
+**设备工具预检。** 2026-12-20，Mac 可调用 Xcode 26.2、devicectl、Instruments 和 ADB 36.0.2。最初仅做设备发现。后续已使用[独立驱动](/apps/mobile/validation/ink/README.md)完成上述移动端实测。Windows 仍未运行。
 
 每条新证据绑定「阶段和矩阵编号、产品与服务提交、平台及样本版本、命令或人工步骤、预期与实际、结论、未覆盖范围」。同编号在不同范围的结果分开记录，例如 S4 的通用重放用例不能替代 M3 的笔迹重放。同一套算法在三端一致也不能替代 E1 的独立预期。
 

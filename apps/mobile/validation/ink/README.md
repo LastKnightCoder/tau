@@ -71,3 +71,7 @@ python3 system_input.py android --tool remove
 - `python3 trial.py sim --case soak --seconds 1800` 在前台持续回放，建议先用 10 秒试跑。默认由系统显示回调推进，传 `--driver web` 可对比逐批跨 WebView 传入样本的开销。`python3 lifecycle.py android --seconds 1800` 还会在专用模拟器中退后台并回到前台，结束后重新启动并检查文件，目标可换 `sim`。独立应用测量时保持亮屏，完成、失败或心跳停止后解除。每 24 笔重读，报告记录本进程内存、温控和调度帧，后台进程与实际显示延迟不在统计内。
 - 报告按 `runs/<设备>/<场景>-<编号>/report.json` 保存，另有 `evidence.png`。只接纳本次请求的编号。未收到回执、原稿元数据变化或期望不符就停止。失败时先检查该运行目录与 `diagnostics.json` 里的计数。手写内容留在设备上。
 - 重复实验可省略 `--install`。结束时执行 `python3 simulators.py stop sim android`，不用擦除设备。
+
+## 离线交接
+
+在此目录执行 `python3 report.py`，生成仓库根目录下的 `output/ink-mobile/Tau-Ink-Evidence.html`。只汇总本地已有的独立自动化回执和合成画面，不连接设备。选择设备切换画面，轻点放大。长测分轮列出内存采样与帧统计，密集写入表取该设备最近一次完整结果。页面内可见每个场景的运行编号。失败收据保留在原目录，请结合排障记录判断；页面只收录已回收的有效场景。

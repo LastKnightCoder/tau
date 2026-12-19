@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'unsafe-inline'"
+    />
+    <title>Tau Ink Lab · 手写验证记录</title>
+    <style>
+      /* REPORT_CSS */
+    </style>
+  </head>
+  <body>
+    <header>
+      <strong><b>τ</b> Tau Ink Lab</strong>
+      <nav>
+        <a href="#screens">画面</a><a href="#endurance">长测</a><a href="#density">密集书写</a>
+      </nav>
+    </header>
+    <main>
+      <section id="screens">
+        <div class="intro">
+          <div class="kicker">01 &nbsp; / &nbsp; ON DEVICE</div>
+          <h1>白板与 PDF 手写验证</h1>
+          <p>
+            这些画面来自独立应用里的合成样本。切换设备能对照同一张纸的排版、笔宽和遮挡。轻点画面查看原图。
+          </p>
+          <label>设备<select id="device"></select></label>
+          <div id="choices" aria-label="场景"></div>
+          <p class="note" id="key" aria-live="polite"></p>
+        </div>
+        <button id="preview" aria-label="放大当前画面"><img id="picture" alt="" /></button>
+      </section>
+      <section id="endurance">
+        <div class="kicker">02 &nbsp; / &nbsp; 30 MIN</div>
+        <h2>持续书写时，画面和保存能否跟上</h2>
+        <p>
+          每笔 73 点，按 120 Hz 的样本时间播放。每 24 笔核对并换一张空白画纸。只列出运行满 30
+          分钟的记录。选择一轮查看内存趋势和最长停顿。
+        </p>
+        <div id="runs"></div>
+        <div id="details" aria-live="polite">
+          <div>
+            <h3 id="memoryLabel">应用进程内存</h3>
+            <svg id="chart" role="img" aria-label="随时间变化的应用进程内存"></svg>
+            <p class="note" id="memory"></p>
+          </div>
+          <div>
+            <h3 id="result"></h3>
+            <p id="evidence"></p>
+            <dl id="stats"></dl>
+          </div>
+        </div>
+        <p class="note">
+          回执从页面收到抬笔事件起算，到原生暂画层确认移除为止。显示回调间隔与实际笔尖延迟分别测量。iOS
+          使用 phys_footprint，Android 使用 PSS，二者不可横向排名，均未统计独立渲染进程。
+        </p>
+      </section>
+      <section id="density">
+        <div class="kicker">03 &nbsp; / &nbsp; WRITING LOAD</div>
+        <h2>画布上的笔迹增多后</h2>
+        <p>
+          每档预热后连写三轮，每轮五笔。下表给出各阶段第 95
+          百分位耗时，单位为毫秒。编码计入页面处理，写文件与预览撤回可以重叠。
+        </p>
+        <div id="tables"></div>
+      </section>
+      <aside>
+        <h2>还有哪些问题不能由这些数据回答</h2>
+        <p>
+          试写曾出现丢笔和橡皮无效。合成输入能验证触点交错、笔迹保留和文件读回。真实笔压、手掌与笔尖同时接触、物理跟笔和长时间舒适度仍需实笔复验。PDF
+          使用内置双页练习纸，跨端使用隔离文件，未连接正式资料库或协作服务。
+        </p>
+      </aside>
+    </main>
+    <footer>独立验证包 · 本机生成 <time id="generated"></time></footer>
+    <dialog><button id="close">关闭</button><img id="large" alt="验证原图" /></dialog>
+    <script id="data" type="application/json">
+      REPORT_DATA
+    </script>
+    <script>
+      /* REPORT_JS */
+    </script>
+  </body>
+</html>

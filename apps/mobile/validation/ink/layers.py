@@ -21,10 +21,12 @@ def measure(target):
         image=Image.open(folder/"evidence.png").convert("RGB")
         bounds=result["bounds"]
         cells=[]
-        for fraction in (.20,.50,.80):
+        # 宽屏两侧会留白，按已知合成线的内容坐标取点。
+        scale=min(bounds["width"]/960,bounds["height"]/500)
+        for logical_x in (155,480,805):
             dx=image.width/result["width"]
             dy=image.height/result["height"]
-            x=round(dx*(bounds["left"]+fraction*bounds["width"]))
+            x=round(dx*(bounds["left"]+bounds["width"]/2+(logical_x-480)*scale))
             y=round(dy*(bounds["top"]+.5*bounds["height"]))
             cells.append([image.getpixel((x+i,y+j)) for i in range(-4,5) for j in range(-1,2)])
         steps[step]=(cells,folder)
