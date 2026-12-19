@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+.ios-bundled
 dist-plugin-spike
 dist-plugin-validation
 dist-center-validation

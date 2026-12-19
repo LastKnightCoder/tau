@@ -16,6 +16,7 @@ import {
   ChevronRight,
   CircleAlert,
   CircleCheck,
+  FileBadge,
   Github,
   Globe,
   LoaderCircle,
@@ -25,6 +26,7 @@ import {
 import type { ReactNode } from "react";
 import appIcon from "../../../../src-tauri/icons/128x128@2x.png";
 import { GroupLabel } from "../../../components/GroupLabel";
+import { MOBILE_AI_ENABLED } from "../../../config/aiFeature";
 import { ActionButton } from "../storage/fields";
 import { GroupCard, GroupNote, GroupRow } from "../components/ui";
 import { useNavigator } from "../../../router";
@@ -52,6 +54,16 @@ const LINKS = [
     url: "https://github.com/LastKnightCoder/tau",
     icon: Github,
   },
+  ...(import.meta.env.TAURI_ENV_PLATFORM === "ios" && !MOBILE_AI_ENABLED
+    ? [
+        {
+          label: "links.filing" as const,
+          detail: "赣ICP备2026015894号-2A",
+          url: "https://beian.miit.gov.cn/#/Integrated/recordQuery",
+          icon: FileBadge,
+        },
+      ]
+    : []),
 ] as const;
 
 function IdentityCard({ version }: { version: string | undefined }) {

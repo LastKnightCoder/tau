@@ -1,3 +1,5 @@
+import { pluginTranslator } from "../../features/plugins/i18n";
+import { bundledPlugins } from "@/config/bundledPlugins";
 import type { PluginRestartReasons } from "@tau/plugins/host";
 import { mobileLocaleSource } from "../../services/i18n";
 import { PluginAppActionHost } from "../../features/plugins/PluginAppActionHost";
@@ -42,8 +44,13 @@ import { disposeMobileRuntimeStyles } from "../../services/runtimeStyles";
 import { installMobileEntityHost } from "../../services/pluginEntities";
 import { installMobileImageHost } from "../../services/plugin-images";
 
-const STARTING_KEY = "tau-portable-plugins-starting";
-const SAFE_MESSAGE = "上次插件启动未结束，本次已跳过插件。可在插件中心停用问题插件后重新加载。";
+const STARTING_KEY = bundledPlugins
+  ? "tau-bundled-plugins-starting"
+  : "tau-portable-plugins-starting";
+const safeMessage = () =>
+  bundledPlugins
+    ? pluginTranslator.t("bundled.safe")
+    : "上次插件启动未结束，本次已跳过插件。可在插件中心停用问题插件后重新加载。";
 // 会话就绪前没有插件组件消费环境，占位快照只为让环境 Provider 常驻、切换时不重挂应用子树
 const PENDING_ENVIRONMENT: PluginEnvironment = {
   locale: "zh-CN",
@@ -81,7 +88,7 @@ export function MobilePluginProvider({
   const [generation, setGeneration] = useState(0);
   const [permissions, setPermissions] = useState<PluginPermissionBroker | null>(null);
   const [app, setApp] = useState<MobileAppAdapter | null>(null);
-  const store = getMobileCenterInstallStore(client);
+  const store = bundledPlugins ? null : getMobileCenterInstallStore(client);
   const [ready, setReady] = useState<{
     runtime: MobilePluginRuntime;
     batch: CenterInstallTask[];
@@ -103,10 +110,10 @@ export function MobilePluginProvider({
     const preparation = (async () => {
       await previous;
       if (cancelled) return;
-      const batch = store.committed();
+      const batch = store?.committed() ?? [];
       // 只并行加载宿主代码，插件包仍在待安装项提交后读取并逐一验证。
       const [data, { mobileSharedPluginModules }] = await Promise.all([
-        applyPendingMobilePlugins().then(() =>
+        (store ? applyPendingMobilePlugins() : Promise.resolve()).then(() =>
           client.fetchQuery({
             queryKey: [...MOBILE_PLUGIN_QUERY, "startup", database, sessionId, generation],
             queryFn: readMobilePlugins,
@@ -180,7 +187,7 @@ export function MobilePluginProvider({
       setReady({ runtime, batch });
       mobilePluginState.set(
         safe
-          ? { database, phase: "safe", message: SAFE_MESSAGE }
+          ? { database, phase: "safe", message: safeMessage() }
           : { database, phase: "ready", message: "" }
       );
       const openInstalled = () => navigator.push("plugins", { tab: "installed" });
@@ -188,7 +195,7 @@ export function MobilePluginProvider({
         console.warn("[plugins] 上次启动未结束，本次进入安全模式跳过全部插件");
         toast({
           type: "warning",
-          text: SAFE_MESSAGE,
+          text: safeMessage(),
           duration: 8000,
           action: { label: "管理插件", onClick: openInstalled },
         });
@@ -239,7 +246,7 @@ export function MobilePluginProvider({
       const onVisible = () => {
         void refreshStatus().catch(() => undefined);
       };
-      if (data.packages.some(item => item.centerSource)) {
+      if (store && data.packages.some(item => item.centerSource)) {
         stopStatusRefresh = subscribePluginForeground(onVisible, environment.isForeground);
         onVisible();
       }
@@ -266,7 +273,7 @@ export function MobilePluginProvider({
         if (cancelled) return;
         console.error("[plugins] 插件会话启动失败", error);
         mobilePluginState.set({ database, phase: "failed", message: String(error) });
-        void store.drain();
+        void store?.drain();
         toast({
           type: "error",
           text: `插件启动失败：${String(error)}`,
@@ -318,7 +325,7 @@ export function MobilePluginProvider({
 
   useEffect(
     () =>
-      store.connect(() => {
+      store?.connect(() => {
         const { phase } = mobilePluginState.get();
         if (phase === "ready") reload();
         return phase === "ready" || phase === "starting";
@@ -328,9 +335,9 @@ export function MobilePluginProvider({
 
   // 等新会话已交给页面，再撤下进度，避免按钮短暂读到旧版或空会话。
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !store) return;
     store.finish(ready.batch);
-    void store.drain();
+    void store?.drain();
   }, [ready, store]);
 
   return (

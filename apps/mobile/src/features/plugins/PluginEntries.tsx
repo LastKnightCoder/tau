@@ -3,6 +3,8 @@ import {
   pluginControlsCount,
   usePluginControlsI18n,
 } from "./controls.i18n";
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { pluginTranslator } from "./i18n";
 import { useNavigator } from "../../router";
 import { IconPuzzle } from "../settings/components/ui";
 import { useInstalledPluginUpdateCount, useMobileCenterConfig } from "./data/center-queries";
@@ -10,13 +12,23 @@ const t = pluginControlsTranslator.t;
 
 /** 「我的」里的插件中心入口；插件页面入口在功能宫格里。 */
 export function PluginEntries() {
-  usePluginControlsI18n();
-  const navigator = useNavigator();
+  if (bundledPlugins)
+    return Object.keys(bundledPlugins.loaders).length ? <Entry updates={0} /> : null;
+  return <OnlineEntry />;
+}
+
+function OnlineEntry() {
   const config = useMobileCenterConfig();
   const updates = useInstalledPluginUpdateCount();
-  if (config.data?.browsingEnabled !== true) return null;
+  return config.data?.browsingEnabled === true ? <Entry updates={updates} /> : null;
+}
+
+function Entry({ updates }: { updates: number }) {
+  usePluginControlsI18n();
+  const navigator = useNavigator();
+  const title = bundledPlugins ? pluginTranslator.t("bundled.title") : t("entry.center");
   return (
-    <section aria-label={t("entry.center")} className="list-group mt-4">
+    <section aria-label={title} className="list-group mt-4">
       <button
         type="button"
         className="list-item w-full gap-3 text-left"
@@ -24,8 +36,10 @@ export function PluginEntries() {
       >
         <IconPuzzle />
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="text-ink-1 text-[14px] font-medium">{t("entry.center")}</span>
-          <span className="text-ink-3 text-[12px]">{t("entry.hint")}</span>
+          <span className="text-ink-1 text-[14px] font-medium">{title}</span>
+          <span className="text-ink-3 text-[12px]">
+            {bundledPlugins ? pluginTranslator.t("bundled.update") : t("entry.hint")}
+          </span>
         </span>
         <span className="flex shrink-0 items-center gap-1.5">
           {updates > 0 && (

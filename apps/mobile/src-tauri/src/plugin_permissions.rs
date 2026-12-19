@@ -2,6 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, io::Write, path::Path, sync::Mutex};
 use tauri::{AppHandle, WebviewWindow};
 
+// 相同插件 ID 的在线授权不自动转给随 App 发行的实现。
+const PERMISSIONS_FILE: &str = if crate::plugins::BUNDLED {
+    "bundled-plugin-permissions.json"
+} else {
+    "plugin-permissions.json"
+};
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 type Snapshot = BTreeMap<String, BTreeMap<String, Grant>>;
 #[derive(Clone, Serialize, Deserialize)]
@@ -101,7 +107,7 @@ pub fn plugin_permissions_read(
     crate::plugin_transport::window_allowed(&window)?;
     crate::plugin_transport::with_database(&token, &database, || {
         let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-        let path = crate::setting::resolve_app_dir(&app)?.join("plugin-permissions.json");
+        let path = crate::setting::resolve_app_dir(&app)?.join(PERMISSIONS_FILE);
         Ok(read(&path)?.grants.remove(&database).unwrap_or_default())
     })
 }
@@ -122,7 +128,7 @@ pub fn plugin_permissions_write(
     }
     crate::plugin_transport::with_database(&token, &database, || {
         let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-        let path = crate::setting::resolve_app_dir(&app)?.join("plugin-permissions.json");
+        let path = crate::setting::resolve_app_dir(&app)?.join(PERMISSIONS_FILE);
         let mut store = read(&path)?;
         store
             .grant_revisions
@@ -149,7 +155,7 @@ pub(crate) fn change_revision(
     plugin: &str,
 ) -> Result<String, String> {
     let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-    let path = crate::setting::resolve_app_dir(app)?.join("plugin-permissions.json");
+    let path = crate::setting::resolve_app_dir(app)?.join(PERMISSIONS_FILE);
     Ok(read(&path)?
         .grant_revisions
         .get(database)
@@ -159,7 +165,7 @@ pub(crate) fn change_revision(
 }
 pub(crate) fn forget(app: &AppHandle, plugin_id: &str) -> Result<(), String> {
     let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-    let path = crate::setting::resolve_app_dir(app)?.join("plugin-permissions.json");
+    let path = crate::setting::resolve_app_dir(app)?.join(PERMISSIONS_FILE);
     let mut store = read(&path)?;
     for (name, workspace) in &store.grants {
         if workspace.contains_key(plugin_id) {
@@ -233,7 +239,7 @@ pub(crate) fn ai_blocked(
     permission: &str,
 ) -> Result<bool, String> {
     let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-    let path = crate::setting::resolve_app_dir(app)?.join("plugin-permissions.json");
+    let path = crate::setting::resolve_app_dir(app)?.join(PERMISSIONS_FILE);
     let store = read(&path)?;
     Ok(matches!(
         store
@@ -264,7 +270,7 @@ pub fn plugin_permissions_usage(
     crate::provider_settings::validate_plugin_id(&plugin_id)?;
     crate::plugin_transport::with_database(&token, &database, || {
         let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-        let path = crate::setting::resolve_app_dir(&app)?.join("plugin-permissions.json");
+        let path = crate::setting::resolve_app_dir(&app)?.join(PERMISSIONS_FILE);
         let mut store = read(&path)?;
         let days = store
             .usage
@@ -309,7 +315,7 @@ pub fn plugin_permissions_reset(
     crate::plugin_transport::window_allowed(&window)?;
     crate::plugin_transport::with_database(&token, &database, || {
         let _guard = STORE_LOCK.lock().map_err(|_| "插件授权存储不可用")?;
-        let path = crate::setting::resolve_app_dir(&app)?.join("plugin-permissions.json");
+        let path = crate::setting::resolve_app_dir(&app)?.join(PERMISSIONS_FILE);
         if read(&path).is_ok() {
             return Err("授权记录正常，无需重置".into());
         }

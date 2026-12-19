@@ -275,6 +275,32 @@ export function acquireIOSBuildLock() {
   return { directory: lock, release: () => fs.rmSync(lock, { recursive: true, force: true }) };
 }
 
+function verifyBundledPlugins(executable) {
+  const directory = path.join(mobileRoot, ".ios-bundled");
+  const digest = fs.readFileSync(path.join(directory, "active"), "utf8");
+  if (!/^[a-f0-9]{64}$/.test(digest)) throw new Error("内置插件清单摘要无效");
+  const data = fs.readFileSync(path.join(directory, digest, "catalog.json"));
+  if (
+    createHash("sha256").update(data).digest("hex") !== digest ||
+    !fs.readFileSync(executable).includes(digest)
+  )
+    throw new Error("签名应用与内置插件清单不匹配");
+  const { plugins } = JSON.parse(data);
+  return {
+    digest,
+    plugins: plugins.map(({ id, commit, enabledByDefault, bytes, manifest, share }) => ({
+      id,
+      commit,
+      enabledByDefault,
+      bytes,
+      share,
+      version: manifest.version,
+      main: manifest.integrity[manifest.main],
+      css: manifest.styles ? manifest.integrity[manifest.styles] : undefined,
+    })),
+  };
+}
+
 export function verifyIOSApp(context, appPath, signing, device) {
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "tau-ios-verify-"));
   try {
@@ -321,6 +347,9 @@ export function verifyIOSApp(context, appPath, signing, device) {
       if (!profile.certificates.includes(certificate))
         throw new Error(`${application.bundleId} 实际签名证书不属于其描述文件。`);
       results.push({
+        ...(!application.extension && !iosAiEnabled
+          ? { bundledPlugins: verifyBundledPlugins(path.join(bundle, info.CFBundleExecutable)) }
+          : {}),
         bundleIdentifier: application.bundleId,
         version: info.CFBundleShortVersionString,
         build: info.CFBundleVersion,

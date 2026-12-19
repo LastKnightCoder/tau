@@ -43,6 +43,16 @@
 
 网页登录和 Xcode 账号登录可能分别要求验证。证书私钥保留在钥匙串，不为了本机打包创建额外 API 密钥或公开导出私钥。步骤依据 [Apple 描述文件说明](https://developer.apple.com/help/account/provisioning-profiles/create-an-app-store-provisioning-profile/)。
 
+## 选择内置插件
+
+关闭 AI 的 iOS 构建从 [内置插件清单](/apps/mobile/ios-bundled-plugins.json) 读取插件，包含 iPhone、iPad、开发构建和数据线安装包。满血 iOS、Android 和桌面继续使用原插件来源，跳过选包。
+
+1. 在 `plugins` 数组中增删条目。例子为 `{ "id": "tau.sync-webdav", "source": "tau-plugin-webdav", "enabledByDefault": false }`。`id` 取插件 manifest 的 ID，`source` 填主仓库 `plugins/` 下登记的子模块目录名。数组顺序决定列表顺序。显式空数组表示不带插件。
+2. `enabledByDefault` 只影响没有保存过选择的设备。联网和账号类服务建议关闭。仅当正文插件允许再分发且需随公开快照提供渲染代码时，设置 `share: true`。两项布尔值省略时都为假。
+3. 核对选中插件的作者、许可证、权限与依赖。确认无需额外下载可执行代码，没有依赖 AI 或任意外部脚本的功能，升级后保留旧数据。先保存子模块本地改动，再用 `git submodule update --init plugins/tau-plugin-webdav` 等命令准备所选源码。升级时提交主仓库子模块指针，正式构建只使用 HEAD 固定的干净提交。
+4. 运行 `pnpm --filter mobile check:ios-plugins`。逐项核对提交、插件版本、最低宿主、权限、默认状态和体积。首次冻结安装依赖可能需要网络。正式打包自动执行准备，单独编译 iOS Rust 目标时要先执行此命令。
+5. 用 `TAU_MOBILE_ENABLE_AI=0 pnpm --filter mobile build:ios:release` 生成内置版。核对 `ios-verification.json` 主应用的 `bundledPlugins`，与上次发行报告比较选包和入口摘要。测试断网启动、启停、切库、恢复和插件正文分享。切回满血版时核对原插件与用户选择仍在。
+
 ## 正式构建
 
 从仓库根执行：

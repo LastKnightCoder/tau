@@ -1,3 +1,5 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { pluginTranslator } from "../../plugins/i18n";
 import { storageTranslator, useStorageI18n } from "./i18n";
 /* eslint-disable react-refresh/only-export-components -- 服务页共用的行、空态与离开守卫 */
 // 同步 / 上传服务页共用：使用状态行、服务不可用空态、未保存修改的离开确认。
@@ -58,19 +60,25 @@ export function UnsupportedProvider(props: { title: string; legacy: boolean }) {
     <div className="bg-page fixed inset-0 z-50 flex flex-col">
       <PageHeader title={props.title} onBack={() => navigator.goBack("ui")} />
       <p className="text-ink-3 text-tau-meta p-8 text-center leading-relaxed">
-        {props.legacy
-          ? storageTranslator.t("provider.legacyDetail")
-          : storageTranslator.t("provider.disabled")}
+        {bundledPlugins
+          ? pluginTranslator.t("bundled.unavailable")
+          : props.legacy
+            ? storageTranslator.t("provider.legacyDetail")
+            : storageTranslator.t("provider.disabled")}
       </p>
-      <button
-        type="button"
-        className="text-accent-text text-tau-body p-4"
-        onClick={() => navigator.push("plugins", { tab: props.legacy ? "installed" : "store" })}
-      >
-        {props.legacy
-          ? storageTranslator.t("provider.update")
-          : storageTranslator.t("provider.plugins")}
-      </button>
+      {(!bundledPlugins || Object.keys(bundledPlugins.loaders).length > 0) && (
+        <button
+          type="button"
+          className="text-accent-text text-tau-body p-4"
+          onClick={() => navigator.push("plugins", { tab: props.legacy ? "installed" : "store" })}
+        >
+          {bundledPlugins
+            ? pluginTranslator.t("bundled.service")
+            : props.legacy
+              ? storageTranslator.t("provider.update")
+              : storageTranslator.t("provider.plugins")}
+        </button>
+      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import type { PluginEnvironmentInput } from "@tau/plugins/environment-host";
 import { comparePluginVersions, type HostCapability } from "@tau/plugins/package";
+import { bundledPlugins } from "@/config/bundledPlugins";
 import { MOBILE_HOST_CAPABILITIES } from "../config/aiFeature";
 import { invoke } from "@tauri-apps/api/core";
 import { clearMobilePluginSecrets } from "./pluginSecrets";
@@ -35,6 +36,8 @@ export interface MobilePluginPackage {
   pending?: boolean;
 }
 export interface MobilePluginInventory {
+  bundleDigest?: string;
+  preferencesFailed?: boolean;
   appVersion: string;
   platform: PluginEnvironment["platform"];
   packages: MobilePluginPackage[];
@@ -95,6 +98,15 @@ export async function readBlockedMobilePluginIds() {
 }
 export async function readMobilePlugins(): Promise<MobilePluginInventory> {
   const inventory = await invoke<MobilePluginInventory>("plugin_packages");
+  const local = bundledPlugins;
+  if (
+    inventory.bundleDigest !== local?.digest ||
+    (local &&
+      (inventory.platform !== "ios" ||
+        inventory.packages.length !== Object.keys(local.loaders).length ||
+        inventory.packages.some(p => !Object.hasOwn(local.loaders, p.id) || p.centerSource)))
+  )
+    throw new Error("内置插件与当前客户端版本不一致");
   return {
     ...inventory,
     packages: inventory.packages.map(item => ({
@@ -103,6 +115,7 @@ export async function readMobilePlugins(): Promise<MobilePluginInventory> {
     })),
   };
 }
+export const resetBundledPreferences = () => invoke<void>("plugin_reset_bundled_preferences");
 export const setMobilePluginEnabled = (id: string, enabled: boolean) =>
   invoke<void>("plugin_set_enabled", { id, enabled });
 export const removeMobilePlugin = (id: string) => invoke<void>("plugin_uninstall", { id });

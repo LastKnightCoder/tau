@@ -233,6 +233,7 @@ pub fn run() {
             plugins::plugin_cancel,
             plugins::plugin_restore,
             plugins::plugin_set_enabled,
+            plugins::plugin_reset_bundled_preferences,
             plugins::plugin_uninstall,
             database::plugin_data_read,
             database::plugin_excerpts,

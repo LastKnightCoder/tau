@@ -12,6 +12,7 @@
     "build": "tsc && vite build",
     "test": "vitest run --config vitest.config.ts",
     "validate:ai": "vitest run --config validation/ai/vitest.config.ts && node validation/ai/check-browser.mjs && node validation/ai/check-browser.mjs --vite",
+    "check:ios-plugins": "node scripts/prepare-ios-plugins.mjs",
     "check:rust": "pnpm run prepare:tauri:cache && cargo fmt --check --manifest-path src-tauri/Cargo.toml && cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -A clippy::all -D warnings && cargo test --manifest-path src-tauri/Cargo.toml --lib",
     "preview": "vite preview",
     "tauri": "tauri",

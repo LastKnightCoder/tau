@@ -1,5 +1,7 @@
 // 同步服务列表：点已配置的行即切换（先探测云端），点 ⓘ 进服务页修改配置；未配置的行整行进服务页。
 
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { pluginTranslator } from "../../plugins/i18n";
 import { storageTranslator } from "../storage/i18n";
 import { syncTranslator, useSyncI18n } from "./i18n";
 import { useRef } from "react";
@@ -123,15 +125,29 @@ export function SyncProvidersPage() {
                     </GroupRow>
                   );
                 })}
-              <GroupRow onClick={() => navigator.push("plugins", { tab: "store" })}>
-                <span className="bg-page text-ink-2 grid h-[34px] w-[34px] shrink-0 place-items-center rounded-xl">
-                  <Plus size={17} aria-hidden="true" />
-                </span>
-                <span className="text-accent-text text-tau-body min-w-0 flex-1">
-                  {syncTranslator.t("service.add")}
-                </span>
-                <ChevronRight size={18} className="text-ink-3 shrink-0" aria-hidden="true" />
-              </GroupRow>
+              {bundledPlugins && !bundledPlugins.categories.includes("sync") ? (
+                <GroupRow>
+                  <span className="text-ink-3 text-tau-sm">
+                    {pluginTranslator.t("bundled.unavailable")}
+                  </span>
+                </GroupRow>
+              ) : (
+                <GroupRow
+                  onClick={() =>
+                    navigator.push("plugins", { tab: bundledPlugins ? "installed" : "store" })
+                  }
+                >
+                  <span className="bg-page text-ink-2 grid h-[34px] w-[34px] shrink-0 place-items-center rounded-xl">
+                    <Plus size={17} aria-hidden="true" />
+                  </span>
+                  <span className="text-accent-text text-tau-body min-w-0 flex-1">
+                    {bundledPlugins
+                      ? pluginTranslator.t("bundled.service")
+                      : syncTranslator.t("service.add")}
+                  </span>
+                  <ChevronRight size={18} className="text-ink-3 shrink-0" aria-hidden="true" />
+                </GroupRow>
+              )}
             </GroupCard>
           </div>
         </div>

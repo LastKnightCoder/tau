@@ -2,10 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { createBrowserPluginEnvironment } from "@tau/plugins/environment-host";
 import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
 import { RendererSyncRegistry, RendererUploadRegistry } from "@tau/plugins/provider-host";
-import { evaluatePortablePluginPackage } from "@tau/plugins/rendering";
-import { MOBILE_HOST_CAPABILITIES } from "../../config/aiFeature";
+import { prepareMobileDefinition } from "./load-definition";
 import { mobileLocaleSource } from "../../services/i18n";
-import { readMobilePlugins, verifyMobilePlugin } from "../../services/plugins";
+import { readMobilePlugins } from "../../services/plugins";
 import { mobilePluginSecrets } from "../../services/pluginSecrets";
 import { createPluginFetch, createPluginWebSocket } from "./transport";
 
@@ -20,11 +19,10 @@ export async function withRecoveryProvider(
   if (!item?.enabled || !item.artifact || item.error || item.blocked || item.revoked)
     throw new Error("REPLICA_PROVIDER_UNAVAILABLE");
   const environment = createBrowserPluginEnvironment(data.platform, window, mobileLocaleSource);
-  const artifact = await verifyMobilePlugin(
+  const artifact = await prepareMobileDefinition(
     item.artifact,
     environment.getSnapshot(),
-    data.appVersion,
-    MOBILE_HOST_CAPABILITIES
+    data.appVersion
   );
   if (
     artifact.kind === "skills" ||
@@ -33,12 +31,7 @@ export async function withRecoveryProvider(
   )
     throw new Error("REPLICA_PROVIDER_UNAVAILABLE");
   const { mobileSharedPluginModules } = await import("./shared-modules");
-  const definition = evaluatePortablePluginPackage(artifact, mobileSharedPluginModules, {
-    environment: environment.getSnapshot(),
-    appVersion: data.appVersion,
-    profiles: ["web-v1"],
-    capabilities: MOBILE_HOST_CAPABILITIES,
-  });
+  const definition = artifact.instantiate(mobileSharedPluginModules);
   const token = await invoke<string>("plugin_transport_connect", { database });
   const sync = new RendererSyncRegistry();
   try {

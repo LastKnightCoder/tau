@@ -5,6 +5,9 @@ import {
   pluginActionReason,
   pluginError,
 } from "./i18n";
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { resetBundledPreferences } from "../../services/plugins";
+import { useMobilePluginStatus } from "../../app/plugins/context";
 import { useState } from "react";
 import { Button, Textarea } from "@tau/ui";
 import {
@@ -39,28 +42,46 @@ const matches = (item: ManagedPluginItem, q: string) => {
   );
 };
 
+interface RowProps {
+  item: ManagedPluginItem;
+  manager: ReturnType<typeof usePluginManager>;
+  divider: boolean;
+}
+
+function OnlineRow(props: RowProps) {
+  const { item } = props;
+  const task = useMobileCenterInstall().task(item.id);
+  const { update } = useMobileCenterUpdate(item.id, item.version, checksUpdate(item));
+  return (
+    <Row
+      {...props}
+      status={lifecycleOf(item, storeTaskPhase(task), task?.error)}
+      update={task?.status === "pending" || !checksUpdate(item) ? null : (update?.version ?? null)}
+    />
+  );
+}
+
 function Row({
   item,
   manager,
   divider,
-}: {
-  item: ManagedPluginItem;
-  manager: ReturnType<typeof usePluginManager>;
-  divider: boolean;
+  status = lifecycleOf(item),
+  update = null,
+}: RowProps & {
+  status?: ReturnType<typeof lifecycleOf>;
+  update?: string | null;
 }) {
   const { locale } = usePluginI18n();
   const displayName = resolvePluginMetadata(item, locale).name;
   const navigator = useNavigator();
-  const task = useMobileCenterInstall().task(item.id);
-  const { update } = useMobileCenterUpdate(item.id, item.version, checksUpdate(item));
   const toggle = item.enabled ? "disable" : "enable";
   return (
     <InstalledPluginRow
       id={item.id}
       name={displayName}
       version={item.version}
-      status={lifecycleOf(item, storeTaskPhase(task), task?.error)}
-      update={task?.status === "pending" || !checksUpdate(item) ? null : (update?.version ?? null)}
+      status={status}
+      update={update}
       enabled={item.enabled}
       toggle={manager.managementEnabled ? item.actions[toggle] : null}
       divider={divider}
@@ -140,6 +161,9 @@ function UpdateAllBar({ items }: { items: readonly ManagedPluginItem[] }) {
 export function InstalledPluginsPanel({ q = "" }: { q?: string }) {
   const { locale } = usePluginI18n();
   const manager = usePluginManager();
+  const { reload } = useMobilePluginStatus();
+  const ItemRow = bundledPlugins ? Row : OnlineRow;
+  const [resetError, setResetError] = useState("");
   const [source, setSource] = useState("");
   const act = (action: Promise<unknown>) => {
     void action.catch(() => undefined);
@@ -161,7 +185,22 @@ export function InstalledPluginsPanel({ q = "" }: { q?: string }) {
             .map(item => resolvePluginMetadata(item, locale).name)}
         />
       )}
-      <UpdateAllBar items={manager.items} />
+      {!bundledPlugins && <UpdateAllBar items={manager.items} />}
+      {manager.preferencesFailed && (
+        <div role="alert" className="setting-group space-y-3 px-4 py-3 text-[13px]">
+          <p>{t("bundled.damaged")}</p>
+          <Button
+            onClick={() =>
+              void resetBundledPreferences()
+                .then(reload)
+                .catch(error => setResetError(String(error)))
+            }
+          >
+            {t("bundled.reset")}
+          </Button>
+          {resetError && <p className="text-danger">{resetError}</p>}
+        </div>
+      )}
       {manager.actionError && (
         <p role="alert" className="bg-danger-soft text-danger rounded-xl px-3 py-2 text-[13px]">
           {pluginError(manager.actionError)}
@@ -175,17 +214,21 @@ export function InstalledPluginsPanel({ q = "" }: { q?: string }) {
         onRetry={() => void manager.refresh()}
         retrying={manager.refreshing}
         empty={!items.length}
-        emptyTitle={q ? t("center.noMatches") : t("center.noInstalled")}
+        emptyTitle={
+          q ? t("center.noMatches") : t(bundledPlugins ? "bundled.empty" : "center.noInstalled")
+        }
         emptyHint={
           q
             ? t("center.tryKeyword")
-            : import.meta.env.DEV
-              ? t("center.devHint")
-              : t("center.storeHint")
+            : bundledPlugins
+              ? undefined
+              : import.meta.env.DEV
+                ? t("center.devHint")
+                : t("center.storeHint")
         }
       >
         {items.map((item, index) => (
-          <Row key={item.id} item={item} manager={manager} divider={index > 0} />
+          <ItemRow key={item.id} item={item} manager={manager} divider={index > 0} />
         ))}
       </PluginListState>
       {!manager.loading && !manager.managementEnabled && manager.items.length > 0 && (
@@ -194,7 +237,7 @@ export function InstalledPluginsPanel({ q = "" }: { q?: string }) {
       {manager.items.some(item => item.statusStale) && (
         <p className="text-ink-3 px-1 text-[12px]">{t("center.statusStale")}</p>
       )}
-      {import.meta.env.DEV && (
+      {!bundledPlugins && import.meta.env.DEV && (
         <section
           aria-labelledby="plugin-dev-install"
           className="bg-surface my-2 flex flex-col gap-2 rounded-[18px] p-4"

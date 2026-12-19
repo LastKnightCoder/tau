@@ -13,6 +13,11 @@ use std::{
 };
 use tauri::AppHandle;
 
+#[cfg(any(test, all(target_os = "ios", not(tau_mobile_ai))))]
+mod bundled;
+
+pub(crate) const BUNDLED: bool = cfg!(all(target_os = "ios", not(tau_mobile_ai)));
+
 const LIMIT: u64 = 32 * 1024 * 1024;
 static STORE_LOCK: Mutex<()> = Mutex::new(());
 static DOWNLOADS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
@@ -122,6 +127,7 @@ fn management_enabled() -> bool {
     cfg!(debug_assertions) || crate::plugin_center::installation_enabled()
 }
 fn management_only() -> Result<(), String> {
+    reject_external_packages()?;
     if !management_enabled() {
         return Err(fail("当前平台不支持插件管理"));
     }
@@ -134,7 +140,14 @@ fn source_rejection(source: &Value) -> Option<String> {
         None
     }
 }
+fn reject_external_packages() -> Result<(), String> {
+    if BUNDLED {
+        return Err(fail("本版本仅支持内置插件"));
+    }
+    Ok(())
+}
 fn install_mode(center: bool) -> Result<(), String> {
+    reject_external_packages()?;
     if !install_mode_allowed(
         cfg!(debug_assertions),
         crate::plugin_center::installation_enabled(),
@@ -636,6 +649,7 @@ pub(crate) fn with_ai_skill_package<T>(
     id: &str,
     read: impl FnOnce(&AiSkillPackage) -> Result<T, String>,
 ) -> Result<Option<T>, String> {
+    reject_external_packages()?;
     identifier(id)?;
     let _lock = STORE_LOCK.lock().map_err(fail)?;
     let store = crate::setting::resolve_app_dir(app)?.join("portable-plugins");
@@ -945,6 +959,7 @@ fn commit_package_inner(
 
 #[tauri::command]
 pub fn plugin_cancel(app: AppHandle, id: String) -> Result<(), String> {
+    reject_external_packages()?;
     identifier(&id)?;
     if let Some(cancelled) = DOWNLOADS
         .get_or_init(Default::default)
@@ -1004,6 +1019,11 @@ pub fn plugin_restore(app: AppHandle, id: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn plugin_set_enabled(app: AppHandle, id: String, enabled: bool) -> Result<(), String> {
+    #[cfg(all(target_os = "ios", not(tau_mobile_ai)))]
+    if BUNDLED {
+        let _lock = STORE_LOCK.lock().map_err(fail)?;
+        return bundled::save(&app, &id, enabled);
+    }
     management_only()?;
     identifier(&id)?;
     let _lock = STORE_LOCK.lock().map_err(fail)?;
@@ -1036,7 +1056,26 @@ pub fn plugin_uninstall(app: AppHandle, id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn plugin_reset_bundled_preferences(app: AppHandle) -> Result<(), String> {
+    #[cfg(all(target_os = "ios", not(tau_mobile_ai)))]
+    {
+        let _lock = STORE_LOCK.lock().map_err(fail)?;
+        bundled::reset(&app)
+    }
+    #[cfg(not(all(target_os = "ios", not(tau_mobile_ai))))]
+    {
+        let _ = app;
+        Err(fail("当前版本不支持内置插件"))
+    }
+}
+
+#[tauri::command]
 pub fn plugin_packages(app: AppHandle, status_only: Option<bool>) -> Result<Value, String> {
+    #[cfg(all(target_os = "ios", not(tau_mobile_ai)))]
+    if BUNDLED {
+        let _lock = STORE_LOCK.lock().map_err(fail)?;
+        return bundled::inventory(&app, status_only.unwrap_or(false));
+    }
     let platform = if cfg!(target_os = "android") {
         "android"
     } else if cfg!(target_os = "ios") {
@@ -1134,6 +1173,11 @@ pub(crate) fn load_installed_plugin_for_share(
     app: &AppHandle,
     id: &str,
 ) -> Result<Option<SharePluginArtifact>, String> {
+    #[cfg(all(target_os = "ios", not(tau_mobile_ai)))]
+    if BUNDLED {
+        let _lock = STORE_LOCK.lock().map_err(fail)?;
+        return bundled::share(app, id);
+    }
     identifier(id)?;
     let _lock = STORE_LOCK.lock().map_err(fail)?;
     let directory = root(app)?.join(id);
@@ -1401,6 +1445,7 @@ mod tests {
 
 #[tauri::command]
 pub fn plugin_apply_pending(app: AppHandle) -> Result<(), String> {
+    reject_external_packages()?;
     let _lock = STORE_LOCK.lock().map_err(fail)?;
     for entry in fs::read_dir(root(&app)?).map_err(fail)? {
         let entry = entry.map_err(fail)?;
@@ -1435,6 +1480,7 @@ pub fn plugin_apply_pending(app: AppHandle) -> Result<(), String> {
 
 /** AI 注册与调用复用插件安装、启用和中心来源门闩。 */
 pub(crate) fn installed_for_ai(app: &AppHandle, id: &str) -> Result<(Value, String), String> {
+    reject_external_packages()?;
     identifier(id)?;
     let _lock = STORE_LOCK.lock().map_err(fail)?;
     let store = crate::setting::resolve_app_dir(app)?.join("portable-plugins");

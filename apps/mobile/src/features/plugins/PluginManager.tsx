@@ -1,3 +1,4 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
 import { pluginTranslator, usePluginI18n } from "./i18n";
 import { useId, useState } from "react";
 import { useDebounce } from "ahooks";
@@ -16,7 +17,9 @@ const t = pluginTranslator.t;
 export function PluginManager() {
   usePluginI18n();
   const { params } = usePage<{ tab: string }>();
-  const [tab, setTab] = useState<PluginHubTab>(params.tab === "installed" ? "installed" : "store");
+  const [tab, setTab] = useState<PluginHubTab>(
+    bundledPlugins || params.tab === "installed" ? "installed" : "store"
+  );
   const [searching, setSearching] = useState(false);
   const [input, setInput] = useState("");
   const q = useDebounce(input.trim(), { wait: 300 });
@@ -24,7 +27,7 @@ export function PluginManager() {
   const idPrefix = useId();
   return (
     <PluginPageShell
-      title={t("center.name")}
+      title={t(bundledPlugins ? "bundled.title" : "center.name")}
       actions={
         <PageHeaderButton
           icon={<Search size={20} strokeWidth={2.2} />}
@@ -46,22 +49,28 @@ export function PluginManager() {
         ) : undefined
       }
     >
-      <div className="mb-3">
-        <PluginHubTabs
-          idPrefix={idPrefix}
-          value={tab}
-          onChange={setTab}
-          installedCount={installedCount}
-        />
-      </div>
-      <div
-        role="tabpanel"
-        id={`${idPrefix}-panel-${tab}`}
-        aria-labelledby={`${idPrefix}-tab-${tab}`}
-        className="pb-6"
-      >
-        {tab === "store" ? <PluginStorePanel q={q} /> : <InstalledPluginsPanel q={q} />}
-      </div>
+      {!bundledPlugins && (
+        <div className="mb-3">
+          <PluginHubTabs
+            idPrefix={idPrefix}
+            value={tab}
+            onChange={setTab}
+            installedCount={installedCount}
+          />
+        </div>
+      )}
+      {bundledPlugins ? (
+        <InstalledPluginsPanel q={q} />
+      ) : (
+        <div
+          role="tabpanel"
+          id={`${idPrefix}-panel-${tab}`}
+          aria-labelledby={`${idPrefix}-tab-${tab}`}
+          className="pb-6"
+        >
+          {tab === "store" ? <PluginStorePanel q={q} /> : <InstalledPluginsPanel q={q} />}
+        </div>
+      )}
     </PluginPageShell>
   );
 }

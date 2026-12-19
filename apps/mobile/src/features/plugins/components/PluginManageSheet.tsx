@@ -1,3 +1,4 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
 import { pluginTranslator, usePluginI18n, pluginActionReason } from "../i18n";
 import { useState } from "react";
 import { CircleX, Eraser, ExternalLink, Trash2, Undo2 } from "lucide-react";
@@ -117,7 +118,17 @@ export function PluginManageSheet({
     ],
     [
       entry("clearData", t("manage.clearWorkspace"), <Eraser />, t("manage.irreversible"), true),
-      entry("uninstall", t("common.uninstall"), <Trash2 />, t("manage.preserveContent"), true),
+      ...(bundledPlugins
+        ? []
+        : [
+            entry(
+              "uninstall",
+              t("common.uninstall"),
+              <Trash2 />,
+              t("manage.preserveContent"),
+              true
+            ),
+          ]),
     ],
   ];
   const confirm = confirming ? CONFIRMS[confirming] : null;

@@ -8,6 +8,7 @@
   "links.docs": "Documentation",
   "links.docsHint": "Features and frequently asked questions",
   "links.source": "Source code",
+  "links.filing": "App ICP filing number",
   "version.label": "Version {{version}}",
   "version.loading": "Reading version…",
   "tagline": "Let ideas grow into a system",

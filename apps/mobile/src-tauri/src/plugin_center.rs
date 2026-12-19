@@ -76,7 +76,7 @@ pub(crate) fn platform() -> &'static str {
     }
 }
 pub(crate) fn installation_enabled() -> bool {
-    cfg!(any(target_os = "android", target_os = "ios"))
+    !crate::plugins::BUNDLED && cfg!(any(target_os = "android", target_os = "ios"))
 }
 pub(crate) fn trusted_source(source: &Value) -> bool {
     let Ok(origin) = center_origin() else {
@@ -137,7 +137,8 @@ fn assert_install_release(record: &Value, current_host: &Value) -> Result<(), Ce
 }
 #[tauri::command]
 pub fn plugin_center_config(app: AppHandle) -> Result<Value, CenterError> {
-    let browsing_enabled = cfg!(debug_assertions) || installation_enabled();
+    let browsing_enabled =
+        !crate::plugins::BUNDLED && (cfg!(debug_assertions) || installation_enabled());
     Ok(
         json!({"origin":center_origin()?.origin().ascii_serialization(),"host":if platform()=="unknown" { Value::Null } else {host(platform(),&app.package_info().version.to_string())},"browsingEnabled":browsing_enabled,"installationEnabled":installation_enabled()}),
     )
@@ -384,6 +385,13 @@ pub async fn plugin_center_request(
     app: AppHandle,
     request: CenterRequest,
 ) -> Result<Value, CenterError> {
+    if crate::plugins::BUNDLED {
+        return Err(error(
+            403,
+            "DISTRIBUTION_UNAVAILABLE",
+            "本版本仅支持内置插件",
+        ));
+    }
     let origin = center_origin()?;
     let current = host(platform(), &app.package_info().version.to_string());
     if let CenterRequest::Download { release_id } = &request {
@@ -489,6 +497,13 @@ pub async fn plugin_center_commit(
 
 #[tauri::command]
 pub async fn plugin_center_refresh(app: AppHandle) -> Result<Value, CenterError> {
+    if crate::plugins::BUNDLED {
+        return Err(error(
+            403,
+            "DISTRIBUTION_UNAVAILABLE",
+            "本版本仅支持内置插件",
+        ));
+    }
     let origin = center_origin()?;
     let origin_name = origin.origin().ascii_serialization();
     let installations = crate::plugins::center_installations(&app)

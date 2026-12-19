@@ -19,7 +19,8 @@ import {
   type PluginRestartReasons,
 } from "@tau/plugins/host";
 import { ContentPluginRegistry } from "@tau/plugins/content";
-import { evaluatePortablePluginPackage, getPluginNodeTypes } from "@tau/plugins/rendering";
+import { prepareMobileDefinition } from "./load-definition";
+import { getPluginNodeTypes } from "@tau/plugins/rendering";
 import type { PluginEnvironmentSource } from "@tau/plugins/environment-host";
 import type {
   PluginContext,
@@ -711,11 +712,10 @@ export class MobilePluginRuntime {
       )
         continue;
       try {
-        const artifact = await verifyMobilePlugin(
+        const artifact = await prepareMobileDefinition(
           item.artifact,
           this.environment.getSnapshot(),
-          this.appVersion,
-          MOBILE_HOST_CAPABILITIES
+          this.appVersion
         );
         if (this.disposed) return;
         if (artifact.manifest.id !== item.id) throw new Error("安装目录与包身份不一致");
@@ -732,12 +732,7 @@ export class MobilePluginRuntime {
           this.skillCounts.set(item.id, artifact.manifest.skills?.length ?? 0);
           continue;
         }
-        const definition = evaluatePortablePluginPackage(artifact, modules, {
-          environment: this.environment.getSnapshot(),
-          appVersion: this.appVersion,
-          profiles: ["web-v1"],
-          capabilities: MOBILE_HOST_CAPABILITIES,
-        });
+        const definition = artifact.instantiate(modules);
         const contentDefinition = definition;
         const nodeTypes = getPluginNodeTypes(definition);
         const candidate = new ContentPluginRegistry();

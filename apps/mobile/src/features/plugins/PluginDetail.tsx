@@ -1,3 +1,4 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
 import { pluginTranslator, usePluginI18n, pluginPermission, pluginError } from "./i18n";
 import { pluginControlsTranslator, usePluginControlsI18n } from "./controls.i18n";
 import { PluginOperations } from "./PluginOperations";
@@ -99,6 +100,127 @@ const open = (url: string) => swallow(openUrl(url));
  * 下方吸顶分段条切换介绍、设置、权限与版本。
  */
 export function PluginDetail() {
+  return bundledPlugins ? <BundledDetail /> : <OnlineDetail />;
+}
+
+function BundledDetail() {
+  const { locale } = usePluginI18n();
+  const {
+    params: { pluginId },
+  } = usePage<{ pluginId: string }>();
+  const manager = usePluginManager();
+  const runtime = useMobilePlugins();
+  const [managing, setManaging] = useState(false);
+  const [tab, setTab] = useState<"intro" | "settings" | "permissions">("intro");
+  const [draft] = useState(() => createSettingsDraftController());
+  const snapshot = useSettingsDraftSnapshot(draft);
+  useEffect(() => () => draft.dispose(), [draft]);
+  const idPrefix = useId();
+  const item = manager.items.find(entry => entry.id === pluginId);
+  if (!item)
+    return (
+      <PluginPageShell title={t("detail.title")}>
+        {manager.loading ? (
+          <Loading minHeight={240} label={t("center.loading")} />
+        ) : (
+          <p role="alert" className="text-ink-2 p-5">
+            {manager.error ? String(manager.error) : t("bundled.missing")}
+          </p>
+        )}
+      </PluginPageShell>
+    );
+  const { name, description } = resolvePluginMetadata(item, locale);
+  const toggle = item.enabled ? "disable" : "enable";
+  return (
+    <PluginPageShell
+      title={name}
+      actions={
+        manager.managementEnabled && (
+          <PageHeaderButton
+            icon={<MoreHorizontal size={22} />}
+            aria-label={t("detail.manage")}
+            onClick={() => setManaging(true)}
+          />
+        )
+      }
+    >
+      <div className="space-y-3 pb-8">
+        <section className="setting-group space-y-2 p-4">
+          <div className="flex items-center gap-3">
+            <PluginIcon id={pluginId} name={name} size="lg" />
+            <div className="min-w-0 flex-1">
+              <h1 className="text-ink-1 font-semibold">{name}</h1>
+              <p className="text-ink-3 text-[12px]">
+                v{item.version} · {STATUS_DISPLAY[lifecycleOf(item).kind].label}
+              </p>
+            </div>
+            <Switch
+              checked={item.enabled}
+              disabled={!item.actions[toggle].allowed}
+              aria-label={t(item.enabled ? "manage.disableName" : "manage.enableName", { name })}
+              onCheckedChange={() => swallow(manager.actions.run(toggle, pluginId))}
+            />
+          </div>
+          <p className="text-ink-2 text-[13px]">{description}</p>
+        </section>
+        {hasPendingChange(item) && <PluginChangesBanner changes={[name]} />}
+        {(item.error || manager.actionError) && (
+          <p role="alert" className="text-danger px-3 text-[13px]">
+            {item.error ?? pluginError(manager.actionError)}
+          </p>
+        )}
+        <DetailTabs
+          idPrefix={idPrefix}
+          items={[
+            { key: "intro", label: t("detail.info") },
+            { key: "settings", label: t("common.settings"), dot: snapshot.dirty },
+            { key: "permissions", label: t("detail.permissions") },
+          ]}
+          value={tab}
+          onChange={next => void draft.confirmLeave().then(leave => leave && setTab(next))}
+        />
+        <div
+          role="tabpanel"
+          id={idPrefix + "-panel-" + tab}
+          aria-labelledby={idPrefix + "-tab-" + tab}
+        >
+          {tab === "intro" && (
+            <section className="setting-group space-y-3 p-4 text-[13px]">
+              <p>{t("bundled.update")}</p>
+              <InfoRow label={t("detail.pluginId")}>{pluginId}</InfoRow>
+              <details>
+                <summary>{t("bundled.license")}</summary>
+                <pre className="text-ink-2 mt-3 text-[12px] break-words whitespace-pre-wrap">
+                  {bundledPlugins?.notices[pluginId]}
+                </pre>
+              </details>
+            </section>
+          )}
+          {tab === "settings" && (
+            <SettingsTab runtime={runtime} item={item} manager={manager} draft={draft} />
+          )}
+          {tab === "permissions" && (
+            <PermissionsTab
+              pluginId={pluginId}
+              pluginName={name}
+              permissions={item.permissions ?? []}
+              installed
+              runtime={runtime}
+            />
+          )}
+        </div>
+      </div>
+      <PluginManageSheet
+        open={managing}
+        item={item}
+        onClose={() => setManaging(false)}
+        onAction={kind => swallow(manager.actions.run(kind, pluginId))}
+      />
+    </PluginPageShell>
+  );
+}
+
+function OnlineDetail() {
   const { locale } = usePluginI18n();
   const { params } = usePage<{ pluginId: string }>();
   const pluginId = params.pluginId;

@@ -1,3 +1,5 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { pluginTranslator } from "../../plugins/i18n";
 import { storageTranslator, useStorageI18n, storageErrorText } from "../storage/i18n";
 /* eslint-disable react-refresh/only-export-components -- LocalTile 与「图片与附件」页共用 */
 // 上传位置列表：「这台手机」与上传服务同组单选；点已配置的行即切换，点 ⓘ 进服务页修改配置。
@@ -171,15 +173,29 @@ export function UploadTargetsPage() {
                     </GroupRow>
                   );
                 })}
-              <GroupRow onClick={() => navigator.push("plugins", { tab: "store" })}>
-                <span className="bg-page text-ink-2 grid h-[34px] w-[34px] shrink-0 place-items-center rounded-xl">
-                  <Plus size={17} aria-hidden="true" />
-                </span>
-                <span className="text-accent-text text-tau-body min-w-0 flex-1">
-                  {storageTranslator.t("destination.add")}
-                </span>
-                <ChevronRight size={18} className="text-ink-3 shrink-0" aria-hidden="true" />
-              </GroupRow>
+              {bundledPlugins && !bundledPlugins.categories.includes("upload") ? (
+                <GroupRow>
+                  <span className="text-ink-3 text-tau-sm">
+                    {pluginTranslator.t("bundled.unavailable")}
+                  </span>
+                </GroupRow>
+              ) : (
+                <GroupRow
+                  onClick={() =>
+                    navigator.push("plugins", { tab: bundledPlugins ? "installed" : "store" })
+                  }
+                >
+                  <span className="bg-page text-ink-2 grid h-[34px] w-[34px] shrink-0 place-items-center rounded-xl">
+                    <Plus size={17} aria-hidden="true" />
+                  </span>
+                  <span className="text-accent-text text-tau-body min-w-0 flex-1">
+                    {bundledPlugins
+                      ? pluginTranslator.t("bundled.service")
+                      : storageTranslator.t("destination.add")}
+                  </span>
+                  <ChevronRight size={18} className="text-ink-3 shrink-0" aria-hidden="true" />
+                </GroupRow>
+              )}
             </GroupCard>
           </div>
         </div>

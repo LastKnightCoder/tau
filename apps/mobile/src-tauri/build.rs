@@ -1,3 +1,34 @@
+use sha2::{Digest, Sha256};
+use std::{fs, path::Path};
+
+fn prepare_bundled_plugins() {
+    let root = Path::new("../.ios-bundled");
+    let config = Path::new("../ios-bundled-plugins.json");
+    println!("cargo:rerun-if-changed={}", config.display());
+    println!("cargo:rerun-if-changed={}", root.join("active").display());
+    let hash = fs::read_to_string(root.join("active"))
+        .expect("请先运行 pnpm --filter mobile check:ios-plugins");
+    assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+    let dir = root.join(&hash).canonicalize().unwrap();
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let digest = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let data = fs::read(dir.join("catalog.json")).unwrap();
+    assert_eq!(digest(&data), hash, "内置插件清单已改变");
+    let catalog: serde_json::Value = serde_json::from_slice(&data).unwrap();
+    assert_eq!(catalog["appVersion"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        catalog["configHash"],
+        digest(&fs::read(config).unwrap()),
+        "内置插件选项已改变，请重新构建"
+    );
+    assert_eq!(
+        catalog["shareHash"],
+        digest(&fs::read(dir.join("share.json")).unwrap())
+    );
+    println!("cargo:rustc-env=TAU_BUNDLE_DIR={}", dir.display());
+    println!("cargo:rustc-env=TAU_BUNDLE_HASH={hash}");
+}
+
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(tau_mobile_ai)");
     println!("cargo:rerun-if-env-changed=TAU_MOBILE_ENABLE_AI");
@@ -13,6 +44,9 @@ fn main() {
     };
     if ai_enabled {
         println!("cargo:rustc-cfg=tau_mobile_ai");
+    }
+    if target_os == "ios" && !ai_enabled {
+        prepare_bundled_plugins();
     }
     if target_os == "ios" {
         println!("cargo:rerun-if-changed=native-widget/ios");

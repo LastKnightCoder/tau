@@ -1,3 +1,5 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
+import type { CenterInstallSnapshot } from "../../../app/plugins/center-install";
 import { PluginUiError, type PluginMessageKey } from "../i18n";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -29,6 +31,7 @@ export interface PluginActionAvailability {
   reasonCode?: PluginMessageKey;
 }
 export interface ManagedPluginItem {
+  description?: string;
   permissions?: readonly string[];
   retryAvailable?: boolean;
   pendingVersion?: string | null;
@@ -83,6 +86,7 @@ export function projectManagedPlugin(
     centerSource: item.centerSource,
     blocked: !!item.blocked,
     id: item.id,
+    description: item.artifact?.kind === "plugin" ? item.artifact.manifest.description : undefined,
     name: item.name ?? item.artifact?.manifest.name ?? item.id,
     ...(item.artifact?.manifest.i18n ? { i18n: item.artifact.manifest.i18n } : {}),
     ...(item.artifact?.manifest.locales ? { locales: item.artifact.manifest.locales } : {}),
@@ -103,7 +107,7 @@ export function projectManagedPlugin(
     actions: {
       enable: permission(blocked || (error ? reason(error, errorCode) : null) || (item.enabled ? reason("已保存启用意图", "manage.enabledIntent") : null)),
       disable: permission(blocked || (!item.enabled && !error ? reason("已保存停用意图", "manage.disabledIntent") : null)),
-      uninstall: permission(blocked || unavailable || inactive),
+      uninstall: permission(bundledPlugins ? reason("随应用更新", "bundled.update") : blocked || unavailable || inactive),
       restore: permission(
         blocked || unavailable || inactive || (!item.hasBackup ? reason("没有备份代码", "manage.noBackup") : null)
       ),
@@ -116,16 +120,20 @@ export function projectManagedPlugin(
 type ManagerCommand =
   { kind: PluginManagerAction; id: string; purgeData?: boolean } | { kind: "installDevelopment"; source: string };
 
+const noInstalls: CenterInstallSnapshot = new Map();
+const emptyTasks = () => noInstalls;
+const noSubscription = () => () => undefined;
+
 export function usePluginManager() {
   const runtime = useMobilePlugins();
   const { database, phase } = useMobilePluginStatus();
   const workspace = runtime?.workspaceId ?? database ?? null;
   const client = useQueryClient();
-  const centerInstall = getMobileCenterInstallStore(client);
+  const centerInstall = bundledPlugins ? null : getMobileCenterInstallStore(client);
   const centerTasks = useSyncExternalStore(
-    centerInstall.subscribe,
-    centerInstall.getSnapshot,
-    centerInstall.getSnapshot
+    centerInstall?.subscribe ?? noSubscription,
+    centerInstall?.getSnapshot ?? emptyTasks,
+    centerInstall?.getSnapshot ?? emptyTasks
   );
   const query = useQuery({
     queryKey: pluginManagerKey(workspace),
@@ -165,7 +173,7 @@ export function usePluginManager() {
     [runtime]
   );
   const blockedReason = (id?: string) => {
-    if (id && centerInstall.getSnapshot().get(id)?.status === "pending")
+    if (id && centerInstall?.getSnapshot().get(id)?.status === "pending")
       return reason("已有插件操作正在进行", "manage.busy");
     if (!current.current.runtime && phase !== "failed" && phase !== "safe")
       return reason("插件会话未就绪", "manage.sessionUnready");
@@ -285,6 +293,7 @@ export function usePluginManager() {
       lastActive.current = { workspace: runtime.workspaceId, ids: new Set(items.filter(item => item.active).map(item => item.id)) };
   }, [runtime, phase, items]);
   return {
+    preferencesFailed: query.data?.preferencesFailed,
     managementEnabled: (query.data?.managementEnabled ?? query.data?.development) === true,
     items,
     centerTasks,
@@ -304,7 +313,7 @@ export function usePluginManager() {
       !!operation.id &&
       !cancellation.isPending,
     actions: {
-      retryCenter: (pluginId: string) => centerInstall.retry(pluginId),
+      retryCenter: (pluginId: string) => centerInstall?.retry(pluginId) ?? Promise.reject(new Error("本版本仅支持内置插件")),
       run: (kind: PluginManagerAction, id: string, purgeData = false) => execute({ kind, id, purgeData }),
       installDevelopment: (source: string) => execute({ kind: "installDevelopment", source }),
       cancelInstall: async () => {

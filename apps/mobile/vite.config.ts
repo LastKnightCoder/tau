@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
@@ -14,9 +15,49 @@ function resolveMobileAiEnabled(env = process.env): boolean {
   return env.TAURI_ENV_PLATFORM !== "ios";
 }
 
+function bundledPluginCheck(index: string): Plugin {
+  const directory = path.dirname(index);
+  const digest = path.basename(directory);
+  const catalog: { plugins: { id: string }[] } = JSON.parse(
+    readFileSync(path.join(directory, "catalog.json"), "utf8")
+  );
+  return {
+    name: "tau-check-ios-plugins",
+    generateBundle(_, bundle) {
+      const modules = new Set<string>();
+      let hasIndex = false;
+      for (const chunk of Object.values(bundle)) {
+        if (chunk.type !== "chunk") continue;
+        if (chunk.code.includes(digest)) hasIndex = true;
+        for (const [id, details] of Object.entries(chunk.modules)) {
+          if (details.renderedLength > 0 && path.dirname(id) === directory) modules.add(id);
+        }
+      }
+      if (!hasIndex || !modules.has(index)) throw new Error("iOS 产物缺少内置插件索引");
+      for (const { id } of catalog.plugins)
+        if (!modules.has(path.join(directory, id + ".mjs")))
+          throw new Error("iOS 产物缺少插件：" + id);
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }) => {
   const aiEnabled = resolveMobileAiEnabled();
+  const bundled = process.env.TAURI_ENV_PLATFORM === "ios" && !aiEnabled;
+  let bundledIndex: string | undefined;
+  if (bundled) {
+    execFileSync(process.execPath, ["scripts/prepare-ios-plugins.mjs"], {
+      cwd: __dirname,
+      stdio: "inherit",
+    });
+    const directory = path.resolve(__dirname, ".ios-bundled");
+    bundledIndex = path.join(
+      directory,
+      readFileSync(path.join(directory, "active"), "utf8"),
+      "index.mjs"
+    );
+  }
   const replicaApplication =
     mode === "plugin-validation" &&
     process.env.TAU_PLUGIN_VALIDATION_SUITE === "replication-application";
@@ -48,6 +89,7 @@ export default defineConfig(async ({ mode }) => {
       },
     },
     define: {
+      "import.meta.env.TAURI_ENV_PLATFORM": JSON.stringify(process.env.TAURI_ENV_PLATFORM ?? ""),
       __TAU_MOBILE_AI_ENABLED__: JSON.stringify(aiEnabled),
       __TAU_REPLICA_APPLICATION_URL__: JSON.stringify(
         replicaApplication ? (process.env.TAU_REPLICA_APPLICATION_URL ?? "") : ""
@@ -78,6 +120,7 @@ export default defineConfig(async ({ mode }) => {
       ),
     },
     plugins: [
+      bundledIndex ? bundledPluginCheck(bundledIndex) : undefined,
       {
         // 首帧前应用两端共用的主题偏好。
         name: "tau-theme-bootstrap",
@@ -103,6 +146,7 @@ export default defineConfig(async ({ mode }) => {
         "lucide-react",
       ],
       alias: {
+        ...(bundledIndex ? { "@/config/bundledPlugins": bundledIndex } : {}),
         ...(replicaApplication
           ? {
               "@tau/db-schema/main-replication": path.resolve(
@@ -155,7 +199,7 @@ export default defineConfig(async ({ mode }) => {
         : undefined,
       watch: {
         // 3. tell Vite to ignore watching `src-tauri`
-        ignored: ["**/src-tauri/**"],
+        ignored: ["**/src-tauri/**", "**/.ios-bundled/**"],
       },
     },
   };

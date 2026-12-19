@@ -1,6 +1,8 @@
 // 同步中心：统一一个主按钮完成数据库、对话与资源文件同步，首次遇超限大文件先弹轻量确认表；
 // 下方提供启动静默检查开关、大文件阈值、跳过名单一键恢复及整库覆盖入口。
 
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { pluginTranslator } from "../../plugins/i18n";
 import {
   ActivationPanel,
   ActivationConfirmation,
@@ -348,15 +350,29 @@ function FirstRunView(props: { setting: SettingCompat; onOpenProvider: (id: stri
             </GroupRow>
           );
         })}
-        <GroupRow onClick={() => navigator.push("plugins", { tab: "store" })}>
-          <span className="bg-hover text-ink-2 grid h-[34px] w-[34px] shrink-0 place-items-center rounded-xl">
-            <Plus size={17} aria-hidden="true" />
-          </span>
-          <span className="text-accent-text text-tau-body min-w-0 flex-1">
-            {syncTranslator.t("first.add")}
-          </span>
-          <ChevronRight size={16} className="text-ink-3 shrink-0" aria-hidden="true" />
-        </GroupRow>
+        {bundledPlugins && !bundledPlugins.categories.includes("sync") ? (
+          <GroupRow>
+            <span className="text-ink-3 text-tau-sm">
+              {pluginTranslator.t("bundled.unavailable")}
+            </span>
+          </GroupRow>
+        ) : (
+          <GroupRow
+            onClick={() =>
+              navigator.push("plugins", { tab: bundledPlugins ? "installed" : "store" })
+            }
+          >
+            <span className="bg-hover text-ink-2 grid h-[34px] w-[34px] shrink-0 place-items-center rounded-xl">
+              <Plus size={17} aria-hidden="true" />
+            </span>
+            <span className="text-accent-text text-tau-body min-w-0 flex-1">
+              {bundledPlugins
+                ? pluginTranslator.t("bundled.service")
+                : syncTranslator.t("first.add")}
+            </span>
+            <ChevronRight size={16} className="text-ink-3 shrink-0" aria-hidden="true" />
+          </GroupRow>
+        )}
       </GroupCard>
     </>
   );

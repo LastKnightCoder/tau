@@ -1,3 +1,6 @@
+import { bundledPlugins } from "@/config/bundledPlugins";
+import { pluginTranslator } from "../../plugins/i18n";
+import { readMobilePlugins, setMobilePluginEnabled } from "../../../services/plugins";
 import type { ReplicaSyncProgress } from "@tau/database-replication/progress";
 import { ReplicaProgress } from "./ReplicaProgress";
 import { useEffect, useRef, useState } from "react";
@@ -69,6 +72,29 @@ export function PairLibraryForm({
   const pending =
     operation && operation.phase !== "complete" && !operation.retained ? operation : undefined;
   const pendingId = pending?.request.id;
+  const [restorePlugin, setRestorePlugin] = useState<string | null>();
+  const needsPlugin = !!recovery && !!bundledPlugins;
+  useEffect(() => {
+    if (!needsPlugin) return;
+    let active = true;
+    setRestorePlugin(undefined);
+    void readMobilePlugins()
+      .then(inventory => {
+        if (!active) return;
+        const item = inventory.packages.find(p => p.id === providerId);
+        if (!item || inventory.preferencesFailed) setRestorePlugin(null);
+        else setRestorePlugin(item.enabled ? "" : (item.name ?? item.id));
+      })
+      .catch(error => {
+        if (active) {
+          setError(String(error));
+          setRestorePlugin(null);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [needsPlugin, providerId]);
   const isOpen = !!recovery || expanded || Boolean(pending) || Boolean(operation?.retained);
 
   const retain = async (retained: boolean) => {
@@ -213,6 +239,31 @@ export function PairLibraryForm({
       }
     }
   };
+
+  if (needsPlugin && restorePlugin !== "") {
+    return (
+      <section className="setting-group space-y-3 px-[18px] py-4">
+        {restorePlugin ? (
+          <ActionButton
+            emphasis
+            busy={busy}
+            label={pluginTranslator.t("bundled.enableRecovery", { name: restorePlugin })}
+            onClick={() => {
+              setBusy(true);
+              setError("");
+              void setMobilePluginEnabled(providerId, true)
+                .then(() => setRestorePlugin(""))
+                .catch(error => setError(String(error)))
+                .finally(() => setBusy(false));
+            }}
+          />
+        ) : (
+          <p>{pluginTranslator.t(restorePlugin === null ? "bundled.missing" : "center.loading")}</p>
+        )}
+        {error && <p role="alert">{error}</p>}
+      </section>
+    );
+  }
 
   const field = "bg-page text-ink-1 text-tau-body w-full rounded-xl px-3 py-2";
   return (
