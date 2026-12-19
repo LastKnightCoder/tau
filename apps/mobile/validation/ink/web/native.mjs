@@ -93,6 +93,7 @@ export class NativeInk {
       mode: erasing ? 0 : config.mode,
       curve: config.curve ?? 1,
       erasing,
+      pagePreview: tool === "high" && this.pagePreview === true,
       size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
       response: tool === "pen" ? config.response : 0,
       beta: config.beta,
@@ -127,6 +128,23 @@ export class NativeInk {
     const { id, raw, cooked, epoch } = event;
     if (event.kind === "interrupted") {
       this.applied.set(id, { accepted: false, error: event.reason });
+      return;
+    }
+    if (this.preview?.id === id && event.kind !== "preview") this.preview = null;
+    if (event.kind === "preview") {
+      if (epoch !== this.epoch || this.applied.has(id) || !this.layout.pagePreview) return;
+      if (this.preview?.id !== id) this.preview = { id, rows: [] };
+      const { rows } = this.preview;
+      for (const value of raw) rows.push(value);
+      try {
+        this.editor.gesture(rows, "合成", "high", true);
+        this.stats.previewBatches = (this.stats.previewBatches ?? 0) + 1;
+        this.stats.previewMaxMs = Math.max(this.stats.previewMaxMs ?? 0, performance.now() - begin);
+      } catch (error) {
+        this.editor.paint();
+        this.errors.push(String(error));
+        this.failed(error);
+      }
       return;
     }
     if (event.kind === "cancel" || event.kind === "erase") {
@@ -193,7 +211,7 @@ export class NativeInk {
       this.failed(e);
     }
     const pageMs = performance.now() - begin;
-    await painted();
+    await (this.beforeAck ?? painted)();
     try {
       await surface("ack", { id, accepted });
     } catch (e) {

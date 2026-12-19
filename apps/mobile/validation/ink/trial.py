@@ -6,7 +6,7 @@ import subprocess as sp
 import time
 import uuid
 
-from devices import Device, ID, OS_TARGETS, OUT, ANDROID_TARGETS
+from devices import ANDROID_TARGETS, ID, OS_TARGETS, OUT, Device
 
 
 def run(
@@ -19,8 +19,8 @@ def run(
     on_launch=None,
     **options,
 ):
-    if case == "reconnect" and device.target not in ("sim", "android"):
-        raise ValueError("页面重载探针只在专用模拟器上运行")
+    if case in ("reconnect", "handoff") and device.target not in ("sim", "android"):
+        raise ValueError("重载和录制探针只在专用模拟器上运行")
     before = device.manual_drafts()
     nonce = uuid.uuid4().hex
     request = dict(

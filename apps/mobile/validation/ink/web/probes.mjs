@@ -1,5 +1,5 @@
 import { legibility } from "./legibility.mjs";
-import { cover } from "./cover.mjs";
+import { cover, handoff } from "./cover.mjs";
 import { dense, limits, volume } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
@@ -465,6 +465,7 @@ async function reconnect({ native, request, editor, flush, record }) {
 }
 
 export const probes = {
+  handoff,
   reconnect,
   legibility,
   volume,

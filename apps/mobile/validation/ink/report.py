@@ -1,9 +1,9 @@
 """把专用合成场景的画面与指标打包成离线可读的证据页。只读取输出目录，不连接设备。"""
 
-from base64 import b64encode
-from datetime import datetime
 import json
 import re
+from base64 import b64encode
+from datetime import datetime
 
 from devices import HERE, ID, OUT
 
@@ -16,6 +16,7 @@ LABELS = {
 }
 PAGES = {
     "legibility": "小字与公式",
+    "handoff": "荧光笔交接",
     "pdf": "PDF 批注",
     "input": "点与短划",
     "brushes": "混合笔型",
@@ -70,27 +71,27 @@ def collect():
                     )
                 )
                 series.append(
-                    dict(
-                        device=label,
-                        run=reference,
-                        driver=result.get("driver", "web"),
-                        valid=valid,
-                        seconds=result["activeMs"] / 1000,
-                        count=count,
-                        points=result["points"],
-                        retries=result["restarts"],
-                        ack=result["ackMs"],
-                        page=result["pageMs"],
-                        frames=result["end"]["frames"],
-                        measurement=result["end"]["measurement"],
-                        memory=[
+                    {
+                        "device": label,
+                        "run": reference,
+                        "driver": result.get("driver", "web"),
+                        "valid": valid,
+                        "seconds": result["activeMs"] / 1000,
+                        "count": count,
+                        "points": result["points"],
+                        "retries": result["restarts"],
+                        "ack": result["ackMs"],
+                        "page": result["pageMs"],
+                        "frames": result["end"]["frames"],
+                        "measurement": result["end"]["measurement"],
+                        "memory": [
                             [round(item["ms"] / 60000, 3), round(item["kib"] / 1024, 2)]
                             for item in result["memory"]
                         ],
-                    )
+                    }
                 )
             if name == "dense" and result.get("summary"):
-                density = dict(label=label, run=reference, rows=result["summary"])
+                density = {"label": label, "run": reference, "rows": result["summary"]}
             if name not in PAGES or (name == "pdf" and not result.get("page1")):
                 continue
             if name == "cover" and result.get("phase") != "commit":
@@ -105,6 +106,18 @@ def collect():
                 description = f"从上到下为原轨迹、默认平滑、同样的点放慢一倍。负号的中心线长度依次为 {spans} 个内容单位。"
                 if result["needsReview"]:
                     description += "有关键位置未覆盖，笔形待改进。"
+            if name == "handoff":
+                if result.get("pagePreview") or result.get("ackFrames", 2) != 2:
+                    continue
+                png = path.parent / "transition.png"
+                colors = path.parent / "colors.json"
+                if not png.is_file() or not colors.is_file():
+                    continue
+                sequence = json.loads(colors.read_bytes()).get("transition")
+                if not sequence:
+                    continue
+                blue = "、".join(str(round(n)) for n in sequence["blue"])
+                description = f"基线等待两次页面刷新。同一笔交接前、中、后连续三帧的局部画面从上到下排列。蓝色通道分别为 {blue}，中间一帧颜色变化。"
             if name == "volume":
                 description = "百页练习本第 100 页，批量加载 1,000 笔。"
                 if result["cold"]:
@@ -121,23 +134,23 @@ def collect():
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError("验证画面不是 PNG")
             gallery.append(
-                dict(
-                    title=title,
-                    run=run,
-                    description=description,
-                    image="data:image/png;base64," + b64encode(data).decode(),
-                )
+                {
+                    "title": title,
+                    "run": run,
+                    "description": description,
+                    "image": "data:image/png;base64," + b64encode(data).decode(),
+                }
             )
         if gallery:
-            devices.append(dict(name=label, gallery=gallery))
+            devices.append({"name": label, "gallery": gallery})
     if not devices:
         raise RuntimeError("请先运行至少一个可取证的场景")
-    return dict(
-        devices=devices,
-        series=series,
-        dense=dense,
-        time=datetime.now().strftime("%Y-%m-%d %H:%M %z"),
-    )
+    return {
+        "devices": devices,
+        "series": series,
+        "dense": dense,
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M %z"),
+    }
 
 
 if __name__ == "__main__":

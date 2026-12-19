@@ -41,6 +41,7 @@ class InkLayout {
     var rgb = 0
     var alpha = 1f
     var erasing = false
+    var pagePreview = false
     var enabled = false
     var penOnly = false
 }
@@ -110,6 +111,14 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     }
 
     fun draw(canvas: Canvas, width: Int, channel: Channel? = null) {
+        if (spec.pagePreview) {
+            if (channel != null && size > previewOffset) {
+                val rows = raw.copyOfRange(previewOffset, size)
+                previewOffset = size
+                channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id, "raw" to rows))
+            }
+            return
+        }
         canvas.save()
         val ratio = width / spec.units
         canvas.scale(ratio, ratio)
@@ -207,7 +216,7 @@ class InkView(context: Context) : View(context) {
             playback = null
             channel?.sendObject(mapOf("kind" to "interrupted","id" to current?.id,"reason" to reason))
         }
-        current?.takeIf { it.spec.erasing }?.let {
+        current?.takeIf { it.spec.erasing || it.spec.pagePreview }?.let {
             channel?.sendObject(mapOf("kind" to "cancel","epoch" to it.spec.epoch,"id" to it.id))
         }
         owner = -1

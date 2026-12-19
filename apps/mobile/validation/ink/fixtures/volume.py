@@ -1,8 +1,9 @@
 """带独立页码校验格的百页练习本。只用于离线压力回放。"""
 
 from pathlib import Path
-from reportlab.pdfgen.canvas import Canvas
+
 from reportlab.lib.colors import HexColor
+from reportlab.pdfgen.canvas import Canvas
 
 path = Path(__file__).with_name("practice.pdf")
 book = Canvas(str(path), pagesize=(960, 500), pageCompression=1, invariant=1)

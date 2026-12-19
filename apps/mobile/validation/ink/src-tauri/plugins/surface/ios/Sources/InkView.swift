@@ -12,7 +12,7 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
-  let enabled, penOnly, erasing: Bool
+  let enabled, penOnly, erasing, pagePreview: Bool
 }
 
 private final class Trace {
@@ -82,6 +82,14 @@ private final class Trace {
   }
 
   func draw(_ ctx: CGContext, width: CGFloat, channel: Channel? = nil) {
+    if spec.pagePreview {
+      if let channel, raw.count > previewOffset {
+        let rows = Array(raw[previewOffset...])
+        previewOffset = raw.count
+        channel.send(["kind": "preview", "epoch": spec.epoch, "id": id, "raw": rows] as JsonObject)
+      }
+      return
+    }
     ctx.saveGState()
     let ratio = width / spec.units
     ctx.scaleBy(x: ratio, y: ratio)
@@ -198,7 +206,7 @@ final class InkView: UIView {
       playback = nil
       channel?.send(["kind": "interrupted", "id": trace.id, "reason": reason] as JsonObject)
     }
-    if let trace = current, trace.spec.erasing {
+    if let trace = current, trace.spec.erasing || trace.spec.pagePreview {
       channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
     }
     current = nil
