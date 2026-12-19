@@ -1,0 +1,181 @@
+"""独立验证应用的设备入口。所有写操作均需明确目标，不枚举并选择首台设备。"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import subprocess as sp
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+OUT = ROOT / "output/ink-mobile"
+OUT.mkdir(parents=True, exist_ok=True)
+ID = "com.txiong.tau.inklab"
+IOS_NAME = "TauInkLab_Air11"
+ANDROID_NAME = "TauInkLab_Tablet"
+ANDROID_SERIAL = "emulator-5582"
+OS_TARGETS = ("sim", "android", "ipad")
+SDK = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
+ADB = SDK / "platform-tools/adb"
+SIM = ["xcrun", "simctl"]
+APP = "Tau Ink Lab.app"
+
+
+def artifact(target):
+    return OUT / "builds" / target / ("inklab.apk" if target == "android" else APP)
+
+
+def dev(*args, timeout=20):
+    # 不把设备标识、签名信息或其他已装应用列表带入共享报告。
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "result.json"
+        proc = sp.run(["xcrun", "devicectl", *args, "--timeout", str(timeout),
+                       "-q", "--json-output", path], capture_output=True, timeout=timeout + 10)
+        if proc.returncode or not path.is_file():
+            raise RuntimeError("devicectl 失败，检查配对、锁屏和目标文件")
+        return json.loads(path.read_bytes())["result"]
+
+
+def wired_ipad():
+    devices = [d for d in dev("list", "devices")["devices"]
+               if d.get("hardwareProperties", {}).get("deviceType") == "iPad"
+               and d.get("connectionProperties", {}).get("transportType") == "wired"
+               and d["connectionProperties"].get("pairingState") == "paired"]
+    if len(devices) != 1:
+        raise RuntimeError("需要恰好一台已配对的有线 iPad")
+    return devices[0]
+
+
+def simulator():
+    uid = (OUT / "ipad.txt").read_text().strip()
+    records = json.loads(sp.check_output([*SIM, "list", "devices", "--json"]))["devices"]
+    if not any(d["udid"] == uid and d["name"] == IOS_NAME and d["state"] == "Booted"
+               for devices in records.values() for d in devices):
+        raise RuntimeError("找不到已启动的指定 iPad 模拟器")
+    return uid
+
+
+def android():
+    adb = [ADB, "-s", ANDROID_SERIAL]
+    name = sp.check_output([*adb, "emu", "avd", "name"], timeout=8).decode().splitlines()[0]
+    if name != ANDROID_NAME:
+        raise RuntimeError("Android 模拟器身份不符")
+    return adb
+
+
+class Device:
+    def __init__(self, target):
+        self.target = target
+        if target == "sim":
+            self.uid = simulator()
+        elif target == "android":
+            self.adb = android()
+        elif target == "ipad":
+            self.pad = wired_ipad()
+            self.uid = self.pad["identifier"]
+        else:
+            raise ValueError("未知目标")
+
+    def check_pad(self):
+        if wired_ipad()["identifier"] != self.uid:
+            raise RuntimeError("连接目标已改变")
+        lock = dev("device", "info", "lockState", "--device", self.uid)
+        if lock.get("passcodeRequired", True):
+            raise RuntimeError("iPad 已锁定，停止设备写入和启动")
+
+    def install(self):
+        path = artifact(self.target)
+        if (path.parent / ".incomplete").exists():
+            raise RuntimeError("本轮构建尚未完成")
+        if self.target == "android":
+            aapt = next(iter(sorted((SDK / "build-tools").glob("*/aapt2"), reverse=True)))
+            identity = sp.check_output([aapt, "dump", "badging", path]).decode().splitlines()[0]
+            if not identity.startswith(f"package: name='{ID}' "):
+                raise RuntimeError("Android 包名不符")
+            sp.run([*self.adb, "install", "-r", "-t", path], check=True, timeout=90)
+            return
+        plist = plistlib.loads((path / "Info.plist").read_bytes())
+        platform = "iphoneos" if self.target == "ipad" else "iphonesimulator"
+        if plist["CFBundleIdentifier"] != ID or plist["DTPlatformName"] != platform:
+            raise RuntimeError("iOS 应用或平台不符")
+        if self.target == "sim":
+            sp.run([*SIM, "install", self.uid, path], check=True, timeout=60)
+        else:
+            self.check_pad()
+            dev("device", "install", "app", "--device", self.uid, path, timeout=90)
+
+    def launch(self):
+        if self.target == "sim":
+            sp.check_output([*SIM, "launch", "--terminate-running-process", self.uid, ID], timeout=30)
+        elif self.target == "android":
+            status = sp.check_output([*self.adb, "shell", "am", "start", "-S", "-W",
+                                      "-n", ID + "/.MainActivity"], timeout=45)
+            if b"Status: ok" not in status:
+                raise RuntimeError("Android 启动失败")
+        else:
+            self.check_pad()
+            dev("device", "process", "launch", "--terminate-existing", "--device", self.uid, ID)
+
+    def file(self, name, data=None):
+        if not re.fullmatch(r"[a-z][a-z0-9-]*\.(json|png)", name):
+            raise ValueError("无效的实验文件名")
+        if data is not None and name != "request.json":
+            raise ValueError("只允许放入实验请求")
+        if self.target == "sim":
+            base = sp.check_output([*SIM, "get_app_container", self.uid, ID, "data"]).decode().strip()
+            path = Path(base) / "Documents" / name
+            if data is None:
+                return path.read_bytes()
+            path.write_bytes(data)
+        elif self.target == "android":
+            cmd = [*self.adb, "exec-out", "run-as", ID]
+            if data is None:
+                return sp.check_output([*cmd, "cat", "files/" + name], timeout=12)
+            sp.run([*self.adb, "shell", "-T", "run-as", ID, "sh", "-c",
+                    "'cat > files/request.json'"], input=data, check=True, timeout=15)
+        else:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / name
+                source, dest, direction = "Documents/" + name, path, "from"
+                if data is not None:
+                    self.check_pad()
+                    path.write_bytes(data)
+                    source, dest, direction = dest, source, "to"
+                dev("device", "copy", direction, "--device", self.uid, "--domain-type",
+                    "appDataContainer", "--domain-identifier", ID, "--source", source,
+                    "--destination", dest)
+                if data is None:
+                    return path.read_bytes()
+
+    def report(self, nonce=None, timeout=25):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                result = json.loads(self.file("report.json"))
+                if result.get("id") == ID and (nonce is None or result.get("nonce") == nonce):
+                    return result
+            except (FileNotFoundError, RuntimeError, sp.CalledProcessError, json.JSONDecodeError):
+                pass
+            if time.monotonic() >= deadline:
+                raise TimeoutError("未收到本次验证回执")
+            time.sleep(0.25)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("target", choices=OS_TARGETS)
+    parser.add_argument("action", choices=("install", "launch", "report"))
+    args = parser.parse_args()
+    device = Device(args.target)
+    if args.action == "install":
+        device.install()
+    elif args.action == "launch":
+        device.launch()
+    else:
+        report = device.report()
+        (OUT / (args.target + "-report.json")).write_text(json.dumps(report, ensure_ascii=False))
+        print(args.target, report["status"], report.get("platform"), report.get("case"))

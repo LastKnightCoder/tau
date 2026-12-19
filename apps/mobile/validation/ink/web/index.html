@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <title>Tau Ink Lab</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="../icon.svg" alt="" />Ink Lab</div>
+      <div class="tabs" id="samples" aria-label="合成样本"></div>
+      <button id="play" data-icon="play" aria-label="回放"><span>回放</span></button>
+    </header>
+    <main>
+      <div class="title">
+        <div>
+          <div class="folio" id="folio">01 &nbsp; / &nbsp; WHITEBOARD</div>
+          <h1 id="title">自由书写</h1>
+        </div>
+        <div class="history">
+          <button id="undo" data-icon="undo" aria-label="撤销"></button>
+          <button id="redo" data-icon="redo" aria-label="重做"></button>
+          <button id="clear" data-icon="bin" aria-label="清空"></button>
+        </div>
+      </div>
+      <section id="sheet">
+        <canvas id="paper" aria-label="书写区"></canvas>
+      </section>
+      <div class="status">
+        <span id="hint" role="status">准备画布…</span><span id="counts"></span>
+      </div>
+    </main>
+    <footer>
+      <div class="toolbar">
+        <div id="tools" aria-label="工具"></div>
+        <div id="colors" aria-label="墨色"></div>
+        <label id="width"
+          ><input
+            type="range"
+            min="1"
+            max="22"
+            step=".5"
+            value="9.5"
+            aria-label="全局基准线宽"
+          /><output>9.5</output></label
+        >
+      </div>
+      <div class="meta"><span id="runtime"></span><span id="store"></span></div>
+    </footer>
+    <script type="module" src="./app.mjs"></script>
+  </body>
+</html>

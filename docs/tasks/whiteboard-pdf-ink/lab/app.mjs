@@ -16,7 +16,7 @@ import {
   restore,
   pressurePlot,
 } from "../../../../packages/ink/validation/session.mjs";
-import { drawIcon } from "./icons.mjs";
+import { drawIcon } from "../../../../packages/ink/validation/icons.mjs";
 
 const get = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);

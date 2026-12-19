@@ -1,0 +1,7 @@
+gen/
+target/
+gen/schemas/
+plugins/surface/permissions/
+plugins/surface/android/build/
+plugins/surface/.tauri/
+icons/

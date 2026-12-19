@@ -1,0 +1,31 @@
+[package]
+name = "inklab"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+members = ["plugins/surface"]
+
+[lib]
+name = "inklab_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "=2.6.3", features = [] }
+
+[dependencies]
+tauri = { version = "=2.11.3", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tau-ink-core = { path = "../../../../../packages/ink/core" }
+tauri-plugin-ink-surface = { path = "plugins/surface" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.tau-ink-core]
+opt-level = 3

@@ -1,0 +1,52 @@
+"""运行一次带请求编号的独立实验，拒收旧回执。"""
+
+import argparse
+import json
+import subprocess as sp
+import time
+import uuid
+
+from devices import Device, ID, OS_TARGETS, OUT
+
+
+def run(device, case="boot", *, snapshot=True, timeout=35, folder=None, **options):
+    nonce = uuid.uuid4().hex
+    request = dict(options, case=case, snapshot=snapshot, nonce=nonce)
+    device.file("request.json", json.dumps(request).encode())
+    started = time.monotonic()
+    device.launch()
+    result = device.report(nonce, timeout)
+    result["hostRoundTripMs"] = round((time.monotonic() - started) * 1000, 1)
+    base = (folder or OUT / "runs") / device.target / f"{case}-{nonce[:8]}"
+    base.mkdir(parents=True, exist_ok=False)
+    (base / "report.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+    expected = "android" if device.target == "android" else "ios"
+    if result.get("case") != case or result.get("platform") != expected or result.get("status") != "ready":
+        raise RuntimeError("实验失败，请检查 " + str(base))
+    if snapshot:
+        if device.target == "android":
+            status = sp.check_output([*device.adb, "shell", "dumpsys", "window"])
+            if not any(ID.encode() in line and b"mCurrentFocus=" in line for line in status.splitlines()):
+                raise RuntimeError("验证应用未在前台，跳过截图")
+            png = sp.check_output([*device.adb, "exec-out", "screencap", "-p"])
+        else:
+            png = device.file("evidence.png")
+        if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise RuntimeError("没有收到有效的测试画面")
+        (base / "evidence.png").write_bytes(png)
+    print(device.target, case, result["status"], base.relative_to(OUT), flush=True)
+    return result, base
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("targets", nargs="+", choices=OS_TARGETS)
+    parser.add_argument("--install", action="store_true")
+    parser.add_argument("--case", default="boot", choices=("boot",))
+    parser.add_argument("--no-snapshot", action="store_true")
+    args = parser.parse_args()
+    for target in args.targets:
+        device = Device(target)
+        if args.install:
+            device.install()
+        run(device, args.case, snapshot=not args.no_snapshot)
