@@ -1,3 +1,4 @@
+import { describeReplicaHttpError } from "@tau/database-replication/activity";
 import { replicaSyncState } from "@tau/database-replication/progress";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import {
@@ -144,6 +145,16 @@ export function AutomaticSyncSection(props: {
   const localOnly = consent === pendingKey;
   const runtime = props.status?.runtime;
   const failure = runtime?.error ?? props.error;
+  const httpError = describeReplicaHttpError(failure, syncTranslator.t);
+  const failureText =
+    failure === undefined
+      ? undefined
+      : (httpError ??
+        (String(failure).includes("REPLICA_BACKUP_FAILED")
+          ? syncTranslator.t("automatic.backupFailed")
+          : failure instanceof Error
+            ? failure.message
+            : String(failure)));
   const canDiagnose = Boolean(props.onDiagnostics) && !copying && !props.loading && !props.busy;
 
   const schedule = props.schedule;
@@ -278,11 +289,7 @@ export function AutomaticSyncSection(props: {
               role="alert"
               className="bg-danger-soft text-ink-1 rounded-[10px] px-3 py-2 text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere]"
             >
-              {String(failure).includes("REPLICA_BACKUP_FAILED")
-                ? syncTranslator.t("automatic.backupFailed")
-                : failure instanceof Error
-                  ? failure.message
-                  : String(failure)}
+              {failureText}
             </p>
           )}
           {pending.length > 0 && (
@@ -379,13 +386,7 @@ export function AutomaticSyncSection(props: {
   /* ── 已启用增量同步：一处动、其余皆静（顶头冻结 + 60px 活动轨 + 永驻操作按钮） ── */
   const canPause = registration.enabled && !props.busy && !props.loading;
   const canResume = !registration.enabled && !props.busy && !props.loading && props.ready;
-  const failureMessage =
-    failure instanceof Error
-      ? failure.message
-      : failure
-        ? String(failure)
-        : syncTranslator.t("automatic.errorFallbackDesc");
-
+  const failureMessage = failureText ?? syncTranslator.t("automatic.errorFallbackDesc");
   const blockedHistory = historyReplayBlocked(failureMessage.split(":", 1)[0]);
   const errorText = blockedHistory
     ? syncTranslator.t("automatic.historyBlocked")
@@ -486,7 +487,12 @@ export function AutomaticSyncSection(props: {
         if (status && replicaSyncState(status.runtime).confirmed)
           toast.success(syncTranslator.t("automatic.syncNowDone"));
       })
-      .catch(() => toast.error(syncTranslator.t("automatic.syncNowFailed")));
+      .catch(error =>
+        toast.error(
+          describeReplicaHttpError(error, syncTranslator.t) ??
+            syncTranslator.t("automatic.syncNowFailed")
+        )
+      );
   };
 
   const moreItems: ActionSheetItem[] = [
@@ -559,7 +565,8 @@ export function AutomaticSyncSection(props: {
           retryError={
             runtime?.retryError && historyReplayBlocked(runtime.retryError.split(":", 1)[0])
               ? syncTranslator.t("automatic.historyTitle")
-              : runtime?.retryError
+              : (describeReplicaHttpError(runtime?.retryError, syncTranslator.t) ??
+                runtime?.retryError)
           }
           errorText={presentation.healthMode === "error" ? errorText : undefined}
           isManualOff={isManualOff}
@@ -595,6 +602,13 @@ export function AutomaticSyncSection(props: {
               className="bg-danger-soft text-ink-1 mt-2.5 rounded-[10px] px-3 py-2 text-[12.5px] leading-relaxed text-pretty [overflow-wrap:anywhere]"
             >
               {errorText}
+              {httpError && !isManualOff && presentation.retrySeconds && (
+                <span className="mt-1 block tabular-nums">
+                  {syncTranslator.t("activity.errorRetryIn", {
+                    seconds: presentation.retrySeconds,
+                  })}
+                </span>
+              )}
             </p>
             <div className="mt-3 space-y-2">
               {registration.enabled && registration.phase === "requested" ? (

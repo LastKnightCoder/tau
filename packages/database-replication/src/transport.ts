@@ -79,6 +79,7 @@ import { replicaRollupObjectRoot } from "./rollup-transfer";
 import {
   defaultReplicaSyncConfiguration,
   readReplicaSyncConfiguration,
+  replicaHttpFailure,
   replicaSyncRetryMilliseconds,
   type ReplicaSyncConfiguration,
 } from "./schedule";
@@ -136,11 +137,9 @@ function transientRollupRead(error: unknown): boolean {
       cause?: unknown;
     };
     if (name === "AbortError" || code === "ABORT_ERR" || code === "ERR_CANCELED") return false;
-    const http =
-      status ??
-      statusCode ??
-      $metadata?.httpStatusCode ??
-      /^(?:SYNC|REPLICA)_HTTP_(\d{3})(?:$|:)/.exec(message ?? "")?.[1];
+    const failure = replicaHttpFailure(message);
+    if (failure?.retryAfterMs) return false;
+    const http = status ?? statusCode ?? $metadata?.httpStatusCode ?? failure?.status;
     if (http !== undefined && ![408, 502, 503, 504].includes(Number(http))) return false;
     network ||=
       http !== undefined ||
@@ -576,12 +575,14 @@ export class AutomaticReplicaSync {
   retryState(): {
     readonly failures: number;
     readonly retryAt?: number;
+    readonly httpStatus?: number;
     readonly replayError?: string;
     readonly waitingForRule?: boolean;
   } {
     return {
       failures: this.#failures,
       retryAt: this.#retryAt,
+      httpStatus: replicaHttpFailure(this.#failureError)?.status,
       replayError: this.#replayError?.message,
       waitingForRule: this.#blockedInput?.code === "REPLICA_INPUT_INCOMPATIBLE" || undefined,
     };
@@ -592,11 +593,16 @@ export class AutomaticReplicaSync {
       !Number.isSafeInteger(value.failures) ||
       value.failures < 0 ||
       (value.retryAt !== undefined && !Number.isSafeInteger(value.retryAt)) ||
+      (value.httpStatus !== undefined &&
+        (!Number.isInteger(value.httpStatus) ||
+          value.httpStatus < 400 ||
+          value.httpStatus > 599)) ||
       (value.replayError !== undefined && typeof value.replayError !== "string")
     )
       throw new Error("REPLICA_SCHEDULE_INVALID");
     this.#failures = value.failures;
     this.#retryAt = value.retryAt;
+    this.#failureError = value.httpStatus ? `REPLICA_HTTP_${value.httpStatus}` : undefined;
     if (value.waitingForRule === true) this.#blockedInput = new RejectedReplicaInput(false);
     this.#replayError = value.replayError === undefined ? undefined : new Error(value.replayError);
   }
@@ -1329,24 +1335,25 @@ export class AutomaticReplicaSync {
     if (this.#status.phase === "stopped")
       this.statusChanged({ phase: this.#pendingLocal ? "waiting" : "idle" });
     this.armTimer();
-    if (options.foreground !== false) {
-      if (
-        this.#configuration.autoSyncEnabled &&
-        this.#configuration.syncOnForeground &&
-        this.#retryAt !== undefined &&
-        Date.now() < this.#retryAt &&
-        this.#failureError
-      ) {
-        this.statusChanged({
-          phase: "error",
-          error: this.#failureError,
-          backlog: this.#backlog,
-          resources: this.#resources,
-        });
+    const foreground = options.foreground !== false && this.#configuration.syncOnForeground;
+    if (
+      this.#configuration.autoSyncEnabled &&
+      this.#retryAt !== undefined &&
+      Date.now() < this.#retryAt &&
+      this.#failureError
+    ) {
+      // 移动端重建会话时仍需显示原错误，不能把剩余冷却显示为已同步。
+      this.statusChanged({
+        phase: "error",
+        error: this.#failureError,
+        backlog: this.#backlog,
+        resources: this.#resources,
+      });
+      if (foreground && !replicaHttpFailure(this.#failureError))
         throw new Error(this.#failureError);
-      }
-      await this.foreground();
+      return;
     }
+    if (foreground) await this.foreground();
   }
   private async names(prefix: string): Promise<readonly string[]> {
     return [...(await this.listedNames(prefix))];
@@ -1448,7 +1455,11 @@ export class AutomaticReplicaSync {
                 (this.#blockedInput && !this.#recovery.more) ||
                 historyReplayBlocked(replicaDiagnosticError(this.#replayError))
                   ? Math.min(this.pollMilliseconds, 300_000)
-                  : replicaSyncRetryMilliseconds(this.#failures, this.pollMilliseconds);
+                  : replicaSyncRetryMilliseconds(
+                      this.#failures,
+                      this.pollMilliseconds,
+                      this.#status.error
+                    );
               this.#failures++;
               this.#retryAt = Date.now() + delay;
               this.#nextInputCheck = 0;
@@ -2410,6 +2421,7 @@ export class AutomaticReplicaSync {
       } catch (error) {
         if (
           pendingCapture(error) ||
+          replicaHttpFailure(error)?.backoff ||
           error instanceof ReplicaProviderSessionChanged ||
           (error instanceof DOMException && error.name === "AbortError")
         )
@@ -2986,8 +2998,20 @@ export class AutomaticReplicaSync {
       throw new RejectedReplicaInput(this.#backlog.invalid);
     if (preparation?.failed.length)
       throw new Error(`部分数据等待准备，原修改已保留: ${preparation.failed[0]?.error}`);
-    if (runResources && this.#resources?.failed.length)
-      throw new Error(`部分附件等待重试: ${this.#resources.failed[0]?.error}`);
+    if (runResources && this.#resources?.failed.length) {
+      const { failed } = this.#resources;
+      // 同批可能有多个失败，优先遵守最长的远端等待时间。
+      const throttled = failed.reduce<{ error: string; delay: number } | undefined>(
+        (best, item) => {
+          const http = replicaHttpFailure(item.error);
+          return http?.backoff && (!best || http.retryAfterMs > best.delay)
+            ? { error: item.error, delay: http.retryAfterMs }
+            : best;
+        },
+        undefined
+      );
+      throw new Error(`部分附件等待重试: ${throttled?.error ?? failed[0]?.error}`);
+    }
     if (transfer && index && this.#running) {
       const publication = this.#resourcePublication;
       const receipt =

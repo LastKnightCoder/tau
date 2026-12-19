@@ -1,3 +1,4 @@
+import { describeReplicaHttpError } from "@tau/database-replication/activity";
 import { on, invoke } from "@/electron";
 import {
   ActivationConfirmation,
@@ -265,7 +266,9 @@ export function SyncSection() {
       toast.error(
         syncTranslator.t("error.withReason", {
           message: syncTranslator.t("automatic.syncNowFailed"),
-          reason: error instanceof Error ? error.message : String(error),
+          reason:
+            describeReplicaHttpError(error, syncTranslator.t) ??
+            (error instanceof Error ? error.message : String(error)),
         })
       );
     },

@@ -5,6 +5,7 @@ import {
   type ReplicaSyncRoundSummary,
   type ReplicaSyncTrigger,
 } from "./progress";
+import { replicaHttpFailure } from "./schedule";
 import type { ReplicaPresentationView } from "./presentation";
 
 type ActivityKey =
@@ -41,6 +42,12 @@ type ActivityKey =
   | "automatic.attachmentsPending"
   | "automatic.current"
   | "automatic.error"
+  | "automatic.httpRateLimit"
+  | "automatic.httpUnavailable"
+  | "automatic.httpConflict"
+  | "automatic.httpStorage"
+  | "automatic.httpAccess"
+  | "automatic.httpFailure"
   | "automatic.manualClosedDesc"
   | "automatic.manualPending"
   | "automatic.retryingAfterError"
@@ -50,6 +57,18 @@ type ActivityKey =
   | "progress.remaining"
   | "progress.saved";
 type Translate = (key: ActivityKey, values?: Readonly<Record<string, string | number>>) => string;
+
+export function describeReplicaHttpError(error: unknown, t: Translate) {
+  const http = replicaHttpFailure(error);
+  if (!http) return;
+  const { status } = http;
+  if (status === 409) return t("automatic.httpConflict");
+  if (status === 507) return t("automatic.httpStorage");
+  if (status === 429) return t("automatic.httpRateLimit");
+  if (status === 503) return t("automatic.httpUnavailable");
+  if (status === 401 || status === 403) return t("automatic.httpAccess", { status });
+  return t("automatic.httpFailure", { status });
+}
 
 export function formatDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
@@ -117,9 +136,10 @@ export function describeReplicaActivity(
       const { retrySeconds } = view;
       return {
         lead: errorText || t("automatic.error"),
-        sub: retrySeconds
-          ? t("activity.errorRetryIn", { seconds: retrySeconds })
-          : t("activity.errorKept"),
+        sub:
+          retrySeconds && !isManualOff
+            ? t("activity.errorRetryIn", { seconds: retrySeconds })
+            : t("activity.errorKept"),
         metric: t("activity.errorMetric"),
         metricAccent: false,
         tone: "danger",

@@ -4,6 +4,7 @@ import type { ReplicaIndex, ReplicaIndexCursor } from "./transfer-receipt";
 import { isReplicaBytes } from "./bytes";
 import { bytesHash, ReplicaProviderCursorExpired } from "./transport";
 import type { ReplicaObjectProvider } from "./transport";
+import { replicaHttpFailure } from "./schedule";
 import { replicaDeletionNames, deleteReplicaObjects } from "./object-deletion";
 
 type Call = (
@@ -147,6 +148,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
     try {
       return await this.download(name);
     } catch (error) {
+      if (replicaHttpFailure(error)?.backoff) throw error;
       if ((await this.request("fileExists", [name])) === false) return;
       throw error;
     }
@@ -167,14 +169,22 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       result = await this.request("createFileIfAbsent", [name, new Uint8Array(bytes)]);
       completed = true;
     } catch (error) {
+      // 暂停后仍按原身份条件创建，未确认的写入不能推进回执。
+      if (replicaHttpFailure(error)?.backoff) throw error;
       writeError = error;
     }
     if (completed && typeof result !== "boolean") throw new Error("同步插件必须返回布尔状态");
     if (result === true) return;
     // false 也可能表示网络失败；只有回读相同字节才能确认原上传。
     const stored = await this.get(name);
-    if (!stored) throw new Error("同步提供方未能确认对象已保存", { cause: writeError });
-    if (bytesHash(stored) !== expected) throw new Error("不可变同步对象内容冲突");
+    if (!stored) {
+      if (replicaHttpFailure(writeError)) throw writeError;
+      throw new Error("同步提供方未能确认对象已保存", { cause: writeError });
+    }
+    if (bytesHash(stored) !== expected) {
+      if (replicaHttpFailure(writeError)?.status === 409) throw writeError;
+      throw new Error("不可变同步对象内容冲突");
+    }
   }
   async listAll(prefix: string) {
     return (await this.files(prefix)).sort();

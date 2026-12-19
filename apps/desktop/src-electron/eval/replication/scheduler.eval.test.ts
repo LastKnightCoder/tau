@@ -181,7 +181,7 @@ it("启动和前台唤醒共用十五秒冷却，关闭前台同步仍允许显�
   expect(f.lists.length).toBeGreaterThan(before);
 });
 
-it.each([429, 503])("HTTP %d 采用有界指数退避，成功和立即同步均重置失败序列", async code => {
+it.each([429, 503, 502])("HTTP %d 自动重试遵守冷却，成功和立即同步均重置失败序列", async code => {
   const f = await fixture(config({ pollIntervalMs: 60_000 }));
   f.fail(`REPLICA_HTTP_${code}`);
   await expect(f.sync.start()).rejects.toThrow(`REPLICA_HTTP_${code}`);
@@ -194,7 +194,11 @@ it.each([429, 503])("HTTP %d 采用有界指数退避，成功和立即同步均
   });
   f.sync.localCommitted();
   expect(f.sync.status.phase).toBe("error");
-  for (const delay of [2_000, 5_000, 15_000, 30_000, 60_000, 60_000]) {
+  const delays =
+    code === 502
+      ? [2_000, 5_000, 15_000, 30_000, 60_000, 60_000]
+      : [30_000, 60_000, 120_000, 240_000, 300_000, 300_000];
+  for (const delay of delays) {
     expect(f.sync.status.retryAt).toBe(Date.now() + delay);
     // 反馈里的等待时间和失败原因必须对应这次实际退避。
     expect(
@@ -213,7 +217,7 @@ it.each([429, 503])("HTTP %d 采用有界指数退避，成功和立即同步均
     expect(f.lists).toHaveLength(before + 1);
   }
   await expect(f.sync.syncNow()).rejects.toThrow(`REPLICA_HTTP_${code}`);
-  expect(f.sync.status.retryAt).toBe(Date.now() + 2_000);
+  expect(f.sync.status.retryAt).toBe(Date.now() + delays[0]);
   f.fail();
   const retryErrors: (string | undefined)[] = [];
   const unsubscribe = f.sync.onStatus(status => {
@@ -226,7 +230,34 @@ it.each([429, 503])("HTTP %d 采用有界指数退避，成功和立即同步均
   expect(f.sync.status.retryAt).toBeUndefined();
   f.fail(`REPLICA_HTTP_${code}`);
   await expect(f.sync.flush()).rejects.toThrow(`REPLICA_HTTP_${code}`);
-  expect(f.sync.status.retryAt).toBe(Date.now() + 2_000);
+  expect(f.sync.status.retryAt).toBe(Date.now() + delays[0]);
+});
+
+it("附件失败沿用最长服务端冷却，旧版 WebDAV 的 503 也能进入诊断并延长退避", async () => {
+  // 首次启用时部分附件失败，外层错误描述曾使 HTTP 状态在重试摘要中丢失。
+  const f = await fixture(config({ pollIntervalMs: 60_000 }), undefined, async () => ({
+    examined: 3,
+    pending: 3,
+    failed: [
+      { id: "first", error: "REPLICA_HTTP_503" },
+      { id: "second", error: "REPLICA_HTTP_429: Retry-After=420" },
+      { id: "third", error: "REPLICA_HTTP_429: Retry-After=120" },
+    ],
+  }));
+  await expect(f.sync.start()).rejects.toThrow("REPLICA_HTTP_429");
+  const retry = () =>
+    f.sync.diagnostics
+      .snapshot()
+      .recent.filter(event => event.step === "retry-scheduled")
+      .at(-1);
+  expect(retry()).toMatchObject({ errorCode: "REPLICA_HTTP_429", retryMs: 420_000 });
+  const before = f.lists.length;
+  f.fail("Invalid response: 503 Service Unavailable");
+  await vi.advanceTimersByTimeAsync(419_999);
+  await f.sync.foreground();
+  expect(f.lists).toHaveLength(before);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(retry()).toMatchObject({ errorCode: "REPLICA_HTTP_503", retryMs: 60_000 });
 });
 
 it("动态改频率与开关保留队列和维护租约，不在配置写入时触发网络", async () => {
@@ -423,11 +454,16 @@ it("宿主释放并恢复传输会话后延续失败退避，前台唤醒不能�
   g.fail("REPLICA_HTTP_429");
   g.sync.restoreRetryState(state);
   await g.sync.start();
+  expect(g.sync.status).toMatchObject({
+    phase: "error",
+    error: "REPLICA_HTTP_429",
+    retryAt: state.retryAt,
+  });
   expect(g.lists).toEqual([]);
-  await vi.advanceTimersByTimeAsync(999);
+  await vi.advanceTimersByTimeAsync(28_999);
   expect(g.lists).toEqual([]);
   await vi.advanceTimersByTimeAsync(1);
-  expect(g.sync.status.retryAt).toBe(Date.now() + 5_000);
+  expect(g.sync.status.retryAt).toBe(Date.now() + 60_000);
 });
 
 it("未启动周期服务也可执行一次立即同步，关闭自动开关时重复启动不额外联网", async () => {

@@ -533,6 +533,30 @@ it.each(["desktop", "mobile"] as const)(
   60000
 );
 
+it.each(["desktop", "mobile"] as const)(
+  "%s 附件限流后停止派发新批次，下一轮让出时不重复上报已等待过的限流",
+  async backend => {
+    const f = await fixture(backend, 1);
+    const files = ["a", "b", "c", "d", "e", "f"];
+    for (const file of files) await f.importLocal(file);
+    f.onGet(() => {
+      throw new Error("REPLICA_HTTP_429: Retry-After=420");
+    });
+    const first = await f.sync();
+    expect(first.failed[0]?.error).toContain("REPLICA_HTTP_429");
+    expect(first.examined).toBeLessThan(files.length);
+    f.onGet();
+    const interrupted = await f.sync({
+      configuration: defaultReplicaSyncConfiguration,
+      shouldYield: () => true,
+      canIdlePrefetch: () => false,
+    });
+    expect(interrupted.pending).toBeGreaterThan(0);
+    expect(interrupted.failed).toEqual([]);
+    expect(await f.sync()).toMatchObject({ pending: 0, failed: [] });
+  }
+);
+
 it("同一批附件有一件中断时保留其余回执，重试只补未发布原件", async () => {
   const f = await fixture("desktop", 1);
   const files = ["one", "two", "three"].map(text => Buffer.from(text));

@@ -46,7 +46,34 @@ export function readReplicaSyncConfiguration(
   });
 }
 
-export function replicaSyncRetryMilliseconds(failures: number, pollMilliseconds: number): number {
+// 同步插件跨进程只保留错误消息，旧版 WebDAV SDK 使用 Invalid response。
+export function replicaHttpFailure(error: unknown) {
+  const message = error instanceof Error ? error.message : error;
+  if (typeof message !== "string") return;
+  const match =
+    /(?:^|: )(?:REPLICA_HTTP_|SYNC_HTTP_|Invalid response: )([45]\d{2})(?=[: ]|$)(?:: Retry-After=(\d+)$)?/.exec(
+      message
+    );
+  if (!match) return;
+  const status = Number(match[1]);
+  const backoff = status === 429 || status === 503;
+  const seconds = Number(match[2]);
+  const retryAfterMs =
+    backoff && Number.isSafeInteger(seconds) && seconds > 0 ? Math.min(seconds, 86_400) * 1000 : 0;
+  return { status, backoff, retryAfterMs };
+}
+
+export function replicaSyncRetryMilliseconds(
+  failures: number,
+  pollMilliseconds: number,
+  error?: string
+): number {
+  const http = replicaHttpFailure(error);
+  if (http?.backoff) {
+    // 常规轮询不能缩短服务端的冷却期。
+    const delay = Math.min(30_000 * 2 ** failures, 300_000);
+    return Math.max(delay, http.retryAfterMs);
+  }
   const delays = [2_000, 5_000, 15_000, 30_000, 60_000];
   const delay = delays[Math.min(failures, delays.length - 1)];
   if (delay === undefined) throw new Error("REPLICA_SCHEDULE_INVALID");

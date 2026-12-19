@@ -7,6 +7,7 @@ import {
   useSyncActivation,
   useActivationI18n,
 } from "@tau/shared/sync-activation";
+import { describeReplicaHttpError } from "@tau/database-replication/activity";
 import { describeActivationProgress } from "@tau/database-replication/progress";
 import { useAppContext } from "../../../app/AppContext";
 import { BottomSheet } from "../../../components/BottomSheet";
@@ -601,7 +602,12 @@ export function SyncCenterSection(props: SyncCenterProps) {
       if (approved.length)
         await automatic
           .syncNow(approved)
-          .catch(() => toast.error(syncTranslator.t("automatic.syncNowFailed")));
+          .catch(error =>
+            toast.error(
+              describeReplicaHttpError(error, syncTranslator.t) ??
+                syncTranslator.t("automatic.syncNowFailed")
+            )
+          );
       return;
     }
     if (prompt.mode === "upload") {

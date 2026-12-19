@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { Buffer } from "./bytes";
 import { bytesHash } from "./objects";
+import { replicaHttpFailure } from "./schedule";
 
 export type ReplicaDiagnosticPhase =
   | "apply"
@@ -532,6 +533,8 @@ export function replicaDiagnosticError(error: unknown): string {
     const code = /^([A-Z0-9_]+)(?=:|$)/.exec(error.message)?.[1];
     if (code && safeCode(code)) return code;
     if (error.name === "AbortError") return "REPLICA_CANCELLED";
+    const http = replicaHttpFailure(error);
+    if (http) return `REPLICA_HTTP_${http.status}`;
     const sqlite = Reflect.get(error, "code");
     if (typeof sqlite === "string" && safeCode(sqlite)) return sqlite;
   }

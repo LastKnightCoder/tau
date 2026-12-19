@@ -1,3 +1,4 @@
+import { describeReplicaHttpError } from "@tau/database-replication/activity";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 import { openFeedbackWindow } from "@/commands/feedback";
@@ -127,6 +128,16 @@ export function AutomaticSyncSection({
   const [consent, setConsent] = useState<string>();
   const localOnly = consent === pendingKey;
   const failure = error ?? status?.runtime.error;
+  const httpError = describeReplicaHttpError(failure, t);
+  const failureText =
+    failure === undefined
+      ? undefined
+      : (httpError ??
+        (String(failure).includes("REPLICA_BACKUP_FAILED")
+          ? t("automatic.backupFailed")
+          : failure instanceof Error
+            ? failure.message
+            : String(failure)));
 
   const devices = visibleReplicaDevices(status?.runtime, removingActor);
   const deviceToRemove = devices.find(device => device.actor === retiring && !device.current);
@@ -341,11 +352,7 @@ export function AutomaticSyncSection({
 
           {failure !== undefined && (
             <p role="alert" className="text-danger text-tau-meta">
-              {String(failure).includes("REPLICA_BACKUP_FAILED")
-                ? t("automatic.backupFailed")
-                : failure instanceof Error
-                  ? failure.message
-                  : String(failure)}
+              {failureText}
             </p>
           )}
 
@@ -491,15 +498,6 @@ export function AutomaticSyncSection({
     };
   })();
 
-  const heroErrorText =
-    failure !== undefined
-      ? String(failure).includes("REPLICA_BACKUP_FAILED")
-        ? t("automatic.backupFailed")
-        : failure instanceof Error
-          ? failure.message
-          : String(failure)
-      : undefined;
-
   const timeMeta = lastSyncedText
     ? t("automatic.lastSynced", { time: lastSyncedText })
     : lastCheckedText
@@ -601,8 +599,10 @@ export function AutomaticSyncSection({
             view={presentation}
             lastCheckedAt={status?.runtime.lastCheckedAt}
             lastSyncedAt={status?.runtime.lastSyncedAt}
-            retryError={status?.runtime.retryError}
-            errorText={heroErrorText}
+            retryError={
+              describeReplicaHttpError(status?.runtime.retryError, t) ?? status?.runtime.retryError
+            }
+            errorText={failureText}
             isManualOff={isManualOff}
             pendingLocal={status?.runtime.pendingLocal}
           />
@@ -610,9 +610,14 @@ export function AutomaticSyncSection({
           {failure !== undefined && (
             <div className="bg-danger-soft text-ink-1 mt-3.5 space-y-2.5 rounded-[12px] px-3.5 py-3">
               <p role="alert" className="text-tau-meta leading-relaxed">
-                {heroErrorText}
+                {failureText}
+                {httpError && !isManualOff && presentation.retrySeconds && (
+                  <span className="mt-1 block tabular-nums">
+                    {t("activity.errorRetryIn", { seconds: presentation.retrySeconds })}
+                  </span>
+                )}
               </p>
-              {presentation.healthMode === "error" && (
+              {presentation.healthMode === "error" && !httpError && (
                 <p className="text-tau-sm text-ink-2 leading-relaxed">
                   {t("help.errorRecovery.body")}
                 </p>

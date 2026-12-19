@@ -1,3 +1,4 @@
+import { replicaHttpFailure } from "@tau/database-replication/schedule";
 import type { ISyncProvider } from "@/types/sync";
 import { sleep } from "@/utils/sleep";
 
@@ -5,6 +6,7 @@ const RETRY_DELAYS = [1000, 2000, 4000];
 
 function retryReason(error: unknown): string | null {
   if (error instanceof Error && error.name === "AbortError") return null;
+  if (replicaHttpFailure(error)?.backoff) return null;
   const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
   if (
     [

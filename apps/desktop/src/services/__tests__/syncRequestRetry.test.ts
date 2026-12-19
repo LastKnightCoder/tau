@@ -60,11 +60,13 @@ it.each(["fetch failed", "Failed to fetch", "ECONNRESET", "HTTP 429", "HTTP 503"
 );
 
 it.each([
+  new Error("REPLICA_HTTP_429: Retry-After=180"),
+  new Error("REPLICA_HTTP_503"),
   new Error("OSS读取失败：403"),
   new Error("同步任务已结束"),
   new Error("同步分块内容校验失败"),
   new DOMException("请求取消", "AbortError"),
-])("永久错误与取消不重试：%s", async error => {
+])("服务冷却、永久错误与取消不在请求层快速重试：%s", async error => {
   const provider = fixture();
   provider.downloadFile.mockRejectedValue(error);
   await expect(withSyncRequestRetry(provider).downloadFile("object")).rejects.toBe(error);

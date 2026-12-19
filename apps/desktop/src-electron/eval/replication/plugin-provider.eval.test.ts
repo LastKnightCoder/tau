@@ -261,6 +261,37 @@ it("批量挑战只放行本轮逐项匹配的页，缺项直接下载，旧服�
   await expect(read(names[1])).resolves.toBeUndefined();
 });
 
+it("插件写入遇到服务冷却时保留未确认状态，下次按同一身份核验已提交的原件", async () => {
+  const storage = new ObjectStorage();
+  const { provider } = await plugin(storage);
+  const name = root + "data/limited.bin";
+  const bytes = new Uint8Array([7, 9]);
+  vi.spyOn(storage, "createFileIfAbsent").mockImplementationOnce(async () => {
+    storage.objects.set(name, bytes);
+    throw new Error("REPLICA_HTTP_503: Retry-After=90");
+  });
+  await expect(provider.putImmutable(name, bytes)).rejects.toThrow(
+    "REPLICA_HTTP_503: Retry-After=90"
+  );
+  await provider.putImmutable(name, bytes);
+  await expect(provider.putImmutable(name, new Uint8Array([3]))).rejects.toThrow("内容冲突");
+  expect(await provider.get(name)).toEqual(bytes);
+});
+
+it("条件创建返回 409 时仅确认内容相同的对象，保留冲突状态和原件", async () => {
+  const storage = new ObjectStorage();
+  const { provider } = await plugin(storage);
+  const name = root + "data/conflict.bin";
+  const original = new Uint8Array([4, 7]);
+  storage.objects.set(name, original);
+  vi.spyOn(storage, "createFileIfAbsent").mockRejectedValue(new Error("REPLICA_HTTP_409"));
+  await provider.putImmutable(name, original);
+  await expect(provider.putImmutable(name, new Uint8Array([7, 4]))).rejects.toThrow(
+    "REPLICA_HTTP_409"
+  );
+  expect(await provider.get(name)).toEqual(original);
+});
+
 it("真实插件会话并发发布不同内容时拒绝覆盖，重复和丢确认可回读确认", async () => {
   const storage = new ObjectStorage(),
     { provider } = await plugin(storage);

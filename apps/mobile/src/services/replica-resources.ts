@@ -13,7 +13,10 @@ import {
   type ReplicaUploadPolicy,
   type ReplicaResourceRequest,
 } from "@tau/database-replication/resource-sync-page";
-import type { ReplicaResourceDownloadMode } from "@tau/database-replication/schedule";
+import {
+  replicaHttpFailure,
+  type ReplicaResourceDownloadMode,
+} from "@tau/database-replication/schedule";
 import type { ReplicaResourceSyncContext } from "@tau/database-replication/transport";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { invoke } from "@tauri-apps/api/core";
@@ -85,7 +88,6 @@ export class MobileReplicaResources {
   approveLargeUploads(ids: readonly string[], check: () => void) {
     return this.uploads.approveLargeUploads(ids, check);
   }
-  private failures = new Map<string, string>();
   private published = new Set<string>();
   private publicationTarget?: string;
   private readonly scope: MobileCaptureScope;
@@ -207,7 +209,6 @@ export class MobileReplicaResources {
   resetPublication() {
     this.published = new Set();
     this.uploads.reset();
-    this.failures.clear();
   }
   private async transfer(
     id: string,
@@ -565,6 +566,8 @@ export class MobileReplicaResources {
     }
     const withinBudget = replicaResourcePageBudget();
     const shouldYield = () => context?.shouldYield?.(proofs ? "proofs" : undefined) ?? false;
+    // 队列保留未完成的附件，已等待过的错误只属于发出请求的这一页。
+    const failed: { id: string; error: string }[] = [];
     let examined = 0;
     for (const row of rows) {
       if (shouldYield() || !withinBudget(examined)) break;
@@ -585,11 +588,11 @@ export class MobileReplicaResources {
             proofs
           )
         );
-        this.failures.delete(id);
       } catch (error) {
         this.check();
         this.diagnostics.changed("resource", "upload", { eventHash: id }, error);
-        this.failures.set(id, error instanceof Error ? error.message : String(error));
+        failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+        if (replicaHttpFailure(error)?.backoff) break;
       }
     }
     if (proofs || restoredCount)
@@ -602,11 +605,7 @@ export class MobileReplicaResources {
         durationMs: Math.round(performance.now() - started),
       });
     this.objects.savePublished(context, local, this.published);
-    const outstanding = page.queue.candidates;
-    const pending = outstanding.size;
-    const failed = [...this.failures]
-      .filter(([id]) => outstanding.has(id))
-      .map(([id, error]) => ({ id, error }));
+    const pending = page.queue.candidates.size;
     if (examined && !pending && !failed.length && page.queue.usedBytes > this.quotaBytes)
       await this.trimCache();
     const allowed = () =>

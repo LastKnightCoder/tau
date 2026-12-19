@@ -1,3 +1,4 @@
+import { replicaHttpFailure } from "@tau/database-replication/schedule";
 import type { ReplicaResourceUpload } from "@tau/database-replication/progress";
 import { isAppleDoubleFile } from "../../services/appledouble";
 import { replicaResourceFactSql } from "@tau/database-replication/resource-facts";
@@ -90,7 +91,6 @@ export class ReplicaResourceFiles {
   approveLargeUploads(ids: readonly string[], check: () => void) {
     return this.uploads.approveLargeUploads(ids, check);
   }
-  private readonly failures = new Map<string, string>();
   private readonly downloads = new ReplicaResourceDownloads();
   private readonly cacheUse: CacheUse;
   private readBatches = 0;
@@ -204,7 +204,6 @@ export class ReplicaResourceFiles {
       this.publicationTarget = this.provider?.targetIdentity;
       this.published = new Set();
       this.uploads.reset();
-      this.failures.clear();
     }
   }
   private rememberPublished(hash: string, publication: Set<string>) {
@@ -924,7 +923,6 @@ export class ReplicaResourceFiles {
     if (restored) {
       this.published = restored;
       this.uploads.reset();
-      this.failures.clear();
     }
     const page = await this.uploads.page(
       limit,
@@ -949,7 +947,10 @@ export class ReplicaResourceFiles {
       : [];
     page.reconcile(rows);
     const withinBudget = replicaResourcePageBudget();
+    // 队列保留未完成的附件，已等待过的错误只属于发出请求的这一页。
+    const failed: { id: string; error: string }[] = [];
     let examined = 0;
+    let backoff = false;
     const uploadFile = async (id: string) => {
       try {
         await page.upload(id, part =>
@@ -963,11 +964,11 @@ export class ReplicaResourceFiles {
             context?.shouldYield
           )
         );
-        this.failures.delete(id);
       } catch (error) {
         this.checked(check);
         this.store.diagnostics?.changed("resource", "upload", { eventHash: id }, error);
-        this.failures.set(id, error instanceof Error ? error.message : String(error));
+        failed.push({ id, error: error instanceof Error ? error.message : String(error) });
+        if (replicaHttpFailure(error)?.backoff) backoff = true;
       }
     };
     // 小原件共用事件传输的四路上限。大文件和同一物理分片仍串行，整批收尾后再让出。
@@ -984,6 +985,7 @@ export class ReplicaResourceFiles {
       const results = await Promise.allSettled(batch.map(uploadFile));
       const stopped = results.find(result => result.status === "rejected");
       if (stopped?.status === "rejected") throw stopped.reason;
+      if (backoff) break;
     }
     if (examined || restoredCount)
       this.store.diagnostics?.emit("resource", "summary", {
@@ -993,11 +995,7 @@ export class ReplicaResourceFiles {
         durationMs: Math.round(performance.now() - started),
       });
     this.objects?.savePublished(context, this.directory, this.published);
-    const outstanding = page.queue.candidates;
-    const pending = outstanding.size;
-    const failed = [...this.failures]
-      .filter(([id]) => outstanding.has(id))
-      .map(([id, error]) => ({ id, error }));
+    const pending = page.queue.candidates.size;
     if (examined && !pending && !failed.length && page.queue.usedBytes > this.quotaBytes)
       await this.trimCache(check);
     const allowed = () =>
