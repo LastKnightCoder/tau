@@ -1,17 +1,17 @@
 """同一合成笔经过 iPad、桌面离线实验页、Android、iPad，并分别冷启动读回。"""
 
 import argparse
-from contextlib import contextmanager
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess as sp
-from threading import Thread
 import uuid
+from contextlib import contextmanager
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Thread
 
-from devices import Device, HERE, OUT, ROOT
+from devices import HERE, ROOT, Device
 from trial import run
 
 
@@ -24,6 +24,7 @@ class Handler(SimpleHTTPRequestHandler):
 def serve(folder):
     def handler(*args):
         return Handler(*args, directory=str(folder))
+
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -34,23 +35,39 @@ def serve(folder):
             thread.join()
 
 
-def desktop(sample, directory):
+def desktop(sample, directory, study):
     directory.mkdir(parents=True, exist_ok=False)
     site = directory / "site"
     site.mkdir()
     shutil.copy2(ROOT / "output/ink-exploration/Tau-Ink-Lab.html", site / "index.html")
     (directory / "original.json").write_text(sample)
-    driver = sp.check_output(["node", "--input-type=module", "-e",
-        'import cut from "./desktop-cut.mjs"; console.log(cut.toString())'], cwd=HERE)
-    (directory / "cut.js").write_bytes(driver)
+    driver = sp.check_output(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            'import cut from "./desktop-cut.mjs"; console.log(cut.toString())',
+        ],
+        cwd=HERE,
+    )
+    flag = "true" if study else "false"
+    (directory / "cut.js").write_text(
+        f"async page=>({driver.decode().strip()})(page,{flag})"
+    )
     cli = os.environ.get("PWCLI") or shutil.which("playwright-cli")
     if not cli:
         cli = Path.home() / ".codex/skills/playwright/scripts/playwright_cli.sh"
     session = "ink-" + uuid.uuid4().hex[:8]
 
     def execute(*args):
-        proc = sp.run([cli, "--session", session, *args], cwd=directory,
-                      text=True, capture_output=True, timeout=90)
+        proc = sp.run(
+            [cli, "--session", session, *args],
+            cwd=directory,
+            text=True,
+            capture_output=True,
+            timeout=90,
+            check=False,
+        )
         with (directory / "actions.log").open("a") as log:
             log.write(proc.stdout)
             log.write(proc.stderr)
@@ -65,49 +82,117 @@ def desktop(sample, directory):
         finally:
             execute("close")
     data = (directory / "cut.json").read_text()
-    line = json.loads(data)["strokes"][0]
-    if line["rows"] != json.loads(sample)["strokes"][0]["rows"] or len(line["cuts"]) != 1:
-        raise RuntimeError("桌面改变了原始采样或切口数")
+    original = json.loads(sample)
+    revised = json.loads(data)
+    line = revised["strokes"][0]
+    expected = dict(original["strokes"][0], cuts=line["cuts"])
+    if (
+        revised != {**original, "strokes": [expected, *original["strokes"][1:]]}
+        or len(line["cuts"]) != 1
+    ):
+        raise RuntimeError("桌面改写了切口以外的数据")
     cut = line["cuts"][0]
     xs = [point[0] for point in cut["points"]]
     edges = [min(xs) - cut["radius"], max(xs) + cut["radius"]]
-    if max(abs(edges[0] - 360), abs(edges[1] - 480)) > 1:
+    start, end = (174, 226) if study else (360, 480)
+    if max(abs(edges[0] - start), abs(edges[1] - end)) > 1:
         raise RuntimeError("切口端点偏差超过一个内容单位")
     print("desktop", directory.relative_to(ROOT), "切口", edges, flush=True)
     return data
 
 
-def exchange(origin, destination, pressure):
+def exchange(origin, destination, pressure, study=False, pdf=False):
     kind = "pressure" if pressure else "mono"
+    if study:
+        kind += "-pdf" if pdf else "-board"
     folder = ROOT / "output/playwright" / f"ink-{kind}-{uuid.uuid4().hex[:8]}"
+    other = {}
+
     def step(device, stage, sample=None):
-        result, base = run(device, "relay", step=stage, pressure=pressure, sample=sample)
+        result, base = run(
+            device,
+            "relay",
+            step=stage,
+            pressure=pressure,
+            sample=sample,
+            study=study,
+            pdf=pdf,
+            timeout=60,
+        )
+        if (
+            bool(result["result"].get("study")) != study
+            or bool(result["result"].get("pdf")) != pdf
+        ):
+            raise RuntimeError("设备未使用指定的宿主和公式样本")
         if result["result"]["step"] != stage:
             raise RuntimeError("跨端阶段不符")
-        data = device.file("fixture.json").decode()
-        (base / "fixture.json").write_text(data)
+        name = "fixture1.json" if pdf else "fixture.json"
+        data = device.file(name).decode()
+        (base / name).write_text(data)
+        if pdf:
+            packet = json.loads(data)
+            if packet["number"] != 1 or packet["workbook"] != "ink-lab-mathematics/1":
+                raise RuntimeError("来源书与页号不匹配")
+            neighbor = device.file("fixture2.json")
+            if other.setdefault(device.target, neighbor) != neighbor:
+                raise RuntimeError("第 2 页被改写")
+            data = packet["ink"]
         return data
+
     original = step(origin, "start")
-    cut = desktop(original, folder)
+    cut = desktop(original, folder, study)
     moved = step(destination, "move", cut)
-    line = json.loads(moved)["strokes"][0]
-    prior = json.loads(cut)["strokes"][0]
-    if (line["dx"], line["dy"]) != (120,60) or any(line[k] != prior[k] for k in ("rows","cuts","tool")):
-        raise RuntimeError("移动改变了笔形、局部切口或位移")
-    for device, stage, data in [(destination,"reopen",None),(origin,"return",moved),(origin,"reopen",None)]:
-        if step(device,stage,data) != moved:
+    (folder / "moved.json").write_text(moved)
+    expected = json.loads(cut)
+    movable = expected["strokes"][:-1] if study else expected["strokes"]
+    for stroke in movable:
+        stroke["dx"] += 120
+        stroke["dy"] += 60
+    if json.loads(moved) != expected:
+        raise RuntimeError("移动改变了笔形、局部切口、位移或圈外内容")
+    for device, stage, data in [
+        (destination, "reopen", None),
+        (origin, "return", moved),
+        (origin, "reopen", None),
+    ]:
+        if step(device, stage, data) != moved:
             raise RuntimeError("交换结果冷启动后变化")
-    print(kind, "三端回环完成", flush=True)
+    if study:
+        sp.run(
+            ["node", ROOT / "docs/tasks/whiteboard-pdf-ink/lab/edit-cost.mjs", folder],
+            check=True,
+            timeout=45,
+        )
+    print(
+        kind,
+        "三端回环完成",
+        len(original.encode()),
+        len(cut.encode()),
+        len(moved.encode()),
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("origin", choices=("sim","ipad"))
+    parser.add_argument("origin", choices=("sim", "ipad"))
     parser.add_argument("--install", action="store_true")
+    parser.add_argument(
+        "--study",
+        action="store_true",
+        help="用带上下标和小数点的推导分别验证白板与 PDF",
+    )
     args = parser.parse_args()
     origin, destination = Device(args.origin), Device("android")
     if args.install:
         origin.install()
         destination.install()
     for pressure in (False, True):
-        exchange(origin, destination, pressure)
+        exchange(origin, destination, pressure, study=args.study)
+        if args.study:
+            boards = [device.file("fixture.json") for device in (origin, destination)]
+            exchange(origin, destination, pressure, study=True, pdf=True)
+            if boards != [
+                device.file("fixture.json") for device in (origin, destination)
+            ]:
+                raise RuntimeError("PDF 试验改变了白板")

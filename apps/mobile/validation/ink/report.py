@@ -16,6 +16,8 @@ LABELS = {
 }
 PAGES = {
     "legibility": "小字与公式",
+    "relay": "白板互改",
+    "relayPdf": "PDF 互改",
     "candidate": "起笔对照",
     "handoff": "荧光笔交接",
     "patch": "局部恢复",
@@ -102,6 +104,12 @@ def collect():
             if not png.is_file():
                 continue
             description = ""
+            if name == "relay":
+                if result.get("step") != "reopen" or not result.get("study"):
+                    continue
+                if result["pdf"]:
+                    name = "relayPdf"
+                description = "桌面擦去下划线中段，Android 圈移公式与下划线。冷启动后切口仍在，圈外绿色小点未移动。"
             if name == "legibility":
                 measured = result["measured"]
                 spans = "、".join(f"{entry['minusSpan']:.2f}" for entry in measured)

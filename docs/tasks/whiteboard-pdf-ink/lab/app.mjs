@@ -69,6 +69,8 @@ function hint() {
         ? "已选 " + display.selected.size + " 笔 · 拖动选区移动"
         : "圈住笔迹，松开后拖动选区"
     );
+  else if (sampleId === "imported" && strokes.some(s => s.brush))
+    say("已导入逐笔参数 · 擦除和移动保留原笔型");
   else if (get("sample").value === "mark") say("上方是同一笔回折，下方是两笔相交");
   else say("直接在纸上试写 · 鼠标按等宽处理");
 }
@@ -136,7 +138,9 @@ function parameters() {
           ? Math.round(config.response * 100) + "%"
           : config.beta.toFixed(3);
   }
-  get("beta").disabled = config.mode !== 2 && !display.compare;
+  get("importedMode").textContent =
+    config.mode === 4 ? " · 连续短笔实验" : config.mode === 3 ? " · 起笔实验" : "";
+  get("beta").disabled = config.mode < 2 && !display.compare;
   for (const button of all("[data-mode]"))
     pressed(button, Number(button.dataset.mode) === config.mode);
   get("values").replaceChildren();
@@ -406,7 +410,7 @@ get("sample").onchange = e => {
 };
 get("clear").onclick = () => push([], "blank");
 get("reset").onclick = () => {
-  Object.assign(config, defaults);
+  Object.assign(config, { curve: 1 }, defaults);
   parameters();
 };
 get("undo").onclick = () => undo(past, future);
@@ -434,14 +438,14 @@ get("file").onchange = async e => {
   if (!file) return;
   try {
     if (file.size > 32000000) throw Error("样本超出 32 MB");
-    const next = restore(await file.text());
+    const next = restore(await file.text(), { mixed: true });
     if (!get("imported")) {
       const option = new Option("导入的样本", "imported");
       option.id = "imported";
       option.disabled = true;
       get("sample").add(option);
     }
-    Object.assign(config, next.config);
+    Object.assign(config, { curve: 1 }, next.config);
     push(next.strokes, "imported");
     parameters();
   } catch {

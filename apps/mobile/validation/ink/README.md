@@ -28,7 +28,7 @@ python3 trial.py sim android --install --case input
 
 顶部选择白板或 PDF。用笔时从底部选择「线性」或「柔和」，线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
 
-旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面导入导出验证继续使用能完整表达为第一版的样本。当前文件只用于隔离实验。
+旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面验证页能重开带逐笔参数的第二版，旧版导出仍可重开。当前文件只用于隔离实验。
 
 ## 练习纸与页角定位
 
@@ -45,6 +45,10 @@ python3 system_input.py android --tool pdf --zoom 1.5
 ## 三端交换
 
 先在仓库根目录运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --lab`，再回此目录。需要 Chrome 与 Playwright CLI。可用 `PWCLI` 设置命令所在路径。依次执行 `python3 build.py sim android`、`python3 relay.py sim --install`。有授权的真机可把 `sim` 换为 `ipad`。驱动只在本机回环地址短暂提供离线实验页，通过实际桌面导入导出操作传递文件。等宽和合成压力各跑一轮，Android 和来源端都要冷启动重读。桌面证据放在 `output/playwright/ink-<类型>-<编号>/`，移动端保存每步的 `fixture.json` 与命中结果。这条链路验证文件交换，不接入增量同步。
+
+### 在白板与 PDF 互改推导
+
+用当前分支重建离线实验页与两端应用，运行 `python3 relay.py sim --install --study`。每个宿主分别使用等宽和合成压力下划线。桌面以 Chrome 导入批注层，擦掉指定片段再撤销重做。Android 通过相同手势处理函数移动公式、撤销重做并重开，iPad 模拟器收到结果后重开。在 PDF 侧还要切到相邻页再回来，验证原页身份、相邻页与白板文件不受影响。跨设备只传隔离样本，不打开个人 PDF。桌面取证目录的 `original.json`、`cut.json`、`moved.json` 与 `costs.json` 依次对应原稿、切除、位移和独立 Yjs 成本实验。
 
 ## 检查路径
 

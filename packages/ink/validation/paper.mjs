@@ -47,11 +47,11 @@ export function view(canvas, comparison = false) {
   return { ratio, scale, x: (w - 960 * scale) / 2, y: (height - 500 * scale) / 2, w, h, height };
 }
 
-function filtersFor(stroke, mode, settings) {
+function filtersFor(stroke, mode, settings, compare = false) {
   settings = stroke.brush ?? settings;
   return {
     ...settings,
-    mode: stroke.brush?.mode ?? mode,
+    mode: compare ? mode : (stroke.brush?.mode ?? mode),
     width: settings.width * stroke.scale * (stroke.tool === "high" ? 3.5 : 1),
     response: stroke.tool === "pen" ? settings.response : 0,
   };
@@ -110,7 +110,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
         rows,
         outline: full,
         bounds: inkBounds,
-      } = renderRows(filter, stroke, filtersFor(stroke, mode, config));
+      } = renderRows(filter, stroke, filtersFor(stroke, mode, config, display.compare));
       let limit = rows.length;
       while (limit && rows[limit - 1] > time) limit -= 4;
       elapsed += rows.at(-1) + 100;

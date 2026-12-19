@@ -209,6 +209,24 @@ function writing(y, tick) {
   return strokes;
 }
 
+export function formula() {
+  const names = new Set(["cross-a", "cross-b", "exponent", "minus", "zero", "dot", "five"]);
+  const marks = writing(320, 8).filter(({ name }) => names.has(name));
+  for (const { rows } of marks) {
+    for (let i = 0; i < rows.length; i += 4) rows[i] -= 134;
+  }
+  marks.push({
+    name: "subscript",
+    rows: new Float32Array([
+      120, 334, -1, 0, 124, 330, -1, 9, 124, 334, -1, 17, 124, 338, -1, 25, 124, 341, -1, 33,
+    ]),
+    tool: "mono",
+    color: 1,
+    width: 3,
+  });
+  return marks;
+}
+
 function inkAt(canvas, x, y) {
   const { x: left, y: top, ratio, scale } = view(canvas);
   return canvas
