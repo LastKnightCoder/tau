@@ -378,7 +378,7 @@ it("并行会话共用监听，取消时立即拒绝续签且迟到结果不覆�
   expect(events.size).toBe(0);
 });
 
-it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上下滑动调节音量", async () => {
+it("视频手势区分长按、调音量和横滑定位，只有轻点切换播放", async () => {
   setActiveDatabase("library");
   vi.useFakeTimers();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -406,6 +406,8 @@ it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上�
     }
     if (cmd === "prepare_content_entity_reference")
       return { sourceId: "library", kind: "video-note", entityId: "fractal" };
+    if (cmd === "media_note_record_progress")
+      return { watchStatus: "watching", autoCompleted: false };
   });
 
   try {
@@ -492,6 +494,43 @@ it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上�
     });
     expect(pauseSpy).toHaveBeenCalledTimes(1);
     expect(playSpy).not.toHaveBeenCalled();
+
+    // 横滑锁定方向后，即使手指偏离水平方向也不能切到音量或触发播放。
+    Object.defineProperty(video, "readyState", { value: HTMLMediaElement.HAVE_CURRENT_DATA });
+    video.currentTime = 10;
+    const volume = video.volume;
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 150 });
+      firePointer("pointermove", { clientX: 200 });
+      firePointer("pointermove", { clientX: 200, clientY: 175 });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(video.currentTime).toBe(10);
+    expect(video.volume).toBe(volume);
+    await act(async () => {
+      firePointer("pointerup", { clientX: 200, clientY: 175 });
+      video.click();
+    });
+    const advanced = video.currentTime;
+    expect(advanced).toBeGreaterThan(10);
+    expect(advanced).toBeLessThan(20);
+    expect(video.paused).toBe(true);
+
+    paused = false;
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 350 });
+      firePointer("pointermove", { clientX: 30 });
+      firePointer("pointercancel", { clientX: 30 });
+    });
+    expect(video.currentTime).toBe(advanced);
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 350 });
+      firePointer("pointermove", { clientX: 30 });
+      firePointer("pointerup", { clientX: 30 });
+      video.click();
+    });
+    expect(video.currentTime).toBe(0);
+    expect(video.paused).toBe(false);
   } finally {
     await act(async () => root.unmount());
     client.clear();

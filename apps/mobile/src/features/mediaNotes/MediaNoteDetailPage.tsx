@@ -107,6 +107,7 @@ function asVideoStream(
 const SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75] as const;
 const VIDEO_LONG_PRESS_DELAY_MS = 380;
 const VIDEO_DRAG_THRESHOLD_PX = 10;
+const VIDEO_SWIPE_MAX_SECONDS = 120;
 const VIDEO_SUPPRESS_CLICK_MS = 350;
 const VIDEO_VOLUME_HUD_HIDE_MS = 700;
 // Android WebView 会给没有 poster 的视频填入系统播放图标。
@@ -177,9 +178,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const [fetchingCaptions, setFetchingCaptions] = useState(false);
   const [autoCompletedBanner, setAutoCompletedBanner] = useState(false);
 
-  // 拖拽进度条状态
-  const scrubbingRef = useRef(false);
-  const [scrubTimeSec, setScrubTimeSec] = useState<number | null>(null);
+  // 画面横滑和进度条共用预览，松手后才提交播放位置。
+  const scrubPointerRef = useRef<number | null>(null);
+  const [scrub, setScrub] = useState<{ time: number; swipeStart?: number } | null>(null);
 
   // 单段录音状态
   const [recordingId, setRecordingId] = useState<string | null>(null);
@@ -653,8 +654,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     startX: number;
     startY: number;
     startVolume: number;
-    mode: "pending" | "longpress" | "volume";
-    moved: boolean;
+    startTime: number;
+    targetTime?: number;
+    mode: "pending" | "longpress" | "volume" | "seek";
   } | null>(null);
 
   const speed = SPEED_STEPS[speedIndex];
@@ -889,7 +891,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
   const onTimeUpdate = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     const el = event.currentTarget;
-    if (!el.paused && !el.seeking && !scrubbingRef.current) notePosition(el.currentTime, true);
+    if (!el.paused && !el.seeking && scrubPointerRef.current === null)
+      notePosition(el.currentTime, true);
   };
   const onPause = () => {
     setPlaying(false);
@@ -997,26 +1000,27 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     };
     return {
       onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-        if (durationSec <= 0) return;
+        if (durationSec <= 0 || videoGestureRef.current || scrubPointerRef.current !== null) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        scrubbingRef.current = true;
-        setScrubTimeSec(calcSec(e.currentTarget, e.clientX));
+        scrubPointerRef.current = e.pointerId;
+        setScrub({ time: calcSec(e.currentTarget, e.clientX) });
       },
       onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-        if (!scrubbingRef.current || durationSec <= 0) return;
-        setScrubTimeSec(calcSec(e.currentTarget, e.clientX));
+        if (scrubPointerRef.current !== e.pointerId || durationSec <= 0) return;
+        setScrub({ time: calcSec(e.currentTarget, e.clientX) });
       },
       onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
-        if (!scrubbingRef.current) return;
-        scrubbingRef.current = false;
+        if (scrubPointerRef.current !== e.pointerId) return;
+        scrubPointerRef.current = null;
         const nextSec = calcSec(e.currentTarget, e.clientX);
-        setScrubTimeSec(null);
+        setScrub(null);
         seekTo(nextSec, false);
         flushProgress(true);
       },
-      onPointerCancel: () => {
-        scrubbingRef.current = false;
-        setScrubTimeSec(null);
+      onPointerCancel: (e: React.PointerEvent<HTMLDivElement>) => {
+        if (scrubPointerRef.current !== e.pointerId) return;
+        scrubPointerRef.current = null;
+        setScrub(null);
       },
     };
   };
@@ -1062,21 +1066,23 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   useEffect(() => {
     if (prep.status !== "ready") {
       videoGestureRef.current = null;
+      scrubPointerRef.current = null;
+      setScrub(null);
       stopLongPressSpeed();
     }
   }, [prep.status, stopLongPressSpeed]);
 
   const handleVideoPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (prep.status !== "ready" || !event.isPrimary || event.button !== 0) return;
-    if (videoGestureRef.current) return;
+    if (videoGestureRef.current || scrubPointerRef.current !== null) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     videoGestureRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       startVolume: volumeRef.current,
+      startTime: videoEl?.readyState ? videoEl.currentTime : currentTimeRef.current,
       mode: "pending",
-      moved: false,
     };
     window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
@@ -1106,17 +1112,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       if (Math.hypot(dx, dy) < VIDEO_DRAG_THRESHOLD_PX) return;
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = undefined;
-      gesture.moved = true;
       if (Math.abs(dy) >= Math.abs(dx)) {
         gesture.mode = "volume";
         window.clearTimeout(volumeHudTimerRef.current);
         setVolumeHudVisible(true);
       } else {
-        return;
+        gesture.mode = "seek";
+        setVolumeHudVisible(false);
       }
     }
 
-    if (gesture.mode === "volume") {
+    if (gesture.mode === "seek") {
+      const width = event.currentTarget.getBoundingClientRect().width;
+      if (width <= 0 || durationSec <= 0) return;
+      const offset = (dx / width) * Math.min(durationSec, VIDEO_SWIPE_MAX_SECONDS);
+      gesture.targetTime = Math.max(0, Math.min(durationSec, gesture.startTime + offset));
+      scrubPointerRef.current = gesture.pointerId;
+      setScrub({ time: gesture.targetTime, swipeStart: gesture.startTime });
+    } else if (gesture.mode === "volume") {
       const rect = event.currentTarget.getBoundingClientRect();
       const dragRange = Math.max(140, rect.height * 0.75);
       const next = gesture.startVolume + -dy / dragRange;
@@ -1127,18 +1140,19 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const finishVideoGesture = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const gesture = videoGestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (!cancelled && (gesture.mode === "pending" || gesture.mode === "seek"))
+      handleVideoPointerMove(event);
     videoGestureRef.current = null;
     window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = undefined;
+    suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
 
     if (gesture.mode === "longpress") {
       stopLongPressSpeed();
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
       return;
     }
 
     if (gesture.mode === "volume") {
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
       window.clearTimeout(volumeHudTimerRef.current);
       volumeHudTimerRef.current = window.setTimeout(() => {
         setVolumeHudVisible(false);
@@ -1146,15 +1160,14 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       return;
     }
 
-    if (gesture.moved) {
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
+    if (gesture.mode === "seek") {
+      scrubPointerRef.current = null;
+      setScrub(null);
+      if (!cancelled && gesture.targetTime !== undefined) seekTo(gesture.targetTime, false);
       return;
     }
 
-    if (!cancelled) {
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
-      togglePlay();
-    }
+    if (!cancelled) togglePlay();
   };
 
   const handleVideoClick = () => {
@@ -1461,7 +1474,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     if (stamp && editorHandleRef.current?.ready()) onEditorReady(target.contentId);
   };
 
-  const displayTimeSec = scrubTimeSec ?? currentTimeSec;
+  const displayTimeSec = scrub?.time ?? currentTimeSec;
 
   // 当前播放时刻对应的字幕句（供画面 CC 浮层）
   const activeCaptionText = useMemo(() => {
@@ -1480,7 +1493,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const showVideoFrame = prep.status === "ready" && videoFrameReady;
   const scrubHandlers = createScrubHandlers();
 
-  const isScrubbing = scrubTimeSec !== null;
+  const isScrubbing = scrub !== null;
 
   // 接缝进度条 + 单行轻播控，键盘弹起时进一步压缩为紧致条以留出正文写作空间。
   const renderVideoPlayer = () => (
@@ -1498,10 +1511,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           prep.status === "ready" ? "touch-none select-none [-webkit-touch-callout:none]" : ""
         }`}
         style={{ aspectRatio: prep.status === "ready" ? videoRatio : 16 / 9 }}
+        data-no-edge-back={prep.status === "ready" || undefined}
+        data-no-tab-swipe
         onPointerDown={handleVideoPointerDown}
         onPointerMove={handleVideoPointerMove}
         onPointerUp={event => finishVideoGesture(event, false)}
         onPointerCancel={event => finishVideoGesture(event, true)}
+        onLostPointerCapture={event => finishVideoGesture(event, true)}
         onContextMenu={event => {
           if (prep.status === "ready") event.preventDefault();
         }}
@@ -1569,6 +1585,16 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           </div>
         ) : null}
 
+        {scrub?.swipeStart !== undefined && (
+          <div className="bg-ink-1/90 text-ink-inverse shadow-float pointer-events-none absolute top-1/2 left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl px-4 py-2 font-mono tabular-nums">
+            <span className="text-[17px] font-semibold">{formatTimestampSec(scrub.time)}</span>
+            <span className="text-[13px] opacity-80">
+              {scrub.time < scrub.swipeStart ? "−" : "+"}
+              {formatTimestampSec(Math.abs(scrub.time - scrub.swipeStart))}
+            </span>
+          </div>
+        )}
+
         {/* 长按倍速徽标 */}
         {longPressSpeed !== null && prep.status === "ready" && (
           <div
@@ -1617,6 +1643,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
       {/* 接缝进度条：横贯画面与底栏接缝，不额外占行 */}
       <div
+        data-no-edge-back
+        data-no-tab-swipe
         className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
         {...scrubHandlers}
       >
@@ -1661,7 +1689,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           }`}
           style={{ left: `${progressRatio * 100}%` }}
         />
-        {isScrubbing && (
+        {isScrubbing && scrub.swipeStart === undefined && (
           <span
             className="bg-ink-1 text-ink-inverse pointer-events-none absolute -top-6 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
             style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
