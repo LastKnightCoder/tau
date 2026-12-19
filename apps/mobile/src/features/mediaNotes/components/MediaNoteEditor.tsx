@@ -116,6 +116,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
     const [detail, setDetail] = useState<ContentDetailResponse | null>(null);
     const [capturing, setCapturing] = useState(false);
     const [creating, setCreating] = useState(false);
+    const [deleting, setDeleting] = useState(false);
     const [noteManagerOpen, setNoteManagerOpen] = useState(false);
     const [pendingDelete, setPendingDelete] = useState<{ id: number; label: string } | null>(null);
     const [titleDraft, setTitleDraft] = useState<Pick<MediaNoteTabItem, "id" | "title">>();
@@ -188,10 +189,12 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       onNoteMarkersChangeRef.current?.(extractNoteTimestampSeconds(content));
     }, [content]);
 
+    // 切换或新建笔记时，等当前正文的元数据返回后再打开文档。
+    const currentDetail = detail?.contentId === contentId ? detail : undefined;
     const localDocument = useLocalContentDocument({
-      contentId: contentId > 0 ? contentId : undefined,
+      contentId: currentDetail?.contentId,
       content,
-      metadata: detail ?? undefined,
+      metadata: currentDetail,
       version: syncVersion,
       onInitialized: acceptInitialized,
       onStateChange: handleStateChange,
@@ -243,10 +246,10 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       return false;
     }, [flushNow, saveTitle]);
 
-    const getSlate = useCallback(
-      () => editorRef.current?.getEditor() as SlateEditor | undefined,
-      []
-    );
+    const getSlate = useCallback(() => {
+      if (localDocumentRef.current?.readonly) return;
+      return editorRef.current?.getEditor() as SlateEditor | undefined;
+    }, []);
 
     const createTab = useCallback(async () => {
       if (creating || switching.current) return;
@@ -266,15 +269,18 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
 
     const deleteTab = async () => {
       const target = pendingDelete;
-      setPendingDelete(null);
-      if (!target || !(await flush())) return;
-      switching.current = true;
+      if (!target || deleting || switching.current) return;
+      setDeleting(true);
       try {
+        if (!(await flush())) return;
+        switching.current = true;
         await onDeleteTab(target.id);
       } catch {
         toast({ type: "error", text: mediaT("delete.failed") });
       } finally {
         switching.current = false;
+        setPendingDelete(null);
+        setDeleting(false);
       }
     };
 
@@ -586,19 +592,18 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
                       </span>
                       {active && <Check size={15} className="text-accent-text shrink-0" />}
                     </button>
-                    {noteItems.length > 1 && (
-                      <button
-                        type="button"
-                        aria-label={mediaT("note.delete")}
-                        onClick={() => {
-                          setNoteManagerOpen(false);
-                          setPendingDelete({ id: item.id, label });
-                        }}
-                        className="text-ink-3 hover:text-danger active:bg-press grid h-8 w-8 shrink-0 place-items-center rounded-lg transition-colors"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      aria-label={mediaT("note.delete")}
+                      disabled={creating}
+                      onClick={() => {
+                        setNoteManagerOpen(false);
+                        setPendingDelete({ id: item.id, label });
+                      }}
+                      className="text-ink-3 hover:text-danger active:bg-press grid h-10 w-10 shrink-0 place-items-center rounded-lg transition-colors"
+                    >
+                      <Trash2 size={16} />
+                    </button>
                   </div>
                 );
               })}
@@ -622,7 +627,8 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
             title: pendingDelete?.label ?? "",
           })}
           danger
-          confirmText={mediaT("delete")}
+          loading={deleting}
+          confirmText={deleting ? mediaT("deleting") : mediaT("delete")}
           onConfirm={() => void deleteTab()}
           onCancel={() => setPendingDelete(null)}
         />

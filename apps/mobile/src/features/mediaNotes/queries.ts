@@ -184,7 +184,8 @@ export function useMediaNoteMutations() {
         mediaNoteDetailKey(db, ref.kind, ref.id),
         old => {
           if (!old || old.noteItems.some(item => item.id === created.id)) return old;
-          return { ...old, noteItems: [...old.noteItems, created] };
+          const noteItems = [...old.noteItems, created];
+          return { ...old, entry: { ...old.entry, noteCount: noteItems.length }, noteItems };
         }
       );
       invalidateAll();
@@ -214,7 +215,19 @@ export function useMediaNoteMutations() {
       check();
       return deleteMediaNoteTab(payload);
     },
-    onSuccess: invalidateAll,
+    onSuccess: (deleted, ref) => {
+      if (deleted) {
+        queryClient.setQueryData<MediaNoteDetailResponse>(
+          mediaNoteDetailKey(db, ref.kind, ref.id),
+          old => {
+            if (!old) return old;
+            const noteItems = old.noteItems.filter(item => item.id !== ref.itemId);
+            return { ...old, entry: { ...old.entry, noteCount: noteItems.length }, noteItems };
+          }
+        );
+      }
+      invalidateAll();
+    },
   });
 
   const deleteBatch = useMutation({

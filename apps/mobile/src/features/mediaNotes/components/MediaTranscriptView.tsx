@@ -27,7 +27,7 @@ interface MediaTranscriptViewProps {
     context: ContentWriteContext
   ) => Promise<void>;
   onSeek: (timeSec: number) => void;
-  onQuote: (text: string, timeSec: number) => void;
+  onQuote?: (text: string, timeSec: number) => void;
 }
 
 const SPEAKER_TONES = [
@@ -192,7 +192,7 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
       <div className="space-y-2 pb-6">
         {segments.map((seg, idx) => {
           const isActive = idx === activeIndex;
-          const isQuoted = quotedIndices.has(idx);
+          const isQuoted = onQuote && quotedIndices.has(idx);
           const prevSpeaker = idx > 0 ? segments[idx - 1].speakerId : undefined;
           const showSpeaker = Boolean(seg.speakerId && seg.speakerId !== prevSpeaker);
           const speakerLabel = seg.speakerId ? speakers[seg.speakerId] || seg.speakerId : "";
@@ -256,27 +256,29 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
                 >
                   {seg.text}
                 </p>
-                <button
-                  type="button"
-                  onClick={e => {
-                    e.stopPropagation();
-                    setQuotedIndices(prev => {
-                      const next = new Set(prev);
-                      next.add(idx);
-                      return next;
-                    });
-                    onQuote(seg.text, startSec);
-                  }}
-                  className={`mt-0.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold ${
-                    isQuoted
-                      ? "bg-accent-soft text-accent-text"
-                      : "text-ink-3 hover:text-accent-text active:bg-press"
-                  }`}
-                  aria-label={mediaT("quote.add")}
-                >
-                  <Quote size={11} />
-                  <span>{isQuoted ? mediaT("quote.again") : mediaT("quote")}</span>
-                </button>
+                {onQuote && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setQuotedIndices(prev => {
+                        const next = new Set(prev);
+                        next.add(idx);
+                        return next;
+                      });
+                      onQuote(seg.text, startSec);
+                    }}
+                    className={`mt-0.5 inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-semibold ${
+                      isQuoted
+                        ? "bg-accent-soft text-accent-text"
+                        : "text-ink-3 hover:text-accent-text active:bg-press"
+                    }`}
+                    aria-label={mediaT("quote.add")}
+                  >
+                    <Quote size={11} />
+                    <span>{isQuoted ? mediaT("quote.again") : mediaT("quote")}</span>
+                  </button>
+                )}
               </div>
             </div>
           );

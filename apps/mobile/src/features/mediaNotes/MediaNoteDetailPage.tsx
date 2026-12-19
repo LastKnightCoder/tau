@@ -1872,7 +1872,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
               )}
               <button
                 type="button"
-                disabled={recordingStage === "starting" || recordingStage === "saving"}
+                disabled={
+                  !noteItems.length || recordingStage === "starting" || recordingStage === "saving"
+                }
                 onClick={() =>
                   recordingStage === "recover"
                     ? void handleStopRecording()
@@ -2191,6 +2193,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       onCreateTab={async () => {
         const created = await mutations.createNoteTab.mutateAsync({ kind, id });
         setActiveNoteTabId(created.id);
+        setActiveSubTab("notes");
       }}
       onRenameTab={async (itemId, title) => {
         await mutations.renameNoteTab.mutateAsync({ kind, id, itemId, title });
@@ -2200,9 +2203,12 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           toast({ type: "warning", text: mediaT("record.busy") });
           return;
         }
-        await mutations.deleteNoteTab.mutateAsync({ kind, id, itemId });
-        if (itemId === activeNoteTabId)
+        const deleted = await mutations.deleteNoteTab.mutateAsync({ kind, id, itemId });
+        if (!deleted) throw new Error("MEDIA_NOTE_DELETE_FAILED");
+        if (itemId === activeNoteTabId) {
+          setPinnedTab(undefined);
           setActiveNoteTabId(noteItems.find(tab => tab.id !== itemId)?.id ?? 0);
+        }
       }}
       getCurrentTimeSec={() => mediaRef.current?.currentTime ?? currentTimeRef.current}
       currentTimeSec={displayTimeSec}
@@ -2231,7 +2237,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       onFetchCaptions={handleFetchCaptions}
       onImportTranscript={handleImportTranscript}
       onSeek={sec => seekTo(sec, true)}
-      onQuote={handleQuoteFromTranscript}
+      onQuote={noteItems.length ? handleQuoteFromTranscript : undefined}
     />
   );
 
@@ -2347,7 +2353,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                     )}
                     <ChevronDown size={14} className="shrink-0 opacity-70" />
                   </button>
-                ) : (
+                ) : activeSubTab === "transcript" ? (
                   <button
                     type="button"
                     onClick={() => editorHandleRef.current?.createNote()}
@@ -2356,6 +2362,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
                     <Plus size={14} />
                     <span>{mediaT("note.new")}</span>
                   </button>
+                ) : (
+                  <span className="text-ink-1 px-1.5 text-[14px] font-bold">{mediaT("notes")}</span>
                 )}
                 {noteSaving && activeSubTab === "notes" && (
                   <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
