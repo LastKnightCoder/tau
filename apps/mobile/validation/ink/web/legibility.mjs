@@ -1,0 +1,300 @@
+import { view } from "../../../../../packages/ink/validation/paper.mjs";
+import { defaults } from "../../../../../packages/ink/validation/session.mjs";
+import { painted } from "./native.mjs";
+
+// 每一行使用相同的几何控制点。时间只用于计算，整笔提交不作为延迟样本。
+function writing(y, tick) {
+  const strokes = [];
+  function add(name, path, tool = "mono", color = 0, width = 3) {
+    const samples = [];
+    for (let i = 0; i < path.length; i++) {
+      const [x, v, p = -1] = path[i];
+      const [lastX, lastY, lastP = -1] = path[Math.max(0, i - 1)];
+      const count = Math.max(1, Math.ceil(Math.hypot(x - lastX, v - lastY) / 3));
+      for (let j = 1; j <= count; j++) {
+        const t = j / count;
+        samples.push(
+          lastX + (x - lastX) * t,
+          y + lastY + (v - lastY) * t,
+          lastP + (p - lastP) * t,
+          (samples.length / 4) * tick
+        );
+      }
+    }
+    strokes.push({ name, rows: new Float32Array(samples), tool, color, width });
+  }
+
+  // 小、口。竖钩、左右点和闭合缺口比普通长线更容易看出滤波偏差。
+  add("hook", [
+    [76, -30],
+    [76, 25],
+    [74, 29],
+    [64, 24],
+  ]);
+  add("left", [
+    [59, -7],
+    [55, 3],
+    [47, 14],
+  ]);
+  add("right", [
+    [91, -9],
+    [99, 1],
+    [104, 13],
+  ]);
+  add("side", [
+    [132, -22],
+    [132, 24],
+  ]);
+  add("corner", [
+    [132, -22],
+    [175, -22],
+    [175, 24],
+  ]);
+  add("closure", [
+    [132, 22],
+    [175, 22],
+  ]);
+  // x² − 0.5
+  add("cross-a", [
+    [222, -12],
+    [249, 19],
+  ]);
+  add("cross-b", [
+    [248, -13],
+    [223, 19],
+  ]);
+  add(
+    "exponent",
+    [
+      [253, -26],
+      [258, -32],
+      [265, -32],
+      [268, -27],
+      [266, -22],
+      [254, -12],
+      [269, -12],
+    ],
+    "mono",
+    1
+  );
+  add(
+    "minus",
+    [
+      [290, 4],
+      [302, 4],
+    ],
+    "mono",
+    1
+  );
+  add("zero", [
+    [338, -20],
+    [330, -16],
+    [326, -5],
+    [326, 8],
+    [330, 17],
+    [338, 20],
+    [346, 17],
+    [350, 6],
+    [350, -5],
+    [346, -17],
+    [338, -20],
+  ]);
+  add("dot", [[363, 18]], "mono", 1, 5);
+  add("five", [
+    [399, -20],
+    [380, -20],
+    [378, -1],
+    [385, -5],
+    [393, -4],
+    [399, 3],
+    [398, 13],
+    [391, 20],
+    [383, 20],
+    [376, 16],
+  ]);
+  // 根号与被开方数。用折角原坐标检查尖端，不能只数笔数。
+  add(
+    "radical",
+    [
+      [431, 1],
+      [441, -3],
+      [454, 23],
+      [469, -27],
+      [563, -27],
+    ],
+    "mono",
+    3
+  );
+  add("one", [
+    [487, -4],
+    [495, -11],
+    [495, 16],
+  ]);
+  add("bar", [
+    [510, 3],
+    [524, 3],
+  ]);
+  add("plus", [
+    [517, -4],
+    [517, 10],
+  ]);
+  add("letter-a", [
+    [535, -6],
+    [552, 15],
+  ]);
+  add("letter-b", [
+    [552, -6],
+    [535, 15],
+  ]);
+  add(
+    "pressure",
+    [
+      [596, 18, 0.1],
+      [610, 6, 0.25],
+      [623, -14, 0.85],
+      [636, -19, 1],
+      [646, -9, 0.65],
+      [649, 4, 0.25],
+      [657, 14, 0.1],
+      [669, 12, 0.6],
+      [688, -19, 1],
+      [703, 10, 0.1],
+    ],
+    "pen",
+    2,
+    7
+  );
+  add(
+    "backtrack",
+    [
+      [747, -13],
+      [812, -13],
+      [747, -13],
+    ],
+    "high",
+    5,
+    5
+  );
+  add(
+    "overlap-a",
+    [
+      [747, 16],
+      [816, 16],
+    ],
+    "high",
+    5,
+    5
+  );
+  add(
+    "overlap-b",
+    [
+      [813, 16],
+      [748, 16],
+    ],
+    "high",
+    5,
+    5
+  );
+  add(
+    "loop",
+    Array.from({ length: 41 }, (_, i) => [
+      878 + 24 * Math.sin((i * Math.PI) / 20),
+      27 * Math.sin((i * Math.PI) / 10),
+      0.5 + 0.4 * Math.cos((i * Math.PI) / 20),
+    ]),
+    "pen",
+    0,
+    4
+  );
+  return strokes;
+}
+
+function inkAt(canvas, x, y) {
+  const { x: left, y: top, ratio, scale } = view(canvas);
+  return canvas
+    .getContext("2d")
+    .getImageData(
+      Math.floor((left + x * scale) * ratio),
+      Math.floor((top + y * scale) * ratio),
+      1,
+      1
+    ).data[3];
+}
+
+const lanes = [
+  { name: "raw", y: 100, mode: 0, tick: 8 },
+  { name: "default", y: 250, mode: defaults.mode, tick: 8 },
+  { name: "slower", y: 400, mode: defaults.mode, tick: 16 },
+];
+
+function inspect(editor) {
+  const read = (x, y) => inkAt(editor.canvas, x, y);
+  return lanes.map(({ name, y, mode, tick }) => {
+    const path = writing(y, tick).find(s => s.name === "minus");
+    const out = editor.filter(path.rows, { ...defaults, mode, width: path.width, response: 0 });
+    const marks = {
+      dot: read(363, y + 18),
+      start: read(290, y + 4),
+      end: read(302, y + 4),
+      corner: read(175, y - 22),
+      hook: read(64, y + 24),
+      radical: read(454, y + 23),
+      exponent: read(269, y - 12),
+    };
+    const missed = Object.keys(marks).filter(k => !marks[k]);
+    const one = read(783, y - 13),
+      two = read(783, y + 16);
+    if (one === 0 || two <= one) throw Error("荧光往返与分笔叠画未区分");
+    if (mode === 0 && missed.length) throw Error("未滤波对照未覆盖指定位置 " + missed.join(","));
+    return { name, marks, missed, minusSpan: out.at(-4) - out[0], highlighter: [one, two] };
+  });
+}
+
+export async function legibility({ editor, native, refresh, record, flush }) {
+  let strokeCount = 0,
+    pointCount = 0;
+  for (const { y, mode, tick } of lanes) {
+    for (const { tool, color, width, rows, name } of writing(y, tick)) {
+      editor.tool = tool;
+      editor.color = color;
+      editor.config = { ...defaults, mode, width, curve: 1 };
+      refresh();
+      await native.submit(rows, { batch: 5 });
+      const actual = editor.strokes.at(-1);
+      if (actual.rows.length !== rows.length || !actual.rows.every((value, i) => value === rows[i]))
+        throw Error("原始点序丢失 " + name);
+      strokeCount++;
+      pointCount += rows.length / 4;
+    }
+  }
+  await flush();
+  await painted();
+  const measured = inspect(editor);
+  const stored = await record("fixture");
+  if (editor.save() !== stored) throw Error("文件与画面中的笔迹数据不符");
+  editor.reset(stored);
+  refresh();
+  await painted();
+  const identity = await native.report();
+  if (
+    identity.accepted !== strokeCount ||
+    identity.pending ||
+    identity.different ||
+    identity.points !== pointCount ||
+    editor.strokes.length !== strokeCount ||
+    editor.save() !== stored
+  )
+    throw Error("笔迹接纳和重读不符");
+  const reopened = inspect(editor);
+  for (const [i, lane] of reopened.entries()) {
+    if (lane.missed.join("/") !== measured[i].missed.join("/"))
+      throw Error("重读后关键位置改变 " + lane.name);
+  }
+  return {
+    strokeCount,
+    pointCount,
+    measured,
+    reopened,
+    needsReview: measured.some(item => item.missed.length > 0),
+  };
+}

@@ -1,3 +1,4 @@
+import { legibility } from "./legibility.mjs";
 import { cover } from "./cover.mjs";
 import { dense, limits, volume } from "./load.mjs";
 import { openPacket } from "./book.mjs";
@@ -421,6 +422,7 @@ async function recovery({ editor, native, queue, flush, record, book }) {
 }
 
 export const probes = {
+  legibility,
   volume,
   recovery,
   cover,

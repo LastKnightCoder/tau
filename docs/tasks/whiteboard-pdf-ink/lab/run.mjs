@@ -137,6 +137,11 @@ if (process.argv.includes("--bench")) {
   report.storage = storageExperiment();
 }
 
+if (process.argv.includes("--fidelity")) {
+  const { fidelity } = await import("./fidelity.mjs");
+  const results = fidelity(filter);
+  writeFileSync(join(output, "fidelity.json"), JSON.stringify(results, null, 2) + "\n");
+}
 if (process.argv.includes("--curves")) {
   const { curves } = await import("./curves.mjs");
   const results = curves(filter);

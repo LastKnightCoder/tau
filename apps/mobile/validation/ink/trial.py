@@ -93,6 +93,7 @@ if __name__ == "__main__":
             "cover",
             "recovery",
             "volume",
+            "legibility",
         ),
     )
     parser.add_argument("--theme", choices=("dark", "light"))
@@ -117,6 +118,15 @@ if __name__ == "__main__":
             if args.case in ("dense", "volume")
             else 35,
         )
+        if args.case == "legibility":
+            for lane in result["result"]["measured"]:
+                print(
+                    lane["name"],
+                    "短横长度",
+                    round(lane["minusSpan"], 2),
+                    "未覆盖",
+                    lane["missed"],
+                )
         if args.case == "volume":
             run(
                 device,

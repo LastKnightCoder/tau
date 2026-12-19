@@ -31,7 +31,7 @@ function selectDevice() {
     shot => {
       get("picture").src = shot.image;
       get("picture").alt = device.name + " · " + shot.title;
-      get("key").textContent = shot.run;
+      get("key").textContent = [shot.description, shot.run].filter(Boolean).join("  ·  ");
     }
   );
 }

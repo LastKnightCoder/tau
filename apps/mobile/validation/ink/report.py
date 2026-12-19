@@ -7,78 +7,148 @@ import re
 
 from devices import HERE, ID, OUT
 
-LABELS={"ipad":"iPad Air 4 真机","handset":"Android 手机真机","sim":"iPad 模拟器",
-        "android":"Android 平板模拟器","phone":"iPhone 模拟器"}
-PAGES={"pdf":"PDF 批注","input":"点与短划","brushes":"混合笔型","erase":"局部切口",
-       "cover":"卡片遮挡","burst":"快速连写","dense":"密集画布","boot":"启动画面"}
+LABELS = {
+    "ipad": "iPad Air 4 真机",
+    "handset": "Android 手机真机",
+    "sim": "iPad 模拟器",
+    "android": "Android 平板模拟器",
+    "phone": "iPhone 模拟器",
+}
+PAGES = {
+    "legibility": "小字与公式",
+    "pdf": "PDF 批注",
+    "input": "点与短划",
+    "brushes": "混合笔型",
+    "erase": "局部切口",
+    "cover": "卡片遮挡",
+    "burst": "快速连写",
+    "dense": "密集画布",
+    "volume": "百页练习本",
+    "boot": "启动画面",
+}
 
 
 def collect():
-    series=[]
-    devices=[]
-    dense=[]
-    for target,label in LABELS.items():
-        folder=OUT / "runs" / target
-        selected={}
-        density=None
-        for path in sorted(folder.glob("*/report.json"),key=lambda item:item.stat().st_mtime):
-            report=json.loads(path.read_text())
-            nonce=report.get("nonce","")
-            name=report.get("case","")
-            if (report.get("id")!=ID or report.get("status")!="ready" or
-                    not re.fullmatch("[0-9a-f]{32}",nonce) or
-                    path.parent.name!=name+"-"+nonce[:8]):
+    series = []
+    devices = []
+    dense = []
+    for target, label in LABELS.items():
+        folder = OUT / "runs" / target
+        selected = {}
+        density = None
+        for path in sorted(
+            folder.glob("*/report.json"), key=lambda item: item.stat().st_mtime
+        ):
+            report = json.loads(path.read_text())
+            nonce = report.get("nonce", "")
+            name = report.get("case", "")
+            if (
+                report.get("id") != ID
+                or report.get("status") != "ready"
+                or not re.fullmatch("[0-9a-f]{32}", nonce)
+                or path.parent.name != name + "-" + nonce[:8]
+            ):
                 continue
-            result=report.get("result") or {}
-            reference=path.parent.name
-            if name=="soak" and result.get("requested",0)>=1800:
-                stats=report["metrics"]
-                count=result["count"]
-                valid=(result["activeMs"]>=1800000 and report["saved"]==count==stats["accepted"]
-                       and stats["counters"]["ack"]==count and result["points"]==count*73
-                       and not any((stats["pending"],stats["different"],stats["duplicates"],
-                                    stats["rejected"],report["writeFailures"])))
-                series.append(dict(device=label,run=reference,driver=result.get("driver","web"),
-                                   valid=valid,seconds=result["activeMs"]/1000,count=count,points=result["points"],
-                                   retries=result["restarts"],ack=result["ackMs"],page=result["pageMs"],
-                                   frames=result["end"]["frames"],measurement=result["end"]["measurement"],
-                                   memory=[[round(item["ms"]/60000,3),round(item["kib"]/1024,2)]
-                                           for item in result["memory"]]))
-            if name=="dense" and result.get("summary"):
-                density=dict(label=label,run=reference,rows=result["summary"])
-            if name not in PAGES or (name=="pdf" and not result.get("page1")):
+            result = report.get("result") or {}
+            reference = path.parent.name
+            if name == "soak" and result.get("requested", 0) >= 1800:
+                stats = report["metrics"]
+                count = result["count"]
+                valid = (
+                    result["activeMs"] >= 1800000
+                    and report["saved"] == count == stats["accepted"]
+                    and stats["counters"]["ack"] == count
+                    and result["points"] == count * 73
+                    and not any(
+                        (
+                            stats["pending"],
+                            stats["different"],
+                            stats["duplicates"],
+                            stats["rejected"],
+                            report["writeFailures"],
+                        )
+                    )
+                )
+                series.append(
+                    dict(
+                        device=label,
+                        run=reference,
+                        driver=result.get("driver", "web"),
+                        valid=valid,
+                        seconds=result["activeMs"] / 1000,
+                        count=count,
+                        points=result["points"],
+                        retries=result["restarts"],
+                        ack=result["ackMs"],
+                        page=result["pageMs"],
+                        frames=result["end"]["frames"],
+                        measurement=result["end"]["measurement"],
+                        memory=[
+                            [round(item["ms"] / 60000, 3), round(item["kib"] / 1024, 2)]
+                            for item in result["memory"]
+                        ],
+                    )
+                )
+            if name == "dense" and result.get("summary"):
+                density = dict(label=label, run=reference, rows=result["summary"])
+            if name not in PAGES or (name == "pdf" and not result.get("page1")):
                 continue
-            if name=="cover" and result.get("phase")!="commit":
+            if name == "cover" and result.get("phase") != "commit":
                 continue
-            png=path.parent / "evidence.png"
+            png = path.parent / "evidence.png"
             if not png.is_file():
                 continue
-            selected[name]=(png,reference)
+            description = ""
+            if name == "legibility":
+                measured = result["measured"]
+                spans = "、".join(f"{entry['minusSpan']:.2f}" for entry in measured)
+                description = f"从上到下为原轨迹、默认平滑、同样的点放慢一倍。负号的中心线长度依次为 {spans} 个内容单位。"
+                if result["needsReview"]:
+                    description += "有关键位置未覆盖，笔形待改进。"
+            if name == "volume":
+                description = "百页练习本第 100 页，批量加载 1,000 笔。"
+                if result["cold"]:
+                    description += "本次画面为冷启动抽查。"
+            selected[name] = (png, reference, description)
         if density:
             dense.append(density)
-        gallery=[]
-        for name,title in PAGES.items():
+        gallery = []
+        for name, title in PAGES.items():
             if name not in selected:
                 continue
-            path,run=selected[name]
-            data=path.read_bytes()
+            path, run, description = selected[name]
+            data = path.read_bytes()
             if not data.startswith(b"\x89PNG\r\n\x1a\n"):
                 raise ValueError("验证画面不是 PNG")
-            gallery.append(dict(title=title,run=run,image="data:image/png;base64,"+b64encode(data).decode()))
+            gallery.append(
+                dict(
+                    title=title,
+                    run=run,
+                    description=description,
+                    image="data:image/png;base64," + b64encode(data).decode(),
+                )
+            )
         if gallery:
-            devices.append(dict(name=label,gallery=gallery))
+            devices.append(dict(name=label, gallery=gallery))
     if not devices:
         raise RuntimeError("请先运行至少一个可取证的场景")
-    return dict(devices=devices,series=series,dense=dense,time=datetime.now().strftime("%Y-%m-%d %H:%M %z"))
+    return dict(
+        devices=devices,
+        series=series,
+        dense=dense,
+        time=datetime.now().strftime("%Y-%m-%d %H:%M %z"),
+    )
 
 
-if __name__=="__main__":
-    data=json.dumps(collect(),ensure_ascii=False,separators=(",",":")).replace("<",r"\u003c")
-    base=HERE/"report"
-    template=(base/"index.html").read_text()
-    html=template.replace("/* REPORT_CSS */",(base/"style.css").read_text())
-    html=html.replace("/* REPORT_JS */",(base/"viewer.js").read_text())
-    html=html.replace("REPORT_DATA",data)
-    output=OUT/"Tau-Ink-Evidence.html"
+if __name__ == "__main__":
+    data = json.dumps(collect(), ensure_ascii=False, separators=(",", ":")).replace(
+        "<", r"\u003c"
+    )
+    base = HERE / "report"
+    template = (base / "index.html").read_text()
+    html = template.replace("/* REPORT_CSS */", (base / "style.css").read_text())
+    html = html.replace("/* REPORT_JS */", (base / "viewer.js").read_text())
+    html = html.replace("REPORT_DATA", data)
+    output = OUT / "Tau-Ink-Evidence.html"
     output.write_text(html)
     print(output)
