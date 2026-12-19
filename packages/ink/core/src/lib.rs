@@ -8,6 +8,7 @@ pub struct Filter {
     previous: Option<[f32; 3]>,
     position: [f32; 2],
     velocity: [f32; 2],
+    moving: bool,
 }
 
 fn alpha(cutoff_hz: f32, dt: f32) -> f32 {
@@ -26,7 +27,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1 | 2)
-            || mode > 2
+            || mode > 3
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -56,10 +57,17 @@ impl Filter {
                     0 => 1.0,
                     1 => alpha(8.0, dt),
                     _ => {
+                        // 旧笔保持原速度响应。新模式不让首段有效位移从静止状态缓慢起步。
+                        let speed_weight = match mode {
+                            3 if !self.moving => 1.0,
+                            3 => alpha(4.0, dt),
+                            _ => alpha(1.0, dt),
+                        };
                         for axis in 0..2 {
                             let speed = (input[axis] - previous[axis]) / dt;
-                            self.velocity[axis] += alpha(1.0, dt) * (speed - self.velocity[axis]);
+                            self.velocity[axis] += speed_weight * (speed - self.velocity[axis]);
                         }
+                        self.moving |= input[..2] != previous[..2];
                         let [vx, vy] = self.velocity;
                         alpha(3.0 + beta * (vx * vx + vy * vy).sqrt(), dt)
                     }

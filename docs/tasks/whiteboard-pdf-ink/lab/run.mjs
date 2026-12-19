@@ -11,6 +11,13 @@ import {
   trace,
   compareSignals,
 } from "../../../../packages/ink/validation/shared.mjs";
+import {
+  defaults,
+  initialSpeed,
+  restore,
+  serialize,
+} from "../../../../packages/ink/validation/session.mjs";
+import { makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
 import { encode, decode, storageExperiment } from "./storage.mjs";
 
 const lab = fileURLToPath(new URL(".", import.meta.url));
@@ -138,9 +145,49 @@ if (process.argv.includes("--bench")) {
 }
 
 if (process.argv.includes("--fidelity")) {
+  const profile = { ...defaults, ...initialSpeed, width: 3 };
+  for (const input of Object.values(fixtures)) {
+    compare(input, profile, 5);
+    const split = new Float32Array(input.length);
+    for (let i = 0; i < input.length; i += 68)
+      split.set(filter(input.subarray(i, i + 68), profile, i === 0), i);
+    assert.deepEqual(split, filter(input, profile));
+  }
+  // 旧解释器不能把新模式降级为现有低通。混排重开仍须保住每笔原先的选择。
+  const oldStroke = makeStroke(fixtures.corner, "mono", 1);
+  oldStroke.brush = { ...defaults };
+  const trialStroke = makeStroke(fixtures.pressure, "pen", 0);
+  trialStroke.brush = profile;
+  const encodeStudy = strokes => serialize(strokes, profile);
+  const old = serialize([oldStroke], defaults);
+  const prior = restore(old);
+  assert.equal(serialize(prior.strokes, prior.config), old);
+  for (const group of [[trialStroke], [oldStroke, trialStroke]]) {
+    const sample = encodeStudy(group);
+    assert.throws(() => restore(sample), /格式/);
+    const loaded = restore(sample, { mixed: true });
+    assert.equal(serialize(loaded.strokes, loaded.config), sample);
+    assert.deepEqual(
+      loaded.strokes.map(s => s.brush.mode),
+      group.map(s => s.brush.mode)
+    );
+    const invalid = JSON.parse(sample);
+    invalid.strokes[0].brush.mode = 99;
+    assert.throws(() => restore(JSON.stringify(invalid), { mixed: true }), /笔型/);
+  }
   const { fidelity } = await import("./fidelity.mjs");
   const results = fidelity(filter);
   writeFileSync(join(output, "fidelity.json"), JSON.stringify(results, null, 2) + "\n");
+}
+if (process.argv.includes("--holdout")) {
+  const { checkUnseen } = await import("./fidelity.mjs");
+  const checks = checkUnseen(filter, compare);
+  writeFileSync(join(output, "holdout.json"), JSON.stringify(checks, null, 2) + "\n");
+  assert.deepEqual(
+    checks.filter(v => !v.pass),
+    [],
+    "新样本出现分批差异或超过半个笔宽"
+  );
 }
 if (process.argv.includes("--curves")) {
   const { curves } = await import("./curves.mjs");

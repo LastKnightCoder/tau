@@ -1,5 +1,5 @@
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
-import { defaults } from "../../../../../packages/ink/validation/session.mjs";
+import { defaults, initialSpeed } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
 // 每一行使用相同的几何控制点。时间只用于计算，整笔提交不作为延迟样本。
@@ -227,11 +227,17 @@ const lanes = [
   { name: "slower", y: 400, mode: defaults.mode, tick: 16 },
 ];
 
-function inspect(editor) {
+function inspect(editor, groups) {
   const read = (x, y) => inkAt(editor.canvas, x, y);
-  return lanes.map(({ name, y, mode, tick }) => {
+  return groups.map(({ name, y, mode, tick, beta = defaults.beta }) => {
     const path = writing(y, tick).find(s => s.name === "minus");
-    const out = editor.filter(path.rows, { ...defaults, mode, width: path.width, response: 0 });
+    const out = editor.filter(path.rows, {
+      ...defaults,
+      mode,
+      beta,
+      width: path.width,
+      response: 0,
+    });
     const marks = {
       dot: read(363, y + 18),
       start: read(290, y + 4),
@@ -250,14 +256,17 @@ function inspect(editor) {
   });
 }
 
-export async function legibility({ editor, native, refresh, record, flush }) {
+export async function legibility({ editor, native, refresh, record, flush, request }) {
+  const groups = request.candidate
+    ? [...lanes.slice(0, 2), { name: "initialSpeed", y: 400, ...initialSpeed, tick: 8 }]
+    : lanes;
   let strokeCount = 0,
     pointCount = 0;
-  for (const { y, mode, tick } of lanes) {
+  for (const { y, mode, tick, beta = defaults.beta } of groups) {
     for (const { tool, color, width, rows, name } of writing(y, tick)) {
       editor.tool = tool;
       editor.color = color;
-      editor.config = { ...defaults, mode, width, curve: 1 };
+      editor.config = { ...defaults, mode, beta, width, curve: 1 };
       refresh();
       await native.submit(rows, { batch: 5 });
       const actual = editor.strokes.at(-1);
@@ -269,7 +278,7 @@ export async function legibility({ editor, native, refresh, record, flush }) {
   }
   await flush();
   await painted();
-  const measured = inspect(editor);
+  const measured = inspect(editor, groups);
   const stored = await record("fixture");
   if (editor.save() !== stored) throw Error("文件与画面中的笔迹数据不符");
   editor.reset(stored);
@@ -285,7 +294,7 @@ export async function legibility({ editor, native, refresh, record, flush }) {
     editor.save() !== stored
   )
     throw Error("笔迹接纳和重读不符");
-  const reopened = inspect(editor);
+  const reopened = inspect(editor, groups);
   for (const [i, lane] of reopened.entries()) {
     if (lane.missed.join("/") !== measured[i].missed.join("/"))
       throw Error("重读后关键位置改变 " + lane.name);
@@ -295,6 +304,8 @@ export async function legibility({ editor, native, refresh, record, flush }) {
     pointCount,
     measured,
     reopened,
+    candidate: request.candidate === true,
     needsReview: measured.some(item => item.missed.length > 0),
+    candidateMisses: request.candidate ? measured.at(-1).missed : null,
   };
 }

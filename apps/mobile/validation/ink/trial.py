@@ -102,8 +102,13 @@ if __name__ == "__main__":
     parser.add_argument("--theme", choices=("dark", "light"))
     parser.add_argument("--driver", choices=("native", "web"), default="native")
     parser.add_argument("--seconds", type=int, default=30)
+    parser.add_argument(
+        "--candidate", action="store_true", help="用新起笔算法替换小字对照第三行"
+    )
     parser.add_argument("--no-snapshot", action="store_true")
     args = parser.parse_args()
+    if args.candidate and args.case != "legibility":
+        parser.error("候选参数仅用于小字对照")
     for target in args.targets:
         device = Device(target)
         if args.install:
@@ -114,6 +119,7 @@ if __name__ == "__main__":
             snapshot=not args.no_snapshot,
             seconds=args.seconds,
             driver=args.driver,
+            candidate=args.candidate,
             theme=args.theme,
             timeout=args.seconds + 150
             if args.case == "soak"
@@ -130,6 +136,11 @@ if __name__ == "__main__":
                     "未覆盖",
                     lane["missed"],
                 )
+            if args.candidate and (
+                result["result"].get("candidateMisses") != []
+                or not result["result"].get("candidate")
+            ):
+                raise RuntimeError("候选笔迹未覆盖所有关键位置")
         if args.case == "volume":
             run(
                 device,

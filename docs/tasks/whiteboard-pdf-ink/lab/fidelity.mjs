@@ -1,5 +1,5 @@
 // 只比较空间保真。端点强制吸附和限距是离线对照，不改变默认算法或旧稿。
-import { defaults } from "../../../../packages/ink/validation/session.mjs";
+import { defaults, initialSpeed } from "../../../../packages/ink/validation/session.mjs";
 import { compareSignals, trace } from "../../../../packages/ink/validation/shared.mjs";
 
 function constrain(samples, smoothed, radius) {
@@ -37,6 +37,7 @@ export function fidelity(filter) {
   const methods = {
     raw: rows => filter(rows, { ...settings, mode: 0 }),
     current,
+    initialSpeed: rows => filter(rows, { ...settings, ...initialSpeed }),
     responsive: rows => filter(rows, { ...settings, beta: 0.25 }),
     snapEnd: rows => {
       const out = current(rows);
@@ -88,4 +89,69 @@ export function fidelity(filter) {
     };
   }
   return results;
+}
+
+// 只在候选参数冻结后调用。按手写的角点和端点目标核对，不复刻滤波过程。
+export function unseenExamples() {
+  const examples = [
+    {
+      name: "reverse",
+      samples: new Float32Array([
+        15, 0, -1, 0, 15, 0, -1, 0, 12, 0, -1, 8, 9, 0, -1, 16, 6, 0, -1, 24, 3, 0, -1, 32, 0, 0,
+        -1, 40,
+      ]),
+      end: [0, 0],
+    },
+    {
+      name: "parenthesis",
+      samples: trace(
+        13,
+        i => [16 - 10 * Math.sin((i * Math.PI) / 12), (i - 6) * 3, 0.35 + i / 40],
+        125
+      ),
+      end: [16, 18],
+      vertex: [6, 0],
+    },
+    {
+      name: "subscript",
+      samples: new Float32Array([
+        0, 4, -1, 0, 2, 2.5, -1, 7, 5, 0, -1, 16, 5, 1.5, -1, 21, 5, 5, -1, 31, 5, 9, -1, 40, 5, 13,
+        -1, 52, 5, 13, -1, 61,
+      ]),
+      end: [5, 13],
+      vertex: [5, 0],
+    },
+  ];
+  for (const rate of [60, 120, 240]) {
+    const steps = rate / 15;
+    examples.push({
+      name: "rotated-" + rate,
+      samples: trace(steps + 1, i => [(-9 * i) / steps, (12 * i) / steps], rate),
+      end: [-9, 12],
+    });
+  }
+  return examples;
+}
+
+export function checkUnseen(filter, compare) {
+  const result = [];
+  const profile = { ...defaults, ...initialSpeed, width: 3 };
+  for (const { name, samples, end, vertex } of unseenExamples()) {
+    compare(samples, profile, 1);
+    const rows = filter(samples, profile);
+    const single = new Float32Array(rows.length);
+    for (let at = 0; at < rows.length; at += 4)
+      single.set(filter(samples.subarray(at, at + 4), profile, at === 0), at);
+    const error = distanceAtEnd(rows, ...end);
+    const apex = vertex ? gapAtApex(rows, ...vertex) : 0;
+    const stable = single.every((v, index) => v === rows[index]);
+    result.push({
+      name,
+      error,
+      apex,
+      stable,
+      pass: stable && Math.max(error, apex) <= profile.width * 0.5,
+    });
+  }
+  return result;
 }

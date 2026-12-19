@@ -16,6 +16,7 @@ LABELS = {
 }
 PAGES = {
     "legibility": "小字与公式",
+    "candidate": "起笔对照",
     "handoff": "荧光笔交接",
     "pdf": "PDF 批注",
     "input": "点与短划",
@@ -106,6 +107,13 @@ def collect():
                 description = f"从上到下为原轨迹、默认平滑、同样的点放慢一倍。负号的中心线长度依次为 {spans} 个内容单位。"
                 if result["needsReview"]:
                     description += "有关键位置未覆盖，笔形待改进。"
+                if result.get("candidate"):
+                    name = "candidate"
+                    description = f"从上到下为原轨迹、默认平滑、候选起笔算法。三组速度相同，负号中心线长度依次为 {spans}。"
+                    if result["candidateMisses"]:
+                        description += "候选仍有关键位置未覆盖。"
+                    else:
+                        description += "候选覆盖了这组样本的七处检查位置。"
             if name == "handoff":
                 if result.get("pagePreview") or result.get("ackFrames", 2) != 2:
                     continue
