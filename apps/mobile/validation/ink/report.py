@@ -18,6 +18,7 @@ PAGES = {
     "legibility": "小字与公式",
     "candidate": "起笔对照",
     "handoff": "荧光笔交接",
+    "patch": "局部恢复",
     "pdf": "PDF 批注",
     "input": "点与短划",
     "brushes": "混合笔型",
@@ -114,6 +115,21 @@ def collect():
                         description += "候选仍有关键位置未覆盖。"
                     else:
                         description += "候选覆盖了这组样本的七处检查位置。"
+            if (
+                name == "handoff"
+                and result.get("patchPreview")
+                and result.get("size") == 800
+            ):
+                colors = path.parent / "colors.json"
+                if not colors.is_file():
+                    continue
+                singles = json.loads(colors.read_bytes())["singles"]
+                if not singles:
+                    continue
+                dark = sum(bool(lane["darkerFrames"]) for lane in singles)
+                blank = sum(bool(lane["blankFrames"]) for lane in singles)
+                name = "patch"
+                description = f"单层局部恢复，背景 800 笔。这次录像前 {len(singles)} 行各写一笔，{dark} 条出现变深，{blank} 条出现闪断。末行两笔作对照。"
             if name == "handoff":
                 if result.get("pagePreview") or result.get("ackFrames", 2) != 2:
                     continue

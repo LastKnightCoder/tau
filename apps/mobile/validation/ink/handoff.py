@@ -26,7 +26,9 @@ def observe(device, nonce):
     raise RuntimeError("没有收到前台合成场景信号")
 
 
-def capture(target, install, frames, page=False):
+def capture(
+    target, install, frames, page=False, patch=False, dense=False, measure=False
+):
     if target not in ("sim", "android"):
         raise ValueError("只在专用模拟器录制")
     device = Device(target)
@@ -72,9 +74,13 @@ def capture(target, install, frames, page=False):
             report, folder = run(
                 device,
                 "handoff",
-                on_launch=start,
+                on_launch=None if measure else start,
                 theme="light",
-                timeout=22,
+                timeout=50,
+                patchPreview=patch,
+                dense=dense,
+                measureOnly=measure,
+                snapshot=not measure,
                 ackFrames=frames,
                 pagePreview=page,
             )
@@ -89,13 +95,22 @@ def capture(target, install, frames, page=False):
                     recorder.wait(timeout=5)
                     raise
         if (
-            report["result"].get("pagePreview", False) != page
+            report["result"].get("patchPreview", False) != patch
+            or report["result"].get("size", 0) != (800 if dense else 0)
+            or report["result"].get("measureOnly", False) != measure
+            or report["result"].get("pagePreview", False) != page
             or report["result"].get("ackFrames", 2) != frames
             or report["metrics"]["pending"]
             or report["saved"] != 7
             or report["metrics"]["counters"]["ack"] != 7
         ):
             raise RuntimeError("笔迹没有全部确认，不能判断最终影像")
+        if measure:
+            result = report["result"]
+            print(
+                "预览", result["previewMs"], "页面长帧", result["pageFrames"]["over49"]
+            )
+            return None, report
         if not clip.is_file() or clip.stat().st_size < 1000:
             raise RuntimeError("未生成有效的模拟器录像")
         return clip.rename(folder / clip.name), report
@@ -250,5 +265,18 @@ if __name__ == "__main__":
     parser.add_argument("--install", action="store_true")
     parser.add_argument("--frames", type=int, choices=(0, 1, 2), default=2)
     parser.add_argument("--page", action="store_true")
+    parser.add_argument("--patch", action="store_true", help="仅恢复临时笔迹影响的区域")
+    parser.add_argument("--dense", action="store_true", help="预置 800 笔")
+    parser.add_argument("--measure", action="store_true", help="只计时，不录屏")
     args = parser.parse_args()
-    sample(*capture(args.target, args.install, args.frames, args.page))
+    clip, report = capture(
+        args.target,
+        args.install,
+        args.frames,
+        args.page or args.patch,
+        args.patch,
+        args.dense,
+        args.measure,
+    )
+    if clip:
+        sample(clip, report)

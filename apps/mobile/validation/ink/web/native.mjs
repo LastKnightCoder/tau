@@ -137,7 +137,9 @@ export class NativeInk {
       const { rows } = this.preview;
       for (const value of raw) rows.push(value);
       try {
-        this.editor.gesture(rows, "合成", "high", true);
+        if (this.patchPreview) this.editor.previewMarker(rows);
+        else this.editor.gesture(rows, "合成", "high", true);
+        this.previewTimes?.push(performance.now() - begin);
         this.stats.previewBatches = (this.stats.previewBatches ?? 0) + 1;
         this.stats.previewMaxMs = Math.max(this.stats.previewMaxMs ?? 0, performance.now() - begin);
       } catch (error) {

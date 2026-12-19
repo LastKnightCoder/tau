@@ -29,6 +29,7 @@ export class Editor {
     this.canvas = canvas;
     this.presented = null;
     canvas.addEventListener("contextlost", () => {
+      this.markerArea = null;
       this.presented = null;
     });
     canvas.addEventListener("contextrestored", () => {
@@ -63,7 +64,42 @@ export class Editor {
     return serialize(this.strokes, this.config, this.encoded);
   }
 
+  restoreMarker() {
+    if (!this.markerArea) return;
+    const [x, y, w, h] = this.markerArea;
+    const ctx = this.canvas.getContext("2d");
+    ctx.save();
+    ctx.resetTransform();
+    ctx.clearRect(x, y, w, h);
+    ctx.drawImage(this.markerBase, 0, 0, w, h, x, y, w, h);
+    ctx.restore();
+    this.markerArea = null;
+  }
+
+  // 荧光笔的暂画和落定在同一画布合成。每帧先恢复上一段覆盖的原图。
+  previewMarker(rows) {
+    this.restoreMarker();
+    const stroke = makeStroke(rows, "high", this.color);
+    drawPage(this.canvas, this.layer, this.filter, this.config, [stroke], {
+      append: true,
+      colors: this.colors,
+      selected: this.selected,
+      time: Infinity,
+      beforeComposite: area => {
+        const [x, y, w, h] = area;
+        const base = (this.markerBase ??= document.createElement("canvas"));
+        if (w > base.width) base.width = Math.ceil(w / 128) * 128;
+        if (h > base.height) base.height = Math.ceil(h / 128) * 128;
+        const ctx = base.getContext("2d");
+        ctx.clearRect(0, 0, w, h);
+        ctx.drawImage(this.canvas, x, y, w, h, 0, 0, w, h);
+        this.markerArea = area;
+      },
+    });
+  }
+
   paint(time = Infinity, extra = {}) {
+    this.restoreMarker();
     const { strokes = this.strokes, ...display } = extra;
     // 只在已呈现的不可变前缀后追加。手势草稿、缩放、选择框与剪切都需完整重画。
     const stable = time === Infinity && !this.selected.size && !Object.keys(extra).length;

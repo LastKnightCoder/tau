@@ -155,6 +155,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
         ctx.globalCompositeOperation = "multiply";
       }
       if (target === overlay) {
+        display.beforeComposite?.(area);
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.drawImage(layer, 0, 0, area[2], area[3], ...area);
       }

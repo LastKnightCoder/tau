@@ -23,7 +23,7 @@ function verifyNewInk(editor, rows) {
   }
 }
 
-function grid(count, startY = 31) {
+export function grid(count, startY = 31) {
   return Array.from({ length: count }, (_, i) => {
     const x = 28 + (i % 40) * 22.7,
       y = startY + Math.floor(i / 40) * 17;
