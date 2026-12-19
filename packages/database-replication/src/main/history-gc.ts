@@ -1,3 +1,4 @@
+import { historyGraphComplete } from "./history-graph";
 import { mergedHistoryProof } from "./content-history-proof";
 import { isMobileHistoryBaseline, readDocumentState } from "@tau/collaboration";
 import { verifiedDocumentId } from "./retention-roots";
@@ -302,35 +303,20 @@ export function replicaHistoryPayloadDependencies(
 ) {
   const roots = new Set(privateRoots);
   const blockers = new Set<string>();
-  // 校验所有前驱与撤销目标；检查点只改变回放边界，不使断链或环合法。
-  const checked = new Set<string>();
   for (const version of versions.values()) {
     if (!version.marked) roots.add(version.id);
     if (!version.previous && !version.checkpoint) blockers.add("invalid-history-chain");
-    const active = new Set<string>();
-    const stack = [{ id: version.id, exit: false }];
-    while (stack.length) {
-      const { id, exit } = stack.pop()!;
-      if (checked.has(id)) continue;
-      if (exit) {
-        active.delete(id);
-        checked.add(id);
-        continue;
-      }
-      if (active.has(id)) {
-        blockers.add("invalid-history-chain");
-        continue;
-      }
-      active.add(id);
-      stack.push({ id, exit: true });
-      const row = versions.get(id)!;
-      for (const edge of [row.previous, row.target]) {
-        if (!edge) continue;
-        if (versions.get(edge)?.document !== row.document) blockers.add("invalid-history-chain");
-        else stack.push({ id: edge, exit: false });
-      }
-    }
   }
+  if (
+    !historyGraphComplete(versions.values(), row =>
+      [row.previous, row.target].map(key => {
+        if (key === null) return null;
+        const edge = versions.get(key);
+        return edge?.document === row.document ? edge : undefined;
+      })
+    )
+  )
+    blockers.add("invalid-history-chain");
   const needed = new Set<string>();
   const pending = [...roots];
   while (pending.length) {

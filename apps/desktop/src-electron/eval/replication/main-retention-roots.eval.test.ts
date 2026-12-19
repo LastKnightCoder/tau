@@ -233,6 +233,42 @@ it("已裁剪的旧前驱不影响独立退役快照，仍依赖空原件的增�
   }
 });
 
+it("旧表格仅对普通文本忽略接口路径，同值附件和未识别字段仍须核实", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(schema);
+    const archive = new RecoveryRowStore(db, "source", new Set(["data_tables"]));
+    const save = (id: bigint, row: unknown) => {
+      db.prepare(
+        "INSERT INTO data_tables(id,create_time,update_time,columns,rows) VALUES(?,1,1,?,?)"
+      ).run(
+        id,
+        JSON.stringify([
+          { id: "note", type: "text" },
+          { id: "file", type: "attachment" },
+        ]),
+        JSON.stringify([row])
+      );
+      archive.capture({ table: "data_tables", key: [id] }, "legacy-table-resources", "table:" + id);
+    };
+    const read = () =>
+      mainReplicaRootContributor([], {}).recoveryResources?.(db, "recovery_records", "source");
+    save(1n, { note: "/api/v1/tasks" });
+    expect(read()).toEqual([]);
+    for (const row of [
+      { file: [{ filePath: "/api/v1/tasks" }] },
+      { extra: { note: "/api/v1/tasks" } },
+    ]) {
+      db.exec("SAVEPOINT probe");
+      save(2n, row);
+      expect(read).toThrow("REPLICA_ROOTS_INVALID");
+      db.exec("ROLLBACK TO probe; RELEASE probe");
+    }
+  } finally {
+    db.close();
+  }
+});
+
 it("旧文章保全的本机预览封面不能当作公网外链放行", () => {
   const db = new Database(":memory:");
   try {
@@ -324,6 +360,13 @@ it("插件迁移按声明核实附件，普通接口路径不挡回收，本机�
     );
     migrate();
     expect(read()).toEqual([]);
+    add.run(
+      "mention",
+      JSON.stringify({ note: "示例 " + url }),
+      JSON.stringify({ version: 1, resources: [] })
+    );
+    migrate();
+    expect(read()).toEqual([resourceValueReference(url).target]);
     add.run("local", JSON.stringify({ file: url }), null);
     new RecoveryRowStore(db, "source", new Set(["plugin_records"]), "local").capture(
       { table: "plugin_records", key: ["local"] },
@@ -334,7 +377,7 @@ it("插件迁移按声明核实附件，普通接口路径不挡回收，本机�
     expect(read()).toEqual([resourceValueReference(url).target]);
     add.run(
       "unresolved",
-      JSON.stringify({ file: "/api/v1/tasks" }),
+      JSON.stringify({ type: "webview", url: "https://example.org", file: "/api/v1/tasks" }),
       JSON.stringify({ version: 1, resources: [{ path: "file", kind: "image" }] })
     );
     migrate();

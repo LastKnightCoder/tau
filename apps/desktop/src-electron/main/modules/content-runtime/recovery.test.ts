@@ -204,6 +204,34 @@ it("已归档缓存不重复持有主库历史，未归档编辑和旧恢复包�
   console.info("[private-history-roots]", output);
 });
 
+it("完整检查点不掩盖前驱环、撤销目标缺失或元数据重复键", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info } = await fixture();
+  const cache = JSON.stringify(["source", info.id]);
+  local.db.exec(historyBackupSql.replaceAll("history_cache.", "main."));
+  const add = local.db.prepare(
+    "INSERT INTO library_history_backup(cache_id,sequence,version_key,previous_key,checkpoint,metadata,state) VALUES(?,?,?,?,1,?,?)"
+  );
+  const state = Y.encodeStateAsUpdate(doc);
+  add.run(cache, 0, "start", null, '{"kind":"baseline"}', state);
+  add.run(cache, 1, "op:a", "start", '{"kind":"edit"}', state);
+  add.run(cache, 2, "op:b", "op:a", '{"kind":"edit"}', state);
+  const complete = () => readContentCacheRoots(local, []).complete;
+  expect(complete()).toBe(true);
+  const update = local.db.prepare(
+    "UPDATE library_history_backup SET previous_key=?,target_key=?,metadata=? WHERE version_key='op:a'"
+  );
+  for (const [previous, target, metadata] of [
+    ["op:b", null, '{"kind":"edit"}'],
+    ["start", "absent", '{"kind":"undo"}'],
+    ["start", "start", '{"kind":"undo","targetVersion":"absent"}'],
+    ["start", null, '{"kind":"unknown","kind":"edit"}'],
+  ]) {
+    update.run(previous, target, metadata);
+    expect(complete()).toBe(false);
+  }
+});
+
 it("乱序备份仍持有中间版本的附件，错配基线或缺失前驱时不能回收", async () => {
   const local = store(directory(), "content.db"),
     { doc, info } = await fixture();

@@ -10,7 +10,7 @@ import { isResourceAppearanceLiteral, mediaSourceLocation } from "@tau/collabora
 import {
   BUILTIN_CONTENT_RESOURCES,
   collectContentResources,
-  contentResourceSlots,
+  declaredResourceSlots,
   contentResourceValues,
 } from "@tau/db-schema/content-resources";
 import {
@@ -30,7 +30,11 @@ import { readLegacyInlineDocument } from "./inline-documents";
 import { bytesHash } from "../objects";
 import { RecoveryRowStore } from "../recovery-rows";
 import { knownRecoveryColumns } from "./recovery-columns";
-import { visitRecoveryHistory, type RecoveryVersion } from "./recovery-history";
+import {
+  duplicateRecoveryKeys,
+  visitRecoveryHistory,
+  type RecoveryVersion,
+} from "./recovery-history";
 
 type Original = ReturnType<RecoveryRowStore["read"]>;
 type Cells = Record<string, string | null | Uint8Array>;
@@ -162,7 +166,7 @@ function pluginResourceFields(
       return invalid();
     const spec = readPluginStorageDeclaration(declaration);
     validatePluginStorageValue(payload, spec);
-    for (const slot of contentResourceSlots(payload, spec.resources))
+    for (const slot of declaredResourceSlots(payload, spec.resources))
       for (const value of contentResourceValues(slot)) link(value);
   }
 }
@@ -201,7 +205,10 @@ function notebookImages(cells: Cells, parse: Parse, link: (value: string) => voi
 
 function historyPart(cells: Cells, load: RecoveryVersion["load"]): RecoveryVersion {
   if (
-    !(cells.payload instanceof Uint8Array) ||
+    !(
+      cells.payload instanceof Uint8Array ||
+      (cells.payload === null && cells.retired === "1" && cells.payload_codec === "raw")
+    ) ||
     (cells.retired !== "0" && cells.retired !== "1") ||
     (cells.checkpoint !== "0" && cells.checkpoint !== "1")
   )
@@ -214,6 +221,7 @@ function historyPart(cells: Cells, load: RecoveryVersion["load"]): RecoveryVersi
     previous: cells.previous_key === null ? null : text(cells, "previous_key"),
     checkpoint: Number(cells.checkpoint),
     retired: Number(cells.retired),
+    pruned: cells.payload === null,
     target: cells.target_key === null ? null : text(cells, "target_key"),
     metadata: text(cells, "metadata"),
     load,
@@ -279,13 +287,21 @@ export function recoveryResourceRoots(
       unresolved(bytesHash(new TextEncoder().encode(value)));
   };
   // 旧插件可能没有声明。保全格式内的规范地址必须独立保留，重复键不能被 JSON.parse 覆盖。
-  const duplicate = db.prepare(
-    "SELECT 1 FROM json_tree(?) WHERE typeof(key)='text' GROUP BY parent,key HAVING count(*)>1 LIMIT 1"
-  );
+  const duplicate = duplicateRecoveryKeys(db);
   const json = db.prepare("SELECT json_valid(?)").pluck();
   const reference = (value: string, scanPaths = true) => {
     const path = normalizeLocalResourcePath(value);
-    if (
+    if (!scanPaths && /tau-resource:/i.test(value)) {
+      // 说明中的完整地址只保留相应原件。残缺、不明确的引用仍须暂停。
+      const rest = value.replace(
+        /(?:^|\s)(tau-resource:[a-f0-9]{64})(?=\s|$)/g,
+        (_, uri: string) => {
+          link(uri);
+          return "";
+        }
+      );
+      if (/tau-resource:/i.test(rest)) invalid();
+    } else if (
       /^tau-resource:/i.test(path) ||
       (scanPaths &&
         (/^(?:tau-collab|~\/|[a-z]:\/|file:|asset:|blob:|\/[^/]*\/)/i.test(path) ||
@@ -293,18 +309,31 @@ export function recoveryResourceRoots(
           /^https?:\/\//i.test(value)))
     )
       link(value);
-    else if (value.includes("tau-resource:")) invalid();
+    else if (/tau-resource:/i.test(value)) invalid();
   };
-  const parse = (raw: string, scanPaths = true, depth = 0): unknown => {
+  const parse = (
+    raw: string,
+    scanPaths = true,
+    depth = 0,
+    textColumns?: ReadonlySet<string>
+  ): unknown => {
     if (depth > 16 || duplicate.get(raw)) return invalid();
-    return JSON.parse(raw, (key: string, item: unknown) => {
-      if (key) reference(key, scanPaths);
+    const root: unknown = JSON.parse(raw);
+    const scan = (item: unknown, level: number, paths: boolean) => {
       if (typeof item === "string") {
         if (/^\s*[\[{\"]/.test(item) && json.get(item)) parse(item, scanPaths, depth + 1);
-        else reference(item, scanPaths);
+        else reference(item, paths);
+      } else if (item && typeof item === "object") {
+        for (const [key, value] of Object.entries(item)) {
+          if (key) reference(key, scanPaths);
+          // 仅表格行直接持有的普通文字单元格免做路径推断，嵌套数据仍逐项核实。
+          const text = level === 1 && textColumns?.has(key) && typeof value === "string";
+          scan(value, level + 1, scanPaths && !text);
+        }
       }
-      return item;
-    });
+    };
+    scan(root, 0, scanPaths);
+    return root;
   };
   for (const id of db.prepare(`SELECT id FROM ${table}`).pluck().iterate() as Iterable<string>) {
     const original = store.read(id, 16 * 1024 * 1024);
@@ -317,15 +346,7 @@ export function recoveryResourceRoots(
       return invalid();
     const cells = cellsOf(original);
     if (name === "content_history_versions") {
-      // 旧库只保留符合退役格式的空行。仍有原件的退役版本必须核对，依赖空行的增量会缺少前驱。
-      if (
-        cells.retired === "1" &&
-        cells.payload_codec === "raw" &&
-        original.header.columns.some(c => c.name === "payload" && c.storage === "null")
-      ) {
-        readObject(parse(text(cells, "metadata")));
-        continue;
-      }
+      if (cells.payload === null) readObject(parse(text(cells, "metadata")));
       history.push(historyPart(cells, () => cellsOf(store.read(id, 16 * 1024 * 1024)).payload));
       continue;
     }
@@ -347,15 +368,24 @@ export function recoveryResourceRoots(
       continue;
     }
     if (name === "data_tables") {
-      const columns = parse(text(cells, "columns")),
-        rows = parse(text(cells, "rows"));
-      if (!Array.isArray(columns) || !Array.isArray(rows)) return invalid();
+      const columns = parse(text(cells, "columns"));
+      if (!Array.isArray(columns)) return invalid();
+      const fields = new Map<string, string>();
+      const textColumns = new Set<string>();
       for (const column of columns) {
         const { type, id } = readObject(column);
-        if (typeof id !== "string" || typeof type !== "string") return invalid();
-        if (type !== "attachment" && type !== "image") continue;
-        for (const row of rows) {
-          const files = readObject(row)[id];
+        if (typeof id !== "string" || !id || fields.has(id) || typeof type !== "string" || !type)
+          return invalid();
+        fields.set(id, type);
+        if (type === "text") textColumns.add(id);
+      }
+      const rows = parse(text(cells, "rows"), true, 0, textColumns);
+      if (!Array.isArray(rows)) return invalid();
+      for (const raw of rows) {
+        const row = readObject(raw);
+        for (const [id, type] of fields) {
+          if (type !== "attachment" && type !== "image") continue;
+          const files = row[id];
           if (files == null) continue;
           if (!Array.isArray(files)) return invalid();
           for (const file of files) {
@@ -419,7 +449,7 @@ export function recoveryResourceRoots(
       else reference(value, column.name !== "title");
     }
   }
-  visitRecoveryHistory(history, document, source, "recovery");
+  visitRecoveryHistory(duplicate, history, document, source, "recovery");
   return [...references].map(id => {
     const raw = manifest.get(id);
     if (typeof raw !== "string") return invalid();

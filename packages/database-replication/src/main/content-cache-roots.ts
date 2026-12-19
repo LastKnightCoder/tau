@@ -11,7 +11,11 @@ import {
 import type Database from "better-sqlite3";
 import type { DocumentHistoryStore, CollaborationSession } from "@tau/collaboration";
 import { bytesHash } from "../objects";
-import { visitRecoveryHistory, type RecoveryVersion } from "./recovery-history";
+import {
+  duplicateRecoveryKeys,
+  visitRecoveryHistory,
+  type RecoveryVersion,
+} from "./recovery-history";
 
 export interface ContentCacheHistoryVersion {
   readonly cache: string;
@@ -465,6 +469,7 @@ export function readContentCacheRoots(
               .get()
           )
             complete = false;
+          const duplicate = duplicateRecoveryKeys(db);
           const versions = db.prepare(
             `SELECT version_key AS key,previous_key AS previous,target_key AS target,metadata,
               checkpoint,payload_codec AS codec,retired FROM library_history_backup WHERE cache_id=?`
@@ -487,6 +492,7 @@ export function readContentCacheRoots(
             const [source, document] = scope;
             const rows = versions.all(cache) as Omit<RecoveryVersion, "load" | "document">[];
             visitRecoveryHistory(
+              duplicate,
               rows.map(row => ({ ...row, document, load: () => payload.get(cache, row.key) })),
               collect,
               source
