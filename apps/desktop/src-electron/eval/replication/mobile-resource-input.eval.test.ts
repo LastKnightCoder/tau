@@ -94,6 +94,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
   db.prepare(
     "INSERT INTO video_notes(id,create_time,update_time,meta_info,speakers,cover_path)VALUES(7,1,2,?,'{}',?)"
   ).run(JSON.stringify({ type: "remote", url: "https://example.org/video.mp4" }), capture);
+  const external = "https://cdn.example.org/shared/image.png";
   const descriptionRows = JSON.stringify([
     { type: "paragraph", children: [{ text: "旧项目说明", bold: true }] },
     { type: "image", url: capture, children: [{ text: "" }] },
@@ -137,6 +138,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
 
   const tableRows = JSON.stringify([
     { id: "row", image: [{ id: "asset", url: capture, alt: "旧表格图" }] },
+    { id: "linked", image: [{ id: "remote", url: external }] },
   ]);
   db.prepare(
     "INSERT INTO data_tables(id,create_time,update_time,columns,rows)VALUES(7,9007199254740993,2,?,?)"
@@ -198,7 +200,10 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       data: {
         inputId: "external-input",
         modelText: "问题",
-        content: [{ type: "file", file: capture, fileName: "original.png" }],
+        content: [
+          { type: "file", file: capture, fileName: "original.png" },
+          { type: "file", file: external, fileName: "linked.png" },
+        ],
       },
     })
   );
@@ -331,6 +336,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       interrupted.prepare("SELECT rows FROM data_tables WHERE id=7").pluck().get() as string
     );
     expect(migratedRows[0].image[0].url).toMatch(/^tau-resource:/);
+    expect(migratedRows[1].image[0].url).toBe(external);
     expect(interrupted.prepare("SELECT cover_path FROM video_notes WHERE id=7").pluck().get()).toBe(
       migratedRows[0].image[0].url
     );
@@ -506,6 +512,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       const display = entries.find(([, record]) => record.nativeId === "display")?.[1];
       if (!display) throw new Error("prepared display record missing");
       expect(read(display.assets["data.content.0.file"])).toEqual(bytes);
+      expect(display.assets).not.toHaveProperty(["data.content.1.file"]);
       expect(display.unverifiedAssets).toEqual(["data.content.0.file"]);
       const first = entries.find(([, record]) => record.nativeId === "entry-0")?.[0];
       const omission = entries.find(([, record]) => record.nativeId === "omit")?.[1];

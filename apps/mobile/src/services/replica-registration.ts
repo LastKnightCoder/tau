@@ -1,5 +1,5 @@
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
-import { isSafeResource } from "@tau/collaboration";
+import { canKeepTableResource } from "@tau/collaboration";
 import { isResourceAppearanceLiteral, mediaSourceLocation } from "@tau/collaboration/replication";
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import {
@@ -452,15 +452,9 @@ export async function requestMobileReplicaRegistration(
               meta.columns,
               meta.rows,
               storedFieldModels,
-              async (reference, field) => {
+              async (reference, field, local) => {
                 check();
-                if (
-                  !reference.startsWith("tau-resource:") &&
-                  !/^https?:\/\//i.test(reference) &&
-                  isSafeResource(reference, field) &&
-                  !reference.startsWith("tau-collab")
-                )
-                  return reference;
+                if (canKeepTableResource(reference, field, local)) return reference;
                 return archive(reference);
               }
             );

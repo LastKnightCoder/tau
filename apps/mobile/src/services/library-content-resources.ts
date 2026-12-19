@@ -1,5 +1,6 @@
 import { mapContractDocumentResources, type ContentNode } from "@tau/collaboration";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
 
 /** 候选先冻结，异步文件读取不借用随后变化的正文或契约。 */
 export async function prepareLibraryContentResources(
@@ -19,6 +20,7 @@ export async function prepareLibraryContentResources(
     captured.contracts,
     async (reference, field) => {
       access.check();
+      if (isPersistentResourceUrl(reference)) return reference;
       const mapped = await access.prepare(reference, field);
       access.check();
       return mapped;

@@ -50,6 +50,7 @@ export {
 export type { WhiteboardTransfer } from "./whiteboard-types";
 
 export {
+  canKeepTableResource,
   isSafeResource,
   isManagedResource,
   isVideoResource,

@@ -1,6 +1,7 @@
 import {
   assertContentResourceSpecs,
   contentResourceSlots,
+  isPersistentResourceUrl,
   type ContentResourceSpec,
 } from "./content-resources";
 import { canonicalJson, mapJsonPath, readObject } from "./replication";
@@ -303,6 +304,7 @@ export async function preparePluginStorageValue<T>(
       const reference = slot.owner[field];
       if (reference === undefined || reference === null || reference === "") continue;
       if (typeof reference !== "string") throw new Error("插件声明资源必须是地址文本");
+      if (isPersistentResourceUrl(reference)) continue;
       let next = mapped.get(reference);
       if (next === undefined) {
         next = await prepare(reference);

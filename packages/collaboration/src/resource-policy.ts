@@ -1,4 +1,5 @@
 import { ASSET_PREFIX, isLocalAssetReference, isCollaborationResource } from "./protocol";
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
 import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
 
 export const isManagedResource = (value: string | undefined): value is string =>
@@ -68,4 +69,11 @@ export function isSafeResource(value: string, field = ""): boolean {
     );
   }
   return httpUrl(value);
+}
+
+/** 表格可保留外观值和长期外链，托管地址仍要核对清单。 */
+export function canKeepTableResource(reference: string, field: string, local: boolean): boolean {
+  if (local) return false;
+  if (/^https?:/i.test(reference)) return isPersistentResourceUrl(reference);
+  return !reference.startsWith("tau-collab") && isSafeResource(reference, field);
 }

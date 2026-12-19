@@ -2,6 +2,57 @@
 // 导出打包、协作上传、灯箱、EPUB 与 CLI 只按声明找资源，不按字段名推断。
 
 export type ContentResourceKind = "image" | "video" | "audio" | "file";
+
+/** 本机预览、内网对象地址和非公网 IP 不能作为其他设备的原件来源。 */
+export function isLocalResourceHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (
+    !host.includes(".") ||
+    host.split(".").some(label => !label) ||
+    /(?:^|\.)(?:localhost|local|internal|lan|home\.arpa)$/.test(host) ||
+    /(?:^|\.)oss(?:-[a-z0-9-]+)?-internal\.aliyuncs\.com$/.test(host)
+  )
+    return true;
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+  const [a, b, c] = host.split(".").map(Number);
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    a >= 224 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)))) ||
+    (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+    (a === 203 && b === 0 && c === 113)
+  );
+}
+
+/** 普通资源字段可长期引用的外链。临时授权、设备地址和不明参数仍交给原件准备流程。 */
+export function isPersistentResourceUrl(reference: string): boolean {
+  if (!/^https?:\/\/[^/]/i.test(reference) || /[\p{Cc}\s\\]/u.test(reference)) return false;
+  try {
+    const url = new URL(reference);
+    if (url.username || url.password || isLocalResourceHost(url.hostname)) return false;
+    const temporary =
+      /(?:^|[/?&;~])(?:token|access_token|auth_key|signature|sig|exp|expires|x-(?:oss|amz)-[\w-]+)(?:[=/]|$)/i;
+    if (temporary.test(decodeURIComponent(url.pathname))) return false;
+    for (const [key, value] of url.searchParams) {
+      if (temporary.test(value)) return false;
+      if (
+        !/^(?:v|version|versionId|width|height|format|quality|x-oss-process|imageMogr2|imageView2|raw|download)$/i.test(
+          key
+        )
+      )
+        return false;
+    }
+    return !url.hash || /^#(?:t|page)=[\d.,:-]+$/.test(url.hash);
+  } catch {
+    return false;
+  }
+}
+
 export const CONTENT_RESOURCE_KINDS: readonly ContentResourceKind[] = [
   "image",
   "video",

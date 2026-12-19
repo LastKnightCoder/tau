@@ -9,7 +9,7 @@ import {
 import databaseModule from "../database";
 import { hasReplicaResources } from "./resource-input-guard";
 import { prepareReplicaFileForDatabase } from "./file-source-input";
-import { isSafeResource } from "@tau/collaboration";
+import { canKeepTableResource } from "@tau/collaboration";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
 
 export async function prepareReplicaTableResources(
@@ -35,16 +35,15 @@ export async function prepareReplicaTableResources(
       throw new Error("表格资源准备期间资料库已变化，原行保留");
   };
   check();
-  const result = await mapTableResources(columns, rows, storedFieldModels, (reference, field) => {
-    if (
-      !reference.startsWith("tau-resource:") &&
-      !/^https?:\/\//i.test(reference) &&
-      isSafeResource(reference, field) &&
-      !reference.startsWith("tau-collab")
-    )
-      return Promise.resolve(reference);
-    return prepareReplicaFileForDatabase(db, reference, check);
-  });
+  const result = await mapTableResources(
+    columns,
+    rows,
+    storedFieldModels,
+    (reference, field, local) => {
+      if (canKeepTableResource(reference, field, local)) return Promise.resolve(reference);
+      return prepareReplicaFileForDatabase(db, reference, check);
+    }
+  );
   check();
   return result;
 }

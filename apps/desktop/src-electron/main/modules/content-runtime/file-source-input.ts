@@ -7,6 +7,7 @@ import {
   replicaDatabasePhysicalConnection,
 } from "../database-replication/managed";
 import { managedUploadId } from "@tau/shared/sync-large-files";
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
 import { resourceReferenceId } from "@tau/db-schema/replication";
 import { prepareReplicaFileSource } from "../database-replication/resource-source";
 import { localResourcePath } from "../collaboration/local-resource-path";
@@ -140,7 +141,8 @@ export async function prepareReplicaMediaInput<T extends { type: string }>(
   const location = mediaSourceLocation(metadata);
   if (
     !location?.reference ||
-    (location.field === "url" && /^https?:\/\//i.test(location.reference))
+    (location.field === "url" && /^https?:\/\//i.test(location.reference)) ||
+    (location.field === "value" && isPersistentResourceUrl(location.reference))
   )
     return metadata;
   const reference = await prepareReplicaFileInput(db, table, location.reference, check);

@@ -4030,8 +4030,19 @@ it("表格实际编辑入口保全附件原字节，字段换型保留历史资�
   const values = [
     {
       id: "row",
-      file: [{ id: "asset", fileName: "original.bin", filePath: filename, isLocal: true }],
-      image: [{ id: "image", url: filename, alt: "原图" }],
+      file: [
+        { id: "asset", fileName: "original.bin", filePath: filename, isLocal: true },
+        {
+          id: "uploaded",
+          fileName: "audio.mp3",
+          filePath: "https://cdn.example.org/audio.mp3",
+          isLocal: false,
+        },
+      ],
+      image: [
+        { id: "image", url: filename, alt: "原图" },
+        { id: "linked", url: "https://cdn.example.org/image.jpg", alt: "外链" },
+      ],
     },
   ];
   await executeDatabaseCommand(left.db, Tables.getListenEvents()["data-table:update"], left.db, {
@@ -4055,6 +4066,8 @@ it("表格实际编辑入口保全附件原字节，字段换型保留历史资�
     .get() as number;
   const remote = Tables.getById(right.db, received)!;
   const reference = remote.rows[0].file[0].filePath;
+  expect(remote.rows[0].file[1].filePath).toBe("https://cdn.example.org/audio.mp3");
+  expect(remote.rows[0].image[1].url).toBe("https://cdn.example.org/image.jpg");
   expect(readFileSync((await right.files.resolve(reference))!)).toEqual(original);
   const frames = left.store.frames();
   left.db.exec(

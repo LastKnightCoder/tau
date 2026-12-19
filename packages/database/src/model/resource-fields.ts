@@ -78,7 +78,7 @@ export async function mapTableResources(
   columns: readonly ColumnDef[],
   rows: readonly RowData[],
   models: readonly AnyConfigFieldModel[],
-  map: (reference: string, field: string) => Promise<string>
+  map: (reference: string, field: string, local: boolean) => Promise<string>
 ): Promise<RowData[]> {
   const result = structuredClone(rows) as RowData[];
   for (const column of columns) {
@@ -88,8 +88,10 @@ export async function mapTableResources(
       for (const slot of contentResourceSlots({ value: row[column.id] }, specs))
         for (const field of [slot.field, ...(slot.spec.preview ? [slot.spec.preview] : [])]) {
           const reference = slot.owner[field];
-          if (typeof reference === "string" && reference)
-            slot.owner[field] = await map(reference, field);
+          if (typeof reference === "string" && reference) {
+            const local = column.type === "attachment" && slot.owner.isLocal === true;
+            slot.owner[field] = await map(reference, field, local);
+          }
         }
   }
   return result;

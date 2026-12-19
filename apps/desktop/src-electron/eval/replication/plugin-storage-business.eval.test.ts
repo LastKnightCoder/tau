@@ -5,6 +5,7 @@ vi.mock("../../main/modules/video-note-index-queue");
 import { canonicalJson, decodeReplicaEvent } from "@tau/db-schema/replication";
 import {
   pluginCreateInputStorage,
+  preparePluginStorageValue,
   readPluginStorageDeclaration,
 } from "@tau/db-schema/plugin-storage";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
@@ -897,6 +898,48 @@ it("明确保留的旧插件值原位只读，坏文本逐字节留底并通过�
   for (const store of [left, right]) assertHealthy(store);
 });
 
+// 旧插件迁移曾把已上传的外链重新下载并纳入附件同步。
+it("插件迁移与编辑保留外链和预览，只有本地或临时输入需要准备原件", async () => {
+  const declaration = readPluginStorageDeclaration({
+    version: 1,
+    resources: [{ path: "tracks[].url", preview: "poster", kind: "audio" }],
+  });
+  const remote = "https://media.example.org/track%20one.mp3";
+  const poster = "https://assets.example.org/cover.png?x-oss-process=image/resize,w_100";
+  const needsOriginal = [
+    remote + "?X-Amz-Signature=temporary",
+    remote + "?x-oss-process=image/resize,w_100&Expires=123&Signature=temporary",
+    "http://localhost:24678/resources/local.mp3",
+    "http://192.168.1.2/audio.mp3",
+    "http://100.81.0.1/temp.wav",
+    "https://cdn.example.org/token/path/exp/1700000000/audio.mp3",
+    "https://bucket.oss-cn-beijing-internal.aliyuncs.com/audio.mp3",
+    remote + "?download=" + encodeURIComponent("https://cdn.example.org/audio?expires=123"),
+  ];
+  const input = {
+    tracks: [
+      { url: remote, poster },
+      { url: "~/.editor/resources/recording.mp3", poster },
+      ...needsOriginal.map(url => ({ url })),
+    ],
+  };
+  const managed = "tau-resource:" + "a".repeat(64);
+  const result = await preparePluginStorageValue(input, declaration, async value => {
+    if (value === remote || value === poster) throw new Error("外链不应进入原件读取");
+    return managed;
+  });
+  expect(result.tracks).toEqual([
+    { url: remote, poster },
+    { url: managed, poster },
+    ...needsOriginal.map(() => ({ url: managed })),
+  ]);
+  await expect(
+    preparePluginStorageValue(result, declaration, async () => {
+      throw new Error("已有托管地址也必须核对清单");
+    })
+  ).rejects.toThrow("已有托管地址也必须核对清单");
+});
+
 it("未安装和旧版插件无损接收，SDK插件迁移失败保全并重试后恢复双向增量", async () => {
   const extra = {
     plugin_entities: pluginEntityReplicationPolicy,
@@ -972,10 +1015,13 @@ it("未安装和旧版插件无损接收，SDK插件迁移失败保全并重试�
   const source = pluginStorageSource(b);
   const originals = PluginStorageTable.pending(b, { ...scope, scope: storageScope, version: 2 });
   expect(originals).toHaveLength(1);
+  const link = "https://media.example.org/archive.mp3";
+  const resources = [{ path: "recording", kind: "audio" as const }];
   const upgraded = openPlugin(b, {
     version: 2,
+    resources,
     migrate(original) {
-      return { value: { renamed: JSON.parse(original.raw).opaqueOld } };
+      return { value: { renamed: JSON.parse(original.raw).opaqueOld, recording: link } };
     },
   });
   b.exec(
@@ -1001,6 +1047,7 @@ it("未安装和旧版插件无损接收，SDK插件迁移失败保全并重试�
   await exchange(right, left, true);
   expect((await sourcePlugin.context().records.get(collection, record.id))?.data).toEqual({
     renamed: "preserved while disabled",
+    recording: link,
   });
   expect(a.prepare("SELECT id FROM local_recovery_records").all()).toEqual([]);
   const events = b.prepare("SELECT payload FROM replica_events").all() as { payload: Buffer }[];
@@ -1034,7 +1081,7 @@ it("未安装和旧版插件无损接收，SDK插件迁移失败保全并重试�
       )
   ).rejects.toThrow("插件存储声明已变化");
   await sourcePlugin.host.disable(scope.pluginId);
-  const current = openPlugin(a, { version: 2 });
+  const current = openPlugin(a, { version: 2, resources });
   await current.host.enable(scope.pluginId);
   await current
     .context()
@@ -1060,7 +1107,7 @@ it("未安装和旧版插件无损接收，SDK插件迁移失败保全并重试�
       inputs: [
         record.data,
         changed.data,
-        { renamed: "preserved while disabled" },
+        { renamed: "preserved while disabled", recording: link },
         { renamed: "remote-upgraded" },
         { renamed: "source-upgraded" },
       ],

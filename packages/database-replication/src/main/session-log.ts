@@ -13,6 +13,7 @@ import {
   type SessionLogRecord,
 } from "@tau/collaboration/replication";
 import { canonicalJson, readObject } from "@tau/db-schema/replication";
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
 
 export interface SessionLogPreparation {
   bytes(bytes: Uint8Array): Promise<string>;
@@ -65,6 +66,8 @@ async function entryAssets(entry: SessionEntry, access: SessionLogPreparation) {
     const archive = async (field: string) => {
       const reference = item[field];
       if (typeof reference !== "string" || !reference) throw new Error("会话附件引用无效");
+      // 原始会话行已经保存外链，只有需要在接收端替换的本机地址才建立附件映射。
+      if (isPersistentResourceUrl(reference)) return;
       if (
         field === "image" &&
         (reference.startsWith("data:image/") ||
