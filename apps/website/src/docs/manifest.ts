@@ -125,7 +125,8 @@ const DOC_GROUPS: DocGroup[] = [
       {
         slug: "browser-companion",
         title: "Tau 伴读",
-        summary: "Chrome 与 Edge 浏览器扩展：网页划线、批注、整页剪藏、多标签页 AI 对比问答。",
+        summary:
+          "在 Chrome 和 Edge 里划线、写批注、制闪卡、剪藏网页，或让 AI 对照多篇网页回答问题。",
       },
       {
         slug: "video-notes",
