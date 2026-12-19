@@ -5,6 +5,12 @@ import { createTestDocument } from "@tau/collaboration/src/testing/node-document
 import { standardReplicaCodecs } from "@tau/collaboration/replication";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
+import { prepareLegacySchema } from "@tau/database-replication/main/legacy-schema";
+import { prepareLegacyCalendarRecords } from "@tau/database-replication/main/prepare-calendar-records";
+import {
+  commitPluginStorageValues,
+  readPluginStorageValues,
+} from "@tau/database-replication/main/plugin-storage-values";
 import { mainReplicaRootContributor } from "@tau/database-replication/main/retention-roots";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { bytesHash } from "@tau/database-replication/transport";
@@ -230,11 +236,12 @@ it("已裁剪的旧前驱不影响独立退役快照，仍依赖空原件的增�
 it("旧文章保全的本机预览封面不能当作公网外链放行", () => {
   const db = new Database(":memory:");
   try {
-    db.exec(definitions);
-    db.exec("CREATE TABLE articles(id INTEGER PRIMARY KEY,banner_bg TEXT)");
+    db.exec(schema);
     const archive = new RecoveryRowStore(db, "source", new Set(["articles"]));
     const save = (id: bigint, url: string) => {
-      db.prepare("INSERT INTO articles VALUES(?,?)").run(id, url);
+      db.prepare(
+        "INSERT INTO articles(id,title,create_time,update_time,banner_bg) VALUES(?,'article',1,1,?)"
+      ).run(id, url);
       archive.capture({ table: "articles", key: [id] }, "legacy-media-source", "article:" + id);
     };
     const read = () =>
@@ -242,6 +249,147 @@ it("旧文章保全的本机预览封面不能当作公网外链放行", () => {
     save(1n, "https://cdn.example.org/cover.png");
     expect(read()).toEqual([]);
     save(2n, "http://localhost:24678/libraries/other/resources/cover.png");
+    expect(read).toThrow("REPLICA_ROOTS_INVALID");
+  } finally {
+    db.close();
+  }
+});
+
+it("旧待办日程和已退役的分类、链接与播客列可核实，陌生旧列中的裸附件身份不可放行", () => {
+  const driver = new ReplicaDriver();
+  const db = driver.db;
+  try {
+    db.exec(schema);
+    db.exec(`INSERT INTO todo_group(id,title,create_time,update_time)VALUES(1,'group',1,1);
+      INSERT INTO todo_item(id,group_id,title,type,create_time,update_time)VALUES(1,1,'task','deadline',1,1);
+      INSERT INTO calendar(id,title,color,system_key,create_time,update_time)VALUES(1,'cache','red','todo:deadline',1,1);
+      INSERT INTO calendar_event(id,calendar_id,title,start_date,create_time,update_time)VALUES(10,1,'/api/v1/tasks',1,1,1);
+      UPDATE calendar_event_origins SET kind='legacy';
+      INSERT INTO todo_calendar_mapping(todo_item_id,calendar_event_id,sync_type,create_time)VALUES(1,10,'deadline',1);
+      ALTER TABLE cards ADD COLUMN links TEXT;
+      ALTER TABLE cards ADD COLUMN category TEXT DEFAULT 'permanent';
+      ALTER TABLE cards ADD COLUMN podcast_id INTEGER;
+      INSERT INTO cards(id,create_time,update_time,links,podcast_id)VALUES(1,1,1,'[]',3)`);
+    expect(prepareLegacyCalendarRecords(db, { source: "source" }).unresolved).toEqual([]);
+    const migrate = () =>
+      prepareLegacySchema(driver, {
+        source: "source",
+        schema,
+        tables: ["cards"],
+        check: () => undefined,
+      });
+    const read = () =>
+      mainReplicaRootContributor([], {}).recoveryResources?.(db, "recovery_records", "source");
+    expect(migrate()).toEqual({ cards: 1 });
+    expect(read()).toEqual([]);
+    const image = material(66);
+    db.prepare("INSERT INTO resource_blobs VALUES(?,?)").run(image.rootHash, canonicalJson(image));
+    db.exec("ALTER TABLE cards ADD COLUMN old_image_id TEXT REFERENCES resource_blobs(id)");
+    db.prepare("UPDATE cards SET old_image_id=?").run(image.rootHash);
+    expect(migrate()).toEqual({ cards: 1 });
+    expect(read).toThrow("REPLICA_ROOTS_INVALID");
+  } finally {
+    driver.close();
+  }
+});
+
+it("插件迁移按声明核实附件，普通接口路径不挡回收，本机旧值仍保护托管资源", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(schema);
+    const image = material(43);
+    const url = "tau-resource:" + image.rootHash;
+    db.prepare("INSERT INTO resource_blobs VALUES(?,?)").run(image.rootHash, canonicalJson(image));
+    const add = db.prepare(
+      "INSERT INTO plugin_records(id,plugin_id,collection,data,storage_contract,create_time,update_time)VALUES(?,'example','files',?,?,1,1)"
+    );
+    const scope = { type: "record", name: "files" } as const;
+    const migrate = () => {
+      const [original] = readPluginStorageValues(db, "source", "example", scope, 2);
+      if (!original) throw new Error("缺少待迁移的插件记录");
+      commitPluginStorageValues(db, "source", "example", scope, { version: 2 }, [
+        { original, migrated: { value: {} } },
+      ]);
+    };
+    const read = () =>
+      mainReplicaRootContributor([], {}).recoveryResources?.(
+        db,
+        "local_recovery_records",
+        "source"
+      );
+    add.run(
+      "note",
+      JSON.stringify({ note: "/api/v1/tasks" }),
+      JSON.stringify({ version: 1, resources: [] })
+    );
+    migrate();
+    expect(read()).toEqual([]);
+    add.run("local", JSON.stringify({ file: url }), null);
+    new RecoveryRowStore(db, "source", new Set(["plugin_records"]), "local").capture(
+      { table: "plugin_records", key: ["local"] },
+      "local-storage-undeclared",
+      "plugin_records"
+    );
+    migrate();
+    expect(read()).toEqual([resourceValueReference(url).target]);
+    add.run(
+      "unresolved",
+      JSON.stringify({ file: "/api/v1/tasks" }),
+      JSON.stringify({ version: 1, resources: [{ path: "file", kind: "image" }] })
+    );
+    migrate();
+    expect(read).toThrow("REPLICA_ROOTS_INVALID");
+  } finally {
+    db.close();
+  }
+});
+
+it("移动端按媒体来源保全的题面和剪藏逐项验收，图片裸身份与正文来源必须匹配", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(schema);
+    const body = material(12),
+      image = material(13);
+    for (const blob of [body, image])
+      db.prepare("INSERT INTO resource_blobs VALUES(?,?)").run(blob.rootHash, canonicalJson(blob));
+    db.exec(`INSERT INTO vibe_learning_project(id,title,create_time,update_time)VALUES(1,'project',1,1);
+      INSERT INTO vl_quiz_set(id,project_id,name,create_time,update_time) VALUES(1,1,'quiz',1,1);
+      INSERT INTO vl_quiz_item(id,quiz_set_id,type,prompt,data,create_time,update_time)VALUES(1,1,'qa','plain text','{}',1,1)`);
+    const archive = new RecoveryRowStore(
+      db,
+      "source",
+      new Set(["vl_quiz_item", "vibe_learning_resources"])
+    );
+    archive.capture({ table: "vl_quiz_item", key: [1n] }, "legacy-media-source", "vl_quiz_item:1");
+    const read = () =>
+      mainReplicaRootContributor([], {}).recoveryResources?.(db, "recovery_records", "source");
+    expect(read()).toEqual([]);
+    const source = "tau-resource:" + body.rootHash;
+    const save = (identity: string) => {
+      const metadata = {
+        source: identity,
+        pending: false,
+        images: [
+          {
+            url: "~/.editor/resources/12345678-abcd-abcd-abcd-123456789abc.png",
+            id: image.rootHash,
+          },
+        ],
+      };
+      db.prepare(`INSERT INTO vibe_learning_resources(id,project_id,name,resource_type,source_type,original_path,markdown_images,create_time,update_time)
+        VALUES(1,1,'clip','md','remote',?,?,1,1)`).run(source, JSON.stringify(metadata));
+      archive.capture(
+        { table: "vibe_learning_resources", key: [1n] },
+        "legacy-media-source",
+        "vibe_learning_resources:1"
+      );
+      db.exec("DELETE FROM vibe_learning_resources");
+    };
+    save(source);
+    expect(read()).toEqual(
+      [source, "tau-resource:" + image.rootHash].map(url => resourceValueReference(url).target)
+    );
+    save("tau-resource:" + image.rootHash);
     expect(read).toThrow("REPLICA_ROOTS_INVALID");
   } finally {
     db.close();

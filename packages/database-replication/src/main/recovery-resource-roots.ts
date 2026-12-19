@@ -29,6 +29,7 @@ import { isLegacyResourceUrl, normalizeLocalResourcePath } from "@tau/shared/res
 import { readLegacyInlineDocument } from "./inline-documents";
 import { bytesHash } from "../objects";
 import { RecoveryRowStore } from "../recovery-rows";
+import { knownRecoveryColumns } from "./recovery-columns";
 import { visitRecoveryHistory, type RecoveryVersion } from "./recovery-history";
 
 type Original = ReturnType<RecoveryRowStore["read"]>;
@@ -38,22 +39,14 @@ const invalid = (): never => {
 };
 
 function cellsOf({ header, values }: Original): Cells {
-  if (!header.columns.some(column => column.primaryKey > 0)) return invalid();
+  if (!knownRecoveryColumns(header)) return invalid();
   const cells: Cells = Object.create(null);
   const decoder = new TextDecoder(header.encoding, { fatal: true, ignoreBOM: true });
   for (const [index, column] of header.columns.entries()) {
     const cell = values[index];
     if (!cell) return invalid();
-    if (cell.type === "blob") {
-      if (
-        !(
-          (header.table === "content_document_states" && column.name === "state") ||
-          (header.table === "content_history_versions" && column.name === "payload")
-        )
-      )
-        return invalid();
-      cells[column.name] = cell.bytes;
-    } else if (cell.type === "text") cells[column.name] = decoder.decode(cell.bytes);
+    if (cell.type === "blob") cells[column.name] = cell.bytes;
+    else if (cell.type === "text") cells[column.name] = decoder.decode(cell.bytes);
     else if (cell.type === "integer") cells[column.name] = cell.value;
     else cells[column.name] = null;
   }
@@ -81,6 +74,13 @@ const recurrences = [
   "todo_schedule_occurrence",
   "todo_calendar_mapping",
 ];
+const questions = ["flashcards", "vl_quiz_item"];
+const descriptions = ["project", "database_item", "vibe_learning_project"];
+const pluginTables = ["plugin_entities", "plugin_records", "plugin_operations"];
+const localFormats: Record<string, readonly string[]> = {
+  "plugin-storage-version": pluginTables,
+  "local-storage-undeclared": pluginTables,
+};
 const formats: Record<string, readonly string[]> = {
   "legacy-schema-columns": ["articles", "cards", "project_item"],
   "recurrence-initial-normalization": recurrences,
@@ -99,10 +99,16 @@ const formats: Record<string, readonly string[]> = {
     "calendar_event_origins",
     "pomodoro_calendar_mapping",
   ],
+  "todo-calendar-provenance": [
+    "calendar_event",
+    "calendar_event_records",
+    "calendar_event_origins",
+    "todo_calendar_mapping",
+  ],
   "legacy-resource-original-missing": ["contents", ...documents],
   "legacy-content-header": documents,
-  "legacy-inline-question": ["flashcards", "vl_quiz_item"],
-  "legacy-inline-description": ["project", "database_item", "vibe_learning_project"],
+  "legacy-inline-question": questions,
+  "legacy-inline-description": descriptions,
   "legacy-media-source": [
     "diary_entries",
     "articles",
@@ -111,6 +117,12 @@ const formats: Record<string, readonly string[]> = {
     "web_link",
     "resource_sync_blacklist",
     "transcriptions",
+    // 移动端 file_source_preparation 对以下原行沿用同一迁移原因。
+    "data_tables",
+    ...questions,
+    ...descriptions,
+    "vibe_learning_resources",
+    "ebook_annotations",
   ],
   "legacy-table-resources": ["data_tables"],
   "legacy-pdf-source": ["pdfs", "ebooks"],
@@ -120,27 +132,70 @@ const formats: Record<string, readonly string[]> = {
   "orphan-pdf-bookmark": ["pdf_bookmarks"],
   "plugin-execution-split": ["plugin_operations", "task_assistant_operation"],
   "legacy-history-payload": ["content_history_versions"],
-  "plugin-storage-version": ["plugin_entities", "plugin_records", "plugin_operations"],
 };
+
+type Parse = (raw: string, scanPaths?: boolean) => unknown;
 
 function pluginResourceFields(
   name: string,
   cells: Cells,
-  parse: (raw: string) => unknown,
+  parse: Parse,
   link: (value: string) => void
 ) {
   const operation = name === "plugin_operations";
-  const row = operation ? readObject(readObject(parse(text(cells, "payload"))).row) : cells;
-  if (operation && row.plugin_id !== cells.plugin_id) return invalid();
+  const row = operation ? readObject(readObject(parse(text(cells, "payload"), false)).row) : cells;
+  if (
+    operation &&
+    (cells.entity !== "plugin-entity" ||
+      cells.action !== "delete" ||
+      row.plugin_id !== cells.plugin_id)
+  )
+    return invalid();
   const raw = row[name === "plugin_records" ? "data" : "meta"];
   if (typeof raw !== "string") return invalid();
-  const payload = readObject(parse(raw));
+  // 有声明的普通文本可能是接口路径；资源字段仍按声明逐个核实。
+  const payload = readObject(parse(raw, row.storage_contract == null));
   if (row.storage_contract != null) {
     if (typeof row.storage_contract !== "string") return invalid();
-    const spec = readPluginStorageDeclaration(parse(row.storage_contract));
+    const declaration = readObject(parse(row.storage_contract, false));
+    if (Object.keys(declaration).some(key => !["version", "resources", "references"].includes(key)))
+      return invalid();
+    const spec = readPluginStorageDeclaration(declaration);
     validatePluginStorageValue(payload, spec);
     for (const slot of contentResourceSlots(payload, spec.resources))
       for (const value of contentResourceValues(slot)) link(value);
+  }
+}
+
+function notebookImages(cells: Cells, parse: Parse, link: (value: string) => void) {
+  const images = readObject(parse(text(cells, "markdown_images"), false));
+  const source = cells.markdown_resource ?? cells.original_path;
+  if (
+    typeof source !== "string" ||
+    !source.startsWith("tau-resource:") ||
+    images.source !== source ||
+    images.pending !== false ||
+    !Array.isArray(images.images) ||
+    Object.keys(images).some(key => !["source", "images", "pending"].includes(key))
+  )
+    return invalid();
+  link(source);
+  const known = new Set<string>();
+  for (const raw of images.images) {
+    const image = readObject(raw);
+    if (
+      typeof image.id !== "string" ||
+      typeof image.url !== "string" ||
+      known.has(image.url) ||
+      Object.keys(image).some(key => key !== "id" && key !== "url") ||
+      (image.url !== `tau-resource:${image.id}` &&
+        !/^~\/\.editor\/resources\/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}\.(?:png|jpe?g|webp|gif|avif)$/i.test(
+          image.url
+        ))
+    )
+      return invalid();
+    known.add(image.url);
+    link(`tau-resource:${image.id}`);
   }
 }
 
@@ -173,6 +228,7 @@ export function recoveryResourceRoots(
 ): Iterable<RowReference> | undefined {
   if (table !== "recovery_records" && table !== "local_recovery_records") return;
   const local = table === "local_recovery_records";
+  const allowed = local ? localFormats : formats;
   const parts = local ? "local_recovery_record_parts" : "recovery_record_parts";
   if (
     db
@@ -185,7 +241,7 @@ export function recoveryResourceRoots(
   const store = new RecoveryRowStore(
     db,
     source,
-    new Set(Object.values(formats).flat()),
+    new Set(Object.values(allowed).flat()),
     local ? "local" : "replicated"
   );
   const references = new Set<string>();
@@ -227,23 +283,25 @@ export function recoveryResourceRoots(
     "SELECT 1 FROM json_tree(?) WHERE typeof(key)='text' GROUP BY parent,key HAVING count(*)>1 LIMIT 1"
   );
   const json = db.prepare("SELECT json_valid(?)").pluck();
-  const reference = (value: string) => {
+  const reference = (value: string, scanPaths = true) => {
     const path = normalizeLocalResourcePath(value);
     if (
-      /^(?:tau-resource:|tau-collab|~\/|[a-z]:\/|file:|asset:|blob:|\/[^/]*\/)/i.test(path) ||
-      isLegacyResourceUrl(value) ||
-      /^https?:\/\//i.test(value)
+      /^tau-resource:/i.test(path) ||
+      (scanPaths &&
+        (/^(?:tau-collab|~\/|[a-z]:\/|file:|asset:|blob:|\/[^/]*\/)/i.test(path) ||
+          isLegacyResourceUrl(value) ||
+          /^https?:\/\//i.test(value)))
     )
       link(value);
     else if (value.includes("tau-resource:")) invalid();
   };
-  const parse = (raw: string, depth = 0): unknown => {
+  const parse = (raw: string, scanPaths = true, depth = 0): unknown => {
     if (depth > 16 || duplicate.get(raw)) return invalid();
     return JSON.parse(raw, (key: string, item: unknown) => {
-      if (key) reference(key);
+      if (key) reference(key, scanPaths);
       if (typeof item === "string") {
-        if (/^\s*[\[{\"]/.test(item) && json.get(item)) parse(item, depth + 1);
-        else reference(item);
+        if (/^\s*[\[{\"]/.test(item) && json.get(item)) parse(item, scanPaths, depth + 1);
+        else reference(item, scanPaths);
       }
       return item;
     });
@@ -253,9 +311,8 @@ export function recoveryResourceRoots(
     const { table: name, reason } = original.header;
     if (
       original.header.source !== source ||
-      local !== (reason === "plugin-storage-version") ||
-      !Object.hasOwn(formats, reason) ||
-      !formats[reason]?.includes(name)
+      !Object.hasOwn(allowed, reason) ||
+      !allowed[reason]?.includes(name)
     )
       return invalid();
     const cells = cellsOf(original);
@@ -326,6 +383,10 @@ export function recoveryResourceRoots(
         if (inline && /^\s*\[/.test(value) && json.get(value)) parse(value);
         for (const resource of collectContentResources(nodes, BUILTIN_CONTENT_RESOURCES))
           link(resource.url);
+      } else if (name === "vibe_learning_resources" && column.name === "markdown_images") {
+        notebookImages(cells, parse, link);
+      } else if (name === "project_item" && column.name === "white_board_data") {
+        if (Object.keys(readObject(parse(value))).length) return invalid();
       } else if (
         [
           "file_path",
@@ -355,13 +416,18 @@ export function recoveryResourceRoots(
         value
       )
         parse(value);
-      else reference(value);
+      else reference(value, column.name !== "title");
     }
   }
   visitRecoveryHistory(history, document, source, "recovery");
   return [...references].map(id => {
     const raw = manifest.get(id);
-    if (typeof raw !== "string" || readResourceMaterial(JSON.parse(raw), bytesHash).rootHash !== id)
+    if (typeof raw !== "string") return invalid();
+    const material = readResourceMaterial(JSON.parse(raw), bytesHash);
+    if (
+      material.rootHash !== id ||
+      (isUnavailableResource(material) && material.sourceId !== source)
+    )
       return invalid();
     return resourceValueReference(`tau-resource:${id}`).target;
   });
