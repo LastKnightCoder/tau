@@ -300,6 +300,7 @@ pub fn run() {
             database::capture_exchange::replica_capture_tail,
             database::capture_exchange::replica_capture_inverse,
             database::capture_exchange::replica_capture_commit,
+            database::capture_isolation::replica_capture_repair,
             database::replica_exchange::replica_endpoint,
             database::replica_storage::replica_storage,
             database::replica_snapshot::replica_snapshot_open,

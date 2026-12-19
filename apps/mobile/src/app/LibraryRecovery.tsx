@@ -24,6 +24,7 @@ import { UploadStartupFeedback } from "./StartupFailure";
 import { useShellI18n } from "./shell.i18n";
 
 import type { RecoveryPairing, previewRecovery } from "../services/replica-recovery";
+import { RepairPanel } from "../features/settings/sync/CaptureRepair";
 import { PairLibraryForm } from "../features/settings/sync/PairLibrarySection";
 
 function RowIcon({ tone = "muted", children }: { tone?: "accent" | "muted"; children: ReactNode }) {
@@ -293,6 +294,14 @@ export function LibraryRecovery({
                 <span>{t(untracked ? "recover.safe" : "recovery.safe")}</span>
               </div>
 
+              {info && (
+                <RepairPanel
+                  key={info.database}
+                  database={info.database}
+                  syncing={busy}
+                  retry={onRetry}
+                />
+              )}
               <div className="flex flex-wrap gap-2.5 pt-1">
                 <button
                   type="button"

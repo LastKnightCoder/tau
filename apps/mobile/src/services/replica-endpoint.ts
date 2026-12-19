@@ -1,6 +1,9 @@
 import { drainCapturedChanges } from "@tau/database-replication/capture-registration";
 import type { MobileCaptureStorage } from "./replica-worker/storage";
-import type { CapturedSourceOptions } from "@tau/database-replication/captured-source";
+import {
+  rewindIsolatedCapture,
+  type CapturedSourceOptions,
+} from "@tau/database-replication/captured-source";
 import {
   PlannedReplicaEndpoint,
   type PlannedReplicaAccess,
@@ -40,6 +43,7 @@ export async function createMobileReplicaEndpoint(
   const endpoint = new PlannedReplicaEndpoint(
     {
       check: active,
+      rewindIsolated: driver => rewindIsolatedCapture(driver, frozen.configuration),
       historyFailure: mobileHistoryFailure,
       checksPendingOnRead: true,
       ...(spools

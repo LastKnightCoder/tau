@@ -1,5 +1,6 @@
 import { mapContractDocumentResources, type ContentNode } from "@tau/collaboration";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
+import { bindInlineResources } from "@tau/db-schema/inline-resources";
 import { inspectStoredContent } from "./content-document";
 import { validateContentContractsSync } from "./content-contracts";
 
@@ -19,16 +20,15 @@ export async function prepareInlineDocumentMaterial(
   input: { content: readonly unknown[]; contracts?: ContentContractDictionary },
   access: InlineDocumentPreparation
 ) {
+  const bound = await bindInlineResources(input.content, input.contracts);
+  access.check();
   let prepared;
   try {
-    const contracts = validateContentContractsSync(input.contracts);
-    inspectStoredContent(input.content as ContentNode[], contracts);
-    prepared = { content: input.content, contracts };
+    const contracts = validateContentContractsSync(bound.contracts);
+    inspectStoredContent(bound.content as ContentNode[], contracts);
+    prepared = { content: bound.content, contracts };
   } catch {
-    prepared = await access.content(
-      input.content,
-      input.contracts as ContentContractDictionary | undefined
-    );
+    prepared = await access.content(bound.content, bound.contracts);
   }
   access.check();
   const mapped = await mapContractDocumentResources(

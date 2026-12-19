@@ -1179,6 +1179,29 @@ fn native_capture_ports() {
                     super::super::capture_exchange::inverse(&db, &receipt, &scope)?
                 )))
             }
+            "supplyCapture" => {
+                let supply: super::super::capture_isolation::Supply =
+                    serde_json::from_value(input["payload"].clone()).map_err(|e| e.to_string())?;
+                let root = path.parent().ok_or("fixture root missing")?;
+                let source: String = db
+                    .query_row(
+                        "SELECT source_id FROM library_identity WHERE id=1",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let directory = crate::library_resources::directory(root, &source);
+                let file = root.join("supply.dat");
+                let manifest =
+                    crate::replica_resource_files::import(&directory, &file, &|| Ok(()))?;
+                supply
+                    .install(&db, &directory, &source, &manifest)
+                    .map(serde_json::Value::String)
+            }
+            "repairCapture" => super::super::capture_isolation::repair(
+                &db,
+                serde_json::from_value(input["payload"].clone()).map_err(|e| e.to_string())?,
+            ),
             "convert" => {
                 let scope =
                     serde_json::from_value(input["scope"].clone()).map_err(|e| e.to_string())?;
@@ -1187,13 +1210,22 @@ fn native_capture_ports() {
                 let bytes = STANDARD
                     .decode(input["bytes"].as_str().ok_or("metadata bytes missing")?)
                     .map_err(|e| e.to_string())?;
-                let result = super::super::capture_exchange::commit(
-                    &db,
-                    &scope,
-                    input["expected"].as_str().ok_or("stamp missing")?,
-                    &bytes,
-                    &receipts,
-                )?;
+                let expected = input["expected"].as_str().ok_or("stamp missing")?;
+                let result = if let Some(digest) = input["recovery"].as_str() {
+                    super::super::inline_capture::commit(
+                        &db,
+                        path.parent().ok_or("backup root")?,
+                        &scope,
+                        expected,
+                        super::super::replica_commit::Changes::Flat(&bytes),
+                        digest,
+                        input["witness"].as_str(),serde_json::from_value::<Option<super::super::capture_isolation::Isolation>>(input["isolation"].clone()).map_err(|e|e.to_string())?.as_ref(),
+                    )?
+                } else {
+                    super::super::capture_exchange::commit(
+                        &db, &scope, expected, &bytes, &receipts,
+                    )?
+                };
                 if input["crashAfter"] == true && result.is_some() {
                     std::process::exit(94);
                 }

@@ -2,20 +2,14 @@ import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import type { Descendant } from "slate";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
-import { prepareFlashcardImages } from "@tau/db-schema/flashcard-content";
-import {
-  BUILTIN_CONTENT_RESOURCES,
-  collectContentResources,
-} from "@tau/db-schema/content-resources";
-import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+import { prepareQuestionResources } from "@tau/db-schema/flashcard-content";
 import type { FlashcardReferenceInput } from "@/types";
 import {
   readLegacyInlineDocument,
   prepareInlineDocumentMaterial,
 } from "@tau/database-replication/main/inline-documents";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
-import { inlineDocumentPreparation } from "./inline-input";
-import { prepareReplicaFileForDatabase } from "./file-source-input";
+import { inlineDocumentPreparation, checkInlineManifests } from "./inline-input";
 import { prepareReplicaContentInput } from "./resource-input";
 import {
   replicaDatabasePhysicalConnection,
@@ -59,19 +53,14 @@ export async function prepareReplicaQuestionInput<T extends Input>(
       ?.tables.find(item => item.name === table)
       ?.fields.some(field => field.codec === "flashcard-question@1")
   ) {
-    if (table !== "flashcards") return input;
-    const prepared = await prepareFlashcardImages(input);
+    const prepared = await prepareQuestionResources(input);
     for (const nodes of [
       prepared.prompt,
       prepared.detail,
       prepared.data?.answerRich,
       prepared.data?.explanationRich,
     ]) {
-      if (!nodes) continue;
-      for (const { url } of collectContentResources(nodes, BUILTIN_CONTENT_RESOURCES)) {
-        if (url.startsWith(RESOURCE_REFERENCE_PREFIX))
-          await prepareReplicaFileForDatabase(db, url, checkScope);
-      }
+      if (nodes) await checkInlineManifests(db, nodes, checkScope);
     }
     return prepared;
   }
@@ -95,7 +84,6 @@ export async function prepareReplicaQuestionInput<T extends Input>(
       throw new Error("题目准备期间原行或资料库已变化，请重试");
   };
   check();
-  if (table === "flashcards") input = await prepareFlashcardImages(input);
   const result = structuredClone(input);
   for (const field of fields) {
     const content = input[field] ?? (id === undefined && field === "detail" ? [] : undefined);

@@ -29,6 +29,7 @@ import {
   base64ToBytes,
   type ContentNode,
 } from "@tau/collaboration";
+import { inlineDocumentReferences } from "@tau/collaboration/replication";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import { ContentDocumentTable } from "../../main/modules/tables/content-document";
@@ -60,6 +61,7 @@ import {
   decodeReplicaEvent,
   replicaMetadataPolicies,
   resourceReferenceId,
+  resourceValueReference,
 } from "@tau/db-schema/replication";
 import { ensureMainSchema } from "../../main/modules/main-schema";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
@@ -95,9 +97,17 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
     "INSERT INTO video_notes(id,create_time,update_time,meta_info,speakers,cover_path)VALUES(7,1,2,?,'{}',?)"
   ).run(JSON.stringify({ type: "remote", url: "https://example.org/video.mp4" }), capture);
   const external = "https://cdn.example.org/shared/image.png";
+  const linkedMedia = [
+    { type: "image", url: external, previewUrl: capture },
+    { type: "video-screenshot", url: external },
+    { type: "audio", src: external },
+    { type: "video", src: external },
+    { type: "file-attachment", filePath: external, localFilePath: capture, isLocal: true },
+  ].map(node => ({ ...node, children: [{ text: "" }] }));
   const descriptionRows = JSON.stringify([
     { type: "paragraph", children: [{ text: "旧项目说明", bold: true }] },
     { type: "image", url: capture, children: [{ text: "" }] },
+    ...linkedMedia,
   ]);
   for (const [index, table] of ["project", "database_item", "vibe_learning_project"].entries())
     db.prepare(
@@ -163,6 +173,14 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
         note: [
           { type: "paragraph", children: [{ text: "旧移动笔记", bold: true }] },
           { type: "image", url: capture, children: [{ text: "" }] },
+          {
+            type: "paragraph",
+            children: [
+              { text: "" },
+              { type: "inline-image", url: external, children: [{ text: "" }] },
+              { text: "" },
+            ],
+          },
         ],
       },
     ]),
@@ -353,7 +371,21 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       };
       expect(JSON.parse(migrated.desc)[0].children[0]).toEqual({ text: "旧项目说明", bold: true });
       expect(JSON.parse(migrated.desc)[1].url).toMatch(/^tau-resource:/);
-      expect(Object.keys(JSON.parse(migrated.desc_contracts)).length).toBeGreaterThan(0);
+      const content = JSON.parse(migrated.desc);
+      const contracts = JSON.parse(migrated.desc_contracts);
+      expect(content.slice(2)).toMatchObject([
+        { url: external, previewUrl: content[1].url },
+        { url: external },
+        { src: external },
+        { src: external },
+        { filePath: external, localFilePath: content[1].url },
+      ]);
+      for (const node of [content[2], content[6]]) {
+        expect(inlineDocumentReferences({ content: [node], contracts })).toEqual([
+          resourceValueReference(content[1].url),
+        ]);
+      }
+      expect(inlineDocumentReferences({ content: content.slice(3, 6), contracts })).toEqual([]);
       const originalId = interrupted
         .prepare("SELECT id FROM recovery_records WHERE table_name=?")
         .pluck()
@@ -381,6 +413,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       .prepare("SELECT prompt,prompt_contracts,detail FROM vl_quiz_item WHERE id=91")
       .get() as { prompt: string; prompt_contracts: string; detail: string };
     expect(JSON.parse(quiz.prompt)[1].url).toBe(learning.original_path);
+    expect(JSON.parse(quiz.prompt)[2].url).toBe(external);
     expect(JSON.parse(quiz.detail)[0].children[0].text).toBe("旧题补充");
     const oldQuiz = new (await import("@tau/database-replication/recovery-rows")).RecoveryRowStore(
       interrupted,
@@ -407,6 +440,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       .prepare("SELECT prompt,prompt_contracts,detail FROM flashcards ORDER BY id")
       .all() as { prompt: string; prompt_contracts: string; detail: string }[];
     expect(JSON.parse(flashcards[0].prompt)[1].url).toMatch(/^tau-resource:/);
+    expect(JSON.parse(flashcards[0].prompt)[2].url).toBe(external);
     const cloze = JSON.parse(flashcards[1].prompt)[0].children[1];
     expect(cloze.children).toEqual([{ text: "答案" }]);
     expect(JSON.parse(flashcards[1].prompt_contracts)[cloze.tauContract].type).toBe(
@@ -526,6 +560,7 @@ it("移动普通登记保全旧批注与跨页PDF对话，丢确认重试和后�
       expect(record.create_time).toBe(9007199254740993n);
       expect(notes[0].note[0].children).toEqual([{ text: "旧移动笔记", bold: true }]);
       expect(JSON.parse(record.area_data).captureUrl).toBe(notes[0].note[1].url);
+      expect(notes[0].note[2].children[1]).toMatchObject({ type: "inline-image", url: external });
       const reference = notes[0].note[1].url;
       const original = current
         .prepare("SELECT id FROM recovery_records WHERE table_name='pdf_annotations'")

@@ -119,6 +119,7 @@ export interface PlannedReplicaAccess {
   };
   request(input: Readonly<Record<string, unknown>>): Promise<unknown>;
   createDriver(image: Uint8Array): ReplicaDriver;
+  rewindIsolated?(driver: ReplicaDriver): boolean;
   openSnapshot?(): Promise<{ token: string; driver: ReplicaDriver }>;
   check(): void;
   /** stamp/query 与原生队列空检查必须在同一只读事务中完成。 */
@@ -130,6 +131,7 @@ export interface PlannedReplicaAccess {
   readonly allocators?: readonly string[];
 }
 interface NativePlanningCache {
+  readonly isolated: boolean;
   readonly driver: ReplicaDriver;
   readonly store: ReplicaStore;
   token: string;
@@ -223,7 +225,7 @@ export class PlannedReplicaEndpoint {
   refreshProjections(): Promise<void> {
     return this.mutate(async store => {
       await store.preparePageFacts();
-      store.refreshProjections();
+      if (!this.#cache?.isolated) store.refreshProjections();
     });
   }
   admitMaintenancePublication(input: unknown): Promise<ReplicaAdmittedPublication> {
@@ -237,7 +239,7 @@ export class PlannedReplicaEndpoint {
   }
   private advanceCaptured = (input: CapturedSourceCommit): boolean => {
     const cache = this.#cache;
-    if (!cache) return false;
+    if (!cache || cache.isolated) return false;
     if (cache.token !== input.expected || (cache.driver.pages && !cache.driver.pages.valid())) {
       this.discardCache();
       return false;
@@ -380,6 +382,7 @@ export class PlannedReplicaEndpoint {
               throw new Error("REPLICA_SNAPSHOT_INVALID: 原观察水位无效");
             const openedAt = Date.now();
             this.#snapshots++;
+            const isolated = this.access.rewindIsolated?.(driver) ?? false;
             originalSequences = allocatorSequences(driver, this.access.allocators);
             const tables = (
               driver.db
@@ -412,9 +415,9 @@ export class PlannedReplicaEndpoint {
               this.codecs,
               { ...this.storeOptions, diagnostics: this.#trace, diagnosticRole: "candidate" }
             );
-            this.#cache = { driver, store, token };
-            store.restorePageFacts(token);
-            if (this.#receiptAttempt !== token) {
+            this.#cache = { driver, store, token, isolated };
+            if (!isolated) store.restorePageFacts(token);
+            if (!isolated && this.#receiptAttempt !== token) {
               await store.restorePageReceipt(token);
               this.#receiptAttempt = token;
             }
@@ -440,7 +443,8 @@ export class PlannedReplicaEndpoint {
           }
           const { store, token } = this.#cache;
           // 原生 CAS 失败时，只有写入前的分页副本能接续已核验的本机捕获。
-          if (preserveInput && attempt < 2) prior = store.forkReconciliation(token);
+          if (!this.#cache.isolated && preserveInput && attempt < 2)
+            prior = store.forkReconciliation(token);
           const notices: ReplicaCommitted[] = [];
           stopNotices = store.onCommitted(change => notices.push(change));
           effects = this.access.effects?.(driver.db);
@@ -455,7 +459,7 @@ export class PlannedReplicaEndpoint {
           const length = delta?.length ?? staged.changes!.byteLength;
           const sequences = allocatorSequences(driver, this.access.allocators);
           if (!length && canonicalJson(sequences) === canonicalJson(originalSequences)) {
-            store.confirmPageFacts(token, "receive");
+            if (!this.#cache.isolated) store.confirmPageFacts(token, "receive");
             effects?.publish();
             return result;
           }
@@ -473,7 +477,7 @@ export class PlannedReplicaEndpoint {
               sequences,
             });
           let receipt: ReturnType<ReplicaStore["prepareCommitReceipt"]>;
-          if (verification && length <= 512 * 1024) {
+          if (!this.#cache.isolated && verification && length <= 512 * 1024) {
             try {
               receipt = store.prepareCommitReceipt(token);
             } catch (error) {
@@ -568,7 +572,7 @@ export class PlannedReplicaEndpoint {
                 this.codecs,
                 { ...this.storeOptions, diagnostics: this.#trace, diagnosticRole: "candidate" }
               );
-              this.#cache = { driver: prior.driver, store: original, token };
+              this.#cache = { driver: prior.driver, store: original, token, isolated: false };
               prior.restore(original);
               prior = undefined;
             }
@@ -596,7 +600,7 @@ export class PlannedReplicaEndpoint {
               bytes: saved?.bytes,
               durationMs: saved?.durationMs,
             });
-          store.confirmPageFacts(committedToken, "receive", saved);
+          if (!this.#cache.isolated) store.confirmPageFacts(committedToken, "receive", saved);
           this.#deltaBytes += length;
           if (delta)
             await this.access.committed?.({
@@ -929,6 +933,8 @@ export class PlannedReplicaEndpoint {
     return this.mutate(
       async store => {
         if (!this.#cache) throw new Error("REPLICA_PLAN_STALE");
+        // 收件已经耐久保存。隔离解除前不物化远端变化，以免覆盖本机尚未编码的修改。
+        if (this.#cache.isolated) return;
         const { driver, token } = this.#cache;
         const receipt = async (save?: string) => {
           try {
@@ -1087,7 +1093,7 @@ export class PlannedReplicaEndpoint {
   /** 附件和水位读取也可能排空捕获。即使没有发件，仍须在原生 CAS 下完成剩余投影。 */
   async settleLocal() {
     const checked = await this.mutate(async store => {
-      if (store.projectionsPending) {
+      if (!this.#cache?.isolated && store.projectionsPending) {
         await store.preparePageFacts();
         store.reconcile();
       }

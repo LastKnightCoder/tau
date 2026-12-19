@@ -8,6 +8,7 @@ import {
   type CapturedSourceOptions,
   type CapturedSourceReceipt,
 } from "@tau/database-replication/captured-source";
+import { inlineCaptureRecovery } from "@tau/database-replication/main/inline-capture";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { invoke } from "@tauri-apps/api/core";
 import { trackLibraryRequest } from "./ipc-requests";
@@ -95,10 +96,16 @@ export async function createMobileCapturePlanner(
               changes,
               receipts,
               witness,
+              recovery,
+              isolation,
             }: Parameters<NonNullable<CapturedSourceAccess["stream"]>["commit"]>[0]) =>
               transferMobileReplicaChanges(
                 frozen,
-                { expected, changes, target: { kind: "capture", receipts, witness } },
+                {
+                  expected,
+                  changes,
+                  target: { kind: "capture", receipts, witness, recovery, isolation },
+                },
                 transport
               ),
           },
@@ -155,6 +162,7 @@ export async function createMobileCapturePlanner(
   const planner = new CapturedSourcePlanner(access, {
     ...options,
     storeOptions,
+    recovery: inlineCaptureRecovery,
     configuration: frozen.configuration,
     createDriver: image => runtime.open(image),
   });

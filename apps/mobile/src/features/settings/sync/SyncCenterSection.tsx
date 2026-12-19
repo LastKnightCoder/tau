@@ -72,6 +72,7 @@ import { PairLibrarySection } from "./PairLibrarySection";
 import { mobileDeviceName } from "../../../services/device-name";
 import { SyncSegments } from "./SyncSegments";
 import { DeviceNameRow } from "./DeviceNameRow";
+import { CaptureRepair } from "./CaptureRepair";
 import { AutomaticSyncSection } from "./AutomaticSyncSection";
 import { useAutomaticSync } from "./useAutomaticSync";
 import { LargeFileConfirmSheet, type MobileLargeFileDecision } from "./LargeFileConfirmSheet";
@@ -759,6 +760,19 @@ export function SyncCenterSection(props: SyncCenterProps) {
       </>
     ) : null;
 
+  const repairs = props.activeDatabase && automatic.status?.registration && (
+    <CaptureRepair
+      key={automatic.scopeKey}
+      database={props.activeDatabase}
+      syncing={
+        automatic.syncingNow ||
+        automatic.busy ||
+        syncing ||
+        automatic.status.runtime.phase === "syncing"
+      }
+      retry={automatic.syncNow}
+    />
+  );
   const automaticSection =
     automatic.status?.registration?.enabled &&
     automatic.status.runtime.error?.includes("REPLICA_DEVICE_RETIRED") ? (
@@ -873,6 +887,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
       <div className="page-enter space-y-1 pt-1">
         {registration && (
           <div className="mb-3">
+            {repairs}
             {automaticSection}
             <Button disabled={automatic.busy} onClick={() => setExitIntent(registration.intentId)}>
               {syncTranslator.t("mode.overwrite")}
@@ -1048,6 +1063,7 @@ export function SyncCenterSection(props: SyncCenterProps) {
 
       {effectiveMode === "incremental" ? (
         <>
+          {repairs}
           {automaticSection}
           {originalProvider && originalProvider !== provider.id && (
             <p role="alert" className="text-danger px-4 py-2 text-[12.5px]">

@@ -4,6 +4,7 @@ import type { Descendant } from "slate";
 import { NodeTree } from "@tau/collaboration";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import type { EditorDocument, EditorKit, EditorExtension } from "@tau/editor";
+import { inlineResourceImplementations } from "@tau/db-schema/inline-resources";
 import { createNodeTreeDocument, type NodeTreeDocumentOptions } from "./nodeTreeDocument";
 
 interface TransientContentRegistry {
@@ -89,6 +90,7 @@ export function useTransientContentDocument(
           }
         } else
           await tree.installContracts(catalog.additionalContracts(tree.contracts.toJSON()), null);
+        const implementations = await inlineResourceImplementations(tree.contracts.toJSON());
         if (cancelled) return;
         setPrepared({
           source,
@@ -96,7 +98,14 @@ export function useTransientContentDocument(
           kit,
           readonly,
           document: createNodeTreeDocument(tree, {
-            versions: catalog,
+            versions: {
+              current: type => catalog.current(type),
+              resolve: node => {
+                const id =
+                  typeof node.tauContract === "string" && implementations.get(node.tauContract);
+                return catalog.resolve(id ? { ...node, tauContract: id } : node);
+              },
+            },
             readonly,
             normalizeOnConnect: false,
             onChange: (value, editor) => {

@@ -1,6 +1,12 @@
 import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import type { Descendant } from "slate";
+import {
+  BUILTIN_CONTENT_RESOURCES,
+  collectContentResources,
+} from "@tau/db-schema/content-resources";
+import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+import { bindInlineResources } from "@tau/db-schema/inline-resources";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import {
   prepareInlineDocumentMaterial,
@@ -11,6 +17,18 @@ import { contentExecutor } from "../../services/content-execution";
 import { replicaDatabaseProfile } from "../database-replication/managed";
 import databaseModule from "../database";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
+
+/** 尚未启用增量同步时，只核对已托管的原件，不提前导入旧资料。 */
+export async function checkInlineManifests(
+  db: Database.Database,
+  nodes: readonly unknown[],
+  check: () => void
+) {
+  for (const { url } of collectContentResources(nodes, BUILTIN_CONTENT_RESOURCES)) {
+    if (url.startsWith(RESOURCE_REFERENCE_PREFIX))
+      await prepareReplicaFileForDatabase(db, url, check);
+  }
+}
 
 export function inlineDocumentPreparation(
   db: Database.Database,
@@ -44,15 +62,12 @@ export async function prepareReplicaDescription<
   force = false,
   checkScope: () => void = () => undefined
 ): Promise<T & { descContracts?: ContentContractDictionary }> {
-  if (
-    input.desc === undefined ||
-    (!force &&
-      !replicaDatabaseProfile(db)?.tables.some(
-        item =>
-          item.name === table && item.fields.some(field => field.codec === "inline-document@1")
-      ))
-  )
-    return input;
+  if (input.desc === undefined) return input;
+  const replicated =
+    force ||
+    replicaDatabaseProfile(db)?.tables.some(
+      item => item.name === table && item.fields.some(field => field.codec === "inline-document@1")
+    );
   if (db.inTransaction) throw new Error("内联描述准备不能持有业务写锁");
   const name = [...databaseModule.databases].find(([, connection]) => connection === db)?.[0];
   if (!name) throw new Error("内联描述所属资料库未连接");
@@ -81,11 +96,17 @@ export async function prepareReplicaDescription<
       throw new Error("内联描述准备期间资料库或原行已变化，请重试");
   };
   check();
+  const contracts = input.descContracts ?? (before ? JSON.parse(before.desc_contracts) : undefined);
+  if (!replicated) {
+    const bound = await bindInlineResources(input.desc, contracts);
+    if (bound.hasResources) await checkInlineManifests(db, bound.content, check);
+    check();
+    return bound.hasResources
+      ? { ...input, desc: bound.content, descContracts: bound.contracts }
+      : input;
+  }
   const prepared = await prepareInlineDocumentMaterial(
-    {
-      content: input.desc,
-      contracts: input.descContracts ?? (before ? JSON.parse(before.desc_contracts) : undefined),
-    },
+    { content: input.desc, contracts },
     inlineDocumentPreparation(db, check)
   );
   check();

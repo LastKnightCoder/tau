@@ -40,6 +40,7 @@ struct ProcessedUploadFile {
 
 #[derive(Debug, Clone)]
 enum ResourceProvider {
+    Capture(crate::database::capture_isolation::Supply),
     Local(crate::library_resources::ResourceScope),
     Plugin(crate::plugin_provider::PluginProvider),
     Collaboration(crate::collaboration_assets::AssetContext),
@@ -237,6 +238,7 @@ pub fn resource_upload_begin(
     file_name: String,
     mime_type: String,
     original_generation: Option<String>,
+    capture_repair: Option<crate::database::capture_isolation::Supply>,
     database: Option<String>,
     collaboration: Option<crate::collaboration_assets::AssetContext>,
 ) -> Result<String, String> {
@@ -247,8 +249,10 @@ pub fn resource_upload_begin(
     }
     let token =
         crate::plugin_transport::host_token(&crate::setting::get_active_database_name(&setting))?;
-    let original = original_generation.is_some();
-    let provider = if let Some(generation) = original_generation {
+    let original = original_generation.is_some() || capture_repair.is_some();
+    let provider = if let Some(supply) = capture_repair {
+        ResourceProvider::Capture(supply)
+    } else if let Some(generation) = original_generation {
         let name = crate::setting::get_active_database_name(&setting);
         let scope = crate::library_resources::capture_resource_scope(&app, &name)?;
         if scope.expected_generation != generation {
@@ -400,6 +404,7 @@ async fn store_file(
 ) -> Result<String, String> {
     let object_name = build_object_name(file_name);
     match provider {
+        ResourceProvider::Capture(supply) => supply.import(app, path).await,
         ResourceProvider::Local(scope) => {
             crate::library_resources::import_owned_file(app, scope, path).await
         }

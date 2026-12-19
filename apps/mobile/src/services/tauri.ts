@@ -3,7 +3,7 @@ import { beginStartupUpgrade, startupUpgrade } from "./replica-upgrade-progress"
 import { mediaSourceLocation } from "@tau/collaboration/replication";
 import type { TodoReminderAnchor } from "@tau/shared/reminders";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
-import { prepareFlashcardImages } from "@tau/db-schema/flashcard-content";
+import { prepareQuestionResources } from "@tau/db-schema/flashcard-content";
 import type {
   ContentCacheReceipt,
   HistoryPreparationHead,
@@ -2046,7 +2046,22 @@ export function importMediaOriginal(content: File, context: ContentWriteContext)
   );
 }
 
-async function transferResource(params: UploadInput, original?: ContentWriteContext) {
+export function supplyCaptureOriginal(
+  content: File,
+  supply: import("./replica-capture-repair").CaptureSupply
+) {
+  return transferResource(
+    { fileName: content.name, mimeType: content.type, content, database: supply.database },
+    undefined,
+    supply
+  );
+}
+
+async function transferResource(
+  params: UploadInput,
+  original?: ContentWriteContext,
+  captureRepair?: import("./replica-capture-repair").CaptureSupply
+) {
   if (original) assertContentWriteContext(original);
   params.signal?.throwIfAborted();
   const id = await trackedInvoke<string>("resource_upload_begin", {
@@ -2054,6 +2069,7 @@ async function transferResource(params: UploadInput, original?: ContentWriteCont
     mimeType: params.mimeType,
     database: params.database,
     originalGeneration: original?.generation,
+    ...(captureRepair ? { captureRepair } : {}),
     ...(params.collaboration ? { collaboration: params.collaboration } : {}),
   });
   try {
@@ -2922,7 +2938,7 @@ async function prepareFlashcardWrite<
 >(input: T) {
   const context = await captureContentWriteContext();
   const { getMobileFlashcardKit } = await import("./editorKit");
-  input = await prepareFlashcardImages(input);
+  input = await prepareQuestionResources(input);
   const prepared = { ...input };
   for (const field of ["prompt", "detail"] as const) {
     const content = input[field];

@@ -390,7 +390,9 @@ fn open_pinned(
         SnapshotPurpose::Capture => {
             super::capture::verify_configuration(tx, &input.scope.configuration)?
         }
-        SnapshotPurpose::Receive => super::replica_exchange::validate_state(tx, &input.scope)?,
+        SnapshotPurpose::Receive => {
+            super::replica_exchange::validate_transport(tx, &input.scope, true)?
+        }
         SnapshotPurpose::Upgrade => super::replica_upgrade::ready(tx, &input.scope)?,
         SnapshotPurpose::Retention => {
             super::replica_exchange::validate_state(tx, &input.scope)?;

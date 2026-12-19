@@ -113,6 +113,8 @@ pub use plugin_tasks::*;
 mod pomodoro;
 pub use plugin_kv::*;
 pub(crate) mod capture_exchange;
+pub(crate) mod capture_isolation;
+mod inline_capture;
 mod project;
 mod query;
 mod random_walk;
