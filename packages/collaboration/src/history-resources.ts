@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
+import { isLocalResourceHost } from "@tau/db-schema/content-resources";
 import {
   canonicalJson,
   RESOURCE_REFERENCE_PREFIX,
@@ -53,14 +54,31 @@ const isExternal = (reference: string, banner: unknown) =>
       ) &&
       isSafeResource(reference, "bannerBg")));
 
-export function inspectNodeDocumentResources<T>(doc: Y.Doc, digest: (bytes: Uint8Array) => T) {
+/** 本机 HTTP 预览仍依赖原件。只在回收时加严检查，避免改变已发布的历史清单。 */
+export function hasLocalResourcePreview(value: string): boolean {
+  if (/^https?:/i.test(value)) return isLocalResourceHost(new URL(value).hostname);
+  for (const match of value.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/gi)) {
+    if (isLocalResourceHost(new URL(match[1]).hostname)) return true;
+  }
+  return false;
+}
+
+export function inspectNodeDocumentResources<T>(
+  doc: Y.Doc,
+  digest: (bytes: Uint8Array) => T,
+  purpose: "history" | "retention" = "history"
+) {
   const resources = new Set<string>(),
     unresolved = new Set<string>(),
     banner = doc.getMap("meta").get("bannerBg");
   for (const reference of collectNodeDocumentResources(doc)) {
     if (reference.startsWith(RESOURCE_REFERENCE_PREFIX))
       resources.add(resourceReferenceId(reference));
-    else if (!isExternal(reference, banner)) unresolved.add(reference);
+    else if (
+      !isExternal(reference, banner) ||
+      (purpose === "retention" && hasLocalResourcePreview(reference))
+    )
+      unresolved.add(reference);
   }
   return {
     resources: [...resources].sort(),

@@ -204,6 +204,66 @@ it("已归档缓存不重复持有主库历史，未归档编辑和旧恢复包�
   console.info("[private-history-roots]", output);
 });
 
+it("乱序备份仍持有中间版本的附件，错配基线或缺失前驱时不能回收", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info } = await fixture();
+  local.db.exec(historyBackupSql.replaceAll("history_cache.", "main."));
+  const save = local.db.prepare(
+    "INSERT INTO library_history_backup(cache_id,sequence,version_key,previous_key,checkpoint,metadata,state) VALUES(?,?,?,?,?,?,?)"
+  );
+  const id = "b".repeat(64),
+    cache = JSON.stringify(["source", info.id]);
+  const before = Y.encodeStateAsUpdate(doc);
+  const base = "base:" + createHash("sha256").update(before).digest("hex");
+  save.run(cache, 0, base, null, 1, '{"kind":"baseline"}', before);
+  const first = Y.encodeStateVector(doc);
+  doc.getMap("meta").set("bannerBg", "tau-resource:" + id);
+  save.run(cache, 2, "op:z", base, 0, '{"kind":"edit"}', Y.encodeStateAsUpdate(doc, first));
+  const second = Y.encodeStateVector(doc);
+  doc.getMap("meta").set("bannerBg", "https://cdn.example.org/cover.png");
+  save.run(cache, 1, "op:a", "op:z", 0, '{"kind":"edit"}', Y.encodeStateAsUpdate(doc, second));
+  const saved = local.db.serialize(),
+    proof = readContentCacheRoots(local, []);
+  expect(proof.complete).toBe(true);
+  expect(proof.roots.map(ref => JSON.parse(ref.key)[0][1].values[0].value)).toContain(id);
+  expect(local.db.serialize()).toEqual(saved);
+  local.db
+    .prepare("UPDATE library_history_backup SET state=? WHERE version_key=?")
+    .run(Y.encodeStateAsUpdate(doc), base);
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+  local.db.prepare("DELETE FROM library_history_backup WHERE version_key=?").run(base);
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+  local.db.exec("UPDATE library_history_backup SET previous_key='op:a' WHERE version_key='op:z'");
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+});
+
+it("同一正文也要核对旧移动基线、来源与原件摘要，本机 HTTP 预览不能解除保护", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info, identity } = await fixture();
+  local.db.exec(historyBackupSql.replaceAll("history_cache.", "main."));
+  const cache = JSON.stringify(["source", info.id]),
+    metadata = '{"kind":"baseline"}';
+  const check = (key: string, meta = metadata) => {
+    local.db.prepare("DELETE FROM library_history_backup WHERE cache_id=?").run(cache);
+    local.db
+      .prepare(
+        "INSERT INTO library_history_backup(cache_id,sequence,version_key,checkpoint,metadata,state) VALUES(?,0,?,1,?,?)"
+      )
+      .run(cache, key, meta, Y.encodeStateAsUpdate(doc));
+    return readContentCacheRoots(local, []).complete;
+  };
+  const key = "mobile-base:" + identity.baselineId;
+  const observed = (owner: string) =>
+    "observed-mobile-base:" + JSON.stringify([owner, identity.baselineId, metadata]);
+  expect(check(key)).toBe(true);
+  expect(check(observed(cache))).toBe(true);
+  expect(check(observed(JSON.stringify(["other", info.id])))).toBe(false);
+  expect(check("mobile-base:wrong")).toBe(false);
+  expect(check(key, JSON.stringify({ kind: "baseline", stateHash: "f".repeat(64) }))).toBe(false);
+  doc.getMap("meta").set("bannerBg", "http://localhost:24678/libraries/other/resources/cover.png");
+  expect(check(key)).toBe(false);
+});
+
 it("资源根同时保留冷缓存、未落盘正文与历史旧封面，损坏或未确认草稿不触发恢复写入", async () => {
   const local = store(directory(), "content.db"),
     { doc, info, identity } = await fixture();

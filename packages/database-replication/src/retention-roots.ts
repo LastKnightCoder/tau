@@ -20,6 +20,11 @@ export interface ReplicaLocalRoots {
 }
 export interface ReplicaRootContributor {
   read(database: Database.Database): ReplicaLocalRoots;
+  recoveryResources?(
+    database: Database.Database,
+    table: string,
+    source: string
+  ): Iterable<RowReference> | undefined;
   contains?(database: Database.Database, root: RowReference): boolean;
   facts?(
     database: Database.Database,
@@ -146,9 +151,22 @@ export function readReplicaRetentionRoots(input: {
           .filter(([, policy]) => policy.chunkedBlob?.format?.type === "sqlite-row@1")
           .map(([table]) => table),
       ]);
-      for (const table of opaque)
+      for (const table of opaque) {
+        if (target === "resource_blobs" && input.local?.recoveryResources) {
+          try {
+            const recovered = input.local.recoveryResources(db, table, state.source_id);
+            if (recovered) {
+              for (const ref of recovered) retain(ref);
+              continue;
+            }
+          } catch {
+            blockers.add("opaque-material");
+            continue;
+          }
+        }
         if (db.prepare(`SELECT 1 FROM ${quoteIdentifier(table)} LIMIT 1`).get())
           blockers.add("opaque-material");
+      }
       for (const table of store.profile.tables) {
         if (input.ignoreReferencesFrom?.includes(table.name)) continue;
         const fields = table.fields.filter(field => replicaFieldReferencesTarget(field, target));

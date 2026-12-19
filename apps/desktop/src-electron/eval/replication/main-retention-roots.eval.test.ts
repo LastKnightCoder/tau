@@ -3,6 +3,7 @@ import { chromium } from "@playwright/test";
 import { createInitialNodeDocument, documentHistorySchema } from "@tau/collaboration";
 import { standardReplicaCodecs } from "@tau/collaboration/replication";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
 import { mainReplicaRootContributor } from "@tau/database-replication/main/retention-roots";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { bytesHash } from "@tau/database-replication/transport";
@@ -41,6 +42,12 @@ const definitions = (() => {
       "content_history_versions",
       "local_recovery_records",
       "local_recovery_record_parts",
+      "plugin_records",
+      "recovery_records",
+      "recovery_record_parts",
+      "resource_sync_blacklist",
+      "calendar_event",
+      "todo_recurrence",
     ]
       .map(name => {
         const sql = db
@@ -68,10 +75,11 @@ function material(byte: number) {
   value.rootHash = bytesHash(rootPayload(value));
   return value;
 }
-async function fixture(platform: "node" | "wasm") {
+async function fixture(platform: "node" | "wasm", prepareLegacy?: (db: Database.Database) => void) {
   const runtime = platform === "wasm" ? await WasmReplicaRuntime.create() : undefined;
   const driver = runtime ? runtime.open() : new ReplicaDriver();
   driver.db.exec(definitions);
+  prepareLegacy?.(driver.db);
   const blobs = {
     cached: material(1),
     body: material(2),
@@ -161,6 +169,57 @@ async function fixture(platform: "node" | "wasm") {
 }
 const ids = (roots: ReturnType<ReplicaStore["retentionRoots"]>) =>
   roots.roots.map(ref => JSON.parse(ref.key)[0][1].values[0].value).sort();
+
+it("只有已退役的空历史可以独立跳过，仍依赖其原件的增量不能放行", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(definitions);
+    db.exec(`ALTER TABLE content_history_versions RENAME TO current_history;
+      CREATE TABLE content_history_versions(document_id TEXT,sequence INTEGER,version_key TEXT,
+        previous_key TEXT,target_key TEXT,checkpoint INTEGER,metadata TEXT,payload BLOB,
+        payload_codec TEXT,retired INTEGER,PRIMARY KEY(document_id,sequence));
+      INSERT INTO content_history_versions VALUES('doc',18,'retired','base',NULL,0,'{"kind":"edit"}',NULL,'raw',1)`);
+    const archive = new RecoveryRowStore(db, "source", new Set(["content_history_versions"]));
+    const save = (sequence: bigint) =>
+      archive.capture(
+        { table: "content_history_versions", key: ["doc", sequence] },
+        "legacy-history-payload",
+        JSON.stringify(["doc", String(sequence)])
+      );
+    const read = () =>
+      mainReplicaRootContributor([], {}).recoveryResources?.(db, "recovery_records", "source");
+    save(18n);
+    expect(read()).toEqual([]);
+    db.exec(
+      `INSERT INTO content_history_versions VALUES('doc',19,'edit','retired',NULL,0,'{"kind":"edit"}',x'0000','raw',0)`
+    );
+    save(19n);
+    expect(read).toThrow("缺少前一版本");
+  } finally {
+    db.close();
+  }
+});
+
+it("旧文章保全的本机预览封面不能当作公网外链放行", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(definitions);
+    db.exec("CREATE TABLE articles(id INTEGER PRIMARY KEY,banner_bg TEXT)");
+    const archive = new RecoveryRowStore(db, "source", new Set(["articles"]));
+    const save = (id: bigint, url: string) => {
+      db.prepare("INSERT INTO articles VALUES(?,?)").run(id, url);
+      archive.capture({ table: "articles", key: [id] }, "legacy-media-source", "article:" + id);
+    };
+    const read = () =>
+      mainReplicaRootContributor([], {}).recoveryResources?.(db, "recovery_records", "source");
+    save(1n, "https://cdn.example.org/cover.png");
+    expect(read()).toEqual([]);
+    save(2n, "http://localhost:24678/libraries/other/resources/cover.png");
+    expect(read).toThrow("REPLICA_ROOTS_INVALID");
+  } finally {
+    db.close();
+  }
+});
 
 for (const platform of ["node", "wasm"] as const) {
   it.runIf(process.env.TAU_REPLAY_PRESSURE === "1")(
@@ -258,6 +317,125 @@ for (const platform of ["node", "wasm"] as const) {
       console.info("[main-retention-roots]", directory);
       f.setResources(false);
       expect(f.read().complete).toBe(false);
+    } finally {
+      f.store.close();
+    }
+  });
+  // 旧库迁移曾让一条无关的恢复记录否决整个资料库的附件回收。
+  it(`${platform}恢复行只保留实际引用，原件损坏后撤销完整性证明`, async () => {
+    const f = await fixture(platform);
+    try {
+      f.setHot(true);
+      const db = f.driver.db;
+      db.exec("DELETE FROM resource_local_files");
+      const archive = new RecoveryRowStore(
+        db,
+        "private-materials",
+        new Set(["plugin_records"]),
+        "local"
+      );
+      const save = (key: string, data: string) => {
+        db.prepare(
+          "INSERT INTO plugin_records(id,plugin_id,collection,data,create_time,update_time) VALUES(?,'example','files',?,1,1)"
+        ).run(key, data);
+        const row = archive.capture(
+          { table: "plugin_records", key: [key] },
+          "plugin-storage-version",
+          "example:record:files"
+        );
+        db.prepare("DELETE FROM plugin_records WHERE id=?").run(key);
+        return row.id;
+      };
+      const free = f.blobs.cached.rootHash;
+      save(
+        "external",
+        JSON.stringify({ file: "https://cdn.example.org/audio.mp3", label: "/meeting" })
+      );
+      const clean = f.read();
+      expect(clean.complete).toBe(true);
+      expect(ids(clean)).not.toContain(free);
+      const address = "tau-resource:" + free;
+      const forget = (id: string) => {
+        db.prepare("DELETE FROM local_recovery_record_parts WHERE record_id=?").run(id);
+        db.prepare("DELETE FROM local_recovery_records WHERE id=?").run(id);
+      };
+      for (const data of [
+        { [address]: { label: "item" } },
+        {
+          nested: JSON.stringify({ url: address }).replace("tau-resource:", "tau-resource\\u003a"),
+        },
+      ]) {
+        const key = save("legacy", JSON.stringify(data));
+        expect(ids(f.read())).toContain(free);
+        forget(key);
+      }
+      for (const path of [
+        "/Volumes/Cloud/library/resources/name.mp3",
+        "/sdcard/app/resources/file.mp3",
+        "http://localhost:24678/libraries/other/resources/local.mp3",
+        "ltoh:///~/.editor/resources/local.mp3",
+        "~\\.editor\\resources\\local.mp3",
+      ]) {
+        const key = save("unresolved", JSON.stringify({ file: path }));
+        expect(f.read().complete).toBe(false);
+        forget(key);
+      }
+      const held = save("nested", JSON.stringify({ tracks: [{ preview: address }] }));
+      const before = db.serialize();
+      const result = f.read();
+      expect(result.complete).toBe(true);
+      expect(ids(result)).toEqual([...ids(clean), free].sort());
+      expect(Buffer.compare(db.serialize(), before)).toBe(0);
+      db.prepare(
+        "UPDATE local_recovery_record_parts SET data=zeroblob(length(data)) WHERE record_id=?"
+      ).run(held);
+      expect(f.read()).toMatchObject({
+        complete: false,
+        blockers: expect.arrayContaining(["opaque-material"]),
+      });
+    } finally {
+      f.store.close();
+    }
+  });
+
+  it(`${platform}旧排除规则不借用今天同名文件的身份，日程标题和周期记录不挡回收`, async () => {
+    const f = await fixture(platform, db => {
+      const archive = new RecoveryRowStore(
+        db,
+        "private-materials",
+        new Set(["resource_sync_blacklist", "todo_recurrence", "calendar_event"])
+      );
+      db.exec(`INSERT INTO resource_sync_blacklist(id,file_name,create_time,update_time)VALUES(1,'track.mp3',1,1);
+        INSERT INTO calendar_event(id,create_time,update_time,calendar_id,title,start_date)VALUES(1,1,1,1,'[TODO] Meeting',1);
+        INSERT INTO todo_recurrence(id,todo_item_id,type,start_date,create_time,update_time)VALUES(1,1,'daily',1,1,1)`);
+      archive.capture(
+        { table: "calendar_event", key: [1n] },
+        "pomodoro-calendar-provenance",
+        "calendar"
+      );
+      archive.capture(
+        { table: "todo_recurrence", key: [1n] },
+        "recurrence-initial-normalization",
+        "todo:1"
+      );
+      archive.capture(
+        { table: "resource_sync_blacklist", key: [1n] },
+        "legacy-media-source",
+        "resource_sync_blacklist:1"
+      );
+    });
+    try {
+      f.setHot(true);
+      const db = f.driver.db;
+      db.exec("DELETE FROM resource_local_files");
+      db.prepare("UPDATE resource_sync_blacklist SET resource_id=? WHERE id=1").run(
+        f.blobs.cached.rootHash
+      );
+      const rebound = f.read();
+      expect(rebound.complete).toBe(true);
+      expect(ids(rebound)).not.toContain(f.blobs.cached.rootHash);
+      db.exec("DELETE FROM resource_sync_blacklist");
+      expect(f.read().complete).toBe(true);
     } finally {
       f.store.close();
     }

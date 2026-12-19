@@ -11,6 +11,7 @@ import {
 import type Database from "better-sqlite3";
 import type { DocumentHistoryReader, CollaborationSession } from "@tau/collaboration";
 import { bytesHash } from "../objects";
+import { visitRecoveryHistory, type RecoveryVersion } from "./recovery-history";
 
 export interface ContentCacheHistoryVersion {
   readonly cache: string;
@@ -305,7 +306,7 @@ export function readActiveDocumentResources(doc: Y.Doc, hashState = false) {
   if (doc._transaction || doc._transactionCleanups.length) return;
   let proof = activeResources.get(doc);
   if (!proof) {
-    const { resources, unresolved } = inspectNodeDocumentResources(doc, bytesHash);
+    const { resources, unresolved } = inspectNodeDocumentResources(doc, bytesHash, "retention");
     proof = { resources: Object.freeze(resources), complete: !unresolved.length };
     activeResources.set(doc, proof);
     doc.once("beforeTransaction", () => activeResources.delete(doc));
@@ -340,7 +341,7 @@ export function readContentCacheRoots(
   const collect = (doc: Y.Doc) => {
     if (doc.isDestroyed || doc.store.pendingStructs || doc.store.pendingDs)
       throw new Error("REPLICA_ROOTS_INVALID");
-    const resources = inspectNodeDocumentResources(doc, bytesHash);
+    const resources = inspectNodeDocumentResources(doc, bytesHash, "retention");
     if (resources.unresolved.length) complete = false;
     retain(resources.resources);
   };
@@ -402,16 +403,56 @@ export function readContentCacheRoots(
           ("history" in store ? desktopCacheHistoryVersions(db) : undefined);
         if (versions) histories = contentCacheHistoryRoots(db, main, versions, complete);
       }
-      // 未核验恢复包正文中的资源引用时，不能把版本身份证明当作附件删除许可。
       if (
         db
           .prepare(
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='library_history_backup'"
           )
-          .get() &&
-        db.prepare("SELECT 1 FROM library_history_backup WHERE retired<>1 LIMIT 1").get()
-      )
-        complete = false;
+          .get()
+      ) {
+        try {
+          if (
+            db
+              .prepare(
+                "SELECT 1 FROM library_history_backup WHERE retired IS NOT 0 AND retired IS NOT 1 LIMIT 1"
+              )
+              .get()
+          )
+            complete = false;
+          const versions = db.prepare(
+            `SELECT version_key AS key,previous_key AS previous,target_key AS target,metadata,
+              checkpoint,payload_codec AS codec FROM library_history_backup WHERE cache_id=? AND retired=0`
+          );
+          const payload = db
+            .prepare(
+              "SELECT state FROM library_history_backup WHERE cache_id=? AND version_key=? AND retired=0"
+            )
+            .pluck();
+          for (const cache of db
+            .prepare("SELECT DISTINCT cache_id FROM library_history_backup WHERE retired=0")
+            .pluck()
+            .iterate() as Iterable<string>) {
+            const scope: unknown = JSON.parse(cache);
+            if (
+              !Array.isArray(scope) ||
+              scope.length !== 2 ||
+              !scope.every(v => typeof v === "string" && v) ||
+              canonicalJson(scope) !== cache
+            )
+              throw new Error("REPLICA_ROOTS_INVALID");
+            const [source, document] = scope;
+            const rows = versions.all(cache) as Omit<RecoveryVersion, "load" | "document">[];
+            visitRecoveryHistory(
+              rows.map(row => ({ ...row, document, load: () => payload.get(cache, row.key) })),
+              collect,
+              source
+            );
+          }
+        } catch {
+          // 版本身份和附件原件分别核验，无法回放时不授予附件回收资格。
+          complete = false;
+        }
+      }
     })();
     return { complete, roots: [...roots.values()], histories, integrity };
   } finally {

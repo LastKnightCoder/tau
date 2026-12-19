@@ -1,0 +1,366 @@
+import type Database from "better-sqlite3";
+import * as Y from "yjs";
+import {
+  hasLocalResourcePreview,
+  inspectNodeDocumentResources,
+  isSafeResource,
+  readDocumentState,
+} from "@tau/collaboration";
+import { isResourceAppearanceLiteral, mediaSourceLocation } from "@tau/collaboration/replication";
+import {
+  BUILTIN_CONTENT_RESOURCES,
+  collectContentResources,
+  contentResourceSlots,
+  contentResourceValues,
+} from "@tau/db-schema/content-resources";
+import {
+  readPluginStorageDeclaration,
+  validatePluginStorageValue,
+} from "@tau/db-schema/plugin-storage";
+import {
+  isUnavailableResource,
+  readObject,
+  readResourceMaterial,
+  resourceReferenceId,
+  resourceValueReference,
+  type RowReference,
+} from "@tau/db-schema/replication";
+import { isLegacyResourceUrl, normalizeLocalResourcePath } from "@tau/shared/resource-path";
+import { readLegacyInlineDocument } from "./inline-documents";
+import { bytesHash } from "../objects";
+import { RecoveryRowStore } from "../recovery-rows";
+import { visitRecoveryHistory, type RecoveryVersion } from "./recovery-history";
+
+type Original = ReturnType<RecoveryRowStore["read"]>;
+type Cells = Record<string, string | null | Uint8Array>;
+const invalid = (): never => {
+  throw new Error("REPLICA_ROOTS_INVALID: 恢复材料无法确认附件依赖");
+};
+
+function cellsOf({ header, values }: Original): Cells {
+  if (!header.columns.some(column => column.primaryKey > 0)) return invalid();
+  const cells: Cells = Object.create(null);
+  const decoder = new TextDecoder(header.encoding, { fatal: true, ignoreBOM: true });
+  for (const [index, column] of header.columns.entries()) {
+    const cell = values[index];
+    if (!cell) return invalid();
+    if (cell.type === "blob") {
+      if (
+        !(
+          (header.table === "content_document_states" && column.name === "state") ||
+          (header.table === "content_history_versions" && column.name === "payload")
+        )
+      )
+        return invalid();
+      cells[column.name] = cell.bytes;
+    } else if (cell.type === "text") cells[column.name] = decoder.decode(cell.bytes);
+    else if (cell.type === "integer") cells[column.name] = cell.value;
+    else cells[column.name] = null;
+  }
+  return cells;
+}
+
+function text(cells: Cells, key: string): string {
+  const value = cells[key];
+  return typeof value === "string" ? value : invalid();
+}
+
+// 仅接纳已知迁移写出的原行；未声明的二进制、来源和编码不得推定为无引用。
+const documents = [
+  "content_documents",
+  "content_document_states",
+  "content_document_blocks",
+  "content_document_node_blocks",
+  "content_document_block_counts",
+];
+const recurrences = [
+  "todo_recurrence",
+  "todo_recurrence_completion",
+  "todo_recurrence_history",
+  "todo_occurrence_override",
+  "todo_schedule_occurrence",
+  "todo_calendar_mapping",
+];
+const formats: Record<string, readonly string[]> = {
+  "legacy-schema-columns": ["articles", "cards", "project_item"],
+  "recurrence-initial-normalization": recurrences,
+  "legacy-missing-reference": [
+    "data_tables",
+    "cards",
+    "doc_task_group_names",
+    "entity_identities",
+    ...recurrences,
+    "walk_daily_decks",
+    "walk_visits",
+    "web_view_preference",
+  ],
+  "pomodoro-calendar-provenance": [
+    "calendar_event",
+    "calendar_event_origins",
+    "pomodoro_calendar_mapping",
+  ],
+  "legacy-resource-original-missing": ["contents", ...documents],
+  "legacy-content-header": documents,
+  "legacy-inline-question": ["flashcards", "vl_quiz_item"],
+  "legacy-inline-description": ["project", "database_item", "vibe_learning_project"],
+  "legacy-media-source": [
+    "diary_entries",
+    "articles",
+    "video_notes",
+    "audio_note_sources",
+    "web_link",
+    "resource_sync_blacklist",
+    "transcriptions",
+  ],
+  "legacy-table-resources": ["data_tables"],
+  "legacy-pdf-source": ["pdfs", "ebooks"],
+  "legacy-pdf-annotation": ["pdf_annotations"],
+  "legacy-ebook-annotation": ["ebook_annotations"],
+  "legacy-learning-source": ["vibe_learning_resources"],
+  "orphan-pdf-bookmark": ["pdf_bookmarks"],
+  "plugin-execution-split": ["plugin_operations", "task_assistant_operation"],
+  "legacy-history-payload": ["content_history_versions"],
+  "plugin-storage-version": ["plugin_entities", "plugin_records", "plugin_operations"],
+};
+
+function pluginResourceFields(
+  name: string,
+  cells: Cells,
+  parse: (raw: string) => unknown,
+  link: (value: string) => void
+) {
+  const operation = name === "plugin_operations";
+  const row = operation ? readObject(readObject(parse(text(cells, "payload"))).row) : cells;
+  if (operation && row.plugin_id !== cells.plugin_id) return invalid();
+  const raw = row[name === "plugin_records" ? "data" : "meta"];
+  if (typeof raw !== "string") return invalid();
+  const payload = readObject(parse(raw));
+  if (row.storage_contract != null) {
+    if (typeof row.storage_contract !== "string") return invalid();
+    const spec = readPluginStorageDeclaration(parse(row.storage_contract));
+    validatePluginStorageValue(payload, spec);
+    for (const slot of contentResourceSlots(payload, spec.resources))
+      for (const value of contentResourceValues(slot)) link(value);
+  }
+}
+
+function historyPart(cells: Cells, load: RecoveryVersion["load"]): RecoveryVersion {
+  if (
+    !(cells.payload instanceof Uint8Array) ||
+    (cells.checkpoint !== "0" && cells.checkpoint !== "1")
+  )
+    return invalid();
+  const sequence = BigInt(text(cells, "sequence"));
+  if (sequence < 0n) return invalid();
+  return {
+    document: text(cells, "document_id"),
+    key: text(cells, "version_key"),
+    previous: cells.previous_key === null ? null : text(cells, "previous_key"),
+    checkpoint: Number(cells.checkpoint),
+    target: cells.target_key === null ? null : text(cells, "target_key"),
+    metadata: text(cells, "metadata"),
+    load,
+    codec: text(cells, "payload_codec"),
+  };
+}
+
+export function recoveryResourceRoots(
+  db: Database.Database,
+  table: string,
+  source: string
+): Iterable<RowReference> | undefined {
+  if (table !== "recovery_records" && table !== "local_recovery_records") return;
+  const local = table === "local_recovery_records";
+  const parts = local ? "local_recovery_record_parts" : "recovery_record_parts";
+  if (
+    db
+      .prepare(
+        `SELECT 1 FROM ${parts} p WHERE NOT EXISTS(SELECT 1 FROM ${table} r WHERE r.id=p.record_id) LIMIT 1`
+      )
+      .get()
+  )
+    return invalid();
+  const store = new RecoveryRowStore(
+    db,
+    source,
+    new Set(Object.values(formats).flat()),
+    local ? "local" : "replicated"
+  );
+  const references = new Set<string>();
+  const history: RecoveryVersion[] = [];
+  const missing = new Map<string, string>();
+  const manifest = db.prepare("SELECT manifest FROM resource_blobs WHERE id=?").pluck();
+  const unresolved = (hash: string) => {
+    if (!missing.size) {
+      for (const row of db
+        .prepare(
+          "SELECT id,manifest FROM resource_blobs WHERE json_extract(manifest,'$.format')='tau-resource-unavailable'"
+        )
+        .iterate() as Iterable<{ id: string; manifest: string }>) {
+        const m = readResourceMaterial(JSON.parse(row.manifest), bytesHash);
+        if (!isUnavailableResource(m) || m.rootHash !== row.id || m.sourceId !== source)
+          return invalid();
+        if (missing.has(m.referenceHash)) return invalid();
+        missing.set(m.referenceHash, m.rootHash);
+      }
+    }
+    references.add(missing.get(hash) ?? invalid());
+  };
+  const document = (doc: Y.Doc) => {
+    if (doc.store.pendingStructs || doc.store.pendingDs) return invalid();
+    const proof = inspectNodeDocumentResources(doc, bytesHash, "retention");
+    for (const id of proof.resources) references.add(id);
+    for (const hash of proof.unresolved) unresolved(hash);
+  };
+  const link = (value: string) => {
+    if (!value) return;
+    if (value.startsWith("tau-resource:")) references.add(resourceReferenceId(value));
+    else if (
+      !(/^https?:\/\//i.test(value) && isSafeResource(value) && !hasLocalResourcePreview(value))
+    )
+      unresolved(bytesHash(new TextEncoder().encode(value)));
+  };
+  // 旧插件可能没有声明。保全格式内的规范地址必须独立保留，重复键不能被 JSON.parse 覆盖。
+  const duplicate = db.prepare(
+    "SELECT 1 FROM json_tree(?) WHERE typeof(key)='text' GROUP BY parent,key HAVING count(*)>1 LIMIT 1"
+  );
+  const json = db.prepare("SELECT json_valid(?)").pluck();
+  const reference = (value: string) => {
+    const path = normalizeLocalResourcePath(value);
+    if (
+      /^(?:tau-resource:|tau-collab|~\/|[a-z]:\/|file:|asset:|blob:|\/[^/]*\/)/i.test(path) ||
+      isLegacyResourceUrl(value) ||
+      /^https?:\/\//i.test(value)
+    )
+      link(value);
+    else if (value.includes("tau-resource:")) invalid();
+  };
+  const parse = (raw: string, depth = 0): unknown => {
+    if (depth > 16 || duplicate.get(raw)) return invalid();
+    return JSON.parse(raw, (key: string, item: unknown) => {
+      if (key) reference(key);
+      if (typeof item === "string") {
+        if (/^\s*[\[{\"]/.test(item) && json.get(item)) parse(item, depth + 1);
+        else reference(item);
+      }
+      return item;
+    });
+  };
+  for (const id of db.prepare(`SELECT id FROM ${table}`).pluck().iterate() as Iterable<string>) {
+    const original = store.read(id, 16 * 1024 * 1024);
+    const { table: name, reason } = original.header;
+    if (
+      original.header.source !== source ||
+      local !== (reason === "plugin-storage-version") ||
+      !Object.hasOwn(formats, reason) ||
+      !formats[reason]?.includes(name)
+    )
+      return invalid();
+    const cells = cellsOf(original);
+    if (name === "content_history_versions") {
+      // 旧库只保留符合退役格式的空行。仍有原件的退役版本必须核对，依赖空行的增量会缺少前驱。
+      if (
+        cells.retired === "1" &&
+        cells.payload_codec === "raw" &&
+        original.header.columns.some(c => c.name === "payload" && c.storage === "null")
+      ) {
+        readObject(parse(text(cells, "metadata")));
+        continue;
+      }
+      history.push(historyPart(cells, () => cellsOf(store.read(id, 16 * 1024 * 1024)).payload));
+      continue;
+    }
+    if (name === "content_document_states") {
+      if (!(cells.state instanceof Uint8Array)) return invalid();
+      const state = readDocumentState(cells.state);
+      if (bytesHash(state) !== text(cells, "state_hash")) return invalid();
+      const doc = new Y.Doc({ gc: false });
+      try {
+        Y.applyUpdate(doc, state);
+        document(doc);
+      } finally {
+        doc.destroy();
+      }
+      continue;
+    }
+    if (local) {
+      pluginResourceFields(name, cells, parse, link);
+      continue;
+    }
+    if (name === "data_tables") {
+      const columns = parse(text(cells, "columns")),
+        rows = parse(text(cells, "rows"));
+      if (!Array.isArray(columns) || !Array.isArray(rows)) return invalid();
+      for (const column of columns) {
+        const { type, id } = readObject(column);
+        if (typeof id !== "string" || typeof type !== "string") return invalid();
+        if (type !== "attachment" && type !== "image") continue;
+        for (const row of rows) {
+          const files = readObject(row)[id];
+          if (files == null) continue;
+          if (!Array.isArray(files)) return invalid();
+          for (const file of files) {
+            const value = readObject(file)[type === "image" ? "url" : "filePath"];
+            if (typeof value !== "string") return invalid();
+            link(value);
+          }
+        }
+      }
+      continue;
+    }
+    if (name === "resource_sync_blacklist") {
+      // 旧版纯文件名只记录排除规则，今天的同名文件不能证明当时的附件身份。
+      if (original.header.columns.some(c => c.name === "resource_id" && c.storage !== "null"))
+        references.add(text(cells, "resource_id"));
+      continue;
+    }
+    for (const column of original.header.columns) {
+      if (column.storage !== "text") continue;
+      const value = text(cells, column.name);
+      if (["content", "prompt", "detail", "desc"].includes(column.name) && value) {
+        const inline = ["prompt", "detail", "desc"].includes(column.name);
+        const nodes = inline ? readLegacyInlineDocument(value) : parse(value);
+        if (!Array.isArray(nodes)) return invalid();
+        if (inline && /^\s*\[/.test(value) && json.get(value)) parse(value);
+        for (const resource of collectContentResources(nodes, BUILTIN_CONTENT_RESOURCES))
+          link(resource.url);
+      } else if (
+        [
+          "file_path",
+          "source_path",
+          "original_path",
+          "markdown_resource",
+          "thumbnail_resource",
+        ].includes(column.name) ||
+        (name === "web_link" && column.name === "url")
+      )
+        link(value);
+      else if (["banner_bg", "cover_path"].includes(column.name)) {
+        if (!isResourceAppearanceLiteral(value) || hasLocalResourcePreview(value)) link(value);
+      } else if (["meta_info", "weather", "mood"].includes(column.name) && value) {
+        const location = mediaSourceLocation(parse(value));
+        if (location) link(location.reference);
+      } else if (
+        [
+          "data",
+          "notes",
+          "area_data",
+          "bookmark_payload",
+          "request_json",
+          "payload",
+          "source_meta_info",
+        ].includes(column.name) &&
+        value
+      )
+        parse(value);
+      else reference(value);
+    }
+  }
+  visitRecoveryHistory(history, document, source);
+  return [...references].map(id => {
+    const raw = manifest.get(id);
+    if (typeof raw !== "string" || readResourceMaterial(JSON.parse(raw), bytesHash).rootHash !== id)
+      return invalid();
+    return resourceValueReference(`tau-resource:${id}`).target;
+  });
+}

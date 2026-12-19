@@ -16,6 +16,7 @@ import * as Y from "yjs";
 import type { ReplicaRootContributor } from "../retention-roots";
 import { bytesHash } from "../objects";
 import { pendingContentHistorySql } from "./content-publication";
+import { recoveryResourceRoots } from "./recovery-resource-roots";
 
 // 只复用成功解析的不可变状态，不记住现场持有、删除资格或损坏结果。
 interface DocumentProof {
@@ -49,7 +50,8 @@ function documentProof(
   try {
     Y.applyUpdate(doc, state);
     if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("REPLICA_ROOTS_INVALID");
-    if (purpose === "resources") proof.resources = inspectNodeDocumentResources(doc, bytesHash);
+    if (purpose === "resources")
+      proof.resources = inspectNodeDocumentResources(doc, bytesHash, "retention");
     else proof.documentId = readDocumentIdentity(doc).documentId;
   } finally {
     doc.destroy();
@@ -97,6 +99,7 @@ export function mainReplicaRootContributor(
   };
   return {
     contains,
+    recoveryResources: recoveryResourceRoots,
     facts: (db, handler) =>
       ports.content?.facts?.(db, handler) ?? { complete: false, identities: [] },
     read(db) {
