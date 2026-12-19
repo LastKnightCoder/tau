@@ -1,7 +1,7 @@
 import { Buffer } from "./bytes";
 import { replicaResourceLabel } from "./resource-facts";
 import { isLargeResourceFile } from "@tau/shared/sync-large-files";
-import { resourceReferenceId } from "@tau/db-schema/replication";
+import { resourceReferenceId, type ReplicationProfile } from "@tau/db-schema/replication";
 import type { ChunkManifest } from "@tau/db-schema/sync-protocol";
 import { ReplicaResourceUploadProgress } from "./progress";
 import type { ReplicaResourceSyncContext } from "./transport";
@@ -390,7 +390,52 @@ export class ReplicaResourceDownloads {
   mode: ReplicaResourceDownloadMode = "on-demand";
   active = 0;
   private revision = 0;
+  private prefetchIndexed = false;
   private readonly inFlight = new Map<string, { task: Promise<boolean>; session: boolean }>();
+  async prefetchPage(input: {
+    source: {
+      readonly profile?: ReplicationProfile;
+      prepareReferenceTarget?(target: string): void | Promise<void>;
+    };
+    limit: number;
+    fact: string;
+    marked: readonly string[];
+    referenced: string;
+    recent?: AccessTimes;
+    query(sql: string): Promise<Record<string, unknown>[]>;
+    canContinue(): boolean;
+  }) {
+    const { source, limit, fact, marked, referenced, recent, query } = input;
+    const revision = this.revision;
+    const canContinue = () =>
+      this.mode === "idle-prefetch" &&
+      this.revision === revision &&
+      !this.active &&
+      input.canContinue();
+    // 独立文件库没有业务持有者。带资源字段的库只预取仍被引用的原件，旧清单仍可按需读取。
+    const owned = source.profile?.tables.some(table =>
+      table.fields.some(field =>
+        field.codecReferences?.some(ref => ref.targetTable === "resource_blobs" && ref.required)
+      )
+    );
+    const where = owned
+      ? `${replicaResourcePrefetchSql([], referenced)} AND (${referenced})`
+      : replicaResourcePrefetchSql(marked, referenced);
+    const read = () => resourcePrefetchPage(limit, fact, where, recent, query, canContinue);
+    const candidates = await read();
+    if (!owned || !candidates.length || this.prefetchIndexed || !source.prepareReferenceTarget)
+      return candidates;
+    // 没有待预取文件时不建索引。首次命中后用建好的索引重新筛选，避免旧清单占满一页。
+    if (!canContinue()) return [];
+    try {
+      await source.prepareReferenceTarget("resource_blobs");
+    } catch (error) {
+      if (error instanceof Error && error.message === "REPLICA_PLAN_STALE") return [];
+      throw error;
+    }
+    this.prefetchIndexed = true;
+    return canContinue() ? read() : [];
+  }
   configure(mode: ReplicaResourceDownloadMode): void {
     if (this.mode !== mode) this.revision++;
     this.mode = mode;

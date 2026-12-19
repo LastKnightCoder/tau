@@ -4,8 +4,6 @@ import {
   REPLICA_RESOURCE_PAGE_LIMIT,
   replicaResourcePageBudget,
   replicaResourcePageSql,
-  resourcePrefetchPage,
-  replicaResourcePrefetchSql,
   readReplicaResourceInventory,
   ReplicaResourceDownloads,
   ReplicaResourceUploads,
@@ -31,6 +29,7 @@ import {
   readResourceMaterial,
   isUnavailableResource,
   resourceReferenceId,
+  type ReplicationProfile,
 } from "@tau/db-schema/replication";
 import type { ChunkManifest } from "@tau/db-schema/sync-protocol";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
@@ -45,6 +44,7 @@ import type { ReplicaResourceGcInspection } from "@tau/database-replication/reso
 
 type ResourceProgress = NonNullable<ReplicationStatus["resources"]>;
 interface ResourceEndpoint {
+  readonly profile?: ReplicationProfile;
   rows(sql: string): Promise<Record<string, unknown>[]>;
   prepareReferenceTarget?(target: string): Promise<void>;
 }
@@ -620,18 +620,16 @@ export class MobileReplicaResources {
       allowed()
     ) {
       const check = this.downloads.prefetchCheck(this.check, allowed, () => withinBudget(examined));
-      const candidates = await resourcePrefetchPage(
+      const candidates = await this.downloads.prefetchPage({
+        source: this.endpoint,
         limit,
         fact,
-        replicaResourcePrefetchSql(
-          this.objects.markedHashes(),
-          await this.factSql("resource_blobs.id", { requireReference: true })
-        ),
-        page.queue.recent,
-        sql => this.endpoint.rows(sql),
-        () =>
-          allowed() && !this.downloads.active && !context?.shouldYield?.() && withinBudget(examined)
-      );
+        marked: this.objects.markedHashes(),
+        referenced: await this.factSql("resource_blobs.id", { requireReference: true }),
+        recent: page.queue.recent,
+        query: sql => this.endpoint.rows(sql),
+        canContinue: () => allowed() && !context?.shouldYield?.() && withinBudget(examined),
+      });
       let usedBytes = page.queue.usedBytes;
       for (const row of candidates) {
         const id = resourceReferenceId(`tau-resource:${row.id}`);

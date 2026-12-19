@@ -70,7 +70,8 @@ async function peer(
   path: string,
   actor: string,
   checkpoint?: ReplicaCheckpoint,
-  blacklist = false
+  blacklist = false,
+  withLinks = false
 ) {
   const db = new Database(path);
   db.exec(schema);
@@ -84,7 +85,9 @@ async function peer(
     Object.fromEntries(
       readReplicationCatalog(db).map(table => [
         table.name,
-        table.name === "resource_blobs" || (blacklist && table.name === "resource_sync_blacklist")
+        table.name === "resource_blobs" ||
+        (blacklist && table.name === "resource_sync_blacklist") ||
+        (withLinks && table.name === "web_link")
           ? audit.policies[table.name]
           : { scope: "local" },
       ])
@@ -117,14 +120,15 @@ async function fixture(
   size = 100,
   quota = 10000,
   material?: { originals: string[]; blacklistLast: boolean },
-  policy?: ReplicaUploadPolicy
+  policy?: ReplicaUploadPolicy,
+  withLinks = false
 ) {
   // 合成用例只验证抢占与配额契约；真实材料压测保留实际分页时钟。
   if (!material) vi.spyOn(performance, "now").mockReturnValue(0);
   const root = mkdtempSync(join(tmpdir(), `tau-download-${backend}-`));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const blacklist = Boolean(material?.blacklistLast || policy);
-  const source = await peer(join(root, "source.db"), "source", undefined, blacklist);
+  const source = await peer(join(root, "source.db"), "source", undefined, blacklist, withLinks);
   const objects = new Map<string, Uint8Array>();
   const gets: string[] = [];
   const transfers: { kind: "get" | "put"; name: string }[] = [];
@@ -175,7 +179,13 @@ async function fixture(
   expect(objects.size).toBeGreaterThan(0);
   const targetRoot = join(root, "target");
   mkdirSync(targetRoot);
-  const target = await peer(join(targetRoot, "main.db"), "target", source.checkpoint(), blacklist);
+  const target = await peer(
+    join(targetRoot, "main.db"),
+    "target",
+    source.checkpoint(),
+    blacklist,
+    withLinks
+  );
   await exchange(source, target);
   const db = target.driver.db;
   let gate = true;
@@ -207,11 +217,13 @@ async function fixture(
             tables: [
               "resource_blobs",
               "resource_local_files",
+              ...(withLinks ? ["web_link"] : []),
               ...(blacklist ? ["resource_sync_blacklist"] : []),
             ],
           },
         },
         {
+          profile: target.profile,
           rows: async sql => db.prepare(sql).all() as Record<string, unknown>[],
           prepareReferenceTarget: async table => target.prepareReferenceTarget(table),
         },
@@ -706,6 +718,38 @@ it.each(["desktop", "mobile"] as const)(
     expect(paths[0]).toBe(paths[1]);
     expect(hash(readFileSync(required(paths[0])))).toBe(hash(required(f.originals[1])));
     expect(f.gets).toEqual(remoteChunkNames[1]);
+  },
+  60000
+);
+
+// 旧清单仍属可恢复材料，切成长期外链后不应再自动拉取原件。
+it.each(["desktop", "mobile"] as const)(
+  "%s 闲时预取跳过已换成外链的附件，保留共享原件和历史按需读取",
+  async backend => {
+    const f = await fixture(backend, 2, 100, 10000, undefined, undefined, true);
+    const original = required(f.references[0]),
+      shared = required(f.references[1]);
+    f.target.write(db => {
+      const insert = db.prepare(
+        "INSERT INTO web_link(create_time,update_time,title,url,source_type) VALUES(1,1,?,?,'local')"
+      );
+      insert.run("old", original);
+      insert.run("shared", shared);
+      insert.run("kept", shared);
+    });
+    f.target.write(db =>
+      db
+        .prepare(
+          "UPDATE web_link SET url='https://cdn.example.org/file', source_type='remote' WHERE title <> 'kept'"
+        )
+        .run()
+    );
+    f.resources.configure("idle-prefetch");
+    expect(await f.sync()).toMatchObject({ pending: 0, failed: [] });
+    const local = f.db.prepare("SELECT blob_id FROM resource_local_files").pluck().all();
+    expect(local).toEqual([resourceReferenceId(shared)]);
+    const path = await f.resources.resolve(original);
+    expect(readFileSync(required(path))).toEqual(f.originals[0]);
   },
   60000
 );

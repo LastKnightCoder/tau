@@ -7,8 +7,6 @@ import {
   replicaResourcePageBudget,
   replicaResourcePageSql,
   resourceAccessTimes,
-  resourcePrefetchPage,
-  replicaResourcePrefetchSql,
   ReplicaResourceDownloads,
   ReplicaResourceUploads,
   ReplicaResourcePrefetchYield,
@@ -1015,23 +1013,23 @@ export class ReplicaResourceFiles {
         () => withinBudget(examined)
       );
       if (!this.objects) throw new Error("资源尚未登记同步来源，原文件保留");
-      const candidates = await resourcePrefetchPage(
+      const candidates = await this.downloads.prefetchPage({
+        source: this.store,
         limit,
         fact,
-        replicaResourcePrefetchSql(
-          this.objects.markedHashes(),
-          replicaResourceFactSql(this.db, "resource_blobs.id", { requireReference: true })
-        ),
-        await this.recentAccess(),
-        async sql => {
+        marked: this.objects.markedHashes(),
+        referenced: replicaResourceFactSql(this.db, "resource_blobs.id", {
+          requireReference: true,
+        }),
+        recent: await this.recentAccess(),
+        query: async sql => {
           await yieldTask();
           this.checked(check);
           if (!allowed() || this.downloads.active || context?.shouldYield?.()) return [];
           return this.db.prepare(sql).all() as Record<string, unknown>[];
         },
-        () =>
-          allowed() && !this.downloads.active && !context?.shouldYield?.() && withinBudget(examined)
-      );
+        canContinue: () => allowed() && !context?.shouldYield?.() && withinBudget(examined),
+      });
       let usedBytes = page.queue.usedBytes;
       for (const { id } of candidates) {
         if (typeof id !== "string") throw new Error("RESOURCE_INVALID");
