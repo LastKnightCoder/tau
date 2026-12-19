@@ -2,15 +2,23 @@ package com.txiong.tau_mobile
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.view.WindowManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.lang.ref.WeakReference
@@ -27,9 +35,55 @@ private const val INCOMING_MAX_BYTES = 5L * 1024 * 1024
 private const val SHARE_MAX_FILE_BYTES = 50L * 1024 * 1024
 private const val SHARE_MAX_STREAMS = 14
 
+private class AssetRangeWebViewClient(private val delegate: RustWebViewClient) : WebViewClient() {
+  override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+    val response = delegate.shouldInterceptRequest(view, request) ?: return null
+    if (request.url.host != "asset.localhost" || response.statusCode != 206) return response
+    val range = response.responseHeaders?.entries
+      ?.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }?.value ?: return response
+    val start = range.removePrefix("bytes ").substringBefore('-').toLongOrNull() ?: return response
+    val data = response.data ?: return response
+    if (start > 0) {
+      // WebView 先用 available 校验起点，再执行 skip。Tauri 的 206 流已从 start 开始。
+      response.data = object : FilterInputStream(data) {
+        private var prefix = start
+
+        override fun available(): Int =
+          (prefix + super.available()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+        override fun skip(count: Long): Long {
+          if (prefix == 0L || count <= 0) return super.skip(count)
+          val skipped = minOf(prefix, count)
+          prefix -= skipped
+          return skipped
+        }
+      }
+    }
+    return response
+  }
+
+  override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+    delegate.shouldOverrideUrlLoading(view, request)
+
+  override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) =
+    delegate.onPageStarted(view, url, favicon)
+
+  override fun onPageFinished(view: WebView, url: String) = delegate.onPageFinished(view, url)
+
+  override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
+    delegate.onReceivedError(view, request, error)
+}
+
 class MainActivity : TauriActivity() {
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    // Wry 在 onWebViewCreate 返回后才安装负责导航与 IPC 的客户端。
+    webView.post {
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_CLIENT)) {
+        val client = WebViewCompat.getWebViewClient(webView)
+        if (client is RustWebViewClient) webView.webViewClient = AssetRangeWebViewClient(client)
+      }
+    }
     // 页面内滚动由前端容器承担，禁止 IME 再平移整个 WebView，避免固定层与触点错位。
     webView.setOnScrollChangeListener { view, scrollX, scrollY, _, _ ->
       if (scrollX != 0 || scrollY != 0) view.scrollTo(0, 0)

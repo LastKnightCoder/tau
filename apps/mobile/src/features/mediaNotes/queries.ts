@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { resolveLocalMediaSource } from "../../components/editor/localMedia";
 import { activeDatabase, databaseReplacementState } from "../../services/database-runtime";
 import {
   batchUpdateMediaNotes,
@@ -37,11 +38,28 @@ function useMediaScope() {
   const version = databaseReplacementState(database).version;
   return {
     database,
+    version,
     check() {
       if (database !== activeDatabase() || version !== databaseReplacementState(database).version)
         throw new Error("DATABASE_REPLACED");
     },
   };
+}
+
+export function useMediaCover(coverPath = ""): string {
+  const { database, version, check } = useMediaScope();
+  const direct = /^(data:|blob:)/i.test(coverPath);
+  const path = direct ? "" : coverPath;
+  const { data } = useQuery({
+    queryKey: ["mobile", "media-cover", database, version, path],
+    enabled: Boolean(path),
+    retry: false,
+    queryFn: () => {
+      check();
+      return resolveLocalMediaSource(path, { thumbnail: true });
+    },
+  });
+  return direct ? coverPath : (data ?? "");
 }
 
 export function useMediaNotesQuery() {

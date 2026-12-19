@@ -64,7 +64,7 @@ import {
   extractPluginRef,
   formatMediaDuration,
 } from "./model";
-import { useMediaNoteDetailQuery, useMediaNoteMutations } from "./queries";
+import { useMediaCover, useMediaNoteDetailQuery, useMediaNoteMutations } from "./queries";
 import { formatTimestampSec, registerActiveMediaPlayer } from "./editor/videoRefExtensions";
 import { MediaNoteEditor, type MediaNoteEditorHandle } from "./components/MediaNoteEditor";
 import { MediaTranscriptView } from "./components/MediaTranscriptView";
@@ -109,6 +109,8 @@ const VIDEO_LONG_PRESS_DELAY_MS = 380;
 const VIDEO_DRAG_THRESHOLD_PX = 10;
 const VIDEO_SUPPRESS_CLICK_MS = 350;
 const VIDEO_VOLUME_HUD_HIDE_MS = 700;
+// Android WebView 会给没有 poster 的视频填入系统播放图标。
+const EMPTY_VIDEO_POSTER = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
 
 async function resolvePlayableLocalUrl(
   rawPath: string
@@ -157,6 +159,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   // 播放状态
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
+  const [videoFrameReady, setVideoFrameReady] = useState(false);
   const [videoRatio, setVideoRatio] = useState(16 / 9);
   const editorHandleRef = useRef<MediaNoteEditorHandle | null>(null);
   const [prep, setPrep] = useState<PlaybackPrepState>({ status: "idle" });
@@ -224,6 +227,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const resume = useRef<{ key: string; time: number; playing: boolean } | null>(null);
 
   const entry = detail?.entry;
+  const coverUrl = useMediaCover(kind === "video" ? entry?.coverPath : undefined);
   const [source, setSource] = useState<Awaited<ReturnType<typeof prepareMediaSource>>>();
   const stamp = useMemo(
     () =>
@@ -547,6 +551,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       } catch (error) {
         if (cancelled || controller.signal.aborted) return;
         const rawMsg = String(error);
+        console.warn("[media-notes] 准备播放源失败", {
+          kind,
+          sourceKind: entry.sourceKind,
+          code: rawMsg.match(/^(?:Error: )?((?:MEDIA|RESOURCE|FETCH)_[A-Z_]+)\b/)?.[1],
+        });
         const friendly = rawMsg.includes("RESOURCE_PENDING")
           ? mediaT("original.pending")
           : /offline|NETWORK|FETCH_CONNECT/i.test(rawMsg)
@@ -886,6 +895,25 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     setPlaying(false);
     flushProgress(true);
   };
+  const onMediaError = (event: React.SyntheticEvent<HTMLMediaElement>) => {
+    const el = event.currentTarget;
+    if (el !== mediaRef.current || prep.status !== "ready") return;
+    console.warn("[media-notes] 播放失败", {
+      kind,
+      sourceKind: entry?.sourceKind,
+      local: Boolean(prep.localPath),
+      proxied: Boolean(prep.proxied),
+      code: el.error?.code,
+      readyState: el.readyState,
+      networkState: el.networkState,
+    });
+    onPause();
+    setPrep({ status: "error", message: mediaT("load.failed") });
+  };
+  const retryPlayback = () => {
+    resume.current = { key: sourceKey, time: currentTimeRef.current, playing: false };
+    setPrepNonce(n => n + 1);
+  };
   const onEnded = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     setPlaying(false);
     notePosition(event.currentTarget.currentTime, true, true);
@@ -893,7 +921,33 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const attachVideo = useCallback((node: HTMLVideoElement | null) => {
     mediaRef.current = node;
     setVideoEl(node);
+    setVideoFrameReady(false);
+    if (!node || typeof node.requestVideoFrameCallback !== "function") return;
+
+    // 续播时元数据和开头的画面都可能早于目标位置的画面到达。
+    const onFrame = () => {
+      if (mediaRef.current !== node) return;
+      if (node.seeking) frame = node.requestVideoFrameCallback(onFrame);
+      else setVideoFrameReady(true);
+    };
+    let frame = node.requestVideoFrameCallback(onFrame);
+    return () => {
+      node.cancelVideoFrameCallback(frame);
+      mediaRef.current = null;
+      setVideoEl(null);
+      setVideoFrameReady(false);
+    };
   }, []);
+  const onVideoData = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+    const video = event.currentTarget;
+    if (
+      typeof video.requestVideoFrameCallback !== "function" &&
+      !video.seeking &&
+      video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+    ) {
+      setVideoFrameReady(true);
+    }
+  };
 
   // 路由离开守卫：防录音中手势误滑退出，并在离开前冲洗正文与进度
   const beforeLeaveRef = useRef<() => Promise<boolean>>(async () => true);
@@ -1423,6 +1477,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   const progressRatio = durationSec > 0 ? Math.min(1, displayTimeSec / durationSec) : 0;
   const gradient = useMemo(() => coverGradientForKey(`${kind}:${id}`), [kind, id]);
+  const showVideoFrame = prep.status === "ready" && videoFrameReady;
   const scrubHandlers = createScrubHandlers();
 
   const isScrubbing = scrubTimeSec !== null;
@@ -1451,15 +1506,20 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           if (prep.status === "ready") event.preventDefault();
         }}
       >
-        {prep.status === "ready" ? (
+        {prep.status === "ready" && (
           <video
+            key={prep.src}
             ref={attachVideo}
             crossOrigin={prep.proxied ? "anonymous" : undefined}
+            poster={coverUrl || EMPTY_VIDEO_POSTER}
             src={hlsLoaderEnabled ? undefined : prep.src}
             playsInline
             preload="metadata"
             onLoadedMetadata={onMetadata}
-            onError={() => setPrep({ status: "error", message: mediaT("load.failed") })}
+            onLoadedData={onVideoData}
+            onSeeked={onVideoData}
+            onPlaying={onVideoData}
+            onError={onMediaError}
             onTimeUpdate={onTimeUpdate}
             onPlay={() => setPlaying(true)}
             onPause={onPause}
@@ -1467,11 +1527,20 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             onClick={handleVideoClick}
             className="h-full w-full object-contain"
           />
-        ) : prep.status === "loading" ? (
+        )}
+        {!showVideoFrame && (
           <div
-            className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-white"
-            style={{ background: gradient }}
-          >
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-cover bg-center"
+            style={{
+              backgroundImage: coverUrl
+                ? `url(${JSON.stringify(coverUrl)}), ${gradient}`
+                : gradient,
+            }}
+          />
+        )}
+        {prep.status === "loading" ? (
+          <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 bg-black/35 px-6 text-white">
             <Loader2 size={26} className="animate-spin" />
             <div className="text-[13.5px] font-semibold">{prep.label}</div>
             {typeof prep.percent === "number" && (
@@ -1483,25 +1552,22 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
               </div>
             )}
           </div>
-        ) : (
-          <div
-            className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-6 text-center text-white"
-            style={{ background: gradient }}
-          >
+        ) : prep.status === "error" || (prep.status === "idle" && !coverUrl) ? (
+          <div className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 bg-black/35 px-6 text-center text-white">
             <div className="text-[13.5px] font-medium">
               {prep.status === "error" ? prep.message : mediaT("player.ready")}
             </div>
             {prep.status === "error" && (
               <button
                 type="button"
-                onClick={() => setPrepNonce(n => n + 1)}
+                onClick={retryPlayback}
                 className="rounded-full bg-white/20 px-4 py-1.5 text-[12.5px] font-semibold backdrop-blur-xs"
               >
                 {mediaT("retry")}
               </button>
             )}
           </div>
-        )}
+        ) : null}
 
         {/* 长按倍速徽标 */}
         {longPressSpeed !== null && prep.status === "ready" && (
@@ -1540,7 +1606,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         )}
 
         {/* CC 字幕浮层 */}
-        {activeCaptionText && prep.status === "ready" && (
+        {activeCaptionText && showVideoFrame && (
           <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
             <span className="rounded-lg bg-black/70 px-3 py-1 text-center text-[13px] leading-snug font-medium text-white">
               {activeCaptionText}
@@ -1703,7 +1769,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             src={prep.src}
             preload="metadata"
             onLoadedMetadata={onMetadata}
-            onError={() => setPrep({ status: "error", message: mediaT("load.failed") })}
+            onError={onMediaError}
             onTimeUpdate={onTimeUpdate}
             onPlay={() => setPlaying(true)}
             onPause={onPause}
@@ -1804,7 +1870,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             <span className="text-ink-2 text-[13px]">{prep.message}</span>
             <button
               type="button"
-              onClick={() => setPrepNonce(n => n + 1)}
+              onClick={retryPlayback}
               className="bg-accent-soft text-accent-text shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold"
             >
               {mediaT("retry")}
@@ -2112,7 +2178,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       }}
       getCurrentTimeSec={() => mediaRef.current?.currentTime ?? currentTimeRef.current}
       currentTimeSec={displayTimeSec}
-      canCaptureScreenshot={kind === "video" && prep.status === "ready"}
+      canCaptureScreenshot={kind === "video" && showVideoFrame}
       onRequestScreenshot={captureVideoScreenshot}
       hasTranscript={entry.transcriptStatus === "ready"}
       onOpenTranscript={openTranscript}
