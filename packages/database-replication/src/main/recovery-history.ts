@@ -1,5 +1,6 @@
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import {
+  checkHistoryResourceBudget,
   historyResourceChain,
   isMobileHistoryBaseline,
   readDocumentIdentity,
@@ -18,6 +19,7 @@ export interface RecoveryVersion {
   readonly target: string | null;
   readonly metadata: string;
   readonly checkpoint: number | bigint;
+  readonly retired?: number | bigint;
   readonly codec: string;
   readonly load: () => unknown;
 }
@@ -33,17 +35,19 @@ function material(row: RecoveryVersion, source?: string): HistoryResourceVersion
   if (!isReplicaBytes(bytes)) return invalid();
   const state = decodeReplicaHistoryPayload(row.codec, bytes);
   const metadata = readObject(JSON.parse(row.metadata));
+  if (
+    typeof metadata.kind !== "string" ||
+    !["baseline", "edit", "restore", "undo"].includes(metadata.kind) ||
+    (metadata.kind === "baseline"
+      ? !row.checkpoint || row.previous !== null || row.target !== null
+      : row.previous === null) ||
+    (metadata.stateHash !== undefined && metadata.stateHash !== bytesHash(state))
+  )
+    invalid();
   const mobile = isMobileHistoryBaseline(row.key);
   if (mobile || row.key.startsWith("base:") || row.key.startsWith("observed-base:")) {
     const digest = bytesHash(state);
-    if (
-      !row.checkpoint ||
-      metadata.kind !== "baseline" ||
-      row.previous !== null ||
-      row.target !== null ||
-      (metadata.stateHash !== undefined && metadata.stateHash !== digest)
-    )
-      invalid();
+    if (metadata.kind !== "baseline") invalid();
     const owners = [row.document];
     if (source) owners.push(canonicalJson([source, row.document]));
     if (
@@ -64,7 +68,7 @@ function material(row: RecoveryVersion, source?: string): HistoryResourceVersion
     metadata: row.metadata,
     checkpoint: Number(row.checkpoint),
     state,
-    retired: 0,
+    retired: Number(row.retired ?? 0),
   };
 }
 
@@ -72,7 +76,8 @@ function material(row: RecoveryVersion, source?: string): HistoryResourceVersion
 export function visitRecoveryHistory(
   versions: Iterable<RecoveryVersion>,
   visit: (doc: Y.Doc) => void,
-  source?: string
+  source: string,
+  origin: "backup" | "recovery" = "backup"
 ): void {
   const records = new Map<string, RecoveryVersion>();
   for (const row of versions) {
@@ -84,6 +89,7 @@ export function visitRecoveryHistory(
       !row.key ||
       records.has(id) ||
       ![0, 1, 0n, 1n].includes(row.checkpoint) ||
+      (row.retired !== undefined && ![0, 1, 0n, 1n].includes(row.retired)) ||
       [row.previous, row.target].some(
         key => key !== null && (typeof key !== "string" || !key || key === row.key)
       )
@@ -91,11 +97,42 @@ export function visitRecoveryHistory(
       invalid();
     records.set(id, row);
   }
+  // 与 required.sql 一致，比较和撤销需要直接前驱，即使当前版本是独立快照。
+  const required = new Set<RecoveryVersion>();
+  const previous = (row: RecoveryVersion) => {
+    const parent = records.get(canonicalJson([row.document, row.previous]));
+    if (!parent) throw new Error("历史准入缺少前一版本");
+    return parent;
+  };
+  for (const row of records.values()) {
+    if (row.retired) {
+      // 独立保全的旧原行仍有原件，但已退役版本自身不再需要撤销。
+      if (origin === "recovery") required.add(row);
+      continue;
+    }
+    required.add(row);
+    if (row.previous !== null) required.add(previous(row));
+  }
+
+  const children = new Map<RecoveryVersion, RecoveryVersion[]>();
+  const checkpoints: RecoveryVersion[] = [];
+  // Set 迭代也会访问追加的前驱，直到每个增量都接上检查点。
+  for (const row of required) {
+    if (row.checkpoint) {
+      checkpoints.push(row);
+      continue;
+    }
+    const parent = previous(row);
+    required.add(parent);
+    const group = children.get(parent) ?? [];
+    group.push(row);
+    children.set(parent, group);
+  }
   const load = (id: string) => {
     const row = records.get(id);
     return row && material(row, source);
   };
-  for (const row of records.values()) {
+  for (const row of checkpoints) {
     const version = material(row, source);
     const chain = historyResourceChain(version, load);
     const doc = replayHistoryResourceChain(version, chain);
@@ -111,9 +148,77 @@ export function visitRecoveryHistory(
         )
           invalid();
       }
-      visit(doc);
+      const bytes = chain.reduce((sum, part) => sum + (part.state?.byteLength ?? 0), 0);
+      walkBranch(row, doc, chain.length, bytes, children, source, (version, current) => {
+        if (!required.delete(version)) invalid();
+        visit(current);
+      });
     } finally {
       doc.destroy();
     }
+  }
+  if (required.size) invalid();
+}
+
+interface Fork {
+  readonly state: Uint8Array;
+  readonly remaining: RecoveryVersion[];
+  readonly count: number;
+  readonly bytes: number;
+}
+
+// 单链就地接续，只在遇到分叉时保存父状态，兄弟版本不能合并进同一份文档。
+function walkBranch(
+  row: RecoveryVersion,
+  root: Y.Doc,
+  count: number,
+  bytes: number,
+  children: Map<RecoveryVersion, RecoveryVersion[]>,
+  source: string | undefined,
+  visit: (row: RecoveryVersion, doc: Y.Doc) => void
+) {
+  const identity = canonicalJson(readDocumentIdentity(root));
+  const forks: Fork[] = [];
+  let savedBytes = 0;
+  let doc = root;
+  try {
+    for (;;) {
+      visit(row, doc);
+      const group = children.get(row);
+      let next = group?.pop();
+      if (group?.length) {
+        const state = Y.encodeStateAsUpdate(doc);
+        savedBytes += state.byteLength;
+        checkHistoryResourceBudget(forks.length + 1, savedBytes);
+        forks.push({ state, remaining: group, count, bytes });
+      }
+      if (!next) {
+        const fork = forks.at(-1);
+        if (!fork) return;
+        next = fork.remaining.pop() ?? invalid();
+        if (!fork.remaining.length) {
+          forks.pop();
+          savedBytes -= fork.state.byteLength;
+        }
+        if (doc !== root) doc.destroy();
+        doc = new Y.Doc({ gc: false });
+        Y.applyUpdate(doc, fork.state);
+        count = fork.count;
+        bytes = fork.bytes;
+      }
+      const update = material(next, source).state ?? invalid();
+      bytes += update.byteLength;
+      checkHistoryResourceBudget(++count, bytes);
+      Y.applyUpdate(doc, update);
+      if (
+        doc.store.pendingDs ||
+        doc.store.pendingStructs ||
+        canonicalJson(readDocumentIdentity(doc)) !== identity
+      )
+        invalid();
+      row = next;
+    }
+  } finally {
+    if (doc !== root) doc.destroy();
   }
 }

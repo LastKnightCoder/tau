@@ -482,7 +482,8 @@ export class DocumentHistoryStore {
     this.writeParts(id, entry.sequence, state);
   }
 
-  replay(id: string, sequence: number): Y.Doc {
+  /** inspect 只借用当前版本，后续增量会继续修改同一文档。 */
+  replay(id: string, sequence: number, inspect?: (doc: Y.Doc, sequence: number) => void): Y.Doc {
     assertHistorySequence(sequence);
     const target = this.sql.all<{ checkpoint: number }>(
       "SELECT checkpoint FROM document_history_entries WHERE document_id=? AND sequence=?",
@@ -523,6 +524,7 @@ export class DocumentHistoryStore {
         Y.applyUpdate(doc, update);
         if (doc.store.pendingStructs || doc.store.pendingDs)
           throw historyError("HISTORY_INCOMPLETE", "历史版本缺少先行增量");
+        inspect?.(doc, version);
       }
       return doc;
     } catch (error) {

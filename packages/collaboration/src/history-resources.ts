@@ -188,6 +188,11 @@ function mobileBaselineMismatch(
   }
 }
 
+export function checkHistoryResourceBudget(count: number, bytes: number) {
+  if (count > 8192 || bytes > 64 * 1024 * 1024)
+    throw new Error("历史准入回放超过接纳预算，原材料保留");
+}
+
 export function historyResourceChain(
   target: HistoryResourceVersion,
   read: (id: string) => HistoryResourceVersion | undefined
@@ -203,8 +208,7 @@ export function historyResourceChain(
     seen.add(current.id);
     chain.push(current);
     total += current.state.byteLength;
-    if (total > 64 * 1024 * 1024 || chain.length > 8192)
-      throw new Error("历史准入回放超过接纳预算，原材料保留");
+    checkHistoryResourceBudget(chain.length, total);
     if (current.checkpoint) {
       if (JSON.parse(current.metadata).kind === "baseline") {
         // 旧移动键没有原件摘要。旁证只从已有的同文档原始基线读取，不能从待验证的正文生成。
@@ -215,8 +219,7 @@ export function historyResourceChain(
           ]);
           const proof = read(id);
           if (!proof?.state || proof.retired) throw new HistoryBaselineRequired();
-          if (chain.length >= 8192 || total + proof.state.byteLength > 64 * 1024 * 1024)
-            throw new Error("历史准入回放超过接纳预算，原材料保留");
+          checkHistoryResourceBudget(chain.length + 1, total + proof.state.byteLength);
           chain.push(proof);
         }
         break;

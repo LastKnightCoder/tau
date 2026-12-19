@@ -237,6 +237,102 @@ it("乱序备份仍持有中间版本的附件，错配基线或缺失前驱时�
   expect(readContentCacheRoots(local, []).complete).toBe(false);
 });
 
+// 超出保留条数后，直接前驱虽然不能单独预览，撤销下一次编辑仍会用到它。
+it("退役前驱和它依赖的增量仍保护附件，独立检查点不能掩盖缺件", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info } = await fixture();
+  local.db.exec(historyBackupSql.replaceAll("history_cache.", "main."));
+  const cache = JSON.stringify(["source", info.id]);
+  const save = local.db.prepare(
+    "INSERT INTO library_history_backup(cache_id,sequence,version_key,previous_key,checkpoint,metadata,state,retired) VALUES(?,?,?,?,?,?,?,?)"
+  );
+  const id = "a".repeat(64);
+  const initial = Y.encodeStateAsUpdate(doc);
+  const base = "base:" + createHash("sha256").update(initial).digest("hex");
+  save.run(cache, 0, base, null, 1, '{"kind":"baseline"}', initial, 1);
+  const before = Y.encodeStateVector(doc);
+  doc.getMap("meta").set("bannerBg", "tau-resource:" + id);
+  save.run(
+    cache,
+    1,
+    "op:before",
+    base,
+    0,
+    '{"kind":"edit"}',
+    Y.encodeStateAsUpdate(doc, before),
+    1
+  );
+  const previous = Y.encodeStateVector(doc);
+  doc.getMap("meta").set("bannerBg", "");
+  save.run(cache, 2, "op:after", "op:before", 1, '{"kind":"edit"}', Y.encodeStateAsUpdate(doc), 0);
+  save.run(cache, 3, "op:unused", base, 0, '{"kind":"edit"}', null, 1);
+  const inspect = () => {
+    const result = readContentCacheRoots(local, []);
+    expect(result.complete).toBe(true);
+    expect(result.roots.map(ref => JSON.parse(ref.key)[0][1].values[0].value)).toEqual([id]);
+  };
+  inspect();
+  local.db
+    .prepare("UPDATE library_history_backup SET checkpoint=0,state=? WHERE sequence=2")
+    .run(Y.encodeStateAsUpdate(doc, previous));
+  inspect();
+  local.db
+    .prepare("UPDATE library_history_backup SET checkpoint=1,state=? WHERE sequence=2")
+    .run(Y.encodeStateAsUpdate(doc));
+  local.db.exec("UPDATE library_history_backup SET previous_key=NULL WHERE sequence=2");
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+  local.db.exec("UPDATE library_history_backup SET previous_key='op:before' WHERE sequence=2");
+  local.db.exec("UPDATE library_history_backup SET state=NULL WHERE sequence=1");
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+  local.db.exec("DELETE FROM library_history_backup WHERE sequence=1");
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+});
+
+it("兄弟分支独立核验，另一分支的写入不能补齐当前分支缺失的依赖", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info } = await fixture();
+  local.db.exec(historyBackupSql.replaceAll("history_cache.", "main."));
+  const cache = JSON.stringify(["source", info.id]);
+  const save = local.db.prepare(
+    "INSERT INTO library_history_backup(cache_id,sequence,version_key,previous_key,checkpoint,metadata,state) VALUES(?,?,?,?,?,?,?)"
+  );
+  const state = Y.encodeStateAsUpdate(doc),
+    base = "base:" + createHash("sha256").update(state).digest("hex");
+  const sibling = new Y.Doc({ gc: false });
+  cleanups.push(() => sibling.destroy());
+  Y.applyUpdate(sibling, state);
+  const vector = Y.encodeStateVector(doc);
+  const ids = ["a".repeat(64), "b".repeat(64)];
+  save.run(cache, 2, base, null, 1, '{"kind":"baseline"}', state);
+  for (const [index, branch] of [doc, sibling].entries()) {
+    branch.getMap("meta").set("bannerBg", "tau-resource:" + ids[index]);
+    save.run(
+      cache,
+      index,
+      "op:" + index,
+      base,
+      0,
+      '{"kind":"edit"}',
+      Y.encodeStateAsUpdate(branch, vector)
+    );
+  }
+  const result = readContentCacheRoots(local, []);
+  expect(result.complete).toBe(true);
+  expect(result.roots.map(ref => JSON.parse(ref.key)[0][1].values[0].value).sort()).toEqual(ids);
+  const missing = Y.encodeStateVector(doc);
+  doc.getMap("meta").set("title", "must follow first edit");
+  save.run(
+    cache,
+    3,
+    "op:foreign",
+    "op:1",
+    0,
+    '{"kind":"edit"}',
+    Y.encodeStateAsUpdate(doc, missing)
+  );
+  expect(readContentCacheRoots(local, []).complete).toBe(false);
+});
+
 it("同一正文也要核对旧移动基线、来源与原件摘要，本机 HTTP 预览不能解除保护", async () => {
   const local = store(directory(), "content.db"),
     { doc, info, identity } = await fixture();
@@ -262,6 +358,54 @@ it("同一正文也要核对旧移动基线、来源与原件摘要，本机 HTT
   expect(check(key, JSON.stringify({ kind: "baseline", stateHash: "f".repeat(64) }))).toBe(false);
   doc.getMap("meta").set("bannerBg", "http://localhost:24678/libraries/other/resources/cover.png");
   expect(check(key)).toBe(false);
+});
+
+it("独立检查点之前丢失版本记录或留下孤立分片时不允许回收", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info } = await fixture();
+  for (const sequence of [0, 1]) {
+    doc.getMap("meta").set("bannerBg", sequence === 0 ? "tau-resource:" + "a".repeat(64) : "");
+    const state = Y.encodeStateAsUpdate(doc);
+    local.db
+      .prepare("INSERT INTO document_history_entries VALUES(?,?,?,?,?,0,?)")
+      .run(
+        info.id,
+        sequence,
+        "baseline:" + sequence,
+        createHash("sha256").update(state).digest("hex"),
+        sequence,
+        '{"kind":"baseline"}'
+      );
+    local.db
+      .prepare("INSERT INTO document_history_payloads VALUES(?,?,0,?)")
+      .run(info.id, sequence, state);
+  }
+  const inspect = () => readContentCacheRoots(local, []);
+  expect(inspect().complete).toBe(true);
+  local.db.exec("DELETE FROM document_history_entries WHERE sequence=0");
+  expect(inspect).toThrow("REPLICA_ROOTS_INVALID");
+  local.db.exec("DELETE FROM document_history_payloads WHERE sequence=0");
+  expect(inspect).toThrow("REPLICA_ROOTS_INVALID");
+  local.db.exec("DELETE FROM document_history_entries");
+  expect(inspect).toThrow("REPLICA_ROOTS_INVALID");
+});
+
+it("找不到所属会话的增量和未知阶段的迁移都不能证明附件已释放", async () => {
+  const local = store(directory(), "content.db"),
+    { doc, info } = await fixture();
+  const inspect = () => readContentCacheRoots(local, []).complete;
+  doc.getMap("meta").set("bannerBg", "tau-resource:" + "b".repeat(64));
+  const state = Y.encodeStateAsUpdate(doc);
+  local.db
+    .prepare("INSERT INTO updates(document_id,state,hash) VALUES(?,?,?)")
+    .run(info.id, state, createHash("sha256").update(state).digest("hex"));
+  expect(inspect()).toBe(false);
+  local.db.exec("DELETE FROM updates");
+  expect(inspect()).toBe(true);
+  local.db.prepare("INSERT INTO migrations VALUES('operation','library',?,'{}')").run(info.id);
+  expect(inspect()).toBe(false);
+  local.db.exec(`UPDATE migrations SET record='{"phase":"COMPLETE"}'`);
+  expect(inspect()).toBe(true);
 });
 
 it("资源根同时保留冷缓存、未落盘正文与历史旧封面，损坏或未确认草稿不触发恢复写入", async () => {

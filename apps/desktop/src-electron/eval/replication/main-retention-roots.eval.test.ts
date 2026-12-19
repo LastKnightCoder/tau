@@ -1,6 +1,7 @@
 import { measureReplicaWork } from "@tau/database-replication/diagnostics";
 import { chromium } from "@playwright/test";
 import { createInitialNodeDocument, documentHistorySchema } from "@tau/collaboration";
+import { createTestDocument } from "@tau/collaboration/src/testing/node-document";
 import { standardReplicaCodecs } from "@tau/collaboration/replication";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { RecoveryRowStore } from "@tau/database-replication/recovery-rows";
@@ -170,7 +171,7 @@ async function fixture(platform: "node" | "wasm", prepareLegacy?: (db: Database.
 const ids = (roots: ReturnType<ReplicaStore["retentionRoots"]>) =>
   roots.roots.map(ref => JSON.parse(ref.key)[0][1].values[0].value).sort();
 
-it("只有已退役的空历史可以独立跳过，仍依赖其原件的增量不能放行", () => {
+it("已裁剪的旧前驱不影响独立退役快照，仍依赖空原件的增量不能放行", async () => {
   const db = new Database(":memory:");
   try {
     db.exec(definitions);
@@ -190,6 +191,32 @@ it("只有已退役的空历史可以独立跳过，仍依赖其原件的增量�
       mainReplicaRootContributor([], {}).recoveryResources?.(db, "recovery_records", "source");
     save(18n);
     expect(read()).toEqual([]);
+    const image = material(6);
+    db.prepare("INSERT INTO resource_blobs VALUES(?,?)").run(image.rootHash, canonicalJson(image));
+    const doc = await createTestDocument(
+      {
+        title: "",
+        bannerBg: "",
+        bannerPosition: "center",
+        content: [{ type: "paragraph", collabId: "p", children: [{ text: "" }] }],
+      },
+      { documentId: "doc", baselineId: "base", epoch: 0 }
+    );
+    try {
+      doc.getMap("meta").set("bannerBg", "tau-resource:" + image.rootHash);
+      const insert = db.prepare(
+        `INSERT INTO content_history_versions VALUES('doc',?,?,?,NULL,?,'{"kind":"edit"}',?,'raw',?)`
+      );
+      insert.run(20, "snapshot", "retired", 1, Y.encodeStateAsUpdate(doc), 1);
+      const vector = Y.encodeStateVector(doc);
+      doc.getMap("meta").set("bannerBg", "");
+      insert.run(21, "later", "snapshot", 0, Y.encodeStateAsUpdate(doc, vector), 0);
+      save(20n);
+      save(21n);
+      expect(read()).toEqual([resourceValueReference("tau-resource:" + image.rootHash).target]);
+    } finally {
+      doc.destroy();
+    }
     db.exec(
       `INSERT INTO content_history_versions VALUES('doc',19,'edit','retired',NULL,0,'{"kind":"edit"}',x'0000','raw',0)`
     );

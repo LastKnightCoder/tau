@@ -9,7 +9,7 @@ import {
   type RowReference,
 } from "@tau/db-schema/replication";
 import type Database from "better-sqlite3";
-import type { DocumentHistoryReader, CollaborationSession } from "@tau/collaboration";
+import type { DocumentHistoryStore, CollaborationSession } from "@tau/collaboration";
 import { bytesHash } from "../objects";
 import { visitRecoveryHistory, type RecoveryVersion } from "./recovery-history";
 
@@ -315,13 +315,72 @@ export function readActiveDocumentResources(doc: Y.Doc, hashState = false) {
   return { ...proof };
 }
 
+function visitDesktopHistory(
+  db: Database.Database,
+  history: Pick<DocumentHistoryStore, "replay">,
+  collect: (doc: Y.Doc) => void
+) {
+  if (
+    db
+      .prepare(`SELECT 1 FROM document_history_payloads p WHERE NOT EXISTS (
+      SELECT 1 FROM document_history_entries e
+      WHERE e.document_id=p.document_id AND e.sequence=p.sequence
+    ) LIMIT 1`)
+      .get()
+  )
+    throw new Error("REPLICA_ROOTS_INVALID: 历史原件缺少版本记录");
+  const versions = db
+    .prepare(
+      "SELECT document_id,sequence,checkpoint,revision FROM document_history_entries ORDER BY document_id,sequence"
+    )
+    .iterate() as Iterable<{
+    document_id: string;
+    sequence: number;
+    checkpoint: number;
+    revision: string;
+  }>;
+  let document: string | undefined,
+    checkpoint = -1;
+  const revisions: string[] = [];
+  const flush = () => {
+    if (document === undefined) return;
+    let inspected = 0;
+    const doc = history.replay(document, checkpoint + revisions.length - 1, (current, at) => {
+      if (
+        at !== checkpoint + inspected ||
+        bytesHash(Y.encodeStateAsUpdate(current)) !== revisions[inspected]
+      )
+        throw new Error("REPLICA_ROOTS_INVALID: 历史摘要不符");
+      collect(current);
+      inspected++;
+    });
+    doc.destroy();
+    if (inspected !== revisions.length)
+      throw new Error("REPLICA_ROOTS_INVALID: 历史检查点链不完整");
+    revisions.length = 0;
+  };
+  for (const row of versions) {
+    const expected = row.document_id === document ? checkpoint + revisions.length : 0;
+    if (row.sequence !== expected) throw new Error("REPLICA_ROOTS_INVALID: 历史版本序号不连续");
+    if (document !== row.document_id || checkpoint !== row.checkpoint) {
+      flush();
+      document = row.document_id;
+      checkpoint = row.checkpoint;
+    }
+    if (row.sequence !== checkpoint + revisions.length)
+      throw new Error("REPLICA_ROOTS_INVALID: 历史检查点链不完整");
+    revisions.push(row.revision);
+  }
+  flush();
+}
+
 export function readContentCacheRoots(
   store: {
     readonly db: Database.Database;
     readonly historyVersions?: Iterable<ContentCacheHistoryVersion>;
     load(id: string): { doc: Y.Doc };
   } & (
-    | { readonly history: Pick<DocumentHistoryReader, "replay"> }
+    | { readonly history: Pick<DocumentHistoryStore, "replay"> }
     | { readonly historyDocuments: Iterable<Y.Doc> }
   ),
   active: Iterable<{ readonly doc: Y.Doc; readonly complete: boolean }>,
@@ -358,9 +417,10 @@ export function readContentCacheRoots(
       )
         complete = false;
       for (const sql of [
+        "SELECT 1 FROM updates u WHERE NOT EXISTS(SELECT 1 FROM sessions s WHERE s.id=u.document_id) LIMIT 1",
         "SELECT 1 FROM input_drafts WHERE applied=0 LIMIT 1",
         "SELECT 1 FROM document_drafts WHERE applied=0 LIMIT 1",
-        "SELECT 1 FROM migrations WHERE json_extract(record,'$.phase') NOT IN ('COMPLETE','ABORTED','EXPIRED') LIMIT 1",
+        "SELECT 1 FROM migrations WHERE COALESCE(json_extract(record,'$.phase'),'') NOT IN ('COMPLETE','ABORTED','EXPIRED') LIMIT 1",
       ])
         if (db.prepare(sql).get()) complete = false;
       for (const id of db.prepare("SELECT id FROM sessions ORDER BY id").pluck().iterate()) {
@@ -375,21 +435,7 @@ export function readContentCacheRoots(
       if ("historyDocuments" in store) {
         for (const doc of store.historyDocuments) collect(doc);
       } else {
-        const versions = db
-          .prepare(
-            "SELECT document_id,sequence,revision FROM document_history_entries ORDER BY document_id,sequence"
-          )
-          .iterate() as Iterable<{ document_id: string; sequence: number; revision: string }>;
-        for (const version of versions) {
-          const doc = store.history.replay(version.document_id, version.sequence);
-          try {
-            if (bytesHash(Y.encodeStateAsUpdate(doc)) !== version.revision)
-              throw new Error("REPLICA_ROOTS_INVALID: 历史摘要不符");
-            collect(doc);
-          } finally {
-            doc.destroy();
-          }
-        }
+        visitDesktopHistory(db, store.history, collect);
       }
       for (const session of active) {
         const proof = readActiveDocumentResources(session.doc);
@@ -421,12 +467,10 @@ export function readContentCacheRoots(
             complete = false;
           const versions = db.prepare(
             `SELECT version_key AS key,previous_key AS previous,target_key AS target,metadata,
-              checkpoint,payload_codec AS codec FROM library_history_backup WHERE cache_id=? AND retired=0`
+              checkpoint,payload_codec AS codec,retired FROM library_history_backup WHERE cache_id=?`
           );
           const payload = db
-            .prepare(
-              "SELECT state FROM library_history_backup WHERE cache_id=? AND version_key=? AND retired=0"
-            )
+            .prepare("SELECT state FROM library_history_backup WHERE cache_id=? AND version_key=?")
             .pluck();
           for (const cache of db
             .prepare("SELECT DISTINCT cache_id FROM library_history_backup WHERE retired=0")

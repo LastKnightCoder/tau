@@ -11,6 +11,7 @@ import {
   readContentCacheHistoryRoots,
 } from "@tau/database-replication/main/content-cache-roots";
 import type { PlannedReplicaRetention } from "@tau/database-replication/planned-endpoint";
+import type { ReplicaDriver } from "@tau/database-replication/driver";
 import type { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { bytesHash } from "@tau/database-replication/transport";
 import { Buffer } from "@tau/database-replication/bytes";
@@ -65,21 +66,26 @@ export async function prepareMobileReplicaRetention(
       return waiting();
     }
     const { db } = driver;
-    let cached: ReturnType<typeof readContentCacheRoots> | undefined;
-    const readCached = () =>
-      (cached ??= readContentCacheRoots(
+    const cached = new WeakMap<ReplicaDriver["db"], ReturnType<typeof readContentCacheRoots>>();
+    const readCached = (main: ReplicaDriver["db"]) => {
+      const previous = cached.get(main);
+      if (previous) return previous;
+      const current = readContentCacheRoots(
         {
           db,
-          historyDocuments: mobileReplicaHistoryDocuments(db),
+          historyDocuments: mobileReplicaHistoryDocuments(db, main),
           load: id => readContentCacheDocument(db, id),
         },
         []
-      ));
+      );
+      cached.set(main, current);
+      return current;
+    };
     const local = mainReplicaRootContributor(mainReplicaStorageTypes(policies), {
       resources: () => pins,
       content: {
-        read() {
-          const current = readCached();
+        read(main) {
+          const current = readCached(main);
           return {
             complete: current.complete && live.complete,
             roots: [...current.roots, ...live.roots],
@@ -88,7 +94,7 @@ export async function prepareMobileReplicaRetention(
         facts(main, handler) {
           if (handler !== "history-payload@1") return { complete: false, identities: [] };
           try {
-            const current = readCached();
+            const current = readCached(main);
             return readContentCacheHistoryRoots(db, main, mobileReplicaHistoryVersions(db), {
               complete: current.integrity.complete && live.complete,
             });

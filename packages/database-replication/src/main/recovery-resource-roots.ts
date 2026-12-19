@@ -147,6 +147,7 @@ function pluginResourceFields(
 function historyPart(cells: Cells, load: RecoveryVersion["load"]): RecoveryVersion {
   if (
     !(cells.payload instanceof Uint8Array) ||
+    (cells.retired !== "0" && cells.retired !== "1") ||
     (cells.checkpoint !== "0" && cells.checkpoint !== "1")
   )
     return invalid();
@@ -157,6 +158,7 @@ function historyPart(cells: Cells, load: RecoveryVersion["load"]): RecoveryVersi
     key: text(cells, "version_key"),
     previous: cells.previous_key === null ? null : text(cells, "previous_key"),
     checkpoint: Number(cells.checkpoint),
+    retired: Number(cells.retired),
     target: cells.target_key === null ? null : text(cells, "target_key"),
     metadata: text(cells, "metadata"),
     load,
@@ -356,7 +358,7 @@ export function recoveryResourceRoots(
       else reference(value);
     }
   }
-  visitRecoveryHistory(history, document, source);
+  visitRecoveryHistory(history, document, source, "recovery");
   return [...references].map(id => {
     const raw = manifest.get(id);
     if (typeof raw !== "string" || readResourceMaterial(JSON.parse(raw), bytesHash).rootHash !== id)
