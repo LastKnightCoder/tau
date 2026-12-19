@@ -421,7 +421,51 @@ async function recovery({ editor, native, queue, flush, record, book }) {
   return { simulatedFailure: "before-rename", committedPrefixRetained: true, recovered: true };
 }
 
+// 只让同一 WebView 的这一次重载接续本轮合成验证。
+export function reconnectRequest() {
+  if (location.hash !== "#ink-reconnect") return {};
+  const packet = sessionStorage.getItem("ink-reconnect");
+  sessionStorage.removeItem("ink-reconnect");
+  history.replaceState(null, "", location.pathname);
+  if (!packet) return {};
+  const { nonce, priorEpoch, snapshot } = JSON.parse(packet);
+  if (!/^[0-9a-f]{32}$/.test(nonce) || !Number.isInteger(priorEpoch)) return {};
+  return { case: "reconnect", nonce, priorEpoch, snapshot };
+}
+
+async function reconnect({ native, request, editor, flush, record }) {
+  if (!request.priorEpoch) {
+    editor.tool = "erase";
+    await native.update();
+    native.backend = "web";
+    await native.update();
+    const { epoch } = await surface("metrics");
+    sessionStorage.setItem(
+      "ink-reconnect",
+      JSON.stringify({ nonce: request.nonce, priorEpoch: epoch, snapshot: request.snapshot })
+    );
+    location.hash = "ink-reconnect";
+    location.reload();
+    return new Promise(() => {});
+  }
+  const metrics = await surface("metrics");
+  requireResult(
+    metrics.epoch === native.epoch,
+    "页面重载后仍持有先前布局 " + metrics.epoch + " / " + native.epoch
+  );
+  await native.submit([120, 210, -1, 0, 200, 210, -1, 120]);
+  await flush();
+  requireResult(
+    editor.strokes.length === 1 &&
+      editor.strokes[0].tool === "pen" &&
+      (await record("fixture")) === editor.save(),
+    "返回后首笔未能写入"
+  );
+  return { priorEpoch: request.priorEpoch, epoch: metrics.epoch, firstAccepted: true };
+}
+
 export const probes = {
+  reconnect,
   legibility,
   volume,
   recovery,

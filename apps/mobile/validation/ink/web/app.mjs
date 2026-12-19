@@ -7,7 +7,7 @@ import { palette, preset } from "../../../../../packages/ink/validation/fixtures
 import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
 import { timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { Editor } from "./editor.mjs";
-import { probes } from "./probes.mjs";
+import { probes, reconnectRequest } from "./probes.mjs";
 import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
@@ -215,7 +215,7 @@ async function start() {
     if (probe[side]) document.documentElement.style.setProperty("--" + side, probe[side] + "px");
   }
   platform = probe.platform;
-  const request = JSON.parse((await record("request")) ?? "{}");
+  const request = JSON.parse(await record("request")) ?? reconnectRequest();
   nonce = request.nonce;
   scenario = request.case ?? "boot";
   trial = Boolean(nonce);

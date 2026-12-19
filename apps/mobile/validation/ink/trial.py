@@ -19,6 +19,8 @@ def run(
     on_launch=None,
     **options,
 ):
+    if case == "reconnect" and device.target not in ("sim", "android"):
+        raise ValueError("页面重载探针只在专用模拟器上运行")
     before = device.manual_drafts()
     nonce = uuid.uuid4().hex
     request = dict(
@@ -94,6 +96,7 @@ if __name__ == "__main__":
             "recovery",
             "volume",
             "legibility",
+            "reconnect",
         ),
     )
     parser.add_argument("--theme", choices=("dark", "light"))
