@@ -53,6 +53,7 @@ async function measure(browser, url, size) {
     const sample = await page.evaluateHandle(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const { binding, model } = window.inkBench;
+      const startIndex = binding.board.children.length;
       const append = [],
         submit = [],
         frames = [];
@@ -83,15 +84,21 @@ async function measure(browser, url, size) {
           frames,
           append,
           submit,
-          points: binding.board.children.slice(-5).map(node => node.points.length),
+          points: binding.board.children.slice(startIndex).map(node => node.points.length),
+          storedPoints: model
+            .read()
+            .pages[0].children.slice(startIndex)
+            .map(stroke =>
+              stroke.children.reduce((sum, segment) => sum + segment.data.points.length, 0)
+            ),
         };
       };
     });
     for (const [index, steps] of [12, 12, 72, 12, 12].entries()) await draw(index + 1, steps);
-    const { frames, append, submit, points } = await sample.evaluate(stop => stop());
+    const { frames, append, submit, points, storedPoints } = await sample.evaluate(stop => stop());
     assert.deepEqual(errors, []);
     assert.deepEqual(points, [13, 13, 73, 13, 13]);
-    assert.equal(append.length, 6);
+    assert.deepEqual(storedPoints, points);
     assert.ok(frames.length > 20);
     const total = values => Math.round(values.reduce((a, b) => a + b, 0));
     const sorted = frames.toSorted((a, b) => a - b);
@@ -101,6 +108,7 @@ async function measure(browser, url, size) {
       p95Ms: +sorted[Math.ceil(frames.length * 0.95) - 1].toFixed(1),
       maxMs: +sorted.at(-1).toFixed(1),
       slow: frames.filter(ms => ms >= 49.9).length,
+      appendCount: append.length,
       appendMs: total(append),
       submitMs: total(submit),
     };
