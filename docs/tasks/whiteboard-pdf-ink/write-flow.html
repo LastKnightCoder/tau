@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>白板与 PDF 手写 · 落笔到确认</title>
+
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper:   #f5f5f5;   /* white-smoke */
+      --color-ink:     #2d3142;   /* jet-black */
+      --color-muted:   #4f5d75;   /* blue-slate */
+      --color-accent:  #eb6c36;
+      --font-sans:     'Geist', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+      --font-serif:    'Instrument Serif', 'Noto Serif', 'Noto Serif SC', 'Songti SC', 'STSong', serif;
+    }
+
+    body { background:var(--color-paper); color:var(--color-ink); font:15px/1.8 var(--font-sans); }
+    main { width:min(100% - 40px, 960px); margin:48px auto 64px; }
+    header { max-width:800px; margin:auto; }
+    .eyebrow { font:500 12px var(--font-sans); color:var(--color-muted); margin-bottom:12px; }
+    h1 { font:400 28px/1.4 var(--font-serif); margin:0 0 12px; }
+    .diagram-container { width:100%; overflow-x:auto; margin:12px 0; }
+    svg { width:100%; min-width:960px; display:block; }
+    svg text { font-family: var(--font-sans); font-size:12px; font-weight:600; fill:#2d3142; text-anchor:middle; }
+    svg .caption, svg .tag text, svg .key text { font-weight:500; fill:#4f5d75; }
+    @media print {
+      main { width:100%; margin:0; }
+      .diagram-container { overflow-x:visible; }
+      svg { min-width:0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">Tau　/　白板与 PDF 手写方案</p>
+    <h1>从落笔到远端确认</h1>
+    <p>落笔时绑定唯一目标。原生层先显示笔迹，长笔分段暂存。抬笔时复核会话和权限，按原目标提交。图中按归属列出本机确认后的去向。</p>
+  </header>
+  <div class="diagram-container" role="region" tabindex="0" aria-label="笔迹保存流程，可横向滚动">
+    <svg viewBox="0 0 960 600" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="write-flow-title write-flow-desc">
+      <title id="write-flow-title">落笔、取消、持久化与传输</title>
+      <desc id="write-flow-desc">掌触取消时清除误触。未确认写入时保全输入并核对原回执。已确认的 PDF 或个人白板经个人库复制，共享白板由房间确认。</desc>
+      <defs>
+        <marker id="write-flow-arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#4f5d75"/></marker>
+      </defs>
+      <rect width="100%" height="100%" fill="#f5f5f5"/>
+      <g stroke="#4f5d75" stroke-width="1.2" fill="none">
+        <path d="M480 64 V92" marker-end="url(#write-flow-arrow)"/>
+        <path d="M592 132 H688" marker-end="url(#write-flow-arrow)"/>
+        <path d="M480 172 V208" marker-end="url(#write-flow-arrow)"/>
+        <path d="M352 248 H272" marker-end="url(#write-flow-arrow)"/>
+        <path d="M480 288 V328" marker-end="url(#write-flow-arrow)"/>
+        <path d="M368 368 H172 Q164 368 164 376 V452" marker-end="url(#write-flow-arrow)"/>
+        <path d="M480 408 V452" marker-end="url(#write-flow-arrow)"/>
+        <path d="M592 368 H788 Q796 368 796 376 V452" marker-end="url(#write-flow-arrow)"/>
+      </g>
+      <g class="tag">
+        <rect x="624" y="108" width="32" height="16" fill="#f5f5f5"/><text x="640" y="120">是</text>
+        <rect x="488" y="180" width="32" height="16" fill="#f5f5f5"/><text x="504" y="192">否</text>
+        <rect x="280" y="224" width="64" height="16" fill="#f5f5f5"/><text x="312" y="236">否或未知</text>
+        <rect x="488" y="300" width="32" height="16" fill="#f5f5f5"/><text x="504" y="312">是</text>
+        <rect x="232" y="344" width="64" height="16" fill="#f5f5f5"/><text x="264" y="356">PDF 页面</text>
+        <rect x="488" y="420" width="64" height="16" fill="#f5f5f5"/><text x="520" y="432">个人白板</text>
+        <rect x="664" y="344" width="64" height="16" fill="#f5f5f5"/><text x="696" y="356">共享白板</text>
+      </g>
+      <rect x="364" y="24" width="232" height="40" rx="20" fill="#ececec" stroke="#4f5d75"/>
+      <text x="480" y="48">锁定书写目标，即时出墨</text>
+      <polygon points="480,92 592,132 480,172 368,132" fill="#ffffff" stroke="#2d3142"/>
+      <text x="480" y="136">系统确认误触？</text>
+      <polygon points="480,208 608,248 480,288 352,248" fill="rgba(235,108,54,0.08)" stroke="#eb6c36" stroke-width="1.2"/>
+      <text x="480" y="252">原目标已确认本机保存？</text>
+      <polygon points="480,328 592,368 480,408 368,368" fill="#ffffff" stroke="#2d3142"/>
+      <text x="480" y="372">笔迹属于哪里？</text>
+      <rect x="688" y="96" width="232" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text x="804" y="124">撤下本次掌触的输入</text>
+      <text class="caption" x="804" y="148">清理预览与暂存，保留其他笔迹</text>
+      <rect x="40" y="212" width="232" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text x="156" y="240">保全输入，核对原操作回执</text>
+      <text class="caption" x="156" y="264">失败可重试，目标失效时禁止转投</text>
+      <rect x="40" y="452" width="248" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text x="164" y="480">PDF 页内笔迹</text>
+      <text class="caption" x="164" y="504">主库捕获，后台走个人库复制</text>
+      <rect x="356" y="452" width="248" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text x="480" y="480">个人白板文档</text>
+      <text class="caption" x="480" y="504">日志保全，检查点进入复制链路</text>
+      <rect x="672" y="452" width="248" height="72" rx="6" fill="#ffffff" stroke="#2d3142"/>
+      <text x="796" y="480">共享白板房间</text>
+      <text class="caption" x="796" y="504">日志保全，实时发送并对账回执</text>
+      <g class="key">
+        <path d="M40 552 H920" stroke="#bfc0c0" stroke-width="0.8"/>
+        <rect x="304" y="568" width="24" height="16" rx="8" fill="#ececec" stroke="#4f5d75"/>
+        <text x="352" y="580">入口</text>
+        <polygon points="432,568 448,576 432,584 416,576" fill="#ffffff" stroke="#2d3142"/>
+        <text x="472" y="580">判断</text>
+        <rect x="536" y="568" width="24" height="16" rx="4" fill="#ffffff" stroke="#2d3142"/>
+        <text x="608" y="580">操作或结果</text>
+      </g>
+    </svg>
+  </div>
+</main>
+</body>
+</html>
