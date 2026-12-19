@@ -6,6 +6,7 @@ import type {
   SavedHistoryHead,
 } from "./content-history-preparation";
 import { indexCacheRecoveryPage, prepareNodeResourceUpdate } from "@tau/collaboration";
+import { priorLibraryResources } from "./library-content-resources";
 import * as Y from "yjs";
 import { NativeCacheRecovery } from "./cache-recovery";
 import { assertContentWriteContext, type ContentWriteContext } from "./content-write-context";
@@ -148,10 +149,11 @@ export async function prepareLocalContent(
           const revision = await loaded.recover(head, base);
           if (revision) cacheReceipt = Object.freeze({ cacheId, cacheRevision: revision });
           if (legacyOriginalMissing) {
+            const retained = priorLibraryResources(head, base);
             const resources = await prepareNodeResourceUpdate(
               Y.encodeStateAsUpdate(loaded.doc),
               (reference, field) =>
-                tauri.prepareLibraryResource(context, library, reference, field, true),
+                tauri.prepareLibraryResource(context, library, reference, field, true, retained),
               checkClosed
             );
             checkClosed();

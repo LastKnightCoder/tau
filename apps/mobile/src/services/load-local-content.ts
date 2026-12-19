@@ -12,6 +12,7 @@ import {
   type ContentNode,
 } from "@tau/collaboration";
 import type { ContentDetailResponse } from "../types";
+import { priorLibraryResources } from "./library-content-resources";
 import type { ContentWriteContext } from "./content-write-context";
 import {
   observedContentStateHash,
@@ -395,6 +396,7 @@ export async function loadLocalContent(options: {
           head.contentId !== source.contentId
         )
           throw new Error("CONTENT_SOURCE_CONFLICT: 恢复正文来源已变化");
+        const retained = priorLibraryResources(head, checkpoint);
         const revision = await recoverNativeCache({
           doc: document,
           metadata,
@@ -411,7 +413,8 @@ export async function loadLocalContent(options: {
               head.librarySourceId ?? undefined,
               currentPaths.get(reference) ?? reference,
               field,
-              options.legacyOriginalMissing
+              options.legacyOriginalMissing,
+              retained
             ),
         });
         options.check();

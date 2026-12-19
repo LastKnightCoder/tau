@@ -46,6 +46,85 @@ afterEach(() => {
   });
 });
 
+it("追加日记段保留当天已存在的天气图片，不接受新换入的临时地址", async () => {
+  const old = { type: "image" as const, value: "https://cdn.example.org/weather?Signature=old" };
+  const payload = {
+    type: "daily" as const,
+    date: "2026-10-24",
+    content: [],
+    weather: old,
+    newSegment: true,
+  };
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "diary_get_entry") return payload;
+    if (command === "diary_upsert_entry") return (args as { payload: unknown }).payload;
+    throw new Error(`unexpected command ${command}`);
+  });
+  expect((await diaryUpsertEntry(payload)).weather).toEqual(old);
+  await expect(
+    diaryUpsertEntry({
+      ...payload,
+      weather: { ...old, value: old.value + "2" },
+    })
+  ).rejects.toThrow("本地附件");
+});
+
+it("共享投影沿用同一绑定的原图，插件只能用自己的读端核对，换绑后拒绝", async () => {
+  const image = await prepareContentContract("tau.image", {
+    type: "image",
+    dataVersion: 1,
+    kind: "block",
+    isVoid: true,
+    resources: [{ path: "url", kind: "image" }],
+  });
+  const content = [
+    {
+      type: "image",
+      tauContract: image.id,
+      url: "https://cdn.example.org/image?Signature=old",
+      children: [{ type: "formatted", text: "" }],
+    },
+  ];
+  const contracts = { [image.id]: image.contract };
+  const params = {
+    content,
+    contracts,
+    documentId: "room",
+    contentId: 7,
+    count: 0,
+    expectedRevision: "prior",
+    expectedDocumentId: "doc",
+    expectedSourceId: "source",
+    expectedCreatedAt: 9,
+  };
+  const document = {
+    content,
+    contracts,
+    documentId: "doc",
+    contentId: 7,
+    createTime: 9,
+    revision: "prior",
+    librarySourceId: "source",
+  };
+  let binding = "room";
+  const plugin = { token: "test", database: "test.db", pluginId: "example.data" };
+  invoke.mockImplementation(async (command, args) => {
+    if (command === "plugin_data_read") {
+      expect(args).toEqual({ ...plugin, request: { method: "content", ref: "7:9" } });
+      return { document, binding, own: true };
+    }
+    if (command === "collab_project_content") return { projected: true };
+    throw new Error(`unexpected command ${command}`);
+  });
+  await expect(collabProjectContent({ ...params, plugin })).resolves.toMatchObject({
+    projected: true,
+  });
+  binding = "other";
+  await expect(collabProjectContent({ ...params, plugin })).rejects.toThrow(
+    "CONTENT_SOURCE_CONFLICT"
+  );
+});
+
 it("正文新建在资源保全后传递原库作用域，保全过程换库时不提交正文", async () => {
   setActiveDatabase("input.db");
   const image = await prepareContentContract("tau.test-image", {

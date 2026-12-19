@@ -66,6 +66,7 @@ export async function project(
       expectedDocumentId: source.contentDocumentId,
       expectedSourceId: source.librarySourceId,
       expectedSourceVersion: session.sourceVersion,
+      expectedCreatedAt: source.contentCreatedAt,
     });
     if (!result.projected) {
       if (background) {

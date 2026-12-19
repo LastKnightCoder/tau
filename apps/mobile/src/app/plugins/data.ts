@@ -3,7 +3,7 @@ import {
   readPluginSharedContent,
   writePluginSharedContent,
 } from "../../services/pluginContentSession";
-import { isSafeResource, type ContentNode } from "@tau/collaboration";
+import type { ContentNode } from "@tau/collaboration";
 import { prepareLibraryContentResources } from "../../services/library-content-resources";
 import { invoke } from "@tauri-apps/api/core";
 import type { Descendant } from "slate";
@@ -210,11 +210,16 @@ export function createMobileData(
     context: PluginContext,
     input?: PluginContentInput,
     libraryResources = true,
-    existing?: readonly ContentNode[],
+    existing?: { document: ContentDetailResponse; retainIdentities?: boolean },
     groups?: readonly import("@tau/plugins/content").ElementContractGroup[]
   ) => {
     input = input && structuredClone(input);
-    const observed = existing && structuredClone(existing);
+    const observed =
+      existing &&
+      structuredClone({
+        content: existing.document.content,
+        contracts: existing.document.contracts,
+      });
     let nodes: Descendant[] = structuredClone(empty);
     let contracts: ContentContractDictionary | undefined;
     if (input && "shareOf" in input) throw new Error("shareOf 只用于新建卡片、文章或项目文档");
@@ -234,16 +239,19 @@ export function createMobileData(
       ? await mobileContentPlugins.prepareElementContracts(groups)
       : await mobileContentPlugins.prepareEditorContracts(getMobileContentKit().extensions);
     const value = await catalog.createDocument(nodes, contracts);
-    if (observed)
-      retainEditedIdentities(observed, nodes as ContentNode[], value.content as ContentNode[]);
+    if (observed && existing?.retainIdentities)
+      retainEditedIdentities(
+        observed.content as ContentNode[],
+        nodes as ContentNode[],
+        value.content as ContentNode[]
+      );
     check(context);
     const prepared = libraryResources
       ? await prepareLibraryContentResources(value.content, value.contracts, {
-          prepare: async (reference, field) =>
-            isSafeResource(reference, field) && !reference.startsWith("tau-collab")
-              ? reference
-              : call<string>("plugin_library_resource", context.pluginId, { reference }, context),
+          prepare: reference =>
+            call<string>("plugin_library_resource", context.pluginId, { reference }, context),
           check: () => check(context),
+          previous: observed && (async () => observed),
         })
       : value;
     return {
@@ -318,14 +326,15 @@ export function createMobileData(
       return prepare(
         context,
         { markdown: markdown.replace(edit.find, () => edit.markdown) },
-        libraryResources
+        libraryResources,
+        { document: original }
       );
     }
     const next = await prepare(
       context,
       edit.content,
       libraryResources,
-      edit.op === "replaceAll" ? (original.content as ContentNode[]) : undefined
+      edit.op === "replaceAll" ? { document: original, retainIdentities: true } : undefined
     );
     if (edit.op === "replaceAll") return next;
     const nodes =
@@ -372,12 +381,10 @@ export function createMobileData(
             contracts: prepared.contracts,
             count: mobileContentMetrics.count(prepared.content),
           }
-        : await prepare(
-            context,
-            { nodes, contracts },
-            !current.binding,
-            current.document.content as ContentNode[]
-          );
+        : await prepare(context, { nodes, contracts }, !current.binding, {
+            document: current.document,
+            retainIdentities: true,
+          });
       const guard = async () => {
         const latest = await componentWriteTarget(context, ref);
         if (latest.binding !== current.binding || latest.document.revision !== expectedRevision)

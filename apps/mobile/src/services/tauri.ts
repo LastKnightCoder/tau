@@ -459,6 +459,28 @@ export function getContentDetail(contentId: number, context?: ContentWriteContex
   });
 }
 
+function existingResourceDocument(
+  current: ContentDetailResponse,
+  expected: {
+    contentId: number;
+    expectedRevision?: string;
+    expectedDocumentId?: string;
+    expectedSourceId?: string;
+  }
+) {
+  if (
+    current.contentId !== expected.contentId ||
+    !expected.expectedRevision ||
+    current.revision !== expected.expectedRevision ||
+    !expected.expectedDocumentId ||
+    current.documentId !== expected.expectedDocumentId ||
+    !expected.expectedSourceId ||
+    current.librarySourceId !== expected.expectedSourceId
+  )
+    throw new Error("CONTENT_SOURCE_CONFLICT: 正文附件来源已变化，原正文保留");
+  return current;
+}
+
 export interface BatchItem {
   id: number;
   contentId: number | null;
@@ -560,11 +582,13 @@ export async function prepareLibraryResource(
   sourceId: string | undefined,
   reference: string,
   field = "",
-  legacyOriginalMissing = false
+  legacyOriginalMissing = false,
+  retained?: (reference: string) => boolean
 ) {
   assertContentWriteContext(context);
-  const { isSafeResource } = await import("@tau/collaboration");
+  const { assertContentResourceUrl, isSafeResource } = await import("@tau/collaboration");
   assertContentWriteContext(context);
+  assertContentResourceUrl(reference, field, retained);
   if (isSafeResource(reference, field) && !reference.startsWith("tau-collab")) return reference;
   const prepared = await trackedInvoke<string>("library_resource", {
     payload: {
@@ -777,6 +801,11 @@ export async function updateContent(params: {
           prepare: (reference, field) =>
             prepareLibraryResource(context, params.expectedSourceId, reference, field),
           check: () => assertContentWriteContext(context),
+          previous: async () => {
+            const current = await getContentDetail(params.contentId, context);
+            assertContentWriteContext(context);
+            return existingResourceDocument(current, params);
+          },
         })
       : undefined;
   const content = prepared?.content ?? mapped?.content ?? params.content;
@@ -925,6 +954,7 @@ export async function diaryUpsertEntry(payload: DiaryUpsertPayload) {
   const context = await captureContentWriteContext();
   const document = await prepareCreatedContent(payload.content, payload.contracts);
   const prepared = { ...payload };
+  let previous: DiaryEntry | null | undefined;
   for (const field of ["weather", "mood"] as const) {
     const value = payload[field];
     if (
@@ -935,11 +965,28 @@ export async function diaryUpsertEntry(payload: DiaryUpsertPayload) {
       mediaSourceLocation(value) &&
       "value" in value &&
       typeof value.value === "string"
-    )
+    ) {
+      const { isTransientContentUrl } = await import("@tau/collaboration");
+      if (isTransientContentUrl(value.value) && previous === undefined) {
+        previous = await diaryGetEntry({ type: payload.type, date: payload.date }, context);
+        assertContentWriteContext(context);
+      }
       prepared[field] = {
         ...value,
-        value: await prepareLibraryResource(context, undefined, value.value),
+        value: await prepareLibraryResource(
+          context,
+          undefined,
+          value.value,
+          "",
+          false,
+          reference =>
+            previous?.date === payload.date &&
+            previous.type === payload.type &&
+            previous[field]?.type === "image" &&
+            previous[field]?.value === reference
+        ),
       };
+    }
   }
   assertContentWriteContext(context);
   return trackedInvoke<RawDiaryEntry>("diary_upsert_entry", {
@@ -2683,7 +2730,7 @@ export function collabUnbindContent(
 }
 
 /** 协作投影专用写通道：绑定漂移时服务端侧自动解绑并返回 reason=drift */
-export async function collabProjectContent(params: {
+export async function collabProjectContent(input: {
   plugin?: {
     token: string;
     database: string;
@@ -2698,10 +2745,12 @@ export async function collabProjectContent(params: {
   expectedDocumentId?: string;
   expectedSourceId?: string;
   expectedSourceVersion?: string;
+  expectedCreatedAt?: number;
   contentId: number;
   content: unknown[];
   count: number;
 }) {
+  const { expectedCreatedAt, ...params } = input;
   const plugin = params.plugin && { ...params.plugin };
   const context = plugin ? undefined : await captureContentWriteContext();
   const version = plugin ? databaseReplacementState(plugin.database).version : undefined;
@@ -2740,6 +2789,37 @@ export async function collabProjectContent(params: {
               })
             : prepareLibraryResource(context!, params.expectedSourceId, reference, field),
         check,
+        previous: async () => {
+          check();
+          if (expectedCreatedAt === undefined)
+            throw new Error("CONTENT_SOURCE_CONFLICT: 无法确认共享原文，原会话保留");
+          let current: ContentDetailResponse;
+          if (plugin) {
+            const old = await trackedInvoke<{
+              document: ContentDetailResponse;
+              binding: string | null;
+              addressable?: boolean;
+              own: boolean;
+              owners: string[];
+            } | null>("plugin_data_read", {
+              database: plugin.database,
+              pluginId: plugin.pluginId,
+              token: plugin.token,
+              request: { method: "content", ref: `${params.contentId}:${expectedCreatedAt}` },
+            });
+            if (
+              !old ||
+              old.binding !== params.documentId ||
+              !(old.own || old.addressable || old.owners.length)
+            )
+              throw new Error("CONTENT_SOURCE_CONFLICT: 共享正文关联已变化，原会话保留");
+            current = old.document;
+          } else current = await getContentDetail(params.contentId, context);
+          check();
+          if (current.createTime !== expectedCreatedAt)
+            throw new Error("CONTENT_SOURCE_CONFLICT: 共享原文已变化，原会话保留");
+          return existingResourceDocument(current, params);
+        },
       }
     );
   } else prepared = await prepareCreatedContent(params.content, undefined, context);

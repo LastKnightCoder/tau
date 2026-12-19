@@ -12,8 +12,11 @@ import {
   readNodeDocument,
   contentProjectionsEqual,
   validateNodeDocument,
+  assertContentResourceUrl,
+  visitStoredContentResources,
 } from "@tau/collaboration";
 import type { ContentDetailResponse } from "../types";
+import { priorLibraryResources } from "./library-content-resources";
 import {
   ContentSaveSnapshot,
   observedContentStateHash,
@@ -357,6 +360,16 @@ export class LocalContentCheckpoint {
         const receipt = this.receipt;
         try {
           const prepared = await receipt.snapshot.prepare();
+          const retained = priorLibraryResources(this.head, this.base);
+          try {
+            visitStoredContentResources(prepared, reference =>
+              assertContentResourceUrl(reference, "", retained)
+            );
+          } catch (error) {
+            // 尚未提交的候选必须可由下一次编辑纠正。
+            this.receipt = undefined;
+            throw error;
+          }
           await this.access.flush();
           this.check();
           const result = await write({
