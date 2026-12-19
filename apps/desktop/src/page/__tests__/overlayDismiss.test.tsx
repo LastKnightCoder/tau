@@ -12,7 +12,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { definePage } from "../definePage";
-import { PageProvider, useOverlayDismiss, usePage, type Navigator } from "../PageProvider";
+import {
+  PageProvider,
+  useOverlayDismiss,
+  useOptionalOverlayDismiss,
+  usePage,
+  type Navigator,
+} from "../PageProvider";
 
 const Noop = () => null;
 definePage({ key: "esc-test-a", params: {}, component: Noop, label: "A" });
@@ -108,6 +114,33 @@ describe("Esc 浮层仲裁（useOverlayDismiss，D-003）", () => {
       );
     });
   const currentKey = () => apiRef.current!.current()?.key;
+
+  it("面包屑更新保持预览和上层面板的注册次序，已被消费的 Esc 不再退层", () => {
+    let publish: () => void;
+    function Preview() {
+      const page = usePage();
+      publish = () => {
+        page.registerBreadcrumb("esc-test-a", "更新");
+      };
+      useOptionalOverlayDismiss(() => dismissed.push("preview"));
+      return null;
+    }
+    act(() =>
+      root.render(
+        <PageProvider initialKey="esc-test-a">
+          <Preview />
+          <OverlayProbe name="panel" onDismiss={name => dismissed.push(name)} />
+        </PageProvider>
+      )
+    );
+    act(() => publish());
+    const event = escapeEvent();
+    event.preventDefault();
+    window.dispatchEvent(event);
+    expect(dismissed).toEqual([]);
+    pressEsc();
+    expect(dismissed).toEqual(["panel"]);
+  });
 
   it("浮层激活时 Esc 逐层关最上层（LIFO），全关后 Esc 无操作（不后退）", () => {
     renderHarness([

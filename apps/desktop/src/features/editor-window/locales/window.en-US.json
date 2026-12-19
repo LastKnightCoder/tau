@@ -28,6 +28,7 @@
   "boot.invalidHint": "Unable to determine which content to edit.",
   "boot.failed": "Database connection failed",
   "boot.connecting": "Connecting to database…",
+  "document.failed": "Could not load or save this content. Reload to try again.",
   "document.missing": "{{kind}} no longer exists or has been deleted",
   "document.missingHint": "It may have been deleted in another window, or its database may be unavailable."
 }

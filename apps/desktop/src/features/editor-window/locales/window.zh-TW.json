@@ -28,6 +28,7 @@
   "boot.invalidHint": "無法確定要編輯的內容。",
   "boot.failed": "資料庫連線失敗",
   "boot.connecting": "正在連接資料庫…",
+  "document.failed": "內容讀取或儲存失敗，請重新載入。",
   "document.missing": "{{kind}}不存在或已被刪除",
   "document.missingHint": "它可能已在其他視窗被刪除，或所在資料庫已無法使用。"
 }

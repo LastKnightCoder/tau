@@ -16,12 +16,12 @@ beforeEach(() => {
   db.exec(`
     CREATE TABLE cards (id INTEGER PRIMARY KEY, create_time INTEGER, update_time INTEGER,
       tags TEXT, content_id INTEGER, is_top INTEGER);
-    CREATE TABLE contents (id INTEGER PRIMARY KEY, content TEXT, count INTEGER, update_time INTEGER);
+    CREATE TABLE contents (id INTEGER PRIMARY KEY, content TEXT, count INTEGER, create_time INTEGER, update_time INTEGER);
     CREATE VIEW content_snapshots AS SELECT * FROM contents;
     CREATE TABLE content_ai_meta (content_id INTEGER PRIMARY KEY, schema_ver INTEGER, text_digest TEXT,
       meta TEXT, model TEXT, create_time INTEGER, update_time INTEGER);
     CREATE TABLE content_links (content_id INTEGER, target_content_id INTEGER, create_time INTEGER);
-    INSERT INTO contents VALUES (10, '[]', 0, 0);
+    INSERT INTO contents VALUES (10, '[]', 0, 1, 1);
     INSERT INTO cards VALUES (1, 1, 1, '["原标签"]', 10, 0);
   `);
 });
@@ -69,7 +69,7 @@ describe("卡片数据库作用域命令", () => {
   it("linkCount 双向计数：边的 target 侧也计入", () => {
     // 卡 1 的正文 id=10 处于边的较大一侧（规范化后落在 target_content_id）
     db.exec(`
-      INSERT INTO contents VALUES (9, '[]', 0, 0);
+      INSERT INTO contents VALUES (9, '[]', 0, 1, 1);
       INSERT INTO content_links VALUES (9, 10, 1);
     `);
     expect(CardTable.getCardById(db, 1)?.linkCount).toBe(1);

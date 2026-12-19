@@ -17,6 +17,7 @@ import { useEditorWindowI18n } from "@/features/editor-window/window.i18n";
 import { DOCUMENT_DRIVERS } from "@/features/editor-window/documentDrivers";
 import { useEditorDocument } from "@/features/editor-window/useEditorDocument";
 import useSettingStore from "@/stores/useSettingStore";
+import { bindDatabaseCommands, getWindowReadConnection } from "@/services/command-context";
 import { deleteCard, getCardById } from "@/commands/card";
 import { DEFAULT_CARD_CONTENT } from "@/constants/card";
 import { isContentEmpty } from "@/utils";
@@ -60,7 +61,7 @@ async function findReusableCard(databaseName: string): Promise<number | null> {
 type BootState =
   | { phase: "connecting" }
   | { phase: "failed"; message?: string }
-  | { phase: "ready"; cardId: number };
+  | { phase: "ready"; cardId: number; connectionId: string; databaseName: string };
 
 export default function QuickCardWindow() {
   const { t } = useCardsI18n();
@@ -88,8 +89,20 @@ export default function QuickCardWindow() {
         return;
       }
       try {
+        const connection = getWindowReadConnection(databaseName);
+        if (!alive) return;
+        if (!connection) {
+          setBoot({ phase: "failed" });
+          return;
+        }
+        const reusable = await findReusableCard(databaseName);
+        if (!alive) return;
+        if (getWindowReadConnection(databaseName) !== connection) {
+          setBoot({ phase: "failed" });
+          return;
+        }
         const cardId =
-          (await findReusableCard(databaseName)) ??
+          reusable ??
           (
             await createRef.current({
               content: DEFAULT_CARD_CONTENT,
@@ -98,8 +111,13 @@ export default function QuickCardWindow() {
               isTop: false,
             })
           ).id;
+        if (!alive) return;
+        if (getWindowReadConnection(databaseName) !== connection) {
+          setBoot({ phase: "failed" });
+          return;
+        }
         localStorage.setItem(LAST_CARD_KEY, JSON.stringify({ databaseName, id: cardId }));
-        if (alive) setBoot({ phase: "ready", cardId });
+        setBoot({ phase: "ready", cardId, databaseName, connectionId: connection.connectionId });
       } catch (e) {
         if (alive)
           setBoot({ phase: "failed", message: e instanceof Error ? e.message : String(e) });
@@ -111,14 +129,14 @@ export default function QuickCardWindow() {
   }, [settingInited, databaseName, attempt]);
 
   let body: React.ReactNode;
-  if (boot.phase === "ready") {
-    body = <QuickCardDocument cardId={boot.cardId} databaseName={databaseName} />;
+  if (boot.phase === "ready" && boot.databaseName === databaseName) {
+    body = <QuickCardDocument key={boot.connectionId} {...boot} />;
   } else {
     body = (
       <>
         <EditorWindowTitlebar icon={cardDriver.icon} label={windowT("type.card")} title="" />
         <div className="min-h-0 flex-1">
-          {boot.phase === "connecting" ? (
+          {boot.phase !== "failed" ? (
             <Loading label={t("window.preparing")} />
           ) : (
             <WindowMessage
@@ -140,23 +158,45 @@ export default function QuickCardWindow() {
   );
 }
 
-function QuickCardDocument({ cardId, databaseName }: { cardId: number; databaseName: string }) {
+function QuickCardDocument({
+  cardId,
+  databaseName,
+  connectionId,
+}: Extract<BootState, { phase: "ready" }>) {
   const { t } = useCardsI18n();
   const { t: windowT } = useEditorWindowI18n();
-  const { document, status, saveState, updateFields } = useEditorDocument(cardDriver, cardId);
-  const emptyRef = useRef(false);
-  emptyRef.current = status === "ready" && !!document && isContentEmpty(document.content);
+  const { document, status, saveState, updateFields, reload } = useEditorDocument(
+    cardDriver,
+    cardId,
+    {
+      scope: { databaseName, connectionId },
+    }
+  );
+  const emptyCard = useRef(document);
+  emptyCard.current = document && isContentEmpty(document.content) ? document : null;
 
-  // 关窗时空卡片即删；IPC 在渲染进程销毁前发出即可由主进程执行完
   useEffect(() => {
+    const remove = bindDatabaseCommands({ deleteCard }, { databaseName, connectionId });
     const onBeforeUnload = () => {
-      if (!emptyRef.current) return;
-      localStorage.removeItem(LAST_CARD_KEY);
-      void deleteCard(cardId);
+      const candidate = emptyCard.current;
+      if (
+        !candidate ||
+        candidate.contentCreatedAt === undefined ||
+        getWindowReadConnection(databaseName)?.connectionId !== connectionId
+      )
+        return;
+      void remove
+        .deleteCard({
+          id: cardId,
+          expectedCardCreatedAt: candidate.createTime,
+          expectedContentId: candidate.contentId,
+          expectedContentCreatedAt: candidate.contentCreatedAt,
+        })
+        .catch(error => console.warn("[quick-card] 清理空卡片失败", error));
     };
     window.addEventListener("beforeunload", onBeforeUnload);
     return () => window.removeEventListener("beforeunload", onBeforeUnload);
-  }, [cardId]);
+  }, [cardId, connectionId, databaseName]);
 
   if (status === "ready" && document) {
     return (
@@ -176,6 +216,11 @@ function QuickCardDocument({ cardId, databaseName }: { cardId: number; databaseN
       <div className="min-h-0 flex-1">
         {status === "loading" ? (
           <Loading />
+        ) : status === "error" ? (
+          <WindowMessage
+            title={windowT("document.failed")}
+            actions={<Button onClick={() => void reload()}>{windowT("action.retry")}</Button>}
+          />
         ) : (
           <WindowMessage title={t("window.missing")} description={t("window.missingHint")} />
         )}

@@ -1,5 +1,5 @@
 import { useContentLinkI18n } from "../../i18n";
-import React, { useEffect, useRef, useState, memo } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState, memo } from "react";
 import { Transforms, type Node } from "slate";
 import { ReactEditor, RenderElementProps, useReadOnly, useSlateStatic } from "slate-react";
 
@@ -8,7 +8,15 @@ import { InlineChromiumBugfix } from "@tau/editor";
 import { useCollaboration } from "@tau/editor-collab";
 import Content from "../Content";
 import { AnchoredPanel, cn, toast } from "@tau/ui";
+import { useOptionalOverlayDismiss } from "@/page/PageProvider";
 import { openContent } from "@/services/open-content";
+import {
+  isPinnableContentKind,
+  pinContent,
+  snapshotOriginRect,
+  useIsContentPinned,
+} from "@/services/pinned-cards";
+import { isMainWindow } from "@/utils/window-role";
 
 import { getContentById } from "@/commands";
 import { IContent } from "@/types";
@@ -46,6 +54,7 @@ const ContentLink = memo((props: IContentLinkProps) => {
   const timerRef = useRef<number>(0);
 
   const collaboration = useCollaboration();
+  const pinned = useIsContentPinned(contentId);
   // 协作者本机没有被引用内容，查询本地库还可能命中同 ID 的无关内容，直接降级为提示。
   const remoteView = Boolean(
     collaboration && collaboration.mode !== "local" && collaboration.role !== "owner"
@@ -58,12 +67,44 @@ const ContentLink = memo((props: IContentLinkProps) => {
       return;
     }
     setContent(undefined);
-    getContentById(contentId).then(content => {
-      setContent(content);
-    });
+    let live = true;
+    void getContentById(contentId).then(
+      content => {
+        if (live) setContent(content);
+      },
+      () => {
+        if (live) setContent(null);
+      }
+    );
+    return () => {
+      live = false;
+    };
   }, [contentId, remoteView]);
 
   useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
+  useOptionalOverlayDismiss(() => {
+    window.clearTimeout(timerRef.current);
+    setOpen(false);
+  }, open);
+
+  useLayoutEffect(() => {
+    if (!anchor) return;
+    const pinnedCard = anchor.closest("[data-pinned-card]");
+    if (!pinnedCard) return;
+    const dismiss = () => {
+      window.clearTimeout(timerRef.current);
+      setOpen(false);
+      setMounted(false);
+      setAnchor(null);
+    };
+    if (anchor.closest("[inert]")) {
+      dismiss();
+      return;
+    }
+    pinnedCard.addEventListener("tau:dismiss-portals", dismiss);
+    return () => pinnedCard.removeEventListener("tau:dismiss-portals", dismiss);
+  }, [anchor]);
 
   const schedule = (next: boolean, wait: number) => {
     window.clearTimeout(timerRef.current);
@@ -95,6 +136,32 @@ const ContentLink = memo((props: IContentLinkProps) => {
     setOpen(false);
     const at = ReactEditor.findPath(editor, element as unknown as Node);
     Transforms.unwrapNodes(editor, { at });
+  };
+
+  const canPin =
+    isMainWindow() &&
+    !remoteView &&
+    Boolean(content) &&
+    Number.isSafeInteger(contentId) &&
+    contentId > 0 &&
+    Number.isSafeInteger(refId) &&
+    refId > 0 &&
+    isPinnableContentKind(contentType);
+
+  const handlePin = (originRect?: DOMRect | null) => {
+    if (!canPin || !isPinnableContentKind(contentType)) return;
+    cancel();
+    setOpen(false);
+    setMounted(false);
+    pinContent({
+      contentId,
+      kind: contentType,
+      refId,
+      title: contentTitle,
+      expectedContentCreatedAt: content?.createTime,
+      source: "preview",
+      originRect: snapshotOriginRect(originRect),
+    });
   };
 
   return (
@@ -140,6 +207,8 @@ const ContentLink = memo((props: IContentLinkProps) => {
               unshared={remoteView}
               onOpen={handleOpen}
               onRemove={readOnly ? undefined : handleRemove}
+              pinned={pinned}
+              onPin={canPin ? handlePin : undefined}
             />
           )}
         </AnchoredPanel>

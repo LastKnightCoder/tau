@@ -99,6 +99,28 @@ describe("DiaryTable", () => {
     });
   });
 
+  it("延迟到会话释放后的元数据刷新不覆盖正文，身份不符时不写操作记录", async () => {
+    const entry = DiaryTable.createDiaryEntry(db, {
+      type: "daily",
+      date: "2026-12-12",
+      weather: null,
+      mood: null,
+      content: paragraph("开始"),
+    });
+    const segment = entry.segments[0];
+    ContentTable.updateContent(db, segment.contentId, { content: paragraph("后来写入的正文") });
+    const update = DiaryTable.getListenEvents()["update-diary-segment"];
+    const ops = () => db.prepare("SELECT * FROM operation ORDER BY id").all();
+    const previous = ops();
+    const request = { segmentId: segment.id, refreshContentMetadata: true };
+    expect(await update(db, { ...request, expectedContentId: segment.contentId + 1 })).toBeNull();
+    expect(ops()).toEqual(previous);
+    const updated = await update(db, { ...request, expectedContentId: segment.contentId });
+    expect(updated?.content).toEqual(paragraph("后来写入的正文"));
+    expect(DiaryTable.getDiaryEntryById(db, entry.id)?.wordCount).toBe("后来写入的正文".length);
+    expect(ops()).not.toEqual(previous);
+  });
+
   it("删除后段失败时前段与原正文仍完整保留，重试能一次删除", () => {
     const entry = DiaryTable.createDiaryEntry(db, {
       type: "daily",

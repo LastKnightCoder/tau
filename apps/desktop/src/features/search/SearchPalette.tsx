@@ -19,8 +19,10 @@ import capturePrefixes from "./capture-prefixes.json";
  */
 
 import {
+  useCallback,
   useEffect,
   useMemo,
+  useId,
   useRef,
   useState,
   type ComponentType,
@@ -37,6 +39,7 @@ import {
   Plug,
   Keyboard,
   ChevronDown,
+  Pin,
   X,
 } from "lucide-react";
 import clsx from "clsx";
@@ -83,7 +86,7 @@ import type { RegisteredPluginAction } from "@/app/plugins/runtime";
 import { useTransferStore } from "@/app/transferStore";
 import { useShellStore } from "@/app/shellStore";
 import { useThemeStore } from "@tau/themes/react";
-import { Popover, Spinner, toast } from "@tau/ui";
+import { FADE_SCROLL_CLASS, Popover, Spinner, toast, useEdgeFade } from "@tau/ui";
 import { openMarkdownInNewWindow } from "@/commands/file";
 import { exportPerfSnapshot } from "@/commands/perf";
 import { openFeedbackWindow } from "@/commands/feedback";
@@ -96,6 +99,13 @@ import { parseQuickAdd as parseEventQuickAdd } from "@/features/schedule/quickAd
 import { useCalendarCatalog, useScheduleMutations } from "@/features/schedule/queries";
 import { extractDateTime } from "@/utils/quickDateTime";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
+import {
+  isPinnableContentKind,
+  pinContent,
+  snapshotOriginRect,
+  usePinnedContentIds,
+} from "@/services/pinned-cards";
+import { isMainWindow } from "@/utils/window-role";
 
 /* ---------- 前缀语法：追加语义，冒号兼容全角 ---------- */
 
@@ -125,6 +135,10 @@ interface Row {
   shortcut?: string;
   meta?: string;
   hint?: boolean;
+  pin?: {
+    contentId: number;
+    run: (originRect?: DOMRect | null, keepOpen?: boolean) => void;
+  };
   run: () => void;
 }
 
@@ -159,6 +173,7 @@ export function SearchPalette() {
   const visits = useSearchStore(s => s.visits);
   const scopeUsage = useSearchStore(s => s.scopeUsage);
   const recordScopeUse = useSearchStore(s => s.recordScopeUse);
+  const pinnedContentIds = usePinnedContentIds();
   const { navigator, state: pageState } = usePage();
   const currentPageKey = pageState.back[pageState.back.length - 1]?.key;
 
@@ -168,8 +183,15 @@ export function SearchPalette() {
   const [moreOpen, setMoreOpen] = useState(false);
   const [sel, setSel] = useState(0);
   const selectionSource = useRef<"pointer" | "keyboard" | "results">("results");
+  const listId = useId();
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  useEdgeFade(listEl);
+  const setListNode = useCallback((node: HTMLDivElement | null) => {
+    listRef.current = node;
+    setListEl(node);
+  }, []);
   const pluginEntityMeta = usePluginEntityMetaResolver();
 
   const trimmedQ = query.trim();
@@ -545,6 +567,16 @@ export function SearchPalette() {
     const { title, snippet } = resultDisplay(r);
     // 插件内容按插件声明的类型名与图标显示
     const { label, icon } = pluginEntityMeta(r.pluginEntity, meta);
+    const pinKind =
+      isMainWindow() &&
+      Number.isSafeInteger(r.contentId) &&
+      r.contentId > 0 &&
+      Number.isSafeInteger(r.id) &&
+      r.id > 0 &&
+      isPinnableContentKind(r.type)
+        ? r.type
+        : null;
+    const at = r.section && locatesSection(r.type) ? { block: r.section.blockStart } : undefined;
     return {
       key: `content:${r.type}:${r.contentId}`,
       icon,
@@ -552,6 +584,23 @@ export function SearchPalette() {
       sub: snippet,
       tag: { label, cls: meta.tag },
       meta: relativeTime(r.updateTime, locale),
+      pin: pinKind
+        ? {
+            contentId: r.contentId,
+            run: (originRect, keepOpen) => {
+              if (!keepOpen) closePalette();
+              pinContent({
+                contentId: r.contentId,
+                kind: pinKind,
+                refId: r.id,
+                title,
+                at,
+                source: "search",
+                originRect: snapshotOriginRect(originRect),
+              });
+            },
+          }
+        : undefined,
       run: () =>
         closeAnd(() => {
           const kind = normalizeEntityRefKind(r.type);
@@ -841,6 +890,13 @@ export function SearchPalette() {
       if (flat.length) setSel(s => (s - 1 + flat.length) % flat.length);
     } else if (e.key === "Enter") {
       e.preventDefault();
+      if (e.altKey) {
+        const row = flat[sel];
+        if (!row?.pin) return;
+        const rowEl = listRef.current?.querySelector<HTMLElement>(`[data-idx="${sel}"]`);
+        row.pin.run(rowEl?.getBoundingClientRect() ?? null, e.shiftKey);
+        return;
+      }
       activate(flat[sel]);
     } else if (e.key === "Tab") {
       e.preventDefault();
@@ -942,6 +998,13 @@ export function SearchPalette() {
             ))}
             <input
               ref={inputRef}
+              role="combobox"
+              aria-label={t("title")}
+              aria-autocomplete="list"
+              aria-expanded={open}
+              aria-controls={listId}
+              aria-activedescendant={open && flat[sel] ? `${listId}-${sel}` : undefined}
+              aria-keyshortcuts={flat[sel]?.pin ? "Alt+Enter Alt+Shift+Enter" : undefined}
               value={undefined}
               className="text-ink-1 placeholder:text-ink-3 min-w-0 flex-1 bg-transparent text-[15px] leading-relaxed outline-none"
               placeholder={
@@ -1073,7 +1136,13 @@ export function SearchPalette() {
           </div>
 
           {/* 结果区 */}
-          <div ref={listRef} className="bg-surface min-h-0 flex-1 overflow-y-auto px-2 pb-2.5">
+          <div
+            ref={setListNode}
+            id={listId}
+            role="listbox"
+            aria-label={t("title")}
+            className={clsx(FADE_SCROLL_CLASS, "bg-surface min-h-0 flex-1 pr-0.5 pb-2.5 pl-2")}
+          >
             {groups.length === 0 ? (
               <div className="text-ink-3 py-9 text-center">
                 <Search size={26} strokeWidth={1.5} className="mx-auto mb-2" />
@@ -1085,92 +1154,148 @@ export function SearchPalette() {
                 <div className="text-ink-3 text-tau-micro mt-1">{t("empty.hint")}</div>
               </div>
             ) : (
-              groups.map((g, gi) => (
-                <div key={gi}>
-                  {g.label && (
-                    <div className="text-ink-3 text-tau-tiny flex items-center gap-2 px-2.5 pt-2.5 pb-1 tracking-wide select-none">
-                      {g.label}
-                      {g.count !== undefined && (
-                        <span className="ml-auto tabular-nums">
-                          {g.count.toLocaleString(locale)}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {g.rows.map(row => {
-                    rowIdx += 1;
-                    const idx = rowIdx;
-                    const Icon = row.icon;
-                    return (
-                      <div
-                        key={row.key}
-                        data-idx={idx}
-                        role="option"
-                        aria-selected={idx === sel}
-                        onMouseMove={() => {
-                          selectionSource.current = "pointer";
-                          setSel(cur => (cur === idx ? cur : idx));
-                        }}
-                        onClick={() => activate(row)}
-                        className={clsx(
-                          "flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 text-left",
-                          row.hint ? "py-2.5" : "py-2",
-                          idx === sel && "bg-selected"
-                        )}
-                      >
-                        <Icon
-                          size={17}
-                          strokeWidth={1.75}
-                          className={clsx(
-                            "flex-none",
-                            idx === sel ? "text-accent-text" : "text-ink-3"
-                          )}
-                        />
-                        <span className="min-w-0 flex-1">
-                          <span
-                            className={clsx(
-                              "block truncate",
-                              row.hint ? "text-tau-sm" : "text-tau-body",
-                              idx === sel ? "text-accent-text" : "text-ink-1",
-                              idx === sel && !row.hint && "font-medium"
-                            )}
-                          >
-                            <Highlighted text={row.title} q={row.hint ? "" : lowerQ} />
-                          </span>
-                          {row.sub && (
-                            <span className="text-ink-3 text-tau-micro mt-px block truncate">
-                              <Highlighted text={row.sub} q={lowerQ} />
-                            </span>
-                          )}
-                        </span>
-                        {!row.hint && (
-                          <span className="text-ink-3 text-tau-tiny flex flex-none items-center gap-2">
-                            {row.tag && (
-                              <span
-                                className={clsx(
-                                  "inline-flex h-[19px] items-center rounded-md px-1.5 font-medium",
-                                  row.tag.cls
-                                )}
-                              >
-                                {row.tag.label}
-                              </span>
-                            )}
-                            {row.shortcut && <Kbd>{formatShortcutLabel(row.shortcut, isMac)}</Kbd>}
-                            {row.meta}
-                            <CornerDownLeft
-                              size={13}
-                              strokeWidth={1.75}
-                              className={clsx(
-                                idx === sel ? "text-accent-text opacity-100" : "opacity-0"
-                              )}
-                            />
+              groups.map((g, gi) => {
+                const groupHasPinnable = g.rows.some(r => Boolean(r.pin));
+                return (
+                  <div key={gi} role="group" aria-label={g.label || t("title")}>
+                    {g.label && (
+                      <div className="text-ink-3 text-tau-tiny flex items-center gap-2 px-2.5 pt-2.5 pb-1 tracking-wide select-none">
+                        {g.label}
+                        {g.count !== undefined && (
+                          <span className="ml-auto tabular-nums">
+                            {g.count.toLocaleString(locale)}
                           </span>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              ))
+                    )}
+                    {g.rows.map(row => {
+                      rowIdx += 1;
+                      const idx = rowIdx;
+                      const Icon = row.icon;
+                      return (
+                        <div
+                          key={row.key}
+                          id={`${listId}-${idx}`}
+                          data-idx={idx}
+                          role="option"
+                          aria-selected={idx === sel}
+                          aria-keyshortcuts={row.pin ? "Alt+Enter Alt+Shift+Enter" : undefined}
+                          aria-description={
+                            row.pin
+                              ? t(
+                                  pinnedContentIds.has(row.pin.contentId)
+                                    ? "pin.pinnedHint"
+                                    : "pin.hint"
+                                )
+                              : undefined
+                          }
+                          onMouseMove={() => {
+                            selectionSource.current = "pointer";
+                            setSel(cur => (cur === idx ? cur : idx));
+                          }}
+                          onClick={() => activate(row)}
+                          className={clsx(
+                            "group flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-2.5 text-left",
+                            row.hint ? "py-2.5" : "py-2",
+                            idx === sel && "bg-selected"
+                          )}
+                        >
+                          <Icon
+                            size={17}
+                            strokeWidth={1.75}
+                            className={clsx(
+                              "flex-none",
+                              idx === sel ? "text-accent-text" : "text-ink-3"
+                            )}
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span
+                              className={clsx(
+                                "block truncate",
+                                row.hint ? "text-tau-sm" : "text-tau-body",
+                                idx === sel ? "text-accent-text" : "text-ink-1",
+                                idx === sel && !row.hint && "font-medium"
+                              )}
+                            >
+                              <Highlighted text={row.title} q={row.hint ? "" : lowerQ} />
+                            </span>
+                            {row.sub && (
+                              <span className="text-ink-3 text-tau-micro mt-px block truncate">
+                                <Highlighted text={row.sub} q={lowerQ} />
+                              </span>
+                            )}
+                          </span>
+                          {!row.hint && (
+                            <span className="text-ink-3 text-tau-tiny flex flex-none items-center gap-2">
+                              {row.tag && (
+                                <span
+                                  className={clsx(
+                                    "inline-flex h-[19px] items-center rounded-md px-1.5 font-medium",
+                                    row.tag.cls
+                                  )}
+                                >
+                                  {row.tag.label}
+                                </span>
+                              )}
+                              {row.shortcut && (
+                                <Kbd>{formatShortcutLabel(row.shortcut, isMac)}</Kbd>
+                              )}
+                              {row.meta}
+                              {row.pin ? (
+                                (() => {
+                                  const isPinned = pinnedContentIds.has(row.pin.contentId);
+                                  const label = isPinned ? t("pin.locate") : t("pin.action");
+                                  return (
+                                    <span
+                                      aria-hidden="true"
+                                      data-pin-action=""
+                                      data-pinned={isPinned ? "true" : undefined}
+                                      title={label}
+                                      onMouseDown={event => event.preventDefault()}
+                                      onClick={event => {
+                                        event.stopPropagation();
+                                        const rowEl =
+                                          event.currentTarget.closest<HTMLElement>("[data-idx]");
+                                        row.pin?.run(
+                                          rowEl?.getBoundingClientRect() ?? null,
+                                          event.shiftKey
+                                        );
+                                      }}
+                                      className={clsx(
+                                        "grid size-[26px] flex-none cursor-pointer place-items-center bg-transparent transition-[opacity,color] duration-150",
+                                        isPinned
+                                          ? "text-accent-text hover:text-accent-hover opacity-100"
+                                          : idx === sel
+                                            ? "text-ink-3 hover:text-accent-text opacity-100"
+                                            : "pointer-events-none text-ink-3 hover:text-accent-text opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
+                                      )}
+                                    >
+                                      <Pin
+                                        size={13}
+                                        strokeWidth={1.8}
+                                        className={isPinned ? "fill-current" : undefined}
+                                      />
+                                    </span>
+                                  );
+                                })()
+                              ) : groupHasPinnable ? (
+                                <span className="size-[26px] flex-none" aria-hidden="true" />
+                              ) : null}
+                              <CornerDownLeft
+                                size={13}
+                                strokeWidth={1.75}
+                                className={clsx(
+                                  idx === sel ? "text-accent-text opacity-100" : "opacity-0"
+                                )}
+                              />
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })
             )}
           </div>
 
@@ -1182,6 +1307,11 @@ export function SearchPalette() {
             <span>
               <Kbd>↵</Kbd> {t("key.open")}
             </span>
+            {flat[sel]?.pin && (
+              <span>
+                <Kbd>{isMac ? "⌥ ↵" : "Alt ↵"}</Kbd> {t("key.pin")}
+              </span>
+            )}
             <span>
               <Kbd>Shift ←→</Kbd> {t("key.filter")}
             </span>

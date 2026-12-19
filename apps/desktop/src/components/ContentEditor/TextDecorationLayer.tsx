@@ -12,6 +12,15 @@ import {
 import type { PluginTextDecorationCandidate } from "@tau/plugins";
 import { AnchoredPanel, Popover, cn, toast } from "@tau/ui";
 import type { DecorationHit } from "@/app/plugins/text-decorations";
+import { contentLinkTranslator } from "@/editor-extensions/content-link/i18n";
+import { getWindowDatabaseConnection, getWindowReadConnection } from "@/services/command-context";
+import {
+  isPinnableContentKind,
+  pinContent,
+  snapshotOriginRect,
+  useIsContentPinned,
+} from "@/services/pinned-cards";
+import { isMainWindow } from "@/utils/window-role";
 import type { TextDecorationView } from "./text-decoration-view";
 
 import { useDecorationHover } from "./useDecorationHover";
@@ -118,9 +127,15 @@ export function TextDecorationLayer({
       busy.current.add(hit);
       mark(view, hit, "busy", true);
       clearHover();
+      const owner = anchor.closest("[data-pinned-card]");
+      let dismissed = false;
+      const dismiss = () => {
+        dismissed = true;
+      };
+      owner?.addEventListener("tau:dismiss-portals", dismiss);
       try {
         const candidates = await hit.activate(choice);
-        if (candidates?.length && anchor.isConnected) {
+        if (!dismissed && candidates?.length && anchor.isConnected && !anchor.closest("[inert]")) {
           setIndex(0);
           setChoosing({ hit, anchor, candidates });
           mark(view, hit, "hot", true);
@@ -128,6 +143,7 @@ export function TextDecorationLayer({
       } catch (error) {
         toast.error(error instanceof Error ? error.message : "文字标记操作失败");
       } finally {
+        owner?.removeEventListener("tau:dismiss-portals", dismiss);
         busy.current.delete(hit);
         mark(view, hit, "busy", false);
       }
@@ -199,7 +215,47 @@ export function TextDecorationLayer({
     else signal.addEventListener("abort", cancel, { once: true });
     return () => signal.removeEventListener("abort", cancel);
   }, [choosing]);
+
+  // 所属浮卡折叠/退场/断连时立即撤销挂在全局 Portal 的预览与候选菜单
+  useLayoutEffect(() => {
+    const activeAnchor = choosing?.anchor ?? tip?.anchor;
+    if (!activeAnchor) return;
+    const pinnedCard = activeAnchor.closest("[data-pinned-card]");
+    if (!pinnedCard) return;
+    const dismiss = () => {
+      clearHover();
+      if (choosingRef.current) {
+        mark(view, choosingRef.current.hit, "hot", false);
+        setChoosing(null);
+      }
+    };
+    if (activeAnchor.closest("[inert]")) {
+      dismiss();
+      return;
+    }
+    pinnedCard.addEventListener("tau:dismiss-portals", dismiss);
+    return () => pinnedCard.removeEventListener("tau:dismiss-portals", dismiss);
+  }, [tip?.anchor, choosing?.anchor, clearHover, view]);
   const preview = tip?.preview;
+  const previewKind = preview
+    ? preview.target.ref.kind === "document"
+      ? "project-item"
+      : preview.target.ref.kind
+    : undefined;
+  const previewRefId = preview ? Number(preview.target.ref.id) : Number.NaN;
+  const previewContentId = preview?.contentId;
+  const previewPinned = useIsContentPinned(previewContentId);
+  const canPinPreview = Boolean(
+    isMainWindow() &&
+    preview &&
+    previewContentId &&
+    Number.isSafeInteger(previewContentId) &&
+    previewContentId > 0 &&
+    Number.isSafeInteger(previewRefId) &&
+    previewRefId > 0 &&
+    previewKind &&
+    isPinnableContentKind(previewKind)
+  );
   const card = preview && (
     <Suspense fallback={null}>
       <PreviewContent
@@ -208,17 +264,76 @@ export function TextDecorationLayer({
           updateTime: preview.snapshot.updatedAt,
           count: preview.snapshot.wordCount,
           contracts: preview.snapshot.contracts,
-          content: preview.snapshot.nodes!.slice(preview.target.at?.block ?? 0),
+          content: preview.snapshot.nodes?.slice(preview.target.at?.block ?? 0) ?? [],
         }}
-        contentType={
-          preview.target.ref.kind === "document" ? "project-item" : preview.target.ref.kind
-        }
+        contentType={previewKind ?? preview.target.ref.kind}
+        refId={Number.isSafeInteger(previewRefId) ? previewRefId : undefined}
         contentTitle={preview.title}
         unshared={false}
+        pinned={previewPinned}
+        onPin={
+          canPinPreview && previewKind && isPinnableContentKind(previewKind) && previewContentId
+            ? originRect => {
+                const origin = snapshotOriginRect(originRect);
+                const block = preview.target.at?.block;
+                const startConnection = getWindowReadConnection() ?? getWindowDatabaseConnection();
+                void (async () => {
+                  try {
+                    if (preview.verify && !(await preview.verify())) {
+                      toast.error(contentLinkTranslator.t("previewChanged"));
+                      return;
+                    }
+                    const currentConnection =
+                      getWindowReadConnection() ?? getWindowDatabaseConnection();
+                    if (
+                      startConnection &&
+                      (!currentConnection ||
+                        currentConnection.connectionId !== startConnection.connectionId ||
+                        currentConnection.databaseName !== startConnection.databaseName)
+                    ) {
+                      return;
+                    }
+                    pinContent({
+                      contentId: previewContentId,
+                      kind: previewKind,
+                      refId: previewRefId,
+                      title: preview.title,
+                      expectedContentCreatedAt: preview.contentCreatedAt,
+                      at: block !== undefined ? { block } : undefined,
+                      source: "preview",
+                      originRect: origin,
+                    });
+                  } catch (error) {
+                    toast.error(
+                      error instanceof Error && error.message !== "PREVIEW_TARGET_CHANGED"
+                        ? error.message
+                        : contentLinkTranslator.t(
+                            error instanceof Error && error.message === "PREVIEW_TARGET_CHANGED"
+                              ? "previewChanged"
+                              : "openFailed"
+                          )
+                    );
+                  } finally {
+                    close();
+                  }
+                })();
+              }
+            : undefined
+        }
         onOpen={() => {
           void preview
             .open()
-            .catch(error => toast.error(error instanceof Error ? error.message : "打开内容失败"))
+            .catch(error =>
+              toast.error(
+                error instanceof Error && error.message !== "PREVIEW_TARGET_CHANGED"
+                  ? error.message
+                  : contentLinkTranslator.t(
+                      error instanceof Error && error.message === "PREVIEW_TARGET_CHANGED"
+                        ? "previewChanged"
+                        : "openFailed"
+                    )
+              )
+            )
             .finally(() => close());
         }}
       />

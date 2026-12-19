@@ -19,6 +19,7 @@ import { getPageMeta } from "@/page/core/pageMeta";
 import { IconButton } from "@tau/ui";
 import { nextAppearance, useThemeStore } from "@tau/themes/react";
 import { useSearchStore } from "@/features/search/searchStore";
+import { PinnedCardsTray } from "@/features/pinned-cards/PinnedCardsTray";
 import { WindowControls } from "./WindowControls";
 import { useShellStore } from "./shellStore";
 import { useVisibleAssist } from "./useVisibleAssist";
@@ -78,6 +79,8 @@ export function Titlebar() {
       )}
 
       <div className="flex-1" />
+      {/* 已钉浮卡收纳胶囊（有浮卡时出现） */}
+      <PinnedCardsTray />
       {/* 全局搜索/命令面板（Ctrl+K） */}
       <button
         type="button"

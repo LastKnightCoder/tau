@@ -95,14 +95,20 @@ export async function openMediaNoteItem(
   return true;
 }
 
-/** 打开一个实体对应的 Page；异步查询期间切库则放弃导航 */
+/** 打开一个实体对应的 Page；异步查询期间切库或调用方失效则放弃导航 */
 export async function openEntity(
   ref: EntityRef,
-  options: { at?: EntityLocation; compose?: boolean; reference?: ContentEntityReference } = {}
+  options: {
+    at?: EntityLocation;
+    compose?: boolean;
+    reference?: ContentEntityReference;
+    available?: () => boolean;
+  } = {}
 ) {
   const position = options.at ? { at: serializeEntityLocation(options.at) } : {};
   const { kind, id } = ref;
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error("内容 ID 无效");
+  if (options.available?.() === false) return;
   const database = useSettingStore.getState().setting.database.active;
   const ensureDatabase = () => {
     if (useSettingStore.getState().setting.database.active !== database) {
@@ -124,6 +130,7 @@ export async function openEntity(
       const current = getPageNavigation().navigator.current();
       const item = await getProjectItemById(options.reference ?? id);
       ensureDatabase();
+      if (options.available?.() === false) return;
       if (item && item.id !== id) throw new Error("项目引用身份已变化，请重新打开");
       if (!item?.projects.length) throw new Error("项目文档不存在或未归属项目");
       const currentProjectId =
@@ -143,6 +150,7 @@ export async function openEntity(
     case "diary-moment": {
       const moment = await getDiaryMoment(id);
       ensureDatabase();
+      if (options.available?.() === false) return;
       if (!moment) throw new Error("碎碎念不存在");
       openPage("diary", {
         date: normalizeDiaryDay(moment.entryDate, moment.createTime),
@@ -154,6 +162,7 @@ export async function openEntity(
     case "plugin-entity": {
       const entity = await locatePluginEntity(database, id);
       ensureDatabase();
+      if (options.available?.() === false) return;
       if (!entity) throw new Error("内容不存在");
       // 插件在运行就进入插件声明的页面，否则打开宿主的只读页
       const kind = pluginEntityKind(entity.pluginId, entity.kind);

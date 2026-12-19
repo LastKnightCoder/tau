@@ -24,7 +24,7 @@ export function usePageKeydown(handler: (event: KeyboardEvent) => void, enabled 
       if (isEditableTarget(event.target)) return;
       if (
         event.target instanceof Element &&
-        event.target.closest('[contenteditable]:not([contenteditable="false"])')
+        event.target.closest('[contenteditable]:not([contenteditable="false"]), [data-pinned-card]')
       )
         return;
       if (hasBlockingOverlay()) return;

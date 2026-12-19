@@ -110,6 +110,8 @@ export const updateDiarySegment = async (params: {
   content?: Descendant[];
   // 标签与片段绑定：传入时整体覆盖该 segment 的标签
   tags?: string[];
+  expectedContentId?: number;
+  refreshContentMetadata?: boolean;
 }): Promise<DiarySegment | null> => {
   const result = await invoke<RawDiarySegment | null>("update-diary-segment", params);
   return result ? deserializeDiarySegment(result) : null;

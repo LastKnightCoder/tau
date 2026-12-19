@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Editor as SlateEditor } from "slate";
-import { ChevronLeft, Maximize2, Minimize2, PanelRightOpen, X } from "lucide-react";
+import { ChevronLeft, Maximize2, Minimize2, PanelRightOpen, Pin, X } from "lucide-react";
 import type { EditorRef } from "@tau/editor";
 import {
   Button,
@@ -36,7 +36,11 @@ import {
   type PdfDockExcerptPayload,
 } from "@/services/active-dock-target";
 import { recordLineage } from "@/commands/lineage";
-import { bindDatabaseCommands } from "@/services/command-context";
+import {
+  bindDatabaseCommands,
+  getWindowDatabaseConnection,
+  getWindowReadConnection,
+} from "@/services/command-context";
 import {
   captureMaterialActionScope,
   isMaterialActionActive,
@@ -57,12 +61,22 @@ import {
 import { useEditorDocument } from "../../editor-window/useEditorDocument";
 import { useContentDockI18n } from "../i18n";
 import type { ContentDockParams } from "../openInDock";
+import { pinContent, snapshotOriginRect } from "@/services/pinned-cards";
 
 export function ContentDock({ open, onClose, back, entry, update }: AssistViewProps) {
   const { t } = useContentDockI18n();
   const params = entry.params as ContentDockParams;
   const driver = DOCK_CONTENT_DRIVERS[params.kind];
-  const { document, status, updateFields } = useEditorDocument(driver, params.id);
+  const [scope] = useState(() => {
+    const conn = getWindowReadConnection() ?? getWindowDatabaseConnection();
+    const activeDb = conn?.databaseName ?? useSettingStore.getState().setting.database.active;
+    return activeDb || conn?.connectionId
+      ? { databaseName: activeDb || undefined, connectionId: conn?.connectionId }
+      : undefined;
+  });
+  const { document, status, updateFields, reload } = useEditorDocument(driver, params.id, {
+    scope,
+  });
   const expanded = useShellStore(s => s.assistExpanded);
   const setExpanded = useShellStore(s => s.setAssistExpanded);
   useOverlayDismiss(() => setExpanded(false), open && expanded);
@@ -83,11 +97,28 @@ export function ContentDock({ open, onClose, back, entry, update }: AssistViewPr
   }, [documentId, entry.key, entry.label, shownTitle]);
 
   const openAsPage = () => {
+    if (!open || status !== "ready") return;
     const at = parseEntityLocation(params.at);
     useShellStore.getState().closeAssist();
-    void openEntity({ kind: params.kind, id: params.id }, at ? { at } : {}).catch(error =>
-      toast.error(error instanceof Error ? error.message : String(error))
+    const available = () =>
+      !scope?.connectionId ||
+      getWindowReadConnection(scope.databaseName)?.connectionId === scope.connectionId;
+    void openEntity({ kind: params.kind, id: params.id }, { at: at ?? undefined, available }).catch(
+      error => toast.error(error instanceof Error ? error.message : String(error))
     );
+  };
+  const floatAsPinned = (originRect?: DOMRect | null) => {
+    if (!open || status !== "ready" || !document) return;
+    useShellStore.getState().closeAssist();
+    pinContent({
+      contentId: document.contentId,
+      kind: params.kind,
+      refId: params.id,
+      title: shownTitle,
+      at: params.at,
+      source: "dock",
+      originRect: snapshotOriginRect(originRect),
+    });
   };
   const Icon = driver.icon;
 
@@ -121,10 +152,19 @@ export function ContentDock({ open, onClose, back, entry, update }: AssistViewPr
           </span>
         </div>
         <IconButton
+          title={t("pinFloat")}
+          aria-label={t("pinFloat")}
+          className="size-7"
+          disabled={status !== "ready" || !document}
+          onClick={event => floatAsPinned(event.currentTarget.getBoundingClientRect())}
+        >
+          <Pin size={14} strokeWidth={1.75} />
+        </IconButton>
+        <IconButton
           title={t("openPage")}
           aria-label={t("openPage")}
           className="size-7"
-          disabled={status === "missing"}
+          disabled={!open || status !== "ready"}
           onClick={openAsPage}
         >
           <PanelRightOpen size={15} strokeWidth={1.75} />
@@ -157,6 +197,11 @@ export function ContentDock({ open, onClose, back, entry, update }: AssistViewPr
         />
       ) : status === "loading" ? (
         <Loading />
+      ) : status === "error" ? (
+        <div className="text-tau-meta text-ink-3 flex flex-1 flex-col items-center justify-center gap-2">
+          {t("failed")}
+          <Button onClick={() => void reload()}>{t("retry")}</Button>
+        </div>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
           <span className="text-tau-body text-ink-1 font-medium">
@@ -188,7 +233,7 @@ function DockDocument({
   kind: DockContentKind;
   document: EditorDocument;
   at?: string;
-  updateFields: (fields: DocumentFields) => void;
+  updateFields: (fields: DocumentFields, releasing?: boolean) => void;
 }) {
   const { t } = useContentDockI18n();
   const editorRef = useRef<EditorRef>(null);
@@ -345,7 +390,7 @@ function DockDocument({
             error={collab.error}
             defaultValue={doc.title}
             placeholder={t("titlePlaceholder")}
-            contentEditable
+            contentEditable={open}
             onChange={value => updateFields({ title: value })}
             onPressEnter={() => editorRef.current?.focus()}
             className="text-ink-1 mb-4 text-[21px] leading-[1.35] font-semibold outline-none [--placeholder-color:var(--tau-ink-3)]"
@@ -354,7 +399,7 @@ function DockDocument({
         <div
           className="min-h-[120px] cursor-text"
           onMouseDown={event => {
-            if (event.target !== event.currentTarget) return;
+            if (!open || event.target !== event.currentTarget) return;
             event.preventDefault();
             editorRef.current?.focus();
           }}
@@ -367,10 +412,15 @@ function DockDocument({
               source={source}
               initValue={doc.content}
               at={at}
-              onChange={content => updateFields({ content })}
+              onChange={kind === "diary-moment" ? undefined : content => updateFields({ content })}
+              onLocalContent={
+                kind === "diary-moment"
+                  ? (content, releasing) => updateFields({ content }, releasing)
+                  : undefined
+              }
               extensions={extensions}
-              readonly={false}
-              editingContext={{ entityType: kind, entityId: doc.id }}
+              readonly={!open}
+              editingContext={open ? { entityType: kind, entityId: doc.id } : undefined}
             />
           </ErrorBoundary>
         </div>

@@ -3,7 +3,7 @@ import { cardCommands } from "@/commands/contracts/card";
 import { openEditorWindow } from "@/commands/window";
 import type { CardContentResult } from "@/commands/contracts/card";
 import { ICard, ICreateCard, IUpdateCard } from "@/types";
-import type { CardMetadataPatch } from "@/types/card";
+import type { CardMetadataPatch, EmptyCardRemoval } from "@/types/card";
 import type { TagCount } from "@/utils/tags";
 
 export type { CardContentResult };
@@ -75,8 +75,8 @@ export async function getAllCards(): Promise<ICard[]> {
   return cardCommands.getAll.call();
 }
 
-export async function deleteCard(id: number): Promise<number> {
-  return cardCommands.remove.call(id);
+export async function deleteCard(request: number | EmptyCardRemoval): Promise<number> {
+  return cardCommands.remove.call(request);
 }
 
 export async function updateCard(card: IUpdateCard): Promise<ICard> {

@@ -9,6 +9,7 @@ import {
   FolderKanban,
   Layers,
   Lock,
+  Pin,
   Puzzle,
   Unlink,
   type LucideIcon,
@@ -85,6 +86,10 @@ interface IContentProps {
   onOpen: () => void;
   /** 仅可编辑时提供：失效链接就地移除 */
   onRemove?: () => void;
+  /** 钉在页面上方（缺省时不展示图钉按钮） */
+  onPin?: (originRect?: DOMRect | null) => void;
+  /** 该内容是否已钉在上方 */
+  pinned?: boolean;
 }
 
 const Header = ({
@@ -92,26 +97,30 @@ const Header = ({
   tone,
   title,
   meta,
+  action,
 }: {
   icon: KindIcon;
   tone: string;
   title: string;
   meta: ReactNode;
+  action?: ReactNode;
 }) => (
   <div className="flex items-center gap-2.5 px-4 pt-3.5 pb-1">
     <span className={cn("rounded-tau-sm grid size-7 shrink-0 place-items-center", tone)}>
       <Icon className="size-[15px]" strokeWidth={1.75} />
     </span>
-    <div className="min-w-0">
+    <div className="min-w-0 flex-1">
       <div className="text-tau-title text-ink-1 truncate leading-tight font-semibold">{title}</div>
       <div className="text-tau-micro text-ink-3 mt-0.5 truncate">{meta}</div>
     </div>
+    {action}
   </div>
 );
 
 const Content = memo((props: IContentProps) => {
   const { t, locale } = useContentLinkI18n();
-  const { content, contentType, refId, contentTitle, unshared, onOpen, onRemove } = props;
+  const { content, contentType, refId, contentTitle, unshared, onOpen, onRemove, onPin, pinned } =
+    props;
   const baseMeta = TYPE_META[contentType] ?? FALLBACK_META;
   // 插件内容按插件声明的类型名与图标显示，色调沿用通用的插件内容
   const typeMeta = {
@@ -156,6 +165,31 @@ const Content = memo((props: IContentProps) => {
           type: typeMeta.label,
           date: formatRecentDateTime(content.updateTime, locale, (day, time) => `${day} ${time}`),
         })}
+        action={
+          onPin ? (
+            <button
+              type="button"
+              aria-label={pinned ? t("pinnedLocate") : t("pin")}
+              aria-pressed={Boolean(pinned)}
+              title={pinned ? t("pinnedLocate") : t("pin")}
+              onClick={event => {
+                event.stopPropagation();
+                const cardEl = event.currentTarget.closest<HTMLElement>(
+                  "[data-float-card], [data-decoration-candidate-preview]"
+                );
+                onPin(cardEl?.getBoundingClientRect() ?? null);
+              }}
+              className={cn(
+                "grid size-[26px] shrink-0 place-items-center rounded-[7px] transition-colors",
+                pinned
+                  ? "bg-accent-soft text-accent-text hover:bg-accent-soft"
+                  : "text-ink-3 hover:bg-hover hover:text-ink-1"
+              )}
+            >
+              <Pin size={13} strokeWidth={1.8} className={pinned ? "fill-current" : undefined} />
+            </button>
+          ) : undefined
+        }
       />
       <AnchoredPanel.Body className="max-h-[260px]">
         <Suspense fallback={<Spinner />}>

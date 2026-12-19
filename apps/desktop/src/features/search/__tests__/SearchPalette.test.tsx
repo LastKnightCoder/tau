@@ -7,6 +7,7 @@ import { createMemoryStorage } from "@tau/plugins/host";
 import { DesktopPluginRuntime } from "@/app/plugins/runtime";
 import { PluginRuntimeContext } from "@/app/plugins/context";
 import { SearchPalette } from "../SearchPalette";
+import { usePinnedCardsStore } from "@/services/pinned-cards";
 import { useSearchStore } from "../searchStore";
 import { usePage } from "@/page/PageProvider";
 import { createTodoFromQuickAdd } from "@/features/todos/queries";
@@ -247,6 +248,44 @@ afterEach(async () => {
   await runtime.dispose();
   container.remove();
   vi.restoreAllMocks();
+});
+
+it("键盘选中搜索结果后钉住并保留面板，辅助技术可追踪当前选项及状态变化", async () => {
+  const previous = window.electron;
+  window.electron = { windowRole: "main" } as typeof window.electron;
+  try {
+    search.results = [
+      {
+        type: "card",
+        id: 11,
+        contentId: 21,
+        source: "fts",
+        title: "测试",
+        content: [],
+        updateTime: 1,
+      },
+    ];
+    await typeQuery("卡片：测试");
+    const field = input();
+    const list = document.getElementById(field.getAttribute("aria-controls") ?? "");
+    expect(list?.getAttribute("role")).toBe("listbox");
+    const active = () => document.getElementById(field.getAttribute("aria-activedescendant") ?? "");
+    const before = active()?.getAttribute("aria-description");
+    expect(before).toContain("Alt+Enter");
+    await act(async () => {
+      field.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", altKey: true, shiftKey: true, bubbles: true })
+      );
+    });
+    expect(usePinnedCardsStore.getState().pinnedIds.has(21)).toBe(true);
+    expect(active()?.getAttribute("aria-selected")).toBe("true");
+    expect(active()?.getAttribute("aria-description")).not.toBe(before);
+    await key("ArrowDown");
+    expect(active()).toBe(rows().find(row => row.getAttribute("aria-selected") === "true"));
+  } finally {
+    window.electron = previous;
+    act(() => usePinnedCardsStore.getState().clearAll());
+  }
 });
 
 it("滚到底部后悬停和点击不归零、不抢滚动，执行实际点击命令", async () => {

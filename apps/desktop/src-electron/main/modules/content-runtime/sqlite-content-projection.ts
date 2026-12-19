@@ -7,6 +7,7 @@ import {
   type CollaborationSession,
   type SourceBinding,
 } from "@tau/collaboration";
+import diaryWordCountSql from "@tau/db-schema/src/diary/word-count.sql?raw";
 import { isSupportedContentStorageVersion } from "@tau/db-schema";
 import { findCollaborationBinding } from "../collaboration-guard";
 import { bindingMatches } from "../collaboration/content-repository";
@@ -133,10 +134,17 @@ export class SqliteContentProjection implements ContentProjectionStore {
         !replicaDatabaseProfile(db)?.tables.some(table => table.name === "content_document_states")
       )
         db.prepare("DELETE FROM content_document_states WHERE content_id=?").run(source.contentId);
-      if (changed)
+      if (changed) {
+        // 日记的最后一次元数据通知可能早于会话投影，按实际落库的正文字数收口。
+        const diaries = db
+          .prepare("SELECT DISTINCT diary_id FROM diary_segments WHERE content_id=?")
+          .pluck()
+          .all(source.contentId);
+        for (const id of diaries) db.prepare(diaryWordCountSql).run({ id });
         db.prepare(
           "INSERT INTO operation(operation_time,operation_id,operation_content_type,operation_action) VALUES (?,?,'content','update')"
         ).run(now, source.contentId);
+      }
       return { changed, writtenBlocks, titles };
     })();
   }

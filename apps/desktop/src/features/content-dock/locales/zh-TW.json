@@ -7,10 +7,13 @@
   "untitled": "未命名",
   "fallbackTitle": "{{kind}} #{{id}}",
   "back": "返回{{name}}",
+  "pinFloat": "浮出為內容浮卡",
   "openPage": "在頁面中開啟",
   "expand": "放大",
   "collapse": "收回右欄 (Esc)",
   "close": "關閉右欄",
+  "failed": "內容讀取或儲存失敗，請重新載入。",
+  "retry": "重試",
   "missing": "{{kind}}不存在或已被刪除",
   "missingHint": "它可能已在別處被刪除。",
   "titlePlaceholder": "未命名標題"

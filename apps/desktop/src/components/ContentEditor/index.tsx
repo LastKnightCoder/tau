@@ -34,6 +34,7 @@ import { CheckListReminderTrailing } from "@/editor-extensions/doc-tasks/CheckLi
 import { useInlineSuggestionProvider } from "@/hooks/useInlineSuggestionProvider";
 import { useCollaborationKit } from "@/hooks/useCollaborationKit";
 import useCollaborationStore from "@/stores/useCollaborationStore";
+import type { LocalContentListener } from "@/hooks/useCollaborationDocument";
 import useContentDocument, { useTransientContentDocument } from "@/hooks/useContentDocument";
 import useCollaborationPresence from "@/hooks/useCollaborationPresence";
 import {
@@ -73,7 +74,15 @@ function traceEditorCommands(editor: ReturnType<EditorRef["getEditor"]>, content
     measurePerf(`editor.command:${id}`, () => execute(id, ...args), context);
 }
 
-type ContentEditorProps = ComponentProps<typeof Editor> & {
+type ContentEditorChangeMeta = { origin: "local" | "remote" };
+
+type ContentEditorProps = Omit<ComponentProps<typeof Editor>, "onChange"> & {
+  onLocalContent?: LocalContentListener;
+  onChange?: (
+    content: Descendant[],
+    editor: ReturnType<EditorRef["getEditor"]>,
+    meta?: ContentEditorChangeMeta
+  ) => void;
   at?: string;
   contentId?: number;
   contracts?: import("@tau/db-schema/content-contracts").ContentContractDictionary;
@@ -165,6 +174,7 @@ const ContentEditor = forwardRef<EditorRef, ContentEditorProps>(
       contracts,
       source,
       onLoadError,
+      onLocalContent,
       onReady,
       editingContext,
       at,
@@ -222,6 +232,7 @@ const ContentEditor = forwardRef<EditorRef, ContentEditorProps>(
       document: storedDocument,
       binding,
       article,
+      articleOrigin,
       error: storedError,
       sessionError,
       frozen,
@@ -230,6 +241,7 @@ const ContentEditor = forwardRef<EditorRef, ContentEditorProps>(
       kit: props.kit,
       extensions: props.extensions,
       writable: !readonly,
+      onLocalContent,
     });
     const session = sessions.find(item => item.id === binding?.doc.guid);
     const callback = useRef(props.onChange);
@@ -368,7 +380,10 @@ const ContentEditor = forwardRef<EditorRef, ContentEditorProps>(
         const editor = editorRef.current.getEditor();
         measurePerfPhase(
           "editor.notify",
-          () => callback.current?.(article.content as Descendant[], editor),
+          () =>
+            callback.current?.(article.content as Descendant[], editor, {
+              origin: articleOrigin ?? "remote",
+            }),
           article.content.length,
           { contentId }
         );
@@ -477,7 +492,8 @@ const ContentEditor = forwardRef<EditorRef, ContentEditorProps>(
               ? undefined
               : (value, editor) => {
                   trackEditingContent(value);
-                  props.onChange?.(value, editor);
+                  onLocalContent?.(value, false);
+                  props.onChange?.(value, editor, { origin: "local" });
                 }
           }
           onSelectionChange={handleSelectionChange}

@@ -28,6 +28,7 @@
   "boot.invalidHint": "无法确定要编辑的内容。",
   "boot.failed": "数据库连接失败",
   "boot.connecting": "正在连接数据库…",
+  "document.failed": "内容读取或保存失败，请重新加载。",
   "document.missing": "{{kind}}不存在或已被删除",
   "document.missingHint": "它可能已在其它窗口被删除，或所在数据库已不可用。"
 }

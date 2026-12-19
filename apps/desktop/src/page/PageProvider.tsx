@@ -229,7 +229,7 @@ export function PageProvider({
   // Esc=后退：详情页误触即丢编辑上下文）。
   useEffect(() => {
     const onKeydown = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.isComposing) return;
+      if (e.key !== "Escape" || e.isComposing || e.defaultPrevented) return;
       if (dismissTopOverlay()) e.preventDefault();
     };
     window.addEventListener("keydown", onKeydown);
@@ -280,6 +280,26 @@ export function useOverlayDismiss(dismiss: () => void, active = true) {
   useEffect(() => {
     if (!enabled) return;
     return registerOverlayDismiss(() => dismissRef.current());
+  }, [enabled, registerOverlayDismiss]);
+}
+
+/** 在 PageProvider 内接入统一 Esc LIFO 仲裁；在独立编辑窗口或无壳测试中退化为窗口监听。 */
+export function useOptionalOverlayDismiss(dismiss: () => void, active = true) {
+  const registerOverlayDismiss = useContext(PageContext)?.registerOverlayDismiss;
+  const viewport = useContext(PageViewportContext);
+  const enabled = active && (!viewport || (viewport.active && !viewport.restoring));
+  const dismissRef = useRef(dismiss);
+  dismissRef.current = dismiss;
+  useEffect(() => {
+    if (!enabled) return;
+    if (registerOverlayDismiss) return registerOverlayDismiss(() => dismissRef.current());
+    const onKeydown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+      event.preventDefault();
+      dismissRef.current();
+    };
+    window.addEventListener("keydown", onKeydown);
+    return () => window.removeEventListener("keydown", onKeydown);
   }, [enabled, registerOverlayDismiss]);
 }
 

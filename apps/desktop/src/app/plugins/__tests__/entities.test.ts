@@ -9,6 +9,9 @@ vi.mock("@/electron", () => ({
   off: vi.fn(),
 }));
 
+import { queryClient } from "@/queryClient";
+import { pluginEntityDetailKey } from "@/services/plugin-entity-kinds";
+import { rememberDatabaseConnection } from "@/services/command-context";
 import { createDesktopEntities } from "../entities";
 
 const DATABASE = "data.db";
@@ -33,6 +36,34 @@ describe("插件内容适配", () => {
     electron.invoke.mockRejectedValueOnce(new Error("PLUGIN_CONFLICT:数据已被修改"));
     await expect(entities.delete(context, "7", "r0")).rejects.toBeInstanceOf(PluginConflictError);
     await expect(entities.delete(context, "x", "r0")).rejects.toThrow("内容不存在");
+  });
+
+  it("修改插件实体后仅失效原连接上对应的正文详情", async () => {
+    rememberDatabaseConnection({ databaseName: DATABASE, connectionId: "before" });
+    const edited = pluginEntityDetailKey(DATABASE, "before", 7);
+    const other = pluginEntityDetailKey(DATABASE, "before", 8);
+    const replacement = pluginEntityDetailKey(DATABASE, "after", 7);
+    for (const key of [edited, other, replacement])
+      queryClient.setQueryData(key, { title: "旧标题" });
+    try {
+      const response = Promise.withResolvers<unknown>();
+      electron.invoke.mockReturnValueOnce(response.promise);
+      const saving = createDesktopEntities(DATABASE).update(
+        context,
+        "7",
+        { title: "新标题" },
+        "r1",
+        {}
+      );
+      rememberDatabaseConnection({ databaseName: DATABASE, connectionId: "after" });
+      response.resolve({ id: 7, title: "新标题", contentId: 88, contentCreatedAt: 10 });
+      await saving;
+      expect(queryClient.getQueryState(edited)?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(other)?.isInvalidated).toBe(false);
+      expect(queryClient.getQueryState(replacement)?.isInvalidated).toBe(false);
+    } finally {
+      for (const queryKey of [edited, other, replacement]) queryClient.removeQueries({ queryKey });
+    }
   });
 
   it("声明类型时把类型名与图标 SVG 随库保存，注销不删除", async () => {

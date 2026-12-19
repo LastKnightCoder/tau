@@ -5,6 +5,7 @@ import type {
   IUpdateCard,
   CardMetadataPatch,
   CardDatabaseScope,
+  EmptyCardRemoval,
 } from "@/types/card";
 import type { TagCount } from "@/utils/tags";
 
@@ -39,7 +40,7 @@ export const cardCommands = {
   create: command<[ICreateCard], ICard>("create-card"),
   createFromProjectItem: command<[number], ICard>("create-card-from-project-item"),
   getAll: command<[], ICard[]>("get-all-cards"),
-  remove: command<[number], number>("delete-card"),
+  remove: command<[number | EmptyCardRemoval], number>("delete-card"),
   update: command<[IUpdateCard], ICard>("update-card"),
   getById: command<[number], ICard>("get-card-by-id"),
   getTagsById: command<[number], string[]>("get-tags-by-id"),

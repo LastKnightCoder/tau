@@ -19,7 +19,12 @@ const collectTextNodes = (root: Node): SearchTextNode[] => {
       }
 
       const parent = node.parentElement;
-      if (!parent || parent.closest("script, style, noscript, template")) {
+      if (
+        !parent ||
+        parent.closest(
+          'script, style, noscript, template, [inert], [hidden], [aria-hidden="true"], [data-open="false"], [data-find-ignore="true"]'
+        )
+      ) {
         return NodeFilter.FILTER_REJECT;
       }
 

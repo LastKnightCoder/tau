@@ -85,6 +85,21 @@ export function isMentionableResult(result: {
 export type PluginEntityAppearance = Pick<PluginEntityKindAppearance, "label" | "icon">;
 
 const APPEARANCE_KEY = ["plugin-entities", "appearance"] as const;
+export const pluginEntityDetailKey = (
+  databaseName: string,
+  connectionId: string | undefined,
+  id: number
+) => ["plugin-entities", "detail", databaseName.replace(/\.db$/, ""), connectionId, id] as const;
+
+export function invalidatePluginEntity(
+  databaseName: string,
+  connectionId: string | undefined,
+  id: number
+) {
+  void queryClient.invalidateQueries({
+    queryKey: pluginEntityDetailKey(databaseName, connectionId, id),
+  });
+}
 // 显式用全局 QueryClient：编辑器等处可能挂在没有 Provider 的独立 React 根里
 const OWNER_BATCH = 500;
 const NO_KINDS = new Map<string, PluginEntityAppearance>();
@@ -92,7 +107,7 @@ const NO_OWNERS = new Map<number, PluginEntityOwner>();
 
 /** 外观或归属变化后（声明、删除、恢复）让各处重新读取 */
 export function invalidatePluginEntityAppearance() {
-  void queryClient.invalidateQueries({ queryKey: APPEARANCE_KEY });
+  void queryClient.invalidateQueries({ queryKey: ["plugin-entities"] });
 }
 
 const useActiveDatabase = () => useSettingStore(state => state.setting.database.active);

@@ -112,7 +112,9 @@ function DocumentView({
   databaseName: string;
 }) {
   const { t } = useEditorWindowI18n();
-  const { document, status, saveState, updateFields } = useEditorDocument(driver, id);
+  const { document, status, saveState, updateFields, reload } = useEditorDocument(driver, id, {
+    scope: { databaseName },
+  });
 
   if (status === "ready" && document) {
     return (
@@ -131,6 +133,11 @@ function DocumentView({
       <div className="min-h-0 flex-1">
         {status === "loading" ? (
           <Loading />
+        ) : status === "error" ? (
+          <WindowMessage
+            title={t("document.failed")}
+            actions={<Button onClick={() => void reload()}>{t("action.retry")}</Button>}
+          />
         ) : (
           <WindowMessage
             title={t("document.missing", { kind: t(`type.${driver.kind}`) })}

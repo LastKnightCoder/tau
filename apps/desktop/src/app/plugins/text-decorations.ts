@@ -10,6 +10,7 @@ import type {
   PluginTextDecorationTone,
 } from "@tau/plugins";
 import type { DataAdapter } from "@tau/plugins/host";
+import { decodeContentRef } from "@/utils/plugin-content-ref";
 import type { DesktopPermissionBroker } from "./permissions";
 
 const appearances = new Set<string>(["reference", "ghost", "marker", "tint", "wavy", "dot"]);
@@ -28,8 +29,12 @@ export type DecorationActivation = (
 export interface DecorationPreview {
   target: PluginDecorationPreviewTarget;
   title: string;
+  contentId?: number;
+  contentCreatedAt?: number;
   snapshot: PluginContentSnapshot;
   open(): Promise<void>;
+  /** 复核当前权限与目标正文身份未变化（供打开或 Pin 共用） */
+  verify?(): Promise<boolean>;
 }
 
 export class DecorationHit {
@@ -174,7 +179,8 @@ export class DesktopTextDecorations {
   private async readPreview(
     context: PluginContext,
     target: PluginDecorationPreviewTarget,
-    live: () => boolean
+    live: () => boolean,
+    actionLive: () => boolean = live
   ) {
     const { kind, id } = target.ref;
     const block = target.at?.block;
@@ -192,6 +198,8 @@ export class DesktopTextDecorations {
     const permission = `${kind}s:read` as const;
     const permitted = async () =>
       live() && (await context.permissions.query(permission)) === "granted" && live();
+    const actionPermitted = async () =>
+      actionLive() && (await context.permissions.query(permission)) === "granted" && actionLive();
     if (!(await permitted())) return;
     const row = await this.data.get(context, kind, id);
     if (
@@ -208,21 +216,30 @@ export class DesktopTextDecorations {
     const body = await this.data.readContent(context, row.contentRef, "nodes");
     if (!body?.owners.includes(kind) || !body.snapshot.nodes || !(await permitted())) return;
     if (block !== undefined && block >= body.snapshot.nodes.length) return;
+    const decoded = decodeContentRef(row.contentRef);
+    const verifyTarget = async () => {
+      if (!(await actionPermitted())) return false;
+      const current = await this.data?.get(context, kind, id);
+      if (
+        !current ||
+        typeof current !== "object" ||
+        !("contentRef" in current) ||
+        current.contentRef !== row.contentRef
+      )
+        return false;
+      return actionPermitted();
+    };
     return {
       target: { ref, at },
       title: row.title,
+      contentId: decoded?.contentId,
+      contentCreatedAt: decoded?.createdAt,
       snapshot: body.snapshot,
+      verify: verifyTarget,
       open: async () => {
-        if (!(await permitted())) return;
-        const current = await this.data?.get(context, kind, id);
-        if (
-          !current ||
-          typeof current !== "object" ||
-          !("contentRef" in current) ||
-          current.contentRef !== row.contentRef
-        )
-          throw new Error("预览目标已变化，请重新打开。");
-        if (await permitted()) await context.app.open(ref, at ? { at } : undefined);
+        if (!(await actionPermitted())) return;
+        if (!(await verifyTarget())) throw new Error("PREVIEW_TARGET_CHANGED");
+        await context.app.open(ref, at ? { at } : undefined);
       },
     };
   }
@@ -281,7 +298,7 @@ export class DesktopTextDecorations {
                       const combined = AbortSignal.any([signal, context.signal, hoverSignal]);
                       const valid = () => !combined.aborted && live();
                       if (!valid()) return;
-                      const target = await definition.getPreview!(
+                      const target = await definition.getPreview?.(
                         Object.freeze({
                           key,
                           source: block.source,
@@ -290,7 +307,8 @@ export class DesktopTextDecorations {
                         combined
                       );
                       if (!valid() || !target?.ref) return;
-                      return this.readPreview(context, target, valid);
+                      const actionLive = () => !context.signal.aborted && live();
+                      return this.readPreview(context, target, valid, actionLive);
                     }
                   : undefined,
                 signal

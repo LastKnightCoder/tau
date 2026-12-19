@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DecorationHit, DecorationPreview } from "@/app/plugins/text-decorations";
+import { useOptionalOverlayDismiss } from "@/page/PageProvider";
 
 interface Hover {
   hit: DecorationHit;
@@ -38,6 +39,10 @@ export function useDecorationHover(allowPreview: boolean) {
       const controller = new AbortController();
       current.current = { hit, anchor, choice };
       request.current = controller;
+      anchor.closest("[data-pinned-card]")?.addEventListener("tau:dismiss-portals", clear, {
+        once: true,
+        signal: controller.signal,
+      });
       hit.lifetime?.addEventListener("abort", clear, { once: true, signal: controller.signal });
       timer.current = window.setTimeout(async () => {
         let preview: DecorationPreview | undefined;
@@ -49,6 +54,7 @@ export function useDecorationHover(allowPreview: boolean) {
         if (
           !controller.signal.aborted &&
           anchor.isConnected &&
+          !anchor.closest("[inert]") &&
           (preview || (choice === undefined && hit.label))
         ) {
           showingCard.current = !!preview;
@@ -65,16 +71,12 @@ export function useDecorationHover(allowPreview: boolean) {
     else clear();
   }, [clear]);
   const keep = () => window.clearTimeout(closeTimer.current);
+  useOptionalOverlayDismiss(clear, hover !== null);
   useEffect(() => {
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") clear();
-    };
     window.addEventListener("blur", clear);
-    window.addEventListener("keydown", escape);
     return () => {
       clear();
       window.removeEventListener("blur", clear);
-      window.removeEventListener("keydown", escape);
     };
   }, [clear, allowPreview]);
   return { hover, show, clear, leave, keep };

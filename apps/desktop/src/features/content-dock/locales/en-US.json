@@ -7,10 +7,13 @@
   "untitled": "Untitled",
   "fallbackTitle": "{{kind}} #{{id}}",
   "back": "Back to {{name}}",
+  "pinFloat": "Pop out as floating card",
   "openPage": "Open as page",
   "expand": "Expand",
   "collapse": "Restore right pane (Esc)",
   "close": "Close right pane",
+  "failed": "Could not load or save this content. Reload to try again.",
+  "retry": "Retry",
   "missing": "This {{kind}} doesn't exist or was deleted",
   "missingHint": "It may have been deleted elsewhere.",
   "titlePlaceholder": "Untitled"

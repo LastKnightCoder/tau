@@ -41,6 +41,17 @@ beforeEach(() => {
 });
 
 describe("内容打开入口", () => {
+  it("异步读取完成前浮卡定位已被替换时放弃页面跳转", async () => {
+    const pending = Promise.withResolvers<{ id: number; projects: number[] }>();
+    mocks.getProjectItemById.mockReturnValueOnce(pending.promise);
+    let current = true;
+    const opening = openEntity({ kind: "project-item", id: 4 }, { available: () => current });
+    current = false;
+    pending.resolve({ id: 4, projects: [7] });
+    await opening;
+    expect(mocks.openPage).not.toHaveBeenCalled();
+  });
+
   it("定位参数序列化后传入详情页", async () => {
     await openEntity({ kind: "article", id: 1 }, { at: { block: 5 } });
     expect(mocks.openPage).toHaveBeenLastCalledWith("article-detail", { id: 1, at: '{"block":5}' });

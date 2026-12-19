@@ -12,18 +12,32 @@ export interface ICard {
   content: Descendant[];
   count: number;
   contentId: number;
+  contentCreatedAt?: number;
   isTop: boolean;
   /** AI 生成的精简标题（content_ai_meta），没有时取正文开头，见 utils/card-title */
   aiTitle?: string;
 }
 
+export interface EmptyCardRemoval {
+  id: number;
+  expectedCardCreatedAt: number;
+  expectedContentId: number;
+  expectedContentCreatedAt: number;
+}
+
 export type ICreateCard = Omit<
   ICard,
-  "id" | "create_time" | "update_time" | "contentId" | "linkCount"
+  "id" | "contentCreatedAt" | "create_time" | "update_time" | "contentId" | "linkCount"
 >;
 export type IUpdateCard = Omit<
   ICard,
-  "create_time" | "update_time" | "content" | "contracts" | "count" | "linkCount"
+  | "contentCreatedAt"
+  | "create_time"
+  | "update_time"
+  | "content"
+  | "contracts"
+  | "count"
+  | "linkCount"
 >;
 
 export type CardMetadataPatch = Partial<Pick<ICard, "tags" | "isTop">>;

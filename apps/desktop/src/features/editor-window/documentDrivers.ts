@@ -1,5 +1,5 @@
 /**
- * 正文实体的内容驱动：把卡片 / 文章 / 项目文档（编辑窗口与右栏）和日记（仅右栏）映射成统一的
+ * 正文实体的内容驱动：把卡片 / 文章 / 项目文档（编辑窗口、右栏与全局浮卡）和日记（右栏与全局浮卡）映射成统一的
  * 「文档」视图，并提供读、写、进程内广播与订阅。外壳只依赖 DocumentDriver，不感知具体实体。
  *
  * 保存分工同详情页：正文和标题走文档会话，这里只保存标签等元数据；跨窗口同步由主进程 broadcastOthers → useItemUpdateListener 转进程内总线。
@@ -30,6 +30,7 @@ import type { TagCount } from "@/utils/tags";
 export interface EditorDocument {
   id: number;
   contentId: number;
+  contentCreatedAt?: number;
   content: Descendant[];
   title?: string;
   /** 卡片的 AI 标题（没有标题字段的类型用它作窗口标题） */
@@ -86,6 +87,7 @@ const cardDriver: DocumentDriver<ICard> = {
   toDocument: card => ({
     id: card.id,
     contentId: card.contentId,
+    contentCreatedAt: card.contentCreatedAt,
     content: card.content,
     aiTitle: card.aiTitle,
     tags: card.tags,
@@ -177,7 +179,7 @@ const projectItemDriver: DocumentDriver<ProjectItem> = {
   extensions: id => [createProjectCardListExtension(id)],
 };
 
-/** 日记没有标题；正文也经 save 提交，主进程据此同步字数与修改时间（挂会话时不重写正文） */
+/** 日记没有标题；本地正文变更仅通知主进程同步字数与时间，避免会话释放后重写旧快照 */
 const diaryDriver: DocumentDriver<DiarySegmentItem, "diary-moment"> = {
   kind: "diary-moment",
   defaultTitlePrefix: "日记",
@@ -186,7 +188,11 @@ const diaryDriver: DocumentDriver<DiarySegmentItem, "diary-moment"> = {
   hasTags: false,
   load: id => getDiaryMoment(id),
   save: async moment => {
-    const saved = await updateDiarySegment({ segmentId: moment.id, content: moment.content });
+    const saved = await updateDiarySegment({
+      segmentId: moment.id,
+      refreshContentMetadata: true,
+      expectedContentId: moment.contentId,
+    });
     return saved && { ...moment, updateTime: saved.updateTime, wordCount: saved.wordCount };
   },
   toDocument: moment => ({

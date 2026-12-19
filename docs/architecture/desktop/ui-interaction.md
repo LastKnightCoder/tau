@@ -40,7 +40,11 @@ PDF、视频和音频阅读页共用唯一 ChatDock，不在纸面内另建对�
 
 ### 正文视图
 
-`features/content-dock` 在右栏打开卡片、文章、项目文档与日记，入口为 `openContentInDock(ref, { at })`（对话里的内容引用、PDF 关联文档伴写、插件 `placement: "dock"`）；独立窗口改为打开页面。视图声明 `stackable`，读写复用 `editor-window/documentDrivers.ts` 的 DocumentDriver（日记驱动只供右栏），与正文页共用同一个正文会话。编辑器就绪、可写且在栈顶可见时经 `services/active-dock-target.ts` 登记当前编辑目标与插入回调，供左侧 PDF 浮条一键「摘入右侧」并写入谱系。插入复用编辑器提交守卫和历史；页码出处保存为 `pdf-ref` 行内节点，以 `:pdfref` 往返 Markdown，带来源库、PDF、页码及可选标注身份。隐藏、冻结、换源或连接更换后旧插入请求失效。PDF 关联创建与血缘命令固定发起时的资料库和连接，切库后的迟到返回不打开新库同号实体。被盖住即卸载，回到栈顶按参数重建；「在页面中打开」放下这一项并交给 `openEntity`。
+`features/content-dock` 在右栏打开卡片、文章、项目文档与日记，入口为 `openContentInDock(ref, { at })`（对话里的内容引用、PDF 关联文档伴写、插件 `placement: "dock"`）；独立窗口改为打开页面。视图声明 `stackable`，读写复用 `editor-window/documentDrivers.ts` 的 DocumentDriver（日记驱动供右栏与全局内容浮卡复用），与正文页共用同一个正文会话。编辑器就绪、可写且在栈顶可见时经 `services/active-dock-target.ts` 登记当前编辑目标与插入回调，供左侧 PDF 浮条一键「摘入右侧」并写入谱系。插入复用编辑器提交守卫和历史；页码出处保存为 `pdf-ref` 行内节点，以 `:pdfref` 往返 Markdown，带来源库、PDF、页码及可选标注身份。隐藏、冻结、换源或连接更换后旧插入请求失效。PDF 关联创建与血缘命令固定发起时的资料库和连接，切库后的迟到返回不打开新库同号实体。切库或同名库覆盖重连时同步清空正文右栏栈项。被盖住即卸载，回到栈顶按参数重建；「在页面中打开」放下这一项并交给 `openEntity`，顶栏图钉按钮可将其浮出为全局内容浮卡。
+
+### 全局内容浮卡
+
+`features/pinned-cards` 在 `AppShell` 壳层（`z-[70]`，低于命令面板与浮层）承载可跨页悬浮、自由拖拽与缩放的内容卡片；对外通过窄宿主服务 `services/pinned-cards.ts` 暴露 `pinContent`、`useIsContentPinned`、`usePinnedContentIds` 与 `clearPinnedCards`，由 `content-link` 预览卡、文字装饰预览卡、全局命令面板（点击图钉或 `Alt+↵`）及右栏正文顶栏调用。状态按 `contentId` 去重并记录资料库与连接代次（重复钉住时展开、置顶并触发定位脉冲，若原宿主已失效且从新的有效宿主钉住同一正文则重建宿主绑定），仅本次会话有效并在切库或同名库覆盖重连时清空。各正文分支在挂载可写会话前校验实体与 `contentId` 一致性，复用 `DocumentDriver` 与 `useContentSession` / `ContentEditor` 实现实时双向同步（只读来源保持只读）；折叠或退场期间撤销活跃编辑目标注册与页内查找命中，支持交接回右侧正文栏或在页面打开；存在浮卡时标题栏显示图钉收纳胶囊集中管理。
 
 ### 白板视图
 

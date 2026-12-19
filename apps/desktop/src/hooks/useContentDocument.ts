@@ -13,7 +13,9 @@ import {
   type ContentCollaborationBinding,
 } from "@tau/editor-collab";
 import { type EditorDocument, type EditorKit, type EditorExtension } from "@tau/editor";
-import useCollaborationDocument from "@/hooks/useCollaborationDocument";
+import useCollaborationDocument, {
+  type LocalContentListener,
+} from "@/hooks/useCollaborationDocument";
 import useContentSession from "@/hooks/useContentSession";
 import {
   getContentBinding,
@@ -40,6 +42,7 @@ export interface ContentDocument {
   document?: EditorDocument;
   binding?: ContentCollaborationBinding;
   article?: SharedContent;
+  articleOrigin?: "local" | "remote";
   error?: string;
   /** 会话被冻结（主进程正在切换共享状态） */
   frozen: boolean;
@@ -56,6 +59,7 @@ export default function useContentDocument(
     extensions?: readonly EditorExtension[];
     readonlyPreview?: boolean;
     writable?: boolean;
+    onLocalContent?: LocalContentListener;
   } = {}
 ): ContentDocument & { sessionError?: string } {
   const { kit, extensions, readonlyPreview = false, writable = false } = options;
@@ -64,10 +68,11 @@ export default function useContentDocument(
   const existingBinding = useSyncExternalStore(subscribeContentBindings, () =>
     readonlyPreview && documentId ? getContentBinding(contentId, documentId) : undefined
   );
-  const { binding, article, error, frozen } = useCollaborationDocument(
+  const { binding, article, articleOrigin, error, frozen } = useCollaborationDocument(
     existingBinding ? undefined : documentId,
     entry?.mode,
-    contentId
+    contentId,
+    options.onLocalContent
   );
   const lineage = contentId ? `content:${databaseName}:${contentId}` : undefined;
   const bound = useBoundContentDocument(existingBinding ?? binding, {
@@ -85,6 +90,7 @@ export default function useContentDocument(
   return {
     ...bound,
     article,
+    articleOrigin,
     error: bound.error || error,
     sessionError,
     swapping: (readonlyPreview || Boolean(documentId)) && bound.swapping,

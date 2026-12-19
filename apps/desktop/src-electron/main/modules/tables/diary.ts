@@ -269,15 +269,17 @@ export default class DiaryTable {
       // Segment-level CRUD
       "get-diary-segments": snapshotQueryCommand(this.getDiarySegments.bind(this)),
       "create-diary-segment": preparedWrite(this.createDiarySegment, prepareReplicaContentInput),
-      "update-diary-segment": preparedWrite(this.updateDiarySegment, (db, input) =>
-        input.content === undefined
-          ? Promise.resolve(input)
-          : prepareReplicaContentUpdate(
-              db,
-              input,
-              () => this.getDiarySegmentById(db, input.segmentId)?.contentId
-            )
-      ),
+      "update-diary-segment": preparedWrite(this.updateDiarySegment, (db, input) => {
+        if (input.content === undefined) return Promise.resolve(input);
+        const seg = this.getDiarySegmentById(db, input.segmentId);
+        if (
+          !seg ||
+          (input.expectedContentId !== undefined && seg.contentId !== input.expectedContentId)
+        ) {
+          return Promise.resolve(input);
+        }
+        return prepareReplicaContentUpdate(db, input, () => seg.contentId);
+      }),
       "delete-diary-segment": write(this.deleteDiarySegment),
       // 碎碎念一步发布：确保当天 entry + 建段 + 段级标签（D-044）
       "create-diary-moment": preparedWrite(this.createDiaryMoment, prepareReplicaContentInput),
@@ -883,13 +885,16 @@ export default class DiaryTable {
       content?: Descendant[];
       tags?: string[];
       contracts?: ContentContractDictionary;
+      expectedContentId?: number;
+      refreshContentMetadata?: boolean;
     },
     ctx: CommandContext = fallbackCommandContext
   ): DiarySegment | null {
     return db.transaction(() => {
-      const { segmentId, content, tags } = params;
+      const { segmentId, content, tags, expectedContentId } = params;
       const seg = this.getDiarySegmentById(db, segmentId);
       if (!seg) return null;
+      if (expectedContentId !== undefined && seg.contentId !== expectedContentId) return null;
 
       // 内容挂协作会话时由会话负责写入（经投影落库），这里只维护 segment 元数据
       if (content !== undefined && !contentSession(db, seg.contentId)) {
@@ -917,7 +922,7 @@ export default class DiaryTable {
       db.prepare(`UPDATE diary_segments SET update_time = ? WHERE id = ?`).run(now, segmentId);
       db.prepare(`UPDATE diary_entries SET update_time = ? WHERE id = ?`).run(now, seg.diaryId);
 
-      if (content !== undefined) {
+      if (content !== undefined || params.refreshContentMetadata) {
         this.syncDiaryWordCount(db, seg.diaryId);
       }
       Operation.insertOperation(db, "diary-entry", "update", seg.diaryId, now);

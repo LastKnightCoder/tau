@@ -18,7 +18,8 @@ import ProjectTable from "./project";
 import { CardContentOwnership } from "../content-ownership/card-content";
 import { prepareReplicaContentInput } from "../content-runtime/resource-input";
 
-import type { CardDatabaseScope, CardMetadataPatch } from "@/types/card";
+import { isContentEmpty } from "@tau/db-schema/content-metrics";
+import type { CardDatabaseScope, CardMetadataPatch, EmptyCardRemoval } from "@/types/card";
 import { parseContentAiMeta } from "./content-ai-meta";
 import {
   countTags,
@@ -61,7 +62,10 @@ export default class CardTable {
       ),
       "create-card-from-project-item": this.createCardFromProjectItem.bind(this),
       "update-card": this.updateCard.bind(this),
-      "delete-card": (db: Database.Database, cardId: number) => this.deleteCard(db, cardId),
+      "delete-card": (db: Database.Database, request: number | EmptyCardRemoval) =>
+        typeof request === "number"
+          ? this.deleteCard(db, request)
+          : this.deleteEmptyCard(db, request),
       "get-tags-by-card-id": singleQueryCommand(this.getTagsByCardId.bind(this)),
       "get-cards-group-by-tag": singleQueryCommand(this.getCardsGroupByTag.bind(this)),
       "get-all-global-tags": singleQueryCommand(this.getAllGlobalTags.bind(this)),
@@ -89,7 +93,8 @@ export default class CardTable {
     const stmt = db.prepare(`
       SELECT c.id, c.create_time, c.update_time, c.tags, c.content_id, c.is_top,
              (SELECT COUNT(*) FROM content_links cl WHERE cl.content_id = c.content_id OR cl.target_content_id = c.content_id) AS link_count,
-             ct.content, ct.count, ct.update_time as content_update_time, m.meta AS ai_meta
+             ct.content, ct.count, ct.create_time AS content_create_time,
+             ct.update_time AS content_update_time, m.meta AS ai_meta
       FROM cards c
       LEFT JOIN content_snapshots ct ON c.content_id = ct.id
       LEFT JOIN content_ai_meta m ON m.content_id = c.content_id
@@ -236,6 +241,9 @@ export default class CardTable {
       content: content,
       count: count,
       contentId: card.content_id as number,
+      ...(typeof card.content_create_time === "number" && {
+        contentCreatedAt: card.content_create_time,
+      }),
       isTop: !!card.is_top,
       aiTitle: parseContentAiMeta(card.ai_meta as string | null)?.title || undefined,
     };
@@ -266,7 +274,8 @@ export default class CardTable {
     const stmt = db.prepare(`
       SELECT c.id, c.create_time, c.update_time, c.tags, c.content_id, c.is_top,
              (SELECT COUNT(*) FROM content_links cl WHERE cl.content_id = c.content_id OR cl.target_content_id = c.content_id) AS link_count,
-             ct.content, ct.count, ct.update_time as content_update_time, m.meta AS ai_meta
+             ct.content, ct.count, ct.create_time AS content_create_time,
+             ct.update_time AS content_update_time, m.meta AS ai_meta
       FROM cards c
       LEFT JOIN content_snapshots ct ON c.content_id = ct.id
       LEFT JOIN content_ai_meta m ON m.content_id = c.content_id
@@ -280,7 +289,8 @@ export default class CardTable {
     const stmt = db.prepare(`
       SELECT c.id, c.create_time, c.update_time, c.tags, c.content_id, c.is_top,
              (SELECT COUNT(*) FROM content_links cl WHERE cl.content_id = c.content_id OR cl.target_content_id = c.content_id) AS link_count,
-             ct.content, ct.count, ct.update_time as content_update_time, m.meta AS ai_meta
+             ct.content, ct.count, ct.create_time AS content_create_time,
+             ct.update_time AS content_update_time, m.meta AS ai_meta
       FROM cards c
       LEFT JOIN content_snapshots ct ON c.content_id = ct.id
       LEFT JOIN content_ai_meta m ON m.content_id = c.content_id
@@ -300,7 +310,8 @@ export default class CardTable {
     const stmt = db.prepare(`
       SELECT c.id, c.create_time, c.update_time, c.tags, c.content_id, c.is_top,
              (SELECT COUNT(*) FROM content_links cl WHERE cl.content_id = c.content_id OR cl.target_content_id = c.content_id) AS link_count,
-             ct.content, ct.count, ct.update_time as content_update_time, m.meta AS ai_meta
+             ct.content, ct.count, ct.create_time AS content_create_time,
+             ct.update_time AS content_update_time, m.meta AS ai_meta
       FROM cards c
       LEFT JOIN content_snapshots ct ON c.content_id = ct.id
       LEFT JOIN content_ai_meta m ON m.content_id = c.content_id
@@ -345,6 +356,29 @@ export default class CardTable {
   }
 
   /** deferContent：正文只延迟释放（7 天宽限内可恢复），供插件的可恢复删除使用 */
+  private static deleteEmptyCard(db: Database.Database, request: EmptyCardRemoval): number {
+    return db.transaction(() => {
+      const card = this.getCardById(db, request.id);
+      if (
+        !card ||
+        card.create_time !== request.expectedCardCreatedAt ||
+        card.contentId !== request.expectedContentId ||
+        card.contentCreatedAt !== request.expectedContentCreatedAt ||
+        !isContentEmpty(card.content)
+      )
+        return 0;
+      // 协作会话中的最新输入可能尚未投影到 content_snapshots。
+      const current = ContentTable.getContentById(db, card.contentId);
+      if (
+        !current ||
+        current.createTime !== request.expectedContentCreatedAt ||
+        !isContentEmpty(current.content)
+      )
+        return 0;
+      return this.deleteCard(db, card.id);
+    })();
+  }
+
   static deleteCard(
     db: Database.Database,
     cardId: number,
@@ -497,7 +531,8 @@ export default class CardTable {
     const stmt = db.prepare(`
       SELECT c.id, c.create_time, c.update_time, c.tags, c.content_id, c.is_top,
              (SELECT COUNT(*) FROM content_links cl WHERE cl.content_id = c.content_id OR cl.target_content_id = c.content_id) AS link_count,
-             ct.content, ct.count, ct.update_time as content_update_time, m.meta AS ai_meta
+             ct.content, ct.count, ct.create_time AS content_create_time,
+             ct.update_time AS content_update_time, m.meta AS ai_meta
       FROM cards c
       LEFT JOIN content_snapshots ct ON c.content_id = ct.id
       LEFT JOIN content_ai_meta m ON m.content_id = c.content_id
@@ -531,7 +566,8 @@ export default class CardTable {
     const stmt = db.prepare(`
       SELECT c.id, c.create_time, c.update_time, c.tags, c.content_id, c.is_top,
              (SELECT COUNT(*) FROM content_links cl WHERE cl.content_id = c.content_id OR cl.target_content_id = c.content_id) AS link_count,
-             ct.content, ct.count, ct.update_time as content_update_time, m.meta AS ai_meta
+             ct.content, ct.count, ct.create_time AS content_create_time,
+             ct.update_time AS content_update_time, m.meta AS ai_meta
       FROM cards c
       LEFT JOIN content_snapshots ct ON c.content_id = ct.id
       LEFT JOIN content_ai_meta m ON m.content_id = c.content_id

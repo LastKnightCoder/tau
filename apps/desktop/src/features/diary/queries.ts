@@ -22,6 +22,7 @@ import {
   upsertDiaryTagSetting,
 } from "@/commands/diary";
 import { on } from "@/electron";
+import { getWindowReadConnection } from "@/services/command-context";
 import { queryClient } from "@/queryClient";
 import useSettingStore from "@/stores/useSettingStore";
 import { searchContent } from "@/utils";
@@ -147,9 +148,14 @@ function createMutations(client: QueryClient) {
     },
 
     /** 正文落库（编辑器节流回调）；协作会话持有内容时主进程只同步字数与时间 */
-    async updateContent(id: number, content: Descendant[]) {
-      const seg = await updateDiarySegment({ segmentId: id, content });
-      if (!seg) return;
+    async updateContent(id: number, content: Descendant[], expectedContentId: number) {
+      const connection = getWindowReadConnection();
+      const seg = await updateDiarySegment({
+        segmentId: id,
+        expectedContentId,
+        refreshContentMetadata: true,
+      });
+      if (!seg || connection !== getWindowReadConnection()) return;
       // 正文以本端刚发出的为准：挂协作会话时主进程不写正文（会话异步投影落库），
       // 返回的 seg.content / wordCount 可能还是旧的——拿它回填会让只读渲染显示改前内容
       patch(client, s => ({

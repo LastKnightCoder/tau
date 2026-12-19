@@ -225,6 +225,11 @@ describe("本机内容会话", () => {
           }))
       )
     ).toBe(2);
+    // 先到的段级更新时间不能让日记总字数停在旧的正文投影上。
+    db.exec(`
+      INSERT INTO diary_entries(id,type,date,create_time,update_time) VALUES(3,'daily','2026-12-19',1,1);
+      INSERT INTO diary_segments(diary_id,content_id,create_time,update_time) VALUES(3,7,1,1);
+    `);
     const projected = { ...initial, content: readSessionContent(session).content };
     const projection = new SqliteContentProjection(
       db,
@@ -239,6 +244,9 @@ describe("本机内容会话", () => {
     expect(
       projection.commit({ ...snapshot, ...projected, expectedRevision: initial.revision }).changed
     ).toBe(true);
+    expect(db.prepare("SELECT word_count FROM diary_entries WHERE id=3").pluck().get()).toBe(
+      snapshot.count
+    );
     const stored = must(ContentDocumentTable.read(db, 7), "ContentDocumentTable.read(db, 7)");
     expect(stored.content).toEqual(
       must(ContentTable.getContentById(db, 7), "ContentTable.getContentById(db, 7)").content

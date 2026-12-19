@@ -11,9 +11,12 @@ import {
   queryPluginEntities,
   updatePluginEntity,
 } from "@/commands/plugin-entities";
-import { invalidatePluginEntityAppearance } from "@/services/plugin-entity-kinds";
+import {
+  invalidatePluginEntity,
+  invalidatePluginEntityAppearance,
+} from "@/services/plugin-entity-kinds";
 import { renderPluginIconMarkup } from "./icon-markup";
-import { bindDatabaseCommands } from "@/services/command-context";
+import { bindDatabaseCommands, getDatabaseConnection } from "@/services/command-context";
 import type { PluginEntityRecord } from "@/types/plugin-entities";
 import { mapConflict, toContentSource } from "./data";
 import { encodeContentRef } from "@/utils/plugin-content-ref";
@@ -133,19 +136,20 @@ export function createDesktopEntities(databaseName: string): EntitiesAdapter {
     async update(context, id, patch, expectedRevision, indexes, storage) {
       const numeric = numericId(id);
       if (!numeric) throw new Error("内容不存在");
-      return toEntity(
-        await mapConflict(() =>
-          bound(context).updatePluginEntity(
-            databaseName,
-            context.pluginId,
-            numeric,
-            patch,
-            expectedRevision,
-            indexes,
-            storage
-          )
+      const connectionId = getDatabaseConnection(databaseName)?.connectionId;
+      const updated = await mapConflict(() =>
+        bound(context).updatePluginEntity(
+          databaseName,
+          context.pluginId,
+          numeric,
+          patch,
+          expectedRevision,
+          indexes,
+          storage
         )
       );
+      invalidatePluginEntity(databaseName, connectionId, numeric);
+      return toEntity(updated);
     },
     async delete(context, id, expectedRevision, storage) {
       const numeric = numericId(id);

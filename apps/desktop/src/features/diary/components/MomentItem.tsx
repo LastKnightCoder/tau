@@ -10,6 +10,7 @@
 import { formatTime, shortDate } from "../format";
 import { useDiaryI18n } from "../i18n";
 import { forwardRef, memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { getWindowReadConnection } from "@/services/command-context";
 import { getContentKit } from "@/services/editorKit";
 import { Editor as SlateEditor, Transforms, type BasePoint, type Descendant } from "slate";
 import { ReactEditor } from "slate-react";
@@ -154,16 +155,23 @@ export const MomentItem = memo(function MomentItem({
 
   // 节流落库；未落的最新正文另记一份，卸载时自己补存——ahooks 的 useThrottleFn 卸载时会先
   // cancel 掉尾调用（它的清理先于这里注册的），单靠 flush 会丢最后一段改动（虚拟列表滚出即卸载）
-  const unsaved = useRef<Descendant[] | null>(null);
+  const unsaved = useRef<{
+    content: Descendant[];
+    connection: ReturnType<typeof getWindowReadConnection>;
+  } | null>(null);
   const saveNow = () => {
     if (!unsaved.current) return;
-    void mutations.updateContent(moment.id, unsaved.current);
+    const { content, connection } = unsaved.current;
     unsaved.current = null;
+    if (!connection || connection !== getWindowReadConnection()) return;
+    void mutations.updateContent(moment.id, content, moment.contentId);
   };
   const { run: throttledSave } = useThrottleFn(saveNow, { wait: 800 });
-  const save = (content: Descendant[]) => {
-    unsaved.current = content;
-    throttledSave();
+  const connection = getWindowReadConnection();
+  const save = (content: Descendant[], releasing: boolean) => {
+    unsaved.current = { content, connection };
+    if (releasing) saveNow();
+    else throttledSave();
   };
   const collapseEnabledRef = useRef(collapsePref.mode !== "off");
   collapseEnabledRef.current = collapsePref.mode !== "off";
@@ -391,7 +399,7 @@ export const MomentItem = memo(function MomentItem({
                 readonly={false}
                 onInit={() => setMode(current => (current === "opening" ? "editing" : current))}
                 onLoadError={handleOpenError}
-                onChange={save}
+                onLocalContent={save}
                 source={{ sourceType: "content", sourceId: moment.contentId }}
                 editingContext={{ entityType: "diary-moment", entityId: moment.id }}
                 className={EDITOR_CLASS}

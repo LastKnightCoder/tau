@@ -4,6 +4,7 @@ import {
   replicaDiagnosticId,
 } from "@tau/database-replication/diagnostics";
 import { getWindowDatabaseConnection } from "@/services/command-context";
+import type { Descendant } from "slate";
 import { startTransition, useEffect, useInsertionEffect, useRef, useState } from "react";
 import { useCreation } from "ahooks";
 import { flushSync } from "react-dom";
@@ -27,28 +28,35 @@ import { measurePerfPhase } from "@/utils/perf-trace";
 
 const IPC_ORIGIN = Symbol("main-process");
 
+/** 本地事务的合并快照。释放时只交付尚未发布的修改，接收方不得在清理阶段触发渲染。 */
+export type LocalContentListener = (content: Descendant[], releasing: boolean) => void;
+
 export default function useCollaborationDocument(
   documentId?: string,
   mode?: "local" | "shared",
-  contentId?: number
+  contentId?: number,
+  onLocalContent?: LocalContentListener
 ) {
   const { t } = useHooksFeedbackI18n();
   const [binding, setBinding] = useState<ContentCollaborationBinding>();
   const [article, setArticle] = useState<SharedContent>();
+  const [articleOrigin, setArticleOrigin] = useState<"local" | "remote">("remote");
   const [error, setError] = useState<string>();
   const [frozen, setFrozen] = useState(false);
   const [generation, setGeneration] = useState(0);
   const currentView = useRef<string | undefined>(undefined);
   const lifetime = useCreation(
-    () => ({ dispose: undefined as (() => void) | undefined }),
+    () => ({ dispose: undefined as (() => void) | undefined, onLocalContent }),
     [documentId, mode, generation, contentId]
   );
+  lifetime.onLocalContent = onLocalContent;
   // Activity 恢复会先重连缓存的编辑器，正文视图只能在真正卸载或换源时释放。
   useInsertionEffect(() => () => lifetime.dispose?.(), [lifetime]);
   useEffect(() => {
     if (lifetime.dispose) return;
     setBinding(undefined);
     setArticle(undefined);
+    setArticleOrigin("remote");
     setError(undefined);
     setFrozen(false);
     if (!documentId) return;
@@ -106,14 +114,19 @@ export default function useCollaborationDocument(
         });
       return sendingDrafts;
     };
+    let pendingLocalUpdate = false;
     const publish = () => {
       if (!disposed) {
+        const origin: "local" | "remote" = pendingLocalUpdate ? "local" : "remote";
+        pendingLocalUpdate = false;
         const value = measurePerfPhase(
           "editor.snapshot",
           () => readNodeDocument(doc, projection),
           undefined,
           { contentId }
         );
+        if (origin === "local") lifetime.onLocalContent?.(value.content as Descendant[], false);
+        setArticleOrigin(origin);
         setArticle(value);
       }
     };
@@ -240,11 +253,12 @@ export default function useCollaborationDocument(
         // 跟随文档释放，复用未改动节点的投影缓存。
         projection = new NodeTree(doc);
         doc.on("update", (update: Uint8Array, origin: unknown) => {
-          schedulePublish();
           if (origin !== IPC_ORIGIN) {
+            pendingLocalUpdate = true;
             pending.push(update);
             void sendUpdates().catch(() => {});
           }
+          schedulePublish();
         });
         awareness.on(
           "update",
@@ -334,6 +348,14 @@ export default function useCollaborationDocument(
       } catch {
         // 后续重试仍会发送已经进入 Y 文档的更新。
       }
+      if (!disposed && pendingLocalUpdate && lifetime.onLocalContent) {
+        try {
+          const value = readNodeDocument(doc, projection);
+          lifetime.onLocalContent(value.content as Descendant[], true);
+        } catch (failure) {
+          console.error("[collab-doc] 提交最后一次本地快照失败", failure);
+        }
+      }
       disposed = true;
       if (publishTimer !== undefined) clearTimeout(publishTimer);
       clearInterval(retry);
@@ -356,7 +378,7 @@ export default function useCollaborationDocument(
       const finish = () => {
         attempts += 1;
         void Promise.all([
-          !removed && pending.length ? sendUpdates() : Promise.resolve(),
+          !removed && (pending.length || sending) ? sendUpdates() : Promise.resolve(),
           sendDrafts(),
         ])
           .then(() => commands.unsubscribe.call(viewId))
@@ -374,6 +396,7 @@ export default function useCollaborationDocument(
         ? binding
         : undefined,
     article,
+    articleOrigin,
     error,
     retry: () => setGeneration(current => current + 1),
     frozen:

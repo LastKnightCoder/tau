@@ -19,6 +19,10 @@ import { PageNavigationBridge } from "./PageNavigationBridge";
 import { DesktopPluginProvider } from "./plugins/PluginProvider";
 import { NotificationHost, ToastHost, cn, initScrollbarAutoHide } from "@tau/ui";
 import { SearchPalette } from "@/features/search/SearchPalette";
+import { PinnedCardsHost } from "@/features/pinned-cards/PinnedCardsHost";
+import { clearPinnedCards } from "@/services/pinned-cards";
+import { getDatabaseConnection, subscribeDatabaseConnections } from "@/services/command-context";
+import { CONTENT_DOCK_ID } from "@/features/content-dock/openInDock";
 import { SettingsScreen } from "@/features/settings/SettingsScreen";
 import { ShortcutsOverlay } from "@/features/shortcuts/ShortcutsOverlay";
 import { MarkdownExportHost } from "@/features/transfer/MarkdownExportHost";
@@ -264,17 +268,50 @@ const DevFloatingBall = import.meta.env.DEV
 export default function AppShell() {
   useThemeRuntime();
   const databaseName = useSettingStore(state => state.setting.database.active);
-  useEffect(
-    () =>
-      useSettingStore.subscribe((next, previous) => {
-        if (next.setting.database.active !== previous.setting.database.active) {
-          useShellStore.getState().releasePluginDock();
-          clearWebDock();
-          resetActivePageChatContexts();
-        }
-      }),
-    []
-  );
+  useEffect(() => {
+    const clearDatabaseOverlays = () => {
+      useShellStore.getState().releasePluginDock();
+      useShellStore.getState().removeAssist(entry => entry.view === CONTENT_DOCK_ID);
+      clearWebDock();
+      clearPinnedCards();
+      resetActivePageChatContexts();
+    };
+    let lastDatabase = useSettingStore.getState().setting.database.active;
+    let lastConnectionId = lastDatabase
+      ? getDatabaseConnection(lastDatabase)?.connectionId
+      : undefined;
+
+    const unsubSetting = useSettingStore.subscribe((next, previous) => {
+      if (next.setting.database.active !== previous.setting.database.active) {
+        lastDatabase = next.setting.database.active;
+        lastConnectionId = lastDatabase
+          ? getDatabaseConnection(lastDatabase)?.connectionId
+          : undefined;
+        clearDatabaseOverlays();
+      }
+    });
+    // 同名资料库覆盖重连时 connectionId 会推进：同样清空旧连接浮卡与正文右栏，防止串台
+    const unsubConnections = subscribeDatabaseConnections(() => {
+      const activeDb = useSettingStore.getState().setting.database.active;
+      const nextConnectionId = activeDb ? getDatabaseConnection(activeDb)?.connectionId : undefined;
+      if (
+        activeDb === lastDatabase &&
+        lastConnectionId !== undefined &&
+        nextConnectionId !== lastConnectionId
+      ) {
+        lastConnectionId = nextConnectionId;
+        clearPinnedCards();
+        useShellStore.getState().removeAssist(entry => entry.view === CONTENT_DOCK_ID);
+        return;
+      }
+      lastDatabase = activeDb;
+      lastConnectionId = nextConnectionId;
+    });
+    return () => {
+      unsubSetting();
+      unsubConnections();
+    };
+  }, []);
   // key = 活动数据库名：切库时整体重建壳层（含启动连接流程与页面栈）
   return (
     <LibraryGate>
@@ -498,6 +535,8 @@ function ShellLayout({ startedAt }: { startedAt: number }) {
         </div>
       </div>
       {chatEnabled && <ChatShortcuts key={state.back.at(-1)?.id} />}
+      {/* 全局内容浮卡层：跨页悬浮、可拖拽缩放、实时双向同步 */}
+      <PinnedCardsHost />
       {/* 全局命令面板浮层（Ctrl+K）：fixed 定位，须在 PageProvider 内使用导航 */}
       <SearchPalette />
       {/* 全窗口设置页（Ctrl+,）：壳层浮层，同命令面板挂载模式，铺满窗口含侧栏 */}
