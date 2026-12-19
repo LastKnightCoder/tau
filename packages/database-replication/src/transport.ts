@@ -1639,7 +1639,12 @@ export class AutomaticReplicaSync {
             continue;
           }
           if (error !== this.#replayError) this.#replayError = undefined;
-          this.diagnostics.changed(this.#activePhase, "unconfirmed", {}, error);
+          this.diagnostics.changed(
+            this.#activePhase,
+            "unconfirmed",
+            { trigger, ...timing.failures.get(roundError) },
+            error
+          );
           throw error;
         } finally {
           if (this.#pushReads.size) {
@@ -1879,8 +1884,9 @@ export class AutomaticReplicaSync {
     const descriptors = await this.names(`${this.libraryRoot}schema/`);
     await this.observe("schema-accept", () => this.acceptCompatibleSchemas(descriptors));
     if (!this.#schemaHistoryUploaded) {
-      const bytes = await this.observe("schema-history", () => this.endpoint.schemaHistory?.());
-      if (bytes) {
+      const history = await this.observe("schema-history", async () => {
+        const bytes = await this.endpoint.schemaHistory?.();
+        if (!bytes) return;
         const hash = bytesHash(bytes);
         const history = decodeReplicaSchemaHistory(bytes, hash, {
           source: this.endpoint.configuration.source,
@@ -1900,6 +1906,9 @@ export class AutomaticReplicaSync {
         }
         if (!saved || saved.byteLength !== bytes.byteLength || bytesHash(saved) !== hash)
           throw new Error("REPLICA_SCHEMA_HISTORY_INVALID: 远端规则见证损坏，原材料保留");
+        return history;
+      });
+      if (history) {
         // 旧端只按独立描述发现规则，离线跨版不能省略中间版本。
         for (const step of history.steps.slice(0, -1)) {
           if (
@@ -1957,34 +1966,64 @@ export class AutomaticReplicaSync {
       schemaRevision,
       profile
     );
+    const context = {
+      protocolEpoch: this.endpoint.protocolEpoch,
+      schemaRevision,
+      profileHash: profile,
+    };
     if (!descriptors.includes(name)) {
-      const profileName = `${this.libraryRoot}profiles/${profile}.bin`;
-      if (!(await replicaObjectExists(this.provider, profileName))) {
-        const material = historical ?? (await this.endpoint.schemaMaterial?.());
-        if (!material) throw new Error("REPLICA_PROTOCOL_EPOCH_INVALID");
-        await this.provider.putImmutable(profileName, material);
-      }
-      if (historical) {
-        const saved = await this.provider.get(profileName);
-        if (!saved || bytesHash(saved) !== bytesHash(historical))
-          throw new Error("REPLICA_SCHEMA_MATERIAL_CONFLICT");
-      }
-      await this.provider.putImmutable(name, descriptor);
+      await this.observe(
+        "schema-profile-publish",
+        async () => {
+          const profileName = `${this.libraryRoot}profiles/${profile}.bin`;
+          if (!(await replicaObjectExists(this.provider, profileName))) {
+            const material = historical ?? (await this.endpoint.schemaMaterial?.());
+            if (!material) throw new Error("REPLICA_PROTOCOL_EPOCH_INVALID");
+            await this.provider.putImmutable(profileName, material);
+          }
+          if (historical) {
+            const saved = await this.provider.get(profileName);
+            if (!saved || bytesHash(saved) !== bytesHash(historical))
+              throw new Error("REPLICA_SCHEMA_MATERIAL_CONFLICT");
+          }
+        },
+        context
+      );
+      await this.observe(
+        "schema-publish",
+        () => this.provider.putImmutable(name, descriptor),
+        context
+      );
     }
-    const saved = await this.observe(
+    await this.readSchemaDescriptor(name, context);
+  }
+  private readSchemaDescriptor(name: string, context: Omit<ReplicaSchemaAnnouncement, "material">) {
+    return this.observe(
       "schema-read",
-      () => this.provider.getListed?.(name) ?? this.provider.get(name)
+      async () => {
+        const bytes = await (this.provider.getListed?.(name) ?? this.provider.get(name));
+        if (!bytes) throw new Error("REPLICA_SCHEMA_DESCRIPTOR_MISSING: 远端规则描述缺失");
+        if (bytes.byteLength > 64 * 1024)
+          throw new Error("REPLICA_SCHEMA_DESCRIPTOR_CAPACITY: 远端规则描述超过读取预算");
+        let descriptor;
+        try {
+          descriptor = readObject(JSON.parse(decodeUtf8(bytes)));
+          if (descriptor.dataScope != null) readObject(descriptor.dataScope);
+        } catch {
+          throw new Error("REPLICA_SCHEMA_DESCRIPTOR_INVALID: 远端规则描述格式无效");
+        }
+        if (
+          descriptor.protocol !== 1 ||
+          descriptor.protocolEpoch !== context.protocolEpoch ||
+          descriptor.schemaRevision !== context.schemaRevision ||
+          descriptor.profile !== context.profileHash ||
+          canonicalJson(readDataScope(descriptor.dataScope ?? descriptor)) !==
+            canonicalJson(this.dataScope)
+        )
+          throw new Error("REPLICA_DATA_SCOPE_CONFLICT: 同步轨道或原基线不符，原队列保留");
+      },
+      context
     );
-    if (!saved || saved.length > 64 * 1024) throw new Error("同步schema描述缺失或超过读取预算");
-    const material = readObject(JSON.parse(decodeUtf8(saved)));
-    if (
-      material.protocol !== 1 ||
-      material.protocolEpoch !== this.endpoint.protocolEpoch ||
-      material.schemaRevision !== schemaRevision ||
-      material.profile !== profile ||
-      canonicalJson(readDataScope(material.dataScope ?? material)) !== canonicalJson(this.dataScope)
-    )
-      throw new Error("REPLICA_DATA_SCOPE_CONFLICT: 远端原数据命名空间不同，原队列保留");
   }
   private indexScope() {
     return canonicalJson([
@@ -2228,13 +2267,17 @@ export class AutomaticReplicaSync {
       active: 0,
       start: 0,
       covered: 0,
+      failures: new WeakMap<Error, ReplicaDiagnosticDetail>(),
       short: new Map<SyncStep, { durationMs: number; count: number }>(),
     };
   }
   private async observe<T>(
     step: SyncStep,
     operation: () => T | Promise<T>,
-    packageHash?: string
+    context?: Pick<
+      ReplicaDiagnosticDetail,
+      "packageHash" | "profileHash" | "protocolEpoch" | "schemaRevision"
+    >
   ): Promise<T> {
     const started = Date.now();
     const timing = this.#timing;
@@ -2247,7 +2290,7 @@ export class AutomaticReplicaSync {
       if (active())
         this.diagnostics.emit(phase, "summary", {
           step,
-          packageHash,
+          ...context,
           durationMs: Date.now() - started,
           outcome: "waiting",
         });
@@ -2258,24 +2301,24 @@ export class AutomaticReplicaSync {
       if (active() && durationMs >= 500)
         this.diagnostics.emit(phase, "summary", {
           step,
-          packageHash,
+          ...context,
           durationMs,
           state: "complete",
         });
       return result;
     } catch (error) {
-      if (active())
-        this.diagnostics.changed(
-          phase,
-          "summary",
-          {
-            step,
-            packageHash,
-            durationMs: Date.now() - started,
-            outcome: "error",
-          },
-          error
-        );
+      if (active()) {
+        const failure = {
+          step,
+          ...context,
+          durationMs: Date.now() - started,
+          outcome: "error",
+        } as const;
+        // 嵌套步骤和并发读取只采纳最终抛出该异常的最内层操作。
+        if (error instanceof Error && !timing.failures.has(error))
+          timing.failures.set(error, failure);
+        this.diagnostics.changed(phase, "summary", failure, error);
+      }
       throw error;
     } finally {
       clearTimeout(timer);
@@ -2356,7 +2399,9 @@ export class AutomaticReplicaSync {
         this.rememberPublished(name);
         continue;
       }
-      const task = this.observe("fetch", () => this.provider.getListed!(name), hash);
+      const task = this.observe("fetch", () => this.provider.getListed!(name), {
+        packageHash: hash,
+      });
       void task.catch(() => undefined);
       this.#pushReads.set(name, task);
     }
@@ -2742,7 +2787,9 @@ export class AutomaticReplicaSync {
                   completed: scannedFrames + offset,
                   total: scannedFrames + frames.length,
                 });
-                await this.observe("upload", () => this.provider.putImmutable(name, frame), hash);
+                await this.observe("upload", () => this.provider.putImmutable(name, frame), {
+                  packageHash: hash,
+                });
                 this.transferred("events", "upload", frame.byteLength);
                 this.diagnostics.emit("transport", "upload", {
                   bytes: frame.byteLength,
@@ -3166,41 +3213,36 @@ export class AutomaticReplicaSync {
     if (epoch === undefined || !acceptSchema) throw new Error("REPLICA_PROTOCOL_EPOCH_INVALID");
     for (const name of descriptors) {
       if (!name.startsWith(`${this.libraryRoot}schema/`))
-        throw new Error("同步schema描述越出资料库范围");
+        throw new Error("REPLICA_SCHEMA_DESCRIPTOR_INVALID: 远端规则描述越出资料库范围");
       const suffix = name.slice(`${this.libraryRoot}schema/`.length);
       const match = /^epoch-([1-9][0-9]*)\/([1-9][0-9]*)\/([a-f0-9]{64})\.json$/.exec(suffix);
-      if (!match) throw new Error("同步schema描述无效");
+      if (!match) throw new Error("REPLICA_SCHEMA_DESCRIPTOR_INVALID: 远端规则描述名称无效");
       const remoteEpoch = Number(match[1]),
         revision = Number(match[2]),
         hash = match[3];
       if (!hash || !Number.isSafeInteger(remoteEpoch) || !Number.isSafeInteger(revision))
-        throw new Error("同步schema代次无效");
+        throw new Error("REPLICA_SCHEMA_DESCRIPTOR_INVALID: 远端规则代次无效");
       if (remoteEpoch > epoch)
         throw new Error(
           "REPLICA_PROTOCOL_EPOCH_REQUIRED: 其他设备的存储契约已升级，原队列保留，请升级软件"
         );
       if (!this.#readProtocolEpochs.includes(remoteEpoch) || this.#schemas.has(name)) continue;
-      const bytes = await (this.provider.getListed?.(name) ?? this.provider.get(name));
-      if (!bytes || bytes.byteLength > 64 * 1024)
-        throw new Error("同步schema描述缺失或超过读取预算");
-      const descriptor = readObject(JSON.parse(decodeUtf8(bytes)));
-      if (
-        descriptor.protocol !== 1 ||
-        descriptor.protocolEpoch !== remoteEpoch ||
-        descriptor.schemaRevision !== revision ||
-        descriptor.profile !== hash ||
-        canonicalJson(readDataScope(descriptor.dataScope ?? descriptor)) !==
-          canonicalJson(this.dataScope)
-      )
-        throw new Error("REPLICA_DATA_SCOPE_CONFLICT: 同步轨道或原基线不符，原队列保留");
-      const material = await this.provider.get(`${this.libraryRoot}profiles/${hash}.bin`);
-      if (!material) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原规则见证尚不可读取");
-      await acceptSchema.call(this.endpoint, {
-        protocolEpoch: remoteEpoch,
-        schemaRevision: revision,
-        profileHash: hash,
-        material,
-      });
+      const context = { protocolEpoch: remoteEpoch, schemaRevision: revision, profileHash: hash };
+      await this.readSchemaDescriptor(name, context);
+      const material = await this.observe(
+        "schema-profile-read",
+        async () => {
+          const bytes = await this.provider.get(`${this.libraryRoot}profiles/${hash}.bin`);
+          if (!bytes) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原规则见证尚不可读取");
+          return bytes;
+        },
+        context
+      );
+      await this.observe(
+        "schema-profile-accept",
+        () => acceptSchema.call(this.endpoint, { ...context, material }),
+        context
+      );
       this.#recovery.accepted(hash);
       this.#schemas.add(name);
     }
@@ -3548,7 +3590,7 @@ export class AutomaticReplicaSync {
       const get = () => this.provider.getListed?.(name) ?? this.provider.get(name);
       const early = this.#pushReads.get(name);
       this.#pushReads.delete(name);
-      const first = early ?? this.observe("fetch", get, hash);
+      const first = early ?? this.observe("fetch", get, { packageHash: hash });
       if (missing.length < 3 || missing.length > 4 || outstandingRead) return first;
       // 只对小批中唯一迟迟不返回的不可变原件补读。正常缺失、错误和整批拥塞均不触发重试。
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -3615,11 +3657,9 @@ export class AutomaticReplicaSync {
       for (const item of group) {
         check();
         try {
-          await this.observe(
-            "fields",
-            () => this.fieldClosure(item.frame, "receive", epoch),
-            item.record.hash
-          );
+          await this.observe("fields", () => this.fieldClosure(item.frame, "receive", epoch), {
+            packageHash: item.record.hash,
+          });
           ready.push(item);
         } catch (error) {
           if (!(error instanceof ReplicaFieldWaiting)) throw error;
@@ -3640,7 +3680,7 @@ export class AutomaticReplicaSync {
                 epoch
               )
             : [await this.endpoint.receive(first.frame, epoch)],
-        first.record.hash
+        { packageHash: first.record.hash }
       );
       this.#activePhase = "transport";
       check();

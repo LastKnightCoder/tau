@@ -2,6 +2,7 @@ import { canonicalJson } from "@tau/db-schema/replication";
 import { createHash } from "./crypto";
 import type { ReplicaIndex, ReplicaIndexCursor } from "./transfer-receipt";
 import { isReplicaBytes } from "./bytes";
+import { recordReplicaProviderFailure } from "./diagnostics";
 import { bytesHash, ReplicaProviderCursorExpired } from "./transport";
 import type { ReplicaObjectProvider } from "./transport";
 import { replicaHttpFailure } from "./schedule";
@@ -132,14 +133,20 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   }
   private async request(method: Parameters<Call>[0], args: unknown[]): Promise<unknown> {
     if (!this.isCurrent()) throw new DOMException("插件复制会话已结束", "AbortError");
-    const value = await this.call(method, args);
-    if (!this.isCurrent()) throw new DOMException("插件复制会话已结束", "AbortError");
-    return value;
+    try {
+      const value = await this.call(method, args);
+      if (!this.isCurrent()) throw new DOMException("插件复制会话已结束", "AbortError");
+      return value;
+    } catch (error) {
+      recordReplicaProviderFailure(error, method);
+      throw error;
+    }
   }
   async get(name: string): Promise<Uint8Array | undefined> {
     this.name(name);
     const exists = await this.request("fileExists", [name]);
-    if (typeof exists !== "boolean") throw new Error("同步插件必须返回布尔状态");
+    if (typeof exists !== "boolean")
+      throw new Error("REPLICA_REPLY_INVALID: 同步插件必须返回布尔状态");
     if (!exists) return;
     return this.download(name);
   }
@@ -155,13 +162,15 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   }
   private async download(name: string) {
     const value = await this.request("downloadFile", [name]);
-    if (!isReplicaBytes(value)) throw new Error("同步插件必须返回文件字节");
-    if (value.byteLength > this.maxObjectBytes) throw new Error("同步对象超过接纳预算");
+    if (!isReplicaBytes(value)) throw new Error("REPLICA_REPLY_INVALID: 同步插件必须返回文件字节");
+    if (value.byteLength > this.maxObjectBytes)
+      throw new Error("REPLICA_CAPACITY: 同步对象超过接纳预算");
     return new Uint8Array(value);
   }
   async putImmutable(name: string, bytes: Uint8Array): Promise<void> {
     this.name(name);
-    if (bytes.byteLength > this.maxObjectBytes) throw new Error("同步对象超过接纳预算");
+    if (bytes.byteLength > this.maxObjectBytes)
+      throw new Error("REPLICA_CAPACITY: 同步对象超过接纳预算");
     const expected = bytesHash(bytes);
     let result: unknown, writeError: unknown;
     let completed = false;
@@ -173,7 +182,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       if (replicaHttpFailure(error)?.backoff) throw error;
       writeError = error;
     }
-    if (completed && typeof result !== "boolean") throw new Error("同步插件必须返回布尔状态");
+    if (completed && typeof result !== "boolean")
+      throw new Error("REPLICA_REPLY_INVALID: 同步插件必须返回布尔状态");
     if (result === true) return;
     // false 也可能表示网络失败；只有回读相同字节才能确认原上传。
     const stored = await this.get(name);
@@ -183,7 +193,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
     }
     if (bytesHash(stored) !== expected) {
       if (replicaHttpFailure(writeError)?.status === 409) throw writeError;
-      throw new Error("不可变同步对象内容冲突");
+      throw new Error("REPLICA_OBJECT_HASH_MISMATCH: 不可变同步对象内容冲突");
     }
   }
   async listAll(prefix: string) {
@@ -204,15 +214,15 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   private async files(prefix: string) {
     this.name(prefix, true);
     const files = await this.request("listFiles", [prefix]);
-    if (!Array.isArray(files)) throw new Error("同步插件必须返回文件列表");
+    if (!Array.isArray(files)) throw new Error("REPLICA_REPLY_INVALID: 同步插件必须返回文件列表");
     const entries: readonly unknown[] = files;
     const seen = new Set<string>();
     for (const file of entries) {
       if (!file || typeof file !== "object" || !("path" in file) || typeof file.path !== "string")
-        throw new Error("同步插件返回的对象描述无效");
+        throw new Error("REPLICA_REPLY_INVALID: 同步插件返回的对象描述无效");
       this.name(file.path);
       if (!file.path.startsWith(prefix)) throw new Error("同步对象越出列举范围");
-      if (seen.has(file.path)) throw new Error("同步插件返回重复对象");
+      if (seen.has(file.path)) throw new Error("REPLICA_REPLY_INVALID: 同步插件返回重复对象");
       seen.add(file.path);
     }
     return [...seen];
@@ -225,7 +235,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
   }
   private async changeBatch(cursor?: string) {
     const raw = await this.request("listChanges", [cursor]);
-    if (!raw || typeof raw !== "object") throw new Error("同步变更回执无效");
+    if (!raw || typeof raw !== "object") throw new Error("REPLICA_REPLY_INVALID: 同步变更回执无效");
     const changes: unknown = Reflect.get(raw, "changes"),
       next: unknown = Reflect.get(raw, "cursor");
     if (
@@ -239,9 +249,10 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       (Reflect.get(raw, "resetRequired") !== undefined &&
         typeof Reflect.get(raw, "resetRequired") !== "boolean")
     )
-      throw new Error("同步变更回执无效");
+      throw new Error("REPLICA_REPLY_INVALID: 同步变更回执无效");
     const entries = changes.map((item: unknown) => {
-      if (!item || typeof item !== "object") throw new Error("同步变更对象无效");
+      if (!item || typeof item !== "object")
+        throw new Error("REPLICA_REPLY_INVALID: 同步变更对象无效");
       const path: unknown = Reflect.get(item, "path"),
         type: unknown = Reflect.get(item, "type");
       if (
@@ -252,7 +263,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         path.split("/").some(part => !part || part === "." || part === "..") ||
         (type !== "put" && type !== "delete")
       )
-        throw new Error("同步变更对象无效");
+        throw new Error("REPLICA_REPLY_INVALID: 同步变更对象无效");
       return { path, type };
     });
     return {
@@ -386,7 +397,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         this.name(name);
         if (type !== "put") continue;
         const exists = await this.request("fileExists", [name]);
-        if (typeof exists !== "boolean") throw new Error("同步插件必须返回布尔状态");
+        if (typeof exists !== "boolean")
+          throw new Error("REPLICA_REPLY_INVALID: 同步插件必须返回布尔状态");
         if (exists) names.push(name);
       }
       if (names.length || !page.hasMore)

@@ -3,6 +3,7 @@ import { nativeValue, readSqlValue } from "@tau/db-schema/replication";
 import {
   sampleReplicaDiagnosticState,
   readReplicaDiagnosticEvent,
+  recentReplicaDiagnostics,
   type ReplicaDiagnosticEvent,
   type ReplicaDiagnosticSummary,
 } from "@tau/database-replication/diagnostics";
@@ -52,7 +53,10 @@ export async function readMobileReplicaDiagnostics(
   };
   // 长摘要粘贴时可能被截断，先给出队列和水位，避免密集的本机回执挤掉同步线程的事件。
   const limit = 128;
-  const runtimeEvents = runtime.recent.slice(-(limit - Math.min(limit / 2, nativeEvents.length)));
+  const runtimeEvents = recentReplicaDiagnostics(
+    runtime.recent,
+    limit - Math.min(limit / 2, nativeEvents.length)
+  );
   const retainedNative = nativeEvents.slice(
     Math.max(0, nativeEvents.length + runtimeEvents.length - limit)
   );

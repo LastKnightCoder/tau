@@ -83,6 +83,10 @@ const steps = [
   "schema-history",
   "schema-recovery",
   "schema-read",
+  "schema-publish",
+  "schema-profile-read",
+  "schema-profile-publish",
+  "schema-profile-accept",
   "peers-list",
   "events-list",
   "checkpoint-list",
@@ -444,6 +448,21 @@ const errorCodes = new Set([
   "REPLICA_REGISTRATION_CONFLICT",
   "REPLICA_REGISTRATION_MIGRATION_REQUIRED",
   "REPLICA_PROFILE_UPGRADE_CONFLICT",
+  "REPLICA_PROFILE_MATERIAL_MISSING",
+  "REPLICA_PROFILE_MATERIAL_DAMAGED",
+  "REPLICA_PROFILE_MATERIAL_CAPACITY",
+  "REPLICA_PROFILE_MIGRATION_REQUIRED",
+  "REPLICA_PROFILE_PATH_INVALID",
+  "REPLICA_SCHEMA_DESCRIPTOR_MISSING",
+  "REPLICA_SCHEMA_DESCRIPTOR_CAPACITY",
+  "REPLICA_SCHEMA_DESCRIPTOR_INVALID",
+  "REPLICA_SCHEMA_HISTORY_CAPACITY",
+  "REPLICA_ADMISSION_INVALID",
+  "REPLICA_ADMISSION_UNAVAILABLE",
+  "REPLICA_FIELD_SCOPE_INVALID",
+  "REPLICA_SCHEDULE_INVALID",
+  "REPLICA_TRANSFER_INVALID",
+  "REPLICA_REPLY_INVALID",
   "REPLICA_PROTOCOL_EPOCH_INVALID",
   "REPLICA_PROTOCOL_EPOCH_REQUIRED",
   "REPLICA_DEVICE_RETIRED",
@@ -525,6 +544,19 @@ const errorCodes = new Set([
   "SQLITE_CONSTRAINT_TRIGGER",
   "SQLITE_ABORT",
   "SQLITE_INTERRUPT",
+  "ETIMEDOUT",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETUNREACH",
+  "EHOSTUNREACH",
+  "EACCES",
+  "ENOENT",
+  "ENOSPC",
+  "EPERM",
+  "EROFS",
+  "EIO",
 ]);
 const safeCode = (value: string) =>
   errorCodes.has(value) || /^REPLICA_HTTP_[1-5][0-9]{2}$/.test(value);
@@ -535,10 +567,35 @@ export function replicaDiagnosticError(error: unknown): string {
     if (error.name === "AbortError") return "REPLICA_CANCELLED";
     const http = replicaHttpFailure(error);
     if (http) return `REPLICA_HTTP_${http.status}`;
-    const sqlite = Reflect.get(error, "code");
-    if (typeof sqlite === "string" && safeCode(sqlite)) return sqlite;
+    const system = Reflect.get(error, "code");
+    if (typeof system === "string" && safeCode(system)) return system;
   }
   return "REPLICA_FAILURE";
+}
+
+// 只在记录事件时追溯底层错误，避免改变回放阻塞与重试条件。
+function eventErrorCode(error: unknown): string {
+  try {
+    for (let depth = 0; depth < 5; depth++) {
+      if (typeof error === "string") error = new Error(error);
+      if (!(error instanceof Error)) break;
+      const code = replicaDiagnosticError(error);
+      if (code !== "REPLICA_FAILURE") return code;
+      const status = Reflect.get(error, "status");
+      if (typeof status === "number" && Number.isInteger(status) && status >= 400 && status <= 599)
+        return `REPLICA_HTTP_${status}`;
+      error = error.cause;
+    }
+  } catch {
+    // 外部错误对象的属性读取也可能失败。
+  }
+  return "REPLICA_FAILURE";
+}
+
+// 不包装插件异常，保留会话重绑、取消和服务端退避的原始判断依据。
+const providerOperations = new WeakMap<Error, string>();
+export function recordReplicaProviderFailure(error: unknown, operation: string) {
+  if (error instanceof Error) providerOperations.set(error, operation);
 }
 export function historyReplayBlocked(code: string) {
   return (
@@ -548,6 +605,14 @@ export function historyReplayBlocked(code: string) {
 }
 
 const reasons = new Set([
+  "fileExists",
+  "downloadFile",
+  "listFiles",
+  "createFileIfAbsent",
+  "listChanges",
+  "deleteObjects",
+  "proveObject",
+  "proveObjects",
   "history-proof",
   "replay-unchanged",
   "storage-snapshot",
@@ -759,7 +824,7 @@ export function recordReplicaDiagnostic(
     syncRound,
     phase,
     action,
-    ...(error === undefined ? {} : { errorCode: replicaDiagnosticError(error) }),
+    ...(error === undefined ? {} : { errorCode: eventErrorCode(error) }),
     time: Date.now(),
   };
   try {
@@ -1000,6 +1065,40 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
   return result;
 }
 
+export function latestReplicaFailure(events: readonly ReplicaDiagnosticEvent[]) {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.action === "unconfirmed" && event.trigger && event.errorCode) return event;
+    if (
+      event.phase === "lifecycle" &&
+      event.action === "state" &&
+      event.outcome &&
+      event.outcome !== "error"
+    )
+      return;
+  }
+}
+
+export function isReplicaRecovery(event: ReplicaDiagnosticEvent) {
+  return event.step === "schema-recovery" || event.reason === "history-proof";
+}
+
+// 持续重试的相同错误只落一次日志，轮转和移动端合并原生事件时都要保留现场。
+export function recentReplicaDiagnostics(events: ReplicaDiagnosticEvent[], limit: number) {
+  if (events.length <= limit) return events;
+  if (limit <= 0) return [];
+  const failure = latestReplicaFailure(events);
+  const recovery = events.filter(isReplicaRecovery).slice(-8);
+  let excess = events.length - limit;
+  return events
+    .filter(event => {
+      if (!excess || event === failure || recovery.includes(event)) return true;
+      excess--;
+      return false;
+    })
+    .slice(-limit);
+}
+
 /** 只接受封闭字段；日志失败不能改变业务事务，轮询重复状态不落盘。 */
 export class ReplicaDiagnostics {
   readonly library: string;
@@ -1045,19 +1144,11 @@ export class ReplicaDiagnostics {
       syncRound: this.#round,
       phase,
       action,
-      ...(error === undefined ? {} : { errorCode: replicaDiagnosticError(error) }),
+      ...(error === undefined ? {} : { errorCode: eventErrorCode(error) }),
       time: this.now(),
     };
     this.#events.push(event);
-    if (this.#events.length > 128) {
-      // 连续轮询会覆盖最初的拒收原因，保留最近几条恢复记录供反馈使用。
-      let evict = 0;
-      const recovery = (event: ReplicaDiagnosticEvent) =>
-        event.step === "schema-recovery" || event.reason === "history-proof";
-      if (recovery(this.#events[0]) && this.#events.filter(recovery).length <= 8)
-        evict = this.#events.findIndex(event => !recovery(event));
-      this.#events.splice(evict, 1);
-    }
+    this.#events = recentReplicaDiagnostics(this.#events, 128);
     try {
       this.sink(cloneEvent(event));
     } catch {
@@ -1070,6 +1161,10 @@ export class ReplicaDiagnostics {
     input: ReplicaDiagnosticDetail = {},
     error?: unknown
   ): void {
+    if (phase === "lifecycle" && action === "state" && input.outcome !== "error")
+      this.#states.delete("round-failure");
+    if (!input.reason && error instanceof Error && providerOperations.has(error))
+      input = { ...input, reason: providerOperations.get(error) };
     const stable = {
       ...detail(input),
       durationMs: undefined,
@@ -1092,22 +1187,26 @@ export class ReplicaDiagnostics {
       queueMs: undefined,
       mergeMs: undefined,
     };
-    const key = JSON.stringify([
-      phase,
-      action,
-      stable.role,
-      stable.step,
-      stable.packageHash,
-      stable.profileHash,
-      stable.table,
-      stable.scopeHash,
-      stable.rowHash,
-      stable.documentHash,
-      stable.eventHash,
-    ]);
+    const roundFailure = action === "unconfirmed" && stable.trigger;
+    const key = roundFailure
+      ? "round-failure"
+      : JSON.stringify([
+          phase,
+          action,
+          stable.role,
+          stable.step,
+          stable.packageHash,
+          stable.profileHash,
+          stable.table,
+          stable.scopeHash,
+          stable.rowHash,
+          stable.documentHash,
+          stable.eventHash,
+        ]);
     const value = JSON.stringify([
+      phase,
       stable,
-      error === undefined ? null : replicaDiagnosticError(error),
+      error === undefined ? null : eventErrorCode(error),
     ]);
     const previous = this.#states.get(key);
     const now = this.now();

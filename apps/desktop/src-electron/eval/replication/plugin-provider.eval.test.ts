@@ -18,6 +18,8 @@ import {
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
 import { replicaResourceGcNames } from "@tau/database-replication/resource-gc-control";
+import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
+import { recentReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 import { openMobileReplicaProvider } from "../../../../mobile/src/app/plugins/replica";
 import { setMobileSettingSnapshot } from "../../../../mobile/src/services/mobileSettingsBridge";
@@ -259,6 +261,80 @@ it("批量挑战只放行本轮逐项匹配的页，缺项直接下载，旧服�
   await read.prepareRollup(names);
   await expect(read(names[0])).rejects.toThrow("REPLICA_ROLLUP_INVALID");
   await expect(read(names[1])).resolves.toBeUndefined();
+});
+
+it("发布后回读规则失败，重试和摘要截断仍保留具体操作，原因变化后不沿用旧错误", async () => {
+  const storage = new ObjectStorage();
+  const { provider } = await plugin(storage);
+  const store = await peer();
+  stores.push(store);
+  const trace = store.diagnostics;
+  const sync = new AutomaticReplicaSync(store, provider, 1, 60000, undefined, undefined, trace);
+  syncs.push(sync);
+  await sync.start();
+  const path = `${root}profiles/${store.profile.hash}.bin`;
+  const original = storage.objects.get(path);
+  if (!original) throw new Error("未发布规则文件");
+  const download = storage.downloadFile.bind(storage);
+  const secret = "https://private.invalid/file?token=private-token";
+  storage.downloadFile = async name => {
+    if (name === path) throw new Error("Invalid response: 503: " + secret);
+    return download(name);
+  };
+  const report = () => {
+    const summary = store.diagnosticSummary();
+    const text = replicaFeedbackMessage(
+      "feedback",
+      { ...summary, recent: recentReplicaDiagnostics([...summary.recent], 64) },
+      1800,
+      sync.status.phase
+    );
+    expect(text).not.toContain("private-token");
+    expect(text).not.toContain("private.invalid");
+    expect(text).not.toContain(store.profile.hash);
+    return text
+      .split("\n")
+      .filter(line => line.startsWith("{"))
+      .map(line => JSON.parse(line))
+      .find(event => event.action === "unconfirmed");
+  };
+  await expect(sync.syncNow()).rejects.toThrow("503");
+  await expect(sync.syncNow()).rejects.toThrow("503");
+  for (let i = 0; i < 160; i++) trace.emit("transport", "summary", { step: "list", count: i });
+  expect(report()).toMatchObject({
+    step: "schema-profile-read",
+    reason: "downloadFile",
+    profileHash: store.profile.hash.slice(0, 16),
+    errorCode: "REPLICA_HTTP_503",
+  });
+  storage.downloadFile = download;
+  const exists = storage.fileExists.bind(storage);
+  storage.fileExists = async name => {
+    if (name === path) throw new Error("REPLICA_HTTP_403: " + secret);
+    return exists(name);
+  };
+  await expect(sync.syncNow()).rejects.toThrow("403");
+  expect(report()).toMatchObject({
+    step: "schema-profile-read",
+    reason: "fileExists",
+    errorCode: "REPLICA_HTTP_403",
+  });
+  storage.fileExists = exists;
+  storage.objects.delete(path);
+  await expect(sync.syncNow()).rejects.toThrow("REPLICA_PROFILE_MATERIAL_MISSING");
+  expect(report()).toMatchObject({
+    step: "schema-profile-read",
+    errorCode: "REPLICA_PROFILE_MATERIAL_MISSING",
+  });
+  storage.objects.set(path, new TextEncoder().encode(secret));
+  await expect(sync.syncNow()).rejects.toThrow("REPLICA_SCHEMA_HISTORY_INVALID");
+  expect(report()).toMatchObject({
+    step: "schema-profile-accept",
+    errorCode: "REPLICA_SCHEMA_HISTORY_INVALID",
+  });
+  storage.objects.set(path, original);
+  await sync.syncNow();
+  expect(sync.status.phase).toBe("idle");
 });
 
 it("插件写入遇到服务冷却时保留未确认状态，下次按同一身份核验已提交的原件", async () => {
