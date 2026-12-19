@@ -379,24 +379,30 @@ async fn remote_source_preserves_complete_bytes_and_discards_truncated_or_cancel
     use std::io::{Read, Write};
     let dir = Directory::new();
     let bytes = [137, 80, 78, 71, 0, 255, 128];
-    for mode in 0..4 {
+    for mode in 0..7 {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("HTTP://{}/source", listener.local_addr().unwrap());
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let _ = stream.read(&mut [0; 2048]);
+            let status = match mode {
+                4 => "206 Partial Content",
+                5 => "204 No Content",
+                _ => "200 OK",
+            };
+            let extra = match mode {
+                3 => "Content-Encoding: unknown-transfer\r\n",
+                4 | 6 => "Content-Range: bytes 0-6/100\r\n",
+                _ => "",
+            };
+            let body = if mode == 5 { &[][..] } else { &bytes[..] };
             write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n{}Connection: close\r\n\r\n",
-                if mode == 1 { 100 } else { bytes.len() },
-                if mode == 3 {
-                    "Content-Encoding: unknown-transfer\r\n"
-                } else {
-                    ""
-                }
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
+                if mode == 1 { 100 } else { body.len() }
             )
             .unwrap();
-            stream.write_all(&bytes).unwrap();
+            stream.write_all(body).unwrap();
         });
         let calls = Cell::new(0);
         let check = || {

@@ -67,6 +67,7 @@ import {
   LoopbackReplicaProvider,
   startLocalReplicaRelay,
 } from "../../main/modules/database-replication/local-relay";
+import { prepareReplicaFileSource } from "../../main/modules/database-replication/resource-source";
 import { ReplicaResourceFiles } from "../../main/modules/database-replication/resource-files";
 import { ensureMainSchema } from "../../main/modules/main-schema";
 import ArticleTable from "../../main/modules/tables/article";
@@ -1127,6 +1128,32 @@ it("打开旧链接可原位补回 PDF，哈希不符时只接受匹配的本地
     originalUnavailable: true,
     remoteUrl: "https://example.test/new.pdf",
   });
+});
+
+it("整份文件请求拒绝分段与无内容响应，显式零长度原件仍可导入", async () => {
+  const directory = pathFor("remote-whole-file");
+  const prepare = (response: Response) =>
+    prepareReplicaFileSource("https://example.org/source", {
+      directory,
+      check: () => undefined,
+      localPath: () => null,
+      download: async () => response,
+      files: { importFile: async file => readFileSync(file).toString("hex") },
+    });
+  for (const status of [200, 206]) {
+    await expect(
+      prepare(
+        new Response("ab", {
+          status,
+          headers: { "content-length": "2", "content-range": "bytes 0-1/8" },
+        })
+      )
+    ).rejects.toThrow();
+  }
+  await expect(prepare(new Response(null, { status: 204 }))).rejects.toThrow();
+  await expect(prepare(new Response(null, { headers: { "content-length": "0" } }))).resolves.toBe(
+    ""
+  );
 });
 
 it("旧远程PDF缺少历史原件时保留原行并跨端建立缺件基线，不下载今天的文件充当原件", async () => {

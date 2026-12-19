@@ -78,11 +78,15 @@ export async function prepareReplicaFileSource(
   try {
     input.check();
     if (!response.ok) throw new Error(`文件来源下载失败: ${response.status}`);
+    // 这里请求整份原件，分段的 Content-Length 只能证明本段完整。
+    if (response.status !== 200 || response.headers.has("content-range"))
+      throw new Error("文件来源未返回完整原件，原资料保留");
     const length = response.headers.get("content-length");
+    if (length !== null && !/^\d+$/.test(length)) throw new Error("文件来源长度无效，原资料保留");
+    const encoding = response.headers.get("content-encoding")?.toLowerCase();
     const expected =
-      !response.headers.get("content-encoding") && length !== null && /^\d+$/.test(length)
-        ? Number(length)
-        : undefined;
+      (!encoding || encoding === "identity") && length !== null ? Number(length) : undefined;
+    if (!response.body && expected !== 0) throw new Error("文件来源缺少响应体，原资料保留");
     if (expected !== undefined && !Number.isSafeInteger(expected))
       throw new Error("文件来源长度超过容量，原资料保留");
     await mkdir(input.directory, { recursive: true });

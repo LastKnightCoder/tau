@@ -906,6 +906,13 @@ pub(crate) async fn archive_remote(
         .error_for_status()
         .map_err(|_| "资源来源拒绝下载，原引用保留")?;
     check()?;
+    if response.status() != reqwest::StatusCode::OK
+        || response
+            .headers()
+            .contains_key(reqwest::header::CONTENT_RANGE)
+    {
+        return Err("资源来源未返回完整原件，原引用保留".into());
+    }
     if response
         .headers()
         .get(reqwest::header::CONTENT_ENCODING)
