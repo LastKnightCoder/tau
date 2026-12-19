@@ -61,7 +61,8 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
   } = props;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const rowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const activeRowRef = useRef<HTMLDivElement>(null);
   const userScrolledAtRef = useRef(0);
   const [importing, setImporting] = useState(false);
   const [quotedIndices, setQuotedIndices] = useState<Set<number>>(() => new Set());
@@ -100,8 +101,15 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
   useEffect(() => {
     if (activeIndex < 0) return;
     if (Date.now() - userScrolledAtRef.current < 3000) return;
-    const node = rowRefs.current.get(activeIndex);
-    node?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    const scroller = scrollRef.current;
+    const row = activeRowRef.current;
+    if (!scroller || !row) return;
+    const viewport = scroller.getBoundingClientRect();
+    const target = row.getBoundingClientRect();
+    scroller.scrollBy({
+      top: target.top - viewport.top + (target.height - viewport.height) / 2,
+      behavior: "smooth",
+    });
   }, [activeIndex]);
 
   const handleFileChange = async (file: File | undefined) => {
@@ -180,6 +188,7 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
 
   return (
     <div
+      ref={scrollRef}
       className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3"
       data-allow-touchmove="true"
       onWheel={() => {
@@ -200,13 +209,7 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
           const startSec = seg.start / 1000;
 
           return (
-            <div
-              key={`${seg.start}-${idx}`}
-              ref={el => {
-                if (el) rowRefs.current.set(idx, el);
-                else rowRefs.current.delete(idx);
-              }}
-            >
+            <div key={`${seg.start}-${idx}`}>
               {chapterHeaders?.map((chap, cIdx) => {
                 const chapSec = chap.start / 1000;
                 return (
@@ -237,6 +240,7 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
               )}
 
               <div
+                ref={isActive ? activeRowRef : undefined}
                 onClick={() => onSeek(startSec)}
                 className={`group flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition-colors ${
                   isActive ? "bg-accent-soft" : isQuoted ? "bg-accent-soft/45" : "active:bg-hover"
