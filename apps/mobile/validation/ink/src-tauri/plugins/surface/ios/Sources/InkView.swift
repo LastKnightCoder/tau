@@ -7,7 +7,7 @@ struct InkLayout: Decodable {
   let cos, sin: CGFloat
   let pdfPage: Bool
   let x, y, width, height, originX, originY, units: CGFloat
-  let mode: UInt32
+  let mode, curve: UInt32
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
@@ -41,7 +41,7 @@ private final class Trace {
     let ok = geometry.withUnsafeMutableBufferPointer { buffer in
       tau_ink_filter(
         buffer.baseAddress, UInt32(buffer.count), raw.isEmpty ? 1 : 0, spec.mode,
-        spec.size, spec.response, spec.beta)
+        spec.size, spec.response, spec.beta, spec.curve)
     }
     filterUs += (CACurrentMediaTime() - before) * 1_000_000
     guard ok == 1 else { return false }

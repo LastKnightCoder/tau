@@ -32,6 +32,7 @@ class InkLayout {
     var originY = 0f
     var units = 0f
     var mode = 0
+    var curve = 1
     var size = 0f
     var response = 0f
     var beta = 0f
@@ -44,7 +45,7 @@ class InkLayout {
 
 private object InkNative {
     external fun filter(rows: FloatArray, start: Boolean, mode: Int,
-                        width: Float, response: Float, beta: Float): Boolean
+                        width: Float, response: Float, beta: Float, curve:Int): Boolean
 }
 
 private class Trace(val id: Int, val spec: InkLayout, val source: String, val start: Long) {
@@ -65,7 +66,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         if (input.size % 4 != 0 || size + input.size > 800000) return false
         val geometry = input.copyOf()
         val before = System.nanoTime()
-        if (!InkNative.filter(geometry, size == 0, spec.mode, spec.size, spec.response, spec.beta)) {
+        if (!InkNative.filter(geometry, size == 0, spec.mode, spec.size, spec.response, spec.beta,spec.curve)) {
             return false
         }
         filterUs += (System.nanoTime() - before) / 1000.0

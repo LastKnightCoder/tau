@@ -23,8 +23,10 @@ impl Filter {
         width: f32,
         response: f32,
         beta: f32,
+        curve: u32,
     ) -> bool {
-        if mode > 2
+        if !matches!(curve, 1 | 2)
+            || mode > 2
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -75,7 +77,13 @@ impl Filter {
             self.previous = Some(input);
             row[..2].copy_from_slice(&self.position);
             if row[2] >= 0.0 {
-                row[2] = width * (1.0 + response * (1.5 * row[2] - 0.75));
+                let p = row[2];
+                let pressure = if curve == 2 {
+                    p * p * (3.0 - 2.0 * p)
+                } else {
+                    p
+                };
+                row[2] = width * (1.0 + response * (1.5 * pressure - 0.75));
             } else {
                 row[2] = width;
             }

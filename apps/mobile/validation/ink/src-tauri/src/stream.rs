@@ -8,14 +8,22 @@ thread_local! {
 
 const MAX_FLOATS: usize = 4 * 4096;
 
-fn filter(rows: &mut [f32], start: bool, mode: u32, width: f32, response: f32, beta: f32) -> bool {
+fn filter(
+    rows: &mut [f32],
+    start: bool,
+    mode: u32,
+    width: f32,
+    response: f32,
+    beta: f32,
+    curve: u32,
+) -> bool {
     STREAM.with_borrow_mut(|stream| {
         if start {
             *stream = Some(Filter::default());
         }
         stream
             .as_mut()
-            .is_some_and(|filter| filter.process(rows, mode, width, response, beta))
+            .is_some_and(|filter| filter.process(rows, mode, width, response, beta, curve))
     })
 }
 
@@ -31,12 +39,21 @@ pub unsafe extern "C" fn tau_ink_filter(
     width: f32,
     response: f32,
     beta: f32,
+    curve: u32,
 ) -> u32 {
     if rows.is_null() || len == 0 || len as usize > MAX_FLOATS || !rows.is_aligned() {
         return 0;
     }
     let samples = unsafe { std::slice::from_raw_parts_mut(rows, len as usize) };
-    u32::from(filter(samples, start != 0, mode, width, response, beta))
+    u32::from(filter(
+        samples,
+        start != 0,
+        mode,
+        width,
+        response,
+        beta,
+        curve,
+    ))
 }
 
 #[cfg(target_os = "android")]
@@ -50,6 +67,7 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_filter(
     width: f32,
     response: f32,
     beta: f32,
+    curve: jni::sys::jint,
 ) -> jni::sys::jboolean {
     let Ok(len) = env.get_array_length(&rows) else {
         return 0;
@@ -60,7 +78,15 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_filter(
     let mut samples = vec![0.; len as usize];
     u8::from(
         env.get_float_array_region(&rows, 0, &mut samples).is_ok()
-            && filter(&mut samples, start != 0, mode as u32, width, response, beta)
+            && filter(
+                &mut samples,
+                start != 0,
+                mode as u32,
+                width,
+                response,
+                beta,
+                curve as u32,
+            )
             && env.set_float_array_region(&rows, 0, &samples).is_ok(),
     )
 }

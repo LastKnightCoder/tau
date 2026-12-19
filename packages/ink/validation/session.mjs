@@ -6,11 +6,28 @@ export function cutMask(points, radius) {
   return { points, radius, shape: eraser(points, radius) };
 }
 
+function style({ mode, width, response, beta, curve = 1 }) {
+  return { mode, width, response, beta, curve };
+}
+
 export function serialize(strokes, config) {
+  const { mode, width, response, beta, curve } = style(config);
+  const mixed =
+    curve !== 1 ||
+    strokes.some(
+      ({ brush }) =>
+        brush &&
+        (brush.mode !== mode ||
+          brush.width !== width ||
+          brush.response !== response ||
+          brush.beta !== beta ||
+          (brush.curve ?? 1) !== 1)
+    );
   return JSON.stringify({
-    format: "tau-ink-lab/1",
-    config,
-    strokes: strokes.map(({ rows, dx, dy, color, tool, scale, source, cuts }) => ({
+    format: mixed ? "tau-ink-lab/2" : "tau-ink-lab/1",
+    config: mixed ? style(config) : { mode, width, response, beta },
+    strokes: strokes.map(({ rows, dx, dy, color, tool, scale, source, cuts, brush }) => ({
+      brush: mixed ? style(brush ?? config) : undefined,
       rows: Array.from(rows),
       dx,
       dy,
@@ -26,18 +43,27 @@ export function serialize(strokes, config) {
 const between = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 const coord = value => between(value, -10000, 10000);
 
-export function restore(json) {
-  const { format, config, strokes } = JSON.parse(json);
+function validateStyle(config, versioned) {
   if (
-    format !== "tau-ink-lab/1" ||
-    !Array.isArray(strokes) ||
-    strokes.length > 1000 ||
     ![0, 1, 2].includes(config?.mode) ||
     !between(config.width, 1, 22) ||
     !between(config.beta, 0, 0.25) ||
-    !between(config.response, 0, 1)
+    !between(config.response, 0, 1) ||
+    (versioned && ![1, 2].includes(config.curve))
+  )
+    throw Error("笔型参数不支持");
+}
+
+export function restore(json, { mixed = false } = {}) {
+  const { format, config, strokes } = JSON.parse(json);
+  const versioned = format === "tau-ink-lab/2" && mixed;
+  if (
+    (!versioned && format !== "tau-ink-lab/1") ||
+    !Array.isArray(strokes) ||
+    strokes.length > 1000
   )
     throw Error("样本格式不符");
+  validateStyle(config, versioned);
   let budget = 200000;
   const result = strokes.map(entry => {
     const { rows, dx, dy, color, tool, scale, source, cuts } = entry;
@@ -67,6 +93,10 @@ export function restore(json) {
         throw Error("采样值不合法");
     }
     const stroke = makeStroke(rows, tool, color, scale, source);
+    if (versioned) {
+      validateStyle(entry.brush, true);
+      stroke.brush = style(entry.brush);
+    }
     stroke.dx = dx;
     stroke.dy = dy;
     stroke.cuts = cuts.map(({ points, radius }) => {
@@ -85,6 +115,7 @@ export function restore(json) {
   return {
     strokes: result,
     config: {
+      ...(versioned ? { curve: config.curve } : {}),
       mode: config.mode,
       width: config.width,
       response: config.response,

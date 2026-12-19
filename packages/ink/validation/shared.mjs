@@ -2,12 +2,16 @@
 export function createFilter(bytes) {
   const { memory, prepare, process } = new WebAssembly.Instance(new WebAssembly.Module(bytes))
     .exports;
-  return (samples, { mode = 2, width = 6, response = 0.8, beta = 0.075 } = {}, reset = true) => {
+  return (
+    samples,
+    { mode = 2, width = 6, response = 0.8, beta = 0.075, curve = 1 } = {},
+    reset = true
+  ) => {
     if (!samples.length || samples.length % 4) throw Error("每个样本需要四个分量");
     const addr = prepare(samples.length / 4);
     if (!addr) throw Error("批量大小超出实验范围");
     new Float32Array(memory.buffer, addr, samples.length).set(samples);
-    if (!process(mode, width, response, beta, reset)) throw Error("非法笔迹输入");
+    if (!process(mode, width, response, beta, reset, curve)) throw Error("非法笔迹输入");
     return new Float32Array(memory.buffer, addr, samples.length).slice();
   };
 }

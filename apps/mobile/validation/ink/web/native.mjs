@@ -86,6 +86,7 @@ export class NativeInk {
       pdfPage: Boolean(page),
       units: rect.width * unit,
       mode: erasing ? 0 : config.mode,
+      curve: config.curve ?? 1,
       erasing,
       size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
       response: tool === "pen" ? config.response : 0,
@@ -104,7 +105,13 @@ export class NativeInk {
     this.key = key;
     layout.epoch = ++this.epoch;
     this.layout = layout;
-    this.layouts.set(layout.epoch, { layout, tool, color, target: this.editor.target });
+    this.layouts.set(layout.epoch, {
+      layout,
+      tool,
+      color,
+      brush: { ...config },
+      target: this.editor.target,
+    });
     if (this.layouts.size > 32) this.layouts.delete(this.layouts.keys().next().value);
     this.setup = this.setup.catch(() => {}).then(() => surface("layout", { layout }));
     return this.setup;
@@ -154,6 +161,7 @@ export class NativeInk {
       const input = new Float32Array(raw);
       const reference = this.editor.filter(input, {
         mode: layout.mode,
+        curve: layout.curve,
         width: layout.size,
         response: layout.response,
         beta: layout.beta,
@@ -165,7 +173,7 @@ export class NativeInk {
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
-      this.receive(input, source, tool, color);
+      this.receive(input, source, tool, color, sourceLayout.brush);
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;

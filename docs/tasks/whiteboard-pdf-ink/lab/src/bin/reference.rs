@@ -21,10 +21,11 @@ fn main() -> io::Result<()> {
     let response = args[3].parse().unwrap();
     let beta = args[4].parse().unwrap();
     let batch: usize = args[5].parse().unwrap();
+    let curve = args[6].parse().unwrap();
     let mut filter = Filter::default();
     let start = Instant::now();
     for part in rows.chunks_mut(batch * 4) {
-        assert!(filter.process(part, mode, width, response, beta));
+        assert!(filter.process(part, mode, width, response, beta,curve));
     }
     eprintln!("{}", start.elapsed().as_micros());
     for (out, value) in payload.chunks_exact_mut(4).zip(rows) {

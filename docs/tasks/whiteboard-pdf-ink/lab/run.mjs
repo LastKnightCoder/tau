@@ -50,8 +50,8 @@ if (process.argv.includes("--candidates")) {
 const bytes = readFileSync(join(target, "wasm32-unknown-unknown/release/tau_ink_wasm.wasm"));
 const filter = createFilter(bytes);
 const exe = join(target, "release", process.platform === "win32" ? "reference.exe" : "reference");
-function reference(rows, { mode, width, response, beta }, batch) {
-  const result = spawnSync(exe, [mode, width, response, beta, batch].map(String), {
+function reference(rows, { mode, width, response, beta, curve = 1 }, batch) {
+  const result = spawnSync(exe, [mode, width, response, beta, batch, curve].map(String), {
     ...options,
     input: Buffer.from(rows.buffer, rows.byteOffset, rows.byteLength),
     maxBuffer: 32 * 1024 * 1024,
@@ -105,6 +105,19 @@ for (const [id, rows] of Object.entries(fixtures)) {
 assert.deepEqual([...filter(fixtures.dot, configs[2])], [7, 9, 2, 0]);
 const pressure = filter(fixtures.pressure, configs[0]);
 assert.deepEqual([pressure[2], pressure[242], pressure.at(-2)], [2, 8, 14]);
+// 两条曲线只改变压力映射。按 1/4、3/4 和缺失压力手算宽度，避免两个后端同错。
+const measured = trace(3, i => [i, 2, [0.25, 0.75, -1][i]]);
+for (const [curve, expected] of [
+  [1, [5, 11, 8]],
+  [2, [3.875, 12.125, 8]],
+]) {
+  const brush = { ...configs[2], curve };
+  compare(measured, brush, 2);
+  const out = filter(measured, brush);
+  assert.deepEqual([out[2], out[6], out[10]], expected);
+}
+assert.throws(() => filter(measured, { ...configs[2], curve: 99 }), /非法/);
+report.curvesVerified = true;
 const duplicate = filter(fixtures.duplicate, configs[0]);
 assert.deepEqual([duplicate[2], duplicate[6], duplicate[10], duplicate[14]], [8, 14, 2, 8]);
 assert.throws(() => filter(new Float32Array([0, 1, 1, 5, 0, 1, 1, 2])), /非法/);

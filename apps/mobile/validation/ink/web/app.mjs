@@ -92,6 +92,8 @@ function refresh() {
   for (const child of get("colors").children)
     pressed(child, Number(child.dataset.color) === editor.color);
   for (const child of get("samples").children) pressed(child, child.dataset.id === current);
+  get("curve").value = String(editor.config.curve ?? 1);
+  get("curve").hidden = tool !== "pen";
   input.value = editor.config.width;
   document.querySelector("output").textContent = input.value;
   if (editor.page?.pan) get("hint").textContent = "拖动页面，轻点平移退出";
@@ -169,6 +171,12 @@ function controls() {
     refresh();
   };
   input.onchange = () => save();
+  get("curve").onchange = () => {
+    stop();
+    editor.config.curve = Number(get("curve").value);
+    refresh();
+    save();
+  };
   get("grid").onclick = () => pressed(get("grid"), get("sheet").classList.toggle("grid"));
   get("undo").onclick = () =>
     edit(() => {
@@ -236,10 +244,10 @@ async function start() {
   );
   native = new NativeInk(
     editor,
-    (rows, source, tool, color) => {
+    (rows, source, tool, color, brush) => {
       if (playing) stop();
       current = null;
-      const changed = editor.gesture(rows, source, tool, false, color);
+      const changed = editor.gesture(rows, source, tool, false, color, brush);
       refresh();
       if (tool === "erase" || tool === "remove") {
         get("hint").textContent = changed

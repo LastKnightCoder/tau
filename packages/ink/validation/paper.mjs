@@ -48,9 +48,10 @@ export function view(canvas, comparison = false) {
 }
 
 function filtersFor(stroke, mode, settings) {
+  settings = stroke.brush ?? settings;
   return {
     ...settings,
-    mode,
+    mode: stroke.brush?.mode ?? mode,
     width: settings.width * stroke.scale * (stroke.tool === "high" ? 3.5 : 1),
     response: stroke.tool === "pen" ? settings.response : 0,
   };
@@ -62,6 +63,7 @@ export function renderRows(filter, stroke, config) {
     config.width,
     config.response,
     config.beta,
+    config.curve ?? 1,
     stroke.rows.length,
   ].join("/");
   if (!stroke.cache) stroke.cache = new Map();

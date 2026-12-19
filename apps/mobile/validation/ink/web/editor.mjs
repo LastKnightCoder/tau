@@ -32,10 +32,13 @@ export class Editor {
 
   reset(json) {
     const data =
-      json === null ? { strokes: preset("script"), config: { ...defaults } } : restore(json);
+      json === null
+        ? { strokes: preset("script"), config: { ...defaults } }
+        : restore(json, { mixed: true });
     this.target = (this.target ?? 0) + 1;
+    this.config = { ...data.config, curve: data.config.curve ?? 1 };
     this.strokes = data.strokes;
-    this.config = data.config;
+    for (const stroke of this.strokes) stroke.brush ??= { ...this.config };
     this.past = [];
     this.future = [];
     this.selected.clear();
@@ -69,6 +72,7 @@ export class Editor {
     this.past.push(this.strokes);
     if (this.past.length > 30) this.past.shift();
     this.future = [];
+    for (const stroke of strokes) stroke.brush ??= { ...this.config };
     this.strokes = strokes;
     this.selected.clear();
     return true;
@@ -129,7 +133,7 @@ export class Editor {
     }
   }
 
-  gesture(rows, source, tool, preview = false, color = this.color) {
+  gesture(rows, source, tool, preview = false, color = this.color, brush = this.config) {
     if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
     if (tool === "move") {
       const dx = rows.at(-4) - rows[0],
@@ -141,6 +145,7 @@ export class Editor {
     }
     if (["pen", "high", "mono"].includes(tool)) {
       const stroke = makeStroke(rows, tool, color, 1, source);
+      stroke.brush = { ...brush };
       const next = this.strokes.concat(stroke);
       if (preview) return this.paint(Infinity, { strokes: next });
       return this.replace(next);

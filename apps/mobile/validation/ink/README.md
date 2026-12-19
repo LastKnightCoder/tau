@@ -18,6 +18,12 @@ python3 trial.py sim android --install --case input
 
 只在获得设备授权、本人没有试写时使用 `ipad`。需要唯一一台数据线配对、已解锁、开发者模式开启的 iPad 和本机覆盖该设备与包名的开发描述文件。会替换并重启同名验证应用。`python3 build.py ipad` 后执行 `python3 trial.py ipad --install --case fault`。试验只传合成数据，结束后轻点画面返回书写稿。正常重开直接进手写区。试写期间停止外部驱动。
 
+## 试写
+
+顶部选择白板或 PDF。用笔时从底部选择「线性」或「柔和」，线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
+
+旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面导入导出验证继续使用能完整表达为第一版的样本。当前文件只用于隔离实验。
+
 ## 练习纸与页角定位
 
 「PDF」打开随包的合成数学练习纸。01 与 02 分别保存批注，可逆时针旋转，切换 1、1.5、2 倍，放大后轻点「平移」拖动页面。再次轻点「平移」继续写。白板与 PDF 页的批注各自保存。仅允许内置两页，不能打开个人文件。
@@ -38,6 +44,7 @@ python3 system_input.py android --tool pdf --zoom 1.5
 
 ```sh
 node --test web/pointer.test.mjs
+python3 trial.py sim android --case brushes
 python3 trial.py sim android --case edge
 python3 trial.py sim android --case burst
 python3 trial.py sim android --case arbitration

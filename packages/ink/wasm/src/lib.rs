@@ -26,12 +26,13 @@ mod web {
         response: f32,
         beta: f32,
         reset: bool,
+        curve: u32,
     ) -> bool {
         FILTER.with_borrow_mut(|filter| {
             if reset {
                 *filter = Filter::default();
             }
-            BATCH.with_borrow_mut(|rows| filter.process(rows, mode, width, response, beta))
+            BATCH.with_borrow_mut(|rows| filter.process(rows, mode, width, response, beta, curve))
         })
     }
 }

@@ -1,7 +1,7 @@
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
-import { view } from "../../../../../packages/ink/validation/paper.mjs";
+import { view, hitPoint } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore } from "../../../../../packages/ink/validation/session.mjs";
@@ -138,7 +138,7 @@ async function fault({ editor, native, flush, record }) {
   const sample = JSON.parse(original);
   const corrupt = [
     original.slice(0, -1),
-    JSON.stringify({ ...sample, format: "tau-ink-lab/2" }),
+    JSON.stringify({ ...sample, format: "tau-ink-lab/99" }),
     JSON.stringify({ ...sample, strokes: [{ ...sample.strokes[0], rows: [3, 7, 1.1, 0] }] }),
   ];
   for (const json of corrupt) {
@@ -326,4 +326,66 @@ async function pdf({ request, editor, book, native, flush, record, refresh }) {
   return { firstMs, page1, page2, rotations };
 }
 
-export const probes = { pdf, relay, edge, burst, arbitration, fault, soak, erase };
+async function brushes({ editor, native, record, refresh, flush, request }) {
+  const hit = (n, x, y) =>
+    hitPoint(editor.strokes[n], x, y, editor.filter, editor.config, editor.hit);
+  if (request.step === "reopen") {
+    const json = await record("fixture");
+    editor.reset(json);
+    refresh();
+    requireResult(
+      editor.save() === json && hit(0, 300, 156) && !hit(1, 300, 305),
+      "混合笔型冷启动后变形"
+    );
+    return { cold: true };
+  }
+  editor.tool = "pen";
+  editor.config = { mode: 0, width: 22, response: 1, beta: 0.075, curve: 1 };
+  const stroke = y => [120, y, 0.25, 0, 520, y, 0.25, 24, 660, y, 0.75, 48, 830, y, 0.75, 64];
+  refresh();
+  await native.submit(stroke(150));
+  await flush();
+  const old = await record("fixture");
+  requireResult(restore(old).strokes.length === 1 && hit(0, 300, 156), "旧版基准异常");
+  editor.color = 1;
+  editor.config.curve = 2;
+  editor.config.width = 18;
+  refresh();
+  requireResult(hit(0, 300, 156), "只换笔却改变旧笔");
+  await native.submit(stroke(300));
+  await flush();
+  const mixed = await record("fixture");
+  await rejected(() => restore(mixed), "旧版接受了不认识的曲线");
+  requireResult(
+    hit(0, 300, 156) && !hit(1, 300, 305) && hit(1, 300, 303) && hit(1, 780, 312),
+    "新旧压力宽度不符"
+  );
+  editor.history(false);
+  refresh();
+  requireResult(editor.strokes.length === 1 && hit(0, 300, 156), "撤销污染旧笔");
+  editor.history(true);
+  refresh();
+  editor.reset(mixed);
+  const invalid = JSON.parse(mixed);
+  invalid.strokes[1].brush.curve = 99;
+  await rejected(() => editor.reset(JSON.stringify(invalid)), "未知笔型被静默降级");
+  requireResult(
+    editor.save() === mixed && (await record("fixture")) === mixed,
+    "拒绝后改写混合笔稿"
+  );
+  editor.reset(old);
+  requireResult(editor.save() === old && hit(0, 300, 156), "旧稿迁移前后不一致");
+  editor.reset(mixed);
+  requireResult(
+    editor.save() === mixed && hit(0, 300, 156) && !hit(1, 300, 305),
+    "混合笔型恢复失败"
+  );
+  return {
+    originalBytes: old.length,
+    mixedBytes: mixed.length,
+    oldRejectedNew: true,
+    unknownRejected: true,
+  };
+}
+
+export const probes = { brushes, pdf, relay, edge, burst, arbitration, fault, soak, erase };
