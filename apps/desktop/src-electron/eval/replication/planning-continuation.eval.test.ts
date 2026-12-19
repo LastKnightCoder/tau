@@ -36,6 +36,8 @@ import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replicatio
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import {
   canonicalJson,
+  decodeReplicaPeerRecord,
+  encodeReplicaPeerRecord,
   REPLICA_METADATA,
   sqlValue,
   type ReplicaCheckpoint,
@@ -741,10 +743,21 @@ it("批量接收设备声明后重开仍保留有效水位，损坏原包阻断�
   const remote = await f.peer("phone");
   const watermark = remote.preparePeerWatermark({ schemaRevision: 1, now: 1 });
   const broken = new TextEncoder().encode("broken peer");
-  expect(await f.endpoint.receivePeerBatch([watermark, broken])).toEqual(["known", "invalid"]);
+  const first = decodeReplicaPeerRecord(watermark);
+  const records = Array.from({ length: 18 }, (_, index) =>
+    encodeReplicaPeerRecord({ ...first, sequence: String(index + 1), updatedAt: index + 1 })
+  );
+  records.splice(9, 0, broken);
+  const results = await f.endpoint.receivePeerBatch(records);
+  expect(results.filter(status => status !== "known")).toEqual(["invalid"]);
+  expect(results[9]).toBe("invalid");
+  expect(results).toHaveLength(records.length);
   const reopened = await f.openEndpoint();
   const view = await reopened.peerView();
-  expect(view.devices.find(device => device.actor === "phone")?.state).toBe("active");
+  expect(view.devices.find(device => device.actor === "phone")).toMatchObject({
+    state: "active",
+    watermark: { sequence: "18" },
+  });
   expect(view.verified).toBe(false);
   expect(
     f.native.db

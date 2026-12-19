@@ -1,8 +1,18 @@
 import { decodeReplicaPeerRecord } from "@tau/db-schema/replication";
 import { Buffer } from "./bytes";
 import { bytesHash } from "./objects";
+import {
+  receiveWindow,
+  peerIntakeLimit,
+  smallPeerIntakeLimit,
+  smallPeerBytes,
+} from "./receive-window";
 import type { ReplicaPeerEndpoint, ReplicaPeerView } from "./peers";
-import type { ReplicaEndpoint, ReplicaObjectProvider } from "./transport";
+import {
+  ReplicaProviderSessionChanged,
+  type ReplicaEndpoint,
+  type ReplicaObjectProvider,
+} from "./transport";
 
 export function supportsReplicaPeers(
   endpoint: ReplicaEndpoint
@@ -19,6 +29,57 @@ export function supportsReplicaPeers(
   ].every(key => typeof Reflect.get(endpoint, key) === "function");
 }
 
+const peerReadLimit = 16;
+
+// 预读和正式核验共用在途请求。先返回的小声明逐个交接，接纳顺序仍由接收端决定。
+class PeerReads {
+  readonly records = new Map<string, Uint8Array>();
+  private readonly active = new Map<string, Promise<Uint8Array | undefined>>();
+  private remaining = 4 * 1024 * 1024;
+
+  constructor(readonly target: string) {}
+
+  consume(name: string) {
+    const bytes = this.records.get(name);
+    if (bytes) {
+      this.remaining += bytes.byteLength;
+      this.records.delete(name);
+    }
+  }
+
+  async read(
+    { name, digest }: { name: string; digest: string },
+    provider: ReplicaObjectProvider,
+    check: () => void
+  ): Promise<Uint8Array | undefined> {
+    for (;;) {
+      check();
+      const existing = this.records.get(name) ?? this.active.get(name);
+      if (existing) return existing;
+      if (this.active.size < peerReadLimit) break;
+      // 某条请求的错误由它自己的接收方处理，不影响其他声明腾出空位。
+      await Promise.race(this.active.values()).catch(() => undefined);
+    }
+    const task = (provider.getListed?.(name) ?? provider.get(name))
+      .then(bytes => {
+        if (
+          bytes &&
+          bytes.byteLength <= smallPeerBytes &&
+          bytes.byteLength <= this.remaining &&
+          this.records.size < 2048 &&
+          bytesHash(bytes) === digest
+        ) {
+          this.remaining -= bytes.byteLength;
+          this.records.set(name, bytes);
+        }
+        return bytes;
+      })
+      .finally(() => this.active.delete(name));
+    this.active.set(name, task);
+    return task;
+  }
+}
+
 /** 控制记录也走不可变字节端口；其失败不会授权任何删除。 */
 export class ReplicaPeerChannel {
   private readonly root: string;
@@ -26,11 +87,9 @@ export class ReplicaPeerChannel {
   private healthy = true;
   private ownUnconfirmed = false;
   private currentDigest?: string;
-  private pendingTarget?: string;
-  private readonly pendingReads = new Map<string, Promise<Uint8Array | undefined>>();
+  private reads?: PeerReads;
   resetReads(): void {
-    this.pendingReads.clear();
-    this.pendingTarget = undefined;
+    this.reads = undefined;
   }
   constructor(
     private readonly endpoint: ReplicaEndpoint & ReplicaPeerEndpoint,
@@ -71,18 +130,93 @@ export class ReplicaPeerChannel {
     return { ...view, verified: view.verified && this.healthy };
   }
 
+  private parts(name: string) {
+    return name.startsWith(this.root)
+      ? /^([a-f0-9]{64})\/([a-f0-9]{64})\.json$/.exec(name.slice(this.root.length))
+      : null;
+  }
+
+  // 大批正文在工作线程合并时，网络可以先取其他设备的小声明。这里只缓存原件，不接纳或写回执。
+  private async prefetch(
+    names: readonly string[],
+    target: string | undefined,
+    interrupted: () => boolean
+  ) {
+    if (!target || !this.provider.getListed || this.reads || names.length < 128) return;
+    const candidates = names.slice(0, 4096).flatMap(name => {
+      const digest = this.parts(name)?.[2];
+      return digest ? [{ name, digest }] : [];
+    });
+    const known = new Set<string>();
+    for (let i = 0; i < candidates.length; i += 128) {
+      if (
+        interrupted() ||
+        target !== this.provider.targetIdentity ||
+        this.provider.isCurrent?.() === false
+      )
+        return;
+      const batch = candidates.slice(i, i + 128);
+      for (const row of await this.endpoint.knownPeerRecords(batch.map(item => item.digest)))
+        known.add(row.digest);
+    }
+    const missing = candidates.filter(item => !known.has(item.digest)).slice(0, 2048);
+    if (missing.length < 128 || interrupted()) return;
+    const cache = new PeerReads(target);
+    this.reads = cache;
+    let stopped = false;
+    const check = () => {
+      if (
+        stopped ||
+        interrupted() ||
+        this.reads !== cache ||
+        this.provider.targetIdentity !== target ||
+        this.provider.isCurrent?.() === false
+      )
+        throw new ReplicaProviderSessionChanged("设备预读已结束");
+    };
+    const load = async () => {
+      const reads = receiveWindow(
+        missing,
+        async item => {
+          const bytes = await cache.read(item, this.provider, check);
+          if (!bytes || bytes.byteLength > smallPeerBytes) throw new Error("设备声明须按原件核验");
+          return bytes;
+        },
+        check,
+        true
+      );
+      for await (const batch of reads) {
+        if (batch.some(({ record }) => !cache.records.has(record.name))) return;
+      }
+    };
+    // 中断、缺件或网络错误都留给正式读取处理，不能让预读阻塞已收到的正文。
+    void load().catch(() => undefined);
+    return () => {
+      stopped = true;
+    };
+  }
+
   private async receive(
     names: readonly string[],
     interrupted?: () => boolean | void,
     wake?: Promise<void>
   ) {
+    const identity = this.provider.targetIdentity;
+    const checkTarget = () => {
+      if (
+        identity &&
+        (identity !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
+      ) {
+        this.resetReads();
+        this.healthy = false;
+        throw new ReplicaProviderSessionChanged("设备声明所属的同步目标已变化");
+      }
+    };
     for (let offset = 0; offset < names.length; offset += 128) {
       if (interrupted?.()) return false;
       const batch = names.slice(offset, offset + 128).map(name => ({
         name,
-        parts: name.startsWith(this.root)
-          ? /^([a-f0-9]{64})\/([a-f0-9]{64})\.json$/.exec(name.slice(this.root.length))
-          : null,
+        parts: this.parts(name),
       }));
       const known = new Map(
         (
@@ -91,7 +225,7 @@ export class ReplicaPeerChannel {
           )
         ).map(item => [item.digest, item])
       );
-      const missing = [];
+      const missing: { name: string; actor: string; digest: string }[] = [];
       for (const { name, parts } of batch) {
         if (!parts?.[1] || !parts[2]) {
           this.healthy = false;
@@ -108,56 +242,141 @@ export class ReplicaPeerChannel {
         )
           this.reject(actor);
       }
-      for (let i = 0; i < missing.length; i += 8) {
-        if (interrupted?.()) return false;
-        const window = missing.slice(i, i + 8);
-        // 只让其他设备的只读请求让行。重新列举仍命中同一目标和摘要时复用，接纳、确认与游标均留在当前轮次内。
-        const target = wake && this.provider.targetIdentity;
-        if (!target || this.pendingTarget !== target) this.resetReads();
-        this.pendingTarget = target;
-        const read = async (name: string) =>
-          this.provider.getListed?.(name) ?? this.provider.get(name);
-        const loading = Promise.allSettled(
-          window.map(({ name }) => {
-            const task = this.pendingReads.get(name) ?? read(name);
-            if (target && this.pendingReads.size < 8) this.pendingReads.set(name, task);
-            return task;
-          })
-        );
-        const downloads = await (wake ? Promise.race([loading, wake]) : loading);
-        if (!downloads) return false;
-        for (const { name } of window) this.pendingReads.delete(name);
-        const incoming = [];
-        for (const [index, result] of downloads.entries()) {
-          if (result.status === "rejected") throw result.reason;
-          const { actor, digest } = window[index]!;
-          const bytes = result.value;
-          if (!bytes || bytesHash(bytes) !== digest) {
-            this.reject(actor);
-            continue;
+      if (!missing.length) continue;
+      // 仅在同一目标、同一摘要再次列出时，才沿用被正文打断的只读请求。
+      checkTarget();
+      if (this.reads?.target !== identity) this.resetReads();
+      if (wake && identity) this.reads ??= new PeerReads(identity);
+      const cache = this.reads;
+      const read = (item: (typeof missing)[number]) =>
+        cache
+          ? cache.read(item, this.provider, () => {
+              if (stopped || this.reads !== cache)
+                throw new ReplicaProviderSessionChanged("设备声明接收已结束");
+              checkTarget();
+            })
+          : (this.provider.getListed?.(item.name) ?? this.provider.get(item.name));
+      const pending = new Map<number, ReturnType<typeof read>>();
+      let next = 0,
+        active = 0,
+        stopped = false;
+      let capacity = peerIntakeLimit;
+      const backlog = identity && interrupted && missing.length >= 32;
+      let small = true;
+      // 小声明按请求完成顺序补位，落库仍按目录顺序。慢响应或大对象停止扩窗。
+      const fill = (required = 0) => {
+        while (
+          !stopped &&
+          next < missing.length &&
+          (next < required || (active < capacity && pending.size < capacity + peerIntakeLimit))
+        ) {
+          const item = missing[next];
+          if (!item) break;
+          const task = read(item);
+          pending.set(next++, task);
+          active++;
+          const started = Date.now();
+          void task.then(
+            bytes => {
+              active--;
+              if (!bytes || bytes.byteLength > smallPeerBytes || Date.now() - started >= 2000) {
+                small = false;
+                capacity = peerIntakeLimit;
+              }
+              if (
+                capacity > peerIntakeLimit &&
+                !stopped &&
+                identity === this.provider.targetIdentity &&
+                this.provider.isCurrent?.() !== false
+              )
+                fill();
+            },
+            () => {
+              active--;
+              capacity = peerIntakeLimit;
+            }
+          );
+        }
+      };
+      try {
+        for (let i = 0; i < missing.length;) {
+          if (interrupted?.()) return false;
+          checkTarget();
+          // 只合并已在内存中的连续小声明，不能因扩大写入批次而额外发起并行读取。
+          const cached = cache?.records;
+          const ready =
+            cached &&
+            this.endpoint.receivePeerBatch &&
+            missing.slice(i, i + smallPeerIntakeLimit).every(({ name }) => cached.has(name));
+          const window = missing.slice(i, i + (ready ? smallPeerIntakeLimit : peerIntakeLimit));
+          fill(i + window.length);
+          const loading = Promise.allSettled(
+            window.map((_, offset) => {
+              const task = pending.get(i + offset);
+              if (!task) throw new Error("设备声明接收窗口缺失对象");
+              return task;
+            })
+          );
+          const downloads = await (wake ? Promise.race([loading, wake]) : loading);
+          if (!downloads) return false;
+          checkTarget();
+          for (const [offset, { name }] of window.entries()) {
+            cache?.consume(name);
+            pending.delete(i + offset);
           }
-          try {
-            if (bytesHash(Buffer.from(decodeReplicaPeerRecord(bytes).actor)) !== actor) {
+          const firstBatch = i === 0;
+          i += window.length;
+          const incoming = [];
+          for (const [index, result] of downloads.entries()) {
+            if (result.status === "rejected") throw result.reason;
+            const item = window[index];
+            if (!item) throw new Error("设备声明接收回执不匹配");
+            const { actor, digest } = item;
+            const bytes = result.value;
+            if (!bytes || bytesHash(bytes) !== digest) {
               this.reject(actor);
               continue;
             }
-          } catch {
-            // 损坏的原包仍交给存储层留存。
-            this.reject(actor);
+            try {
+              if (bytesHash(Buffer.from(decodeReplicaPeerRecord(bytes).actor)) !== actor) {
+                this.reject(actor);
+                continue;
+              }
+            } catch {
+              // 损坏的原包仍交给存储层留存。
+              this.reject(actor);
+            }
+            incoming.push({ actor, bytes });
           }
-          incoming.push({ actor, bytes });
+          if (!this.healthy) capacity = peerIntakeLimit;
+          if (!incoming.length) continue;
+          if (backlog && firstBatch && small && this.healthy && !interrupted()) {
+            capacity = peerReadLimit;
+            fill();
+          }
+          if (this.endpoint.receivePeerBatch) {
+            const statuses = await this.endpoint.receivePeerBatch(incoming.map(item => item.bytes));
+            checkTarget();
+            if (statuses.length !== incoming.length) throw new Error("设备声明接收回执不匹配");
+            for (const [index, item] of incoming.entries())
+              if (statuses[index] !== "known") this.reject(item.actor);
+          } else {
+            for (const item of incoming) {
+              checkTarget();
+              if ((await this.endpoint.receivePeer(item.bytes)) !== "known")
+                this.reject(item.actor);
+            }
+          }
         }
-        if (!incoming.length) continue;
-        if (this.endpoint.receivePeerBatch) {
-          const statuses = await this.endpoint.receivePeerBatch(incoming.map(item => item.bytes));
-          for (const [index, item] of incoming.entries())
-            if (statuses[index] !== "known") this.reject(item.actor);
-        } else {
-          for (const item of incoming)
-            if ((await this.endpoint.receivePeer(item.bytes)) !== "known") this.reject(item.actor);
-        }
+      } catch (error) {
+        this.resetReads();
+        this.healthy = false;
+        throw error;
+      } finally {
+        stopped = true;
       }
     }
+    checkTarget();
     return true;
   }
 
@@ -174,8 +393,10 @@ export class ReplicaPeerChannel {
     publishedSequence: string;
     canPublish: boolean;
     complete: boolean;
+    prefetch?: () => Promise<(() => void) | undefined>;
     finish?: (wake?: Promise<void>) => Promise<{ complete: boolean } | undefined>;
   }> {
+    const target = this.provider.targetIdentity;
     this.healthy = true;
     this.ownUnconfirmed = false;
     this.currentDigest = undefined;
@@ -196,22 +417,23 @@ export class ReplicaPeerChannel {
         current.watermark
       ) {
         const position = await this.position(current);
+        const others = names.filter(name => !name.startsWith(own));
         this.healthy = false;
         return {
           ...position,
           complete: false,
+          prefetch: () => this.prefetch(others, target, deferOthers).catch(() => undefined),
           finish: async wake => {
+            if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false) {
+              this.resetReads();
+              throw new ReplicaProviderSessionChanged("设备声明所属的同步目标已变化");
+            }
             this.healthy = true;
-            if (
-              !(await this.receive(
-                names.filter(name => !name.startsWith(own)),
-                deferOthers,
-                wake
-              ))
-            ) {
+            if (!(await this.receive(others, deferOthers, wake))) {
               this.healthy = false;
               return;
             }
+            this.resetReads();
             const paused = new Error("设备核验等待下一轮");
             try {
               return await this.confirm(Boolean(changes), listed, () => {

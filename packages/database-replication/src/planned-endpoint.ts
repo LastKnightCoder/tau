@@ -1,5 +1,11 @@
 import type { ReplicaProgressListener } from "./progress";
-import { intakeLimit, intakeBytes } from "./receive-window";
+import {
+  intakeLimit,
+  intakeBytes,
+  peerIntakeLimit,
+  smallPeerIntakeLimit,
+  smallPeerBytes,
+} from "./receive-window";
 import type {
   ReplicaCheckpoint,
   ReplicaCheckpointSource,
@@ -888,7 +894,8 @@ export class PlannedReplicaEndpoint {
     return this.mutate(store => store.knownPeerRecords(hashes));
   }
   receivePeerBatch(records: readonly Uint8Array[]) {
-    if (records.length > 8 || records.some(bytes => bytes.byteLength > 1024 * 1024))
+    const limit = records.length > peerIntakeLimit ? smallPeerBytes : 1024 * 1024;
+    if (records.length > smallPeerIntakeLimit || records.some(bytes => bytes.byteLength > limit))
       throw new Error("REPLICA_PEER_CAPACITY");
     const frozen = records.map(bytes => new Uint8Array(bytes));
     return this.mutate(store => frozen.map(bytes => store.receivePeer(bytes)));

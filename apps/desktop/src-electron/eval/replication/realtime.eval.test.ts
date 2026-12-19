@@ -1139,6 +1139,122 @@ it("其他设备的进度回读挂起时先发本机修改，回读完成后才�
   );
 });
 
+it.each(["同一目标", "本机插入修改", "切换目标"])(
+  "正文合并中的设备声明预读只发一次，不能跨目标接纳 (%s)",
+  async mode => {
+    const f = await setup();
+    Object.assign(f.provider, { targetIdentity: "storage-A" });
+    await f.sync.syncNow();
+    const { source, epoch, actor } = f.source.configuration;
+    const prefix =
+      libraryObjectRoot(source, epoch) + "peers/" + bytesHash(Buffer.from(actor)) + "/";
+    const template = decodeReplicaPeerRecord(
+      f.source.preparePeerWatermark({ schemaRevision: 1, now: 1 })
+    );
+    const digests: string[] = [];
+    for (let n = 1; n <= 150; n++) {
+      const bytes = encodeReplicaPeerRecord({ ...template, sequence: String(n), updatedAt: n });
+      const digest = bytesHash(bytes);
+      digests.push(digest);
+      f.objects.set(prefix + digest + ".json", bytes);
+      f.source.write(db => db.prepare("INSERT INTO folders(title)VALUES(?)").run(String(n)));
+    }
+    f.remote();
+    const get = f.provider.get.bind(f.provider);
+    const held = Promise.withResolvers<void>();
+    const reads = new Map<string, number>();
+    let merged = false;
+    const known = f.target.knownPeerRecords.bind(f.target);
+    let admitting = false,
+      admitted = 0;
+    f.provider.get = async name => {
+      // 全部接纳后仍需独立回读最新水位，不能从预读缓存确认发布。
+      if (name.startsWith(prefix) && admitted < digests.length) {
+        reads.set(name, (reads.get(name) ?? 0) + 1);
+        if (reads.size === 1) await held.promise;
+      }
+      return get(name);
+    };
+    Object.assign(f.target, {
+      knownPeerRecords(ids: readonly string[]) {
+        if (merged && ids.some(id => digests.includes(id))) admitting = true;
+        return known(ids);
+      },
+      async receivePeerBatch(values: Uint8Array[]) {
+        admitted += values.length;
+        return values.map(bytes => f.target.receivePeer(bytes));
+      },
+      async reconcileRemote() {
+        if (!merged) {
+          await vi.waitFor(() => expect(reads.size).toBeGreaterThan(1));
+          expect(known(digests)).toEqual([]);
+          merged = true;
+          if (mode === "切换目标") {
+            Object.assign(f.provider, { targetIdentity: "storage-B" });
+            for (const key of f.objects.keys()) if (key.startsWith(prefix)) f.objects.delete(key);
+          }
+        }
+        return f.target.reconcile();
+      },
+    });
+    const run = f.sync.syncNow();
+    try {
+      await vi.waitFor(() => expect(mode === "切换目标" ? merged : admitting).toBe(true));
+      if (mode === "本机插入修改") {
+        f.target.write(db => db.exec("INSERT INTO folders(title)VALUES('priority')"));
+        const frame = f.target.frames().at(-1);
+        if (!frame) throw new Error("本机编辑缺少发件原件");
+        await vi.waitFor(() =>
+          expect(f.objects.has(f.sync.eventsRoot + bytesHash(frame) + ".bin")).toBe(true)
+        );
+      }
+      expect(known(digests)).toEqual([]);
+    } finally {
+      held.resolve();
+      await run;
+    }
+    expect(new Set(known(digests).map(row => row.digest))).toEqual(
+      new Set(mode === "切换目标" ? [] : digests)
+    );
+    expect(new Set(reads.values())).toEqual(new Set([1]));
+    expect(f.visible()).toHaveLength(mode === "本机插入修改" ? 151 : 150);
+  }
+);
+
+it("设备声明分批入库时切换目标，旧目录未接纳的声明不能推进水位", async () => {
+  const f = await setup();
+  Object.assign(f.provider, { targetIdentity: "storage-A" });
+  await f.sync.syncNow();
+  const { source, epoch, actor } = f.source.configuration;
+  const root = libraryObjectRoot(source, epoch) + "peers/" + bytesHash(Buffer.from(actor)) + "/";
+  const template = decodeReplicaPeerRecord(
+    f.source.preparePeerWatermark({ schemaRevision: 1, now: 1 })
+  );
+  const hashes: string[] = [];
+  for (let n = 1; n <= 32; n++) {
+    const bytes = encodeReplicaPeerRecord({ ...template, sequence: String(n), updatedAt: n });
+    hashes.push(bytesHash(bytes));
+    f.objects.set(root + bytesHash(bytes) + ".json", bytes);
+  }
+  const accepted = new Set<string>();
+  Object.assign(f.target, {
+    async receivePeerBatch(records: readonly Uint8Array[]) {
+      const results = records.map(record => f.target.receivePeer(record));
+      if (!accepted.size) {
+        for (const record of records) accepted.add(bytesHash(record));
+        Object.assign(f.provider, { targetIdentity: "storage-B" });
+        for (const hash of hashes) f.objects.delete(root + hash + ".json");
+      }
+      return results;
+    },
+  });
+  // 自动重绑成功后，新目录中没有其余声明，旧预读不能绕过这次列举。
+  await f.sync.syncNow();
+  expect(accepted.size).toBeGreaterThan(0);
+  expect(accepted.size).toBeLessThan(hashes.length);
+  expect(new Set(f.target.knownPeerRecords(hashes).map(row => row.digest))).toEqual(accepted);
+});
+
 it("连续收发先送达两次修改，等空闲才确认最后的设备进度，之前不能授权回收", async () => {
   const f = await setup();
   f.provider.index = async (_scope, cursor) => ({

@@ -1,3 +1,6 @@
+export const peerIntakeLimit = 8;
+export const smallPeerIntakeLimit = 32;
+export const smallPeerBytes = 64 * 1024;
 export const intakeLimit = 16;
 export const intakeBytes = 1024 * 1024;
 export const frameLimit = 16 * 1024 * 1024;

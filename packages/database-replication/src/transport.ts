@@ -2396,7 +2396,8 @@ export class AutomaticReplicaSync {
       this.#localQueuedAt !== undefined ||
       this.#remoteWake !== wakeAtList ||
       this.#localWake !== localAtList ||
-      this.#trigger === "manual";
+      this.#trigger === "manual" ||
+      this.#trigger === "flush";
     let peerNames: readonly string[] | undefined;
     const peerRound = await this.observe("peer-before", async () => {
       if (!this.#peers) return;
@@ -2754,7 +2755,21 @@ export class AutomaticReplicaSync {
       })
     );
     if (recovered && this.#replayError) this.#retryAt = undefined;
-    await this.applyReceived();
+    // 沿用列举开始时的唤醒位置，收件期间到达的编辑或推送也应先于归档和预读。
+    const yieldToSync = () =>
+      interrupted() ||
+      this.#deferredLocal ||
+      this.#pushQueuedAt !== undefined ||
+      this.#backgroundUntil !== undefined;
+    const stopReads =
+      this.#roundDownloaded >= 128 && !yieldToSync() && this.endpoint.receivePeerBatch
+        ? await peerRound?.prefetch?.()
+        : undefined;
+    try {
+      await this.applyReceived();
+    } finally {
+      stopReads?.();
+    }
     // 刷新投影也会协调事实，须先让新到的依赖参与回放。
     const now = new Date();
     const day = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}:${now.getTimezoneOffset()}`;
@@ -2790,7 +2805,8 @@ export class AutomaticReplicaSync {
       };
       const finish = peerRound.finish;
       const finished = await this.observe("peer-before", async () => {
-        if (!batchWatermark || !this.provider.targetIdentity) return finish();
+        // 基线追赶也可在等待其他设备的只读请求时让行，整批确认前不推进目录游标。
+        if (this.#backgroundUntil !== undefined || !this.provider.targetIdentity) return finish();
         const wake = new Promise<void>(resolve => {
           this.#interruptPeerRead = resolve;
         });
