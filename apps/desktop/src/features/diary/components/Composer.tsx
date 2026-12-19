@@ -15,6 +15,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ChangeEvent,
   type KeyboardEvent,
 } from "react";
 import { useMemoizedFn } from "ahooks";
@@ -29,9 +30,16 @@ import {
   type Path,
 } from "slate";
 import { ReactEditor } from "slate-react";
-import { Hash, Plus, SendHorizontal } from "lucide-react";
+import { Hash, Image as ImageIcon, Loader2, Paperclip, Plus, SendHorizontal } from "lucide-react";
 import { Editor, type EditorRef, type IHotKeyConfig } from "@tau/editor";
+import { allowsParagraphBlockInsertion } from "@tau/editor/api";
+import {
+  hasMediaUploading,
+  openLocalMediaPicker,
+  useHasMediaUploading,
+} from "@tau/editor/extensions/media";
 import { ErrorBoundary, IconButton, Tag, cn, type TagColor } from "@tau/ui";
+import { uploadAndInsertFileAttachments } from "@/editor-extensions/file-attachment/utils";
 import { getContentKit } from "@/services/editorKit";
 import { getContentLength, isContentEmpty } from "@/utils/helper";
 import { extractInlineTags, hashQueryAt, type DiaryTag } from "../model";
@@ -65,11 +73,85 @@ interface HashTarget {
   query: string;
 }
 
-const createEmptyContent = (): Descendant[] => [
-  { type: "paragraph", children: [{ type: "formatted", text: "" }] } as unknown as Descendant,
-];
+const createEmptyParagraph = (): Descendant =>
+  ({ type: "paragraph", children: [{ type: "formatted", text: "" }] }) as unknown as Descendant;
+
+const createEmptyContent = (): Descendant[] => [createEmptyParagraph()];
 
 const EMPTY_CONTENT = createEmptyContent();
+
+/** 媒体/附件插入依赖允许插块的段落内折叠选区；不满足时落到顶层末尾段落。 */
+function ensureParagraphInsertionPoint(editor: SlateEditor) {
+  if (editor.selection) {
+    if (!Range.isCollapsed(editor.selection)) {
+      Transforms.collapse(editor, { edge: "end" });
+    }
+    const currentSelection = editor.selection;
+    const inParagraph =
+      currentSelection &&
+      SlateEditor.above(editor, {
+        at: currentSelection.anchor,
+        match: node => SlateElement.isElement(node) && node.type === "paragraph",
+      });
+    if (inParagraph && allowsParagraphBlockInsertion(editor)) return;
+  }
+
+  const lastIndex = editor.children.length - 1;
+  const lastNode = lastIndex >= 0 ? editor.children[lastIndex] : undefined;
+  if (lastNode && SlateElement.isElement(lastNode) && lastNode.type === "paragraph") {
+    Transforms.select(editor, SlateEditor.end(editor, [lastIndex]));
+    return;
+  }
+  const nextIndex = editor.children.length;
+  Transforms.insertNodes(editor, createEmptyParagraph(), { at: [nextIndex] });
+  Transforms.select(editor, SlateEditor.start(editor, [nextIndex]));
+}
+
+/** 插图/附件后保证光标落在可输入的段落里：末尾为 void 块时补空段，否则若光标停在 void 块上则移至后续段落。 */
+function ensureTrailingTypingParagraph(editor: SlateEditor) {
+  const lastIndex = editor.children.length - 1;
+  const lastNode = lastIndex >= 0 ? editor.children[lastIndex] : undefined;
+  if (lastNode && SlateElement.isElement(lastNode) && SlateEditor.isVoid(editor, lastNode)) {
+    const nextIndex = editor.children.length;
+    Transforms.insertNodes(editor, createEmptyParagraph(), { at: [nextIndex] });
+    Transforms.select(editor, SlateEditor.start(editor, [nextIndex]));
+    return;
+  }
+
+  const selection = editor.selection;
+  const inVoid =
+    selection &&
+    SlateEditor.above(editor, {
+      at: selection.anchor,
+      match: node => SlateElement.isElement(node) && SlateEditor.isVoid(editor, node),
+    });
+  if (inVoid) {
+    const nextIndex = inVoid[1][0] + 1;
+    const nextNode = editor.children[nextIndex];
+    if (nextNode && SlateElement.isElement(nextNode) && nextNode.type === "paragraph") {
+      Transforms.select(editor, SlateEditor.start(editor, [nextIndex]));
+    } else if (lastNode && SlateElement.isElement(lastNode) && lastNode.type === "paragraph") {
+      Transforms.select(editor, SlateEditor.end(editor, [lastIndex]));
+    }
+  }
+}
+
+function isEmptyTopParagraph(node: Descendant): boolean {
+  return (
+    SlateElement.isElement(node) &&
+    node.type === "paragraph" &&
+    node.children.every(child => Text.isText(child) && child.text.trim() === "")
+  );
+}
+
+/** 去掉仅为辅助续写而留在文末的空段落，避免纯图/纯附件条目底部多出空白行。 */
+function trimTrailingEmptyParagraphs(content: Descendant[]): Descendant[] {
+  let end = content.length;
+  while (end > 1 && isEmptyTopParagraph(content[end - 1])) {
+    end -= 1;
+  }
+  return end === content.length ? content : content.slice(0, end);
+}
 
 const SKIP_HASH_ANCESTOR_TYPES = new Set(["link", "code-block", "inline-math", "math"]);
 
@@ -103,7 +185,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   ref
 ) {
   const { t, locale } = useDiaryI18n();
+  const composerBoxRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<EditorRef>(null);
+  const [activeEditor, setActiveEditor] = useState<SlateEditor | undefined>(undefined);
   const [content, setContent] = useState<Descendant[]>(createEmptyContent);
   const contentRef = useRef<Descendant[]>(content);
   const [editorRevision, setEditorRevision] = useState(0);
@@ -116,6 +200,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [suggestClosed, setSuggestClosed] = useState(false);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  const attachmentInputRef = useRef<HTMLInputElement>(null);
+  const [uploadingAttachments, setUploadingAttachments] = useState(0);
+  const uploadingAttachmentsRef = useRef(0);
 
   useImperativeHandle(ref, () => ({ focus: () => editorRef.current?.focus() }), []);
 
@@ -186,7 +273,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     setHash(hashTargetAt(editor));
   });
 
-  const handleInit = useMemoizedFn(() => {
+  const handleInit = useMemoizedFn((editor: SlateEditor) => {
+    setActiveEditor(editor);
     if (!restoreFocusRef.current) return;
     restoreFocusRef.current = false;
     editorRef.current?.focus();
@@ -219,9 +307,83 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     });
   });
 
-  const submit = useMemoizedFn(async () => {
+  const restoreEditorFocus = useMemoizedFn((target: SlateEditor) => {
+    requestAnimationFrame(() => {
+      const current = editorRef.current?.getEditor();
+      if (current !== target) return;
+      const focused = document.activeElement;
+      // 慢速上传期间用户若已切到搜索框或其它条目编辑，不抢回焦点
+      if (
+        focused &&
+        focused !== document.body &&
+        focused !== document.documentElement &&
+        !composerBoxRef.current?.contains(focused)
+      ) {
+        return;
+      }
+      ReactEditor.focus(current);
+    });
+  });
+
+  const handleInsertImage = useMemoizedFn(() => {
     if (sendingRef.current) return;
-    const { content: cleaned, tags: inline } = extractInlineTags(contentRef.current);
+    const editor = editorRef.current?.getEditor();
+    if (!editor) return;
+    setSuggestClosed(true);
+    ensureParagraphInsertionPoint(editor);
+    openLocalMediaPicker(editor, "image", undefined, {
+      onComplete: () => {
+        if (editorRef.current?.getEditor() === editor) {
+          ensureTrailingTypingParagraph(editor);
+        }
+        restoreEditorFocus(editor);
+      },
+    });
+  });
+
+  const handlePickAttachment = useMemoizedFn(() => {
+    if (sendingRef.current || uploadingAttachmentsRef.current > 0) return;
+    const input = attachmentInputRef.current;
+    if (!input) return;
+    setSuggestClosed(true);
+    input.value = "";
+    input.click();
+  });
+
+  const handleAttachmentChange = useMemoizedFn(async (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = "";
+    if (!files.length || sendingRef.current) return;
+    const editor = editorRef.current?.getEditor();
+    if (!editor) return;
+    ensureParagraphInsertionPoint(editor);
+    uploadingAttachmentsRef.current += 1;
+    setUploadingAttachments(uploadingAttachmentsRef.current);
+    try {
+      const inserted = await uploadAndInsertFileAttachments(editor, files);
+      if (inserted && editorRef.current?.getEditor() === editor) {
+        ensureTrailingTypingParagraph(editor);
+      }
+    } finally {
+      uploadingAttachmentsRef.current = Math.max(0, uploadingAttachmentsRef.current - 1);
+      setUploadingAttachments(uploadingAttachmentsRef.current);
+      restoreEditorFocus(editor);
+    }
+  });
+
+  const mediaUploading = useHasMediaUploading(activeEditor);
+
+  const submit = useMemoizedFn(async () => {
+    const currentEditor = editorRef.current?.getEditor();
+    if (
+      sendingRef.current ||
+      uploadingAttachmentsRef.current > 0 ||
+      hasMediaUploading(currentEditor)
+    ) {
+      return;
+    }
+    const { content: extracted, tags: inline } = extractInlineTags(contentRef.current);
+    const cleaned = trimTrailingEmptyParagraphs(extracted);
     if (isContentEmpty(cleaned)) return;
     const wasFocused = editorRef.current?.isFocus() ?? false;
     sendingRef.current = true;
@@ -291,7 +453,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   };
 
   const hasContent = useMemo(() => !isContentEmpty(content), [content]);
-  const canSend = hasContent && !sending;
+  const canSend = hasContent && !sending && uploadingAttachments === 0 && !mediaUploading;
   const count = useMemo(() => getContentLength(content), [content]);
 
   return (
@@ -306,6 +468,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         {/* 预告行：有内容才占位（多数日子没有往年同日，不留空行） */}
         {above && <div className="-mx-3.5 mb-1.5">{above}</div>}
         <div
+          ref={composerBoxRef}
           className={cn(
             "bg-surface ease-tau-out relative -mx-3.5 rounded-[14px] px-3.5 pb-2 pt-2.5 shadow-[0_0_0_1px_var(--tau-line-1)] transition-[box-shadow] duration-[160ms]",
             "focus-within:shadow-[0_0_0_1px_var(--tau-accent),var(--tau-focus-ring)]"
@@ -412,16 +575,50 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               </span>
             )}
             <IconButton
+              title={t("composer.insertImage")}
+              aria-label={t("composer.insertImage")}
+              disabled={sending}
+              onMouseDown={e => e.preventDefault()}
+              onClick={handleInsertImage}
+              className="text-ink-3 size-7 shrink-0 rounded-[8px]"
+            >
+              <ImageIcon className="size-[15px]" strokeWidth={1.75} />
+            </IconButton>
+            <IconButton
+              title={t("composer.insertAttachment")}
+              aria-label={t("composer.insertAttachment")}
+              disabled={sending || uploadingAttachments > 0}
+              onMouseDown={e => e.preventDefault()}
+              onClick={handlePickAttachment}
+              className="text-ink-3 size-7 shrink-0 rounded-[8px]"
+            >
+              {uploadingAttachments > 0 ? (
+                <Loader2 className="size-[15px] animate-spin" strokeWidth={1.75} />
+              ) : (
+                <Paperclip className="size-[15px]" strokeWidth={1.75} />
+              )}
+            </IconButton>
+            <span aria-hidden className="bg-line-1 mx-0.5 h-3.5 w-px shrink-0" />
+            <IconButton
               title={t("composer.send")}
               disabled={!canSend}
               onClick={() => void submit()}
               className={cn(
-                "size-7 rounded-[9px]",
+                "size-7 shrink-0 rounded-[9px]",
                 canSend ? "bg-accent text-ink-inverse hover:bg-accent-hover" : "text-ink-3"
               )}
             >
               <SendHorizontal className="size-[15px]" strokeWidth={1.75} />
             </IconButton>
+            <input
+              ref={attachmentInputRef}
+              type="file"
+              multiple
+              tabIndex={-1}
+              aria-hidden="true"
+              className="hidden"
+              onChange={e => void handleAttachmentChange(e)}
+            />
           </div>
         </div>
         <div className="text-tau-sm text-ink-3 -mx-3.5 px-0.5 pt-1.5">

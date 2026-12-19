@@ -4,18 +4,68 @@ import { describe, expect, it, vi } from "vitest";
 import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { I18nRuntimeProvider } from "@tau/i18n/react";
-import { Node, Transforms, type Descendant, type Editor as SlateEditor } from "slate";
+import {
+  Editor as SlateEditor,
+  Element as SlateElement,
+  Node,
+  Range,
+  Transforms,
+  type Descendant,
+} from "slate";
 import { ReactEditor } from "slate-react";
 import { desktopI18n, desktopLocaleSource } from "@/app/i18n/runtime";
 import { Composer } from "../components/Composer";
 import { diaryMessages } from "../i18n";
 
 const editorCapture = vi.hoisted(() => ({ current: null as SlateEditor | null }));
+const openLocalMediaPickerMock = vi.hoisted(() => vi.fn());
+const uploadAndInsertFileAttachmentsMock = vi.hoisted(() => vi.fn());
+const uploadMediaMock = vi.hoisted(() => vi.fn(async () => "local://uploaded.png"));
+const realMediaPicker = vi.hoisted(() => ({
+  current: null as typeof import("@tau/editor/extensions/media").openLocalMediaPicker | null,
+}));
+
+vi.mock("@tau/editor/extensions/media", async importOriginal => {
+  const actual = await importOriginal<typeof import("@tau/editor/extensions/media")>();
+  realMediaPicker.current = actual.openLocalMediaPicker;
+  return {
+    ...actual,
+    openLocalMediaPicker: (...args: Parameters<typeof actual.openLocalMediaPicker>) =>
+      openLocalMediaPickerMock(...args),
+  };
+});
+
+vi.mock("@/editor-extensions/file-attachment/utils", async importOriginal => {
+  const actual = await importOriginal<typeof import("@/editor-extensions/file-attachment/utils")>();
+  return {
+    ...actual,
+    uploadAndInsertFileAttachments: (...args: unknown[]) =>
+      uploadAndInsertFileAttachmentsMock(...args),
+  };
+});
 
 vi.mock("@/services/editorKit", async () => {
   const { createEditorKit } = await import("@tau/editor");
   const { standardExtensions } = await import("@tau/editor/presets/standard");
-  const kit = createEditorKit({ extensions: [...standardExtensions] });
+  const { IEditorSlots } = await import("@tau/editor/extensions/media/services");
+  const { IResourceService } = await import("@tau/shared/host-services");
+  const StubSlot = () => null;
+  const kit = createEditorKit({
+    extensions: [...standardExtensions],
+    services: [
+      register => {
+        register(IEditorSlots, {
+          Image: StubSlot,
+          Video: StubSlot,
+          Audio: StubSlot,
+        });
+        register(IResourceService, {
+          upload: () => uploadMediaMock(),
+          remoteResourceToLocal: async url => url,
+        });
+      },
+    ],
+  });
   return { getContentKit: () => kit };
 });
 
@@ -221,6 +271,248 @@ describe("diary Composer", () => {
       expect(onSubmit).not.toHaveBeenCalled();
       expect(Node.string(editor)).toBe("看完了 ");
       expect(host.textContent).toContain("读书");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("未聚焦时点击图片按钮先补齐段落插入点再拉起本地选图", async () => {
+    openLocalMediaPickerMock.mockReset();
+    const captured: { selection: SlateEditor["selection"] } = { selection: null };
+    openLocalMediaPickerMock.mockImplementation((editor: SlateEditor) => {
+      captured.selection = editor.selection;
+    });
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    editorCapture.current = null;
+    const { root, ui } = renderComposer(host, { scopeTag: null });
+    try {
+      await act(async () => root.render(ui));
+      const editor = capturedEditor();
+      expect(editor.selection).toBeNull();
+
+      const label = desktopI18n.get(diaryMessages).t("composer.insertImage");
+      const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      if (!button) throw new Error("图片按钮未渲染");
+
+      await act(async () => {
+        button.click();
+      });
+
+      expect(openLocalMediaPickerMock).toHaveBeenCalledTimes(1);
+      expect(openLocalMediaPickerMock).toHaveBeenCalledWith(
+        editor,
+        "image",
+        undefined,
+        expect.objectContaining({ onComplete: expect.any(Function) })
+      );
+      if (!captured.selection) throw new Error("未建立插入选区");
+      expect(Range.isCollapsed(captured.selection)).toBe(true);
+      const block = editor.children[captured.selection.anchor.path[0]];
+      expect(SlateElement.isElement(block) && block.type === "paragraph").toBe(true);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("附件上传中拦截 Enter 提前发送并禁用附件按钮，上传结束后恢复可发送", async () => {
+    uploadAndInsertFileAttachmentsMock.mockReset();
+    let finishUpload: ((ok: boolean) => void) | undefined;
+    let selectionAtUpload: SlateEditor["selection"] = null;
+    uploadAndInsertFileAttachmentsMock.mockImplementation((editor: SlateEditor) => {
+      selectionAtUpload = editor.selection;
+      return new Promise<boolean>(resolve => {
+        finishUpload = resolve;
+      });
+    });
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    editorCapture.current = null;
+    const { root, ui, onSubmit } = renderComposer(host, { scopeTag: null });
+    try {
+      await act(async () => root.render(ui));
+      const editable = host.querySelector<HTMLElement>('[data-slate-editor="true"]');
+      const editor = capturedEditor();
+      const input = host.querySelector<HTMLInputElement>('input[type="file"]');
+      const label = desktopI18n.get(diaryMessages).t("composer.insertAttachment");
+      const attachButton = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      if (!editable || !input || !attachButton) throw new Error("附件控件未挂载");
+
+      await act(async () => {
+        Transforms.select(editor, { path: [0, 0], offset: 0 });
+        editor.insertText("附上文件");
+      });
+
+      const file = new File(["hello"], "report.pdf", { type: "application/pdf" });
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      await act(async () => {
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+
+      expect(uploadAndInsertFileAttachmentsMock).toHaveBeenCalledWith(editor, [file]);
+      expect(selectionAtUpload).not.toBeNull();
+      expect(attachButton.disabled).toBe(true);
+
+      // 上传期间按 Enter 不应丢下尚未入库的附件直接发送
+      await act(async () => {
+        keydown(editable, "Enter");
+      });
+      expect(onSubmit).not.toHaveBeenCalled();
+
+      if (!finishUpload) throw new Error("上传 Promise 未创建");
+      const resolveUpload = finishUpload;
+      await act(async () => {
+        resolveUpload(true);
+        await Promise.resolve();
+      });
+
+      expect(attachButton.disabled).toBe(false);
+      await act(async () => {
+        keydown(editable, "Enter");
+      });
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("空输入框插图后自动补齐可输入尾段，直接发送时不带多余空尾段", async () => {
+    openLocalMediaPickerMock.mockReset();
+    openLocalMediaPickerMock.mockImplementation(
+      (
+        editor: SlateEditor,
+        _type: string,
+        _target: unknown,
+        options?: { onComplete?: () => void }
+      ) => {
+        SlateEditor.withoutNormalizing(editor, () => {
+          Transforms.insertNodes(
+            editor,
+            {
+              type: "image",
+              uuid: "img-1",
+              url: "local://photo.png",
+              children: [{ type: "formatted", text: "" }],
+            } as unknown as Descendant,
+            { at: [0] }
+          );
+          Transforms.removeNodes(editor, { at: [1] });
+        });
+        options?.onComplete?.();
+      }
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    editorCapture.current = null;
+    const { root, ui, onSubmit } = renderComposer(host, { scopeTag: null });
+    try {
+      await act(async () => root.render(ui));
+      const editable = host.querySelector<HTMLElement>('[data-slate-editor="true"]');
+      const editor = capturedEditor();
+      const label = desktopI18n.get(diaryMessages).t("composer.insertImage");
+      const button = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+      if (!editable || !button) throw new Error("输入条未挂载");
+
+      await act(async () => {
+        button.click();
+      });
+
+      // 插图后补齐可输入尾段，光标落在尾段内
+      expect(editor.children).toHaveLength(2);
+      const tail = editor.children[1];
+      expect(SlateElement.isElement(tail) && tail.type === "paragraph").toBe(true);
+      expect(editor.selection?.anchor.path[0]).toBe(1);
+
+      // 不配文直接发送，裁剪辅助空尾段，只保留图片块
+      await act(async () => {
+        keydown(editable, "Enter");
+      });
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      const payload = onSubmit.mock.calls[0][0] as { content: Descendant[]; tags: string[] };
+      expect(payload.content).toHaveLength(1);
+      expect(SlateElement.isElement(payload.content[0]) && payload.content[0].type).toBe("image");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
+  it("图片上传中禁用发送并拦截 Enter，上传结束后才允许提交", async () => {
+    openLocalMediaPickerMock.mockReset();
+    openLocalMediaPickerMock.mockImplementation((...args) => {
+      const picker = realMediaPicker.current;
+      if (!picker) throw new Error("openLocalMediaPicker 未加载");
+      return picker(...(args as Parameters<typeof picker>));
+    });
+    let resolveUpload: ((url: string) => void) | undefined;
+    uploadMediaMock.mockImplementationOnce(
+      () =>
+        new Promise<string>(resolve => {
+          resolveUpload = resolve;
+        })
+    );
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    editorCapture.current = null;
+    const { root, ui, onSubmit } = renderComposer(host, { scopeTag: null });
+    try {
+      await act(async () => root.render(ui));
+      const editable = host.querySelector<HTMLElement>('[data-slate-editor="true"]');
+      const editor = capturedEditor();
+      const imageLabel = desktopI18n.get(diaryMessages).t("composer.insertImage");
+      const imageButton = host.querySelector<HTMLButtonElement>(
+        `button[aria-label="${imageLabel}"]`
+      );
+      const sendTitle = desktopI18n.get(diaryMessages).t("composer.send");
+      const sendButton = host.querySelector<HTMLButtonElement>(`button[title="${sendTitle}"]`);
+      if (!editable || !imageButton || !sendButton) throw new Error("输入条未挂载");
+
+      await act(async () => {
+        imageButton.click();
+      });
+      const pickerInput = document.body.querySelector<HTMLInputElement>(
+        'input[type="file"][accept="image/*"]'
+      );
+      if (!pickerInput) throw new Error("本地图片选择器未创建");
+
+      const imageFile = new File(["png"], "photo.png", { type: "image/png" });
+      Object.defineProperty(pickerInput, "files", { value: [imageFile], configurable: true });
+      await act(async () => {
+        pickerInput.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+
+      // 上传进行中：占位图片已插入，但发送按钮禁用且 Enter 不提交
+      expect(sendButton.disabled).toBe(true);
+      await act(async () => {
+        keydown(editable, "Enter");
+      });
+      expect(onSubmit).not.toHaveBeenCalled();
+
+      if (!resolveUpload) throw new Error("图片上传 Promise 未创建");
+      const finish = resolveUpload;
+      await act(async () => {
+        finish("local://done.png");
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // 上传完成后：自动补齐尾段、恢复可发送，回车提交不包含空尾段且携带最终 url
+      expect(sendButton.disabled).toBe(false);
+      expect(editor.children).toHaveLength(2);
+      await act(async () => {
+        keydown(editable, "Enter");
+      });
+      expect(onSubmit).toHaveBeenCalledTimes(1);
+      const payload = onSubmit.mock.calls[0][0] as { content: Descendant[]; tags: string[] };
+      expect(payload.content).toHaveLength(1);
+      expect(payload.content[0]).toMatchObject({ type: "image", url: "local://done.png" });
     } finally {
       await act(async () => root.unmount());
       host.remove();

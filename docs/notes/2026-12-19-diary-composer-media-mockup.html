@@ -1,0 +1,1953 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Tau 日记记录框 · 图片与附件入口 1:1 交互设计稿</title>
+<style>
+  /* ================= Tau Warm Paper Tokens (1:1 from @tau/themes) ================= */
+  :root,
+  [data-theme="paper"][data-mode="light"] {
+    color-scheme: light;
+    --tau-bg-page: #f3eee2;
+    --tau-bg-surface: #fffdf9;
+    --tau-bg-surface-hover: #f6f3ef;
+    --tau-bg-track: #e0d6c3;
+    --tau-bg-hover: rgba(67, 57, 44, 0.05);
+    --tau-bg-press: rgba(67, 57, 44, 0.09);
+    --tau-bg-selected: rgba(217, 119, 87, 0.12);
+
+    --tau-ink-1: #43392c;
+    --tau-ink-2: #6a5c49;
+    --tau-ink-3: #a89a85;
+    --tau-ink-inverse: #fff8ef;
+
+    --tau-line-1: #e9e1d2;
+    --tau-line-2: rgba(233, 225, 210, 0.55);
+
+    --tau-accent: hsl(22 58% 42%);
+    --tau-accent-hover: hsl(22 58% 35%);
+    --tau-accent-soft: hsla(22, 58%, 42%, 0.12);
+    --tau-accent-text: #a05236;
+    --tau-focus-ring: 0 0 0 3px rgba(217, 119, 87, 0.28);
+
+    --tau-ok: #61795f;
+    --tau-ok-soft: #e5ede2;
+    --tau-warn: #a38c4d;
+    --tau-warn-soft: #f6efd6;
+    --tau-danger: #b0564d;
+    --tau-danger-soft: #f6e3e0;
+    --tau-info: #5c7d99;
+    --tau-info-soft: #e2ebf3;
+
+    --tau-tag-green: #61795f;
+    --tau-tag-green-soft: #e5ede2;
+    --tau-tag-blue: #5c7d99;
+    --tau-tag-blue-soft: #e2ebf3;
+    --tau-tag-purple: #8a7aa6;
+    --tau-tag-purple-soft: #ebe6f3;
+    --tau-tag-yellow: #a38c4d;
+    --tau-tag-yellow-soft: #f6efd6;
+    --tau-tag-orange: #b06a5e;
+    --tau-tag-orange-soft: #f6e3e0;
+    --tau-tag-gray: #6a5c49;
+    --tau-tag-gray-soft: rgba(67, 57, 44, 0.06);
+
+    --tau-shadow-card: 0 1px 2px rgba(120, 100, 70, 0.05), 0 10px 24px -14px rgba(120, 100, 70, 0.18);
+    --tau-shadow-float: 0 16px 40px -12px rgba(120, 100, 70, 0.34);
+
+    --tau-font: -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", sans-serif;
+    --tau-font-mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+    --tau-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  [data-theme="paper"][data-mode="dark"] {
+    color-scheme: dark;
+    --tau-bg-page: #221d16;
+    --tau-bg-surface: #2e2820;
+    --tau-bg-surface-hover: #39332b;
+    --tau-bg-track: #463d31;
+    --tau-bg-hover: rgba(236, 226, 208, 0.06);
+    --tau-bg-press: rgba(236, 226, 208, 0.11);
+    --tau-bg-selected: hsla(22, 62%, 65%, 0.2);
+
+    --tau-ink-1: #ece2d0;
+    --tau-ink-2: #a89a85;
+    --tau-ink-3: #857768;
+    --tau-ink-inverse: #241a10;
+
+    --tau-line-1: #3a3227;
+    --tau-line-2: rgba(58, 50, 39, 0.55);
+
+    --tau-accent: hsl(22 62% 65%);
+    --tau-accent-hover: hsl(22 62% 72%);
+    --tau-accent-soft: hsla(22, 62%, 65%, 0.16);
+    --tau-accent-text: hsl(22 66% 70%);
+    --tau-focus-ring: 0 0 0 3px hsla(22, 62%, 65%, 0.4);
+
+    --tau-ok: #8cab87;
+    --tau-ok-soft: #243023;
+    --tau-warn: #c4a458;
+    --tau-warn-soft: #302917;
+    --tau-danger: #d97e66;
+    --tau-danger-soft: #34201a;
+    --tau-info: #83aecf;
+    --tau-info-soft: #1e2a35;
+
+    --tau-tag-green: #8cab87;
+    --tau-tag-green-soft: #243023;
+    --tau-tag-blue: #83aecf;
+    --tau-tag-blue-soft: #1e2a35;
+    --tau-tag-purple: #a596c8;
+    --tau-tag-purple-soft: #292335;
+    --tau-tag-yellow: #c4a458;
+    --tau-tag-yellow-soft: #302917;
+    --tau-tag-orange: #d0806a;
+    --tau-tag-orange-soft: #30211b;
+    --tau-tag-gray: #a89a85;
+    --tau-tag-gray-soft: rgba(236, 226, 208, 0.08);
+
+    --tau-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28), 0 10px 28px rgba(0, 0, 0, 0.32);
+    --tau-shadow-float: 0 16px 40px -8px rgba(0, 0, 0, 0.52);
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    height: 100%;
+    font-family: var(--tau-font);
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--tau-ink-1);
+    background: var(--tau-bg-page);
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+  button, input { font-family: inherit; font-size: inherit; color: inherit; background: none; border: none; outline: none; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  .mono { font-family: var(--tau-font-mono); font-variant-numeric: tabular-nums; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hidden { display: none !important; }
+
+  /* ================= Showcase Top Bar (review chrome) ================= */
+  .app-shell {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .showcase-bar {
+    flex: none;
+    height: 46px;
+    padding: 0 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: var(--tau-bg-surface);
+    border-bottom: 1px solid var(--tau-line-1);
+    z-index: 40;
+  }
+  .showcase-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .badge {
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+  }
+  .variant-tabs {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 3px;
+    border-radius: 10px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-hover);
+    overflow-x: auto;
+  }
+  .variant-tab {
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--tau-ink-2);
+    white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    transition: background 140ms, color 140ms;
+  }
+  .variant-tab:hover { color: var(--tau-ink-1); }
+  .variant-tab.active {
+    background: var(--tau-bg-surface);
+    color: var(--tau-ink-1);
+    box-shadow: 0 1px 2px rgba(67, 57, 44, 0.09);
+  }
+  .variant-tab .rec {
+    font-size: 10.5px;
+    padding: 0 5px;
+    height: 16px;
+    line-height: 16px;
+    border-radius: 999px;
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+    font-weight: 600;
+  }
+
+  .bar-spacer { flex: 1; }
+  .bar-group { display: flex; align-items: center; gap: 6px; }
+  .chip-btn {
+    height: 28px;
+    padding: 0 9px;
+    border-radius: 8px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    color: var(--tau-ink-2);
+    font-size: 12px;
+    font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    transition: background 140ms, color 140ms, border-color 140ms;
+  }
+  .chip-btn:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); border-color: var(--tau-ink-3); }
+
+  /* Rationale Strip */
+  .rationale-strip {
+    flex: none;
+    margin: 10px 16px 0;
+    padding: 8px 14px;
+    border-radius: 12px;
+    background: var(--tau-bg-surface);
+    border: 1px solid var(--tau-line-1);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--tau-ink-2);
+  }
+  .rationale-strip strong { color: var(--tau-ink-1); font-weight: 600; }
+  .rationale-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+  /* ================= Desktop Paper Frame (1:1 DiaryView.tsx) ================= */
+  .workspace {
+    flex: 1;
+    min-height: 0;
+    padding: 10px 16px 16px;
+    display: flex;
+    justify-content: center;
+  }
+  .paper-sheet {
+    width: 100%;
+    max-width: 1480px;
+    min-height: 0;
+    background: var(--tau-bg-surface);
+    border-radius: 16px;
+    box-shadow: var(--tau-shadow-card);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Diary Toolbar */
+  .diary-toolbar {
+    flex: none;
+    height: 40px;
+    margin-top: 18px;
+    padding: 0 32px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .diary-h1 {
+    font-size: 20px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: var(--tau-ink-1);
+  }
+  .diary-metrics {
+    font-size: 12.5px;
+    color: var(--tau-ink-2);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .diary-metrics b { color: var(--tau-ink-1); font-weight: 600; }
+  .toolbar-search {
+    height: 30px;
+    width: 210px;
+    border-radius: 10px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    padding: 0 10px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--tau-ink-3);
+    font-size: 12.5px;
+  }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--tau-ink-2);
+    position: relative;
+    transition: background 160ms var(--tau-ease-out), color 160ms var(--tau-ease-out);
+  }
+  .icon-btn:hover:not(:disabled) { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+  .icon-btn.active { background: var(--tau-accent-soft); color: var(--tau-accent-text); }
+
+  /* Subtle instant CSS tooltip (purely visual aid) */
+  [data-tip] { position: relative; }
+  [data-tip]::after {
+    content: attr(data-tip);
+    position: absolute;
+    bottom: calc(100% + 7px);
+    left: 50%;
+    transform: translateX(-50%) translateY(2px);
+    padding: 4px 8px;
+    border-radius: 7px;
+    background: var(--tau-ink-1);
+    color: var(--tau-ink-inverse);
+    font-size: 11.5px;
+    font-weight: 500;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transition: opacity 130ms, transform 130ms;
+    z-index: 60;
+  }
+  [data-tip]:hover::after {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0);
+  }
+
+  /* Diary Feed */
+  .diary-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+  .diary-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: 12px;
+  }
+  .diary-shell {
+    max-width: 896px;
+    margin: 0 auto;
+    padding: 0 56px;
+  }
+  .diary-row {
+    display: grid;
+    grid-template-columns: 120px minmax(0, 1fr);
+    column-gap: 28px;
+  }
+
+  /* DaySection */
+  .day-section { padding-top: 24px; padding-bottom: 4px; }
+  .day-col {
+    position: sticky;
+    top: 16px;
+    align-self: start;
+    padding-top: 8px;
+  }
+  .day-rel { font-size: 12.5px; font-weight: 500; color: var(--tau-accent-text); margin-bottom: 6px; }
+  .day-num { font-size: 32px; line-height: 1; font-weight: 600; letter-spacing: -0.02em; }
+  .day-sub { font-size: 12.5px; color: var(--tau-ink-2); margin-top: 6px; }
+  .day-stats { font-size: 11px; color: var(--tau-ink-3); margin-top: 3px; }
+
+  /* MomentItem */
+  .moment {
+    margin: 0 -14px;
+    padding: 10px 14px 12px;
+    border-radius: 12px;
+    transition: background 700ms var(--tau-ease-out);
+  }
+  .moment:hover { background: var(--tau-bg-hover); }
+  .moment.flash { background: var(--tau-accent-soft); transition-duration: 0ms; }
+  .moment-head {
+    height: 22px;
+    margin-bottom: 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .moment-time { font-size: 12.5px; font-weight: 500; color: var(--tau-ink-3); }
+  .moment-actions {
+    margin-left: auto;
+    display: flex;
+    gap: 2px;
+    opacity: 0;
+    transition: opacity 160ms;
+  }
+  .moment:hover .moment-actions { opacity: 1; }
+  .moment-text {
+    font-size: 13.5px;
+    line-height: 1.8;
+    color: var(--tau-ink-1);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .moment-tags {
+    margin-top: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  /* Inline Media inside Moment / Composer */
+  .media-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .moment-img-wrap {
+    position: relative;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    max-width: 260px;
+  }
+  .moment-img-wrap img {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 168px;
+    object-fit: cover;
+  }
+
+  /* File Attachment Card (matches Tau file-attachment extension) */
+  .file-card {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    max-width: 100%;
+    padding: 7px 11px 7px 9px;
+    border-radius: 10px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    transition: border-color 140ms, background 140ms;
+  }
+  .file-card:hover { background: var(--tau-bg-hover); }
+  .file-card-icon {
+    width: 28px;
+    height: 28px;
+    border-radius: 7px;
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+  }
+  .file-card-meta { min-width: 0; }
+  .file-card-name { font-size: 12.5px; font-weight: 500; color: var(--tau-ink-1); max-width: 260px; }
+  .file-card-size { font-size: 11px; color: var(--tau-ink-3); }
+
+  /* Tag Pill */
+  .tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 500;
+    flex-shrink: 0;
+  }
+  .tag-green { background: var(--tau-tag-green-soft); color: var(--tau-tag-green); }
+  .tag-blue { background: var(--tau-tag-blue-soft); color: var(--tau-tag-blue); }
+  .tag-purple { background: var(--tau-tag-purple-soft); color: var(--tau-tag-purple); }
+  .tag-yellow { background: var(--tau-tag-yellow-soft); color: var(--tau-tag-yellow); }
+  .tag-orange { background: var(--tau-tag-orange-soft); color: var(--tau-tag-orange); }
+  .tag-gray { background: var(--tau-tag-gray-soft); color: var(--tau-tag-gray); }
+  .tag-remove {
+    width: 14px;
+    height: 14px;
+    border-radius: 4px;
+    display: inline-grid;
+    place-items: center;
+    opacity: 0.7;
+    margin-right: -2px;
+  }
+  .tag-remove:hover { opacity: 1; background: rgba(0, 0, 0, 0.08); }
+
+  /* ================= Docked Composer (1:1 Composer.tsx) ================= */
+  .composer-dock {
+    flex: none;
+    position: relative;
+    z-index: 6;
+    padding: 4px 0 14px;
+    background: var(--tau-bg-surface);
+  }
+  .composer-dock::before {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    left: 0; right: 0; bottom: 100%;
+    height: 28px;
+    background: linear-gradient(to top, var(--tau-bg-surface), transparent);
+  }
+
+  .now-col { padding-top: 10px; }
+  .now-col.with-tease { padding-top: 46px; }
+  .now-title { display: block; font-size: 13px; font-weight: 600; color: var(--tau-ink-1); }
+  .now-time { font-size: 12.5px; color: var(--tau-ink-3); }
+
+  /* OnThisDayTease */
+  .otd-tease {
+    margin: 0 -14px 6px;
+    height: 30px;
+    padding: 0 6px 0 12px;
+    border-radius: 9px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--tau-ink-2);
+    cursor: pointer;
+    transition: background 140ms, color 140ms;
+  }
+  .otd-tease:hover { background: var(--tau-bg-hover); color: var(--tau-ink-1); }
+  .otd-ago { color: var(--tau-accent-text); font-weight: 500; flex-shrink: 0; }
+  .otd-more { font-size: 12px; color: var(--tau-ink-3); flex-shrink: 0; }
+
+  /* Composer Box */
+  .composer-box {
+    position: relative;
+    margin: 0 -14px;
+    padding: 10px 14px 8px;
+    border-radius: 14px;
+    background: var(--tau-bg-surface);
+    box-shadow: 0 0 0 1px var(--tau-line-1);
+    transition: box-shadow 160ms var(--tau-ease-out), background 160ms;
+  }
+  .composer-box:focus-within {
+    box-shadow: 0 0 0 1px var(--tau-accent), var(--tau-focus-ring);
+  }
+  .composer-box.drag-over {
+    box-shadow: 0 0 0 1.5px var(--tau-accent), var(--tau-focus-ring);
+    background: var(--tau-bg-surface-hover);
+  }
+  .drop-overlay {
+    position: absolute;
+    inset: 0;
+    border-radius: 14px;
+    background: var(--tau-bg-surface);
+    border: 1.5px dashed var(--tau-accent);
+    display: none;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--tau-accent-text);
+    z-index: 15;
+    pointer-events: none;
+  }
+  .composer-box.drag-over .drop-overlay { display: flex; }
+
+  .composer-editor-wrap {
+    max-height: 210px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  .composer-editable {
+    min-height: 26px;
+    font-size: 13.5px;
+    line-height: 1.8;
+    color: var(--tau-ink-1);
+    outline: none;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .composer-editable:empty::before {
+    content: attr(data-placeholder);
+    color: var(--tau-ink-3);
+    pointer-events: none;
+  }
+
+  /* Inline inserted blocks inside composer (mimics @tau/editor blocks inside the editor flow) */
+  .composer-blocks {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .composer-blocks:empty { display: none; }
+  .composer-img-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .composer-img-item {
+    position: relative;
+    width: 112px;
+    height: 84px;
+    border-radius: 10px;
+    overflow: hidden;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+  }
+  .composer-img-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .composer-img-item.uploading::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: rgba(67, 57, 44, 0.25);
+  }
+  .upload-spinner {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    z-index: 2;
+    color: #fff;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .block-remove {
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 20px;
+    height: 20px;
+    border-radius: 6px;
+    background: rgba(34, 29, 22, 0.68);
+    color: #fff8ef;
+    display: grid;
+    place-items: center;
+    opacity: 0;
+    transition: opacity 130ms;
+    z-index: 3;
+  }
+  .composer-img-item:hover .block-remove,
+  .composer-file-item:hover .block-remove { opacity: 1; }
+
+  .composer-file-item {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 6px 30px 6px 8px;
+    border-radius: 10px;
+    border: 1px solid var(--tau-line-1);
+    background: var(--tau-bg-surface);
+    width: fit-content;
+    max-width: 100%;
+  }
+  .composer-file-item .block-remove {
+    position: absolute;
+    top: 50%;
+    right: 6px;
+    transform: translateY(-50%);
+    background: transparent;
+    color: var(--tau-ink-3);
+  }
+  .composer-file-item .block-remove:hover {
+    background: var(--tau-bg-hover);
+    color: var(--tau-ink-1);
+  }
+
+  /* Composer Bottom Action Row */
+  .composer-bar {
+    margin-top: 6px;
+    min-height: 28px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .composer-left {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .composer-tag-btn {
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 7px;
+    border: 1px dashed var(--tau-line-1);
+    color: var(--tau-ink-3);
+    font-size: 12px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+    transition: color 140ms, border-color 140ms;
+  }
+  .composer-tag-btn:hover { color: var(--tau-ink-1); border-color: var(--tau-ink-3); }
+
+  .composer-divider {
+    width: 1px;
+    height: 14px;
+    background: var(--tau-line-1);
+    flex-shrink: 0;
+    margin: 0 2px;
+  }
+
+  .composer-tool-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--tau-ink-3);
+    flex-shrink: 0;
+    transition: background 150ms var(--tau-ease-out), color 150ms var(--tau-ease-out);
+  }
+  .composer-tool-btn:hover {
+    background: var(--tau-bg-hover);
+    color: var(--tau-ink-1);
+  }
+  .composer-tool-btn.open {
+    background: var(--tau-accent-soft);
+    color: var(--tau-accent-text);
+  }
+
+  .word-count {
+    font-size: 12px;
+    color: var(--tau-ink-3);
+    margin-right: 2px;
+    flex-shrink: 0;
+  }
+
+  .send-btn {
+    width: 28px;
+    height: 28px;
+    border-radius: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--tau-ink-3);
+    transition: background 150ms, color 150ms;
+  }
+  .send-btn.ready {
+    background: var(--tau-accent);
+    color: var(--tau-ink-inverse);
+  }
+  .send-btn.ready:hover {
+    background: var(--tau-accent-hover);
+  }
+
+  .composer-hint {
+    margin: 0 -14px;
+    padding: 6px 2px 0;
+    font-size: 12px;
+    color: var(--tau-ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  /* ================= Floating Popovers (TagPicker / Slash / Plus Menu) ================= */
+  .popover {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    min-width: 212px;
+    padding: 6px;
+    border-radius: 12px;
+    background: var(--tau-bg-surface);
+    border: 1px solid var(--tau-line-1);
+    box-shadow: var(--tau-shadow-float);
+    z-index: 30;
+  }
+  .popover-head {
+    font-size: 11.5px;
+    color: var(--tau-ink-3);
+    padding: 3px 8px 5px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .popover-item {
+    width: 100%;
+    height: 32px;
+    padding: 0 8px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 13px;
+    color: var(--tau-ink-1);
+    text-align: left;
+    transition: background 120ms;
+  }
+  .popover-item:hover,
+  .popover-item.active { background: var(--tau-bg-hover); }
+  .popover-item .item-icon {
+    color: var(--tau-ink-2);
+    display: grid;
+    place-items: center;
+    width: 16px;
+    flex-shrink: 0;
+  }
+  .popover-item .item-sub {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--tau-ink-3);
+  }
+  .popover-sep {
+    height: 1px;
+    background: var(--tau-line-2);
+    margin: 4px 6px;
+  }
+  .tag-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  /* Toast */
+  .toast-host {
+    position: fixed;
+    bottom: 22px;
+    right: 22px;
+    z-index: 90;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .toast-item {
+    padding: 8px 13px;
+    border-radius: 10px;
+    background: var(--tau-bg-surface);
+    border: 1px solid var(--tau-line-1);
+    box-shadow: var(--tau-shadow-float);
+    font-size: 12.5px;
+    color: var(--tau-ink-1);
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    animation: toastIn 180ms var(--tau-ease-out);
+  }
+  @keyframes toastIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+</style>
+</head>
+<body>
+<div class="app-shell">
+
+  <!-- Showcase Header -->
+  <header class="showcase-bar">
+    <div class="showcase-title">
+      <span>日记记录框 · 图片与附件入口</span>
+      <span class="badge">1:1 可交互</span>
+    </div>
+
+    <div class="variant-tabs" role="tablist" aria-label="方案切换">
+      <button class="variant-tab active" data-variant="a-right" role="tab" aria-selected="true">
+        方案 A1 · 右侧图片/附件 <span class="rec">推荐</span>
+      </button>
+      <button class="variant-tab" data-variant="a-left" role="tab" aria-selected="false">
+        方案 A2 · 左侧图片/附件
+      </button>
+      <button class="variant-tab" data-variant="b-plus" role="tab" aria-selected="false">
+        方案 B · 单个 + 菜单
+      </button>
+      <button class="variant-tab" data-variant="current" role="tab" aria-selected="false">
+        现状对照
+      </button>
+    </div>
+
+    <div class="bar-spacer"></div>
+
+    <div class="bar-group">
+      <button class="chip-btn" id="btn-demo-img" title="不弹文件框，一键插入一张演示图片">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>
+        塞张样图
+      </button>
+      <button class="chip-btn" id="btn-demo-file" title="一键插入一个演示附件">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+        塞个样件
+      </button>
+      <button class="chip-btn" id="btn-theme" title="切换暖纸浅色/深色">
+        <svg id="theme-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+        <span id="theme-label">深色</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Variant Rationale Strip -->
+  <div class="rationale-strip">
+    <div id="rationale-text"></div>
+    <div class="rationale-actions">
+      <span style="color: var(--tau-ink-3)">试试：点图标选本地文件 / 拖图进框 / 输入 <code class="mono">/</code> 或 <code class="mono">#</code> / 回车发送</span>
+    </div>
+  </div>
+
+  <!-- Real Desktop Diary Sheet -->
+  <main class="workspace">
+    <section class="paper-sheet">
+      <!-- Diary Top Toolbar -->
+      <div class="diary-toolbar">
+        <h1 class="diary-h1">日记</h1>
+        <div class="diary-metrics">
+          <span>本月 <b id="metric-month" class="tabular">14</b> 条</span>
+          <span style="color: var(--tau-ink-3)">·</span>
+          <span>连续记录 <b class="tabular">6</b> 天</span>
+        </div>
+        <span style="flex: 1"></span>
+        <button class="icon-btn" data-tip="那年今日">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+        </button>
+        <button class="chip-btn" style="border:none; height: 28px;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m8 11 4 4 4-4"/><path d="M8 5H4a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-4"/></svg>
+          导入
+        </button>
+        <button class="icon-btn" data-tip="按日期查看">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg>
+        </button>
+        <div class="toolbar-search">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          <span>搜索</span>
+        </div>
+      </div>
+
+      <!-- Diary Body -->
+      <div class="diary-body">
+        <div class="diary-scroll" id="diary-scroll">
+          <div class="diary-shell" id="feed-container">
+            <!-- Rendered dynamically -->
+          </div>
+        </div>
+
+        <!-- Bottom Docked Composer -->
+        <div class="composer-dock">
+          <div class="diary-shell">
+            <div class="diary-row">
+              <div class="now-col with-tease" id="now-col">
+                <b class="now-title">此刻</b>
+                <span class="now-time mono" id="now-time">15:28</span>
+              </div>
+
+              <div style="min-width: 0;">
+                <!-- OnThisDayTease -->
+                <div class="otd-tease" id="otd-tease">
+                  <svg width="13" height="13" style="color: var(--tau-accent-text); flex-shrink: 0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg>
+                  <b class="otd-ago">1 年前的今天</b>
+                  <span class="truncate" style="flex: 1">冬至前一周天黑得真早，下班路上顺手拍了张晚霞。</span>
+                  <span class="otd-more">还有 1 条</span>
+                  <button class="icon-btn" id="otd-dismiss" style="width:22px;height:22px;border-radius:6px;" title="今天不再提示">
+                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                  </button>
+                </div>
+
+                <!-- Composer Card -->
+                <div class="composer-box" id="composer-box">
+                  <div class="drop-overlay">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                    松开插入图片或附件
+                  </div>
+
+                  <!-- Tag Picker / # Suggest Popover -->
+                  <div class="popover hidden" id="tag-popover" style="left: 0;">
+                    <div class="popover-head">
+                      <span>标签</span>
+                      <span class="mono" style="font-size: 11px;">↑↓ ↵</span>
+                    </div>
+                    <div id="tag-popover-list"></div>
+                  </div>
+
+                  <!-- Slash / Plus Menu Popover -->
+                  <div class="popover hidden" id="insert-popover" style="left: 0;">
+                    <div class="popover-head">
+                      <span id="insert-popover-title">插入块</span>
+                      <span class="mono" style="font-size: 11px;">/ 随时呼出</span>
+                    </div>
+                    <div id="insert-popover-list"></div>
+                  </div>
+
+                  <!-- Editable Area (Slate Editor Simulation) -->
+                  <div class="composer-editor-wrap">
+                    <div
+                      id="composer-input"
+                      class="composer-editable"
+                      contenteditable="true"
+                      role="textbox"
+                      aria-label="写一条碎碎念"
+                      data-placeholder="此刻在想什么？"
+                    ></div>
+
+                    <!-- Inserted Media Blocks inside Editor -->
+                    <div class="composer-blocks" id="composer-blocks"></div>
+                  </div>
+
+                  <!-- Composer Bottom Bar -->
+                  <div class="composer-bar" id="composer-bar">
+                    <!-- Rendered dynamically per variant -->
+                  </div>
+                </div>
+
+                <!-- Composer Hint -->
+                <div class="composer-hint">
+                  <span id="composer-hint-text"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- Hidden real file inputs -->
+<input type="file" id="real-img-input" accept="image/*" multiple class="hidden" />
+<input type="file" id="real-file-input" multiple class="hidden" />
+
+<div class="toast-host" id="toast-host"></div>
+
+<script>
+(() => {
+  /* ================= Sample Offline Warm-Paper Photos ================= */
+  const SAMPLE_IMAGES = [
+    {
+      name: "午后窗边咖啡.jpg",
+      url: "data:image/svg+xml;utf8," + encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420">
+          <defs>
+            <linearGradient id="bg1" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f3dfc4"/>
+              <stop offset="55%" stop-color="#e2bfa0"/>
+              <stop offset="100%" stop-color="#c38f6e"/>
+            </linearGradient>
+            <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#fff8ef" stop-opacity="0.72"/>
+              <stop offset="100%" stop-color="#fff8ef" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <rect width="640" height="420" fill="url(#bg1)"/>
+          <polygon points="80,0 320,0 220,420 0,420" fill="url(#sun)"/>
+          <ellipse cx="340" cy="315" rx="125" ry="28" fill="#8b6248" opacity="0.24"/>
+          <ellipse cx="335" cy="300" rx="92" ry="22" fill="#fff8ef"/>
+          <path d="M265 205 h140 v52 c0 36-31 62-70 62 s-70-26-70-62 z" fill="#fffdf9" stroke="#d8cab8" stroke-width="3"/>
+          <path d="M405 222 c28 0 34 38 4 50" fill="none" stroke="#fffdf9" stroke-width="11" stroke-linecap="round"/>
+          <ellipse cx="335" cy="205" rx="70" ry="16" fill="#6f4630"/>
+          <ellipse cx="335" cy="205" rx="54" ry="11" fill="#8d5d41"/>
+          <path d="M312 165 c-8-18 10-28 4-46 M340 160 c-6-16 12-26 6-42 M366 168 c-8-14 8-24 2-38" fill="none" stroke="#fff8ef" stroke-width="4" stroke-linecap="round" opacity="0.75"/>
+          <text x="28" y="392" font-family="-apple-system,sans-serif" font-size="16" fill="#5e4332" opacity="0.75">午后阳光 · 手冲耶加雪菲</text>
+        </svg>
+      `),
+    },
+    {
+      name: "傍晚天台晚霞.jpg",
+      url: "data:image/svg+xml;utf8," + encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#5c7089"/>
+              <stop offset="48%" stop-color="#c98567"/>
+              <stop offset="78%" stop-color="#ebb98f"/>
+              <stop offset="100%" stop-color="#f3dfc2"/>
+            </linearGradient>
+          </defs>
+          <rect width="640" height="420" fill="url(#sky)"/>
+          <circle cx="450" cy="220" r="46" fill="#fff4e0" opacity="0.88"/>
+          <path d="M0 300 Q160 265 320 295 T640 280 L640 420 L0 420 Z" fill="#4f4338" opacity="0.55"/>
+          <path d="M0 335 Q200 305 410 335 T640 315 L640 420 L0 420 Z" fill="#352d25"/>
+          <text x="28" y="394" font-family="-apple-system,sans-serif" font-size="16" fill="#fff4e0" opacity="0.78">17:42 · 晚霞</text>
+        </svg>
+      `),
+    },
+    {
+      name: "书桌一角笔记.jpg",
+      url: "data:image/svg+xml;utf8," + encodeURIComponent(`
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 420">
+          <rect width="640" height="420" fill="#e8dfd0"/>
+          <rect x="115" y="64" width="410" height="292" rx="14" fill="#fffdf9" stroke="#dcd0bc" stroke-width="2"/>
+          <line x1="320" y1="64" x2="320" y2="356" stroke="#e9e1d2" stroke-width="2"/>
+          <g stroke="#d5c8b3" stroke-width="2" stroke-linecap="round">
+            <line x1="150" y1="112" x2="286" y2="112"/>
+            <line x1="150" y1="142" x2="270" y2="142"/>
+            <line x1="150" y1="172" x2="282" y2="172"/>
+            <line x1="150" y1="202" x2="245" y2="202"/>
+            <line x1="354" y1="112" x2="488" y2="112"/>
+            <line x1="354" y1="142" x2="470" y2="142"/>
+            <line x1="354" y1="172" x2="490" y2="172"/>
+          </g>
+          <rect x="354" y="210" width="134" height="96" rx="8" fill="#e5ede2"/>
+          <circle cx="421" cy="258" r="24" fill="#61795f" opacity="0.45"/>
+          <text x="150" y="328" font-family="-apple-system,sans-serif" font-size="14" fill="#a05236">随手记 · 2026.12</text>
+        </svg>
+      `),
+    }
+  ];
+
+  const SAMPLE_FILES = [
+    { name: "2026 年度复盘提纲.pdf", size: "1.4 MB", ext: "PDF" },
+    { name: "体检报告_202612.pdf", size: "842 KB", ext: "PDF" },
+    { name: "京都行程清单.xlsx", size: "126 KB", ext: "XLSX" },
+  ];
+
+  const TAGS = [
+    { name: "日常", color: "green", count: 28 },
+    { name: "灵感", color: "yellow", count: 16 },
+    { name: "阅读", color: "blue", count: 11 },
+    { name: "工作", color: "purple", count: 9 },
+    { name: "周末", color: "orange", count: 7 },
+  ];
+
+  const TAG_DOT_COLORS = {
+    green: "var(--tau-tag-green)",
+    blue: "var(--tau-tag-blue)",
+    purple: "var(--tau-tag-purple)",
+    yellow: "var(--tau-tag-yellow)",
+    orange: "var(--tau-tag-orange)",
+    gray: "var(--tau-tag-gray)",
+  };
+
+  /* ================= Variant Metadata ================= */
+  const VARIANTS = {
+    "a-right": {
+      rationale: "<strong>方案 A1（推荐）· 右侧图片/附件</strong>：两个低对比图标紧靠发送按钮左侧，无论选中多少标签，<strong>按钮坐标永远不漂移</strong>；点击「图片」直达本地选图，点击「附件」直达选文件，其余块能力通过底部 <code>/ 插入</code> 导流。",
+      hint: "↵ 发送 · ⇧↵ 换行 · # 标签 · / 插入",
+    },
+    "a-left": {
+      rationale: "<strong>方案 A2 · 左侧图片/附件</strong>：采用类似聊天/微博输入框的左对齐工具位（<code>[图片] [附件] | [# 标签]</code>），扫描视线从左到右最先看到多媒体入口；但在极窄窗口或标签很多时，左侧区域会比 A1 略显拥挤。",
+      hint: "↵ 发送 · ⇧↵ 换行 · # 标签 · / 插入",
+    },
+    "b-plus": {
+      rationale: "<strong>方案 B · 单个 + 菜单</strong>：底栏永远只增 1 个图标，结构上彻底杜绝底栏继续膨胀，并能顺带露出 <code>/</code> 里的待办/引用/代码等块；代价是传图多 1 次点击，「能不能发图」的第一眼直觉弱于图片图标。",
+      hint: "↵ 发送 · ⇧↵ 换行 · # 标签 · / 插入",
+    },
+    "current": {
+      rationale: "<strong>现状对照</strong>：底栏只有 <code># 标签</code> 与发送按钮，提示文案也未提及 <code>/</code>。虽然底层其实支持 <code>/image</code> 和拖拽粘贴，但用户在聊天式输入框里几乎不会去试，导致误以为「不能加图」。",
+      hint: "↵ 发送 · ⇧↵ 换行 · # 标签",
+    },
+  };
+
+  /* ================= State ================= */
+  let state = {
+    variant: "a-right",
+    dark: false,
+    chosenTags: [],
+    blocks: [], // { id, kind: 'image' | 'file', name, url?, size?, ext?, uploading? }
+    tagPopoverOpen: false,
+    tagSource: null, // 'button' | 'hash'
+    tagQuery: "",
+    tagActiveIdx: 0,
+    insertPopoverOpen: false,
+    insertSource: null, // 'plus' | 'slash'
+    insertQuery: "",
+    insertActiveIdx: 0,
+    demoImgIdx: 0,
+    demoFileIdx: 0,
+    monthCount: 14,
+    days: [
+      {
+        day: "2026-12-19",
+        rel: "今天",
+        num: "19",
+        sub: "12月 · 周六",
+        moments: [
+          {
+            id: 102,
+            time: "14:15",
+            text: "午饭后把窗帘拉开一点，光斜着打在桌面上刚好。顺手冲了壶耶加雪菲，把这周零碎的几个想法理了理。",
+            images: [SAMPLE_IMAGES[0]],
+            files: [],
+            tags: ["日常", "灵感"],
+            fresh: false,
+          },
+          {
+            id: 101,
+            time: "10:40",
+            text: "把年底复盘的框架拉了个初稿，先挂在今天日记里，晚上散步回来再补几条感受。",
+            images: [],
+            files: [SAMPLE_FILES[0]],
+            tags: ["工作"],
+            fresh: false,
+          },
+        ],
+      },
+      {
+        day: "2026-12-18",
+        rel: "昨天",
+        num: "18",
+        sub: "12月 · 周五",
+        moments: [
+          {
+            id: 100,
+            time: "21:32",
+            text: "看完了《设计的常识》最后两章。好的工具应该在你需要时恰好在手边，不需要时几乎看不见。",
+            images: [],
+            files: [],
+            tags: ["阅读"],
+            fresh: false,
+          },
+        ],
+      },
+    ],
+  };
+
+  /* ================= SVG Icons ================= */
+  const ICONS = {
+    hash: `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/></svg>`,
+    image: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/></svg>`,
+    paperclip: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>`,
+    plus: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>`,
+    send: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3.714 3.048a.498.498 0 0 0-.683.627l2.843 7.627a2 2 0 0 1 0 1.396l-2.842 7.627a.498.498 0 0 0 .682.627l18-8.5a.5.5 0 0 0 0-.904z"/><path d="M6 12h16"/></svg>`,
+    x: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`,
+    file: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/></svg>`,
+    check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="m9 12 2 2 4-4"/></svg>`,
+    quote: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z"/><path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z"/></svg>`,
+    code: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`,
+    more: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>`,
+  };
+
+  const INSERT_ITEMS = [
+    { id: "image", label: "图片", keywords: "image tupian 图片 照片", sub: "本地上传", icon: ICONS.image, group: "media" },
+    { id: "file", label: "文件附件", keywords: "file attachment 附件 文件 pdf", sub: "本地文件", icon: ICONS.paperclip, group: "media" },
+    { id: "todo", label: "待办列表", keywords: "todo checklist 待办", sub: "[]", icon: ICONS.check, group: "block" },
+    { id: "quote", label: "引用", keywords: "quote yinyong 引用", sub: ">", icon: ICONS.quote, group: "block" },
+    { id: "code", label: "代码块", keywords: "code daima 代码", sub: "```", icon: ICONS.code, group: "block" },
+  ];
+
+  /* ================= DOM Refs ================= */
+  const elFeed = document.getElementById("feed-container");
+  const elScroll = document.getElementById("diary-scroll");
+  const elComposerBox = document.getElementById("composer-box");
+  const elInput = document.getElementById("composer-input");
+  const elBlocks = document.getElementById("composer-blocks");
+  const elBar = document.getElementById("composer-bar");
+  const elHint = document.getElementById("composer-hint-text");
+  const elRationale = document.getElementById("rationale-text");
+  const elTagPop = document.getElementById("tag-popover");
+  const elTagList = document.getElementById("tag-popover-list");
+  const elInsertPop = document.getElementById("insert-popover");
+  const elInsertTitle = document.getElementById("insert-popover-title");
+  const elInsertList = document.getElementById("insert-popover-list");
+  const elRealImg = document.getElementById("real-img-input");
+  const elRealFile = document.getElementById("real-file-input");
+  const elToastHost = document.getElementById("toast-host");
+  const elMetricMonth = document.getElementById("metric-month");
+
+  /* ================= Helpers ================= */
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes) return "128 KB";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function getEditorText() {
+    return (elInput.innerText || "").replace(/\u00a0/g, " ").replace(/\n$/, "");
+  }
+
+  function countWords(text) {
+    return text.replace(/\s+/g, "").length;
+  }
+
+  function hasContent() {
+    return getEditorText().trim().length > 0 || state.blocks.length > 0;
+  }
+
+  function showToast(msg) {
+    const item = document.createElement("div");
+    item.className = "toast-item";
+    item.textContent = msg;
+    elToastHost.appendChild(item);
+    setTimeout(() => {
+      item.style.opacity = "0";
+      item.style.transition = "opacity 180ms";
+      setTimeout(() => item.remove(), 200);
+    }, 2200);
+  }
+
+  function tagColorOf(name) {
+    return TAGS.find(t => t.name === name)?.color ?? "gray";
+  }
+
+  /* ================= Render Feed ================= */
+  function renderFeed() {
+    elMetricMonth.textContent = String(state.monthCount);
+    elFeed.innerHTML = state.days.map(day => {
+      const words = day.moments.reduce((n, m) => n + countWords(m.text), 0);
+      return `
+        <section class="diary-row day-section">
+          <div class="day-col">
+            ${day.rel ? `<div class="day-rel">${escapeHtml(day.rel)}</div>` : ""}
+            <div class="day-num tabular">${escapeHtml(day.num)}</div>
+            <div class="day-sub">${escapeHtml(day.sub)}</div>
+            <div class="day-stats tabular">${day.moments.length} 条 · ${words} 字</div>
+          </div>
+          <div style="min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+            ${day.moments.map(m => `
+              <article class="moment ${m.fresh ? "flash" : ""}" data-moment-id="${m.id}">
+                <div class="moment-head">
+                  <span class="moment-time mono">${escapeHtml(m.time)}</span>
+                  <div class="moment-actions">
+                    <button class="icon-btn" style="width:24px;height:24px;border-radius:7px;" title="标签">${ICONS.hash}</button>
+                    <button class="icon-btn" style="width:24px;height:24px;border-radius:7px;" title="更多">${ICONS.more}</button>
+                  </div>
+                </div>
+                ${m.text ? `<div class="moment-text">${escapeHtml(m.text)}</div>` : ""}
+                ${m.images?.length ? `
+                  <div class="media-grid">
+                    ${m.images.map(img => `
+                      <div class="moment-img-wrap">
+                        <img src="${img.url}" alt="${escapeHtml(img.name)}" />
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : ""}
+                ${m.files?.length ? `
+                  <div class="media-grid">
+                    ${m.files.map(f => `
+                      <div class="file-card">
+                        <div class="file-card-icon">${ICONS.file}</div>
+                        <div class="file-card-meta">
+                          <div class="file-card-name truncate">${escapeHtml(f.name)}</div>
+                          <div class="file-card-size mono">${escapeHtml(f.ext || "FILE")} · ${escapeHtml(f.size)}</div>
+                        </div>
+                      </div>
+                    `).join("")}
+                  </div>
+                ` : ""}
+                ${m.tags?.length ? `
+                  <div class="moment-tags">
+                    ${m.tags.map(t => `<span class="tag tag-${tagColorOf(t)}">${escapeHtml(t)}</span>`).join("")}
+                  </div>
+                ` : ""}
+              </article>
+            `).join("")}
+          </div>
+        </section>
+      `;
+    }).join("") + `<p style="padding: 24px 0; text-align: center; font-size: 12px; color: var(--tau-ink-3);">已经到最早的一条了 · 共 ${state.days.reduce((n, d) => n + d.moments.length, 0)} 条</p>`;
+  }
+
+  /* ================= Render Composer Blocks ================= */
+  function renderBlocks() {
+    const imgs = state.blocks.filter(b => b.kind === "image");
+    const files = state.blocks.filter(b => b.kind === "file");
+    let html = "";
+    if (imgs.length) {
+      html += `<div class="composer-img-row">` + imgs.map(b => `
+        <div class="composer-img-item ${b.uploading ? "uploading" : ""}">
+          <img src="${b.url}" alt="${escapeHtml(b.name)}" />
+          ${b.uploading ? `<div class="upload-spinner">上传中…</div>` : ""}
+          <button type="button" class="block-remove" data-remove-block="${b.id}" title="移除">${ICONS.x}</button>
+        </div>
+      `).join("") + `</div>`;
+    }
+    if (files.length) {
+      html += files.map(b => `
+        <div class="composer-file-item">
+          <div class="file-card-icon" style="width:24px;height:24px;border-radius:6px;">${ICONS.file}</div>
+          <div class="file-card-meta">
+            <div class="file-card-name truncate" style="max-width:220px;">${escapeHtml(b.name)}</div>
+            <div class="file-card-size mono">${b.uploading ? "上传中…" : `${escapeHtml(b.ext)} · ${escapeHtml(b.size)}`}</div>
+          </div>
+          <button type="button" class="block-remove" data-remove-block="${b.id}" title="移除">${ICONS.x}</button>
+        </div>
+      `).join("");
+    }
+    elBlocks.innerHTML = html;
+    elBlocks.querySelectorAll("[data-remove-block]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const id = btn.getAttribute("data-remove-block");
+        state.blocks = state.blocks.filter(b => b.id !== id);
+        renderBlocks();
+        renderComposerBar();
+      });
+    });
+  }
+
+  /* ================= Render Composer Bar ================= */
+  function renderComposerBar() {
+    const v = state.variant;
+    const words = countWords(getEditorText());
+    const canSend = hasContent();
+
+    const tagsHtml = state.chosenTags.map(name => `
+      <span class="tag tag-${tagColorOf(name)}">
+        ${escapeHtml(name)}
+        <button type="button" class="tag-remove" data-remove-tag="${escapeHtml(name)}" title="移除标签">${ICONS.x}</button>
+      </span>
+    `).join("");
+
+    const tagTriggerHtml = `
+      <button type="button" class="composer-tag-btn" id="btn-tag-picker">
+        ${ICONS.hash}
+        标签
+      </button>
+    `;
+
+    const imgBtnHtml = `
+      <button type="button" class="composer-tool-btn" id="btn-add-image" data-tip="插入图片">
+        ${ICONS.image}
+      </button>
+    `;
+    const fileBtnHtml = `
+      <button type="button" class="composer-tool-btn" id="btn-add-file" data-tip="添加附件">
+        ${ICONS.paperclip}
+      </button>
+    `;
+    const plusBtnHtml = `
+      <button type="button" class="composer-tool-btn ${state.insertPopoverOpen && state.insertSource === "plus" ? "open" : ""}" id="btn-add-plus" data-tip="插入图片、附件或块 (/)">
+        ${ICONS.plus}
+      </button>
+    `;
+
+    const wordHtml = words > 0 ? `<span class="word-count tabular">${words} 字</span>` : "";
+    const sendHtml = `
+      <button type="button" class="send-btn ${canSend ? "ready" : ""}" id="btn-send" ${canSend ? "" : "disabled"} data-tip="发送 (↵)">
+        ${ICONS.send}
+      </button>
+    `;
+
+    if (v === "a-right") {
+      elBar.innerHTML = `
+        <div class="composer-left">
+          ${tagsHtml}
+          ${tagTriggerHtml}
+        </div>
+        ${wordHtml}
+        ${imgBtnHtml}
+        ${fileBtnHtml}
+        <span class="composer-divider"></span>
+        ${sendHtml}
+      `;
+    } else if (v === "a-left") {
+      elBar.innerHTML = `
+        <div class="composer-left">
+          ${imgBtnHtml}
+          ${fileBtnHtml}
+          <span class="composer-divider"></span>
+          ${tagsHtml}
+          ${tagTriggerHtml}
+        </div>
+        ${wordHtml}
+        ${sendHtml}
+      `;
+    } else if (v === "b-plus") {
+      elBar.innerHTML = `
+        <div class="composer-left">
+          ${tagsHtml}
+          ${tagTriggerHtml}
+        </div>
+        ${wordHtml}
+        ${plusBtnHtml}
+        <span class="composer-divider"></span>
+        ${sendHtml}
+      `;
+    } else {
+      elBar.innerHTML = `
+        <div class="composer-left">
+          ${tagsHtml}
+          ${tagTriggerHtml}
+        </div>
+        ${wordHtml}
+        ${sendHtml}
+      `;
+    }
+
+    // Bind bar actions
+    elBar.querySelectorAll("[data-remove-tag]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const name = btn.getAttribute("data-remove-tag");
+        state.chosenTags = state.chosenTags.filter(t => t !== name);
+        renderComposerBar();
+      });
+    });
+
+    const btnTag = document.getElementById("btn-tag-picker");
+    if (btnTag) {
+      btnTag.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeInsertPopover();
+        if (state.tagPopoverOpen && state.tagSource === "button") {
+          closeTagPopover();
+        } else {
+          openTagPopover("button", "");
+        }
+      });
+    }
+
+    const btnImg = document.getElementById("btn-add-image");
+    if (btnImg) {
+      btnImg.addEventListener("click", () => {
+        closeAllPopovers();
+        elRealImg.value = "";
+        elRealImg.click();
+      });
+    }
+
+    const btnFile = document.getElementById("btn-add-file");
+    if (btnFile) {
+      btnFile.addEventListener("click", () => {
+        closeAllPopovers();
+        elRealFile.value = "";
+        elRealFile.click();
+      });
+    }
+
+    const btnPlus = document.getElementById("btn-add-plus");
+    if (btnPlus) {
+      btnPlus.addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeTagPopover();
+        if (state.insertPopoverOpen && state.insertSource === "plus") {
+          closeInsertPopover();
+        } else {
+          openInsertPopover("plus", "");
+        }
+      });
+    }
+
+    const btnSend = document.getElementById("btn-send");
+    if (btnSend) {
+      btnSend.addEventListener("click", submitMoment);
+    }
+
+    elHint.textContent = VARIANTS[v].hint;
+    elRationale.innerHTML = VARIANTS[v].rationale;
+  }
+
+  /* ================= Popovers ================= */
+  function openTagPopover(source, query) {
+    state.tagPopoverOpen = true;
+    state.tagSource = source;
+    state.tagQuery = query;
+    state.tagActiveIdx = 0;
+    renderTagPopover();
+  }
+
+  function closeTagPopover() {
+    state.tagPopoverOpen = false;
+    elTagPop.classList.add("hidden");
+  }
+
+  function renderTagPopover() {
+    if (!state.tagPopoverOpen) return;
+    const q = state.tagQuery.toLowerCase();
+    const list = TAGS.filter(t => !state.chosenTags.includes(t.name) && t.name.toLowerCase().includes(q));
+    if (list.length === 0 && !q) {
+      elTagList.innerHTML = `<div style="padding: 8px; font-size: 12px; color: var(--tau-ink-3);">所有预设标签都已添加</div>`;
+    } else {
+      const items = [...list];
+      if (q && !TAGS.some(t => t.name === state.tagQuery)) {
+        items.push({ name: state.tagQuery, color: "gray", count: 0, create: true });
+      }
+      state.tagActiveIdx = Math.min(state.tagActiveIdx, Math.max(0, items.length - 1));
+      elTagList.innerHTML = items.map((t, i) => `
+        <button type="button" class="popover-item ${i === state.tagActiveIdx ? "active" : ""}" data-pick-tag="${escapeHtml(t.name)}">
+          <span class="tag-dot" style="background: ${TAG_DOT_COLORS[t.color]}"></span>
+          <span class="truncate" style="flex:1">${t.create ? `创建「${escapeHtml(t.name)}」` : escapeHtml(t.name)}</span>
+          ${t.create ? "" : `<span class="item-sub tabular">${t.count}</span>`}
+        </button>
+      `).join("");
+      elTagList.querySelectorAll("[data-pick-tag]").forEach(btn => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          pickTag(btn.getAttribute("data-pick-tag"));
+        });
+      });
+    }
+    elTagPop.classList.remove("hidden");
+  }
+
+  function pickTag(name) {
+    if (state.tagSource === "hash") {
+      // strip trailing #query from editor text
+      const txt = getEditorText().replace(/(?:^|\s)#[^\s#]*$/, m => m.startsWith(" ") ? " " : "");
+      elInput.innerText = txt;
+      placeCaretAtEnd(elInput);
+    }
+    if (!state.chosenTags.includes(name)) state.chosenTags.push(name);
+    closeTagPopover();
+    renderComposerBar();
+    elInput.focus();
+  }
+
+  function openInsertPopover(source, query) {
+    state.insertPopoverOpen = true;
+    state.insertSource = source;
+    state.insertQuery = query;
+    state.insertActiveIdx = 0;
+    if (source === "plus") {
+      elInsertPop.style.left = "auto";
+      elInsertPop.style.right = "40px";
+      elInsertTitle.textContent = "插入到碎碎念";
+    } else {
+      elInsertPop.style.right = "auto";
+      elInsertPop.style.left = "0px";
+      elInsertTitle.textContent = "斜杠插入";
+    }
+    renderInsertPopover();
+    renderComposerBar();
+  }
+
+  function closeInsertPopover() {
+    const wasOpen = state.insertPopoverOpen;
+    state.insertPopoverOpen = false;
+    elInsertPop.classList.add("hidden");
+    if (wasOpen) renderComposerBar();
+  }
+
+  function getFilteredInsertItems() {
+    const q = state.insertQuery.toLowerCase();
+    return INSERT_ITEMS.filter(it => !q || it.label.toLowerCase().includes(q) || it.keywords.toLowerCase().includes(q));
+  }
+
+  function renderInsertPopover() {
+    if (!state.insertPopoverOpen) return;
+    const items = getFilteredInsertItems();
+    if (!items.length) {
+      closeInsertPopover();
+      return;
+    }
+    state.insertActiveIdx = Math.min(state.insertActiveIdx, items.length - 1);
+    let html = "";
+    items.forEach((it, idx) => {
+      if (idx > 0 && items[idx - 1].group !== it.group) {
+        html += `<div class="popover-sep"></div>`;
+      }
+      html += `
+        <button type="button" class="popover-item ${idx === state.insertActiveIdx ? "active" : ""}" data-insert-id="${it.id}">
+          <span class="item-icon">${it.icon}</span>
+          <span>${escapeHtml(it.label)}</span>
+          <span class="item-sub mono">${escapeHtml(it.sub)}</span>
+        </button>
+      `;
+    });
+    elInsertList.innerHTML = html;
+    elInsertList.querySelectorAll("[data-insert-id]").forEach(btn => {
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        executeInsert(btn.getAttribute("data-insert-id"));
+      });
+    });
+    elInsertPop.classList.remove("hidden");
+  }
+
+  function executeInsert(id) {
+    if (state.insertSource === "slash") {
+      const txt = getEditorText().replace(/(?:^|\s)\/[^\s/]*$/, m => m.startsWith(" ") ? " " : "");
+      elInput.innerText = txt;
+      placeCaretAtEnd(elInput);
+    }
+    closeInsertPopover();
+    if (id === "image") {
+      elRealImg.value = "";
+      elRealImg.click();
+    } else if (id === "file") {
+      elRealFile.value = "";
+      elRealFile.click();
+    } else if (id === "todo") {
+      appendTextToInput("☐ ");
+      showToast("已插入待办项");
+    } else if (id === "quote") {
+      appendTextToInput("「」");
+      showToast("已插入引用块");
+    } else if (id === "code") {
+      appendTextToInput("`code` ");
+      showToast("已插入代码片段");
+    }
+  }
+
+  function appendTextToInput(str) {
+    const cur = getEditorText();
+    elInput.innerText = cur ? `${cur}\n${str}` : str;
+    placeCaretAtEnd(elInput);
+    renderComposerBar();
+  }
+
+  function closeAllPopovers() {
+    closeTagPopover();
+    closeInsertPopover();
+  }
+
+  function placeCaretAtEnd(el) {
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
+  /* ================= Insert Media ================= */
+  function addBlockWithUpload(block) {
+    const entry = { ...block, id: "b-" + Math.random().toString(36).slice(2, 8), uploading: true };
+    state.blocks.push(entry);
+    renderBlocks();
+    renderComposerBar();
+    setTimeout(() => {
+      entry.uploading = false;
+      renderBlocks();
+    }, 260);
+    elInput.focus();
+  }
+
+  function addSampleImage() {
+    const sample = SAMPLE_IMAGES[state.demoImgIdx % SAMPLE_IMAGES.length];
+    state.demoImgIdx += 1;
+    addBlockWithUpload({ kind: "image", name: sample.name, url: sample.url });
+  }
+
+  function addSampleFile() {
+    const sample = SAMPLE_FILES[state.demoFileIdx % SAMPLE_FILES.length];
+    state.demoFileIdx += 1;
+    addBlockWithUpload({ kind: "file", name: sample.name, size: sample.size, ext: sample.ext });
+  }
+
+  function handleIncomingFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    files.forEach(file => {
+      if (file.type.startsWith("image/")) {
+        const url = URL.createObjectURL(file);
+        addBlockWithUpload({ kind: "image", name: file.name, url });
+      } else {
+        const ext = (file.name.split(".").pop() || "FILE").toUpperCase().slice(0, 6);
+        addBlockWithUpload({ kind: "file", name: file.name, size: formatBytes(file.size), ext });
+      }
+    });
+  }
+
+  /* ================= Submit Moment ================= */
+  function submitMoment() {
+    if (!hasContent()) return;
+    const text = getEditorText().trim();
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, "0");
+    const mm = String(now.getMinutes()).padStart(2, "0");
+    const images = state.blocks.filter(b => b.kind === "image").map(b => ({ name: b.name, url: b.url }));
+    const files = state.blocks.filter(b => b.kind === "file").map(b => ({ name: b.name, size: b.size, ext: b.ext }));
+
+    const newMoment = {
+      id: Date.now(),
+      time: `${hh}:${mm}`,
+      text,
+      images,
+      files,
+      tags: [...state.chosenTags],
+      fresh: true,
+    };
+
+    state.days[0].moments.unshift(newMoment);
+    state.monthCount += 1;
+    elInput.innerText = "";
+    state.blocks = [];
+    state.chosenTags = [];
+    closeAllPopovers();
+    renderFeed();
+    renderBlocks();
+    renderComposerBar();
+    elScroll.scrollTo({ top: 0, behavior: "smooth" });
+    elInput.focus();
+
+    setTimeout(() => {
+      newMoment.fresh = false;
+      const node = elFeed.querySelector(`[data-moment-id="${newMoment.id}"]`);
+      if (node) node.classList.remove("flash");
+    }, 1100);
+  }
+
+  /* ================= Events ================= */
+  elRealImg.addEventListener("change", () => handleIncomingFiles(elRealImg.files));
+  elRealFile.addEventListener("change", () => handleIncomingFiles(elRealFile.files));
+
+  // Paste image directly into composer
+  elInput.addEventListener("paste", (e) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const files = items.filter(it => it.kind === "file").map(it => it.getAsFile()).filter(Boolean);
+    if (files.length) {
+      e.preventDefault();
+      handleIncomingFiles(files);
+      showToast("已从剪贴板粘贴");
+    }
+  });
+
+  // Drag & drop files onto composer
+  let dragDepth = 0;
+  elComposerBox.addEventListener("dragenter", (e) => {
+    e.preventDefault();
+    dragDepth += 1;
+    elComposerBox.classList.add("drag-over");
+  });
+  elComposerBox.addEventListener("dragover", (e) => e.preventDefault());
+  elComposerBox.addEventListener("dragleave", () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) elComposerBox.classList.remove("drag-over");
+  });
+  elComposerBox.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    elComposerBox.classList.remove("drag-over");
+    handleIncomingFiles(e.dataTransfer?.files);
+  });
+
+  // Typing triggers word count, # tag suggest, / slash menu
+  elInput.addEventListener("input", () => {
+    const txt = getEditorText();
+    const hashMatch = txt.match(/(?:^|\s)#([^\s#]*)$/);
+    const slashMatch = txt.match(/(?:^|\s)\/([^\s/]*)$/);
+
+    if (hashMatch) {
+      closeInsertPopover();
+      openTagPopover("hash", hashMatch[1]);
+    } else if (slashMatch) {
+      closeTagPopover();
+      openInsertPopover("slash", slashMatch[1]);
+    } else {
+      if (state.tagPopoverOpen && state.tagSource === "hash") closeTagPopover();
+      if (state.insertPopoverOpen && state.insertSource === "slash") closeInsertPopover();
+    }
+    renderComposerBar();
+  });
+
+  elInput.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+
+    if (state.insertPopoverOpen) {
+      const items = getFilteredInsertItems();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        state.insertActiveIdx = (state.insertActiveIdx + step + items.length) % items.length;
+        renderInsertPopover();
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        if (items[state.insertActiveIdx]) executeInsert(items[state.insertActiveIdx].id);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeInsertPopover();
+        return;
+      }
+    }
+
+    if (state.tagPopoverOpen) {
+      const q = state.tagQuery.toLowerCase();
+      const items = TAGS.filter(t => !state.chosenTags.includes(t.name) && t.name.toLowerCase().includes(q));
+      if (q && !TAGS.some(t => t.name === state.tagQuery)) items.push({ name: state.tagQuery });
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        if (items.length) {
+          const step = e.key === "ArrowDown" ? 1 : -1;
+          state.tagActiveIdx = (state.tagActiveIdx + step + items.length) % items.length;
+          renderTagPopover();
+        }
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        if (items[state.tagActiveIdx]) pickTag(items[state.tagActiveIdx].name);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeTagPopover();
+        return;
+      }
+    }
+
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submitMoment();
+    }
+  });
+
+  // Click outside closes popovers
+  document.addEventListener("mousedown", (e) => {
+    if (!elComposerBox.contains(e.target)) closeAllPopovers();
+  });
+
+  // Variant Tabs
+  document.querySelectorAll(".variant-tab").forEach(tab => {
+    tab.addEventListener("click", () => {
+      document.querySelectorAll(".variant-tab").forEach(t => {
+        t.classList.remove("active");
+        t.setAttribute("aria-selected", "false");
+      });
+      tab.classList.add("active");
+      tab.setAttribute("aria-selected", "true");
+      state.variant = tab.getAttribute("data-variant");
+      closeAllPopovers();
+      renderComposerBar();
+    });
+  });
+
+  // Demo helpers & theme toggle
+  document.getElementById("btn-demo-img").addEventListener("click", addSampleImage);
+  document.getElementById("btn-demo-file").addEventListener("click", addSampleFile);
+
+  document.getElementById("btn-theme").addEventListener("click", () => {
+    state.dark = !state.dark;
+    document.documentElement.setAttribute("data-mode", state.dark ? "dark" : "light");
+    document.getElementById("theme-label").textContent = state.dark ? "浅色" : "深色";
+  });
+
+  document.getElementById("otd-dismiss").addEventListener("click", (e) => {
+    e.stopPropagation();
+    document.getElementById("otd-tease").classList.add("hidden");
+    document.getElementById("now-col").classList.remove("with-tease");
+    showToast("今天不再提示，工具栏里还能打开");
+  });
+
+  // Live clock
+  function syncClock() {
+    const d = new Date();
+    document.getElementById("now-time").textContent =
+      `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  }
+  syncClock();
+  setInterval(syncClock, 30000);
+
+  // Initial render
+  renderFeed();
+  renderBlocks();
+  renderComposerBar();
+})();
+</script>
+</body>
+</html>

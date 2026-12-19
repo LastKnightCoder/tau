@@ -1,8 +1,9 @@
 import { Editor, Path, Transforms, type BaseRange } from "slate";
-import { setOrInsertNode } from "@tau/editor/api";
+import { captureInsertionSubmission, notifierOf, setOrInsertNode } from "@tau/editor/api";
 import { v4 as getId } from "uuid";
 import { uploadResource } from "@/hooks/useUploadResource";
-import type { ResourceService } from "@tau/shared/host-services";
+import { IResourceService, type ResourceService } from "@tau/shared/host-services";
+import { fileAttachmentTranslator } from "./i18n";
 import type { FileAttachmentElement } from "./types";
 
 export async function uploadFileAttachment(
@@ -38,4 +39,33 @@ export function insertFileAttachments(
     const path = setOrInsertNode(editor, first);
     if (path && rest.length) Transforms.insertNodes(editor, rest, { at: Path.next(path) });
   });
+}
+
+export async function uploadAndInsertFileAttachments(
+  editor: Editor,
+  files: readonly File[]
+): Promise<boolean> {
+  if (!files.length) return false;
+  const upload = editor.tryGetService(IResourceService)?.uploadAttachment;
+  const batch = captureInsertionSubmission(editor);
+  const attachments: FileAttachmentElement[] = [];
+  try {
+    for (const file of files) {
+      if (batch.check()) return false;
+      try {
+        attachments.push(await uploadFileAttachment(file, batch.signal, upload));
+      } catch {
+        if (batch.check()) return false;
+        notifierOf(editor).error(fileAttachmentTranslator.t("upload.failed", { name: file.name }));
+      }
+    }
+    if (!attachments.length) return false;
+    return (
+      batch.commit(({ range }) => {
+        insertFileAttachments(editor, range, attachments);
+      }).status === "committed"
+    );
+  } finally {
+    batch.dispose();
+  }
 }

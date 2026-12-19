@@ -10,6 +10,7 @@ interface PendingMedia {
   path: PathRef;
 }
 const createPendingStore = () => createStore<readonly PendingMedia[]>(() => []);
+const EMPTY_PENDING_STORE = createPendingStore();
 const pendingByEditor = new WeakMap<Editor, ReturnType<typeof createPendingStore>>();
 const pendingOf = (editor: Editor) => {
   let store = pendingByEditor.get(editor);
@@ -20,6 +21,9 @@ const pendingOf = (editor: Editor) => {
   return store;
 };
 
+const hasLivePending = (editor: Editor, entries: readonly PendingMedia[]) =>
+  entries.some(({ path }) => Boolean(path.current && Node.has(editor, path.current)));
+
 /** 忙态只属于当前实例，不写进持久化文档或协作数据。 */
 export function useMediaUploading(editor: Editor, element: Element): boolean {
   return useStore(pendingOf(editor), entries =>
@@ -27,6 +31,17 @@ export function useMediaUploading(editor: Editor, element: Element): boolean {
       ({ path }) =>
         path.current && Node.has(editor, path.current) && Node.get(editor, path.current) === element
     )
+  );
+}
+
+export function hasMediaUploading(editor: Editor | undefined): boolean {
+  if (!editor) return false;
+  return hasLivePending(editor, pendingOf(editor).getState());
+}
+
+export function useHasMediaUploading(editor: Editor | undefined): boolean {
+  return useStore(editor ? pendingOf(editor) : EMPTY_PENDING_STORE, entries =>
+    editor ? hasLivePending(editor, entries) : false
   );
 }
 
