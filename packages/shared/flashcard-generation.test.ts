@@ -4,7 +4,58 @@ import {
   fuseDedupScore,
   matchCandidateAgainstExisting,
   mergeFlashcardDataPreservingSrs,
+  parseFlashcardMath,
+  parseFlashcardPrompt,
 } from "./flashcard-generation";
+
+it("同一道题里的公式、填空和图片保留原来的阅读顺序和填空分组", () => {
+  const url = "tau-resource:" + "a".repeat(64);
+  const prompt = "已知 $x=2$，求 {{c2::4}}。\n![图](" + url + ")\n$$\n\\frac{x^2}{2}\n$$";
+  const nodes = parseFlashcardPrompt(prompt, text => parseFlashcardMath(text, true) ?? []);
+  expect(nodes).toMatchObject([
+    {
+      type: "paragraph",
+      children: [
+        { text: "已知 " },
+        { type: "inline-math", tex: "x=2" },
+        { text: "，求 " },
+        { type: "flashcard-blank", answer: "4", group: 2 },
+        { text: "。" },
+      ],
+    },
+    { type: "image", url },
+    { type: "block-math", tex: "\\frac{x^2}{2}" },
+  ]);
+});
+
+it("外链和库内图都使用图片节点，保留带括号的网址和图文顺序", () => {
+  const url = "https://cdn.example.org/triangle(1).png?width=640";
+  const markdown = "![图](" + url + ")";
+  const stored = parseFlashcardPrompt("已知" + markdown + "求角 A", richText);
+  expect(stored).toMatchObject([
+    ...richText("已知"),
+    { type: "image", url, alt: "图" },
+    ...richText("求角 A"),
+  ]);
+});
+
+it("临时地址、本机路径和残缺的库内引用拒绝保存", () => {
+  const parse = (source: string) => parseFlashcardPrompt("![图](" + source + ")", text => [text]);
+  for (const source of [
+    "https://cdn.example.org/a.png?signature=temp",
+    "file:///tmp/a.png",
+    "tau-resource:missing",
+  ]) {
+    expect(() => parse(source)).toThrow();
+  }
+});
+
+it("美元价格、转义符和未闭合公式不触发富文本转换", () => {
+  for (const text of ["$10 到 $20", "\\$x\\$", "$x + y", "$$x + y$"]) {
+    expect(parseFlashcardMath(text)).toBeUndefined();
+  }
+});
+
 const richText = (text: string) => [{ type: "paragraph", children: [{ type: "formatted", text }] }];
 const plainText = (nodes: ReturnType<typeof richText>) =>
   nodes.map(n => n.children.map(c => c.text).join("")).join("\n");

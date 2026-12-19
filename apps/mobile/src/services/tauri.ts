@@ -3,6 +3,7 @@ import { beginStartupUpgrade, startupUpgrade } from "./replica-upgrade-progress"
 import { mediaSourceLocation } from "@tau/collaboration/replication";
 import type { TodoReminderAnchor } from "@tau/shared/reminders";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
+import { prepareFlashcardImages } from "@tau/db-schema/flashcard-content";
 import type {
   ContentCacheReceipt,
   HistoryPreparationHead,
@@ -2921,6 +2922,7 @@ async function prepareFlashcardWrite<
 >(input: T) {
   const context = await captureContentWriteContext();
   const { getMobileFlashcardKit } = await import("./editorKit");
+  input = await prepareFlashcardImages(input);
   const prepared = { ...input };
   for (const field of ["prompt", "detail"] as const) {
     const content = input[field];

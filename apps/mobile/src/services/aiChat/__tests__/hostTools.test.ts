@@ -341,11 +341,18 @@ it("助手更新纯文本答案与解析后，显示内容不再沿用旧富文�
   const manage = FLASHCARD_TOOLS.find(tool => tool.name === "flashcard_manage");
   if (!manage) throw new Error("manage missing");
   const rich = (text: string) => [{ type: "paragraph", children: [{ type: "formatted", text }] }];
-  reads.flashcardGetCard.mockResolvedValue({
+  const existing = {
     id: 9,
     deckId: 1,
     type: "qa",
-    prompt: rich("问题"),
+    prompt: [
+      ...rich("问题"),
+      {
+        type: "image",
+        url: "https://images.example.org/triangle.png",
+        children: [{ type: "formatted", text: "" }],
+      },
+    ],
     detail: [],
     difficulty: "standard",
     tags: [],
@@ -355,8 +362,13 @@ it("助手更新纯文本答案与解析后，显示内容不再沿用旧富文�
       explanation: "旧解析",
       explanationRich: rich("旧解析"),
     },
-  });
-  reads.flashcardUpdateCard.mockImplementation(async (id, payload) => ({ id, ...payload }));
+  };
+  reads.flashcardGetCard.mockResolvedValue(existing);
+  reads.flashcardUpdateCard.mockImplementation(async (id, payload) => ({
+    ...existing,
+    id,
+    ...payload,
+  }));
   const result = await manage.execute(
     { action: "update_card", cardId: 9, cardPatch: { answer: "新答案", explanation: "新解析" } },
     context()
@@ -370,6 +382,8 @@ it("助手更新纯文本答案与解析后，显示内容不再沿用旧富文�
       .join("\n") ?? saved[key];
   expect(visibleText("answer")).toBe("新答案");
   expect(visibleText("explanation")).toBe("新解析");
+  // 仅修改答案时不要用旧的题面快照覆盖另一个端刚换过的图片。
+  expect(reads.flashcardUpdateCard.mock.calls.at(-1)?.[1]).not.toHaveProperty("prompt");
 });
 
 it("create_card 与 create_diary_moment 校验入参、解析 Markdown 并补齐缺失的日记标签配置", async () => {

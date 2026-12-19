@@ -6,6 +6,7 @@ import { flashcardTranslator, flashcardCount, useFlashcardI18n } from "./i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { extractCardSrs, cardSuspensionPatch } from "@tau/shared/flashcard-schedule";
 import { expandFlashcardDraft } from "@tau/shared/flashcard-variants";
+import { editableFlashcardContent } from "@tau/db-schema/flashcard-content";
 import { extractClozeGroupsFromNodes } from "@tau/shared/flashcard-cloze";
 import { getMobileFlashcardKit } from "../../services/editorKit";
 import { Editor, type EditorRef } from "@tau/editor";
@@ -111,13 +112,15 @@ export function CardEditPage({
   // 各自独立副本：同屏两个编辑器共享同一 EMPTY 引用会触发 slate WeakMap 映射冲突（findPath 崩溃）
   const [promptValue, setPromptValue] = useState<Descendant[]>(() =>
     initialDraft?.prompt?.length
-      ? structuredClone(initialDraft.prompt)
+      ? editableFlashcardContent(initialDraft.prompt, initialDraft.promptContracts)
       : initialPrompt?.length
         ? structuredClone(initialPrompt)
         : createEmptyEditorContent()
   );
   const [detailValue, setDetailValue] = useState<Descendant[]>(() =>
-    initialDraft?.detail?.length ? structuredClone(initialDraft.detail) : createEmptyEditorContent()
+    initialDraft?.detail?.length
+      ? editableFlashcardContent(initialDraft.detail, initialDraft.detailContracts)
+      : createEmptyEditorContent()
   );
   const [options, setOptions] = useState<FlashcardOption[]>(() =>
     initialDraft?.data.options
@@ -203,12 +206,12 @@ export function CardEditPage({
         // 若直接注入 [] 会与初始快照不等导致 dirty 误报（退出总弹确认）
         setPromptValue(
           Array.isArray(item.prompt) && item.prompt.length > 0
-            ? (item.prompt as Descendant[])
+            ? editableFlashcardContent(item.prompt as Descendant[], item.promptContracts)
             : createEmptyEditorContent()
         );
         setDetailValue(
           Array.isArray(item.detail) && item.detail.length > 0
-            ? (item.detail as Descendant[])
+            ? editableFlashcardContent(item.detail as Descendant[], item.detailContracts)
             : createEmptyEditorContent()
         );
         setOptions(structuredClone(item.data.options ?? []));
@@ -488,16 +491,20 @@ export function CardEditPage({
               await tauri.flashcardUpdateCard(opposite.id, {
                 type: "qa",
                 prompt: answerValue,
+                promptContracts: card.data.answerRichContracts,
                 detail: detailValue,
+                detailContracts,
                 difficulty,
                 tags,
                 data: {
                   ...opposite.data,
                   answer: promptPlain,
                   answerRich: promptValue,
+                  answerRichContracts: promptContracts,
                   hint: payload.data.hint,
                   explanation: payload.data.explanation,
                   explanationRich: payload.data.explanationRich,
+                  explanationRichContracts: card.data.explanationRichContracts,
                   referenceNotes: payload.data.referenceNotes,
                   siblingGroupId: card.data.siblingGroupId,
                   reversiblePair: opposite.data.reversiblePair,

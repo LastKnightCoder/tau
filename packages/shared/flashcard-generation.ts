@@ -1,4 +1,134 @@
 /** AI 制卡参数、候选去重与保留学习状态的内容合并。 */
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
+import { RESOURCE_REFERENCE_PREFIX, resourceReferenceId } from "@tau/db-schema/replication";
+import { parseClozeTextSegments, type ParsedClozeSegment } from "./flashcard-cloze";
+
+export const flashcardMathHelp =
+  "题干、补充说明、问答题参考答案和解析可用 TeX。行内公式用 $...$，独立成行的公式用 $$...$$。填空标记写在公式外。";
+
+const formatted = (text: string) => ({ type: "formatted" as const, text });
+const inlineMath = (tex: string) => ({
+  type: "inline-math" as const,
+  tex,
+  children: [formatted("")],
+});
+const blockMath = (tex: string) => ({
+  type: "block-math" as const,
+  tex,
+  children: [formatted("")],
+});
+
+function inlineContent(text: string) {
+  const parts: Array<ReturnType<typeof formatted | typeof inlineMath>> = [];
+  let start = 0;
+  // 金额之间的空格、转义的美元符和未闭合的定界符都按普通文本保留。
+  for (const match of text.matchAll(
+    /(?<![\\$])\$(?![\s$])((?:\\.|[^$\\\n])+?)(?<!\s)\$(?![\d$])|\\\((.+?)\\\)/g
+  )) {
+    const tex = (match[1] ?? match[2]).trim();
+    if (!tex) continue;
+    parts.push(formatted(text.slice(start, match.index)), inlineMath(tex));
+    start = match.index + match[0].length;
+  }
+  parts.push(formatted(text.slice(start)));
+  return parts;
+}
+
+function blank(segment: ParsedClozeSegment) {
+  const answer = segment.answer ?? segment.text;
+  return {
+    type: "flashcard-blank" as const,
+    blankId: crypto.randomUUID(),
+    answer,
+    placeholder: segment.placeholder ?? "",
+    alternativeAnswers: [],
+    group: segment.group ?? 1,
+    children: [formatted(answer)],
+  };
+}
+
+function flashcardParagraph(line: string, cloze: boolean, math: boolean) {
+  const segments: ParsedClozeSegment[] = cloze
+    ? parseClozeTextSegments(line)
+    : [{ kind: "text", text: line }];
+  const children = segments.flatMap<
+    ReturnType<typeof blank | typeof inlineMath | typeof formatted>
+  >(segment => {
+    if (segment.kind === "blank") return [blank(segment)];
+    return math ? inlineContent(segment.text) : [formatted(segment.text)];
+  });
+  if (children[0]?.type !== "formatted") children.unshift(formatted(""));
+  if (children.at(-1)?.type !== "formatted") children.push(formatted(""));
+  return { type: "paragraph" as const, children };
+}
+
+export function textToPromptNodes(raw: string, cloze = false) {
+  return raw.split("\n").map(line => flashcardParagraph(line, cloze, false));
+}
+
+/** 只在识别到公式时生成富文本，普通题干和答案保持原有存储。 */
+export function parseFlashcardMath(raw?: string, cloze = false) {
+  if (!raw || (!raw.includes("$") && !raw.includes("\\(") && !raw.includes("\\["))) return;
+  const nodes: Array<ReturnType<typeof flashcardParagraph | typeof blockMath>> = [];
+  const append = (text: string) => {
+    if (!text) return;
+    for (const line of text.split(/\r?\n/)) nodes.push(flashcardParagraph(line, cloze, true));
+  };
+  let start = 0;
+  for (const match of raw.matchAll(/(?<!\\)\$\$([\s\S]+?)(?<!\\)\$\$|\\\[([\s\S]+?)\\\]/g)) {
+    const tex = (match[1] ?? match[2]).trim();
+    if (!tex) continue;
+    append(raw.slice(start, match.index).trim());
+    nodes.push(blockMath(tex));
+    start = match.index + match[0].length;
+  }
+  append(start ? raw.slice(start).trim() : raw);
+  if (
+    start ||
+    nodes.some(
+      node => node.type === "paragraph" && node.children.some(child => child.type === "inline-math")
+    )
+  )
+    return nodes;
+}
+
+export function flashcardMathAnswers(
+  data: { answer?: string; explanation?: string },
+  plainText: (nodes: NonNullable<ReturnType<typeof parseFlashcardMath>>) => string
+) {
+  const answerRich = parseFlashcardMath(data.answer);
+  const explanationRich = parseFlashcardMath(data.explanation);
+  return {
+    ...(answerRich ? { answerRich, answer: plainText(answerRich).trim() } : {}),
+    ...(explanationRich ? { explanationRich, explanation: plainText(explanationRich).trim() } : {}),
+  };
+}
+
+export const flashcardPromptImageHelp =
+  "题干可用 ![说明](图片地址) 插图。原样复制 get_content_markdown 返回的 image 或 inline-image 节点的 previewUrl 或 url。可以直接复用库内 tau-resource: 地址或长期有效的 HTTP(S) 外链。";
+
+function promptImage(url: string, alt: string) {
+  return { type: "image" as const, url, alt, children: [formatted("")] };
+}
+
+/** 按原位置插入图片，避免把图片地址中的符号当作公式或填空。 */
+export function parseFlashcardPrompt<T>(prompt: string, parseText: (text: string) => T[]) {
+  const images = prompt.matchAll(/(?<!\\)!\[([^\]\n]*)\]\(((?:[^()\n]|\([^()\n]*\))*)\)/g);
+  const nodes: Array<T | ReturnType<typeof promptImage>> = [];
+  let start = 0;
+  for (const match of images) {
+    const before = prompt.slice(start, match.index).trim();
+    if (before) nodes.push(...parseText(before));
+    const url = match[2].trim();
+    if (url.startsWith(RESOURCE_REFERENCE_PREFIX)) resourceReferenceId(url);
+    else if (!isPersistentResourceUrl(url)) throw new Error("题干图片需要有效的库内资源或持久外链");
+    nodes.push(promptImage(url, match[1]));
+    start = match.index + match[0].length;
+  }
+  const after = start ? prompt.slice(start).trim() : prompt;
+  if (after) nodes.push(...parseText(after));
+  return nodes;
+}
 
 export type AiFlashcardGranularity = "concise" | "standard" | "deep";
 export type AiFlashcardStyle = "contrast" | "reasoning" | "exam" | "formula";

@@ -1,4 +1,5 @@
 import { expect, it } from "vitest";
+import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { expandFlashcardDraft } from "./flashcard-variants";
 const richText = (text: string) => [{ type: "paragraph", children: [{ type: "formatted", text }] }];
 const plainText = (nodes: ReturnType<typeof richText>) =>
@@ -16,6 +17,33 @@ it("双向候选的题干与富文本答案同时对调", () => {
     ["术语", "定义", "定义"],
     ["定义", "术语", "术语"],
   ]);
+});
+
+it("反向卡的图片随题干移到答案时仍能查到自己的契约", async () => {
+  const image = await prepareContentContract("tau.image", {
+    type: "image",
+    kind: "block",
+    isVoid: true,
+    dataVersion: 2,
+  });
+  const figure = {
+    type: "image",
+    tauContract: image.id,
+    url: "https://images.example.org/a.png",
+    children: [{ type: "formatted", text: "" }],
+  };
+  const [, reversed] = expandFlashcardDraft(
+    {
+      type: "qa",
+      prompt: [...richText("如图"), figure],
+      promptContracts: { [image.id]: image.contract },
+      data: { answer: "定义", answerRich: richText("定义"), answerRichContracts: {} },
+    },
+    { reversible: true, textToNodes: richText, plainText }
+  );
+  expect(reversed.data.answerRich).toContainEqual(figure);
+  expect(reversed.data.answerRichContracts).toHaveProperty(image.id, image.contract);
+  expect(reversed.promptContracts).not.toHaveProperty(image.id);
 });
 
 it("分组子卡共享来源和题面，只有考察组不同", () => {

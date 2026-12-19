@@ -4,10 +4,17 @@
 // 3) flashcard_manage（写操作，经统一审批流）：创建/修改/暂停/恢复/删除卡片与卡组
 
 import { cardSuspensionPatch } from "@tau/shared/flashcard-schedule";
+import {
+  flashcardPromptImageHelp,
+  parseFlashcardPrompt,
+  flashcardMathHelp,
+  parseFlashcardMath,
+  flashcardMathAnswers,
+  textToPromptNodes,
+} from "@tau/shared/flashcard-generation";
 import { validateMobileFlashcard } from "../../features/flashcard/validateDraft";
 import { expandFlashcardDraft } from "@tau/shared/flashcard-variants";
-import { parseClozeTextSegments } from "@tau/shared/flashcard-cloze";
-import type { Descendant } from "slate";
+import { mobileContentMetrics } from "../../app/plugins/content";
 import * as tauri from "../tauri";
 import type { AiToolExecutionContext } from "@tau/ai/contracts";
 import {
@@ -17,7 +24,6 @@ import {
 } from "../content-write-context";
 import { getQueryClient } from "../../router/query/PageQueryProvider";
 import { toast } from "../../components/toast";
-import { richTextPlainText } from "../../utils/richTextText";
 import { flashcardTranslator } from "../../features/flashcard/i18n";
 import type {
   Flashcard,
@@ -87,44 +93,6 @@ function notifyToast(message: string) {
   }
 }
 
-function textToPromptNodes(raw: string, cloze = false): Descendant[] {
-  return raw.split("\n").map(line => {
-    const children: Array<Record<string, unknown>> = [];
-    if (cloze) {
-      const segments = parseClozeTextSegments(line);
-      if (segments.length === 0) {
-        children.push({ type: "formatted", text: "" });
-      } else {
-        for (const seg of segments) {
-          if (seg.kind === "text") {
-            children.push({ type: "formatted", text: seg.text });
-          } else {
-            const answer = (seg.answer ?? seg.text).trim();
-            children.push({
-              type: "flashcard-blank",
-              blankId: crypto.randomUUID(),
-              answer,
-              placeholder: seg.placeholder ?? "",
-              alternativeAnswers: [],
-              group: seg.group ?? 1,
-              children: [{ type: "formatted", text: answer }],
-            });
-          }
-        }
-      }
-      if (children.length === 0 || children[0].type !== "formatted") {
-        children.unshift({ type: "formatted", text: "" });
-      }
-      if (children[children.length - 1].type !== "formatted") {
-        children.push({ type: "formatted", text: "" });
-      }
-    } else {
-      children.push({ type: "formatted", text: line });
-    }
-    return { type: "paragraph", children } as unknown as Descendant;
-  });
-}
-
 function parseTags(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   return [
@@ -161,8 +129,8 @@ function formatCardSummary(card: Flashcard) {
     id: card.id,
     deckId: card.deckId,
     type: card.type,
-    promptText: richTextPlainText(card.prompt),
-    detailText: richTextPlainText(card.detail),
+    promptText: mobileContentMetrics.extractText(card.prompt).trim(),
+    detailText: mobileContentMetrics.extractText(card.detail ?? []).trim(),
     data: card.data,
     tags: card.tags,
     difficulty: card.difficulty,
@@ -248,7 +216,7 @@ const flashcardQueryTool: HostTool = {
             if (tag && !card.tags.includes(tag)) return false;
             if (search) {
               const hay =
-                `${richTextPlainText(card.prompt)} ${card.data.answer ?? ""} ${card.tags.join(" ")}`.toLowerCase();
+                `${mobileContentMetrics.extractText(card.prompt)} ${card.data.answer ?? ""} ${card.tags.join(" ")}`.toLowerCase();
               if (!hay.includes(search)) return false;
             }
             return true;
@@ -364,7 +332,11 @@ const cardDraftSchema = {
       description:
         "题型：qa、cloze（支持 {{c1::答案}} 分组）、single-choice、multiple-choice、boolean。",
     },
-    prompt: { type: "string", minLength: 1, description: "题干文本。" },
+    prompt: {
+      type: "string",
+      minLength: 1,
+      description: "题干文本。" + flashcardPromptImageHelp + flashcardMathHelp,
+    },
     detail: { type: "string", description: "可选补充说明。" },
     answer: { type: "string", description: "qa 问答题参考答案。" },
     reversible: { type: "boolean", description: "qa 设为 true 时自动生成正反两张双向联卡。" },
@@ -502,10 +474,9 @@ const flashcardManageTool: HostTool = {
           const difficulty = FLASHCARD_DIFFICULTIES.includes(obj.difficulty as FlashcardDifficulty)
             ? (obj.difficulty as FlashcardDifficulty)
             : "standard";
-          const prompt = textToPromptNodes(promptStr, type === "cloze");
           const detail =
             typeof obj.detail === "string" && obj.detail.trim()
-              ? textToPromptNodes(obj.detail.trim())
+              ? (parseFlashcardMath(obj.detail.trim()) ?? textToPromptNodes(obj.detail.trim()))
               : undefined;
           const baseData: FlashcardData = {};
           if (typeof obj.answer === "string") baseData.answer = obj.answer.trim();
@@ -517,13 +488,23 @@ const flashcardManageTool: HostTool = {
           const tags = parseTags(obj.tags);
 
           try {
+            const prompt = parseFlashcardPrompt(
+              promptStr,
+              text =>
+                parseFlashcardMath(text, type === "cloze") ??
+                textToPromptNodes(text, type === "cloze")
+            );
+            Object.assign(
+              baseData,
+              flashcardMathAnswers(baseData, mobileContentMetrics.extractText)
+            );
             const draft = { deckId, type, prompt, detail, data: { ...baseData }, difficulty, tags };
             validateMobileFlashcard(draft);
             const cards = await commands.flashcardCreateCards(
               expandFlashcardDraft<unknown, typeof draft>(draft, {
                 reversible: obj.reversible === true,
                 textToNodes: textToPromptNodes,
-                plainText: richTextPlainText,
+                plainText: mobileContentMetrics.extractText,
               })
             );
             created.push(...cards.map(formatCardSummary));
@@ -595,28 +576,32 @@ const flashcardManageTool: HostTool = {
         if (typeof raw.answer === "string") {
           nextData.answer = raw.answer.trim();
           delete nextData.answerRich;
+          delete nextData.answerRichContracts;
         }
         if (typeof raw.booleanAnswer === "boolean") nextData.booleanAnswer = raw.booleanAnswer;
         if (typeof raw.hint === "string") nextData.hint = raw.hint.trim();
         if (typeof raw.explanation === "string") {
           nextData.explanation = raw.explanation.trim();
           delete nextData.explanationRich;
+          delete nextData.explanationRichContracts;
         }
         const opts = parseOptions(raw.options);
         if (opts) nextData.options = opts;
-        const draft = {
+        const patchFields = {
           deckId: parsePositiveInt(raw.deckId) ?? existing.deckId,
           type: nextType,
-          prompt: nextPrompt,
-          detail: nextDetail,
           data: nextData as Record<string, unknown>,
           difficulty: FLASHCARD_DIFFICULTIES.includes(raw.difficulty as FlashcardDifficulty)
             ? (raw.difficulty as FlashcardDifficulty)
             : existing.difficulty,
           tags: raw.tags !== undefined ? parseTags(raw.tags) : existing.tags,
         };
-        validateMobileFlashcard(draft);
-        const updated = await commands.flashcardUpdateCard(cardId, draft);
+        validateMobileFlashcard({ ...patchFields, prompt: nextPrompt, detail: nextDetail });
+        const updated = await commands.flashcardUpdateCard(cardId, {
+          ...patchFields,
+          ...(typeof raw.prompt === "string" ? { prompt: nextPrompt } : {}),
+          ...(typeof raw.detail === "string" ? { detail: nextDetail } : {}),
+        });
         invalidateFlashcards();
         notifyToast(flashcardTranslator.t("tools.opUpdateCard"));
         const summary = formatCardSummary(updated);

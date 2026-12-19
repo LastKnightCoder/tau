@@ -18,6 +18,7 @@ import { default as link } from "@tau/editor/extensions/link";
 import { standardExtensions } from "@tau/editor/presets/standard";
 import { inlineMathExtension as inlineMath } from "@tau/editor/extensions/math";
 import { diagramExtensions } from "@tau/editor/extensions/diagram";
+import { imageUrlMenuExtension } from "@tau/editor/extensions/media";
 import { previewMenuExtension } from "@tau/editor-source-view/menu";
 import codeBlockExtension from "@tau/editor/extensions/code-block";
 import { mathExtensions } from "@tau/editor/extensions/math";
@@ -124,16 +125,11 @@ export function getPluginDocumentKit(): EditorKit {
   return createDesktopKit([pluginDocumentNoticeExtension]);
 }
 
-let flashcardBlank: EditorExtension | null = null;
-
-/**
- * 闪卡正文与背面：只多一个填空元素。
- * `blanks: false` 给不允许挖空的字段（原先靠传空扩展数组表达）。
- */
+/** 题干与背面均可替换为网络图片，只有填空题题干启用挖空。 */
 export function getFlashcardKit({ blanks = true }: { blanks?: boolean } = {}): EditorKit {
-  if (!blanks) return createDesktopKit();
-  flashcardBlank ??= flashcardBlankExtension;
-  return createDesktopKit([flashcardBlank]);
+  return createDesktopKit(
+    blanks ? [imageUrlMenuExtension, flashcardBlankExtension] : [imageUrlMenuExtension]
+  );
 }
 
 let arrowLabelKit: EditorKit | null = null;

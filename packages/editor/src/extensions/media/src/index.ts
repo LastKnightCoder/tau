@@ -9,6 +9,7 @@ export { image, inlineImage, audio, video, mediaUiExtension };
 export const mediaExtensions = [image, inlineImage, audio, video, mediaUiExtension] as const;
 export { createImageExtensions } from "./extensions/image/createImageExtensions";
 export { createImageExtension } from "./extensions/image";
+export { imageUrlMenuExtension } from "./extensions/image/utils/menu";
 export type {
   ImageExtensionOptions,
   ImageAppearanceOption,

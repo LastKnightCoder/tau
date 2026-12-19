@@ -4,6 +4,9 @@ vi.mock("electron");
 vi.mock("../../main/modules/video-note-index-queue");
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import { mainReplicaBootstrapPreparation } from "@tau/database-replication/main/preparation";
+import { prepareReplicaQuestionInput } from "../../main/modules/content-runtime/question-input";
+import { inlineDocumentReferences } from "@tau/collaboration/replication";
+import { prepareFlashcardImages } from "@tau/db-schema/flashcard-content";
 import { prepareLegacyFlashcardSchedules } from "@tau/database-replication/main/flashcard-projection";
 import { flashcardReplicaProjection } from "@tau/database-replication/main/flashcard-projection";
 import { ReplicaStore } from "@tau/database-replication/store";
@@ -17,7 +20,7 @@ import {
   prepareFlashcardQuestion as question,
 } from "./flashcard-fixture";
 import type { ReplicaCheckpoint } from "@tau/db-schema/replication";
-import { canonicalJson, valueReferences } from "@tau/db-schema/replication";
+import { canonicalJson, resourceValueReference, valueReferences } from "@tau/db-schema/replication";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { ReplicaRows } from "@tau/database-replication/rows";
 import { rootPayload, STORAGE_PROTOCOL } from "@tau/db-schema/sync-protocol";
@@ -1023,6 +1026,55 @@ it("学习步跨端重放，重置与改期使用新起点且保留历史", asyn
   await exchange(left, right);
   expect(read()).toMatchObject({ status: "review", memoryStability: 10 });
   expect(read()?.dueTime).toBe(FlashcardTable.getFlashcard(db, created.id)?.dueTime);
+});
+
+it("同一张图替换来源后只同步当前的库内文件，外链裁剪结果仍须同步", async () => {
+  const url = "https://images.example.org/triangle.png";
+  const local = "tau-resource:" + "a".repeat(64);
+  const original = await prepareFlashcardImages({
+    prompt: [{ type: "image", url, children: [{ type: "formatted", text: "" }] }],
+    promptContracts: {},
+  });
+  const resources = (card: typeof original) =>
+    new Set(
+      inlineDocumentReferences({ content: card.prompt, contracts: card.promptContracts }).map(ref =>
+        canonicalJson(ref)
+      )
+    );
+  const required = new Set([canonicalJson(resourceValueReference(local))]);
+  expect(resources(original)).toEqual(new Set());
+  // 换图时编辑器会沿用旧节点的契约，不能靠创建新节点来通过测试。
+  const replace = (card: typeof original, source: string, previewUrl = source) =>
+    prepareFlashcardImages({
+      ...card,
+      prompt: [{ ...card.prompt[0], url: source, previewUrl }],
+    });
+  const uploaded = await replace(original, local);
+  expect(resources(uploaded)).toEqual(required);
+  const linked = await replace(uploaded, url);
+  expect(resources(linked)).toEqual(new Set());
+  expect(linked.prompt[0]).toMatchObject({ type: "image", url, previewUrl: url });
+  const cropped = await replace(linked, url, local);
+  expect(resources(cropped)).toEqual(required);
+});
+
+it("未启用同步的库也拒绝缺失清单的闪卡图片", async () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(schema);
+    const prompt = [
+      {
+        type: "image" as const,
+        url: "tau-resource:" + "0".repeat(64),
+        children: [{ type: "formatted" as const, text: "" }],
+      },
+    ];
+    await expect(prepareReplicaQuestionInput(db, "flashcards", { prompt })).rejects.toThrow(
+      "清单缺失"
+    );
+  } finally {
+    db.close();
+  }
 });
 
 it("富文本答案保留图片依赖，出处与牌组父级按远端编号重映射，坏契约写入回滚", async () => {

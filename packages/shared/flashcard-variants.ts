@@ -1,4 +1,5 @@
 /** 分组填空与双向卡的内容派生，不包含持久化或调度操作。 */
+import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import { extractClozeGroupsFromNodes } from "./flashcard-cloze";
 
 export interface FlashcardReversibleMeta {
@@ -41,7 +42,12 @@ export function expandFlashcardDraft<
   TDraft extends {
     type: string;
     prompt: TNode[];
-    data: { answer?: string; answerRich?: TNode[] };
+    promptContracts?: ContentContractDictionary;
+    data: {
+      answer?: string;
+      answerRich?: TNode[];
+      answerRichContracts?: ContentContractDictionary;
+    };
   },
 >(
   draft: TDraft,
@@ -84,10 +90,12 @@ export function expandFlashcardDraft<
       {
         ...draft,
         prompt: reverse.prompt,
+        promptContracts: draft.data.answerRichContracts,
         data: {
           ...draft.data,
           answer: reverse.answer,
           answerRich: reverse.answerRich,
+          answerRichContracts: draft.promptContracts,
           siblingGroupId,
           reversiblePair: { direction: "reverse", syncOnEdit: true },
         },

@@ -18,7 +18,12 @@ import { Editor, Element, Transforms } from "slate";
 
 import { type EditorCommand } from "@tau/editor/api";
 import { type EditorMenuEntry, type EditorMenuContext } from "@tau/editor/api";
-import { notifierOf, getCommandElementPath, captureElementSubmission } from "@tau/editor/api";
+import {
+  defineExtension,
+  notifierOf,
+  getCommandElementPath,
+  captureElementSubmission,
+} from "@tau/editor/api";
 import { IMediaActions } from "../../../services/tokens";
 import {
   type ImageBorderRadiusPreset,
@@ -310,6 +315,20 @@ const ALIGNMENTS = [
   { align: "center", label: "居中" },
   { align: "right", label: "右对齐" },
 ] as const;
+
+export const imageUrlMenuExtension = defineExtension({
+  id: "tau.image-url-menu",
+  menuFor: {
+    image: [
+      {
+        id: "tau.image.replace-url",
+        title: menuText("image.replaceUrl"),
+        icon: <Link2 size={16} />,
+        command: "tau.image.replace-url",
+      },
+    ],
+  },
+});
 
 /** 菜单工厂：appearance 提供圆角/阴影的全局默认值（disabled 判断需要） */
 export const buildImageMenuItems = (appearance?: ImageAppearanceConfig): EditorMenuEntry[] => [

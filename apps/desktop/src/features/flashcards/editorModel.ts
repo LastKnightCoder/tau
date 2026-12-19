@@ -1,4 +1,5 @@
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
+import { editableFlashcardContent } from "@tau/db-schema/flashcard-content";
 import { FlashcardsError } from "./errors";
 import type {
   Flashcard,
@@ -56,10 +57,12 @@ export function formFromCard(card: Flashcard): FormState {
   return {
     deckId: card.deckId,
     type: card.type,
-    prompt: card.prompt,
+    prompt: editableFlashcardContent(card.prompt, card.promptContracts),
     promptContracts: card.promptContracts,
     detailContracts: card.detailContracts,
-    detail: card.detail?.length ? card.detail : textToDescendants(""),
+    detail: card.detail?.length
+      ? editableFlashcardContent(card.detail, card.detailContracts)
+      : textToDescendants(""),
     data: card.data ?? createEmptyFlashcardData(card.type),
     difficulty: card.difficulty,
     tags: card.tags ?? [],

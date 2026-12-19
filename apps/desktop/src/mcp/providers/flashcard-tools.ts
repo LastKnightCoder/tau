@@ -1,5 +1,13 @@
 import { cardSuspensionPatch } from "@tau/shared/flashcard-schedule";
 import {
+  flashcardPromptImageHelp,
+  parseFlashcardPrompt,
+  flashcardMathHelp,
+  parseFlashcardMath,
+  flashcardMathAnswers,
+} from "@tau/shared/flashcard-generation";
+import { prepareQuestionText } from "@/services/question-input";
+import {
   createFlashcards,
   createFlashcardDeck,
   deleteFlashcard,
@@ -175,10 +183,16 @@ const buildCreateCardInputs = (
         : (() => {
             throw new Error(`无效的难度：${String(raw.difficulty)}`);
           })();
-  const prompt = buildPromptDescendants(type, raw.prompt);
+  const prompt = parseFlashcardPrompt(
+    raw.prompt,
+    text => parseFlashcardMath(text, type === "cloze") ?? buildPromptDescendants(type, text)
+  );
   const detail =
-    typeof raw.detail === "string" && raw.detail.trim() ? textToDescendants(raw.detail) : undefined;
+    typeof raw.detail === "string" && raw.detail.trim()
+      ? (parseFlashcardMath(raw.detail) ?? textToDescendants(raw.detail))
+      : undefined;
   const data = buildCardData(raw);
+  Object.assign(data, flashcardMathAnswers(data, extractPlainText));
   const tags = parseTags(raw.tags);
   const references = raw.references !== undefined ? parseReferences(raw.references) : undefined;
 
@@ -203,6 +217,21 @@ const buildCreateCardInputs = (
     }
   );
 };
+
+async function prepareGeneratedCard(input: CreateFlashcardInput) {
+  const prepared = await prepareQuestionText({ ...input, detail: input.detail ?? [] });
+  const data = { ...input.data };
+  for (const field of ["answerRich", "explanationRich"] as const) {
+    const content = data[field];
+    if (!content) continue;
+    const { prepareNewContent } = await import("@/services/editorKit");
+    const document = await prepareNewContent(content);
+    data[field] = document.content;
+    data[field === "answerRich" ? "answerRichContracts" : "explanationRichContracts"] =
+      document.contracts;
+  }
+  return { ...prepared, data };
+}
 
 const formatCardSummary = (card: Flashcard) => ({
   id: card.id,
@@ -254,7 +283,9 @@ const cardDraftItemSchema: ToolParameterSchema = {
       type: "string",
       minLength: 1,
       description:
-        "题干文本；cloze 填空题用 {{c1::答案}} / {{c2::答案}}（多组自动拆分独立子卡）或 {{blank:答案}} 标空。",
+        "题干文本；cloze 填空题用 {{c1::答案}} / {{c2::答案}}（多组自动拆分独立子卡）或 {{blank:答案}} 标空。" +
+        flashcardPromptImageHelp +
+        flashcardMathHelp,
     },
     detail: { type: "string", description: "可选补充说明。" },
     answer: { type: "string", description: "qa 问答题的参考答案。" },
@@ -779,7 +810,22 @@ const createTools = (): ToolDefinition[] => [
               for (const item of prepared) {
                 context?.signal?.throwIfAborted();
                 try {
-                  const cards = await commands.createFlashcards(item.inputs);
+                  const first = item.inputs[0];
+                  const rich =
+                    first.data?.answerRich ||
+                    first.data?.explanationRich ||
+                    [...first.prompt, ...(first.detail ?? [])].some(
+                      node =>
+                        node.type === "image" ||
+                        node.type === "block-math" ||
+                        (node.type === "paragraph" &&
+                          node.children.some(child => child.type === "inline-math"))
+                    );
+                  const inputs = rich
+                    ? await Promise.all(item.inputs.map(prepareGeneratedCard))
+                    : item.inputs;
+                  context?.signal?.throwIfAborted();
+                  const cards = await commands.createFlashcards(inputs);
                   created.push(...cards.map(formatCardSummary));
                 } catch (error) {
                   failed.push({
@@ -864,8 +910,14 @@ const createTools = (): ToolDefinition[] => [
             const nextDetail =
               typeof raw.detail === "string" ? textToDescendants(raw.detail) : existing.detail;
             const mergedData: FlashcardData = { ...existing.data, ...buildCardData(raw) };
-            if (typeof raw.answer === "string") delete mergedData.answerRich;
-            if (typeof raw.explanation === "string") delete mergedData.explanationRich;
+            if (typeof raw.answer === "string") {
+              delete mergedData.answerRich;
+              delete mergedData.answerRichContracts;
+            }
+            if (typeof raw.explanation === "string") {
+              delete mergedData.explanationRich;
+              delete mergedData.explanationRichContracts;
+            }
             const nextTags = raw.tags !== undefined ? parseTags(raw.tags) : existing.tags;
             const nextDifficulty =
               raw.difficulty !== undefined
@@ -889,8 +941,8 @@ const createTools = (): ToolDefinition[] => [
               id: cardId,
               deckId: nextDeckId,
               type: nextType,
-              prompt: nextPrompt,
-              detail: nextDetail,
+              ...(typeof raw.prompt === "string" ? { prompt: nextPrompt } : {}),
+              ...(typeof raw.detail === "string" ? { detail: nextDetail } : {}),
               data: mergedData,
               tags: nextTags,
               difficulty: nextDifficulty,
