@@ -1,9 +1,10 @@
 // @vitest-environment node
 import {
   projectSessionLog,
+  prepareSessionRecords,
   isToolImageProjection,
 } from "@tau/database-replication/main/session-log";
-import { readSessionLog } from "@tau/collaboration/replication";
+import { readSessionLog, sessionLogRecord } from "@tau/collaboration/replication";
 import { captureMediaSessionLogs } from "../../main/modules/database-replication/prepare-pdf-sources";
 import { SessionReceipts } from "../../main/modules/database-replication/session-receipts";
 import { createPatternCard } from "../../main/modules/pattern-card";
@@ -500,6 +501,121 @@ it.runIf(process.env.TAU_CHAT_SESSION_PRESSURE === "1")(
     expect(log()).toEqual(prior);
   }
 );
+
+it("新旧端独立归档同一长期外链只展示一条父链，已安装前缀与不同原件保留", async () => {
+  const timestamp = "2026-01-01T12:00:00Z";
+  const url = "https://example.org/a.mp3";
+  const raw = Buffer.from(
+    [
+      { type: "session", version: 3, id: "mixed", timestamp, cwd: "" },
+      {
+        type: "custom",
+        customType: "desktop-display",
+        id: "parent",
+        parentId: null,
+        timestamp,
+        data: { content: [{ type: "file", file: url }] },
+      },
+      {
+        type: "custom",
+        customType: "note",
+        id: "child",
+        parentId: "parent",
+        timestamp,
+        data: { text: "tail" },
+      },
+    ]
+      .map(row => JSON.stringify(row))
+      .join("\n") + "\n"
+  );
+  const access = {
+    check: () => undefined,
+    async read() {
+      throw new Error("unexpected read");
+    },
+    async resource() {
+      throw new Error("unexpected download");
+    },
+    async bytes() {
+      throw new Error("unexpected overflow");
+    },
+  };
+  const modern = await prepareSessionRecords("mixed", raw, {}, access);
+  const [header, parent, child] = Object.values(modern);
+  const path = "data.content.0.file";
+  const legacy = (resource: string) => {
+    const old = sessionLogRecord({
+      ...parent,
+      assets: { [path]: resource },
+      unverifiedAssets: [path],
+    });
+    return {
+      ...sessionLogRecord(header),
+      ...old,
+      ...sessionLogRecord({ ...child, parent: Object.keys(old)[0] }),
+    };
+  };
+  const old = legacy("tau-resource:" + "a".repeat(64));
+  const combined = { ...old, ...modern };
+  const project = async (log: typeof modern, current?: Uint8Array) => {
+    let branches = 0;
+    const bytes = await projectSessionLog("mixed", log, current, "", {
+      ...access,
+      onBranches: value => {
+        branches = value;
+      },
+    });
+    if (!bytes) throw new Error("missing session");
+    return { bytes, branches };
+  };
+  for (const log of [combined, { ...modern, ...old }]) {
+    const { bytes, branches } = await project(log);
+    expect(branches).toBe(0);
+    expect(Buffer.from(bytes).toString()).toContain(url);
+    expect(await prepareSessionRecords("mixed", bytes, combined, access)).toEqual(combined);
+  }
+  for (const log of [old, modern]) {
+    const { bytes } = await project(log);
+    expect((await project(combined, bytes)).bytes).toEqual(bytes);
+  }
+  const prefix = Buffer.from(raw.toString().trim().split("\n").slice(0, 2).join("\n") + "\n");
+  const thin = await prepareSessionRecords("mixed", prefix, {}, access);
+  const fromNative = await project(old, prefix);
+  const partial = { ...thin, ...old };
+  expect((await project(partial, fromNative.bytes)).bytes).toEqual(fromNative.bytes);
+  expect(await prepareSessionRecords("mixed", raw, partial, access)).toEqual(partial);
+  const tail = {
+    type: "custom",
+    customType: "note",
+    id: "tail",
+    parentId: "child",
+    timestamp,
+    data: { text: "next" },
+  };
+  const longer = Buffer.concat([raw, Buffer.from(JSON.stringify(tail) + "\n")]);
+  for (const side of [old, modern]) {
+    const merged = { ...combined, ...(await prepareSessionRecords("mixed", longer, side, access)) };
+    const prior = await project(side === old ? modern : old);
+    const projected = await project(merged, prior.bytes);
+    expect(projected.branches).toBe(0);
+    const lines = Buffer.from(projected.bytes)
+      .toString()
+      .trim()
+      .split("\n")
+      .map(line => JSON.parse(line));
+    expect(lines.at(-2).data.text).toBe("next");
+    expect(lines.at(-1).parentId).toBe(lines.at(-2).id);
+    expect(await prepareSessionRecords("mixed", projected.bytes, merged, access)).toEqual(merged);
+    expect((await project(merged, projected.bytes)).bytes).toEqual(projected.bytes);
+    const late = { ...merged, ...legacy("tau-resource:" + "b".repeat(64)) };
+    const conflict = await project(late, projected.bytes);
+    expect(conflict.branches).toBeGreaterThan(0);
+    expect(await prepareSessionRecords("mixed", conflict.bytes, late, access)).toEqual(late);
+    expect((await project(late, conflict.bytes)).bytes).toEqual(conflict.bytes);
+  }
+  const other = legacy("tau-resource:" + "b".repeat(64));
+  expect((await project({ ...combined, ...other })).branches).toBeGreaterThan(0);
+});
 
 it("工具图片在原设备补回后跨端恢复，旧消息和后续分支保持原身份", async () => {
   const path = pathFor("tool-images");

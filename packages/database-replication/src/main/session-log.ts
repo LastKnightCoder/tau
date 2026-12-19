@@ -128,13 +128,16 @@ export async function prepareSessionRecords(
   if (Object.values(before).some(record => record.session !== session))
     throw new Error("会话材料拥有者不一致，原资料保留");
   const images = new SessionToolImages(before);
-  const entriesByNative = new Map<string, [string, SessionLogRecord][]>();
+  const entriesByNative = new Map<string, string[]>();
   for (const [id, record] of Object.entries(before)) {
     if (record.kind !== "entry") continue;
     const entries = entriesByNative.get(record.nativeId) ?? [];
-    entries.push([id, record]);
+    entries.push(id);
     entriesByNative.set(record.nativeId, entries);
   }
+  const aliases = await displayAliases(before, entriesByNative, id =>
+    originalLine(before[id], access)
+  );
   const log: Record<string, SessionLogRecord> = Object.assign(Object.create(null), before);
   const append = (record: SessionLogRecord) => {
     const item = sessionLogRecord(record);
@@ -178,7 +181,7 @@ export async function prepareSessionRecords(
     )
       toolResults.push(entry);
     access.check();
-    const cursor = sessionLogCursor(entry, keys, before);
+    const cursor = sessionLogCursor(entry, keys, before, aliases);
     if (cursor !== undefined) {
       keys.set(entry.id, cursor);
       continue;
@@ -189,17 +192,19 @@ export async function prepareSessionRecords(
     const projected = before[entry.id];
     if (projected?.kind === "entry") {
       const raw = JSON.parse(await originalLine(projected, access));
-      if (!matchesSessionProjection(entry, projected, parent, links, raw, images, entry.id))
+      if (
+        !matchesSessionProjection(entry, projected, parent, links, raw, images, entry.id, aliases)
+      )
         throw new Error("会话接收投影与原件矛盾，原文件保留");
       keys.set(entry.id, entry.id);
       continue;
     }
-    const candidates = (entriesByNative.get(entry.id) ?? []).filter(
-      ([, record]) =>
-        record.parent === parent && canonicalJson(record.links) === canonicalJson(links)
+    const candidates = (entriesByNative.get(entry.id) ?? []).filter(id =>
+      matchesEdges(before[id], parent, links, aliases)
     );
     let known: string | undefined;
-    for (const [id, record] of candidates) {
+    for (const id of candidates) {
+      const record = before[id];
       const original =
         typeof record.line === "string"
           ? record.line
@@ -218,11 +223,12 @@ export async function prepareSessionRecords(
     const restored =
       typeof line === "string"
         ? undefined
-        : candidates.find(
-            ([, record]) => typeof record.line !== "string" && record.line.blob === line.blob
-          );
+        : candidates.find(id => {
+            const original = before[id].line;
+            return typeof original !== "string" && original.blob === line.blob;
+          });
     if (restored) {
-      keys.set(entry.id, restored[0]);
+      keys.set(entry.id, restored);
       continue;
     }
     const material = await entryAssets(entry, access);
@@ -274,10 +280,10 @@ function matchesSessionProjection(
   links: Readonly<Record<string, string>>,
   raw: unknown,
   images: SessionToolImages,
-  id: string
+  id: string,
+  aliases: ReadonlyMap<string, string>
 ) {
-  if (parent !== record.parent || canonicalJson(links) !== canonicalJson(record.links))
-    return false;
+  if (!matchesEdges(record, parent, links, aliases)) return false;
   const expected = structuredClone(readObject(raw));
   expected.id = entry.id;
   expected.parentId = entry.parentId;
@@ -291,19 +297,25 @@ function matchesSessionProjection(
 function sessionLogCursor(
   entry: SessionEntry,
   keys: ReadonlyMap<string, string | null>,
-  log: SessionLog
+  log: SessionLog,
+  aliases: ReadonlyMap<string, string>
 ): string | null | undefined {
   if (!entry.id.startsWith("replica_cursor_")) return undefined;
   const parent = entry.parentId === null ? null : keys.get(entry.parentId);
   const data = readObject(entry.data);
   const watermark = typeof data.watermark === "string" ? data.watermark : "";
+  const encoded = entry.id.slice("replica_cursor_".length, -watermark.length - 1);
+  const cursorParent =
+    parent && (aliases.get(encoded) ?? encoded) === (aliases.get(parent) ?? parent)
+      ? encoded
+      : parent;
   if (
     parent === undefined ||
     log[watermark]?.kind !== "entry" ||
     canonicalJson(entry) !==
       canonicalJson({
         type: "custom",
-        id: `replica_cursor_${parent ?? "root"}_${watermark}`,
+        id: `replica_cursor_${cursorParent ?? "root"}_${watermark}`,
         parentId: entry.parentId,
         timestamp: entry.timestamp,
         customType: "desktop-leaf",
@@ -312,6 +324,106 @@ function sessionLogCursor(
   )
     throw new Error("会话本机分支投影无效，原文件保留");
   return parent;
+}
+
+function matchesEdges(
+  record: SessionLogRecord,
+  parent: string | null,
+  links: Readonly<Record<string, string>>,
+  aliases: ReadonlyMap<string, string>
+) {
+  const same = (a: string | null, b: string | null) =>
+    a === b || (a !== null && b !== null && (aliases.get(a) ?? a) === (aliases.get(b) ?? b));
+  return (
+    same(record.parent, parent) &&
+    Object.keys(links).length === Object.keys(record.links).length &&
+    Object.entries(links).every(
+      ([path, ref]) => Object.hasOwn(record.links, path) && same(record.links[path], ref)
+    )
+  );
+}
+
+/** 只认同一原行因旧版额外托管长期地址而产生的双份记录。沿父链和内部引用逐条验证。 */
+async function displayAliases(
+  log: SessionLog,
+  native: ReadonlyMap<string, string[]>,
+  line: (id: string) => string | Promise<string>
+) {
+  const aliases = new Map<string, string>();
+  if (
+    ![...native.values()].some(
+      ids => ids.length > 1 && ids.some(id => log[id].unverifiedAssets.length)
+    )
+  )
+    return aliases;
+  for (const { id } of newSessionLogRecords(log, new Set())) {
+    const row = log[id];
+    const pair = native.get(row.nativeId);
+    if (row.kind !== "entry" || !pair || pair.length < 2) continue;
+    const parent = row.parent && (aliases.get(row.parent) ?? row.parent);
+    const links = Object.fromEntries(
+      Object.entries(row.links).map(([key, ref]) => [key, aliases.get(ref) ?? ref])
+    );
+    const assets = { ...row.assets };
+    if (row.unverifiedAssets.length) {
+      const raw = readObject(JSON.parse(await line(id)));
+      if (raw.type === "custom" && raw.customType === "desktop-display") {
+        const { content } = readObject(raw.data);
+        if (!Array.isArray(content)) continue;
+        for (const path of row.unverifiedAssets) {
+          const match = /^data\.content\.(0|[1-9]\d*)\.(file|image|path)$/.exec(path);
+          if (!match || !content[Number(match[1])]) continue;
+          const item = readObject(content[Number(match[1])]);
+          const field = match[2];
+          if (item.type !== (field === "file" ? "file" : "image")) continue;
+          const reference = item[field];
+          if (typeof reference === "string" && isPersistentResourceUrl(reference))
+            delete assets[path];
+        }
+      }
+    }
+    const unverifiedAssets = row.unverifiedAssets.filter(path => Object.hasOwn(assets, path));
+    // 第三份原件迟到时，已安装的前缀仍需认回之前精确匹配的那一对。
+    const [other] = Object.keys(
+      sessionLogRecord({ ...row, assets, unverifiedAssets, parent, links })
+    );
+    if (other !== id && log[other]) aliases.set(id, other);
+  }
+  return aliases;
+}
+
+/** SDK 保留已安装的编号。只有展示用的边改指向，原始日志、附件依赖及分支不变。 */
+function sessionView(
+  log: SessionLog,
+  aliases: ReadonlyMap<string, string>,
+  installed: ReadonlyMap<string, string>,
+  images: SessionToolImages
+): SessionLog {
+  if (!aliases.size) return log;
+  const hidden = new Map<string, string>();
+  const supplemented = new Set([...images.supplements].map(id => log[id].parent));
+  const keep = new Set<string>();
+  const seen = new Set<string>();
+  for (const current of aliases.values()) {
+    if (seen.has(current)) keep.add(current);
+    seen.add(current);
+  }
+  for (const [old, current] of aliases) {
+    if (keep.has(current)) continue;
+    // 补件绑定具体原记录，只能折叠未安装且不持有补件的副本。
+    if (!installed.has(old) && !supplemented.has(old)) hidden.set(old, current);
+    else if (!installed.has(current) && !supplemented.has(current)) hidden.set(current, old);
+  }
+  const view: Record<string, SessionLogRecord> = Object.create(null);
+  for (const [id, row] of Object.entries(log)) {
+    if (hidden.has(id)) continue;
+    const parent = row.parent && (hidden.get(row.parent) ?? row.parent);
+    const links = Object.fromEntries(
+      Object.entries(row.links).map(([key, ref]) => [key, hidden.get(ref) ?? ref])
+    );
+    view[id] = { ...row, parent, links };
+  }
+  return view;
 }
 
 /** SDK 文件只作接收投影；原字节与全局引用继续由不可变记录保管。 */
@@ -339,12 +451,6 @@ export async function projectSessionLog(
     .find(id => log[id].kind === "header");
   if (!header) return undefined;
   const images = new SessionToolImages(log);
-  const children = new Map<string | null, number>();
-  for (const [id, record] of Object.entries(log))
-    if (record.kind === "entry" && !images.supplements.has(id))
-      children.set(record.parent, (children.get(record.parent) ?? 0) + 1);
-  const branches = [...children.values()].reduce((sum, count) => sum + Math.max(0, count - 1), 0);
-  if (branches) access.onBranches?.(branches);
   const raw = new Map<string, string>();
   const nativeEntries = new Map<string, string[]>();
   const overflow: { id: string; blob: string }[] = [];
@@ -382,6 +488,7 @@ export async function projectSessionLog(
     return line;
   };
   const parsed = (id: string) => readObject(JSON.parse(decoded(id)));
+  const aliases = await displayAliases(log, nativeEntries, decoded);
   const known = new Map<string, string | null>();
   const ids = new Map<string, string>();
   const encoder = new TextEncoder();
@@ -417,7 +524,7 @@ export async function projectSessionLog(
     let copied = 0;
     for (const { entry, text, start, end } of document.entries) {
       access.check();
-      const cursor = sessionLogCursor(entry, known, log);
+      const cursor = sessionLogCursor(entry, known, log, aliases);
       if (cursor !== undefined) {
         known.set(entry.id, cursor);
         leaf = entry.id;
@@ -436,8 +543,17 @@ export async function projectSessionLog(
         id =>
           parent !== undefined &&
           (id === entry.id
-            ? matchesSessionProjection(entry, log[id], parent, links, parsed(id), images, id)
-            : log[id].parent === parent && canonicalJson(log[id].links) === canonicalJson(links))
+            ? matchesSessionProjection(
+                entry,
+                log[id],
+                parent,
+                links,
+                parsed(id),
+                images,
+                id,
+                aliases
+              )
+            : matchesEdges(log[id], parent, links, aliases))
       );
       if (!id) throw new Error("会话本机记录尚未归档或已改写，原文件保留");
       if (images.project(id, entry)) {
@@ -459,8 +575,19 @@ export async function projectSessionLog(
     parts.push(encoder.encode(JSON.stringify(value) + "\n"));
     timestamp = String(value.timestamp);
   }
-  const pending = newSessionLogRecords(log, new Set(ids.keys())).filter(
-    item => log[item.id].kind === "entry" && !images.supplements.has(item.id)
+  const view = sessionView(log, aliases, ids, images);
+  const addedRecords = newSessionLogRecords(view, new Set(ids.keys()));
+  const children = new Map<string | null, string[]>();
+  for (const [id, record] of Object.entries(view)) {
+    if (record.kind !== "entry" || images.supplements.has(id)) continue;
+    const siblings = children.get(record.parent) ?? [];
+    siblings.push(id);
+    children.set(record.parent, siblings);
+  }
+  const branches = [...children.values()].reduce((sum, group) => sum + group.length - 1, 0);
+  if (branches) access.onBranches?.(branches);
+  const pending = addedRecords.filter(
+    item => view[item.id].kind === "entry" && !images.supplements.has(item.id)
   );
   const final = pending.at(-1);
   if (!final) {
@@ -472,7 +599,7 @@ export async function projectSessionLog(
   const append = (value: unknown) => parts.push(encoder.encode(JSON.stringify(value) + "\n"));
   for (const { id } of pending) {
     access.check();
-    const record = log[id],
+    const record = view[id],
       entry = structuredClone(parsed(id));
     if (entry.id !== record.nativeId || entry.type === "session")
       throw new Error("会话接收原件身份与记录不一致");
@@ -494,13 +621,6 @@ export async function projectSessionLog(
     const initial = leaf === null ? null : known.get(leaf);
     if (initial === undefined) throw new Error("会话本机分支尚未接管");
     let parent: string | null = initial;
-    const children = new Map<string | null, string[]>();
-    for (const [id, record] of Object.entries(log)) {
-      if (record.kind !== "entry" || images.supplements.has(id)) continue;
-      const siblings = children.get(record.parent) ?? [];
-      siblings.push(id);
-      children.set(record.parent, siblings);
-    }
     const added = new Set(pending.map(record => record.id));
     while (current) {
       const next: string[] = children.get(parent) ?? [];
