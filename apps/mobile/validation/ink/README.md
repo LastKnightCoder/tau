@@ -18,6 +18,10 @@ python3 trial.py sim android --install --case input
 
 只在获得设备授权、本人没有试写时使用 `ipad`。需要唯一一台数据线配对、已解锁、开发者模式开启的 iPad 和本机覆盖该设备与包名的开发描述文件。会替换并重启同名验证应用。`python3 build.py ipad` 后执行 `python3 trial.py ipad --install --case fault`。试验只传合成数据，结束后轻点画面返回书写稿。正常重开直接进手写区。试写期间停止外部驱动。
 
+## 三端交换
+
+先在仓库根目录运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --lab`，再回此目录。需要 Chrome 与 Playwright CLI。可用 `PWCLI` 设置命令所在路径。依次执行 `python3 build.py sim android`、`python3 relay.py sim --install`。有授权的真机可把 `sim` 换为 `ipad`。驱动只在本机回环地址短暂提供离线实验页，通过实际桌面导入导出操作传递文件。等宽和合成压力各跑一轮，Android 和来源端都要冷启动重读。桌面证据放在 `output/playwright/ink-<类型>-<编号>/`，移动端保存每步的 `fixture.json` 与命中结果。这条链路验证文件交换，不接入增量同步。
+
 ## 检查路径
 
 ```sh

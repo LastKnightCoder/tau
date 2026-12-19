@@ -211,6 +211,17 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
 }
 
 // 实验室的套索按可见中心线命中，每段按内容单位加密；细小外缘的相交留给正式轮廓算法。
+export function hitPoint(stroke, x, y, filter, config, ctx) {
+  const { outline } = renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
+  const px = x - stroke.dx;
+  const py = y - stroke.dy;
+  ctx.resetTransform();
+  return (
+    ctx.isPointInPath(outline, px, py) &&
+    !stroke.cuts.some(cut => ctx.isPointInPath(cut.shape, px, py))
+  );
+}
+
 export function selectedBy(stroke, path, filter, config, ctx) {
   const { rows } = renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
   for (let i = 0; i < rows.length; i += 4) {

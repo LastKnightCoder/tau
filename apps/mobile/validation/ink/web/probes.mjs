@@ -1,3 +1,4 @@
+import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
@@ -235,4 +236,4 @@ async function erase({ editor, native, refresh, flush, record, save }) {
   };
 }
 
-export const probes = { edge, burst, arbitration, fault, soak, erase };
+export const probes = { relay, edge, burst, arbitration, fault, soak, erase };
