@@ -753,35 +753,47 @@ export function SyncCenterSection(props: SyncCenterProps) {
       </>
     ) : null;
 
-  const automaticSection = (
-    <AutomaticSyncSection
-      deviceName={deviceName}
-      key={automatic.scopeKey}
-      status={automatic.status}
-      schedule={automatic.schedule}
-      scheduleBusy={automatic.savingSchedule}
-      syncingNow={automatic.syncingNow}
-      error={automatic.error}
-      loading={automatic.loading}
-      busy={automatic.busy || busy}
-      ready={ready}
-      afterDevices={automatic.status?.registration ? serviceAndDbSection : undefined}
-      onRegisterMore={props.onRegisterMore}
-      onSet={(enabled, localReadOnlyPlugins) =>
-        enabled &&
-        (!automatic.status?.registration || automatic.status.registration.phase === "requested")
-          ? void activation.start(localReadOnlyPlugins)
-          : automatic.set(enabled, provider?.id, localReadOnlyPlugins)
-      }
-      onRead={automatic.read}
-      onSyncNow={automatic.syncNow}
-      onConfigure={automatic.configure}
-      onDiagnostics={automatic.diagnostics}
-      onDescribePairing={describePairing}
-      onRetire={automatic.retire}
-      onCancelCollection={automatic.cancelCollection}
-    />
-  );
+  const automaticSection =
+    automatic.status?.registration?.enabled &&
+    automatic.status.runtime.error?.includes("REPLICA_DEVICE_RETIRED") ? (
+      <>
+        <PairLibrarySection
+          key={automatic.scopeKey}
+          providerId={automatic.status.registration.providerId}
+          onRejoin={automatic.rejoin}
+        />
+        {serviceAndDbSection}
+      </>
+    ) : (
+      <AutomaticSyncSection
+        deviceName={deviceName}
+        key={automatic.scopeKey}
+        status={automatic.status}
+        schedule={automatic.schedule}
+        scheduleBusy={automatic.savingSchedule}
+        syncingNow={automatic.syncingNow}
+        error={automatic.error}
+        loading={automatic.loading}
+        busy={automatic.busy || busy}
+        ready={ready}
+        afterDevices={automatic.status?.registration ? serviceAndDbSection : undefined}
+        onRegisterMore={props.onRegisterMore}
+        onSet={(enabled, localReadOnlyPlugins) =>
+          enabled &&
+          (!automatic.status?.registration || automatic.status.registration.phase === "requested")
+            ? void activation.start(localReadOnlyPlugins)
+            : automatic.set(enabled, provider?.id, localReadOnlyPlugins)
+        }
+        onRead={automatic.read}
+        onSyncNow={automatic.syncNow}
+        onConfigure={automatic.configure}
+        onDiagnostics={automatic.diagnostics}
+        onDescribePairing={describePairing}
+        onRetire={automatic.retire}
+        removingActor={automatic.removingActor}
+        onCancelCollection={automatic.cancelCollection}
+      />
+    );
 
   if (!props.setting) {
     return null;

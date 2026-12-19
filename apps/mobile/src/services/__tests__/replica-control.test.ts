@@ -99,6 +99,7 @@ it("升级后手动恢复核验原身份和升级路径，失败保持暂停并�
     ...scope,
     schemaRevision: SCHEMA_REVISION,
     hasReplicaMaterial: true,
+    actorRetired: false,
     catalog,
     state: { sourceId: scope.sourceId, actor, epoch, profileHash: profile.hash },
     profilePath: JSON.stringify({

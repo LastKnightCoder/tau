@@ -61,6 +61,7 @@ import { bootstrapMobileReplicaWorker } from "./replica-worker/endpoint";
 
 export type NativeRegistrationObservation = Omit<MainReplicaRegistrationObservation, "catalog"> & {
   readonly exitIntent?: string;
+  readonly actorRetired: boolean;
   readonly catalog: readonly ReplicationCatalogTable[];
   readonly capture?: CapturedSourceConfiguration;
 };
@@ -1072,6 +1073,7 @@ export async function restoreMobileReplicaRegistration(input: {
   };
   return new MobileReplicaHost(
     {
+      pairingRequired: observation.actorRetired,
       preparation: input.preparation,
       async pendingLocal(scope) {
         const result = await (input.transport ?? invoke)<{ pendingLocal: boolean }>(

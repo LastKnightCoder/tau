@@ -25,10 +25,12 @@ import { useSyncI18n } from "../sync/i18n";
 
 export function PairLibrarySection({
   providerId,
+  onRejoin,
   ready,
   startup,
 }: {
   providerId: string;
+  onRejoin?: (pairing: string) => Promise<unknown>;
   ready: boolean;
   startup?: { parent: string; name: string; onBusyChange(busy: boolean): void };
 }) {
@@ -36,8 +38,8 @@ export function PairLibrarySection({
   const queries = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [operation, setOperation] = useState<ReplicaLibraryPairingOperation>();
-  const [loaded, setLoaded] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [loaded, setLoaded] = useState(Boolean(onRejoin));
+  const [expanded, setExpanded] = useState(Boolean(onRejoin));
   const [name, setName] = useState(startup?.name ?? "");
   const [pairing, setPairing] = useState("");
   const [progress, setProgress] = useState<ReplicaSyncProgress | "opening">();
@@ -71,6 +73,7 @@ export function PairLibrarySection({
   };
 
   const read = useMemoizedFn(async () => {
+    if (onRejoin) return;
     const owner = live.current;
     try {
       const value = await readReplicaLibraryPairing();
@@ -127,6 +130,10 @@ export function PairLibrarySection({
     setError("");
     const current = live.current;
     try {
+      if (onRejoin) {
+        await onRejoin(pairing.trim());
+        return;
+      }
       const request =
         pending ??
         (await beginReplicaLibraryPairing({
@@ -156,7 +163,16 @@ export function PairLibrarySection({
       await connectDatabaseByName(published.location.name);
       await finishReplicaLibraryPairing(request.request.id);
     } catch (failure) {
-      if (current.active) setError(failure instanceof Error ? failure.message : String(failure));
+      if (current.active) {
+        const message = failure instanceof Error ? failure.message : String(failure);
+        setError(
+          message.includes("REPLICA_PAIRING_MISMATCH")
+            ? t("pair.wrongLibrary")
+            : message.includes("REPLICA_PAIRING_INVALID")
+              ? t("pair.qrInvalid")
+              : message
+        );
+      }
     } finally {
       if (current.active) {
         setProgress(undefined);
@@ -171,12 +187,16 @@ export function PairLibrarySection({
       <Panel pad="none" className="rounded-[14px] px-4 py-3.5">
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
-            <div className="text-tau-body text-ink-1 font-medium">{t("pair.title")}</div>
+            <div className="text-tau-body text-ink-1 font-medium">
+              {t(onRejoin ? "pair.removed" : "pair.title")}
+            </div>
             <p className="text-tau-sm text-ink-2 mt-0.5">
-              {t(pending ? "pair.retained" : "pair.description")}
+              {t(
+                onRejoin ? "pair.rejoinDescription" : pending ? "pair.retained" : "pair.description"
+              )}
             </p>
           </div>
-          {!startup && !pending && !operation?.retained && (
+          {!onRejoin && !startup && !pending && !operation?.retained && (
             <Button size="sm" variant="secondary" onClick={() => setExpanded(value => !value)}>
               {isOpen ? t("pair.collapse") : t("pair.expand")}
             </Button>
@@ -189,14 +209,16 @@ export function PairLibrarySection({
               <p className="text-tau-body text-ink-1 font-medium">{pending.request.name}</p>
             ) : (
               <>
-                <label className="text-tau-meta text-ink-2 block space-y-1.5">
-                  <span>{t("pair.name")}</span>
-                  <Input
-                    value={name}
-                    disabled={busy || !loaded}
-                    onChange={event => setName(event.target.value)}
-                  />
-                </label>
+                {!onRejoin && (
+                  <label className="text-tau-meta text-ink-2 block space-y-1.5">
+                    <span>{t("pair.name")}</span>
+                    <Input
+                      value={name}
+                      disabled={busy || !loaded}
+                      onChange={event => setName(event.target.value)}
+                    />
+                  </label>
+                )}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="desktop-pair-code-input" className="text-tau-meta text-ink-2">
@@ -266,11 +288,11 @@ export function PairLibrarySection({
                   !loaded ||
                   busy ||
                   wrongProvider ||
-                  (!pending && (!name.trim() || !pairing.trim()))
+                  (!pending && ((!onRejoin && !name.trim()) || !pairing.trim()))
                 }
                 onClick={() => void run()}
               >
-                {t(pending ? "pair.continue" : "pair.add")}
+                {t(onRejoin ? "pair.rejoin" : pending ? "pair.continue" : "pair.add")}
               </Button>
             </div>
           </div>

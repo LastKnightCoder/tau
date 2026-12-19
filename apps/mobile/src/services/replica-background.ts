@@ -221,6 +221,20 @@ export async function stopMobileReplicaBackground(context: ContentWriteContext) 
   if (current && ownsContext(current, context)) await current.lease?.close();
   assertContentWriteContext(context);
 }
+export async function rejoinMobileReplicaDevice(
+  context: ContentWriteContext,
+  pairing: string,
+  check: () => void
+) {
+  const current = owner;
+  if (!current?.host || !ownsContext(current, context)) throw new Error("REPLICA_CLOSED");
+  const validate = () => {
+    check();
+    if (owner !== current || current.lease?.closed) throw new Error("DATABASE_REPLACED");
+  };
+  await current.host.rejoin(pairing, validate);
+  validate();
+}
 export async function retireMobileReplicaDevice(context: ContentWriteContext, actor: string) {
   assertContentWriteContext(context);
   const current = owner;

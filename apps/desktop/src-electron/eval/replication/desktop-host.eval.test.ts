@@ -8,7 +8,7 @@ import {
   prepareReplicaHistoryGcApply,
 } from "@tau/database-replication/main/history-gc-exchange";
 import { historyReplicaProjection } from "@tau/database-replication/main/history-projection";
-import { ReplicaRegistrations } from "@tau/database-replication/registration";
+import { ReplicaRegistrations, replicaPairing } from "@tau/database-replication/registration";
 import { publishReplicaResourceGcMark } from "@tau/database-replication/resource-gc-lifecycle";
 import { bytesHash, libraryObjectRoot } from "@tau/database-replication/transport";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
@@ -394,7 +394,7 @@ it("正式宿主接管原连接，普通业务写入自动传输，接收通知�
   expect(source.open).toBe(false);
 });
 
-it("退役来源自动保全离线原包并原位重新加入，登记丢确认重试后原缓存语句继续捕获", async () => {
+it("退役来源仅在手动配对原库后保全离线原包并原位重新加入，登记丢确认重试后原缓存语句继续捕获", async () => {
   const relay = await startLocalReplicaRelay({ database: ":memory:" });
   relays.push(relay);
   const source = database(),
@@ -497,10 +497,20 @@ it("退役来源自动保全离线原包并原位重新加入，登记丢确认�
   insert.run("offline-original");
   const packet = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
   await right.retireDevice("data.db", config.actor);
+  await expect(left.syncNow("data.db")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
+  await expect(left.start("data.db")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
+  expect(left.status("data.db").error).toContain("REPLICA_DEVICE_RETIRED");
+  const pair = (code = replicaPairing(original)) => left.rejoin("data.db", code, () => undefined);
+  await expect(pair(replicaPairing({ ...original, epoch: "another" }))).rejects.toThrow(
+    "REPLICA_PAIRING_MISMATCH"
+  );
+  expect(await registrations.actorReplacement(original)).toBeUndefined();
+  await right.syncNow("data.db");
+  expect(b.prepare("SELECT panel_id FROM home_panel_layout").all()).toEqual([]);
   source.exec(
     "CREATE TEMP TRIGGER fail_actor AFTER UPDATE OF actor_id ON replica_state BEGIN INSERT INTO guard_child VALUES(404);END"
   );
-  await expect(left.syncNow("data.db")).rejects.toThrow(/FOREIGN KEY/i);
+  await expect(pair()).rejects.toThrow(/FOREIGN KEY/i);
   expect(
     JSON.parse(
       source
@@ -513,7 +523,7 @@ it("退役来源自动保全离线原包并原位重新加入，登记丢确认�
   expect(source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(packet);
   source.exec("DROP TRIGGER fail_actor");
   lose = true;
-  await expect(left.syncNow("data.db")).rejects.toThrow("lost actor registration acknowledgement");
+  await expect(pair()).rejects.toThrow("lost actor registration acknowledgement");
   expect(await registrations.actorReplacement(original)).toMatchObject({
     phase: "pending",
     previousActor: original.actor,
@@ -541,7 +551,7 @@ it("退役来源自动保全离线原包并原位重新加入，登记丢确认�
   expect(reopened.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(
     packet
   );
-  await left.start("data.db");
+  await pair();
   expect(registration.actor).not.toBe(original.actor);
   expect(await registrations.actorReplacement(original)).toBeUndefined();
   expect(

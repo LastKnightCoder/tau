@@ -75,6 +75,20 @@ export function readReplicaPairing(value: string): ReplicaPairing {
     throw new Error("REPLICA_PAIRING_INVALID: 配对资料无效或版本不兼容，原资料保留");
   }
 }
+export function assertReplicaRejoinPairing(
+  value: string,
+  expected: Pick<ReplicaPairing, "sourceId" | "epoch" | "profileHash" | "schemaRevision">
+): void {
+  const pairing = readReplicaPairing(value.trim());
+  if (pairing.sourceId !== expected.sourceId || pairing.epoch !== expected.epoch)
+    throw new Error("REPLICA_PAIRING_MISMATCH: 请使用同一资料库的配对码");
+  if (
+    pairing.profileHash !== expected.profileHash ||
+    pairing.schemaRevision !== expected.schemaRevision
+  )
+    throw new Error("REPLICA_PROFILE_CHANGED: 请将两端更新到相同版本后重新配对");
+}
+
 export function replicaPairing(
   registration: ReplicaRegistration,
   current: Pick<

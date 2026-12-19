@@ -351,7 +351,7 @@ export function SyncSection() {
   const changeAutomatic = async (
     action: boolean | "overwrite",
     localReadOnlyPlugins?: readonly string[],
-    retireActor?: string,
+    device?: Pick<MainReplicaControlRequest, "retireActor" | "rejoinPairing">,
     collection?: MainReplicaControlRequest["collection"],
     activationId?: string
   ) => {
@@ -368,7 +368,7 @@ export function SyncSection() {
         providerId: selectedId,
         intentId: automatic.data?.registration?.intentId,
         ...(localReadOnlyPlugins !== undefined ? { localReadOnlyPlugins } : {}),
-        ...(retireActor !== undefined ? { retireActor } : {}),
+        ...device,
         ...(collection ? { collection } : {}),
       },
     });
@@ -387,7 +387,13 @@ export function SyncSection() {
       (!registration || registration.phase === "requested")
     ) {
       void activation.start(plugins);
-    } else void changeAutomatic(enabled, plugins, retireActor, collection).catch(() => undefined);
+    } else
+      void changeAutomatic(
+        enabled,
+        plugins,
+        retireActor ? { retireActor } : undefined,
+        collection
+      ).catch(() => undefined);
   };
   const currentControl =
     control.variables?.request.providerId === selectedId &&
@@ -954,6 +960,11 @@ export function SyncSection() {
                     providerTitle={isConfigured ? providerTitle : undefined}
                     loading={!activeControl || automatic.isLoading}
                     busy={controlPending.has(controlOwner)}
+                    removingActor={
+                      currentControl && control.isPending
+                        ? control.variables.request.retireActor
+                        : undefined
+                    }
                     ready={canEnable}
                     error={
                       (currentControl && control.error) ||
@@ -995,6 +1006,7 @@ export function SyncSection() {
                     onOverwrite={requestOverwrite}
                     onSet={setAutomatic}
                     onRetire={actor => setAutomatic(true, undefined, actor)}
+                    onRejoin={rejoinPairing => changeAutomatic(true, undefined, { rejoinPairing })}
                     onCollection={request => setAutomatic(true, undefined, undefined, request)}
                   />
                   {!automatic.data.registration?.enabled && (

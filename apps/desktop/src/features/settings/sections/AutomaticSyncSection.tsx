@@ -2,10 +2,11 @@ import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 import { openFeedbackWindow } from "@/commands/feedback";
 import { APP_FEEDBACK_LIMITS } from "@/types/app-feedback";
+import { PairLibrarySection } from "./PairLibrarySection";
 import { ReplicaProgress } from "./ReplicaProgress";
 import { SyncActivityStrip } from "./SyncActivityStrip";
 import { useTimedPresentation } from "@tau/shared/use-timed-presentation";
-import { replicaPresentation } from "@tau/database-replication/presentation";
+import { replicaPresentation, visibleReplicaDevices } from "@tau/database-replication/presentation";
 import type {
   MainReplicaControlStatus,
   ReplicaCollectionRequest,
@@ -77,7 +78,9 @@ export function AutomaticSyncSection({
   onConfigure,
   onDiagnostics,
   onDescribePairing,
+  removingActor,
   onRetire,
+  onRejoin,
   onCollection,
   onOverwrite,
 }: {
@@ -97,7 +100,9 @@ export function AutomaticSyncSection({
   onConfigure?: (patch: Partial<ReplicaSyncConfiguration>) => Promise<void> | void;
   onDiagnostics?: () => Promise<ReplicaDiagnosticSummary>;
   onDescribePairing?: () => Promise<string>;
+  removingActor?: string;
   onRetire?: (actor: string) => void;
+  onRejoin?: (pairing: string) => Promise<unknown>;
   onOverwrite?: () => void;
   onCollection?: (request: ReplicaCollectionRequest) => void;
 }) {
@@ -123,11 +128,9 @@ export function AutomaticSyncSection({
   const localOnly = consent === pendingKey;
   const failure = error ?? status?.runtime.error;
 
-  const deviceToRemove = status?.runtime.peers?.devices.find(
-    device => device.actor === retiring && !device.current && device.state !== "retired"
-  );
-  const activeDevicesCount =
-    status?.runtime.peers?.devices.filter(device => device.state !== "retired").length ?? 0;
+  const devices = visibleReplicaDevices(status?.runtime, removingActor);
+  const deviceToRemove = devices.find(device => device.actor === retiring && !device.current);
+  const activeDevicesCount = devices.length;
 
   const collections = [
     {
@@ -280,6 +283,19 @@ export function AutomaticSyncSection({
       )}
     </>
   );
+  if (
+    registration?.enabled &&
+    status?.runtime.error?.includes("REPLICA_DEVICE_RETIRED") &&
+    onRejoin
+  )
+    return (
+      <PairLibrarySection
+        providerId={registration.providerId}
+        ready={ready && !busy && !loading}
+        onRejoin={onRejoin}
+      />
+    );
+
   /* ── 未启用增量同步：单卡引导开启（含旧插件本机只读确认） ── */
   if (!registration) {
     return (
@@ -439,12 +455,7 @@ export function AutomaticSyncSection({
           ? t("automatic.triggerDegraded", { minutes: intervalMin })
           : t("automatic.triggerInterval", { minutes: intervalMin });
 
-  const devices = status?.runtime.peers?.devices ?? [];
-  const currentDevice = devices.find(device => device.current);
-  const orderedDevices = [
-    ...(currentDevice || deviceName ? [currentDevice] : []),
-    ...devices.filter(device => !device.current),
-  ];
+  const orderedDevices = deviceName && !devices[0]?.current ? [undefined, ...devices] : devices;
 
   const heroIcon = (() => {
     if (presentation.healthMode === "error")
@@ -898,15 +909,7 @@ export function AutomaticSyncSection({
                         <span className="font-tau-mono text-tau-micro text-ink-3">
                           {device.actor.slice(0, 8)}
                         </span>
-                        <StatusChip
-                          tone={
-                            device.state === "active"
-                              ? "ok"
-                              : device.state === "unconfirmed"
-                                ? "warn"
-                                : undefined
-                          }
-                        >
+                        <StatusChip tone={device.state === "active" ? "ok" : "warn"}>
                           {t(`automatic.device.${device.state}`)}
                         </StatusChip>
                       </>
@@ -922,7 +925,7 @@ export function AutomaticSyncSection({
                 </div>
                 {local && deviceName ? (
                   <DeviceNameEditor name={deviceName} />
-                ) : !local && onRetire && device.state !== "retired" ? (
+                ) : !local && onRetire ? (
                   <Button
                     size="sm"
                     variant="ghost"
@@ -1078,7 +1081,7 @@ export function AutomaticSyncSection({
           if (!open) setRetiring(undefined);
         }}
         title={t("automatic.removeDevice")}
-        context={deviceToRemove?.name}
+        context={deviceToRemove && `${deviceToRemove.name} · ${deviceToRemove.actor.slice(0, 8)}`}
         description={
           <span className="inline-flex flex-wrap items-center gap-1.5">
             <span>{t("automatic.removeDeviceDescription")}</span>

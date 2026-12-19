@@ -24,6 +24,7 @@ import {
   configureMobileReplicaBackground,
   mobileReplicaBackgroundStatus,
   refreshMobileReplicaLocalStatus,
+  rejoinMobileReplicaDevice,
   retireMobileReplicaDevice,
   stopMobileReplicaBackground,
   syncMobileReplicaBackgroundNow,
@@ -189,6 +190,12 @@ async function changeControl(
   let saved = await registrations.readGeneration(input.context.generation);
   check();
   if (saved?.intentId !== request.intentId) throw conflict();
+  if (request.rejoinPairing !== undefined) {
+    if (!saved?.enabled || saved.phase !== "active" || request.providerId !== saved.providerId)
+      throw conflict();
+    await rejoinMobileReplicaDevice(input.context, request.rejoinPairing, check);
+    return readMobileReplicaControl(input);
+  }
   if (request.retireActor !== undefined || request.collection !== undefined) {
     if (
       !request.enabled ||

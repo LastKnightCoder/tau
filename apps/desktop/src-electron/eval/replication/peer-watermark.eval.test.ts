@@ -297,8 +297,10 @@ it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的�
   const objects = new Map<string, Uint8Array>(),
     puts: string[] = [];
   const transfers: string[] = [];
+  let peersOnly = false;
   const provider = {
     async get(name: string) {
+      if (peersOnly && !name.includes("/peers/")) throw new Error("业务读取暂不可用");
       if (name.includes("/peers/")) transfers.push("peer");
       return objects.get(name)?.slice();
     },
@@ -311,6 +313,7 @@ it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的�
       puts.push(name);
     },
     async list(prefix: string) {
+      if (peersOnly && !prefix.includes("/peers/")) throw new Error("业务目录暂不可用");
       return { names: [...objects.keys()].filter(name => name.startsWith(prefix)).sort() };
     },
   };
@@ -394,7 +397,16 @@ it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的�
     const originalPackets = right.db
       .prepare("SELECT id,hex(payload) AS payload FROM replica_events ORDER BY id")
       .all();
+    // 移除不能等待正文和附件同步，完成时另一端已能读到退役记录。
+    peersOnly = true;
     await syncA.retireDevice("phone");
+    expect(syncA.status.peers?.devices.find(device => device.actor === "phone")?.state).toBe(
+      "retired"
+    );
+    await syncB.start({ foreground: false });
+    await expect(syncB.retireDevice("desktop")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
+    await syncB.stop();
+    peersOnly = false;
     await syncA.flush();
     const watermark = b
       .peerRecords()

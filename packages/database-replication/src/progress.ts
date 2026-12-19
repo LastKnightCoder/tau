@@ -1,5 +1,8 @@
 import type { ReplicationStatus } from "./transport";
 
+export const replicaDeviceRetired =
+  "REPLICA_DEVICE_RETIRED: 此设备已被移除，请重新配对。未同步的修改已保留在本机。";
+
 export type ReplicaSyncTrigger =
   | "manual"
   | "poll"

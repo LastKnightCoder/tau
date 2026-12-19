@@ -3,7 +3,27 @@ import {
   initialReplicaPresentationState,
   REPLICA_PRESENTATION_TIMING,
   stepReplicaPresentation,
+  visibleReplicaDevices,
 } from "./presentation";
+
+it("确认移除后立即隐藏目标，失败恢复原设备，已移除的旧身份不随同名设备重新出现", () => {
+  const runtime = {
+    phase: "idle",
+    peers: {
+      verified: false,
+      devices: [
+        { actor: "old", name: "手机", current: false, state: "retired" },
+        { actor: "new", name: "手机", current: false, state: "active" },
+        { actor: "other", name: "平板", current: false, state: "unconfirmed" },
+        { actor: "here", name: "电脑", current: true, state: "active" },
+      ],
+    },
+  } as const;
+  const visible = (removing?: string) =>
+    visibleReplicaDevices(runtime, removing).map(device => device.actor);
+  expect(visible("new")).toEqual(["here", "other"]);
+  expect(visible()).toEqual(["here", "new", "other"]);
+});
 
 describe("stepReplicaPresentation 防抖动呈现状态机", () => {
   it("400ms 内完成的后台静默检查完全静默，超时后才轻提示并在 3s 后显露真实耗时与进度", () => {

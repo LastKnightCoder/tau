@@ -67,6 +67,7 @@ export interface MainReplicaControlRequest {
   readonly activationId?: string;
   readonly collection?: ReplicaCollectionRequest;
   readonly retireActor?: string;
+  readonly rejoinPairing?: string;
   readonly localReadOnlyPlugins?: readonly string[];
   readonly enabled: boolean;
   readonly providerId?: string;

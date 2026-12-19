@@ -49,7 +49,7 @@ export function useAutomaticSync(database: string | null) {
   const [savingSchedule, setSavingSchedule] = useState<string>();
   const [failure, setFailure] = useState<{ key: string; error: unknown }>();
   const [readFailure, setReadFailure] = useState<{ key: string; error: unknown }>();
-  const [changing, setChanging] = useState<string>();
+  const [changing, setChanging] = useState<{ key: string; retireActor?: string }>();
   const applySnapshot = useMemoizedFn((status: MainReplicaControlStatus, keepRuntime = false) => {
     setSnapshot(previous => ({
       key,
@@ -157,7 +157,7 @@ export function useAutomaticSync(database: string | null) {
       action: boolean | "overwrite",
       providerId?: string,
       localReadOnlyPlugins?: readonly string[],
-      retireActor?: string,
+      device?: Pick<MainReplicaControlRequest, "retireActor" | "rejoinPairing">,
       collection?: MainReplicaControlRequest["collection"],
       activationId?: string
     ) => {
@@ -166,7 +166,7 @@ export function useAutomaticSync(database: string | null) {
         return;
       current.changing = true;
       current.serial++;
-      setChanging(key);
+      setChanging({ key, retireActor: device?.retireActor });
       setFailure(undefined);
       const check = () => {
         if (!current.active || owner.current !== current)
@@ -194,7 +194,7 @@ export function useAutomaticSync(database: string | null) {
             providerId,
             intentId: status.registration?.intentId,
             ...(localReadOnlyPlugins !== undefined ? { localReadOnlyPlugins } : {}),
-            ...(retireActor !== undefined ? { retireActor } : {}),
+            ...device,
             ...(collection ? { collection } : {}),
           },
         });
@@ -203,7 +203,7 @@ export function useAutomaticSync(database: string | null) {
         return next;
       } catch (error) {
         if (current.active && owner.current === current) setFailure({ key, error });
-        if (activationId) throw error;
+        if (activationId || device?.rejoinPairing !== undefined) throw error;
       } finally {
         if (current.active && owner.current === current) {
           await read(true);
@@ -291,10 +291,11 @@ export function useAutomaticSync(database: string | null) {
     schedule,
     error,
     loading: !status && error === undefined,
-    busy: changing === key,
+    busy: changing?.key === key,
+    removingActor: changing?.key === key ? changing.retireActor : undefined,
     syncingNow: syncingNow === key,
     savingSchedule: savingSchedule === key,
-    blocked: replacement.active || !status || changing === key || Boolean(status.registration),
+    blocked: replacement.active || !status || changing?.key === key || Boolean(status.registration),
     read: () => {
       setFailure(undefined);
       void read();
@@ -328,6 +329,9 @@ export function useAutomaticSync(database: string | null) {
         id,
         ...(target ? { target } : {}),
       }),
-    retire: (actor: string) => void set(true, status?.registration?.providerId, undefined, actor),
+    retire: (retireActor: string) =>
+      void set(true, status?.registration?.providerId, undefined, { retireActor }),
+    rejoin: (rejoinPairing: string) =>
+      set(true, status?.registration?.providerId, undefined, { rejoinPairing }),
   };
 }

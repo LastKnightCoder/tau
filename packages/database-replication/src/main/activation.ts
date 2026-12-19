@@ -34,6 +34,18 @@ export class ReplicaActivations {
     const current = this.jobs.get(library);
     host.check();
     if (this.exiting.has(library)) throw new Error("REPLICA_ACTIVATION_BUSY");
+    if (
+      request.rejoinPairing !== undefined &&
+      (typeof request.rejoinPairing !== "string" ||
+        !request.enabled ||
+        !request.intentId ||
+        request.exitToOverwrite !== undefined ||
+        id !== undefined ||
+        request.collection !== undefined ||
+        request.retireActor !== undefined ||
+        request.localReadOnlyPlugins !== undefined)
+    )
+      throw new Error("REPLICA_REGISTRATION_CONFLICT");
     if (request.exitToOverwrite !== undefined) {
       if (
         current ||

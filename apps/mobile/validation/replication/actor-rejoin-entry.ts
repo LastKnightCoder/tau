@@ -5,8 +5,10 @@ import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
 import {
   ReplicaRegistrations,
   replicaRegistrationKey,
+  replicaPairing,
   type ReplicaRegistration,
 } from "@tau/database-replication/registration";
+import { mainReplicaProtocolOptions } from "@tau/database-replication/main/storage";
 import { readReplicaJoinSource } from "@tau/database-replication/rollup-join";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { AutomaticReplicaSync, bytesHash } from "@tau/database-replication/transport";
@@ -23,9 +25,9 @@ import type { MobileReplicaHost } from "../../src/services/replica-host";
 import { restoreMobileReplicaRegistration } from "../../src/services/replica-registration";
 import type { BrowserReplicaFixture } from "./browser-entry";
 
-const assert = (condition: unknown, message: string) => {
+function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
-};
+}
 
 export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) {
   const native = async <T>(input: unknown): Promise<T> => {
@@ -157,7 +159,16 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
       { ...fixture.policies, ...replicaMetadataPolicies },
       async bytes => bytesHash(bytes)
     );
-    const checkpoint = await readReplicaJoinSource(provider, original, profile, SCHEMA_REVISION, 2);
+    const protocol = mainReplicaProtocolOptions();
+    const checkpoint = await readReplicaJoinSource(
+      provider,
+      original,
+      profile,
+      SCHEMA_REVISION,
+      protocol.protocolEpoch,
+      undefined,
+      protocol.compatibleReadEpochs
+    );
     if ("rollup" in checkpoint) throw new Error("unexpected first rollup");
     other = await ReplicaStore.open(
       driver,
@@ -166,7 +177,7 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
       checkpoint,
       undefined,
       {},
-      { protocolEpoch: 1, compatibleReadEpochs: [] }
+      protocol
     );
     sync = new AutomaticReplicaSync(other, provider, SCHEMA_REVISION, 60000);
     await sync.start();
@@ -177,10 +188,31 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
       sql: "UPDATE browser_facts SET label='offline-before-rejoin',bytes=x'00FF80' WHERE id=1",
     });
     await sync.retireDevice(original.actor);
+    await host.resume().catch(error => {
+      if (!String(error).includes("REPLICA_DEVICE_RETIRED")) throw error;
+    });
+    assert(host.status.error?.includes("REPLICA_DEVICE_RETIRED"), "removal was not reported");
+    await host.close();
+    host = await restore();
+    if (!host) throw new Error("removed host missing");
+    await host.resume();
+    assert(host.status.error?.includes("REPLICA_DEVICE_RETIRED"), "reopen restored access");
+    assert(
+      !(await registrations.actorReplacement(original)),
+      "automatic replacement was requested"
+    );
+    let refused = false;
+    try {
+      await host.syncNow();
+    } catch (error) {
+      refused = String(error).includes("REPLICA_DEVICE_RETIRED");
+    }
+    assert(refused, "manual sync restored access without pairing");
+    const pairing = replicaPairing({ ...original, phase: "active" });
     lost = true;
     let stale = false;
     try {
-      await host.resume();
+      await host.rejoin(pairing, () => undefined);
     } catch (error) {
       stale = String(error).includes("REPLICA_ACTOR_REPLACEMENT_WAITING");
     }
@@ -190,7 +222,7 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
     );
     let failed = false;
     try {
-      await host.resume();
+      await host.rejoin(pairing, () => undefined);
     } catch (error) {
       failed = String(error).includes("lost native actor acknowledgement");
     }
@@ -231,9 +263,7 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
       action: "write",
       sql: "UPDATE browser_facts SET note='after-rejoin' WHERE id=1",
     });
-    await host.resume();
-    await sync.flush();
-    await host.resume();
+    await host.syncNow();
     await sync.flush();
     assert(
       other.driver.db
@@ -252,7 +282,7 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
         canonicalJson([
           { actor: original.actor, sequence: "1", lamport: "1" },
           { actor: original.actor, sequence: "2", lamport: "2" },
-          { actor: saved!.actor, sequence: "1", lamport: "3" },
+          { actor: saved.actor, sequence: "1", lamport: "3" },
         ]),
       "old identities, new sequence or clock changed"
     );
@@ -268,11 +298,35 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
     await sync.flush();
     await host.resume();
     assert(puts.length === 0, "stable cold reopen re-published material");
+    const coldPuts = puts.length;
+    await host.writeSyncConfiguration({
+      ...(await host.readSyncConfiguration()),
+      autoSyncEnabled: false,
+    });
+    await sync.retireDevice(saved.actor);
+    await host.syncNow().catch(error => {
+      if (!String(error).includes("REPLICA_DEVICE_RETIRED")) throw error;
+    });
+    assert(host.status.error?.includes("REPLICA_DEVICE_RETIRED"), "manual sync missed retirement");
+    await host.rejoin(pairing, () => undefined);
+    assert(!host.status.error, "manual pairing retained the removal error");
+    assert(!(await host.readSyncConfiguration()).autoSyncEnabled, "pairing enabled automatic sync");
+    await host.syncNow();
+    await sync.flush();
+    const paired = await registrations.read(original);
+    assert(
+      paired &&
+        paired.actor !== saved.actor &&
+        sync.status.peers?.devices.some(
+          device => device.actor === paired.actor && device.state === "active"
+        ),
+      "manual pairing did not publish the new identity"
+    );
     return {
-      actor: saved!.actor,
+      actor: paired.actor,
       previousActor: original.actor,
       switches,
-      coldPuts: puts.length,
+      coldPuts,
       events: 3,
       receiver: Buffer.from(other.driver.db.serialize()).toString("base64"),
     };

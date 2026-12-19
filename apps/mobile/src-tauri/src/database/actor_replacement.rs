@@ -173,6 +173,24 @@ pub struct ActorObservation {
     stamp: String,
     retirement: Option<String>,
 }
+pub(super) fn retirement_digest(
+    db: &Connection,
+    cfg: &capture::CaptureConfiguration,
+) -> Result<Option<String>, String> {
+    let digest: Option<String> = db
+        .query_row(
+            "SELECT digest FROM replica_peer_records WHERE actor_id=?1 AND kind='retirement' AND status='known' AND published=1 ORDER BY issuer_id,sequence,digest LIMIT 1",
+            [&cfg.actor],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|_| invalid())?;
+    if let Some(ref digest) = digest {
+        verify_retirement(db, digest, &cfg.source_id, &cfg.epoch, &cfg.actor)?;
+    }
+    Ok(digest)
+}
+
 pub(crate) fn observe(db: &Connection, scope: &CaptureScope) -> Result<ActorObservation, String> {
     let tx =
         Transaction::new_unchecked(db, TransactionBehavior::Deferred).map_err(|e| e.to_string())?;
@@ -182,10 +200,7 @@ pub(crate) fn observe(db: &Connection, scope: &CaptureScope) -> Result<ActorObse
     if !valid {
         return Err(invalid());
     }
-    let digest:Option<String>=tx.query_row("SELECT digest FROM replica_peer_records WHERE actor_id=?1 AND kind='retirement' AND status='known' AND published=1 ORDER BY issuer_id,sequence,digest LIMIT 1",[&cfg.actor],|row|row.get(0)).optional().map_err(|_|invalid())?;
-    if let Some(ref digest) = digest {
-        verify_retirement(&tx, digest, &cfg.source_id, &cfg.epoch, &cfg.actor)?;
-    }
+    let digest = retirement_digest(&tx, cfg)?;
     Ok(ActorObservation {
         actor: cfg.actor.clone(),
         stamp: replica_commit::token(&tx)?,

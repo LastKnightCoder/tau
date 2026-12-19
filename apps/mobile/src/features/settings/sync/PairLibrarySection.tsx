@@ -19,7 +19,13 @@ import { usePageLifecycle } from "../../../router";
 import { PairQrScannerSheet } from "./PairQrScannerSheet";
 import { syncTranslator, useSyncI18n } from "./i18n";
 
-export function PairLibrarySection({ providerId }: { providerId: string }) {
+export function PairLibrarySection({
+  providerId,
+  onRejoin,
+}: {
+  providerId: string;
+  onRejoin?: (pairing: string) => Promise<unknown>;
+}) {
   const app = useAppContext();
   const [scannerOpen, setScannerOpen] = useState(false);
   usePageLifecycle({ onPause: () => setScannerOpen(false), onLeave: () => setScannerOpen(false) });
@@ -27,6 +33,7 @@ export function PairLibrarySection({ providerId }: { providerId: string }) {
     <PairLibraryForm
       adopt={name => app.handleSwitchDatabase(name, { report: false })}
       providerId={providerId}
+      onRejoin={onRejoin}
       scannerOpen={scannerOpen}
       setScannerOpen={setScannerOpen}
     />
@@ -35,12 +42,14 @@ export function PairLibrarySection({ providerId }: { providerId: string }) {
 
 export function PairLibraryForm({
   providerId,
+  onRejoin,
   scannerOpen,
   setScannerOpen,
   recovery,
   adopt,
 }: {
   providerId: string;
+  onRejoin?: (pairing: string) => Promise<unknown>;
   scannerOpen: boolean;
   setScannerOpen: (value: boolean) => void;
   adopt: (name: string) => Promise<void>;
@@ -49,8 +58,8 @@ export function PairLibraryForm({
   useSyncI18n();
   const plugins = useMobilePlugins();
   const [operation, setOperation] = useState<ReplicaLibraryPairingOperation>();
-  const [loaded, setLoaded] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [loaded, setLoaded] = useState(Boolean(onRejoin));
+  const [expanded, setExpanded] = useState(Boolean(onRejoin));
   const [name, setName] = useState("");
   const [pairing, setPairing] = useState("");
   const [progress, setProgress] = useState<ReplicaSyncProgress>();
@@ -78,6 +87,7 @@ export function PairLibraryForm({
   };
 
   const read = useMemoizedFn(async () => {
+    if (onRejoin) return;
     const owner = life.current;
     try {
       const value = await mobileReplicaPairings.read();
@@ -120,6 +130,10 @@ export function PairLibraryForm({
       check();
       if (context && plugins?.workspaceId !== context.database)
         throw new Error("DATABASE_REPLACED: 原同步服务所属资料库已变化");
+      if (onRejoin) {
+        await onRejoin(pairing.trim());
+        return;
+      }
       const normalized = name.trim().endsWith(".db") ? name.trim() : `${name.trim()}.db`;
       if (!pending && (!/^[A-Za-z\d_.-]+$/.test(normalized) || normalized.includes("..")))
         throw new Error(syncTranslator.t("pair.nameInvalid"));
@@ -180,7 +194,16 @@ export function PairLibraryForm({
         });
       }
     } catch (failure) {
-      if (current.active) setError(failure instanceof Error ? failure.message : String(failure));
+      if (current.active) {
+        const message = failure instanceof Error ? failure.message : String(failure);
+        setError(
+          message.includes("REPLICA_PAIRING_MISMATCH")
+            ? syncTranslator.t("pair.wrongLibrary")
+            : message.includes("REPLICA_PAIRING_INVALID")
+              ? syncTranslator.t("pair.qrInvalid")
+              : message
+        );
+      }
     } finally {
       recovery?.setBusy(false);
       if (current.active) {
@@ -194,13 +217,15 @@ export function PairLibraryForm({
   const field = "bg-page text-ink-1 text-tau-body w-full rounded-xl px-3 py-2";
   return (
     <>
-      <GroupLabel>{syncTranslator.t("pair.title")}</GroupLabel>
+      <GroupLabel>{syncTranslator.t(onRejoin ? "pair.removed" : "pair.title")}</GroupLabel>
       <section className="setting-group space-y-3 px-[18px] py-4">
         <div className="flex items-center justify-between gap-3">
           <p className="text-ink-2 text-tau-sm min-w-0 flex-1">
-            {syncTranslator.t(pending ? "pair.retained" : "pair.description")}
+            {syncTranslator.t(
+              onRejoin ? "pair.rejoinDescription" : pending ? "pair.retained" : "pair.description"
+            )}
           </p>
-          {!recovery && !pending && !operation?.retained && (
+          {!onRejoin && !recovery && !pending && !operation?.retained && (
             <button
               type="button"
               onClick={() => setExpanded(value => !value)}
@@ -226,15 +251,17 @@ export function PairLibraryForm({
                   <QrCode size={17} aria-hidden="true" />
                   {syncTranslator.t("pair.scanQr")}
                 </button>
-                <label className="text-ink-2 text-tau-sm block space-y-1">
-                  <span>{syncTranslator.t("pair.name")}</span>
-                  <input
-                    className={field}
-                    value={name}
-                    disabled={busy || !loaded}
-                    onChange={event => setName(event.target.value)}
-                  />
-                </label>
+                {!onRejoin && (
+                  <label className="text-ink-2 text-tau-sm block space-y-1">
+                    <span>{syncTranslator.t("pair.name")}</span>
+                    <input
+                      className={field}
+                      value={name}
+                      disabled={busy || !loaded}
+                      onChange={event => setName(event.target.value)}
+                    />
+                  </label>
+                )}
                 <label className="text-ink-2 text-tau-sm block space-y-1">
                   <span>{syncTranslator.t("pair.code")}</span>
                   <textarea
@@ -258,13 +285,15 @@ export function PairLibraryForm({
             <div className="space-y-2">
               <ActionButton
                 emphasis
-                label={syncTranslator.t(pending ? "pair.continue" : "pair.add")}
+                label={syncTranslator.t(
+                  onRejoin ? "pair.rejoin" : pending ? "pair.continue" : "pair.add"
+                )}
                 busy={busy}
                 disabled={
                   busy ||
                   !loaded ||
                   (!plugins && !recovery) ||
-                  (!pending && (!name.trim() || !pairing.trim()))
+                  (!pending && ((!onRejoin && !name.trim()) || !pairing.trim()))
                 }
                 onClick={() => void run()}
               />

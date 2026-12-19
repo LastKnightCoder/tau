@@ -136,7 +136,12 @@ export async function setDesktopReplicaControl(
   input: ControlChange
 ): Promise<MainReplicaControlStatus> {
   const { request } = input;
-  if (!request?.enabled || request.collection || request.retireActor !== undefined)
+  if (
+    !request?.enabled ||
+    request.collection ||
+    request.retireActor !== undefined ||
+    request.rejoinPairing !== undefined
+  )
     return changeControl(input);
   return traceActivation(
     input.generation,
@@ -231,6 +236,13 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
         await input.registrations.completeExit(input.generation, paused.intentId);
       }
       return await readDesktopReplicaControl(input);
+    }
+    if (request.rejoinPairing !== undefined) {
+      if (!saved?.enabled || saved.phase !== "active" || request.providerId !== saved.providerId)
+        throw conflict();
+      await input.host.rejoin(input.name, request.rejoinPairing, check);
+      check();
+      return readDesktopReplicaControl(input);
     }
     if (request.retireActor !== undefined || request.collection !== undefined) {
       if (

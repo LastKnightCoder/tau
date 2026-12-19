@@ -1394,6 +1394,43 @@ it("设备声明分批入库时切换目标，旧目录未接纳的声明不能�
   expect(new Set(f.target.knownPeerRecords(hashes).map(row => row.digest))).toEqual(accepted);
 });
 
+it("设备移除等待云端确认时收到本机编辑，确认后自动送达且旧身份不再参与同步", async () => {
+  const f = await setup();
+  const actor = f.source.configuration.actor;
+  f.target.receivePeer(f.source.preparePeerWatermark({ schemaRevision: 1, now: 1 }));
+  f.state("connected");
+  await f.sync.syncNow();
+  const state = () => f.sync.status.peers?.devices.find(device => device.actor === actor)?.state;
+  const publishing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const put = f.provider.putImmutable.bind(f.provider);
+  f.provider.putImmutable = async (name, bytes) => {
+    if (name.includes("/peers/") && decodeReplicaPeerRecord(bytes).kind === "retirement") {
+      publishing.resolve();
+      await release.promise;
+    }
+    await put(name, bytes);
+  };
+  const removal = f.sync.retireDevice(actor);
+  try {
+    await publishing.promise;
+    f.target.write(db => db.exec("INSERT INTO folders(title)VALUES('during removal')"));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(state()).toBe("active");
+  } finally {
+    release.resolve();
+    await removal;
+  }
+  expect(state()).toBe("retired");
+  const frame = f.target.frames().at(-1);
+  if (!frame) throw new Error("本机编辑缺少发件原件");
+  await vi.waitFor(() => {
+    const sent = f.objects.get(f.sync.eventsRoot + bytesHash(frame) + ".bin");
+    expect(sent && Buffer.from(sent)).toEqual(Buffer.from(frame));
+    expect(state()).toBe("retired");
+  });
+});
+
 it("连续收发先送达两次修改，等空闲才确认最后的设备进度，之前不能授权回收", async () => {
   const f = await setup();
   f.provider.index = async (_scope, cursor) => ({

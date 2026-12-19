@@ -28,7 +28,8 @@ import {
   mainReplicaMaterial,
   type ReplicaCollectionTarget,
 } from "@tau/database-replication/main/registration";
-import { throttleReplicaProgress } from "@tau/database-replication/progress";
+import { assertReplicaRejoinPairing } from "@tau/database-replication/registration";
+import { replicaDeviceRetired, throttleReplicaProgress } from "@tau/database-replication/progress";
 import {
   completeReplicaMetadataStorage,
   packReplicaMetadata,
@@ -61,7 +62,6 @@ import { ReplicaRollupMaintenance } from "@tau/database-replication/rollup-maint
 import {
   defaultReplicaSyncConfiguration,
   readReplicaSyncConfiguration,
-  replicaSyncRetryMilliseconds,
   type ReplicaSyncConfiguration,
   type ReplicaSyncConfigurationPort,
 } from "@tau/database-replication/schedule";
@@ -164,13 +164,10 @@ interface Session {
   createSync: () => AutomaticReplicaSync;
   stopStatus: () => void;
   recovering?: Promise<void>;
-  needsRecovery?: boolean;
-  recoveryError?: string;
+  pairingRequired?: boolean;
   verification?: ReplicationStatus["progress"];
   activationError?: Error;
   confirming?: Promise<void>;
-  recoveryFailures?: number;
-  recoveryTimer?: ReturnType<typeof setTimeout>;
 }
 interface Opening {
   paused?: boolean;
@@ -268,10 +265,10 @@ export class DesktopReplicaHost {
                 },
               }
             : {}),
-          ...(session.activationError || session.recoveryError
+          ...(session.activationError || session.pairingRequired
             ? {
                 phase: "error" as const,
-                error: session.activationError?.message ?? session.recoveryError,
+                error: session.activationError?.message ?? replicaDeviceRetired,
               }
             : {}),
           validationTables: session.validationTables,
@@ -1104,6 +1101,7 @@ export class DesktopReplicaHost {
       }
       const sync = createSync();
       const session: Session = {
+        pairingRequired: Boolean(registration.rejoin && store.retirement()),
         activationError,
         planning: opening.planning,
         drainPlanner: incrementalPlanner?.drain,
@@ -1167,7 +1165,7 @@ export class DesktopReplicaHost {
           )
         );
       }
-      this.bindRecovery(name, session);
+      this.bindStatus(name, session);
       if (opening.paused) throw new DOMException("同步已暂停", "AbortError");
       if (session.activationError) {
         if (options?.allowLocalAfterRollback) return replicaDatabaseConnection(database);
@@ -1234,10 +1232,6 @@ export class DesktopReplicaHost {
     this.configurations.set(key(name), saved);
     const session = this.sessions.get(key(name));
     if (session) {
-      if (!saved.autoSyncEnabled) {
-        clearTimeout(session.recoveryTimer);
-        session.recoveryTimer = undefined;
-      }
       session.resources?.configure(saved.resourceDownloadMode);
       session.sync.configure(saved);
     }
@@ -1264,28 +1258,15 @@ export class DesktopReplicaHost {
     if (session.closing || this.sessions.get(key(name)) !== session)
       throw new Error("DATABASE_REPLACED");
     const wanted = session.wanted;
-    clearTimeout(session.recoveryTimer);
-    session.recoveryTimer = undefined;
-    session.recoveryFailures = 0;
     try {
-      if (!session.wanted || session.needsRecovery || session.store.retirement())
-        await this.start(name, { foreground: false });
+      if (!session.wanted) await this.start(name, { foreground: false });
       else await session.lifecycle.catch(() => undefined);
       if (this.sessions.get(key(name)) !== session || session.closing)
         throw new Error("DATABASE_REPLACED");
+      if (session.pairingRequired) throw new Error(replicaDeviceRetired);
       await session.provider.resume();
       await session.sync.start({ foreground: false });
-      try {
-        await session.sync.syncNow();
-      } catch (error) {
-        if (
-          !this.registrations.get(key(name))?.rejoin ||
-          !String(error).includes("REPLICA_DEVICE_RETIRED")
-        )
-          throw error;
-        await this.recover(name, session);
-        await session.sync.syncNow();
-      }
+      await session.sync.syncNow();
     } finally {
       if (!wanted) await this.pause(name);
     }
@@ -1352,10 +1333,7 @@ export class DesktopReplicaHost {
     const generation = ++session.generation;
     const wanted = () => session.wanted && session.generation === generation && !session.closing;
     const registration = this.registrations.get(key(name));
-    if (registration?.rejoin && (session.needsRecovery || session.store.retirement())) {
-      await this.recover(name, session);
-      return;
-    }
+    if (session.pairingRequired) throw new Error(replicaDeviceRetired);
     if (registration?.enabled && !(await registration.enabled())) {
       if (wanted()) await this.pause(name);
       return;
@@ -1372,6 +1350,7 @@ export class DesktopReplicaHost {
           return;
         }
         if (!wanted()) return;
+        if (session.pairingRequired) throw new Error(replicaDeviceRetired);
         await session.provider.resume();
         if (!wanted()) return;
         if (
@@ -1383,16 +1362,10 @@ export class DesktopReplicaHost {
         else await session.sync.start(options);
       });
     session.lifecycle = task;
-    try {
-      await task;
-    } catch (error) {
-      if (registration?.rejoin && String(error).includes("REPLICA_DEVICE_RETIRED"))
-        await this.recover(name, session);
-      else throw error;
-    }
+    await task;
   }
 
-  private bindRecovery(name: string, session: Session): void {
+  private bindStatus(name: string, session: Session): void {
     session.stopStatus();
     let syncing = false;
     session.stopStatus = session.sync.onStatus(status => {
@@ -1424,25 +1397,30 @@ export class DesktopReplicaHost {
         checkObservation,
       });
       if (status.phase !== "error" || !status.error?.includes("REPLICA_DEVICE_RETIRED")) return;
-      if (!this.registrations.get(key(name))?.rejoin) return;
-      session.needsRecovery = true;
-      queueMicrotask(() => {
-        void this.recover(name, session).catch(error =>
-          session.store.diagnostics.changed("lifecycle", "resume", {}, error)
-        );
-      });
+      session.pairingRequired = true;
+      void session.provider
+        .pause()
+        .catch(error => session.store.diagnostics.changed("lifecycle", "stop", {}, error));
     });
   }
 
-  private recover(name: string, session: Session): Promise<void> {
-    if (session.recovering) return session.recovering;
+  async rejoin(name: string, pairing: string, current: () => void): Promise<void> {
+    current();
+    const session = this.sessions.get(key(name));
     const registration = this.registrations.get(key(name));
-    if (!registration?.rejoin) return Promise.reject(new Error("REPLICA_DEVICE_RETIRED"));
-    session.needsRecovery = true;
-    clearTimeout(session.recoveryTimer);
-    session.recoveryTimer = undefined;
+    if (!session?.pairingRequired || !registration?.rejoin || session.recovering || session.closing)
+      throw new Error("REPLICA_PEER_UNAVAILABLE");
+    assertReplicaRejoinPairing(pairing, {
+      sourceId: session.store.configuration.source,
+      epoch: session.store.configuration.epoch,
+      profileHash: session.store.profile.hash,
+      schemaRevision: registration.schemaRevision,
+    });
+    const rejoin = registration.rejoin;
+    session.wanted = true;
     const generation = session.generation;
     const check = () => {
+      current();
       if (
         session.closing ||
         !session.wanted ||
@@ -1457,16 +1435,15 @@ export class DesktopReplicaHost {
         check();
         await session.sync.stop();
         check();
-        await registration.rejoin!(session.store, check);
+        await rejoin(session.store, check);
         check();
         session.sync = session.createSync();
-        this.bindRecovery(name, session);
+        this.bindStatus(name, session);
         this.registrations.set(key(name), {
           ...registration,
           configuration: session.store.configuration,
         });
-        session.needsRecovery = false;
-        session.recoveryError = undefined;
+        session.pairingRequired = false;
         if (registration.enabled && !(await registration.enabled())) {
           session.wanted = false;
           await session.provider.pause();
@@ -1476,42 +1453,14 @@ export class DesktopReplicaHost {
         await session.provider.resume();
         check();
         await session.sync.start();
-        session.recoveryFailures = 0;
       });
     session.lifecycle = task;
-    const recovering = task
-      .catch(error => {
-        if (
-          session.needsRecovery &&
-          (this.configurations.get(key(name)) ?? defaultReplicaSyncConfiguration).autoSyncEnabled &&
-          session.wanted &&
-          !session.closing &&
-          generation === session.generation
-        ) {
-          session.recoveryError = error instanceof Error ? error.message : String(error);
-          session.recoveryTimer = setTimeout(
-            () => {
-              session.recoveryTimer = undefined;
-              void this.start(name).catch(error =>
-                session.store.diagnostics.changed("lifecycle", "resume", {}, error)
-              );
-            },
-            replicaSyncRetryMilliseconds(
-              session.recoveryFailures ?? 0,
-              this.configurations.get(key(name))?.pollIntervalMs ??
-                defaultReplicaSyncConfiguration.pollIntervalMs
-            )
-          );
-          session.recoveryFailures = (session.recoveryFailures ?? 0) + 1;
-          session.recoveryTimer.unref?.();
-        }
-        throw error;
-      })
-      .finally(() => {
-        if (session.recovering === recovering) session.recovering = undefined;
-      });
-    session.recovering = recovering;
-    return recovering;
+    session.recovering = task;
+    try {
+      await task;
+    } finally {
+      session.recovering = undefined;
+    }
   }
 
   private readonly optimizing = new Set<string>();
@@ -1524,7 +1473,7 @@ export class DesktopReplicaHost {
       session?.recovering ||
       session?.closing ||
       session?.activationError ||
-      session?.needsRecovery ||
+      session?.pairingRequired ||
       session?.sync.status.phase === "syncing" ||
       (!session && this.configured(name))
     )
@@ -1566,9 +1515,6 @@ export class DesktopReplicaHost {
     const session = this.sessions.get(key(name));
     if (!session) return;
     session.wanted = false;
-    clearTimeout(session.recoveryTimer);
-    session.recoveryTimer = undefined;
-    session.recoveryError = undefined;
     session.generation++;
     const prior = session.lifecycle;
     const task = Promise.all([
@@ -1624,7 +1570,6 @@ export class DesktopReplicaHost {
     const session = this.sessions.get(key(name));
     if (!session) return;
     return (session.closing ??= (async () => {
-      clearTimeout(session.recoveryTimer);
       session.planning.abort();
       const results = await Promise.allSettled([
         session.confirming?.catch(() => undefined),

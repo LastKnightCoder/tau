@@ -7,6 +7,15 @@ import {
 } from "./progress";
 import type { ReplicationStatus } from "./transport";
 
+export function visibleReplicaDevices(runtime?: ReplicationStatus, removingActor?: string) {
+  return (runtime?.peers?.devices ?? [])
+    .filter(
+      (device): device is typeof device & { state: "active" | "unconfirmed" } =>
+        device.state !== "retired" && device.actor !== removingActor
+    )
+    .sort((left, right) => Number(right.current) - Number(left.current));
+}
+
 export const REPLICA_PRESENTATION_TIMING = {
   quietEnterDelayMs: 400,
   slowCheckThresholdMs: 3000,

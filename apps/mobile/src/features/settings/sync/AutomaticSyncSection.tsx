@@ -11,7 +11,7 @@ import { SyncSegments } from "./SyncSegments";
 import { ReplicaProgress } from "./ReplicaProgress";
 import { SyncActivityStrip } from "./SyncActivityStrip";
 import { useTimedPresentation } from "@tau/shared/use-timed-presentation";
-import { replicaPresentation } from "@tau/database-replication/presentation";
+import { replicaPresentation, visibleReplicaDevices } from "@tau/database-replication/presentation";
 import { DeviceNameEditSheet } from "./DeviceNameRow";
 import { toast } from "../../../components/toast";
 import type {
@@ -20,7 +20,7 @@ import type {
 } from "@tau/database-replication/main/registration";
 import type { ReplicaSyncConfiguration } from "@tau/database-replication/schedule";
 import { QrCodeSvg } from "@tau/shared/qr-code";
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronRight,
@@ -90,6 +90,7 @@ export function AutomaticSyncSection(props: {
   readonly onDiagnostics?: () => Promise<ReplicaDiagnosticSummary>;
   readonly onDescribePairing?: () => Promise<string>;
   readonly onRetire?: (actor: string) => void;
+  readonly removingActor?: string;
   readonly onCancelCollection?: (id: string, target?: ReplicaCollectionTarget) => void;
 }) {
   const { locale } = useSyncI18n();
@@ -115,8 +116,9 @@ export function AutomaticSyncSection(props: {
     return () => registerMore(null);
   }, [registerMore, hasRegistration]);
 
-  const deviceToRemove = props.status?.runtime.peers?.devices.find(
-    device => device.actor === retiring && !device.current && device.state !== "retired"
+  const orderedDevices = visibleReplicaDevices(props.status?.runtime, props.removingActor);
+  const deviceToRemove = orderedDevices.find(
+    device => device.actor === retiring && !device.current
   );
   const canAddDevice = Boolean(
     registration?.enabled && registration.phase === "active" && props.onDescribePairing
@@ -225,12 +227,6 @@ export function AutomaticSyncSection(props: {
     }
   };
 
-  const orderedDevices = useMemo(() => {
-    const raw = props.status?.runtime.peers?.devices ?? [];
-    return [...raw].sort(
-      (left, right) => Number(Boolean(right.current)) - Number(Boolean(left.current))
-    );
-  }, [props.status?.runtime.peers?.devices]);
   const hasCurrentPeer = orderedDevices.some(device => device.current);
 
   const replaceDraftDialog = (
@@ -399,7 +395,7 @@ export function AutomaticSyncSection(props: {
         ? syncTranslator.t("automatic.pageIO")
         : failureMessage;
 
-  const activeDevicesCount = orderedDevices.filter(device => device.state !== "retired").length;
+  const activeDevicesCount = orderedDevices.length;
   const channelLabel = !schedule
     ? undefined
     : !schedule.autoSyncEnabled
@@ -967,7 +963,7 @@ export function AutomaticSyncSection(props: {
             )}
             {orderedDevices.map(device => {
               const at = new Date(device.watermark?.updatedAt ?? NaN);
-              const meta = `${syncTranslator.t(`automatic.device.${device.state}`)} · ${
+              const meta = `${device.actor.slice(0, 8)} · ${syncTranslator.t(`automatic.device.${device.state}`)} · ${
                 Number.isFinite(at.getTime())
                   ? at.toLocaleString(locale)
                   : syncTranslator.t("automatic.device.noTime")
@@ -997,7 +993,7 @@ export function AutomaticSyncSection(props: {
                     <div className="text-ink-1 truncate text-[15px] font-medium">{device.name}</div>
                     <div className="text-ink-3 mt-0.5 text-[12.5px] tabular-nums">{meta}</div>
                   </div>
-                  {props.onRetire && device.state !== "retired" && (
+                  {props.onRetire && (
                     <button
                       type="button"
                       disabled={
@@ -1179,7 +1175,7 @@ export function AutomaticSyncSection(props: {
       <MobileConfirmDialog
         open={Boolean(deviceToRemove)}
         title={syncTranslator.t("automatic.removeDevice")}
-        description={syncTranslator.t("automatic.removeDeviceDescription")}
+        description={`${deviceToRemove?.name ?? ""} · ${deviceToRemove?.actor.slice(0, 8) ?? ""}\n${syncTranslator.t("automatic.removeDeviceDescription")}`}
         confirmText={syncTranslator.t("automatic.removeDevice")}
         loading={props.busy || props.loading || !props.ready || !registration.enabled}
         onCancel={() => setRetiring(undefined)}

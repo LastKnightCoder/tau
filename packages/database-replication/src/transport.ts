@@ -8,6 +8,7 @@ export type {
   ReplicaSyncTrigger,
 } from "./progress";
 import {
+  replicaDeviceRetired,
   throttleReplicaProgress,
   type ReplicaProgressListener,
   type ReplicaSyncProgress,
@@ -436,6 +437,7 @@ export class AutomaticReplicaSync {
   #dirty = false;
   #remoteWake = 0;
   #task: Promise<void> | undefined;
+  #retirement?: Promise<void>;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #maintenancePending = false;
   #watermarkDue?: number;
@@ -957,10 +959,12 @@ export class AutomaticReplicaSync {
     const interrupted = new Promise<void>(resolve => {
       this.#interruptIdleWait = resolve;
     });
-    const waitForForeground = (task: Promise<void>) =>
-      Promise.race([task.catch(() => undefined), interrupted]).then(check);
+    const waitForForeground = () => {
+      const task = this.#task ?? this.#retirement;
+      return task && Promise.race([task.catch(() => undefined), interrupted]).then(check);
+    };
     const exclusive = async <T>(operation: () => Promise<T>): Promise<T> => {
-      while (this.#task) await waitForForeground(this.#task);
+      while (this.#task || this.#retirement) await waitForForeground();
       check();
       if (this.#status.phase !== "idle") throw new DOMException("资料库尚未结清", "AbortError");
       const step = Promise.resolve().then(() => {
@@ -982,7 +986,7 @@ export class AutomaticReplicaSync {
     const started = Date.now();
     this.#idleMaintenance = Promise.resolve()
       .then(async () => {
-        while (this.#task) await waitForForeground(this.#task);
+        while (this.#task || this.#retirement) await waitForForeground();
         check();
         if (shouldYield() || this.#status.phase !== "idle") return;
         await run({
@@ -1131,13 +1135,34 @@ export class AutomaticReplicaSync {
   }
   async retireDevice(actor: string, check: () => void = () => undefined): Promise<void> {
     check();
-    if (!this.#running || !this.#peers) throw new Error("REPLICA_PEER_UNAVAILABLE");
-    await this.flush();
-    check();
-    if (!this.#running) throw new Error("REPLICA_CLOSED");
-    this.#peerView = await this.#peers.retire(actor);
-    this.statusChanged(this.#status);
-    await this.flush();
+    const peers = this.#peers;
+    if (!this.#running || !peers || this.#retirement || actor === this.endpoint.configuration.actor)
+      throw new Error("REPLICA_PEER_UNAVAILABLE");
+    const context = this.maintenanceContext();
+    const validate = () => {
+      check();
+      context.check();
+    };
+    this.#maintenanceInterrupt++;
+    // 与在途收发和维护提交互斥，移除本身不要求启动新的业务轮次。
+    this.#retirement = (async () => {
+      if (this.#task) await this.#task.catch(() => undefined);
+      await this.#maintenanceStep?.catch(() => undefined);
+      validate();
+      const view = await peers.retire(actor, validate).catch(error => {
+        if (String(error).includes("REPLICA_DEVICE_RETIRED")) {
+          this.halt();
+          this.statusChanged({ phase: "error", error: replicaDeviceRetired });
+        }
+        throw error;
+      });
+      validate();
+      this.#peerView = view;
+      this.statusChanged(this.#status);
+    })().finally(() => {
+      this.#retirement = undefined;
+    });
+    await this.#retirement;
   }
   private rememberPublished(name: string): void {
     this.#published.delete(name);
@@ -1403,6 +1428,7 @@ export class AutomaticReplicaSync {
       this.#task = (async () => {
         this.#deferredLocal = false;
         this.#rebuiltCursors.clear();
+        if (this.#retirement) await this.#retirement.catch(() => undefined);
         // 只等正在提交的维护步骤，独立副本的生成和完整回放不占用收发任务。
         await this.#maintenanceStep?.catch(() => undefined);
         await this.#checkingIdle;
@@ -1411,6 +1437,10 @@ export class AutomaticReplicaSync {
           await this.pump();
           if (!this.#running || lifecycle !== this.#lifecycleGeneration) return;
           if (this.#status.phase === "error") {
+            if (this.#status.error?.includes("REPLICA_DEVICE_RETIRED")) {
+              this.halt();
+              throw new Error(replicaDeviceRetired);
+            }
             // 空推送不延长原期限，否则持续唤醒会让同一批输入永远得不到重试。
             if (!this.#replayError || this.#retryAt === undefined) {
               // 未知规则在条件不变时无法靠快速重试恢复。
@@ -3620,7 +3650,7 @@ export class AutomaticReplicaSync {
     if (missing.length && complete && this.#receipt) this.#dirty = true;
     return { complete, received };
   }
-  async stop(): Promise<void> {
+  private halt(): void {
     this.#backgroundUntil = undefined;
     this.#running = false;
     this.#interruptPeerRead?.();
@@ -3645,9 +3675,13 @@ export class AutomaticReplicaSync {
     this.#stopWatch?.();
     this.#stopWatch = undefined;
     this.#watchState = "unsupported";
+  }
+  async stop(): Promise<void> {
+    this.halt();
     try {
       await this.#task;
     } finally {
+      await this.#retirement?.catch(() => undefined);
       await this.#idleMaintenance;
     }
     await this.#checkingIdle;

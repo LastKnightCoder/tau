@@ -1,3 +1,4 @@
+import { replicaDeviceRetired } from "./progress";
 import { replicaEventActors } from "./applied-horizon";
 import type { ReplicaDriver } from "./driver";
 import {
@@ -400,6 +401,17 @@ export class ReplicaPeers {
     });
   }
 
+  private recordsForIssue() {
+    const records = this.records();
+    if (
+      records.some(
+        item => item.record.kind === "retirement" && item.record.actor === this.configuration.actor
+      )
+    )
+      throw new Error(replicaDeviceRetired);
+    return records;
+  }
+
   watermark(
     input: Omit<
       ReplicaPeerWatermark,
@@ -415,13 +427,7 @@ export class ReplicaPeers {
     >,
     now: number
   ): Uint8Array {
-    const records = this.records();
-    if (
-      records.some(
-        item => item.record.kind === "retirement" && item.record.actor === this.configuration.actor
-      )
-    )
-      throw new Error("REPLICA_DEVICE_RETIRED: 本机离线修改已保留，须重新加入");
+    const records = this.recordsForIssue();
     const base = {
       ...input,
       format: "tau-replica-peer" as const,
@@ -449,7 +455,7 @@ export class ReplicaPeers {
     const view = this.view();
     if (!view.devices.some(device => device.actor === actor))
       throw new Error("REPLICA_PEER_UNKNOWN");
-    const previous = this.records()
+    const previous = this.recordsForIssue()
       .map(item => item.record)
       .find(record => record.kind === "retirement" && record.actor === actor);
     if (previous) return encodeReplicaPeerRecord(previous);

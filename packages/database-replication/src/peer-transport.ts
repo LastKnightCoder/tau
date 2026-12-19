@@ -1,3 +1,4 @@
+import { replicaDeviceRetired } from "./progress";
 import { decodeReplicaPeerRecord } from "@tau/db-schema/replication";
 import { Buffer } from "./bytes";
 import { bytesHash } from "./objects";
@@ -473,8 +474,7 @@ export class ReplicaPeerChannel {
     }
     check?.();
     let current = (await this.view()).devices.find(device => device.current);
-    if (retired || current?.state === "retired")
-      throw new Error("REPLICA_DEVICE_RETIRED: 本机离线修改已保留，须重新加入");
+    if (retired || current?.state === "retired") throw new Error(replicaDeviceRetired);
     if (!current?.watermark && !this.ownUnconfirmed) {
       await this.endpoint.preparePeerHorizon?.();
       await this.publish(
@@ -520,8 +520,15 @@ export class ReplicaPeerChannel {
     return this.view();
   }
 
-  async retire(actor: string): Promise<ReplicaPeerView> {
+  async retire(actor: string, check: () => void): Promise<ReplicaPeerView> {
+    // 只接收设备声明，核对本机是否已退役及签发序号，不推进业务同步游标。
+    const names = await this.names(this.root);
+    check();
+    this.ownUnconfirmed = false;
+    await this.receive(names, check);
+    if (this.ownUnconfirmed) throw new Error("REPLICA_PEER_INVALID: 本机设备声明尚未确认");
     await this.endpoint.preparePeerHorizon?.("records");
+    check();
     await this.publish(await this.endpoint.retirePeer(actor));
     return this.view();
   }
