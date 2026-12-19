@@ -1,6 +1,6 @@
 [package]
 name = "Tau"
-version = "0.12.17"
+version = "0.12.18"
 description = "A Note App"
 authors = ["LastKnightCoder"]
 edition = "2021"
