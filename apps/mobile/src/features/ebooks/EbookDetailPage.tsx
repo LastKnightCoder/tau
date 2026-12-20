@@ -56,6 +56,7 @@ import {
 import { cn } from "@tau/ui";
 import { useAppContext } from "../../app/AppContext";
 import BottomSheet from "../../components/BottomSheet";
+import { PageHeader, PageHeaderButton } from "../../components/PageHeader";
 import { toast } from "../../components/toast";
 import { MOBILE_AI_ENABLED } from "../../config/aiFeature";
 import { useWindowClass } from "../../router/windowClass";
@@ -1020,52 +1021,48 @@ export function EbookDetailPage({
 
   const missingBook =
     String(bookError).includes("EBOOK_NOT_FOUND") || (!bookFailed && !bookLoading && !book);
-  if (bookFailed || missingBook)
+  if (bookFailed || missingBook || bookLoading || !book || !origin) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-4">
-        <p>{t(missingBook ? "reader.missing" : "reader.failed")}</p>
-        <button onClick={onBack}>{t("back")}</button>
-        {!missingBook && <button onClick={() => void refetchBook()}>{t("reader.retry")}</button>}
-      </div>
-    );
-  if (bookLoading || !book || !origin) {
-    return (
-      <div className="bg-surface flex h-full flex-col items-center justify-center gap-2">
-        <Loader2 size={24} className="text-accent animate-spin" />
-        <span className="text-ink-2 text-[13px]">{t("reader.loading")}</span>
+      <div className="mobile-kb-screen mobile-paper-page bg-surface flex flex-col">
+        <PageHeader title={t("title")} onBack={onBack} />
+        <div className="mobile-page-scroll flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-y-auto pt-4">
+          {bookFailed || missingBook ? (
+            <>
+              <p>{t(missingBook ? "reader.missing" : "reader.failed")}</p>
+              {!missingBook && (
+                <button onClick={() => void refetchBook()}>{t("reader.retry")}</button>
+              )}
+            </>
+          ) : (
+            <>
+              <Loader2 size={24} className="text-accent animate-spin" />
+              <span className="text-ink-2 text-[13px]">{t("reader.loading")}</span>
+            </>
+          )}
+        </div>
       </div>
     );
   }
 
   return (
     <div
-      className="mobile-kb-screen bg-surface flex h-full flex-col overflow-hidden"
-      style={{ paddingTop: "var(--mobile-screen-safe-top)" }}
+      className={cn(
+        "mobile-kb-screen mobile-paper-page bg-surface flex flex-col overflow-hidden",
+        !hudVisible && "mobile-safe-top pb-[var(--mobile-screen-safe-bottom)]"
+      )}
     >
-      {/* 顶部不透明阅读 HUD */}
       {hudVisible && (
-        <header className="border-line-1 bg-surface z-20 flex h-[52px] shrink-0 items-center gap-1 border-b px-2.5">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={t("back")}
-            className="text-ink-2 hover:bg-hover grid h-9 w-9 shrink-0 place-items-center rounded-xl"
-          >
-            <ChevronLeft size={20} strokeWidth={2.2} />
-          </button>
+        <PageHeader>
+          <PageHeaderButton icon={<ChevronLeft />} onClick={onBack} aria-label={t("back")} />
 
           {isWide && !bytesPending && (
-            <button
-              type="button"
+            <PageHeaderButton
+              icon={<PanelLeft />}
               onClick={() => setLeftOpen(v => !v)}
               aria-label={ebooksT("reading.contentsPanel")}
-              className={cn(
-                "grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors",
-                leftOpen ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
-              )}
-            >
-              <PanelLeft size={18} />
-            </button>
+              aria-pressed={leftOpen}
+              className="aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
+            />
           )}
 
           <button
@@ -1083,38 +1080,30 @@ export function EbookDetailPage({
           </button>
 
           {!isPhone && kind === "ebook" && !bytesPending && (
-            <button
-              type="button"
+            <PageHeaderButton
+              icon={<Columns2 />}
               onClick={() => {
                 prefs.toggleMarginOpen();
                 if (!prefs.marginOpen) setRightOpen(false);
               }}
               aria-label={t("reader.margin")}
-              className={cn(
-                "grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors",
-                prefs.marginOpen ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
-              )}
-            >
-              <Columns2 size={18} />
-            </button>
+              aria-pressed={prefs.marginOpen}
+              className="aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
+            />
           )}
 
-          <button
-            type="button"
+          <PageHeaderButton
+            icon={<Bookmark className={activeBookmark ? "fill-current" : ""} />}
             disabled={!ready || bookmarkBusy || (kind === "ebook" && !currentCfi)}
             onClick={() => void handleToggleBookmark().catch(reportFailure)}
             aria-label={ebooksT("reading.bookmark")}
-            className={cn(
-              "grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors",
-              activeBookmark ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
-            )}
-          >
-            <Bookmark size={18} className={activeBookmark ? "fill-current" : ""} />
-          </button>
+            aria-pressed={Boolean(activeBookmark)}
+            className="aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
+          />
 
           {!bytesPending && (
-            <button
-              type="button"
+            <PageHeaderButton
+              icon={<Search />}
               onClick={() => {
                 if (findOpen) {
                   setFindOpen(false);
@@ -1124,24 +1113,17 @@ export function EbookDetailPage({
                 }
               }}
               aria-label={ebooksT("reading.find")}
-              className={cn(
-                "grid h-9 w-9 shrink-0 place-items-center rounded-xl transition-colors",
-                findOpen ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
-              )}
-            >
-              <Search size={18} />
-            </button>
+              aria-pressed={findOpen}
+              className="aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
+            />
           )}
 
-          <button
-            type="button"
+          <PageHeaderButton
+            icon={<MoreHorizontal />}
             onClick={() => setMoreOpen(true)}
             aria-label={ebooksT("reading.more")}
-            className="text-ink-2 hover:bg-hover grid h-9 w-9 shrink-0 place-items-center rounded-xl"
-          >
-            <MoreHorizontal size={18} />
-          </button>
-        </header>
+          />
+        </PageHeader>
       )}
 
       {/* 全书查找条（不透明） */}
@@ -2426,7 +2408,7 @@ export function EbookDetailPage({
 
       {/* 插图全屏灯箱（真实图片拷贝 / 摘图入笔记 / 多模态 AI 解读） */}
       {lightboxImg && (
-        <div className="fixed inset-0 z-50 flex flex-col bg-[#1a1714] px-4 pt-12 pb-8 text-[#ece2d0]">
+        <div className="pt-safe fixed inset-0 z-50 flex flex-col bg-[#1a1714] px-4 pb-[calc(1rem+var(--mobile-overlay-bottom))] text-[#ece2d0]">
           <div className="flex items-center justify-between">
             <span className="truncate text-[13.5px] font-semibold">
               {lightboxImg.alt || ebooksT("reading.image")}

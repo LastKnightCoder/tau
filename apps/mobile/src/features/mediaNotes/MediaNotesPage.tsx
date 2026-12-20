@@ -606,7 +606,7 @@ export function MediaNotesPage(props: MediaNotesPageProps) {
   ];
 
   return (
-    <div className="bg-page flex h-full flex-col overflow-hidden">
+    <div className="mobile-kb-screen bg-page flex flex-col overflow-hidden">
       {selecting ? (
         <PageHeader
           title={mediaT("batch.selected", { value: selectedKeys.size })}
@@ -674,10 +674,7 @@ export function MediaNotesPage(props: MediaNotesPageProps) {
 
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2"
-        style={{
-          paddingBottom: "calc(28px + var(--mobile-screen-safe-bottom))",
-        }}
+        className="mobile-page-scroll min-h-0 flex-1 overflow-y-auto px-4 pt-2"
         data-allow-touchmove="true"
       >
         <div className="mx-auto max-w-[1160px] space-y-4">

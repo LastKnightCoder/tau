@@ -51,7 +51,7 @@
   "reader.boxSelect": "Snip",
   "reader.findPlaceholder": "Find in book…",
   "reader.margin": "Margin",
-  "reader.pendingHint": "Synced from desktop · Original file not downloaded yet",
+  "reader.pendingHint": "This book hasn’t been downloaded to this device yet.",
   "reader.pullBook": "Download Book",
   "reader.pulling": "Downloading & verifying book…",
   "reader.offlineAnnotations": "Synced Highlights & Notes (Available Offline)",

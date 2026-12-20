@@ -64,8 +64,8 @@ export function AdaptiveDrawerSheet({
             transition={{ type: "spring", stiffness: 380, damping: 36 }}
             className="bg-surface border-line-1 shadow-float absolute top-0 right-0 bottom-0 flex w-[min(390px,86vw)] flex-col border-l"
             style={{
-              paddingTop: "var(--mobile-screen-safe-top)",
-              paddingBottom: "var(--mobile-screen-safe-bottom)",
+              paddingTop: "var(--mobile-safe-top)",
+              paddingBottom: "var(--mobile-overlay-bottom)",
             }}
           >
             <div className="border-line-1 flex shrink-0 items-center justify-between border-b px-5 py-3.5">

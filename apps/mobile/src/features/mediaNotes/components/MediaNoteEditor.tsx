@@ -364,7 +364,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
 
     if (!activeTab) {
       return (
-        <div className="flex min-h-0 flex-1 items-center justify-center">
+        <div className="mobile-page-scroll flex min-h-0 flex-1 flex-col items-center justify-center-safe overflow-y-auto pt-4">
           <button
             type="button"
             disabled={creating}
@@ -424,9 +424,10 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
 
         <div
           key={activeTab.id}
-          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 ${
+          className={`mobile-page-scroll min-h-0 flex-1 overflow-y-auto px-4 ${
             hideHeader ? "pt-2" : "pt-2.5"
           }`}
+          data-page-footer
           data-allow-touchmove="true"
         >
           <input
@@ -464,13 +465,8 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
         </div>
 
         <div
-          className="border-line-2 bg-surface flex shrink-0 items-center gap-1.5 overflow-x-auto border-t px-3 py-2"
+          className="border-line-2 bg-surface flex shrink-0 items-center gap-1.5 overflow-x-auto border-t px-3 pt-2 pb-[calc(8px+var(--mobile-screen-safe-bottom))]"
           data-mobile-editor-toolbar="true"
-          style={{
-            paddingBottom: keyboard.isKeyboardVisible
-              ? "8px"
-              : "max(8px, var(--mobile-screen-safe-bottom))",
-          }}
         >
           <button
             type="button"

@@ -22,6 +22,7 @@ import {
 import { cn } from "@tau/ui";
 import BottomSheet from "../../components/BottomSheet";
 import MobileConfirmDialog from "../../components/MobileConfirmDialog";
+import { PageHeader, PageHeaderButton, PageHeaderTextButton } from "../../components/PageHeader";
 import { resolveLocalMediaSource } from "../../components/editor/localMedia";
 import { toast } from "../../components/toast";
 import { useWindowClass } from "../../router/windowClass";
@@ -489,13 +490,10 @@ export function EbooksPage({ onBack, onOpenBook }: EbooksPageProps) {
     continueItems.length > 0;
 
   return (
-    <div
-      className="mobile-kb-screen bg-page flex h-full overflow-hidden"
-      style={{ paddingTop: "var(--mobile-screen-safe-top)" }}
-    >
+    <div className="mobile-kb-screen bg-page flex overflow-hidden">
       {/* iPad 横屏左侧层级标签树 */}
       {isWide && (
-        <aside className="w-[224px] shrink-0 overflow-y-auto px-2.5 pt-3 pb-6">
+        <aside className="mobile-page-scroll mt-[var(--mobile-safe-top)] w-[224px] shrink-0 overflow-y-auto px-2.5 pt-3">
           <div className="text-ink-3 px-2.5 pb-1.5 text-[12px] font-bold">{t("tags")}</div>
           <button
             type="button"
@@ -562,108 +560,71 @@ export function EbooksPage({ onBack, onOpenBook }: EbooksPageProps) {
       {/* 主内容纸 */}
       <div
         className={cn(
-          "bg-surface shadow-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+          "mobile-paper-page bg-surface shadow-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
           isPhone ? "rounded-t-[22px]" : "my-1.5 mr-3 rounded-[20px]"
         )}
       >
         {/* 顶栏（批量态手机/平板自适应，零空框零重排） */}
         {selecting ? (
-          isPhone ? (
-            <>
-              <header className="flex h-[52px] shrink-0 items-center justify-between px-3.5">
-                <button
-                  type="button"
-                  onClick={exitSelection}
-                  className="text-ink-2 active:bg-hover rounded-lg px-2 py-1 text-[13.5px] font-semibold"
-                >
-                  {t("batch.done")}
-                </button>
-                <div className="text-ink-1 text-[16px] font-bold">
-                  {t("batch.selected", { count: selectedRefs.length })}
+          <>
+            <PageHeader>
+              <PageHeaderTextButton tone="muted" onClick={exitSelection}>
+                {t("batch.done")}
+              </PageHeaderTextButton>
+              <span
+                className={cn(
+                  "text-ink-1 text-[16px] font-bold",
+                  isPhone ? "min-w-0 flex-1 truncate text-center" : "shrink-0"
+                )}
+              >
+                {t("batch.selected", { count: selectedRefs.length })}
+              </span>
+              <PageHeaderTextButton onClick={toggleSelectAll}>
+                {allSelected ? t("batch.deselectAll") : t("batch.selectAll")}
+              </PageHeaderTextButton>
+              {!isPhone && (
+                <div className="ml-auto flex min-w-0 items-center gap-2 overflow-x-auto">
+                  {batchButtons}
                 </div>
-                <button
-                  type="button"
-                  onClick={toggleSelectAll}
-                  className="text-accent-text active:bg-accent-soft rounded-lg px-2 py-1 text-[13.5px] font-semibold"
-                >
-                  {allSelected ? t("batch.deselectAll") : t("batch.selectAll")}
-                </button>
-              </header>
+              )}
+            </PageHeader>
+            {isPhone && (
               <div className="border-line-2 shrink-0 border-b px-3.5 pb-2.5">
                 <div className="grid grid-cols-4 gap-1.5">{batchButtons}</div>
               </div>
-            </>
-          ) : (
-            <header className="border-line-2 flex h-[54px] shrink-0 items-center gap-3 border-b px-4">
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={exitSelection}
-                  className="text-ink-2 hover:bg-hover rounded-lg px-2.5 py-1 text-[13.5px] font-semibold"
-                >
-                  {t("batch.done")}
-                </button>
-                <span className="text-ink-1 inline-flex items-center gap-1.5 text-[15px] font-bold">
-                  <span className="bg-accent h-2 w-2 rounded-full" />
-                  {t("batch.selected", { count: selectedRefs.length })}
-                </span>
-                <button
-                  type="button"
-                  onClick={toggleSelectAll}
-                  className="text-accent-text hover:bg-accent-soft rounded-lg px-2.5 py-1 text-[13.5px] font-semibold"
-                >
-                  {allSelected ? t("batch.deselectAll") : t("batch.selectAll")}
-                </button>
-              </div>
-              <div className="ml-auto flex items-center gap-2">{batchButtons}</div>
-            </header>
-          )
+            )}
+          </>
         ) : (
-          <header className="flex h-[52px] shrink-0 items-center gap-1.5 px-3">
+          <PageHeader>
             {isPhone && (
-              <button
-                type="button"
-                onClick={onBack}
-                aria-label={t("back")}
-                className="text-ink-2 active:bg-hover grid h-9 w-9 shrink-0 place-items-center rounded-xl"
-              >
-                <ChevronLeft size={21} strokeWidth={2.2} />
-              </button>
+              <PageHeaderButton icon={<ChevronLeft />} onClick={onBack} aria-label={t("back")} />
             )}
             <div className="flex min-w-0 flex-1 items-baseline gap-2 pl-1">
               <h1 className="text-ink-1 truncate text-[19px] font-extrabold">{t("title")}</h1>
               {!isPhone && (
-                <span className="text-ink-3 text-[12.5px] font-medium">
+                <span className="text-ink-3 truncate text-[12.5px] font-medium">
                   {t("bookCount", { count: filtered.length })}
                   {filter.tag ? ` · ${filter.tag}` : ""}
                 </span>
               )}
             </div>
-            <button
-              type="button"
+            <PageHeaderButton
+              icon={viewMode === "grid" ? <List /> : <LayoutGrid />}
               onClick={() => setViewMode(prev => (prev === "grid" ? "list" : "grid"))}
               aria-label={ebooksT("view.toggle")}
-              className="text-ink-2 hover:bg-hover grid h-9 w-9 shrink-0 place-items-center rounded-xl"
-            >
-              {viewMode === "grid" ? <List size={18} /> : <LayoutGrid size={18} />}
-            </button>
-            <button
-              type="button"
+            />
+            <PageHeaderButton
+              icon={<CheckSquare />}
               onClick={() => setSelecting(true)}
               aria-label={ebooksT("batch.select")}
-              className="text-ink-2 hover:bg-hover grid h-9 w-9 shrink-0 place-items-center rounded-xl"
-            >
-              <CheckSquare size={18} />
-            </button>
-            <button
-              type="button"
+            />
+            <PageHeaderButton
+              variant="brand"
+              icon={<Plus size={20} strokeWidth={2.5} />}
               onClick={() => setImportOpen(true)}
               aria-label={t("import.title")}
-              className="bg-accent text-ink-inverse active:bg-accent-hover grid h-[34px] w-[34px] shrink-0 place-items-center rounded-[11px]"
-            >
-              <Plus size={18} strokeWidth={2.3} />
-            </button>
-          </header>
+            />
+          </PageHeader>
         )}
 
         {/* 搜索与轻量状态页签（常态展示） */}
@@ -807,10 +768,7 @@ export function EbooksPage({ onBack, onOpenBook }: EbooksPageProps) {
         )}
 
         {/* 主体书架/列表滚动区 */}
-        <div
-          className="mobile-page-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-3.5 pt-3"
-          style={{ paddingBottom: "calc(28px + var(--mobile-screen-safe-bottom))" }}
-        >
+        <div className="mobile-page-scroll min-h-0 flex-1 space-y-5 overflow-y-auto px-3.5 pt-3">
           {showContinue && (
             <section>
               <div className="mb-2.5 flex items-baseline justify-between">

@@ -142,14 +142,14 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
 
   if (!segments.length && props.hasTranscript)
     return (
-      <div className="flex-1 overflow-auto p-4 whitespace-pre-wrap">
+      <div className="mobile-page-scroll min-h-0 flex-1 overflow-auto px-4 pt-4 whitespace-pre-wrap">
         {props.transcript || mediaT("captions.exists")}
       </div>
     );
   if (segments.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center">
-        <div className="bg-hover text-ink-3 grid h-12 w-12 place-items-center rounded-2xl">
+      <div className="mobile-page-scroll flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto px-6 pt-4 text-center">
+        <div className="bg-hover text-ink-3 grid h-12 w-12 shrink-0 place-items-center rounded-2xl">
           <Captions size={22} />
         </div>
         <p className="text-ink-2 text-[14px] font-medium">{mediaT("captions.empty")}</p>
@@ -189,7 +189,7 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
   return (
     <div
       ref={scrollRef}
-      className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-3"
+      className="mobile-page-scroll min-h-0 flex-1 overflow-y-auto px-4 pt-3"
       data-allow-touchmove="true"
       onWheel={() => {
         userScrolledAtRef.current = Date.now();
@@ -198,7 +198,7 @@ export function MediaTranscriptView(props: MediaTranscriptViewProps) {
         userScrolledAtRef.current = Date.now();
       }}
     >
-      <div className="space-y-2 pb-6">
+      <div className="space-y-2">
         {segments.map((seg, idx) => {
           const isActive = idx === activeIndex;
           const isQuoted = onQuote && quotedIndices.has(idx);

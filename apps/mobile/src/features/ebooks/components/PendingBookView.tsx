@@ -28,7 +28,7 @@ export function PendingBookView({
   const sizeLabel = formatBytes(book.fileSize);
 
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5">
+    <div className="mobile-page-scroll min-h-0 flex-1 overflow-y-auto px-4 pt-5">
       <div className="mx-auto max-w-[680px] space-y-5">
         <div className="border-line-1 bg-surface shadow-card space-y-3.5 rounded-[18px] border p-4">
           <div className="space-y-1">
@@ -62,10 +62,7 @@ export function PendingBookView({
               ) : (
                 <>
                   <CloudDownload size={16} />
-                  <span>
-                    {t("reader.pullBook")}
-                    {sizeLabel ? `（${sizeLabel}）` : ""}
-                  </span>
+                  <span>{t("reader.pullBook")}</span>
                 </>
               )}
             </button>
