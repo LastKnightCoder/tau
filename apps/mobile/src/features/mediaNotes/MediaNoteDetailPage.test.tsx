@@ -553,22 +553,33 @@ it("视频手势区分长按、调音量和横滑定位，只有轻点切换播�
     expect(video.currentTime).toBe(0);
     expect(video.paused).toBe(false);
 
-    // 竖屏锁定时横版画面在播放器内旋转，沿画面向右滑动仍是快进。
+    // 系统还没转向时，全屏首帧就要按横版画面的坐标处理手势。
     vi.stubGlobal("innerWidth", 375);
     vi.stubGlobal("innerHeight", 800);
     vi.stubGlobal("screen", { width: 375, height: 800 });
     Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 } });
-    await act(async () => {
-      video.dispatchEvent(new Event("loadedmetadata"));
-      fullscreenButton.click();
-    });
-    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => video.dispatchEvent(new Event("loadedmetadata")));
+    await act(async () => fullscreenButton.click());
     await act(async () => {
       firePointer("pointerdown", { clientY: 40 });
       firePointer("pointermove", { clientY: 130 });
       firePointer("pointerup", { clientY: 130 });
     });
     expect(video.currentTime).toBeGreaterThan(0);
+    expect(video.volume).toBe(volume);
+
+    // 系统接管横屏后，同一快进手势恢复沿窗口的横轴。
+    const beforeResize = video.currentTime;
+    vi.stubGlobal("innerWidth", 800);
+    vi.stubGlobal("innerHeight", 375);
+    vi.stubGlobal("screen", { width: 800, height: 375 });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 40 });
+      firePointer("pointermove", { clientX: 130 });
+      firePointer("pointerup", { clientX: 130 });
+    });
+    expect(video.currentTime).toBeGreaterThan(beforeResize);
     expect(video.volume).toBe(volume);
   } finally {
     await act(async () => root.unmount());

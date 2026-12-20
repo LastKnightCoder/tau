@@ -1,29 +1,33 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useSheetBackDismiss } from "../../router/useSheetBackDismiss";
 import { setVideoFullscreen } from "../../services/mediaNotes";
 
-// 系统没有转向时仅旋转播放器，保留多任务布局和用户的方向锁定。
+// 全屏首帧就对齐画面和手势，系统转向后随视口变化撤掉播放器旋转。
 function usePlayerRotation(direction: "landscape" | "portrait" | null) {
-  const [rotation, setRotation] = useState<0 | 90 | -90>(0);
-  useEffect(() => {
-    if (!direction) return;
-    const update = () => {
-      const { innerWidth: width, innerHeight: height, screen } = window;
-      // iPadOS 的系统栏会占用视口高度，按窗口横向是否铺满区分左右分屏。
-      const fillsScreen = width >= screen.width;
-      if (!fillsScreen || width > height === (direction === "landscape")) setRotation(0);
-      else setRotation(direction === "landscape" ? 90 : -90);
-    };
-    // 先让系统完成转向，避免旋转动画过程中重复调整画面。
-    const timer = window.setTimeout(update, 500);
-    window.addEventListener("resize", update);
-    return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener("resize", update);
-      setRotation(0);
-    };
-  }, [direction]);
-  return direction ? rotation : 0;
+  const subscribe = useCallback(
+    (onChange: () => void) => {
+      if (!direction) return () => undefined;
+      window.addEventListener("resize", onChange);
+      return () => window.removeEventListener("resize", onChange);
+    },
+    [direction]
+  );
+  return useSyncExternalStore(subscribe, () => {
+    if (!direction) return 0;
+    const { innerWidth: width, innerHeight: height, screen } = window;
+    // iPadOS 的系统栏会占用视口高度，按窗口横向是否铺满区分左右分屏。
+    if (width < screen.width) return 0;
+    const orientation = width > height ? "landscape" : "portrait";
+    if (orientation === direction) return 0;
+    return direction === "landscape" ? 90 : -90;
+  });
 }
 
 export function useVideoFullscreen(
@@ -54,14 +58,14 @@ export function useVideoFullscreen(
     };
   }, [fullscreen]);
 
-  const direction =
-    !fullscreen || ratio === undefined ? null : ratio > 1 ? "landscape" : "portrait";
-  const rotation = usePlayerRotation(direction);
-  useEffect(() => {
-    if (!direction) return;
+  const direction = ratio === undefined ? null : ratio > 1 ? "landscape" : "portrait";
+  // 元数据到达前沿用内嵌播放器的横版占位，确定比例后再请求系统转向。
+  const rotation = usePlayerRotation(fullscreen ? (direction ?? "landscape") : null);
+  useLayoutEffect(() => {
+    if (!fullscreen || !direction) return;
     setVideoFullscreen(direction);
     return () => setVideoFullscreen(null);
-  }, [direction]);
+  }, [fullscreen, direction]);
 
   const [hidden, setHidden] = useState(false);
   const hideTimer = useRef<number | undefined>(undefined);
