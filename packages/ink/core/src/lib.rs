@@ -31,8 +31,8 @@ fn common_speed([x, y]: [f32; 2], [u, v]: [f32; 2]) -> f32 {
 impl Filter {
     fn adaptive_rate(&mut self, mode: u32, speed: [f32; 2], dt: f32) -> f32 {
         let weight = match mode {
-            3..=5 if !self.moving => 1.0,
-            3..=5 => alpha(4.0, dt),
+            3..=6 if !self.moving => 1.0,
+            3..=6 => alpha(4.0, dt),
             _ => alpha(1.0, dt),
         };
         for (v, observed) in self.velocity.iter_mut().zip(speed) {
@@ -57,10 +57,19 @@ impl Filter {
         let projected = (projected * instant.min((a * a + b * b).sqrt())).sqrt();
         // 同向只维持了两段时按实际采样间隔给权，避免低采样率的转角收不回来。
         let pair_weight = alpha(4.0, dt + self.previous_dt);
+        let pair_rate = if mode == 6 && projected > 0.0 {
+            // 用较短采样间隔估算连续位移。两段同向各走约 4 个纸面单位时，距离权重达到一半。
+            let travel = projected * dt.min(self.previous_dt);
+            let distance_squared = travel * travel;
+            // 调和平均允许真实加速，单个突跳的贡献仍受上段方向限制。
+            let supported = 2.0 * projected * instant / (projected + instant);
+            (projected * pair_weight)
+                .max(supported * (distance_squared / (distance_squared + 16.0)))
+        } else {
+            projected * pair_weight
+        };
         self.previous_dt = dt;
-        let sustained = projected
-            .min(self.previous_projection)
-            .max(projected * pair_weight);
+        let sustained = projected.min(self.previous_projection).max(pair_rate);
         self.previous_projection = projected;
         let confidence = if instant > rate { rate / instant } else { 1.0 };
         (rate * confidence).max(sustained)
@@ -76,7 +85,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1 | 2)
-            || mode > 5
+            || mode > 6
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -111,7 +120,7 @@ impl Filter {
                         self.moving |= input[..2] != previous[..2];
                         let gain = beta * rate;
                         // 低速下连续几次同向的微小震动也可能只是噪声。保留快速段原来的跟随速度。
-                        let gain = if mode == 5 {
+                        let gain = if mode >= 5 {
                             gain * (gain / 36.0).min(1.0)
                         } else {
                             gain

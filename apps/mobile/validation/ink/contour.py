@@ -1,5 +1,6 @@
 """用实际 Wasm 和 Chrome 比较分块预览与同一笔落定的边缘。"""
 
+import argparse
 import json
 import shutil
 import uuid
@@ -8,7 +9,7 @@ from devices import HERE, ROOT
 from relay import desktop_driver, run_chrome
 
 
-def run():
+def run(caps=False):
     directory = ROOT / "output/playwright" / ("ink-contour-" + uuid.uuid4().hex[:8])
     site = directory / "site"
     site.mkdir(parents=True)
@@ -27,10 +28,30 @@ def run():
         / "output/ink-exploration/target/wasm32-unknown-unknown/release/tau_ink_wasm.wasm",
         site / "core.wasm",
     )
-    (directory / "check.js").write_text(desktop_driver("contour"))
+    if caps:
+        source = ROOT / "docs/tasks/whiteboard-pdf-ink/lab/fidelity.mjs"
+        target = site / source.relative_to(ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    (directory / "check.js").write_text(desktop_driver("caps" if caps else "contour"))
     output = run_chrome(directory, "check.js")
     measured = json.loads(output.split("### Result")[1].split("### Ran")[0])
     (directory / "result.json").write_text(json.dumps(measured, indent=2))
+    if caps:
+        if not measured or any(not r["open"] or not r["closed"] for r in measured):
+            raise RuntimeError("缺少开口或闭合样本")
+        print(directory.name)
+        for row in measured:
+            print(
+                row["scale"],
+                row["mode"],
+                row["response"],
+                row["leak"],
+                row["filled"],
+                row["closed"],
+                row["open"],
+            )
+        return
     data = measured["result"]
     if not data or any(r["gaps"] or r["extra"] or r["maxAlpha"] > 112 for r in data):
         raise RuntimeError("出现缺口、越界或自叠色")
@@ -46,4 +67,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--caps", action="store_true", help="从内圈向外检查开口及闭合")
+    run(parser.parse_args().caps)

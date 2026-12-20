@@ -15,6 +15,7 @@ import {
   defaults,
   continuousSpeed,
   steadyMotion,
+  fineMotion,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -206,17 +207,51 @@ if (process.argv.includes("--holdout")) {
     "新样本出现分批差异或超过半个笔宽"
   );
 }
-if (process.argv.includes("--steady")) {
-  const { fidelity, checkSteady, checkSlowTurns, checkCurves } = await import("./fidelity.mjs");
+const fine = process.argv.includes("--fine");
+if (fine || process.argv.includes("--steady")) {
+  const {
+    fidelity,
+    checkSteady,
+    checkSlowTurns,
+    checkCurves,
+    checkUnseen,
+    fineLoops,
+    capStudy,
+    witnessChecks,
+  } = await import("./fidelity.mjs");
   const results = fidelity(filter);
-  const { raw, continuousSpeed: prior, steadyMotion: trial } = results;
-  const profile = { ...defaults, ...steadyMotion, width: 3 };
+  const { raw, continuousSpeed: prior } = results;
+  const trial = fine ? results.fineMotion : results.steadyMotion;
+  const profile = { ...defaults, ...(fine ? fineMotion : steadyMotion), width: 3 };
   const checks = {
-    ...checkSteady(filter, compare),
-    ...checkSlowTurns(filter, compare),
-    ...checkCurves(filter, compare),
+    ...checkSteady(filter, compare, profile),
+    ...checkSlowTurns(filter, compare, profile),
+    ...checkCurves(filter, compare, profile),
   };
-  const summary = { ...checks, results };
+  const summary = { results };
+  if (fine) {
+    Object.assign(checks, witnessChecks(filter, compare));
+    const caps = capStudy(filter);
+    writeFileSync(join(output, "caps.json"), JSON.stringify(caps) + "\n");
+    const loops = fineLoops();
+    const thin = { ...profile, width: 2, response: 0 };
+    summary.baselineLoops = checkUnseen(filter, compare, { ...thin, ...steadyMotion }, loops);
+    checks.thin = checkUnseen(filter, compare, thin, loops);
+    const saved = [0, 2, 5, 6].map((mode, i) => {
+      const stroke = makeStroke(loops[i].samples, "mono", i);
+      stroke.brush = { ...thin, mode };
+      return stroke;
+    });
+    const encoded = serialize(saved, thin);
+    const reopened = restore(encoded, { mixed: true });
+    assert.deepEqual(
+      reopened.strokes.map(s => s.brush.mode),
+      saved.map(s => s.brush.mode)
+    );
+    assert.equal(serialize(reopened.strokes, reopened.config), encoded);
+    assert.throws(() => restore(encoded), /格式/);
+  }
+  Object.assign(summary, checks);
   const previous = process.env.INK_PREVIOUS_WASM;
   if (previous) {
     const oldBytes = readFileSync(previous);
@@ -224,7 +259,7 @@ if (process.argv.includes("--steady")) {
     assert.throws(() => old(fixtures.dot, profile), /非法/);
     let compared = 0;
     for (const input of Object.values(fixtures))
-      for (let mode = 0; mode <= 4; mode++)
+      for (let mode = 0; mode < profile.mode; mode++)
         for (const curve of [1, 2]) {
           const style = { ...defaults, mode, curve, beta: mode >= 3 ? 0.2 : defaults.beta };
           assert.deepEqual(filter(input, style), old(input, style));
@@ -244,16 +279,25 @@ if (process.argv.includes("--steady")) {
       240
     );
     const timed = mode => compare(rows, { ...profile, mode }, 64);
-    timed(4);
-    timed(5);
+    const pair = [profile.mode - 1, profile.mode];
+    for (const mode of pair) timed(mode);
     summary.bench = { points: rows.length / 4, batch: 64, runs: [] };
     for (let i = 0; i < 6; i++) {
-      for (const mode of i % 2 ? [5, 4] : [4, 5]) {
+      for (const mode of i % 2 ? pair.slice().reverse() : pair) {
         summary.bench.runs.push({ mode, ...timed(mode) });
       }
     }
   }
-  writeFileSync(join(output, "steady.json"), JSON.stringify(summary, null, 2) + "\n");
+  writeFileSync(
+    join(output, fine ? "fine.json" : "steady.json"),
+    JSON.stringify(summary, null, 2) + "\n"
+  );
+  if (fine) {
+    for (const key of ["lateralRms", "roughRms"])
+      assert.ok(trial[key] <= results.steadyMotion[key] * 1.1, "细线降噪退化 " + key);
+    assert.ok(trial.terminalNoise <= 2.2 && trial.lag <= 1, "异常末点或快线跟随不符");
+    assert.ok(checks.known.find(s => s.name === "diamond").error <= 2, "不规则菱形未闭合");
+  }
   const radius = profile.width / 2;
   for (const key of ["lateralRms", "roughRms", "terminalNoise"])
     assert.ok(trial[key] <= prior[key] * 0.75, "未达到预设降噪幅度 " + key);

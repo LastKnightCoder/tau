@@ -15,6 +15,7 @@ LABELS = {
     "phone": "iPhone 模拟器",
 }
 PAGES = {
+    "fine": "细线闭合",
     "steady": "慢写降噪",
     "tiles": "长斜笔与折返",
     "legibility": "小字与公式",
@@ -112,7 +113,9 @@ def collect():
                 if result["pdf"]:
                     name = "relayPdf"
                 description = "桌面擦去下划线中段，Android 圈移公式与下划线。冷启动后切口仍在，圈外绿色小点未移动。"
-                if result.get("steady"):
+                if result.get("fine"):
+                    description += "本组公式使用细线候选。"
+                elif result.get("steady"):
                     description += "本组公式使用慢写降噪候选。"
             if name == "legibility":
                 measured = result["measured"]
@@ -127,6 +130,10 @@ def collect():
                         description += "候选仍有关键位置未覆盖。"
                     else:
                         description += "候选覆盖了这组样本的七处检查位置。"
+                if result.get("fine"):
+                    name = "fine"
+                    gaps = "、".join(f"{entry['gap']:.2f}" for entry in measured)
+                    description = f"从上到下是原轨迹、慢写降噪、细线候选。最右边的菱形线宽为 2，首尾中心距离依次为 {gaps}。距离小于线宽时，首尾圆头有交叠。"
             if (
                 name == "handoff"
                 and (
@@ -185,7 +192,7 @@ def collect():
             )
         if gallery:
             devices.append({"name": label, "gallery": gallery})
-    devices.sort(key=lambda d: d["gallery"][0]["title"] != PAGES["steady"])
+    devices.sort(key=lambda d: d["gallery"][0]["title"] != PAGES["fine"])
     if not devices:
         raise RuntimeError("请先运行至少一个可取证的场景")
     return {

@@ -1,8 +1,10 @@
+import { diamond } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
   continuousSpeed,
   steadyMotion,
+  fineMotion,
 } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
@@ -251,7 +253,7 @@ const lanes = [
 
 function inspect(editor, groups) {
   const read = (x, y) => inkAt(editor.canvas, x, y);
-  return groups.map(({ name, y, mode, tick, beta = defaults.beta }) => {
+  return groups.map(({ name, y, mode, tick, beta = defaults.beta, fine }) => {
     const path = writing(y, tick).find(s => s.name === "minus");
     const out = editor.filter(path.rows, {
       ...defaults,
@@ -274,7 +276,17 @@ function inspect(editor, groups) {
       two = read(783, y + 16);
     if (one === 0 || two <= one) throw Error("荧光往返与分笔叠画未区分");
     if (mode === 0 && missed.length) throw Error("未滤波对照未覆盖指定位置 " + missed.join(","));
-    return { name, marks, missed, minusSpan: out.at(-4) - out[0], highlighter: [one, two] };
+    let gap;
+    if (fine) {
+      const line = editor.filter(diamond(918, y), { mode, beta, width: 2, response: 0 });
+      gap = Math.hypot(line.at(-4) - 918, line.at(-3) - y);
+      if (
+        mode === fineMotion.mode &&
+        (gap > 2 || !read((918 + line.at(-4)) / 2, (y + line.at(-3)) / 2))
+      )
+        throw Error("菱形闭合位置无墨");
+    }
+    return { name, gap, marks, missed, minusSpan: out.at(-4) - out[0], highlighter: [one, two] };
   });
 }
 
@@ -282,13 +294,22 @@ export async function legibility({ editor, native, refresh, record, flush, reque
   const profile = request.steady
     ? { name: "steadyMotion", ...steadyMotion }
     : { name: "continuousSpeed", ...continuousSpeed };
-  const groups = request.candidate
-    ? [...lanes.slice(0, 2), { ...profile, y: 400, tick: 8 }]
-    : lanes;
+  const groups = request.fine
+    ? [
+        { ...lanes[0], fine: true },
+        { ...lanes[1], name: "steadyMotion", ...steadyMotion, fine: true },
+        { y: 400, tick: 8, name: "fineMotion", ...fineMotion, fine: true },
+      ]
+    : request.candidate
+      ? [...lanes.slice(0, 2), { ...profile, y: 400, tick: 8 }]
+      : lanes;
   let strokeCount = 0,
     pointCount = 0;
   for (const { y, mode, tick, beta = defaults.beta } of groups) {
-    for (const { tool, color, width, rows, name } of writing(y, tick)) {
+    const marks = writing(y, tick);
+    if (request.fine)
+      marks.push({ name: "diamond", rows: diamond(918, y), width: 2, color: 3, tool: "mono" });
+    for (const { tool, color, width, rows, name } of marks) {
       editor.tool = tool;
       editor.color = color;
       editor.config = { ...defaults, mode, beta, width, curve: 1 };
@@ -331,6 +352,7 @@ export async function legibility({ editor, native, refresh, record, flush, reque
     reopened,
     candidate: request.candidate === true,
     steady: request.steady === true,
+    fine: request.fine === true,
     needsReview: measured.some(item => item.missed.length > 0),
     candidateMisses: request.candidate ? measured.at(-1).missed : null,
   };

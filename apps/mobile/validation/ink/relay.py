@@ -110,7 +110,9 @@ def desktop(sample, directory, study):
     return data
 
 
-def exchange(origin, destination, pressure, study=False, pdf=False, steady=False):
+def exchange(
+    origin, destination, pressure, study=False, pdf=False, steady=False, fine=False
+):
     kind = "pressure" if pressure else "mono"
     if study:
         kind += "-pdf" if pdf else "-board"
@@ -126,12 +128,14 @@ def exchange(origin, destination, pressure, study=False, pdf=False, steady=False
             sample=sample,
             study=study,
             steady=steady,
+            fine=fine,
             pdf=pdf,
             timeout=60,
         )
         if (
             bool(result["result"].get("study")) != study
             or bool(result["result"].get("steady")) != steady
+            or bool(result["result"].get("fine")) != fine
             or bool(result["result"].get("pdf")) != pdf
         ):
             raise RuntimeError("设备未使用指定的宿主和公式样本")
@@ -151,6 +155,14 @@ def exchange(origin, destination, pressure, study=False, pdf=False, steady=False
         return data
 
     original = step(origin, "start")
+    if fine:
+        strokes = json.loads(original)["strokes"]
+        if (
+            strokes[0]["brush"]["mode"] != 0
+            or not strokes[1:]
+            or any(s["brush"]["mode"] != 6 for s in strokes[1:])
+        ):
+            raise RuntimeError("输入没有同时包含旧笔和细线候选")
     cut = desktop(original, folder, study)
     moved = step(destination, "move", cut)
     (folder / "moved.json").write_text(moved)
@@ -196,19 +208,37 @@ if __name__ == "__main__":
     parser.add_argument(
         "--steady", action="store_true", help="使用慢写降噪候选进行白板与 PDF 公式回环"
     )
+    parser.add_argument(
+        "--fine", action="store_true", help="使用细线候选复验白板与 PDF 公式互改"
+    )
     args = parser.parse_args()
-    if args.steady:
+    if args.fine and args.steady:
+        parser.error("请选择一个对照模式")
+    if args.steady or args.fine:
         args.study = True
     origin, destination = Device(args.origin), Device("android")
     if args.install:
         origin.install()
         destination.install()
     for pressure in (False, True):
-        exchange(origin, destination, pressure, study=args.study, steady=args.steady)
+        exchange(
+            origin,
+            destination,
+            pressure,
+            study=args.study,
+            steady=args.steady,
+            fine=args.fine,
+        )
         if args.study:
             boards = [device.file("fixture.json") for device in (origin, destination)]
             exchange(
-                origin, destination, pressure, study=True, pdf=True, steady=args.steady
+                origin,
+                destination,
+                pressure,
+                study=True,
+                pdf=True,
+                steady=args.steady,
+                fine=args.fine,
             )
             if boards != [
                 device.file("fixture.json") for device in (origin, destination)

@@ -117,9 +117,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--steady", action="store_true", help="小字试验第三行改用慢写降噪候选"
     )
+    parser.add_argument(
+        "--fine", action="store_true", help="用原始、慢写和细线候选对照相同的闭合样本"
+    )
     parser.add_argument("--no-snapshot", action="store_true")
     args = parser.parse_args()
-    if args.steady:
+    if args.steady and args.fine:
+        parser.error("请选择一个对照模式")
+    if args.steady or args.fine:
         args.candidate = True
     if args.candidate and args.case != "legibility":
         parser.error("候选参数仅用于小字对照")
@@ -135,6 +140,7 @@ if __name__ == "__main__":
             driver=args.driver,
             candidate=args.candidate,
             steady=args.steady,
+            fine=args.fine,
             theme=args.theme,
             timeout=args.seconds + 150
             if args.case == "soak"
@@ -152,7 +158,8 @@ if __name__ == "__main__":
                     lane["missed"],
                 )
             if args.candidate and (
-                bool(result["result"].get("steady")) != args.steady
+                bool(result["result"].get("fine")) != args.fine
+                or bool(result["result"].get("steady")) != args.steady
                 or result["result"].get("candidateMisses") != []
                 or not result["result"].get("candidate")
             ):

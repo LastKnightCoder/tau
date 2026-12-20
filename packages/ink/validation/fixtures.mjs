@@ -9,6 +9,19 @@ export const palette = [
   ["金黄", "ochre"],
 ];
 
+// 末两段间隔不同，转向后需要迅速收回，但不能强行吸附尾点。
+export function diamond(x = 0, y = 0) {
+  const points = new Float32Array([
+    0, 0, -1, 0, 2, 2, -1, 6, 6, 6, -1, 17, 9, 9, -1, 23, 12, 12, -1, 33, 16, 8, -1, 46, 20, 4, -1,
+    57, 24, 0, -1, 65, 17, -7, -1, 85, 12, -12, -1, 100, 5, -5, -1, 122, 0, 0, -1, 140,
+  ]);
+  for (let i = 0; i < points.length; i += 4) {
+    points[i] += x;
+    points[i + 1] += y;
+  }
+  return points;
+}
+
 // 手绘控制点只用于生成可重复的合成样本，滤波和压力计算仍走公共入口。
 function pen(d, color = 0, scale = 1, tool = "pen") {
   const commands = d.split(" ").map(Number);

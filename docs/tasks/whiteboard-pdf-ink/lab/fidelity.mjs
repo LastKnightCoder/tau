@@ -4,7 +4,9 @@ import {
   initialSpeed,
   continuousSpeed,
   steadyMotion,
+  fineMotion,
 } from "../../../../packages/ink/validation/session.mjs";
+import { diamond } from "../../../../packages/ink/validation/fixtures.mjs";
 import { compareSignals, trace } from "../../../../packages/ink/validation/shared.mjs";
 
 function constrain(samples, smoothed, radius) {
@@ -45,6 +47,7 @@ export function fidelity(filter) {
     initialSpeed: rows => filter(rows, { ...settings, ...initialSpeed }),
     continuousSpeed: rows => filter(rows, { ...settings, ...continuousSpeed }),
     steadyMotion: rows => filter(rows, { ...settings, ...steadyMotion }),
+    fineMotion: rows => filter(rows, { ...settings, ...fineMotion }),
     responsive: rows => filter(rows, { ...settings, beta: 0.25 }),
     snapEnd: rows => {
       const out = current(rows);
@@ -155,10 +158,7 @@ export function unseenExamples() {
     },
     {
       name: "diamond",
-      samples: new Float32Array([
-        0, 0, -1, 0, 2, 2, -1, 6, 6, 6, -1, 17, 9, 9, -1, 23, 12, 12, -1, 33, 16, 8, -1, 46, 20, 4,
-        -1, 57, 24, 0, -1, 65, 17, -7, -1, 85, 12, -12, -1, 100, 5, -5, -1, 122, 0, 0, -1, 140,
-      ]),
+      samples: diamond(),
       end: [0, 0],
       vertex: [12, 12],
       closed: true,
@@ -178,7 +178,7 @@ export function unseenExamples() {
 
 export function checkUnseen(filter, compare, brush = continuousSpeed, examples = unseenExamples()) {
   const result = [];
-  const profile = { ...defaults, ...brush, width: 3 };
+  const profile = { ...defaults, width: 3, ...brush };
   for (const { name, samples, end, vertex, closed } of examples) {
     compare(samples, profile, 1);
     const rows = filter(samples, profile);
@@ -214,8 +214,8 @@ function noiseRatio(input, filtered, hz, nx, ny) {
 }
 const sampleRates = [60, 90, 120, 144, 240];
 
-export function checkSteady(filter, compare) {
-  const profile = { ...defaults, ...steadyMotion, width: 3 };
+export function checkSteady(filter, compare, brush = steadyMotion) {
+  const profile = { ...defaults, ...brush, width: 3 };
   const examples = [
     {
       name: "mirrored-elbow",
@@ -271,14 +271,14 @@ export function checkSteady(filter, compare) {
     noise.push(noiseRatio(samples, filter(samples, profile), hz, -4, 3));
   }
   return {
-    known: checkUnseen(filter, compare, steadyMotion),
-    extra: checkUnseen(filter, compare, steadyMotion, examples),
+    known: checkUnseen(filter, compare, brush),
+    extra: checkUnseen(filter, compare, brush, examples),
     noise,
   };
 }
 
-export function checkSlowTurns(filter, compare) {
-  const profile = { ...defaults, ...steadyMotion, width: 3 };
+export function checkSlowTurns(filter, compare, brush = steadyMotion) {
+  const profile = { ...defaults, ...brush, width: 3 };
   const examples = [
     {
       name: "restart-hook",
@@ -319,11 +319,11 @@ export function checkSlowTurns(filter, compare) {
       });
     }
   }
-  return { turns: checkUnseen(filter, compare, steadyMotion, examples), irregular: noise };
+  return { turns: checkUnseen(filter, compare, brush, examples), irregular: noise };
 }
 
-export function checkCurves(filter, compare) {
-  const profile = { ...defaults, ...steadyMotion, width: 3 };
+export function checkCurves(filter, compare, brush = steadyMotion) {
+  const profile = { ...defaults, ...brush, width: 3 };
   const outlines = [
     {
       name: "mirrored-hook",
@@ -370,5 +370,217 @@ export function checkCurves(filter, compare) {
     compare(samples, profile, 19);
     varying.push(noiseRatio(samples, filter(samples, profile), hz, -15, -8));
   }
-  return { outlines: checkUnseen(filter, compare, steadyMotion, outlines), varying };
+  return { outlines: checkUnseen(filter, compare, brush, outlines), varying };
+}
+
+// 仅用于验证。闭合由首末中心距离判断，不能用放大笔宽掩盖断口。
+export function fineLoops() {
+  const shapes = [
+    {
+      name: "angled-box",
+      samples: [
+        [0, 0, 0],
+        [6, -3, 13],
+        [13, -6, 31],
+        [19, -9, 44],
+        [22, -2, 64],
+        [26, 7, 84],
+        [18, 11, 104],
+        [10, 15, 122],
+        [7, 11, 135],
+        [3, 5, 149],
+        [0, 0, 166],
+      ],
+    },
+    {
+      name: "skew-triangle",
+      samples: [
+        [0, 0, 0],
+        [0, 7, 20],
+        [0, 18, 37],
+        [0, 25, 55],
+        [7, 21, 69],
+        [16, 16, 86],
+        [20, 13, 98],
+        [15, 9, 119],
+        [8, 5, 141],
+        [0, 0, 156],
+      ],
+    },
+    {
+      name: "changing-rhombus",
+      samples: [
+        [0, 0, 0],
+        [2, -3, 10],
+        [7, -10, 22],
+        [11, -16, 39],
+        [16, -8, 56],
+        [20, -2, 71],
+        [16, 4, 87],
+        [10, 13, 106],
+        [6, 8, 119],
+        [0, 0, 140],
+      ],
+    },
+    {
+      name: "return-after-rest",
+      samples: [
+        [0, 0, 0],
+        [4, 4, 12],
+        [12, 10, 32],
+        [18, 4, 50],
+        [23, 0, 61],
+        [20, -3, 71],
+        [13, -13, 92],
+        [13, -13, 149],
+        [8, -8, 167],
+        [4, -4, 181],
+        [0, 0, 200],
+      ],
+    },
+  ];
+  const loops = [];
+  for (const { name, samples } of shapes) {
+    for (const turn of [1, -1]) {
+      const points = samples.flatMap(([x, y, t]) => [
+        400 + turn * (x * 0.8 - y * 0.6),
+        240 + x * 0.6 + y * 0.8,
+        -1,
+        t,
+      ]);
+      loops.push({
+        name: name + (turn < 0 ? "-mirror" : ""),
+        samples: new Float32Array(points),
+        end: [400, 240],
+        closed: true,
+      });
+    }
+  }
+  for (const hz of sampleRates) {
+    const samples = trace(
+      hz / 2 + 1,
+      i => {
+        const t = (2 * i) / hz,
+          angle = 2 * Math.PI * t + 0.73 * Math.sin(2 * Math.PI * t + 0.6) - 0.73 * Math.sin(0.6);
+        return [16 * Math.cos(angle), 8 * Math.sin(angle)];
+      },
+      hz
+    );
+    loops.push({ name: "paced-oval-" + hz, samples, end: [16, 0], closed: true });
+  }
+  return loops;
+}
+
+export function* capInputs() {
+  for (const hz of sampleRates) {
+    for (const duration of [105, 190, 380, 660]) {
+      for (const phase of [0.2, 0.55, 0.85]) {
+        const times = [0];
+        for (let step = phase; (step * 1000) / hz < duration; step++)
+          times.push((step * 1000) / hz);
+        times.push(duration);
+        for (const direction of [-1, 1]) {
+          for (const shape of ["rhombus", "oval"]) {
+            for (const closed of [false, true]) {
+              const points = times.flatMap(ms => {
+                const t = ms / duration;
+                const travel = t + (0.66 * Math.sin(2 * Math.PI * t)) / (2 * Math.PI);
+                const u = travel * (closed ? 1 : 0.9);
+                const x = shape === "oval" ? Math.cos(2 * Math.PI * u) : Math.abs(4 * u - 2) - 1;
+                const y =
+                  shape === "oval"
+                    ? Math.sin(2 * Math.PI * u)
+                    : 1 - Math.abs(((4 * u + 1) % 4) - 2);
+                return [
+                  200 + 14 * x,
+                  200 + direction * 9 * y,
+                  0.18 + 0.6 * Math.sin(Math.PI * t),
+                  ms,
+                ];
+              });
+              yield {
+                hz,
+                duration,
+                phase,
+                direction,
+                shape,
+                closed,
+                samples: new Float32Array(points),
+              };
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// 只统计首尾圆头的几何交叠。即使圆头不相交，笔身仍可能交叉。
+export function capStudy(filter) {
+  const checks = [];
+  for (const { samples, ...sample } of capInputs()) {
+    for (const brush of [steadyMotion, fineMotion]) {
+      for (const response of [0, 0.95]) {
+        const out = filter(samples, { ...brush, width: 2, response, curve: 1 });
+        const gap = distanceAtEnd(out, out[0], out[1]);
+        const reach = (out[2] + out.at(-2)) / 2;
+        checks.push({ ...sample, mode: brush.mode, response, gap, reach, overlap: gap <= reach });
+      }
+    }
+  }
+  return checks;
+}
+
+// 参数固定后，再用不同频率的非对称闭环、带缺口的弧和孤立横向跳点复核。
+export function witnessChecks(filter, compare) {
+  const loops = [],
+    open = [],
+    spikes = [];
+  for (const hz of [75, 100, 165, 200]) {
+    for (const duration of [0.136, 0.257, 0.512]) {
+      const steps = Math.round(hz * duration);
+      for (const closed of [false, true]) {
+        const samples = trace(
+          steps + 1,
+          i => {
+            const u = (i / steps) * (closed ? 1 : 0.89);
+            const angle = 2 * Math.PI * u + 0.4 * Math.sin(4 * Math.PI * u);
+            return [
+              10 * Math.cos(angle) + 3 * Math.sin(angle) + 1.5 * Math.cos(2 * angle),
+              11 * Math.sin(angle),
+            ];
+          },
+          steps / duration
+        );
+        if (closed) {
+          loops.push({ name: `skew-${hz}-${duration}`, samples, end: [11.5, 0], closed: true });
+        } else {
+          const style = { ...fineMotion, width: 2, response: 0 };
+          compare(samples, style, 3);
+          const gap = distanceAtEnd(filter(samples, style), 11.5, 0);
+          open.push({ hz, duration, gap, pass: gap > style.width });
+        }
+      }
+    }
+    for (const speed of [45, 95, 185, 340]) {
+      const samples = trace(
+        hz + 1,
+        i => [(i * speed) / hz, i === hz ? 5 : 0, 1 - (0.94 * i) / hz],
+        hz
+      );
+      const test = brush => {
+        const style = { ...brush, width: 2, response: 0.95 };
+        compare(samples, style, 9);
+        return Math.abs(filter(samples, style).at(-3));
+      };
+      const baseline = test(steadyMotion);
+      const residual = test(fineMotion);
+      spikes.push({ hz, speed, baseline, residual, pass: residual <= baseline });
+    }
+  }
+  return {
+    open,
+    spikes,
+    witness: checkUnseen(filter, compare, { ...fineMotion, width: 2, response: 0 }, loops),
+  };
 }
