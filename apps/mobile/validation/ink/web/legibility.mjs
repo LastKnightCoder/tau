@@ -1,4 +1,8 @@
-import { diamond, lightZero } from "../../../../../packages/ink/validation/fixtures.mjs";
+import {
+  diamond,
+  lightZero,
+  naturalWriting,
+} from "../../../../../packages/ink/validation/fixtures.mjs";
 import { inspectLoop } from "../../../../../packages/ink/validation/caps.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import {
@@ -7,6 +11,7 @@ import {
   steadyMotion,
   fineMotion,
   directionalMotion,
+  naturalPen,
 } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
@@ -400,4 +405,48 @@ export async function legibility({ editor, native, refresh, record, flush, reque
     needsReview: measured.some(item => item.missed.length > 0),
     candidateMisses: request.candidate ? measured.at(-1).missed : null,
   };
+}
+
+export async function handwriting({ editor, native, refresh, record, flush }) {
+  const lanes = [];
+  let points = 0,
+    strokes = 0;
+  editor.tool = "pen";
+  for (const [i, brush] of [{ mode: 0 }, directionalMotion, naturalPen].entries()) {
+    const marks = naturalWriting(100 + i * 150);
+    for (const { name, rows, width, color } of marks) {
+      editor.config = { ...defaults, curve: 1, ...brush, width };
+      editor.color = color;
+      refresh();
+      await native.submit(rows, { batch: 5 });
+      const saved = editor.strokes.at(-1);
+      if (rows.length !== saved.rows.length || !rows.every((v, k) => v === saved.rows[k]))
+        throw Error("原始输入有变化 " + name);
+      points += rows.length / 4;
+      strokes++;
+    }
+    const wave = editor.filter(marks.at(-1).rows, editor.config);
+    lanes.push({ mode: brush.mode, curve: editor.config.curve, start: wave[2], tip: wave.at(-2) });
+  }
+  await flush();
+  const saved = await record("fixture");
+  if (!saved || editor.save() !== saved) throw Error("自然书写样本保存不符");
+  editor.reset(saved);
+  refresh();
+  await painted();
+  const measured = await native.report();
+  if (
+    editor.save() !== saved ||
+    measured.accepted !== strokes ||
+    measured.points !== points ||
+    measured.different ||
+    measured.pending ||
+    measured.errors.length
+  )
+    throw Error("原生、Wasm 或重开后的笔迹不一致");
+  for (const y of [100, 250, 400]) {
+    if (!inkAt(editor.canvas, 232, y - 26) || !inkAt(editor.canvas, 492, y + 5))
+      throw Error("点或加号缺墨");
+  }
+  return { lanes, points, strokes };
 }

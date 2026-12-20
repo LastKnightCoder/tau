@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { naturalWriting, makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
+import {
+  defaults,
+  directionalMotion,
+  naturalPen,
+  restore,
+  serialize,
+} from "../../../../packages/ink/validation/session.mjs";
+import { trace } from "../../../../packages/ink/validation/shared.mjs";
+
+const baseline = { ...defaults, ...directionalMotion, width: 7, curve: 1 };
+
+function rms(values) {
+  return Math.sqrt(values.reduce((sum, v) => sum + v * v, 0) / values.length);
+}
+
+function positions(out, clean) {
+  const errors = [],
+    rough = [];
+  for (let i = 4; i < clean.length - 4; i += 4) {
+    for (let k = i; k < i + 2; k++) {
+      const error = out[k] - clean[k];
+      errors.push(error);
+      rough.push(out[k + 4] - clean[k + 4] + (out[k - 4] - clean[k - 4]) - 2 * error);
+    }
+  }
+  return { position: rms(errors), roughness: rms(rough) };
+}
+
+export function motionStudy(filter, profile, hz) {
+  const count = hz + 1;
+  const samples = (noisy, pressure) =>
+    trace(
+      count,
+      i => {
+        const t = i / hz;
+        const dy = 0.29 * Math.sin(i * 2.44) + 0.14 * Math.cos(i * 1.85);
+        return [
+          120 + 330 * t,
+          100 + 16 * Math.sin(t * Math.PI * 6) + (noisy ? dy : 0),
+          pressure(i, t),
+        ];
+      },
+      hz
+    );
+  const clean = samples(false, () => 0.5);
+  const noisy = samples(true, i => 0.5 + 0.06 * Math.sin(i * 2.2) + 0.035 * Math.sin(i * 1.19));
+  const taper = samples(false, (_, t) => 0.04 + 0.92 * Math.sin(Math.PI * t));
+  const metrics = brush => {
+    const line = filter(noisy, brush);
+    const sweep = filter(taper, brush);
+    const widths = sweep.filter((_, i) => i % 4 === 2);
+    return {
+      ...positions(line, clean),
+      widthNoise: rms(line.filter((_, i) => i % 4 === 2).map(v => v - brush.width)),
+      peak: Math.max(...widths),
+      tip: widths.at(-1),
+      monotone: widths.slice(-Math.round(hz / 4)).every((w, i, a) => i === 0 || w <= a[i - 1]),
+    };
+  };
+  const before = metrics(baseline),
+    after = metrics({ ...baseline, ...profile });
+  return { hz, before, after };
+}
+
+// 未用于确定系数的斜向连笔，采样间隔有起伏，横纵坐标均有扰动。
+function irregular(filter, hz) {
+  const clean = new Float32Array((hz + 1) * 4);
+  const noisy = clean.slice();
+  for (let i = 0; i <= hz; i++) {
+    const t = (i + (i === hz ? 0 : 0.18 * Math.sin(i * 1.92))) / hz;
+    const a = 2 * Math.PI * t;
+    const x = 125 + 236 * t + 8 * Math.sin(1.5 * a);
+    const y = 220 + 23 * Math.sin(2 * a) + 11 * Math.sin(a);
+    clean.set([x, y, 0.5, 1000 * t], 4 * i);
+    noisy.set([x + 0.27 * Math.sin(i * 2.59), y + 0.35 * Math.cos(i * 2.23), 0.5, 1000 * t], 4 * i);
+  }
+  const before = positions(filter(noisy, baseline), clean);
+  const after = positions(filter(noisy, { ...baseline, ...naturalPen }), clean);
+  return { hz, before, after };
+}
+
+function pressureTransitions(filter, compare, profile) {
+  const results = [];
+  for (const pressure of [0.1, 0.2, 0.35, 0.52, 0.75]) {
+    const samples = trace(
+      240,
+      i => [2 * i, 5, i < 40 ? 0.83 : pressure + 0.045 * Math.sin(2.33 * i)],
+      120
+    );
+    compare(samples, profile, 11);
+    const stats = brush => {
+      const stable = filter(samples, brush).filter((_, i) => i > 400 && i % 4 === 2);
+      const mean = stable.reduce((a, b) => a + b, 0) / stable.length;
+      return { mean, noise: rms(stable.map(v => v - mean)) };
+    };
+    const before = stats(baseline),
+      after = stats(profile);
+    assert.ok(
+      after.noise < before.noise && Math.abs(after.mean - before.mean) < 0.15,
+      "重压后持续轻写变细或振荡 " + pressure
+    );
+    results.push({ pressure, before, after });
+  }
+  return results;
+}
+
+// 冻结后换用连续的双环，最后一段沿切线提笔，检查不同速率和加速抬笔。
+function releaseStudy(filter, compare, profile) {
+  const results = [];
+  for (const hz of [74, 113, 192])
+    for (const releaseMs of [45, 95, 180]) {
+      const samples = trace(
+        hz + 1,
+        i => {
+          const t = i / hz,
+            a = 2 * Math.PI * t;
+          const p = 0.04 + 0.76 * Math.min(1, ((1 - t) * 1000) / releaseMs);
+          return [220 + 42 * Math.sin(a) + 90 * t, 130 + 23 * Math.sin(2 * a), p];
+        },
+        hz
+      );
+      compare(samples, profile, 7);
+      const out = filter(samples, profile);
+      const tail = out.filter(
+        (_, k) => k % 4 === 2 && k >= (hz - Math.floor((hz * releaseMs) / 1000)) * 4
+      );
+      const tip = tail.at(-1);
+      const prior = filter(samples, baseline).at(-2);
+      assert.ok(tip > 0 && tail.every((d, i) => i === 0 || d <= tail[i - 1]), "双环收笔反弹或消失");
+      results.push({ hz, releaseMs, prior, tip, thinner: tip < prior });
+    }
+  return results;
+}
+
+export function checkNatural(filter, compare) {
+  const profile = { ...baseline, ...naturalPen };
+  const waves = [60, 120, 240].map(hz => motionStudy(filter, profile, hz));
+  for (const { hz, before, after } of waves) {
+    assert.ok(
+      after.roughness < before.roughness && after.position <= 1.1 * before.position,
+      "曲线振荡或位置偏差 " + hz
+    );
+    assert.ok(after.widthNoise <= 0.7 * before.widthNoise, "笔压波动没有降低 " + hz);
+    assert.ok(
+      after.peak >= 0.95 * before.peak && after.peak <= before.peak,
+      "峰值压力被削平或放大 " + hz
+    );
+    assert.ok(
+      after.tip > 0 && after.tip <= 0.75 * before.tip && after.monotone,
+      "减压末段突变或未收束 " + hz
+    );
+  }
+  const ratios = waves
+    .map(({ before, after }) => after.roughness / before.roughness)
+    .sort((a, b) => a - b);
+  assert.ok(ratios[1] <= 0.8, "二阶差误差中位改善不足");
+  const independent = [67, 97, 138, 172, 228].map(hz => irregular(filter, hz));
+  for (const { hz, before, after } of independent) {
+    assert.ok(
+      after.roughness < before.roughness && after.position <= before.position * 1.1,
+      "变速连笔退化 " + hz
+    );
+  }
+
+  const force = (values, tick = 8) =>
+    new Float32Array(values.flatMap((p, i) => [2 * i, 10, p, tick * i]));
+  const held = force([0.5, 0.5, 0.5, 0.5, 0.5, 0.5]);
+  assert.deepEqual(
+    filter(held, profile),
+    filter(held, { ...profile, curve: 1 }),
+    "恒压不应产生人为笔锋"
+  );
+  const missing = force([0.85, 0.55, 0.25, -1, 0.12]);
+  const cooked = filter(missing, profile);
+  assert.equal(cooked.at(-6), profile.width, "无压样本未等宽");
+  assert.equal(cooked.at(-2), filter(force([0.12]), profile)[2], "恢复后带入缺压前的状态");
+  assert.ok(
+    filter(force([0.9, 0.9, 0.9, 0.9, 0], 65), profile).at(-2) > profile.width,
+    "单次突降误判出锋"
+  );
+  const stationary = force([0.1, 0.1, 0.1, 0.1]);
+  for (let j = 0; j < stationary.length; j += 4) stationary[j] = 0;
+  assert.deepEqual(
+    filter(stationary, profile),
+    filter(stationary, { ...profile, curve: 1 }),
+    "停笔或单点变化"
+  );
+  const strokes = [];
+  const marks = [];
+  for (const { name, width, color, rows } of naturalWriting(250)) {
+    const brush = { ...profile, width };
+    compare(rows, brush, 5);
+    const all = filter(rows, brush);
+    const mono = filter(rows, { ...brush, response: 0 });
+    const pieces = new Float32Array(rows.length);
+    for (let i = 0; i < rows.length; i += 4) {
+      pieces.set(filter(rows.subarray(i, i + 4), brush, i === 0), i);
+      assert.equal(mono[i + 2], width, "等宽配置出现笔锋");
+      assert.equal(all[i + 3], rows[i + 3], "时间被修改");
+      assert.ok(all[i + 2] > 0 && Number.isFinite(all[i + 2]), "笔宽异常");
+      assert.equal(all[i], mono[i], "压力改变中心线横坐标");
+      assert.equal(all[i + 1], mono[i + 1], "压力改变中心线纵坐标");
+    }
+    assert.deepEqual(pieces, all, "跨批位置、压力或笔锋不连续 " + name);
+    const old = filter(rows, { ...baseline, width });
+    marks.push({ name, points: rows.length / 4, oldTip: old.at(-2), tip: all.at(-2) });
+    const stroke = makeStroke(rows, "pen", color);
+    stroke.brush = brush;
+    strokes.push(stroke);
+  }
+  const valid = naturalWriting(100).at(-1).rows;
+  const expected = filter(valid, profile);
+  const first = filter(valid.slice(0, 28), profile);
+  const bad = valid.slice(28, 48);
+  bad[bad.length - 2] = 1.5;
+  assert.throws(() => filter(bad, profile, false), /非法/);
+  assert.deepEqual(first, expected.slice(0, 28));
+  assert.deepEqual(
+    filter(valid.slice(28), profile, false),
+    expected.slice(28),
+    "坏批污染压力或位置状态"
+  );
+  const json = serialize(strokes, profile);
+  const reopened = restore(json, { mixed: true });
+  assert.equal(serialize(reopened.strokes, reopened.config), json);
+  const ends = marks.filter(m => ["hook", "right", "ink"].includes(m.name));
+  assert.ok(ends.length && ends.every(m => m.tip < m.oldTip), "短尾提笔拖粗");
+  return {
+    waves,
+    independent,
+    marks,
+    transitions: pressureTransitions(filter, compare, profile),
+    doubleLoops: releaseStudy(filter, compare, profile),
+  };
+}

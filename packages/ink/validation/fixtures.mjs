@@ -156,3 +156,77 @@ export function preset(id) {
       return [];
   }
 }
+
+// 手写「永」、连笔 ink、公式与波形。以相同点序和压力分别回放，避免把重新书写当成滤波差异。
+export function naturalWriting(y = 0) {
+  const marks = [];
+  function add(name, path, width, color) {
+    const { rows } = pen(path);
+    for (let i = 0; i < rows.length; i += 4) {
+      const index = i / 4;
+      const jitter = Math.sin(index * 2.45) + 0.4 * Math.sin(index * 1.3);
+      rows[i] += 0.13 * Math.sin(index * 1.83);
+      rows[i + 1] += y + 0.3 * jitter;
+      rows[i + 2] = Math.max(
+        0,
+        Math.min(1, rows[i + 2] + Math.min(0.08, rows[i + 2] * 0.3) * jitter)
+      );
+      rows[i + 3] = index * 8;
+    }
+    marks.push({ name, rows, width, color });
+  }
+
+  add("dot", "82 -53 89 -51 98 -45 101 -39", 7, 0);
+  add(
+    "hook",
+    "66 -21 77 -22 91 -24 97 -27 100 -28 100 -24 99 -18 98 1 99 30 97 42 96 50 86 42 75 37",
+    7,
+    0
+  );
+  add("left", "44 2 57 2 68 -2 78 -4 80 -2 77 4 74 9 66 20 55 30 39 37", 6, 0);
+  add("sweep", "139 -26 135 -18 120 -7 106 0", 7, 0);
+  add("right", "99 -12 109 4 119 21 132 29 140 35 149 37 156 36", 7, 0);
+
+  add(
+    "ink",
+    "198 20 218 10 219 -6 225 -9 218 9 206 30 225 23 236 19 247 2 252 -11 245 8 241 21 241 24 248 6 267 -18 276 -9 284 -1 255 36 284 21 305 10 341 -44 328 -49 315 -55 299 3 293 25",
+    5.5,
+    2
+  );
+  add("loop", "295 15 306 -13 334 -20 332 -8 330 2 316 6 308 6 324 4 314 41 353 14", 5.5, 2);
+  marks.push({
+    name: "i-dot",
+    rows: new Float32Array([232, y - 26, 0.73, 0]),
+    width: 5.5,
+    color: 2,
+  });
+
+  add("x-down", "403 -1 418 -20 422 34 438 16", 4, 3);
+  add("x-up", "438 -8 431 -8 414 27 402 22", 4, 3);
+  add(
+    "exponent",
+    "444 -29 451 -39 466 -32 459 -24 456 -20 450 -15 445 -12 452 -12 459 -12 463 -13",
+    3,
+    3
+  );
+  add("plus-h", "480 6 488 5 496 5 504 5", 3.5, 3);
+  add("plus-v", "493 -7 492 1 491 13 491 19", 3.5, 3);
+  add("pi-1", "538 -7 536 4 533 17 526 23", 4, 3);
+  add("pi-2", "552 -7 548 6 542 32 565 18", 4, 3);
+  add("pi-bar", "521 -4 530 -11 548 -5 569 -10", 4, 3);
+
+  const wave = trace(
+    121,
+    i => {
+      const t = i / 120;
+      const a = 4 * Math.PI * t;
+      const dy = 0.35 * Math.sin(i * 2.37);
+      const pressure =
+        0.04 + Math.sin(Math.PI * t) * (0.54 - 0.34 * Math.cos(a) + 0.09 * Math.sin(i * 2.48));
+      return [623 + 284 * t, y + 24 * Math.cos(a) - 9 * t + dy, pressure];
+    },
+    120
+  );
+  marks.push({ name: "wave", rows: wave, width: 9, color: 1 });
+  return marks;
+}

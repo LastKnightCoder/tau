@@ -65,7 +65,7 @@ def run(caps=False, tiles=False):
                 row["open"],
             )
         for r in measured:
-            if r["mode"] != 7:
+            if r["mode"] not in (7, 8):
                 continue
             if r["filled"] or (not r["response"] and r["leak"]):
                 raise RuntimeError("吞掉故意开口或等宽笔新增缺口")

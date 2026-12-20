@@ -1,4 +1,4 @@
-import { legibility } from "./legibility.mjs";
+import { legibility, handwriting } from "./legibility.mjs";
 import { cover, handoff, latency, viewport } from "./cover.mjs";
 import { dense, limits, volume, allocations } from "./load.mjs";
 import { openPacket } from "./book.mjs";
@@ -496,6 +496,7 @@ export const probes = {
   handoff: previewTrial(handoff),
   reconnect,
   legibility,
+  handwriting,
   volume,
   recovery,
   cover,

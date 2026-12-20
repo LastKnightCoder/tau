@@ -6,6 +6,7 @@ import {
   steadyMotion,
   fineMotion,
   directionalMotion,
+  naturalMotion,
 } from "../../../../packages/ink/validation/session.mjs";
 import { diamond, lightZero } from "../../../../packages/ink/validation/fixtures.mjs";
 import { compareSignals, trace } from "../../../../packages/ink/validation/shared.mjs";
@@ -50,6 +51,7 @@ export function fidelity(filter) {
     steadyMotion: rows => filter(rows, { ...settings, ...steadyMotion }),
     fineMotion: rows => filter(rows, { ...settings, ...fineMotion }),
     directionalMotion: rows => filter(rows, { ...settings, ...directionalMotion }),
+    naturalMotion: rows => filter(rows, { ...settings, ...naturalMotion }),
     responsive: rows => filter(rows, { ...settings, beta: 0.25 }),
     snapEnd: rows => {
       const out = current(rows);
@@ -627,7 +629,7 @@ export function* releaseInputs() {
   }
 }
 
-export function checkRelease(filter, compare) {
+export function checkRelease(filter, compare, motion = directionalMotion, previous = fineMotion) {
   const spikes = [],
     releases = [];
   for (const hz of [50, 60, 75, 85, 100, 115, 165, 235, 265]) {
@@ -640,8 +642,8 @@ export function checkRelease(filter, compare) {
         );
         const noise = profile =>
           Math.abs(filter(samples, { ...defaults, ...profile, width: 2 }).at(-3));
-        const before = noise(fineMotion),
-          after = noise(directionalMotion);
+        const before = noise(previous),
+          after = noise(motion);
         spikes.push({ hz, speed, height, before, after, pass: after <= before });
       }
     }
@@ -652,7 +654,7 @@ export function checkRelease(filter, compare) {
     ...zeroInputs(),
   ]) {
     for (const curve of [1, 2]) {
-      const brush = { ...defaults, ...directionalMotion, width: 2, curve };
+      const brush = { ...defaults, ...motion, width: 2, curve };
       compare(samples, brush, 5);
       const out = filter(samples, brush);
       const gap = distanceAtEnd(out, out[0], out[1]);

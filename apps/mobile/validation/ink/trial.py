@@ -25,6 +25,7 @@ def run(
         "viewport",
         "latency",
         "allocations",
+        "handwriting",
     ) and device.target not in (
         "sim",
         "android",
@@ -106,6 +107,7 @@ if __name__ == "__main__":
             "recovery",
             "volume",
             "legibility",
+            "handwriting",
             "reconnect",
             "viewport",
         ),

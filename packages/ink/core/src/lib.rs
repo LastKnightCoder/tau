@@ -13,6 +13,72 @@ pub struct Filter {
     previous_projection: f32,
     previous_dt: f32,
     turn: f32,
+    last_step: [f32; 2],
+    force: Option<Force>,
+}
+
+struct Force {
+    value: f32,
+    peak: f32,
+    distance: f32,
+}
+
+impl Force {
+    fn update(&mut self, pressure: f32, dt: f32, step: [f32; 2], width: f32) {
+        let slow = dt / (dt + 0.012);
+        // 持续减压后优先跟随提笔，避免把峰值压力拖到笔尾。
+        let descending = ((self.peak - self.value) / 0.2).clamp(0.0, 1.0);
+        let light = ((0.45 - pressure) / 0.3).clamp(0.0, 1.0);
+        let change = ((self.value - pressure - 0.06) / 0.08).clamp(0.0, 1.0);
+        let release = descending * light * change * (width - 2.0).clamp(0.0, 1.0);
+        let weight = slow + (1.0 - slow) * release;
+        // 单次报零或突增不应让整个笔身骤然变细或变粗。
+        let delta = weight * (pressure - self.value);
+        let limit = ((14.0 + 16.0 * release) * dt).min(0.25);
+        self.value += delta.clamp(-limit, limit);
+        // 提笔后继续轻写时逐渐遗忘先前的重压，避免整笔后半段一直偏细。
+        self.peak = self.value + (self.peak - self.value).max(0.0) * (0.24 / (0.24 + dt));
+        self.distance = (self.distance + (step[0] * step[0] + step[1] * step[1]).sqrt()).min(width);
+    }
+
+    fn diameter(&self, width: f32, response: f32) -> f32 {
+        let base = width * (1.0 + response * (1.5 * self.value - 0.75));
+        // 需要真实的减压和移动。点、等宽笔和细线保留可见的圆头。
+        let light = (1.0 - self.value / 0.3).max(0.0);
+        let release = ((self.peak - self.value) / 0.3).min(1.0);
+        let room = ((width - 2.0) / 2.0).clamp(0.0, 1.0);
+        base - (base - 1.0).max(0.0)
+            * 0.8
+            * response
+            * room
+            * (self.distance / width)
+            * release
+            * light
+            * light
+            * (3.0 - 2.0 * light)
+    }
+}
+
+// 用相邻两段的速度差减弱细小摆动。长段、转折和不等间隔不能等量外推。
+fn smooth_step(last: [f32; 2], step: [f32; 2], last_dt: f32, dt: f32) -> [f32; 2] {
+    if last_dt <= 0.0 {
+        return [0.0; 2];
+    }
+    let [a, b] = last;
+    let [x, y] = step;
+    let dot = a * x + b * y;
+    if dot <= 0.0 {
+        return [0.0; 2];
+    }
+    let peak = (a * a + b * b).max(x * x + y * y);
+    let alignment = dot / dot.max((a * y - b * x).abs());
+    let weight = 0.2 * alignment * (2.0 * dot).min(1.0) * (16.0 / peak).min(1.0);
+    let before = dt.min(last_dt) / last_dt;
+    let now = dt.min(last_dt) / dt;
+    [
+        weight * (before * a - now * x),
+        weight * (before * b - now * y),
+    ]
 }
 
 fn alpha(cutoff_hz: f32, dt: f32) -> f32 {
@@ -62,8 +128,8 @@ impl Filter {
 
     fn adaptive_rate(&mut self, mode: u32, speed: [f32; 2], dt: f32) -> f32 {
         let weight = match mode {
-            3..=7 if !self.moving => 1.0,
-            3..=7 => alpha(4.0, dt),
+            3..=8 if !self.moving => 1.0,
+            3..=8 => alpha(4.0, dt),
             _ => alpha(1.0, dt),
         };
         for (v, observed) in self.velocity.iter_mut().zip(speed) {
@@ -115,8 +181,8 @@ impl Filter {
         beta: f32,
         curve: u32,
     ) -> bool {
-        if !matches!(curve, 1 | 2)
-            || mode > 7
+        if !matches!(curve, 1..=3)
+            || mode > 8
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -140,7 +206,10 @@ impl Filter {
 
         for row in rows.chunks_exact_mut(4) {
             let input = [row[0], row[1], row[3]];
+            let mut output = [input[0], input[1]];
             if let Some(previous) = self.previous {
+                let last_dt = self.previous_dt;
+                let prior = self.position;
                 let dt = ((input[2] - previous[2]) * 0.001).max(0.0005);
                 let mut advance = [0.0; 2];
                 let weight = match mode {
@@ -148,7 +217,7 @@ impl Filter {
                     1 => alpha(8.0, dt),
                     _ => {
                         let speed = [(input[0] - previous[0]) / dt, (input[1] - previous[1]) / dt];
-                        let follow = if mode == 7 {
+                        let follow = if mode >= 7 {
                             self.follow_direction(speed, beta)
                         } else {
                             None
@@ -182,16 +251,44 @@ impl Filter {
                         *position + weight * (value - *position)
                     };
                 }
-                if mode == 7 {
+                if mode >= 7 {
                     self.position[0] += advance[0];
                     self.position[1] += advance[1];
                 }
+                output = self.position;
+                if mode == 8 {
+                    let step = [self.position[0] - prior[0], self.position[1] - prior[1]];
+                    let correction = smooth_step(self.last_step, step, last_dt, dt);
+                    let dx = input[0] - self.position[0];
+                    let dy = input[1] - self.position[1];
+                    let lag_sq = dx * dx + dy * dy;
+                    // 已有半个纸面单位的滞后时逐渐退回原跟随位置，保护细环的收笔。
+                    let gain = (2.0 - 4.0 * lag_sq).clamp(0.0, 1.0);
+                    self.last_step = step;
+                    output[0] += gain * correction[0];
+                    output[1] += gain * correction[1];
+                }
             } else {
-                self.position = [row[0], row[1]];
+                self.position = output;
             }
-            self.previous = Some(input);
-            row[..2].copy_from_slice(&self.position);
-            if row[2] >= 0.0 {
+            let prior = self.previous.replace(input);
+            row[..2].copy_from_slice(&output);
+            if curve == 3 && row[2] >= 0.0 && response > 0.0 {
+                let force = self.force.get_or_insert(Force {
+                    value: row[2],
+                    peak: row[2],
+                    distance: 0.0,
+                });
+                if let Some([x, y, t]) = prior {
+                    force.update(
+                        row[2],
+                        (input[2] - t) * 0.001,
+                        [input[0] - x, input[1] - y],
+                        width,
+                    );
+                }
+                row[2] = force.diameter(width, response);
+            } else if row[2] >= 0.0 {
                 let p = row[2];
                 let pressure = if curve == 2 {
                     p * p * (3.0 - 2.0 * p)
@@ -200,6 +297,7 @@ impl Filter {
                 };
                 row[2] = width * (1.0 + response * (1.5 * pressure - 0.75));
             } else {
+                self.force = None;
                 row[2] = width;
             }
         }

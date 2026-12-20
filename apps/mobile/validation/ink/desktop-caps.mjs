@@ -4,7 +4,7 @@ export default async page =>
       await import("/docs/tasks/whiteboard-pdf-ink/lab/fidelity.mjs");
     const { inspectLoop } = await import("/packages/ink/validation/caps.mjs");
     const { createFilter } = await import("/packages/ink/validation/shared.mjs");
-    const { steadyMotion, fineMotion, directionalMotion } =
+    const { steadyMotion, fineMotion, directionalMotion, naturalMotion } =
       await import("/packages/ink/validation/session.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
@@ -23,32 +23,42 @@ export default async page =>
         ["zero", zeroInputs, 1],
         ["zero", zeroInputs, 2],
       ]) {
-        for (const brush of [{ mode: 0 }, steadyMotion, fineMotion, directionalMotion]) {
+        for (const brush of [
+          { mode: 0 },
+          steadyMotion,
+          fineMotion,
+          directionalMotion,
+          naturalMotion,
+        ]) {
           for (const response of [0, 0.95]) {
-            const summary = {
-              sample,
-              curve,
-              scale,
-              mode: brush.mode,
-              response,
-              open: 0,
-              closed: 0,
-              leak: 0,
-              filled: 0,
-              examples: [],
-            };
-            for (const { samples, closed, hz, duration, phase, shape, direction } of inputs()) {
-              const points = filter(samples, { ...brush, width: 2, response, curve });
-              for (const offset of [0, 0.5]) {
-                summary[closed ? "closed" : "open"]++;
-                if (inspectLoop(ctx, points, 200, 200, scale, offset) === closed) {
-                  summary[closed ? "leak" : "filled"]++;
+            for (const mapping of brush.mode === naturalMotion.mode && curve === 1 && response
+              ? [1, 3]
+              : [curve]) {
+              const summary = {
+                sample,
+                curve: mapping,
+                scale,
+                mode: brush.mode,
+                response,
+                open: 0,
+                closed: 0,
+                leak: 0,
+                filled: 0,
+                examples: [],
+              };
+              for (const { samples, closed, hz, duration, phase, shape, direction } of inputs()) {
+                const points = filter(samples, { ...brush, width: 2, response, curve: mapping });
+                for (const offset of [0, 0.5]) {
+                  summary[closed ? "closed" : "open"]++;
+                  if (inspectLoop(ctx, points, 200, 200, scale, offset) === closed) {
+                    summary[closed ? "leak" : "filled"]++;
 
-                  summary.examples.push({ hz, duration, phase, shape, direction, offset });
+                    summary.examples.push({ hz, duration, phase, shape, direction, offset });
+                  }
                 }
               }
+              rows.push(summary);
             }
-            rows.push(summary);
           }
         }
       }

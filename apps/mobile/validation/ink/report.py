@@ -15,6 +15,7 @@ LABELS = {
     "phone": "iPhone 模拟器",
 }
 PAGES = {
+    "handwriting": "自然书写",
     "directional": "轻压收笔",
     "fine": "细线闭合",
     "steady": "慢写降噪",
@@ -120,6 +121,8 @@ def collect():
                     description += "本组公式使用细线候选。"
                 elif result.get("steady"):
                     description += "本组公式使用慢写降噪候选。"
+            if name == "handwriting":
+                description = "从上到下是原始轨迹、模式 7 和模式 8 配合压感曲线 3。对照永字的转折和钩、连笔的细线、公式的小点与末端提笔。三组都使用合成输入。"
             if name == "legibility":
                 measured = result["measured"]
                 spans = "、".join(f"{entry['minusSpan']:.2f}" for entry in measured)
@@ -199,7 +202,7 @@ def collect():
             )
         if gallery:
             devices.append({"name": label, "gallery": gallery})
-    devices.sort(key=lambda d: d["gallery"][0]["title"] != PAGES["directional"])
+    devices.sort(key=lambda d: d["gallery"][0]["title"] != PAGES["handwriting"])
     if not devices:
         raise RuntimeError("请先运行至少一个可取证的场景")
     return {

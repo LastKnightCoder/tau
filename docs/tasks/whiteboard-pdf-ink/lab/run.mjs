@@ -17,6 +17,7 @@ import {
   steadyMotion,
   fineMotion,
   directionalMotion,
+  naturalMotion,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -208,7 +209,8 @@ if (process.argv.includes("--holdout")) {
     "新样本出现分批差异或超过半个笔宽"
   );
 }
-const directional = process.argv.includes("--directional");
+const natural = process.argv.includes("--natural");
+const directional = natural || process.argv.includes("--directional");
 const fine = directional || process.argv.includes("--fine");
 if (fine || process.argv.includes("--steady")) {
   const {
@@ -224,9 +226,21 @@ if (fine || process.argv.includes("--steady")) {
   } = await import("./fidelity.mjs");
   const results = fidelity(filter);
   const { raw, continuousSpeed: prior } = results;
-  const key = directional ? "directionalMotion" : fine ? "fineMotion" : "steadyMotion";
+  const key = natural
+    ? "naturalMotion"
+    : directional
+      ? "directionalMotion"
+      : fine
+        ? "fineMotion"
+        : "steadyMotion";
   const trial = results[key];
-  const motion = directional ? directionalMotion : fine ? fineMotion : steadyMotion;
+  const motion = natural
+    ? naturalMotion
+    : directional
+      ? directionalMotion
+      : fine
+        ? fineMotion
+        : steadyMotion;
   const profile = { ...defaults, ...motion, width: 3 };
   const checks = {
     ...checkSteady(filter, compare, profile),
@@ -236,18 +250,24 @@ if (fine || process.argv.includes("--steady")) {
   const summary = { results };
   if (fine) {
     Object.assign(checks, witnessChecks(filter, compare, motion));
-    if (directional) Object.assign(checks, checkRelease(filter, compare));
+    if (natural) {
+      const { checkNatural } = await import("./natural.mjs");
+      summary.writing = checkNatural(filter, compare);
+      Object.assign(checks, checkRelease(filter, compare, naturalMotion, directionalMotion));
+    } else if (directional) Object.assign(checks, checkRelease(filter, compare));
     const caps = capStudy(filter);
     writeFileSync(join(output, "caps.json"), JSON.stringify(caps) + "\n");
     const loops = fineLoops();
     const thin = { ...profile, width: 2, response: 0 };
     summary.baselineLoops = checkUnseen(filter, compare, { ...thin, ...steadyMotion }, loops);
     checks.thin = checkUnseen(filter, compare, thin, loops);
-    const saved = (directional ? [0, 2, 5, 6, 7] : [0, 2, 5, 6]).map((mode, i) => {
-      const stroke = makeStroke(loops[i].samples, "mono", i);
-      stroke.brush = { ...thin, mode };
-      return stroke;
-    });
+    const saved = (natural ? [0, 2, 6, 7, 8] : directional ? [0, 2, 5, 6, 7] : [0, 2, 5, 6]).map(
+      (mode, i) => {
+        const stroke = makeStroke(loops[i].samples, "mono", i);
+        stroke.brush = { ...thin, mode };
+        return stroke;
+      }
+    );
     const encoded = serialize(saved, thin);
     const reopened = restore(encoded, { mixed: true });
     assert.deepEqual(
@@ -295,13 +315,28 @@ if (fine || process.argv.includes("--steady")) {
     }
   }
   writeFileSync(
-    join(output, directional ? "directional.json" : fine ? "fine.json" : "steady.json"),
+    join(
+      output,
+      natural
+        ? "natural.json"
+        : directional
+          ? "directional.json"
+          : fine
+            ? "fine.json"
+            : "steady.json"
+    ),
     JSON.stringify(summary, null, 2) + "\n"
   );
   if (fine) {
     for (const key of ["lateralRms", "roughRms"])
       assert.ok(
-        trial[key] <= (directional ? results.fineMotion : results.steadyMotion)[key] * 1.1,
+        trial[key] <=
+          (natural
+            ? results.directionalMotion
+            : directional
+              ? results.fineMotion
+              : results.steadyMotion)[key] *
+            1.1,
         "细线降噪退化 " + key
       );
     assert.ok(trial.terminalNoise <= 2.2 && trial.lag <= 1, "异常末点或快线跟随不符");
@@ -358,5 +393,5 @@ writeFileSync(join(output, name), JSON.stringify(report, null, 2) + "\n");
 console.log(JSON.stringify(report, null, 2));
 if (process.argv.includes("--lab")) {
   const { buildLab } = await import("./build.mjs");
-  buildLab(output, bytes);
+  buildLab(output, bytes, natural);
 }
