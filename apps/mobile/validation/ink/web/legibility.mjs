@@ -1,5 +1,9 @@
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
-import { defaults, continuousSpeed } from "../../../../../packages/ink/validation/session.mjs";
+import {
+  defaults,
+  continuousSpeed,
+  steadyMotion,
+} from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
 // 每一行使用相同的几何控制点。时间只用于计算，整笔提交不作为延迟样本。
@@ -275,8 +279,11 @@ function inspect(editor, groups) {
 }
 
 export async function legibility({ editor, native, refresh, record, flush, request }) {
+  const profile = request.steady
+    ? { name: "steadyMotion", ...steadyMotion }
+    : { name: "continuousSpeed", ...continuousSpeed };
   const groups = request.candidate
-    ? [...lanes.slice(0, 2), { name: "continuousSpeed", y: 400, ...continuousSpeed, tick: 8 }]
+    ? [...lanes.slice(0, 2), { ...profile, y: 400, tick: 8 }]
     : lanes;
   let strokeCount = 0,
     pointCount = 0;
@@ -323,6 +330,7 @@ export async function legibility({ editor, native, refresh, record, flush, reque
     measured,
     reopened,
     candidate: request.candidate === true,
+    steady: request.steady === true,
     needsReview: measured.some(item => item.missed.length > 0),
     candidateMisses: request.candidate ? measured.at(-1).missed : null,
   };

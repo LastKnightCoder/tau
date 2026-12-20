@@ -14,6 +14,7 @@ import {
 import {
   defaults,
   continuousSpeed,
+  steadyMotion,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -204,6 +205,94 @@ if (process.argv.includes("--holdout")) {
     [],
     "新样本出现分批差异或超过半个笔宽"
   );
+}
+if (process.argv.includes("--steady")) {
+  const { fidelity, checkSteady, checkSlowTurns, checkCurves } = await import("./fidelity.mjs");
+  const results = fidelity(filter);
+  const { raw, continuousSpeed: prior, steadyMotion: trial } = results;
+  const profile = { ...defaults, ...steadyMotion, width: 3 };
+  const checks = {
+    ...checkSteady(filter, compare),
+    ...checkSlowTurns(filter, compare),
+    ...checkCurves(filter, compare),
+  };
+  const summary = { ...checks, results };
+  const previous = process.env.INK_PREVIOUS_WASM;
+  if (previous) {
+    const oldBytes = readFileSync(previous);
+    const old = createFilter(oldBytes);
+    assert.throws(() => old(fixtures.dot, profile), /非法/);
+    let compared = 0;
+    for (const input of Object.values(fixtures))
+      for (let mode = 0; mode <= 4; mode++)
+        for (const curve of [1, 2]) {
+          const style = { ...defaults, mode, curve, beta: mode >= 3 ? 0.2 : defaults.beta };
+          assert.deepEqual(filter(input, style), old(input, style));
+          compared += input.length / 4;
+        }
+    summary.previous = { digest: createHash("sha256").update(oldBytes).digest("hex"), compared };
+  }
+  if (process.argv.includes("--bench-steady")) {
+    // 只比较核心批处理。原生计时位于进程内部，Wasm 包含 JS 边界的内存拷贝。
+    const rows = trace(
+      100_000,
+      i => [
+        480 + 420 * Math.cos(i * 0.015),
+        230 + 190 * Math.sin(i * 0.032),
+        0.5 + 0.48 * Math.sin(i * 0.008),
+      ],
+      240
+    );
+    const timed = mode => compare(rows, { ...profile, mode }, 64);
+    timed(4);
+    timed(5);
+    summary.bench = { points: rows.length / 4, batch: 64, runs: [] };
+    for (let i = 0; i < 6; i++) {
+      for (const mode of i % 2 ? [5, 4] : [4, 5]) {
+        summary.bench.runs.push({ mode, ...timed(mode) });
+      }
+    }
+  }
+  writeFileSync(join(output, "steady.json"), JSON.stringify(summary, null, 2) + "\n");
+  const radius = profile.width / 2;
+  for (const key of ["lateralRms", "roughRms", "terminalNoise"])
+    assert.ok(trial[key] <= prior[key] * 0.75, "未达到预设降噪幅度 " + key);
+  assert.ok(
+    Math.abs(trial.minusSpan - raw.minusSpan) <= radius && trial.lag <= radius,
+    "短划或快线落后"
+  );
+  assert.ok(
+    trial.corner <= radius &&
+      trial.closure <= profile.width &&
+      trial.hz.every(v => v.error <= radius),
+    "急转、闭环或变频终点有误"
+  );
+  assert.deepEqual(
+    Object.values(checks)
+      .flat()
+      .filter(v => !v.pass),
+    [],
+    "独立样本核对失败"
+  );
+  // 拒收包含坏点的批次后，应能直接重送。中间的合法前缀不能提前改变速度状态。
+  const input = fixtures.long;
+  for (const curve of [1, 2]) {
+    const brush = { ...profile, curve };
+    compare(input, brush, 13);
+    const complete = filter(input, brush);
+    const widths = filter(input, { ...brush, mode: 0 });
+    const output = new Float32Array(input.length);
+    output.set(filter(input.subarray(0, 28), brush));
+    const bad = input.slice(28, 68);
+    bad[bad.length - 1] = -1;
+    assert.throws(() => filter(bad, brush, false), /非法/);
+    output.set(filter(input.subarray(28), brush, false), 28);
+    assert.deepEqual(output, complete);
+    for (let i = 0; i < input.length; i += 4) {
+      assert.equal(complete[i + 2], widths[i + 2], "平滑改变压力直径");
+      assert.equal(complete[i + 3], input[i + 3], "平滑改变时间");
+    }
+  }
 }
 if (process.argv.includes("--curves")) {
   const { curves } = await import("./curves.mjs");

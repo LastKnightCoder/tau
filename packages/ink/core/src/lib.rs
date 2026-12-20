@@ -10,6 +10,8 @@ pub struct Filter {
     velocity: [f32; 2],
     moving: bool,
     last_speed: [f32; 2],
+    previous_projection: f32,
+    previous_dt: f32,
 }
 
 fn alpha(cutoff_hz: f32, dt: f32) -> f32 {
@@ -27,6 +29,43 @@ fn common_speed([x, y]: [f32; 2], [u, v]: [f32; 2]) -> f32 {
 }
 
 impl Filter {
+    fn adaptive_rate(&mut self, mode: u32, speed: [f32; 2], dt: f32) -> f32 {
+        let weight = match mode {
+            3..=5 if !self.moving => 1.0,
+            3..=5 => alpha(4.0, dt),
+            _ => alpha(1.0, dt),
+        };
+        for (v, observed) in self.velocity.iter_mut().zip(speed) {
+            *v += weight * (observed - *v);
+        }
+        let [vx, vy] = self.velocity;
+        let rate = (vx * vx + vy * vy).sqrt();
+        if mode < 4 {
+            return rate;
+        }
+        let previous = self.last_speed;
+        let projected = common_speed(speed, previous);
+        self.last_speed = speed;
+        if mode == 4 {
+            return rate.max(projected);
+        }
+        // 短时横跳不应提高跟随速度。连续三段同向时再加快跟随，保留真实折返。
+        let [x, y] = speed;
+        let instant = (x * x + y * y).sqrt();
+        // 投影会低估弯钩速度，取投影与较慢一段速度的几何平均；反向仍为零。
+        let [a, b] = previous;
+        let projected = (projected * instant.min((a * a + b * b).sqrt())).sqrt();
+        // 同向只维持了两段时按实际采样间隔给权，避免低采样率的转角收不回来。
+        let pair_weight = alpha(4.0, dt + self.previous_dt);
+        self.previous_dt = dt;
+        let sustained = projected
+            .min(self.previous_projection)
+            .max(projected * pair_weight);
+        self.previous_projection = projected;
+        let confidence = if instant > rate { rate / instant } else { 1.0 };
+        (rate * confidence).max(sustained)
+    }
+
     pub fn process(
         &mut self,
         rows: &mut [f32],
@@ -37,7 +76,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1 | 2)
-            || mode > 4
+            || mode > 5
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -67,24 +106,17 @@ impl Filter {
                     0 => 1.0,
                     1 => alpha(8.0, dt),
                     _ => {
-                        // 旧笔保持原速度响应。新模式不让首段有效位移从静止状态缓慢起步。
-                        let speed_weight = match mode {
-                            3 | 4 if !self.moving => 1.0,
-                            3 | 4 => alpha(4.0, dt),
-                            _ => alpha(1.0, dt),
-                        };
                         let speed = [(input[0] - previous[0]) / dt, (input[1] - previous[1]) / dt];
-                        for (v, observed) in self.velocity.iter_mut().zip(speed) {
-                            *v += speed_weight * (observed - *v);
-                        }
+                        let rate = self.adaptive_rate(mode, speed, dt);
                         self.moving |= input[..2] != previous[..2];
-                        let [vx, vy] = self.velocity;
-                        let mut rate = (vx * vx + vy * vy).sqrt();
-                        if mode == 4 {
-                            rate = rate.max(common_speed(speed, self.last_speed));
-                            self.last_speed = speed;
-                        }
-                        alpha(3.0 + beta * rate, dt)
+                        let gain = beta * rate;
+                        // 低速下连续几次同向的微小震动也可能只是噪声。保留快速段原来的跟随速度。
+                        let gain = if mode == 5 {
+                            gain * (gain / 36.0).min(1.0)
+                        } else {
+                            gain
+                        };
+                        alpha(3.0 + gain, dt)
                     }
                 };
                 for (position, value) in self.position.iter_mut().zip(input) {

@@ -105,8 +105,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--candidate", action="store_true", help="用新起笔算法替换小字对照第三行"
     )
+    parser.add_argument(
+        "--steady", action="store_true", help="小字试验第三行改用慢写降噪候选"
+    )
     parser.add_argument("--no-snapshot", action="store_true")
     args = parser.parse_args()
+    if args.steady:
+        args.candidate = True
     if args.candidate and args.case != "legibility":
         parser.error("候选参数仅用于小字对照")
     for target in args.targets:
@@ -120,6 +125,7 @@ if __name__ == "__main__":
             seconds=args.seconds,
             driver=args.driver,
             candidate=args.candidate,
+            steady=args.steady,
             theme=args.theme,
             timeout=args.seconds + 150
             if args.case == "soak"
@@ -137,7 +143,8 @@ if __name__ == "__main__":
                     lane["missed"],
                 )
             if args.candidate and (
-                result["result"].get("candidateMisses") != []
+                bool(result["result"].get("steady")) != args.steady
+                or result["result"].get("candidateMisses") != []
                 or not result["result"].get("candidate")
             ):
                 raise RuntimeError("候选笔迹未覆盖所有关键位置")
