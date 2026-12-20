@@ -9,7 +9,7 @@ import {
   captureContentWriteContext,
   assertContentWriteContext,
 } from "../../services/content-write-context";
-import { useBookChatState } from "./useBookChatState";
+import { useLinkedChatState } from "../../hooks/useLinkedChatState";
 import { bookChatSource, type ReadingPosition } from "./bookChatSource";
 import type { PdfToolbarPosition } from "./reader/PdfTouchSelection";
 import { bookCacheKey } from "./bookCache";
@@ -301,7 +301,7 @@ export function EbookDetailPage({
   }, [relatedDocs, relatedData, relatedQuery.isSuccess, relatedQuery.isFetching, excerpt]);
 
   const fileKey = book ? bookCacheKey(book) : "";
-  const bookChat = useBookChatState(JSON.stringify([fileKey, book?.parseOptions]));
+  const bookChat = useLinkedChatState(JSON.stringify([fileKey, book?.parseOptions]));
   const currentBook = useRef(book);
   currentBook.current = book;
   const requestId = useRef(0);

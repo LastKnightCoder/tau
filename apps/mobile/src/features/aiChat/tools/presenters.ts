@@ -56,6 +56,7 @@ import {
   parseObject,
   str,
 } from "./format";
+import { formatTimestampSec } from "../../../services/mediaTime";
 import { referenceKindOf } from "../referenceKinds";
 
 type Data = Record<string, unknown>;
@@ -130,6 +131,62 @@ const SPECS: Record<string, ToolSpec> = {
     subject: input => str(input.query)?.trim(),
     meta: (output, _input, context) =>
       countOr(output.count, "count.notes", "count.noSearch", context),
+  },
+  search_pdf: {
+    icon: Search,
+    labelKey: "tool.search_pdf",
+    subject: input => str(input.query)?.trim(),
+  },
+  read_pdf_pages: {
+    icon: BookOpen,
+    labelKey: "tool.read_pdf_pages",
+    subject: input => {
+      const start = num(input.startPage);
+      const end = num(input.endPage);
+      return start == null || end == null
+        ? undefined
+        : start === end
+          ? String(start)
+          : start + " – " + end;
+    },
+  },
+  get_pdf_structure: { icon: BookOpen, labelKey: "tool.get_pdf_structure" },
+  get_pdf_annotations: { icon: NotebookPen, labelKey: "tool.get_pdf_annotations" },
+  search_ebook: {
+    icon: Search,
+    labelKey: "tool.search_ebook",
+    subject: input => str(input.query)?.trim(),
+  },
+  read_ebook_chapters: {
+    icon: BookOpen,
+    labelKey: "tool.read_ebook_chapters",
+    subject: input => {
+      const start = num(input.startChapter);
+      const end = num(input.endChapter);
+      return start == null || end == null
+        ? undefined
+        : start === end
+          ? String(start + 1)
+          : start + 1 + " – " + (end + 1);
+    },
+  },
+  get_ebook_structure: { icon: BookOpen, labelKey: "tool.get_ebook_structure" },
+  get_ebook_annotations: { icon: NotebookPen, labelKey: "tool.get_ebook_annotations" },
+  search_media_transcript: {
+    icon: Search,
+    labelKey: "tool.search_media_transcript",
+    subject: input => str(input.query)?.trim(),
+  },
+  read_media_transcript_range: {
+    icon: FileText,
+    labelKey: "tool.read_media_transcript_range",
+    subject: input => {
+      const start = num(input.startTime);
+      const end = num(input.endTime);
+      return start === undefined || end === undefined
+        ? undefined
+        : formatTimestampSec(start / 1000) + " – " + formatTimestampSec(end / 1000);
+    },
   },
   get_content_markdown: {
     icon: FileText,

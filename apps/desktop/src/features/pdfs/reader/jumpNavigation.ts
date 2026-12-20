@@ -1,7 +1,7 @@
 import type { PageDestination } from "@embedpdf/engine";
 import type { SearchCapability, SearchHit } from "@embedpdf/react/search";
 import type { StageCapability } from "@embedpdf/react/stage";
-import type { PdfCitationTarget } from "@/utils/pdfCitation";
+import type { PdfCitationTarget } from "@tau/shared/src/book-tools/pdfCitation";
 import {
   EMPTY_JUMP_HISTORY,
   destinationPoint,

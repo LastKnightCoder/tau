@@ -16,6 +16,8 @@ import {
   openMediaStream,
   type PlaybackStream,
 } from "../../services/mediaNotes";
+import { MediaTranscriptView } from "./components/MediaTranscriptView";
+import { mediaT } from "./i18n";
 import { MediaNoteDetailPage } from "./MediaNoteDetailPage";
 
 const ipc = vi.hoisted(() =>
@@ -47,6 +49,66 @@ afterEach(() => {
   vi.unstubAllGlobals();
   setActiveDatabase("");
   ipc.mockReset();
+});
+
+it("转录普通滚动不进入选段，长按后反向扩选提问取首句时间且不跳播", async () => {
+  vi.useFakeTimers();
+  const rootNode = document.createElement("div");
+  const root = createRoot(rootNode);
+  const seek = vi.fn(),
+    ask = vi.fn();
+  const segments = [
+    { start: 1500, end: 4000, text: "第一句" },
+    { start: 4000, end: 7000, text: "第二句" },
+    { start: 7000, end: 8000, text: "第三句" },
+  ];
+  const pointer = (element: HTMLElement, type: string, y = 10) =>
+    element.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY: y }));
+  try {
+    await act(async () =>
+      root.render(
+        <MediaTranscriptView
+          transcript=""
+          hasTranscript
+          segments={segments}
+          speakers={{}}
+          currentTimeMs={0}
+          canFetchCaptions={false}
+          onImportTranscript={async () => undefined}
+          onSeek={seek}
+          onAsk={ask}
+        />
+      )
+    );
+    const [first, , last] = Array.from(rootNode.querySelectorAll("p"));
+    act(() => {
+      pointer(first, "pointerdown");
+      pointer(first, "pointermove", 60);
+      vi.runOnlyPendingTimers();
+      pointer(first, "pointercancel");
+      last.click();
+    });
+    expect(seek).toHaveBeenCalledWith(7);
+    seek.mockClear();
+    act(() => {
+      pointer(last, "pointerdown");
+      vi.runOnlyPendingTimers();
+    });
+    act(() => {
+      pointer(last, "pointerup");
+      last.click();
+    });
+    act(() => first.click());
+    const action = Array.from(rootNode.querySelectorAll("button")).find(
+      button => button.textContent === mediaT("ai.ask")
+    );
+    if (!action) throw new Error("选段未出现提问操作");
+    act(() => action.click());
+    expect(ask).toHaveBeenCalledWith("第一句\n第二句\n第三句", 1.5);
+    expect(seek).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 it("空闲挂载和详情刷新不写进度，暂停只提交实际播放的位置", async () => {

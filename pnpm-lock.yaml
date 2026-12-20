@@ -2685,6 +2685,9 @@ importers:
         specifier: ^9.0.1
         version: 9.0.1
     devDependencies:
+      '@tau/epub-engine':
+        specifier: workspace:*
+        version: link:../epub-engine
       '@types/react':
         specifier: 19.2.0
         version: 19.2.0

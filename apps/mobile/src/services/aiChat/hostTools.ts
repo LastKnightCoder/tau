@@ -6,6 +6,8 @@ import {
   ASK_QUESTION_TOOL_NAME,
 } from "@tau/shared/chat-core";
 import type { MobileAiService } from "../ai";
+import { createBookTools } from "./bookTools";
+import { createMediaTools } from "./mediaTools";
 import { internalSkillSource } from "./skills";
 import {
   getContentMarkdownTool,
@@ -32,7 +34,8 @@ const EXECUTION_IDENTITY = "host:mobile-chat:1";
 
 export function hostToolsFor(
   databaseName: string,
-  imageDependencies?: Parameters<typeof createMobileImageTools>[1]
+  imageDependencies?: Parameters<typeof createMobileImageTools>[1],
+  readMessages?: Parameters<typeof createMediaTools>[0]
 ): readonly HostTool[] {
   return [
     getCurrentDateTool,
@@ -48,6 +51,8 @@ export function hostToolsFor(
     ...TASK_TOOLS,
     ...FLASHCARD_TOOLS,
     ...CONTEXT_TOOLS,
+    ...createMediaTools(readMessages),
+    ...createBookTools(databaseName, readMessages),
     ...NETWORK_AND_VISION_TOOLS,
     ...createMobileImageTools(databaseName, imageDependencies),
   ];
@@ -56,18 +61,23 @@ export function hostToolsFor(
 /** 注册后返回本库全部宿主工具 id（含 ask-question），供 runs.start 的 toolIds */
 export function registerHostCapabilities(service: MobileAiService, databaseName: string) {
   const scope = { databaseName };
-  const tools = hostToolsFor(databaseName, {
-    readImages: async context => {
-      const run = service.runs.getSnapshot(context.runId);
-      if (
-        !run ||
-        run.session.databaseName !== databaseName ||
-        run.session.sessionId !== context.session.sessionId
-      )
-        throw new Error("图片工具所属对话已结束或变化");
-      return latestUserImages(run.messages);
+  const readMessages: Parameters<typeof createMediaTools>[0] = context => {
+    const run = service.runs.getSnapshot(context.runId);
+    if (
+      !run ||
+      run.session.databaseName !== databaseName ||
+      run.session.sessionId !== context.session.sessionId
+    )
+      return [];
+    return run.messages;
+  };
+  const tools = hostToolsFor(
+    databaseName,
+    {
+      readImages: async context => latestUserImages(readMessages(context)),
     },
-  });
+    readMessages
+  );
   const releases: Array<() => void> = [];
   for (const tool of tools)
     releases.push(

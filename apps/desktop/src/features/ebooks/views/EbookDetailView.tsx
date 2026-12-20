@@ -24,7 +24,7 @@ import {
 } from "@/services/active-page-chat-context";
 import { useAppContextProvider } from "@/hooks/useAppContextProvider";
 import type { Ebook, EbookReadingStatus } from "@/types";
-import type { EbookCitationTarget } from "@/utils/ebookCitation";
+import type { EbookCitationTarget } from "@tau/shared/src/book-tools/ebookCitation";
 import type { AnnotationFilter } from "@/features/pdfs/reader/annotationModel";
 import { pdfText, usePdfI18n } from "@/features/pdfs/i18n";
 import { useDatabaseReady } from "@/features/pdfs/queries";

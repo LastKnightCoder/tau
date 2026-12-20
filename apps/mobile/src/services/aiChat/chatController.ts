@@ -5,6 +5,7 @@ import {
   Role,
   type AskQuestionSubmission,
   type BookChatSource,
+  type MediaChatSource,
   type MentionRef,
   type MessageContent,
   type ThinkingLevel,
@@ -20,7 +21,7 @@ import { trackAiSubmission } from "../ai/lifecycle";
 import { reportAiFailure } from "../ai/diagnostics";
 import { useChatStore, type ChatState, type ContentChatTarget } from "./chatStore";
 import { getQueryClient } from "../../router/query/PageQueryProvider";
-import { toolSourceOf } from "./tool";
+import { toolSourceOf, hostToolId, MEDIA_TRANSCRIPT_TOOLS } from "./tool";
 import { INTERNAL_SKILL_SOURCE_ID } from "./skills";
 import { isToolEnabled, libraryPreferences } from "./capabilityPreferences";
 import { syncCustomMcpServers } from "./customMcp";
@@ -39,6 +40,7 @@ export interface ChatInput {
   images?: string[];
   skillIds?: string[];
   reading?: BookChatSource;
+  media?: MediaChatSource;
 }
 
 const loadService = () => import("../ai").then(module => module.getMobileAiService());
@@ -383,13 +385,17 @@ export function buildMessage(input: ChatInput): MessageContent[] {
   const text = input.text.trim() || (mentions.length ? "请看看这些内容" : "");
   return [
     ...(input.images ?? []).map(image => ({ type: "image" as const, image })),
-    ...(text || mentions.length || skills.length || (input.reading && input.images?.length)
+    ...(text ||
+    mentions.length ||
+    skills.length ||
+    ((input.reading || input.media) && input.images?.length)
       ? [
           {
             type: "text" as const,
             text,
             ...(mentions.length ? { mentions } : {}),
             ...(input.reading ? { reading: input.reading } : {}),
+            ...(input.media ? { media: input.media } : {}),
             ...(skills.length ? { skills } : {}),
           },
         ]
@@ -528,7 +534,7 @@ function runChat(
           message,
           model: state.model,
           ...(thinkingLevel && { thinkingLevel }),
-          toolIds: enabledToolIds(service, state.databaseName, toolIds),
+          toolIds: enabledToolIds(service, state.databaseName, toolIds, message),
           skillIds: [
             ...new Set(
               message
@@ -559,11 +565,22 @@ function runChat(
   }
 }
 
-function enabledToolIds(service: MobileAiService, databaseName: string, hostToolIds: string[]) {
+function enabledToolIds(
+  service: MobileAiService,
+  databaseName: string,
+  hostToolIds: string[],
+  message: MessageContent[]
+) {
+  const hasTranscript = message.some(
+    block =>
+      block.type === "text" && (block.media?.transcriptEndMs || block.media?.transcriptLength)
+  );
   const preferences = libraryPreferences(databaseName);
   const tools = service.tools.list({ databaseName });
   const byId = new Map(tools.map(tool => [tool.id, tool]));
   return [...new Set([...hostToolIds, ...tools.map(tool => tool.id)])].filter(id => {
+    if (!hasTranscript && MEDIA_TRANSCRIPT_TOOLS.some(name => id === hostToolId(name)))
+      return false;
     const tool = byId.get(id);
     return !tool || isToolEnabled(preferences, { id, sourceId: toolSourceOf(tool) });
   });

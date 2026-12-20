@@ -9,6 +9,7 @@ import {
   deleteMediaNoteTab,
   getMediaNoteDetail,
   listMediaNotes,
+  mediaNoteChats,
   recordMediaNoteProgress,
   renameMediaNoteTab,
   saveMediaNoteTranscript,
@@ -88,6 +89,21 @@ export function useMediaNoteDetailQuery(kind: MediaNoteKind, id: number) {
     enabled: id > 0,
     staleTime: 5_000,
   });
+}
+
+export function useMediaNoteChats({ kind, id, createTime }: MediaNoteEntry) {
+  const client = useQueryClient();
+  const { database, version, check } = useMediaScope();
+  const queryKey = ["aiChat", "media", database, version, kind, id, createTime];
+  const query = useQuery({
+    queryKey,
+    queryFn: () => {
+      check();
+      return mediaNoteChats({ kind, id });
+    },
+    meta: { replicaTables: ["entity_lineage", "chat_session"] },
+  });
+  return { query, refresh: () => client.invalidateQueries({ queryKey }) };
 }
 
 export function useMediaNoteMutations() {

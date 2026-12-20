@@ -14,7 +14,7 @@ import {
   decodeEbookCfi,
   decodeEbookReferenceAttribute,
   formatEbookReferenceMarkdown,
-} from "./ebookCitation.ts";
+} from "@tau/shared/src/book-tools/ebookCitation";
 import type { MarkdownCodec, MarkdownSerializer } from "@tau/markdown";
 import {
   formatVLCitationDirective,

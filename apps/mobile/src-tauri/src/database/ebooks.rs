@@ -19,6 +19,7 @@ use super::common::{
     db_err, insert_content_record, now_millis, open_scoped_database, parse_string_array,
     write_operation, DatabaseCommandContext,
 };
+use super::related_chats::{related_chats, RelatedChat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -156,17 +157,9 @@ pub struct BookRelatedDoc {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct BookRelatedChat {
-    pub id: String,
-    pub title: String,
-    pub update_time: i64,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct BookRelatedResponse {
     pub documents: Vec<BookRelatedDoc>,
-    pub chats: Vec<BookRelatedChat>,
+    pub chats: Vec<RelatedChat>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2345,25 +2338,7 @@ fn list_related_in(
     }
 
     documents.sort_by(|a, b| b.update_time.cmp(&a.update_time));
-    let mut stmt = conn
-        .prepare(
-            "SELECT s.id, s.title, s.update_time FROM entity_lineage l
-         JOIN chat_session s ON s.id = l.dst_id
-         WHERE l.src_kind = ?1 AND l.src_id = ?2 AND l.dst_kind = 'chat-session'
-           AND l.relation = 'discussed_in' AND s.scope = 'main-chat' AND s.archived = 0
-         ORDER BY s.update_time DESC, s.id DESC",
-        )
-        .map_err(|e| db_err("EBOOK_RELATED_FAILED", "prepare chats", e))?;
-    let chats = stmt
-        .query_map(params![lineage_kind, book_id_str], |row| {
-            Ok(BookRelatedChat {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                update_time: row.get(2)?,
-            })
-        })
-        .map_err(|e| db_err("EBOOK_RELATED_FAILED", "query chats", e))?
-        .collect::<Result<Vec<_>, _>>()
+    let chats = related_chats(conn, lineage_kind, &book_id_str)
         .map_err(|e| db_err("EBOOK_RELATED_FAILED", "read chats", e))?;
     Ok(BookRelatedResponse { documents, chats })
 }

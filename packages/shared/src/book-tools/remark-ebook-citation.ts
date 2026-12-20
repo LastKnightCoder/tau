@@ -3,7 +3,7 @@ import {
   decodeEbookCfi,
   parseEbookCitationAttributes,
   parseEbookCitationLabel,
-} from "@/utils/ebookCitation";
+} from "./ebookCitation";
 
 const EBOOK_CITATION_PATTERN = /:ebookref\[([^\]]+)\]\{([^}]+)\}/g;
 

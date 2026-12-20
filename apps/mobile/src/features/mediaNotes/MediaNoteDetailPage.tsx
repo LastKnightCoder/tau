@@ -1,3 +1,4 @@
+import { formatTimestampSec } from "../../services/mediaTime";
 import { observeMobileLifecycle } from "../../services/mobile-lifecycle";
 import { mediaT, useMediaI18n } from "./i18n";
 import {
@@ -10,10 +11,20 @@ import {
   assertContentWriteContext,
   type ContentWriteContext,
 } from "../../services/content-write-context";
-import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useSyncExternalStore,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   AlignLeft,
+  Sparkles,
   Captions,
   ChevronDown,
   ChevronLeft,
@@ -68,7 +79,7 @@ import {
 } from "./model";
 import { useMediaCover, useMediaNoteDetailQuery, useMediaNoteMutations } from "./queries";
 import { useVideoFullscreen } from "./useVideoFullscreen";
-import { formatTimestampSec, registerActiveMediaPlayer } from "./editor/videoRefExtensions";
+import { registerActiveMediaPlayer } from "./editor/videoRefExtensions";
 import { MediaNoteEditor, type MediaNoteEditorHandle } from "./components/MediaNoteEditor";
 import { MediaTranscriptView } from "./components/MediaTranscriptView";
 import { MediaDetailMetaPill, MediaMetaSheet } from "./components/MediaMetaSheet";
@@ -77,8 +88,15 @@ import MobileConfirmDialog from "../../components/MobileConfirmDialog";
 import { useKeyboardViewport } from "../../components/KeyboardViewportProvider";
 import { useWindowClass } from "../../router/windowClass";
 import { useOptionalPageInstanceContext } from "../../router/pageLifecycle";
+import { BottomSheet } from "../../components/BottomSheet";
+import { useLinkedChatState } from "../../hooks/useLinkedChatState";
+import type { ChatInput } from "../../services/aiChat/chatController";
+import { mediaChatInput } from "./mediaChatInput";
+import { useFrameCapture } from "./useFrameCapture";
 import { toast } from "../../components/toast";
 import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+
+const MediaChat = __TAU_MOBILE_AI_ENABLED__ ? lazy(() => import("./components/MediaChat")) : null;
 
 interface MediaNoteDetailPageProps {
   kind: MediaNoteKind;
@@ -152,7 +170,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   } = useMediaNoteDetailQuery(kind, id);
   const mutations = useMediaNoteMutations();
 
-  const [activeSubTab, setActiveSubTab] = useState<"notes" | "transcript">("notes");
+  const [activeSubTab, setActiveSubTab] = useState<"notes" | "transcript" | "ai">("notes");
+  const chatState = useLinkedChatState(
+    JSON.stringify([activeDatabase(), kind, id, detail?.entry.createTime])
+  );
+  const [includeNote, setIncludeNote] = useState(true);
   const [activeNoteTabId, setActiveNoteTabId] = useState<number>(0);
   const [noteSaving, setNoteSaving] = useState(false);
   const [activeNoteTitleDraft, setActiveNoteTitleDraft] = useState<
@@ -1383,40 +1405,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
 
   // 视频截帧
-  const captureVideoScreenshot = useCallback(async (): Promise<string | null> => {
-    const el = mediaRef.current;
-    if (!(el instanceof HTMLVideoElement) || el.videoWidth === 0 || el.videoHeight === 0) {
-      toast({ type: "warning", text: mediaT("capture.notReady") });
-      return null;
-    }
-    try {
-      const time = el.currentTime;
-      const canvas = document.createElement("canvas");
-      canvas.width = el.videoWidth;
-      canvas.height = el.videoHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
-      const [context, blob] = await Promise.all([
-        captureContentWriteContext(),
-        new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.88)),
-      ]);
-      if (!blob) return null;
-      assertContentWriteContext(context);
-      const uploaded = await tauri.uploadResource({
-        database: context.database,
-        fileName: `frame-${id}-${Math.floor(time)}.jpg`,
-        mimeType: "image/jpeg",
-        content: blob,
-      });
-      assertContentWriteContext(context);
-      return uploaded;
-    } catch {
-      toast({ type: "warning", text: mediaT("capture.blocked") });
-      return null;
-    }
-  }, [id]);
-
+  const frames = useFrameCapture(id);
   // 获取平台字幕
   const handleFetchCaptions = async () => {
     if (!pluginProviderId || !runtime || !detail) return;
@@ -1508,13 +1497,15 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     return hit?.text ?? "";
   }, [ccEnabled, segments, displayTimeSec]);
 
+  const showingChat = !!MediaChat && !recordingId && activeSubTab === "ai";
+  const showingNotes = !showingChat && (isWideTwoCol || activeSubTab === "notes" || !!recordingId);
   const editingSingleColumn =
     !fullscreen &&
     !isWideTwoCol &&
-    activeSubTab === "notes" &&
+    (showingNotes || showingChat) &&
     !recordingId &&
     keyboard.isKeyboardVisible;
-  const collapseToMiniPlayer = kind === "audio" && editingSingleColumn;
+  const collapseToMiniPlayer = (kind === "audio" || showingChat) && editingSingleColumn;
 
   const progressRatio = durationSec > 0 ? Math.min(1, displayTimeSec / durationSec) : 0;
   const gradient = useMemo(() => coverGradientForKey(`${kind}:${id}`), [kind, id]);
@@ -1551,13 +1542,15 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       className={
         fullscreen
           ? "fixed inset-0 m-0 flex h-full max-h-none w-full max-w-none flex-col overflow-hidden border-0 bg-black p-0 text-white backdrop:bg-black"
-          : `bg-surface border-line-2 relative m-0 flex h-auto w-full shrink-0 flex-col border-0 border-b p-0 text-inherit ${
-              isWideTwoCol
-                ? "max-h-[65%]"
-                : editingSingleColumn
-                  ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
-                  : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
-            }`
+          : collapseToMiniPlayer
+            ? "hidden"
+            : `bg-surface border-line-2 relative m-0 flex h-auto w-full shrink-0 flex-col border-0 border-b p-0 text-inherit ${
+                isWideTwoCol
+                  ? "max-h-[65%]"
+                  : editingSingleColumn
+                    ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
+                    : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
+              }`
       }
     >
       <div
@@ -2183,7 +2176,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
 
   const renderMiniPlayerBar = () => {
-    if (!collapseToMiniPlayer) return null;
+    if (!collapseToMiniPlayer || (showingChat && keyboard.viewportHeight < 240)) return null;
     return (
       <div className="bg-hover/50 border-line-2 relative flex h-[48px] shrink-0 items-center gap-2 border-b px-3">
         <button
@@ -2250,7 +2243,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     );
   }
 
-  if (!entry) {
+  if (!entry || !detail) {
     return (
       <div className="bg-page flex h-full flex-col">
         <PageHeader title={mediaT("library.title")} onBack={onBack} />
@@ -2279,6 +2272,20 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   const openTranscript = async () => {
     if ((await editorHandleRef.current?.flush()) !== false) setActiveSubTab("transcript");
+  };
+  const openChat = async (input?: ChatInput, timeSec?: number) => {
+    if (!MediaChat || recordingId) return;
+    if (showingNotes && (await editorHandleRef.current?.flush()) === false) return;
+    if (input && timeSec != null)
+      chatState.promote(
+        mediaChatInput(input, detail, timeSec, includeNote ? activeNoteItem : undefined)
+      );
+    setActiveSubTab("ai");
+  };
+  const getCurrentTime = () => mediaRef.current?.currentTime ?? currentTimeRef.current;
+  const captureVideoScreenshot = () => {
+    const target = editorHandleRef.current?.screenshotTarget();
+    frames.capture(mediaRef.current, target);
   };
   const editorNode = (
     <MediaNoteEditor
@@ -2309,14 +2316,14 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           setActiveNoteTabId(noteItems.find(tab => tab.id !== itemId)?.id ?? 0);
         }
       }}
-      getCurrentTimeSec={() => mediaRef.current?.currentTime ?? currentTimeRef.current}
+      getCurrentTimeSec={getCurrentTime}
       currentTimeSec={displayTimeSec}
       canCaptureScreenshot={kind === "video" && showVideoFrame}
       onRequestScreenshot={captureVideoScreenshot}
       hasTranscript={entry.transcriptStatus === "ready"}
       onOpenTranscript={openTranscript}
       isWideTwoCol={isWideTwoCol}
-      hideHeader={!isWideTwoCol}
+      capturing={frames.saving}
       onSavingChange={setNoteSaving}
       onTitleDraftChange={setActiveNoteTitleDraft}
       onNoteMarkersChange={setNoteMarkerSecs}
@@ -2337,7 +2344,108 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       onImportTranscript={handleImportTranscript}
       onSeek={sec => seekTo(sec, true)}
       onQuote={noteItems.length ? handleQuoteFromTranscript : undefined}
+      onAsk={
+        MediaChat
+          ? (text, timeSec) => void openChat({ text: mediaT("ai.askQuote", { text }) }, timeSec)
+          : undefined
+      }
     />
+  );
+
+  const subTabBar = (
+    <div className="bg-surface flex h-[42px] shrink-0 items-center justify-between gap-2 px-3.5 pt-1.5 pb-0.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {activeNoteItem ? (
+          <button
+            type="button"
+            aria-label={mediaT("note.manage")}
+            onClick={() => {
+              if (!showingNotes) {
+                setActiveSubTab("notes");
+              } else {
+                editorHandleRef.current?.openNoteManager();
+              }
+            }}
+            className={`active:bg-press hover:bg-hover inline-flex h-[30px] max-w-[220px] min-w-0 items-center gap-1 rounded-lg px-1.5 transition-colors ${
+              showingNotes ? "text-ink-1 font-bold" : "text-ink-3 font-semibold"
+            }`}
+          >
+            <span className="truncate text-[14px]">{activeNoteLabel}</span>
+            {displayedNoteItems.length > 1 && (
+              <span className="bg-hover text-ink-3 inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums">
+                {activeNoteIndex + 1}/{displayedNoteItems.length}
+              </span>
+            )}
+            <ChevronDown size={14} className="shrink-0 opacity-70" />
+          </button>
+        ) : !showingNotes ? (
+          <button
+            type="button"
+            onClick={() => editorHandleRef.current?.createNote()}
+            className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-[13px] font-semibold transition-colors"
+          >
+            <Plus size={14} />
+            <span>{mediaT("note.new")}</span>
+          </button>
+        ) : (
+          <span className="text-ink-1 px-1.5 text-[14px] font-bold">{mediaT("notes")}</span>
+        )}
+        {noteSaving && showingNotes && (
+          <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {isWideTwoCol && showingNotes && activeNoteItem && (
+          <button
+            type="button"
+            onClick={() => editorHandleRef.current?.createNote()}
+            disabled={mutations.createNoteTab.isPending}
+            className="text-ink-2 active:bg-press inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium disabled:opacity-50"
+          >
+            <Plus size={13} />
+            {mediaT("note.new")}
+          </button>
+        )}
+        {!isWideTwoCol && !recordingId && (
+          <button
+            type="button"
+            aria-pressed={activeSubTab === "transcript"}
+            onClick={() => {
+              if (activeSubTab === "transcript") {
+                setActiveSubTab("notes");
+              } else {
+                void openTranscript();
+              }
+            }}
+            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
+              activeSubTab === "transcript"
+                ? "bg-ink-1 text-ink-inverse"
+                : "bg-hover text-ink-2 active:bg-press"
+            }`}
+          >
+            <AlignLeft size={13} />
+            <span>{mediaT("transcript")}</span>
+            {segments.length > 0 && (
+              <span className="font-mono text-[11px] tabular-nums opacity-75">
+                {segments.length}
+              </span>
+            )}
+          </button>
+        )}
+        {MediaChat && !recordingId && (
+          <button
+            type="button"
+            aria-pressed={showingChat}
+            onClick={() => (showingChat ? setActiveSubTab("notes") : void openChat())}
+            className="bg-hover text-ink-2 active:bg-press aria-pressed:bg-ink-1 aria-pressed:text-ink-inverse inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors"
+          >
+            <Sparkles size={13} />
+            AI
+          </button>
+        )}
+      </div>
+    </div>
   );
 
   const handleBackClick = () => {
@@ -2426,90 +2534,84 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         >
           {kind === "video" ? renderVideoPlayer() : renderAudioPlayer()}
           {renderMiniPlayerBar()}
-          {!isWideTwoCol && !editingSingleColumn && (
-            <div className="bg-surface flex h-[42px] shrink-0 items-center justify-between gap-2 px-3.5 pt-1.5 pb-0.5">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {activeNoteItem ? (
-                  <button
-                    type="button"
-                    aria-label={mediaT("note.manage")}
-                    onClick={() => {
-                      if (activeSubTab === "transcript") {
-                        setActiveSubTab("notes");
-                      } else {
-                        editorHandleRef.current?.openNoteManager();
-                      }
-                    }}
-                    className={`active:bg-press hover:bg-hover inline-flex h-[30px] max-w-[220px] min-w-0 items-center gap-1 rounded-lg px-1.5 transition-colors ${
-                      activeSubTab === "notes" ? "text-ink-1 font-bold" : "text-ink-3 font-semibold"
-                    }`}
-                  >
-                    <span className="truncate text-[14px]">{activeNoteLabel}</span>
-                    {displayedNoteItems.length > 1 && (
-                      <span className="bg-hover text-ink-3 inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums">
-                        {activeNoteIndex + 1}/{displayedNoteItems.length}
-                      </span>
-                    )}
-                    <ChevronDown size={14} className="shrink-0 opacity-70" />
-                  </button>
-                ) : activeSubTab === "transcript" ? (
-                  <button
-                    type="button"
-                    onClick={() => editorHandleRef.current?.createNote()}
-                    className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-[13px] font-semibold transition-colors"
-                  >
-                    <Plus size={14} />
-                    <span>{mediaT("note.new")}</span>
-                  </button>
-                ) : (
-                  <span className="text-ink-1 px-1.5 text-[14px] font-bold">{mediaT("notes")}</span>
-                )}
-                {noteSaving && activeSubTab === "notes" && (
-                  <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
-                )}
-              </div>
-
-              {!recordingId && (
-                <button
-                  type="button"
-                  aria-pressed={activeSubTab === "transcript"}
-                  onClick={() => {
-                    if (activeSubTab === "transcript") {
-                      setActiveSubTab("notes");
-                    } else {
-                      void openTranscript();
-                    }
-                  }}
-                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
-                    activeSubTab === "transcript"
-                      ? "bg-ink-1 text-ink-inverse"
-                      : "bg-hover text-ink-2 active:bg-press"
-                  }`}
-                >
-                  <AlignLeft size={13} />
-                  <span>{mediaT("transcript")}</span>
-                  {segments.length > 0 && (
-                    <span className="font-mono text-[11px] tabular-nums opacity-75">
-                      {segments.length}
-                    </span>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
-
+          {!isWideTwoCol && !editingSingleColumn && subTabBar}
           {!recordingId && (isWideTwoCol || activeSubTab === "transcript") && transcriptNode}
         </div>
         <div
           className={
-            isWideTwoCol || activeSubTab === "notes" || recordingId
+            isWideTwoCol || showingNotes || showingChat
               ? "flex min-h-0 min-w-0 flex-1 flex-col"
               : "hidden"
           }
         >
-          {editorNode}
+          {isWideTwoCol && subTabBar}
+          <div className={showingNotes ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            {editorNode}
+          </div>
+          {showingChat && MediaChat && (
+            <div className="bg-surface flex min-h-0 flex-1 flex-col overflow-hidden pb-[var(--mobile-screen-safe-bottom)]">
+              <Suspense fallback={null}>
+                <MediaChat
+                  state={chatState}
+                  detail={detail}
+                  note={activeNoteItem}
+                  includeNote={includeNote}
+                  onToggleNote={() => setIncludeNote(value => !value)}
+                  currentTime={displayTimeSec}
+                  getCurrentTime={getCurrentTime}
+                  onSeek={seekTo}
+                  onCapture={
+                    kind === "video" && showVideoFrame ? captureVideoScreenshot : undefined
+                  }
+                />
+              </Suspense>
+            </div>
+          )}
         </div>
       </div>
+
+      {frames.frame && (
+        <BottomSheet
+          open
+          title={mediaT("capture") + " · " + formatTimestampSec(frames.frame.time)}
+          onClose={frames.close}
+        >
+          <img
+            className="max-h-[40dvh] w-full rounded-xl object-contain"
+            src={frames.frame.preview}
+            alt={mediaT("capture")}
+          />
+          <div className="flex gap-2 py-3">
+            {frames.frame.insert && (
+              <button
+                type="button"
+                disabled={frames.saving}
+                className="bg-hover text-ink-1 h-11 flex-1 rounded-xl font-semibold"
+                onClick={() =>
+                  void frames.save().then(saved => {
+                    if (saved) setActiveSubTab("notes");
+                  })
+                }
+              >
+                {mediaT("ai.insert")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={frames.saving}
+              className="bg-accent text-ink-inverse h-11 flex-1 rounded-xl font-semibold"
+              onClick={() => {
+                const frame = frames.frame;
+                if (!frame) return;
+                frames.close();
+                void openChat({ text: mediaT("ai.askFrame"), images: [frame.preview] }, frame.time);
+              }}
+            >
+              {mediaT("ai.ask")}
+            </button>
+          </div>
+        </BottomSheet>
+      )}
 
       <MediaMetaSheet
         open={metaSheetOpen}

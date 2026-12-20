@@ -84,7 +84,7 @@ const SETTINGS_ALIAS_TO_MOBILE: Record<string, SettingModuleKey> = {
   app: "about",
 };
 
-const DESKTOP_ONLY_TARGETS = new Set(["whiteboard", "pdf", "ebook", "database", "notebook"]);
+const DESKTOP_ONLY_TARGETS = new Set(["whiteboard", "database", "notebook"]);
 
 const DESKTOP_ONLY_PAGES = new Set([
   "whiteboard",
@@ -192,7 +192,7 @@ const openAppTargetTool: HostTool = {
   risk: "read",
   description:
     "为移动端对话生成一个可点击的打开入口卡片，指向指定页面、内容实体（卡片/文章/项目文档/日记片段）、项目或设置分区。" +
-    "移动端不直接强制跳转离开对话，校验目标存在后会在对话里呈现入口卡供用户点击打开。不支持仅桌面端拥有的白板、PDF、电子书、数据表、Notebook。",
+    "移动端不直接强制跳转离开对话，校验目标存在后会在对话里呈现入口卡供用户点击打开。PDF 和电子书请在回答中使用原文工具返回的引用。此入口不支持白板、PDF、电子书、数据表、Notebook。",
   inputSchema: objectSchema(
     {
       targetType: {
@@ -252,6 +252,9 @@ const openAppTargetTool: HostTool = {
   async execute(input, context) {
     const targetType = text(input, "targetType") ?? "";
 
+    if (targetType === "pdf" || targetType === "ebook") {
+      return failure("UNSUPPORTED_ON_MOBILE", "请使用书籍检索或阅读工具返回的原文引用跳转。");
+    }
     if (DESKTOP_ONLY_TARGETS.has(targetType)) {
       return failure(
         "UNSUPPORTED_ON_MOBILE",

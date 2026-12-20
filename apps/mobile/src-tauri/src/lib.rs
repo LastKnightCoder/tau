@@ -579,6 +579,8 @@ pub fn run() {
             database::random_walk_mute,
             database::media_note_list,
             database::media_note_get,
+            database::media_note_chats,
+            database::media_note_link_chat,
             database::media_note_create,
             database::media_note_update_meta,
             database::media_note_batch_update,

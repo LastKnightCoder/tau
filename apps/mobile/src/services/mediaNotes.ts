@@ -245,6 +245,24 @@ export function getMediaNoteDetail(ref: MediaNoteRef): Promise<MediaNoteDetailRe
   return invokeMedia("media_note_get", { payload: ref });
 }
 
+export function mediaNoteChats(ref: MediaNoteRef) {
+  return invokeMedia<{ id: string; title: string; updateTime: number }[]>("media_note_chats", {
+    payload: ref,
+  });
+}
+
+export function linkMediaChat(
+  { kind, id, createTime }: MediaNoteEntry,
+  sessionId: string,
+  context: ContentWriteContext
+) {
+  return invokeMedia<void>(
+    "media_note_link_chat",
+    { payload: { kind, id }, createdAt: createTime, sessionId },
+    context
+  );
+}
+
 export async function createMediaNote(
   payload: MediaNoteCreatePayload
 ): Promise<MediaNoteDetailResponse> {

@@ -4,8 +4,8 @@ import remarkParse from "remark-parse";
 import { visit } from "unist-util-visit";
 import { createMarkdownProcessor } from "@tau/markdown";
 import { desktopMarkdownCodecs } from "../markdown-codecs";
-import { buildEbookCitationMarkdown } from "../ebookCitation";
-import remarkEbookCitation from "../remark-ebook-citation";
+import { buildEbookCitationMarkdown } from "@tau/shared/src/book-tools/ebookCitation";
+import remarkEbookCitation from "@tau/shared/src/book-tools/remark-ebook-citation";
 
 const codec = desktopMarkdownCodecs.find(codec => codec.type === "ebook-ref");
 if (!codec?.serializer?.toMarkdown) throw new Error("Ebook reference serializer missing");

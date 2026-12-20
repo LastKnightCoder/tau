@@ -63,7 +63,7 @@ import { useOverlayDismiss } from "@/page/PageProvider";
 import { useCurrentDockTarget } from "@/services/active-dock-target";
 import { convertMaterialToCard } from "@/services/material-to-card";
 import type { Pdf, PdfAnnotation, PdfSearchResult } from "@/types";
-import type { PdfCitationTarget } from "@/utils/pdfCitation";
+import type { PdfCitationTarget } from "@tau/shared/src/book-tools/pdfCitation";
 import { pdfDisplayTitle, pdfText, pdfValue, usePdfI18n } from "../i18n";
 import { invalidatePdfRelated, usePdfRelatedActions, usePdfRelatedItems } from "./pdfRelated";
 import {

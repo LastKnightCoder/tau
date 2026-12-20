@@ -15,6 +15,7 @@ use super::common::{
     db_err, insert_content_record, now_millis, open_scoped_database, parse_string_array,
     release_content_reference, write_operation, DatabaseCommandContext,
 };
+use super::related_chats::{related_chats, RelatedChat};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1420,6 +1421,58 @@ pub fn media_note_get(
 }
 
 #[tauri::command]
+pub fn media_note_chats(
+    app: AppHandle,
+    payload: MediaNoteRef,
+    context: DatabaseCommandContext,
+) -> Result<Vec<RelatedChat>, String> {
+    let conn = open_scoped_database(&app, Some(&context))?;
+    related_chats(
+        &conn,
+        payload.kind.project_item_type(),
+        &payload.id.to_string(),
+    )
+    .map_err(|e| db_err("MEDIA_NOTE_CHAT_FAILED", "read chats", e))
+}
+
+fn link_chat_in(
+    conn: &mut Connection,
+    source: &MediaNoteRef,
+    created_at: i64,
+    session_id: &str,
+) -> Result<(), String> {
+    let tx = super::capture::transaction(conn)
+        .map_err(|e| db_err("MEDIA_NOTE_CHAT_FAILED", "begin transaction", e))?;
+    let sql = format!(
+        "SELECT 1 FROM {} WHERE id=?1 AND create_time=?2
+         AND EXISTS (SELECT 1 FROM chat_session WHERE id=?3 AND scope='main-chat' AND archived=0)",
+        source.kind.table()
+    );
+    tx.query_row(&sql, params![source.id, created_at, session_id], |_| Ok(()))
+        .map_err(|e| db_err("MEDIA_NOTE_CHAT_FAILED", "validate source and session", e))?;
+    tx.execute(
+        "INSERT OR IGNORE INTO entity_lineage (src_kind,src_id,dst_kind,dst_id,relation,create_time)
+         VALUES (?1,?2,'chat-session',?3,'discussed_in',?4)",
+        params![source.kind.project_item_type(),source.id.to_string(),session_id,now_millis()],
+    ).map_err(|e| db_err("MEDIA_NOTE_CHAT_FAILED", "link chat", e))?;
+    tx.commit()
+        .map_err(|e| db_err("MEDIA_NOTE_CHAT_FAILED", "commit link", e))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn media_note_link_chat(
+    app: AppHandle,
+    payload: MediaNoteRef,
+    created_at: i64,
+    session_id: String,
+    context: DatabaseCommandContext,
+) -> Result<(), String> {
+    let mut conn = open_scoped_database(&app, Some(&context))?;
+    link_chat_in(&mut conn, &payload, created_at, &session_id)
+}
+
+#[tauri::command]
 pub async fn media_note_create(
     app: AppHandle,
     mut payload: MediaNoteCreatePayload,
@@ -1897,19 +1950,35 @@ mod tests {
             (2,'m','[3]','[4]','[1]','document','audio-note',1,1,1),(3,'c','[]','[2]','[1]','document','',0,1,1),(4,'p','[2]','[]','[1]','document','',0,1,1);
             INSERT INTO chat_session(id,scope,domain_ref,session_file,create_time,update_time) VALUES('c','audio-note-chat','1','c.jsonl',1,1),('v','video-note-chat','1','v.jsonl',1,1);
             INSERT INTO entity_lineage(src_kind,src_id,dst_kind,dst_id,relation,create_time) VALUES('audio-note','1','chat-session','c','discussed_in',1)").unwrap();
-        delete_batch_in(
-            &mut db,
-            &[MediaNoteRef {
-                kind: MediaNoteKind::Audio,
-                id: detail.entry.id,
-            }],
-        )
-        .unwrap();
+        let source = MediaNoteRef {
+            kind: MediaNoteKind::Audio,
+            id: detail.entry.id,
+        };
+        db.execute_batch("INSERT INTO chat_session(id,scope,session_file,create_time,update_time) VALUES('main','main-chat','main.jsonl',1,1)").unwrap();
+        let created = detail.entry.create_time;
+        assert!(link_chat_in(&mut db, &source, created + 1, "main").is_err());
+        assert!(link_chat_in(&mut db, &source, created, "c").is_err());
+        assert!(related_chats(&db, "audio-note", "1").unwrap().is_empty());
+        link_chat_in(&mut db, &source, created, "main").unwrap();
+        link_chat_in(&mut db, &source, created, "main").unwrap();
+        let chats = related_chats(&db, "audio-note", "1").unwrap();
+        assert_eq!(
+            chats
+                .iter()
+                .map(|chat| chat.id.as_str())
+                .collect::<Vec<_>>(),
+            ["main"]
+        );
+        assert!(related_chats(&db, "video-note", "1").unwrap().is_empty());
+        delete_batch_in(&mut db, &[source]).unwrap();
         let read = |sql: &str| db.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
         assert_eq!(read("SELECT children FROM project"), "[3,4]");
         assert_eq!(read("SELECT children FROM project_item WHERE id=4"), "[3]");
         assert_eq!(read("SELECT parents FROM project_item WHERE id=3"), "[4]");
-        assert_eq!(read("SELECT group_concat(id) FROM chat_session"), "v");
+        assert_eq!(
+            read("SELECT group_concat(id) FROM (SELECT id FROM chat_session ORDER BY id)"),
+            "main,v"
+        );
         assert_eq!(
             db.query_row("SELECT count(*) FROM entity_lineage", [], |r| r
                 .get::<_, i64>(0))

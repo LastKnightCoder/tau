@@ -93,6 +93,7 @@
   "history.empty": "No chats yet. Start a new chat to ask something.",
   "history.generating": "Generating",
   "history.generatingText": "Generating…",
+  "action.cancel": "Cancel",
   "action.rename": "Rename",
   "action.delete": "Delete",
   "history.deleteTitle": "Delete “{{title}}”?",

@@ -45,6 +45,7 @@ mod operation_counts;
 mod pdf_preparation;
 pub(crate) mod pdf_session_preparation;
 pub(crate) mod recovery_rows;
+mod related_chats;
 pub(crate) mod replica_bootstrap;
 pub(crate) mod replica_changeset_transfer;
 mod replica_field_capture;

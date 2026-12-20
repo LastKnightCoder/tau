@@ -1,5 +1,5 @@
 import type { PdfResourceMeta, VLResource } from "@/types/vibe-learning";
-import type { PdfCitationTarget } from "@/utils/pdfCitation";
+import type { PdfCitationTarget } from "@tau/shared/src/book-tools/pdfCitation";
 import type { VLCitationTarget } from "@/utils/vlCitation";
 
 export function parsePdfResourceMeta(

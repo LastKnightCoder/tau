@@ -44,11 +44,24 @@ export interface BookChatSource {
   context: string;
 }
 
+/** 发送时的音视频位置。只保存来源身份，转录按需读取。 */
+export interface MediaChatSource {
+  kind: "video" | "audio";
+  id: number;
+  createdAt: number;
+  title: string;
+  positionMs: number;
+  durationMs?: number;
+  transcriptEndMs?: number;
+  transcriptLength?: number;
+}
+
 export interface TextContent {
   type: "text";
   text: string;
   mentions?: MentionRef[];
   reading?: BookChatSource;
+  media?: MediaChatSource;
   /** 本条消息用 `$` 点名的 Skill（folderName），发送时注入全文 */
   skills?: string[];
 }

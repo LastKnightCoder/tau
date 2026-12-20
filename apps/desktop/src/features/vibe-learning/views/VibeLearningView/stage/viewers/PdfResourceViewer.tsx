@@ -39,7 +39,7 @@ import { isMaterialActionActive, type MaterialActionScope } from "@/services/mat
 import type { Pdf } from "@/types";
 import type { VLResource } from "@/types/vibe-learning";
 import { resolveLocalMediaPath } from "@/utils/localMediaPath";
-import type { PdfCitationTarget } from "@/utils/pdfCitation";
+import type { PdfCitationTarget } from "@tau/shared/src/book-tools/pdfCitation";
 import { remoteResourceToLocal } from "@/utils/resouce";
 import type { NotebookChatQuote } from "../../ChatPanel";
 import type { CitationJumpRequest } from "../MarkdownReader";

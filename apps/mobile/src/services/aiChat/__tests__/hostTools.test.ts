@@ -1,3 +1,5 @@
+import { Role, type ChatSessionMessage } from "@tau/shared/chat-core";
+import { createMediaTools } from "../mediaTools";
 import { FLASHCARD_TOOLS } from "../flashcardTools";
 import { NOTE_TOOLS } from "../noteTools";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -87,6 +89,60 @@ const context = (): AiToolExecutionContext => ({
   toolCallId: "t",
   signal: new AbortController().signal,
   operationId: "o",
+});
+
+it("转录按时间交集和关键词读取，仅允许访问本轮所指的同一音视频", async () => {
+  const media = { kind: "video" as const, id: 7, title: "课堂", positionMs: 3900, createdAt: 4 };
+  const messages: ChatSessionMessage[] = [
+    { role: Role.User, content: [{ type: "text", text: "举例", media }] },
+  ];
+  const tools = createMediaTools(() => messages);
+  const args = { media: "video", noteId: 7 };
+  const read = async (name: string, input: Record<string, unknown>) => {
+    const tool = tools.find(item => item.name === name);
+    if (!tool) throw new Error(name);
+    const result = await tool.execute({ ...args, ...input }, context());
+    return JSON.parse(result.content);
+  };
+  let createdAt = 4;
+  let timed = true;
+  reads.generation.mockImplementation(async command =>
+    command === "media_note_get"
+      ? {
+          entry: { createTime: createdAt },
+          speakers: { a: "老师" },
+          transcript: "开场之后是问答",
+          transcriptSegments: !timed
+            ? []
+            : [
+                { start: 1000, end: 2000, text: "第一节" },
+                { start: 2000, end: 4000, text: "WAL 原理", speakerId: "a" },
+                { start: 4000, end: 4500, text: "最后一题" },
+              ],
+        }
+      : "generation-a"
+  );
+  expect(
+    await read("read_media_transcript_range", { startTime: 2000, endTime: 4000 })
+  ).toMatchObject({
+    results: [{ speaker: "老师", text: "WAL 原理", start: 2000 }],
+  });
+  expect(await read("search_media_transcript", { query: "wal" })).toMatchObject({
+    results: [{ start: 2000 }],
+  });
+  expect(await read("search_media_transcript", { query: "wal", media: "audio" })).toMatchObject({
+    success: false,
+  });
+  timed = false;
+  expect(await read("read_media_transcript_range", { offset: 4 })).toMatchObject({
+    text: "是问答",
+  });
+  timed = true;
+  createdAt = 9;
+  expect(await read("search_media_transcript", { query: "wal" })).toMatchObject({ success: false });
+  createdAt = 4;
+  messages.push({ role: Role.User, content: "另一条消息" });
+  expect(await read("search_media_transcript", { query: "wal" })).toMatchObject({ success: false });
 });
 
 it("知识搜索显式限制可消费的结果类型，避免被待办日程挤占", async () => {

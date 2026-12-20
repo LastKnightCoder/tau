@@ -3,7 +3,7 @@ import { useWorkspaceI18n } from "./workspace.i18n";
 
 import { useEffect, useState, type ReactNode } from "react";
 import { useMemoizedFn } from "ahooks";
-import type { MentionRef } from "@tau/shared/chat-core";
+import type { MentionRef, MediaChatSource } from "@tau/shared/chat-core";
 import { ChevronDown, CircleAlert, History, SquarePen, GitBranch } from "lucide-react";
 import { PortalScope } from "@tau/ui";
 import "./ChatWorkspace.css";
@@ -41,11 +41,12 @@ export interface ChatHandoff {
   status?: "sending" | "failed" | "sent";
 }
 
-interface EmbeddedChat {
+export interface EmbeddedChat {
   drafts: ChatDrafts;
   source: ReactNode;
   empty(send: (text: string) => Promise<boolean>): ReactNode;
   prepareInput(input: ChatInput): ChatInput;
+  onMediaTime?(source: MediaChatSource, seconds: number): void;
   onAccepted(sessionId: string): void;
   onHistory(): void;
   onNew(): void;
@@ -91,11 +92,31 @@ export function ChatWorkspace(props: {
   const [branchPicker, setBranchPicker] = useState(false);
   const actions = useMessageActions(props.sessionId, thinking.level);
 
+  const onAction = useMemoizedFn(actions.onAction);
+  const onMenu = useMemoizedFn(actions.onMenu);
+  const openMedia = useMemoizedFn(async (source: MediaChatSource, seconds: number) => {
+    if (embedded?.onMediaTime) return embedded.onMediaTime(source, seconds);
+    try {
+      const { getMediaNoteDetail } = await import("../../services/mediaNotes");
+      const { kind, id, createdAt } = source;
+      const detail = await getMediaNoteDetail({ kind, id });
+      if (detail.entry.createTime !== createdAt) throw new Error("MEDIA_SOURCE_CHANGED");
+      if (phase === "active") navigator.push("mediaNoteDetail", { kind, id, at: seconds });
+    } catch {
+      toast.error(t("error.load"));
+    }
+  });
   const busy = running || !!pending;
   const [failed, setFailed] = useState<ChatHandoff>();
+  const needsVision =
+    !!handoff?.input.media &&
+    !!handoff.input.images?.length &&
+    !!model &&
+    !modelInfo?.input.includes("image");
   const sendPresetPrompt = useMemoizedFn(async () => {
     if (
       !handoff ||
+      needsVision ||
       !model ||
       !ready ||
       busy ||
@@ -113,7 +134,7 @@ export function ChatWorkspace(props: {
   useEffect(() => {
     if (handoff && !handoff.status && phase === "active" && model && ready && !busy)
       void sendPresetPrompt();
-  }, [handoff, phase, model, ready, busy, sendPresetPrompt]);
+  }, [handoff, phase, model, needsVision, ready, busy, sendPresetPrompt]);
 
   const inPanel = !!embedded;
   useEffect(() => {
@@ -230,7 +251,21 @@ export function ChatWorkspace(props: {
           )}
         </div>
       )}
-      {handoff && (failed === handoff || handoff.status === "failed") && (
+      {handoff && needsVision && (
+        <div className="text-ink-2 mx-4 mb-2 flex items-center gap-2 text-[13px]">
+          <button
+            type="button"
+            className="text-accent-text text-left"
+            onClick={() => setPicking(true)}
+          >
+            {t("composer.imageUnsupported")}
+          </button>
+          <button type="button" className="shrink-0" onClick={handoff.consume}>
+            {t("action.cancel")}
+          </button>
+        </div>
+      )}
+      {handoff && !needsVision && (failed === handoff || handoff.status === "failed") && (
         <button
           type="button"
           disabled={busy}
@@ -291,6 +326,7 @@ export function ChatWorkspace(props: {
         ) : (
           <>
             <ChatMessages
+              onMediaTime={openMedia}
               header={
                 <>
                   {panelHeader}
@@ -317,8 +353,8 @@ export function ChatWorkspace(props: {
                   />
                 )
               }
-              onAction={actions.onAction}
-              onMenu={actions.onMenu}
+              onAction={onAction}
+              onMenu={onMenu}
               onOpenModelPicker={() => setPicking(true)}
             />
             <ChatComposer

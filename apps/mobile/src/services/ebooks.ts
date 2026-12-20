@@ -282,8 +282,12 @@ export async function listBooks(): Promise<BookListResponse> {
   return runLibraryRequest("ebook_list", () => invoke<BookListResponse>("ebook_list", { context }));
 }
 
-export async function getBook(kind: BookKind, id: number): Promise<UnifiedBookEntry> {
-  const context = await scopedContext();
+export async function getBook(
+  kind: BookKind,
+  id: number,
+  original?: ContentWriteContext
+): Promise<UnifiedBookEntry> {
+  const context = await scopedContext(original);
   return runLibraryRequest("ebook_get", () =>
     invoke<UnifiedBookEntry>("ebook_get", { payload: { kind, id }, context })
   );
@@ -373,9 +377,10 @@ export async function recordBookProgress(
 
 export async function listBookAnnotations(
   kind: BookKind,
-  id: number
+  id: number,
+  original?: ContentWriteContext
 ): Promise<BookAnnotationRecord[]> {
-  const context = await scopedContext();
+  const context = await scopedContext(original);
   return runLibraryRequest("ebook_annotations_list", () =>
     invoke<BookAnnotationRecord[]>("ebook_annotations_list", { payload: { kind, id }, context })
   );
@@ -438,8 +443,12 @@ export async function deleteBookAnnotation(payload: BookRecordVersion): Promise<
   );
 }
 
-export async function listBookBookmarks(kind: BookKind, id: number): Promise<BookBookmarkRecord[]> {
-  const context = await scopedContext();
+export async function listBookBookmarks(
+  kind: BookKind,
+  id: number,
+  original?: ContentWriteContext
+): Promise<BookBookmarkRecord[]> {
+  const context = await scopedContext(original);
   return runLibraryRequest("ebook_bookmarks_list", () =>
     invoke<BookBookmarkRecord[]>("ebook_bookmarks_list", { payload: { kind, id }, context })
   );
@@ -535,9 +544,9 @@ export async function readBookFileBytes(
     | "contentHash"
     | "remoteUrl"
   >,
-  options: { allowDownload?: boolean } = {}
+  options: { allowDownload?: boolean; context?: ContentWriteContext } = {}
 ): Promise<Uint8Array> {
-  const context = await scopedContext();
+  const context = await scopedContext(options.context);
   if (options.allowDownload && book.filePath.startsWith("tau-resource:")) {
     await resolveLibraryResource(
       book.filePath,

@@ -2,6 +2,7 @@
 // 流式回答、写入审批走宿主作答、工具时间线与回答操作、未配置引导与对话记录。
 
 import { act } from "react";
+import * as tauriCore from "@tauri-apps/api/core";
 import { mobileLocaleSource, mobileTranslator } from "../../../services/i18n";
 import { workspaceT } from "../workspace.binding";
 import { conversationT } from "../conversation.binding";
@@ -15,8 +16,11 @@ import { AppContext, type AppContextValue } from "../../../app/AppContext";
 import { ChatActivityBar } from "../../../components/ChatActivityBar";
 import { useChatStore, type ChatState } from "../../../services/aiChat/chatController";
 import type { BookAnnotationRecord, UnifiedBookEntry } from "../../../services/ebooks";
+import MediaChat from "../../mediaNotes/components/MediaChat";
+import type { MediaNoteDetailResponse } from "../../../services/mediaNotes";
+import { registerActiveBookReader, type BookJumpTarget } from "../../ebooks/editor/bookReference";
 import { BookChat } from "../../ebooks/components/BookChat";
-import { useBookChatState } from "../../ebooks/useBookChatState";
+import { useLinkedChatState } from "../../../hooks/useLinkedChatState";
 import type { SettingCompat } from "../../../types";
 import { subscribeReplicaNotices } from "../../../services/replica-notices";
 import { setActiveDatabase } from "../../../services/database-runtime";
@@ -33,6 +37,7 @@ type Listener = (notification: unknown) => void;
 const replica = vi.hoisted(() => ({
   deliver: undefined as ((event: { payload: unknown }) => void) | undefined,
 }));
+vi.mock("@tauri-apps/api/core", { spy: true });
 vi.mock("@tauri-apps/api/event", async importOriginal => ({
   ...(await importOriginal<object>()),
   listen: async (name: string, listener: (event: { payload: unknown }) => void) => {
@@ -575,13 +580,82 @@ it("首发失败时原页面已被两层路由盖住，返回后仍能续写原�
   expect(page.querySelector("textarea")?.value).toBe("保活期间发送失败的问题");
 });
 
+it("音视频关联会话按消息跳时，普通回答和代码中的时间保持原样，发送取实时位置与所选笔记", async () => {
+  setting = makeSetting(true);
+  setActiveDatabase("data.db");
+  const media = { kind: "audio", id: 42, createdAt: 12, title: "播客", positionMs: 1500 };
+  const detail = {
+    entry: { kind: "audio", id: 42, createTime: 12, title: "播客" },
+    transcriptSegments: [{ start: 1000, end: 45000, text: "转录原文" }],
+    noteItems: [{ id: 4, contentId: 17, title: "提纲" }],
+  } as MediaNoteDetailResponse;
+  const seek = vi.fn();
+  function Panel() {
+    const state = useLinkedChatState("audio-42");
+    return (
+      <MediaChat
+        state={state}
+        detail={detail}
+        note={detail.noteItems[0]}
+        includeNote
+        onToggleNote={() => undefined}
+        currentTime={2}
+        getCurrentTime={() => 12.75}
+        onSeek={seek}
+      />
+    );
+  }
+  const ipc = vi.mocked(tauriCore.invoke).mockImplementation(async (command: string) => {
+    if (command === "database_generation") return "generation";
+    if (command === "media_note_chats") return [{ id: "podcast", title: "听讲", updateTime: 3 }];
+    throw new Error(command);
+  });
+  service.sessions.get.mockResolvedValue(
+    session("podcast", [
+      { role: Role.User, content: [{ type: "text", text: "开场", media }] },
+      assistantText("参见 [00:23] 与 `[00:29]`"),
+      { role: Role.User, content: "普通问题" },
+      assistantText("时间 [00:34]"),
+    ])
+  );
+  service.runs.start.mockResolvedValue({});
+  try {
+    vi.useFakeTimers();
+    await act(async () => mount(<Panel />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(useChatStore.getState().chats.podcast?.revision).toBe("r1");
+    await click(pressable("[00:23]"));
+    expect(seek).toHaveBeenLastCalledWith(23);
+    expect(pressable("[00:29]")).toBeUndefined();
+    expect(pressable("[00:34]")).toBeUndefined();
+    type("刚才说了什么");
+    await click(pressable(workspaceT("composer.send")));
+    await vi.waitFor(() => expect(service.runs.start).toHaveBeenCalledOnce());
+    expect(service.runs.start.mock.calls[0][0]).toMatchObject({
+      session: { sessionId: "podcast" },
+      message: [
+        {
+          text: "刚才说了什么",
+          media: { kind: "audio", id: 42, positionMs: 12750 },
+          mentions: [{ contentId: 17 }],
+        },
+      ],
+    });
+  } finally {
+    vi.useRealTimers();
+    ipc.mockReset();
+  }
+});
+
 const bookSessions = [
   { id: "reading-a", title: "原会话", updateTime: 2 },
   { id: "reading-b", title: "另一会话", updateTime: 1 },
 ];
 
 function ReadingPanel({ page = 1, includeAnnotations = false, showActivity = false } = {}) {
-  const state = useBookChatState("pdf-7");
+  const state = useLinkedChatState("pdf-7");
   return (
     <>
       <button type="button" onClick={() => state.promote({ text: "所选段落" })}>
@@ -625,6 +699,64 @@ async function selectBookChat(title: string) {
   await vi.waitFor(() => expect(pressable(title, document)).not.toBeUndefined());
   await click(pressable(title, document));
 }
+
+it("伴读回答中的引用沿用各轮原书身份，跨端同号冲突时仍定位到正确的页或章节", async () => {
+  setting = makeSetting(true);
+  setActiveDatabase("data.db");
+  const source = (kind: string, bookCreatedAt: number) => ({
+    role: Role.User,
+    content: [
+      {
+        type: "text",
+        text: "举例",
+        reading: { kind, id: 7, bookCreatedAt, label: "原书", context: "" },
+      },
+    ],
+  });
+  service.sessions.get.mockResolvedValue(
+    session("book-references", [
+      source("pdf", 101),
+      assistantText(":pdfref[第4页｜引言]{pdfId=7 page=4}"),
+      source("ebook", 102),
+      assistantText(":ebookref[开篇｜摘录]{bookId=7 chapterIndex=0}"),
+    ])
+  );
+  const ipc = vi.mocked(tauriCore.invoke).mockImplementation(async name => {
+    if (name === "database_generation") return "gen";
+    if (name === "ebook_list")
+      return {
+        items: [
+          { kind: "pdf", id: 7, createTime: 99 },
+          { kind: "pdf", id: 8, createTime: 101 },
+          { kind: "ebook", id: 9, createTime: 102 },
+        ],
+      };
+    throw new Error(name);
+  });
+  const jumps: BookJumpTarget[] = [];
+  const unregister = registerActiveBookReader(target => {
+    jumps.push(target);
+    return true;
+  });
+  try {
+    mount();
+    await open("aiChat", { sessionId: "book-references" });
+    await vi.waitFor(() =>
+      expect(useChatStore.getState().chats["book-references"]?.revision).toBe("r1")
+    );
+    await click(pressable("第4页｜引言"));
+    await click(pressable("开篇｜摘录"));
+    await vi.waitFor(() =>
+      expect(jumps).toMatchObject([
+        { kind: "pdf", id: 8, page: 4 },
+        { kind: "ebook", id: 9, chapterIndex: 0 },
+      ])
+    );
+  } finally {
+    unregister();
+    ipc.mockReset();
+  }
+});
 
 it("伴读等待生成时转入深聊，只在原会话空闲后接收选文", async () => {
   await openReadingPanel();

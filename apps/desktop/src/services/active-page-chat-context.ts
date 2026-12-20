@@ -22,8 +22,8 @@ import type { ChatMessage } from "@/types";
 import type { MessageContentItem } from "@tau/shared";
 import type { LineageNode } from "@/entity/lineage";
 import type { AnnotationFilter, PdfQuote } from "@/features/pdfs/reader/annotationModel";
-import type { PdfCitationTarget } from "@/utils/pdfCitation";
-import type { EbookCitationTarget } from "@/utils/ebookCitation";
+import type { PdfCitationTarget } from "@tau/shared/src/book-tools/pdfCitation";
+import type { EbookCitationTarget } from "@tau/shared/src/book-tools/ebookCitation";
 import { useShellStore } from "@/app/shellStore";
 import useChatSessionStore, { MAIN_CHAT_BUCKET } from "@/stores/useChatSessionStore";
 

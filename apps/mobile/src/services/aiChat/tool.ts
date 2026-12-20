@@ -11,6 +11,11 @@ export interface HostTool {
   execute(input: Record<string, unknown>, context: AiToolExecutionContext): Promise<AiToolResult>;
 }
 
+export const MEDIA_TRANSCRIPT_TOOLS = [
+  "search_media_transcript",
+  "read_media_transcript_range",
+] as const;
+
 export const HOST_TOOL_SOURCE = "host";
 export const hostToolId = (name: string) => `${HOST_TOOL_SOURCE}:${name}`;
 
@@ -19,11 +24,21 @@ export const HOST_TOOL_GROUPS = [
   {
     id: "host:knowledge",
     name: "笔记与搜索",
-    description: "检索、阅读、定位并按 Diff 审批改写正文，按只读 SQL 查询数据库",
+    description:
+      "检索和阅读笔记、PDF、电子书及音视频转录，按 Diff 审批改写笔记，按只读 SQL 查询数据库",
     tools: [
       "get_current_date",
       "search_knowledge",
       "get_content_markdown",
+      "search_pdf",
+      "read_pdf_pages",
+      "get_pdf_structure",
+      "get_pdf_annotations",
+      "search_ebook",
+      "read_ebook_chapters",
+      "get_ebook_structure",
+      "get_ebook_annotations",
+      ...MEDIA_TRANSCRIPT_TOOLS,
       "resolve_entity_content_id",
       "find_content_ranges",
       "apply_content_edit_operations",

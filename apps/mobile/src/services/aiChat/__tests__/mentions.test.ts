@@ -61,11 +61,31 @@ it("书籍来源和笔记引用一起进入模型，用户消息仍保留原话�
     bookCreatedAt: 131,
     label: "第三章",
     cfi: "epubcfi(/6/8)",
+    chapterIndex: 2,
     context: "第三章摘录",
   };
   const message = buildMessage({ text: "对比一下", reading, mentions: [quote] });
   const expanded = await prepareMobileInput(message);
   expect(message).toMatchObject([{ text: "对比一下", reading: { cfi: "epubcfi(/6/8)" } }]);
   expect(expanded).toEqual([{ type: "text", text: expect.stringContaining("第三章摘录") }]);
+  expect(expanded).toMatchObject([{ text: expect.stringMatching(/bookId=17.*chapterIndex=2/) }]);
   expect(expanded).toEqual([{ type: "text", text: expect.stringContaining(quote.previewText) }]);
+});
+
+it("仅发送视频帧也保留取帧时间，模型收到位置和图像，消息原文不被提示覆盖", async () => {
+  const media = {
+    kind: "video" as const,
+    id: 8,
+    title: "实验",
+    positionMs: 8150,
+    createdAt: 9,
+    transcriptEndMs: 42000,
+  };
+  const message = buildMessage({ text: "", media, images: ["data:image/jpeg;base64,QQ=="] });
+  const expanded = await prepareMobileInput(message);
+  expect(expanded).toMatchObject([
+    { type: "image", data: "QQ==" },
+    { type: "text", text: expect.stringContaining('positionMs="8150"') },
+  ]);
+  expect(message[1]).toEqual({ type: "text", text: "", media });
 });

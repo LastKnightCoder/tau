@@ -63,7 +63,7 @@ import { importFromMarkdown } from "@/utils/markdown";
 import { copyFileToLocal } from "@/utils/resouce";
 import { captureLibraryFiles } from "@/services/library-files";
 import { materialQuoteMarkdown } from "@/entity/material-markdown";
-import type { EbookCitationTarget } from "@/utils/ebookCitation";
+import type { EbookCitationTarget } from "@tau/shared/src/book-tools/ebookCitation";
 import useTheme from "@/hooks/useTheme";
 import useSettingStore from "@/stores/useSettingStore";
 import { useFindOwner } from "@/components/GlobalFindBar/findOwner";

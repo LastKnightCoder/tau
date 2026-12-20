@@ -1,10 +1,10 @@
 import { useMemo } from "react";
 import { createStore, useStore } from "zustand";
-import type { ChatInput } from "../../services/aiChat/chatController";
-import type { ChatDrafts } from "../aiChat/ChatComposer";
-import type { ChatHandoff } from "../aiChat/ChatWorkspace";
+import type { ChatInput } from "../services/aiChat/chatController";
+import type { ChatDrafts } from "../features/aiChat/ChatComposer";
+import type { ChatHandoff } from "../features/aiChat/ChatWorkspace";
 
-export interface BookChatState {
+export interface LinkedChatState {
   drafts: ChatDrafts;
   selection?: { id: string; isNew: boolean };
   select(id: string): void;
@@ -14,10 +14,10 @@ export interface BookChatState {
   promote(input: ChatInput): void;
 }
 
-function createBookChatStore() {
-  return createStore<BookChatState>((set, get) => {
+function createLinkedChatStore() {
+  return createStore<LinkedChatState>((set, get) => {
     let draftId: string | undefined;
-    // 首次从划词气泡进入时，本书的历史会话可能还在加载。
+    // 首次从选段进入时，关联会话可能还在加载。
     let initialInput: ChatInput | undefined;
     const select = (id: string, isNew = false) => {
       set({ selection: { id, isNew } });
@@ -59,8 +59,8 @@ function createBookChatStore() {
   });
 }
 
-// 生命周期跟随原书，切换会话、抽屉重挂和页面保活都不应重置草稿。
-export function useBookChatState(scope: string) {
-  const store = useMemo(createBookChatStore, [scope]);
+// 生命周期跟随来源页面，切换会话、抽屉重挂和页面保活都不应重置草稿。
+export function useLinkedChatState(scope: string) {
+  const store = useMemo(createLinkedChatStore, [scope]);
   return useStore(store);
 }

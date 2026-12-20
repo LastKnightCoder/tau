@@ -2,6 +2,10 @@
 // 作为 MarkdownRenderer 的 span 覆盖，非引用的 span 原样渲染。
 
 import { memo, type ReactNode } from "react";
+import type { BookChatSource } from "@tau/shared/chat-core";
+import { buildPdfCitationMarkerLabel } from "@tau/shared/src/book-tools/pdfCitation";
+import { buildEbookCitationMarkerLabel } from "@tau/shared/src/book-tools/ebookCitation";
+import { dispatchBookReferenceJump } from "../ebooks/editor/bookReference";
 import { cn } from "@tau/ui";
 import { useConversationI18n } from "./conversation.i18n";
 import { FALLBACK_REFERENCE_KIND, referenceKindOf } from "./referenceKinds";
@@ -9,14 +13,73 @@ import { FALLBACK_REFERENCE_KIND, referenceKindOf } from "./referenceKinds";
 type SpanProps = {
   className?: string;
   children?: ReactNode;
+  "data-pdf-id"?: string;
+  "data-book-id"?: string;
+  "data-chapter-index"?: string;
+  "data-page"?: string;
+  "data-cfi"?: string;
+  "data-label"?: string;
   "data-id"?: string;
+  "data-time"?: number;
   "data-type"?: string;
   "data-text"?: string;
 };
 
-export function createReferenceSpan(onOpen: (id: number, type: string, text: string) => void) {
+export function createReferenceSpan(
+  onOpen: (id: number, type: string, text: string) => void,
+  onTime?: (seconds: number) => void,
+  reading?: BookChatSource
+) {
   return memo(function ReferenceSpan({ className, children, ...props }: SpanProps) {
     const { t } = useConversationI18n();
+    if (className === "pdf-citation" || className === "ebook-citation") {
+      const pdf = className === "pdf-citation";
+      const kind = pdf ? "pdf" : "ebook";
+      const current = reading?.kind === kind ? reading : undefined;
+      const id = Number(props[pdf ? "data-pdf-id" : "data-book-id"] ?? current?.id ?? 0);
+      const page = Number(props["data-page"]);
+      const chapterIndex =
+        props["data-chapter-index"] === undefined ? undefined : Number(props["data-chapter-index"]);
+      const identity =
+        current?.id === id
+          ? {
+              bookCreatedAt: current.bookCreatedAt,
+              bookHash: current.bookHash,
+              librarySourceId: current.librarySourceId,
+            }
+          : {};
+      return (
+        <button
+          type="button"
+          aria-label={props["data-label"]}
+          className="text-accent-text bg-accent-soft mx-px inline rounded-md px-1 font-mono text-[0.9em]"
+          onClick={() =>
+            dispatchBookReferenceJump({
+              kind,
+              id,
+              ...identity,
+              ...(pdf ? { page } : { chapterIndex, cfi: props["data-cfi"] }),
+            })
+          }
+        >
+          {pdf
+            ? buildPdfCitationMarkerLabel({ pageNumber: page })
+            : buildEbookCitationMarkerLabel({ chapterIndex })}
+        </button>
+      );
+    }
+    if (className === "media-time" && onTime && props["data-time"] != null) {
+      const time = Number(props["data-time"]);
+      return (
+        <button
+          type="button"
+          className="text-accent-text bg-accent-soft inline rounded-md px-1 font-mono text-[0.9em]"
+          onClick={() => onTime(time)}
+        >
+          {children}
+        </button>
+      );
+    }
     if (className !== "document-reference")
       return (
         <span className={className} {...props}>

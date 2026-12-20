@@ -1,4 +1,4 @@
-import "../vendor/foliate/view.js";
+import { makeBook } from "../vendor/foliate/view.js";
 import * as CFI from "../vendor/foliate/epubcfi.js";
 import type { EbookBook, EbookFootnoteContent, FoliateViewElement } from "./types";
 
@@ -27,6 +27,11 @@ export const isValidCfi = (value: string): boolean => {
     return false;
   }
 };
+
+/** 只打开书籍模型，不挂载阅读视图。调用方负责释放原件。 */
+export async function openEpubBook(file: File): Promise<EbookBook> {
+  return (await makeBook(file)) as EbookBook;
+}
 
 export function createFoliateViewElement(): FoliateViewElement {
   return document.createElement("foliate-view") as unknown as FoliateViewElement;

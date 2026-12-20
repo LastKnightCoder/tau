@@ -1,5 +1,5 @@
 import { visit } from "unist-util-visit";
-import { parsePdfCitationLabel } from "@/utils/pdfCitation";
+import { parsePdfCitationLabel } from "./pdfCitation";
 
 const PDF_CITATION_PATTERN = /:pdfref\[([^\]]+)\]\{([^}]+)\}/g;
 
