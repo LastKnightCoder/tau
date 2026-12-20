@@ -389,11 +389,87 @@ export function alphaAt(canvas, x, y) {
   return canvas.getContext("2d").getImageData(px, py, 1, 1).data[3];
 }
 
+async function webReentry({ editor, native, refresh, flush, record }) {
+  native.backend = "web";
+  const canvas = editor.canvas;
+  const visible = x => alphaAt(canvas, x, 250) > 0;
+  const send = (type, x, pointerType = "pen") => {
+    const v = view(canvas);
+    const box = canvas.getBoundingClientRect();
+    const clientX = box.left + v.x + x * v.scale;
+    const target = clientX < box.left || clientX > box.right ? document : canvas;
+    target.dispatchEvent(
+      new PointerEvent("pointer" + type, {
+        bubbles: true,
+        pointerType,
+        pointerId: pointerType === "pen" ? 9 : 10,
+        isPrimary: true,
+        clientX,
+        clientY: box.top + v.y + 250 * v.scale,
+      })
+    );
+  };
+  // 单点稿的回放在下一帧结束。此时刚落下的笔仍要收到自己的抬笔。
+  editor.replace([makeStroke([200, 250, -1, 0], "mono", 0)]);
+  editor.tool = "erase";
+  refresh();
+  await native.update();
+  document.getElementById("play").click();
+  send("down", 200);
+  await painted();
+  send("up", 200);
+  await flush();
+  requireResult(!editor.strokes.length, "回放结束吞掉下一次擦除");
+
+  for (const tool of ["erase", "remove"]) {
+    editor.replace(
+      [200, 340, 480, 620, 760].map(x => makeStroke([x, 110, -1, 0, x, 390, -1, 20], "mono", 0))
+    );
+    editor.tool = tool;
+    refresh();
+    await native.update();
+    const before = editor.save();
+    const correct = () =>
+      !visible(200) && visible(340) && !visible(480) && visible(620) && !visible(760);
+    for (const end of ["cancel", "up"]) {
+      send("down", 200);
+      await painted();
+      document.getElementById("play").click();
+      send("move", -2000);
+      send("down", 340, "touch");
+      send("cancel", 340, "touch");
+      send("move", 480);
+      await painted();
+      send("move", 3000);
+      await painted();
+      send("move", 760);
+      await painted();
+      requireResult(correct() && editor.save() === before, "页面橡皮回入时漏擦、误连或提前提交");
+      send(end, 760);
+      if (end === "cancel")
+        requireResult(
+          visible(200) && visible(480) && visible(760) && editor.save() === before,
+          "取消页面擦除后没有恢复原稿"
+        );
+    }
+    await flush();
+    const saved = await record("fixture");
+    requireResult(correct() && editor.save() === saved, "页面橡皮预览与提交不一致");
+    editor.history(false);
+    refresh();
+    requireResult(editor.save() === before, "页面连续擦除未能一次撤销");
+    editor.reset(saved);
+    refresh();
+    requireResult(correct(), "页面橡皮重读后切口或整笔错误");
+  }
+  native.backend = "native";
+}
+
 async function eraseReentry({ editor, native, refresh, flush, record }) {
   const visible = x => alphaAt(editor.canvas, x, 250) > 0;
   for (const tool of ["erase", "remove"]) {
     editor.replace(
-      [200, 480, 760].map(x => makeStroke([x, 110, -1, 0, x, 390, -1, 20], "mono", 0))
+      [200, 480, 760].map(x => makeStroke([x, 110, -1, 0, x, 390, -1, 1500], "mono", 0))
     );
     editor.tool = tool;
     refresh();
@@ -401,7 +477,7 @@ async function eraseReentry({ editor, native, refresh, flush, record }) {
     const before = editor.save();
     const preview = async x => {
       const start = performance.now();
-      while (visible(x)) {
+      while (native.eraseId === undefined || visible(x)) {
         if (performance.now() - start > 2000) throw Error("橡皮越界前后未更新预览 " + x);
         await painted();
       }
@@ -421,8 +497,12 @@ async function eraseReentry({ editor, native, refresh, flush, record }) {
     editor.penOnly = false;
     refresh();
     // 抬笔前移出左边界再跳到另一处，两个板内段之间不能补一条切口。
+    document.getElementById("play").click();
     await native.submit([200, 245, -1, 0, 200, 255, -1, 8], { phase: "begin" });
     await preview(200);
+    document.getElementById("play").click();
+    await painted();
+    requireResult(visible(480) && visible(760) && !visible(200), "回放覆盖了原生橡皮预览");
     const v = view(editor.canvas);
     await native.submit([-v.x / v.scale - 100, 250, -1, 24], { phase: "more" });
     await painted();
@@ -546,6 +626,7 @@ async function erase(context) {
   await native.submit([300, 200, -1, 0]);
   requireResult(!editor.strokes.length, "单点被完全擦掉后仍占一笔");
   await eraseReentry(context);
+  await webReentry(context);
   const cutPoints = await longErase(context);
   editor.tool = "erase";
   editor.reset(json);

@@ -6,23 +6,50 @@ const aligned = (x, y, u, v) => {
   return scale > 0 && x * u + y * v >= 0.5 * scale;
 };
 
-// 只生成候选。即使压力和时间都吻合，也可能是用户有意断开的两笔。
-export function interruptedPair(previous, current) {
+function contactGap(previous, current) {
   if (
     !previous ||
     !current ||
     previous.channel !== current.channel ||
     previous.id + 1 !== current.id ||
-    previous.epoch !== current.epoch
+    previous.epoch !== current.epoch ||
+    previous.stroke.tool !== "pen" ||
+    current.stroke.tool !== "pen" ||
+    previous.stroke.source !== "笔" ||
+    current.stroke.source !== "笔"
   )
-    return false;
+    return;
+  const gap = current.startMs - (previous.startMs + previous.stroke.rows.at(-1));
+  if (gap > 0 && gap <= 16) return gap;
+}
+
+function contactDirections(a, b) {
+  const start = Math.max(0, a.length - 20),
+    end = Math.min(b.length - 4, 16);
+  return [a.at(-4) - a[start], a.at(-3) - a[start + 1], b[end] - b[0], b[end + 1] - b[1]];
+}
+
+// 两笔各自的最大步长无法说明接点是否折返。只报告相对量，不记录位置和绝对方向。
+export function contactTransition(previous, current) {
+  if (contactGap(previous, current) === undefined) return;
+  const a = previous.stroke.rows,
+    b = current.stroke.rows;
+  const gapDistance = Math.hypot(b[0] - a.at(-4), b[1] - a.at(-3));
+  if (b.length < 8) return { gapDistance };
+  const firstStep = Math.hypot(b[4] - b[0], b[5] - b[1]);
+  const [x, y, u, v] = contactDirections(a, b);
+  if ((!x && !y) || (!u && !v)) return { gapDistance, firstStep };
+  const turnDegrees = (Math.atan2(Math.abs(x * v - y * u), x * u + y * v) * 180) / Math.PI;
+  return { gapDistance, firstStep, turnDegrees };
+}
+
+// 只生成候选。即使压力和时间都吻合，也可能是用户有意断开的两笔。
+export function interruptedPair(previous, current) {
+  const gap = contactGap(previous, current);
+  if (gap === undefined) return false;
   const a = previous.stroke,
     b = current.stroke;
   if (
-    a.tool !== "pen" ||
-    b.tool !== "pen" ||
-    a.source !== "笔" ||
-    b.source !== "笔" ||
     a.color !== b.color ||
     a.cuts.length ||
     b.cuts.length ||
@@ -39,15 +66,7 @@ export function interruptedPair(previous, current) {
   const r = a.rows,
     s = b.rows;
   if (r.length < 24 || s.length < 24 || r.at(-1) < 20 || s.at(-1) < 20) return false;
-  const gap = current.startMs - (previous.startMs + r.at(-1));
-  if (
-    !(gap > 0 && gap <= 16) ||
-    r.at(-2) !== 0 ||
-    r.at(-6) < 0.35 ||
-    r.at(-10) < 0.25 ||
-    s[2] < 0 ||
-    s.at(-2) !== 0
-  )
+  if (r.at(-2) !== 0 || r.at(-6) < 0.35 || r.at(-10) < 0.25 || s[2] < 0 || s.at(-2) !== 0)
     return false;
   let peak = 0;
   for (let i = 2; i < s.length; i += 4) peak = Math.max(peak, s[i]);
@@ -56,10 +75,7 @@ export function interruptedPair(previous, current) {
     dy = s[1] - r.at(-3);
   const distance = Math.hypot(dx, dy);
   if (distance > Math.min(8, 1.25 * a.brush.width) || distance / gap > 1.5) return false;
-  const x = r.at(-4) - r.at(-20),
-    y = r.at(-3) - r.at(-19);
-  const u = s[16] - s[0],
-    v = s[17] - s[1];
+  const [x, y, u, v] = contactDirections(r, s);
   if (!aligned(x, y, dx, dy) || !aligned(x, y, u, v)) return false;
   const speed = distance / gap;
   const before = Math.hypot(x, y) / (r.at(-1) - r.at(-17));

@@ -1,7 +1,7 @@
 import { projection, toContent } from "./viewport.mjs";
 
 // WebView 对照组。触点所有权由落笔决定，非所属触点的取消不能中断正在书写的笔。
-export function attachPointer(editor, done, failed, count = () => {}) {
+export function attachPointer(editor, done, failed, { count = () => {}, onStart } = {}) {
   const canvas = editor.canvas;
   let draft, raf;
   let sequence = 0;
@@ -18,17 +18,19 @@ export function attachPointer(editor, done, failed, count = () => {}) {
   }
   function add(event) {
     function push(e) {
-      if (e.timeStamp < draft.start) {
+      const rows = draft.rows;
+      const elapsed = e.timeStamp - draft.start;
+      // 合并批次可能重叠。把旧点的时间抬到当前帧会在笔迹里画出一次折返。
+      if (elapsed < (rows.at(-1) ?? 0)) {
         count("priorSample");
         return;
       }
+      if (draft.pen) lastPen = Math.max(lastPen, e.timeStamp);
       const pressure =
         e.pointerType === "pen" && Number.isFinite(e.pressure)
           ? Math.min(1, Math.max(0, e.pressure))
           : -1;
-      const elapsed = Math.max(draft.rows.at(-1) ?? 0, e.timeStamp - draft.start);
       const [px, py] = toContent(draft.view, e.clientX, e.clientY);
-      const rows = draft.rows;
       if (
         rows.at(-1) === elapsed &&
         rows.at(-4) === px &&
@@ -62,6 +64,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       cancel(pen && !draft.pen ? "preempted" : "interrupted");
     }
     if (e.cancelable) e.preventDefault();
+    onStart?.();
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -77,7 +80,6 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       view: projection(editor),
       source: pen ? "笔" : e.pointerType === "touch" ? "触摸" : "鼠标",
     };
-    if (pen) lastPen = e.timeStamp;
     count(pen ? "penDown" : "otherDown");
     count("down");
     add(e);
@@ -117,7 +119,6 @@ export function attachPointer(editor, done, failed, count = () => {}) {
     "pointermove",
     e => {
       if (!owns(e)) return;
-      if (draft.pen) lastPen = e.timeStamp;
       add(e);
       queuePreview();
     },
@@ -125,8 +126,8 @@ export function attachPointer(editor, done, failed, count = () => {}) {
   );
   function release(e) {
     if (!owns(e)) return;
-    if (draft.pen) lastPen = e.timeStamp;
     if (e.type === "pointercancel") {
+      if (draft.pen) lastPen = Math.max(lastPen, e.timeStamp);
       cancel("cancelled");
       return;
     }
@@ -145,5 +146,10 @@ export function attachPointer(editor, done, failed, count = () => {}) {
   canvas.ownerDocument.addEventListener("visibilitychange", () => {
     if (canvas.ownerDocument.hidden) cancel("background");
   });
-  return cancel;
+  return {
+    cancel,
+    get active() {
+      return !!draft;
+    },
+  };
 }

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { attachPointer } from "./pointer.mjs";
-import { interruptedPair } from "./continuation.mjs";
+import { contactTransition, interruptedPair } from "./continuation.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { defaults } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -136,6 +136,42 @@ test("同编号连写保留第二笔和真正的短点，拒收上一笔的尾�
   );
 });
 
+test("同笔的重叠批次不能倒画旧位置，同一时刻的不同点仍有效", t => {
+  const { send, finished } = setup(t);
+  send("down", 1, 100, 10);
+  send("move", 1, 150, 20);
+  send("move", 1, 180, 30, [
+    [120, 13],
+    [150, 20],
+    [160, 20],
+    [170, 25],
+  ]);
+  send("move", 1, -100, 23);
+  send("up", 1, 190, 32);
+  assert.deepEqual(
+    finished.map(s => s.rows.filter((_, i) => i % 4 === 0)),
+    [[100, 150, 160, 170, 180, 190]]
+  );
+});
+
+test("迟到的抬笔结束接触但不能回拉笔锋或提前解除掌触保护", t => {
+  const { send, finished } = setup(t);
+  send("down", 1, 20, 10);
+  send("move", 1, 90, 300);
+  send("up", 1, 25, 30);
+  send("down", 2, 110, 420);
+  send("up", 2, 120, 440);
+  send("down", 1, 130, 450);
+  send("up", 1, 130, 451);
+  assert.deepEqual(
+    finished.map(s => [s.source, s.rows.at(-4), s.rows.at(-1)]),
+    [
+      ["笔", 90, 290],
+      ["笔", 130, 1],
+    ]
+  );
+});
+
 test("另一支笔和迟到的落笔不能替换当前触点", t => {
   const { send, finished } = setup(t);
   send("down", 1, 80, 20);
@@ -164,6 +200,17 @@ test("断触候选排除正常提笔、点按、反向、切换输入通道和�
   const a = contact(11, 100, 100);
   const b = contact(12, 156, 115);
   assert.equal(interruptedPair(a, b), true);
+  assert.deepEqual(contactTransition(a, b), { gapDistance: 4, firstStep: 1, turnDegrees: 0 });
+  // 「是」末尾两次接触距离近却反向。保留折返证据，不能试接成一笔。
+  const turn = contact(12, 148, 112, -1);
+  assert.equal(interruptedPair(a, turn), false);
+  assert.deepEqual(contactTransition(a, turn), { gapDistance: 1, firstStep: 1, turnDegrees: 180 });
+  assert.deepEqual(contactTransition(a, contact(12, 148, 112, 0)), {
+    gapDistance: 1,
+    firstStep: 0,
+  });
+  assert.equal(contactTransition(a, { ...turn, epoch: 4 }), undefined);
+  assert.equal(contactTransition(a, { ...turn, id: 13 }), undefined);
   assert.equal(interruptedPair(contact(11, 100, 100, 1, 0.05), b), false);
   for (const other of [
     { ...b, id: 13 },

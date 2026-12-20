@@ -72,6 +72,15 @@ final class InkEvents: XCTestCase {
     }
   }
 
+  func testConcurrentTouches() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+    app.pinch(withScale: 1.6, velocity: 1)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.4)).tap()
+  }
+
   func testEraserGesture() {
     eraseGesture(checkBoundary: false)
   }

@@ -2,6 +2,7 @@ import { checkShortLine, usesContour } from "../../../../../packages/ink/validat
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { projection, occlusion } from "./viewport.mjs";
 import { eraseRadius } from "./editor.mjs";
+import { contactTransition } from "./continuation.mjs";
 
 export const surface = (action, options = {}) =>
   invoke("surface", { payload: { action, ...options } });
@@ -272,6 +273,7 @@ export class NativeInk {
         else this.editor.paint();
       } else if (this.layout.erasing) {
         try {
+          if (this.eraseId !== id) this.onEraseStart?.();
           this.eraseId = id;
           this.editor.gesture(raw, "合成", this.editor.tool, true);
         } catch (error) {
@@ -297,6 +299,7 @@ export class NativeInk {
     if (this.applied.size > 128) this.applied.delete(this.applied.keys().next().value);
     let accepted = false,
       changed,
+      transition,
       shortLine = false,
       error;
     try {
@@ -339,12 +342,15 @@ export class NativeInk {
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
+      const previous = this.editor.previousContact;
       changed = this.receive(input, source, tool, color, brush, {
         channel: "native",
         epoch,
         id,
         startMs: event.startMs,
       });
+      if (changed && source === "笔" && tool === "pen")
+        transition = contactTransition(previous, this.editor.previousContact);
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;
@@ -370,6 +376,7 @@ export class NativeInk {
       id,
       accepted,
       changed,
+      transition,
       shortLine,
       error,
       batches: event.batches,

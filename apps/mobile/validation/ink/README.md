@@ -46,17 +46,22 @@ python3 trial.py sim android --case fault --no-snapshot
 python3 trial.py sim android --case sampleSwitch --no-snapshot
 python3 trial.py sim android --case recovery --no-snapshot
 python3 system_input.py sim --tool web-pairs
+python3 system_input.py sim --tool multi-touch
 python3 system_input.py sim --tool erase
 python3 system_input.py android --tool stylus-reentry
 ```
+
+`multi-touch` 在专用 iPad 模拟器上分别用原生和 WebView 通道。允许手指书写时，系统双指从中间向外移动，只应接纳其中一指，轨迹不能串到另一侧。之后的单指点按应准确落在指定位置。检查两笔落盘和冷重开。该测试不模拟 Pencil 笔尖与掌根同时接触。
 
 `shortLine` 检查快速轻划、点按、自然细线、弱压跳变、页面指针、笔尖命中擦除、撤销和冷重开。几何对照在仓库根目录运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --bounded`，包含原有轮廓组及单向急停样本。新压感笔在抬笔时选择是否保留原始短线位置，已有笔按保存的参数显示。
 
 `continuation` 只用专用模拟器，走合成 WebView 指针、页面按钮、写入中断、重试、撤销、重做和重开。正常试写没有自动接线。符合条件时画布下方显示「试接第几笔」，点它才新增一段独立的连接。点一次撤销只移除连接，点重做恢复。切页、重开、切换工具和编辑都会清除候选。连接和两次接触是三个可独立编辑的笔画。
 
-`erase` 分别检查取消、出界回入、重开与长擦。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。两者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
+`erase` 分别检查回放与擦除交叠、取消、出界回入、重开与长擦。WebView 接受落笔或收到原生橡皮预览时结束回放。在这两种手势期间点回放，当前输入优先。合成页面指针测试在同一笔中分别从左右边界移出、回入，穿插手指取消。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。三者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
 
 iOS 的 `shortLine` 表示抬笔时采用了短线原始位置。`maxStep` 是相邻采样最大位移，`maxReturn` 是连续两步回到起点一个画板单位以内时最大的回程位移。`peakPressure` 为峰值压力，缺压时为 −1。`estimatedForce` 和 `estimatedLocation` 分别记录系统标为估计值的压力和位置的采样个数。各项只描述已经送达应用的触点。
+
+若两次已接纳的压感笔接触连续、处于同一布局，且中间抬笔大于 0 且不超过 16 ms，iOS 的后一笔还可显示 `gapDistance`（原始端点距离）、`firstStep`（第二笔第一步长度）和 `turnDegrees`（接点两侧各取至多四步得到的方向夹角）。距离单位为画板单位。没有第二点时省略步长，任一侧方向不明时省略角度。诊断不含原始坐标或绝对方向，折返不能直接判为错误。
 
 授权试写后用 `python3 devices.py ipad diagnostics` 只读最后一份诊断。先核对采集时间和普通试写标识，旧版没有时间时不能仅凭最新文件认定复现。不要重启或安装。输出只有计数、模式与最近触点摘要，不提取手稿。iOS 的 `fingerOverlap` 只记录收到的手指触点是否与笔重叠，`ignoredFingers` 为上次接触结束以来被忽略的手指落下次数。`accepted` 代表页面接纳，`changed` 表示稿件内容发生变化。确认落盘另看保存状态，无法从撤帧回执推断。详见[排查顺序](/docs/tasks/whiteboard-pdf-ink/reliability.md)。
 

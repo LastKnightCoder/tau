@@ -234,6 +234,47 @@ def consecutive():
         raise RuntimeError("WebView 连写重开不一致")
 
 
+def concurrent_touches():
+    """手指可书写时只接纳一个触点，另一根手指不能留下第二条线。"""
+    device = Device("sim")
+    for backend in ("native", "web"):
+        report, folder = run(device, "system", backend=backend, snapshot=False)
+        ios_events("testConcurrentTouches")
+        result = wait_for_input(device, report, folder, 2)
+        metrics = result["metrics"]
+        counters = metrics["counters"] if backend == "native" else result["webEvents"]
+        if (
+            report["backend"] != backend or counters.get("ignored") != 1
+            or counters.get("down") != 2 or counters.get("up") != 2
+            or counters.get("cancelled") or result["saved"] != 2 or result["writeFailures"]
+            or metrics["pending"] or metrics["different"] or metrics["rejected"]
+        ):
+            raise RuntimeError(backend + " 双指输入时触点被抢占、重复或遗漏")
+        if backend == "native" and (
+            counters.get("ack") != 2 or metrics["contacts"][0]["ignoredFingers"] != 1
+        ):
+            raise RuntimeError("原生双指接触没有按预期确认")
+        saved = device.file("fixture.json")
+        strokes = json.loads(saved)["strokes"]
+        if len(strokes) != 2 or any(s["source"] != "触摸" for s in strokes):
+            raise RuntimeError(backend + " 双指操作留下多余笔迹")
+        drag, tap = (s["rows"] for s in strokes)
+        # 两指从中心两侧向外移动，任一侧都可先收到，但不可把另一侧串到同一笔里。
+        xs = drag[::4]
+        if min(xs) <= 480 <= max(xs) or max(drag[1::4]) - min(drag[1::4]) < 3:
+            raise RuntimeError(backend + " 双指轨迹串线或缩成点")
+        frame = result["frame"]
+        scale = min(frame["width"] / 960, frame["height"] / 500)
+        x = frame["left"] + frame["width"] / 2 + (tap[0] - 480) * scale
+        y = frame["top"] + frame["height"] / 2 + (tap[1] - 250) * scale
+        if max(abs(x - report["width"] * 0.25), abs(y - report["height"] * 0.4)) * report["scale"] > 1.001:
+            raise RuntimeError(backend + " 双指结束后独立点按位置发生偏移")
+        reopened, _ = run(device, "resume", snapshot=False)
+        if reopened["strokes"] != 2 or device.file("fixture.json") != saved:
+            raise RuntimeError(backend + " 双指操作后重开不一致")
+        print(backend, "双指移动与后续单点均只落盘一次", flush=True)
+
+
 def events(target):
     device = Device(target)
     report, folder = run(device, "system", snapshot=False)
@@ -303,7 +344,7 @@ def validate_strokes(device,report,folder,result):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs","stylus-reentry"),default="pen")
+    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs","multi-touch","stylus-reentry"),default="pen")
     parser.add_argument("--turn",type=int, choices=(0,1,2,3))
     parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
@@ -315,6 +356,10 @@ if __name__ == "__main__":
         if args.target != "sim":
             parser.error("连续双击只在专用 iPad 模拟器执行")
         consecutive()
+    elif args.tool == "multi-touch":
+        if args.target != "sim":
+            parser.error("双指输入只在专用 iPad 模拟器执行")
+        concurrent_touches()
     elif args.tool == "landscape":
         if args.target!="sim":
             raise ValueError("这里只控制专用 iPad 模拟器的横屏")

@@ -39,7 +39,7 @@ let slot = "board";
 let trial = false,
   nonce,
   editor,
-  cancelInput,
+  pointer,
   playing = 0;
 const tools = {
   pen: ["压感笔", "nib"],
@@ -61,7 +61,11 @@ function button(container, label, action) {
 }
 
 function stop() {
-  cancelInput?.();
+  pointer?.cancel();
+  stopPlayback();
+}
+
+function stopPlayback() {
   if (playing) {
     cancelAnimationFrame(playing);
     playing = 0;
@@ -207,9 +211,9 @@ function controls() {
       return editor.replace([]);
     });
   get("play").onclick = () => {
-    if (editor.suspended) return;
+    if (editor.suspended || pointer.active || native.eraseId !== undefined) return;
     if (playing) {
-      stop();
+      stopPlayback();
       return;
     }
     const start = performance.now();
@@ -219,7 +223,7 @@ function controls() {
     const step = now => {
       const time = (now - start) * Math.max(1, span / 6000);
       if (time >= span) {
-        stop();
+        stopPlayback();
         return;
       }
       editor.paint(time);
@@ -284,7 +288,7 @@ async function start() {
   if (trial && scenario === "resume" && (existing === null || editor.save() !== existing))
     throw Error("无法完整重开试验稿");
   controls();
-  cancelInput = attachPointer(
+  pointer = attachPointer(
     editor,
     (rows, source, tool, contact) =>
       edit(() => {
@@ -296,15 +300,19 @@ async function start() {
         return changed;
       }),
     failed,
-    key => {
-      webEvents[key] = (webEvents[key] ?? 0) + 1;
-      if (key === "up" || key === "cancelled") queueMicrotask(() => native?.onDiagnosticChange?.());
+    {
+      onStart: stopPlayback,
+      count(key) {
+        webEvents[key] = (webEvents[key] ?? 0) + 1;
+        if (key === "up" || key === "cancelled")
+          queueMicrotask(() => native?.onDiagnosticChange?.());
+      },
     }
   );
   native = new NativeInk(
     editor,
     (rows, source, tool, color, brush, contact) => {
-      if (playing) stop();
+      stopPlayback();
       const changed = editor.gesture(rows, source, tool, false, color, brush, contact);
       refresh();
       if (tool === "erase" || tool === "remove") {
@@ -319,6 +327,7 @@ async function start() {
     },
     failed
   );
+  native.onEraseStart = stopPlayback;
   if (request.backend === "web") native.backend = "web";
   get("runtime").onclick = () =>
     edit(() => {
@@ -395,6 +404,7 @@ async function start() {
           contact.accepted = result.accepted;
           contact.changed = result.changed;
           contact.shortLine = result.shortLine;
+          if (result.transition) Object.assign(contact, result.transition);
         }
         await record(
           "diagnostics",
