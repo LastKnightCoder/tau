@@ -61,8 +61,9 @@ final class FrameMeter: NSObject {
     if previous > 0 && time > previous {
       let dt = (time - previous) * 1000
       longest = max(longest, dt)
-      if dt >= 49.9 && gaps.count < 64 { gaps.append([previous * 1000, dt]) }
-      histogram[min(600000, Int((dt * 10).rounded())), default: 0] += 1
+      let bucket = min(600000, Int((dt * 10).rounded()))
+      if bucket >= 499 && gaps.count < 64 { gaps.append([previous * 1000, dt]) }
+      histogram[bucket, default: 0] += 1
     }
     previous = time
     onFrame?(time)

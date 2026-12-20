@@ -1,0 +1,138 @@
+"""对齐专用长笔回放中的显示间隔与保存，并按五分钟归纳内存。"""
+
+import argparse
+import json
+from collections import defaultdict
+from math import ceil
+from pathlib import Path
+from statistics import median
+
+from devices import OUT
+
+
+def quantiles(values):
+    if not values:
+        return None
+    ordered = sorted(values)
+    return {
+        tag: round(ordered[ceil(len(ordered) * pct) - 1], 3)
+        for tag, pct in (("p50", 0.5), ("p95", 0.95), ("p99", 0.99), ("max", 1))
+    }
+
+
+def summarize(path):
+    report = json.loads(path.read_bytes())
+    data = report["result"]
+    rounds = data["rounds"]
+    if not rounds or report["case"] != "latency" or report["status"] != "ready":
+        raise ValueError("不是一次完整的长笔回放")
+    key = (
+        ("sim" if report["platform"] == "ios" else "android")
+        + "-"
+        + report["nonce"][:8]
+    )
+    result = {
+        "run": key,
+        "activeMs": data["activeMs"],
+        "rounds": len(rounds),
+        "points": report["metrics"]["points"],
+    }
+    records = [row for cycle in rounds for row in cycle["strokes"]]
+    longest = max(records, key=lambda row: row["ackMs"])
+    result["slowest"] = {
+        name: longest[name]
+        for name in (
+            "id",
+            "pageMs",
+            "ackMs",
+            "writeMs",
+            "diskUs",
+            "filterUs",
+            "sentBytes",
+        )
+    }
+    result["slowest"]["waitForFramesMs"] = (
+        longest["ackAt"] - longest["receive"] - longest["pageMs"]
+    )
+    result["slowest"]["afterFramesMs"] = longest["ackMs"] - (
+        longest["ackAt"] - longest["receive"]
+    )
+    for field in ("ackMs", "writeMs", "encodeMs", "filterUs", "diskUs"):
+        result[field] = quantiles([s[field] for s in records])
+    result["previewP95ByRound"] = quantiles([c["previewMs"]["p95"] for c in rounds])
+    result["nativeLong"] = sum(c["platform"]["frames"]["over49"] for c in rounds)
+    result["pageLong"] = sum(c["pageFrames"]["over49"] for c in rounds)
+    result["nativeFrames"] = sum(c["platform"]["frames"]["n"] for c in rounds)
+    result["pageFrames"] = sum(c["pageFrames"]["n"] for c in rounds)
+    result["visiblePoints"] = sum(c["work"]["verified"] for c in rounds)
+    result["sentBytes"] = sum(s["sentBytes"] for s in records)
+    result["seedBytes"] = sum(
+        c["prepared"]["sentBytes"] for c in rounds if c.get("prepared")
+    )
+    result["matchedDisplayGaps"] = 0
+    result["gapsDuringSave"] = 0
+    result["recordedGaps"] = 0
+    buckets = defaultdict(lambda: defaultdict(list))
+
+    def remember(seconds, field, value):
+        if 0 <= seconds < 1800 and value > 0:
+            buckets[field][int(seconds // 300)].append(value / 1024)
+
+    for cycle in rounds:
+        remember(cycle["elapsed"] / 1000, "app", cycle["platform"]["memoryKiB"])
+        before, stamp, after = min(cycle["clock"], key=lambda x: x[2] - x[0])
+        lower = before - stamp
+        upper = after - stamp
+        for begin, dt in cycle["gaps"]:
+            result["recordedGaps"] += 1
+            # 用误差区间内仍有交集的长帧计数，不推断因果。
+            if any(
+                a + upper < begin + dt and a + b + lower > begin
+                for a, b in cycle["platform"]["gaps"]
+            ):
+                result["matchedDisplayGaps"] += 1
+            if any(
+                s["begin"] < begin + dt and s["done"] > begin for s in cycle["strokes"]
+            ):
+                result["gapsDuringSave"] += 1
+    sample = OUT / "memory" / key / "renderer.jsonl"
+    if sample.is_file():
+        points = [json.loads(line) for line in sample.read_text().splitlines()]
+        result["unavailable"] = sum("unavailable" in p for p in points)
+        result["restarted"] = sum(bool(p.get("changed")) for p in points)
+        for p in points:
+            for name in ("webRss", "gpuRss", "webPss"):
+                if name in p:
+                    remember(p["seconds"], name, p[name])
+    result["memoryMiB"] = {
+        name: [
+            {
+                "bin": window + 1,
+                "n": len(group),
+                "median": round(median(group), 2),
+                "max": round(max(group), 2),
+            }
+            for window, group in sorted(groups.items())
+        ]
+        for name, groups in buckets.items()
+    }
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("reports", nargs="+", type=Path)
+    args = parser.parse_args()
+    for path in args.reports:
+        data = summarize(path)
+        (path.parent / "timeline.json").write_text(json.dumps(data, indent=2))
+        print(
+            data["run"],
+            data["rounds"],
+            "页面长帧",
+            data["pageLong"],
+            "确认",
+            data["ackMs"],
+            "内存 MiB",
+            data["memoryMiB"],
+        )

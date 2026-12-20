@@ -51,8 +51,8 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
             if (previous != 0L && frameTimeNanos > previous) {
                 val dt = (frameTimeNanos - previous) / 1000000.0
                 longest = maxOf(dt,longest)
-                if (dt >= 49.9 && gaps.size < 64) gaps.add(listOf(previous/1000000.0,dt))
                 val bucket = minOf(600000,(dt*10).roundToInt())
+                if (bucket >= 499 && gaps.size < 64) gaps.add(listOf(previous/1000000.0,dt))
                 buckets[bucket] = (buckets[bucket] ?: 0) + 1
             }
             previous = frameTimeNanos

@@ -24,6 +24,22 @@ python3 trial.py sim android --install --case input
 - `handset` 为明确选定的 Android ARM64 手机。按 [Android 调试桥指引](https://developer.android.com/tools/adb#wireless)配对后，以手机无线调试主页当前连接端口连接。已配对仍无设备时先检查同一局域网与连接端口。不要重启正在跑别的任务的 ADB 服务。可用独立本机端口 `adb -P "$INK_ADB_PORT" start-server`，再用同一端口执行 `adb -P "$INK_ADB_PORT" connect "$INK_ANDROID_PHONE"`。端口、目标仅保留在本机环境变量中，勿写入脚本或共享日志。
 - 运行 `python3 build.py android`，确认终端内 `INK_ANDROID_PHONE` 为准确的已授权设备选择器，`INK_ADB_PORT` 默认为 5037。执行 `python3 trial.py handset --install --case input`。外部脚本只操作该包自己的沙箱。应用画面由自身 Window 的 PixelCopy 提供，Android 8 以下加 `--no-snapshot`。测试结束执行 `python3 devices.py handset launch` 进入普通试写，确认后释放本次专用 ADB 服务。不要在他人试写时重装或重启。真机不接收模拟器的系统手势注入。
 
+## 长帧和内存复查
+
+在已启动的两台专用模拟器重建当前版本后执行。使用受控合成稿 `fixture`，运行后会被替换。计时期间不录屏，双端对照用同一个命令串行执行。
+
+```sh
+python3 latency.py sim android --install
+python3 latency.py sim android --pipeline
+python3 latency.py sim --variant ready --seconds 1800
+python3 latency.py android --variant ready --seconds 1800
+python3 handoff.py sim --direct --diagonal --dense
+```
+
+- 默认按整页、增量、增量、整页、整页、增量轮换。`--pipeline` 对照增量组、原生帧回调直接交付组、另加页面准备组。`--variant` 可选 `full`、`tail`、`direct`、`ready` 或静止底图反例 `frozen`。`--seconds` 只配合单组，持续时间以完整一轮结束为界。`--direct` 只用于确认分块交付画面，不参加计时。
+- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录前后两组校准。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
+- 从当前目录执行 `python3 timeline.py "$INK_OUT/runs/sim/latency-编号/report.json"`，`INK_OUT` 指仓库根目录下的 `output/ink-mobile`。同目录会生成 `timeline.json`。过程采样文件位于 `memory/设备-编号/renderer.jsonl`。采样缺失或进程被替换不能当成内存下降。明细只保留每轮每层前 64 个长间隔。完整判据与反例见[复验记录](/docs/tasks/whiteboard-pdf-ink/latency.md)。
+
 ## 试写
 
 顶部选择白板或 PDF。用笔时从底部选择「线性」或「柔和」，线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。

@@ -5,7 +5,7 @@ const maxPathPoints = 192;
 
 // 每个分块的左半保存落笔前画面，右半是不透明的本笔蒙版。每次只合成一次透明度。
 export class MarkerTiles {
-  constructor(canvas, color, alpha) {
+  constructor(canvas, color, alpha, freeze = false) {
     this.canvas = canvas;
     this.color = color;
     this.alpha = alpha;
@@ -22,6 +22,12 @@ export class MarkerTiles {
     this.k = scale * ratio;
     this.width = canvas.width;
     this.height = canvas.height;
+    if (freeze) {
+      this.frozen = document.createElement("canvas");
+      this.frozen.width = this.width;
+      this.frozen.height = this.height;
+      this.frozen.getContext("2d").drawImage(canvas, 0, 0);
+    }
   }
 
   tile(x, y) {
@@ -34,7 +40,7 @@ export class MarkerTiles {
     buffer.width = w * 2;
     buffer.height = h;
     const ctx = buffer.getContext("2d");
-    ctx.drawImage(this.canvas, x, y, w, h, 0, 0, w, h);
+    ctx.drawImage(this.frozen ?? this.canvas, x, y, w, h, 0, 0, w, h);
     ctx.beginPath();
     ctx.rect(w, 0, w, h);
     ctx.clip();
@@ -129,5 +135,6 @@ export class MarkerTiles {
     }
     output.restore();
     this.tiles.clear();
+    if (this.frozen) this.frozen.width = 0;
   }
 }

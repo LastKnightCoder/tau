@@ -12,7 +12,7 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
-  let enabled, penOnly, erasing, pagePreview, tiledPreview: Bool
+  let enabled, penOnly, erasing, pagePreview, tiledPreview, directPreview: Bool
 }
 
 private final class Trace {
@@ -82,17 +82,24 @@ private final class Trace {
     return true
   }
 
+  func preview(_ channel: Channel?) {
+    if let channel, raw.count > previewOffset {
+      let field = spec.tiledPreview ? "cooked" : "raw"
+      let rows = Array((spec.tiledPreview ? cooked : raw)[previewOffset...])
+      let offset = previewOffset
+      previewOffset = raw.count
+      channel.send(
+        [
+          "kind": "preview", "epoch": spec.epoch, "id": id, "sentMs": CACurrentMediaTime() * 1000,
+          "offset": offset, field: rows,
+        ]
+          as JsonObject)
+    }
+  }
+
   func draw(_ ctx: CGContext, width: CGFloat, channel: Channel? = nil) {
     if spec.pagePreview {
-      if let channel, raw.count > previewOffset {
-        let field = spec.tiledPreview ? "cooked" : "raw"
-        let rows = Array((spec.tiledPreview ? cooked : raw)[previewOffset...])
-        let offset = previewOffset
-        previewOffset = raw.count
-        channel.send(
-          ["kind": "preview", "epoch": spec.epoch, "id": id, "offset": offset, field: rows]
-            as JsonObject)
-      }
+      if !spec.directPreview { preview(channel) }
       return
     }
     ctx.saveGState()
@@ -239,7 +246,7 @@ final class InkView: UIView {
       channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
       return false
     }
-    setNeedsDisplay()
+    if trace.spec.directPreview { trace.preview(channel) } else { setNeedsDisplay() }
     return true
   }
 
@@ -253,7 +260,7 @@ final class InkView: UIView {
     pending.append(trace)
     count("up")
     counters["maxPending"] = max(counters["maxPending"] ?? 0, pending.count)
-    setNeedsDisplay()
+    if !trace.spec.directPreview { setNeedsDisplay() }
     channel?.send(
       [
         "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id,

@@ -102,7 +102,10 @@ def summarize(report):
     }
 
 
-def measure(device, incremental, seconds=0):
+def measure(device, variant, seconds=0):
+    incremental = variant != "full"
+    direct = variant in ("direct", "ready", "frozen")
+    seed = variant in ("ready", "frozen")
     monitor_stop = Event()
     worker = None
 
@@ -120,6 +123,9 @@ def measure(device, incremental, seconds=0):
             device,
             "latency",
             incremental=incremental,
+            direct=direct,
+            freeze=variant == "frozen",
+            seed=seed,
             duration=seconds,
             timeout=seconds + 110,
             snapshot=False,
@@ -136,10 +142,13 @@ def measure(device, incremental, seconds=0):
     if (
         not count
         or result["incremental"] != incremental
+        or result["direct"] != direct
+        or result["seed"] != seed
+        or result["freeze"] != (variant == "frozen")
         or result["activeMs"] < seconds * 1000
         or m["accepted"] != count
         or m["counters"]["ack"] != count
-        or r["saved"] != count
+        or r["saved"] != count + (len(cycles) if seed else 0)
         or r["strokes"] != 807
         or m["points"] != 1927 * len(cycles)
         or m["pending"]
@@ -151,13 +160,27 @@ def measure(device, incremental, seconds=0):
     ):
         raise RuntimeError("运行中断、漏笔或模式不符")
     for cycle in cycles:
+        for gaps, stats in (
+            (cycle["gaps"], cycle["pageFrames"]),
+            (cycle["platform"]["gaps"], cycle["platform"]["frames"]),
+        ):
+            if len(gaps) != min(stats["over49"], 64):
+                raise RuntimeError("长帧明细与汇总不符")
+        if direct and cycle["work"]["verified"] != 1927:
+            raise RuntimeError("直接交付未覆盖整笔")
         if len(cycle["strokes"]) != 7 or any(
-            not s["accepted"] or s["append"] != (incremental and i > 0)
+            not s["accepted"] or s["append"] != (incremental and (seed or i > 0))
             for i, s in enumerate(cycle["strokes"])
         ):
             raise RuntimeError("没有按指定基线写入")
     stats = summarize(r)
     stats["hostLoad"] = load
+    stats["direct"] = direct
+    stats["variant"] = variant
+    stats["draws"] = m["counters"].get("draw", 0)
+    stats["prepareBytes"] = sum(
+        c["prepared"]["sentBytes"] for c in cycles if c["prepared"]
+    )
     print(device.target, stats, flush=True)
     (base / "summary.json").write_text(json.dumps(stats, indent=2))
     return device.file("fixture.json")
@@ -170,7 +193,19 @@ if __name__ == "__main__":
     parser.add_argument(
         "--seconds", type=int, default=0, help="在同一进程反复回放增量组并采样内存"
     )
+    parser.add_argument(
+        "--pipeline", action="store_true", help="轮换对照增量、直接交付、预置背景三组"
+    )
+    parser.add_argument(
+        "--variant",
+        choices=["full", "tail", "direct", "ready", "frozen"],
+        help="只跑指定组，可配合持续时长",
+    )
     args = parser.parse_args()
+    if args.seconds and not args.variant:
+        parser.error("连续回放需要指定 --variant")
+    if args.pipeline and args.variant:
+        parser.error("不能同时指定单组和多组")
     if not 0 <= args.seconds <= 3600:
         parser.error("时长应在 0 到 3600 秒之间")
     devices = [Device(t) for t in args.targets]
@@ -178,11 +213,24 @@ if __name__ == "__main__":
         for device in devices:
             device.install()
     sample = None
-    for incremental in (
-        (True,) if args.seconds else (False, True, True, False, False, True)
-    ):
+    variants = ("full", "tail", "tail", "full", "full", "tail")
+    if args.pipeline:
+        variants = (
+            "tail",
+            "direct",
+            "ready",
+            "direct",
+            "ready",
+            "tail",
+            "ready",
+            "tail",
+            "direct",
+        )
+    if args.variant:
+        variants = (args.variant,)
+    for variant in variants:
         for device in devices:
-            current = measure(device, incremental, args.seconds)
+            current = measure(device, variant, args.seconds)
             if sample is not None and current != sample:
                 raise RuntimeError("整页与增量传输保存的内容不同")
             sample = current

@@ -83,6 +83,7 @@ export async function latency(context) {
   const { request, queue, native, editor } = context;
   const seconds = request.duration ?? 0;
   if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) throw Error("回放时长越界");
+  editor.freeze = request.freeze === true;
   queue.incremental = request.incremental === true;
   queue.measure = native.timing = true;
   const run = {
@@ -110,13 +111,15 @@ export async function latency(context) {
       platform.interruptions ||
       !platform.enabled ||
       !Number.isFinite(start.clockMs) ||
-      queue.saved !== (rounds.length + 1) * 7 ||
-      writes.some((entry, i) => entry.append !== (queue.incremental && i > 0))
+      queue.saved !== (rounds.length + 1) * (request.seed ? 8 : 7) ||
+      writes.some((entry, i) => entry.append !== (queue.incremental && (request.seed || i > 0)))
     )
       throw Error("回放中断或传输路径不符");
     const strokes = native.trace.slice(-7).map((s, i) => ({ ...s, ...writes[i] }));
     rounds.push({
       elapsed: performance.now() - begin,
+      transit: result.transit,
+      prepared: request.seed ? queue.measurements.at(-8) : null,
       clock,
       gaps,
       work,
@@ -127,7 +130,14 @@ export async function latency(context) {
       memoryKiB: start.memoryKiB,
     });
   } while (performance.now() - begin < seconds * 1000);
-  return { incremental: queue.incremental, rounds, activeMs: performance.now() - begin };
+  return {
+    incremental: queue.incremental,
+    direct: native.layout.directPreview,
+    seed: !!request.seed,
+    freeze: editor.freeze,
+    rounds,
+    activeMs: performance.now() - begin,
+  };
 }
 
 export async function handoff(context) {
@@ -150,14 +160,17 @@ export async function handoff(context) {
   return { ...result, memory };
 }
 
-async function round({ editor, native, request, refresh, flush, record }) {
+async function round({ editor, native, request, refresh, flush, record, save }) {
   const frames = request.ackFrames ?? 2;
   if (frames === 1) native.beforeAck = nextFrame;
   else if (frames === 0) native.beforeAck = () => Promise.resolve();
   else if (frames !== 2) throw Error("不支持的撤帧对照");
+  editor.freeze = request.freeze === true;
   native.pagePreview = request.pagePreview === true;
   native.patchPreview = request.patchPreview === true;
   native.tiledPreview = request.tiled === true;
+  native.directPreview = request.direct === true;
+  if (native.timing) native.transit = [];
   native.previewTimes = [];
   const diagonal = request.diagonal === true;
   native.work = {
@@ -191,6 +204,10 @@ async function round({ editor, native, request, refresh, flush, record }) {
   // 给模拟器录制器留出空纸基准帧，三组只改变接纳后等待的帧数。
   if (!request.measureOnly) for (let i = 0; i < 75; i++) await nextFrame();
   const rows = diagonal ? [150, 190, 230, 270, 310, 350] : [50, 130, 210, 290, 370, 450];
+  if (request.seed && native.timing) {
+    await save();
+    await flush();
+  }
   const beforeWatch = performance.now();
   const start = summarize(await surface("watch"));
   const afterWatch = performance.now();
@@ -219,6 +236,15 @@ async function round({ editor, native, request, refresh, flush, record }) {
           [beforeEnd, platform.clockMs, afterEnd],
         ]
       : undefined;
+    let transit;
+    if (clock) {
+      const [before, stamp, after] = clock.reduce((a, b) => (a[2] - a[0] < b[2] - b[0] ? a : b));
+      const offset = stamp - (before + after) / 2;
+      transit = {
+        ...distribution(native.transit.map(dt => dt + offset)),
+        uncertainty: (after - before) / 2,
+      };
+    }
     const previewMs = distribution(native.previewTimes);
     const work = { ...native.work, canvasPixels: editor.canvas.width * editor.canvas.height };
     native.work = null;
@@ -271,6 +297,8 @@ async function round({ editor, native, request, refresh, flush, record }) {
       pageFrames,
       clock,
       gaps,
+      transit,
+      direct: native.layout.directPreview,
       platform,
       previewMs,
       totalPreviewMs: +native.previewTimes.reduce((sum, time) => sum + time, 0).toFixed(3),

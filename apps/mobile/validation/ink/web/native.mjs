@@ -94,6 +94,11 @@ export class NativeInk {
       curve: config.curve ?? 1,
       erasing,
       pagePreview: tool === "high" && this.pagePreview === true,
+      directPreview:
+        tool === "high" &&
+        this.pagePreview === true &&
+        this.tiledPreview === true &&
+        this.directPreview === true,
       tiledPreview: tool === "high" && this.pagePreview === true && this.tiledPreview === true,
       size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
       response: tool === "pen" ? config.response : 0,
@@ -183,6 +188,7 @@ export class NativeInk {
     if (event.kind === "preview") {
       if (epoch !== this.epoch || this.applied.has(id) || !this.layout.pagePreview) return;
       try {
+        this.transit?.push(begin - event.sentMs);
         this.drawPreview(event);
         this.previewTimes?.push(performance.now() - begin);
         this.stats.previewBatches = (this.stats.previewBatches ?? 0) + 1;

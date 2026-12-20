@@ -70,7 +70,7 @@ export class Editor {
   extendMarker(offset, rows, color, alpha) {
     if (offset === 0) {
       this.restoreMarker();
-      this.tiles = new MarkerTiles(this.canvas, color, alpha);
+      this.tiles = new MarkerTiles(this.canvas, color, alpha, this.freeze);
     }
     if (!this.tiles) throw Error("没有对应的暂画批次");
     return this.tiles.append(offset, rows);

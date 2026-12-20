@@ -43,6 +43,7 @@ class InkLayout {
     var erasing = false
     var pagePreview = false
     var tiledPreview = false
+    var directPreview = false
     var enabled = false
     var penOnly = false
 }
@@ -115,16 +116,20 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         return true
     }
 
+    fun preview(channel: Channel?) {
+        if (channel != null && size > previewOffset) {
+            val field = if (spec.tiledPreview) "cooked" else "raw"
+            val rows = (if (spec.tiledPreview) cooked else raw).copyOfRange(previewOffset, size)
+            val offset = previewOffset
+            previewOffset = size
+            channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id,
+                                      "sentMs" to System.nanoTime()/1000000.0, "offset" to offset, field to rows))
+        }
+    }
+
     fun draw(canvas: Canvas, width: Int, channel: Channel? = null) {
         if (spec.pagePreview) {
-            if (channel != null && size > previewOffset) {
-                val field = if (spec.tiledPreview) "cooked" else "raw"
-                val rows = (if (spec.tiledPreview) cooked else raw).copyOfRange(previewOffset, size)
-                val offset = previewOffset
-                previewOffset = size
-                channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id,
-                                          "offset" to offset, field to rows))
-            }
+            if (!spec.directPreview) preview(channel)
             return
         }
         canvas.save()
@@ -252,7 +257,7 @@ class InkView(context: Context) : View(context) {
             channel?.sendObject(mapOf("kind" to "error", "id" to stroke.id, "epoch" to stroke.spec.epoch))
             return false
         }
-        invalidate()
+        if (stroke.spec.directPreview) stroke.preview(channel) else invalidate()
         return true
     }
 
@@ -264,7 +269,7 @@ class InkView(context: Context) : View(context) {
         pending.add(trace)
         count("up")
         counters["maxPending"] = maxOf(counters["maxPending"] ?: 0, pending.size)
-        invalidate()
+        if (!trace.spec.directPreview) invalidate()
         channel?.sendObject(mapOf(
             "kind" to "stroke", "epoch" to trace.spec.epoch, "id" to trace.id,
             "source" to trace.source, "raw" to trace.raw.copyOf(trace.size),
