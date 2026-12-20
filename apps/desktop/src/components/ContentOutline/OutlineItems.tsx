@@ -8,10 +8,12 @@ export function OutlineItems({
   headers,
   activeId,
   onSelect,
+  itemClassName,
 }: {
   headers: readonly OutlineHeader[];
   activeId: string | null;
   onSelect(header: OutlineHeader, index: number): void;
+  itemClassName?: string;
 }) {
   const baseLevel = getOutlineBaseLevel(headers);
   return headers.map((header, index) => (
@@ -22,6 +24,7 @@ export function OutlineItems({
       depth={header.level - baseLevel}
       active={activeId === header.id}
       onSelect={onSelect}
+      className={itemClassName}
     />
   ));
 }
@@ -33,12 +36,14 @@ const OutlineItem = memo(function OutlineItem({
   depth,
   active,
   onSelect,
+  className,
 }: {
   header: OutlineHeader;
   index: number;
   depth: number;
   active: boolean;
   onSelect(header: OutlineHeader, index: number): void;
+  className?: string;
 }) {
   const textRef = useRef<HTMLSpanElement>(null);
   const [truncated, setTruncated] = useState(false);
@@ -63,6 +68,7 @@ const OutlineItem = memo(function OutlineItem({
         className={cn(
           // 高亮从缩进后开始，宽度扣除缩进量以保持右缘对齐。
           "rounded-tau-sm text-ink-3 ease-tau-out ms-(--outline-indent) mt-1 block w-[calc(100%-var(--outline-indent))] border-l-2 border-transparent py-[5px] pl-2.5 pr-2 text-left leading-snug transition-colors duration-150",
+          className,
           header.level >= 2 && "text-tau-micro",
           // 选中项不再叠 hover 样式，避免高亮被 hover 底色盖掉
           active

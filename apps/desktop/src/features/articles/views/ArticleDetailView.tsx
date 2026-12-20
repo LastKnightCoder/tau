@@ -1,7 +1,7 @@
 /**
  * 文章详情视图。
- * 版心 = hero + 正文列（720）恒居中（grid 三列），目录贴正文右缘 sticky；
- * 面包屑（含速切器）经 usePageBreadcrumb 注入壳层；无底部状态栏：标题/元信息在封面之上，
+ * 页头和正文使用同一列宽，常驻大纲单独占据右侧一列。
+ * 面包屑（含速切器）经 usePageBreadcrumb 注入壳层。标题和元信息在封面下方，
  * ⋯ 菜单（含「发起协作」）贴元信息行右侧；不展示保存态与阅读进度。
  *
  * 保存分工：正文持久化和跨实例同步由 ContentEditor 的文档会话负责，元数据
@@ -81,17 +81,15 @@ import {
 import AddTag from "@/components/AddTag";
 import { ConfirmDialog, IconButton, Loading, Menu, cn, toast } from "@tau/ui";
 import { useVideoDeleteImpact } from "@/features/video-note-share/components/VideoDeleteImpact";
-import { usePageMarginOutlineFits } from "@/hooks/usePageMargin";
 import { useContentViewport } from "@/hooks/useContentViewport";
-import { SYMMETRIC_PAGE_GRID_STYLE } from "@/utils/pageMargin";
+import { usePageOutline } from "@/components/ContentOutline/usePageOutline";
+import { PAGE_GRID_CLASS } from "@/utils/pageMargin";
 
 import { loadArticleTagSuggestions, useArticleMutations } from "../queries";
 import { ArticleHero } from "../components/ArticleHero";
 import { ArticleSwitcher } from "../components/ArticleSwitcher";
 import { articleMorphKey } from "../morph";
 import {
-  ContentOutline,
-  ContentOutlineRail,
   extractContentHeaders,
   resolveEditorHeaderAnchor,
   type OutlineHeader,
@@ -174,9 +172,6 @@ export function ArticleDetailView() {
   const { remove } = useArticleMutations();
   const uploadResource = useUploadResource();
   const databaseName = useSettingStore(state => state.setting.database.active);
-
-  /* 版心滚动容器：callback ref（挂载后接线目录同步与阅读进度） */
-  const outlineFits = usePageMarginOutlineFits(scrollEl);
 
   const [presenting, setPresenting] = useState<Descendant[] | null>(null);
   const [immersive, setImmersive] = useState(false);
@@ -492,14 +487,22 @@ export function ArticleDetailView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editingArticle, databaseName, shared, t, openPublicShare, publicShareMenu]);
 
+  const headers = useMemo(
+    () => extractContentHeaders(editingArticle?.content),
+    [editingArticle?.content]
+  );
+  const { gridStyle, outline } = usePageOutline({
+    enabled: !composing,
+    headers,
+    scrollEl,
+    resolveAnchor,
+    top: 16,
+  });
+
   if (loadError) throw loadError;
   if (!editingArticle) {
     return <Loading />;
   }
-
-  const headers = extractContentHeaders(editingArticle.content);
-  const showInlineOutline = !composing && headers.length > 0 && outlineFits;
-  const showOutlineRail = !composing && headers.length > 0 && !outlineFits;
 
   const setComposing = (next: boolean) =>
     navigator.push("article-detail", {
@@ -529,8 +532,7 @@ export function ArticleDetailView() {
             />
           }
         >
-          {/* 一整张纸（同卡片详情）：封面内衬在纸顶，版心恒居中（hero 与正文列同轴）；
-          滚动区贴满纸面（不留上下外边距），封面才能与纸边等距 10px；面包屑由壳层槽位渲染 */}
+          {/* 滚动区贴满纸面，封面才能与纸边等距 10px。 */}
           {/* 纸面是形变目标：文章读到才声明，切换文章的原位更新期间不认旧文章 */}
           <div
             data-morph-key={editingArticle.id === id ? articleMorphKey(id) : undefined}
@@ -541,16 +543,9 @@ export function ArticleDetailView() {
                 scrollRef={setScrollEl}
                 className="@container min-h-0 min-w-0 flex-1 border-r-[3px]"
               >
-                {showOutlineRail && (
-                  <ContentOutlineRail
-                    headers={headers}
-                    scrollEl={scrollEl}
-                    resolveAnchor={resolveAnchor}
-                    top={16}
-                  />
-                )}
                 <ArticleHero
                   article={editingArticle}
+                  gridStyle={gridStyle}
                   onTitleChange={title => {
                     onTitleChange(title);
                   }}
@@ -609,7 +604,7 @@ export function ArticleDetailView() {
                   }
                 />
 
-                <div className="grid items-start pt-8" style={SYMMETRIC_PAGE_GRID_STYLE}>
+                <div className={cn(PAGE_GRID_CLASS, "items-start pt-8")} style={gridStyle}>
                   <article className="col-start-2 min-w-0">
                     {insights.report && <div className="mb-6">{insights.report}</div>}
                     <PluginEntityPanels
@@ -654,16 +649,7 @@ export function ArticleDetailView() {
                     <EditorBottomSpace editorRef={editorRef} />
                   </article>
 
-                  {showInlineOutline && (
-                    <div className="sticky top-4 col-start-3 min-w-0 pr-4 pl-6">
-                      <ContentOutline
-                        headers={headers}
-                        scrollEl={scrollEl}
-                        resolveAnchor={resolveAnchor}
-                        className="w-full max-w-[240px]"
-                      />
-                    </div>
-                  )}
+                  {outline}
                 </div>
               </FadeScroll>
               {history.isOpen && <HistoryPanel history={history} containerRef={paperRowRef} />}

@@ -1,23 +1,23 @@
 /**
  * 文章 hero（封面内衬留边）：
- * 封面在纸顶，四周离纸边 10px、圆角与纸同心；页头（标题行内编辑 · 元信息行 +
- * 右侧 actions 槽位，如 ⋯ 菜单）落在封面下方的 720 版心。
+ * 封面在纸顶，四周离纸边 10px、圆角与纸同心。封面下方的标题和元信息与正文对齐。
  * 无封面（或 banner 加载失败）不画派生色色带，页头顶格，hover 页头浮出「添加封面」；
  * 有封面时 hover 封面中央浮出「更换封面」（Notion 式，上传流程由调用方承担）。
  */
 
 import { useArticlesI18n } from "../i18n";
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
 import { ImagePlus } from "lucide-react";
 import type { IArticle } from "@/types";
 import { getContentLength } from "@/utils/helper";
 import { formatRecentDateTime } from "@/features/shared/list/format";
 import LocalImage from "@/components/LocalImage";
-import { PAGE_MARGIN_INLINE_STYLE } from "@/utils/pageMargin";
+import { PAGE_GRID_CLASS, SYMMETRIC_PAGE_GRID_STYLE } from "@/utils/pageMargin";
 import { cn } from "@tau/ui";
 
 interface ArticleHeroProps {
   article: IArticle;
+  gridStyle?: CSSProperties;
   onTitleChange: (title: string) => void;
   /** hover「更换封面」点击（文件选择与上传流程在调用方） */
   onChangeCover: () => void;
@@ -48,6 +48,7 @@ function objectPositionOf(position?: string): string {
 
 export function ArticleHero({
   article,
+  gridStyle = SYMMETRIC_PAGE_GRID_STYLE,
   onTitleChange,
   onChangeCover,
   changingCover,
@@ -65,10 +66,10 @@ export function ArticleHero({
   const banner = article.bannerBg && article.bannerBg !== failedBanner ? article.bannerBg : "";
 
   return (
-    <div className={cn("group/hero", className)}>
+    <div className={cn("group/hero", PAGE_GRID_CLASS, className)} style={gridStyle}>
       {/* 封面四周 10px：右侧 = 3px 间距 + 4px 滚动条 + 3px 透明边（滚动区覆盖为 3px），滚动条居中于右留白 */}
       {banner && (
-        <div className="group/cover relative mt-2.5 mr-[3px] ml-2.5 h-[clamp(200px,20vw,300px)] overflow-hidden rounded-[calc(var(--radius-tau-lg)-6px)]">
+        <div className="group/cover relative col-span-full mt-2.5 mr-[3px] ml-2.5 h-[clamp(200px,20vw,300px)] overflow-hidden rounded-[calc(var(--radius-tau-lg)-6px)]">
           <LocalImage
             url={banner}
             className="absolute inset-0 h-full w-full object-cover"
@@ -89,7 +90,7 @@ export function ArticleHero({
         </div>
       )}
 
-      <div className={cn("w-full", banner ? "mt-7" : "mt-3")} style={PAGE_MARGIN_INLINE_STYLE}>
+      <div className={cn("col-start-2 min-w-0", banner ? "mt-7" : "mt-3")}>
         {/* 无封面：页头上方留一行，hover 页头浮出「添加封面」 */}
         {!banner && (
           <button

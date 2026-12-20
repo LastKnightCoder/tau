@@ -72,7 +72,6 @@ vi.mock("@/utils", async () => ({
   getContentLength: (nodes: unknown) => JSON.stringify(nodes).length,
 }));
 vi.mock("@/components/ContentOutline", () => ({
-  ContentOutline: () => null,
   extractContentHeaders: (
     nodes: { type: string; level?: number; children?: { text?: string }[] }[]
   ) =>
@@ -168,6 +167,7 @@ vi.mock("react-codemirror2", async () => {
           lastLine: () => value.split("\n").length - 1,
           getLine: (line: number) => value.split("\n")[line] ?? "",
           cursorCoords: vi.fn(() => ({ top: 0, bottom: 0, left: 0, right: 0 })),
+          charCoords: ({ line }: { line: number }) => ({ top: line * 20, bottom: line * 20 + 20 }),
           scrollIntoView: vi.fn(),
           on: vi.fn(),
           off: vi.fn(),
@@ -216,19 +216,19 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-async function mount(text: string, strict = false, outlineColumn = false) {
+async function mount(text: string, strict = false, outlineOpen = false) {
   state.read.mockResolvedValue(text);
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host),
     ref = createRef<MarkdownViewHandle>();
-  const render = (column: boolean) => (
+  const render = (open: boolean) => (
     <I18nRuntimeProvider runtime={desktopI18n}>
       <DndProvider backend={HTML5Backend}>
         <MarkdownFileView
           ref={ref}
           path="/test/doc.md"
-          outlineColumn={column}
+          outlineOpen={open}
           onStatus={() => undefined}
           onOpenMarkdown={() => undefined}
           onSaveAs={() => undefined}
@@ -237,7 +237,7 @@ async function mount(text: string, strict = false, outlineColumn = false) {
     </I18nRuntimeProvider>
   );
   await act(async () =>
-    root.render(strict ? <StrictMode>{render(outlineColumn)}</StrictMode> : render(outlineColumn))
+    root.render(strict ? <StrictMode>{render(outlineOpen)}</StrictMode> : render(outlineOpen))
   );
   dispose = async () => {
     await act(async () => root.unmount());
@@ -245,7 +245,7 @@ async function mount(text: string, strict = false, outlineColumn = false) {
   };
   if (!state.editor || !ref.current) throw new Error("文件编辑器未就绪");
   return {
-    setOutlineColumn: (column: boolean) => root.render(render(column)),
+    setOutlineOpen: (open: boolean) => root.render(render(open)),
     editor: state.editor,
     source: () => {
       if (!state.source) throw new Error("源码编辑器未挂载");
@@ -553,13 +553,21 @@ it("源码首次延迟挂载仍双向恢复光标，首次进入不改写正文"
   expect(state.write).not.toHaveBeenCalled();
 });
 
-it("大纲列开合与源码标题变化保持同一正文和源码实例，撤销后显示同步", async () => {
+it("大纲列开合与源码标题变化保持同一正文和源码实例，撤销后显示同步", async ({ onTestFinished }) => {
   const raw = "# 标题\n\n正文\n\n```js\nconst x = 1;\n```\n";
-  const { editor, source, view, setOutlineColumn } = await mount(raw, false, true);
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1280);
+  onTestFinished(() => width.mockRestore());
+  const { editor, source, view, setOutlineOpen, host } = await mount(raw, false, true);
   const mounts = state.mounts;
   await act(async () => view.toggleSource());
   await act(async () => vi.advanceTimersByTimeAsync(1200));
   const firstSource = source();
+  const toggle = host.querySelector<HTMLButtonElement>("nav button[aria-expanded]");
+  if (!toggle) throw new Error("未显示大纲收起按钮");
+  act(() => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  act(() => toggle.click());
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
   expect(state.editor).toBe(editor);
   expect(state.sourceMounts).toBe(1);
   await act(async () => source().edit(raw.replace("# 标题\n\n", "")));
@@ -567,8 +575,8 @@ it("大纲列开合与源码标题变化保持同一正文和源码实例，撤�
   await act(async () => source().undo());
   await act(async () => vi.advanceTimersByTimeAsync(1200));
   expect(source().getValue()).toBe(raw);
-  await act(async () => setOutlineColumn(false));
-  await act(async () => setOutlineColumn(true));
+  await act(async () => setOutlineOpen(false));
+  await act(async () => setOutlineOpen(true));
   expect(source()).toBe(firstSource);
   expect(state.sourceMounts).toBe(1);
   await act(async () => view.toggleSource());

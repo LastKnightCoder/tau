@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMemoizedFn } from "ahooks";
 import { locateOutlineHeader } from "./position";
 import type { OutlineHeader } from "./types";
@@ -107,4 +107,39 @@ export function useOutlineSync(
 /** 最浅层级作为缩进基线 */
 export function getOutlineBaseLevel(headers: readonly OutlineHeader[]): number {
   return headers.reduce((level, header) => Math.min(level, header.level), headers[0]?.level ?? 1);
+}
+
+/** 刻度条与浮层底边距滚动视口底边 */
+const VIEWPORT_BOTTOM_GAP = 12;
+
+export function useOutlineHeight(scrollEl: HTMLElement | null | undefined, top: number) {
+  const [viewportHeight, setViewportHeight] = useState(0);
+
+  useLayoutEffect(() => {
+    if (!scrollEl) return;
+    const update = () => setViewportHeight(scrollEl.clientHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(scrollEl);
+    return () => observer.disconnect();
+  }, [scrollEl]);
+
+  return Math.max(0, viewportHeight - top - VIEWPORT_BOTTOM_GAP);
+}
+
+/** 收放和预览时只滚动大纲自身，避免把正文一起带走。 */
+export function useActiveOutlineItem(activeId: string | null, maxHeight: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const container = ref.current;
+    if (!container || !activeId || container.scrollHeight <= container.clientHeight) return;
+    const current = container.querySelector<HTMLElement>("[aria-current]");
+    if (!current) return;
+    const rect = current.getBoundingClientRect();
+    const bounds = container.getBoundingClientRect();
+    if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+      container.scrollTop += rect.top - bounds.top - (bounds.height - rect.height) / 2;
+    }
+  }, [activeId, maxHeight]);
+  return ref;
 }

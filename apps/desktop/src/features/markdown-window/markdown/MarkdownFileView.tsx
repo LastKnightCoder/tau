@@ -31,14 +31,13 @@ import ContentExportModal from "@/components/ContentExportModal";
 import { SnapshotImagePreview } from "@/components/ContentExportModal/SnapshotImagePreview";
 import { useFindSource, type FindSource } from "@/components/GlobalFindBar/findOwner";
 import {
-  ContentOutline,
-  ContentOutlineRail,
   extractContentHeaders,
   resolveEditorHeaderAnchor,
   type OutlineHeader,
 } from "@/components/ContentOutline";
 import { getContentLength, importFromMarkdown } from "@/utils";
-import { SYMMETRIC_PAGE_GRID_STYLE } from "@/utils/pageMargin";
+import { usePageOutline } from "@/components/ContentOutline/usePageOutline";
+import { PAGE_GRID_CLASS } from "@/utils/pageMargin";
 import { EditorBottomSpace } from "@/components/EditorBottomSpace";
 import { FileStatusBar } from "../FileChrome";
 import { useTextFileSession } from "../useTextFileSession";
@@ -93,30 +92,21 @@ export const MarkdownFileView = forwardRef<
   MarkdownViewHandle,
   {
     path: string;
-    /** 大纲贴正文右缘常驻（页面按右留白宽度判定） */
-    outlineColumn?: boolean;
-    /** 右留白不够放大纲列时，改在右留白顶部显示刻度条 */
-    outlineRail?: boolean;
+    outlineOpen: boolean;
     onStatus(status: FileViewStatus): void;
     onOpenMarkdown(path: string): void;
     onSaveAs(text: string): void;
   }
->(function MarkdownFileView(
-  { path, outlineColumn = false, outlineRail = false, onStatus, onOpenMarkdown, onSaveAs },
-  ref
-) {
+>(function MarkdownFileView({ path, outlineOpen, onStatus, onOpenMarkdown, onSaveAs }, ref) {
   const bodyLabelId = useId();
   const editorRef = useRef<EditorRef>(null);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   useEdgeFade(scrollEl);
-  /* 大纲超高时独立滚动：上限 = 正文滚动容器高 − 40（top-8 + 底部留白），触边不带动正文 */
-  const [outlineScrollEl, setOutlineScrollEl] = useState<HTMLDivElement | null>(null);
-  useEdgeFade(outlineScrollEl);
-  const [outlineMaxH, setOutlineMaxH] = useState<number | null>(null);
+  const [sourceHeight, setSourceHeight] = useState(432);
   useEffect(() => {
     if (!scrollEl) return;
     const observer = new ResizeObserver(() =>
-      setOutlineMaxH(Math.max(0, scrollEl.clientHeight - 40))
+      setSourceHeight(Math.max(160, scrollEl.clientHeight - 128))
     );
     observer.observe(scrollEl);
     return () => observer.disconnect();
@@ -347,26 +337,18 @@ export const MarkdownFileView = forwardRef<
 
   const dirty = session.saveState === "dirty" || session.conflict !== null || session.missing;
   const headers = sourceMode ? source.headers : richHeaders;
-  const outlineAnchorScroll = sourceMode && sourceWindowed ? sourceScroller : scrollEl;
   useEffect(() => {
-    onStatus({
-      dirty,
-      sourceMode,
-      outline: { headers, scrollEl: outlineAnchorScroll, resolveAnchor },
-    });
-  }, [dirty, onStatus, resolveAnchor, headers, outlineAnchorScroll, sourceMode]);
+    onStatus({ dirty, sourceMode });
+  }, [dirty, onStatus, sourceMode]);
 
-  /* sheet 够宽时大纲贴正文右缘常驻（grid 三列，正文列让位）；不够宽时改为刻度条 */
-  const outlineAsColumn = outlineColumn && headers.length > 0;
-  const outlineAsRail = outlineRail && !outlineColumn && headers.length > 0;
-  const outlineNode = (
-    <ContentOutline
-      headers={headers}
-      scrollEl={outlineAnchorScroll}
-      resolveAnchor={resolveAnchor}
-      className="w-full"
-    />
-  );
+  const { gridStyle, outline } = usePageOutline({
+    enabled: outlineOpen,
+    headers,
+    scrollEl,
+    anchorScrollEl: sourceMode && sourceWindowed ? sourceScroller : scrollEl,
+    resolveAnchor,
+    top: 32,
+  });
 
   const getContent = useCallback(() => fileDocument.getContent(), [fileDocument]);
   const openImageExport = useCallback(
@@ -428,7 +410,7 @@ export const MarkdownFileView = forwardRef<
           value={sourceTextRef.current}
           mode={SOURCE_MODE}
           scrollEl={scrollEl}
-          windowHeight={sourceWindowed ? Math.max(160, (outlineMaxH ?? 520) - 88) : undefined}
+          windowHeight={sourceWindowed ? sourceHeight : undefined}
           onMount={onSourceMount}
           onSave={() => void session.save()}
           onUndo={fileDocument.undo}
@@ -497,16 +479,8 @@ export const MarkdownFileView = forwardRef<
         <MarkdownMissingBanner resave={session.resave} saveAs={() => onSaveAs(getText())} />
       )}
       <div ref={setScrollEl} className={cn(FADE_SCROLL_CLASS, "@container min-h-0 flex-1")}>
-        {outlineAsRail && (
-          <ContentOutlineRail
-            headers={headers}
-            scrollEl={outlineAnchorScroll}
-            resolveAnchor={resolveAnchor}
-            top={32}
-          />
-        )}
-        <div className="grid min-h-full" style={SYMMETRIC_PAGE_GRID_STYLE}>
-          <div className="col-start-2 flex min-w-0 flex-col pt-8">
+        <div className={cn(PAGE_GRID_CLASS, "min-h-full pt-8")} style={gridStyle}>
+          <div className="col-start-2 flex min-w-0 flex-col">
             {sourceView}
             {richView}
             <EditorBottomSpace
@@ -515,20 +489,7 @@ export const MarkdownFileView = forwardRef<
               grow={!sourceMode}
             />
           </div>
-          {outlineAsColumn && (
-            <div className="col-start-3 min-w-0 pt-8 pr-4 pl-6">
-              <div
-                ref={setOutlineScrollEl}
-                className={cn(
-                  FADE_SCROLL_CLASS,
-                  "sticky top-8 -mr-2 max-w-[240px] overflow-y-auto overscroll-y-contain pr-2"
-                )}
-                style={{ maxHeight: outlineMaxH ?? undefined }}
-              >
-                {outlineNode}
-              </div>
-            </div>
-          )}
+          {outline}
         </div>
       </div>
       <FileStatusBar cursor={sourceMode ? cursor : null} saveState={session.saveState}>

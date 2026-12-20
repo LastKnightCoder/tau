@@ -1,5 +1,4 @@
 import type { Descendant } from "slate";
-import type { OutlineHeader } from "@/components/ContentOutline";
 
 /** 打开中的文件视图对页面暴露的句柄：切换 / 改名 / 删除 / 关窗前先落盘 */
 export interface FileViewHandle {
@@ -14,15 +13,10 @@ export interface MarkdownViewHandle extends FileViewHandle {
   openImageExport(title: string): void;
 }
 
-/** 视图上报给页面的状态（面包屑 / 文件树未保存点、⋯ 菜单勾选态、侧栏大纲） */
+/** 视图上报给页面的状态（面包屑 / 文件树未保存点、⋯ 菜单勾选态） */
 export interface FileViewStatus {
   dirty: boolean;
   sourceMode?: boolean;
-  outline?: {
-    headers: OutlineHeader[];
-    scrollEl: HTMLElement | null;
-    resolveAnchor: (header: OutlineHeader, index: number) => HTMLElement | null;
-  };
 }
 
 export type SaveState = "saved" | "dirty" | "saving" | "error";

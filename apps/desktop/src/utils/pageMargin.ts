@@ -4,7 +4,7 @@ export type PageMarginPreset = "narrow" | "medium" | "wide";
 
 export const DEFAULT_PAGE_MARGIN: PageMarginPreset = "medium";
 
-/** 右侧留白达到该像素值时，常驻大纲直接落在右留白内；低于此值收纳为 Popover 按钮 */
+/** 单侧留白达到此宽度时可显示常驻大纲，否则使用刻度条。 */
 export const OUTLINE_MARGIN_MIN_WIDTH = 176;
 
 /** 正文最小保底可读宽度：窄窗或打开停靠栏时，留白优先收缩让位 */
@@ -66,12 +66,24 @@ export function applyPageMargin(preset: PageMarginPreset): void {
  */
 export const PAGE_MARGIN_CSS = `clamp(${PAGE_MARGIN_FLOOR}px, min(var(--tau-page-margin-ratio, 16cqi), calc((100cqi - ${PAGE_MARGIN_MIN_TEXT_WIDTH}px) / 2)), var(--tau-page-margin-cap, 220px))`;
 
-/** 严格对称三列布局（左留白 | 居中正文 | 右留白），常驻大纲落在第 3 列 */
+// 收放时仅改变大纲占用的宽度，正文行宽不变，两侧平分剩余空间。
+export const PAGE_GRID_CLASS =
+  "grid ease-tau-out motion-safe:transition-[grid-template-columns] motion-safe:duration-(--tau-dur-normal)";
+const TEXT_WIDTH = `calc(100% - 2 * ${PAGE_MARGIN_CSS})`;
+export const PAGE_OUTLINE_WIDTH = `calc(${PAGE_MARGIN_CSS} - 1.5rem)`;
+const TEXT_COLUMNS = `minmax(0, 1fr) ${TEXT_WIDTH} minmax(0, 1fr)`;
 export const SYMMETRIC_PAGE_GRID_STYLE: CSSProperties = {
-  gridTemplateColumns: `${PAGE_MARGIN_CSS} minmax(0, 1fr) ${PAGE_MARGIN_CSS}`,
+  gridTemplateColumns: `${TEXT_COLUMNS} 0px`,
+};
+const PAGE_GRID_WITH_OUTLINE: CSSProperties = {
+  gridTemplateColumns: `${TEXT_COLUMNS} ${PAGE_OUTLINE_WIDTH}`,
 };
 
-/** 仅需左右对称留白的单列场景（页头对齐、卡片详情、视频笔记等） */
+export function getPageGridStyle(showInlineOutline: boolean): CSSProperties {
+  return showInlineOutline ? PAGE_GRID_WITH_OUTLINE : SYMMETRIC_PAGE_GRID_STYLE;
+}
+
+/** 仅需左右对称留白的单列场景（卡片详情、视频笔记等） */
 export const PAGE_MARGIN_INLINE_STYLE: CSSProperties = {
   paddingInline: PAGE_MARGIN_CSS,
 };

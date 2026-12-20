@@ -38,8 +38,6 @@ import ContentCollaborationControl, {
   type ContentCollaborationControlHandle,
 } from "@/components/ContentCollaborationControl";
 import {
-  ContentOutline,
-  ContentOutlineRail,
   extractContentHeaders,
   resolveEditorHeaderAnchor,
   type OutlineHeader,
@@ -66,8 +64,8 @@ import { EditorWindowTitlebar } from "./EditorWindowTitlebar";
 import { EditorStatusBar } from "./EditorStatusBar";
 import { cardTitle } from "@/utils/card-title";
 import { exportContentAsWord, exportContentAsMarkdown } from "@/services/content-transfer";
-import { usePageMarginOutlineFits } from "@/hooks/usePageMargin";
-import { SYMMETRIC_PAGE_GRID_STYLE } from "@/utils/pageMargin";
+import { usePageOutline } from "@/components/ContentOutline/usePageOutline";
+import { PAGE_GRID_CLASS } from "@/utils/pageMargin";
 
 /** 建议右栏 300px：窗口不够宽时不占列，建议仍可在正文痕迹与主窗口对话里处理 */
 
@@ -112,7 +110,6 @@ export function EditorWindow({
   const [editorEl, setEditorEl] = useState<HTMLDivElement | null>(null);
   useEdgeFade(scrollEl);
 
-  const outlineFits = usePageMarginOutlineFits(scrollEl);
   const outlineOn = useEditorWindowPrefs(s => s.outline[driver.kind]);
   const toggleOutline = useEditorWindowPrefs(s => s.toggleOutline);
   const typewriter = useEditorWindowPrefs(s => s.typewriter);
@@ -153,8 +150,13 @@ export function EditorWindow({
       resolveEditorHeaderAnchor(editorRef.current?.getEditor(), index),
     []
   );
-  const outlineAsColumn = outlineOn && outlineFits && headers.length > 0;
-  const outlineAsRail = outlineOn && !outlineFits && headers.length > 0;
+  const { gridStyle, outline } = usePageOutline({
+    enabled: outlineOn && !focusMode,
+    headers,
+    scrollEl,
+    resolveAnchor,
+    top: 32,
+  });
 
   /* 选中字数 + 打字机滚动：都跟随编辑区内的 DOM 选区 */
   useEffect(() => {
@@ -206,15 +208,6 @@ export function EditorWindow({
     await platform.window.showAndFocus();
     requestOpenContentInMainWindow(driver.kind, doc.id);
   };
-
-  const outlineNode = (
-    <ContentOutline
-      headers={headers}
-      scrollEl={scrollEl}
-      resolveAnchor={resolveAnchor}
-      className="w-full"
-    />
-  );
 
   const outlineButton = (
     <IconButton
@@ -391,18 +384,9 @@ export function EditorWindow({
           </div>
         )}
         <div ref={setScrollEl} className={cn(FADE_SCROLL_CLASS, "@container min-h-0 flex-1")}>
-          {outlineAsRail && !focusMode && (
-            <ContentOutlineRail
-              headers={headers}
-              scrollEl={scrollEl}
-              resolveAnchor={resolveAnchor}
-              top={32}
-            />
-          )}
-          {/* 严格对称三列：左留白 | 居中正文 | 右留白；右留白足够宽时大纲落在第 3 列 */}
-          <div className="grid min-h-full" style={SYMMETRIC_PAGE_GRID_STYLE}>
+          <div className={cn(PAGE_GRID_CLASS, "min-h-full pt-8")} style={gridStyle}>
             {/* 纵向 flex：正文区撑满余高，标签行内容短时贴纸面底部、内容长时跟在正文末 */}
-            <div className="col-start-2 flex min-w-0 flex-col pt-8">
+            <div className="col-start-2 flex min-w-0 flex-col">
               {driver.hasTitle && (
                 <CollaborativeTitleField
                   binding={collab.binding}
@@ -471,11 +455,7 @@ export function EditorWindow({
               )}
               <EditorBottomSpace editorRef={editorRef} typewriter={typewriter} grow />
             </div>
-            {outlineAsColumn && !focusMode && (
-              <div className="col-start-3 min-w-0 pt-8 pr-4 pl-6">
-                <div className="sticky top-8 max-w-[240px]">{outlineNode}</div>
-              </div>
-            )}
+            {outline}
           </div>
         </div>
         {!focusMode && (
