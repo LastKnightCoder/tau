@@ -9,6 +9,10 @@ import {
   type PluginContext,
   type PluginPageProps,
   type PluginStorageDefinition,
+  type VideoDashTrack,
+  type VideoFormat,
+  type VideoInstance,
+  type VideoPlaybackOptions,
 } from "@tau/plugins";
 import type { SyncProvider, SyncWatchCallbacks, SyncChangeBatch } from "@tau/plugins/sync";
 import {
@@ -152,6 +156,39 @@ export function objectEventContract(context: import("@tau/plugins").PluginContex
   // @ts-expect-error 对象级通知不保留旧集合事件。
   const retired: import("@tau/plugins").PluginEventType = "todos.changed";
   return { handle, retired };
+}
+
+export function videoPlaybackContract(
+  video: VideoDashTrack,
+  audio: VideoDashTrack,
+  format: VideoFormat
+) {
+  const legacy: VideoInstance = {
+    cacheKey: ref => String(ref.id),
+    getPlayback: async () => ({ kind: "file", stream: video }),
+  };
+  const adaptive: VideoInstance = {
+    ...legacy,
+    async getQualities(ref, _signal, { dashCodecs }) {
+      const codec = format.stream?.videoCodec?.split(".")[0];
+      return codec && dashCodecs.includes(codec) ? [{ label: "HD", ref, current: true }] : [];
+    },
+    async getPlayback(_ref, _signal, options?: VideoPlaybackOptions) {
+      return {
+        kind: "dash",
+        duration: 60,
+        video,
+        audio,
+        candidate: options?.refresh,
+        canDownload: true,
+      };
+    },
+    async getDownload(_ref, _signal, options) {
+      if (options?.failed?.includes("primary")) return null;
+      return { kind: "split", video, audio };
+    },
+  };
+  return { legacy, adaptive };
 }
 
 interface AuthorAudioPlayback extends AudioPlayback {

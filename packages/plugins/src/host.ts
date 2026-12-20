@@ -158,6 +158,7 @@ import type { EmbeddingProviderDefinition } from "./embeddings";
 import type { VideoProviderDefinition } from "./video";
 import type { AudioProviderDefinition } from "./audio";
 import type { PublishProviderDefinition } from "./publish";
+export { readVideoQualities } from "./video-qualities";
 export { assertLocalId, copyJson } from "./values";
 import {
   unavailableAI,
