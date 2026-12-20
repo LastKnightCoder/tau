@@ -7,7 +7,9 @@ import { desktopMarkdownCodecs } from "../markdown-codecs";
 import { buildEbookCitationMarkdown } from "../ebookCitation";
 import remarkEbookCitation from "../remark-ebook-citation";
 
-const codec = desktopMarkdownCodecs.find(codec => codec.type === "ebook-ref")!;
+const codec = desktopMarkdownCodecs.find(codec => codec.type === "ebook-ref");
+if (!codec?.serializer?.toMarkdown) throw new Error("Ebook reference serializer missing");
+const writeEbook = codec.serializer.toMarkdown;
 const processor = createMarkdownProcessor({ codecs: [codec] });
 
 describe("电子书引用跨编辑器与对话的定位契约", () => {
@@ -17,16 +19,44 @@ describe("电子书引用跨编辑器与对话的定位契约", () => {
       bookId: 7,
       chapterIndex: 2,
       annotationId: 9,
+      librarySourceId: "replicated-source",
+      bookCreatedAt: 702,
+      bookHash: "0a".repeat(32),
+      annotationCreatedAt: 834,
       databaseName: "book shelf & 100%.db",
       label: "[第三章] *引用* `x` & '示例'",
       cfi: "epubcfi(/6/4!/4/2[id's%25]:0)",
       children: [{ type: "formatted", text: "" }],
     };
-    const markdown = codec.serializer!.toMarkdown!(node, "", {
+    const markdown = writeEbook(node, "", {
       elementToMarkdown: () => "",
       leafToMarkdown: () => "",
     } as never);
     const imported = processor.importFromMarkdown(markdown);
+    expect(imported[0]).toMatchObject({ children: [node] });
+  });
+
+  it("PDF 摘录经 Markdown 往返后仍能区分另一台设备的同号原书", () => {
+    const pdf = desktopMarkdownCodecs.find(codec => codec.type === "pdf-ref");
+    if (!pdf?.serializer?.toMarkdown) throw new Error("PDF reference serializer missing");
+    const node = {
+      type: "pdf-ref",
+      pdfId: 7,
+      pageNumber: 12,
+      annotationId: 9,
+      librarySourceId: "replicated-source",
+      bookCreatedAt: 13,
+      annotationCreatedAt: 16,
+      databaseName: "reading.db",
+      bookHash: "bd".repeat(32),
+      label: "Book",
+      children: [{ type: "formatted", text: "" }],
+    };
+    const text = pdf.serializer.toMarkdown(node, "", {
+      elementToMarkdown: () => "",
+      leafToMarkdown: () => "",
+    } as never);
+    const imported = createMarkdownProcessor({ codecs: [pdf] }).importFromMarkdown(text);
     expect(imported[0]).toMatchObject({ children: [node] });
   });
 

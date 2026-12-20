@@ -1,4 +1,4 @@
-import type { TxtParseOptions, TxtSplitResult } from "@tau/epub-engine/txt";
+import type { TxtParseOptions, TxtSplitResult } from "./txtCore";
 
 export async function splitTxtInWorker(
   text: string,

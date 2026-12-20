@@ -4,6 +4,7 @@
   "main": "src/index.ts",
   "types": "src/index.ts",
   "exports": {
+    "./pdf-selection": "./pdf-selection.ts",
     "./performance": "./src/utils/performance.ts",
     "./media-types": "./media-types.ts",
     "./resource-path": "./resource-path.ts",

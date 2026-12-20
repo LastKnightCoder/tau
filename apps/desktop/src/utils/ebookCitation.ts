@@ -1,4 +1,5 @@
-export interface EbookCitationTarget {
+import type { BookReferenceIdentity } from "@tau/epub-engine/reference";
+export interface EbookCitationTarget extends BookReferenceIdentity {
   /** 跨页 / 全局对话引用时携带来源电子书 ID；缺省时回落当前打开的电子书 */
   bookId?: number;
   chapterIndex?: number;
@@ -6,7 +7,6 @@ export interface EbookCitationTarget {
   cfi?: string;
   previewText?: string;
   label?: string;
-  databaseName?: string;
   annotationId?: number;
 }
 
@@ -42,6 +42,33 @@ export function decodeEbookReferenceAttribute(value: string): string {
   }
 }
 
+export function readBookIdentity(fields: {
+  librarySourceId?: unknown;
+  bookCreatedAt?: unknown;
+  bookHash?: unknown;
+  annotationCreatedAt?: unknown;
+}): BookReferenceIdentity {
+  const bookCreatedAt = Number(fields.bookCreatedAt);
+  const annotationCreatedAt = Number(fields.annotationCreatedAt);
+  return {
+    ...(typeof fields.librarySourceId === "string" && fields.librarySourceId
+      ? { librarySourceId: fields.librarySourceId }
+      : {}),
+    ...(Number.isSafeInteger(bookCreatedAt) && bookCreatedAt > 0 ? { bookCreatedAt } : {}),
+    ...(typeof fields.bookHash === "string" && fields.bookHash
+      ? { bookHash: fields.bookHash }
+      : {}),
+    ...(Number.isSafeInteger(annotationCreatedAt) && annotationCreatedAt > 0
+      ? { annotationCreatedAt }
+      : {}),
+  };
+}
+
+export function bookIdentityAttributes(source: Parameters<typeof readBookIdentity>[0]) {
+  const fields = readBookIdentity(source);
+  return Object.entries(fields).map(([name, value]) => name + "=" + encodeAttribute(String(value)));
+}
+
 export function formatEbookReferenceMarkdown(target: EbookCitationTarget): string {
   const visibleLabel = (target.label || target.chapterTitle || "电子书")
     .replace(/\s+/g, " ")
@@ -50,6 +77,7 @@ export function formatEbookReferenceMarkdown(target: EbookCitationTarget): strin
     .replace(/[\\`*_<>!&~]/g, "\\$&");
   const attrs = buildEbookCitationAttributeString(target);
   const extra = [
+    ...bookIdentityAttributes(target),
     ...(target.annotationId ? [`annotationId=${target.annotationId}`] : []),
     ...(target.databaseName ? [`databaseName=${encodeAttribute(target.databaseName)}`] : []),
     ...(target.label ? [`label=${encodeAttribute(target.label)}`] : []),

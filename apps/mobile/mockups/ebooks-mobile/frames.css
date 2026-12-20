@@ -1,0 +1,632 @@
+/* 设备框架、壳层导航（手机 Dock / 平板左导航条 AppRail）与浮层体系
+ * 断点对齐 apps/mobile/src/hooks/useWindowClass.ts：
+ *   compact (< 600px)   -> 375×812 手机帧
+ *   medium  (600–839px) -> 820×1180 iPad 竖屏帧
+ *   wide    (>= 840px)  -> 1180×820 iPad 横屏帧
+ */
+:root {
+  --scale-phone: 0.92;
+  --scale-medium: 0.66;
+  --scale-wide: 0.84;
+  --rail-w: 80px;
+  --nav-head-h: 54px;
+}
+
+@media (max-width: 1460px) {
+  :root {
+    --scale-phone: 0.84;
+    --scale-wide: 0.72;
+  }
+}
+
+@media (max-width: 1120px) {
+  :root {
+    --scale-wide: 0.64;
+  }
+}
+
+.frames-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 28px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+
+.device-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.device-cap {
+  font-size: 12.5px;
+  color: var(--tau-ink-2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.device-cap .tag-no {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+/* ── 设备外壳与缩放容器 ── */
+.dev-box {
+  position: relative;
+  flex: none;
+}
+
+.dev-box.phone {
+  width: calc(375px * var(--scale-phone));
+  height: calc(812px * var(--scale-phone));
+}
+
+.dev-box.tablet-port {
+  width: calc(820px * var(--scale-medium));
+  height: calc(1180px * var(--scale-medium));
+}
+
+.dev-box.tablet-land {
+  width: calc(1180px * var(--scale-wide));
+  height: calc(820px * var(--scale-wide));
+}
+
+.device {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transform-origin: top left;
+  background: var(--tau-bg-page);
+  color: var(--tau-ink-1);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow:
+    0 0 0 11px #2a2621,
+    0 0 0 12px #3c3630,
+    0 32px 68px -22px rgba(45, 34, 20, 0.42);
+}
+
+.device.phone {
+  width: 375px;
+  height: 812px;
+  border-radius: 44px;
+  transform: scale(var(--scale-phone));
+}
+
+.device.tablet-port {
+  width: 820px;
+  height: 1180px;
+  border-radius: 28px;
+  transform: scale(var(--scale-medium));
+}
+
+.device.tablet-land {
+  width: 1180px;
+  height: 820px;
+  border-radius: 28px;
+  transform: scale(var(--scale-wide));
+}
+
+/* 系统状态栏 */
+.sys-status {
+  height: 44px;
+  flex: none;
+  padding: 12px 26px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tau-ink-1);
+  position: relative;
+  z-index: 20;
+}
+
+.device.tablet-port .sys-status,
+.device.tablet-land .sys-status {
+  height: 30px;
+  padding: 4px 24px 0;
+  font-size: 12px;
+}
+
+.sys-status.reader-dark {
+  background: #1d1a16;
+  color: #ddd3c2;
+}
+
+.sys-status.reader-green {
+  background: #e9f2e6;
+  color: #243326;
+}
+
+.sys-status.reader-white {
+  background: #ffffff;
+  color: #242424;
+}
+
+.sys-notch {
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  width: 108px;
+  height: 26px;
+  border-radius: 16px;
+  background: #1b1815;
+}
+
+.sys-icons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.home-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 7px;
+  transform: translateX(-50%);
+  width: 134px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--tau-ink-1);
+  opacity: 0.68;
+  z-index: 50;
+  pointer-events: none;
+}
+
+.home-bar.light-bar {
+  background: #ece2d0;
+}
+
+.device.tablet-port .home-bar,
+.device.tablet-land .home-bar {
+  width: 240px;
+}
+
+/* ── 主工作区 ── */
+.app-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  position: relative;
+  overflow: hidden;
+}
+
+.device.tablet-port .app-body.with-rail,
+.device.tablet-land .app-body.with-rail {
+  padding: 6px 14px 18px 0;
+}
+
+.device.tablet-port .app-body.immersive-body,
+.device.tablet-land .app-body.immersive-body {
+  padding: 0;
+}
+
+/* ── 平板左导航条 AppRail（80px） ── */
+.app-rail {
+  width: var(--rail-w);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 2px 0 4px;
+  gap: 5px;
+  color: var(--tau-ink-3);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rail-new {
+  width: 48px;
+  height: 48px;
+  border-radius: 16px;
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  display: grid;
+  place-items: center;
+  box-shadow: var(--tau-shadow-lift);
+  margin-bottom: 6px;
+  transition: background 0.14s ease;
+}
+
+.rail-new:hover {
+  background: var(--tau-accent-hover);
+}
+
+.rail-item {
+  width: 64px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 0;
+  color: var(--tau-ink-2);
+  transition: color 0.14s ease;
+}
+
+.rail-item .rail-pill {
+  width: 52px;
+  height: 30px;
+  border-radius: 15px;
+  display: grid;
+  place-items: center;
+  transition: background 0.14s ease;
+}
+
+.rail-item:hover .rail-pill {
+  background: var(--tau-bg-hover);
+}
+
+.rail-item.on {
+  color: var(--tau-accent-text);
+}
+
+.rail-item.on .rail-pill {
+  background: var(--tau-accent-soft);
+}
+
+.rail-div {
+  width: 28px;
+  height: 1px;
+  background: var(--tau-line-1);
+  margin: 4px 0;
+}
+
+.rail-sp {
+  flex: 1;
+}
+
+/* ── 手机底部 Dock（仅在 Tab 根页「我的」呈现） ── */
+.app-dock {
+  flex: none;
+  background: var(--tau-bg-surface);
+  border-top: 1px solid var(--tau-line-2);
+  padding: 8px 12px 22px;
+  display: flex;
+  align-items: center;
+  justify-content: space-around;
+  position: relative;
+  z-index: 25;
+}
+
+.dock-tab {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--tau-ink-3);
+}
+
+.dock-tab.on {
+  color: var(--tau-accent-text);
+}
+
+.dock-mid {
+  width: 48px;
+  height: 44px;
+  border-radius: 15px;
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+  display: grid;
+  place-items: center;
+  box-shadow: var(--tau-shadow-lift);
+  margin: 0 4px;
+}
+
+/* ── 页面壳与纸平面 ── */
+.shell-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  position: relative;
+}
+
+.shell-main.col {
+  flex-direction: column;
+}
+
+.shell-main.split {
+  flex-direction: row;
+  gap: 12px;
+}
+
+.paper-plane {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--tau-bg-surface);
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+}
+
+.device.tablet-port .with-rail .paper-plane,
+.device.tablet-land .with-rail .paper-plane {
+  border-radius: var(--radius-card);
+  box-shadow: var(--tau-shadow-card);
+}
+
+.device.phone .paper-plane.rounded-top {
+  border-radius: 22px 22px 0 0;
+  box-shadow: var(--tau-shadow-card);
+}
+
+/* ── 顶栏（手机 / 平板统一 54px） ── */
+.page-nav {
+  height: var(--nav-head-h);
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+}
+
+.page-nav.in-paper {
+  padding: 0 14px;
+}
+
+.page-nav.in-paper.with-divider {
+  border-bottom: 1px solid var(--tau-line-2);
+}
+
+.page-nav-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.page-nav-title.sub {
+  font-size: 15.5px;
+  font-weight: 700;
+}
+
+.page-nav-count {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tau-ink-3);
+}
+
+.icon-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  color: var(--tau-ink-2);
+  flex: none;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.icon-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+.icon-btn:active {
+  background: var(--tau-bg-press);
+}
+
+.icon-btn.accent {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+}
+
+.icon-btn.accent:hover {
+  background: var(--tau-accent-hover);
+}
+
+.icon-btn.soft {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.text-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--tau-accent-text);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+.text-btn:hover {
+  background: var(--tau-accent-soft);
+}
+
+.text-btn.muted {
+  color: var(--tau-ink-2);
+}
+
+.text-btn.muted:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+/* ── 浮层系统（手机 BottomSheet / SnapSheet · iPad 居中卡片 500px/660px） ── */
+.overlay-root {
+  position: absolute;
+  inset: 0;
+  z-index: 42;
+  pointer-events: none;
+}
+
+.overlay-root.open {
+  pointer-events: auto;
+}
+
+.overlay-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--tau-overlay);
+}
+
+.sheet-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 86%;
+  background: var(--tau-bg-surface);
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  box-shadow: var(--tau-shadow-float);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 20px;
+}
+
+.sheet-panel.tall {
+  height: 84%;
+  max-height: 88%;
+}
+
+.sheet-handle {
+  width: 38px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--tau-line-1);
+  margin: 10px auto 4px;
+  flex: none;
+}
+
+/* iPad 居中卡片 */
+.device.tablet-port .sheet-panel.mode-center,
+.device.tablet-land .sheet-panel.mode-center {
+  left: 50%;
+  right: auto;
+  top: 50%;
+  bottom: auto;
+  width: 520px;
+  height: auto;
+  max-height: 82%;
+  transform: translate(-50%, -50%);
+  border-radius: 24px;
+  padding-bottom: 12px;
+}
+
+.device.tablet-port .sheet-panel.mode-wide,
+.device.tablet-land .sheet-panel.mode-wide {
+  left: 50%;
+  right: auto;
+  top: 50%;
+  bottom: auto;
+  width: 660px;
+  height: auto;
+  max-height: 84%;
+  transform: translate(-50%, -50%);
+  border-radius: 24px;
+  padding-bottom: 12px;
+}
+
+/* iPad 左侧/右侧浮出抽屉（竖屏无停靠位时用） */
+.device.tablet-port .sheet-panel.mode-right,
+.device.tablet-land .sheet-panel.mode-right {
+  left: auto;
+  top: 40px;
+  right: 16px;
+  bottom: 18px;
+  width: 380px;
+  height: auto;
+  max-height: none;
+  border-radius: 22px;
+  padding-bottom: 12px;
+}
+
+.device.tablet-port .sheet-panel .sheet-handle,
+.device.tablet-land .sheet-panel .sheet-handle {
+  display: none;
+}
+
+.sheet-head {
+  padding: 12px 18px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--tau-line-2);
+  flex: none;
+}
+
+.sheet-head h3 {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+}
+
+.sheet-body {
+  padding: 14px 18px 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ── Toast ── */
+.toast-slot {
+  position: absolute;
+  left: 16px;
+  right: 16px;
+  bottom: 24px;
+  z-index: 48;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.toast-bar {
+  pointer-events: auto;
+  max-width: 380px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--tau-ink-1);
+  color: var(--tau-ink-inverse);
+  font-size: 13px;
+  font-weight: 500;
+  box-shadow: var(--tau-shadow-float);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.toast-undo {
+  color: var(--tau-accent);
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.14);
+}

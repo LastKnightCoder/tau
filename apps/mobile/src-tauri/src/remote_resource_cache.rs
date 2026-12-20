@@ -353,10 +353,60 @@ fn write_downloaded_file(path: &Path, content: &[u8]) -> Result<(), AppError> {
     Ok(())
 }
 
+// 列表和详情只读一次本机回执索引，打开原件时再核对内容。
+pub(crate) fn available_books(app: &AppHandle) -> std::collections::HashSet<String> {
+    resolve_index_path(app)
+        .and_then(|p| load_index(&p))
+        .unwrap_or_default()
+        .entries
+        .into_iter()
+        .filter(|(key, item)| {
+            key.starts_with("ebook:")
+                && fs::metadata(&item.local_path)
+                    .is_ok_and(|m| m.is_file() && m.len() == item.size_bytes)
+        })
+        .map(|(key, _)| key)
+        .collect()
+}
+
+pub(crate) async fn remote_book(
+    app: &AppHandle,
+    url: &str,
+    key: &str,
+    expected: Option<&str>,
+) -> Result<PathBuf, String> {
+    type Locks = std::sync::Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>;
+    static BOOK_LOCKS: OnceLock<Locks> = OnceLock::new();
+    let lock = {
+        let mut locks = BOOK_LOCKS
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        locks.retain(|_, lock| lock.strong_count() != 0);
+        let slot = locks.entry(key.to_string()).or_default();
+        let lock = slot.upgrade().unwrap_or_default();
+        *slot = Arc::downgrade(&lock);
+        lock
+    };
+    let _guard = lock.lock().await;
+    resolve_remote_resource_to_local(app, url, None, key, expected)
+        .await
+        .map(PathBuf::from)
+        .map_err(format_error)
+}
+
+fn matches_digest(bytes: &[u8], expected: Option<&str>) -> bool {
+    expected.is_none_or(|hash| hash.eq_ignore_ascii_case(&format!("{:x}", Sha256::digest(bytes))))
+}
+
+static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 async fn resolve_remote_resource_to_local(
     app: &AppHandle,
     url: &str,
     file_name: Option<&str>,
+    key: &str,
+    expected: Option<&str>,
 ) -> Result<String, AppError> {
     if !is_http_url(url) {
         return Err(AppError::new(
@@ -373,25 +423,60 @@ async fn resolve_remote_resource_to_local(
         )
     })?;
     let index_path = resolve_index_path(app)?;
-    let mut index = load_index(&index_path)?;
+    cached_resource(
+        cache_dir,
+        index_path,
+        url,
+        file_name,
+        key,
+        expected,
+        download_remote_resource(url),
+    )
+    .await
+}
 
-    let mut hit_local_path: Option<String> = None;
-    if let Some(cached) = index.entries.get_mut(url) {
-        if file_exists(&cached.local_path) {
-            cached.last_accessed_at = now_millis();
-            hit_local_path = Some(cached.local_path.clone());
-        } else {
-            index.entries.remove(url);
+async fn cached_resource(
+    cache_dir: PathBuf,
+    index_path: PathBuf,
+    url: &str,
+    file_name: Option<&str>,
+    key: &str,
+    expected: Option<&str>,
+    download: impl std::future::Future<Output = Result<(Vec<u8>, Option<String>), AppError>>,
+) -> Result<String, AppError> {
+    let hit = {
+        let _guard = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        load_index(&index_path)?.entries.get(key).cloned()
+    };
+    if let Some(hit) = hit {
+        let valid = file_exists(&hit.local_path)
+            && (expected.is_none()
+                || fs::read(&hit.local_path).is_ok_and(|data| matches_digest(&data, expected)));
+        let _guard = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut index = load_index(&index_path)?;
+        if let Some(entry) = index.entries.get_mut(key) {
+            if valid && entry.created_at == hit.created_at {
+                entry.last_accessed_at = now_millis();
+                persist_index(&index_path, &index)?;
+                return Ok(hit.local_path);
+            }
+            if entry.created_at == hit.created_at {
+                index.entries.remove(key);
+                if Path::new(&hit.local_path).parent() == Some(cache_dir.as_path()) {
+                    let _ = fs::remove_file(&hit.local_path);
+                }
+                persist_index(&index_path, &index)?;
+            }
         }
     }
-    if let Some(local_path) = hit_local_path {
-        persist_index(&index_path, &index)?;
-        return Ok(local_path);
+    let (bytes, content_type) = download.await?;
+    if !matches_digest(&bytes, expected) {
+        return Err(AppError::new("EBOOK_ORIGINAL_CHANGED", "Original changed"));
     }
-
-    let (bytes, content_type) = download_remote_resource(url).await?;
+    let _guard = INDEX_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut index = load_index(&index_path)?;
     let extension = choose_extension(url, file_name, content_type.as_deref());
-    let cache_key = sha256_hex(url);
+    let cache_key = sha256_hex(key);
     let target_path = cache_dir.join(format!("{cache_key}.{extension}"));
     let tmp_path = cache_dir.join(format!("{cache_key}.tmp-{}", now_millis()));
 
@@ -416,7 +501,7 @@ async fn resolve_remote_resource_to_local(
     let now = now_millis();
     let local_path = target_path.to_string_lossy().to_string();
     index.entries.insert(
-        url.to_string(),
+        key.to_string(),
         RemoteResourceMeta {
             url: url.to_string(),
             local_path: local_path.clone(),
@@ -426,7 +511,7 @@ async fn resolve_remote_resource_to_local(
             content_type,
         },
     );
-    prune_cache(&mut index, Some(url));
+    prune_cache(&mut index, Some(key));
     persist_index(&index_path, &index)?;
 
     Ok(local_path)
@@ -459,17 +544,24 @@ pub async fn remote_resource_to_local(
 
     if !is_leader {
         loop {
+            let notified = entry.notify.notified();
             if let Some(result) = entry.result.lock().await.clone() {
                 return result;
             }
-            entry.notify.notified().await;
+            notified.await;
         }
     }
 
     let started_at = Instant::now();
-    let result = resolve_remote_resource_to_local(&app, &normalized_url, file_name.as_deref())
-        .await
-        .map_err(format_error);
+    let result = resolve_remote_resource_to_local(
+        &app,
+        &normalized_url,
+        file_name.as_deref(),
+        &normalized_url,
+        None,
+    )
+    .await
+    .map_err(format_error);
 
     match &result {
         Ok(local_path) => {
@@ -641,5 +733,41 @@ mod tests {
         assert!(Path::new(&third).exists());
 
         let _ = fs::remove_dir_all(temp_dir);
+    }
+
+    #[tokio::test]
+    async fn verified_book_is_reused_offline_and_bad_bytes_force_a_new_download() {
+        let dir = create_temp_dir("ebook-verified");
+        let path = dir.join("index.json");
+        let url = "https://example.org/a.epub";
+        let key = "ebook:version";
+        let hash = sha256_hex("good");
+        let load = |bytes: &'static [u8]| {
+            cached_resource(
+                dir.clone(),
+                path.clone(),
+                url,
+                None,
+                key,
+                Some(&hash),
+                async move {
+                    if bytes.is_empty() {
+                        return Err(AppError::new("OFFLINE", "offline"));
+                    }
+                    Ok((bytes.to_vec(), None))
+                },
+            )
+        };
+        let saved = load(b"good").await.unwrap();
+        assert_eq!(load(b"").await.unwrap(), saved);
+        fs::write(&saved, b"junk").unwrap();
+        assert_eq!(fs::read(load(b"good").await.unwrap()).unwrap(), b"good");
+        fs::write(&saved, b"junk").unwrap();
+        assert_eq!(
+            load(b"stale").await.unwrap_err().code,
+            "EBOOK_ORIGINAL_CHANGED"
+        );
+        assert!(!load_index(&path).unwrap().entries.contains_key(key));
+        fs::remove_dir_all(dir).unwrap();
     }
 }

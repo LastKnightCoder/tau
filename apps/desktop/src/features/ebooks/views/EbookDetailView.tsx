@@ -1,3 +1,4 @@
+import { serializeEbookParseOptions } from "@tau/epub-engine/txt";
 /**
  * 电子书阅读页：与 PdfDetailView 对称——顶栏面包屑（左面板开关 · 电子书 / 《书名》 · 状态胶囊）+ 阅读区，
  * AI 对话由壳层唯一 ChatDock 承载，通过 useActivePageChatContext 注入当前电子书上下文与章节/CFI 跳转回调。
@@ -275,8 +276,10 @@ function EbookReaderPage({
     tags: book.tags ?? [],
   }));
 
-  const bookVersionRef = useRef(book.updateTime);
-  bookVersionRef.current = book.updateTime;
+  const sourceParseOptions = serializeEbookParseOptions(book.parseOptions ?? null);
+  const version = JSON.stringify([book.id, book.updateTime, sourceParseOptions]);
+  const bookVersionRef = useRef(version);
+  bookVersionRef.current = version;
   const pendingLoc = useRef<EbookLocationSnapshot | null>(null);
   const saveTimer = useRef<number | null>(null);
 
@@ -285,13 +288,14 @@ function EbookReaderPage({
     saveTimer.current = null;
     const loc = pendingLoc.current;
     pendingLoc.current = null;
-    if (!loc || !isCurrentConnection() || bookVersionRef.current !== book.updateTime) return;
+    if (!loc || !isCurrentConnection() || bookVersionRef.current !== version) return;
     const before = statusRef.current;
     const request = ++statusRequest.current;
     void commands
       .recordEbookProgress({
         id: book.id,
         sourceUpdateTime: book.updateTime,
+        sourceParseOptions,
         cfi: loc.cfi || null,
         chapterTitle: loc.chapterTitle || null,
         progress: loc.progress,
@@ -303,7 +307,7 @@ function EbookReaderPage({
         if (
           request !== statusRequest.current ||
           !isCurrentConnection() ||
-          bookVersionRef.current !== book.updateTime
+          bookVersionRef.current !== version
         )
           return;
         client.setQueryData<Ebook | null>(ebookDetailKey(database, book.id, connectionId), prev =>
@@ -333,6 +337,8 @@ function EbookReaderPage({
   }, [
     book.id,
     book.updateTime,
+    version,
+    sourceParseOptions,
     connectionId,
     client,
     commands,
@@ -347,12 +353,13 @@ function EbookReaderPage({
 
   const onProgressChange = useCallback(
     (loc: EbookLocationSnapshot) => {
+      if (bookVersionRef.current !== version) return;
       setCurrentLoc(loc);
       pendingLoc.current = loc;
       if (saveTimer.current !== null) window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(flushProgress, PROGRESS_SAVE_DELAY);
     },
-    [flushProgress]
+    [flushProgress, version]
   );
 
   const chatOpen = useShellStore(s => s.assistView === "chat");

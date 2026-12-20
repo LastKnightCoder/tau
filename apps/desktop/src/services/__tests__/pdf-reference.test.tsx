@@ -1,3 +1,10 @@
+import { rememberDatabaseConnection } from "../command-context";
+vi.mock("@/commands/pdf", () => ({
+  getPdfLibrary: async () => [
+    { id: 7, createTime: 42, contentHash: "book", fileName: "paper.pdf" },
+  ],
+  getPdfAnnotations: async () => [{ id: 9, createTime: 43, annotation: { pageIndex: 2 } }],
+}));
 import { Activity, act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
@@ -11,6 +18,7 @@ import useSettingStore from "@/stores/useSettingStore";
 it("同一来源可反复定位，PDF 经 Activity 隐藏后必须导航回页面", async () => {
   const databaseName = "pdf-navigation";
   setChatDatabase(databaseName);
+  rememberDatabaseConnection({ databaseName, connectionId: "pdf-navigation" });
   useSettingStore.setState(state => ({
     setting: { ...state.setting, database: { ...state.setting.database, active: databaseName } },
   }));
@@ -36,7 +44,15 @@ it("同一来源可反复定位，PDF 经 Activity 隐藏后必须导航回页�
   }
   const host = document.createElement("div"),
     root = createRoot(host);
-  const target = { databaseName, pdfId: 7, pageNumber: 3, annotationId: 9 };
+  const target = {
+    databaseName: "renamed",
+    bookCreatedAt: 42,
+    bookHash: "book",
+    annotationCreatedAt: 43,
+    pdfId: 77,
+    pageNumber: 3,
+    annotationId: 99,
+  };
   try {
     await act(async () =>
       root.render(
@@ -59,11 +75,28 @@ it("同一来源可反复定位，PDF 经 Activity 隐藏后必须导航回页�
     await navigatePdfReference(target);
     expect(openPage).toHaveBeenCalledWith("pdf-detail", { pdfId: 7, page: 3, annotation: 9 });
     expect(received).toEqual([9, 9]);
-    await expect(navigatePdfReference({ ...target, databaseName: "other" })).rejects.toThrow();
+    await expect(navigatePdfReference({ ...target, bookHash: "other" })).rejects.toThrow();
     expect(openPage).toHaveBeenCalledTimes(1);
   } finally {
     await act(async () => root.unmount());
     host.remove();
     setChatDatabase("");
+  }
+});
+
+it("旧引用取消选择时不会打开当前库同号书", async () => {
+  const spy = vi.fn();
+  const previous = HTMLDialogElement.prototype.showModal;
+  HTMLDialogElement.prototype.showModal = function () {
+    spy();
+    this.dispatchEvent(new Event("close"));
+  };
+  try {
+    vi.mocked(openPage).mockClear();
+    await navigatePdfReference({ pdfId: 7, pageNumber: 3 });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(openPage).not.toHaveBeenCalled();
+  } finally {
+    HTMLDialogElement.prototype.showModal = previous;
   }
 });

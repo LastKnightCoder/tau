@@ -1,4 +1,4 @@
-import { splitTxtText, type TxtParseOptions } from "@tau/epub-engine/txt";
+import { splitTxtText, type TxtParseOptions } from "./txtCore";
 
 self.onmessage = (
   event: MessageEvent<{ text: string; options: TxtParseOptions; encoding: string }>

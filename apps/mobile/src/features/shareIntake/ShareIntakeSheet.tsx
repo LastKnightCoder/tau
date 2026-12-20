@@ -45,6 +45,9 @@ import {
 } from "../../services/content-write-context";
 import * as tauri from "../../services/tauri";
 import type { IncomingShareAttachment, IncomingShareBatch } from "../../types";
+import { readSharedBook } from "../../services/ebooks";
+import { useEbooksI18n } from "../ebooks/i18n";
+import { refreshBookQueries, ebooksQueryKeys } from "../ebooks/queries";
 import { useArticleTagsQuery } from "../articles/queries";
 import { pickPresetColor } from "../diary/DiaryTagSheets";
 import { useDiaryStore } from "../diary/store/useDiaryStore";
@@ -430,6 +433,53 @@ export function ShareIntakeSheet({
     } catch (error) {
       app.presentError(error, t("error.save"));
     } finally {
+      endOperation();
+    }
+  });
+
+  const { t: bookText } = useEbooksI18n();
+  const bookAttachments = attachments.filter(
+    item => !item.oversized && /\.(?:epub|pdf|mobi|azw3|txt)$/i.test(item.fileName)
+  );
+  const handleImportAsEbook = useSingleFlight(async () => {
+    if (!bookAttachments.length || !beginOperation()) return;
+    const completed = new Set<string>();
+    try {
+      const context = await captureContentWriteContext(database);
+      const { importBookFromBytes } = await import("../ebooks/importBookFile");
+      let last;
+      for (const item of bookAttachments) {
+        const bytes = await readSharedBook(batch.batchId, item.id, context);
+        last = await importBookFromBytes({
+          fileName: item.fileName,
+          bytes,
+          tags: selectedTags,
+          context,
+        });
+        completed.add(item.id);
+      }
+      assertContentWriteContext(context);
+      if (!last) return;
+      toast.success(bookText("import.success", { title: last.book.title }));
+      if (
+        completed.size === attachments.length &&
+        !batch.url &&
+        !batch.text?.trim() &&
+        !note.trim()
+      ) {
+        onComplete();
+        navigator.push("ebookDetail", { kind: last.book.kind, id: last.book.id });
+      }
+    } catch (error) {
+      app.presentError(
+        error,
+        bookText("import.failed", { count: completed.size, error: String(error) })
+      );
+    } finally {
+      if (completed.size) {
+        setAttachments(prev => prev.filter(item => !completed.has(item.id)));
+        void refreshBookQueries(queryClient, { queryKey: ebooksQueryKeys.all() });
+      }
       endOperation();
     }
   });
@@ -930,8 +980,19 @@ export function ShareIntakeSheet({
           </div>
         )}
 
-        {/* 底部操作区：满血版可选 AI 转交 + 取消/唯一主按钮 */}
+        {/* 底部操作区：可选收入电子书库 / AI 转交 + 取消/唯一主按钮 */}
         <div className="space-y-2 pt-1">
+          {bookAttachments.length > 0 && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleImportAsEbook()}
+              className="bg-accent-soft text-accent-text border-accent/25 flex w-full items-center justify-center gap-1.5 rounded-full border py-2.5 text-[13.5px] font-semibold transition-opacity active:opacity-80 disabled:opacity-50"
+            >
+              <BookOpen size={15} aria-hidden="true" />
+              <span>{bookText("import.share", { count: bookAttachments.length })}</span>
+            </button>
+          )}
           {MOBILE_AI_ENABLED && canHandoffAi && (
             <button
               type="button"

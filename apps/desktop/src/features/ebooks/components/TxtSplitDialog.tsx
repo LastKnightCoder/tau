@@ -20,7 +20,7 @@ import {
 import { useDatabaseConnectionId } from "@/hooks/useDatabaseCommands";
 import { getDatabaseConnection } from "@/services/command-context";
 import useSettingStore from "@/stores/useSettingStore";
-import { splitTxtInWorker } from "../txtSplitPreview";
+import { splitTxtInWorker } from "@tau/epub-engine/txt-worker";
 import { generateTxtSplitRuleWithAi } from "../txtSplitAi";
 import { useTxtSplitPrefs } from "../txtSplitPrefs";
 

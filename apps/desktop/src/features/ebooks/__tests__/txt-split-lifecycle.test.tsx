@@ -7,7 +7,7 @@ vi.mock("@/stores/useSettingStore", () => ({
   default: (select: (state: { setting: { database: { active: string } } }) => unknown) =>
     select({ setting: { database: { active: boundary.active } } }),
 }));
-vi.mock("../txtSplitPreview", async () => {
+vi.mock("@tau/epub-engine/txt-worker", async () => {
   const { splitTxtText } = await import("@tau/epub-engine/txt");
   return {
     splitTxtInWorker: async (

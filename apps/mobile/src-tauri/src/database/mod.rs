@@ -75,6 +75,7 @@ pub use content_state::{
 mod contract_storage;
 mod diary;
 mod document_task_header;
+mod ebooks;
 mod entity_context;
 mod entity_refs_index;
 mod flashcard;
@@ -144,6 +145,7 @@ pub use calendar::*;
 pub use calendar_holidays::*;
 pub use collaboration::*;
 pub use diary::*;
+pub use ebooks::*;
 pub use entity_context::*;
 pub use entity_refs_index::*;
 pub use flashcard::*;
