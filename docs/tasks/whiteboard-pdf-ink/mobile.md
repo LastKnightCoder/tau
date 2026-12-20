@@ -4,7 +4,7 @@
 
 ## 本轮交接
 
-**授权和目标**　从 `codex/whiteboard-pdf-ink@ee87bf7c1` 继续。用户已取消原有时间限制。按[任务入口的完成条件](README.md#当前交接)持续迭代，独立处理能复现的问题。已在用户指定的有线 iPad 和无线 Android 手机上运行独立验证包，iPhone 仅做识别。两台真机都已交还。接下来只用专用模拟器和已获授权的合成证据，不自动操作真机、正式产品、私人资料库、协作房间或发布流程。
+**授权和目标**　从 `codex/whiteboard-pdf-ink@a481d19f8` 继续。用户已取消原有时间限制。按[任务入口的完成条件](README.md#当前交接)持续迭代，独立处理能复现的问题。已在用户指定的有线 iPad 和无线 Android 手机上运行独立验证包，iPhone 仅做识别。两台真机都已交还。接下来只用专用模拟器和已获授权的合成证据，不自动操作真机、正式产品、私人资料库、协作房间或发布流程。
 
 **当前工作**　[本次复审](verification.md#证据表)保留实笔丢笔、橡皮不删除和白点的真人复验缺口。[质量对照](quality.md)查到短笔失真、荧光交接异常，替代方案仅在受控实验中验证。三份早期手写稿均按私人资料保全，实验只写独立测试文件。接手先读此页、`git status --short --branch` 和最近四个提交。主工作树有独立开发活动，只在 `~/.codex/worktrees/whiteboard-pdf-ink/editor` 工作。
 
@@ -24,10 +24,38 @@
 | 已交还的 Android 手机 | `9dcef7ffb`。这次无线试验较早，未安装后续重载修正和算法候选。独立 ADB 服务已退出，未改原配对和默认服务                                                                                                                  |
 | iPhone                | 真机仅做识别。移动小屏运行证据来自 SE 三代模拟器                                                                                                                                                                        |
 | 上轮模拟器基线        | `0c24d7c65`。`trial.py --candidate`、`handoff.py --patch`、`relay.py --study` 留作复跑                                                                                                                                  |
-| 最新模拟器验证代码    | `d07c0b333`。`trial.py --case legibility --steady`、`handoff.py --tiles --diagonal`、`relay.py --steady` 分别验证小字、长斜笔和三端互改。普通手写仍为基线                                                               |
+| 上轮慢写对照          | `d07c0b333`。`trial.py --case legibility --steady`、`handoff.py --tiles --diagonal`、`relay.py --steady` 分别验证小字、长斜笔和三端互改。普通手写仍为基线                                                               |
+| 最新模拟器验证代码    | `325a7a80e`。长测及上轮分组分别记录，`--fine` 只用于小字和互改对照。                                                                                                                                                    |
 | 本地交接              | `output/ink-mobile/Tau-Ink-Evidence.html` 按设备和场景查看局部画面及长测，`output/ink-exploration/Tau-Ink-Lab.html` 可离线试写。`output/ink-validation/` 中的归档按[Windows 接手手册](windows.md)核对共同基线与完整提交 |
 
 ### 本轮复核
+
+当前仅使用专用模拟器与桌面。基础计时对照、两次半小时运行的不同版本、压测异常、分块和冷启动见[长帧与笔形复核](latency.md)。真机仍在用户手中，普通试写未切换默认参数。
+
+- `148b8785d` 的 `sim/legibility-708c26cc`、`android/legibility-5af00b95`，最终构建 `325a7a80e` 的 `a0c74fb7`、`aaf90807`。运行 `python3 trial.py sim android --case legibility --fine`，三行依次为原轨迹、模式 5、模式 6。每台 75 笔、1,905 点，七处有墨，右侧蓝色菱形的首尾距离为 0、2.334、1.674。iPad 和 Android 平板模拟器上视觉检查小字、上标、根号、叠色与圈形。最终 `sim/resume-cd6fd81e`、`android/resume-1bf6d5e2` 各自重开 72,839 字节，逐字节一致。
+- `ink-mixed-31776400` 从新构建的离线实验页导入并重新导出上述小字稿和 807 笔密集稿，内容未变。`python3 relay.py sim --fine` 另用模式 0 下划线与模式 6 公式混排。Chrome 局部擦除后撤销、重做，Android 圈移九笔，圈外小点不动，来源端重开。两份模拟 PDF 的练习页还核对了书、页号、相邻页和白板文件。独立样本没有进入正式同步。
+
+| 场景         | iPad 模拟器起笔 | 桌面目录                    | Android 改写 / 重开 | iPad 模拟器导入 / 重开 | 移动后字节 |
+| ------------ | --------------- | --------------------------- | ------------------- | ---------------------- | ---------- |
+| 白板等宽     | f0d9116f        | ink-mono-board-c2b73f59     | e2199730 / 4d66a0ce | 8ec00c1d / ca37ab14    | 9,218      |
+| PDF 等宽     | ba88ace6        | ink-mono-pdf-510ee6c4       | 65ae4c7c / 3e5740ec | f5dabfdd / 618d39ce    | 9,218      |
+| 白板合成压力 | 5b1b9df1        | ink-pressure-board-bbd6b434 | cef2f9c1 / 52f2ca85 | 705ce429 / 386ed7a2    | 10,837     |
+| PDF 合成压力 | 11f64071        | ink-pressure-pdf-c5a483ec   | e536476b / 2e336b01 | 25afd4d1 / 2fa4a69b    | 10,837     |
+
+**当前回归。** 在同一构建用 `trial.py` 逐项运行。下表编号对应 `output/ink-mobile/runs/设备/场景-编号/report.json`。坏采样故意失败一次、替换前中断故意失败一次。两端各 11 场全部完成，没有未确认、重复或几何差异。系统触摸、手掌竞争和原生笔感另列，不能用合成试验替代。
+
+| 场景                         | iPad 模拟器                  | Android 平板模拟器           |
+| ---------------------------- | ---------------------------- | ---------------------------- |
+| input、edge、burst           | bfe1b30a、6e4448c1、25ca7505 | 13c1342e、6204afa7、8d282869 |
+| arbitration、fault、recovery | b9ba2ed9、528f758d、92444790 | be2c3870、76d75988、0576448a |
+| erase、brushes、pdf          | 15ecf429、75f56d02、9ecab9e3 | 37605ad4、c38a1317、098d43e4 |
+| reconnect、viewport          | 4a53274b、0d4dba9e           | 363f0a63、a47630ae           |
+
+**交接检查。** `ink-report-ffc1189` 使用 Chrome 核对 1,350、390、320 像素窗口、深浅主题、放大和 5 组设备的 55 幅受控画面。证据页的六轮长测是早期 73 点样本，新的四轮密集页结果看[长帧和内存数据](latency.md#长测观察对测量本身的影响)及交接包 `evidence` 下的 `timeline.json`。专用模拟器已经退出。旧视频及本轮复测原片已清理，保留逐帧数据和受控画面。已清除可再生成的目标目录、临时构建缓存、重复站点与缩略图，重新构建可能需要更多时间。
+
+用户在另一工作树执行 Android 构建期间，本轮复验沿用此前装入的独立包。增量调试 APK 中存在本机开发路径，本次只交付本地源码、离线页面和合成样本。前一轮独立 APK 不含本轮代码。没有更改真实设备、用户手稿、正式应用、共享 Gradle 缓存或默认 ADB 服务。
+
+### 上轮降噪与局部合成复核
 
 本轮只运行了专用模拟器和桌面 Chrome。构建、录屏和不录屏计时分开判读。慢写、短笔、异常末点、抗锯齿、合成、内存及长帧反例的条件和回执见[质量与性能复验](quality.md#底层质量与性能复验)。
 
