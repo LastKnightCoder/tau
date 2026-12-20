@@ -1,6 +1,7 @@
 import { outline, strokeBounds, view } from "../../../../../packages/ink/validation/paper.mjs";
 
 const tileSize = 128;
+const maxPathPoints = 192;
 
 // 每个分块的左半保存落笔前画面，右半是不透明的本笔蒙版。每次只合成一次透明度。
 export class MarkerTiles {
@@ -11,6 +12,8 @@ export class MarkerTiles {
     this.tiles = new Map();
     this.pixels = 0;
     this.outlinePoints = 0;
+    this.flattened = 0;
+    this.fillPoints = 0;
     this.offset = 0;
     this.tail = null;
     const { x, y, ratio, scale } = view(canvas);
@@ -37,10 +40,34 @@ export class MarkerTiles {
     ctx.clip();
     ctx.setTransform(this.k, 0, 0, this.k, this.x - x + w, this.y - y);
     ctx.fillStyle = this.color;
-    entry = { ctx, x, y, w, h };
+    entry = { ctx, x, y, w, h, shape: new Path2D(), points: 0 };
     this.tiles.set(key, entry);
     this.pixels += w * h;
     return entry;
+  }
+
+  fill(tile, shape, count) {
+    const { ctx, w, h } = tile;
+    // 同一轮廓一次填色，避免分批在抗锯齿边缘重复着色。密集绕圈时保留像素，释放矢量前缀。
+    if (tile.shape && tile.points + count > maxPathPoints) {
+      tile.shape = null;
+      this.flattened++;
+    }
+    if (!tile.shape) {
+      this.fillPoints += count;
+      ctx.fill(shape);
+      return;
+    }
+    if (tile.points) {
+      ctx.save();
+      ctx.resetTransform();
+      ctx.clearRect(w, 0, w, h);
+      ctx.restore();
+    }
+    tile.shape.addPath(shape);
+    tile.points += count;
+    this.fillPoints += tile.points;
+    ctx.fill(tile.shape);
   }
 
   append(offset, batch) {
@@ -67,8 +94,9 @@ export class MarkerTiles {
     try {
       for (let y = top - (top % tileSize); y < bottom; y += tileSize) {
         for (let x = left - (left % tileSize); x < right; x += tileSize) {
-          const { ctx, w, h } = this.tile(x, y);
-          ctx.fill(shape);
+          const tile = this.tile(x, y);
+          this.fill(tile, shape, rows.length / 4);
+          const { ctx, w, h } = tile;
           const l = Math.max(left, x),
             t = Math.max(top, y);
           const width = Math.min(right, x + w) - l,

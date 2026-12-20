@@ -78,7 +78,27 @@ function slantedLine(y, retrace) {
   );
 }
 
-export async function handoff({ editor, native, request, refresh, flush, record }) {
+export async function handoff(context) {
+  const { request, native, editor } = context;
+  if (!request.repeat) return round(context);
+  if (!request.measureOnly || !request.diagonal || !request.dense || request.repeat !== 4)
+    throw Error("连续回放只用于密集长笔计时");
+  const memory = [];
+  let result;
+  for (let i = 0; i < request.repeat; i++) {
+    if (i) {
+      editor.reset(null);
+      editor.replace([]);
+    }
+    result = await round(context);
+    if (result.platform.interruptions || native.errors.length || editor.tiles)
+      throw Error("密集长笔回放中断");
+    memory.push([result.start.memoryKiB, result.platform.memoryKiB]);
+  }
+  return { ...result, memory };
+}
+
+async function round({ editor, native, request, refresh, flush, record }) {
   const frames = request.ackFrames ?? 2;
   if (frames === 1) native.beforeAck = nextFrame;
   else if (frames === 0) native.beforeAck = () => Promise.resolve();
@@ -88,7 +108,16 @@ export async function handoff({ editor, native, request, refresh, flush, record 
   native.tiledPreview = request.tiled === true;
   native.previewTimes = [];
   const diagonal = request.diagonal === true;
-  native.work = { points: 0, processed: 0, joins: 0, verified: 0, pixels: 0, peakPixels: 0 };
+  native.work = {
+    points: 0,
+    processed: 0,
+    joins: 0,
+    verified: 0,
+    fillPoints: 0,
+    flattened: 0,
+    pixels: 0,
+    peakPixels: 0,
+  };
   const size = request.dense ? 800 : 0;
   if (size) {
     editor.config.width = 4;
@@ -184,7 +213,7 @@ export async function handoff({ editor, native, request, refresh, flush, record 
         ? +Math.min(...native.previewTimes.filter(v => v > 0)).toFixed(3)
         : null,
       visible,
-      ackMs: distribution(native.trace.map(v => v.ackMs)),
+      ackMs: distribution(native.trace.slice(-7).map(v => v.ackMs)),
     };
   } finally {
     stop();

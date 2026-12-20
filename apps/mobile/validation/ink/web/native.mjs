@@ -134,11 +134,16 @@ export class NativeInk {
     else if (layout.tiledPreview && !offset) throw Error("重复的荧光起点");
     if (layout.tiledPreview) {
       const color = editor.colors[this.layouts.get(layout.epoch).color];
-      const prior = offset ? editor.tiles?.outlinePoints : 0;
+      const prior = offset ? editor.tiles : null;
+      const processed = prior?.outlinePoints ?? 0;
+      const filled = prior?.fillPoints ?? 0;
+      const flattened = prior?.flattened ?? 0;
       const area = editor.extendMarker(offset, cooked, color, layout.alpha);
       if (work) {
         work.points += cooked.length / 4;
-        work.processed += editor.tiles.outlinePoints - prior;
+        work.processed += editor.tiles.outlinePoints - processed;
+        work.fillPoints += editor.tiles.fillPoints - filled;
+        work.flattened += editor.tiles.flattened - flattened;
         this.preview.rows.push(cooked);
         work.joins += Number(offset > 0);
         work.pixels += area;
@@ -154,6 +159,7 @@ export class NativeInk {
       const area = editor.markerArea;
       work.points += raw.length / 4;
       work.processed += rows.length / 4;
+      work.fillPoints += rows.length / 4;
       if (area) work.pixels += area[2] * area[3];
       const base = editor.markerBase;
       if (base) work.peakPixels = Math.max(work.peakPixels, base.width * base.height);

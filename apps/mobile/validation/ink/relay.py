@@ -35,25 +35,7 @@ def serve(folder):
             thread.join()
 
 
-def desktop(sample, directory, study):
-    directory.mkdir(parents=True, exist_ok=False)
-    site = directory / "site"
-    site.mkdir()
-    shutil.copy2(ROOT / "output/ink-exploration/Tau-Ink-Lab.html", site / "index.html")
-    (directory / "original.json").write_text(sample)
-    driver = sp.check_output(
-        [
-            "node",
-            "--input-type=module",
-            "-e",
-            'import cut from "./desktop-cut.mjs"; console.log(cut.toString())',
-        ],
-        cwd=HERE,
-    )
-    flag = "true" if study else "false"
-    (directory / "cut.js").write_text(
-        f"async page=>({driver.decode().strip()})(page,{flag})"
-    )
+def run_chrome(directory, script):
     cli = os.environ.get("PWCLI") or shutil.which("playwright-cli")
     if not cli:
         cli = Path.home() / ".codex/skills/playwright/scripts/playwright_cli.sh"
@@ -74,13 +56,40 @@ def desktop(sample, directory, study):
         if proc.returncode or "### Error" in proc.stdout:
             raise RuntimeError("桌面实验失败，查看 " + str(directory / "actions.log"))
 
-    with serve(site) as url:
+        return proc.stdout
+
+    with serve(directory / "site") as url:
         try:
             execute("open", url, "--browser", "chrome")
             execute("snapshot")
-            execute("run-code", "--filename=cut.js")
+            return execute("run-code", "--filename=" + script)
         finally:
             execute("close")
+
+
+def desktop_driver(name):
+    return sp.check_output(
+        [
+            "node",
+            "--input-type=module",
+            "-e",
+            f'import driver from "./desktop-{name}.mjs"; console.log(driver.toString())',
+        ],
+        cwd=HERE,
+        text=True,
+    ).strip()
+
+
+def desktop(sample, directory, study):
+    directory.mkdir(parents=True, exist_ok=False)
+    site = directory / "site"
+    site.mkdir()
+    shutil.copy2(ROOT / "output/ink-exploration/Tau-Ink-Lab.html", site / "index.html")
+    (directory / "original.json").write_text(sample)
+    driver = desktop_driver("cut")
+    flag = "true" if study else "false"
+    (directory / "cut.js").write_text(f"async page=>({driver})(page,{flag})")
+    run_chrome(directory, "cut.js")
     data = (directory / "cut.json").read_text()
     original = json.loads(sample)
     revised = json.loads(data)

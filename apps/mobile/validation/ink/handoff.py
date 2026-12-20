@@ -36,6 +36,7 @@ def capture(
     measure=False,
     diagonal=False,
     tiled=False,
+    repeat=False,
 ):
     if target not in ("sim", "android"):
         raise ValueError("只在专用模拟器录制")
@@ -84,7 +85,8 @@ def capture(
                 "handoff",
                 on_launch=None if measure else start,
                 theme="light",
-                timeout=50,
+                timeout=120 if repeat else 50,
+                repeat=4 if repeat else None,
                 patchPreview=patch,
                 diagonal=diagonal,
                 tiled=tiled,
@@ -113,8 +115,9 @@ def capture(
             or report["result"].get("pagePreview", False) != page
             or report["result"].get("ackFrames", 2) != frames
             or report["metrics"]["pending"]
-            or report["saved"] != 7
-            or report["metrics"]["counters"]["ack"] != 7
+            or (repeat and len(report["result"].get("memory", [])) != 4)
+            or report["saved"] != (28 if repeat else 7)
+            or report["metrics"]["counters"]["ack"] != (28 if repeat else 7)
         ):
             raise RuntimeError("笔迹没有全部确认，不能判断最终影像")
         if measure:
@@ -284,7 +287,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--tiles", action="store_true", help="使用原生增量几何和分块底图"
     )
+    parser.add_argument(
+        "--repeat",
+        action="store_true",
+        help="同一进程连续回放四轮密集长斜笔并保留内存读数",
+    )
     args = parser.parse_args()
+    if args.repeat:
+        args.dense = args.measure = args.diagonal = True
     if args.tiles and args.patch:
         parser.error("分块与整笔矩形是不同对照组")
     clip, report = capture(
@@ -297,6 +307,9 @@ if __name__ == "__main__":
         args.measure,
         args.diagonal,
         args.tiles,
+        args.repeat,
     )
+    if args.repeat:
+        print("每轮前后 KiB", report["result"]["memory"])
     if clip:
         sample(clip, report)
