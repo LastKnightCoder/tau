@@ -4794,8 +4794,11 @@ export class ReplicaStore {
       (this.#backgroundVerification
         ? await this.verifyBackgroundImage("read")
         : this.verifiedImage("read"))
-    )
-      return this.verifyAdmissionReads();
+    ) {
+      await this.verifyAdmissionReads();
+      if (this.#reconciledStamp !== this.#verifiedFactsStamp) this.#onReconcileNeeded?.();
+      return;
+    }
     if (this.#backgroundPlan) {
       await this.installBackgroundPlan(yieldToHost, progress, verifiedOpening);
       return this.verifyAdmissionReads();
@@ -6540,8 +6543,17 @@ export class ReplicaStore {
       if (this.#publicationReplayRequired) return this.skipImage(operation, "publication-replay");
       if (this.#projections.pending)
         return this.skipImage(operation, "receipt-projections-pending");
-      if (stamp !== this.#reconciledStamp) return this.skipImage(operation, "receipt-unreconciled");
     }
+    // 收件已落库但未安装时，独立的作用域只证明本机事实，旧宿主也不能把它当作合并完成的回执。
+    const pendingInbox =
+      !!this.#backgroundVerification &&
+      !!db
+        .prepare(
+          "SELECT 1 FROM main.replica_inbox WHERE status='received' AND event_id IS NOT NULL LIMIT 1"
+        )
+        .get();
+    if (operation === "save" && stamp !== this.#reconciledStamp && !pendingInbox)
+      return this.skipImage(operation, "receipt-unreconciled");
     const scope = canonicalJson([
       this.configuration.source,
       this.configuration.epoch,
@@ -6549,15 +6561,16 @@ export class ReplicaStore {
       this.profile.hash,
       this.protocolEpoch,
       ...this.replayReceiptVersion(),
+      ...(pendingInbox ? ["pending-inbox"] : []),
     ]);
     const evidence: ReplicaImageEvidence =
       operation === "save"
         ? {
-            tail: this.#eventWindow?.tail.receipt(),
+            tail: pendingInbox ? undefined : this.#eventWindow?.tail.receipt(),
             admissionReads: this.#admissions.coverage(this.#admissions.snapshot()),
           }
         : {};
-    return { db, stamp, scope, context, currentScope, zone, evidence, operation };
+    return { db, stamp, scope, context, currentScope, zone, evidence, operation, pendingInbox };
   }
   private verifiedImage(operation: "read" | "save") {
     if (this.#backgroundVerification) return;
@@ -6673,7 +6686,7 @@ export class ReplicaStore {
     if (operation === "read") {
       if (this.#backgroundVerification) {
         this.#verifiedGeneration = {};
-        this.acceptVerifiedFacts(verified);
+        this.acceptVerifiedFacts(verified, !request.pendingInbox);
       } else this.restoreVerifiedMirror(verified);
       if (evidence.admissionReads) this.#admissions.restoreVerifiedImage(evidence.admissionReads);
       if (evidence.tail && this.#lateEventPolicy)
@@ -6686,8 +6699,9 @@ export class ReplicaStore {
     this.diagnostics.emit("plan", "summary", {
       step: operation === "save" ? "receipt-save" : "receipt-read",
       role: this.#diagnosticRole,
-      reason:
-        operation === "save"
+      reason: request.pendingInbox
+        ? "receipt-facts"
+        : operation === "save"
           ? "receipt-saved"
           : evidence.resumedCommits
             ? "receipt-resumed"
@@ -6748,11 +6762,11 @@ export class ReplicaStore {
     this.#factMirror = mirror;
     this.acceptVerifiedFacts(stamp);
   }
-  private acceptVerifiedFacts(stamp: string) {
+  private acceptVerifiedFacts(stamp: string, settled = true) {
     this.#privateCandidates = undefined;
     this.#admissions.restoreVerifiedImage();
     this.#verifiedFactsStamp = stamp;
-    this.#reconciledStamp = stamp;
+    this.#reconciledStamp = settled ? stamp : undefined;
     this.#projections.complete();
     this.#publicationReplayRequired = false;
   }

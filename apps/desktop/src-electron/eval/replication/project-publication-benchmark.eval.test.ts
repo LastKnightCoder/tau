@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { threadId } from "node:worker_threads";
 import { platform, arch, cpus } from "node:os";
@@ -580,12 +580,127 @@ it("首次基线交付后可在原连接继续捕获并由独立读线程接续"
   }
 }, 30000);
 
+function receiptConnection(
+  file: string,
+  workers: Awaited<ReturnType<typeof upgradeWorkers>>,
+  options: (db: Database.Database) => ReplicaStoreOptions
+) {
+  const { directory, desktopBackgroundPlan, desktopBackgroundVerification } = workers;
+  return async (path = file) => {
+    const db = new Database(path);
+    db.pragma("journal_mode=WAL");
+    const { policies } = auditMainReplicationCatalog(readReplicationCatalog(db));
+    const activation = new AbortController();
+    const { signal } = activation;
+    const planner = desktopIncrementalPlanner(
+      policies,
+      signal,
+      join(directory, "replica-incremental-worker.js")
+    );
+    const store = await open(db, {
+      initialization: "resume",
+      ...options(db),
+      incrementalPlanner: planner,
+      backgroundPlan: desktopBackgroundPlan(policies, () => undefined, signal),
+      backgroundVerification: desktopBackgroundVerification(
+        { getPath: () => directory },
+        policies,
+        signal
+      ),
+    });
+    return {
+      activation,
+      store,
+      async close(save = true) {
+        await planner.drain();
+        if (save) await store.saveVerifiedImage();
+        store.close();
+      },
+    };
+  };
+}
+
+// 关库前的同步推送已入收件箱，后台合并被退出取消，曾导致下次开库阻塞在整库核验和回放。
+it("收件后退出可先打开并编辑本机数据，未合并的收件由后台继续安装", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "pending.db");
+  writeFileSync(file, await projectImage(4));
+  const events: ReplicaDiagnosticEvent[] = [];
+  const scheduled: ((store: ReplicaStore) => Promise<void>)[] = [];
+  const connect = receiptConnection(file, workers, () => ({
+    verificationScope: () => "2026-12-20",
+    diagnostics: new ReplicaDiagnostics(configuration, event => events.push(event)),
+    onReconcileNeeded: () => {
+      scheduled.push(store => store.reconcileRemote());
+    },
+  }));
+  const first = await connect();
+  try {
+    await first.store.prepareOpening(yieldTask);
+    await first.store.saveVerifiedImage();
+    const other = new Database(":memory:");
+    initializeReplicaMainSchema(other, "bench");
+    const sender = await open(other, {}, first.store.checkpoint());
+    try {
+      sender.write(db => db.exec("INSERT INTO home_panel_layout VALUES('remote',1,0,1)"));
+      for (const frame of sender.frames()) expect(await first.store.receive(frame)).toBe("known");
+    } finally {
+      sender.close();
+    }
+    expect(first.store.backlog().waiting).toBe(true);
+  } finally {
+    first.activation.abort();
+    await first.close();
+  }
+  // 收件状态相同，但另一个连接改过本机业务行，不能凭待合并回执放行。
+  const modified = join(workers.directory, "modified.db");
+  copyFileSync(file, modified);
+  const other = new Database(modified);
+  try {
+    other.exec("UPDATE project SET title='outside' WHERE id=1");
+  } finally {
+    other.close();
+  }
+  const changed = await connect(modified);
+  try {
+    await expect(changed.store.prepareOpening(yieldTask)).rejects.toThrow(
+      /REPLICA_UNTRACKED_WRITE/
+    );
+  } finally {
+    await changed.close(false);
+  }
+  events.length = 0;
+  scheduled.length = 0;
+  const reopened = await connect();
+  try {
+    const { store } = reopened;
+    const panels = () =>
+      store.driver.db
+        .prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id")
+        .pluck()
+        .all();
+    await store.prepareOpening(yieldTask);
+    const resume = scheduled.shift();
+    await store.prepareWrite();
+    store.write(db => db.exec("INSERT INTO home_panel_layout VALUES('local',2,0,1)"));
+    expect(panels()).toEqual(["local"]);
+    expect(store.backlog().waiting).toBe(true);
+    expect(events.some(event => event.step === "fact-audit" || event.step === "replay")).toBe(
+      false
+    );
+    await resume?.(store);
+    expect(panels()).toEqual(["local", "remote"]);
+    expect(store.backlog().waiting).toBe(false);
+  } finally {
+    await reopened.close();
+  }
+}, 30000);
+
 it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧回执，救援写入仍保留事件", async ({
   onTestFinished,
 }) => {
-  const { directory, desktopBackgroundPlan, desktopBackgroundVerification } =
-    await upgradeWorkers(onTestFinished);
-  const file = join(directory, "receipt.db");
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "receipt.db");
   writeFileSync(file, await projectImage(4));
   const reader = new Database(file, { readonly: true }).defaultSafeIntegers(true);
   try {
@@ -649,46 +764,17 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
   const events: ReplicaDiagnosticEvent[] = [];
   let race = false;
   let day = "2026-12-16";
-  const connect = async () => {
-    const db = new Database(file);
-    db.pragma("journal_mode=WAL");
-    const { policies } = auditMainReplicationCatalog(readReplicationCatalog(db));
-    const activation = new AbortController();
-    const { signal } = activation;
-    const planner = desktopIncrementalPlanner(
-      policies,
-      signal,
-      join(directory, "replica-incremental-worker.js")
-    );
-    const store = await open(db, {
-      initialization: "resume",
-      verificationScope: () => day,
-      onReconcileNeeded: () => undefined,
-      incrementalPlanner: planner,
-      diagnostics: new ReplicaDiagnostics(configuration, event => {
-        events.push({ threadId, ...event });
-        if (race && event.step === "fact-receipt") {
-          race = false;
-          db.exec("INSERT INTO schema_meta VALUES('interleaved','1',0)");
-        }
-      }),
-      backgroundPlan: desktopBackgroundPlan(policies, () => undefined, signal),
-      backgroundVerification: desktopBackgroundVerification(
-        { getPath: () => directory },
-        policies,
-        signal
-      ),
-    });
-    return {
-      activation,
-      store,
-      async close(save = true) {
-        await planner.drain();
-        if (save) await store.saveVerifiedImage();
-        store.close();
-      },
-    };
-  };
+  const connect = receiptConnection(file, workers, db => ({
+    verificationScope: () => day,
+    onReconcileNeeded: () => undefined,
+    diagnostics: new ReplicaDiagnostics(configuration, event => {
+      events.push({ threadId, ...event });
+      if (race && event.step === "fact-receipt") {
+        race = false;
+        db.exec("INSERT INTO schema_meta VALUES('interleaved','1',0)");
+      }
+    }),
+  }));
   const cold = await connect();
   try {
     await cold.store.prepareOpening(yieldTask);
@@ -718,7 +804,7 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
   expect(audits().length).toBeGreaterThan(0);
   expect(images().some(event => (event.count ?? 0) > 0)).toBe(true);
   // 异常退出时主回执可能截断。实际映像未变才能从已保存的证明恢复，后面的并发写入仍须拒绝。
-  const receipts = join(directory, "replica-verification");
+  const receipts = join(workers.directory, "replica-verification");
   const primary = readdirSync(receipts).find(name => /^[a-f0-9]{64}$/.test(name));
   if (!primary) throw new Error("首次核验没有产生回执");
   writeFileSync(join(receipts, primary), "{");
@@ -736,7 +822,7 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
     await warm.store.warmIncrementalPlanner();
     warm.store.write(db => ProjectTable.recordOpen(db, 1, 2));
     // 模拟证明落盘失败。重开必须仍能由上一笔已提交的证明恢复，不能留下这笔业务写入。
-    const offline = join(directory, "offline");
+    const offline = join(workers.directory, "offline");
     renameSync(receipts, offline);
     try {
       expect(() => warm.store.write(db => ProjectTable.recordOpen(db, 1, 3))).toThrow(/ENOENT/);
