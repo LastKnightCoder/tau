@@ -3,9 +3,19 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PomodoroCommandContext {
+    pub check: Option<TimerCheck>,
+    pub plugin_id: Option<String>,
     pub database: String,
     pub generation: String,
     pub session_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimerCheck {
+    pub run: i64,
+    pub phase_id: i64,
+    pub updated: i64,
 }
 
 // ── 数据类型（serde camelCase，与前端 types.ts / 桌面端 pomodoro.ts 一致） ──
@@ -174,6 +184,8 @@ pub struct ReorderPomodoroPresetsPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StartPomodoroSessionPayload {
+    pub expected_preset_revision: Option<String>,
+    pub target_created_at: Option<i64>,
     pub expected_generation: String,
     pub expected_database_name: String,
     pub preset_id: i64,
@@ -185,6 +197,8 @@ pub struct StartPomodoroSessionPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdatePomodoroBindingPayload {
+    pub check: Option<TimerCheck>,
+    pub target_created_at: Option<i64>,
     pub expected_generation: String,
     pub expected_database_name: String,
     #[serde(default)]
@@ -201,6 +215,9 @@ pub struct PomodoroSummaryByTargetPayload {
 #[serde(rename_all = "camelCase")]
 pub struct StopPomodoroSessionPayload {
     pub as_complete: bool,
+    #[serde(default)]
+    pub discard: bool,
+    pub check: Option<TimerCheck>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

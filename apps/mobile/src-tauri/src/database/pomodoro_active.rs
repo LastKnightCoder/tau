@@ -29,13 +29,22 @@ fn log_session(event: &str, session: &PomodoroSession) {
     ));
 }
 
-/// 把活动循环里已经到点的阶段结算到现在：到点的专注在同一事务里落库，成功后才推进槽位；
+/// 倒计时到点后在同一事务里落库，成功后才推进槽位。
 /// 落库失败时槽位不变，下次调用重试，不会重复记。
 pub(crate) fn settle_active(
     app: &AppHandle,
     slot: &mut Option<ActivePomodoro>,
     time_zone: CalendarTimeZone,
-) -> Result<(), String> {
+) -> Result<Option<PomodoroSession>, String> {
+    settle_active_at(app, slot, time_zone, now_millis())
+}
+
+pub(super) fn settle_active_at(
+    app: &AppHandle,
+    slot: &mut Option<ActivePomodoro>,
+    time_zone: CalendarTimeZone,
+    now: i64,
+) -> Result<Option<PomodoroSession>, String> {
     if let Some(active) = slot.as_mut() {
         let conn = schema::open_active_database(app)?;
         if conn.database_name() != active.db_name
@@ -46,12 +55,8 @@ pub(crate) fn settle_active(
         refresh_binding(&conn, &mut active.session);
     }
     let Some(active) = slot.as_ref() else {
-        return Ok(());
+        return Ok(None);
     };
-    if active.session.cycle.is_none() {
-        return Ok(());
-    }
-    let now = now_millis();
     let (next, mut records) = settle(&active.session, now);
     let changed = next.as_ref() != Some(&active.session);
     if changed {
@@ -72,6 +77,7 @@ pub(crate) fn settle_active(
             time_zone,
             &active.db_name,
             &active.generation,
+            None,
         ) {
             crate::logger::warn(format!("[pomodoro] settle-failed: {error}"));
             return Err(error);
@@ -87,7 +93,7 @@ pub(crate) fn settle_active(
         Some(session) => slot.as_mut().unwrap().session = session,
         None => *slot = None,
     }
-    Ok(())
+    Ok(records.pop())
 }
 
 // ── 会话命令 ──
@@ -101,6 +107,10 @@ pub fn pomodoro_get_active_session(
     with_active(&app, |slot, _| {
         validate_active_context(&app, slot, context.as_ref())?;
         settle_active(&app, slot, time_zone)?;
+        super::pomodoro_plugin::check_timer(
+            slot,
+            context.as_ref().and_then(|ctx| ctx.check.as_ref()),
+        )?;
         Ok(slot.as_ref().map(|a| a.session.clone()))
     })
 }
@@ -108,6 +118,7 @@ pub fn pomodoro_get_active_session(
 #[tauri::command]
 pub fn pomodoro_start_session(
     app: AppHandle,
+    time_zone: CalendarTimeZone,
     payload: StartPomodoroSessionPayload,
 ) -> Result<PomodoroSession, String> {
     let conn = schema::open_active_database(&app)?;
@@ -169,7 +180,21 @@ pub fn pomodoro_start_session(
         {
             return Err("DATABASE_REPLACED: 资料库已切换".into());
         }
+        if let Some(expected) = &payload.expected_preset_revision {
+            let actual = query_preset_by_id(&conn, preset.id)?.ok_or("POMODORO_CONFLICT")?;
+            if actual != preset
+                || *expected != format!("{}:{}", actual.create_time, actual.update_time)
+            {
+                return Err("POMODORO_CONFLICT".into());
+            }
+            super::pomodoro_plugin::check_target(
+                &conn,
+                payload.target.as_ref(),
+                payload.target_created_at,
+            )?;
+        }
         drop(conn);
+        settle_active(&app, slot, time_zone)?;
         if slot.is_some() {
             return Err("POMODORO_ACTIVE_EXISTS: 已有进行中的专注".to_string());
         }
@@ -206,8 +231,14 @@ pub fn pomodoro_update_binding(
         {
             return Err("DATABASE_REPLACED: 专注目标所属资料库已变化".into());
         }
+        super::pomodoro_plugin::check_target(
+            &conn,
+            payload.target.as_ref(),
+            payload.target_created_at,
+        )?;
         drop(conn);
         settle_active(&app, slot, time_zone)?;
+        super::pomodoro_plugin::check_timer(slot, payload.check.as_ref())?;
         let Some(active) = slot.as_mut() else {
             return Err("POMODORO_NO_ACTIVE: 没有进行中的专注".to_string());
         };
@@ -219,7 +250,7 @@ pub fn pomodoro_update_binding(
         active.session.bound_event_id = binding.bound_event_id;
         active.session.bound_todo_id = binding.bound_todo_id;
         active.session.bound_title = binding.bound_title;
-        active.session.update_time = now_millis();
+        active.session.update_time = now_millis().max(active.session.update_time + 1);
         log_session("binding-updated", &active.session);
         Ok(Some(active.session.clone()))
     })
@@ -234,6 +265,10 @@ pub fn pomodoro_pause_session(
     with_active(&app, |slot, _| {
         validate_active_context(&app, slot, context.as_ref())?;
         settle_active(&app, slot, time_zone)?;
+        super::pomodoro_plugin::check_timer(
+            slot,
+            context.as_ref().and_then(|ctx| ctx.check.as_ref()),
+        )?;
         let Some(active) = slot.as_mut() else {
             return Err("POMODORO_NO_ACTIVE: 没有进行中的专注".to_string());
         };
@@ -252,7 +287,7 @@ pub fn pomodoro_pause_session(
         });
         active.session.pause_count += 1;
         active.session.status = "paused".to_string();
-        active.session.update_time = now;
+        active.session.update_time = now.max(active.session.update_time + 1);
         log_session("session-paused", &active.session);
         Ok(Some(active.session.clone()))
     })
@@ -261,10 +296,16 @@ pub fn pomodoro_pause_session(
 #[tauri::command]
 pub fn pomodoro_resume_session(
     app: AppHandle,
+    time_zone: CalendarTimeZone,
     context: Option<PomodoroCommandContext>,
 ) -> Result<Option<PomodoroSession>, String> {
     with_active(&app, |slot, _| {
         validate_active_context(&app, slot, context.as_ref())?;
+        settle_active(&app, slot, time_zone)?;
+        super::pomodoro_plugin::check_timer(
+            slot,
+            context.as_ref().and_then(|ctx| ctx.check.as_ref()),
+        )?;
         let Some(active) = slot.as_mut() else {
             return Err("POMODORO_NO_ACTIVE: 没有进行中的专注".to_string());
         };
@@ -285,7 +326,7 @@ pub fn pomodoro_resume_session(
             .sum::<i64>()
             .max(0);
         active.session.status = "running".to_string();
-        active.session.update_time = now;
+        active.session.update_time = now.max(active.session.update_time + 1);
         log_session("session-resumed", &active.session);
         Ok(Some(active.session.clone()))
     })
@@ -298,33 +339,65 @@ pub fn pomodoro_stop_session(
     time_zone: CalendarTimeZone,
     context: Option<PomodoroCommandContext>,
 ) -> Result<Option<PomodoroSession>, String> {
-    // 锁内结算并取出会话，锁外落库；落库失败且槽位未被新会话占用时放回，避免误丢
-    let taken = with_active(&app, |slot, _| {
+    with_active(&app, |slot, _| {
         validate_active_context(&app, slot, context.as_ref())?;
+        super::pomodoro_plugin::check_timer(slot, payload.check.as_ref())?;
+        let single = slot
+            .as_ref()
+            .is_some_and(|active| active.session.cycle.is_none());
         let had_session = slot.is_some();
-        settle_active(&app, slot, time_zone)?;
-        Ok((had_session, slot.take()))
-    })?;
-    let (database_name, generation, preset_name, mut session) = match taken {
-        (_, Some(active)) => (
-            active.db_name,
-            active.generation,
-            active.preset_name,
-            active.session,
-        ),
-        // 结算时整组刚好走完：记录已落库，没有可结束的了
-        (true, None) => return Ok(None),
-        (false, None) => return Err("POMODORO_NO_ACTIVE: 没有进行中的专注".to_string()),
-    };
+        let completed = settle_active(&app, slot, time_zone)?;
+        let plugin_check = context.as_ref().and_then(|ctx| ctx.check.as_ref());
+        super::pomodoro_plugin::check_timer(slot, plugin_check)?;
+        if had_session && slot.is_none() {
+            return Ok(if single { completed } else { None });
+        }
+        super::pomodoro_plugin::check_timer(slot, payload.check.as_ref())?;
+        let plugin = context.as_ref().and_then(|c| c.plugin_id.as_deref());
+        finish_active(
+            slot,
+            &payload,
+            plugin_check.is_some(),
+            now_millis(),
+            |active, row| {
+                insert_finished_sessions(
+                    &app,
+                    std::slice::from_mut(row),
+                    time_zone,
+                    &active.db_name,
+                    &active.generation,
+                    plugin,
+                )
+            },
+        )
+    })
+}
+
+// 原始暂停区间和修订留在槽位中，写入失败时可以用同一快照重试。
+fn finish_active(
+    slot: &mut Option<ActivePomodoro>,
+    payload: &StopPomodoroSessionPayload,
+    plugin_command: bool,
+    now: i64,
+    save: impl FnOnce(&ActivePomodoro, &mut PomodoroSession) -> Result<(), String>,
+) -> Result<Option<PomodoroSession>, String> {
+    let active = slot
+        .as_ref()
+        .ok_or("POMODORO_NO_ACTIVE: 没有进行中的专注")?;
+    let mut session = active.session.clone();
     log_session("session-stop-request", &session);
+    if payload.discard {
+        *slot = None;
+        return Ok(None);
+    }
     // 休息中或停住等确认时结束只收组，没有要记的专注
     if let Some(cycle) = &session.cycle {
         if cycle.phase != PomodoroPhase::Focus || cycle.waiting.is_some() {
             crate::logger::info("[pomodoro] session-stopped saved=false reason=rest-or-waiting");
+            *slot = None;
             return Ok(None);
         }
     }
-    let now = now_millis();
     if session.status == "paused" {
         if let Some(last) = session.pauses.last_mut() {
             if last.end.is_none() {
@@ -352,12 +425,13 @@ pub fn pomodoro_stop_session(
             "[pomodoro] session-stopped session_id={} saved=false reason=too-short focus_ms={focus_ms}",
             session.id,
         ));
+        *slot = None;
         return Ok(None);
     }
     session.end_time = Some(end_time);
     session.focus_ms = focus_ms;
     session.pause_total_ms = pause_total_ms;
-    session.status = if payload.as_complete {
+    session.status = if payload.as_complete || (plugin_command && session.expected_ms.is_none()) {
         "completed"
     } else {
         "stopped"
@@ -370,38 +444,12 @@ pub fn pomodoro_stop_session(
         now - end_time,
         payload.as_complete,
     ));
-    let live = session.clone();
-    session.cycle_id = live.cycle.as_ref().map(|c| c.cycle_id);
-    session.cycle_round = live.cycle.as_ref().map(|c| c.round);
+    session.cycle_id = session.cycle.as_ref().map(|c| c.cycle_id);
+    session.cycle_round = session.cycle.as_ref().map(|c| c.round);
     session.cycle = None;
-
-    let mut records = vec![session];
-    if let Err(error) =
-        insert_finished_sessions(&app, &mut records, time_zone, &database_name, &generation)
-    {
-        crate::logger::warn(format!("[pomodoro] session-save-failed: {error}"));
-        let _ = with_active(&app, |slot, db_name| {
-            let conn = schema::open_active_database(&app)?;
-            if slot.is_none()
-                && db_name == database_name
-                && schema::database_generation(&conn)? == generation
-            {
-                *slot = Some(ActivePomodoro {
-                    db_name: db_name.to_string(),
-                    generation: generation.clone(),
-                    preset_name: preset_name.clone(),
-                    session: live,
-                });
-            }
-            Ok(())
-        });
-        return Err(error);
-    }
-    crate::logger::info(format!(
-        "[pomodoro] session-stopped saved=true record_id={:?}",
-        records.last().map(|session| session.id),
-    ));
-    Ok(records.pop())
+    save(active, &mut session)?;
+    *slot = None;
+    Ok(Some(session))
 }
 
 /// 跳过休息：普通休息进下一轮专注，长休息直接收组
@@ -414,6 +462,10 @@ pub fn pomodoro_skip_break(
     with_active(&app, |slot, _| {
         validate_active_context(&app, slot, context.as_ref())?;
         settle_active(&app, slot, time_zone)?;
+        super::pomodoro_plugin::check_timer(
+            slot,
+            context.as_ref().and_then(|ctx| ctx.check.as_ref()),
+        )?;
         let Some(active) = slot.as_mut() else {
             return Err("POMODORO_NO_ACTIVE: 没有进行中的专注".to_string());
         };
@@ -447,6 +499,10 @@ pub fn pomodoro_advance_phase(
     with_active(&app, |slot, _| {
         validate_active_context(&app, slot, context.as_ref())?;
         settle_active(&app, slot, time_zone)?;
+        super::pomodoro_plugin::check_timer(
+            slot,
+            context.as_ref().and_then(|ctx| ctx.check.as_ref()),
+        )?;
         let Some(active) = slot.as_mut() else {
             return Err("POMODORO_NO_ACTIVE: 没有进行中的专注".to_string());
         };
@@ -475,20 +531,26 @@ fn insert_finished_sessions(
     time_zone: CalendarTimeZone,
     database_name: &str,
     generation: &str,
+    plugin: Option<&str>,
 ) -> Result<(), String> {
     let mut conn = schema::open_active_database(app)?;
     if conn.database_name() != database_name || schema::database_generation(&conn)? != generation {
         return Err("DATABASE_REPLACED: 专注所属资料库已变化".into());
     }
-    let tx = conn
-        .transaction()
-        .map_err(|e| format_db_error("POMODORO_STOP_FAILED", "begin transaction", e))?;
-    for session in sessions.iter_mut() {
-        insert_finished_session(&tx, session, time_zone)?;
+    let mut commit = |db: &mut rusqlite::Connection| {
+        let tx = crate::database::capture::transaction(&db)
+            .map_err(|e| format_db_error("POMODORO_STOP_FAILED", "begin transaction", e))?;
+        for session in sessions.iter_mut() {
+            insert_finished_session(&tx, session, time_zone)?;
+        }
+        tx.commit()
+            .map_err(|e| format_db_error("POMODORO_STOP_FAILED", "commit session", e))?;
+        Ok(())
+    };
+    match plugin {
+        Some(id) => crate::database::plugin_events::with_plugin(&mut conn, id, commit),
+        None => commit(&mut conn),
     }
-    tx.commit()
-        .map_err(|e| format_db_error("POMODORO_STOP_FAILED", "commit session", e))?;
-    Ok(())
 }
 
 fn insert_finished_session(
@@ -553,6 +615,55 @@ mod tests {
     use super::super::pomodoro_types::PomodoroBindTarget;
     use super::*;
     use rusqlite::Connection;
+
+    #[test]
+    fn 停止写入失败保留暂停快照并允许原版本重试() {
+        let session: PomodoroSession = serde_json::from_value(serde_json::json!({
+            "id":1,"presetId":1,"startTime":0,"focusMs":0,"pauseTotalMs":0,
+            "pauseCount":1,"pauses":[{"start":310000}],"status":"paused",
+            "createTime":1,"updateTime":310000
+        }))
+        .unwrap();
+        let mut slot = Some(ActivePomodoro {
+            db_name: "test".into(),
+            generation: "a".into(),
+            preset_name: "work".into(),
+            session: session.clone(),
+        });
+        let payload = StopPomodoroSessionPayload {
+            as_complete: false,
+            discard: false,
+            check: None,
+        };
+        let result = finish_active(&mut slot, &payload, true, 320000, |_, _| {
+            Err("rollback".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(slot.as_ref().unwrap().session, session);
+        let saved = finish_active(&mut slot, &payload, true, 340000, |_, _| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!((saved.focus_ms, saved.pause_total_ms), (310000, 30000));
+        assert!(slot.is_none());
+        slot = Some(ActivePomodoro {
+            db_name: "test".into(),
+            generation: "a".into(),
+            preset_name: "work".into(),
+            session,
+        });
+        let discard = StopPomodoroSessionPayload {
+            discard: true,
+            ..payload
+        };
+        assert!(
+            finish_active(&mut slot, &discard, true, 350000, |_, _| panic!(
+                "确认放弃后不应落库"
+            ))
+            .unwrap()
+            .is_none()
+        );
+        assert!(slot.is_none());
+    }
 
     fn test_db() -> Connection {
         let conn = Connection::open_in_memory().unwrap();

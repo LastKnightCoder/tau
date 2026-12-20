@@ -29,6 +29,9 @@ import PomodoroSessionTable from "./tables/pomodoro-session";
 import PomodoroPresetTable from "./tables/pomodoro-preset";
 import databaseModule from "./database";
 import { basename } from "node:path";
+import type { PluginPomodoroRequest } from "@/types/pomodoro";
+import { writeAsPlugin } from "./domain-event-origin";
+import { checkPomodoroTarget, pluginPomodoroData } from "./tables/plugin-pomodoro";
 import { broadcastScheduleChange } from "./schedule-changes";
 
 const CYCLE_NOTIFICATION_ID = "pomodoro-cycle";
@@ -44,8 +47,10 @@ export type BackgroundSoundType =
   | "bonfire"
   | "rain";
 
+type TimerTransport = Pick<BackendWebSocketServer, "addMessageHandler" | "sendNotification">;
+
 class PomodoroModule {
-  private backendServer: BackendWebSocketServer | null = null;
+  private backendServer: TimerTransport | null = null;
   private selectedPreset: PomodoroPreset | null = null;
   private activeSession: PomodoroSession | null = null;
   private tickTimer: NodeJS.Timer | null = null;
@@ -56,7 +61,7 @@ class PomodoroModule {
   private cyclePreset: PomodoroPreset | null = null;
   private cueSeq = 0;
 
-  async init(backendServer: BackendWebSocketServer) {
+  async init(backendServer: TimerTransport) {
     this.backendServer = backendServer;
 
     databaseModule.onDatabaseChange(dbName => {
@@ -113,236 +118,24 @@ class PomodoroModule {
       }
     );
 
-    this.backendServer.addMessageHandler(
-      "pomodoro:start-session",
-      async (message: RpcRequestMessage) => {
-        const { id, params, method } = message;
-
-        try {
-          if (this.activeSession) {
-            throw new Error("Session already started");
-          }
-
-          const payload = params as unknown as {
-            presetId: number;
-            expectedMs?: number;
-            target?: PomodoroBindTarget | null;
-          };
-          const db = this.getDatabase();
-          if (!db) throw new Error("Database not connected");
-          const preset = PomodoroPresetTable.getById(db, payload.presetId);
-          if (!preset) throw new Error(`Preset ${payload.presetId} not found`);
-          // 跨域入口只传预设：倒计时时长按预设补算
-          const expectedMs =
-            payload.expectedMs ??
-            (preset.mode === "countdown" ? preset.durationMin * 60_000 : undefined);
-          const binding = PomodoroSessionTable.resolveBinding(db, payload.target);
-
-          const now = Date.now();
-          const cycled = preset.mode === "countdown" && preset.rounds > 1 && !!expectedMs;
-          this.cyclePreset = cycled ? preset : null;
-          dismissNotification(CYCLE_NOTIFICATION_ID);
-          this.activeSession = {
-            id: now,
-            presetId: payload.presetId,
-            startTime: now,
-            endTime: undefined,
-            expectedMs,
-            focusMs: 0,
-            pauseTotalMs: 0,
-            pauseCount: 0,
-            pauses: [],
-            status: "running",
-            createTime: now,
-            updateTime: now,
-            ...binding,
-            ...(cycled
-              ? {
-                  cycle: { cycleId: now, rounds: preset.rounds, round: 1, phase: "focus" as const },
-                }
-              : {}),
-          };
-
-          this.autoStopTriggered = false;
-          this.notifyActiveSessionChanged();
-
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: this.activeSession,
-            error: null,
-          };
-        } catch (error) {
-          console.error("Failed to start session", error);
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: null,
-            error: {
-              code: 1,
-              message:
-                (error instanceof Error ? error.message : String(error)) ||
-                "Failed to start session",
-            },
-          };
-        }
-      }
+    this.backendServer.addMessageHandler("pomodoro:start-session", message =>
+      this.respond(message, () =>
+        this.start(message.params as unknown as Parameters<PomodoroModule["start"]>[0])
+      )
     );
 
-    this.backendServer.addMessageHandler(
-      "pomodoro:pause-session",
-      async (message: RpcRequestMessage) => {
-        const { id, method } = message;
-
-        console.log("pomodoro:pause-session", this.activeSession);
-
-        try {
-          if (!this.activeSession) {
-            throw new Error("No active session");
-          }
-
-          if (this.activeSession.status !== "running" || this.activeSession.cycle?.waiting) {
-            throw new Error("Session is not running");
-          }
-
-          const now = Date.now();
-          this.activeSession.pauses.push({ start: now });
-          this.activeSession.pauseCount++;
-          this.activeSession.status = "paused";
-          this.activeSession.updateTime = now;
-
-          this.notifyActiveSessionChanged();
-
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: this.activeSession,
-            error: null,
-          };
-        } catch (error) {
-          // 走 WebSocket 的请求不经过 IPC 入口，失败只回给界面
-          console.error(`[pomodoro] ${method} 处理失败`, error);
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: null,
-            error: {
-              code: 1,
-              message:
-                (error instanceof Error ? error.message : String(error)) ||
-                "Failed to pause session",
-            },
-          };
-        }
-      }
+    this.backendServer.addMessageHandler("pomodoro:pause-session", message =>
+      this.respond(message, () => this.pause())
     );
 
-    this.backendServer.addMessageHandler(
-      "pomodoro:resume-session",
-      async (message: RpcRequestMessage) => {
-        const { id, method } = message;
-
-        try {
-          if (!this.activeSession) {
-            throw new Error("No active session");
-          }
-
-          if (this.activeSession.status !== "paused") {
-            throw new Error("Session is not paused");
-          }
-
-          const now = Date.now();
-          const pauses = this.activeSession.pauses;
-
-          if (pauses.length > 0) {
-            const last = pauses[pauses.length - 1];
-            if (last && last.end === undefined) {
-              last.end = now;
-              this.activeSession.pauseTotalMs = pauses.reduce(
-                (acc, p) => acc + ((p.end ?? now) - p.start),
-                0
-              );
-            }
-          }
-
-          this.activeSession.status = "running";
-          this.activeSession.updateTime = now;
-
-          this.notifyActiveSessionChanged();
-
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: this.activeSession,
-            error: null,
-          };
-        } catch (error) {
-          // 走 WebSocket 的请求不经过 IPC 入口，失败只回给界面
-          console.error(`[pomodoro] ${method} 处理失败`, error);
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: null,
-            error: {
-              code: 1,
-              message:
-                (error instanceof Error ? error.message : String(error)) ||
-                "Failed to resume session",
-            },
-          };
-        }
-      }
+    this.backendServer.addMessageHandler("pomodoro:resume-session", message =>
+      this.respond(message, () => this.resume())
     );
 
-    this.backendServer.addMessageHandler(
-      "pomodoro:update-binding",
-      async (message: RpcRequestMessage) => {
-        const { id, params, method } = message;
-        try {
-          if (!this.activeSession) throw new Error("No active session");
-          const db = this.getDatabase();
-          if (!db) throw new Error("Database not connected");
-          const { target } = params as unknown as { target: PomodoroBindTarget | null };
-          const binding = PomodoroSessionTable.resolveBinding(db, target);
-          // 三列整体覆盖：清除绑定时也要把旧值置空
-          this.activeSession = {
-            ...this.activeSession,
-            boundEventId: binding.boundEventId,
-            boundTodoId: binding.boundTodoId,
-            boundTitle: binding.boundTitle,
-            updateTime: Date.now(),
-          };
-          this.notifyActiveSessionChanged();
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: this.activeSession,
-            error: null,
-          };
-        } catch (error) {
-          // 走 WebSocket 的请求不经过 IPC 入口，失败只回给界面
-          console.error(`[pomodoro] ${method} 处理失败`, error);
-          return {
-            type: RpcMessageType.Response,
-            id,
-            method,
-            result: null,
-            error: {
-              code: 1,
-              message:
-                (error instanceof Error ? error.message : String(error)) ||
-                "Failed to update binding",
-            },
-          };
-        }
-      }
+    this.backendServer.addMessageHandler("pomodoro:update-binding", message =>
+      this.respond(message, () =>
+        this.setTarget((message.params as unknown as { target: PomodoroBindTarget | null }).target)
+      )
     );
 
     this.backendServer.addMessageHandler(
@@ -400,6 +193,7 @@ class PomodoroModule {
           preview?: boolean;
         };
         const next = await updatePomodoroCue(patch);
+        this.backendServer?.sendNotification("pomodoro:cue-changed", next);
         if (preview) this.playCue(1);
         return next;
       })
@@ -454,6 +248,217 @@ class PomodoroModule {
     );
   }
 
+  pluginCommand(
+    db: import("better-sqlite3").Database,
+    { databaseName, connectionId, pluginId, request }: PluginPomodoroRequest
+  ) {
+    if (
+      this.getDatabase() !== db ||
+      databaseModule.commandConnection(databaseName).connectionId !== connectionId
+    )
+      throw new Error("POMODORO_CONFLICT");
+    if (request.action === "active") return this.activeSession;
+    if (request.action === "preview") {
+      if (request.cue.sound)
+        playPomodoroCue({
+          seq: ++this.cueSeq,
+          sound: request.cue.sound,
+          volume: request.cue.volume,
+          times: 1,
+        });
+      return null;
+    }
+    if (request.action === "start") {
+      if (this.activeSession) throw new Error("POMODORO_ACTIVE_EXISTS");
+      const preset = PomodoroPresetTable.getById(db, request.presetId);
+      if (
+        !preset ||
+        preset.archived ||
+        request.expectedPresetRevision !== `${preset.createTime}:${preset.updateTime}`
+      )
+        throw new Error("POMODORO_CONFLICT");
+      if (request.target) checkPomodoroTarget(db, request.target);
+      return this.start(request);
+    }
+    if (!("check" in request)) {
+      const result = writeAsPlugin(pluginId, () =>
+        pluginPomodoroData(db, pluginId, this.activeSession?.presetId, request)
+      );
+      if (
+        request.action === "write" &&
+        ["duration", "deleteSession"].includes(request.write.action)
+      )
+        broadcastScheduleChange(databaseName);
+      return result;
+    }
+    const current = this.activeSession;
+    const { run, phaseId, updated } = request.check;
+    if (
+      !current ||
+      current.createTime !== run ||
+      current.id !== phaseId ||
+      current.updateTime !== updated
+    )
+      throw new Error("POMODORO_CONFLICT");
+    if (
+      current.status === "running" &&
+      !current.cycle?.waiting &&
+      current.expectedMs &&
+      Date.now() >= current.startTime + current.pauseTotalMs + current.expectedMs
+    ) {
+      if (!this.autoStopTriggered) {
+        this.autoStopTriggered = true;
+        void this.autoStopSession();
+        throw new Error("POMODORO_CONFLICT");
+      }
+      if (request.action === "stop")
+        return writeAsPlugin(pluginId, () => this.stopSession(true, request.discard));
+      throw new Error("POMODORO_CONFLICT");
+    }
+    const cycle = current.cycle;
+    if (
+      (request.action === "pause" && (current.status !== "running" || cycle?.waiting)) ||
+      (request.action === "resume" && current.status !== "paused") ||
+      (request.action === "advance" && !cycle?.waiting) ||
+      (request.action === "skipBreak" && (!cycle || !skipBreak(cycle)))
+    )
+      throw new Error("POMODORO_INVALID_PHASE");
+    switch (request.action) {
+      case "pause":
+        return this.pause();
+      case "resume":
+        return this.resume();
+      case "advance":
+        return this.advance();
+      case "skipBreak":
+        return this.skipBreak();
+      case "setTarget":
+        if (request.target) checkPomodoroTarget(db, request.target);
+        return this.setTarget(request.target);
+      case "stop":
+        return writeAsPlugin(pluginId, () =>
+          this.stopSession(!current.expectedMs, request.discard)
+        ).catch(error => {
+          throw new Error("POMODORO_SAVE_FAILED", { cause: error });
+        });
+    }
+  }
+
+  private start(payload: {
+    presetId: number;
+    expectedMs?: number;
+    target?: PomodoroBindTarget | null;
+  }) {
+    if (this.activeSession) {
+      throw new Error("Session already started");
+    }
+
+    const db = this.getDatabase();
+    if (!db) throw new Error("Database not connected");
+    const preset = PomodoroPresetTable.getById(db, payload.presetId);
+    if (!preset) throw new Error(`Preset ${payload.presetId} not found`);
+    // 跨域入口只传预设：倒计时时长按预设补算
+    const expectedMs =
+      payload.expectedMs ?? (preset.mode === "countdown" ? preset.durationMin * 60_000 : undefined);
+    const binding = PomodoroSessionTable.resolveBinding(db, payload.target);
+
+    const now = Date.now();
+    const cycled = preset.mode === "countdown" && preset.rounds > 1 && !!expectedMs;
+    this.cyclePreset = cycled ? preset : null;
+    dismissNotification(CYCLE_NOTIFICATION_ID);
+    this.activeSession = {
+      id: now,
+      presetId: payload.presetId,
+      startTime: now,
+      endTime: undefined,
+      expectedMs,
+      focusMs: 0,
+      pauseTotalMs: 0,
+      pauseCount: 0,
+      pauses: [],
+      status: "running",
+      createTime: now,
+      updateTime: now,
+      ...binding,
+      ...(cycled
+        ? {
+            cycle: { cycleId: now, rounds: preset.rounds, round: 1, phase: "focus" as const },
+          }
+        : {}),
+    };
+
+    this.autoStopTriggered = false;
+    this.notifyActiveSessionChanged();
+
+    return this.activeSession;
+  }
+  private pause() {
+    if (!this.activeSession) {
+      throw new Error("No active session");
+    }
+
+    if (this.activeSession.status !== "running" || this.activeSession.cycle?.waiting) {
+      throw new Error("Session is not running");
+    }
+
+    const now = Date.now();
+    this.activeSession.pauses.push({ start: now });
+    this.activeSession.pauseCount++;
+    this.activeSession.status = "paused";
+    this.activeSession.updateTime = Math.max(now, this.activeSession.updateTime + 1);
+
+    this.notifyActiveSessionChanged();
+
+    return this.activeSession;
+  }
+  private resume() {
+    if (!this.activeSession) {
+      throw new Error("No active session");
+    }
+
+    if (this.activeSession.status !== "paused") {
+      throw new Error("Session is not paused");
+    }
+
+    const now = Date.now();
+    const pauses = this.activeSession.pauses;
+
+    if (pauses.length > 0) {
+      const last = pauses[pauses.length - 1];
+      if (last && last.end === undefined) {
+        last.end = now;
+        this.activeSession.pauseTotalMs = pauses.reduce(
+          (acc, p) => acc + ((p.end ?? now) - p.start),
+          0
+        );
+      }
+    }
+
+    this.activeSession.status = "running";
+    this.activeSession.updateTime = Math.max(now, this.activeSession.updateTime + 1);
+
+    this.notifyActiveSessionChanged();
+
+    return this.activeSession;
+  }
+  private setTarget(target: PomodoroBindTarget | null) {
+    if (!this.activeSession) throw new Error("No active session");
+    const db = this.getDatabase();
+    if (!db) throw new Error("Database not connected");
+
+    const binding = PomodoroSessionTable.resolveBinding(db, target);
+    // 三列整体覆盖：清除绑定时也要把旧值置空
+    this.activeSession = {
+      ...this.activeSession,
+      boundEventId: binding.boundEventId,
+      boundTodoId: binding.boundTodoId,
+      boundTitle: binding.boundTitle,
+      updateTime: Math.max(Date.now(), this.activeSession.updateTime + 1),
+    };
+    this.notifyActiveSessionChanged();
+    return this.activeSession;
+  }
+
   private async respond(
     message: RpcRequestMessage,
     run: () => unknown
@@ -482,14 +487,13 @@ class PomodoroModule {
   }
 
   /** 进入一个阶段：重置计时字段，循环信息原样带上 */
-  private enterPhase(phase: PomodoroPhase, round: number) {
+  private enterPhase(phase: PomodoroPhase, round: number, now = Date.now()) {
     const session = this.activeSession;
     const preset = this.cyclePreset;
     if (!session?.cycle || !preset) return;
-    const now = Date.now();
     this.activeSession = {
       ...session,
-      id: now,
+      id: Math.max(now, session.id + 1),
       startTime: now,
       expectedMs: phaseMs(preset, preset.durationMin, phase),
       focusMs: 0,
@@ -511,12 +515,12 @@ class PomodoroModule {
   }
 
   /** 走到下一步：自动接续或停住等确认 */
-  private goTo(step: PhaseStep) {
+  private goTo(step: PhaseStep, deadline: number) {
     const session = this.activeSession;
     if (!session?.cycle) return;
     if (step.kind === "done") return this.endCycle();
-    if (this.cyclePreset?.autoAdvance) return this.enterPhase(step.phase, step.round);
-    const now = Date.now();
+    if (this.cyclePreset?.autoAdvance) return this.enterPhase(step.phase, step.round, deadline);
+    const now = Math.max(deadline, session.updateTime + 1);
     this.activeSession = {
       ...session,
       updateTime: now,
@@ -526,16 +530,31 @@ class PomodoroModule {
   }
 
   /** 循环阶段到点 */
-  private async completeCyclePhase() {
-    const session = this.activeSession;
+  private completeCyclePhase() {
     const preset = this.cyclePreset;
-    if (!session?.cycle || !preset) return;
-    const { phase } = session.cycle;
-    if (phase === "focus") this.saveFocusRecord(session, "completed");
-    const step = nextPhase(preset, session.cycle);
-    this.playCue(cueTimes(phase, step));
-    this.notifyCycleStep(session, phase, step);
-    this.goTo(step);
+    if (!preset) return;
+    const now = Date.now();
+    // 系统休眠可能跨过多个阶段，按原定到点时刻逐轮补记，只提示当前阶段。
+    while (this.activeSession?.cycle) {
+      const session = this.activeSession;
+      const { cycle, expectedMs } = session;
+      if (!cycle || cycle.waiting || !expectedMs || session.status !== "running") return;
+      const deadline = session.startTime + session.pauseTotalMs + expectedMs;
+      if (deadline > now) return;
+      this.autoStopTriggered = true;
+      if (cycle.phase === "focus") this.saveFocusRecord(session, "completed", { notify: false });
+      const step = nextPhase(preset, cycle);
+      const caughtUp =
+        step.kind === "done" ||
+        !preset.autoAdvance ||
+        deadline + phaseMs(preset, preset.durationMin, step.phase) > now;
+      if (caughtUp) {
+        this.playCue(cueTimes(cycle.phase, step));
+        this.notifyCycleStep(session, cycle.phase, step);
+      }
+      this.goTo(step, deadline);
+      if (caughtUp) return;
+    }
   }
 
   private skipBreak() {
@@ -669,7 +688,7 @@ class PomodoroModule {
   private async autoStopSession() {
     try {
       if (this.activeSession?.cycle) {
-        await this.completeCyclePhase();
+        this.completeCyclePhase();
         return;
       }
       if (this.activeSession) this.playCue(3);
@@ -683,13 +702,13 @@ class PomodoroModule {
   }
 
   /** 结束整组或单次：专注阶段按 5 分钟门槛落库；休息 / 等确认中直接收组 */
-  private async stopSession(asComplete: boolean): Promise<PomodoroSession | null> {
+  private async stopSession(asComplete: boolean, discard = false): Promise<PomodoroSession | null> {
     const session = this.activeSession;
     if (!session) {
       throw new Error("No active session");
     }
     dismissNotification(CYCLE_NOTIFICATION_ID);
-    if (session.cycle && (session.cycle.phase !== "focus" || session.cycle.waiting)) {
+    if (discard || (session.cycle && (session.cycle.phase !== "focus" || session.cycle.waiting))) {
       this.endCycle();
       return null;
     }
@@ -715,10 +734,9 @@ class PomodoroModule {
     const now = Date.now();
     const pauses = session.pauses.map(p => (p.end === undefined ? { ...p, end: now } : p));
     const pauseTotalMs = pauses.reduce((acc, p) => acc + ((p.end ?? now) - p.start), 0);
-    let focusMs = Math.max(0, now - session.startTime - pauseTotalMs);
-    // 到点自动结束按秒 tick，可能多出不到一秒
-    if (status === "completed" && session.expectedMs && focusMs > session.expectedMs)
-      focusMs = session.expectedMs;
+    const deadline = session.expectedMs && session.startTime + pauseTotalMs + session.expectedMs;
+    const endTime = deadline ? Math.min(now, deadline) : now;
+    const focusMs = Math.max(0, endTime - session.startTime - pauseTotalMs);
 
     // 如果专注时长小于 5 分钟，不保存记录
     const FIVE_MINUTES_MS = 5 * 60 * 1000;
@@ -729,7 +747,7 @@ class PomodoroModule {
       ...PomodoroSessionTable.refreshBinding(db, { boundEventId, boundTodoId, boundTitle }),
       presetId: session.presetId,
       startTime: session.startTime,
-      endTime: now,
+      endTime,
       expectedMs: session.expectedMs,
       focusMs,
       pauseTotalMs,

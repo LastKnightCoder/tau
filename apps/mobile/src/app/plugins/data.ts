@@ -40,7 +40,16 @@ export type MobileComponentAccess =
   | { status: "granted"; snapshot: MobileContentSnapshot };
 export interface PluginOperation {
   id: number;
-  entity: "card" | "article" | "project" | "document" | "todo" | "event" | "plugin-entity";
+  entity:
+    | "card"
+    | "article"
+    | "project"
+    | "document"
+    | "todo"
+    | "event"
+    | "pomodoro-session"
+    | "pomodoro-preset"
+    | "plugin-entity";
   pending?: boolean;
   entityId: string;
   title: string;

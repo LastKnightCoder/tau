@@ -1344,6 +1344,7 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 | `break_min`      | `INTEGER NOT NULL DEFAULT 5`        |
 | `long_break_min` | `INTEGER NOT NULL DEFAULT 15`       |
 | `auto_advance`   | `INTEGER NOT NULL DEFAULT 1`        |
+| `deletion_key`   | `TEXT`                              |
 
 ### `pomodoro_sessions`
 

@@ -9,6 +9,14 @@ import { resolve } from "node:path";
 import MAIN_SQL from "@tau/db-schema/schema/main.sql?raw";
 import { ensureMainSchema } from "../../main/modules/main-schema";
 import PomodoroSessionTable from "../../main/modules/tables/pomodoro-session";
+import { randomUUID } from "node:crypto";
+import { CollaborationLocalStore } from "../../main/modules/collaboration/local-store";
+import { captureLibraryHistory } from "../../main/modules/content-runtime/library-history";
+import { HistoryResourceSets } from "../../main/modules/content-runtime/history-resources";
+import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
+import { createBody } from "./table-reference-fixture";
+import PluginDataTable from "../../main/modules/tables/plugin-data";
+import { pluginPomodoroData } from "../../main/modules/tables/plugin-pomodoro";
 import CalendarEventTable from "../../main/modules/tables/calendar-event";
 import {
   canonicalJson,
@@ -450,4 +458,187 @@ it("单独删除日程失败时计划、备注持有、映射和发件一起保�
   expect(replica.db.prepare("SELECT count(*) FROM pomodoro_calendar_mapping").pluck().get()).toBe(
     1
   );
+});
+
+it("插件删除与恢复跨天专注时，撤下的备注和日历归属也能在另一端恢复", async () => {
+  const replica = await calendarRecordReplica("a", undefined, ":memory:", {
+    fullProfile: true,
+    initialize(db) {
+      ContentIdentityTable.establishBaseline(db);
+      db.exec(
+        "INSERT INTO calendar(title,color,group_id,system_key,create_time,update_time)SELECT 'pomo','red',id,'pomodoro:calendar',1,1 FROM calendar_group WHERE system_key='calendar:system';INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time)VALUES(1,'original preset','countup',1,1)"
+      );
+    },
+  });
+  const db = replica.db;
+  const start = new Date(2026, 1, 1, 23, 30).getTime();
+  const session = PomodoroSessionTable.insertCompletedSession(db, {
+    presetId: 1,
+    startTime: start,
+    endTime: start + 60 * minute,
+    focusMs: 60 * minute,
+    pauseCount: 0,
+    pauseTotalMs: 0,
+    pauses: [],
+    status: "completed",
+  });
+  const events = db.prepare("SELECT id FROM calendar_event ORDER BY start_date").pluck().all();
+  for (const [i, event] of events.entries()) {
+    const body = await createBody(replica.store, "note-" + i);
+    db.prepare("UPDATE calendar_event SET title=?,detail_content_id=? WHERE id=?").run(
+      "historical-" + i,
+      body,
+      event
+    );
+  }
+  const cache = new CollaborationLocalStore(
+    resolve("../../output/replica-business/pomodoro-plugin", randomUUID())
+  );
+  try {
+    for (const row of db
+      .prepare(
+        "SELECT content_id,document_id,state_hash FROM content_documents JOIN content_document_states USING(content_id)"
+      )
+      .all() as { content_id: number; document_id: string; state_hash: string }[]) {
+      captureLibraryHistory(db, cache, row.document_id, false, undefined, {
+        contentId: row.content_id,
+        stateHash: row.state_hash,
+      });
+      new HistoryResourceSets(db).prepare(row.document_id);
+    }
+  } finally {
+    cache.db.close();
+  }
+  replica.store.reconcile();
+  const target = await calendarRecordReplica("z", replica.store.checkpoint(), ":memory:", {
+    fullProfile: true,
+  });
+  await exchangeCalendarRecords(replica, target);
+  expect(
+    target.db.prepare("SELECT title FROM calendar_event_records ORDER BY start_date").pluck().all()
+  ).toEqual(["historical-0", "historical-1"]);
+  const row = PomodoroSessionTable.updateSession(db, {
+    sessionId: session.id,
+    focusMs: 5 * minute,
+  });
+  const counts = (connection: Database.Database) =>
+    connection
+      .prepare(
+        "SELECT ref_count FROM contents WHERE id IN (SELECT detail_content_id FROM calendar_event_records)"
+      )
+      .pluck()
+      .all();
+  expect(counts(db)).toEqual([1, 1]);
+  expect(counts(target.db)).toEqual([1, 1]);
+  const remove = (confirmed: boolean) =>
+    pluginPomodoroData(db, "test.focus", undefined, {
+      action: "write",
+      write: {
+        action: "deleteSession",
+        id: session.id,
+        revision: `${row.createTime}:${row.updateTime}`,
+        confirmed,
+      },
+    });
+  expect(() => remove(false)).toThrow("POMODORO_CONFIRM_NOTES");
+  expect(
+    PomodoroSessionTable.listNotes(db, { sessionId: session.id }).items.map(n => n.hidden)
+  ).toEqual([false, true]);
+  remove(true);
+  await exchangeCalendarRecords(replica, target);
+  expect(target.db.prepare("SELECT title FROM calendar_event_records").all()).toEqual([]);
+  const id = Number(
+    db.prepare("SELECT id FROM plugin_operations WHERE plugin_id='test.focus'").pluck().get()
+  );
+  PluginDataTable.restore(db, { id, databaseName: db.name });
+  await exchangeCalendarRecords(replica, target);
+  for (const connection of [db, target.db]) {
+    const sessionId = Number(connection.prepare("SELECT id FROM pomodoro_sessions").pluck().get());
+    const notes = PomodoroSessionTable.listNotes(connection, { sessionId });
+    expect(notes.items.map(n => [n.title, n.hidden]).sort()).toEqual([
+      ["historical-0", false],
+      ["historical-1", true],
+    ]);
+    expect(counts(connection)).toEqual([1, 1]);
+  }
+});
+
+it("另一端删除预设后，进行中的专注仍能结算，恢复记录与预设沿用同一身份", async () => {
+  const source = await calendarRecordReplica("a", undefined, ":memory:", {
+    fullProfile: true,
+    initialize(db) {
+      ContentIdentityTable.establishBaseline(db);
+      db.exec(
+        "INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time)VALUES(1,'reading','countup',1,1)"
+      );
+    },
+  });
+  const peer = await calendarRecordReplica("z", source.store.checkpoint(), ":memory:", {
+    fullProfile: true,
+  });
+  const remove = (
+    db: Database.Database,
+    action: "deleteSession" | "deletePreset",
+    id: number,
+    revision: string
+  ) =>
+    pluginPomodoroData(db, "test.focus", undefined, {
+      action: "write",
+      write: { action, id, revision },
+    });
+  const presets = (db: Database.Database) =>
+    pluginPomodoroData(db, "test.focus", undefined, { action: "presets" });
+  const hide = (db: Database.Database) => {
+    db.prepare(
+      "UPDATE pomodoro_presets SET archived=1, update_time=update_time+1 WHERE id=1"
+    ).run();
+    const revision = db
+      .prepare("SELECT create_time||':'||update_time FROM pomodoro_presets WHERE id=1")
+      .pluck()
+      .get();
+    remove(db, "deletePreset", 1, String(revision));
+  };
+  const restore = (db: Database.Database, entity: string) => {
+    const id = Number(
+      db
+        .prepare("SELECT id FROM plugin_operations WHERE entity=? AND restored_time IS NULL")
+        .pluck()
+        .get(entity)
+    );
+    PluginDataTable.restore(db, { id, databaseName: db.name });
+  };
+
+  hide(peer.db);
+  await exchangeCalendarRecords(peer, source);
+  const { db } = source;
+  expect(presets(db)).toEqual([]);
+  const saved = PomodoroSessionTable.insertCompletedSession(db, {
+    presetId: 1,
+    startTime: 1000,
+    endTime: 301000,
+    focusMs: 300000,
+    pauseCount: 0,
+    pauseTotalMs: 0,
+    pauses: [],
+    status: "completed",
+  });
+  await exchangeCalendarRecords(source, peer);
+  expect(peer.db.prepare("SELECT focus_ms FROM pomodoro_sessions").pluck().get()).toBe(300000);
+  restore(db, "pomodoro-preset");
+  remove(db, "deleteSession", saved.id, `${saved.createTime}:${saved.updateTime}`);
+  hide(db);
+  restore(db, "pomodoro-preset");
+  restore(db, "pomodoro-session");
+  await exchangeCalendarRecords(source, peer);
+  for (const replica of [source, peer]) {
+    expect(presets(replica.db)).toMatchObject([{ name: "reading", archived: true }]);
+    expect(
+      replica.db
+        .prepare(
+          "SELECT p.name FROM pomodoro_sessions s JOIN pomodoro_presets p ON s.preset_id=p.id"
+        )
+        .pluck()
+        .all()
+    ).toEqual(["reading"]);
+  }
 });

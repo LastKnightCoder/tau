@@ -38,6 +38,7 @@ import { DATA_TABLE_REPLICA_CHANGED_EVENT } from "./data-table-events";
 import {
   executeDatabaseCommand,
   executeDatabaseCommandWithReads,
+  asynchronousDatabaseCommand,
   prepareDatabaseCommand,
   runDatabaseCommand,
 } from "./database-command";
@@ -853,6 +854,19 @@ class DatabaseModule implements Module {
       VibeLearningResourceTable,
       VLNoteTable,
       VLQuizTable,
+      {
+        getListenEvents: () => ({
+          "plugin-data:pomodoro": asynchronousDatabaseCommand(
+            async (
+              db: Database.Database,
+              input: import("@/types/pomodoro").PluginPomodoroRequest
+            ) => {
+              const { default: pomodoro } = await import("./pomodoro");
+              return pomodoro.pluginCommand(db, input);
+            }
+          ),
+        }),
+      },
       PluginDataTable,
       PluginEntityTable,
       PluginKvTable,

@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Disposable, PluginContext } from "@tau/plugins";
+import { PluginPomodoroProvider } from "@tau/plugins/environment-host";
 import { useMobilePlugins } from "./context";
 
 type ComponentScope = {
@@ -37,7 +38,11 @@ export function PluginComponentScope({
     }
     return { context, active, activeNow, registerLeaveGuard, id };
   }, [context, active, activeNow, registerLeaveGuard]);
-  return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
+  return (
+    <ScopeContext.Provider value={value}>
+      <PluginPomodoroProvider value={context}>{children}</PluginPomodoroProvider>
+    </ScopeContext.Provider>
+  );
 }
 
 const usePluginComponentScope = () => useContext(ScopeContext);

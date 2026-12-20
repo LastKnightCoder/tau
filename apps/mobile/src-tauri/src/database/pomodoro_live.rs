@@ -334,13 +334,17 @@ fn dispatch_live_action(
         }
         "resume" => {
             mutated = true;
-            pomodoro_resume_session(app.clone(), None).map(|_| ())
+            pomodoro_resume_session(app.clone(), time_zone, None).map(|_| ())
         }
         "stop" => {
             mutated = true;
             pomodoro_stop_session(
                 app.clone(),
-                StopPomodoroSessionPayload { as_complete: true },
+                StopPomodoroSessionPayload {
+                    as_complete: true,
+                    discard: false,
+                    check: None,
+                },
                 time_zone,
                 None,
             )
@@ -354,48 +358,21 @@ fn dispatch_live_action(
             mutated = true;
             pomodoro_advance_phase(app.clone(), time_zone, None).map(|_| ())
         }
-        "settle_due" => {
-            let before = with_active(app, |slot, _| {
-                let prev_id = slot.as_ref().map(|a| a.session.id);
-                let prev_waiting = slot
-                    .as_ref()
-                    .and_then(|a| a.session.cycle.as_ref())
-                    .and_then(|c| c.waiting.as_ref())
-                    .map(|w| w.next);
-                settle_active(app, slot, time_zone)?;
-                let now = now_millis();
-                let single_due = slot
-                    .as_ref()
-                    .is_some_and(|a| is_single_countdown_due(&a.session, now));
-                let next_id = slot.as_ref().map(|a| a.session.id);
-                let next_waiting = slot
-                    .as_ref()
-                    .and_then(|a| a.session.cycle.as_ref())
-                    .and_then(|c| c.waiting.as_ref())
-                    .map(|w| w.next);
-                Ok((
-                    single_due,
-                    prev_id != next_id || prev_waiting != next_waiting,
-                ))
-            });
-            match before {
-                Ok((true, _)) => {
-                    mutated = true;
-                    pomodoro_stop_session(
-                        app.clone(),
-                        StopPomodoroSessionPayload { as_complete: true },
-                        time_zone,
-                        None,
-                    )
-                    .map(|_| ())
-                }
-                Ok((false, changed)) => {
-                    mutated = changed;
-                    Ok(())
-                }
-                Err(error) => Err(error),
-            }
-        }
+        "settle_due" => with_active(app, |slot, _| {
+            let previous = slot.as_ref().map(|a| (a.session.id, a.session.update_time));
+            let now = now_millis();
+            let at = if slot
+                .as_ref()
+                .is_some_and(|a| is_single_countdown_due(&a.session, now))
+            {
+                now + 1_500
+            } else {
+                now
+            };
+            super::pomodoro_active::settle_active_at(app, slot, time_zone, at)?;
+            mutated = previous != slot.as_ref().map(|a| (a.session.id, a.session.update_time));
+            Ok(())
+        }),
         "sync" | "refresh" => Ok(()),
         other => Err(format!("POMODORO_LIVE_UNKNOWN_ACTION: {other}")),
     };

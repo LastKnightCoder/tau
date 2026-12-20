@@ -29,6 +29,12 @@ const ENTITY_NAMES: Record<PluginOperationRecord["entity"], string> = {
   get event() {
     return t("common.schedule");
   },
+  get "pomodoro-preset"() {
+    return t("pomodoro.preset");
+  },
+  get "pomodoro-session"() {
+    return t("pomodoro.session");
+  },
   get "plugin-entity"() {
     return t("common.pluginContent");
   },

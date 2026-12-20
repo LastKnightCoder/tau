@@ -132,6 +132,8 @@ function applySession(next: PomodoroSession | null) {
 const onActiveChanged = (payload: unknown) => applySession((payload as PomodoroSession) ?? null);
 const onTick = (payload: unknown) =>
   applySession((payload as { session: PomodoroSession }).session);
+const onCueChanged = (value: unknown) =>
+  usePomodoroTimer.setState({ cue: value as PomodoroCueSettings });
 const onSoundChanged = (payload: unknown) => {
   const { backgroundSound, backgroundVolume } = payload as {
     backgroundSound: BackgroundSoundType;
@@ -169,9 +171,11 @@ let boundClient: Client = null;
 function bindClient(client: Client) {
   if (client === boundClient) return;
   boundClient?.unregisterNotificationHandler("pomodoro:active-session-changed", onActiveChanged);
+  boundClient?.unregisterNotificationHandler("pomodoro:cue-changed", onCueChanged);
   boundClient?.unregisterNotificationHandler("pomodoro:tick", onTick);
   boundClient?.unregisterNotificationHandler("pomodoro:background-sound-changed", onSoundChanged);
   client?.registerNotificationHandler("pomodoro:active-session-changed", onActiveChanged);
+  client?.registerNotificationHandler("pomodoro:cue-changed", onCueChanged);
   client?.registerNotificationHandler("pomodoro:tick", onTick);
   client?.registerNotificationHandler("pomodoro:background-sound-changed", onSoundChanged);
   boundClient = client;

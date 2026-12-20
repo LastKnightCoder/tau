@@ -49,15 +49,13 @@ export function setCueSettings(patch: Partial<CueSettings>) {
   listeners.forEach(listener => listener());
 }
 
+export function subscribeCueSettings(listener: () => void) {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+}
+
 export function useCueSettings(): CueSettings {
-  return useSyncExternalStore(
-    listener => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    cueSettings,
-    cueSettings
-  );
+  return useSyncExternalStore(subscribeCueSettings, cueSettings, cueSettings);
 }
 
 /** 响几下提示音；后台提醒由系统通知承担。 */

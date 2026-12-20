@@ -47,10 +47,14 @@ pub fn pomodoro_list_presets(
     context: Option<PomodoroCommandContext>,
 ) -> Result<Vec<PomodoroPreset>, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
+    list_in(&conn)
+}
+
+pub(super) fn list_in(conn: &rusqlite::Connection) -> Result<Vec<PomodoroPreset>, String> {
     let mut stmt = conn
         .prepare(&format!(
             "SELECT {PRESET_COLUMNS} FROM pomodoro_presets \
-             ORDER BY archived ASC, sort_order ASC, create_time ASC"
+             WHERE deletion_key IS NULL ORDER BY archived ASC, sort_order ASC, create_time ASC"
         ))
         .map_err(|e| format_db_error("POMODORO_QUERY_FAILED", "prepare list presets", e))?;
     let rows = stmt
@@ -71,6 +75,14 @@ pub fn pomodoro_create_preset(
     payload: CreatePomodoroPresetPayload,
     context: Option<PomodoroCommandContext>,
 ) -> Result<PomodoroPreset, String> {
+    let conn = open_pomodoro_database(&app, context.as_ref())?;
+    create_in(&conn, payload)
+}
+
+pub(super) fn create_in(
+    conn: &rusqlite::Connection,
+    payload: CreatePomodoroPresetPayload,
+) -> Result<PomodoroPreset, String> {
     let name = payload.name.trim();
     if name.is_empty() {
         return Err("POMODORO_INVALID_NAME: 预设名称不能为空".to_string());
@@ -79,11 +91,10 @@ pub fn pomodoro_create_preset(
         return Err("POMODORO_INVALID_MODE: 模式必须是 countdown 或 countup".to_string());
     }
     let duration_min = payload.duration_min.unwrap_or(25).max(1);
-    let conn = open_pomodoro_database(&app, context.as_ref())?;
     let now = now_millis();
     let max_order: i64 = conn
         .query_row(
-            "SELECT COALESCE(MAX(sort_order), 0) FROM pomodoro_presets",
+            "SELECT COALESCE(MAX(sort_order), 0) FROM pomodoro_presets WHERE deletion_key IS NULL",
             [],
             |row| row.get(0),
         )
@@ -108,7 +119,7 @@ pub fn pomodoro_create_preset(
     )
     .map_err(|e| format_db_error("POMODORO_CREATE_FAILED", "insert preset", e))?;
     let id = conn.last_insert_rowid();
-    query_preset_by_id(&conn, id)?.ok_or_else(|| "POMODORO_CREATE_FAILED: 建后读取失败".to_string())
+    query_preset_by_id(conn, id)?.ok_or_else(|| "POMODORO_CREATE_FAILED: 建后读取失败".to_string())
 }
 
 #[tauri::command]
@@ -118,7 +129,14 @@ pub fn pomodoro_update_preset(
     context: Option<PomodoroCommandContext>,
 ) -> Result<PomodoroPreset, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
-    let existing = query_preset_by_id(&conn, payload.id)?
+    update_in(&conn, payload)
+}
+
+pub(super) fn update_in(
+    conn: &rusqlite::Connection,
+    payload: UpdatePomodoroPresetPayload,
+) -> Result<PomodoroPreset, String> {
+    let existing = query_preset_by_id(conn, payload.id)?
         .ok_or_else(|| "POMODORO_NOT_FOUND: 预设不存在".to_string())?;
     let name = match payload.name.as_deref() {
         Some(n) => {
@@ -152,7 +170,7 @@ pub fn pomodoro_update_preset(
     let now = now_millis();
     conn.execute(
         "UPDATE pomodoro_presets SET name = ?1, mode = ?2, duration_min = ?3, rounds = ?4, \
-         break_min = ?5, long_break_min = ?6, auto_advance = ?7, update_time = ?8 WHERE id = ?9",
+         break_min = ?5, long_break_min = ?6, auto_advance = ?7, update_time = MAX(update_time+1,?8) WHERE id = ?9",
         params![
             name,
             mode,
@@ -166,7 +184,7 @@ pub fn pomodoro_update_preset(
         ],
     )
     .map_err(|e| format_db_error("POMODORO_UPDATE_FAILED", "update preset", e))?;
-    query_preset_by_id(&conn, payload.id)?
+    query_preset_by_id(conn, payload.id)?
         .ok_or_else(|| "POMODORO_NOT_FOUND: 更新后读取失败".to_string())
 }
 
@@ -178,7 +196,7 @@ pub fn pomodoro_archive_preset(
 ) -> Result<i64, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
     conn.execute(
-        "UPDATE pomodoro_presets SET archived = ?1, update_time = ?2 WHERE id = ?3",
+        "UPDATE pomodoro_presets SET archived = ?1, update_time = MAX(update_time+1,?2) WHERE id = ?3 AND deletion_key IS NULL",
         params![
             if payload.archived { 1 } else { 0 },
             now_millis(),
@@ -201,7 +219,7 @@ pub fn pomodoro_reorder_presets(
     let now = now_millis();
     for (index, id) in payload.ordered_ids.iter().enumerate() {
         tx.execute(
-            "UPDATE pomodoro_presets SET sort_order = ?1, update_time = ?2 WHERE id = ?3 AND archived = 0",
+            "UPDATE pomodoro_presets SET sort_order = ?1, update_time = MAX(update_time+1,?2) WHERE id = ?3 AND archived = 0 AND deletion_key IS NULL",
             params![(index + 1) as i64, now, id],
         )
         .map_err(|e| format_db_error("POMODORO_UPDATE_FAILED", "reorder preset", e))?;
@@ -218,10 +236,16 @@ pub fn pomodoro_delete_preset(
     context: Option<PomodoroCommandContext>,
 ) -> Result<i64, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
-    conn.execute(
-        "DELETE FROM pomodoro_presets WHERE id = ?1",
-        params![payload.id],
-    )
-    .map_err(|e| format_db_error("POMODORO_DELETE_FAILED", "delete preset", e))?;
+    mark_deleted(&conn, payload.id)?;
     Ok(payload.id)
+}
+
+pub(super) fn mark_deleted(conn: &rusqlite::Connection, id: i64) -> Result<String, String> {
+    conn.query_row(
+        "UPDATE pomodoro_presets SET deletion_key=lower(hex(randomblob(16))),
+         update_time=MAX(update_time+1,?1) WHERE id=?2 AND deletion_key IS NULL RETURNING deletion_key",
+        params![now_millis(), id],
+        |row| row.get(0),
+    )
+    .map_err(|e| format_db_error("POMODORO_DELETE_FAILED", "delete preset", e))
 }

@@ -98,7 +98,12 @@ it("语言切换不重启倒计时，归零只结束并庆祝一次", async () =
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2000);
     });
-    expect(tauri.pomodoroStopSession).toHaveBeenCalledExactlyOnceWith(true);
+    expect(tauri.pomodoroStopSession).toHaveBeenCalledExactlyOnceWith(
+      true,
+      undefined,
+      undefined,
+      session
+    );
     expect(read()?.justCompleted).toBe(true);
     expect(read()?.lastCompleted?.id).toBe(session.id);
     await act(async () => {

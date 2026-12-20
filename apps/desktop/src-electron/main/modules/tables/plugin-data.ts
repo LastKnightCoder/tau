@@ -36,6 +36,7 @@ import { EProjectItemType } from "@/types/project";
 import WhiteboardsTable from "./whiteboard";
 import WhiteboardContentTable, { emptyWhiteboardPage } from "./white-board-content";
 import ContentTable from "./content";
+import { restorePomodoro } from "./plugin-pomodoro-recovery";
 import Operation from "./operation";
 import { emitContentWritten } from "../content-events";
 import { prepareCanonicalContentTitle } from "../collaboration/content-sessions";
@@ -964,7 +965,10 @@ export default class PluginDataTable {
     request: PluginDataScope & { id: number },
     ctx: CommandContext = fallbackCommandContext
   ):
-    | { entity: PluginDataEntity | "plugin-entity"; id: number }
+    | {
+        entity: PluginDataEntity | "pomodoro-session" | "pomodoro-preset" | "plugin-entity";
+        id: number;
+      }
     | { entity: "todo" | "event"; operationId: string } {
     this.assertDatabase(db, request);
     return db.transaction(() => {
@@ -974,6 +978,17 @@ export default class PluginDataTable {
           entity: operation.entity,
           operationId: preparePluginTaskRestore(db, request.id),
         } as const;
+      if (operation.entity === "pomodoro-preset" || operation.entity === "pomodoro-session") {
+        const id = restorePomodoro(
+          db,
+          operation.entity,
+          operation.payload,
+          request.id,
+          this.reinsertRow
+        );
+        this.finishRestore(db, request.id, id);
+        return { entity: operation.entity, id } as const;
+      }
       if (operation.entity === "plugin-entity") {
         const id = PluginEntityTable.restoreDeleted(db, JSON.parse(operation.payload));
         this.finishRestore(db, request.id, id);

@@ -140,7 +140,7 @@ pub(crate) fn replan_session_calendar(
         let title = match base {
             Some(row) => row.title.clone(),
             None => {
-                let name: String = tx.query_row("SELECT coalesce(nullif(s.bound_title,''),p.name,'未知') FROM pomodoro_sessions s LEFT JOIN pomodoro_presets p ON p.id=s.preset_id WHERE s.id=?1",[session_id],|row|row.get(0)).map_err(|e|e.to_string())?;
+                let name: String = tx.query_row("SELECT coalesce(nullif(s.bound_title,''),p.name,'未知') FROM pomodoro_sessions s LEFT JOIN pomodoro_presets p ON p.id=s.preset_id AND p.deletion_key IS NULL WHERE s.id=?1",[session_id],|row|row.get(0)).map_err(|e|e.to_string())?;
                 format!("🍅 {name}")
             }
         };
@@ -175,7 +175,6 @@ pub(crate) fn replan_session_calendar(
     Ok(())
 }
 
-#[cfg(test)]
 pub(crate) fn materialize_session_plan(
     tx: &Transaction<'_>,
     session_id: i64,

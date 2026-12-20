@@ -9,6 +9,7 @@ import { createMobileExcerpts } from "./excerpts";
 import { installMobileExcerptHost } from "../../services/excerpts";
 import { createMobileEvents } from "./events";
 import { createMobileData } from "./data";
+import { createMobilePomodoro } from "./pomodoro";
 import { getQueryClient } from "../../router";
 import { createMobilePermissions } from "./permissions";
 import {
@@ -363,6 +364,7 @@ export async function connectMobilePluginTransport(
         });
       }
     }
+    runtime.pomodoro = createMobilePomodoro(runtime.workspaceId, token, runtime.navigator);
     runtime.flashcards = createMobileFlashcards(
       runtime.workspaceId,
       token,

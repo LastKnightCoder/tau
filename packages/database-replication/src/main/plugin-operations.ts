@@ -20,6 +20,11 @@ const tables = Object.fromEntries(
     PLUGIN_REFERENCE_TABLES[kind as keyof typeof PLUGIN_REFERENCE_TABLES],
   ])
 );
+const pomodoroTables = {
+  "pomodoro-preset": "pomodoro_presets",
+  "pomodoro-session": "pomodoro_sessions",
+} as const;
+Object.assign(tables, pomodoroTables);
 const columns = ["entity", "entity_id", "payload"];
 const target = (row: ReplicaSqlRow) => {
   if (
@@ -31,6 +36,12 @@ const target = (row: ReplicaSqlRow) => {
     )
   )
     throw new Error("插件操作的公开类型无效，原材料保留");
+  if (row.entity.value === "pomodoro-preset" || row.entity.value === "pomodoro-session") {
+    const id = row.entity_id.value;
+    if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id)))
+      throw new Error("番茄操作目标无效");
+    return { table: pomodoroTables[row.entity.value], id, prefix: "", suffix: "", number: false };
+  }
   const address = parsePluginStoredAddress(
     row.entity_id.value,
     row.entity.value as PluginStoredReferenceKind
@@ -45,6 +56,11 @@ const codec = sqlSnapshotReplicaCodec(columns, 2, (row, payload) => {
     { path: ["targetId"], table: address.table, kind: "reference" },
   ];
   if (snapshot.row) selections.push({ path: ["snapshot", "row"], table: address.table });
+  if (address.table === "pomodoro_sessions")
+    selections.push({
+      path: ["snapshot", "segments", "*", "record"],
+      table: "calendar_event_records",
+    });
   if (snapshot.links) selections.push({ path: ["snapshot", "links", "*"], table: "plugin_links" });
   if (snapshot.restoredRow)
     selections.push({
@@ -203,6 +219,9 @@ export const pluginOperationCodec: ReplicaValueCodec = {
           table = tables[after.entity.value];
         if (!table || !Number.isSafeInteger(row.id))
           throw new Error("手动恢复缺少明确的公开快照地址");
+        // 逻辑删除恢复沿用原复制身份，没有需要重新分配的行。
+        if (after.entity.value === "pomodoro-preset" && typeof payload.deletionKey === "string")
+          return [];
         const current = payload.restoredRow ? readObject(payload.restoredRow).id : row.id;
         if (!Number.isSafeInteger(current)) throw new Error("手动恢复结果地址无效");
         return [
@@ -211,6 +230,22 @@ export const pluginOperationCodec: ReplicaValueCodec = {
             key: [sqlValue(BigInt(current as number))],
             previousKey: [sqlValue(BigInt(row.id as number))],
           },
+          ...(after.entity.value === "pomodoro-session" && Array.isArray(payload.restoredRows)
+            ? payload.restoredRows.map(value => {
+                const item = readObject(value);
+                if (
+                  item.table !== "calendar_event_records" ||
+                  !Number.isSafeInteger(item.id) ||
+                  !Number.isSafeInteger(item.previousId)
+                )
+                  throw new Error("专注恢复结果无效");
+                return {
+                  table: "calendar_event_records",
+                  key: [sqlValue(BigInt(item.id as number))],
+                  previousKey: [sqlValue(BigInt(item.previousId as number))],
+                };
+              })
+            : []),
           ...(Array.isArray(payload.links)
             ? payload.links.map(value => {
                 const link = readObject(value);

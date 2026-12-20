@@ -67,7 +67,7 @@ pub(crate) fn enter_phase(
     cycle.round = round;
     cycle.waiting = None;
     session.expected_ms = Some(phase_ms(cycle, phase));
-    session.id = at;
+    session.id = at.max(session.id + 1);
     session.start_time = at;
     session.focus_ms = 0;
     session.pause_total_ms = 0;
@@ -104,10 +104,8 @@ pub(crate) fn settle(
     let mut current = session.clone();
     let mut records = vec![];
     loop {
-        let Some(cycle) = current.cycle.clone() else {
-            break;
-        };
-        if current.status != "running" || cycle.waiting.is_some() {
+        let cycle = current.cycle.clone();
+        if current.status != "running" || cycle.as_ref().is_some_and(|c| c.waiting.is_some()) {
             break;
         }
         let Some(expected) = current.expected_ms else {
@@ -117,9 +115,16 @@ pub(crate) fn settle(
         if end > now {
             break;
         }
-        if cycle.phase == PomodoroPhase::Focus && expected >= MIN_FOCUS_MS {
+        if cycle
+            .as_ref()
+            .is_none_or(|c| c.phase == PomodoroPhase::Focus)
+            && expected >= MIN_FOCUS_MS
+        {
             records.push(focus_record(&current, end, expected, "completed"));
         }
+        let Some(cycle) = cycle else {
+            return (None, records);
+        };
         match next_phase(&cycle) {
             PhaseStep::Done => return (None, records),
             PhaseStep::Phase { phase, round } if cycle.auto_advance => {
@@ -129,7 +134,7 @@ pub(crate) fn settle(
                 if let Some(c) = current.cycle.as_mut() {
                     c.waiting = Some(PomodoroCycleWaiting { next: phase });
                 }
-                current.update_time = end;
+                current.update_time = end.max(current.update_time + 1);
                 break;
             }
         }
@@ -174,6 +179,22 @@ mod tests {
                 waiting: None,
             }),
         }
+    }
+
+    #[test]
+    fn 单轮按含暂停的到点时刻结算一次() {
+        let mut session = cycle_session(1, false, 0);
+        session.cycle = None;
+        session.pause_total_ms = MIN;
+        let (waiting, first) = settle(&session, 26 * MIN - 1);
+        assert_eq!(waiting, Some(session.clone()));
+        assert!(first.is_empty());
+        let (next, rows) = settle(&session, 30 * MIN);
+        assert!(next.is_none());
+        assert_eq!(rows[0].end_time, Some(26 * MIN));
+        assert_eq!(rows[0].focus_ms, 25 * MIN);
+        session.status = "paused".into();
+        assert_eq!(settle(&session, 30 * MIN), (Some(session), vec![]));
     }
 
     #[test]

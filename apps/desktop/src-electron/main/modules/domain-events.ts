@@ -27,6 +27,8 @@ import { contentOrigin, currentPluginOrigin } from "./domain-event-origin";
 import type { DomainEventMessage, DomainEventRecord } from "@/types/domain-events";
 
 type Entity =
+  | "pomodoro-preset"
+  | "pomodoro-session"
   | "card"
   | "article"
   | "document"
@@ -97,6 +99,17 @@ function rowTriggers(spec: RowTriggers): string {
  * 按删除处理，重装恢复时按新建处理。
  */
 const TRIGGERS_SQL = [
+  rowTriggers({
+    name: "pomodoro_presets",
+    table: "pomodoro_presets",
+    entity: "pomodoro-preset",
+    removed: row => `${row}.deletion_key IS NOT NULL`,
+  }),
+  rowTriggers({
+    name: "pomodoro_sessions",
+    table: "pomodoro_sessions",
+    entity: "pomodoro-session",
+  }),
   rowTriggers({ name: "cards", table: "cards", entity: "card" }),
   ...(
     [

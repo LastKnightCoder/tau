@@ -414,6 +414,7 @@ pub fn run() {
             database::project_item_link,
             database::project_item_remove_at,
             database::project_item_move,
+            database::plugin_pomodoro,
             database::pomodoro_list_presets,
             database::pomodoro_create_preset,
             database::pomodoro_update_preset,

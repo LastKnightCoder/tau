@@ -196,6 +196,94 @@ export const PERMISSION_LABELS: Record<PluginPermission, { label: string; detail
       return t("permission.detail.chats:read");
     },
   },
+  "pomodoro-timer:read": {
+    get label() {
+      return t("permission.label.pomodoro-timer:read");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-timer:read");
+    },
+  },
+  "pomodoro-timer:write": {
+    get label() {
+      return t("permission.label.pomodoro-timer:write");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-timer:write");
+    },
+  },
+  "pomodoro-presets:read": {
+    get label() {
+      return t("permission.label.pomodoro-presets:read");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-presets:read");
+    },
+  },
+  "pomodoro-presets:write": {
+    get label() {
+      return t("permission.label.pomodoro-presets:write");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-presets:write");
+    },
+  },
+  "pomodoro-presets:delete": {
+    get label() {
+      return t("permission.label.pomodoro-presets:delete");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-presets:delete");
+    },
+  },
+  "pomodoro-stats:read": {
+    get label() {
+      return t("permission.label.pomodoro-stats:read");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-stats:read");
+    },
+  },
+  "pomodoro-sessions:read": {
+    get label() {
+      return t("permission.label.pomodoro-sessions:read");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-sessions:read");
+    },
+  },
+  "pomodoro-sessions:write": {
+    get label() {
+      return t("permission.label.pomodoro-sessions:write");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-sessions:write");
+    },
+  },
+  "pomodoro-sessions:delete": {
+    get label() {
+      return t("permission.label.pomodoro-sessions:delete");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-sessions:delete");
+    },
+  },
+  "pomodoro-audio:read": {
+    get label() {
+      return t("permission.label.pomodoro-audio:read");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-audio:read");
+    },
+  },
+  "pomodoro-audio:write": {
+    get label() {
+      return t("permission.label.pomodoro-audio:write");
+    },
+    get detail() {
+      return t("permission.detail.pomodoro-audio:write");
+    },
+  },
   "flashcards:read": {
     get label() {
       return t("permission.label.flashcards:read");

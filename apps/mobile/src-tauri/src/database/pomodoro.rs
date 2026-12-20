@@ -1,5 +1,10 @@
 // 番茄专注数据库命令 facade。具体实现按职责拆分到各子模块，保持导出路径与 command 名称不变。
 
+#[path = "pomodoro_plugin.rs"]
+pub(crate) mod pomodoro_plugin;
+#[path = "pomodoro_recovery.rs"]
+pub(crate) mod pomodoro_recovery;
+pub use pomodoro_plugin::*;
 #[path = "pomodoro_active.rs"]
 mod pomodoro_active;
 #[path = "pomodoro_common.rs"]

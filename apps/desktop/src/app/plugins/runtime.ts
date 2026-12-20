@@ -66,6 +66,7 @@ import {
   type EventsAdapter,
   type ExcerptsAdapter,
   type MaterialsAdapter,
+  type PomodoroAdapter,
   type FlashcardsAdapter,
   type MCPAdapter,
   type StorageAdapter,
@@ -236,6 +237,7 @@ export class DesktopPluginRuntime {
       services?: PluginServices;
       excerpts?: ExcerptsAdapter;
       materials?: MaterialsAdapter;
+      pomodoro?: PomodoroAdapter;
       flashcards?: FlashcardsAdapter;
       mcp?: MCPAdapter;
       permissions?: DesktopPermissionBroker;
@@ -309,6 +311,7 @@ export class DesktopPluginRuntime {
       services: options.services,
       excerpts: options.excerpts,
       materials: options.materials,
+      pomodoro: options.pomodoro,
       flashcards: options.flashcards,
       mcp: options.mcp,
       permissions: options.permissions,

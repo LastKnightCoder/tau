@@ -116,7 +116,13 @@ export type PluginContentEdit =
 export interface PluginOperationRecord {
   id: number;
   action: "delete";
-  entity: PluginDataEntity | "todo" | "event" | "plugin-entity";
+  entity:
+    | PluginDataEntity
+    | "todo"
+    | "event"
+    | "pomodoro-session"
+    | "pomodoro-preset"
+    | "plugin-entity";
   entityId: string;
   title: string;
   createdAt: number;

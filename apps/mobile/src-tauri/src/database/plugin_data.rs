@@ -627,7 +627,7 @@ pub(crate) fn write_plugin_data_in(
     })
 }
 fn operations(conn: &Connection, plugin_id: &str) -> Result<Value, String> {
-    let mut statement=conn.prepare("SELECT id,entity,entity_id,title,create_time,restored_time,action FROM plugin_operations WHERE plugin_id=?1 AND entity IN ('card','article','project','document','todo','event','plugin-entity') AND action IN ('delete','pending-delete','pending-restore') AND create_time>=?2 ORDER BY create_time DESC,id DESC LIMIT 200").map_err(sql_error)?;
+    let mut statement=conn.prepare("SELECT id,entity,entity_id,title,create_time,restored_time,action FROM plugin_operations WHERE plugin_id=?1 AND entity IN ('card','article','project','document','todo','event','plugin-entity','pomodoro-session','pomodoro-preset') AND action IN ('delete','pending-delete','pending-restore') AND create_time>=?2 ORDER BY create_time DESC,id DESC LIMIT 200").map_err(sql_error)?;
     let items=statement.query_map(params![plugin_id,common::now_millis()-7*24*60*60*1000],|row|Ok(json!({"id":row.get::<_,i64>(0)?,"entity":row.get::<_,String>(1)?,"entityId":row.get::<_,String>(2)?,"title":row.get::<_,String>(3)?,"createdAt":row.get::<_,i64>(4)?,"restoredAt":row.get::<_,Option<i64>>(5)?,"pending":row.get::<_,String>(6)?.starts_with("pending-")}))).map_err(sql_error)?.collect::<Result<Vec<_>,_>>().map_err(sql_error)?;
     Ok(json!(items))
 }
@@ -648,6 +648,12 @@ pub(super) fn restore(
         return Ok(result);
     }
     let mut payload: Value = serde_json::from_str(&payload).map_err(|_| "恢复快照损坏")?;
+    if matches!(entity.as_str(), "pomodoro-preset" | "pomodoro-session") {
+        let row = super::pomodoro::pomodoro_recovery::restore(&tx, &entity, id, &payload)?;
+        mark_restored(&tx, id, row)?;
+        tx.commit().map_err(sql_error)?;
+        return Ok(json!({"entity":entity,"id":row.to_string()}));
+    }
     if matches!(entity.as_str(), "todo" | "event") {
         payload = super::plugin_document_tasks::restoration_payload(&tx, &payload)?;
         let execution =

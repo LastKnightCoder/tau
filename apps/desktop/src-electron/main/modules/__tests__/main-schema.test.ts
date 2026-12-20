@@ -27,6 +27,29 @@ import {
 import { getNextModuleEntityId, getNextTaskEntityId } from "../tables/module-entity-id";
 import OperationTable from "../tables/operation";
 
+it("旧库补充预设删除标记后保留原身份和归档状态，重开不复活已删除项", () => {
+  const db = new Database(":memory:");
+  try {
+    ensureMainSchema(db);
+    db.exec(`ALTER TABLE pomodoro_presets DROP COLUMN deletion_key;
+      INSERT INTO pomodoro_presets(id,name,mode,archived,create_time,update_time)
+      VALUES(42,'阅读','countup',1,123,456);
+      UPDATE schema_meta SET value='58' WHERE key='main_schema_version';
+      DELETE FROM schema_meta WHERE key='main_schema_hash'`);
+    ensureMainSchema(db);
+    const read = () =>
+      db
+        .prepare("SELECT id,archived,create_time,deletion_key FROM pomodoro_presets WHERE id=42")
+        .get();
+    expect(read()).toEqual({ id: 42, archived: 1, create_time: 123, deletion_key: null });
+    db.exec("UPDATE pomodoro_presets SET deletion_key='deleted' WHERE id=42");
+    ensureMainSchema(db);
+    expect(read()).toMatchObject({ deletion_key: "deleted" });
+  } finally {
+    db.close();
+  }
+});
+
 it("新建与配对空库直接允许增量回收，既有库开库不强制重建", () => {
   for (const create of [
     ensureMainSchema,

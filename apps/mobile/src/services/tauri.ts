@@ -1685,7 +1685,7 @@ export interface PomodoroLiveSnapshot {
   syncedAt: number;
 }
 
-/** 读取活动会话；循环会话里已经到点的阶段会先结算（到点的专注随之落库） */
+/** 读取活动会话，到点的单次专注和循环阶段都会先结算 */
 export function pomodoroGetActiveSession(context?: ContentWriteContext) {
   return trackedInvoke<PomodoroSession | null>("pomodoro_get_active_session", {
     ...pomodoroContextArgs(context),
@@ -1709,6 +1709,7 @@ export async function pomodoroStartSession(
   const scope = context ?? (await captureContentWriteContext());
   assertContentWriteContext(scope);
   return trackedInvoke<PomodoroSession>("pomodoro_start_session", {
+    timeZone: localTimeZone(),
     payload: {
       presetId,
       expectedMs: expectedMs ?? null,
@@ -1755,20 +1756,28 @@ export function pomodoroAdvancePhase(context?: ContentWriteContext, sessionId?: 
 }
 
 export function pomodoroResumeSession(context?: ContentWriteContext, sessionId?: number) {
-  return trackedInvoke<PomodoroSession | null>(
-    "pomodoro_resume_session",
-    pomodoroContextArgs(context, sessionId)
-  );
+  return trackedInvoke<PomodoroSession | null>("pomodoro_resume_session", {
+    ...pomodoroContextArgs(context, sessionId),
+    timeZone: localTimeZone(),
+  });
 }
 
 export function pomodoroStopSession(
   asComplete = true,
   context?: ContentWriteContext,
-  sessionId?: number
+  sessionId?: number,
+  snapshot?: Pick<PomodoroSession, "createTime" | "id" | "updateTime">
 ) {
   return trackedInvoke<PomodoroSession | null>("pomodoro_stop_session", {
     ...pomodoroContextArgs(context, sessionId),
-    payload: { asComplete },
+    payload: {
+      asComplete,
+      check: snapshot && {
+        run: snapshot.createTime,
+        phaseId: snapshot.id,
+        updated: snapshot.updateTime,
+      },
+    },
     timeZone: localTimeZone(),
   });
 }

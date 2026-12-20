@@ -182,6 +182,8 @@ MCP 本机设置只接受带 `transport` 的当前服务器结构，不将旧 `b
 
 ## 插件业务数据与授权
 
+**番茄专注**的插件命令经 `plugin-data:pomodoro` 绑定当前数据库连接，主进程核对活动库后复用[番茄循环与跨域启动](home-features.md#番茄循环提示音与跨域启动)的计时状态与业务表。内置窗口和通知仍通过原有命令操作同一会话。实时状态和声音变化经主进程通知唤醒重读，预设与记录使用提交后的对象事件。两端的授权、事件和恢复边界见[跨端番茄专注](/docs/architecture/plugin-portability.md#番茄专注)。
+
 **读取**：`context.data`（cards / articles / documents 的 `get`/`query`，todos / calendar 的 `query`）与 `context.content.read` 由 `app/plugins/data.ts` 适配，命令经 `bindDatabaseCommands` 固定到 Provider 创建宿主时的库并带实例 signal。卡片、文章、项目文档走主进程只读表 `tables/plugin-data.ts`（统一投影、「排序时间:ID」游标分页、上限 200 条，引用型项目条目不计）；待办与日程复用 `task-assistant:read`。ID 与 ContentRef（正文 ID + 创建时间）对插件不透明，IPC 契约在 `types/plugin-data.ts`。Notebook、材料与对话只读，走 `tables/plugin-data-readonly.ts` 直接返回 SDK 形状：Notebook 只给信息与资料清单（不含说明、本机路径、转换文字、笔记与测验）；材料三表合并分页、标题与出处复用 `MaterialTable.resolve`（软删除划线与已删 PDF 的标注不可见）；对话只给 `chat_session` 四场景信息，不读 pi 会话文件。
 
 **权限**：manifest `permissions` 是申请上限（客户端丢弃未知值、门户严格）；PluginHost 先拒绝未声明调用，再经 `PermissionsAdapter.ensure` 询问；正文读取需任一所属实体的读取权限，无所属实体按不存在处理。`DesktopPermissionBroker` 按工作区创建：「始终允许 / 已阻止」由 BACKGROUND 模块存 `userData/plugin-permissions.json`（按插件 × 工作区，卸载清除），「仅这次」属于当前激活实例，连续拒绝 3 次转已阻止；窗口不在前台不弹窗，请求排队进 `usePluginPermissionUi.pending`（侧栏 `plugin-status` 徽标，详情页「权限」页签处理）。调用计数 5 秒批量写入。弹窗一次显示队首、同插件排队合并，关闭即拒绝；插件与应用同环境执行，文案如实说明可联网，不得描述为安全隔离。私有存储的授权范围由宿主绑定，不由 SQL 表名前缀自行约定；公共实体写入同时检查插件来源、用户授予的资源范围与领域约束——参数合法不代表业务授权合法，事务也不能扩大授权范围。

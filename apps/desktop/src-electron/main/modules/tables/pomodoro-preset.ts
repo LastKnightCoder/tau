@@ -77,21 +77,23 @@ class PomodoroPresetTable {
   static list(db: Database.Database): PomodoroPreset[] {
     const rows = db
       .prepare(
-        `SELECT * FROM pomodoro_presets ORDER BY archived ASC, sort_order ASC, create_time ASC`
+        `SELECT * FROM pomodoro_presets WHERE deletion_key IS NULL ORDER BY archived ASC, sort_order ASC, create_time ASC`
       )
       .all() as PomodoroPresetRow[];
     return rows.map(parse);
   }
 
   static getById(db: Database.Database, id: number): PomodoroPreset | null {
-    const row = db.prepare(`SELECT * FROM pomodoro_presets WHERE id = ?`).get(id) as
-      | PomodoroPresetRow
-      | undefined;
+    const row = db
+      .prepare(`SELECT * FROM pomodoro_presets WHERE id = ? AND deletion_key IS NULL`)
+      .get(id) as PomodoroPresetRow | undefined;
     return row ? parse(row) : null;
   }
 
   static getMaxSortIndex(db: Database.Database): number {
-    const row = db.prepare(`SELECT MAX(sort_order) as max_idx FROM pomodoro_presets`).get() as {
+    const row = db
+      .prepare(`SELECT MAX(sort_order) as max_idx FROM pomodoro_presets WHERE deletion_key IS NULL`)
+      .get() as {
       max_idx: number | null;
     };
     return row?.max_idx ?? 0;
@@ -143,7 +145,7 @@ class PomodoroPresetTable {
   ): PomodoroPreset {
     const cur = this.getById(db, payload.id);
     if (!cur) throw new Error("preset not found");
-    const now = Date.now();
+    const now = Math.max(Date.now(), cur.updateTime + 1);
     const mode = payload.mode ?? cur.mode;
     const cycle = normalizeCycle(mode, payload, cur);
     db.prepare(
@@ -167,13 +169,15 @@ class PomodoroPresetTable {
   static archive(db: Database.Database, payload: { id: number; archived: boolean }): number {
     const now = Date.now();
     return db
-      .prepare(`UPDATE pomodoro_presets SET archived = ?, update_time = ? WHERE id = ?`)
+      .prepare(
+        `UPDATE pomodoro_presets SET archived = ?, update_time = MAX(update_time+1,?) WHERE id = ? AND deletion_key IS NULL`
+      )
       .run(payload.archived ? 1 : 0, now, payload.id).changes;
   }
 
   static reorder(db: Database.Database, payload: { orderedIds: number[] }): number {
     const upd = db.prepare(
-      `UPDATE pomodoro_presets SET sort_order = ?, update_time = ? WHERE id = ?`
+      `UPDATE pomodoro_presets SET sort_order = ?, update_time = MAX(update_time+1,?) WHERE id = ? AND deletion_key IS NULL`
     );
     const now = Date.now();
     payload.orderedIds.forEach((id, idx) => {
@@ -183,9 +187,18 @@ class PomodoroPresetTable {
   }
 
   static remove(db: Database.Database, id: number): number {
-    const stmt = db.prepare(`DELETE FROM pomodoro_presets WHERE id = ?`);
-    const res = stmt.run(id);
-    return res.changes;
+    return this.markDeleted(db, id) ? 1 : 0;
+  }
+
+  // 另一设备尚未结束的计时仍需以原预设身份入账。
+  static markDeleted(db: Database.Database, id: number): string | undefined {
+    return db
+      .prepare(
+        `UPDATE pomodoro_presets SET deletion_key=lower(hex(randomblob(16))),
+       update_time=MAX(update_time+1,?) WHERE id=? AND deletion_key IS NULL RETURNING deletion_key`
+      )
+      .pluck()
+      .get(Date.now(), id) as string | undefined;
   }
 }
 

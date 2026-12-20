@@ -56,7 +56,7 @@ Notebook 对话通过助手动作扩展位保存回答，只提取正文块并�
 
 - 主进程保存计时和背景音状态，只向一个已就绪的主窗口或辅助窗口发送播放指令。播放窗口关闭或重载时，另一个已就绪的窗口按声音的累计播放时长接手。没有可接手的窗口时，只要有会话在进行（或刚响过提示音的 6 秒内）就保留无界面的音频 WebContentsView，会话结束后释放。
 - 循环：倒计时预设的 `rounds / break_min / long_break_min / auto_advance` 决定节奏，`rounds = 1` 即单次番茄，正计时恒为 1。开始时主进程固定一份预设快照，活动会话带 `cycle`（组 id、轮次、阶段、可选 `waiting`），每进入一个阶段重置计时字段。阶段推进是纯函数 `packages/shared/pomodoro-cycle.ts`（手机端 Rust 同口径）：专注 → 休息 → … → 最后一轮专注 → 长休息（为 0 则直接收组）。`auto_advance = 0` 时到点停在 `waiting`，经 `pomodoro:advance` 继续；`pomodoro:skip-break` 在休息或待休息时开始下一轮，长休息跳过即收组。
-- 记账：每个专注阶段到点落一条 `pomodoro_sessions`，带 `cycle_id / cycle_round`；休息不落库。专注中「结束」按单次规则（不足 5 分钟丢弃）后收组，休息或等待中「结束」直接收组。落库失败即收组，不在缺记录时继续循环。整组完成只发一条完成回报，渲染端 `timerStore` 按阶段变化累计本组轮数与时长。
+- 记账：倒计时按理论到点时刻记结束时间，休眠后依次补算自动接续的阶段，遇到等待确认即停。每个达到保存门槛的专注阶段到点落一条 `pomodoro_sessions`，带 `cycle_id / cycle_round`；休息不落库。专注中「结束」按单次规则（不足 5 分钟丢弃）后收组，休息或等待中「结束」直接收组。落库失败保留本机阶段，未记账时不推进循环。整组完成只发一条完成回报，渲染端 `timerStore` 按阶段变化累计本组轮数与时长。
 - 提示音：声型与音量是本机偏好（`userData/pomodoro-cue.json`，`services/pomodoro-cue-preferences.ts`），不进资料库。主进程到点时把带自增 `seq` 的提示随播放状态下发，播放页按 `seq` 去重，用 Web Audio 合成（`packages/shared/pomodoro-cue-sounds.ts`，手机端共用），响时背景音渐变压低再恢复。专注结束两下、休息结束一下、整组或单次完成三下。阶段通知固定 id `pomodoro-cycle`，按钮在主进程执行，下一阶段开始或跳过时撤销。
 
 - 会话可选绑定一条日历事件或一条待办：`pomodoro_sessions.bound_event_id / bound_todo_id / bound_title`。主进程 `PomodoroSessionTable.resolveBinding` 解析（待办来源事件反查待办），结束时 `refreshBinding` 取最新标题，对象已删则用快照。番茄写日历的标题只经 `pomodoroEventTitle`（结束写入与改时长重建同一规则）。

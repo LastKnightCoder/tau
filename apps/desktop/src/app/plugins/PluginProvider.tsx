@@ -1,3 +1,5 @@
+import { PomodoroPromptHost } from "./pomodoro-prompts";
+import { createDesktopPomodoro } from "./pomodoro";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { createBrowserStorage, type PluginRestartReasons } from "@tau/plugins/host";
 import { desktopPluginEnvironment } from "./environment";
@@ -200,6 +202,7 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
               }
             : {}),
           ...(permissions ? { permissions } : {}),
+          pomodoro: createDesktopPomodoro(workspaceId),
           flashcards: createDesktopFlashcards(workspaceId),
           restartRequired,
           openSettings: key =>
@@ -256,6 +259,7 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
   return (
     <PluginRuntimeContext.Provider value={runtime}>
       <PluginRuntimeErrorContext.Provider value={error}>
+        <PomodoroPromptHost />
         {children}
       </PluginRuntimeErrorContext.Provider>
     </PluginRuntimeContext.Provider>

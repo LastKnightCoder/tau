@@ -10,8 +10,13 @@ import { subscribeMobileSettingSnapshot } from "../../services/mobileSettingsBri
 import { Z_INDEX } from "../../router/zIndex";
 import { toast } from "../../components/toast";
 import { useTodoStore } from "../todo/store/useTodoStore";
+import { watchPomodoroDeadline } from "../pomodoro/deadline";
 import { invalidatePomodoroQueries } from "../pomodoro/queries";
-import { onPomodoroLiveSourceChanged, onReminderSourceChanged } from "./changes";
+import {
+  onPomodoroLiveSourceChanged,
+  onReminderSourceChanged,
+  publishPomodoroChange,
+} from "./changes";
 import {
   FEEDBACK_NOTIFY_OWNER,
   isNativeNotifyAvailable,
@@ -58,6 +63,10 @@ export function ReminderHost() {
   presentErrorRef.current = app.presentError;
   const router = useRouterContext();
   const topKey = router.state.screens.entries.at(-1)?.key;
+  const onFocusPage = POMODORO_PAGES.has(topKey ?? "");
+  useEffect(() => {
+    if (!onFocusPage) return watchPomodoroDeadline();
+  }, [onFocusPage]);
   const topKeyRef = useRef(topKey);
   topKeyRef.current = topKey;
   const [banner, setBanner] = useState<NotifyEntry | null>(null);
@@ -137,6 +146,7 @@ export function ReminderHost() {
         timer.current = setTimeout(() => setBanner(null), BANNER_MS);
       }),
       onNotifyPomodoroChanged(() => {
+        publishPomodoroChange();
         invalidatePomodoroQueries();
       }),
     ]).then(registered => {

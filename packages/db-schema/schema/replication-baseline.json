@@ -1,9 +1,9 @@
 {
   "protocolEpoch": 1,
-  "schemaRevision": 58,
+  "schemaRevision": 59,
   "profile": {
     "version": 1,
-    "hash": "a4ce4e5247d46110fb944d69cf39258a82c8723450cc238e0794f75af723be26",
+    "hash": "be5edecf932a222253047a7669e2280f9950af0f567ff3fe505bd15a00eab495",
     "tables": [
       {
         "name": "articles",
@@ -7554,7 +7554,7 @@
       },
       {
         "name": "pomodoro_presets",
-        "sql": "CREATE TABLE pomodoro_presets (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        name TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        duration_min INTEGER NOT NULL DEFAULT 25,\n        sort_order INTEGER NOT NULL DEFAULT 0,\n        archived INTEGER NOT NULL DEFAULT 0,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL\n      , rounds INTEGER NOT NULL DEFAULT 1, break_min INTEGER NOT NULL DEFAULT 5, long_break_min INTEGER NOT NULL DEFAULT 15, auto_advance INTEGER NOT NULL DEFAULT 1)",
+        "sql": "CREATE TABLE pomodoro_presets (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        name TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        duration_min INTEGER NOT NULL DEFAULT 25,\n        sort_order INTEGER NOT NULL DEFAULT 0,\n        archived INTEGER NOT NULL DEFAULT 0,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL\n      , rounds INTEGER NOT NULL DEFAULT 1, break_min INTEGER NOT NULL DEFAULT 5, long_break_min INTEGER NOT NULL DEFAULT 15, auto_advance INTEGER NOT NULL DEFAULT 1, deletion_key TEXT)",
         "columns": [
           {
             "name": "id",
@@ -7639,6 +7639,13 @@
             "notNull": true,
             "primaryKey": 0,
             "defaultValue": "1"
+          },
+          {
+            "name": "deletion_key",
+            "type": "TEXT",
+            "notNull": false,
+            "primaryKey": 0,
+            "defaultValue": null
           }
         ],
         "foreignKeys": [],
@@ -7658,6 +7665,7 @@
           { "id": "auto_advance", "columns": ["auto_advance"] },
           { "id": "break_min", "columns": ["break_min"] },
           { "id": "create_time", "columns": ["create_time"] },
+          { "id": "deletion_key", "columns": ["deletion_key"] },
           { "id": "duration_min", "columns": ["duration_min"] },
           { "id": "long_break_min", "columns": ["long_break_min"] },
           { "id": "mode", "columns": ["mode"] },
@@ -7670,6 +7678,7 @@
           ["archived"],
           ["auto_advance", "break_min", "duration_min", "long_break_min", "mode", "rounds"],
           ["create_time"],
+          ["deletion_key"],
           ["name"],
           ["sort_order"],
           ["update_time"]

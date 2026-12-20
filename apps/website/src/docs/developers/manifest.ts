@@ -123,6 +123,11 @@ const DEVELOPER_GROUPS: DocGroup[] = [
         summary: "把外部服务里的划线、批注导入 Tau。",
       },
       {
+        slug: "pomodoro",
+        title: "番茄专注",
+        summary: "显示计时、控制本机专注，管理预设、统计、账本和声音。",
+      },
+      {
         slug: "flashcards",
         title: "闪卡",
         summary: "帮用户创建闪卡、打开制卡窗口。",

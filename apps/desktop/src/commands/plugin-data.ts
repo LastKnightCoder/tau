@@ -148,7 +148,10 @@ export const restorePluginOperation = (
   databaseName: string,
   id: number
 ): Promise<
-  | { entity: PluginDataEntity | "plugin-entity"; id: number }
+  | {
+      entity: PluginDataEntity | "pomodoro-session" | "pomodoro-preset" | "plugin-entity";
+      id: number;
+    }
   | { entity: "todo" | "event"; operationId: string }
 > => invoke("plugin-data:restore", { databaseName, id });
 
