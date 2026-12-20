@@ -1,5 +1,11 @@
 //! 隔离实验。每行四个 f32，输入 x/y/压力/毫秒，输出 x/y/直径/毫秒。
+mod outline;
+pub use outline::envelope;
 use std::f32::consts::TAU;
+
+const NATURAL_MOTION: u32 = 8;
+// 实验模式 9 复用同一滤波结果。描线层单独调用 envelope。
+const SMOOTH_OUTLINE: u32 = 9;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
 
@@ -128,8 +134,8 @@ impl Filter {
 
     fn adaptive_rate(&mut self, mode: u32, speed: [f32; 2], dt: f32) -> f32 {
         let weight = match mode {
-            3..=8 if !self.moving => 1.0,
-            3..=8 => alpha(4.0, dt),
+            3..=SMOOTH_OUTLINE if !self.moving => 1.0,
+            3..=SMOOTH_OUTLINE => alpha(4.0, dt),
             _ => alpha(1.0, dt),
         };
         for (v, observed) in self.velocity.iter_mut().zip(speed) {
@@ -182,7 +188,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1..=3)
-            || mode > 8
+            || mode > SMOOTH_OUTLINE
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -256,7 +262,7 @@ impl Filter {
                     self.position[1] += advance[1];
                 }
                 output = self.position;
-                if mode == 8 {
+                if mode >= NATURAL_MOTION {
                     let step = [self.position[0] - prior[0], self.position[1] - prior[1]];
                     let correction = smooth_step(self.last_step, step, last_dt, dt);
                     let dx = input[0] - self.position[0];

@@ -47,18 +47,22 @@ class InkLayout {
     var tiledPreview = false
     var directPreview = false
     var releaseGeometry = false
+    var refine = false
     var viewPreview = false
     var enabled = false
     var penOnly = false
 }
 
 private object InkNative {
+    external fun envelope(input: FloatArray, offset: Int, len: Int, previous: Int,
+                          out: FloatArray, stable: IntArray): Int
     external fun filter(rows: FloatArray, start: Boolean, mode: Int,
                         width: Float, response: Float, beta: Float, curve:Int): Boolean
 }
 
 private class Trace(val id: Int, val spec: InkLayout, val source: String, val start: Long) {
     val path = Path()
+    private val tail = if (spec.refine) Path() else null
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = spec.rgb or Color.BLACK
         alpha = (255 * spec.alpha).roundToInt()
@@ -92,15 +96,34 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
             size += input.size
             return true
         }
-        for (index in size until size + input.size step 4) {
-            val x = cooked[index]
-            val y = cooked[index+1]
-            val r = cooked[index+2] / 2
+        if (tail == null) {
+            appendPath(cooked, size, size + input.size, path)
+        } else {
+            val previous = minOf(4, size / 4)
+            val begin = size - previous * 4
+            val count = size + input.size - begin
+            val points = FloatArray(count * 4)
+            val stable = IntArray(1)
+            val end = InkNative.envelope(cooked,begin,count,previous,points,stable)
+            if (end <= 0 || stable[0] !in 4..end) return false
+            appendPath(points, if (previous == 0) 0 else 4, stable[0], path)
+            tail.rewind()
+            appendPath(points, stable[0], end, tail)
+        }
+        size += input.size
+        return true
+    }
+
+    private fun appendPath(rows: FloatArray, offset: Int, end: Int, path: Path) {
+        for (index in offset until end step 4) {
+            val x = rows[index]
+            val y = rows[index+1]
+            val r = rows[index+2] / 2
             path.addCircle(x, y, r, Path.Direction.CW)
             if (index == 0) continue
-            val px = cooked[index-4]
-            val py = cooked[index-3]
-            val old = cooked[index-2] / 2
+            val px = rows[index-4]
+            val py = rows[index-3]
+            val old = rows[index-2] / 2
             val dx = x - px
             val dy = y - py
             val length = hypot(dx, dy)
@@ -117,8 +140,6 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
             path.lineTo(px+bx*old, py+by*old)
             path.close()
         }
-        size += input.size
-        return true
     }
 
     fun preview(channel: Channel?, web: WebView? = null) {
@@ -164,6 +185,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
             }
         } else {
             canvas.drawPath(path, paint)
+            if (tail != null) canvas.drawPath(tail, paint)
         }
         canvas.restore()
     }

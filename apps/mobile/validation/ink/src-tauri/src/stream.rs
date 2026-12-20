@@ -90,3 +90,81 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_filter(
             && env.set_float_array_region(&rows, 0, &samples).is_ok(),
     )
 }
+
+// 描线只借用最近四个已滤波点。返回长度和稳定段长度均按 Float 元素计。
+fn outline(input: &[f32], previous: usize) -> Option<(Vec<f32>, usize)> {
+    let mut out = Vec::with_capacity(input.len() * 2);
+    let stable = tau_ink_core::envelope(input, previous, &mut out)?;
+    Some((out, stable))
+}
+
+#[cfg(target_os = "ios")]
+#[no_mangle]
+/// # Safety
+/// 调用方传入有效、互不重叠的输入片段、结果缓冲与稳定长度指针。仅在本次调用期间借用。
+pub unsafe extern "C" fn tau_ink_envelope(
+    input: *const f32,
+    len: u32,
+    previous: u32,
+    out: *mut f32,
+    capacity: u32,
+    stable: *mut u32,
+) -> u32 {
+    if input.is_null()
+        || !input.is_aligned()
+        || out.is_null()
+        || !out.is_aligned()
+        || stable.is_null()
+        || !stable.is_aligned()
+        || len as usize > MAX_FLOATS + 16
+    {
+        return 0;
+    }
+    let rows = unsafe { std::slice::from_raw_parts(input, len as usize) };
+    let Some((points, split)) = outline(rows, previous as usize) else {
+        return 0;
+    };
+    if points.len() > capacity as usize {
+        return 0;
+    }
+    unsafe {
+        out.copy_from_nonoverlapping(points.as_ptr(), points.len());
+        stable.write(split as u32);
+    }
+    points.len() as u32
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_envelope(
+    env: jni::JNIEnv<'_>,
+    _receiver: jni::objects::JObject<'_>,
+    input: jni::objects::JFloatArray<'_>,
+    offset: i32,
+    len: i32,
+    previous: i32,
+    output: jni::objects::JFloatArray<'_>,
+    stable: jni::objects::JIntArray<'_>,
+) -> i32 {
+    if offset < 0 || len <= 0 || len as usize > MAX_FLOATS + 16 {
+        return 0;
+    }
+    let mut rows = vec![0.0; len as usize];
+    if env
+        .get_float_array_region(&input, offset, &mut rows)
+        .is_err()
+    {
+        return 0;
+    }
+    let Some((points, split)) = outline(&rows, previous as usize) else {
+        return 0;
+    };
+    if env.set_float_array_region(&output, 0, &points).is_err()
+        || env
+            .set_int_array_region(&stable, 0, &[split as i32])
+            .is_err()
+    {
+        return 0;
+    }
+    points.len() as i32
+}

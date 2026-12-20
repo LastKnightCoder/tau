@@ -1,3 +1,5 @@
+import { usesContour } from "./shared.mjs";
+
 // 只接收核心已经算好的直径。一次填充一个笔画，避免同笔叠色。
 export function outline(rows, limit = rows.length) {
   const path = new Path2D();
@@ -82,11 +84,125 @@ export function renderRows(filter, stroke, config) {
   if (!stroke.cache) stroke.cache = new Map();
   if (!stroke.cache.has(cacheKey)) {
     if (stroke.cache.size >= 3) stroke.cache.clear();
-    const rows = filter(stroke.rows, config);
+    const samples = filter(stroke.rows, config);
+    const rows = usesContour(config.mode, stroke.tool) ? filter.envelope(samples) : samples;
     const bounds = strokeBounds(rows);
-    stroke.cache.set(cacheKey, { rows, outline: outline(rows, rows.length), bounds });
+    stroke.cache.set(cacheKey, { samples, rows, outline: outline(rows), bounds });
   }
   return stroke.cache.get(cacheKey);
+}
+
+function fit(value, current, maximum) {
+  const size = Math.min(maximum, Math.ceil(value / 64) * 64);
+  return current < size || current > size * 3 ? size : current;
+}
+
+// 每笔只按可见包围盒采样。限制临时像素数和最长边，避免长斜线分配整页的倍数。
+const maxCoverage = 1024 * 1024;
+const halfLayers = new WeakMap();
+
+function samplingFactor(scale, w, h) {
+  let factor = scale <= 1.5 ? 4 : scale <= 3 ? 2 : 1;
+  while (factor > 1 && (w * h * factor * factor > maxCoverage || Math.max(w, h) * factor > 4096))
+    factor /= 2;
+  return factor;
+}
+
+export function composite(ctx, layer, area, factor) {
+  const [, , w, h] = area;
+  if (factor === 1) {
+    ctx.drawImage(layer, 0, 0, w, h, ...area);
+    return;
+  }
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "low";
+  let src = layer;
+  if (factor === 4) {
+    let half = halfLayers.get(layer);
+    if (!half) {
+      half = document.createElement("canvas");
+      halfLayers.set(layer, half);
+    }
+    if (half.width !== layer.width / 2) half.width = layer.width / 2;
+    if (half.height !== layer.height / 2) half.height = layer.height / 2;
+    const temp = half.getContext("2d");
+    temp.clearRect(0, 0, 2 * w, 2 * h);
+    temp.drawImage(layer, 0, 0, 4 * w, 4 * h, 0, 0, 2 * w, 2 * h);
+    src = half;
+  }
+  ctx.drawImage(src, 0, 0, 2 * w, 2 * h, ...area);
+}
+
+export function paintStroke(
+  ctx,
+  layer,
+  shape,
+  inkBounds,
+  { color, cuts = [], high = false, refine = false, beforeComposite }
+) {
+  const canvas = ctx.canvas;
+  let isolate = cuts.length > 0 || high;
+  let transform;
+  let factor = 1;
+  let area;
+  if (isolate || refine) {
+    // 这里只存在平移和正缩放。蒙版与荧光笔每笔只清理并合成轮廓覆盖的像素。
+    transform = ctx.getTransform();
+    const [x0, y0, x1, y1] = inkBounds;
+    const left = Math.max(0, Math.floor(x0 * transform.a + transform.e) - 2);
+    const top = Math.max(0, Math.floor(y0 * transform.d + transform.f) - 2);
+    const right = Math.min(canvas.width, Math.ceil(x1 * transform.a + transform.e) + 2);
+    const bottom = Math.min(canvas.height, Math.ceil(y1 * transform.d + transform.f) + 2);
+    if (right <= left || bottom <= top) return false;
+    area = [left, top, right - left, bottom - top];
+    if (refine) {
+      factor = samplingFactor(transform.a, area[2], area[3]);
+      if (factor > 1) isolate = true;
+    }
+  }
+  const target = isolate ? layer.getContext("2d") : ctx;
+  if (isolate) {
+    const [left, top, w, h] = area;
+    let width = fit(w * factor, layer.width, canvas.width * factor);
+    let height = fit(h * factor, layer.height, canvas.height * factor);
+    if (factor > 1 && (width * height > maxCoverage || Math.max(width, height) > 4096)) {
+      width = w * factor;
+      height = h * factor;
+    }
+    if (layer.width !== width) layer.width = width;
+    if (layer.height !== height) layer.height = height;
+    target.save();
+    target.setTransform(1, 0, 0, 1, 0, 0);
+    target.clearRect(0, 0, width, height);
+    target.setTransform(
+      transform.a * factor,
+      0,
+      0,
+      transform.d * factor,
+      (transform.e - left) * factor,
+      (transform.f - top) * factor
+    );
+  } else target.save();
+  target.fillStyle = color;
+  target.fill(shape);
+  if (cuts.length) {
+    target.globalCompositeOperation = "destination-out";
+    for (const cut of cuts) target.fill(cut.shape);
+  }
+  target.restore();
+  ctx.save();
+  if (high) {
+    ctx.globalAlpha = 0.43;
+    ctx.globalCompositeOperation = "multiply";
+  }
+  if (isolate) {
+    beforeComposite?.(area);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    composite(ctx, layer, area, factor);
+  }
+  ctx.restore();
+
+  return true;
 }
 
 export function drawPage(canvas, layer, filter, config, strokes, display) {
@@ -94,11 +210,6 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
   const ctx = canvas.getContext("2d");
   ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
   if (!display.append) ctx.clearRect(0, 0, w, h);
-  const overlay = layer.getContext("2d");
-  function fit(value, current, maximum) {
-    const size = Math.min(maximum, Math.ceil(value / 64) * 64);
-    return current < size || current > size * 3 ? size : current;
-  }
   const bounds = [Infinity, Infinity, -Infinity, -Infinity];
   const modes = display.compare ? [0, 1, 2] : [config.mode];
   modes.forEach((mode, lane) => {
@@ -113,59 +224,36 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
       const time = display.time - elapsed;
       if (time < 0) break;
       const {
-        rows,
+        samples,
+        rows: fullRows,
         outline: full,
         bounds: inkBounds,
       } = renderRows(filter, stroke, filtersFor(stroke, mode, config, display.compare));
-      let limit = rows.length;
-      while (limit && rows[limit - 1] > time) limit -= 4;
-      elapsed += rows.at(-1) + 100;
+      let limit = samples.length;
+      while (limit && samples[limit - 1] > time) limit -= 4;
+      elapsed += samples.at(-1) + 100;
       if (!limit) break;
       ctx.save();
       ctx.translate(stroke.dx, stroke.dy);
-      const shape = limit === rows.length ? full : outline(rows, limit);
-      const target = stroke.cuts.length || stroke.tool === "high" ? overlay : ctx;
-      let area;
-      if (target === overlay) {
-        // 这里只存在平移和正缩放。蒙版与荧光笔每笔只清理并合成轮廓覆盖的像素。
-        const transform = ctx.getTransform();
-        const [x0, y0, x1, y1] = inkBounds;
-        const left = Math.max(0, Math.floor(x0 * transform.a + transform.e) - 2);
-        const top = Math.max(0, Math.floor(y0 * transform.d + transform.f) - 2);
-        const right = Math.min(canvas.width, Math.ceil(x1 * transform.a + transform.e) + 2);
-        const bottom = Math.min(canvas.height, Math.ceil(y1 * transform.d + transform.f) + 2);
-        if (right <= left || bottom <= top) {
-          ctx.restore();
-          continue;
-        }
-        area = [left, top, right - left, bottom - top];
-        const width = fit(area[2], layer.width, canvas.width);
-        const height = fit(area[3], layer.height, canvas.height);
-        if (layer.width !== width) layer.width = width;
-        if (layer.height !== height) layer.height = height;
-        target.save();
-        target.setTransform(1, 0, 0, 1, 0, 0);
-        target.clearRect(0, 0, width, height);
-        target.setTransform(transform.a, 0, 0, transform.d, transform.e - left, transform.f - top);
-      } else target.save();
-      target.fillStyle = display.colors[stroke.color];
-      target.fill(shape);
-      if (stroke.cuts.length) {
-        target.globalCompositeOperation = "destination-out";
-        for (const cut of stroke.cuts) target.fill(cut.shape);
+      // 回放当前前缀时，尚未到达的点不能提前改变尾段。
+      let rows = fullRows;
+      if (limit < samples.length) {
+        rows = samples.subarray(0, limit);
+        if (fullRows !== samples) rows = filter.envelope(rows);
       }
-      target.restore();
-      ctx.save();
-      if (stroke.tool === "high") {
-        ctx.globalAlpha = 0.43;
-        ctx.globalCompositeOperation = "multiply";
+      const shape = rows === fullRows ? full : outline(rows);
+      if (
+        !paintStroke(ctx, layer, shape, inkBounds, {
+          color: display.colors[stroke.color],
+          cuts: stroke.cuts,
+          high: stroke.tool === "high",
+          refine: fullRows !== samples,
+          beforeComposite: display.beforeComposite,
+        })
+      ) {
+        ctx.restore();
+        continue;
       }
-      if (target === overlay) {
-        display.beforeComposite?.(area);
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        ctx.drawImage(layer, 0, 0, area[2], area[3], ...area);
-      }
-      ctx.restore();
       if (display.raw) {
         const path = new Path2D();
         for (let i = 0; i < limit; i += 4) path.lineTo(stroke.rows[i], stroke.rows[i + 1]);
@@ -173,24 +261,24 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
         ctx.lineWidth = 1.35 / scale;
         ctx.stroke(path);
       }
-      if (display.points || display.selected.has(stroke)) {
+      if (display.points) {
         ctx.fillStyle = "#b44b21";
         ctx.strokeStyle = "#fff";
         ctx.lineWidth = 0.7 / scale;
         for (let i = 0; i < limit; i += 4) {
-          if (display.points) {
-            ctx.beginPath();
-            ctx.arc(stroke.rows[i], stroke.rows[i + 1], 1.9 / scale, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.stroke();
-          }
-          if (display.selected.has(stroke)) {
-            const r = rows[i + 2] * 0.5;
-            bounds[0] = Math.min(bounds[0], stroke.dx + rows[i] - r);
-            bounds[1] = Math.min(bounds[1], stroke.dy + rows[i + 1] - r);
-            bounds[2] = Math.max(bounds[2], stroke.dx + rows[i] + r);
-            bounds[3] = Math.max(bounds[3], stroke.dy + rows[i + 1] + r);
-          }
+          ctx.beginPath();
+          ctx.arc(stroke.rows[i], stroke.rows[i + 1], 1.9 / scale, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      if (display.selected.has(stroke)) {
+        for (let i = 0; i < rows.length; i += 4) {
+          const r = rows[i + 2] * 0.5;
+          bounds[0] = Math.min(bounds[0], stroke.dx + rows[i] - r);
+          bounds[1] = Math.min(bounds[1], stroke.dy + rows[i + 1] - r);
+          bounds[2] = Math.max(bounds[2], stroke.dx + rows[i] + r);
+          bounds[3] = Math.max(bounds[3], stroke.dy + rows[i + 1] + r);
         }
       }
       ctx.restore();

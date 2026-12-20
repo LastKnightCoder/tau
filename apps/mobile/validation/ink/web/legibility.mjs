@@ -12,6 +12,7 @@ import {
   fineMotion,
   directionalMotion,
   naturalPen,
+  smoothOutline,
 } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
@@ -412,13 +413,13 @@ export async function handwriting({ editor, native, refresh, record, flush }) {
   let points = 0,
     strokes = 0;
   editor.tool = "pen";
-  for (const [i, brush] of [{ mode: 0 }, directionalMotion, naturalPen].entries()) {
+  for (const [i, brush] of [{ mode: 0 }, naturalPen, smoothOutline].entries()) {
     const marks = naturalWriting(100 + i * 150);
     for (const { name, rows, width, color } of marks) {
       editor.config = { ...defaults, curve: 1, ...brush, width };
       editor.color = color;
       refresh();
-      await native.submit(rows, { batch: 5 });
+      await native.submit(rows, { batch: i === 2 ? 1 : 5 });
       const saved = editor.strokes.at(-1);
       if (rows.length !== saved.rows.length || !rows.every((v, k) => v === saved.rows[k]))
         throw Error("原始输入有变化 " + name);

@@ -13,6 +13,7 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
+  let refine: Bool
   let viewPreview: Bool
   let enabled, penOnly, erasing, pagePreview, tiledPreview, directPreview, releaseGeometry: Bool
 }
@@ -23,6 +24,7 @@ private final class Trace {
   let source: String
   let start: TimeInterval
   let path = CGMutablePath()
+  private var tail: CGMutablePath?
   var raw: [Float] = []
   var cooked: [Float] = []
   var capacityBytes: Int { (raw.capacity + cooked.capacity) * MemoryLayout<Float>.stride }
@@ -54,18 +56,43 @@ private final class Trace {
     let offset = cooked.count
     cooked.append(contentsOf: geometry)
     if spec.tiledPreview { return true }
-    for index in stride(from: offset, to: cooked.count, by: 4) {
-      let x = CGFloat(cooked[index])
-      let y = CGFloat(cooked[index + 1])
-      let r = CGFloat(cooked[index + 2]) / 2
+    if !spec.refine {
+      appendPath(cooked, offset, cooked.count, path)
+      return true
+    }
+    let previous = min(4, offset / 4)
+    let begin = offset - previous * 4
+    let count = cooked.count - begin
+    var points = [Float](repeating: 0, count: count * 4)
+    var stable: UInt32 = 0
+    let end = cooked.withUnsafeBufferPointer { source in
+      points.withUnsafeMutableBufferPointer { dest in
+        tau_ink_envelope(
+          source.baseAddress?.advanced(by: begin), UInt32(count), UInt32(previous),
+          dest.baseAddress, UInt32(dest.count), &stable)
+      }
+    }
+    guard end > 0, stable >= 4, stable <= end else { return false }
+    appendPath(points, previous == 0 ? 0 : 4, Int(stable), path)
+    let last = CGMutablePath()
+    appendPath(points, Int(stable), Int(end), last)
+    tail = last
+    return true
+  }
+
+  private func appendPath(_ rows: [Float], _ offset: Int, _ end: Int, _ path: CGMutablePath) {
+    for index in stride(from: offset, to: end, by: 4) {
+      let x = CGFloat(rows[index])
+      let y = CGFloat(rows[index + 1])
+      let r = CGFloat(rows[index + 2]) / 2
       path.move(to: CGPoint(x: x + r, y: y))
       path.addArc(
         center: CGPoint(x: x, y: y), radius: r, startAngle: 0,
         endAngle: 2 * .pi, clockwise: false)
       if index == 0 { continue }
-      let px = CGFloat(cooked[index - 4])
-      let py = CGFloat(cooked[index - 3])
-      let old = CGFloat(cooked[index - 2]) / 2
+      let px = CGFloat(rows[index - 4])
+      let py = CGFloat(rows[index - 3])
+      let old = CGFloat(rows[index - 2]) / 2
       let dx = x - px
       let dy = y - py
       let length = hypot(dx, dy)
@@ -82,7 +109,6 @@ private final class Trace {
       path.addLine(to: CGPoint(x: px + bx * old, y: py + by * old))
       path.closeSubpath()
     }
-    return true
   }
 
   func preview(_ channel: Channel?, in web: WKWebView? = nil) {
@@ -141,6 +167,7 @@ private final class Trace {
       red: CGFloat((spec.rgb >> 16) & 255) / 255, green: CGFloat((spec.rgb >> 8) & 255) / 255,
       blue: CGFloat(spec.rgb & 255) / 255, alpha: spec.alpha)
     ctx.addPath(path)
+    if let tail { ctx.addPath(tail) }
     ctx.fillPath()
     ctx.restoreGState()
   }

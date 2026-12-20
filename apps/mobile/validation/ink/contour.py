@@ -9,7 +9,7 @@ from devices import HERE, ROOT
 from relay import desktop_driver, run_chrome
 
 
-def run(caps=False, tiles=False):
+def run(caps=False, tiles=False, edges=False):
     directory = ROOT / "output/playwright" / ("ink-contour-" + uuid.uuid4().hex[:8])
     site = directory / "site"
     site.mkdir(parents=True)
@@ -34,11 +34,24 @@ def run(caps=False, tiles=False):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
     (directory / "check.js").write_text(
-        desktop_driver("caps" if caps else "tiles" if tiles else "contour")
+        desktop_driver(
+            "edges" if edges else "caps" if caps else "tiles" if tiles else "contour"
+        )
     )
     output = run_chrome(directory, "check.js")
     measured = json.loads(output.split("### Result")[1].split("### Ran")[0])
     (directory / "result.json").write_text(json.dumps(measured, indent=2))
+    if edges:
+        print(directory.name)
+        if not measured or not any(r["name"] == "wave" for r in measured):
+            raise RuntimeError("缺少边缘对照")
+        for row in measured:
+            print(row["name"], row["scale"], round(100 * row["reduction"], 1))
+            if row["name"] == "wave" and row["scale"] >= 4 and row["reduction"] < 0.3:
+                raise RuntimeError("放大波形的轮廓改善不足")
+            if abs(row["after"]["area"] / row["before"]["area"] - 1) > 0.05:
+                raise RuntimeError("墨色覆盖面积改变过多")
+        return
     if tiles:
         if not measured or any(
             r["lost"] or r["deepDiff"][1] > r["deepDiff"][0] for r in measured
@@ -65,10 +78,12 @@ def run(caps=False, tiles=False):
                 row["open"],
             )
         for r in measured:
-            if r["mode"] not in (7, 8):
+            if r["mode"] not in (7, 8, 9):
                 continue
             if r["filled"] or (not r["response"] and r["leak"]):
                 raise RuntimeError("吞掉故意开口或等宽笔新增缺口")
+            if r["mode"] == 9 and r["scale"] >= 2 and r["leak"]:
+                raise RuntimeError("轮廓细化后新增开口")
             if r["scale"] == 6 and r["sample"] == "original" and r["leak"] > 6:
                 raise RuntimeError("减压闭合改善未达一半")
         return
@@ -92,7 +107,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--tiles", action="store_true", help="多方向笔画的分块和取消对照"
     )
+    parser.add_argument(
+        "--edges", action="store_true", help="测量笔迹边缘的像素覆盖和起伏"
+    )
     args = parser.parse_args()
-    if args.tiles and args.caps:
+    if sum((args.tiles, args.caps, args.edges)) > 1:
         parser.error("请选择一个场景")
-    run(args.caps, args.tiles)
+    run(args.caps, args.tiles, args.edges)

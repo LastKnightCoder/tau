@@ -30,7 +30,7 @@ python3 trial.py sim android --install --case input
 
 日常修改只跑受影响的检查。几何滤波优先跑桌面原生与 Wasm、轮廓，再做小字对照。需要判断长期趋势时才单独启动持续回放，把该端留给测量，其他检查可在另一端或桌面继续。长测按候选和测量目标复用，记录计时误差和主机负载。不要用快测时间作设备性能结论。
 
-运行 `python3 trial.py sim android --case handwriting` 检查自然书写。三行依次使用原始输入、位置模式 7 和模式 8 配合压力曲线 3，核对原始采样、原生计算、Wasm 对账和重读。用 `--case resume` 另测冷启动。该场景只对专用模拟器开放，替换合成试验稿。桌面复现见[自然书写记录](/docs/tasks/whiteboard-pdf-ink/natural.md)。
+运行 `python3 trial.py sim android --case handwriting` 检查自然书写。三行依次使用原始输入、模式 8 和轮廓细化候选，后两行配合压力曲线 3，核对原始采样、原生计算、Wasm 对账和重读。用 `--case resume` 另测冷启动。`python3 contour.py --edges` 从桌面 Wasm 的实际绘制测量边缘起伏，检查切口与命中。该场景只对专用模拟器开放，替换合成试验稿。桌面复现见[自然书写记录](/docs/tasks/whiteboard-pdf-ink/natural.md)。
 
 ## 长帧和内存复查
 

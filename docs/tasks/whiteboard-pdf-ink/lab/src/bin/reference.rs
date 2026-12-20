@@ -27,6 +27,26 @@ fn main() -> io::Result<()> {
     for part in rows.chunks_mut(batch * 4) {
         assert!(filter.process(part, mode, width, response, beta,curve));
     }
+    if args.get(7).map(String::as_str) == Some("--edges") {
+        let mut piece = Vec::new();
+        let mut visible = Vec::new();
+        let mut stable = 0;
+        for offset in (0..rows.len()).step_by(batch * 4) {
+            let rejoin = offset.min(16);
+            let end = (offset + batch * 4).min(rows.len());
+            let split = tau_ink_core::envelope(&rows[offset-rejoin..end], rejoin/4, &mut piece).unwrap();
+            visible.truncate(stable);
+            let first = if offset == 0 { 0 } else { 4 };
+            if first > 0 {
+                assert_eq!(visible[stable-4..stable],piece[..4],"续批衔接点不同");
+            }
+            visible.extend_from_slice(&piece[first..]);
+            stable += split-first;
+            assert_eq!(visible[visible.len()-4..], rows[end-4..end], "笔尾未及时出现");
+        }
+        rows = visible;
+        payload.resize(rows.len()*4,0);
+    }
     eprintln!("{}", start.elapsed().as_micros());
     for (out, value) in payload.chunks_exact_mut(4).zip(rows) {
         out.copy_from_slice(&value.to_le_bytes());

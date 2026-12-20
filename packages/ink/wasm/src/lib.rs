@@ -5,6 +5,7 @@ mod web {
 
     thread_local! {
         static BATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static EDGE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
         static FILTER: RefCell<Filter> = RefCell::new(Filter::default());
     }
 
@@ -17,6 +18,23 @@ mod web {
             rows.resize(points * 4, 0.0);
             rows.as_mut_ptr()
         })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn envelope() -> usize {
+        BATCH.with_borrow(|input| {
+            EDGE.with_borrow_mut(|out| {
+                if tau_ink_core::envelope(input, 0, out).is_none() {
+                    return 0;
+                }
+                out.len()
+            })
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn edge_ptr() -> *const f32 {
+        EDGE.with_borrow(|out| out.as_ptr())
     }
 
     #[no_mangle]

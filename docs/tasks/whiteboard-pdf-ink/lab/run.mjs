@@ -18,10 +18,11 @@ import {
   fineMotion,
   directionalMotion,
   naturalMotion,
+  smoothOutline,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
-import { makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
+import { makeStroke, naturalWriting } from "../../../../packages/ink/validation/fixtures.mjs";
 import { encode, decode, storageExperiment } from "./storage.mjs";
 
 const lab = fileURLToPath(new URL(".", import.meta.url));
@@ -61,8 +62,10 @@ if (process.argv.includes("--candidates")) {
 const bytes = readFileSync(join(target, "wasm32-unknown-unknown/release/tau_ink_wasm.wasm"));
 const filter = createFilter(bytes);
 const exe = join(target, "release", process.platform === "win32" ? "reference.exe" : "reference");
-function reference(rows, { mode, width, response, beta, curve = 1 }, batch) {
-  const result = spawnSync(exe, [mode, width, response, beta, batch, curve].map(String), {
+function reference(rows, { mode, width, response, beta, curve = 1 }, batch, edges = false) {
+  const args = [mode, width, response, beta, batch, curve].map(String);
+  if (edges) args.push("--edges");
+  const result = spawnSync(exe, args, {
     ...options,
     input: Buffer.from(rows.buffer, rows.byteOffset, rows.byteLength),
     maxBuffer: 32 * 1024 * 1024,
@@ -209,7 +212,38 @@ if (process.argv.includes("--holdout")) {
     "新样本出现分批差异或超过半个笔宽"
   );
 }
-const natural = process.argv.includes("--natural");
+const edges = process.argv.includes("--edges");
+const natural = edges || process.argv.includes("--natural");
+if (edges) {
+  const brush = { ...defaults, ...smoothOutline, width: 7 };
+  let points = 0,
+    rendered = 0;
+  for (const { rows, width } of [
+    ...naturalWriting(250),
+    ...Object.values(fixtures).map(rows => ({ rows, width: 7 })),
+  ]) {
+    const style = { ...brush, width };
+    const samples = filter(rows, style);
+    assert.deepEqual(
+      samples,
+      filter(rows, { ...style, mode: naturalMotion.mode }),
+      "轮廓改变了采样滤波结果"
+    );
+    const geometry = filter.envelope(samples);
+    assert.deepEqual(geometry.slice(0, 4), samples.slice(0, 4), "起点改变");
+    assert.deepEqual(geometry.slice(-4), samples.slice(-4), "末点改变");
+    for (const batch of [1, 5, 64]) {
+      const native = reference(rows, style, batch, true);
+      assert.ok(
+        native.buffer.equals(Buffer.from(geometry.buffer)),
+        "原生分批轮廓与整笔不一致，批量 " + batch
+      );
+    }
+    points += rows.length / 4;
+    rendered += geometry.length / 4;
+  }
+  report.outline = { points, rendered };
+}
 const directional = natural || process.argv.includes("--directional");
 const fine = directional || process.argv.includes("--fine");
 if (fine || process.argv.includes("--steady")) {
@@ -282,11 +316,12 @@ if (fine || process.argv.includes("--steady")) {
   if (previous) {
     const oldBytes = readFileSync(previous);
     const old = createFilter(oldBytes);
-    assert.throws(() => old(fixtures.dot, profile), /非法/);
+    const newest = edges ? smoothOutline.mode : profile.mode;
+    assert.throws(() => old(fixtures.dot, { ...profile, mode: newest }), /非法/);
     let compared = 0;
     for (const input of Object.values(fixtures))
-      for (let mode = 0; mode < profile.mode; mode++)
-        for (const curve of [1, 2]) {
+      for (let mode = 0; mode < newest; mode++)
+        for (const curve of edges ? [1, 2, 3] : [1, 2]) {
           const style = { ...defaults, mode, curve, beta: mode >= 3 ? 0.2 : defaults.beta };
           assert.deepEqual(filter(input, style), old(input, style));
           compared += input.length / 4;

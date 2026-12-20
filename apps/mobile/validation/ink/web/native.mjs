@@ -1,3 +1,4 @@
+import { usesContour } from "../../../../../packages/ink/validation/shared.mjs";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { projection, occlusion } from "./viewport.mjs";
 import { eraseRadius } from "./editor.mjs";
@@ -116,6 +117,7 @@ export class NativeInk {
       pdfPage: Boolean(page),
       occlusion: occlusion(this.editor.card && !page, rect),
       units: rect.width * unit,
+      refine: usesContour(config.mode, tool),
       mode: erasing ? 0 : config.mode,
       curve: config.curve ?? 1,
       erasing,

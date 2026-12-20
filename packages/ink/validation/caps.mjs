@@ -1,4 +1,4 @@
-import { outline } from "./paper.mjs";
+import { outline, paintStroke, strokeBounds } from "./paper.mjs";
 
 // 从几何中心沿空白像素向四周走。已知理想闭环应当把起点包在纸面内部。
 function escapes(ctx) {
@@ -18,7 +18,7 @@ function escapes(ctx) {
   return false;
 }
 
-export function inspectLoop(ctx, points, x, y, scale, offset = 0) {
+export function inspectLoop(ctx, points, x, y, scale, offset = 0, layer) {
   const { width, height } = ctx.canvas;
   ctx.resetTransform();
   ctx.clearRect(0, 0, width, height);
@@ -30,6 +30,8 @@ export function inspectLoop(ctx, points, x, y, scale, offset = 0) {
     width / 2 - x * scale + offset,
     height / 2 - y * scale + offset
   );
-  ctx.fill(outline(points));
+  if (layer)
+    paintStroke(ctx, layer, outline(points), strokeBounds(points), { color: "#000", refine: true });
+  else ctx.fill(outline(points));
   return escapes(ctx);
 }

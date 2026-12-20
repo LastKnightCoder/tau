@@ -1,8 +1,12 @@
+export const contourMode = 9;
+export const usesContour = (mode, tool) => mode === contourMode && tool === "pen";
+
 // 实验室与批量验证使用同一批量接口。prepare 后再取视图，避免内存增长使旧地址失效。
 export function createFilter(bytes) {
-  const { memory, prepare, process } = new WebAssembly.Instance(new WebAssembly.Module(bytes))
-    .exports;
-  return (
+  const { memory, prepare, process, envelope, edge_ptr } = new WebAssembly.Instance(
+    new WebAssembly.Module(bytes)
+  ).exports;
+  const filter = (
     samples,
     { mode = 2, width = 6, response = 0.8, beta = 0.075, curve = 1 } = {},
     reset = true
@@ -14,6 +18,15 @@ export function createFilter(bytes) {
     if (!process(mode, width, response, beta, reset, curve)) throw Error("非法笔迹输入");
     return new Float32Array(memory.buffer, addr, samples.length).slice();
   };
+  filter.envelope = rows => {
+    const addr = prepare(rows.length / 4);
+    if (!addr || rows.length % 4) throw Error("无效的轮廓数据");
+    new Float32Array(memory.buffer, addr, rows.length).set(rows);
+    const length = envelope();
+    if (!length) throw Error("无法生成笔迹轮廓");
+    return new Float32Array(memory.buffer, edge_ptr(), length).slice();
+  };
+  return filter;
 }
 
 export function trace(count, point, hz = 120) {

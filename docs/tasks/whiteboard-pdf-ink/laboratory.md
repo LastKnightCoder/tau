@@ -16,7 +16,7 @@ node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --lab --curves
 
 输出为 `output/ink-exploration/Tau-Ink-Lab.html`、`parity.json` 和 `curves.json`。可选的百万点、候选库开关见[实验交接](exploration.md#可复跑的原生与-wasm-实验)。实验独立锁定 Rust 依赖，构建目录在 output。不要直接打开 lab/page.html 模板。Windows 收到单页可先体验，无需复制 Mac 的原生程序；重建和完整对账仍需目标机工具链与对应提交。
 
-要比较自然书写，使用 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --natural --lab`。打开同一输出目录下的 `Tau-Ink-Writing.html`，分别切换位置平滑、压感与笔锋，选择局部放大区域。两项均关时应与上行相同。验收范围见[自然书写记录](natural.md)。
+要比较自然书写，使用 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --edges --lab`。打开同一输出目录下的 `Tau-Ink-Writing.html`，分别切换位置平滑、压感与笔锋、轮廓细化，选择局部放大区域。默认状态下只关闭轮廓细化，两行应相同。验收范围见[自然书写记录](natural.md)。
 
 ## 三分钟评审
 

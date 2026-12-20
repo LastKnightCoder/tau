@@ -109,7 +109,7 @@
         font-size: 13px;
       }
       figure + figure {
-        border-left: 1px solid #ece6db;
+        box-shadow: inset 1px 0 #ece6db;
       }
       footer {
         color: #766c62;
@@ -145,7 +145,7 @@
           grid-template-columns: 1fr;
         }
         figure + figure {
-          border: 0;
+          box-shadow: none;
         }
       }
     </style>
@@ -160,11 +160,12 @@
         <nav aria-label="对照项">
           <button id="smooth" aria-pressed="true">位置平滑</button>
           <button id="pressure" aria-pressed="true">压感与笔锋</button>
+          <button id="outline" aria-pressed="true">轮廓细化</button>
         </nav>
       </header>
       <section>
         <article>
-          <h2>上一版<span>模式 7 · 线性压感</span></h2>
+          <h2>上一版<span>位置平滑 · 压感与笔锋</span></h2>
           <canvas id="before" aria-label="上一版笔迹"></canvas>
         </article>
         <article>
@@ -175,7 +176,7 @@
           <h2>局部放大</h2>
           <select aria-label="放大区域" id="detail">
             <option>永 · 提钩</option>
-            <option>ink · 连笔</option>
+            <option selected>ink · 连笔</option>
             <option>上标与交叉点</option>
             <option>波形 · 笔身</option>
             <option>波形 · 收锋</option>
@@ -193,7 +194,7 @@
         </div>
       </section>
       <footer>
-        两行使用相同的合成采样、时间和压力。分别关闭右上角的选项，可单独比较平滑与笔宽变化。局部按选定区域重新绘制。
+        两行使用相同的合成采样、时间和压力。单独关闭轮廓细化可还原上一版。开启轮廓细化时会同时开启位置平滑。局部按选定区域重新绘制。
       </footer>
     </main>
     <script type="module">
