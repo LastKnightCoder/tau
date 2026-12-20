@@ -11,7 +11,7 @@ import {
   steadyMotion,
   fineMotion,
   directionalMotion,
-  naturalPen,
+  boundedOutline,
   smoothOutline,
 } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
@@ -413,7 +413,7 @@ export async function handwriting({ editor, native, refresh, record, flush }) {
   let points = 0,
     strokes = 0;
   editor.tool = "pen";
-  for (const [i, brush] of [{ mode: 0 }, naturalPen, smoothOutline].entries()) {
+  for (const [i, brush] of [{ mode: 0 }, smoothOutline, boundedOutline].entries()) {
     const marks = naturalWriting(100 + i * 150);
     for (const { name, rows, width, color } of marks) {
       editor.config = { ...defaults, curve: 1, ...brush, width };

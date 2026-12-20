@@ -1,7 +1,9 @@
 export const contourMode = 9;
-export const usesContour = (mode, tool) => mode === contourMode && tool === "pen";
+export const boundedMode = 10;
+export const usesContour = (mode, tool) =>
+  (mode === contourMode || mode === boundedMode) && tool === "pen";
 export const checkShortLine = (mode, tool) =>
-  tool === "pen" && (mode === 2 || mode === contourMode);
+  tool === "pen" && (mode === 2 || usesContour(mode, tool));
 
 // 实验室与批量验证使用同一批量接口。prepare 后再取视图，避免内存增长使旧地址失效。
 export function createFilter(bytes) {

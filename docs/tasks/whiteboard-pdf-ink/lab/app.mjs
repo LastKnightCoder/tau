@@ -10,6 +10,7 @@ import {
 } from "../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
+  boundedOutline,
   smoothOutline,
   timeSpan,
   cutMask,
@@ -140,21 +141,23 @@ function parameters() {
           : config.beta.toFixed(3);
   }
   get("importedMode").textContent =
-    config.mode === smoothOutline.mode
-      ? " · 轮廓细化实验"
-      : config.mode === 8
-        ? " · 自然书写实验"
-        : config.mode === 7
-          ? " · 轻压收笔实验"
-          : config.mode === 6
-            ? " · 细线闭合实验"
-            : config.mode === 5
-              ? " · 慢写降噪实验"
-              : config.mode === 4
-                ? " · 连续短笔实验"
-                : config.mode === 3
-                  ? " · 起笔实验"
-                  : "";
+    config.mode === boundedOutline.mode
+      ? " · 减速回弹实验"
+      : config.mode === smoothOutline.mode
+        ? " · 轮廓细化实验"
+        : config.mode === 8
+          ? " · 自然书写实验"
+          : config.mode === 7
+            ? " · 轻压收笔实验"
+            : config.mode === 6
+              ? " · 细线闭合实验"
+              : config.mode === 5
+                ? " · 慢写降噪实验"
+                : config.mode === 4
+                  ? " · 连续短笔实验"
+                  : config.mode === 3
+                    ? " · 起笔实验"
+                    : "";
   get("beta").disabled = config.mode < 2 && !display.compare;
   for (const button of all("[data-mode]"))
     pressed(button, Number(button.dataset.mode) === config.mode);

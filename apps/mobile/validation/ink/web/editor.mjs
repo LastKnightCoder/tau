@@ -18,7 +18,7 @@ import {
   defaults,
   restore,
   serialize,
-  smoothOutline,
+  boundedOutline,
   validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -94,7 +94,7 @@ export class Editor {
 
   brushFor(tool) {
     // 试写选择只作用于新压感笔，旧笔和其他工具仍按各自参数重放。
-    return this.natural && tool === "pen" ? { ...this.config, ...smoothOutline } : this.config;
+    return this.natural && tool === "pen" ? { ...this.config, ...boundedOutline } : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。

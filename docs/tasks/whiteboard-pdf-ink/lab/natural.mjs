@@ -4,6 +4,8 @@ import {
   defaults,
   directionalMotion,
   naturalPen,
+  smoothOutline,
+  boundedOutline,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -65,7 +67,7 @@ export function motionStudy(filter, profile, hz) {
 }
 
 // 未用于确定系数的斜向连笔，采样间隔有起伏，横纵坐标均有扰动。
-function irregular(filter, hz) {
+function irregular(filter, hz, profile) {
   const clean = new Float32Array((hz + 1) * 4);
   const noisy = clean.slice();
   for (let i = 0; i <= hz; i++) {
@@ -77,7 +79,7 @@ function irregular(filter, hz) {
     noisy.set([x + 0.27 * Math.sin(i * 2.59), y + 0.35 * Math.cos(i * 2.23), 0.5, 1000 * t], 4 * i);
   }
   const before = positions(filter(noisy, baseline), clean);
-  const after = positions(filter(noisy, { ...baseline, ...naturalPen }), clean);
+  const after = positions(filter(noisy, profile), clean);
   return { hz, before, after };
 }
 
@@ -134,8 +136,55 @@ function releaseStudy(filter, compare, profile) {
   return results;
 }
 
-export function checkNatural(filter, compare) {
-  const profile = { ...baseline, ...naturalPen };
+// 单向快划后停顿，不应因速度变化产生可见的反向笔段。
+export function checkStop(filter, compare) {
+  let oldPeak = 0,
+    peak = 0,
+    count = 0;
+  for (const [jump, ms] of [
+    [16, 4],
+    [18, 5],
+    [20, 8],
+  ]) {
+    for (const angle of [0, Math.PI / 2, Math.PI, 1.3 * Math.PI, -0.7]) {
+      const x = Math.cos(angle),
+        y = Math.sin(angle);
+      const positions = [0, jump, jump + 3, jump + 3, jump + 3, jump + 3, jump + 4, jump + 6];
+      const raw = trace(
+        positions.length,
+        i => [
+          240 + positions[i] * x,
+          220 + positions[i] * y,
+          i === positions.length - 1 ? 0 : 0.08,
+        ],
+        1000 / ms
+      );
+      const reverse = brush => {
+        const profile = { ...defaults, ...brush, width: 5 };
+        const rows = filter.envelope(filter(raw, profile));
+        if (brush === boundedOutline) compare(raw, profile, 1);
+        let loss = 0;
+        for (let i = 4; i < rows.length; i += 4) {
+          const step = (rows[i] - rows[i - 4]) * x + (rows[i + 1] - rows[i - 3]) * y;
+          loss += Math.max(0, -step);
+        }
+        assert.ok(
+          Math.hypot(rows.at(-4) - raw.at(-4), rows.at(-3) - raw.at(-3)) <= rows.at(-2) / 2,
+          "快划末点落在笔尖外"
+        );
+        return loss;
+      };
+      oldPeak = Math.max(oldPeak, reverse(smoothOutline));
+      peak = Math.max(peak, reverse(boundedOutline));
+      count++;
+    }
+  }
+  assert.ok(peak < 0.1 && peak < oldPeak, "停顿时回弹超过十分之一画板单位");
+  return { count, oldPeak, peak };
+}
+
+export function checkNatural(filter, compare, pen = naturalPen) {
+  const profile = { ...baseline, ...pen };
   const waves = [60, 120, 240].map(hz => motionStudy(filter, profile, hz));
   for (const { hz, before, after } of waves) {
     assert.ok(
@@ -156,7 +205,7 @@ export function checkNatural(filter, compare) {
     .map(({ before, after }) => after.roughness / before.roughness)
     .sort((a, b) => a - b);
   assert.ok(ratios[1] <= 0.8, "二阶差误差中位改善不足");
-  const independent = [67, 97, 138, 172, 228].map(hz => irregular(filter, hz));
+  const independent = [67, 97, 138, 172, 228].map(hz => irregular(filter, hz, profile));
   for (const { hz, before, after } of independent) {
     assert.ok(
       after.roughness < before.roughness && after.position <= before.position * 1.1,

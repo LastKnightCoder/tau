@@ -18,6 +18,7 @@ import {
   fineMotion,
   directionalMotion,
   naturalMotion,
+  boundedOutline,
   smoothOutline,
   restore,
   serialize,
@@ -212,7 +213,8 @@ if (process.argv.includes("--holdout")) {
     "新样本出现分批差异或超过半个笔宽"
   );
 }
-const edges = process.argv.includes("--edges");
+const bounded = process.argv.includes("--bounded");
+const edges = bounded || process.argv.includes("--edges");
 const natural = edges || process.argv.includes("--natural");
 if (edges) {
   // 快速轻划曾缩成点。只用本次接触判断，不能把回钩、点按或笔身暂时报零当作短直线。
@@ -247,7 +249,7 @@ if (edges) {
   // 独立列出弱压急跳的夹具。这些样本沿用原有滤波，另用同轨迹的确压组核对终点。
   const jumps = new Set(["9/2/4", "16/2/4", "22/2/4", "22/2/8", "22/3/4"]);
   report.shortLines = [];
-  for (const base of [light, { ...defaults, ...smoothOutline }]) {
+  for (const base of [light, { ...defaults, ...(bounded ? boundedOutline : smoothOutline) }]) {
     for (const width of [1, 3, 5.5, 9.5, 18]) {
       const style = { ...base, width };
       let total = 0,
@@ -316,7 +318,7 @@ if (edges) {
       });
     }
   }
-  const brush = { ...defaults, ...smoothOutline, width: 7 };
+  const brush = { ...defaults, ...(bounded ? boundedOutline : smoothOutline), width: 7 };
   let points = 0,
     rendered = 0;
   for (const { rows, width } of [
@@ -325,11 +327,16 @@ if (edges) {
   ]) {
     const style = { ...brush, width };
     const samples = filter(rows, style);
+    const prior = filter(rows, { ...style, mode: smoothOutline.mode });
     assert.deepEqual(
-      samples,
+      prior,
       filter(rows, { ...style, mode: naturalMotion.mode }),
       "轮廓改变了采样滤波结果"
     );
+    for (let j = 2; j < prior.length; j += 4) {
+      assert.equal(samples[j], prior[j], "抑制回弹改变了直径");
+      assert.equal(samples[j + 1], prior[j + 1], "抑制回弹改变了时间");
+    }
     const geometry = filter.envelope(samples);
     assert.deepEqual(geometry.slice(0, 4), samples.slice(0, 4), "起点改变");
     assert.deepEqual(geometry.slice(-4), samples.slice(-4), "末点改变");
@@ -369,13 +376,15 @@ if (fine || process.argv.includes("--steady")) {
         ? "fineMotion"
         : "steadyMotion";
   const trial = results[key];
-  const motion = natural
-    ? naturalMotion
-    : directional
-      ? directionalMotion
-      : fine
-        ? fineMotion
-        : steadyMotion;
+  const motion = bounded
+    ? { mode: boundedOutline.mode, beta: boundedOutline.beta }
+    : natural
+      ? naturalMotion
+      : directional
+        ? directionalMotion
+        : fine
+          ? fineMotion
+          : steadyMotion;
   const profile = { ...defaults, ...motion, width: 3 };
   const checks = {
     ...checkSteady(filter, compare, profile),
@@ -386,9 +395,10 @@ if (fine || process.argv.includes("--steady")) {
   if (fine) {
     Object.assign(checks, witnessChecks(filter, compare, motion));
     if (natural) {
-      const { checkNatural } = await import("./natural.mjs");
-      summary.writing = checkNatural(filter, compare);
-      Object.assign(checks, checkRelease(filter, compare, naturalMotion, directionalMotion));
+      const { checkNatural, checkStop } = await import("./natural.mjs");
+      if (bounded) report.stop = checkStop(filter, compare);
+      summary.writing = checkNatural(filter, compare, bounded ? boundedOutline : undefined);
+      Object.assign(checks, checkRelease(filter, compare, motion, directionalMotion));
     } else if (directional) Object.assign(checks, checkRelease(filter, compare));
     const caps = capStudy(filter);
     writeFileSync(join(output, "caps.json"), JSON.stringify(caps) + "\n");
@@ -417,7 +427,7 @@ if (fine || process.argv.includes("--steady")) {
   if (previous) {
     const oldBytes = readFileSync(previous);
     const old = createFilter(oldBytes);
-    const newest = edges ? smoothOutline.mode : profile.mode;
+    const newest = bounded ? boundedOutline.mode : edges ? smoothOutline.mode : profile.mode;
     assert.throws(() => old(fixtures.dot, { ...profile, mode: newest }), /非法/);
     let compared = 0;
     for (const input of Object.values(fixtures))
@@ -453,13 +463,15 @@ if (fine || process.argv.includes("--steady")) {
   writeFileSync(
     join(
       output,
-      natural
-        ? "natural.json"
-        : directional
-          ? "directional.json"
-          : fine
-            ? "fine.json"
-            : "steady.json"
+      bounded
+        ? "bounded.json"
+        : natural
+          ? "natural.json"
+          : directional
+            ? "directional.json"
+            : fine
+              ? "fine.json"
+              : "steady.json"
     ),
     JSON.stringify(summary, null, 2) + "\n"
   );

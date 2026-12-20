@@ -4,7 +4,7 @@ import { dense, limits, volume, allocations, fileHeap, saveCosts } from "./load.
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
-import { view, hitPoint } from "../../../../../packages/ink/validation/paper.mjs";
+import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore } from "../../../../../packages/ink/validation/session.mjs";
@@ -189,8 +189,21 @@ async function shortLine({ editor, native, flush, record, refresh, save }) {
     );
     ends.push([i, rows.at(-4), rows.at(-3)]);
   }
-  editor.natural = false;
   editor.config.width = 5.5;
+  const pause = [0, 18, 21, 21, 21, 21, 22, 24];
+  const rows = trace(
+    pause.length,
+    i => [720 + pause[i], 220, i === pause.length - 1 ? 0 : 0.08],
+    250
+  );
+  await native.submit(rows, { source: "pen", batch: 1 });
+  const stop = editor.strokes.at(-1);
+  const path = strokeGeometry(stop, editor.filter, editor.config).rows;
+  let reverse = 0;
+  for (let i = 4; i < path.length; i += 4) reverse += Math.max(0, path[i - 4] - path[i]);
+  requireResult(reverse < 0.1, "单向停顿出现回弹");
+  ends.push([editor.strokes.length - 1, rows.at(-4), rows.at(-3)]);
+  editor.natural = false;
   // 经过真实的页面指针处理和保存队列，时间戳由合成事件给定。
   native.backend = "web";
   await native.update();
@@ -253,7 +266,7 @@ async function shortLine({ editor, native, flush, record, refresh, save }) {
   verify();
   await save();
   requireResult((await record("fixture")) === saved, "撤销未恢复短笔原始数据");
-  return { verifiedTips: ends.length, web: true, erasedAtTip: true };
+  return { verifiedTips: ends.length, web: true, erasedAtTip: true, reverse };
 }
 
 async function continuation({ editor, native, refresh, record, flush, queue }) {

@@ -125,6 +125,8 @@ def collect():
                 description = "从上到下是原始轨迹、模式 7 和模式 8 配合压感曲线 3。对照永字的转折和钩、连笔的细线、公式的小点与末端提笔。三组都使用合成输入。"
                 if result["lanes"][-1]["mode"] == 9:
                     description = "从上到下是原始输入、上一版和细化轮廓。后两行的轨迹与压感相同，比较笔身边缘、连笔内侧和收锋。"
+                elif result["lanes"][-1]["mode"] == 10:
+                    description = "从上到下是原始输入、轮廓细化和限制急停回弹。后两行使用相同压力曲线，比较减速处的转折和收锋。"
             if name == "legibility":
                 measured = result["measured"]
                 spans = "、".join(f"{entry['minusSpan']:.2f}" for entry in measured)

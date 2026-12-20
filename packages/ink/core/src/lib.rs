@@ -6,6 +6,7 @@ use std::f32::consts::TAU;
 const NATURAL_MOTION: u32 = 8;
 // 实验模式 9 复用同一滤波结果。描线层单独调用 envelope。
 const SMOOTH_OUTLINE: u32 = 9;
+const BOUNDED_OUTLINE: u32 = 10;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
 pub const MAX_SHORT_LINE_POINTS: usize = 32;
@@ -238,7 +239,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1..=3)
-            || mode > SMOOTH_OUTLINE
+            || mode > BOUNDED_OUTLINE
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -260,6 +261,8 @@ impl Filter {
             last = row[3];
         }
 
+        let limit_correction = mode == BOUNDED_OUTLINE;
+        let mode = mode.min(SMOOTH_OUTLINE);
         for row in rows.chunks_exact_mut(4) {
             let input = [row[0], row[1], row[3]];
             let mut output = [input[0], input[1]];
@@ -319,7 +322,17 @@ impl Filter {
                     let dy = input[1] - self.position[1];
                     let lag_sq = dx * dx + dy * dy;
                     // 已有半个纸面单位的滞后时逐渐退回原跟随位置，保护细环的收笔。
-                    let gain = (2.0 - 4.0 * lag_sq).clamp(0.0, 1.0);
+                    let mut gain = (2.0 - 4.0 * lag_sq).clamp(0.0, 1.0);
+                    if limit_correction {
+                        // 急停时上一段仍很长，沿用它的速度差会让笔尖越过停点再回弹。
+                        let step_sq = step[0] * step[0] + step[1] * step[1];
+                        let correction_sq =
+                            correction[0] * correction[0] + correction[1] * correction[1];
+                        let advance_sq = gain * gain * correction_sq;
+                        if advance_sq > step_sq {
+                            gain *= step_sq / advance_sq;
+                        }
+                    }
                     self.last_step = step;
                     output[0] += gain * correction[0];
                     output[1] += gain * correction[1];
