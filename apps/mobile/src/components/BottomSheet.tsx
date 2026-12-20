@@ -31,6 +31,8 @@ export type BottomSheetProps = {
   backDismiss?: boolean;
   dismissible?: boolean;
   beforeDismiss?: () => Promise<boolean>;
+  /** 子面板铺满可用高度并自行滚动，下拉关闭只由抓手和标题接管。 */
+  fillHeight?: boolean;
   children: React.ReactNode;
 };
 
@@ -43,6 +45,7 @@ export function BottomSheet({
   backDismiss = true,
   dismissible = true,
   beforeDismiss,
+  fillHeight = false,
   children,
 }: BottomSheetProps) {
   const [shouldRender, setShouldRender] = useState(open);
@@ -127,7 +130,7 @@ export function BottomSheet({
     >
       {visible && (
         <div
-          className="fixed inset-0"
+          className={fillHeight && !centered ? "mobile-kb-screen" : "fixed inset-0"}
           style={{ zIndex: Z_INDEX.POPOVER, pointerEvents: closing ? "none" : undefined }}
         >
           <motion.div
@@ -145,18 +148,25 @@ export function BottomSheet({
             className={
               centered
                 ? `${CENTERED_SHEET_CLASS} pt-3`
-                : `bg-surface rounded-t-sheet absolute right-0 bottom-0 left-0 shadow-float${
-                    dragging ? "select-none" : ""
-                  }`
+                : `bg-surface rounded-t-sheet shadow-float absolute right-0 bottom-0 left-0 ${
+                    fillHeight ? "flex max-h-[calc(100%-var(--mobile-safe-top))] flex-col" : ""
+                  } ${dragging ? "select-none" : ""}`
             }
-            // 面板贴屏幕底：键盘弹出时整体托到键盘上方，否则让出安全区
+            // 铺满模式的外壳已跟随键盘收缩，底部只需要留安全区。
             style={
-              centered ? CENTERED_SHEET_STYLE : { y, paddingBottom: "var(--mobile-overlay-bottom)" }
+              centered
+                ? CENTERED_SHEET_STYLE
+                : {
+                    y,
+                    paddingBottom: fillHeight
+                      ? "var(--mobile-screen-safe-bottom)"
+                      : "var(--mobile-overlay-bottom)",
+                  }
             }
             {...(centered ? {} : panelBindings)}
           >
             {/* 拖拽热区：抓手横线与标题，向下拖拽可关闭面板 */}
-            <div data-sheet-drag-zone="true">
+            <div className="shrink-0" data-sheet-drag-zone="true">
               {centered ? null : <div className="sheet-grab" />}
               {title && (
                 <div className="text-ink-1 px-5 pt-1 pb-2 text-center text-[15.5px] font-bold">
@@ -168,7 +178,12 @@ export function BottomSheet({
             <div
               ref={contentRef}
               data-allow-touchmove="true"
-              className="max-h-[min(72dvh,calc(var(--kb-viewport-height)-6rem))] overflow-y-auto overscroll-contain px-5 pt-2 pb-7"
+              data-pan-ignore-drag={fillHeight || undefined}
+              className={
+                fillHeight
+                  ? "h-[72dvh] min-h-0 overflow-hidden"
+                  : "max-h-[min(72dvh,calc(var(--kb-viewport-height)-6rem))] overflow-y-auto overscroll-contain px-5 pt-2 pb-7"
+              }
             >
               {children}
             </div>

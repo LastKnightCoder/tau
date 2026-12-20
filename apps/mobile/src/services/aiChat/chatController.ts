@@ -4,6 +4,7 @@
 import {
   Role,
   type AskQuestionSubmission,
+  type BookChatSource,
   type MentionRef,
   type MessageContent,
   type ThinkingLevel,
@@ -37,6 +38,7 @@ export interface ChatInput {
   mentions?: MentionRef[];
   images?: string[];
   skillIds?: string[];
+  reading?: BookChatSource;
 }
 
 const loadService = () => import("../ai").then(module => module.getMobileAiService());
@@ -161,8 +163,9 @@ function setChat(state: ChatState) {
 
 function invalidateChatLists(databaseName: string) {
   return getQueryClient().invalidateQueries({
-    queryKey: ["aiChat"],
-    predicate: query => query.queryKey[2] === databaseName,
+    predicate: ({ queryKey: key }) =>
+      (key[0] === "aiChat" && key[2] === databaseName) ||
+      (key[0] === "ebooks" && key[1] === databaseName && key[2] === "related"),
   });
 }
 
@@ -380,12 +383,13 @@ export function buildMessage(input: ChatInput): MessageContent[] {
   const text = input.text.trim() || (mentions.length ? "请看看这些内容" : "");
   return [
     ...(input.images ?? []).map(image => ({ type: "image" as const, image })),
-    ...(text || mentions.length || skills.length
+    ...(text || mentions.length || skills.length || (input.reading && input.images?.length)
       ? [
           {
             type: "text" as const,
             text,
             ...(mentions.length ? { mentions } : {}),
+            ...(input.reading ? { reading: input.reading } : {}),
             ...(skills.length ? { skills } : {}),
           },
         ]
@@ -397,7 +401,8 @@ export async function sendMessage(
   sessionId: string,
   input: ChatInput | string,
   thinkingLevel?: ThinkingLevel,
-  ticket?: symbol
+  ticket?: symbol,
+  clientId?: string
 ) {
   const value = typeof input === "string" ? { text: input } : input;
   const message = buildMessage(value);
@@ -423,7 +428,8 @@ export async function sendMessage(
         .patch(sessionId, { title: titled.row.title, revision: titled.revision });
       void invalidateChatLists(state.databaseName);
     },
-    ticket
+    ticket,
+    clientId
   );
 }
 
@@ -480,7 +486,8 @@ function runChat(
     ref: { databaseName: string; sessionId: string },
     ticket: symbol
   ) => Promise<void>,
-  ticket?: symbol
+  ticket?: symbol,
+  clientId?: string
 ): Promise<boolean> {
   return ticket ? submit(ticket) : trackAiSubmission(submit);
   async function submit(ticket: symbol) {
@@ -506,7 +513,7 @@ function runChat(
     const state = useChatStore.getState().chats[sessionId];
     if (!state || state.databaseName !== before.databaseName || state.runId || !state.model)
       return false;
-    const runId = crypto.randomUUID();
+    const runId = clientId ?? crypto.randomUUID();
     const ref = { databaseName: state.databaseName, sessionId };
     useChatStore.getState().patch(sessionId, { runId, status: "preparing", error: null });
     let accepted = false;

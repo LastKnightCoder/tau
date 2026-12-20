@@ -156,9 +156,17 @@ pub struct BookRelatedDoc {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BookRelatedChat {
+    pub id: String,
+    pub title: String,
+    pub update_time: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BookRelatedResponse {
     pub documents: Vec<BookRelatedDoc>,
-    pub chat_session_ids: Vec<String>,
+    pub chats: Vec<BookRelatedChat>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -393,6 +401,7 @@ pub struct BookCreateRelatedDocPayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BookLinkRelatedPayload {
+    pub origin: Option<BookOrigin>,
     pub kind: BookKind,
     pub book_id: i64,
     pub dst_kind: String,
@@ -2260,14 +2269,10 @@ fn list_related_in(
     drop(stmt);
 
     let mut documents = Vec::new();
-    let mut chat_session_ids = Vec::new();
+
     let mut seen_docs = HashSet::new();
 
     for (dst_kind, dst_id) in pairs {
-        if dst_kind == "chat-session" {
-            chat_session_ids.push(dst_id);
-            continue;
-        }
         let Ok(numeric_id) = dst_id.parse::<i64>() else {
             continue;
         };
@@ -2340,10 +2345,27 @@ fn list_related_in(
     }
 
     documents.sort_by(|a, b| b.update_time.cmp(&a.update_time));
-    Ok(BookRelatedResponse {
-        documents,
-        chat_session_ids,
-    })
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.id, s.title, s.update_time FROM entity_lineage l
+         JOIN chat_session s ON s.id = l.dst_id
+         WHERE l.src_kind = ?1 AND l.src_id = ?2 AND l.dst_kind = 'chat-session'
+           AND l.relation = 'discussed_in' AND s.scope = 'main-chat' AND s.archived = 0
+         ORDER BY s.update_time DESC, s.id DESC",
+        )
+        .map_err(|e| db_err("EBOOK_RELATED_FAILED", "prepare chats", e))?;
+    let chats = stmt
+        .query_map(params![lineage_kind, book_id_str], |row| {
+            Ok(BookRelatedChat {
+                id: row.get(0)?,
+                title: row.get(1)?,
+                update_time: row.get(2)?,
+            })
+        })
+        .map_err(|e| db_err("EBOOK_RELATED_FAILED", "query chats", e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| db_err("EBOOK_RELATED_FAILED", "read chats", e))?;
+    Ok(BookRelatedResponse { documents, chats })
 }
 
 fn create_related_doc_in(
@@ -2424,6 +2446,10 @@ fn link_related_in(conn: &mut Connection, payload: BookLinkRelatedPayload) -> Re
         .map_err(|e| db_err("EBOOK_RELATED_FAILED", "begin transaction", e))?;
     require_book(&tx, payload.kind, payload.book_id)?;
     let target = match payload.dst_kind.as_str() {
+        "chat-session" if relation == "discussed_in" && payload.origin.is_some() => {
+            check_origin(&tx, payload.kind, payload.book_id, payload.origin.as_ref())?;
+            "SELECT 1 FROM chat_session WHERE id=?1 AND scope='main-chat' AND archived=0"
+        }
         "article" => "SELECT 1 FROM articles WHERE id=?1 AND is_delete=0",
         "card" => "SELECT 1 FROM cards WHERE id=?1",
         _ => return Err("EBOOK_INVALID_TARGET".into()),
@@ -3494,6 +3520,76 @@ mod tests {
                 Some("new")
             );
         }
+    }
+
+    #[test]
+    fn book_chat_links_are_idempotent_and_never_own_the_main_session() {
+        let mut db = test_db();
+        let book = fixture(&mut db, "epub");
+        let pdf = fixture(&mut db, "pdf");
+        db.execute_batch(
+            "INSERT INTO chat_session(id,scope,session_file,create_time,update_time)
+            VALUES('first','main-chat','1.jsonl',1,2),('latest','main-chat','2.jsonl',1,3),
+                  ('other','content-chat','3.jsonl',1,4)",
+        )
+        .unwrap();
+        let link = |id: &str, created_at| BookLinkRelatedPayload {
+            kind: book.kind,
+            book_id: book.id,
+            dst_kind: "chat-session".into(),
+            dst_id: id.into(),
+            relation: Some("discussed_in".into()),
+            origin: Some(BookOrigin {
+                created_at,
+                updated_at: book.update_time,
+                parse_options: book.parse_options.clone(),
+            }),
+        };
+        assert!(link_related_in(&mut db, link("first", book.create_time + 1)).is_err());
+        assert!(link_related_in(&mut db, link("other", book.create_time)).is_err());
+        for id in ["latest", "first", "latest"] {
+            link_related_in(&mut db, link(id, book.create_time)).unwrap();
+        }
+        let related = list_related_in(&db, book.kind, book.id).unwrap();
+        assert_eq!(
+            related
+                .chats
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["latest", "first"]
+        );
+        assert!(list_related_in(&db, pdf.kind, pdf.id)
+            .unwrap()
+            .chats
+            .is_empty());
+        db.execute("DELETE FROM chat_session WHERE id='latest'", [])
+            .unwrap();
+        assert_eq!(
+            list_related_in(&db, book.kind, book.id).unwrap().chats[0].id,
+            "first"
+        );
+        delete_batch_in(
+            &mut db,
+            &[BookRef {
+                kind: book.kind,
+                id: book.id,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            db.query_row(
+                "SELECT COUNT(*) FROM chat_session WHERE id='first'",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap(),
+            1
+        );
+        assert!(list_related_in(&db, book.kind, book.id)
+            .unwrap()
+            .chats
+            .is_empty());
     }
 
     #[test]

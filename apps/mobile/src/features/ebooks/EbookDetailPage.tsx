@@ -9,6 +9,8 @@ import {
   captureContentWriteContext,
   assertContentWriteContext,
 } from "../../services/content-write-context";
+import { useBookChatState } from "./useBookChatState";
+import { bookChatSource, type ReadingPosition } from "./bookChatSource";
 import { bookCacheKey } from "./bookCache";
 import {
   listBookAnnotations,
@@ -20,7 +22,7 @@ import { stylePdfMarkup } from "./reader/pdfAnnotationAdapter";
 import { usePageInstanceContext } from "../../router/pageLifecycle";
 import { useQueryClient } from "@tanstack/react-query";
 import { refreshBookQueries, ebooksQueryKeys } from "./queries";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   ChevronDown,
@@ -56,6 +58,7 @@ import {
 import { cn } from "@tau/ui";
 import { useAppContext } from "../../app/AppContext";
 import BottomSheet from "../../components/BottomSheet";
+import { useKeyboardViewport } from "../../components/KeyboardViewportProvider";
 import { PageHeader, PageHeaderButton } from "../../components/PageHeader";
 import { toast } from "../../components/toast";
 import { MOBILE_AI_ENABLED } from "../../config/aiFeature";
@@ -119,6 +122,10 @@ import {
 } from "./reader/PdfFlowReader";
 import { useMobileEbookPrefs } from "./reader/readerPrefs";
 
+const BookChat = __TAU_MOBILE_AI_ENABLED__
+  ? lazy(() => import("./components/BookChat").then(module => ({ default: module.BookChat })))
+  : null;
+
 const EMPTY_ANNOTATIONS: BookAnnotationRecord[] = [];
 
 interface EbookDetailPageProps {
@@ -164,6 +171,7 @@ export function EbookDetailPage({
   });
 
   const windowClass = useWindowClass();
+  const keyboard = useKeyboardViewport();
   const isPhone = windowClass === "compact";
   const isWide = windowClass === "wide";
 
@@ -260,6 +268,7 @@ export function EbookDetailPage({
   // Quick AI 轻气泡
   const [quickAi, setQuickAi] = useState<{
     open: boolean;
+    position?: ReadingPosition;
     quote: string;
     action: QuickBookAiAction;
     content: string;
@@ -275,11 +284,6 @@ export function EbookDetailPage({
     loading: false,
     error: null,
   });
-  const [question, setQuestion] = useState<{
-    text: string;
-    images?: BookAiImageInput[];
-    consume: () => void;
-  }>();
   const quickRequest = useRef(new ReaderRequest()).current;
   const progressTimerRef = useRef<number | null>(null);
 
@@ -295,6 +299,7 @@ export function EbookDetailPage({
   }, [relatedDocs, relatedData, relatedQuery.isSuccess, relatedQuery.isFetching, excerpt]);
 
   const fileKey = book ? bookCacheKey(book) : "";
+  const bookChat = useBookChatState(JSON.stringify([fileKey, book?.parseOptions]));
   const currentBook = useRef(book);
   currentBook.current = book;
   const requestId = useRef(0);
@@ -904,13 +909,21 @@ export function EbookDetailPage({
     action: QuickBookAiAction,
     annId?: number,
     images?: BookAiImageInput[],
-    controller?: AbortController
+    controller?: AbortController,
+    position?: ReadingPosition
   ) => {
     if (!MOBILE_AI_ENABLED || !book || (!quote.trim() && !(images && images.length > 0))) return;
     if (controller && !quickRequest.current(controller)) return;
     const ctrl = controller ?? quickRequest.start();
     setQuickAi({
       open: true,
+      position: position ?? {
+        ...readingPosition,
+        cfi: selectedAnn?.cfi || pendingEpubSel?.cfi || currentCfi,
+        chapter: selectedAnn?.chapterTitle || pendingEpubSel?.chapterTitle || currentChapterTitle,
+        chapterIndex: selectedAnn?.spineIndex ?? pendingEpubSel?.spineIndex ?? currentSpineIndex,
+        page: (selectedAnn?.pageNum ?? pendingPdfSel?.pageNum ?? pdfPageIndex) + 1,
+      },
       quote,
       action,
       content: "",
@@ -1010,6 +1023,15 @@ export function EbookDetailPage({
   };
 
   const activeToolbarVisible = ready && Boolean(selectedAnn || pendingEpubSel || pendingPdfSel);
+  // 横屏手机也会进入宽屏停靠布局，软键盘和上下工具栏同时出现时会挤掉对话区。
+  const compactChat =
+    MOBILE_AI_ENABLED &&
+    isWide &&
+    rightOpen &&
+    prefs.rightTab === "ai" &&
+    keyboard.isKeyboardVisible &&
+    keyboard.viewportHeight < 360;
+  const showHud = hudVisible && !compactChat;
   const canSpread = !isPhone && !(isWide && (leftOpen || rightOpen)) && !prefs.marginOpen;
   const showMarginColumn =
     !isPhone && kind === "ebook" && prefs.marginOpen && !canSpread && !rightOpen && !bytesPending;
@@ -1044,14 +1066,55 @@ export function EbookDetailPage({
     );
   }
 
+  const readingPosition: ReadingPosition = {
+    chapter: currentChapterTitle,
+    chapterIndex: currentSpineIndex,
+    cfi: currentCfi,
+    page: pdfPageIndex + 1,
+    progress: progressPct,
+  };
+  const companion = (
+    <BookCompanionPanel
+      key={fileKey}
+      ref={companionRef}
+      book={book}
+      tab={MOBILE_AI_ENABLED ? prefs.rightTab : "note"}
+      onTabChange={prefs.setRightTab}
+      relatedDocs={relatedDocs}
+      activeDoc={activeRelatedDoc}
+      excerpt={excerpt}
+      onSelectDoc={doc => void switchDocument(doc)}
+      onCreateDoc={handleCreateRelatedDoc}
+      showCloseButton
+      onClose={() => setRightOpen(false)}
+      chat={
+        BookChat && (
+          <Suspense fallback={<Loader2 className="m-auto animate-spin" size={18} />}>
+            <BookChat
+              book={book}
+              position={readingPosition}
+              annotations={annotations}
+              includeAnnotations={prefs.aiIncludeAnnotations}
+              toggleAnnotations={prefs.toggleAiIncludeAnnotations}
+              chats={relatedData?.chats}
+              failed={relatedQuery.isError}
+              reload={() => void relatedQuery.refetch()}
+              state={bookChat}
+            />
+          </Suspense>
+        )
+      }
+    />
+  );
+
   return (
     <div
       className={cn(
         "mobile-kb-screen mobile-paper-page bg-surface flex flex-col overflow-hidden",
-        !hudVisible && "mobile-safe-top pb-[var(--mobile-screen-safe-bottom)]"
+        !showHud && "mobile-safe-top pb-[var(--mobile-screen-safe-bottom)]"
       )}
     >
-      {hudVisible && (
+      {showHud && (
         <PageHeader>
           <PageHeaderButton icon={<ChevronLeft />} onClick={onBack} aria-label={t("back")} />
 
@@ -1764,7 +1827,14 @@ export function EbookDetailPage({
                 loading={quickAi.loading}
                 error={quickAi.error}
                 onChangeAction={act =>
-                  void triggerQuickAi(quickAi.quote, act, quickAi.annId, quickAi.images)
+                  void triggerQuickAi(
+                    quickAi.quote,
+                    act,
+                    quickAi.annId,
+                    quickAi.images,
+                    undefined,
+                    quickAi.position
+                  )
                 }
                 onSaveAsNote={
                   quickAi.annId
@@ -1794,10 +1864,16 @@ export function EbookDetailPage({
                   prefs.setRightTab("ai");
                   setRightOpen(true);
                   quickRequest.cancel();
-                  setQuestion({
+                  bookChat.promote({
                     text: [q, quickAi.content].filter(Boolean).join("\n\n"),
-                    images: quickAi.images,
-                    consume: () => setQuestion(undefined),
+                    images: quickAi.images?.map(
+                      image => `data:${image.mimeType};base64,${image.data}`
+                    ),
+                    reading: bookChatSource(
+                      book,
+                      quickAi.position ?? readingPosition,
+                      prefs.aiIncludeAnnotations ? annotations : []
+                    ),
                   });
                 }}
                 onCopy={() => {
@@ -1834,40 +1910,13 @@ export function EbookDetailPage({
         {/* iPad 横屏右停靠栏（关联笔记 / AI 伴读） */}
         {isWide && rightOpen && !bytesPending && (
           <aside className="border-line-1 bg-surface z-10 w-[360px] shrink-0 border-l">
-            <BookCompanionPanel
-              key={fileKey}
-              ref={companionRef}
-              book={book}
-              currentChapterTitle={currentChapterTitle}
-              currentCfi={currentCfi}
-              currentPage={pdfPageIndex + 1}
-              tab={MOBILE_AI_ENABLED ? prefs.rightTab : "note"}
-              onTabChange={prefs.setRightTab}
-              annotations={annotations}
-              relatedDocs={relatedDocs}
-              activeDoc={activeRelatedDoc}
-              excerpt={excerpt}
-              question={question}
-              onSelectDoc={doc => void switchDocument(doc)}
-              onCreateDoc={handleCreateRelatedDoc}
-              onJumpToRef={target => {
-                if (kind === "pdf" && typeof target.page === "number") {
-                  pdfRef.current?.goToPage(Math.max(0, target.page - 1), { flash: true });
-                } else if (target.cfi) {
-                  void epubRef.current?.goTo(target.cfi, { flash: true });
-                }
-              }}
-              aiIncludeAnnotations={prefs.aiIncludeAnnotations}
-              onToggleAiAnnotations={prefs.toggleAiIncludeAnnotations}
-              showCloseButton
-              onClose={() => setRightOpen(false)}
-            />
+            {companion}
           </aside>
         )}
       </div>
 
       {/* 底部不透明阅读 HUD */}
-      {hudVisible && !bytesPending && (
+      {showHud && !bytesPending && (
         <footer
           data-page-footer="true"
           className="border-line-1 bg-surface z-20 shrink-0 space-y-2 border-t px-3.5 pt-2.5"
@@ -2048,115 +2097,80 @@ export function EbookDetailPage({
       {!isWide && (
         <AdaptiveDrawerSheet
           open={leftOpen}
+          fillHeight
           title={ebooksT("reading.contentsMarks")}
           onClose={() => setLeftOpen(false)}
         >
-          <div className="-mx-5 -my-4 h-[74vh]">
-            <BookLeftPanelContent
-              tab={prefs.leftTab}
-              onTabChange={prefs.setLeftTab}
-              toc={toc}
-              activeTocHref={currentHref}
-              activeChapterTitle={currentChapterTitle}
-              annotations={annotations}
-              bookmarks={bookmarks}
-              relatedDocs={relatedDocs}
-              onSelectToc={item => {
-                if (kind === "pdf" && typeof item.pageIndex === "number") {
-                  pdfRef.current?.goToPage(item.pageIndex);
-                } else if (item.href) {
-                  void epubRef.current?.goTo(item.href);
-                }
-                setLeftOpen(false);
-              }}
-              onSelectAnnotation={ann => {
-                setSelectedAnnId(ann.id);
-                if (kind === "pdf") pdfRef.current?.goToPage(ann.pageNum, { flash: true });
-                else if (ann.cfi) void epubRef.current?.goTo(ann.cfi, { flash: true });
-                setLeftOpen(false);
-              }}
-              onSelectBookmark={bm => {
-                if (kind === "pdf" && bm.pageNum >= 0)
-                  pdfRef.current?.goToPage(bm.pageNum, { flash: true });
-                else if (bm.cfi) void epubRef.current?.goTo(bm.cfi, { flash: true });
-                setLeftOpen(false);
-              }}
-              onDeleteBookmark={
-                bookmarkBusy
-                  ? undefined
-                  : bm =>
-                      deleteBookmarkMutation.mutate(
-                        { kind, id: bm.id, bookId: id, origin, expectedUpdateTime: bm.updateTime },
-                        { onError: reportFailure }
-                      )
+          <BookLeftPanelContent
+            tab={prefs.leftTab}
+            onTabChange={prefs.setLeftTab}
+            toc={toc}
+            activeTocHref={currentHref}
+            activeChapterTitle={currentChapterTitle}
+            annotations={annotations}
+            bookmarks={bookmarks}
+            relatedDocs={relatedDocs}
+            onSelectToc={item => {
+              if (kind === "pdf" && typeof item.pageIndex === "number") {
+                pdfRef.current?.goToPage(item.pageIndex);
+              } else if (item.href) {
+                void epubRef.current?.goTo(item.href);
               }
-              onOpenExport={() => {
-                setLeftOpen(false);
-                setExportOpen(true);
-              }}
-              onOpenRelatedDoc={doc => {
-                setLeftOpen(false);
-                void switchDocument(doc);
-              }}
-              onCreateRelatedDoc={docKind => {
-                setLeftOpen(false);
-                void handleCreateRelatedDoc(docKind);
-              }}
-              onLinkExistingDoc={() => {
-                setLeftOpen(false);
-                setLinkDocOpen(true);
-              }}
-              onOpenAiTab={() => {
-                setLeftOpen(false);
-                prefs.setRightTab("ai");
-                setRightOpen(true);
-              }}
-            />
-          </div>
+              setLeftOpen(false);
+            }}
+            onSelectAnnotation={ann => {
+              setSelectedAnnId(ann.id);
+              if (kind === "pdf") pdfRef.current?.goToPage(ann.pageNum, { flash: true });
+              else if (ann.cfi) void epubRef.current?.goTo(ann.cfi, { flash: true });
+              setLeftOpen(false);
+            }}
+            onSelectBookmark={bm => {
+              if (kind === "pdf" && bm.pageNum >= 0)
+                pdfRef.current?.goToPage(bm.pageNum, { flash: true });
+              else if (bm.cfi) void epubRef.current?.goTo(bm.cfi, { flash: true });
+              setLeftOpen(false);
+            }}
+            onDeleteBookmark={
+              bookmarkBusy
+                ? undefined
+                : bm =>
+                    deleteBookmarkMutation.mutate(
+                      { kind, id: bm.id, bookId: id, origin, expectedUpdateTime: bm.updateTime },
+                      { onError: reportFailure }
+                    )
+            }
+            onOpenExport={() => {
+              setLeftOpen(false);
+              setExportOpen(true);
+            }}
+            onOpenRelatedDoc={doc => {
+              setLeftOpen(false);
+              void switchDocument(doc);
+            }}
+            onCreateRelatedDoc={docKind => {
+              setLeftOpen(false);
+              void handleCreateRelatedDoc(docKind);
+            }}
+            onLinkExistingDoc={() => {
+              setLeftOpen(false);
+              setLinkDocOpen(true);
+            }}
+            onOpenAiTab={() => {
+              setLeftOpen(false);
+              prefs.setRightTab("ai");
+              setRightOpen(true);
+            }}
+          />
         </AdaptiveDrawerSheet>
       )}
 
       {/* 手机 & iPad 竖屏：关联笔记 & AI 伴读抽屉 */}
       {!isWide && (
-        <AdaptiveDrawerSheet
-          open={rightOpen}
-          title={
-            MOBILE_AI_ENABLED && prefs.rightTab === "ai"
-              ? ebooksT("reading.chat")
-              : ebooksT("reading.linkedNotes")
-          }
-          onClose={() => setRightOpen(false)}
-        >
-          <div className="-mx-5 -my-4 h-[76vh]">
-            <BookCompanionPanel
-              key={fileKey}
-              ref={companionRef}
-              book={book}
-              currentChapterTitle={currentChapterTitle}
-              currentCfi={currentCfi}
-              currentPage={pdfPageIndex + 1}
-              tab={MOBILE_AI_ENABLED ? prefs.rightTab : "note"}
-              onTabChange={prefs.setRightTab}
-              annotations={annotations}
-              relatedDocs={relatedDocs}
-              activeDoc={activeRelatedDoc}
-              excerpt={excerpt}
-              question={question}
-              onSelectDoc={doc => void switchDocument(doc)}
-              onCreateDoc={handleCreateRelatedDoc}
-              onJumpToRef={target => {
-                if (kind === "pdf" && typeof target.page === "number") {
-                  pdfRef.current?.goToPage(Math.max(0, target.page - 1), { flash: true });
-                } else if (target.cfi) {
-                  void epubRef.current?.goTo(target.cfi, { flash: true });
-                }
-                setRightOpen(false);
-              }}
-              aiIncludeAnnotations={prefs.aiIncludeAnnotations}
-              onToggleAiAnnotations={prefs.toggleAiIncludeAnnotations}
-            />
-          </div>
-        </AdaptiveDrawerSheet>
+        <Activity mode={phase === "active" ? "visible" : "hidden"}>
+          <AdaptiveDrawerSheet open={rightOpen} fillHeight onClose={() => setRightOpen(false)}>
+            {companion}
+          </AdaptiveDrawerSheet>
+        </Activity>
       )}
 
       {/* 排版 Aa Sheet */}

@@ -1,0 +1,82 @@
+/* 抽屉与停靠栏已经处理安全区。长草稿和附件只在卡片内部滚动。 */
+.mobile-chat-panel {
+  container: chat / size;
+}
+
+.mobile-chat-composer {
+  padding-bottom: 8px;
+}
+
+.mobile-chat-draft {
+  max-height: min(112px, max(36px, 22cqh));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.mobile-chat-composer textarea {
+  max-height: min(144px, max(24px, 20cqh));
+}
+
+.mobile-chat-tools {
+  overflow-x: auto;
+}
+
+@container chat (height < 360px) {
+  .mobile-chat-heading {
+    position: static;
+  }
+}
+
+@container chat (height < 224px) or (width < 350px) {
+  .mobile-chat-tools button:has(svg + span) {
+    width: 34px;
+    padding-inline: 0;
+  }
+
+  .mobile-chat-tools button > span {
+    display: none;
+  }
+}
+
+/* 极矮横屏下横排附件、文本和操作，留住发送键与最后一条消息。 */
+@container chat (height < 224px) {
+  .mobile-chat-composer {
+    padding: 2px 4px;
+  }
+
+  .mobile-chat-card {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+  }
+
+  .mobile-chat-draft {
+    max-width: 20cqw;
+    max-height: 44px;
+  }
+
+  .mobile-chat-draft:empty {
+    display: none;
+  }
+
+  .mobile-chat-draft > div {
+    margin-bottom: 0;
+    padding-block: 4px;
+  }
+
+  .mobile-chat-image {
+    width: 34px;
+    height: 34px;
+  }
+
+  .mobile-chat-composer textarea {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .mobile-chat-tools {
+    margin-top: 0;
+    flex-shrink: 0;
+  }
+}

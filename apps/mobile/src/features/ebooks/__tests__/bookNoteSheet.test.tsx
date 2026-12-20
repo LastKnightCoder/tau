@@ -130,17 +130,13 @@ it("共享归属尚未确认或已经绑定时，摘录不会进入本机正文�
           <PageInstanceProvider value={page}>
             <BookCompanionPanel
               book={book}
-              currentChapterTitle="Chapter"
               tab="note"
               onTabChange={vi.fn()}
-              annotations={[]}
               relatedDocs={[doc]}
               activeDoc={doc}
               excerpt={excerpt}
               onSelectDoc={vi.fn()}
               onCreateDoc={async () => null}
-              aiIncludeAnnotations={false}
-              onToggleAiAnnotations={vi.fn()}
             />
           </PageInstanceProvider>
         </AppContext.Provider>

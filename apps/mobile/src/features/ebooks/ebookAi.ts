@@ -16,16 +16,6 @@ const loadMobileAi = () =>
 
 export type QuickBookAiAction = "explain" | "translate" | "summarize";
 
-export interface BookChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  thought?: string;
-  refLabel?: string;
-  refCfi?: string;
-  refPage?: number;
-}
-
 export interface BookAiImageInput {
   data: string;
   mimeType: string;
@@ -85,7 +75,7 @@ function resolveChatModel(setting: SettingCompat | null | undefined) {
   };
 }
 
-export async function runBookStreamGeneration(params: {
+async function runBookStreamGeneration(params: {
   setting: SettingCompat | null | undefined;
   system: string;
   messages: Array<
@@ -168,40 +158,6 @@ export async function runQuickBookAi(params: {
         ...(hasImages ? { images: params.images } : {}),
       },
     ],
-    onDelta: params.onDelta,
-    signal: params.signal,
-  });
-}
-
-export async function runBookCompanionChat(params: {
-  setting: SettingCompat | null | undefined;
-  bookTitle: string;
-  chapterTitle?: string;
-  annotationsContext?: string;
-  history: Array<{ role: "user" | "assistant"; content: string }>;
-  images?: BookAiImageInput[];
-  onDelta: (text: string) => void;
-  signal?: AbortSignal;
-}): Promise<string> {
-  const annSection = params.annotationsContext?.trim()
-    ? ebooksT("reading.context", { annotations: params.annotationsContext })
-    : "";
-  const system = ebooksT("reading.chatSystem", {
-    title: params.bookTitle,
-    location: params.chapterTitle
-      ? ebooksT("reading.location", { location: params.chapterTitle })
-      : "",
-    annotations: annSection,
-  });
-
-  return runBookStreamGeneration({
-    setting: params.setting,
-    system,
-    messages: params.history.map((m, i) =>
-      i === params.history.length - 1 && m.role === "user" && params.images?.length
-        ? { ...m, role: "user" as const, images: params.images }
-        : m
-    ),
     onDelta: params.onDelta,
     signal: params.signal,
   });

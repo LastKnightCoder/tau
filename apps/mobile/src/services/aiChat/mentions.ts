@@ -30,8 +30,10 @@ export function mentionsOf(content: readonly MessageContent[]): MentionRef[] {
 /** 运行时 prepareInput：文本块前置引用，图片保持原样 */
 export async function prepareMobileInput(content: MessageContent[]) {
   const expanded = content.map(item => {
-    if (item.type !== "text" || !item.mentions?.length) return item;
-    const prefix = item.mentions.map(formatMention).join("\n");
+    if (item.type !== "text" || (!item.mentions?.length && !item.reading?.context)) return item;
+    const prefix = [item.reading?.context, ...(item.mentions ?? []).map(formatMention)]
+      .filter(Boolean)
+      .join("\n");
     return { type: "text" as const, text: `${prefix}\n\n${item.text}` };
   });
   return prepareUserContent(expanded);

@@ -21,6 +21,7 @@ import {
 import {
   ArrowDown,
   BookmarkPlus,
+  BookOpen,
   Copy,
   Ellipsis,
   FileText,
@@ -49,6 +50,7 @@ import { ToolTimeline } from "./tools/ToolTimeline";
 import { createReferenceSpan } from "./ReferencePill";
 import { resolveChatReference } from "./references";
 import { useAppContext } from "../../app/AppContext";
+import { dispatchBookReferenceJump } from "../ebooks/editor/bookReference";
 import { toast } from "../../components/toast";
 import { ContentLinkPreviewSheet } from "../cards/editorExtensions/ContentLinkPreviewSheet";
 import type { ContentLinkTarget } from "../cards/editorExtensions/contentLinkModel";
@@ -64,8 +66,9 @@ function userText(content: ChatSessionMessage["content"]) {
 }
 
 function userParts(content: ChatSessionMessage["content"]) {
-  if (typeof content === "string") return { mentions: [], images: [] };
+  if (typeof content === "string") return { mentions: [], images: [], reading: undefined };
   return {
+    reading: content.find(item => item.type === "text")?.reading,
     mentions: content.flatMap(part => (part.type === "text" ? (part.mentions ?? []) : [])),
     images: content.flatMap(part => (part.type === "image" ? [{ url: part.image }] : [])),
   };
@@ -209,11 +212,22 @@ const ChatMessage = memo(function ChatMessage(props: {
     [onReference]
   );
   const parts = isUser ? userParts(message.content) : null;
+  const reading = parts?.reading;
   return (
     <div
       className={cn(isUser ? "mt-6 first:mt-3" : "mt-3.5")}
       {...(props.onMenu && plainText.trim() ? press : {})}
     >
+      {reading && (
+        <button
+          type="button"
+          onClick={() => dispatchBookReferenceJump(reading)}
+          className="bg-accent-soft text-accent-text text-tau-sm mb-1.5 ml-auto flex max-w-[85%] items-center gap-1.5 rounded-xl px-2.5 py-1.5"
+        >
+          <BookOpen size={14} className="shrink-0" />
+          <span className="truncate">{reading.label}</span>
+        </button>
+      )}
       {parts?.mentions.length ? (
         <div className="mb-1.5 ml-auto flex max-w-[85%] flex-col items-end gap-1">
           {parts.mentions.map((mention, mentionIndex) => (
@@ -317,6 +331,9 @@ const ANSWER_PILL =
 
 export function ChatMessages(props: {
   messages: ChatSessionMessage[];
+  pending?: ChatSessionMessage;
+  header?: ReactNode;
+  footer?: ReactNode;
   running: boolean;
   /** 列表为空时的内容（建议问题） */
   empty?: ReactNode;
@@ -347,10 +364,28 @@ export function ChatMessages(props: {
     [openReference, props.onOpenModelPicker, isDark]
   );
 
+  const pending =
+    props.pending && !props.messages.some(item => item.clientId === props.pending?.clientId)
+      ? props.pending
+      : undefined;
+  const messages = pending ? [...props.messages, pending] : props.messages;
+  useLayoutEffect(() => {
+    if (pending) {
+      followRef.current = true;
+      setDetached(false);
+    }
+    const node = scrollRef.current;
+    if (node && followRef.current) node.scrollTop = messages.length ? node.scrollHeight : 0;
+  }, [props.messages, pending, messages.length]);
   useLayoutEffect(() => {
     const node = scrollRef.current;
-    if (node && followRef.current) node.scrollTop = node.scrollHeight;
-  }, [props.messages]);
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followRef.current && messages.length) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [messages.length]);
 
   const onScroll = () => {
     const node = scrollRef.current;
@@ -376,27 +411,27 @@ export function ChatMessages(props: {
           data-allow-touchmove="true"
           className="h-full overflow-y-auto overscroll-contain px-[18px] pb-2"
         >
-          {props.messages.length === 0
+          {props.header}
+          {messages.length === 0
             ? props.empty
-            : props.messages.map((message, index) => (
+            : messages.map((message, index) => (
                 <ChatMessage
-                  key={(message as { clientId?: string }).clientId ?? index}
+                  key={message.clientId ?? index}
                   message={message}
                   index={index}
                   isDark={isDark}
-                  streaming={props.running && index === props.messages.length - 1}
+                  streaming={props.running && index === messages.length - 1}
                   showActions={
-                    !props.running &&
-                    index === props.messages.length - 1 &&
-                    message.role !== Role.User
+                    !props.running && index === messages.length - 1 && message.role !== Role.User
                   }
                   onAction={props.onAction}
-                  onMenu={props.onMenu}
+                  onMenu={message === pending ? undefined : props.onMenu}
                   onReference={openReference}
                 />
               ))}
+          {props.footer}
         </div>
-        {detached && props.messages.length > 0 && (
+        {detached && messages.length > 0 && (
           <button
             type="button"
             onClick={toLatest}

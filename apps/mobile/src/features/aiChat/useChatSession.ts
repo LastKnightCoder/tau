@@ -1,11 +1,13 @@
 // 对话页（含就近对话）：模型（默认分配 + 会话内临时切换）、思考强度、读取 / 首发建会话、发送。
 
 import { useEffect, useMemo, useState } from "react";
+import { Role } from "@tau/shared/chat-core";
 import type { ModelUsageConfig } from "@tau/ai/models";
 import { useAppContext } from "../../app/AppContext";
 import { trackAiSubmission } from "../../services/ai/lifecycle";
 import { findAssignedModel } from "../../services/ai-settings";
 import {
+  buildMessage,
   createChat,
   openChat,
   sendMessage,
@@ -24,6 +26,7 @@ export function useChatSession(options: {
   isNew: boolean;
   /** 就近对话的来源内容；建会话时记入作用域 */
   domain?: ContentChatTarget;
+  onAccepted?(sessionId: string): void;
 }) {
   const setting = useAppContext().syncSettings.safeSetting;
   const databaseName = setting?.database?.active ?? "";
@@ -33,10 +36,15 @@ export function useChatSession(options: {
     () => (assigned ? { providerId: assigned.provider.id, modelId: assigned.model.id } : null),
     [assigned]
   );
-  const chat = useChatStore(state => state.chats[options.sessionId]);
+  const { sessionId } = options;
+  const stored = useChatStore(state => state.chats[sessionId]);
+  const chat = stored?.databaseName === databaseName ? stored : undefined;
+  const outgoing = useChatStore(state => state.pending[sessionId]);
+  const pending = outgoing?.databaseName === databaseName ? outgoing.message : undefined;
   const [loadError, setLoadError] = useState<Error | null>(null);
-  const [created, setCreated] = useState(!options.isNew);
-  const ready = !created || !!(chat?.databaseName === databaseName && chat.revision);
+  const [reloadKey, setReloadKey] = useState(0);
+  const created = !options.isNew || !!chat?.revision;
+  const ready = !created || !!chat?.revision;
   // 会话建好前临时选的模型；建好后以会话状态里的为准
   const [override, setOverride] = useState<ModelUsageConfig | null>(null);
   const model = chat?.model ?? override ?? defaultModel;
@@ -50,15 +58,14 @@ export function useChatSession(options: {
     ensureChatInteractions();
   }, []);
   useEffect(() => {
-    const existing = useChatStore.getState().chats[options.sessionId];
-    setCreated(!options.isNew || existing?.databaseName === databaseName);
     setLoadError(null);
-    if (options.isNew || !databaseName) return;
+    if (!databaseName || (options.isNew && !useChatStore.getState().chats[sessionId]?.revision))
+      return;
     let active = true;
-    const previous = useChatStore.getState().chats[options.sessionId]?.revision;
-    openChat(databaseName, options.sessionId, defaultModel, options.domain).catch(error => {
+    const previous = useChatStore.getState().chats[sessionId]?.revision;
+    openChat(databaseName, sessionId, defaultModel, options.domain).catch(error => {
       if (!active) return;
-      const current = useChatStore.getState().chats[options.sessionId];
+      const current = useChatStore.getState().chats[sessionId];
       if (
         current?.databaseName === databaseName &&
         current.revision &&
@@ -74,38 +81,57 @@ export function useChatSession(options: {
     };
     // 只在会话变化时读取一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [options.sessionId, options.isNew, databaseName]);
+  }, [sessionId, options.isNew, databaseName, reloadKey]);
   useEffect(() => {
     if (chat?.databaseName === databaseName && chat.revision) setLoadError(null);
   }, [databaseName, chat?.databaseName, chat?.revision]);
 
-  const send = async (input: ChatInput | string, ticket?: symbol) => {
-    if (!model || !databaseName || !ready) return false;
-    if (!created) {
-      try {
-        await createChat(databaseName, options.sessionId, model, options.domain, ticket);
-        setCreated(true);
-      } catch (error) {
-        setLoadError(
-          error instanceof Error ? error : new WorkspaceError("error.create", "对话创建失败")
-        );
-        return false;
-      }
-    }
+  const send = async (input: ChatInput | string) => {
+    const state = useChatStore.getState();
+    if (
+      !model ||
+      !databaseName ||
+      !ready ||
+      state.pending[sessionId] ||
+      state.chats[sessionId]?.runId
+    )
+      return false;
+    const prepared = typeof input === "string" ? { text: input } : input;
+    const content = buildMessage(prepared);
+    if (!content.length) return false;
+    const clientId = crypto.randomUUID();
+    const message = { role: Role.User, content, clientId };
+    useChatStore.setState({
+      pending: { ...state.pending, [sessionId]: { databaseName, message } },
+    });
     setLoadError(null);
     try {
-      return await sendMessage(options.sessionId, input, thinking.level, ticket);
+      const accepted = await trackAiSubmission(async ticket => {
+        if (!created) await createChat(databaseName, sessionId, model, options.domain, ticket);
+        return sendMessage(sessionId, prepared, thinking.level, ticket, clientId);
+      });
+      if (accepted) options.onAccepted?.(sessionId);
+      return accepted;
     } catch (error) {
-      setLoadError(
-        error instanceof Error ? error : new Error(typeof error === "string" ? error : "发送失败")
-      );
+      setLoadError(error instanceof Error ? error : new WorkspaceError("error.create", "发送失败"));
       return false;
+    } finally {
+      useChatStore.setState(current => {
+        if (
+          current.pending[sessionId]?.message !== message ||
+          current.chats[sessionId]?.runId === clientId
+        )
+          return current;
+        const pending = { ...current.pending };
+        delete pending[sessionId];
+        return { pending };
+      });
     }
   };
 
   const pickModel = (next: ModelUsageConfig | null) => {
     if (!next) return;
-    if (chat) setChatModel(options.sessionId, next);
+    if (chat) setChatModel(sessionId, next);
     else setOverride(next);
   };
 
@@ -116,11 +142,12 @@ export function useChatSession(options: {
     model,
     modelInfo,
     running: !!chat?.runId,
+    pending,
+    reload: () => setReloadKey(key => key + 1),
     ready,
     loadError: loadError?.message ? loadError : null,
     thinking,
-    send: (input: ChatInput | string) =>
-      created ? send(input) : trackAiSubmission(ticket => send(input, ticket)),
+    send,
     pickModel,
   };
 }

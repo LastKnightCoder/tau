@@ -3,7 +3,8 @@ import { useWorkspaceI18n } from "./workspace.i18n";
 // 生成中为停止、有文字或附件为发送、否则为语音 / 键盘切换。待发送的引用与图片挂在卡片第一行。
 // 语音模式与微信一致：上行换成「按住 说话」，松手发送；再点键盘图标回到打字并弹出键盘。
 
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { createStore, useStore, type StoreApi } from "zustand";
 import { flushSync } from "react-dom";
 import {
   ArrowUp,
@@ -44,8 +45,23 @@ const MAX_IMAGES = 4;
 /** 抬手时位移超过此值视为滑动，不接管聚焦 */
 const TAP_SLOP_PX = 10;
 
+interface ComposerDraft {
+  value: string;
+  images: string[];
+  mentions: MentionRef[];
+  selectedSkills: AiSkillDescriptor[];
+  unsent: ChatInput[];
+  restored?: ChatInput;
+}
+
+/** 由阅读页持有，抽屉和停靠栏切换时按会话续写，离开该书即释放。 */
+export type ChatDrafts = Map<string, StoreApi<ComposerDraft>>;
+
 export function ChatComposer(props: {
+  sessionId?: string;
+  drafts?: ChatDrafts;
   running: boolean;
+  embedded?: boolean;
   disabled?: boolean;
   placeholder?: string;
   databaseName?: string;
@@ -62,28 +78,34 @@ export function ChatComposer(props: {
     options: readonly ThinkingLevel[];
     onPick(level: ThinkingLevel): void;
   };
+  prepareInput?(input: ChatInput): ChatInput;
   onSend(input: ChatInput): boolean | Promise<boolean>;
   onStop(): void;
 }) {
   const { t, locale } = useWorkspaceI18n();
-  const [value, setValue] = useState("");
+  const { drafts, sessionId } = props;
+  const [draft] = useState(
+    () =>
+      (sessionId && drafts?.get(sessionId)) ||
+      createStore<ComposerDraft>(() => ({
+        value: "",
+        images: [],
+        mentions: [],
+        selectedSkills: [],
+        unsent: [],
+      }))
+  );
+  useLayoutEffect(() => {
+    if (sessionId && drafts) drafts.set(sessionId, draft);
+  }, [draft, drafts, sessionId]);
+  const { value, images, selectedSkills, mentions: localMentions, unsent } = useStore(draft);
   const [voiceMode, setVoiceMode] = useState(false);
-  const [images, setImages] = useState<string[]>([]);
-  const [localMentions, setLocalMentions] = useState<MentionRef[]>([]);
   const [plusOpen, setPlusOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [thinkingOpen, setThinkingOpen] = useState(false);
   const [skillsOpen, setSkillsOpen] = useState(false);
-  const [selectedSkills, setSelectedSkills] = useState<AiSkillDescriptor[]>([]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const submitting = useRef(false);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
   const reservation = useKeyboardReservation();
   const keyboardViewport = useKeyboardViewport();
@@ -106,15 +128,16 @@ export function ChatComposer(props: {
   const cameraRef = useRef<HTMLInputElement>(null);
   const albumRef = useRef<HTMLInputElement>(null);
   const mentions = props.mentions ?? localMentions;
-  const draft = { value, images, mentions, selectedSkills };
-  const latestDraft = useRef(draft);
-  if (
-    latestDraft.current.value !== value ||
-    latestDraft.current.images !== images ||
-    latestDraft.current.mentions !== mentions ||
-    latestDraft.current.selectedSkills !== selectedSkills
-  )
-    latestDraft.current = draft;
+  const externalMentions = useRef(props.mentions);
+  externalMentions.current = props.mentions;
+  const restore = useRef<{ range: [number, number] | null; mentions?: MentionRef[] } | null>(null);
+  useLayoutEffect(() => {
+    const pending = restore.current;
+    if (!pending || value !== draft.getState().value) return;
+    restore.current = null;
+    if (pending.range) inputRef.current?.setSelectionRange(...pending.range);
+    if (pending.mentions?.length) props.onMentionsChange?.(pending.mentions);
+  });
   const { thinking } = props;
   const thinkingOptions = THINKING_LEVEL_OPTIONS.map(option => ({
     value: option.value,
@@ -123,43 +146,65 @@ export function ChatComposer(props: {
     description: t(`thinking.${option.value}.description`),
   }));
   const thinkingOption = thinkingOptions.find(option => option.value === thinking?.level);
-  const setMentions = props.onMentionsChange ?? setLocalMentions;
+  // 恢复的原稿可以原样重发，主动编辑后才重新取得宿主的上下文。
+  const edit = (next: Partial<ComposerDraft>) => draft.setState({ ...next, restored: undefined });
+  const setMentions = (next: MentionRef[]) => {
+    edit({ mentions: next });
+    props.onMentionsChange?.(next);
+  };
   const text = value.trim();
   const hasPayload = !!text || images.length > 0;
   // 语音模式下只有图片（没写字）时也走「按住说话」，图片随这条语音一起发出
   const showSend = hasPayload && !(voiceMode && !text);
 
-  const send = (input: ChatInput) => {
+  const send = async (input: ChatInput, retry = false) => {
     if (props.running || props.disabled || submitting.current) return;
+    const before = draft.getState();
+    const field = inputRef.current;
+    const range: [number, number] | null = field
+      ? [field.selectionStart, field.selectionEnd]
+      : null;
+    const withSkills = selectedSkills.length
+      ? { ...input, skillIds: selectedSkills.map(skill => skill.id) }
+      : input;
+    const payload =
+      retry || input === before.restored ? input : (props.prepareInput?.(withSkills) ?? withSkills);
     submitting.current = true;
-    const before = latestDraft.current;
-    const complete = (accepted: boolean) => {
-      submitting.current = false;
-      if (!accepted || !mounted.current || latestDraft.current !== before) return;
-      setValue("");
-      setImages([]);
-      setMentions([]);
-      setSelectedSkills([]);
-      inputRef.current?.blur();
-    };
-    try {
-      const accepted = props.onSend({
-        ...input,
-        ...(selectedSkills.length ? { skillIds: selectedSkills.map(skill => skill.id) } : {}),
-      });
-      if (accepted && typeof accepted === "object")
-        void accepted.then(complete, () => {
-          submitting.current = false;
-        });
-      else complete(accepted);
-    } catch (error) {
-      submitting.current = false;
-      throw error;
+    // 提交时腾出输入框，回执只能恢复自己的内容，不能清除下一条草稿。
+    if (!retry) {
+      edit({ value: "", images: [], mentions: [], selectedSkills: [] });
+      if (props.mentions?.length) props.onMentionsChange?.([]);
     }
+    const cleared = draft.getState();
+    let accepted = false;
+    try {
+      accepted = await props.onSend(payload);
+    } catch {
+      accepted = false;
+    } finally {
+      submitting.current = false;
+    }
+    if (retry) {
+      if (accepted)
+        draft.setState(state => ({ unsent: state.unsent.filter(item => item !== input) }));
+      return;
+    }
+    if (accepted) return;
+    if (
+      draft.getState() !== cleared ||
+      (externalMentions.current?.length && externalMentions.current !== props.mentions)
+    ) {
+      draft.setState(state => ({ unsent: [...state.unsent, payload] }));
+      return;
+    }
+    // Activity 隐藏时会卸载 effect，原页面的草稿仍在，选区和外部引用待重新显示时恢复。
+    restore.current = { range, mentions: props.mentions };
+    draft.setState({ ...before, value: before.value || input.text, restored: payload });
+    setVoiceMode(false);
   };
   const submit = () => {
     if (!hasPayload) return;
-    send({ text, mentions, images });
+    send(draft.getState().restored ?? { text, mentions, images });
   };
 
   const addImages = async (files: FileList | null) => {
@@ -167,7 +212,7 @@ export function ChatComposer(props: {
     if (!list.length) return;
     try {
       const urls = await Promise.all(list.map(imageFileToDataUrl));
-      setImages(current => [...current, ...urls].slice(0, MAX_IMAGES));
+      edit({ images: [...draft.getState().images, ...urls].slice(0, MAX_IMAGES) });
     } catch {
       toast.error(t("composer.imageFailed"));
     }
@@ -231,9 +276,29 @@ export function ChatComposer(props: {
     <div
       // 输入区由外壳贴在键盘上沿，本就可见；自动露出会对它 scrollIntoView，把整页往上卷
       data-kb-optout="true"
-      className="bg-page shrink-0 px-3 pt-2"
-      style={{ paddingBottom: "calc(var(--mobile-screen-safe-bottom) + 10px)" }}
+      className={cn(
+        "shrink-0 px-3 pt-2",
+        props.embedded ? "mobile-chat-composer bg-surface" : "bg-page"
+      )}
+      style={{
+        paddingBottom: props.embedded ? undefined : "calc(var(--mobile-screen-safe-bottom) + 10px)",
+      }}
     >
+      {unsent.length > 0 && (
+        <div className="mb-2 flex gap-2 overflow-x-auto">
+          {unsent.map((item, index) => (
+            <button
+              type="button"
+              key={index}
+              disabled={props.running || props.disabled}
+              className="text-danger max-w-full shrink-0 truncate text-sm"
+              onClick={() => void send(item, true)}
+            >
+              {t("action.retry")} · {item.text || t("composer.album")}
+            </button>
+          ))}
+        </div>
+      )}
       {mentions.length > 0 && !hasPayload && !props.running && props.quickPrompts?.length ? (
         <div className="scrollbar-hide -mx-3 mb-2 flex gap-2 overflow-x-auto px-3">
           {props.quickPrompts.map(prompt => (
@@ -249,50 +314,54 @@ export function ChatComposer(props: {
           ))}
         </div>
       ) : null}
-      <div className="bg-surface shadow-card rounded-[26px] pt-3 pr-2.5 pb-2.5 pl-3.5">
-        {selectedSkills.length > 0 && (
-          <div className="scrollbar-hide mb-2.5 flex gap-2 overflow-x-auto">
-            {selectedSkills.map(skill => (
-              <button
-                key={skill.id}
-                type="button"
-                aria-label={t("composer.removeSkill", { name: skill.name })}
-                className="bg-accent-soft text-accent-text text-tau-sm flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1"
-                onClick={() =>
-                  setSelectedSkills(current => current.filter(item => item.id !== skill.id))
-                }
-              >
-                <WandSparkles size={13} aria-hidden="true" />
-                {skill.name}
-                <X size={12} aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-        )}
-        {(mentions.length > 0 || images.length > 0) && (
-          <div className="scrollbar-hide mb-2.5 flex items-center gap-2 overflow-x-auto">
-            {mentions.map((mention, index) => (
-              <MentionChip
-                key={`${mention.contentId}:${index}`}
-                mention={mention}
-                onRemove={() => setMentions(mentions.filter((_, other) => other !== index))}
-              />
-            ))}
-            {images.map((image, index) => (
-              <span key={index} className="relative h-12 w-12 shrink-0">
-                <img src={image} alt="" className="h-12 w-12 rounded-xl object-cover" />
+      <div className="mobile-chat-card bg-surface shadow-card rounded-[26px] pt-3 pr-2.5 pb-2.5 pl-3.5">
+        <div className={props.embedded ? "mobile-chat-draft" : "contents"}>
+          {selectedSkills.length > 0 && (
+            <div className="scrollbar-hide mb-2.5 flex gap-2 overflow-x-auto">
+              {selectedSkills.map(skill => (
                 <button
+                  key={skill.id}
                   type="button"
-                  aria-label={t("composer.removeImage")}
-                  onClick={() => setImages(images.filter((_, other) => other !== index))}
-                  className="bg-ink-1 text-ink-inverse absolute -top-1.5 -right-1.5 grid h-5 w-5 place-items-center rounded-full"
+                  aria-label={t("composer.removeSkill", { name: skill.name })}
+                  className="bg-accent-soft text-accent-text text-tau-sm flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1"
+                  onClick={() =>
+                    edit({
+                      selectedSkills: selectedSkills.filter(item => item.id !== skill.id),
+                    })
+                  }
                 >
+                  <WandSparkles size={13} aria-hidden="true" />
+                  {skill.name}
                   <X size={12} aria-hidden="true" />
                 </button>
-              </span>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )}
+          {(mentions.length > 0 || images.length > 0) && (
+            <div className="scrollbar-hide mb-2.5 flex items-center gap-2 overflow-x-auto">
+              {mentions.map((mention, index) => (
+                <MentionChip
+                  key={`${mention.contentId}:${index}`}
+                  mention={mention}
+                  onRemove={() => setMentions(mentions.filter((_, other) => other !== index))}
+                />
+              ))}
+              {images.map((image, index) => (
+                <span key={index} className="mobile-chat-image relative h-12 w-12 shrink-0">
+                  <img src={image} alt="" className="h-full w-full rounded-xl object-cover" />
+                  <button
+                    type="button"
+                    aria-label={t("composer.removeImage")}
+                    onClick={() => edit({ images: images.filter((_, other) => other !== index) })}
+                    className="bg-ink-1 text-ink-inverse absolute -top-1.5 -right-1.5 grid h-5 w-5 place-items-center rounded-full"
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
         {voiceMode ? (
           <div className="mr-1 flex">
             <HoldToTalkBar
@@ -327,11 +396,11 @@ export function ChatComposer(props: {
             const next = event.currentTarget.value;
             // 输入 @ 直接打开笔记选择，@ 本身不留在正文里
             if (next.length === value.length + 1 && next.endsWith("@")) {
-              setValue(next.slice(0, -1));
+              edit({ value: next.slice(0, -1) });
               setPickerOpen(true);
               return;
             }
-            setValue(next);
+            edit({ value: next });
           }}
           onKeyDown={event => {
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -344,7 +413,7 @@ export function ChatComposer(props: {
             voiceMode ? "hidden" : "block"
           )}
         />
-        <div className="mt-2.5 flex items-center gap-1.5">
+        <div className="mobile-chat-tools mt-2.5 flex items-center gap-1.5">
           <button
             type="button"
             aria-label={t("composer.add")}
@@ -360,7 +429,7 @@ export function ChatComposer(props: {
             className={cn(TOOL_BUTTON, "text-tau-sm gap-1 pr-3 pl-2.5")}
           >
             <AtSign size={15} aria-hidden="true" />
-            {t("composer.mention")}
+            <span>{t("composer.mention")}</span>
           </button>
           {thinking && (
             <button
@@ -371,7 +440,7 @@ export function ChatComposer(props: {
               className={cn(TOOL_BUTTON, "text-tau-sm gap-1 pr-3 pl-2.5 disabled:opacity-50")}
             >
               <Brain size={15} aria-hidden="true" />
-              {thinkingOption?.short ?? t("thinking.off.short")}
+              <span>{thinkingOption?.short ?? t("thinking.off.short")}</span>
             </button>
           )}
           <span className="flex-1" />
@@ -464,7 +533,7 @@ export function ChatComposer(props: {
         <SkillPickerSheet
           databaseName={props.databaseName}
           selected={selectedSkills}
-          onChange={setSelectedSkills}
+          onChange={selectedSkills => edit({ selectedSkills })}
           onClose={() => setSkillsOpen(false)}
         />
       )}

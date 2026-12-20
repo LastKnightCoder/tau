@@ -53,3 +53,19 @@ it("buildMessage：只有引用没写字时补缺省问法；图片在前；空�
   ]);
   expect(buildMessage({ text: "  " })).toEqual([]);
 });
+
+it("书籍来源和笔记引用一起进入模型，用户消息仍保留原话与发送时的阅读位置", async () => {
+  const reading = {
+    kind: "ebook" as const,
+    id: 17,
+    bookCreatedAt: 131,
+    label: "第三章",
+    cfi: "epubcfi(/6/8)",
+    context: "第三章摘录",
+  };
+  const message = buildMessage({ text: "对比一下", reading, mentions: [quote] });
+  const expanded = await prepareMobileInput(message);
+  expect(message).toMatchObject([{ text: "对比一下", reading: { cfi: "epubcfi(/6/8)" } }]);
+  expect(expanded).toEqual([{ type: "text", text: expect.stringContaining("第三章摘录") }]);
+  expect(expanded).toEqual([{ type: "text", text: expect.stringContaining(quote.previewText) }]);
+});

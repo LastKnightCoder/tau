@@ -120,7 +120,7 @@ export interface BookRelatedDoc {
 
 export interface BookRelatedResponse {
   documents: BookRelatedDoc[];
-  chatSessionIds: string[];
+  chats: { id: string; title: string; updateTime: number }[];
 }
 
 export interface BookImportPayload {
@@ -510,12 +510,13 @@ export async function linkBookRelated(
   bookId: number,
   dstKind: string,
   dstId: string,
-  relation = "linked"
+  relation = "linked",
+  source?: { origin: BookOrigin; context: ContentWriteContext }
 ): Promise<void> {
-  const context = await scopedContext();
+  const context = await scopedContext(source?.context);
   await runLibraryRequest("ebook_link_related", () =>
     invoke<void>("ebook_link_related", {
-      payload: { kind, bookId, dstKind, dstId, relation },
+      payload: { kind, bookId, dstKind, dstId, relation, origin: source?.origin },
       context,
     })
   );

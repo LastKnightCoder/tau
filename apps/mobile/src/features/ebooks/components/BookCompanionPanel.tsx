@@ -1,27 +1,22 @@
 import { useContentCollabBinding } from "../../collaboration/useContentCollabBinding";
 import { getNavigator, usePageInstanceContext } from "../../../router";
-import { bookErrorMessage, ebooksT } from "../i18n";
-import { useMemoizedFn } from "ahooks";
+import { ebooksT } from "../i18n";
 import { buildBookExcerptNodes, type BookExcerptInput } from "../bookExcerpt";
-import { bookCacheKey, AI_CHAT_STORAGE_PREFIX } from "../bookCache";
 import type { ContentDetailResponse } from "../../../types";
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from "react";
-import { Editor, type EditorRef } from "@tau/editor";
 import {
-  BookOpen,
-  FileText,
-  Highlighter,
-  Loader2,
-  Plus,
-  Send,
-  Sparkles,
-  Trash2,
-  X,
-} from "lucide-react";
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  type ReactNode,
+  useRef,
+  useState,
+} from "react";
+import { Editor, type EditorRef } from "@tau/editor";
+import { FileText, Plus, Sparkles, X } from "lucide-react";
 import { cn } from "@tau/ui";
 import { Editor as SlateEditor, Transforms } from "slate";
-import { useAppContext } from "../../../app/AppContext";
 import { EditorKitPending } from "../../../components/EditorKitPending";
+import { useKeyboardViewport } from "../../../components/KeyboardViewportProvider";
 import { toast } from "../../../components/toast";
 import { MOBILE_AI_ENABLED } from "../../../config/aiFeature";
 import { useEditContent } from "../../../hooks/useEditContent";
@@ -29,13 +24,7 @@ import useLocalContentDocument, {
   type LocalContentDocument,
 } from "../../../hooks/useLocalContentDocument";
 import { useMobileContentKit } from "../../../services/editorKit";
-import type {
-  BookAnnotationRecord,
-  BookRelatedDoc,
-  UnifiedBookEntry,
-} from "../../../services/ebooks";
-import { runBookCompanionChat, type BookAiImageInput, type BookChatMessage } from "../ebookAi";
-import { buildAnnotationsAiContext } from "../model";
+import type { BookRelatedDoc, UnifiedBookEntry } from "../../../services/ebooks";
 import type { ReaderRightTab } from "../reader/readerPrefs";
 
 export interface BookCompanionHandle {
@@ -44,13 +33,9 @@ export interface BookCompanionHandle {
 
 interface BookCompanionPanelProps {
   book: UnifiedBookEntry;
-  currentChapterTitle: string;
-  currentCfi?: string;
-  currentPage?: number;
+  chat?: ReactNode;
   tab: ReaderRightTab;
-  question?: { text: string; images?: BookAiImageInput[]; consume: () => void };
   onTabChange: (tab: ReaderRightTab) => void;
-  annotations: BookAnnotationRecord[];
   relatedDocs: BookRelatedDoc[];
   activeDoc: BookRelatedDoc | null;
   excerpt?: {
@@ -61,74 +46,35 @@ interface BookCompanionPanelProps {
   };
   onSelectDoc: (doc: BookRelatedDoc) => void;
   onCreateDoc: (docKind: "article" | "card") => Promise<BookRelatedDoc | null>;
-  onJumpToRef?: (target: { cfi?: string; page?: number }) => void;
-  aiIncludeAnnotations: boolean;
-  onToggleAiAnnotations: () => void;
   showCloseButton?: boolean;
   onClose?: () => void;
 }
-
-function loadSavedBookChat(bookKey: string): BookChatMessage[] {
-  try {
-    const raw = localStorage.getItem(`${AI_CHAT_STORAGE_PREFIX}${bookKey}`);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as BookChatMessage[]).slice(-40) : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveBookChat(bookKey: string, messages: readonly BookChatMessage[]): void {
-  try {
-    localStorage.setItem(
-      `${AI_CHAT_STORAGE_PREFIX}${bookKey}`,
-      JSON.stringify(messages.slice(-40))
-    );
-  } catch {
-    // 忽略配额限制
-  }
-}
-
-const aiPresets = () =>
-  [
-    ebooksT("reading.connectMarks"),
-    ebooksT("reading.answerNotes"),
-    ebooksT("reading.quiz"),
-  ] as const;
 
 export const BookCompanionPanel = forwardRef<BookCompanionHandle, BookCompanionPanelProps>(
   function BookCompanionPanel(
     {
       book,
-      currentChapterTitle,
-      currentCfi,
-      currentPage,
+      chat,
       tab,
-      question,
       onTabChange,
-      annotations,
       relatedDocs,
       activeDoc,
       excerpt,
       onSelectDoc,
       onCreateDoc,
-      onJumpToRef,
-      aiIncludeAnnotations,
-      onToggleAiAnnotations,
       showCloseButton = false,
       onClose,
     },
     ref
   ) {
-    const app = useAppContext();
+    const keyboard = useKeyboardViewport();
+    const chatOpen = MOBILE_AI_ENABLED && tab === "ai";
     const contentId = activeDoc?.contentId ?? 0;
     const editorRef = useRef<EditorRef | null>(null);
     const localDocRef = useRef<LocalContentDocument | undefined>(undefined);
     const [detail, setDetail] = useState<ContentDetailResponse>();
     const [failed, setFailed] = useState(false);
     const [refreshKey, setRefreshKey] = useState(0);
-    const cacheKey = bookCacheKey(book);
     const kit = useMobileContentKit("edit");
     const { phase } = usePageInstanceContext();
     const binding = useContentCollabBinding(contentId, String(refreshKey) + phase);
@@ -190,100 +136,6 @@ export const BookCompanionPanel = forwardRef<BookCompanionHandle, BookCompanionP
     });
     localDocRef.current = localDoc;
 
-    // AI 伴读会话状态（按书籍 key 持久化）
-    const [messages, setMessages] = useState<BookChatMessage[]>(() =>
-      MOBILE_AI_ENABLED ? loadSavedBookChat(cacheKey) : []
-    );
-    const [aiInput, setAiInput] = useState("");
-    const [aiStreaming, setAiStreaming] = useState(false);
-    const abortRef = useRef<AbortController | null>(null);
-
-    useEffect(() => {
-      if (MOBILE_AI_ENABLED && !aiStreaming) {
-        saveBookChat(cacheKey, messages);
-      }
-    }, [aiStreaming, cacheKey, messages]);
-
-    useEffect(() => {
-      return () => abortRef.current?.abort();
-    }, []);
-
-    const annotationsContext = useMemo(
-      () => (aiIncludeAnnotations ? buildAnnotationsAiContext(annotations) : ""),
-      [aiIncludeAnnotations, annotations]
-    );
-
-    const sendAiMessage = useMemoizedFn(async (text: string, images?: BookAiImageInput[]) => {
-      const prompt = text.trim();
-      if (!prompt || aiStreaming) return;
-      if (!MOBILE_AI_ENABLED) {
-        toast.error(ebooksT("reading.aiUnavailable"));
-        return;
-      }
-
-      onTabChange("ai");
-      const userMsg: BookChatMessage = {
-        id: `u-${Date.now()}`,
-        role: "user",
-        content: prompt,
-      };
-      const assistantId = `a-${Date.now() + 1}`;
-      const thought = aiIncludeAnnotations
-        ? ebooksT("reading.usedMarks", { count: annotations.length })
-        : ebooksT("reading.usedBook");
-
-      const nextHistory = [...messages, userMsg];
-      setMessages([
-        ...nextHistory,
-        {
-          id: assistantId,
-          role: "assistant",
-          thought,
-          content: "",
-          refLabel: currentChapterTitle || book.title,
-          refCfi: book.kind === "ebook" ? currentCfi : undefined,
-          refPage: book.kind === "pdf" ? currentPage : undefined,
-        },
-      ]);
-      setAiInput("");
-      setAiStreaming(true);
-
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
-      try {
-        await runBookCompanionChat({
-          setting: app.syncSettings.safeSetting,
-          bookTitle: book.title,
-          chapterTitle: currentChapterTitle,
-          annotationsContext,
-          images,
-          history: nextHistory.map(m => ({ role: m.role, content: m.content })),
-          signal: ctrl.signal,
-          onDelta: chunk => {
-            setMessages(prev =>
-              prev.map(m => (m.id === assistantId ? { ...m, content: chunk } : m))
-            );
-          },
-        });
-      } catch (err) {
-        if (!ctrl.signal.aborted) {
-          const msg = bookErrorMessage(err, ebooksT("reading.replyFailed"));
-          setMessages(prev =>
-            prev.map(m =>
-              m.id === assistantId
-                ? { ...m, content: ebooksT("reading.requestFailed", { error: msg }) }
-                : m
-            )
-          );
-        }
-      } finally {
-        if (abortRef.current === ctrl) {
-          setAiStreaming(false);
-          abortRef.current = null;
-        }
-      }
-    });
-
     const flush = async () => {
       if (!localId) return true;
       await localDocRef.current?.flush();
@@ -334,26 +186,20 @@ export const BookCompanionPanel = forwardRef<BookCompanionHandle, BookCompanionP
       tab,
     ]);
 
-    const consumed = useRef<typeof question>(undefined);
-    useEffect(() => {
-      if (
-        !MOBILE_AI_ENABLED ||
-        !question ||
-        consumed.current === question ||
-        tab !== "ai" ||
-        aiStreaming
-      )
-        return;
-      consumed.current = question;
-      question.consume();
-      void sendAiMessage(question.text, question.images);
-    }, [question, tab, aiStreaming, sendAiMessage]);
-
     useImperativeHandle(ref, () => ({ flush }));
 
     return (
-      <div className="flex h-full min-h-0 flex-col">
-        <div className="border-line-2 flex h-11 shrink-0 items-center gap-1 border-b px-2.5">
+      <div
+        role="region"
+        aria-label={chatOpen ? ebooksT("reading.chat") : ebooksT("reading.linkedNotes")}
+        className="[container-type:size] flex h-full min-h-0 flex-col"
+      >
+        <div
+          className={cn(
+            "border-line-2 flex h-11 shrink-0 items-center gap-1 border-b px-2.5",
+            chatOpen && keyboard.isKeyboardVisible && "[@container(max-height:9rem)]:hidden"
+          )}
+        >
           <button
             type="button"
             onClick={() => onTabChange("note")}
@@ -390,7 +236,9 @@ export const BookCompanionPanel = forwardRef<BookCompanionHandle, BookCompanionP
           )}
         </div>
 
-        {!MOBILE_AI_ENABLED || tab === "note" ? (
+        {chatOpen ? (
+          chat
+        ) : (
           <div className="flex min-h-0 flex-1 flex-col px-3.5 py-3">
             {activeDoc ? (
               <>
@@ -468,7 +316,7 @@ export const BookCompanionPanel = forwardRef<BookCompanionHandle, BookCompanionP
                 </div>
               </>
             ) : (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
+              <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto text-center">
                 <div className="text-ink-2 text-[13.5px] font-semibold">
                   {ebooksT("reading.noLinked")}
                 </div>
@@ -493,124 +341,6 @@ export const BookCompanionPanel = forwardRef<BookCompanionHandle, BookCompanionP
                 </div>
               </div>
             )}
-          </div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col gap-2.5 px-3.5 py-3">
-            <div className="border-line-1 bg-surface flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12px]">
-              <span className="text-ink-2 inline-flex items-center gap-1.5">
-                <Highlighter size={14} />
-                <span>{ebooksT("reading.includeMine", { count: annotations.length })}</span>
-              </span>
-              <div className="flex items-center gap-1.5">
-                {messages.length > 0 && !aiStreaming && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMessages([]);
-                      saveBookChat(cacheKey, []);
-                    }}
-                    aria-label={ebooksT("reading.clearChat")}
-                    className="text-ink-3 hover:text-danger grid h-6 w-6 place-items-center rounded-md"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onToggleAiAnnotations}
-                  className={cn(
-                    "rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold transition-colors",
-                    aiIncludeAnnotations ? "bg-accent-soft text-accent-text" : "bg-hover text-ink-3"
-                  )}
-                >
-                  {aiIncludeAnnotations ? ebooksT("reading.on") : ebooksT("reading.off")}
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {aiPresets().map(q => (
-                <button
-                  key={q}
-                  type="button"
-                  disabled={aiStreaming}
-                  onClick={() => void sendAiMessage(q)}
-                  className="border-line-1 bg-surface text-ink-2 hover:bg-hover rounded-full border px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
-                >
-                  {q}
-                </button>
-              ))}
-            </div>
-
-            <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto py-1">
-              {messages.length === 0 ? (
-                <div className="text-ink-3 py-10 text-center text-[12.5px]">
-                  {ebooksT("reading.bookPrompt", { title: book.title })}
-                </div>
-              ) : (
-                messages.map(m => (
-                  <div
-                    key={m.id}
-                    className={cn(
-                      "rounded-2xl px-3 py-2.5 text-[13px] leading-relaxed",
-                      m.role === "user"
-                        ? "bg-accent-soft text-ink-1 ml-auto max-w-[88%]"
-                        : "border-line-1 bg-surface text-ink-1 space-y-1.5 border"
-                    )}
-                  >
-                    {m.thought && (
-                      <div className="text-ink-3 flex items-center gap-1 text-[11px]">
-                        <Sparkles size={11} />
-                        <span>{m.thought}</span>
-                      </div>
-                    )}
-                    <div className="whitespace-pre-wrap">
-                      {m.content || ebooksT("reading.thinking")}
-                    </div>
-                    {m.role === "assistant" &&
-                      m.refLabel &&
-                      (m.refCfi || m.refPage) &&
-                      onJumpToRef && (
-                        <button
-                          type="button"
-                          onClick={() => onJumpToRef({ cfi: m.refCfi, page: m.refPage })}
-                          className="bg-accent-soft text-accent-text inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold"
-                        >
-                          <BookOpen size={11} />
-                          <span className="truncate">
-                            {ebooksT("reading.citation")}
-                            {m.refLabel}
-                          </span>
-                        </button>
-                      )}
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="border-line-2 flex items-center gap-2 border-t pt-2.5">
-              <input
-                type="text"
-                value={aiInput}
-                onChange={e => setAiInput(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    void sendAiMessage(aiInput);
-                  }
-                }}
-                placeholder={ebooksT("reading.question")}
-                className="border-line-1 bg-surface text-ink-1 focus:border-accent h-9 min-w-0 flex-1 rounded-xl border px-3 text-[13px] outline-none"
-              />
-              <button
-                type="button"
-                disabled={aiStreaming || !aiInput.trim()}
-                onClick={() => void sendAiMessage(aiInput)}
-                className="bg-accent text-ink-inverse grid h-9 w-9 shrink-0 place-items-center rounded-xl disabled:opacity-40"
-              >
-                {aiStreaming ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
-              </button>
-            </div>
           </div>
         )}
       </div>

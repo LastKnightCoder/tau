@@ -12,5 +12,9 @@ export function useActiveChatActivity(): ChatActivitySummary | null {
   const databaseName =
     app.syncSettings.safeSetting?.database?.active ?? app.bootstrap.databases?.activeDatabase ?? "";
   const chats = useChatStore(state => state.chats);
-  return useMemo(() => selectActiveChatActivity(chats, databaseName), [chats, databaseName]);
+  const embeddedSessionId = useChatStore(state => state.embeddedSessionId);
+  return useMemo(
+    () => selectActiveChatActivity(chats, databaseName, embeddedSessionId),
+    [chats, databaseName, embeddedSessionId]
+  );
 }
