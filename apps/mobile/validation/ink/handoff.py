@@ -27,7 +27,15 @@ def observe(device, nonce):
 
 
 def capture(
-    target, install, frames, page=False, patch=False, dense=False, measure=False
+    target,
+    install,
+    frames,
+    page=False,
+    patch=False,
+    dense=False,
+    measure=False,
+    diagonal=False,
+    tiled=False,
 ):
     if target not in ("sim", "android"):
         raise ValueError("只在专用模拟器录制")
@@ -63,7 +71,7 @@ def capture(
                             "--size",
                             "1280x800",
                             "--time-limit",
-                            "10",
+                            "19" if diagonal else "10",
                             "--output-format=h264",
                             "-",
                         ],
@@ -78,6 +86,8 @@ def capture(
                 theme="light",
                 timeout=50,
                 patchPreview=patch,
+                diagonal=diagonal,
+                tiled=tiled,
                 dense=dense,
                 measureOnly=measure,
                 snapshot=not measure,
@@ -89,13 +99,15 @@ def capture(
                 if ios and recorder.poll() is None:
                     recorder.send_signal(signal.SIGINT)
                 try:
-                    recorder.wait(timeout=14)
+                    recorder.wait(timeout=22 if diagonal else 14)
                 except sp.TimeoutExpired:
                     recorder.terminate()
                     recorder.wait(timeout=5)
                     raise
         if (
-            report["result"].get("patchPreview", False) != patch
+            report["result"].get("tiled", False) != tiled
+            or report["result"].get("diagonal", False) != diagonal
+            or report["result"].get("patchPreview", False) != patch
             or report["result"].get("size", 0) != (800 if dense else 0)
             or report["result"].get("measureOnly", False) != measure
             or report["result"].get("pagePreview", False) != page
@@ -268,15 +280,23 @@ if __name__ == "__main__":
     parser.add_argument("--patch", action="store_true", help="仅恢复临时笔迹影响的区域")
     parser.add_argument("--dense", action="store_true", help="预置 800 笔")
     parser.add_argument("--measure", action="store_true", help="只计时，不录屏")
+    parser.add_argument("--diagonal", action="store_true", help="长斜笔及原路折返")
+    parser.add_argument(
+        "--tiles", action="store_true", help="使用原生增量几何和分块底图"
+    )
     args = parser.parse_args()
+    if args.tiles and args.patch:
+        parser.error("分块与整笔矩形是不同对照组")
     clip, report = capture(
         args.target,
         args.install,
         args.frames,
-        args.page or args.patch,
+        args.page or args.patch or args.tiles,
         args.patch,
         args.dense,
         args.measure,
+        args.diagonal,
+        args.tiles,
     )
     if clip:
         sample(clip, report)

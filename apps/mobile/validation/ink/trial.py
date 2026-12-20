@@ -19,7 +19,10 @@ def run(
     on_launch=None,
     **options,
 ):
-    if case in ("reconnect", "handoff") and device.target not in ("sim", "android"):
+    if case in ("reconnect", "handoff", "viewport") and device.target not in (
+        "sim",
+        "android",
+    ):
         raise ValueError("重载和录制探针只在专用模拟器上运行")
     before = device.manual_drafts()
     nonce = uuid.uuid4().hex
@@ -97,6 +100,7 @@ if __name__ == "__main__":
             "volume",
             "legibility",
             "reconnect",
+            "viewport",
         ),
     )
     parser.add_argument("--theme", choices=("dark", "light"))

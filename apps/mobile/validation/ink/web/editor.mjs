@@ -1,3 +1,4 @@
+import { MarkerTiles } from "./marker.mjs";
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
   drawPage,
@@ -30,6 +31,8 @@ export class Editor {
     this.presented = null;
     canvas.addEventListener("contextlost", () => {
       this.markerArea = null;
+      this.tiles?.clear(false);
+      this.tiles = null;
       this.presented = null;
     });
     canvas.addEventListener("contextrestored", () => {
@@ -64,7 +67,20 @@ export class Editor {
     return serialize(this.strokes, this.config, this.encoded);
   }
 
+  extendMarker(offset, rows, color, alpha) {
+    if (offset === 0) {
+      this.restoreMarker();
+      this.tiles = new MarkerTiles(this.canvas, color, alpha);
+    }
+    if (!this.tiles) throw Error("没有对应的暂画批次");
+    return this.tiles.append(offset, rows);
+  }
+
   restoreMarker() {
+    if (this.tiles) {
+      this.tiles.clear();
+      this.tiles = null;
+    }
     if (!this.markerArea) return;
     const [x, y, w, h] = this.markerArea;
     const ctx = this.canvas.getContext("2d");
@@ -99,19 +115,23 @@ export class Editor {
   }
 
   paint(time = Infinity, extra = {}) {
-    this.restoreMarker();
     const { strokes = this.strokes, ...display } = extra;
     // 只在已呈现的不可变前缀后追加。手势草稿、缩放、选择框与剪切都需完整重画。
     const stable = time === Infinity && !this.selected.size && !Object.keys(extra).length;
     const { clientWidth, clientHeight } = this.canvas;
     const size = [clientWidth, clientHeight, devicePixelRatio].join("/");
     const prior = this.presented;
-    const append =
+    const compatible =
       stable &&
       prior &&
       prior.target === this.target &&
       prior.size === size &&
-      prior.palette === this.colors &&
+      prior.palette === this.colors;
+    // 相同视口的界面刷新不能清掉下一批增量依赖的底图。
+    if (this.tiles && compatible && strokes === prior.strokes) return;
+    this.restoreMarker();
+    const append =
+      compatible &&
       strokes.length === prior.strokes.length + 1 &&
       prior.strokes.every((s, i) => s === strokes[i]);
     this.presented = null;

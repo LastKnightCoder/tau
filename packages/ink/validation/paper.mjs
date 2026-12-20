@@ -1,5 +1,5 @@
 // 只接收核心已经算好的直径。一次填充一个笔画，避免同笔叠色。
-function outline(rows, limit) {
+export function outline(rows, limit = rows.length) {
   const path = new Path2D();
   for (let i = 0; i < limit; i += 4) {
     const x = rows[i],
@@ -57,6 +57,19 @@ function filtersFor(stroke, mode, settings, compare = false) {
   };
 }
 
+export function strokeBounds(rows) {
+  const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+  for (let i = 0; i < rows.length; i += 4) {
+    const r = rows[i + 2] / 2;
+    bounds[0] = Math.min(bounds[0], rows[i] - r);
+    bounds[1] = Math.min(bounds[1], rows[i + 1] - r);
+    bounds[2] = Math.max(bounds[2], rows[i] + r);
+    bounds[3] = Math.max(bounds[3], rows[i + 1] + r);
+  }
+
+  return bounds;
+}
+
 export function renderRows(filter, stroke, config) {
   const cacheKey = [
     config.mode,
@@ -70,14 +83,7 @@ export function renderRows(filter, stroke, config) {
   if (!stroke.cache.has(cacheKey)) {
     if (stroke.cache.size >= 3) stroke.cache.clear();
     const rows = filter(stroke.rows, config);
-    const bounds = [Infinity, Infinity, -Infinity, -Infinity];
-    for (let i = 0; i < rows.length; i += 4) {
-      const r = rows[i + 2] / 2;
-      bounds[0] = Math.min(bounds[0], rows[i] - r);
-      bounds[1] = Math.min(bounds[1], rows[i + 1] - r);
-      bounds[2] = Math.max(bounds[2], rows[i] + r);
-      bounds[3] = Math.max(bounds[3], rows[i + 1] + r);
-    }
+    const bounds = strokeBounds(rows);
     stroke.cache.set(cacheKey, { rows, outline: outline(rows, rows.length), bounds });
   }
   return stroke.cache.get(cacheKey);

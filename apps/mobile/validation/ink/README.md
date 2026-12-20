@@ -48,7 +48,7 @@ python3 system_input.py android --tool pdf --zoom 1.5
 
 ### 在白板与 PDF 互改推导
 
-用当前分支重建离线实验页与两端应用，运行 `python3 relay.py sim --install --study`。每个宿主分别使用等宽和合成压力下划线。桌面以 Chrome 导入批注层，擦掉指定片段再撤销重做。Android 通过相同手势处理函数移动公式、撤销重做并重开，iPad 模拟器收到结果后重开。在 PDF 侧还要切到相邻页再回来，验证原页身份、相邻页与白板文件不受影响。跨设备只传隔离样本，不打开个人 PDF。桌面取证目录的 `original.json`、`cut.json`、`moved.json` 与 `costs.json` 依次对应原稿、切除、位移和独立 Yjs 成本实验。
+用当前分支重建离线实验页与两端应用，运行 `python3 relay.py sim --install --study`。用 `python3 relay.py sim --steady` 可将公式改成慢写降噪候选，保留下划线作为旧笔对照。每个宿主分别使用等宽和合成压力下划线。桌面以 Chrome 导入批注层，擦掉指定片段再撤销重做。Android 通过相同手势处理函数移动公式、撤销重做并重开，iPad 模拟器收到结果后重开。在 PDF 侧还要切到相邻页再回来，验证原页身份、相邻页与白板文件不受影响。跨设备只传隔离样本，不打开个人 PDF。桌面取证目录的 `original.json`、`cut.json`、`moved.json` 与 `costs.json` 依次对应原稿、切除、位移和独立 Yjs 成本实验。
 
 ## 检查路径
 
@@ -72,6 +72,10 @@ python3 handoff.py sim --frames 2
 python3 handoff.py android --page
 python3 handoff.py sim --patch --dense
 python3 handoff.py android --patch --dense --measure
+python3 handoff.py sim --tiles --diagonal --dense
+python3 trial.py sim android --case viewport --theme dark
+python3 preview_series.py
+python3 preview_series.py --record
 python3 system_input.py sim
 python3 system_input.py android
 python3 system_input.py sim --tool erase
@@ -83,9 +87,11 @@ python3 system_input.py android --tool remove
 - `reconnect` 仅专用模拟器。模拟结束回放时切到 WebView，实际重载页面，检查新页面能接管仍在的原生视图并写入第一笔。
 - `recovery` 在测试文件替换前模拟写入失败，核对旧文件、画面、换页限制和重试，最后重启读回。`volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
 - `dense` 按空板、240 笔和 800 笔分别预热后测三轮，每轮连续五笔。`limits` 校验实验室内部的笔数、采点边界，不代表正式数据库容量。`layers.py` 需要 Pillow，对比合成卡片前后、原生暂画及确认画面的内外采样区。
-- `handoff.py` 需要 FFmpeg 和 ffprobe，仅支持专用 `sim` 与 `android`。录制前五行各一笔、第六行两笔相同的黄色荧光线。在 `--frames 2`（默认）、`1`、`0` 下分别等待两次、一次或不等待页面刷新就请原生撤下暂画。`--page` 试验单层绘制，原生照常采样，按帧把新点交到页面暂画。`--patch` 在同一层只恢复并重画上次暂画覆盖的区域，`--dense` 放入 800 笔背景，`--measure` 关闭录制与截图只计时。每组交替三轮，取本次 `colors.json` 和出现异常时的 `transition.png`，结合[判据](/docs/tasks/whiteboard-pdf-ink/quality.md)核对。回执成功表示可分析，仍要看变深或变空的帧。
+- `viewport` 只在专用模拟器使用。分别在白板与 PDF 已有墨迹上分批画线并原路折返，取横截面查接缝。取消、旋转放大、切页并返回后，核对整幅墨层像素、两份文件和待确认笔数。为避免影响计时，这些读取单独运行。
+- `handoff.py` 需要 FFmpeg 和 ffprobe，仅支持专用 `sim` 与 `android`。录制前五行各一笔、第六行两笔相同的黄色荧光线。在 `--frames 2`（默认）、`1`、`0` 下分别等待两次、一次或不等待页面刷新就请原生撤下暂画。`--page` 试验单层绘制，原生照常采样，按帧把新点交到页面暂画。`--patch` 在同一层只恢复并重画上次暂画覆盖的区域，`--dense` 放入 800 笔背景，`--measure` 关闭录制与截图只计时。`--diagonal` 改用 240 Hz 长斜笔，首笔折返。`--tiles` 按原生已算出的几何分批更新，只恢复覆盖的分块，与 `--patch` 二选一。每组交替三轮，取本次 `colors.json` 和出现异常时的 `transition.png`，结合[判据](/docs/tasks/whiteboard-pdf-ink/quality.md)核对。回执成功表示可分析，仍要看变深或变空的帧。
 - `system_input.py` 仅操作专用模拟器，用 XCUITest 和 ADB 从系统产生触摸，`--tool` 可选 `pen`、`erase` 或 `remove`。校验应用内接纳、撤帧、保存和读回。笔压、掌触硬件与真实笔尖延迟不在模拟器结论内。
 - `python3 trial.py sim --case soak --seconds 1800` 在前台持续回放，建议先用 10 秒试跑。默认由系统显示回调推进，传 `--driver web` 可对比逐批跨 WebView 传入样本的开销。`python3 lifecycle.py android --seconds 1800` 还会在专用模拟器中退后台并回到前台，结束后重新启动并检查文件，目标可换 `sim`。独立应用测量时保持亮屏，完成、失败或心跳停止后解除。每 24 笔重读，报告记录本进程内存、温控和调度帧，后台进程与实际显示延迟不在统计内。
+- 两台专用模拟器都装好当前构建后，在没有并发构建的环境执行 `preview_series.py`。它按空板、800 笔分组，串行跑两种长斜笔方案各三次。另加 `--record` 则只录制分块方案各三次。汇总在 `output/ink-mobile/timing-*.jsonl` 和 `clips-*.jsonl`，以 `run` 对应本次回执。接纳和次数由程序检查，录像仍需查每行 `darkerFrames` 和 `blankFrames`，计时结果不包含录制组。计时和录像都会改写模拟器的合成稿。
 - 报告按 `runs/<设备>/<场景>-<编号>/report.json` 保存，另有 `evidence.png`。只接纳本次请求的编号。未收到回执、原稿元数据变化或期望不符就停止。失败时先检查该运行目录与 `diagnostics.json` 里的计数。手写内容留在设备上。
 - 重复实验可省略 `--install`。结束时执行 `python3 simulators.py stop sim android`，不用擦除设备。
 

@@ -1,7 +1,7 @@
 import { hitPoint } from "../../../../../packages/ink/validation/paper.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { painted } from "./native.mjs";
-import { continuousSpeed } from "../../../../../packages/ink/validation/session.mjs";
+import { continuousSpeed, steadyMotion } from "../../../../../packages/ink/validation/session.mjs";
 import { formula } from "./legibility.mjs";
 import { openPacket } from "./book.mjs";
 
@@ -9,9 +9,9 @@ function check(ok, reason) {
   if (!ok) throw Error(reason);
 }
 
-async function writeFormula(editor, native, refresh) {
+async function writeFormula(editor, native, refresh, profile) {
   for (const mark of formula()) {
-    editor.config = { ...editor.config, ...continuousSpeed, width: mark.width };
+    editor.config = { ...editor.config, ...profile, width: mark.width };
     editor.tool = mark.tool;
     editor.color = mark.color;
     refresh();
@@ -24,7 +24,7 @@ async function writeFormula(editor, native, refresh) {
 }
 
 export async function relay({ request, editor, native, refresh, save, record, flush, book }) {
-  const { step, pressure, study = false, pdf = false } = request;
+  const { step, pressure, study = false, pdf = false, steady = false } = request;
   let otherPage;
   if (pdf) {
     if (step === "start" || step === "move") {
@@ -107,7 +107,7 @@ export async function relay({ request, editor, native, refresh, save, record, fl
       pressure ? 0.5 + 0.42 * Math.sin(i / 12) : -1,
     ]);
     await native.submit(raw, { batch: 6 });
-    if (study) await writeFormula(editor, native, refresh);
+    if (study) await writeFormula(editor, native, refresh, steady ? steadyMotion : continuousSpeed);
     await flush();
     verify("original", before, [1, 1, 1]);
   } else if (step === "move" || step === "return" || step === "reopen") {
@@ -161,5 +161,5 @@ export async function relay({ request, editor, native, refresh, save, record, fl
     }
   }
   check(editor.save() === (await read()), "交换笔迹写入与读回不符");
-  return { step, pressure, study, pdf, stages };
+  return { step, pressure, study, pdf, steady, stages };
 }

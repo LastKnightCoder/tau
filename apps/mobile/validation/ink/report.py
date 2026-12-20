@@ -15,6 +15,8 @@ LABELS = {
     "phone": "iPhone 模拟器",
 }
 PAGES = {
+    "steady": "慢写降噪",
+    "tiles": "长斜笔与折返",
     "legibility": "小字与公式",
     "relay": "白板互改",
     "relayPdf": "PDF 互改",
@@ -110,6 +112,8 @@ def collect():
                 if result["pdf"]:
                     name = "relayPdf"
                 description = "桌面擦去下划线中段，Android 圈移公式与下划线。冷启动后切口仍在，圈外绿色小点未移动。"
+                if result.get("steady"):
+                    description += "本组公式使用慢写降噪候选。"
             if name == "legibility":
                 measured = result["measured"]
                 spans = "、".join(f"{entry['minusSpan']:.2f}" for entry in measured)
@@ -117,15 +121,18 @@ def collect():
                 if result["needsReview"]:
                     description += "有关键位置未覆盖，笔形待改进。"
                 if result.get("candidate"):
-                    name = "candidate"
-                    description = f"从上到下为原轨迹、默认平滑、候选起笔算法。三组速度相同，负号中心线长度依次为 {spans}。"
+                    name = "steady" if result.get("steady") else "candidate"
+                    description = f"从上到下为原轨迹、默认平滑、{PAGES[name]}候选。三组速度相同，负号中心线长度依次为 {spans}。"
                     if result["candidateMisses"]:
                         description += "候选仍有关键位置未覆盖。"
                     else:
                         description += "候选覆盖了这组样本的七处检查位置。"
             if (
                 name == "handoff"
-                and result.get("patchPreview")
+                and (
+                    result.get("patchPreview")
+                    or (result.get("tiled") and result.get("diagonal"))
+                )
                 and result.get("size") == 800
             ):
                 colors = path.parent / "colors.json"
@@ -136,8 +143,11 @@ def collect():
                     continue
                 dark = sum(bool(lane["darkerFrames"]) for lane in singles)
                 blank = sum(bool(lane["blankFrames"]) for lane in singles)
-                name = "patch"
-                description = f"单层局部恢复，背景 800 笔。这次录像前 {len(singles)} 行各写一笔，{dark} 条出现变深，{blank} 条出现闪断。末行两笔作对照。"
+                name = "tiles" if result.get("tiled") else "patch"
+                method = (
+                    "首笔原路折返，按分块合成" if name == "tiles" else "单层局部恢复"
+                )
+                description = f"{method}，背景 800 笔。这次录像前 {len(singles)} 行各写一笔，{dark} 条出现变深，{blank} 条出现闪断。末行两笔作对照。"
             if name == "handoff":
                 if result.get("pagePreview") or result.get("ackFrames", 2) != 2:
                     continue
@@ -175,6 +185,7 @@ def collect():
             )
         if gallery:
             devices.append({"name": label, "gallery": gallery})
+    devices.sort(key=lambda d: d["gallery"][0]["title"] != PAGES["steady"])
     if not devices:
         raise RuntimeError("请先运行至少一个可取证的场景")
     return {

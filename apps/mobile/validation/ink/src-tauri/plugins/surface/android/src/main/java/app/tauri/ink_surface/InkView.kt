@@ -42,6 +42,7 @@ class InkLayout {
     var alpha = 1f
     var erasing = false
     var pagePreview = false
+    var tiledPreview = false
     var enabled = false
     var penOnly = false
 }
@@ -81,6 +82,10 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         }
         input.copyInto(raw, size)
         geometry.copyInto(cooked, size)
+        if (spec.tiledPreview) {
+            size += input.size
+            return true
+        }
         for (index in size until size + input.size step 4) {
             val x = cooked[index]
             val y = cooked[index+1]
@@ -113,9 +118,12 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     fun draw(canvas: Canvas, width: Int, channel: Channel? = null) {
         if (spec.pagePreview) {
             if (channel != null && size > previewOffset) {
-                val rows = raw.copyOfRange(previewOffset, size)
+                val field = if (spec.tiledPreview) "cooked" else "raw"
+                val rows = (if (spec.tiledPreview) cooked else raw).copyOfRange(previewOffset, size)
+                val offset = previewOffset
                 previewOffset = size
-                channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id, "raw" to rows))
+                channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id,
+                                          "offset" to offset, field to rows))
             }
             return
         }

@@ -2,6 +2,7 @@ import { painted, nextFrame, surface } from "./native.mjs";
 import { grid } from "./load.mjs";
 import { captureFrames, distribution, summarize } from "./stress.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
+import { steadyMotion } from "../../../../../packages/ink/validation/session.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 
 export function showCard(editor, visible) {
@@ -66,6 +67,17 @@ async function checkCancellation(editor, native) {
   await wait(false);
 }
 
+function slantedLine(y, retrace) {
+  return trace(
+    retrace ? 481 : 241,
+    i => {
+      const x = 80 + (i > 240 ? 480 - i : i) * (800 / 240);
+      return [x, y + (x - 480) * 0.3];
+    },
+    240
+  );
+}
+
 export async function handoff({ editor, native, request, refresh, flush, record }) {
   const frames = request.ackFrames ?? 2;
   if (frames === 1) native.beforeAck = nextFrame;
@@ -73,7 +85,10 @@ export async function handoff({ editor, native, request, refresh, flush, record 
   else if (frames !== 2) throw Error("不支持的撤帧对照");
   native.pagePreview = request.pagePreview === true;
   native.patchPreview = request.patchPreview === true;
+  native.tiledPreview = request.tiled === true;
   native.previewTimes = [];
+  const diagonal = request.diagonal === true;
+  native.work = { points: 0, processed: 0, joins: 0, verified: 0, pixels: 0, peakPixels: 0 };
   const size = request.dense ? 800 : 0;
   if (size) {
     editor.config.width = 4;
@@ -84,7 +99,9 @@ export async function handoff({ editor, native, request, refresh, flush, record 
   }
   editor.tool = "high";
   editor.color = 5;
-  editor.config = { ...editor.config, mode: 0, width: 12 };
+  editor.config = diagonal
+    ? { ...editor.config, ...steadyMotion, width: 6 }
+    : { ...editor.config, mode: 0, width: 12 };
   refresh();
   await native.update();
   await painted();
@@ -92,14 +109,17 @@ export async function handoff({ editor, native, request, refresh, flush, record 
   await record("progress", JSON.stringify({ nonce: request.nonce, case: "handoff" }));
   // 给模拟器录制器留出空纸基准帧，三组只改变接纳后等待的帧数。
   if (!request.measureOnly) for (let i = 0; i < 75; i++) await nextFrame();
-  const rows = [50, 130, 210, 290, 370, 450];
-  await surface("watch");
+  const rows = diagonal ? [150, 190, 230, 270, 310, 350] : [50, 130, 210, 290, 370, 450];
+  const start = summarize(await surface("watch"));
   const stop = captureFrames();
   try {
     for (const y of [...rows, rows.at(-1)]) {
-      const points = trace(61, i => [180 + i * 10, y]);
+      const points = diagonal ? slantedLine(y, y === rows[0]) : trace(61, i => [180 + i * 10, y]);
       const before = native.stats.previewBatches ?? 0;
       await native.submit(points, { phase: "paced" });
+      const actual = editor.strokes.at(-1).rows;
+      if (points.length !== actual.length || !points.every((v, i) => v === actual[i]))
+        throw Error("长笔原始采样丢失");
       if (native.pagePreview && (!(native.stats.previewBatches > before) || native.errors.length))
         throw Error("页面未收到本笔预览增量");
       await flush();
@@ -108,6 +128,17 @@ export async function handoff({ editor, native, request, refresh, flush, record 
     const pageFrames = stop();
     const platform = summarize(await surface("frames"));
     const previewMs = distribution(native.previewTimes);
+    const work = { ...native.work, canvasPixels: editor.canvas.width * editor.canvas.height };
+    native.work = null;
+    if (
+      native.tiledPreview &&
+      (!work.points ||
+        work.points !== work.verified ||
+        work.points + work.joins !== work.processed ||
+        editor.tiles ||
+        work.peakPixels > work.canvasPixels)
+    )
+      throw Error("增量预览未释放或工作量异常");
     const visible = rows.map(y => alphaAtCenter(editor.canvas, y));
     if (native.pagePreview) await checkCancellation(editor, native);
     await painted();
@@ -119,8 +150,26 @@ export async function handoff({ editor, native, request, refresh, flush, record 
       throw Error("荧光落定或取消后层次不符");
     if (editor.strokes.length !== size + 7 || editor.save() !== (await record("fixture")))
       throw Error("交接回放未保存指定的七笔");
+    if (diagonal) {
+      const expected = editor.save();
+      editor.history(false);
+      refresh();
+      if (alphaAtCenter(editor.canvas, rows.at(-1)) >= visible.at(-1))
+        throw Error("撤销没有去掉第二层");
+      editor.history(true);
+      refresh();
+      if (
+        editor.save() !== expected ||
+        alphaAtCenter(editor.canvas, rows.at(-1)) !== visible.at(-1)
+      )
+        throw Error("重做没有还原荧光");
+    }
     return {
       rows,
+      diagonal,
+      tiled: native.tiledPreview,
+      work,
+      start,
       repeated: rows.at(-1),
       ackFrames: frames,
       pagePreview: native.pagePreview,
@@ -130,6 +179,10 @@ export async function handoff({ editor, native, request, refresh, flush, record 
       pageFrames,
       platform,
       previewMs,
+      totalPreviewMs: +native.previewTimes.reduce((sum, time) => sum + time, 0).toFixed(3),
+      smallestNonzeroMs: native.previewTimes.some(v => v > 0)
+        ? +Math.min(...native.previewTimes.filter(v => v > 0)).toFixed(3)
+        : null,
       visible,
       ackMs: distribution(native.trace.map(v => v.ackMs)),
     };
@@ -137,4 +190,106 @@ export async function handoff({ editor, native, request, refresh, flush, record 
     stop();
     await surface("unwatch");
   }
+}
+
+// 用同一块画布上的像素检查接缝与回滚，避免把 PDF 底图或录制压缩当成墨迹。
+export async function viewport({ editor, native, refresh, flush, book, record }) {
+  const { canvas } = editor;
+  native.pagePreview = native.tiledPreview = true;
+  const pixels = () =>
+    new Uint32Array(
+      canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data.buffer
+    );
+  const unchanged = before => {
+    const now = pixels();
+    if (before.length !== now.length || now.some((v, i) => v !== before[i]))
+      throw Error("取消后背景像素发生变化");
+  };
+  async function cross() {
+    editor.config = { ...editor.config, width: 6, mode: 0 };
+    editor.tool = "mono";
+    editor.color = 2;
+    refresh();
+    await native.submit([480, 100, -1, 0, 480, 400, -1, 23]);
+    await flush();
+    editor.tool = "high";
+    editor.color = 5;
+    refresh();
+    await native.update();
+    return pixels();
+  }
+  async function send(rows, phase) {
+    const count = native.stats.previewBatches ?? 0;
+    await native.submit(rows, { phase });
+    const start = performance.now();
+    while (!(native.stats.previewBatches > count)) {
+      if (native.errors.length || performance.now() - start > 3000)
+        throw Error(native.errors.at(-1) ?? "中间帧未出现");
+      await nextFrame();
+    }
+  }
+  const checkLine = () => {
+    const { x, y, ratio, scale } = view(canvas);
+    const at = n => Math.floor((x + n * scale) * ratio);
+    const left = at(100);
+    const rgba = canvas
+      .getContext("2d")
+      .getImageData(left, Math.floor((y + 250 * scale) * ratio), at(860) - left, 1).data;
+    for (let i = 0; i < rgba.length; i += 4) {
+      const position = left + i / 4;
+      if (position >= at(475) && position <= at(485)) continue;
+      if (Math.abs(rgba[i + 3] - 255 * 0.43) > 2) throw Error("中段有缺口或自叠色 " + position);
+    }
+    if (alphaAtCenter(canvas, 250) !== 255) throw Error("下层笔画被擦除");
+    return rgba.length / 4;
+  };
+  async function retrace() {
+    await send([80, 250, -1, 0, 300, 250, -1, 20], "begin");
+    refresh();
+    await send([624, 250, -1, 50, 880, 250, -1, 70], "more");
+    checkLine();
+    await send([80, 250, -1, 140], "more");
+    return checkLine();
+  }
+  const board = await cross();
+  const boardDraft = await record("fixture");
+  const span = await retrace();
+  await native.submit([], { phase: "cancel" });
+  await painted();
+  unchanged(board);
+  await retrace();
+  await book.open(1, true);
+  if (pixels().some(Boolean)) throw Error("翻页后白板暂画残留");
+  const page = await cross();
+  const packet = await record("fixture1");
+  await retrace();
+  await book.transform(1, 1.5, 20, -10);
+  if (alphaAtCenter(canvas, 250) !== 255) throw Error("旋转后页面原笔丢失");
+  const rotated = pixels();
+  const rotatedSpan = await retrace();
+  await native.submit([], { phase: "cancel" });
+  await painted();
+  unchanged(rotated);
+  await retrace();
+  await book.open(2, true);
+  if (pixels().some(Boolean)) throw Error("第二页有旧预览");
+  await book.open(1);
+  unchanged(page);
+  await book.open(0);
+  unchanged(board);
+  await painted();
+  const { pending } = await surface("metrics");
+  if (
+    !packet ||
+    !boardDraft ||
+    (await record("fixture1")) !== packet ||
+    (await record("fixture")) !== boardDraft ||
+    pending ||
+    editor.tiles ||
+    native.preview ||
+    native.errors.length ||
+    native.stats.accepted !== 2
+  )
+    throw Error("切换视口覆盖了旧笔或有未结笔迹");
+  return { span, rotatedSpan, boardBytes: boardDraft.length, pageBytes: packet.length };
 }

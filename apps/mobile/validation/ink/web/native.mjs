@@ -94,6 +94,7 @@ export class NativeInk {
       curve: config.curve ?? 1,
       erasing,
       pagePreview: tool === "high" && this.pagePreview === true,
+      tiledPreview: tool === "high" && this.pagePreview === true && this.tiledPreview === true,
       size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
       response: tool === "pen" ? config.response : 0,
       beta: config.beta,
@@ -108,6 +109,10 @@ export class NativeInk {
     };
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
+    if (this.preview) {
+      this.preview = null;
+      this.editor.restoreMarker();
+    }
     this.key = key;
     layout.epoch = ++this.epoch;
     this.layout = layout;
@@ -123,22 +128,56 @@ export class NativeInk {
     return this.setup;
   }
 
+  drawPreview({ id, raw, cooked, offset }) {
+    const { editor, layout, work } = this;
+    if (this.preview?.id !== id) this.preview = { id, rows: [] };
+    else if (layout.tiledPreview && !offset) throw Error("重复的荧光起点");
+    if (layout.tiledPreview) {
+      const color = editor.colors[this.layouts.get(layout.epoch).color];
+      const prior = offset ? editor.tiles?.outlinePoints : 0;
+      const area = editor.extendMarker(offset, cooked, color, layout.alpha);
+      if (work) {
+        work.points += cooked.length / 4;
+        work.processed += editor.tiles.outlinePoints - prior;
+        this.preview.rows.push(cooked);
+        work.joins += Number(offset > 0);
+        work.pixels += area;
+        work.peakPixels = Math.max(work.peakPixels, editor.tiles.pixels);
+      }
+      return;
+    }
+    const { rows } = this.preview;
+    for (const value of raw) rows.push(value);
+    if (this.patchPreview) editor.previewMarker(rows);
+    else editor.gesture(rows, "合成", "high", true);
+    if (work) {
+      const area = editor.markerArea;
+      work.points += raw.length / 4;
+      work.processed += rows.length / 4;
+      if (area) work.pixels += area[2] * area[3];
+      const base = editor.markerBase;
+      if (base) work.peakPixels = Math.max(work.peakPixels, base.width * base.height);
+    }
+  }
+
   async accept(event) {
     const begin = performance.now();
     const { id, raw, cooked, epoch } = event;
     if (event.kind === "interrupted") {
+      if (this.preview?.id === id) {
+        this.preview = null;
+        if (this.editor.tiles) this.editor.restoreMarker();
+        else this.editor.paint();
+      }
       this.applied.set(id, { accepted: false, error: event.reason });
       return;
     }
-    if (this.preview?.id === id && event.kind !== "preview") this.preview = null;
+    const preview = this.preview?.id === id ? this.preview : null;
+    if (preview && event.kind !== "preview") this.preview = null;
     if (event.kind === "preview") {
       if (epoch !== this.epoch || this.applied.has(id) || !this.layout.pagePreview) return;
-      if (this.preview?.id !== id) this.preview = { id, rows: [] };
-      const { rows } = this.preview;
-      for (const value of raw) rows.push(value);
       try {
-        if (this.patchPreview) this.editor.previewMarker(rows);
-        else this.editor.gesture(rows, "合成", "high", true);
+        this.drawPreview(event);
         this.previewTimes?.push(performance.now() - begin);
         this.stats.previewBatches = (this.stats.previewBatches ?? 0) + 1;
         this.stats.previewMaxMs = Math.max(this.stats.previewMaxMs ?? 0, performance.now() - begin);
@@ -153,7 +192,8 @@ export class NativeInk {
       if (epoch !== this.epoch || this.applied.has(id)) return;
       if (event.kind === "cancel") {
         this.editor.hidden = null;
-        this.editor.paint();
+        if (this.editor.tiles) this.editor.restoreMarker();
+        else this.editor.paint();
       } else if (this.layout.erasing) {
         try {
           this.editor.gesture(raw, "合成", this.editor.tool, true);
@@ -199,6 +239,15 @@ export class NativeInk {
       for (let i = 0; i < cooked.length; i++) {
         if (reference[i] !== Math.fround(cooked[i])) different++;
       }
+      if (preview && layout.tiledPreview && this.work) {
+        let index = 0;
+        for (const batch of preview.rows) {
+          for (const value of batch) {
+            if (reference[index++] !== Math.fround(value)) throw Error("暂画与落笔几何不符");
+          }
+        }
+        this.work.verified += index / 4;
+      }
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
@@ -207,6 +256,7 @@ export class NativeInk {
       this.stats.accepted++;
       this.stats.points += raw.length / 4;
     } catch (e) {
+      this.editor.restoreMarker();
       this.stats.rejected++;
       error = String(e);
       this.errors.push(error);

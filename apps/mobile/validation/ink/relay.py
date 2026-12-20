@@ -101,7 +101,7 @@ def desktop(sample, directory, study):
     return data
 
 
-def exchange(origin, destination, pressure, study=False, pdf=False):
+def exchange(origin, destination, pressure, study=False, pdf=False, steady=False):
     kind = "pressure" if pressure else "mono"
     if study:
         kind += "-pdf" if pdf else "-board"
@@ -116,11 +116,13 @@ def exchange(origin, destination, pressure, study=False, pdf=False):
             pressure=pressure,
             sample=sample,
             study=study,
+            steady=steady,
             pdf=pdf,
             timeout=60,
         )
         if (
             bool(result["result"].get("study")) != study
+            or bool(result["result"].get("steady")) != steady
             or bool(result["result"].get("pdf")) != pdf
         ):
             raise RuntimeError("设备未使用指定的宿主和公式样本")
@@ -182,16 +184,23 @@ if __name__ == "__main__":
         action="store_true",
         help="用带上下标和小数点的推导分别验证白板与 PDF",
     )
+    parser.add_argument(
+        "--steady", action="store_true", help="使用慢写降噪候选进行白板与 PDF 公式回环"
+    )
     args = parser.parse_args()
+    if args.steady:
+        args.study = True
     origin, destination = Device(args.origin), Device("android")
     if args.install:
         origin.install()
         destination.install()
     for pressure in (False, True):
-        exchange(origin, destination, pressure, study=args.study)
+        exchange(origin, destination, pressure, study=args.study, steady=args.steady)
         if args.study:
             boards = [device.file("fixture.json") for device in (origin, destination)]
-            exchange(origin, destination, pressure, study=True, pdf=True)
+            exchange(
+                origin, destination, pressure, study=True, pdf=True, steady=args.steady
+            )
             if boards != [
                 device.file("fixture.json") for device in (origin, destination)
             ]:

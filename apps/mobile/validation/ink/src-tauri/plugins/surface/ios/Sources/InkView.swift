@@ -12,7 +12,7 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
-  let enabled, penOnly, erasing, pagePreview: Bool
+  let enabled, penOnly, erasing, pagePreview, tiledPreview: Bool
 }
 
 private final class Trace {
@@ -50,6 +50,7 @@ private final class Trace {
     raw.append(contentsOf: input)
     let offset = cooked.count
     cooked.append(contentsOf: geometry)
+    if spec.tiledPreview { return true }
     for index in stride(from: offset, to: cooked.count, by: 4) {
       let x = CGFloat(cooked[index])
       let y = CGFloat(cooked[index + 1])
@@ -84,9 +85,13 @@ private final class Trace {
   func draw(_ ctx: CGContext, width: CGFloat, channel: Channel? = nil) {
     if spec.pagePreview {
       if let channel, raw.count > previewOffset {
-        let rows = Array(raw[previewOffset...])
+        let field = spec.tiledPreview ? "cooked" : "raw"
+        let rows = Array((spec.tiledPreview ? cooked : raw)[previewOffset...])
+        let offset = previewOffset
         previewOffset = raw.count
-        channel.send(["kind": "preview", "epoch": spec.epoch, "id": id, "raw": rows] as JsonObject)
+        channel.send(
+          ["kind": "preview", "epoch": spec.epoch, "id": id, "offset": offset, field: rows]
+            as JsonObject)
       }
       return
     }
