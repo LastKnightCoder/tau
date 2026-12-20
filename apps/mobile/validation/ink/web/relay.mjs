@@ -5,6 +5,7 @@ import {
   continuousSpeed,
   steadyMotion,
   fineMotion,
+  directionalMotion,
 } from "../../../../../packages/ink/validation/session.mjs";
 import { formula } from "./legibility.mjs";
 import { openPacket } from "./book.mjs";
@@ -28,7 +29,15 @@ async function writeFormula(editor, native, refresh, profile) {
 }
 
 export async function relay({ request, editor, native, refresh, save, record, flush, book }) {
-  const { step, pressure, study = false, pdf = false, steady = false, fine = false } = request;
+  const {
+    step,
+    pressure,
+    study = false,
+    pdf = false,
+    steady = false,
+    fine = false,
+    directional = false,
+  } = request;
   let otherPage;
   if (pdf) {
     if (step === "start" || step === "move") {
@@ -112,7 +121,13 @@ export async function relay({ request, editor, native, refresh, save, record, fl
     ]);
     await native.submit(raw, { batch: 6 });
     if (study) {
-      const profile = fine ? fineMotion : steady ? steadyMotion : continuousSpeed;
+      const profile = directional
+        ? directionalMotion
+        : fine
+          ? fineMotion
+          : steady
+            ? steadyMotion
+            : continuousSpeed;
       await writeFormula(editor, native, refresh, profile);
     }
     await flush();
@@ -168,5 +183,5 @@ export async function relay({ request, editor, native, refresh, save, record, fl
     }
   }
   check(editor.save() === (await read()), "交换笔迹写入与读回不符");
-  return { step, pressure, study, pdf, steady, fine, stages };
+  return { step, pressure, study, pdf, steady, fine, directional, stages };
 }

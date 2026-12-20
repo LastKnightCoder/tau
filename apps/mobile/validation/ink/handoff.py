@@ -39,6 +39,8 @@ def capture(
     repeat=False,
     direct=False,
     aligned=False,
+    schedule=False,
+    view_preview=False,
 ):
     if target not in ("sim", "android"):
         raise ValueError("只在专用模拟器录制")
@@ -94,6 +96,9 @@ def capture(
                 tiled=tiled,
                 direct=direct,
                 aligned=aligned,
+                schedule=schedule,
+                viewPreview=view_preview,
+                pressure="burst" if schedule else "none",
                 dense=dense,
                 measureOnly=measure,
                 snapshot=not measure,
@@ -126,6 +131,16 @@ def capture(
             or report["metrics"]["counters"]["ack"] != (28 if repeat else 7)
         ):
             raise RuntimeError("笔迹没有全部确认，不能判断最终影像")
+        if view_preview and not report["result"].get("viewPackets"):
+            raise RuntimeError("录制未使用 WebView 直送")
+        if schedule:
+            delivery = report["result"]["delivery"]
+            if (
+                delivery["draws"] >= delivery["packets"]
+                or delivery["packets"] != delivery["completedMs"]["n"]
+                or report["result"]["work"]["verified"] != 1927
+            ):
+                raise RuntimeError("录制中未合并预览或未完成逐点对账")
         if measure:
             result = report["result"]
             print(
@@ -302,7 +317,17 @@ if __name__ == "__main__":
     parser.add_argument(
         "--aligned", action="store_true", help="按首次经过各列的方向分块"
     )
+    parser.add_argument(
+        "--schedule", action="store_true", help="录制成批到达和积压合并"
+    )
+    parser.add_argument(
+        "--view-preview", action="store_true", help="录制预览直送与调度合并的组合"
+    )
     args = parser.parse_args()
+    if args.view_preview:
+        args.schedule = True
+    if args.schedule:
+        args.aligned = args.dense = args.diagonal = True
     if args.aligned:
         args.direct = True
     if args.direct:
@@ -324,6 +349,8 @@ if __name__ == "__main__":
         args.repeat,
         args.direct,
         args.aligned,
+        args.schedule,
+        args.view_preview,
     )
     if args.repeat:
         print("每轮前后 KiB", report["result"]["memory"])

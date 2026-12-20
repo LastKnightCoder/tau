@@ -1,6 +1,7 @@
 import InkABI
 import Tauri
 import UIKit
+import WebKit
 
 struct InkLayout: Decodable {
   let epoch, turn: Int
@@ -12,7 +13,8 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
-  let enabled, penOnly, erasing, pagePreview, tiledPreview, directPreview: Bool
+  let viewPreview: Bool
+  let enabled, penOnly, erasing, pagePreview, tiledPreview, directPreview, releaseGeometry: Bool
 }
 
 private final class Trace {
@@ -23,6 +25,7 @@ private final class Trace {
   let path = CGMutablePath()
   var raw: [Float] = []
   var cooked: [Float] = []
+  var capacityBytes: Int { (raw.capacity + cooked.capacity) * MemoryLayout<Float>.stride }
   var previewOffset = 0
   var batches = 0
   var filterUs = 0.0
@@ -82,12 +85,23 @@ private final class Trace {
     return true
   }
 
-  func preview(_ channel: Channel?) {
+  func preview(_ channel: Channel?, in web: WKWebView? = nil) {
     if let channel, raw.count > previewOffset {
       let field = spec.tiledPreview ? "cooked" : "raw"
       let rows = Array((spec.tiledPreview ? cooked : raw)[previewOffset...])
       let offset = previewOffset
       previewOffset = raw.count
+      if #available(iOS 14.0, *), let web, source == "synthetic", spec.viewPreview,
+        spec.tiledPreview
+      {
+        web.callAsyncJavaScript(
+          "window.tauInkPreview?.(epoch,id,sentMs,offset,rows)",
+          arguments: [
+            "epoch": spec.epoch, "id": id, "sentMs": CACurrentMediaTime() * 1000,
+            "offset": offset, "rows": rows,
+          ], in: nil, in: .page, completionHandler: nil)
+        return
+      }
       channel.send(
         [
           "kind": "preview", "epoch": spec.epoch, "id": id, "sentMs": CACurrentMediaTime() * 1000,
@@ -134,12 +148,18 @@ private final class Trace {
 
 final class InkView: UIView {
   var channel: Channel?
+  private weak var webView: WKWebView?
   private var spec: InkLayout?
   private var owner: UITouch?
   private var sequence = 0
   private var current: Trace?
   private var playback: [Float]?
-  private var pending: [Trace] = []
+  private struct Pending {
+    let id: Int
+    let overlay: Trace?
+  }
+  private var pending: [Pending] = []
+  private var heldBytes = 0
   private var counters: [String: Int] = [:]
 
   override init(frame: CGRect) {
@@ -158,17 +178,19 @@ final class InkView: UIView {
 
   var metrics: JsonObject {
     [
-      "counters": counters, "pending": pending.count, "active": current != nil,
+      "counters": counters, "pending": pending.count, "heldBytes": heldBytes,
+      "active": current != nil,
       "epoch": spec?.epoch ?? -1,
       "rect": [frame.minX, frame.minY, frame.width, frame.height],
     ]
   }
 
-  func configure(_ layout: InkLayout, in web: UIView) {
+  func configure(_ layout: InkLayout, in web: WKWebView) {
     guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
       return
     }
     if let spec, layout.epoch < spec.epoch { return }
+    webView = web
     if superview !== parent { parent.insertSubview(self, aboveSubview: web) }
     if spec?.epoch != layout.epoch { cancel("changed") }
     let bounds = web.bounds
@@ -202,7 +224,7 @@ final class InkView: UIView {
       ctx.addPath(cover.cgPath)
       ctx.clip(using: .evenOdd)
     }
-    for stroke in pending { stroke.draw(ctx, width: bounds.width) }
+    for stroke in pending { stroke.overlay?.draw(ctx, width: bounds.width) }
     current?.draw(ctx, width: bounds.width, channel: channel)
     if current != nil || !pending.isEmpty { count("draw") }
   }
@@ -246,7 +268,7 @@ final class InkView: UIView {
       channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
       return false
     }
-    if trace.spec.directPreview { trace.preview(channel) } else { setNeedsDisplay() }
+    if trace.spec.directPreview { trace.preview(channel, in: webView) } else { setNeedsDisplay() }
     return true
   }
 
@@ -257,7 +279,12 @@ final class InkView: UIView {
     }
     owner = nil
     current = nil
-    pending.append(trace)
+    // 原生不再绘制这一笔时，等待回执只需要笔号。消息仍携带用于校验的完整数据。
+    let overlay = trace.spec.directPreview && trace.spec.releaseGeometry ? nil : trace
+    pending.append(Pending(id: trace.id, overlay: overlay))
+    heldBytes += overlay?.capacityBytes ?? 0
+    counters["pendingBytesPeak"] = max(counters["pendingBytesPeak"] ?? 0, heldBytes)
+    counters["strokeBytesPeak"] = max(counters["strokeBytesPeak"] ?? 0, trace.capacityBytes)
     count("up")
     counters["maxPending"] = max(counters["maxPending"] ?? 0, pending.count)
     if !trace.spec.directPreview { setNeedsDisplay() }
@@ -275,7 +302,8 @@ final class InkView: UIView {
       count("staleAck")
       return
     }
-    pending.remove(at: index)
+    let acknowledged = pending.remove(at: index)
+    heldBytes -= acknowledged.overlay?.capacityBytes ?? 0
     count(accepted ? "ack" : "rejected")
     if spec?.enabled == false && pending.isEmpty { isHidden = true }
     setNeedsDisplay()

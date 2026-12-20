@@ -69,17 +69,36 @@ def summarize(path):
     result["seedBytes"] = sum(
         c["prepared"]["sentBytes"] for c in rounds if c.get("prepared")
     )
+    if rounds[0].get("delivery"):
+        delivery = [c["delivery"] for c in rounds]
+        result["delivery"] = {
+            "packets": sum(d["packets"] for d in delivery),
+            "draws": sum(d["draws"] for d in delivery),
+            "peakQueuedPoints": max(d["peakQueuedPoints"] for d in delivery),
+            "completionP95ByRound": quantiles(
+                [d["completedMs"]["p95"] for d in delivery]
+            ),
+            "worstMs": max(d["completedMs"]["max"] for d in delivery),
+            "clockErrorMs": quantiles([c["transit"]["uncertainty"] for c in rounds]),
+        }
+        result["pendingBytesPeak"] = report["metrics"]["counters"]["pendingBytesPeak"]
+        result["cacheBytesPeak"] = max(s["cacheBytes"] for s in records)
     result["matchedDisplayGaps"] = 0
     result["gapsDuringSave"] = 0
     result["recordedGaps"] = 0
     buckets = defaultdict(lambda: defaultdict(list))
 
     def remember(seconds, field, value):
-        if 0 <= seconds < 1800 and value > 0:
+        if seconds >= 0 and value > 0:
             buckets[field][int(seconds // 300)].append(value / 1024)
 
     for cycle in rounds:
         remember(cycle["elapsed"] / 1000, "app", cycle["platform"]["memoryKiB"])
+        for metric in ("heapKiB", "reservedKiB", "managedKiB"):
+            if metric in cycle["platform"]:
+                remember(
+                    cycle["elapsed"] / 1000, metric[:-3], cycle["platform"][metric]
+                )
         before, stamp, after = min(cycle["clock"], key=lambda x: x[2] - x[0])
         lower = before - stamp
         upper = after - stamp

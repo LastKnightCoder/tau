@@ -92,6 +92,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                 put("bottom", (bars?.bottom ?: insets?.systemWindowInsetBottom ?: 0) / density)
                 put("left", (bars?.left ?: 0) / density)
                 put("right", (bars?.right ?: 0) / density)
+                if (args.action == "probe") put("clockMs", System.nanoTime()/1000000.0)
                 put("platform", "android")
                 put("view", web != null)
             })

@@ -95,6 +95,23 @@ export class MarkerTiles {
     ctx.fill(tile.shape);
   }
 
+  // 长斜线合批后，整批的外接矩形会跨过未着墨的行。用与本列相交的线段两端限定纵向范围。
+  columnBounds(x, rows) {
+    let top = this.height,
+      bottom = 0;
+    for (let i = 4; i < rows.length; i += 4) {
+      const ax = this.x + rows[i - 4] * this.k,
+        bx = this.x + rows[i] * this.k;
+      const pad = (Math.max(rows[i - 2], rows[i + 2]) * this.k) / 2 + 2;
+      if (Math.max(ax, bx) + pad <= x || Math.min(ax, bx) - pad >= x + tileSize) continue;
+      const ay = this.y + rows[i - 3] * this.k,
+        by = this.y + rows[i + 1] * this.k;
+      top = Math.min(top, Math.floor(Math.min(ay, by) - pad));
+      bottom = Math.max(bottom, Math.ceil(Math.max(ay, by) + pad));
+    }
+    return [top, bottom];
+  }
+
   append(offset, batch) {
     if (offset !== this.offset || !batch.length || batch.length % 4)
       throw Error("荧光增量缺段或重复");
@@ -114,19 +131,26 @@ export class MarkerTiles {
     this.outlinePoints += rows.length / 4;
     const shape = outline(rows);
     const output = this.canvas.getContext("2d");
+    let pixels = 0;
     output.save();
     output.resetTransform();
     try {
       for (let x = left - (left % tileSize); x < right; x += tileSize) {
-        for (let row = this.rowStart(x, top, rows); row < bottom; row += tileSize) {
+        const [start, end] =
+          this.origins && rows.length > 8 ? this.columnBounds(x, rows) : [top, bottom];
+        const from = Math.max(top, start),
+          to = Math.min(bottom, end);
+        if (from >= to) continue;
+        for (let row = this.rowStart(x, from, rows); row < to; row += tileSize) {
           const y = Math.max(0, row);
           const tile = this.tile(x, y, Math.min(row + tileSize, this.height) - y);
           this.fill(tile, shape, rows.length / 4);
           const { ctx, w, h } = tile;
           const l = Math.max(left, x),
-            t = Math.max(top, y);
+            t = Math.max(from, y);
           const width = Math.min(right, x + w) - l,
-            height = Math.min(bottom, y + h) - t;
+            height = Math.min(to, y + h) - t;
+          pixels += width * height;
           output.clearRect(l, t, width, height);
           output.drawImage(ctx.canvas, l - x, t - y, width, height, l, t, width, height);
           output.save();
@@ -139,7 +163,7 @@ export class MarkerTiles {
     } finally {
       output.restore();
     }
-    return (right - left) * (bottom - top);
+    return pixels;
   }
 
   clear(restore = true) {

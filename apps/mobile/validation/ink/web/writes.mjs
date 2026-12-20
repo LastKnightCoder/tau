@@ -24,7 +24,12 @@ export class WriteQueue {
       (append ? "," + entries.slice(offset).join(",") : header + entries.join(",")) + "]}";
     const dispatched = performance.now();
     const info = JSON.parse(
-      await this.record(interrupt ? "interrupt-measure" : "measure-fixture", data, base)
+      await this.record(
+        interrupt ? "interrupt-measure" : "measure-fixture",
+        data,
+        base,
+        this.fileBacked === true
+      )
     );
     if (this.incremental) this.previous = { header, entries, revision: info.revision };
     return { ...info, dispatched, append };

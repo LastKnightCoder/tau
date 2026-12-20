@@ -1,10 +1,12 @@
-import { diamond } from "../../../../../packages/ink/validation/fixtures.mjs";
+import { diamond, lightZero } from "../../../../../packages/ink/validation/fixtures.mjs";
+import { inspectLoop } from "../../../../../packages/ink/validation/caps.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
   continuousSpeed,
   steadyMotion,
   fineMotion,
+  directionalMotion,
 } from "../../../../../packages/ink/validation/session.mjs";
 import { painted } from "./native.mjs";
 
@@ -251,6 +253,39 @@ const lanes = [
   { name: "slower", y: 400, mode: defaults.mode, tick: 16 },
 ];
 
+function terminals(y) {
+  return [true, false].map(closed => {
+    const center = y + (closed ? -40 : 40);
+    return {
+      name: closed ? "zero-light" : "arc-light",
+      rows: lightZero(930, center, closed, 82, 158),
+      center,
+      closed,
+      width: 2,
+      tool: "pen",
+      color: 3,
+    };
+  });
+}
+
+function inspectTerminals(editor, groups) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 240;
+  canvas.height = 192;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  return groups.map(({ y, mode, beta = defaults.beta }) => {
+    const checks = terminals(y).map(({ rows, width, closed, center }) => {
+      const points = editor.filter(rows, { ...defaults, mode, beta, width, curve: 1 });
+      const escapes = inspectLoop(ctx, points, 930, center, 6);
+      const gap = Math.hypot(points.at(-4) - points[0], points.at(-3) - points[1]);
+      if (mode === directionalMotion.mode && escapes === closed)
+        throw Error(closed ? "轻压零未闭合" : "轻压弧失去开口");
+      return { closed, escapes, gap };
+    });
+    return { mode, checks };
+  });
+}
+
 function inspect(editor, groups) {
   const read = (x, y) => inkAt(editor.canvas, x, y);
   return groups.map(({ name, y, mode, tick, beta = defaults.beta, fine }) => {
@@ -281,7 +316,7 @@ function inspect(editor, groups) {
       const line = editor.filter(diamond(918, y), { mode, beta, width: 2, response: 0 });
       gap = Math.hypot(line.at(-4) - 918, line.at(-3) - y);
       if (
-        mode === fineMotion.mode &&
+        mode >= fineMotion.mode &&
         (gap > 2 || !read((918 + line.at(-4)) / 2, (y + line.at(-3)) / 2))
       )
         throw Error("菱形闭合位置无墨");
@@ -294,20 +329,27 @@ export async function legibility({ editor, native, refresh, record, flush, reque
   const profile = request.steady
     ? { name: "steadyMotion", ...steadyMotion }
     : { name: "continuousSpeed", ...continuousSpeed };
-  const groups = request.fine
+  const groups = request.directional
     ? [
         { ...lanes[0], fine: true },
-        { ...lanes[1], name: "steadyMotion", ...steadyMotion, fine: true },
-        { y: 400, tick: 8, name: "fineMotion", ...fineMotion, fine: true },
+        { ...lanes[1], name: "fineMotion", ...fineMotion, fine: true },
+        { y: 400, tick: 8, name: "directionalMotion", ...directionalMotion, fine: true },
       ]
-    : request.candidate
-      ? [...lanes.slice(0, 2), { ...profile, y: 400, tick: 8 }]
-      : lanes;
+    : request.fine
+      ? [
+          { ...lanes[0], fine: true },
+          { ...lanes[1], name: "steadyMotion", ...steadyMotion, fine: true },
+          { y: 400, tick: 8, name: "fineMotion", ...fineMotion, fine: true },
+        ]
+      : request.candidate
+        ? [...lanes.slice(0, 2), { ...profile, y: 400, tick: 8 }]
+        : lanes;
   let strokeCount = 0,
     pointCount = 0;
   for (const { y, mode, tick, beta = defaults.beta } of groups) {
     const marks = writing(y, tick);
-    if (request.fine)
+    if (request.directional) marks.push(...terminals(y));
+    if (request.fine || request.directional)
       marks.push({ name: "diamond", rows: diamond(918, y), width: 2, color: 3, tool: "mono" });
     for (const { tool, color, width, rows, name } of marks) {
       editor.tool = tool;
@@ -353,6 +395,8 @@ export async function legibility({ editor, native, refresh, record, flush, reque
     candidate: request.candidate === true,
     steady: request.steady === true,
     fine: request.fine === true,
+    directional: request.directional === true,
+    terminals: request.directional ? inspectTerminals(editor, groups) : undefined,
     needsReview: measured.some(item => item.missed.length > 0),
     candidateMisses: request.candidate ? measured.at(-1).missed : null,
   };

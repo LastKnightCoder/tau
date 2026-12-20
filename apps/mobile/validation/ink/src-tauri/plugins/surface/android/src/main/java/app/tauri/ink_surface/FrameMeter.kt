@@ -66,6 +66,8 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
         val power = ink.context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
         return mapOf("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps,
+                     "heapKiB" to Debug.getNativeHeapAllocatedSize()/1024, "reservedKiB" to Debug.getNativeHeapSize()/1024,
+                     "managedKiB" to (Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1024,
                      "enabled" to active, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
                      "thermal" to thermal, "maxHz" to (ink.display?.refreshRate ?: 0f),
                      "interruptions" to interruptions, "histogram" to buckets.map { listOf(it.key,it.value) },

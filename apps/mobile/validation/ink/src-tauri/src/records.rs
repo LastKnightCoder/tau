@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::Path,
     sync::Mutex,
     time::Instant,
@@ -9,15 +9,44 @@ use tauri::Manager;
 
 const LIMIT: u64 = 24 * 1024 * 1024;
 
-fn replace(path: &Path, bytes: &[u8], interrupt: bool) -> io::Result<()> {
-    if bytes.len() as u64 > LIMIT {
+fn replace(
+    path: &Path,
+    bytes: &[u8],
+    interrupt: bool,
+    prefix: Option<&mut fs::File>,
+    retain: bool,
+) -> io::Result<(fs::File, u64)> {
+    let copy = if let Some(file) = prefix.as_ref() {
+        file.metadata()?
+            .len()
+            .checked_sub(2)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "合成稿前缀缺失"))?
+    } else {
+        0
+    };
+    if copy > LIMIT || bytes.len() as u64 > LIMIT - copy {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "文件超过实验上限",
         ));
     }
     let temp = path.with_extension("pending");
-    let mut file = fs::File::create(&temp)?;
+    let mut file = fs::File::options()
+        .write(true)
+        .read(retain)
+        .create(true)
+        .truncate(true)
+        .open(&temp)?;
+    if let Some(previous) = prefix {
+        // 保持已提交文件的句柄，避免一边替换路径一边读到另一份基线。
+        previous.rewind()?;
+        if io::copy(&mut previous.take(copy), &mut file)? != copy {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "合成稿前缀不完整",
+            ));
+        }
+    }
     file.write_all(bytes)?;
     file.sync_all()?;
     if interrupt {
@@ -26,7 +55,8 @@ fn replace(path: &Path, bytes: &[u8], interrupt: bool) -> io::Result<()> {
             "已在替换测试文件之前中断",
         ));
     }
-    fs::rename(temp, path)
+    fs::rename(temp, path)?;
+    Ok((file, copy + bytes.len() as u64))
 }
 
 fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<String>> {
@@ -63,7 +93,13 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         if matches!(action, "request" | "trial" | "replay") {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "只读实验材料"));
         }
-        replace(&path, value.as_bytes(), action == "interrupt-fixture")?;
+        replace(
+            &path,
+            value.as_bytes(),
+            action == "interrupt-fixture",
+            None,
+            false,
+        )?;
         return Ok(None);
     }
     let metadata = match fs::metadata(&path) {
@@ -92,6 +128,7 @@ pub struct FixtureStore(Mutex<Fixture>);
 struct Fixture {
     revision: u64,
     saved: String,
+    committed: Option<fs::File>,
 }
 
 impl Fixture {
@@ -101,16 +138,25 @@ impl Fixture {
         input: String,
         base: Option<u64>,
         interrupt: bool,
+        file_backed: bool,
     ) -> io::Result<String> {
         let started = Instant::now();
         let bytes = input.len();
-        let mut page = if let Some(version) = base.filter(|v| *v != 0) {
-            if version != self.revision || !self.saved.ends_with("]}") || !input.starts_with(',') {
+        let delta = base.is_some_and(|v| v != 0);
+        if delta {
+            let valid = if file_backed {
+                self.committed.is_some()
+            } else {
+                self.saved.ends_with("]}")
+            };
+            if base != Some(self.revision) || !valid || !input.starts_with(',') {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "合成稿前缀已失效",
                 ));
             }
+        }
+        let page = if delta && !file_backed {
             let mut page = std::mem::take(&mut self.saved);
             page.truncate(page.len() - 2);
             page.push_str(&input);
@@ -121,17 +167,34 @@ impl Fixture {
         if !page.ends_with("]}") || page.len() as u64 > LIMIT {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "无效的合成稿"));
         }
-        let size = page.len();
         let disk = Instant::now();
-        replace(&dir.join("fixture.json"), page.as_bytes(), interrupt)?;
+        let prefix = if file_backed && delta {
+            self.committed.as_mut()
+        } else {
+            None
+        };
+        let (file, size) = replace(
+            &dir.join("fixture.json"),
+            page.as_bytes(),
+            interrupt,
+            prefix,
+            file_backed,
+        )?;
         let disk_us = disk.elapsed().as_micros() as u64;
         self.revision += 1;
-        if base.is_none() {
-            page = String::new();
-        }
-        self.saved = page;
+        self.committed = if file_backed && base.is_some() {
+            Some(file)
+        } else {
+            None
+        };
+        self.saved = if !file_backed && base.is_some() {
+            page
+        } else {
+            String::new()
+        };
         Ok(serde_json::json!({
            "revision": self.revision, "sentBytes": bytes, "pageBytes": size,
+           "cacheBytes":self.saved.capacity(), "fileBacked":self.committed.is_some(),
            "diskUs": disk_us, "rustUs": started.elapsed().as_micros() as u64
         })
         .to_string())
@@ -145,6 +208,7 @@ pub async fn record(
     mut data: Option<String>,
     fixture: tauri::State<'_, FixtureStore>,
     base: Option<u64>,
+    file_backed: Option<bool>,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     let dir = app.path().app_data_dir().map(|dir| dir.join("files"));
@@ -166,11 +230,13 @@ pub async fn record(
                     std::mem::take(value),
                     base,
                     action == "interrupt-measure",
+                    file_backed.unwrap_or(false),
                 )
                 .map(Some)
                 .map_err(|e| e.to_string());
         }
         store.saved = String::new();
+        store.committed = None;
         return access(&dir, &action, Some(value)).map_err(|e| e.to_string());
     }
     access(&dir, &action, data.as_deref()).map_err(|e| e.to_string())

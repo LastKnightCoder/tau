@@ -1,6 +1,7 @@
 import { painted, nextFrame, surface } from "./native.mjs";
 import { grid } from "./load.mjs";
 import { captureFrames, distribution, summarize } from "./stress.mjs";
+import { PreviewFeed, renderingPressure } from "./preview.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import { steadyMotion } from "../../../../../packages/ink/validation/session.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
@@ -83,6 +84,7 @@ export async function latency(context) {
   const { request, queue, native, editor } = context;
   const seconds = request.duration ?? 0;
   if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) throw Error("回放时长越界");
+  queue.fileBacked = native.releaseGeometry = request.lean === true;
   queue.incremental = request.incremental === true;
   queue.measure = native.timing = true;
   const run = {
@@ -97,7 +99,8 @@ export async function latency(context) {
     },
   };
   const rounds = [];
-  let completed = 0;
+  let completed = 0,
+    packets = 0;
   const begin = performance.now();
   do {
     if (completed) {
@@ -119,6 +122,8 @@ export async function latency(context) {
     rounds.push({
       elapsed: performance.now() - begin,
       transit: result.transit,
+      delivery: result.delivery,
+      totalPreviewMs: result.totalPreviewMs,
       prepared: request.seed ? queue.measurements.at(-8) : null,
       clock,
       gaps,
@@ -129,6 +134,7 @@ export async function latency(context) {
       strokes,
       memoryKiB: start.memoryKiB,
     });
+    packets += result.delivery?.packets ?? 0;
     completed++;
     if (seconds) {
       // 主机每 30 秒收取一次，保留八轮以覆盖至少两次采集间隔。
@@ -146,6 +152,10 @@ export async function latency(context) {
     freeze: editor.backdrop === "frozen",
     aligned: editor.backdrop === "aligned",
     completed,
+    packets,
+    pressure: request.pressure ?? "none",
+    schedule: request.schedule === true,
+    lean: queue.fileBacked,
     rounds,
     activeMs: performance.now() - begin,
   };
@@ -164,11 +174,12 @@ export async function handoff(context) {
       editor.replace([]);
     }
     result = await round(context);
+    packets += result.delivery?.packets ?? 0;
     if (result.platform.interruptions || native.errors.length || editor.tiles)
       throw Error("密集长笔回放中断");
     memory.push([result.start.memoryKiB, result.platform.memoryKiB]);
   }
-  return { ...result, memory };
+  return { ...result, memory, packets };
 }
 
 async function round({ editor, native, request, refresh, flush, record, save }) {
@@ -181,7 +192,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
   native.patchPreview = request.patchPreview === true;
   native.tiledPreview = request.tiled === true;
   native.directPreview = request.direct === true;
-  if (native.timing) native.transit = [];
+  if (native.timing || request.schedule) native.transit = [];
   native.previewTimes = [];
   const diagonal = request.diagonal === true;
   native.work = {
@@ -220,10 +231,28 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     await save();
     await flush();
   }
+  // 读取进程内存可能耗时数毫秒。用短往返单独校时，并为页面时钟取整留 1 ms。
+  const calibrations = [];
+  if (native.timing || request.schedule) {
+    for (let i = 0; i < 3; i++) {
+      const begin = performance.now();
+      const { clockMs } = await surface("probe");
+      if (!Number.isFinite(clockMs)) throw Error("原生时钟不可用");
+      calibrations.push([begin, clockMs, performance.now()]);
+    }
+  }
   const beforeWatch = performance.now();
   const start = summarize(await surface("watch"));
   const afterWatch = performance.now();
   const gaps = native.timing ? [] : undefined;
+  const pressure = request.pressure === "render" ? renderingPressure(editor) : null;
+  const lowerOffset =
+    Math.max(start.clockMs - afterWatch, ...calibrations.map(([, t, b]) => t - b)) - 1;
+  const feed =
+    native.directPreview && (native.timing || request.schedule)
+      ? new PreviewFeed(native, start.maxHz, lowerOffset, request, pressure?.render)
+      : null;
+  native.feed = feed;
   const stop = captureFrames(gaps);
   try {
     for (const y of [...rows, rows.at(-1)]) {
@@ -242,22 +271,47 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     const beforeEnd = performance.now();
     const platform = summarize(await surface("frames"));
     const afterEnd = performance.now();
-    const clock = native.timing
-      ? [
-          [beforeWatch, start.clockMs, afterWatch],
-          [beforeEnd, platform.clockMs, afterEnd],
-        ]
-      : undefined;
-    let transit;
+    const clock =
+      native.timing || request.schedule
+        ? [
+            ...calibrations,
+            [beforeWatch, start.clockMs, afterWatch],
+            [beforeEnd, platform.clockMs, afterEnd],
+          ]
+        : undefined;
+    let transit, delivery;
     if (clock) {
       const [before, stamp, after] = clock.reduce((a, b) => (a[2] - a[0] < b[2] - b[0] ? a : b));
       const offset = stamp - (before + after) / 2;
+      if (feed) {
+        if (
+          feed.completed.length !== feed.packets ||
+          feed.issued.length ||
+          feed.deferred.length ||
+          feed.queue?.pending
+        )
+          throw Error("交付队列未排空");
+        delivery = {
+          packets: feed.packets,
+          draws: feed.draws,
+          peakQueuedPoints: feed.queue?.peak ?? 0,
+          arrivalMs: distribution(feed.arrivals.map(v => v + offset)),
+          startedMs: distribution(feed.started.map(v => v + offset)),
+          completedMs: distribution(feed.completed.map(v => v + offset)),
+          queueMs: distribution(feed.started.map((v, i) => v - feed.arrivals[i])),
+          afterReleaseMs: distribution(feed.afterRelease),
+          pressureMs: distribution(feed.workMs),
+        };
+      }
       transit = {
         ...distribution(native.transit.map(dt => dt + offset)),
-        uncertainty: (after - before) / 2,
+        uncertainty: (after - before) / 2 + 1,
       };
     }
-    const previewMs = distribution(native.previewTimes);
+    native.feed = null;
+    const samples = native.previewTimes;
+    native.previewTimes = null;
+    const previewMs = distribution(samples);
     const work = { ...native.work, canvasPixels: editor.canvas.width * editor.canvas.height };
     native.work = null;
     if (
@@ -310,18 +364,22 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       clock,
       gaps,
       transit,
+      delivery,
       direct: native.layout.directPreview,
       aligned: editor.backdrop === "aligned",
       platform,
       previewMs,
-      totalPreviewMs: +native.previewTimes.reduce((sum, time) => sum + time, 0).toFixed(3),
-      smallestNonzeroMs: native.previewTimes.some(v => v > 0)
-        ? +Math.min(...native.previewTimes.filter(v => v > 0)).toFixed(3)
+      totalPreviewMs: +samples.reduce((sum, time) => sum + time, 0).toFixed(3),
+      smallestNonzeroMs: samples.some(v => v > 0)
+        ? +Math.min(...samples.filter(v => v > 0)).toFixed(3)
         : null,
       visible,
       ackMs: distribution(native.trace.slice(-7).map(v => v.ackMs)),
     };
   } finally {
+    native.feed = null;
+    feed?.reset();
+    pressure?.remove();
     stop();
     await surface("unwatch");
   }

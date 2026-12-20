@@ -6,6 +6,7 @@ export const initialSpeed = { mode: 3, beta: 0.2 };
 export const continuousSpeed = { mode: 4, beta: 0.2 };
 export const steadyMotion = { mode: 5, beta: 0.2 };
 export const fineMotion = { mode: 6, beta: 0.2 };
+export const directionalMotion = { mode: 7, beta: 0.2 };
 
 export function cutMask(points, radius) {
   return { points, radius, shape: eraser(points, radius) };
@@ -69,7 +70,7 @@ const coord = value => between(value, -10000, 10000);
 
 function validateStyle(config, versioned) {
   if (
-    !(versioned ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2]).includes(config?.mode) ||
+    !(versioned ? [0, 1, 2, 3, 4, 5, 6, 7] : [0, 1, 2]).includes(config?.mode) ||
     !between(config.width, 1, 22) ||
     !between(config.beta, 0, 0.25) ||
     !between(config.response, 0, 1) ||

@@ -5,8 +5,9 @@ import {
   continuousSpeed,
   steadyMotion,
   fineMotion,
+  directionalMotion,
 } from "../../../../packages/ink/validation/session.mjs";
-import { diamond } from "../../../../packages/ink/validation/fixtures.mjs";
+import { diamond, lightZero } from "../../../../packages/ink/validation/fixtures.mjs";
 import { compareSignals, trace } from "../../../../packages/ink/validation/shared.mjs";
 
 function constrain(samples, smoothed, radius) {
@@ -48,6 +49,7 @@ export function fidelity(filter) {
     continuousSpeed: rows => filter(rows, { ...settings, ...continuousSpeed }),
     steadyMotion: rows => filter(rows, { ...settings, ...steadyMotion }),
     fineMotion: rows => filter(rows, { ...settings, ...fineMotion }),
+    directionalMotion: rows => filter(rows, { ...settings, ...directionalMotion }),
     responsive: rows => filter(rows, { ...settings, beta: 0.25 }),
     snapEnd: rows => {
       const out = current(rows);
@@ -519,7 +521,7 @@ export function* capInputs() {
 export function capStudy(filter) {
   const checks = [];
   for (const { samples, ...sample } of capInputs()) {
-    for (const brush of [steadyMotion, fineMotion]) {
+    for (const brush of [steadyMotion, fineMotion, directionalMotion]) {
       for (const response of [0, 0.95]) {
         const out = filter(samples, { ...brush, width: 2, response, curve: 1 });
         const gap = distanceAtEnd(out, out[0], out[1]);
@@ -532,7 +534,7 @@ export function capStudy(filter) {
 }
 
 // 参数固定后，再用不同频率的非对称闭环、带缺口的弧和孤立横向跳点复核。
-export function witnessChecks(filter, compare) {
+export function witnessChecks(filter, compare, profile = fineMotion) {
   const loops = [],
     open = [],
     spikes = [];
@@ -555,7 +557,7 @@ export function witnessChecks(filter, compare) {
         if (closed) {
           loops.push({ name: `skew-${hz}-${duration}`, samples, end: [11.5, 0], closed: true });
         } else {
-          const style = { ...fineMotion, width: 2, response: 0 };
+          const style = { ...profile, width: 2, response: 0 };
           compare(samples, style, 3);
           const gap = distanceAtEnd(filter(samples, style), 11.5, 0);
           open.push({ hz, duration, gap, pass: gap > style.width });
@@ -574,13 +576,147 @@ export function witnessChecks(filter, compare) {
         return Math.abs(filter(samples, style).at(-3));
       };
       const baseline = test(steadyMotion);
-      const residual = test(fineMotion);
+      const residual = test(profile);
       spikes.push({ hz, speed, baseline, residual, pass: residual <= baseline });
     }
   }
   return {
     open,
     spikes,
-    witness: checkUnseen(filter, compare, { ...fineMotion, width: 2, response: 0 }, loops),
+    witness: checkUnseen(filter, compare, { ...profile, width: 2, response: 0 }, loops),
   };
+}
+
+// 与正放的菱形和椭圆分开。倾斜环在起落时减压，两端的采样相位不同。
+export function* releaseInputs() {
+  for (const hz of [72, 85, 110, 160, 225]) {
+    for (const duration of [122, 211, 357, 564]) {
+      for (const phase of [0.34, 0.74]) {
+        const times = [0];
+        for (let step = phase; step * 1000 < duration * hz; step++) times.push((step * 1000) / hz);
+        times.push(duration);
+        for (const direction of [-1, 1]) {
+          for (const closed of [false, true]) {
+            const points = times.flatMap(ms => {
+              const t = ms / duration;
+              const a = t * Math.PI * 2;
+              const angle =
+                (a + 0.38 * Math.sin(a) + 0.12 * Math.sin(2 * a)) * (closed ? 1 : 0.885);
+              const x = 11 * Math.cos(angle) + 2 * Math.sin(angle);
+              const y = direction * 8.5 * Math.sin(angle);
+              return [
+                200 + 0.8 * x - 0.6 * y,
+                200 + 0.6 * x + 0.8 * y,
+                0.13 + 0.57 * Math.sin(Math.PI * t),
+                ms,
+              ];
+            });
+            yield {
+              hz,
+              duration,
+              phase,
+              direction,
+              shape: "tilted",
+              closed,
+              samples: new Float32Array(points),
+            };
+          }
+        }
+      }
+    }
+  }
+}
+
+export function checkRelease(filter, compare) {
+  const spikes = [],
+    releases = [];
+  for (const hz of [50, 60, 75, 85, 100, 115, 165, 235, 265]) {
+    for (const speed of [45, 95, 180, 280, 340, 420, 520, 680, 940]) {
+      for (const height of [1, 3, 5, 7]) {
+        const samples = trace(
+          hz + 1,
+          i => [(i * speed) / hz, i === hz ? height : 0, 1 - (0.94 * i) / hz],
+          hz
+        );
+        const noise = profile =>
+          Math.abs(filter(samples, { ...defaults, ...profile, width: 2 }).at(-3));
+        const before = noise(fineMotion),
+          after = noise(directionalMotion);
+        spikes.push({ hz, speed, height, before, after, pass: after <= before });
+      }
+    }
+  }
+  for (const { samples, ...sample } of [
+    ...releaseInputs(),
+    ...releaseWitnesses(),
+    ...zeroInputs(),
+  ]) {
+    for (const curve of [1, 2]) {
+      const brush = { ...defaults, ...directionalMotion, width: 2, curve };
+      compare(samples, brush, 5);
+      const out = filter(samples, brush);
+      const gap = distanceAtEnd(out, out[0], out[1]);
+      const reach = (out[2] + out.at(-2)) / 2;
+      releases.push({
+        ...sample,
+        curve,
+        gap,
+        reach,
+        pass: sample.closed ? gap < brush.width : gap > reach,
+      });
+    }
+  }
+  return { transverse: spikes, releases };
+}
+
+// 固定参数后单独留出的不等间隔样本。非对称圆角轮廓，两种绕行方向各留一个开口对照。
+export function* releaseWitnesses() {
+  for (const hz of [67, 96, 132, 182, 232]) {
+    for (const duration of [149, 265, 423, 587]) {
+      for (const direction of [-1, 1]) {
+        for (const closed of [false, true]) {
+          const times = [0];
+          for (let i = 1; ; i++) {
+            const ms = ((i - 0.48 + 0.19 * Math.sin(i * 2.3)) * 1000) / hz;
+            if (ms >= duration) break;
+            times.push(ms);
+          }
+          times.push(duration);
+          const values = times.flatMap(ms => {
+            const t = ms / duration;
+            const a = (t + t * (1 - t) * (1 - 2 * t) * 0.55) * (closed ? 2 : 1.78) * Math.PI;
+            return [
+              200 + 12 * Math.cos(a) - Math.cos(3 * a) + Math.sin(2 * a),
+              200 + direction * (10 * Math.sin(a) + 0.9 * Math.sin(3 * a)),
+              0.16 + 0.58 * Math.sin(Math.PI * t) ** 2,
+              ms,
+            ];
+          });
+          yield {
+            hz,
+            duration,
+            direction,
+            closed,
+            shape: "rounded",
+            samples: new Float32Array(values),
+          };
+        }
+      }
+    }
+  }
+}
+
+export function* zeroInputs() {
+  for (const hz of [64, 82, 129, 174, 218])
+    for (const duration of [158, 234, 351, 505])
+      for (const direction of [-1, 1])
+        for (const closed of [false, true])
+          yield {
+            shape: "zero",
+            direction,
+            closed,
+            hz,
+            duration,
+            samples: lightZero(200, 200, closed, hz, duration, direction),
+          };
 }

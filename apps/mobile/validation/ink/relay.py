@@ -111,7 +111,14 @@ def desktop(sample, directory, study):
 
 
 def exchange(
-    origin, destination, pressure, study=False, pdf=False, steady=False, fine=False
+    origin,
+    destination,
+    pressure,
+    study=False,
+    pdf=False,
+    steady=False,
+    fine=False,
+    directional=False,
 ):
     kind = "pressure" if pressure else "mono"
     if study:
@@ -129,6 +136,7 @@ def exchange(
             study=study,
             steady=steady,
             fine=fine,
+            directional=directional,
             pdf=pdf,
             timeout=60,
         )
@@ -136,6 +144,7 @@ def exchange(
             bool(result["result"].get("study")) != study
             or bool(result["result"].get("steady")) != steady
             or bool(result["result"].get("fine")) != fine
+            or bool(result["result"].get("directional")) != directional
             or bool(result["result"].get("pdf")) != pdf
         ):
             raise RuntimeError("设备未使用指定的宿主和公式样本")
@@ -155,12 +164,12 @@ def exchange(
         return data
 
     original = step(origin, "start")
-    if fine:
+    if fine or directional:
         strokes = json.loads(original)["strokes"]
         if (
             strokes[0]["brush"]["mode"] != 0
             or not strokes[1:]
-            or any(s["brush"]["mode"] != 6 for s in strokes[1:])
+            or any(s["brush"]["mode"] != (7 if directional else 6) for s in strokes[1:])
         ):
             raise RuntimeError("输入没有同时包含旧笔和细线候选")
     cut = desktop(original, folder, study)
@@ -211,10 +220,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--fine", action="store_true", help="使用细线候选复验白板与 PDF 公式互改"
     )
+    parser.add_argument(
+        "--directional", action="store_true", help="使用轻压收笔候选与旧笔对照"
+    )
     args = parser.parse_args()
-    if args.fine and args.steady:
+    if sum((args.steady, args.fine, args.directional)) > 1:
         parser.error("请选择一个对照模式")
-    if args.steady or args.fine:
+    if args.steady or args.fine or args.directional:
         args.study = True
     origin, destination = Device(args.origin), Device("android")
     if args.install:
@@ -228,6 +240,7 @@ if __name__ == "__main__":
             study=args.study,
             steady=args.steady,
             fine=args.fine,
+            directional=args.directional,
         )
         if args.study:
             boards = [device.file("fixture.json") for device in (origin, destination)]
@@ -239,6 +252,7 @@ if __name__ == "__main__":
                 pdf=True,
                 steady=args.steady,
                 fine=args.fine,
+                directional=args.directional,
             )
             if boards != [
                 device.file("fixture.json") for device in (origin, destination)

@@ -22,6 +22,26 @@ export function diamond(x = 0, y = 0) {
   return points;
 }
 
+// 轻压起落的手写零和开口弧。沿同一条轮廓书写，开口组提前抬笔。
+export function lightZero(x, y, closed, hz, duration, direction = 1) {
+  const steps = Math.round((hz * duration) / 1000);
+  return trace(
+    steps + 1,
+    i => {
+      const t = i / steps;
+      const angle = (closed ? 2 : 1.73) * Math.PI * (t + 0.08 * Math.sin(2 * Math.PI * t));
+      const side = Math.sin(angle);
+      const h = Math.cos(angle);
+      return [
+        x + direction * (8.5 * side * (1 - 0.18 * h) + 2 * h),
+        y - 12 * h,
+        0.15 + 0.58 * Math.sin(Math.PI * t) * (1 - 0.25 * side),
+      ];
+    },
+    (steps * 1000) / duration
+  );
+}
+
 // 手绘控制点只用于生成可重复的合成样本，滤波和压力计算仍走公共入口。
 function pen(d, color = 0, scale = 1, tool = "pen") {
   const commands = d.split(" ").map(Number);

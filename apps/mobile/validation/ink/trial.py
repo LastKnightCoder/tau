@@ -24,6 +24,7 @@ def run(
         "handoff",
         "viewport",
         "latency",
+        "allocations",
     ) and device.target not in (
         "sim",
         "android",
@@ -99,6 +100,7 @@ if __name__ == "__main__":
             "brushes",
             "resume",
             "dense",
+            "allocations",
             "limits",
             "cover",
             "recovery",
@@ -120,12 +122,27 @@ if __name__ == "__main__":
     parser.add_argument(
         "--fine", action="store_true", help="用原始、慢写和细线候选对照相同的闭合样本"
     )
+    parser.add_argument(
+        "--lean",
+        action="store_true",
+        help="验证合成稿以前一次已提交文件做增量基线时的恢复",
+    )
     parser.add_argument("--no-snapshot", action="store_true")
+    parser.add_argument(
+        "--directional", action="store_true", help="使用轻压收笔候选与旧笔对照"
+    )
+    parser.add_argument(
+        "--view-preview", action="store_true", help="直接向 WebView 发送分配实验的预览"
+    )
     args = parser.parse_args()
-    if args.steady and args.fine:
+    if args.view_preview and args.case != "allocations":
+        parser.error("仅在分配实验使用 --view-preview")
+    if sum((args.steady, args.fine, args.directional)) > 1:
         parser.error("请选择一个对照模式")
-    if args.steady or args.fine:
+    if args.steady or args.fine or args.directional:
         args.candidate = True
+    if args.lean and args.case != "recovery":
+        parser.error("文件基线仅用于恢复检查")
     if args.candidate and args.case != "legibility":
         parser.error("候选参数仅用于小字对照")
     for target in args.targets:
@@ -141,11 +158,15 @@ if __name__ == "__main__":
             candidate=args.candidate,
             steady=args.steady,
             fine=args.fine,
+            directional=args.directional,
+            lean=args.lean,
+            viewPreview=args.view_preview,
+            incremental=args.lean,
             theme=args.theme,
             timeout=args.seconds + 150
             if args.case == "soak"
             else 230
-            if args.case in ("dense", "volume")
+            if args.case in ("dense", "volume", "allocations")
             else 35,
         )
         if args.case == "legibility":
@@ -158,7 +179,8 @@ if __name__ == "__main__":
                     lane["missed"],
                 )
             if args.candidate and (
-                bool(result["result"].get("fine")) != args.fine
+                bool(result["result"].get("directional")) != args.directional
+                or bool(result["result"].get("fine")) != args.fine
                 or bool(result["result"].get("steady")) != args.steady
                 or result["result"].get("candidateMisses") != []
                 or not result["result"].get("candidate")

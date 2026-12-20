@@ -278,3 +278,86 @@ export async function volume({
     await surface("unwatch");
   }
 }
+
+// 只在专用模拟器中改变一个环节。不提交笔画，取消回执到达后再取样。
+export async function allocations({ editor, native, record, refresh }) {
+  const page = serialize(grid(800, 80), editor.config);
+  await record("fixture", page);
+  native.pagePreview = native.tiledPreview = native.directPreview = true;
+  editor.tool = "high";
+  editor.config = { ...editor.config, width: 4, mode: 0 };
+  refresh();
+  await native.update();
+  const points = trace(256, i => [200 + 2 * i, 180 + Math.sin(i / 3), -1], 240);
+  const reference = editor.filter(points, { mode: 0, width: 14, response: 0 });
+  let offset = 0,
+    packets = 0,
+    error = "",
+    finish;
+  native.feed = {
+    reset() {
+      error = "分配测量期间布局变化";
+    },
+    receive(event) {
+      if (event.kind === "cancel") {
+        if (offset !== points.length) error = "预览未覆盖全部样本";
+        offset = 0;
+        finish(event.id);
+        return;
+      }
+      if (event.kind !== "preview" || event.offset !== offset || !event.cooked?.length) {
+        error = "分配测量未连续收到原生预览";
+        return;
+      }
+      for (const value of event.cooked) {
+        if (Math.fround(value) !== reference[offset++]) error = "原生预览几何不同";
+      }
+      packets++;
+    },
+  };
+  async function preview(batch) {
+    const done = new Promise(resolve => {
+      finish = resolve;
+    });
+    const id = await native.submit(points, { phase: "begin", batch });
+    await native.submit([], { phase: "cancel" });
+    check((await done) === id && !error, error || "取消编号不同");
+  }
+  const readings = [];
+  async function mark(phase, count) {
+    await painted();
+    const { heapKiB, reservedKiB, memoryKiB, managedKiB, heapBlocks } = await surface("frames");
+    readings.push({
+      phase,
+      count,
+      packets,
+      heapKiB,
+      reservedKiB,
+      memoryKiB,
+      managedKiB,
+      heapBlocks,
+    });
+  }
+  const stages = [
+    ["probe", 250, () => surface("probe")],
+    ["write", 12, () => record("fixture", page)],
+    ["read", 12, async () => check((await record("fixture")) === page, "读回合成稿不同")],
+    ["batch64", 32, () => preview(64)],
+    ["batch1", 32, () => preview(1)],
+  ];
+  try {
+    for (const [, , action] of stages) await action();
+    await mark("warm", 0);
+    for (const order of [stages, stages.slice().reverse()]) {
+      for (const [phase, count, action] of order) {
+        for (let i = 0; i < count; i++) await action();
+        await mark(phase, count);
+      }
+    }
+    const metrics = await surface("metrics");
+    check(!metrics.pending && !metrics.active && !offset && !error, "测量后原生队列不为空");
+    return { pageBytes: new TextEncoder().encode(page).length, readings };
+  } finally {
+    native.feed = null;
+  }
+}

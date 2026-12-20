@@ -20,9 +20,7 @@ export class NativeInk {
     this.backend = "native";
     this.penOnly = false;
     this.channel = new Channel();
-    this.channel.onmessage = event => {
-      void this.accept(event);
-    };
+    this.channel.onmessage = event => this.dispatch(event);
     this.setup = Promise.resolve();
     this.applied = new Map();
     this.errors = [];
@@ -36,6 +34,34 @@ export class NativeInk {
       rejected: 0,
     };
     this.trace = [];
+  }
+
+  dispatch(event) {
+    if (this.feed) this.feed.receive(event);
+    else void this.accept(event);
+  }
+
+  // 仅隔离回放临时注册数字预览入口，不接收提交、擦除或保存操作。
+  async withViewPreview(run) {
+    this.viewPreview = true;
+    let packets = 0;
+    globalThis.tauInkPreview = (epoch, id, sentMs, offset, cooked) => {
+      if (this.epoch !== epoch || !this.layout?.directPreview) return;
+      // 计时结束后还有取消探针，单独核对画面，不并入测量包。
+      if (this.feed) packets++;
+      this.dispatch({ kind: "preview", epoch, id, sentMs, offset, cooked });
+    };
+    try {
+      const result = await run();
+      const received =
+        result.readings?.at(-1).packets ?? result.packets ?? result.delivery?.packets;
+      if (!packets || packets !== received || this.errors.length)
+        throw Error("没有完成 WebView 预览");
+      return { ...result, viewPackets: packets };
+    } finally {
+      delete globalThis.tauInkPreview;
+      this.viewPreview = false;
+    }
   }
 
   async settled() {
@@ -93,6 +119,8 @@ export class NativeInk {
       mode: erasing ? 0 : config.mode,
       curve: config.curve ?? 1,
       erasing,
+      releaseGeometry: this.releaseGeometry === true,
+      viewPreview: this.viewPreview === true,
       pagePreview: tool === "high" && this.pagePreview === true,
       directPreview:
         tool === "high" &&
@@ -114,6 +142,7 @@ export class NativeInk {
     };
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
+    this.feed?.reset();
     if (this.preview) {
       this.preview = null;
       this.editor.restoreMarker();

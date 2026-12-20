@@ -1,3 +1,4 @@
+import Darwin
 import Tauri
 import UIKit
 
@@ -84,7 +85,11 @@ final class FrameMeter: NSObject {
 
   func metrics() -> JsonObject {
     if link != nil { renew() }
+    var heap = malloc_statistics_t()
+    malloc_zone_statistics(nil, &heap)
     return [
+      "heapBlocks": Int(heap.blocks_in_use),
+      "heapKiB": heap.size_in_use / 1024, "reservedKiB": heap.size_allocated / 1024,
       "clockMs": CACurrentMediaTime() * 1000, "gaps": gaps,
       "enabled": link != nil, "memoryKiB": footprint(), "measurement": "phys_footprint",
       "thermal": ProcessInfo.processInfo.thermalState.rawValue,

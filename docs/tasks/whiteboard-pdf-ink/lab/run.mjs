@@ -16,6 +16,7 @@ import {
   continuousSpeed,
   steadyMotion,
   fineMotion,
+  directionalMotion,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -207,7 +208,8 @@ if (process.argv.includes("--holdout")) {
     "新样本出现分批差异或超过半个笔宽"
   );
 }
-const fine = process.argv.includes("--fine");
+const directional = process.argv.includes("--directional");
+const fine = directional || process.argv.includes("--fine");
 if (fine || process.argv.includes("--steady")) {
   const {
     fidelity,
@@ -218,11 +220,14 @@ if (fine || process.argv.includes("--steady")) {
     fineLoops,
     capStudy,
     witnessChecks,
+    checkRelease,
   } = await import("./fidelity.mjs");
   const results = fidelity(filter);
   const { raw, continuousSpeed: prior } = results;
-  const trial = fine ? results.fineMotion : results.steadyMotion;
-  const profile = { ...defaults, ...(fine ? fineMotion : steadyMotion), width: 3 };
+  const key = directional ? "directionalMotion" : fine ? "fineMotion" : "steadyMotion";
+  const trial = results[key];
+  const motion = directional ? directionalMotion : fine ? fineMotion : steadyMotion;
+  const profile = { ...defaults, ...motion, width: 3 };
   const checks = {
     ...checkSteady(filter, compare, profile),
     ...checkSlowTurns(filter, compare, profile),
@@ -230,14 +235,15 @@ if (fine || process.argv.includes("--steady")) {
   };
   const summary = { results };
   if (fine) {
-    Object.assign(checks, witnessChecks(filter, compare));
+    Object.assign(checks, witnessChecks(filter, compare, motion));
+    if (directional) Object.assign(checks, checkRelease(filter, compare));
     const caps = capStudy(filter);
     writeFileSync(join(output, "caps.json"), JSON.stringify(caps) + "\n");
     const loops = fineLoops();
     const thin = { ...profile, width: 2, response: 0 };
     summary.baselineLoops = checkUnseen(filter, compare, { ...thin, ...steadyMotion }, loops);
     checks.thin = checkUnseen(filter, compare, thin, loops);
-    const saved = [0, 2, 5, 6].map((mode, i) => {
+    const saved = (directional ? [0, 2, 5, 6, 7] : [0, 2, 5, 6]).map((mode, i) => {
       const stroke = makeStroke(loops[i].samples, "mono", i);
       stroke.brush = { ...thin, mode };
       return stroke;
@@ -289,12 +295,15 @@ if (fine || process.argv.includes("--steady")) {
     }
   }
   writeFileSync(
-    join(output, fine ? "fine.json" : "steady.json"),
+    join(output, directional ? "directional.json" : fine ? "fine.json" : "steady.json"),
     JSON.stringify(summary, null, 2) + "\n"
   );
   if (fine) {
     for (const key of ["lateralRms", "roughRms"])
-      assert.ok(trial[key] <= results.steadyMotion[key] * 1.1, "细线降噪退化 " + key);
+      assert.ok(
+        trial[key] <= (directional ? results.fineMotion : results.steadyMotion)[key] * 1.1,
+        "细线降噪退化 " + key
+      );
     assert.ok(trial.terminalNoise <= 2.2 && trial.lag <= 1, "异常末点或快线跟随不符");
     assert.ok(checks.known.find(s => s.name === "diamond").error <= 2, "不规则菱形未闭合");
   }

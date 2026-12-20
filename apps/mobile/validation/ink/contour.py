@@ -54,6 +54,8 @@ def run(caps=False, tiles=False):
         print(directory.name)
         for row in measured:
             print(
+                row["sample"],
+                row["curve"],
                 row["scale"],
                 row["mode"],
                 row["response"],
@@ -62,6 +64,13 @@ def run(caps=False, tiles=False):
                 row["closed"],
                 row["open"],
             )
+        for r in measured:
+            if r["mode"] != 7:
+                continue
+            if r["filled"] or (not r["response"] and r["leak"]):
+                raise RuntimeError("吞掉故意开口或等宽笔新增缺口")
+            if r["scale"] == 6 and r["sample"] == "original" and r["leak"] > 6:
+                raise RuntimeError("减压闭合改善未达一半")
         return
     data = measured["result"]
     if not data or any(r["gaps"] or r["extra"] or r["maxAlpha"] > 112 for r in data):

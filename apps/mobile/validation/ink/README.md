@@ -24,6 +24,12 @@ python3 trial.py sim android --install --case input
 - `handset` 为明确选定的 Android ARM64 手机。按 [Android 调试桥指引](https://developer.android.com/tools/adb#wireless)配对后，以手机无线调试主页当前连接端口连接。已配对仍无设备时先检查同一局域网与连接端口。不要重启正在跑别的任务的 ADB 服务。可用独立本机端口 `adb -P "$INK_ADB_PORT" start-server`，再用同一端口执行 `adb -P "$INK_ADB_PORT" connect "$INK_ANDROID_PHONE"`。端口、目标仅保留在本机环境变量中，勿写入脚本或共享日志。
 - 运行 `python3 build.py android`，确认终端内 `INK_ANDROID_PHONE` 为准确的已授权设备选择器，`INK_ADB_PORT` 默认为 5037。执行 `python3 trial.py handset --install --case input`。外部脚本只操作该包自己的沙箱。应用画面由自身 Window 的 PixelCopy 提供，Android 8 以下加 `--no-snapshot`。测试结束执行 `python3 devices.py handset launch` 进入普通试写，确认后释放本次专用 ADB 服务。不要在他人试写时重装或重启。真机不接收模拟器的系统手势注入。
 
+## 日常快测
+
+在专用模拟器启动、构建成功后运行 `python3 latency.py sim android --install --quick`，已安装本次构建时省去 `--install`。只改一端时可以只列该端。两端同时跑一个受控积压样本，检查每笔预览完整性、合并、取消、原生与 Wasm、待确认内存、保存与重开，双端运行还逐字节比较结果。失败先复现这一个样本。合成稿会被覆盖。
+
+日常修改只跑受影响的检查。几何滤波优先跑桌面原生与 Wasm、轮廓，再做小字对照。需要判断长期趋势时才单独启动持续回放，把该端留给测量，其他检查可在另一端或桌面继续。长测按候选和测量目标复用，记录计时误差和主机负载。不要用快测时间作设备性能结论。
+
 ## 长帧和内存复查
 
 在已启动的两台专用模拟器重建当前版本后执行。使用受控合成稿 `fixture`，运行后会被替换。计时期间不录屏，双端对照用同一个命令串行执行。
@@ -37,8 +43,29 @@ python3 handoff.py sim --direct --diagonal --dense
 ```
 
 - 默认按整页、增量、增量、整页、整页、增量轮换。`--pipeline` 对照增量组、原生帧回调直接交付组、另加页面准备组。`--variant` 可选 `full`、`tail`、`direct`、`ready`、静止底图反例 `frozen` 或按列调整分块的 `aligned`。后者沿用 `ready` 的交付和准备步骤。`--seconds` 只配合单组，持续时间以完整一轮结束为界。`--direct` 只用于确认分块交付画面，不参加计时。`handoff.py` 改传 `--aligned` 可录制按列分块组。
-- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录前后两组校准。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
+- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录测量前短往返以及观察开始和结束时的校准。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
 - 从当前目录执行 `python3 timeline.py "$INK_OUT/runs/sim/latency-编号/report.json"`，`INK_OUT` 指仓库根目录下的 `output/ink-mobile`。同目录会生成 `timeline.json`。页面只保留最近八轮明细，驱动从本次进度文件中重建整段记录并核对重叠区间。`report.json` 中的 `result.retained` 为页面最终保留的轮数，`result.rounds` 是电脑汇总后的完整记录。过程采样文件位于 `memory/设备-编号/renderer.jsonl`。采样缺失或进程被替换不能当成内存下降。明细只保留每轮每层前 64 个长间隔。完整判据与反例见[复验记录](/docs/tasks/whiteboard-pdf-ink/latency.md)。
+
+### 高负载显示和原生分配
+
+两台专用模拟器上用相同构建。开始前结束同一目标上的其他实验，保留应用和系统的显示刷新设置。长测用两个终端分别运行 `sim` 和 `android`，结束后再换组。默认每个命令会重开合成稿检查字节。
+
+```sh
+python3 latency.py sim android --install --compare-schedule
+python3 latency.py sim --variant aligned --seconds 900
+python3 latency.py sim --variant aligned --seconds 900 --lean
+python3 trial.py sim android --case recovery --lean
+python3 trial.py sim android --case allocations --no-snapshot
+python3 trial.py sim android --case allocations --view-preview --no-snapshot
+python3 latency.py sim android --compare-schedule --lean --view-preview
+python3 handoff.py sim --schedule
+python3 handoff.py android --schedule
+```
+
+- `--compare-schedule` 分别复现六包一起抵达、另一页密集绘制、平稳输入，每组轮换三对。单跑可用 `--variant aligned --pressure burst`、`--pressure render` 或 `--pressure none`，加 `--schedule` 开启迟到预览合并。`delivery` 按原始包统计到达、开始处理、发完绘制调用的估计间隔。`queueMs` 是进入页面到实际消费的时间，`afterReleaseMs` 从解除受控积压或绘制竞争算到绘制调用返回，两者均使用页面时钟。`transit` 按实际绘制统计，每次合并只取最新一包。时间对齐误差和显示回调间隔单独保留。
+- `--lean` 直接交付后仅保留待确认编号，合成稿按版本读取已提交的文件前缀。`--case recovery --lean` 覆盖提交前中断、重试、拒绝旧版本和撤销分叉。`timeline.py` 的 5 分钟窗口保留末尾不足 5 分钟的采样，比较时分开列出。
+- `--case allocations` 在同一进程分别测空调用、合成文件读写和不同分批的预览。`--view-preview` 只对模拟器合成几何开启 WebView 直送。`latency.py` 的预置背景组与 `handoff.py --schedule` 可以加上同一选项，完整笔画、取消和确认保持原通道。
+- `handoff.py --schedule` 仅用于录制交接。核对同目录的 `colors.json`、帧数和异常位置，保留判读依据后删除临时录像。
 
 ## 试写
 
@@ -64,15 +91,16 @@ python3 system_input.py android --tool pdf --zoom 1.5
 
 ### 在白板与 PDF 互改推导
 
-用当前分支重建离线实验页与两端应用，运行 `python3 relay.py sim --install --study`。用 `python3 relay.py sim --steady` 可将公式改成慢写降噪候选，保留下划线作为旧笔对照。`python3 relay.py sim --fine` 改用细线候选并检查混排版本。每个宿主分别使用等宽和合成压力下划线。桌面以 Chrome 导入批注层，擦掉指定片段再撤销重做。Android 通过相同手势处理函数移动公式、撤销重做并重开，iPad 模拟器收到结果后重开。在 PDF 侧还要切到相邻页再回来，验证原页身份、相邻页与白板文件不受影响。跨设备只传隔离样本，不打开个人 PDF。桌面取证目录的 `original.json`、`cut.json`、`moved.json` 与 `costs.json` 依次对应原稿、切除、位移和独立 Yjs 成本实验。
+用当前分支重建离线实验页与两端应用，运行 `python3 relay.py sim --install --study`。用 `python3 relay.py sim --steady` 可将公式改成慢写降噪候选，保留下划线作为旧笔对照。`python3 relay.py sim --fine` 改用细线候选并检查混排版本，`--directional` 使用轻压收笔候选。每个宿主分别使用等宽和合成压力下划线。桌面以 Chrome 导入批注层，擦掉指定片段再撤销重做。Android 通过相同手势处理函数移动公式、撤销重做并重开，iPad 模拟器收到结果后重开。在 PDF 侧还要切到相邻页再回来，验证原页身份、相邻页与白板文件不受影响。跨设备只传隔离样本，不打开个人 PDF。桌面取证目录的 `original.json`、`cut.json`、`moved.json` 与 `costs.json` 依次对应原稿、切除、位移和独立 Yjs 成本实验。
 
 ## 检查路径
 
 ```sh
-node --test web/pointer.test.mjs
+node --test web/pointer.test.mjs web/preview.test.mjs
 python3 trial.py sim android --case legibility
 python3 trial.py sim android --case legibility --steady
 python3 trial.py sim android --case legibility --fine
+python3 trial.py sim android --case legibility --directional
 python3 trial.py sim android --case brushes
 python3 trial.py sim android --case edge
 python3 trial.py sim android --case burst

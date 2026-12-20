@@ -139,15 +139,17 @@ function parameters() {
           : config.beta.toFixed(3);
   }
   get("importedMode").textContent =
-    config.mode === 6
-      ? " · 细线闭合实验"
-      : config.mode === 5
-        ? " · 慢写降噪实验"
-        : config.mode === 4
-          ? " · 连续短笔实验"
-          : config.mode === 3
-            ? " · 起笔实验"
-            : "";
+    config.mode === 7
+      ? " · 轻压收笔实验"
+      : config.mode === 6
+        ? " · 细线闭合实验"
+        : config.mode === 5
+          ? " · 慢写降噪实验"
+          : config.mode === 4
+            ? " · 连续短笔实验"
+            : config.mode === 3
+              ? " · 起笔实验"
+              : "";
   get("beta").disabled = config.mode < 2 && !display.compare;
   for (const button of all("[data-mode]"))
     pressed(button, Number(button.dataset.mode) === config.mode);

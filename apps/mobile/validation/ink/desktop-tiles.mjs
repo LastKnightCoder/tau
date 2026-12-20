@@ -40,43 +40,54 @@ export default async page =>
     ];
     const pixels = () => ctx.getImageData(0, 0, canvas.width, canvas.height).data;
     for (const [name, point] of cases) {
-      const row = { label: name, area: [], fill: [], maxDiff: [], deepDiff: [], lost: 0 };
-      const input = trace(241, i => point(i / 240), 240);
-      const rows = filter(input, { mode: 5, beta: 0.2, width: 21, response: 0 });
-      reset();
-      drawPage(
-        canvas,
-        document.createElement("canvas"),
-        filter,
-        { mode: 5, beta: 0.2, width: 6, response: 0 },
-        [makeStroke(input, "high", 0)],
-        { append: true, time: Infinity, colors: ["#f4b42c"], selected: new Set() }
-      );
-      const expected = pixels();
-      for (const strategy of ["grid", "aligned"]) {
+      for (const batch of [4, 24, 64]) {
+        const row = {
+          label: name + "-" + batch,
+          area: [],
+          fill: [],
+          maxDiff: [],
+          deepDiff: [],
+          lost: 0,
+        };
+        const input = trace(241, i => point(i / 240), 240);
+        const rows = filter(input, { mode: 5, beta: 0.2, width: 21, response: 0 });
         reset();
-        const before = pixels();
-        const act = new MarkerTiles(canvas, "#f4b42c", 0.43, strategy);
-        for (let j = 0; j < rows.length; j += 16) act.append(j, rows.slice(j, j + 16));
-        row.area.push(act.pixels);
-        row.fill.push(act.fillPoints);
-        if (act.pixels > canvas.width * canvas.height) throw Error("底图超过整页");
-        const after = pixels();
-        let max = 0,
-          large = 0;
-        for (let j = 3; j < after.length; j += 4)
-          if (before[j] === 0) {
-            const delta = Math.abs(after[j] - expected[j]);
-            max = Math.max(max, delta);
-            if ((expected[j] > 100 && after[j] < 65) || (expected[j] < 8 && after[j] > 45)) large++;
-          }
-        row.maxDiff.push(max);
-        row.deepDiff.push(large);
-        act.clear();
-        const cleared = pixels();
-        if (!before.every((v, i) => v === cleared[i])) row.lost++;
+        drawPage(
+          canvas,
+          document.createElement("canvas"),
+          filter,
+          { mode: 5, beta: 0.2, width: 6, response: 0 },
+          [makeStroke(input, "high", 0)],
+          { append: true, time: Infinity, colors: ["#f4b42c"], selected: new Set() }
+        );
+        const expected = pixels();
+        for (const strategy of ["grid", "aligned"]) {
+          reset();
+          const before = pixels();
+          const act = new MarkerTiles(canvas, "#f4b42c", 0.43, strategy);
+          for (let j = 0; j < rows.length; j += batch * 4)
+            act.append(j, rows.slice(j, j + batch * 4));
+          row.area.push(act.pixels);
+          row.fill.push(act.fillPoints);
+          if (act.pixels > canvas.width * canvas.height) throw Error("底图超过整页");
+          const after = pixels();
+          let max = 0,
+            large = 0;
+          for (let j = 3; j < after.length; j += 4)
+            if (before[j] === 0) {
+              const delta = Math.abs(after[j] - expected[j]);
+              max = Math.max(max, delta);
+              if ((expected[j] > 100 && after[j] < 65) || (expected[j] < 8 && after[j] > 45))
+                large++;
+            }
+          row.maxDiff.push(max);
+          row.deepDiff.push(large);
+          act.clear();
+          const cleared = pixels();
+          if (!before.every((v, i) => v === cleared[i])) row.lost++;
+        }
+        out.push(row);
       }
-      out.push(row);
     }
     return out;
   });

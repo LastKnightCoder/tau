@@ -13,6 +13,8 @@ import android.view.ViewGroup
 import android.webkit.WebView
 import app.tauri.annotation.InvokeArg
 import app.tauri.plugin.Channel
+import java.lang.ref.WeakReference
+import org.json.JSONArray
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -44,6 +46,8 @@ class InkLayout {
     var pagePreview = false
     var tiledPreview = false
     var directPreview = false
+    var releaseGeometry = false
+    var viewPreview = false
     var enabled = false
     var penOnly = false
 }
@@ -62,6 +66,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     var size = 0
     var raw = FloatArray(256)
     var cooked = FloatArray(256)
+    val capacityBytes get() = (raw.size + cooked.size)*Float.SIZE_BYTES
     var previewOffset = 0
     var batches = 0
     var filterUs = 0.0
@@ -116,12 +121,19 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         return true
     }
 
-    fun preview(channel: Channel?) {
+    fun preview(channel: Channel?, web: WebView? = null) {
         if (channel != null && size > previewOffset) {
             val field = if (spec.tiledPreview) "cooked" else "raw"
             val rows = (if (spec.tiledPreview) cooked else raw).copyOfRange(previewOffset, size)
             val offset = previewOffset
             previewOffset = size
+            if (web != null && source == "synthetic" && spec.viewPreview && spec.tiledPreview) {
+                // 只发送合成预览的数字参数，提交和确认仍走原通道。
+                val sent = System.nanoTime()/1000000.0
+                val values = JSONArray(rows)
+                web.evaluateJavascript("window.tauInkPreview?.(${spec.epoch},$id,$sent,$offset,$values)",null)
+                return
+            }
             channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id,
                                       "sentMs" to System.nanoTime()/1000000.0, "offset" to offset, field to rows))
         }
@@ -162,13 +174,16 @@ class InkView(context: Context) : View(context) {
     private var spec: InkLayout? = null
     private var owner = -1
     private var sequence = 0
+    private var webView: WeakReference<WebView>? = null
     private var current: Trace? = null
     private var playback: FloatArray? = null
-    private val pending = mutableListOf<Trace>()
+    private class Pending(val id: Int, val overlay: Trace?)
+    private val pending = mutableListOf<Pending>()
+    private var heldBytes = 0
     private val counters = mutableMapOf<String, Int>()
 
     fun metrics(): Map<String, Any> = mapOf(
-        "counters" to counters, "pending" to pending.size, "active" to (current != null),
+        "counters" to counters, "pending" to pending.size, "heldBytes" to heldBytes, "active" to (current != null),
         "epoch" to (spec?.epoch ?: -1), "rect" to listOf(x, y, width, height)
     )
 
@@ -176,6 +191,7 @@ class InkView(context: Context) : View(context) {
         val parent = web.parent as? ViewGroup ?: error("页面没有宿主")
         require(layout.units > 0 && layout.width > 0 && layout.height > 0)
         if ((spec?.epoch ?: -1) > layout.epoch) return
+        webView = WeakReference(web)
         if (spec?.epoch != layout.epoch) cancel("changed")
         if (this.parent !== parent) {
             (this.parent as? ViewGroup)?.removeView(this)
@@ -208,7 +224,7 @@ class InkView(context: Context) : View(context) {
             }
             canvas.clipPath(outside)
         }
-        for (trace in pending) trace.draw(canvas, width)
+        for (trace in pending) trace.overlay?.draw(canvas, width)
         current?.draw(canvas, width, channel)
         if (current != null || pending.isNotEmpty()) count("draw")
     }
@@ -257,7 +273,7 @@ class InkView(context: Context) : View(context) {
             channel?.sendObject(mapOf("kind" to "error", "id" to stroke.id, "epoch" to stroke.spec.epoch))
             return false
         }
-        if (stroke.spec.directPreview) stroke.preview(channel) else invalidate()
+        if (stroke.spec.directPreview) stroke.preview(channel, webView?.get()) else invalidate()
         return true
     }
 
@@ -266,7 +282,11 @@ class InkView(context: Context) : View(context) {
         if (trace.size == 0) return cancel("empty")
         owner = -1
         current = null
-        pending.add(trace)
+        val overlay = if (trace.spec.directPreview && trace.spec.releaseGeometry) null else trace
+        pending.add(Pending(trace.id, overlay))
+        heldBytes += overlay?.capacityBytes ?: 0
+        counters["pendingBytesPeak"] = maxOf(counters["pendingBytesPeak"] ?: 0, heldBytes)
+        counters["strokeBytesPeak"] = maxOf(counters["strokeBytesPeak"] ?: 0, trace.capacityBytes)
         count("up")
         counters["maxPending"] = maxOf(counters["maxPending"] ?: 0, pending.size)
         if (!trace.spec.directPreview) invalidate()
@@ -280,10 +300,12 @@ class InkView(context: Context) : View(context) {
     }
 
     fun acknowledge(id: Int, accepted: Boolean) {
-        if (!pending.removeAll { it.id == id }) {
+        val index = pending.indexOfFirst { it.id == id }
+        if (index < 0) {
             count("staleAck")
             return
         }
+        heldBytes -= pending.removeAt(index).overlay?.capacityBytes ?: 0
         count(if (accepted) "ack" else "rejected")
         if (spec?.enabled == false && pending.isEmpty()) visibility = INVISIBLE
         invalidate()

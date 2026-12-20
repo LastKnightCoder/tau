@@ -78,7 +78,9 @@ final class InkSurfacePlugin: Plugin {
           }
           try data.write(to: url.appendingPathComponent("evidence.png"), options: .atomic)
         } catch { return invoke.reject("无法回收测试画面") }
-      case "probe": break
+      case "probe":
+        return invoke.resolve(
+          ["platform": "ios", "view": true, "clockMs": CACurrentMediaTime() * 1000] as JsonObject)
       default: return invoke.reject("未知动作")
       }
       invoke.resolve(["platform": "ios", "view": true] as JsonObject)

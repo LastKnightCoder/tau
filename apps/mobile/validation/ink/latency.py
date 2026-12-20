@@ -7,6 +7,7 @@ import re
 import statistics
 import subprocess as sp
 import time
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 
 from devices import ID, OUT, SIM, Device
@@ -119,7 +120,16 @@ def summarize(report):
     }
 
 
-def measure(device, variant, seconds=0):
+def measure(
+    device,
+    variant,
+    seconds=0,
+    *,
+    pressure="none",
+    schedule=False,
+    lean=False,
+    view_preview=False,
+):
     incremental = variant != "full"
     direct = variant in ("direct", "ready", "frozen", "aligned")
     seed = variant in ("ready", "frozen", "aligned")
@@ -147,6 +157,10 @@ def measure(device, variant, seconds=0):
             freeze=variant == "frozen",
             aligned=variant == "aligned",
             seed=seed,
+            lean=lean,
+            viewPreview=view_preview,
+            schedule=schedule,
+            pressure=pressure,
             duration=seconds,
             timeout=seconds + 110,
             snapshot=False,
@@ -168,6 +182,10 @@ def measure(device, variant, seconds=0):
     count = len(cycles) * 7
     if (
         not count
+        or result["pressure"] != pressure
+        or result["lean"] != lean
+        or result["schedule"] != schedule
+        or m["heldBytes"] != 0
         or result["incremental"] != incremental
         or result["direct"] != direct
         or result["seed"] != seed
@@ -187,7 +205,57 @@ def measure(device, variant, seconds=0):
         or r["writeFailures"]
     ):
         raise RuntimeError("运行中断、漏笔或模式不符")
+    if direct:
+        packets = sum(c["delivery"]["packets"] for c in cycles)
+        draws = sum(c["delivery"]["draws"] for c in cycles)
+        if result["packets"] != packets or (
+            view_preview and result.get("viewPackets") != packets
+        ):
+            raise RuntimeError("原始预览包数或交付通道不符")
+        # 每轮计时结束后会另画一次用于取消的预览。
+        if m["previewBatches"] != draws + len(cycles):
+            raise RuntimeError("实际绘制与取消探针计数不符")
+    if direct and (
+        not m["counters"]["strokeBytesPeak"]
+        or bool(m["counters"]["pendingBytesPeak"]) == lean
+    ):
+        raise RuntimeError("待确认几何没有按选择的方式保留或释放")
     for cycle in cycles:
+        if direct:
+            delivery = cycle["delivery"]
+            if (
+                not delivery["packets"]
+                or any(
+                    delivery["packets"] != delivery[k]["n"]
+                    for k in (
+                        "arrivalMs",
+                        "startedMs",
+                        "completedMs",
+                        "queueMs",
+                        "afterReleaseMs",
+                    )
+                )
+                or delivery["draws"] != cycle["previewMs"]["n"]
+                or delivery["peakQueuedPoints"] > 64
+            ):
+                raise RuntimeError("预览交付计数、积压上限或明细不符")
+            if (
+                pressure == "burst"
+                and schedule
+                and delivery["draws"] * 2 > delivery["packets"]
+            ):
+                raise RuntimeError("成批交付时绘制次数未减半")
+            if pressure == "render" and not delivery["pressureMs"]:
+                raise RuntimeError("缺少密集绘制压力")
+        if (
+            seed
+            and incremental
+            and any(
+                bool(s["cacheBytes"]) == lean or s["fileBacked"] != lean
+                for s in [cycle["prepared"], *cycle["strokes"]]
+            )
+        ):
+            raise RuntimeError("合成稿缓存方式不符")
         for gaps, stats in (
             (cycle["gaps"], cycle["pageFrames"]),
             (cycle["platform"]["gaps"], cycle["platform"]["frames"]),
@@ -207,6 +275,15 @@ def measure(device, variant, seconds=0):
     stats["hostLoad"] = load
     stats["direct"] = direct
     stats["variant"] = variant
+    stats.update(
+        pressure=pressure,
+        schedule=schedule,
+        lean=lean,
+        viewPackets=result.get("viewPackets", 0),
+        previewDraws=m.get("previewBatches", 0) - len(cycles) if direct else None,
+        pendingBytes=m["counters"]["pendingBytesPeak"],
+        cacheBytes=max(s["cacheBytes"] for c in cycles for s in c["strokes"]),
+    )
     stats["draws"] = m["counters"].get("draw", 0)
     stats["prepareBytes"] = sum(
         c["prepared"]["sentBytes"] for c in cycles if c["prepared"]
@@ -214,6 +291,21 @@ def measure(device, variant, seconds=0):
     print(device.target, stats, flush=True)
     (base / "summary.json").write_text(json.dumps(stats, indent=2))
     return device.file("fixture.json")
+
+
+def reopen(device, sample):
+    resume, _ = run(device, "resume", snapshot=False, timeout=60)
+    if resume["strokes"] != 807 or device.file("fixture.json") != sample:
+        raise RuntimeError("重开后发生变化")
+    print(device.target, "重开一致", len(sample))
+
+
+def quick(device):
+    sample = measure(
+        device, "aligned", pressure="burst", schedule=True, lean=True, view_preview=True
+    )
+    reopen(device, sample)
+    return sample
 
 
 if __name__ == "__main__":
@@ -231,7 +323,57 @@ if __name__ == "__main__":
         choices=["full", "tail", "direct", "ready", "frozen", "aligned"],
         help="只跑指定组，可配合持续时长",
     )
+    parser.add_argument(
+        "--pressure", choices=["none", "burst", "render"], default="none"
+    )
+    parser.add_argument(
+        "--schedule", action="store_true", help="只合并未赶上刷新周期的预览包"
+    )
+    parser.add_argument(
+        "--lean",
+        action="store_true",
+        help="直接交付后不保留原生几何，使用已提交文件作为增量基线",
+    )
+    parser.add_argument(
+        "--compare-schedule",
+        action="store_true",
+        help="按 AB、BA、AB 逐端轮换，比较三种压力下的调度",
+    )
+    parser.add_argument(
+        "--view-preview", action="store_true", help="直接向 WebView 发送合成预览"
+    )
+    parser.add_argument(
+        "--quick", action="store_true", help="并行跑一次受控积压并重开合成稿"
+    )
     args = parser.parse_args()
+    if args.quick and (
+        args.pipeline
+        or args.variant
+        or args.seconds
+        or args.compare_schedule
+        or args.pressure != "none"
+    ):
+        parser.error("快测使用固定合成样本，不与计时对照混跑")
+    if len(set(args.targets)) != len(args.targets):
+        parser.error("目标重复")
+    if args.compare_schedule:
+        if (
+            args.seconds
+            or args.pipeline
+            or args.variant
+            or args.schedule
+            or args.pressure != "none"
+        ):
+            parser.error("调度对照已包含压力、调度开关与按列分块")
+        args.variant = "aligned"
+    if (
+        args.pressure != "none" or args.schedule or args.lean or args.view_preview
+    ) and args.variant not in (
+        "ready",
+        "aligned",
+        "frozen",
+    ):
+        parser.error("压力及内存对照必须指定预置背景、直接交付的组")
     if args.seconds and not args.variant:
         parser.error("连续回放需要指定 --variant")
     if args.pipeline and args.variant:
@@ -242,6 +384,12 @@ if __name__ == "__main__":
     if args.install:
         for device in devices:
             device.install()
+    if args.quick:
+        with ThreadPoolExecutor(max_workers=len(devices)) as pool:
+            pages = list(pool.map(quick, devices))
+        if any(page != pages[0] for page in pages):
+            raise RuntimeError("快测两端保存内容不同")
+        raise SystemExit(0)
     sample = None
     variants = ("full", "tail", "tail", "full", "full", "tail")
     if args.pipeline:
@@ -258,14 +406,26 @@ if __name__ == "__main__":
         )
     if args.variant:
         variants = (args.variant,)
-    for variant in variants:
+    cases = [(v, args.pressure, args.schedule) for v in variants]
+    if args.compare_schedule:
+        cases = [
+            ("aligned", pressure, scheduled)
+            for pressure in ("burst", "render", "none")
+            for scheduled in (False, True, True, False, False, True)
+        ]
+    for variant, pressure, scheduled in cases:
         for device in devices:
-            current = measure(device, variant, args.seconds)
+            current = measure(
+                device,
+                variant,
+                args.seconds,
+                pressure=pressure,
+                schedule=scheduled,
+                lean=args.lean,
+                view_preview=args.view_preview,
+            )
             if sample is not None and current != sample:
                 raise RuntimeError("整页与增量传输保存的内容不同")
             sample = current
     for device in devices:
-        resume, folder = run(device, "resume", snapshot=False, timeout=60)
-        if resume["strokes"] != 807 or device.file("fixture.json") != sample:
-            raise RuntimeError("重开后发生变化")
-        print(device.target, "重开一致", len(sample))
+        reopen(device, sample)
