@@ -79,7 +79,6 @@ export class PreviewFeed {
     this.arrivals = [];
     this.started = [];
     this.completed = [];
-    this.workMs = [];
     this.afterRelease = [];
     this.packets = 0;
     this.draws = 0;
@@ -130,10 +129,7 @@ export class PreviewFeed {
     }
     if (event.epoch !== this.native.epoch || this.native.applied.has(event.id)) return;
     this.arrivals.push(performance.now() - event.sentMs);
-    if (this.compete) {
-      const ms = this.compete(event);
-      if (ms !== null) this.workMs.push(ms);
-    }
+    this.compete?.(event);
     this.packets++;
     this.deferred.push(event);
     if (!this.hold || !event.offset || this.deferred.length >= 6) this.release();
@@ -141,7 +137,7 @@ export class PreviewFeed {
 }
 
 // 另一张密集页固定在合成输入的 200、700 ms 等时刻刷新，避免用空转或延时冒充渲染。
-export function renderingPressure(editor) {
+export function renderingPressure(editor, sliced) {
   const canvas = document.createElement("canvas");
   canvas.style.cssText =
     "position:fixed;left:-2000px;top:0;width:960px;height:500px;visibility:hidden";
@@ -149,20 +145,86 @@ export function renderingPressure(editor) {
   const buffer = document.createElement("canvas");
   const strokes = editor.strokes.slice(0, 800);
   const display = { time: Infinity, colors: editor.colors, selected: new Set() };
-  let next = 200;
+  let next = 200,
+    offset = 0,
+    frame,
+    failure;
+  const pending = [],
+    activeMs = [],
+    jobs = [];
+  let work = 0,
+    backlog = 0;
+
+  function paint() {
+    const start = performance.now();
+    // 提交绘图命令的时间不包括延后的栅格化，单帧还需限制笔数。
+    const limit = sliced ? Math.min(strokes.length, offset + 160) : strokes.length;
+    do {
+      const end = sliced ? Math.min(limit, offset + 40) : limit;
+      drawPage(canvas, buffer, editor.filter, editor.config, strokes.slice(offset, end), {
+        ...display,
+        append: offset !== 0,
+      });
+      offset = end;
+    } while (offset < limit && performance.now() - start < 4);
+    // 触发实际栅格化，不能把未完成的绘制排除在阻塞时间之外。
+    canvas.getContext("2d").getImageData(0, 0, 1, 1);
+    const end = performance.now();
+    activeMs.push(end - start);
+    work += end - start;
+    if (offset === strokes.length) {
+      jobs.push({ cost: work, elapsed: end - pending.shift() });
+      offset = work = 0;
+    }
+  }
+
+  function schedule() {
+    if (!pending.length || frame !== undefined || failure) return;
+    frame = requestAnimationFrame(() => {
+      frame = undefined;
+      try {
+        paint();
+        schedule();
+      } catch (error) {
+        failure = error;
+      }
+    });
+  }
+
   return {
+    activeMs,
+    jobs,
     render(event) {
       if (!event.offset) next = 200;
-      if (event.cooked.at(-1) < next) return null;
-      const begin = performance.now();
       while (event.cooked.at(-1) >= next) {
-        drawPage(canvas, buffer, editor.filter, editor.config, strokes, display);
-        canvas.getContext("2d").getImageData(0, 0, 1, 1);
+        pending.push(performance.now());
+        backlog = Math.max(backlog, pending.length);
+        if (sliced) schedule();
+        else paint();
         next += 500;
       }
-      return performance.now() - begin;
+    },
+    async drain() {
+      while (pending.length) {
+        if (failure) throw failure;
+        if (performance.now() - pending[0] > 4000) throw Error("密集页刷新积压");
+        await new Promise(resolve => requestAnimationFrame(resolve));
+      }
+    },
+    verify() {
+      if (pending.length || offset || !jobs.length) throw Error("密集页未全部绘制");
+      const ctx = canvas.getContext("2d");
+      const pixels = () =>
+        new Uint32Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
+      const actual = pixels();
+      drawPage(canvas, buffer, editor.filter, editor.config, strokes, display);
+      const expected = pixels();
+      if (!expected.some(Boolean) || actual.some((pixel, i) => pixel !== expected[i]))
+        throw Error("密集页最终像素与整画不同");
+      return { sliced, backlog, strokes: jobs.length * strokes.length };
     },
     remove() {
+      if (frame !== undefined) cancelAnimationFrame(frame);
       canvas.remove();
       canvas.width = buffer.width = 0;
     },

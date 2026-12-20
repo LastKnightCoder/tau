@@ -13,8 +13,8 @@ import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
 const get = id => document.getElementById(id);
-const record = (action, data = null, base = null, fileBacked = false) =>
-  invoke("record", { action, data, base, fileBacked });
+const record = (action, data = null, base = null, fileBacked = false, preferClone = false) =>
+  invoke("record", { action, data, base, fileBacked, preferClone });
 const send = data => record("report", JSON.stringify({ id: "com.txiong.tau.inklab", ...data }));
 const started = performance.now();
 const webEvents = {};

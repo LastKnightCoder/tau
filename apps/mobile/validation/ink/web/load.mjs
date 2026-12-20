@@ -280,7 +280,7 @@ export async function volume({
 }
 
 // 只在专用模拟器中改变一个环节。不提交笔画，取消回执到达后再取样。
-export async function allocations({ editor, native, record, refresh }) {
+export async function allocations({ editor, native, record, refresh, platform }) {
   const page = serialize(grid(800, 80), editor.config);
   await record("fixture", page);
   native.pagePreview = native.tiledPreview = native.directPreview = true;
@@ -346,6 +346,20 @@ export async function allocations({ editor, native, record, refresh }) {
     ["batch1", 32, () => preview(1)],
   ];
   try {
+    if (platform === "ios") {
+      // 同一条空命令携带合成采样，不绘制、不存盘，单独检查参数跨语言调用后是否滞留。
+      const rows = Array.from(trace(4096, i => [i % 700, 180 + Math.sin(i / 3), -1], 240));
+      const probe = async () => {
+        const { clockMs } = await surface("probe", { rows });
+        check(Number.isFinite(clockMs), "没有收到原生参数探测回执");
+      };
+      for (let i = 0; i < 4; i++) await probe();
+      await mark("payloadWarm", 4);
+      for (let round = 0; round < 2; round++) {
+        for (let i = 0; i < 16; i++) await probe();
+        await mark("payload", 16);
+      }
+    }
     for (const [, , action] of stages) await action();
     await mark("warm", 0);
     for (const order of [stages, stages.slice().reverse()]) {
@@ -356,8 +370,42 @@ export async function allocations({ editor, native, record, refresh }) {
     }
     const metrics = await surface("metrics");
     check(!metrics.pending && !metrics.active && !offset && !error, "测量后原生队列不为空");
-    return { pageBytes: new TextEncoder().encode(page).length, readings };
+    return {
+      pageBytes: new TextEncoder().encode(page).length,
+      readings,
+    };
   } finally {
     native.feed = null;
   }
+}
+
+// 固定已提交前缀和追加字节。每组重新落一份底稿，计时只取后续独立增量。
+export async function saveCosts({ editor, record, queue, save, flush, platform }) {
+  queue.incremental = queue.measure = queue.fileBacked = true;
+  const strokes = grid(816, 80);
+  const runs = [];
+  let expected;
+  for (const preferClone of platform === "ios" ? [false, true, true, false] : [false, false]) {
+    queue.preferClone = preferClone;
+    editor.replace(strokes.slice(0, 800));
+    await save();
+    await flush();
+    const writes = [];
+    for (let i = 800; i < strokes.length; i++) {
+      editor.replace(strokes.slice(0, i + 1));
+      await save();
+      await flush();
+      const entry = queue.measurements.at(-1);
+      check(
+        entry.append && entry.fileBacked && !entry.cacheBytes && entry.fileCosts,
+        "没有按已确认版本追加"
+      );
+      writes.push(entry);
+    }
+    const actual = await record("fixture");
+    check(actual === editor.save() && (!expected || actual === expected), "文件替换后内容不一致");
+    expected = actual;
+    runs.push({ preferClone, writes });
+  }
+  return { runs };
 }

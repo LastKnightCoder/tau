@@ -28,7 +28,8 @@ export class WriteQueue {
         interrupt ? "interrupt-measure" : "measure-fixture",
         data,
         base,
-        this.fileBacked === true
+        this.fileBacked === true,
+        this.preferClone === true
       )
     );
     if (this.incremental) this.previous = { header, entries, revision: info.revision };

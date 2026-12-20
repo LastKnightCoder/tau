@@ -26,11 +26,26 @@ python3 trial.py sim android --install --case input
 
 ## 日常快测
 
-在专用模拟器启动、构建成功后运行 `python3 latency.py sim android --install --quick`，已安装本次构建时省去 `--install`。只改一端时可以只列该端。两端同时跑一个受控积压样本，检查每笔预览完整性、合并、取消、原生与 Wasm、待确认内存、保存与重开，双端运行还逐字节比较结果。失败先复现这一个样本。合成稿会被覆盖。
+在专用模拟器启动、构建成功后运行 `python3 latency.py sim android --install --quick`，已安装本次构建时省去 `--install`。只改一端时可以只列该端。两端同时跑一个受控积压样本，检查每笔预览完整性、合并、取消、原生与 Wasm、待确认内存、保存与重开，双端运行还逐字节比较结果。iPad 模拟器快测优先克隆已确认的文件前缀，`cloned` 是实际命中次数。失败先复现这一个样本。合成稿会被覆盖。
 
 日常修改只跑受影响的检查。几何滤波优先跑桌面原生与 Wasm、轮廓，再做小字对照。需要判断长期趋势时才单独启动持续回放，把该端留给测量，其他检查可在另一端或桌面继续。长测按候选和测量目标复用，记录计时误差和主机负载。不要用快测时间作设备性能结论。
 
 运行 `python3 trial.py sim android --case handwriting` 检查自然书写。三行依次使用原始输入、模式 8 和轮廓细化候选，后两行配合压力曲线 3，核对原始采样、原生计算、Wasm 对账和重读。用 `--case resume` 另测冷启动。`python3 contour.py --edges` 从桌面 Wasm 的实际绘制测量边缘起伏，检查切口与命中。该场景只对专用模拟器开放，替换合成试验稿。桌面复现见[自然书写记录](/docs/tasks/whiteboard-pdf-ink/natural.md)。
+
+### M1-B 专项短测
+
+先安装当前构建。按改动选一项运行，计时期间暂停其他构建与压测。以下命令仅接受专用模拟器，使用合成稿，不录屏。
+
+```sh
+python3 budget.py save sim android
+python3 budget.py frames sim android
+python3 budget.py frames sim android --reverse
+python3 trial.py sim --case allocations --view-preview --no-snapshot
+```
+
+- `save` 对比 800 笔底稿后的逐笔保存，按实际复制或克隆计时，模拟替换前中断、重试、过期基线及撤销后分叉，核对重开。只有 iOS 尝试克隆，未命中时按复制统计。
+- `frames` 让另一张密集页与前台书写争用时间。两组都要完成 16 次刷新并核对最终像素。`blockMs` 是单次占用，`redraw.elapsedMs` 是整页完成时间，`completedMs` 是发出预览至绘图调用结束。`--reverse` 交换组序。
+- iOS 的 `allocations` 先用 `payload` 单独测带采样参数的空调用，再测预览和文件操作。`report.json` 中读相邻采样的增量，避免把保留空间、在用字节和物理占用混算。详细口径见 [M1-B 记录](/docs/tasks/whiteboard-pdf-ink/performance.md)。
 
 ## 长帧和内存复查
 

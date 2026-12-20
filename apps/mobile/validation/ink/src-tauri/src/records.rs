@@ -9,13 +9,41 @@ use tauri::Manager;
 
 const LIMIT: u64 = 24 * 1024 * 1024;
 
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FileCosts {
+    cloned: bool,
+    prefix_us: u64,
+    write_us: u64,
+    sync_us: u64,
+    rename_us: u64,
+}
+
+#[cfg(target_os = "ios")]
+fn clone_prefix(file: &fs::File, temp: &Path) -> bool {
+    use std::{
+        ffi::CString,
+        os::unix::{ffi::OsStrExt, io::AsRawFd},
+    };
+    let Ok(name) = CString::new(temp.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // 只从已确认的句柄克隆。目标已存在或文件系统不支持时走原来的受限复制。
+    unsafe { libc::fclonefileat(file.as_raw_fd(), libc::AT_FDCWD, name.as_ptr(), 0) == 0 }
+}
+
 fn replace(
     path: &Path,
     bytes: &[u8],
     interrupt: bool,
     prefix: Option<&mut fs::File>,
     retain: bool,
-) -> io::Result<(fs::File, u64)> {
+    prefer_clone: bool,
+) -> io::Result<(fs::File, u64, FileCosts)> {
+    let start = Instant::now();
+    let mut costs = FileCosts::default();
+    #[cfg(not(target_os = "ios"))]
+    let _ = prefer_clone;
     let copy = if let Some(file) = prefix.as_ref() {
         file.metadata()?
             .len()
@@ -31,13 +59,19 @@ fn replace(
         ));
     }
     let temp = path.with_extension("pending");
+    #[cfg(target_os = "ios")]
+    if prefer_clone {
+        costs.cloned = prefix.as_ref().is_some_and(|old| clone_prefix(old, &temp));
+    }
     let mut file = fs::File::options()
         .write(true)
         .read(retain)
-        .create(true)
-        .truncate(true)
+        .create(!costs.cloned)
+        .truncate(!costs.cloned)
         .open(&temp)?;
-    if let Some(previous) = prefix {
+    if costs.cloned {
+        file.seek(io::SeekFrom::Start(copy))?;
+    } else if let Some(previous) = prefix {
         // 保持已提交文件的句柄，避免一边替换路径一边读到另一份基线。
         previous.rewind()?;
         if io::copy(&mut previous.take(copy), &mut file)? != copy {
@@ -47,16 +81,23 @@ fn replace(
             ));
         }
     }
+    costs.prefix_us = start.elapsed().as_micros() as u64;
+    let write = Instant::now();
     file.write_all(bytes)?;
+    costs.write_us = write.elapsed().as_micros() as u64;
+    let sync = Instant::now();
     file.sync_all()?;
+    costs.sync_us = sync.elapsed().as_micros() as u64;
     if interrupt {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "已在替换测试文件之前中断",
         ));
     }
+    let rename = Instant::now();
     fs::rename(temp, path)?;
-    Ok((file, copy + bytes.len() as u64))
+    costs.rename_us = rename.elapsed().as_micros() as u64;
+    Ok((file, copy + bytes.len() as u64, costs))
 }
 
 fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<String>> {
@@ -99,6 +140,7 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
             action == "interrupt-fixture",
             None,
             false,
+            false,
         )?;
         return Ok(None);
     }
@@ -139,6 +181,7 @@ impl Fixture {
         base: Option<u64>,
         interrupt: bool,
         file_backed: bool,
+        prefer_clone: bool,
     ) -> io::Result<String> {
         let started = Instant::now();
         let bytes = input.len();
@@ -173,12 +216,13 @@ impl Fixture {
         } else {
             None
         };
-        let (file, size) = replace(
+        let (file, size, costs) = replace(
             &dir.join("fixture.json"),
             page.as_bytes(),
             interrupt,
             prefix,
             file_backed,
+            prefer_clone,
         )?;
         let disk_us = disk.elapsed().as_micros() as u64;
         self.revision += 1;
@@ -195,7 +239,7 @@ impl Fixture {
         Ok(serde_json::json!({
            "revision": self.revision, "sentBytes": bytes, "pageBytes": size,
            "cacheBytes":self.saved.capacity(), "fileBacked":self.committed.is_some(),
-           "diskUs": disk_us, "rustUs": started.elapsed().as_micros() as u64
+           "fileCosts":costs,"diskUs": disk_us, "rustUs": started.elapsed().as_micros() as u64
         })
         .to_string())
     }
@@ -209,6 +253,7 @@ pub async fn record(
     fixture: tauri::State<'_, FixtureStore>,
     base: Option<u64>,
     file_backed: Option<bool>,
+    prefer_clone: Option<bool>,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     let dir = app.path().app_data_dir().map(|dir| dir.join("files"));
@@ -231,6 +276,7 @@ pub async fn record(
                     base,
                     action == "interrupt-measure",
                     file_backed.unwrap_or(false),
+                    prefer_clone.unwrap_or(false),
                 )
                 .map(Some)
                 .map_err(|e| e.to_string());

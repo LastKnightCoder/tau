@@ -24,6 +24,7 @@ def run(
         "handoff",
         "viewport",
         "latency",
+        "saveCosts",
         "allocations",
         "handwriting",
     ) and device.target not in (

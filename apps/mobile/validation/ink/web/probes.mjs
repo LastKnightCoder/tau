@@ -1,6 +1,6 @@
 import { legibility, handwriting } from "./legibility.mjs";
 import { cover, handoff, latency, viewport } from "./cover.mjs";
-import { dense, limits, volume, allocations } from "./load.mjs";
+import { dense, limits, volume, allocations, saveCosts } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -394,6 +394,7 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
 async function recovery({ editor, native, queue, flush, record, book, request, refresh }) {
   if (request.incremental) queue.incremental = queue.measure = true;
   queue.fileBacked = native.releaseGeometry = request.lean === true;
+  queue.preferClone = request.preferClone === true;
   await native.submit([110, 160, -1, 0, 800, 160, -1, 45]);
   await flush();
   const prefix = await record("fixture");
@@ -491,6 +492,7 @@ function previewTrial(run) {
 
 export const probes = {
   allocations: previewTrial(allocations),
+  saveCosts,
   latency: previewTrial(latency),
   viewport,
   handoff: previewTrial(handoff),

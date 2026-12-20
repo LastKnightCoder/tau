@@ -85,6 +85,7 @@ export async function latency(context) {
   const seconds = request.duration ?? 0;
   if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) throw Error("回放时长越界");
   queue.fileBacked = native.releaseGeometry = request.lean === true;
+  queue.preferClone = request.preferClone === true;
   queue.incremental = request.incremental === true;
   queue.measure = native.timing = true;
   const run = {
@@ -245,7 +246,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
   const start = summarize(await surface("watch"));
   const afterWatch = performance.now();
   const gaps = native.timing ? [] : undefined;
-  const pressure = request.pressure === "render" ? renderingPressure(editor) : null;
+  const pressure =
+    request.pressure === "render" ? renderingPressure(editor, request.sliced === true) : null;
   const lowerOffset =
     Math.max(start.clockMs - afterWatch, ...calibrations.map(([, t, b]) => t - b)) - 1;
   const feed =
@@ -267,6 +269,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       await flush();
       for (let i = 0; i < 8; i++) await nextFrame();
     }
+    await pressure?.drain();
     const pageFrames = stop();
     const beforeEnd = performance.now();
     const platform = summarize(await surface("frames"));
@@ -300,7 +303,14 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
           completedMs: distribution(feed.completed.map(v => v + offset)),
           queueMs: distribution(feed.started.map((v, i) => v - feed.arrivals[i])),
           afterReleaseMs: distribution(feed.afterRelease),
-          pressureMs: distribution(feed.workMs),
+          pressureMs: pressure ? distribution(pressure.activeMs) : null,
+          redraw: pressure
+            ? {
+                ...pressure.verify(),
+                activeMs: distribution(pressure.jobs.map(job => job.cost)),
+                elapsedMs: distribution(pressure.jobs.map(job => job.elapsed)),
+              }
+            : null,
         };
       }
       transit = {

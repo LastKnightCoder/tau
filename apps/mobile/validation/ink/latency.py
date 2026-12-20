@@ -129,6 +129,8 @@ def measure(
     schedule=False,
     lean=False,
     view_preview=False,
+    sliced=False,
+    prefer_clone=False,
 ):
     incremental = variant != "full"
     direct = variant in ("direct", "ready", "frozen", "aligned")
@@ -161,6 +163,8 @@ def measure(
             viewPreview=view_preview,
             schedule=schedule,
             pressure=pressure,
+            sliced=sliced,
+            preferClone=prefer_clone,
             duration=seconds,
             timeout=seconds + 110,
             snapshot=False,
@@ -245,8 +249,15 @@ def measure(
                 and delivery["draws"] * 2 > delivery["packets"]
             ):
                 raise RuntimeError("成批交付时绘制次数未减半")
-            if pressure == "render" and not delivery["pressureMs"]:
-                raise RuntimeError("缺少密集绘制压力")
+            if pressure == "render":
+                redraw = delivery["redraw"]
+                if (
+                    not delivery["pressureMs"]
+                    or redraw["sliced"] != sliced
+                    or redraw["strokes"] != 16 * 800
+                    or redraw["activeMs"]["n"] != 16
+                ):
+                    raise RuntimeError("密集重绘次数或笔数不符")
         if (
             seed
             and incremental
@@ -277,32 +288,47 @@ def measure(
     stats["variant"] = variant
     stats.update(
         pressure=pressure,
+        sliced=sliced,
         schedule=schedule,
         lean=lean,
         viewPackets=result.get("viewPackets", 0),
         previewDraws=m.get("previewBatches", 0) - len(cycles) if direct else None,
         pendingBytes=m["counters"]["pendingBytesPeak"],
         cacheBytes=max(s["cacheBytes"] for c in cycles for s in c["strokes"]),
+        cloned=sum(s["fileCosts"]["cloned"] for c in cycles for s in c["strokes"]),
     )
     stats["draws"] = m["counters"].get("draw", 0)
     stats["prepareBytes"] = sum(
         c["prepared"]["sentBytes"] for c in cycles if c["prepared"]
     )
+    if pressure == "render" and not seconds:
+        delivery = cycles[0]["delivery"]
+        stats.update(
+            redraw=delivery["redraw"],
+            blockMs=delivery["pressureMs"],
+            completedMs=delivery["completedMs"],
+        )
     print(device.target, stats, flush=True)
     (base / "summary.json").write_text(json.dumps(stats, indent=2))
     return device.file("fixture.json")
 
 
-def reopen(device, sample):
+def reopen(device, sample, *, strokes=807):
     resume, _ = run(device, "resume", snapshot=False, timeout=60)
-    if resume["strokes"] != 807 or device.file("fixture.json") != sample:
+    if resume["strokes"] != strokes or device.file("fixture.json") != sample:
         raise RuntimeError("重开后发生变化")
     print(device.target, "重开一致", len(sample))
 
 
 def quick(device):
     sample = measure(
-        device, "aligned", pressure="burst", schedule=True, lean=True, view_preview=True
+        device,
+        "aligned",
+        pressure="burst",
+        schedule=True,
+        lean=True,
+        view_preview=True,
+        prefer_clone=device.target == "sim",
     )
     reopen(device, sample)
     return sample
