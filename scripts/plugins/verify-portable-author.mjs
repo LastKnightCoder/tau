@@ -146,6 +146,29 @@ try {
     await assert.rejects(run(process.execPath, ["build.mjs"], author));
     assert.equal(await readFile(pointer, "utf8"), originalPointer);
   }
+  if (!published) {
+    for (const action of ["pomodoro.start", "pomodoro.open"]) {
+      await writeFile(
+        sourcePath,
+        source +
+          "\nexport const focus = context => context.app.run(" +
+          JSON.stringify(action) +
+          ", {});"
+      );
+      const old = {
+        ...manifest,
+        permissions: [],
+        targets: { desktop: { minAppVersion: "0.77.0" } },
+      };
+      await writeFile(manifestPath, JSON.stringify(old));
+      await assert.rejects(
+        run(process.execPath, ["build.mjs"], author),
+        /番茄专注要求最低客户端版本/
+      );
+      assert.equal(await readFile(pointer, "utf8"), originalPointer);
+    }
+    report.checks.push("免授权番茄动作也要求支持该动作的客户端");
+  }
   await writeFile(sourcePath, source);
   for (const patch of [{ permissions: ["whiteboards:read"] }, { version: "invalid-version" }]) {
     await writeFile(manifestPath, JSON.stringify({ ...JSON.parse(manifestText), ...patch }));

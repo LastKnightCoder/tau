@@ -399,6 +399,52 @@ export async function checkDataContract(context: PluginContext) {
   await context.entities.delete(entity.id, { expectedRevision: entity.revision });
 }
 
+export async function checkPomodoroContract(context: PluginContext) {
+  await context.permissions.request([
+    "pomodoro-timer:read",
+    "pomodoro-timer:write",
+    "pomodoro-presets:read",
+    "pomodoro-presets:write",
+    "pomodoro-presets:delete",
+    "pomodoro-stats:read",
+    "pomodoro-sessions:read",
+    "pomodoro-sessions:write",
+    "pomodoro-sessions:delete",
+    "pomodoro-audio:read",
+    "pomodoro-audio:write",
+  ]);
+  const { timer, stats, sessions, presets, audio } = context.pomodoro;
+  const subscription = timer.subscribe(snapshot => snapshot?.phase, {
+    onPermissionChange: state => console.log(state),
+  });
+  const current = await timer.get();
+  if (current?.state === "running") {
+    const paused = await timer.pause(current);
+    const resumed = await timer.resume(paused);
+    await timer.stop(resumed);
+  }
+  const list = await presets.list({ archived: false });
+  const selected = list.items[0];
+  if (!current && selected) await timer.start(selected);
+  await presets.reorder(list);
+  const created = await presets.create({ name: "阅读", mode: "countup" });
+  const renamed = await presets.update(created, { name: "写作" });
+  const archived = await presets.setArchived(renamed, true);
+  await presets.delete(archived);
+  const history = await sessions.query({ basis: "end", limit: 10 });
+  const record = history.items[0];
+  if (record) {
+    const updated = await sessions.updateDuration(record, record.focusMs);
+    await sessions.delete(updated);
+  }
+  await sessions.summary({ presetId: record?.presetId, groupBy: "day" });
+  await stats.today();
+  await stats.summary({ all: true });
+  if (context.pomodoro.capabilities.backgroundAudio) await audio.get();
+  await subscription.dispose();
+  await context.app.run("pomodoro.open", { view: "history" });
+}
+
 export async function checkFlashcardContract(context: PluginContext) {
   await context.permissions.request([
     "flashcards:read",

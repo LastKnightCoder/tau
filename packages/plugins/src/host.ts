@@ -274,6 +274,17 @@ import {
   type PluginLocalPathOptions,
   type PluginEntityDescription,
 } from "./app";
+import { createPomodoroContext, runPomodoroAction, type PomodoroAdapter } from "./pomodoro-host";
+export { createPomodoroPrompts } from "./pomodoro-host";
+export type {
+  PomodoroAdapter,
+  PomodoroPort,
+  PomodoroWrite,
+  PomodoroTimerCommand,
+  PomodoroHistoryQuery,
+  PomodoroPresetRow,
+  PomodoroSessionRow,
+} from "./pomodoro-host";
 import type { PluginFlashcards } from "./flashcards";
 
 export type FlashcardsAdapter = {
@@ -1676,6 +1687,7 @@ export class PluginHost {
       excerpts?: ExcerptsAdapter;
       materials?: MaterialsAdapter;
       materialActionFeedback?: { success(label: string): void; error(message: string): void };
+      pomodoro?: PomodoroAdapter;
       flashcards?: FlashcardsAdapter;
       mcp?: MCPAdapter;
       chat?: ChatAdapter;
@@ -2326,6 +2338,19 @@ export class PluginHost {
     context.flashcards = this.buildFlashcardsContext(deps);
     context.materials = this.buildMaterialsContext(deps);
     context.permissions = this.buildPermissionsContext(deps);
+    context.pomodoro = createPomodoroContext(this.options.pomodoro, {
+      context,
+      register,
+      declared: assertDeclared,
+      watchPermissions: notify => permissionsAdapter().subscribe?.(notify),
+      ensure: async keys => {
+        assertDeclared(keys);
+        await permissionsAdapter().ensure(context, owner, keys);
+        this.assertActive(entry, activation);
+      },
+      granted: async key =>
+        declared.has(key) && (await permissionsAdapter().query(context, key)) === "granted",
+    });
     context.data = Object.freeze({
       ...this.buildDataContext(deps),
       todos: this.buildTodosContext(deps),
@@ -4384,6 +4409,27 @@ export class PluginHost {
         });
       },
       run: async (action: PluginAppAction, options: unknown) => {
+        if (action === "pomodoro.open" || action === "pomodoro.start") {
+          this.assertActive(entry, activation);
+          const input = structuredClone(options ?? {}) as {
+            target?: import("./pomodoro").PluginPomodoroTarget;
+            view?: import("./pomodoro").PluginPomodoroView;
+          };
+          if (
+            action === "pomodoro.open" &&
+            (!input.view || !["focus", "history", "mini", "immersive"].includes(input.view))
+          )
+            throw new Error("未知番茄视图");
+          await runPomodoroAction(
+            this.options.pomodoro,
+            context,
+            action === "pomodoro.start"
+              ? { action, target: input.target }
+              : { action, view: input.view ?? "focus" }
+          );
+          this.assertActive(entry, activation);
+          return undefined as never;
+        }
         const request = readRunRequest(action, options);
         this.assertActive(entry, activation);
         if (!this.options.app) throw new Error("当前宿主不支持该动作");

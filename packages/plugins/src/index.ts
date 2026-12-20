@@ -155,6 +155,8 @@ export type {
 } from "./query";
 export {
   PluginConflictError,
+  PluginPomodoroError,
+  type PluginPomodoroErrorCode,
   PluginSyncResetRequiredError,
   type PluginSyncResetReason,
 } from "./errors";
@@ -205,6 +207,8 @@ export type {
   PluginPermissionDenial,
 } from "./permissions";
 export type * from "./flashcards";
+export type * from "./pomodoro";
+export { usePomodoroTimer, type PluginPomodoroTimerState } from "./use-pomodoro-timer";
 export type * from "./services";
 export { usePluginServices } from "./service-access";
 export type {

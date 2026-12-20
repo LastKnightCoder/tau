@@ -276,6 +276,11 @@ const permissionDomains = {
   notebooks: "笔记本",
   materials: "资料",
   chats: "对话",
+  "pomodoro-timer": "当前专注计时",
+  "pomodoro-presets": "专注预设",
+  "pomodoro-sessions": "专注记录",
+  "pomodoro-stats": "专注汇总",
+  "pomodoro-audio": "专注声音设置",
   flashcards: "闪卡",
 } as const;
 const permissionActions = { read: "读取", write: "新增和修改", delete: "删除" } as const;
@@ -289,7 +294,10 @@ export function describeCenterPermissions(
   return [...new Set(requested)].map(permission => {
     const [domain, action, extra] = permission.split(":");
     let label = permission;
-    if (permission === "todos:write") {
+    if (permission === "pomodoro-timer:write") label = "控制本机番茄钟，包括你正在进行的专注";
+    else if (permission === "pomodoro-sessions:write") label = "修正专注时长和日历时段";
+    else if (permission === "pomodoro-sessions:delete") label = "删除专注记录及其日历时段和备注";
+    else if (permission === "todos:write") {
       label = "新建和修改待办及待办项目";
     } else if (permission === "calendar:write") {
       label = "新建和修改日程及日历";

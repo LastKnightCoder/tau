@@ -2,6 +2,7 @@
 import {
   defineEditorElement,
   usePluginEnvironment,
+  usePomodoroTimer,
   type AudioInstance,
   type AudioPlayback,
   type EditorDragPreviewData,
@@ -82,10 +83,12 @@ export async function dockOpenContract(context: PluginContext) {
 
 export function Page({ context }: PluginPageProps) {
   const environment = usePluginEnvironment();
+  const { permission, current } = usePomodoroTimer();
   return (
     <div>
       {String(environment.input.coarsePointer)}
       {context.environment.platform}
+      {permission === "granted" && current?.remainingMs}
     </div>
   );
 }

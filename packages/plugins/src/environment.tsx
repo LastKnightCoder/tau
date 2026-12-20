@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from "react";
 import { createAppForegroundBridge } from "./foreground-host";
+export { PluginPomodoroProvider } from "./use-pomodoro-timer";
 export {
   APP_FOREGROUND_EVENT,
   APP_BACKGROUND_EVENT,
