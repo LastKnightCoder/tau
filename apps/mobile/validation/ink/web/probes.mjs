@@ -101,7 +101,7 @@ async function arbitration({ editor, native, flush, record }) {
   await native.submit([200, 120, 0.6, 0], { phase: "begin", source: "pen" });
   await rejected(() => native.submit(point, { phase: "begin", source: "touch" }), "手掌抢占了笔");
   await native.submit([240, 310, 0.3, 16], { phase: "end" });
-  native.penOnly = true;
+  editor.penOnly = true;
   await native.update();
   await rejected(
     () => native.submit(point, { phase: "begin", source: "touch" }),
@@ -110,7 +110,7 @@ async function arbitration({ editor, native, flush, record }) {
   await native.submit([350, 120, 0.2, 0], { phase: "begin", source: "pen" });
   await native.submit([], { phase: "cancel" });
   await native.submit([430, 120, 0.5, 0], { phase: "begin", source: "pen" });
-  native.penOnly = false;
+  editor.penOnly = false;
   await native.update();
   await rejected(() => native.submit(point, { phase: "end" }), "失效视图仍提交");
   await native.submit([620, 120, 0.1, 0, 640, 310, 0.4, 8], { source: "pen" });
@@ -173,7 +173,50 @@ export function alphaAt(canvas, x, y) {
   return canvas.getContext("2d").getImageData(px, py, 1, 1).data[3];
 }
 
-async function erase({ editor, native, refresh, flush, record, save }) {
+async function eraseReentry({ editor, native, refresh, flush, record }) {
+  const visible = x => alphaAt(editor.canvas, x, 250) > 0;
+  for (const tool of ["erase", "remove"]) {
+    editor.replace(
+      [200, 480, 760].map(x => makeStroke([x, 110, -1, 0, x, 390, -1, 20], "mono", 0))
+    );
+    editor.tool = tool;
+    refresh();
+    await native.update();
+    const before = editor.save();
+    const preview = async x => {
+      const start = performance.now();
+      while (visible(x)) {
+        if (performance.now() - start > 2000) throw Error("橡皮越界前后未更新预览 " + x);
+        await painted();
+      }
+    };
+    // 抬笔前移出左边界再跳到另一处，两个板内段之间不能补一条切口。
+    await native.submit([200, 245, -1, 0, 200, 255, -1, 8], { phase: "begin" });
+    await preview(200);
+    const v = view(editor.canvas);
+    await native.submit([-v.x / v.scale - 100, 250, -1, 24], { phase: "more" });
+    await painted();
+    await native.submit([760, 245, -1, 60, 760, 255, -1, 68], { phase: "more" });
+    await preview(760);
+    requireResult(visible(480), "橡皮在画板外误连了两段");
+    await native.submit([], { phase: "end" });
+    await flush();
+    const saved = await record("fixture");
+    requireResult(
+      saved === editor.save() && !visible(200) && visible(480) && !visible(760),
+      "橡皮回入后的提交与预览不符"
+    );
+    editor.history(false);
+    refresh();
+    requireResult(before === editor.save(), "一次连续擦除未能一次撤销");
+    editor.reset(saved);
+    refresh();
+    requireResult(!visible(200) && visible(480) && !visible(760), "重开后擦除分段丢失");
+  }
+}
+
+async function erase(context) {
+  const { editor, native, refresh, flush, record, save } = context;
   editor.config = { ...editor.config, mode: 0, width: 4 };
   const each = Array.from({ length: 63 }, (_, index) => {
     const y = 33 + index * 7;
@@ -225,6 +268,8 @@ async function erase({ editor, native, refresh, flush, record, save }) {
   refresh();
   await native.submit([300, 200, -1, 0]);
   requireResult(!editor.strokes.length, "单点被完全擦掉后仍占一笔");
+  await eraseReentry(context);
+  editor.tool = "erase";
   editor.reset(json);
   refresh();
   await save();

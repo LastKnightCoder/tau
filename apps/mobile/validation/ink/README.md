@@ -60,7 +60,7 @@ python3 handoff.py sim --direct --diagonal --dense
 ```
 
 - 默认按整页、增量、增量、整页、整页、增量轮换。`--pipeline` 对照增量组、原生帧回调直接交付组、另加页面准备组。`--variant` 可选 `full`、`tail`、`direct`、`ready`、静止底图反例 `frozen` 或按列调整分块的 `aligned`。后者沿用 `ready` 的交付和准备步骤。`--seconds` 只配合单组，持续时间以完整一轮结束为界。`--direct` 只用于确认分块交付画面，不参加计时。`handoff.py` 改传 `--aligned` 可录制按列分块组。
-- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录测量前短往返以及观察开始和结束时的校准。`saveClock` 单独校准页面和 Rust，`command` 依次记录进入、目录就绪、开始写入和返回前的时间。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
+- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录测量前短往返以及观察开始和结束时的校准。`saveClock` 单独校准页面和 Rust，`command` 依次记录进入、阻塞工作线程开始、目录就绪、开始写入和返回前的时间。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
 - 从当前目录执行 `python3 timeline.py "$INK_OUT/runs/sim/latency-编号/report.json"`，`INK_OUT` 指仓库根目录下的 `output/ink-mobile`。同目录会生成 `timeline.json`。页面只保留最近八轮明细，驱动从本次进度文件中重建整段记录并核对重叠区间。`report.json` 中的 `result.retained` 为页面最终保留的轮数，`result.rounds` 是电脑汇总后的完整记录。过程采样文件位于 `memory/设备-编号/renderer.jsonl`。采样缺失或进程被替换不能当成内存下降。明细只保留每轮每层前 64 个长间隔。完整判据与反例见[复验记录](/docs/tasks/whiteboard-pdf-ink/latency.md)。
 
 - `timeline.json` 的 `costs.ms` 按笔汇总，`slowSave` 和 `slowAck` 分开列最慢的一笔。`toRust` 与 `toPage` 各有 `storageError` 估计误差，`upToPage`、`toPlugin` 与 `ackReturn` 各有 `nativeError` 估计误差。小于误差的差值可能出现负数。
@@ -96,7 +96,7 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 
 ## 试写
 
-顶部选择白板或 PDF。选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
+顶部选择白板或 PDF。选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。iOS 原生与 WebView 在笔刚抬起后的 350 ms 内忽略新落下的手指。开启「仅用笔」后，原生与 WebView 均只接受笔，手指仍能操作工具栏。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。保持接触越出画板再回来时，两段分别生效，可以一次撤销。系统取消的手势不提交。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
 
 旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面验证页能重开带逐笔参数的第二版，旧版导出仍可重开。当前文件只用于隔离实验。
 
@@ -155,10 +155,11 @@ python3 preview_series.py --record
 python3 system_input.py sim
 python3 system_input.py android
 python3 system_input.py sim --tool erase
+python3 system_input.py sim --tool web-pairs
 python3 system_input.py android --tool remove
 ```
 
-- `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理和历史。
+- `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理、越界回入时的分段预览和提交、历史及重开。
 - `legibility` 用合成笔画写三行，依次是原轨迹、默认平滑及同样的采样点放慢一倍。每行核对负号、小数点、竖钩、直角、根号、上标及荧光往返和叠画。命令输出 `ready` 表明报告已收回，`result.needsReview` 为真时必须查未覆盖的位置和局部图，不能判为笔形通过。批次加速输入不参加计时。传 `--candidate` 或 `--steady` 用折返候选或慢写降噪候选替换第三行，速度与第一行相同，任一独立检查位置没有墨就中止。`--fine` 保留第一行原轨迹，改用慢写与细线候选对照第二、三行，右端增加线宽 2 的菱形。普通试写的默认参数不变。
 - `reconnect` 仅专用模拟器。模拟结束回放时切到 WebView，实际重载页面，检查新页面能接管仍在的原生视图并写入第一笔。
 - `recovery` 在测试文件替换前模拟写入失败，核对旧文件、画面、换页限制和重试，最后重启读回。`volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
@@ -166,7 +167,7 @@ python3 system_input.py android --tool remove
 - `contour.py` 用桌面 Chrome 逐像素比较分块预览和整笔落定，依赖上面的离线构建与 Playwright CLI。核查三档缩放、逐点和不同分批、往返及原地密集绕圈。查看 `output/playwright/ink-contour-*/result.json` 的 `deltaPixels`（透明度偏差大于 2 的像素数）、`maxDelta` 和 `flattened`（已达到路径容量上限的分块数）。抗锯齿结果依浏览器而异。加 `--caps` 则另查首尾减压，在三档倍率和两种像素位置对照内圈是否封闭。每行依次为倍率、模式、压力响应、闭合失败数、误封数和两类总数。另传 `--tiles` 检查不同方向笔迹的暂存底图、填充量、边缘和取消还原。
 - `viewport` 只在专用模拟器使用。分别在白板与 PDF 已有墨迹上分批画线并原路折返，取横截面查接缝。取消、旋转放大、切页并返回后，核对整幅墨层像素、两份文件和待确认笔数。为避免影响计时，这些读取单独运行。
 - `handoff.py` 需要 FFmpeg 和 ffprobe，仅支持专用 `sim` 与 `android`。录制前五行各一笔、第六行两笔相同的黄色荧光线。在 `--frames 2`（默认）、`1`、`0` 下分别等待两次、一次或不等待页面刷新就请原生撤下暂画。`--page` 试验单层绘制，原生照常采样，按帧把新点交到页面暂画。`--patch` 在同一层只恢复并重画上次暂画覆盖的区域，`--dense` 放入 800 笔背景，`--measure` 关闭录制与截图只计时。`--diagonal` 改用 240 Hz 长斜笔，首笔折返。`--tiles` 按原生已算出的几何分批更新，只恢复覆盖的分块，与 `--patch` 二选一。可加 `--repeat` 让同一进程连续回放四轮密集长斜笔，在同样的保存路径上比较应用内存。每组交替三轮，取本次 `colors.json` 和出现异常时的 `transition.png`，结合[判据](/docs/tasks/whiteboard-pdf-ink/quality.md)核对。回执成功表示可分析，仍要看变深或变空的帧。
-- `system_input.py` 仅操作专用模拟器，用 XCUITest 和 ADB 从系统产生触摸，`--tool` 可选 `pen`、`erase` 或 `remove`。校验应用内接纳、撤帧、保存和读回。笔压、掌触硬件与真实笔尖延迟不在模拟器结论内。
+- `system_input.py` 仅操作专用模拟器，用 XCUITest 和 ADB 从系统产生触摸，`--tool` 可选 `pen`、`erase` 或 `remove`。iPad 模拟器的 `web-pairs` 会切到 WebView 连续双击六组，分别核对按下、抬起、保存和冷启动。校验应用内接纳、撤帧、保存和读回。笔压、掌触硬件与真实笔尖延迟不在模拟器结论内。
 - `python3 trial.py sim --case soak --seconds 1800` 在前台持续回放，建议先用 10 秒试跑。默认由系统显示回调推进，传 `--driver web` 可对比逐批跨 WebView 传入样本的开销。`python3 lifecycle.py android --seconds 1800` 还会在专用模拟器中退后台并回到前台，结束后重新启动并检查文件，目标可换 `sim`。独立应用测量时保持亮屏，完成、失败或心跳停止后解除。每 24 笔重读，报告记录本进程内存、温控和调度帧，后台进程与实际显示延迟不在统计内。
 - 两台专用模拟器都装好当前构建后，在没有并发构建的环境执行 `preview_series.py`。它按空板、800 笔分组，串行跑两种长斜笔方案各三次。另加 `--record` 则只录制分块方案各三次。汇总在 `output/ink-mobile/timing-*.jsonl` 和 `clips-*.jsonl`，以 `run` 对应本次回执。接纳和次数由程序检查，录像仍需查每行 `darkerFrames` 和 `blankFrames`，计时结果不包含录制组。计时和录像都会改写模拟器的合成稿。
 - 报告按 `runs/<设备>/<场景>-<编号>/report.json` 保存，另有 `evidence.png`。只接纳本次请求的编号。未收到回执、原稿元数据变化或期望不符就停止。失败时先检查该运行目录与 `diagnostics.json` 里的计数。手写内容留在设备上。

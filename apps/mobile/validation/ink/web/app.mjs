@@ -74,8 +74,7 @@ function refresh() {
       (platform === "ios" ? "iOS" : "Android") +
       " · " +
       (native.backend === "native" ? "原生预览" : "WebView");
-    get("pencil").hidden = native.backend !== "native";
-    pressed(get("pencil"), native.penOnly);
+    pressed(get("pencil"), editor.penOnly);
   }
   const { strokes, tool, selected } = editor;
   const count = strokes.reduce((n, s) => n + s.rows.length / 4, 0);
@@ -278,7 +277,10 @@ async function start() {
         return editor.gesture(rows, source, tool);
       }),
     failed,
-    key => (webEvents[key] = (webEvents[key] ?? 0) + 1)
+    key => {
+      webEvents[key] = (webEvents[key] ?? 0) + 1;
+      if (key === "up" || key === "cancelled") queueMicrotask(() => native?.onAck?.());
+    }
   );
   native = new NativeInk(
     editor,
@@ -305,7 +307,7 @@ async function start() {
     });
   get("pencil").onclick = () =>
     edit(() => {
-      native.penOnly = !native.penOnly;
+      editor.penOnly = !editor.penOnly;
     });
   if (!trial) {
     const select = get("restore");

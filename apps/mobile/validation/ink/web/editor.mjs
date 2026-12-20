@@ -1,3 +1,4 @@
+import { eraseSegments } from "./viewport.mjs";
 import { MarkerTiles } from "./marker.mjs";
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
@@ -47,6 +48,7 @@ export class Editor {
     this.selected = new Set();
     this.tool = "pen";
     this.natural = false;
+    this.penOnly = false;
     this.color = 0;
     this.reset(null);
   }
@@ -264,15 +266,24 @@ export class Editor {
       return false;
     }
     if (tool !== "erase" && tool !== "remove") throw Error("未知工具");
-    if (preview) return this.previewErase(points, tool);
+    const segments = eraseSegments(this, points);
+    if (preview) {
+      for (const segment of segments) this.previewErase(segment, tool);
+      return;
+    }
     this.hidden = null;
+    let next = this.strokes;
+    for (const segment of segments) next = this.erase(next, segment, tool);
+    return next !== this.strokes && this.replace(next);
+  }
+
+  erase(strokes, points, tool) {
     const radius = eraseRadius(tool);
     const region = eraseBounds(points, radius);
     const mask = eraser(points, radius);
-
-    const next = [];
     let changed = false;
-    for (const stroke of this.strokes) {
+    const next = [];
+    for (const stroke of strokes) {
       if (!touchesStroke(stroke, mask, this.filter, this.config, this.canvas, this.hit, region)) {
         next.push(stroke);
         continue;
@@ -286,6 +297,6 @@ export class Editor {
           next.push(updated);
       }
     }
-    return changed && this.replace(next);
+    return changed ? next : strokes;
   }
 }

@@ -60,6 +60,17 @@ final class InkEvents: XCTestCase {
     }
   }
 
+  func testConsecutive() {
+    continueAfterFailure = false
+    let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
+    app.activate()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+    for i in 0..<6 {
+      let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2 + Double(i) * 0.1, dy: 0.45))
+      point.doubleTap()
+    }
+  }
+
   func testEraserGesture() {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")

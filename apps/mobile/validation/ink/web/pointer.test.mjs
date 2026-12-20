@@ -21,8 +21,9 @@ function setup(t) {
     (rows, source) => finished.push({ rows, source }),
     assert.fail
   );
-  function send(type, id, x = 25) {
+  function send(type, id, x = 25, time = 0) {
     const event = new Event("pointer" + type);
+    Object.defineProperty(event, "timeStamp", { value: time });
     Object.assign(event, {
       pointerType: id === 1 ? "pen" : "touch",
       pointerId: id,
@@ -72,5 +73,38 @@ test("所属指针被系统取消后不得写入，紧随其后的同编号短�
   assert.deepEqual(
     finished.map(s => s.rows[0]),
     [80]
+  );
+});
+
+test("两次快写之间手指点按不会留下黑点，稍后仍能手写", t => {
+  const { send, finished } = setup(t);
+  send("down", 1, 100, 0);
+  send("up", 1, 110, 30);
+  send("down", 2, 160, 42);
+  send("up", 2, 160, 53);
+  send("down", 1, 200, 61);
+  send("up", 1, 210, 96);
+  send("down", 2, 260, 900);
+  send("up", 2, 290, 960);
+  assert.deepEqual(
+    finished.map(s => [s.source, s.rows[0], s.rows.at(-4)]),
+    [
+      ["笔", 100, 110],
+      ["笔", 200, 210],
+      ["触摸", 260, 290],
+    ]
+  );
+});
+
+test("捕获失败后保留越界样本与回入点，其他手指移动不能混入", t => {
+  const { send, finished } = setup(t);
+  send("down", 1, 120);
+  send("move", 1, -10);
+  send("move", 2, 320);
+  send("move", 1, 640);
+  send("up", 1, 660);
+  assert.deepEqual(
+    finished.map(s => s.rows.filter((_, i) => i % 4 === 0)),
+    [[120, -10, 640, 660]]
   );
 });

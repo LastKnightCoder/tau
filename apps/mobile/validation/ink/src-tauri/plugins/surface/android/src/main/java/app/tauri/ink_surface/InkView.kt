@@ -95,7 +95,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         }
         input.copyInto(raw, size)
         geometry.copyInto(cooked, size)
-        if (spec.tiledPreview) {
+        if (spec.tiledPreview || spec.erasing) {
             size += input.size
             return true
         }

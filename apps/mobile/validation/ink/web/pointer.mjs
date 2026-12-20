@@ -4,11 +4,14 @@ import { projection, toContent } from "./viewport.mjs";
 export function attachPointer(editor, done, failed, count = () => {}) {
   const canvas = editor.canvas;
   let draft, raf;
+  let lastPen = -Infinity;
   function cancel(reason = "interrupted") {
     cancelAnimationFrame(raf);
     raf = 0;
     if (!draft) return;
+    count(draft.pen ? "penInterrupted" : "otherInterrupted");
     draft = null;
+    editor.hidden = null;
     count(reason);
     editor.paint();
   }
@@ -38,7 +41,8 @@ export function attachPointer(editor, done, failed, count = () => {}) {
   canvas.onpointerdown = e => {
     if (editor.page?.pan || editor.suspended) return;
     const pen = e.pointerType === "pen";
-    if (!pen && (!e.isPrimary || draft?.pen)) {
+    const palm = e.pointerType === "touch" && e.timeStamp - lastPen < 350;
+    if (!pen && (!e.isPrimary || draft?.pen || editor.penOnly || palm)) {
       count("ignored");
       return;
     }
@@ -49,6 +53,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       }
       cancel(pen && !draft.pen ? "preempted" : "interrupted");
     }
+    if (e.cancelable) e.preventDefault();
     try {
       canvas.setPointerCapture(e.pointerId);
     } catch {
@@ -62,6 +67,8 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       view: projection(editor),
       source: pen ? "笔" : e.pointerType === "touch" ? "触摸" : "鼠标",
     };
+    if (pen) lastPen = e.timeStamp;
+    count(pen ? "penDown" : "otherDown");
     count("down");
     add(e);
     draft.tool = editor.operation(draft.rows[0], draft.rows[1]);
@@ -74,20 +81,35 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       raf = 0;
       if (!draft) return;
       try {
-        editor.gesture(draft.rows, draft.source, draft.tool, true);
+        const incremental = draft.tool === "erase" || draft.tool === "remove";
+        const rows = incremental ? draft.rows.slice(draft.previewOffset ?? 0) : draft.rows;
+        editor.gesture(rows, draft.source, draft.tool, true);
+        if (incremental) draft.previewOffset = draft.rows.length - 4;
       } catch (error) {
         cancel("previewError");
         failed(error);
       }
     });
   }
-  canvas.onpointermove = e => {
-    if (draft?.id !== e.pointerId) return;
-    add(e);
-    queuePreview();
+  // WebKit 在快速连写时可能将第二次接触交给双击或滚动手势。
+  canvas.ontouchstart = e => {
+    if (!editor.page?.pan && !editor.suspended && e.cancelable) e.preventDefault();
   };
+  const owns = e => draft?.id === e.pointerId && draft.pen === (e.pointerType === "pen");
+  // 捕获失败时，越界的移动事件仍会经过当前文档。
+  canvas.ownerDocument.addEventListener(
+    "pointermove",
+    e => {
+      if (!owns(e)) return;
+      if (draft.pen) lastPen = e.timeStamp;
+      add(e);
+      queuePreview();
+    },
+    true
+  );
   function release(e) {
-    if (draft?.id !== e.pointerId) return;
+    if (!owns(e)) return;
+    if (draft.pen) lastPen = e.timeStamp;
     if (e.type === "pointercancel") {
       cancel("cancelled");
       return;
@@ -97,6 +119,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
     cancelAnimationFrame(raf);
     raf = 0;
     draft = null;
+    count(source === "笔" ? "penUp" : "otherUp");
     count("up");
     done(rows, source, tool);
   }

@@ -131,6 +131,26 @@ def eraser_events(target, case):
     print(target,case,"原生书写后切换并擦除通过")
 
 
+def consecutive():
+    device = Device("sim")
+    report, folder = run(device, "system", backend="web", snapshot=False)
+    ios_events("testConsecutive")
+    result = wait_for_input(device, report, folder, 12)
+    counts = result.get("webEvents", {})
+    if (report["backend"] != "web" or counts.get("down") != 12 or counts.get("up") != 12
+            or counts.get("cancelled") or result.get("saved") != 12):
+        raise RuntimeError("WebView 连续点按丢失或重复")
+    saved = device.file("fixture.json")
+    strokes = json.loads(saved)["strokes"]
+    if len(strokes) != 12 or any(
+        abs(strokes[i]["rows"][0] - strokes[i+1]["rows"][0]) > 1 for i in range(0,len(strokes),2)
+    ):
+        raise RuntimeError("同位置点按未逐笔保存")
+    reopened, _ = run(device, "resume", snapshot=False)
+    if reopened["strokes"] != 12 or device.file("fixture.json") != saved:
+        raise RuntimeError("WebView 连写重开不一致")
+
+
 def events(target):
     device = Device(target)
     report, folder = run(device, "system", snapshot=False)
@@ -200,11 +220,15 @@ def validate_strokes(device,report,folder,result):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape"),default="pen")
+    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs"),default="pen")
     parser.add_argument("--turn",type=int, choices=(0,1,2,3))
     parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
-    if args.tool == "landscape":
+    if args.tool == "web-pairs":
+        if args.target != "sim":
+            parser.error("连续双击只在专用 iPad 模拟器执行")
+        consecutive()
+    elif args.tool == "landscape":
         if args.target!="sim":
             raise ValueError("这里只控制专用 iPad 模拟器的横屏")
         landscape()

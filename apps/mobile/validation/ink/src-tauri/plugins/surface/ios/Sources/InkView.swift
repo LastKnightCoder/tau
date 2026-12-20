@@ -55,7 +55,7 @@ private final class Trace {
     raw.append(contentsOf: input)
     let offset = cooked.count
     cooked.append(contentsOf: geometry)
-    if spec.tiledPreview { return true }
+    if spec.tiledPreview || spec.erasing { return true }
     if !spec.refine {
       appendPath(cooked, offset, cooked.count, path)
       return true
@@ -178,6 +178,8 @@ final class InkView: UIView {
   private weak var webView: WKWebView?
   private var spec: InkLayout?
   private var owner: UITouch?
+  private var lastPencil = -TimeInterval.infinity
+  private var outside = false
   private var sequence = 0
   private var current: Trace?
   private var playback: [Float]?
@@ -192,6 +194,7 @@ final class InkView: UIView {
   override init(frame: CGRect) {
     super.init(frame: frame)
     isMultipleTouchEnabled = true
+    isExclusiveTouch = true
     isOpaque = false
     backgroundColor = .clear
     clipsToBounds = true
@@ -263,6 +266,7 @@ final class InkView: UIView {
   func cancel(_ reason: String) {
     guard current != nil else { return }
     count(reason)
+    if let trace = current { count(trace.source + "Interrupted") }
     if playback != nil, let trace = current {
       playback = nil
       channel?.send(["kind": "interrupted", "id": trace.id, "reason": reason] as JsonObject)
@@ -284,6 +288,8 @@ final class InkView: UIView {
     if current != nil { cancel("preempted") }
     sequence += 1
     current = Trace(id: sequence, layout: spec, source: source, start: time)
+    outside = false
+    count(source + "Down")
     count("down")
     return true
   }
@@ -312,6 +318,7 @@ final class InkView: UIView {
     heldBytes += overlay?.capacityBytes ?? 0
     counters["pendingBytesPeak"] = max(counters["pendingBytesPeak"] ?? 0, heldBytes)
     counters["strokeBytesPeak"] = max(counters["strokeBytesPeak"] ?? 0, trace.capacityBytes)
+    count(trace.source + "Up")
     count("up")
     counters["maxPending"] = max(counters["maxPending"] ?? 0, pending.count)
     if !trace.spec.directPreview { setNeedsDisplay() }
@@ -339,10 +346,16 @@ final class InkView: UIView {
   private func sample(_ touch: UITouch, event: UIEvent?) {
     guard let trace = current, bounds.width > 0 else { return }
     let ratio = trace.spec.units / bounds.width
+    if touch.type == .pencil { lastPencil = touch.timestamp }
     let batch = event?.coalescedTouches(for: touch) ?? []
     var rows: [Float] = []
     func collect(_ sample: UITouch) {
       let point = sample.preciseLocation(in: self)
+      let beyond = !bounds.contains(point)
+      if outside != beyond {
+        count(beyond ? "exit" : "reentry")
+        outside = beyond
+      }
       let p =
         sample.type == .pencil && sample.maximumPossibleForce > 0
         ? min(1, max(0, Float(sample.force / sample.maximumPossibleForce))) : -1
@@ -375,6 +388,11 @@ final class InkView: UIView {
     let candidates = touches.sorted { $0.type == .pencil && $1.type != .pencil }
     for touch in candidates {
       let source = touch.type == .pencil ? "pen" : "touch"
+      // 提笔换笔画时，手掌先落回画板也不能留下短点。
+      if source == "touch" && touch.timestamp - lastPencil < 0.35 {
+        count("ignored")
+        continue
+      }
       if begin(source, touch.timestamp) {
         owner = touch
         sample(touch, event: event)

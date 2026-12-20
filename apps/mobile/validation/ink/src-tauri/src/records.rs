@@ -273,7 +273,6 @@ pub async fn record(
     app: tauri::AppHandle,
     action: String,
     mut data: Option<String>,
-    fixture: tauri::State<'_, FixtureStore>,
     base: Option<u64>,
     file_backed: Option<bool>,
     prefer_clone: Option<bool>,
@@ -282,37 +281,45 @@ pub async fn record(
     if action == "clock" {
         return Ok(Some(entered.to_string()));
     }
-    let dir = fixture.directory(&app)?;
-    let resolved = clock_ms();
-    if let Some(value) = data.as_mut().filter(|_| {
-        matches!(
-            action.as_str(),
-            "fixture" | "interrupt-fixture" | "measure-fixture" | "interrupt-measure"
-        )
-    }) {
-        let mut store = fixture.page.lock().map_err(|_| "实验文件队列中断")?;
-        if matches!(action.as_str(), "measure-fixture" | "interrupt-measure") {
-            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            let started = clock_ms();
-            let mut info = store
-                .write(
-                    dir,
-                    std::mem::take(value),
-                    base,
-                    action == "interrupt-measure",
-                    file_backed.unwrap_or(false),
-                    prefer_clone.unwrap_or(false),
-                )
-                .map_err(|e| e.to_string())?;
-            drop(store);
-            info["command"] = serde_json::json!({
-                "entered": entered, "resolved": resolved, "started": started, "finished": clock_ms()
-            });
-            return Ok(Some(info.to_string()));
+    // 刷盘可能跨过多个显示周期，避免与预览、确认争用异步执行线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        let worker = clock_ms();
+        let fixture = app.state::<FixtureStore>();
+        let dir = fixture.directory(&app)?;
+        let resolved = clock_ms();
+        if let Some(value) = data.as_mut().filter(|_| {
+            matches!(
+                action.as_str(),
+                "fixture" | "interrupt-fixture" | "measure-fixture" | "interrupt-measure"
+            )
+        }) {
+            let mut store = fixture.page.lock().map_err(|_| "实验文件队列中断")?;
+            if matches!(action.as_str(), "measure-fixture" | "interrupt-measure") {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                let started = clock_ms();
+                let mut info = store
+                    .write(
+                        dir,
+                        std::mem::take(value),
+                        base,
+                        action == "interrupt-measure",
+                        file_backed.unwrap_or(false),
+                        prefer_clone.unwrap_or(false),
+                    )
+                    .map_err(|e| e.to_string())?;
+                drop(store);
+                info["command"] = serde_json::json!({
+                    "entered": entered, "worker": worker, "resolved": resolved,
+                    "started": started, "finished": clock_ms()
+                });
+                return Ok(Some(info.to_string()));
+            }
+            store.saved = String::new();
+            store.committed = None;
+            return access(dir, &action, Some(value)).map_err(|e| e.to_string());
         }
-        store.saved = String::new();
-        store.committed = None;
-        return access(dir, &action, Some(value)).map_err(|e| e.to_string());
-    }
-    access(dir, &action, data.as_deref()).map_err(|e| e.to_string())
+        access(dir, &action, data.as_deref()).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

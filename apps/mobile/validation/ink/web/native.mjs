@@ -38,7 +38,6 @@ export class NativeInk {
     this.epoch = 0;
     this.layouts = new Map();
     this.backend = "native";
-    this.penOnly = false;
     this.channel = new Channel();
     this.channel.onmessage = event => this.dispatch(event);
     this.setup = Promise.resolve();
@@ -160,7 +159,7 @@ export class NativeInk {
         !page?.pan &&
         this.backend === "native" &&
         ["pen", "mono", "high", "erase", "remove"].includes(tool),
-      penOnly: this.penOnly,
+      penOnly: this.editor.penOnly,
     };
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;

@@ -45,6 +45,31 @@ export function toContent(projection, x, y) {
   return [originX + cos * dx + sin * dy, originY - sin * dx + cos * dy];
 }
 
+// 保留一次按下的所有可见段。两次进入之间没有板内采样，不能补一条擦除线。
+export function eraseSegments(editor, points) {
+  const { box, unit, cos, sin, originX, originY } = projection(editor);
+  const right = box.width * unit;
+  const bottom = box.height * unit;
+  const segments = [];
+  let current;
+  for (const point of points) {
+    const dx = point[0] - originX;
+    const dy = point[1] - originY;
+    const x = dx * cos - dy * sin;
+    const y = dx * sin + dy * cos;
+    if (x < 0 || x > right || y < 0 || y > bottom) {
+      current = null;
+      continue;
+    }
+    if (!current) {
+      current = [];
+      segments.push(current);
+    }
+    current.push(point);
+  }
+  return segments;
+}
+
 export function fitPage(world, page) {
   if (!page) {
     world.removeAttribute("style");
