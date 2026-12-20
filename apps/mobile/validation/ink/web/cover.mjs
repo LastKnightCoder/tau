@@ -98,9 +98,10 @@ export async function latency(context) {
     },
   };
   const rounds = [];
+  let completed = 0;
   const begin = performance.now();
   do {
-    if (rounds.length) {
+    if (completed) {
       editor.reset(null);
       editor.replace([]);
     }
@@ -111,7 +112,7 @@ export async function latency(context) {
       platform.interruptions ||
       !platform.enabled ||
       !Number.isFinite(start.clockMs) ||
-      queue.saved !== (rounds.length + 1) * (request.seed ? 8 : 7) ||
+      queue.saved !== (completed + 1) * (request.seed ? 8 : 7) ||
       writes.some((entry, i) => entry.append !== (queue.incremental && (request.seed || i > 0)))
     )
       throw Error("回放中断或传输路径不符");
@@ -129,12 +130,22 @@ export async function latency(context) {
       strokes,
       memoryKiB: start.memoryKiB,
     });
+    completed++;
+    if (seconds) {
+      // 主机每 30 秒收取一次，保留八轮以覆盖至少两次采集间隔。
+      if (rounds.length > 8) rounds.shift();
+      await context.record(
+        "progress",
+        JSON.stringify({ case: "latency", nonce: request.nonce, completed, rounds })
+      );
+    }
   } while (performance.now() - begin < seconds * 1000);
   return {
     incremental: queue.incremental,
     direct: native.layout.directPreview,
     seed: !!request.seed,
     freeze: editor.freeze,
+    completed,
     rounds,
     activeMs: performance.now() - begin,
   };
@@ -200,7 +211,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
   await native.update();
   await painted();
   if (document.visibilityState !== "visible") throw Error("应用不在前台");
-  await record("progress", JSON.stringify({ nonce: request.nonce, case: "handoff" }));
+  if (!native.timing)
+    await record("progress", JSON.stringify({ nonce: request.nonce, case: "handoff" }));
   // 给模拟器录制器留出空纸基准帧，三组只改变接纳后等待的帧数。
   if (!request.measureOnly) for (let i = 0; i < 75; i++) await nextFrame();
   const rows = diagonal ? [150, 190, 230, 270, 310, 350] : [50, 130, 210, 290, 370, 450];

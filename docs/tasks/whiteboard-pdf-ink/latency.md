@@ -112,3 +112,9 @@ Chrome 使用实际 Wasm、公共轮廓与实心颜色，在整数与半像素�
 第一版与最终检查目录为 `ink-contour-d8253521`、`ink-contour-e8e03dfa`。6 倍放大仍有 12 处开口，保留为后续实笔问题。真实手写是否该闭合需要书写意图，不能用强行封口或增粗笔迹消除指标。
 
 **复跑。** 根目录执行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --fine --bench-steady --holdout --fidelity --lab`，检查 `output/ink-exploration/fine.json` 和 `caps.json`。核对旧解释时给 `INK_PREVIOUS_WASM` 传入 `a481d19f8` 构建出的 `tau_ink_wasm.wasm`。在独立应用目录执行 `python3 contour.py --caps`，细节见[实验命令](/apps/mobile/validation/ink/README.md)。
+
+## 长测观察对测量本身的影响
+
+首轮长测在页面里保留每一轮的逐笔计时，直到半小时结束再发回。第 2、3、4 个窗口 iPad 网页进程 RSS 中位数从 269.4、271.0 增至 271.8 MiB。尚未超过 20 MiB，但连续上升触发调查。确认记录集合的存活期随时长增加。RSS 还包含系统缓存及未归还的页，不能只凭这条曲线把增长全归到计时记录。
+
+将页面保留上限改为最近八轮，沿用模拟器本地进度文件，主机在采集进程内存时同时取回明细。只合并本次编号，相同轮次必须完全一致。出现缺轮或乱序就拒绝给出完整结果。只向电脑移交合成回放的计数和计时，不增加手写内容外传路径。复验要求长测回执重建所有轮次，换页、取消、落定与冷启动等验收保持有效。另记录主机采集可能引入的扰动。

@@ -66,7 +66,18 @@ def processes(device):
     return (app, web), {"webPss": pss}
 
 
-def monitor(device, folder, stop):
+def merge_window(collected, packet):
+    rounds = packet["rounds"]
+    start = packet["completed"] - len(rounds)
+    if start < 0 or start > len(collected) or packet["completed"] < len(collected):
+        raise RuntimeError("长测轮次缺失或倒退")
+    overlap = len(collected) - start
+    if collected[start:] != rounds[:overlap]:
+        raise RuntimeError("长测重叠区间不一致")
+    collected.extend(rounds[overlap:])
+
+
+def monitor(device, folder, stop, nonce, windows):
     origin = time.monotonic()
     prior = None
     with (folder / "renderer.jsonl").open("x") as stream:
@@ -79,6 +90,12 @@ def monitor(device, folder, stop):
             except (ValueError, StopIteration, TypeError, sp.SubprocessError) as e:
                 reading = {"unavailable": type(e).__name__}
             print(json.dumps(dict(seconds=seconds, **reading)), file=stream, flush=True)
+            try:
+                packet = json.loads(device.file("progress.json"))
+            except (OSError, RuntimeError, sp.SubprocessError, json.JSONDecodeError):
+                continue
+            if packet.get("nonce") == nonce and packet.get("case") == "latency":
+                windows.append(packet)
 
 
 def summarize(report):
@@ -108,12 +125,15 @@ def measure(device, variant, seconds=0):
     seed = variant in ("ready", "frozen")
     monitor_stop = Event()
     worker = None
+    windows = []
 
     def launched(d, nonce):
         nonlocal worker
         path = OUT / "memory" / (d.target + "-" + nonce[:8])
         path.mkdir(parents=True, exist_ok=False)
-        worker = Thread(target=monitor, args=(d, path, monitor_stop), daemon=True)
+        worker = Thread(
+            target=monitor, args=(d, path, monitor_stop, nonce, windows), daemon=True
+        )
         worker.start()
         print("进程采样", path.name, flush=True)
 
@@ -137,7 +157,13 @@ def measure(device, variant, seconds=0):
             worker.join()
     m = r["metrics"]
     result = r["result"]
-    cycles = result["rounds"]
+    cycles = []
+    for packet in [*windows, result]:
+        merge_window(cycles, packet)
+    result["retained"] = len(result["rounds"])
+    if result["retained"] > 8:
+        raise RuntimeError("页面保留了过多逐笔记录")
+    result["rounds"] = cycles
     count = len(cycles) * 7
     if (
         not count
@@ -173,6 +199,8 @@ def measure(device, variant, seconds=0):
             for i, s in enumerate(cycle["strokes"])
         ):
             raise RuntimeError("没有按指定基线写入")
+    if seconds:
+        (base / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2))
     stats = summarize(r)
     stats["hostLoad"] = load
     stats["direct"] = direct
