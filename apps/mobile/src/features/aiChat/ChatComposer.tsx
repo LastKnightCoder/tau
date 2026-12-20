@@ -38,9 +38,6 @@ import { SkillPickerSheet } from "./SkillPickerSheet";
 
 const ROUND_BUTTON =
   "grid h-[38px] w-[38px] shrink-0 place-items-center rounded-full transition-transform active:scale-90";
-/** 下排工具：细描边圆钮 / 胶囊，与右侧主按钮区分轻重 */
-const TOOL_BUTTON =
-  "border-line-2 text-ink-2 flex h-[34px] shrink-0 items-center justify-center rounded-full border transition-transform active:scale-95";
 const MAX_IMAGES = 4;
 /** 抬手时位移超过此值视为滑动，不接管聚焦 */
 const TAP_SLOP_PX = 10;
@@ -83,7 +80,7 @@ export function ChatComposer(props: {
   onStop(): void;
 }) {
   const { t, locale } = useWorkspaceI18n();
-  const { drafts, sessionId } = props;
+  const { drafts, sessionId, embedded } = props;
   const [draft] = useState(
     () =>
       (sessionId && drafts?.get(sessionId)) ||
@@ -229,6 +226,11 @@ export function ChatComposer(props: {
     ref.current?.click();
   };
 
+  const toolButton = cn(
+    "text-ink-2 flex h-[34px] shrink-0 items-center justify-center rounded-full border transition-transform active:scale-95",
+    embedded ? "border-line-2/70" : "border-line-2"
+  );
+  const modeButton = cn(ROUND_BUTTON, "text-ink-1", embedded ? "bg-surface" : "bg-page");
   const trailing = props.running ? (
     <button
       type="button"
@@ -253,7 +255,7 @@ export function ChatComposer(props: {
       type="button"
       aria-label={t("composer.keyboard")}
       onClick={focusInput}
-      className={cn(ROUND_BUTTON, "bg-page text-ink-1")}
+      className={modeButton}
     >
       <Keyboard size={18} aria-hidden="true" />
     </button>
@@ -266,7 +268,7 @@ export function ChatComposer(props: {
         inputRef.current?.blur();
         setVoiceMode(true);
       }}
-      className={cn(ROUND_BUTTON, "bg-page text-ink-1")}
+      className={modeButton}
     >
       <Mic size={18} aria-hidden="true" />
     </button>
@@ -276,12 +278,9 @@ export function ChatComposer(props: {
     <div
       // 输入区由外壳贴在键盘上沿，本就可见；自动露出会对它 scrollIntoView，把整页往上卷
       data-kb-optout="true"
-      className={cn(
-        "shrink-0 px-3 pt-2",
-        props.embedded ? "mobile-chat-composer bg-surface" : "bg-page"
-      )}
+      className={cn("shrink-0 px-3 pt-2", embedded ? "mobile-chat-composer bg-surface" : "bg-page")}
       style={{
-        paddingBottom: props.embedded ? undefined : "calc(var(--mobile-screen-safe-bottom) + 10px)",
+        paddingBottom: embedded ? undefined : "calc(var(--mobile-screen-safe-bottom) + 10px)",
       }}
     >
       {unsent.length > 0 && (
@@ -314,8 +313,15 @@ export function ChatComposer(props: {
           ))}
         </div>
       ) : null}
-      <div className="mobile-chat-card bg-surface shadow-card rounded-[26px] pt-3 pr-2.5 pb-2.5 pl-3.5">
-        <div className={props.embedded ? "mobile-chat-draft" : "contents"}>
+      <div
+        className={cn(
+          "mobile-chat-card rounded-[26px] pt-3 pr-2.5 pb-2.5 pl-3.5",
+          embedded
+            ? "bg-surface-hover outline-ink-1/10 focus-within:outline-ink-1/20 outline-1 -outline-offset-1 transition-[outline-color]"
+            : "bg-surface shadow-card"
+        )}
+      >
+        <div className={embedded ? "mobile-chat-draft" : "contents"}>
           {selectedSkills.length > 0 && (
             <div className="scrollbar-hide mb-2.5 flex gap-2 overflow-x-auto">
               {selectedSkills.map(skill => (
@@ -418,7 +424,7 @@ export function ChatComposer(props: {
             type="button"
             aria-label={t("composer.add")}
             onClick={() => setPlusOpen(true)}
-            className={cn(TOOL_BUTTON, "w-[34px]")}
+            className={cn(toolButton, "w-[34px]")}
           >
             <Plus size={18} aria-hidden="true" />
           </button>
@@ -426,7 +432,7 @@ export function ChatComposer(props: {
             type="button"
             aria-label={t("composer.mention")}
             onClick={() => setPickerOpen(true)}
-            className={cn(TOOL_BUTTON, "text-tau-sm gap-1 pr-3 pl-2.5")}
+            className={cn(toolButton, "text-tau-sm gap-1 pr-3 pl-2.5")}
           >
             <AtSign size={15} aria-hidden="true" />
             <span>{t("composer.mention")}</span>
@@ -437,7 +443,7 @@ export function ChatComposer(props: {
               aria-label={t("composer.thinkingCurrent", { label: thinkingOption?.label ?? "" })}
               disabled={props.running}
               onClick={() => setThinkingOpen(true)}
-              className={cn(TOOL_BUTTON, "text-tau-sm gap-1 pr-3 pl-2.5 disabled:opacity-50")}
+              className={cn(toolButton, "text-tau-sm gap-1 pr-3 pl-2.5 disabled:opacity-50")}
             >
               <Brain size={15} aria-hidden="true" />
               <span>{thinkingOption?.short ?? t("thinking.off.short")}</span>
