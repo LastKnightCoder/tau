@@ -309,7 +309,7 @@ function commitGesture() {
       display.selected = new Set(strokes.filter(s => selectedBy(s, shape, filter, config, hit)));
     }
     if (kind === "rub") {
-      const mask = eraser(path, radius);
+      const mask = cutMask(path, radius);
       const modified = strokes.map(s => {
         if (!touchesStroke(s, mask, filter, config, ink, hit)) return s;
         const local = path.map(([x, y]) => [x - s.dx, y - s.dy]);

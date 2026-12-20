@@ -2,6 +2,7 @@ import { legibility, handwriting } from "./legibility.mjs";
 import { cover, handoff, latency, viewport } from "./cover.mjs";
 import { dense, limits, volume, allocations, fileHeap, saveCosts } from "./load.mjs";
 import { openPacket } from "./book.mjs";
+import { eraseRadius } from "./editor.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
@@ -559,6 +560,10 @@ async function longErase({ editor, native, refresh, flush, record }) {
   requireResult(editor.save() === original, "连续擦除没有一次撤销");
   editor.reset(saved);
   refresh();
+  const start = performance.now();
+  requireResult(!editor.gesture(path, "合成", "erase"), "重擦同一条长线增加了切口");
+  const repeatMs = performance.now() - start;
+  requireResult(editor.save() === saved && !editor.past.length, "空擦改变了历史或重开内容");
   for (const line of lines) {
     const x = line.rows[0];
     requireResult(
@@ -566,10 +571,73 @@ async function longErase({ editor, native, refresh, flush, record }) {
       "连续擦除重开后有遗漏或误删"
     );
   }
-  return restore(saved).strokes.reduce(
+  const cutPoints = restore(saved).strokes.reduce(
     (n, s) => n + s.cuts.reduce((sum, cut) => sum + cut.points.length, 0),
     0
   );
+  return { cutPoints, repeatMs };
+}
+
+// 擦空的切口边缘曾因抗锯齿被误命中，导致整条线被删。先平移，防止混用局部与画板坐标。
+function cutBoundary(editor) {
+  const radius = eraseRadius("erase");
+  // 直径 4 的单点只剩很细的外缘时，不得按显示像素决定是否把整笔从记录删除。
+  const dot = makeStroke([480, 250, -1, 0], "mono", 0);
+  for (const gap of [-0.125, 0.125]) {
+    editor.replace([dot]);
+    editor.gesture([480 + radius - 2 + gap, 250, -1, 0], "合成", "erase");
+    const stored = restore(editor.save()).strokes;
+    requireResult(
+      gap > 0 ? stored.length === 1 && stored[0].cuts.length === 1 : !stored.length,
+      "轻擦单点与完全覆盖的保留结果不符"
+    );
+  }
+  const stroke = makeStroke([120, 250, -1, 0, 840, 250, -1, 30], "mono", 0);
+  editor.replace([stroke]);
+  editor.gesture([480, 250, -1, 0], "合成", "erase");
+  editor.selected.add(editor.strokes[0]);
+  editor.replace(editor.move(16.375, 8.25));
+  const saved = editor.save();
+  editor.reset(saved);
+  editor.paint();
+  const x = 496.375,
+    y = 258.25;
+  const margin = radius - eraseRadius("remove");
+  const canvas = editor.canvas;
+  const v = view(canvas);
+  const px = Math.floor((v.x + (x + radius) * v.scale) * v.ratio);
+  const py = Math.floor((v.y + y * v.scale) * v.ratio);
+  const pixels = () => canvas.getContext("2d").getImageData(px - 6, py - 5, 13, 11).data;
+  const before = pixels();
+  requireResult(before.some(n => n !== 0) && !alphaAt(canvas, x, y), "切口或边界对照区无效");
+  for (const [tool, offset] of [
+    ["erase", 0],
+    ["remove", margin - 0.2],
+  ]) {
+    const contact = [x + offset, y, -1, 0];
+    editor.gesture(contact, "合成", tool, true);
+    requireResult(
+      pixels().every((n, i) => n === before[i]),
+      "空擦改变切口边缘的预览"
+    );
+    requireResult(!editor.gesture(contact, "合成", tool), "从旧切口里误删整笔或重复切除");
+  }
+  requireResult(!editor.past.length && saved === editor.save(), "空擦产生了撤销或修改原稿");
+  editor.gesture([x + margin + 0.2, y, -1, 0], "合成", "remove");
+  requireResult(!editor.strokes.length, "整笔橡皮越过切口却没有擦除");
+  editor.history(false);
+  requireResult(editor.save() === saved, "撤销没有恢复平移后的切口");
+
+  // 两端在旧切口内，中间却穿过可见墨迹。
+  editor.replace([stroke]);
+  editor.gesture([444, 250, -1, 0, 480, 322, -1, 4, 516, 250, -1, 8], "合成", "erase");
+  requireResult(
+    editor.strokes.length &&
+      hitPoint(editor.strokes[0], 480, 250, editor.filter, editor.config, editor.hit),
+    "折线切口吞掉中段"
+  );
+  editor.gesture([444, 250, -1, 0, 516, 250, -1, 8], "合成", "remove");
+  requireResult(!editor.strokes.length, "只检查了两端，遗漏穿越旧切口的线段");
 }
 
 async function erase(context) {
@@ -627,7 +695,8 @@ async function erase(context) {
   requireResult(!editor.strokes.length, "单点被完全擦掉后仍占一笔");
   await eraseReentry(context);
   await webReentry(context);
-  const cutPoints = await longErase(context);
+  const { cutPoints, repeatMs } = await longErase(context);
+  cutBoundary(editor);
   editor.tool = "erase";
   editor.reset(json);
   refresh();
@@ -636,6 +705,7 @@ async function erase(context) {
   return {
     lines: 63,
     cutPoints,
+    repeatMs,
     partialMs: ms,
     blankMs,
     measurements: native.trace,

@@ -4,7 +4,7 @@ export default async page =>
     const { createFilter } = await import("/packages/ink/validation/shared.mjs");
     const { naturalPen, smoothOutline, cutMask } =
       await import("/packages/ink/validation/session.mjs");
-    const { outline, strokeBounds, paintStroke, renderRows, hitPoint } =
+    const { outline, strokeBounds, paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
       await import("/packages/ink/validation/paper.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
@@ -102,6 +102,35 @@ export default async page =>
       const painted = ctx.getImageData(x - 615, 45, 1, 1).data[3] > 127;
       const hit = hitPoint(mark, x, 0, filter, mark.brush, ctx);
       if (painted !== expected || hit !== expected) throw Error("切口画面与命中不一致");
+    }
+    // 切口半径 24，整笔橡皮半径 14。移动不到 10 时不能删笔，越过边缘时必须命中。
+    const hit = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    const config = { ...smoothOutline, mode: 0, width: 4, response: 0 };
+    for (const width of [384, 720, 960, 1440, 1920, 2880]) {
+      canvas.style.width = width + "px";
+      canvas.style.height = (width * 500) / 960 + "px";
+      for (let i = 0; i < 16; i++) {
+        const x = 480 + i / 16;
+        const bar = makeStroke([100, 250, -1, 0, 860, 250, -1, 40], "mono", 0);
+        bar.cuts = [cutMask([[x, 250]], 24)];
+        const touches = (dx, dy, radius) => {
+          const points = [[x + dx, 250 + dy]];
+          return touchesStroke(
+            bar,
+            cutMask(points, radius),
+            filter,
+            config,
+            canvas,
+            hit,
+            eraseBounds(points, radius)
+          );
+        };
+        if (touches(0, 0, 24) || touches(9.8, 0, 14) || !touches(10.2, 0, 14))
+          throw Error("同一切口误删或漏擦 " + width + "/" + i);
+        // 偏心时橡皮有一部分在旧切口外，但这部分与横线可能只覆盖同一像素的不同位置。
+        if (touches(9.9, 3, 14) || !touches(10.3, 3, 14))
+          throw Error("抗锯齿边界的偏心命中错误 " + width + "/" + i);
+      }
     }
     return result;
   });

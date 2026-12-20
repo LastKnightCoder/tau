@@ -5,8 +5,8 @@ import { checkShortLine } from "../../../../../packages/ink/validation/shared.mj
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
   drawPage,
-  eraser,
   eraseBounds,
+  outsideInk,
   view,
   line,
   selectedBy,
@@ -27,12 +27,9 @@ const colors = ["#382f29", "#b44826", "#28745f", "#396595", "#a44363", "#f4b42c"
 
 const night = ["#f4ebd8", "#ff9270", "#7bcbb0", "#8ebfec", "#f093be", "#f6c84d"];
 
-// 只丢弃整段都在扩张包围盒同一侧的轨迹。跨过笔迹的长线保留两个端点，离开再进入不连线。
+// 跨过笔迹的长线保留两个端点，离开再进入不连线。
 function localCuts(stroke, points, radius, bounds) {
-  const left = bounds[0] + stroke.dx - radius;
-  const right = bounds[2] + stroke.dx + radius;
-  const top = bounds[1] + stroke.dy - radius;
-  const bottom = bounds[3] + stroke.dy + radius;
+  const outside = outsideInk(stroke, radius, bounds);
   const local = ([x, y]) => {
     const point = [x - stroke.dx, y - stroke.dy];
     if (point.some(v => Math.abs(v) > 10000)) throw Error("擦除超出范围");
@@ -44,12 +41,7 @@ function localCuts(stroke, points, radius, bounds) {
   for (let i = 1; i < points.length; i++) {
     const [x, y] = points[i];
     const [px, py] = points[i - 1];
-    if (
-      (x < left && px < left) ||
-      (x > right && px > right) ||
-      (y < top && py < top) ||
-      (y > bottom && py > bottom)
-    ) {
+    if (outside(points[i - 1], points[i])) {
       run = null;
       continue;
     }
@@ -270,26 +262,27 @@ export class Editor {
   }
 
   previewErase(points, tool) {
-    this.presented = null;
     const radius = eraseRadius(tool);
-    const shape = eraser(points, radius);
+    const mask = cutMask(points, radius);
+    const region = eraseBounds(points, radius);
+    const hit = stroke =>
+      touchesStroke(stroke, mask, this.filter, this.config, this.canvas, this.hit, region);
     if (tool === "erase") {
+      // 重复抠除同一片透明边缘会使预览变白，抬笔重绘时又恢复。
+      if (!this.strokes.some(hit)) return;
+      this.presented = null;
       const { ratio, scale, x, y } = view(this.canvas);
       const ctx = this.canvas.getContext("2d");
       ctx.save();
       ctx.setTransform(ratio * scale, 0, 0, ratio * scale, x * ratio, y * ratio);
       ctx.globalCompositeOperation = "destination-out";
-      ctx.fill(shape);
+      ctx.fill(mask.shape);
       ctx.restore();
     } else {
-      const region = eraseBounds(points, radius);
       if (!this.hidden) this.hidden = new Set();
       let changed = false;
       for (const stroke of this.strokes) {
-        if (
-          !this.hidden.has(stroke) &&
-          touchesStroke(stroke, shape, this.filter, this.config, this.canvas, this.hit, region)
-        ) {
+        if (!this.hidden.has(stroke) && hit(stroke)) {
           this.hidden.add(stroke);
           changed = true;
         }
@@ -360,7 +353,7 @@ export class Editor {
   erase(strokes, points, tool) {
     const radius = eraseRadius(tool);
     const region = eraseBounds(points, radius);
-    const mask = eraser(points, radius);
+    const mask = cutMask(points, radius);
     let changed = false;
     const next = [];
     for (const stroke of strokes) {

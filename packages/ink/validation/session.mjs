@@ -14,7 +14,15 @@ export const smoothOutline = { ...naturalPen, mode: contourMode };
 export const boundedOutline = { ...naturalPen, mode: boundedMode };
 
 export function cutMask(points, radius) {
-  return { points, radius, shape: eraser(points, radius) };
+  // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
+  let shape;
+  return {
+    points,
+    radius,
+    get shape() {
+      return (shape ??= eraser(points, radius));
+    },
+  };
 }
 
 function style({ mode, width, response, beta, curve = 1 }) {

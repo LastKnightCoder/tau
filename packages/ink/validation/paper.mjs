@@ -377,16 +377,93 @@ export function eraseBounds(points, radius) {
   return bounds;
 }
 
+// 点到有限线段的距离不超过两圆半径差，内圆才完全在外圆扫过的区域内。
+function insideSegment(x, y, from, to, margin) {
+  if (margin < 0) return false;
+  if ((x === from[0] && y === from[1]) || (x === to[0] && y === to[1])) return true;
+  const dx = to[0] - from[0],
+    dy = to[1] - from[1];
+  const px = x - from[0],
+    py = y - from[1];
+  const length = dx * dx + dy * dy;
+  const t = length ? Math.min(1, Math.max(0, (px * dx + py * dy) / length)) : 0;
+  return (px - t * dx) ** 2 + (py - t * dy) ** 2 <= margin * margin;
+}
+
+function insideCut({ points, radius }, x, y) {
+  for (let i = points.length === 1 ? 0 : 1; i < points.length; i++) {
+    if (insideSegment(x, y, points[Math.max(0, i - 1)], points[i], radius)) return true;
+  }
+  return false;
+}
+
+// 只排除两端都在扩张包围盒同一侧的线段，避免漏掉从外部穿越的轨迹。
+export function outsideInk(stroke, radius, bounds) {
+  const left = bounds[0] + stroke.dx - radius;
+  const top = bounds[1] + stroke.dy - radius;
+  const right = bounds[2] + stroke.dx + radius;
+  const bottom = bounds[3] + stroke.dy + radius;
+  return (a, b) =>
+    (a[0] < left && b[0] < left) ||
+    (a[0] > right && b[0] > right) ||
+    (a[1] < top && b[1] < top) ||
+    (a[1] > bottom && b[1] > bottom);
+}
+
+// 同一条旧线段扫出的区域是凸的，两个端圆都在其中才可跳过整段。
+function alreadyCut(stroke, { points, radius }, bounds) {
+  const outside = outsideInk(stroke, radius, bounds);
+  let hint = 0;
+  segments: for (let i = points.length === 1 ? 0 : 1; i < points.length; i++) {
+    const a = points[Math.max(0, i - 1)],
+      b = points[i];
+    if (outside(a, b)) continue;
+    const ax = a[0] - stroke.dx,
+      ay = a[1] - stroke.dy;
+    const bx = b[0] - stroke.dx,
+      by = b[1] - stroke.dy;
+    for (const cut of stroke.cuts) {
+      const margin = cut.radius - radius;
+      if (margin < 0) continue;
+      const old = cut.points;
+      const count = Math.max(1, old.length - 1);
+      // 重复擦过长线时，优先检查上一处命中的两侧，兼顾原路返回。
+      for (let j = 0; j < count; j++) {
+        const offset = j % 2 ? (j + 1) / 2 : -j / 2;
+        const k = (hint + count + offset) % count;
+        const from = old[k],
+          to = old[k + 1] ?? from;
+        if (insideSegment(ax, ay, from, to, margin) && insideSegment(bx, by, from, to, margin)) {
+          hint = k;
+          continue segments;
+        }
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
 // 只在笔和橡皮的交集取样。空白区擦过一笔不应把整张平板画布逐笔读回。
 export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region) {
   const { ratio, scale, x, y } = view(canvas);
   const { rows, outline, bounds } = strokeGeometry(stroke, filter, config);
+  // 单个圆或直线切口可直接判定整笔是否被覆盖，抗锯齿既可能留下虚边，也可能吃掉细小余量。
+  if (!mask && stroke.cuts.length === 1 && stroke.cuts[0].points.length <= 2) {
+    const { points, radius } = stroke.cuts[0];
+    for (let i = 0; i < rows.length; i += 4) {
+      if (!insideSegment(rows[i], rows[i + 1], points[0], points.at(-1), radius - rows[i + 2] / 2))
+        return true;
+    }
+    return false;
+  }
   const [x1, y1, x2, y2] = bounds;
   const left = Math.max(x1 + stroke.dx, region?.[0] ?? -Infinity);
   const right = Math.min(x2 + stroke.dx, region?.[2] ?? Infinity);
   const top = Math.max(y1 + stroke.dy, region?.[1] ?? -Infinity);
   const bottom = Math.min(y2 + stroke.dy, region?.[3] ?? Infinity);
   if (left > right || top > bottom) return false;
+  if (mask && stroke.cuts.length && alreadyCut(stroke, mask, bounds)) return false;
   const x0 = Math.floor((x + left * scale) * ratio) - 1;
   const y0 = Math.floor((y + top * scale) * ratio) - 1;
   const endX = Math.ceil((x + right * scale) * ratio) + 1;
@@ -397,6 +474,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region)
   ctx.resetTransform();
   const centerX = (left + right) / 2 - stroke.dx,
     centerY = (top + bottom) / 2 - stroke.dy;
+  const erased = (px, py) => stroke.cuts.some(cut => insideCut(cut, px, py));
   function visible(px, py) {
     const worldX = px + stroke.dx,
       worldY = py + stroke.dy;
@@ -407,10 +485,10 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region)
         (x + worldX * scale) * ratio >= canvas.width ||
         (y + worldY * scale) * ratio < 0 ||
         (y + worldY * scale) * ratio >= canvas.height ||
-        !ctx.isPointInPath(mask, worldX, worldY))
+        !insideCut(mask, worldX, worldY))
     )
       return false;
-    return !stroke.cuts.some(cut => ctx.isPointInPath(cut.shape, px, py));
+    return !erased(px, py);
   }
   for (let i = 0; i < rows.length; i += 4) {
     if (visible(rows[i], rows[i + 1])) return true;
@@ -422,8 +500,23 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region)
     const len = dx * dx + dy * dy;
     if (!len) continue;
     const fraction = ((centerX - px) * dx + (centerY - py) * dy) / len;
-    if (fraction > 0 && fraction < 1 && visible(px + dx * fraction, py + dy * fraction))
-      return true;
+    if (fraction <= 0 || fraction >= 1) continue;
+    const mx = px + dx * fraction,
+      my = py + dy * fraction;
+    if (visible(mx, my)) return true;
+    if (!erased(mx, my)) continue;
+    // 两次擦除稍有错位时，交集中心仍在旧切口内。先检查沿中心线离开切口的位置。
+    for (const end of [0, 1]) {
+      if (erased(px + dx * end, py + dy * end)) continue;
+      let inside = fraction,
+        outside = end;
+      while ((outside - inside) ** 2 * len > (1 / 64) ** 2) {
+        const mid = (inside + outside) / 2;
+        if (erased(px + dx * mid, py + dy * mid)) inside = mid;
+        else outside = mid;
+      }
+      if (visible(px + dx * outside, py + dy * outside)) return true;
+    }
   }
   const tile = 256;
   if (ctx.canvas.width !== tile || ctx.canvas.height !== tile) {
@@ -447,11 +540,27 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region)
       // 若先 clip，已有切口也会被同一抗锯齿边缘裁掉一部分，导致透明区域误命中。
       if (mask) {
         ctx.globalCompositeOperation = "destination-in";
-        ctx.fill(mask);
+        ctx.fill(mask.shape);
       }
       ctx.restore();
       const data = ctx.getImageData(0, 0, width, height).data;
-      for (let i = 3; i < data.length; i += 4) if (data[i]) return true;
+      // 抗锯齿可能让同一像素的两侧分别含有墨迹和橡皮。删除前必须在同一位置验证两者。
+      const unit = 1 / (ratio * scale);
+      const steps = Math.min(32, Math.max(2, Math.ceil(unit * 16)));
+      for (let i = 3; i < data.length; i += 4) {
+        if (!data[i]) continue;
+        if (!mask) return true;
+        const pixel = (i - 3) / 4;
+        const px = (u + (pixel % width) - x * ratio) * unit - stroke.dx;
+        const py = (v + Math.floor(pixel / width) - y * ratio) * unit - stroke.dy;
+        for (let a = 0; a < steps; a++) {
+          for (let b = 0; b < steps; b++) {
+            const sx = px + ((a + 0.5) * unit) / steps;
+            const sy = py + ((b + 0.5) * unit) / steps;
+            if (visible(sx, sy) && ctx.isPointInPath(outline, sx, sy)) return true;
+          }
+        }
+      }
     }
   }
   return false;

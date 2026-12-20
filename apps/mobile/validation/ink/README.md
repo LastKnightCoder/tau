@@ -42,6 +42,7 @@ python3 trial.py sim android --install --case arbitration --no-snapshot
 python3 trial.py sim android --case shortLine --no-snapshot
 python3 trial.py sim android --case continuation --no-snapshot
 python3 trial.py sim android --case erase --no-snapshot
+python3 trial.py sim android --case erase --theme dark --no-snapshot
 python3 trial.py sim android --case fault --no-snapshot
 python3 trial.py sim android --case sampleSwitch --no-snapshot
 python3 trial.py sim android --case recovery --no-snapshot
@@ -57,7 +58,9 @@ python3 system_input.py android --tool stylus-reentry
 
 `continuation` 只用专用模拟器，走合成 WebView 指针、页面按钮、写入中断、重试、撤销、重做和重开。正常试写没有自动接线。符合条件时画布下方显示「试接第几笔」，点它才新增一段独立的连接。点一次撤销只移除连接，点重做恢复。切页、重开、切换工具和编辑都会清除候选。连接和两次接触是三个可独立编辑的笔画。
 
-`erase` 分别检查回放与擦除交叠、取消、出界回入、重开与长擦。WebView 接受落笔或收到原生橡皮预览时结束回放。在这两种手势期间点回放，当前输入优先。合成页面指针测试在同一笔中分别从左右边界移出、回入，穿插手指取消。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。三者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
+`erase` 分别检查回放与擦除交叠、取消、出界回入、重开与长擦。WebView 接受落笔或收到原生橡皮预览时结束回放。在这两种手势期间点回放，当前输入优先。空擦不能改变切口边缘的像素、内容或撤销历史。检查平移后的边界、沿原路重擦和穿越折线切口，`repeatMs` 单独计重开后重复擦过 2,401 点长线的页面处理耗时。用 `python3 contour.py --edges` 复核不同缩放下的局部擦除和整笔删除，先按[边缘对照说明](/docs/tasks/whiteboard-pdf-ink/natural.md#复跑边缘对照)生成 Wasm。
+
+合成页面指针测试在同一笔中分别从左右边界移出、回入，穿插手指取消。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。三者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
 
 iOS 的 `shortLine` 表示抬笔时采用了短线原始位置。`maxStep` 是相邻采样最大位移，`maxReturn` 是连续两步回到起点一个画板单位以内时最大的回程位移。`peakPressure` 为峰值压力，缺压时为 −1。`estimatedForce` 和 `estimatedLocation` 分别记录系统标为估计值的压力和位置的采样个数。各项只描述已经送达应用的触点。
 
