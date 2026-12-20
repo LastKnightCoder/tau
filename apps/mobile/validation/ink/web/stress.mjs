@@ -30,7 +30,7 @@ function frames(segments, longest) {
   };
 }
 
-export function captureFrames() {
+export function captureFrames(gaps) {
   let previous = 0,
     handle = 0,
     longest = 0;
@@ -38,6 +38,7 @@ export function captureFrames() {
   function tick(now) {
     if (previous && now > previous) {
       const dt = now - previous;
+      if (gaps && dt >= 49.9 && gaps.length < 64) gaps.push([previous, dt]);
       longest = Math.max(longest, dt);
       const bin = Math.round(dt * 10);
       bins.set(bin, (bins.get(bin) ?? 0) + 1);

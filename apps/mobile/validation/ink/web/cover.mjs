@@ -78,6 +78,58 @@ function slantedLine(y, retrace) {
   );
 }
 
+// 长测只保存每笔边界和长帧，避免持续保留轨迹与逐帧对象。
+export async function latency(context) {
+  const { request, queue, native, editor } = context;
+  const seconds = request.duration ?? 0;
+  if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) throw Error("回放时长越界");
+  queue.incremental = request.incremental === true;
+  queue.measure = native.timing = true;
+  const run = {
+    ...context,
+    request: {
+      ...request,
+      measureOnly: true,
+      dense: true,
+      diagonal: true,
+      pagePreview: true,
+      tiled: true,
+    },
+  };
+  const rounds = [];
+  const begin = performance.now();
+  do {
+    if (rounds.length) {
+      editor.reset(null);
+      editor.replace([]);
+    }
+    const result = await round(run);
+    const { work, previewMs, platform, pageFrames, start, clock, gaps } = result;
+    const writes = queue.measurements.slice(-7);
+    if (
+      platform.interruptions ||
+      !platform.enabled ||
+      !Number.isFinite(start.clockMs) ||
+      queue.saved !== (rounds.length + 1) * 7 ||
+      writes.some((entry, i) => entry.append !== (queue.incremental && i > 0))
+    )
+      throw Error("回放中断或传输路径不符");
+    const strokes = native.trace.slice(-7).map((s, i) => ({ ...s, ...writes[i] }));
+    rounds.push({
+      elapsed: performance.now() - begin,
+      clock,
+      gaps,
+      work,
+      previewMs,
+      platform,
+      pageFrames,
+      strokes,
+      memoryKiB: start.memoryKiB,
+    });
+  } while (performance.now() - begin < seconds * 1000);
+  return { incremental: queue.incremental, rounds, activeMs: performance.now() - begin };
+}
+
 export async function handoff(context) {
   const { request, native, editor } = context;
   if (!request.repeat) return round(context);
@@ -139,8 +191,11 @@ async function round({ editor, native, request, refresh, flush, record }) {
   // 给模拟器录制器留出空纸基准帧，三组只改变接纳后等待的帧数。
   if (!request.measureOnly) for (let i = 0; i < 75; i++) await nextFrame();
   const rows = diagonal ? [150, 190, 230, 270, 310, 350] : [50, 130, 210, 290, 370, 450];
+  const beforeWatch = performance.now();
   const start = summarize(await surface("watch"));
-  const stop = captureFrames();
+  const afterWatch = performance.now();
+  const gaps = native.timing ? [] : undefined;
+  const stop = captureFrames(gaps);
   try {
     for (const y of [...rows, rows.at(-1)]) {
       const points = diagonal ? slantedLine(y, y === rows[0]) : trace(61, i => [180 + i * 10, y]);
@@ -155,7 +210,15 @@ async function round({ editor, native, request, refresh, flush, record }) {
       for (let i = 0; i < 8; i++) await nextFrame();
     }
     const pageFrames = stop();
+    const beforeEnd = performance.now();
     const platform = summarize(await surface("frames"));
+    const afterEnd = performance.now();
+    const clock = native.timing
+      ? [
+          [beforeWatch, start.clockMs, afterWatch],
+          [beforeEnd, platform.clockMs, afterEnd],
+        ]
+      : undefined;
     const previewMs = distribution(native.previewTimes);
     const work = { ...native.work, canvasPixels: editor.canvas.width * editor.canvas.height };
     native.work = null;
@@ -206,6 +269,8 @@ async function round({ editor, native, request, refresh, flush, record }) {
       size,
       measureOnly: request.measureOnly === true,
       pageFrames,
+      clock,
+      gaps,
       platform,
       previewMs,
       totalPreviewMs: +native.previewTimes.reduce((sum, time) => sum + time, 0).toFixed(3),

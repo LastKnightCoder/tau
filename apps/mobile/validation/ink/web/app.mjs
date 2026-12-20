@@ -1,3 +1,4 @@
+import { encodePage } from "../../../../../packages/ink/validation/session.mjs";
 import { WriteQueue } from "./writes.mjs";
 import { showCard } from "./cover.mjs";
 import { createBook, pagePacket } from "./book.mjs";
@@ -12,7 +13,7 @@ import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
 const get = id => document.getElementById(id);
-const record = (action, data = null) => invoke("record", { action, data });
+const record = (action, data = null, base = null) => invoke("record", { action, data, base });
 const send = data => record("report", JSON.stringify({ id: "com.txiong.tau.inklab", ...data }));
 const started = performance.now();
 const webEvents = {};
@@ -105,6 +106,10 @@ function refresh() {
 function save() {
   const begin = performance.now();
   const number = book.number();
+  if (trial && queue.measure && !number) {
+    const page = encodePage(editor.strokes, editor.config, editor.encoded);
+    return queue.enqueue("fixture", page, begin);
+  }
   const json = number ? pagePacket(number, editor.save(), book.volume) : editor.save();
   return queue.enqueue(book.storage(number), json, begin);
 }

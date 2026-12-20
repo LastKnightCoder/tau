@@ -2,6 +2,8 @@ use std::{
     fs,
     io::{self, Write},
     path::Path,
+    sync::Mutex,
+    time::Instant,
 };
 use tauri::Manager;
 
@@ -82,16 +84,94 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
     Ok(Some(value))
 }
 
+// 只缓存隔离回放的最后一次成功写入。页面提供对应版本才可沿用旧前缀。
+#[derive(Default)]
+pub struct FixtureStore(Mutex<Fixture>);
+
+#[derive(Default)]
+struct Fixture {
+    revision: u64,
+    saved: String,
+}
+
+impl Fixture {
+    fn write(
+        &mut self,
+        dir: &Path,
+        input: String,
+        base: Option<u64>,
+        interrupt: bool,
+    ) -> io::Result<String> {
+        let started = Instant::now();
+        let bytes = input.len();
+        let mut page = if let Some(version) = base.filter(|v| *v != 0) {
+            if version != self.revision || !self.saved.ends_with("]}") || !input.starts_with(',') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "合成稿前缀已失效",
+                ));
+            }
+            let mut page = std::mem::take(&mut self.saved);
+            page.truncate(page.len() - 2);
+            page.push_str(&input);
+            page
+        } else {
+            input
+        };
+        if !page.ends_with("]}") || page.len() as u64 > LIMIT {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "无效的合成稿"));
+        }
+        let size = page.len();
+        let disk = Instant::now();
+        replace(&dir.join("fixture.json"), page.as_bytes(), interrupt)?;
+        let disk_us = disk.elapsed().as_micros() as u64;
+        self.revision += 1;
+        if base.is_none() {
+            page = String::new();
+        }
+        self.saved = page;
+        Ok(serde_json::json!({
+           "revision": self.revision, "sentBytes": bytes, "pageBytes": size,
+           "diskUs": disk_us, "rustUs": started.elapsed().as_micros() as u64
+        })
+        .to_string())
+    }
+}
+
 #[tauri::command]
 pub async fn record(
     app: tauri::AppHandle,
     action: String,
-    data: Option<String>,
+    mut data: Option<String>,
+    fixture: tauri::State<'_, FixtureStore>,
+    base: Option<u64>,
 ) -> Result<Option<String>, String> {
     #[cfg(target_os = "android")]
     let dir = app.path().app_data_dir().map(|dir| dir.join("files"));
     #[cfg(not(target_os = "android"))]
     let dir = app.path().document_dir();
     let dir = dir.map_err(|e| e.to_string())?;
+    if let Some(value) = data.as_mut().filter(|_| {
+        matches!(
+            action.as_str(),
+            "fixture" | "interrupt-fixture" | "measure-fixture" | "interrupt-measure"
+        )
+    }) {
+        let mut store = fixture.inner().0.lock().map_err(|_| "实验文件队列中断")?;
+        if matches!(action.as_str(), "measure-fixture" | "interrupt-measure") {
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            return store
+                .write(
+                    &dir,
+                    std::mem::take(value),
+                    base,
+                    action == "interrupt-measure",
+                )
+                .map(Some)
+                .map_err(|e| e.to_string());
+        }
+        store.saved = String::new();
+        return access(&dir, &action, Some(value)).map_err(|e| e.to_string());
+    }
     access(&dir, &action, data.as_deref()).map_err(|e| e.to_string())
 }

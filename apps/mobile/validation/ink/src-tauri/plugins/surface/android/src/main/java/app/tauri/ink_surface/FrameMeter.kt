@@ -9,6 +9,7 @@ import kotlin.math.roundToInt
 
 class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
     private var active = false
+    private val gaps = mutableListOf<List<Double>>()
     private var previous = 0L
     private val buckets = mutableMapOf<Int,Int>()
     private var longest = 0.0
@@ -17,6 +18,7 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
 
     fun start() {
         stop()
+        gaps.clear()
         buckets.clear()
         longest = 0.0
         previous = 0
@@ -49,6 +51,7 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
             if (previous != 0L && frameTimeNanos > previous) {
                 val dt = (frameTimeNanos - previous) / 1000000.0
                 longest = maxOf(dt,longest)
+                if (dt >= 49.9 && gaps.size < 64) gaps.add(listOf(previous/1000000.0,dt))
                 val bucket = minOf(600000,(dt*10).roundToInt())
                 buckets[bucket] = (buckets[bucket] ?: 0) + 1
             }
@@ -62,7 +65,8 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
         if (active) renew()
         val power = ink.context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
-        return mapOf("enabled" to active, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
+        return mapOf("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps,
+                     "enabled" to active, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
                      "thermal" to thermal, "maxHz" to (ink.display?.refreshRate ?: 0f),
                      "interruptions" to interruptions, "histogram" to buckets.map { listOf(it.key,it.value) },
                      "longest" to longest)

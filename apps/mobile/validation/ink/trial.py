@@ -19,7 +19,12 @@ def run(
     on_launch=None,
     **options,
 ):
-    if case in ("reconnect", "handoff", "viewport") and device.target not in (
+    if case in (
+        "reconnect",
+        "handoff",
+        "viewport",
+        "latency",
+    ) and device.target not in (
         "sim",
         "android",
     ):

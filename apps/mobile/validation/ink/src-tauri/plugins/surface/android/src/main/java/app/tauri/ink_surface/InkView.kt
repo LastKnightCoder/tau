@@ -269,6 +269,7 @@ class InkView(context: Context) : View(context) {
             "kind" to "stroke", "epoch" to trace.spec.epoch, "id" to trace.id,
             "source" to trace.source, "raw" to trace.raw.copyOf(trace.size),
             "cooked" to trace.cooked.copyOf(trace.size), "batches" to trace.batches,
+            "startMs" to trace.start/1000000.0, "upMs" to System.nanoTime()/1000000.0,
             "filterUs" to trace.filterUs
         ))
     }

@@ -258,6 +258,7 @@ final class InkView: UIView {
       [
         "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id,
         "source": trace.source, "raw": trace.raw, "cooked": trace.cooked,
+        "startMs": trace.start * 1000, "upMs": CACurrentMediaTime() * 1000,
         "batches": trace.batches, "filterUs": trace.filterUs,
       ] as JsonObject)
   }

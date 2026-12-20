@@ -15,6 +15,11 @@ function style({ mode, width, response, beta, curve = 1 }) {
 }
 
 export function serialize(strokes, config, cache) {
+  const { header, entries } = encodePage(strokes, config, cache);
+  return header + entries.join(",") + "]}";
+}
+
+export function encodePage(strokes, config, cache) {
   const { mode, width, response, beta, curve } = style(config);
   const mixed =
     mode >= 3 ||
@@ -49,15 +54,13 @@ export function serialize(strokes, config, cache) {
     if (brush) cache?.set(stroke, { format, entry });
     return entry;
   });
-  return (
+  const header =
     '{"format":' +
     JSON.stringify(format) +
     ',"config":' +
     JSON.stringify(settings) +
-    ',"strokes":[' +
-    entries.join(",") +
-    "]}"
-  );
+    ',"strokes":[';
+  return { header, entries };
 }
 
 const between = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;

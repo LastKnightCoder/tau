@@ -270,6 +270,7 @@ export class NativeInk {
     }
     const pageMs = performance.now() - begin;
     await (this.beforeAck ?? painted)();
+    const ackAt = performance.now();
     try {
       await surface("ack", { id, accepted });
     } catch (e) {
@@ -283,6 +284,7 @@ export class NativeInk {
       batches: event.batches,
       points: raw?.length / 4,
       filterUs: event.filterUs,
+      ...(this.timing && { start: event.startMs, up: event.upMs, receive: begin, ackAt }),
       pageMs,
       ackMs: performance.now() - begin,
     };

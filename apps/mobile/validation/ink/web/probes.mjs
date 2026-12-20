@@ -1,5 +1,5 @@
 import { legibility } from "./legibility.mjs";
-import { cover, handoff, viewport } from "./cover.mjs";
+import { cover, handoff, latency, viewport } from "./cover.mjs";
 import { dense, limits, volume } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
@@ -391,7 +391,8 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
   };
 }
 
-async function recovery({ editor, native, queue, flush, record, book }) {
+async function recovery({ editor, native, queue, flush, record, book, request, refresh }) {
+  if (request.incremental) queue.incremental = queue.measure = true;
   await native.submit([110, 160, -1, 0, 800, 160, -1, 45]);
   await flush();
   const prefix = await record("fixture");
@@ -418,6 +419,21 @@ async function recovery({ editor, native, queue, flush, record, book }) {
     editor.save() === unsaved && editor.strokes.length === 2,
     "重试后重新进入丢笔或重复"
   );
+  if (queue.measure) {
+    await native.submit([40, 50, -1, 0]);
+    await flush();
+    const revision = queue.measurements.at(-1).revision;
+    if (!queue.measurements.at(-1).append) throw Error("重开后未接续");
+    const old = await record("fixture");
+    await rejected(() => record("measure-fixture", ",{}]}", revision - 1), "接受过期基线");
+    if (old !== (await record("fixture"))) throw Error("过期基线破坏了已提交稿");
+    editor.history(false);
+    refresh();
+    await native.submit([70, 80, -1, 0]);
+    await flush();
+    if (queue.measurements.at(-1).append || editor.save() !== (await record("fixture")))
+      throw Error("撤销后接错前缀");
+  }
   return { simulatedFailure: "before-rename", committedPrefixRetained: true, recovered: true };
 }
 
@@ -465,6 +481,7 @@ async function reconnect({ native, request, editor, flush, record }) {
 }
 
 export const probes = {
+  latency,
   viewport,
   handoff,
   reconnect,

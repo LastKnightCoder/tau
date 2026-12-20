@@ -8,6 +8,7 @@ final class FrameMeter: NSObject {
   private var previous = 0.0
   private var histogram = [Int: Int]()
   private var longest = 0.0
+  private var gaps: [[Double]] = []
   private var interruptions = 0
   private var idleDisabled = false
   private var expiry: Timer?
@@ -22,6 +23,7 @@ final class FrameMeter: NSObject {
   func start() {
     stop()
     histogram.removeAll(keepingCapacity: true)
+    gaps.removeAll(keepingCapacity: true)
     longest = 0
     interruptions = 0
     previous = 0
@@ -59,6 +61,7 @@ final class FrameMeter: NSObject {
     if previous > 0 && time > previous {
       let dt = (time - previous) * 1000
       longest = max(longest, dt)
+      if dt >= 49.9 && gaps.count < 64 { gaps.append([previous * 1000, dt]) }
       histogram[min(600000, Int((dt * 10).rounded())), default: 0] += 1
     }
     previous = time
@@ -81,6 +84,7 @@ final class FrameMeter: NSObject {
   func metrics() -> JsonObject {
     if link != nil { renew() }
     return [
+      "clockMs": CACurrentMediaTime() * 1000, "gaps": gaps,
       "enabled": link != nil, "memoryKiB": footprint(), "measurement": "phys_footprint",
       "thermal": ProcessInfo.processInfo.thermalState.rawValue,
       "maxHz": UIScreen.main.maximumFramesPerSecond, "interruptions": interruptions,

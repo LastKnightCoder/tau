@@ -10,6 +10,26 @@ export class WriteQueue {
     this.measurements = [];
   }
 
+  async measureFixture({ header, entries }, interrupt) {
+    const old = this.previous;
+    this.previous = null;
+    const offset = old?.entries.length ?? 0;
+    const append =
+      offset > 0 &&
+      offset < entries.length &&
+      old.header === header &&
+      old.entries.every((entry, i) => entry === entries[i]);
+    const base = append ? old.revision : this.incremental ? 0 : null;
+    const data =
+      (append ? "," + entries.slice(offset).join(",") : header + entries.join(",")) + "]}";
+    const dispatched = performance.now();
+    const info = JSON.parse(
+      await this.record(interrupt ? "interrupt-measure" : "measure-fixture", data, base)
+    );
+    if (this.incremental) this.previous = { header, entries, revision: info.revision };
+    return { ...info, dispatched, append };
+  }
+
   enqueue(destination, json, begin) {
     this.notify("writing");
     const encoded = performance.now();
@@ -18,14 +38,17 @@ export class WriteQueue {
     this.interrupt = false;
     const write = this.pending.then(() => {
       sent = performance.now();
+      if (typeof json !== "string") return this.measureFixture(json, interrupt);
+      this.previous = null;
       return this.record(interrupt ? "interrupt-fixture" : destination, json);
     });
     // 同一页的后继写入包含整个新状态；换页前必须排空并确认最后一份。
     const tail = write.then(
-      () => {
+      info => {
         this.saved++;
         if (this.trial) {
           this.measurements.push({
+            ...(info && { ...info, begin, sent, done: performance.now() }),
             encodeMs: encoded - begin,
             queueMs: sent - encoded,
             writeMs: performance.now() - sent,
