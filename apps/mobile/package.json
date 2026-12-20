@@ -54,6 +54,8 @@
     "@tau/epub-engine": "workspace:*",
     "@tau/markdown": "workspace:*",
     "@embedpdf/engine": "^3.5.0",
+    "@embedpdf/plugin-interaction": "^3.5.0",
+    "@embedpdf/plugin-selection": "^3.5.0",
     "@embedpdf/react": "^3.5.0",
     "@zip.js/zip.js": "^2.8.11",
     "@tau/plugins": "workspace:*",

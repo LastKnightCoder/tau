@@ -8,6 +8,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -73,6 +74,7 @@ import {
   parseStoredPdfAnnotation,
 } from "./pdfAnnotationAdapter";
 import { getMobilePdfEngine } from "./pdfEngine";
+import { PdfTouchSelection, type PdfToolbarPosition } from "./PdfTouchSelection";
 
 export interface PdfSelectionInfo {
   pageNum: number;
@@ -117,6 +119,7 @@ interface PdfFlowReaderProps {
   onSnipEnd: () => void;
   onPageChange: (pageIndex: number, pageCount: number) => void;
   onSelectText: (selection: PdfSelectionInfo | null) => void;
+  onToolbarPosition: (position: PdfToolbarPosition) => void;
   onClickAnnotation: (annotationId: number) => void;
   onToggleBookmarkPage?: (pageIndex: number) => void;
   onAreaSnipped: (params: { pageIndex: number; dataUrl: string }) => void;
@@ -168,7 +171,7 @@ function buildMobilePdfPlugins(): AnyPlugin[] {
     }),
     renderPlugin({ snapshot: { scale: 2 } }),
     interactionPlugin(),
-    selectionPlugin(),
+    selectionPlugin({ handles: { color: "var(--tau-accent)" } }),
     annotationPlugin({
       editable: false,
       afterCreate: { select: false, tool: "default", editText: false },
@@ -265,23 +268,8 @@ function PdfUnlockPrompt({
   );
 }
 
-interface InnerStageProps {
-  book: UnifiedBookEntry;
-  bytes: Uint8Array;
-  annotations: BookAnnotationRecord[];
-  bookmarkedPages: ReadonlySet<number>;
-  pageTheme: EbookPageTheme;
-  initialPage?: number | null;
+interface InnerStageProps extends PdfFlowReaderProps {
   readerHandleRef: React.MutableRefObject<PdfFlowReaderHandle | null>;
-  onOutlineLoaded: (toc: FlattenedTocItem[]) => void;
-  onZoomChange: (percent: number) => void;
-  onSnipEnd: () => void;
-  onPageChange: (pageIndex: number, pageCount: number) => void;
-  onSelectText: (selection: PdfSelectionInfo | null) => void;
-  onClickAnnotation: (annotationId: number) => void;
-  onToggleBookmarkPage?: (pageIndex: number) => void;
-  onAreaSnipped: (params: { pageIndex: number; dataUrl: string }) => void;
-  onTapCenter: () => void;
 }
 
 function PdfInnerStage({
@@ -297,6 +285,7 @@ function PdfInnerStage({
   onZoomChange,
   onSnipEnd,
   onSelectText,
+  onToolbarPosition,
   onClickAnnotation,
   onToggleBookmarkPage,
   onAreaSnipped,
@@ -570,7 +559,7 @@ function PdfInnerStage({
     }
   }, [onClickAnnotation, selectedEngineAnnKey]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!selectedRange) {
       committedSelection.current = null;
       reportSelection(null);
@@ -583,7 +572,7 @@ function PdfInnerStage({
     void selection
       .readTextInRange(snapshot.range)
       .then(text => {
-        if (stale) return;
+        if (stale || selection.isSelecting() || selection.getRange() !== selectedRange) return;
         const quoteText = text.replace(/\s+/g, " ").trim();
         const first = snapshot.pages.find(entry => entry.segments.length);
         const pageNum = first ? pageIndexByObjNum.get(first.page.objectNumber) : undefined;
@@ -691,6 +680,7 @@ function PdfInnerStage({
       snipRequest.cancel();
       const next = !snipping;
       if (next && !interaction.hasTool(SNAPSHOT_TOOL)) return false;
+      if (next) selection.clear();
       setSnipping(next);
       interaction.activateTool(next ? SNAPSHOT_TOOL : "pointer");
       return next;
@@ -786,7 +776,10 @@ function PdfInnerStage({
           {ebooksT("annotation.retry")}
         </button>
       )}
-      <Stage className="min-h-0 min-w-0 flex-1">
+      <Stage
+        className="min-h-0 min-w-0 flex-1"
+        overlay={!snipping && <PdfTouchSelection onToolbarPosition={onToolbarPosition} />}
+      >
         {pageCtx => {
           const isBookmarked = bookmarkedPages.has(pageCtx.pageIndex);
           const isFlashing = flashPageIndex === pageCtx.pageIndex;
@@ -960,24 +953,7 @@ export const PdfFlowReader = forwardRef<PdfFlowReaderHandle, PdfFlowReaderProps>
               </div>
             )}
           >
-            <PdfInnerStage
-              book={props.book}
-              bytes={props.bytes}
-              annotations={props.annotations}
-              bookmarkedPages={props.bookmarkedPages}
-              pageTheme={props.pageTheme}
-              initialPage={props.initialPage}
-              readerHandleRef={innerHandleRef}
-              onOutlineLoaded={props.onOutlineLoaded}
-              onPageChange={props.onPageChange}
-              onZoomChange={props.onZoomChange}
-              onSnipEnd={props.onSnipEnd}
-              onSelectText={props.onSelectText}
-              onClickAnnotation={props.onClickAnnotation}
-              onToggleBookmarkPage={props.onToggleBookmarkPage}
-              onAreaSnipped={props.onAreaSnipped}
-              onTapCenter={props.onTapCenter}
-            />
+            <PdfInnerStage {...props} readerHandleRef={innerHandleRef} />
           </DocumentGate>
         </Viewer>
       </div>

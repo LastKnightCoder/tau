@@ -11,6 +11,7 @@ import {
 } from "../../services/content-write-context";
 import { useBookChatState } from "./useBookChatState";
 import { bookChatSource, type ReadingPosition } from "./bookChatSource";
+import type { PdfToolbarPosition } from "./reader/PdfTouchSelection";
 import { bookCacheKey } from "./bookCache";
 import {
   listBookAnnotations,
@@ -245,6 +246,7 @@ export function EbookDetailPage({
   const [pdfPageCount, setPdfPageCount] = useState(1);
   const [pdfZoomPct, setPdfZoomPct] = useState(100);
   const [pdfSnipActive, setPdfSnipActive] = useState(false);
+  const [pdfToolbarPosition, setPdfToolbarPosition] = useState<PdfToolbarPosition>("top");
   const [pdfSpread, setPdfSpread] = useState(false);
   const [pendingPdfSnip, setPendingPdfSnip] = useState<{
     pageIndex: number;
@@ -1022,7 +1024,10 @@ export function EbookDetailPage({
     }
   };
 
-  const activeToolbarVisible = ready && Boolean(selectedAnn || pendingEpubSel || pendingPdfSel);
+  const activeToolbarVisible =
+    ready &&
+    Boolean(selectedAnn || pendingEpubSel || pendingPdfSel) &&
+    (kind !== "pdf" || (!pdfSnipActive && pdfToolbarPosition !== "hidden"));
   // 横屏手机也会进入宽屏停靠布局，软键盘和上下工具栏同时出现时会挤掉对话区。
   const compactChat =
     MOBILE_AI_ENABLED &&
@@ -1369,6 +1374,9 @@ export function EbookDetailPage({
               {/* 选区 / 标注浮条 */}
               {activeToolbarVisible && (
                 <BookFloatToolbar
+                  position={
+                    pendingPdfSel && pdfToolbarPosition !== "hidden" ? pdfToolbarPosition : "top"
+                  }
                   activeColor={(selectedAnn?.color as BookHighlightColor) ?? prefs.lastColor}
                   activeStyle={(selectedAnn?.style as BookMarkupStyle) ?? prefs.lastStyle}
                   isExisting={Boolean(selectedAnn)}
@@ -1478,6 +1486,7 @@ export function EbookDetailPage({
                     initialPage={initialPage}
                     onOutlineLoaded={setToc}
                     onZoomChange={setPdfZoomPct}
+                    onToolbarPosition={setPdfToolbarPosition}
                     onSnipEnd={() => setPdfSnipActive(false)}
                     onPageChange={(pageIdx, total) => {
                       setReady(true);

@@ -19,6 +19,7 @@ import type { BookHighlightColor, BookMarkupStyle } from "../../../services/eboo
 import { PICKABLE_COLORS } from "../model";
 
 interface BookFloatToolbarProps {
+  position?: "top" | "center" | "bottom";
   activeColor: BookHighlightColor;
   activeStyle: BookMarkupStyle;
   isExisting: boolean;
@@ -65,6 +66,7 @@ const STYLE_ITEMS: Array<{ key: BookMarkupStyle; label: string; Icon: typeof Hig
 ];
 
 export function BookFloatToolbar({
+  position = "top",
   activeColor,
   activeStyle,
   isExisting,
@@ -86,7 +88,14 @@ export function BookFloatToolbar({
       role="toolbar"
       aria-label={ebooksT("reading.markupBar")}
       onPointerDown={e => e.stopPropagation()}
-      className="bg-surface border-line-1 shadow-float absolute top-3 left-1/2 z-30 flex max-w-[calc(100%-20px)] -translate-x-1/2 flex-col gap-1.5 rounded-2xl border px-2.5 py-2"
+      className={cn(
+        "bg-surface border-line-1 shadow-float absolute left-1/2 z-30 flex max-w-[calc(100%-20px)] -translate-x-1/2 flex-col gap-1.5 rounded-2xl border px-2.5 py-2",
+        position === "center"
+          ? "top-1/2 -translate-y-1/2"
+          : position === "bottom"
+            ? "bottom-3"
+            : "top-3"
+      )}
     >
       <div className="flex items-center gap-1 overflow-x-auto">
         {PICKABLE_COLORS.map(c => (

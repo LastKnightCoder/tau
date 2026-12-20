@@ -1057,6 +1057,12 @@ importers:
       '@embedpdf/engine':
         specifier: ^3.5.0
         version: 3.5.0
+      '@embedpdf/plugin-interaction':
+        specifier: ^3.5.0
+        version: 3.5.0
+      '@embedpdf/plugin-selection':
+        specifier: ^3.5.0
+        version: 3.5.0
       '@embedpdf/react':
         specifier: ^3.5.0
         version: 3.5.0(react-dom@19.2.0(react@19.2.0))(react@19.2.0)
