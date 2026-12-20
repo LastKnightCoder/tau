@@ -20,6 +20,69 @@ def quantiles(values):
     }
 
 
+def calibration(samples):
+    before, native, after = min(samples, key=lambda t: t[2] - t[0])
+    return (before + after) / 2 - native, (after - before) / 2 + 1
+
+
+def costs(rounds):
+    stages = []
+    delays = []
+    for cycle in rounds:
+        clock, clock_error = calibration(cycle["clock"])
+        storage, storage_error = calibration(cycle["saveClock"])
+        for stroke in cycle["strokes"]:
+            cmd = stroke["command"]
+            row = {
+                "id": stroke["id"],
+                "nativeError": clock_error,
+                "storageError": storage_error,
+                "upToPage": stroke["receive"] - stroke["up"] - clock,
+                "waitFrames": stroke["ackAt"] - stroke["receive"] - stroke["pageMs"],
+                "ackRoundTrip": stroke["ackMs"] + stroke["receive"] - stroke["ackAt"],
+                "save": stroke["done"] - stroke["begin"],
+                "prepare": stroke["dispatched"] - stroke["begin"],
+                "toRust": cmd["entered"] + storage - stroke["dispatched"],
+                "resolveDir": cmd["resolved"] - cmd["entered"],
+                "lockAndSetup": cmd["started"] - cmd["resolved"],
+                "write": cmd["finished"] - cmd["started"],
+                "toPage": stroke["done"] - cmd["finished"] - storage,
+                "sync": stroke["fileCosts"]["syncUs"] / 1000,
+                "ack": stroke["ackMs"],
+            }
+            if cycle["platform"].get("callbacks") is not None:
+                ack = stroke["ack"]
+                row.update(
+                    toPlugin=ack["entered"] + clock - stroke["ackAt"],
+                    toMain=ack["applied"] - ack["entered"],
+                    apply=ack["finished"] - ack["applied"],
+                    ackReturn=stroke["receive"]
+                    + stroke["ackMs"]
+                    - ack["finished"]
+                    - clock,
+                )
+            # 跨时钟短段会落入校时误差区间，保留符号，避免裁成零后夸大总耗时。
+            stages.append({k: round(v, 3) for k, v in row.items()})
+        delays.extend(cycle["platform"].get("callbacks", []))
+    result = {
+        "ms": {k: quantiles([r[k] for r in stages]) for k in stages[0] if k != "id"},
+        "slowSave": max(stages, key=lambda r: r["save"]),
+        "slowAck": max(stages, key=lambda r: r["ack"]),
+    }
+    if "maxWorkMs" in rounds[0]["platform"]:
+        result["maxWorkMs"] = max(c["platform"]["maxWorkMs"] for c in rounds)
+        result["callbackGaps"] = len(delays)
+        result["finishMs"] = quantiles(
+            [ms for c in rounds for ms in c["platform"].get("finishMs", [])]
+        )
+        if delays:
+            result["callbackMs"] = {
+                k: quantiles([r[k] for r in delays]) for k in delays[0]
+            }
+            result["longestCallback"] = max(delays, key=lambda r: r["interval"])
+    return result
+
+
 def summarize(path):
     report = json.loads(path.read_bytes())
     data = report["result"]
@@ -38,6 +101,8 @@ def summarize(path):
         "points": report["metrics"]["points"],
     }
     records = [row for cycle in rounds for row in cycle["strokes"]]
+    if "saveClock" in rounds[0]:
+        result["costs"] = costs(rounds)
     longest = max(records, key=lambda row: row["ackMs"])
     result["slowest"] = {
         name: longest[name]

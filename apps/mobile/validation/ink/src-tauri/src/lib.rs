@@ -6,6 +6,12 @@ use tauri_plugin_ink_surface::Surface;
 
 #[tauri::command]
 async fn surface(state: State<'_, Surface<tauri::Wry>>, payload: Value) -> Result<Value, String> {
+    #[cfg(target_os = "ios")]
+    if payload["action"] == "transport" {
+        // 与 probe 传相同的合成数组，在进入 Swift 前结束本次调用。
+        let rows = payload["rows"].as_array().ok_or("缺少测量参数")?;
+        return Ok(serde_json::json!({ "received": rows.len() }));
+    }
     state.update(payload).await
 }
 

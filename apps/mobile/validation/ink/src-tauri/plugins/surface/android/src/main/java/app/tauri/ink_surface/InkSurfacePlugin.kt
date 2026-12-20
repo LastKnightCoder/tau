@@ -39,6 +39,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
 
     @Command
     fun update(invoke: Invoke) {
+        val entered = System.nanoTime()
         val args = try { invoke.parseArgs(Action::class.java) } catch (_: Exception) {
             invoke.reject("无效输入")
             return
@@ -59,7 +60,15 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                 when (args.action) {
                     "connect" -> ink.channel = args.onEvent
                     "layout" -> ink.configure(requireNotNull(args.layout), page)
-                    "ack" -> ink.acknowledge(args.id, args.accepted)
+                    "ack" -> {
+                        val applied = System.nanoTime()
+                        ink.acknowledge(args.id, args.accepted)
+                        return@runOnUiThread invoke.resolveObject(mapOf(
+                            "entered" to entered/1000000.0,
+                            "applied" to applied/1000000.0,
+                            "finished" to System.nanoTime()/1000000.0
+                        ))
+                    }
                     "snapshot" -> return@runOnUiThread capturePage(host,page,invoke)
                     "watch" -> {
                         meter.start()

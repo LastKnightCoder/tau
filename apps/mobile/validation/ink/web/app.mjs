@@ -97,7 +97,7 @@ function refresh() {
     child.style.setProperty("--swatch", editor.colors[index]);
   }
   for (const child of get("samples").children) pressed(child, child.dataset.id === current);
-  get("curve").value = String(editor.config.curve ?? 1);
+  get("curve").value = editor.natural ? "natural" : String(editor.config.curve ?? 1);
   get("curve").hidden = tool !== "pen";
   input.value = editor.config.width;
   document.querySelector("output").textContent = input.value;
@@ -169,9 +169,11 @@ function controls() {
   input.onchange = () => save();
   get("curve").onchange = () => {
     stop();
-    editor.config.curve = Number(get("curve").value);
+    const choice = get("curve").value;
+    editor.natural = choice === "natural";
+    if (!editor.natural) editor.config.curve = Number(choice);
     refresh();
-    save();
+    if (!editor.natural) save();
   };
   get("pin").onclick = () => edit(() => showCard(editor, !editor.card));
   get("card").onclick = () => book.open(1).catch(failed);

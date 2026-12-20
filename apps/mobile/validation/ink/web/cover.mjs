@@ -86,6 +86,7 @@ export async function latency(context) {
   if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) throw Error("回放时长越界");
   queue.fileBacked = native.releaseGeometry = request.lean === true;
   queue.preferClone = request.preferClone === true;
+  native.packedInput = context.platform === "ios" && request.viewPreview === true;
   queue.incremental = request.incremental === true;
   queue.measure = native.timing = true;
   const run = {
@@ -127,6 +128,7 @@ export async function latency(context) {
       totalPreviewMs: result.totalPreviewMs,
       prepared: request.seed ? queue.measurements.at(-8) : null,
       clock,
+      saveClock: result.saveClock,
       gaps,
       work,
       previewMs,
@@ -240,6 +242,15 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       const { clockMs } = await surface("probe");
       if (!Number.isFinite(clockMs)) throw Error("原生时钟不可用");
       calibrations.push([begin, clockMs, performance.now()]);
+    }
+  }
+  const saveClock = [];
+  if (native.timing) {
+    for (let i = 0; i < 3; i++) {
+      const before = performance.now();
+      const stamp = Number(await record("clock"));
+      if (!Number.isFinite(stamp)) throw Error("保存时钟不可用");
+      saveClock.push([before, stamp, performance.now()]);
     }
   }
   const beforeWatch = performance.now();
@@ -371,6 +382,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       size,
       measureOnly: request.measureOnly === true,
       pageFrames,
+      saveClock,
       clock,
       gaps,
       transit,

@@ -7,6 +7,7 @@ import android.graphics.RectF
 import android.graphics.Paint
 import android.graphics.Path
 import android.os.Build
+import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -14,6 +15,8 @@ import android.webkit.WebView
 import app.tauri.annotation.InvokeArg
 import app.tauri.plugin.Channel
 import java.lang.ref.WeakReference
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import org.json.JSONArray
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -312,13 +315,24 @@ class InkView(context: Context) : View(context) {
         count("up")
         counters["maxPending"] = maxOf(counters["maxPending"] ?: 0, pending.size)
         if (!trace.spec.directPreview) invalidate()
-        channel?.sendObject(mapOf(
+        val fields = mutableMapOf<String,Any>(
             "kind" to "stroke", "epoch" to trace.spec.epoch, "id" to trace.id,
-            "source" to trace.source, "raw" to trace.raw.copyOf(trace.size),
-            "cooked" to trace.cooked.copyOf(trace.size), "batches" to trace.batches,
+            "source" to trace.source, "batches" to trace.batches,
             "startMs" to trace.start/1000000.0, "upMs" to System.nanoTime()/1000000.0,
             "filterUs" to trace.filterUs
-        ))
+        )
+        if (trace.source == "synthetic" && trace.spec.viewPreview && trace.spec.tiledPreview) {
+            // 合成回放保留两份完整的 Float32，避免在显示回调逐点转十进制。
+            val bytes = ByteArray(trace.size * 8)
+            val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            floats.put(trace.raw, 0, trace.size)
+            floats.put(trace.cooked, 0, trace.size)
+            fields["samples"] = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } else {
+            fields["raw"] = trace.raw.copyOf(trace.size)
+            fields["cooked"] = trace.cooked.copyOf(trace.size)
+        }
+        channel?.sendObject(fields)
     }
 
     fun acknowledge(id: Int, accepted: Boolean) {
@@ -327,10 +341,11 @@ class InkView(context: Context) : View(context) {
             count("staleAck")
             return
         }
-        heldBytes -= pending.removeAt(index).overlay?.capacityBytes ?: 0
+        val overlay = pending.removeAt(index).overlay
+        heldBytes -= overlay?.capacityBytes ?: 0
         count(if (accepted) "ack" else "rejected")
         if (spec?.enabled == false && pending.isEmpty()) visibility = INVISIBLE
-        invalidate()
+        if (overlay != null && !overlay.spec.pagePreview) invalidate()
     }
 
     private fun sample(event: MotionEvent, index: Int) {
@@ -393,18 +408,17 @@ class InkView(context: Context) : View(context) {
         return true
     }
 
-    fun advance(time: Long) {
-        val rows = playback ?: return
-        val trace = current ?: return
+    fun advance(time: Long): Boolean {
+        val rows = playback ?: return false
+        val trace = current ?: return false
         val elapsed = (time-trace.start) / 1000000.0
         val start = trace.size
         var end = start
         while (end < rows.size && rows[end+3] <= elapsed+0.05) end += 4
-        if (end <= start || !append(rows.copyOfRange(start,end))) return
-        if (end == rows.size) {
-            playback = null
-            finish()
-        }
+        if (end <= start || !append(rows.copyOfRange(start,end)) || end != rows.size) return false
+        playback = null
+        finish()
+        return true
     }
 
     fun simulate(rows: FloatArray, batch: Int, phase: String, source: String): Int? {

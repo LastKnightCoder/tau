@@ -11,6 +11,25 @@ export const painted = async () => {
   await nextFrame();
 };
 
+export function encodeSamples(rows) {
+  const bytes = new Uint8Array(rows.length * 4);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < rows.length; i++) view.setFloat32(i * 4, rows[i], true);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 4096)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 4096));
+  return btoa(binary);
+}
+
+function strokeSamples(value) {
+  const bytes = Uint8Array.from(atob(value), c => c.charCodeAt(0));
+  if (!bytes.length || bytes.length % 32) throw Error("合成笔迹数据不完整");
+  const view = new DataView(bytes.buffer);
+  const values = new Float32Array(bytes.length / 4);
+  for (let i = 0; i < values.length; i++) values[i] = view.getFloat32(i * 4, true);
+  return [values.subarray(0, values.length / 2), values.subarray(values.length / 2)];
+}
+
 export class NativeInk {
   constructor(editor, receive, failed) {
     this.editor = editor;
@@ -98,7 +117,8 @@ export class NativeInk {
   }
 
   update() {
-    const { config, tool, color, page } = this.editor;
+    const { tool, color, page } = this.editor;
+    const config = this.editor.brushFor(tool);
     const { box: rect, cos, sin, turn, unit, originX, originY } = projection(this.editor);
     if (!rect.width || !rect.height) return this.setup;
 
@@ -204,7 +224,8 @@ export class NativeInk {
 
   async accept(event) {
     const begin = performance.now();
-    const { id, raw, cooked, epoch } = event;
+    const { id, epoch } = event;
+    let { raw, cooked } = event;
     if (event.kind === "interrupted") {
       if (this.preview?.id === id) {
         this.preview = null;
@@ -268,9 +289,13 @@ export class NativeInk {
         throw Error("页面已切换，拒绝旧预览");
       const { layout, tool, color } = sourceLayout;
       const source = { touch: "触摸", pen: "笔", synthetic: "合成" }[event.source];
+      if (event.samples !== undefined) {
+        if (!this.viewPreview || event.source !== "synthetic") throw Error("非合成稿的预览数据");
+        [raw, cooked] = strokeSamples(event.samples);
+      }
       if (!source || !raw?.length || !cooked?.length || raw.length !== cooked.length)
         throw Error("批次长度或来源异常");
-      const input = new Float32Array(raw);
+      const input = raw instanceof Float32Array ? raw : new Float32Array(raw);
       const reference = this.editor.filter(input, {
         mode: layout.mode,
         curve: layout.curve,
@@ -308,8 +333,9 @@ export class NativeInk {
     const pageMs = performance.now() - begin;
     await (this.beforeAck ?? painted)();
     const ackAt = performance.now();
+    let ack;
     try {
-      await surface("ack", { id, accepted });
+      ack = await surface("ack", { id, accepted });
     } catch (e) {
       error = String(e);
       this.failed(e);
@@ -321,7 +347,7 @@ export class NativeInk {
       batches: event.batches,
       points: raw?.length / 4,
       filterUs: event.filterUs,
-      ...(this.timing && { start: event.startMs, up: event.upMs, receive: begin, ackAt }),
+      ...(this.timing && { start: event.startMs, up: event.upMs, receive: begin, ackAt, ack }),
       pageMs,
       ackMs: performance.now() - begin,
     };
@@ -333,7 +359,11 @@ export class NativeInk {
 
   async submit(rows, options = {}) {
     await this.update();
-    const { id } = await surface("simulate", { rows: Array.from(rows), ...options });
+    const payload =
+      this.packedInput && !options.source && rows.length > 0 && rows.length <= 4096 * 4
+        ? { samples: encodeSamples(rows) }
+        : { rows: Array.from(rows) };
+    const { id } = await surface("simulate", { ...payload, ...options });
     if (["begin", "more", "cancel"].includes(options.phase)) return id;
     return this.wait(id);
   }

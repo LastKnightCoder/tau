@@ -273,6 +273,23 @@ def measure(
         ):
             if len(gaps) != min(stats["over49"], 64):
                 raise RuntimeError("长帧明细与汇总不符")
+        if device.target == "android":
+            platform = cycle["platform"]
+            if (
+                len(platform["callbacks"]) != len(platform["gaps"])
+                or len(platform["finishMs"]) != len(cycle["strokes"])
+                or any(not stroke.get("ack") for stroke in cycle["strokes"])
+            ):
+                raise RuntimeError("显示回调与抬笔、确认明细不完整")
+        for stroke in cycle["strokes"]:
+            command = stroke["command"]
+            if not (
+                command["entered"]
+                <= command["resolved"]
+                <= command["started"]
+                <= command["finished"]
+            ):
+                raise RuntimeError("保存阶段顺序不符")
         if direct and cycle["work"]["verified"] != 1927:
             raise RuntimeError("直接交付未覆盖整笔")
         if len(cycle["strokes"]) != 7 or any(
@@ -369,9 +386,18 @@ if __name__ == "__main__":
         "--view-preview", action="store_true", help="直接向 WebView 发送合成预览"
     )
     parser.add_argument(
+        "--prefer-clone",
+        action="store_true",
+        help="iPad 模拟器的增量基线优先使用文件克隆",
+    )
+    parser.add_argument(
         "--quick", action="store_true", help="并行跑一次受控积压并重开合成稿"
     )
     args = parser.parse_args()
+    if args.prefer_clone and (
+        not args.lean or args.targets != ["sim"] or not args.variant
+    ):
+        parser.error("文件克隆对照需要 sim、--variant 和 --lean")
     if args.quick and (
         args.pipeline
         or args.variant
@@ -449,6 +475,7 @@ if __name__ == "__main__":
                 schedule=scheduled,
                 lean=args.lean,
                 view_preview=args.view_preview,
+                prefer_clone=args.prefer_clone,
             )
             if sample is not None and current != sample:
                 raise RuntimeError("整页与增量传输保存的内容不同")

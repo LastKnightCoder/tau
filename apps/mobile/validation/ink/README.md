@@ -45,7 +45,7 @@ python3 trial.py sim --case allocations --view-preview --no-snapshot
 
 - `save` 对比 800 笔底稿后的逐笔保存，按实际复制或克隆计时，模拟替换前中断、重试、过期基线及撤销后分叉，核对重开。只有 iOS 尝试克隆，未命中时按复制统计。
 - `frames` 让另一张密集页与前台书写争用时间。两组都要完成 16 次刷新并核对最终像素。`blockMs` 是单次占用，`redraw.elapsedMs` 是整页完成时间，`completedMs` 是发出预览至绘图调用结束。`--reverse` 交换组序。
-- iOS 的 `allocations` 先用 `payload` 单独测带采样参数的空调用，再测预览和文件操作。`report.json` 中读相邻采样的增量，避免把保留空间、在用字节和物理占用混算。详细口径见 [M1-B 记录](/docs/tasks/whiteboard-pdf-ink/performance.md)。
+- iOS 的 `allocations` 先按正反序对照只传到 Rust 的数组 `transport`、继续传给 Swift 的数组 `payload` 和紧凑采样 `packed`，再测预览和文件操作。`report.json` 中读相邻采样的增量，避免把保留空间、在用字节和物理占用混算。详细口径见 [M1-B 记录](/docs/tasks/whiteboard-pdf-ink/performance.md)。
 
 ## 长帧和内存复查
 
@@ -60,8 +60,11 @@ python3 handoff.py sim --direct --diagonal --dense
 ```
 
 - 默认按整页、增量、增量、整页、整页、增量轮换。`--pipeline` 对照增量组、原生帧回调直接交付组、另加页面准备组。`--variant` 可选 `full`、`tail`、`direct`、`ready`、静止底图反例 `frozen` 或按列调整分块的 `aligned`。后者沿用 `ready` 的交付和准备步骤。`--seconds` 只配合单组，持续时间以完整一轮结束为界。`--direct` 只用于确认分块交付画面，不参加计时。`handoff.py` 改传 `--aligned` 可录制按列分块组。
-- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录测量前短往返以及观察开始和结束时的校准。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
+- 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录测量前短往返以及观察开始和结束时的校准。`saveClock` 单独校准页面和 Rust，`command` 依次记录进入、目录就绪、开始写入和返回前的时间。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
 - 从当前目录执行 `python3 timeline.py "$INK_OUT/runs/sim/latency-编号/report.json"`，`INK_OUT` 指仓库根目录下的 `output/ink-mobile`。同目录会生成 `timeline.json`。页面只保留最近八轮明细，驱动从本次进度文件中重建整段记录并核对重叠区间。`report.json` 中的 `result.retained` 为页面最终保留的轮数，`result.rounds` 是电脑汇总后的完整记录。过程采样文件位于 `memory/设备-编号/renderer.jsonl`。采样缺失或进程被替换不能当成内存下降。明细只保留每轮每层前 64 个长间隔。完整判据与反例见[复验记录](/docs/tasks/whiteboard-pdf-ink/latency.md)。
+
+- `timeline.json` 的 `costs.ms` 按笔汇总，`slowSave` 和 `slowAck` 分开列最慢的一笔。`toRust` 与 `toPage` 各有 `storageError` 估计误差，`upToPage`、`toPlugin` 与 `ackReturn` 各有 `nativeError` 估计误差。小于误差的差值可能出现负数。
+- Android 的 `platform.callbacks` 与 `platform.gaps` 一一对应，分别看回调入口间隔、主线程 CPU、上一回调耗时、两次回调相对帧时间的迟到量。`finishMs` 是含最后一批采样及整笔发送的回调耗时。页面长间隔对齐原生后再与保存区间比较。
 
 ### 高负载显示和原生分配
 
@@ -84,9 +87,16 @@ python3 handoff.py android --schedule
 - `--case allocations` 在同一进程分别测空调用、合成文件读写和不同分批的预览。`--view-preview` 只对模拟器合成几何开启 WebView 直送。`latency.py` 的预置背景组与 `handoff.py --schedule` 可以加上同一选项，完整笔画、取消和确认保持原通道。
 - `handoff.py --schedule` 仅用于录制交接。核对同目录的 `colors.json`、帧数和异常位置，保留判读依据后删除临时录像。
 
+阶段验收只在专项快测通过后启动。使用同一份合成稿和已安装的候选构建，两个终端各跑一端。等待重开后，分别对两端回执执行 `timeline.py`。iPad 模拟器加 `--prefer-clone`，从汇总的 `cloned` 核对实际命中。
+
+```sh
+python3 latency.py sim --variant aligned --lean --view-preview --schedule --prefer-clone --seconds 900
+python3 latency.py android --variant aligned --lean --view-preview --schedule --seconds 900
+```
+
 ## 试写
 
-顶部选择白板或 PDF。用笔时从底部选择「线性」或「柔和」，线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
+顶部选择白板或 PDF。选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。开启「仅用笔」后，手指不参与原生书写。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
 
 旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面验证页能重开带逐笔参数的第二版，旧版导出仍可重开。当前文件只用于隔离实验。
 

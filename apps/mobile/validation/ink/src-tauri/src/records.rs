@@ -1,11 +1,17 @@
 use std::{
     fs,
     io::{self, Read, Seek, Write},
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{LazyLock, Mutex, OnceLock},
     time::Instant,
 };
 use tauri::Manager;
+
+// 页面只用同一轮的短往返校准单调时钟，不与系统时间相减。
+fn clock_ms() -> f64 {
+    static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
+    ORIGIN.elapsed().as_secs_f64() * 1000.0
+}
 
 const LIMIT: u64 = 24 * 1024 * 1024;
 
@@ -164,7 +170,25 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
 
 // 只缓存隔离回放的最后一次成功写入。页面提供对应版本才可沿用旧前缀。
 #[derive(Default)]
-pub struct FixtureStore(Mutex<Fixture>);
+pub struct FixtureStore {
+    page: Mutex<Fixture>,
+    directory: OnceLock<PathBuf>,
+}
+
+impl FixtureStore {
+    fn directory(&self, app: &tauri::AppHandle) -> Result<&Path, String> {
+        if let Some(path) = self.directory.get() {
+            return Ok(path);
+        }
+        // Android 路径解析会同步请求移动插件，同一应用实例只保留成功结果。
+        #[cfg(target_os = "android")]
+        let dir = app.path().app_data_dir().map(|dir| dir.join("files"));
+        #[cfg(not(target_os = "android"))]
+        let dir = app.path().document_dir();
+        let path = dir.map_err(|e| e.to_string())?;
+        Ok(self.directory.get_or_init(|| path))
+    }
+}
 
 #[derive(Default)]
 struct Fixture {
@@ -182,7 +206,7 @@ impl Fixture {
         interrupt: bool,
         file_backed: bool,
         prefer_clone: bool,
-    ) -> io::Result<String> {
+    ) -> io::Result<serde_json::Value> {
         let started = Instant::now();
         let bytes = input.len();
         let delta = base.is_some_and(|v| v != 0);
@@ -240,8 +264,7 @@ impl Fixture {
            "revision": self.revision, "sentBytes": bytes, "pageBytes": size,
            "cacheBytes":self.saved.capacity(), "fileBacked":self.committed.is_some(),
            "fileCosts":costs,"diskUs": disk_us, "rustUs": started.elapsed().as_micros() as u64
-        })
-        .to_string())
+        }))
     }
 }
 
@@ -255,35 +278,41 @@ pub async fn record(
     file_backed: Option<bool>,
     prefer_clone: Option<bool>,
 ) -> Result<Option<String>, String> {
-    #[cfg(target_os = "android")]
-    let dir = app.path().app_data_dir().map(|dir| dir.join("files"));
-    #[cfg(not(target_os = "android"))]
-    let dir = app.path().document_dir();
-    let dir = dir.map_err(|e| e.to_string())?;
+    let entered = clock_ms();
+    if action == "clock" {
+        return Ok(Some(entered.to_string()));
+    }
+    let dir = fixture.directory(&app)?;
+    let resolved = clock_ms();
     if let Some(value) = data.as_mut().filter(|_| {
         matches!(
             action.as_str(),
             "fixture" | "interrupt-fixture" | "measure-fixture" | "interrupt-measure"
         )
     }) {
-        let mut store = fixture.inner().0.lock().map_err(|_| "实验文件队列中断")?;
+        let mut store = fixture.page.lock().map_err(|_| "实验文件队列中断")?;
         if matches!(action.as_str(), "measure-fixture" | "interrupt-measure") {
-            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-            return store
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            let started = clock_ms();
+            let mut info = store
                 .write(
-                    &dir,
+                    dir,
                     std::mem::take(value),
                     base,
                     action == "interrupt-measure",
                     file_backed.unwrap_or(false),
                     prefer_clone.unwrap_or(false),
                 )
-                .map(Some)
-                .map_err(|e| e.to_string());
+                .map_err(|e| e.to_string())?;
+            drop(store);
+            info["command"] = serde_json::json!({
+                "entered": entered, "resolved": resolved, "started": started, "finished": clock_ms()
+            });
+            return Ok(Some(info.to_string()));
         }
         store.saved = String::new();
         store.committed = None;
-        return access(&dir, &action, Some(value)).map_err(|e| e.to_string());
+        return access(dir, &action, Some(value)).map_err(|e| e.to_string());
     }
-    access(&dir, &action, data.as_deref()).map_err(|e| e.to_string())
+    access(dir, &action, data.as_deref()).map_err(|e| e.to_string())
 }

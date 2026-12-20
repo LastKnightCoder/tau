@@ -11,6 +11,12 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
     private var active = false
     private val gaps = mutableListOf<List<Double>>()
     private var previous = 0L
+    private var entered = 0L
+    private var threadCpu = 0L
+    private var work = 0L
+    private var maxWork = 0L
+    private val finishMs = mutableListOf<Double>()
+    private val callbacks = mutableListOf<Map<String,Double>>()
     private val buckets = mutableMapOf<Int,Int>()
     private var longest = 0.0
     private var interruptions = 0
@@ -19,6 +25,9 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
     fun start() {
         stop()
         gaps.clear()
+        callbacks.clear()
+        finishMs.clear()
+        maxWork = 0L
         buckets.clear()
         longest = 0.0
         previous = 0
@@ -48,15 +57,32 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
             if (previous != 0L) interruptions++
             previous = 0
         } else {
+            val now = System.nanoTime()
+            val cpu = Debug.threadCpuTimeNanos()
             if (previous != 0L && frameTimeNanos > previous) {
                 val dt = (frameTimeNanos - previous) / 1000000.0
                 longest = maxOf(dt,longest)
                 val bucket = minOf(600000,(dt*10).roundToInt())
-                if (bucket >= 499 && gaps.size < 64) gaps.add(listOf(previous/1000000.0,dt))
+                if (bucket >= 499 && gaps.size < 64) {
+                    gaps.add(listOf(previous/1000000.0,dt))
+                    // 帧时间戳可能早于回调，线程 CPU 时间也不包括被挂起的时间。
+                    callbacks.add(mapOf(
+                        "interval" to (now-entered)/1000000.0,
+                        "threadCpu" to (cpu-threadCpu)/1000000.0,
+                        "previousWork" to work/1000000.0,
+                        "previousLag" to (entered-previous)/1000000.0,
+                        "lag" to (now-frameTimeNanos)/1000000.0
+                    ))
+                }
                 buckets[bucket] = (buckets[bucket] ?: 0) + 1
             }
             previous = frameTimeNanos
-            ink.advance(frameTimeNanos)
+            entered = now
+            threadCpu = cpu
+            val finished = ink.advance(frameTimeNanos)
+            work = System.nanoTime()-now
+            if (finished && finishMs.size < 64) finishMs.add(work/1000000.0)
+            maxWork = maxOf(maxWork,work)
         }
         Choreographer.getInstance().postFrameCallback(this)
     }
@@ -66,6 +92,7 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
         val power = ink.context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
         return mapOf("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps,
+                     "callbacks" to callbacks, "maxWorkMs" to maxWork/1000000.0, "finishMs" to finishMs,
                      "heapKiB" to Debug.getNativeHeapAllocatedSize()/1024, "reservedKiB" to Debug.getNativeHeapSize()/1024,
                      "managedKiB" to (Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1024,
                      "enabled" to active, "memoryKiB" to Debug.getPss(), "measurement" to "pss",

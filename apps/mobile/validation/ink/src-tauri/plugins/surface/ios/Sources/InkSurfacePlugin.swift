@@ -9,6 +9,7 @@ private struct Action: Decodable {
   let id: Int?
   let accepted: Bool?
   let rows: [Float]?
+  let samples: Data?
   let batch: Int?
   let phase: String?
   let source: String?
@@ -27,6 +28,19 @@ final class InkSurfacePlugin: Plugin {
 
   @objc public func update(_ invoke: Invoke) throws {
     let args = try invoke.parseArgs(Action.self)
+    let rows: [Float]
+    if let samples = args.samples {
+      guard args.rows == nil, !samples.isEmpty, samples.count <= 4096 * 16,
+        samples.count % 16 == 0, args.source == nil,
+        args.action == "simulate" || args.action == "probe"
+      else { return invoke.reject("无效的合成输入") }
+      // iOS 的 Float 为小端，先拷贝到已对齐的数组再交给采样入口。
+      var decoded = [Float](repeating: 0, count: samples.count / MemoryLayout<Float>.size)
+      _ = decoded.withUnsafeMutableBytes { samples.copyBytes(to: $0) }
+      rows = decoded
+    } else {
+      rows = args.rows ?? []
+    }
     if args.action == "pdf" {
       DispatchQueue.global(qos: .userInitiated).async {
         guard let result = renderWorksheet(args.pdf ?? "", number: args.number ?? 0) else {
@@ -50,7 +64,7 @@ final class InkSurfacePlugin: Plugin {
       case "simulate":
         guard
           let id = self.ink.simulate(
-            args.rows ?? [], batch: args.batch ?? 16, phase: args.phase ?? "complete",
+            rows, batch: args.batch ?? 16, phase: args.phase ?? "complete",
             source: args.source ?? "synthetic")
         else {
           return invoke.reject("未接收样本")
@@ -80,7 +94,7 @@ final class InkSurfacePlugin: Plugin {
         } catch { return invoke.reject("无法回收测试画面") }
       case "probe":
         return invoke.resolve(
-          ["platform": "ios", "view": true, "clockMs": CACurrentMediaTime() * 1000] as JsonObject)
+          ["platform": "ios", "view": true, "received": rows.count, "clockMs": CACurrentMediaTime() * 1000] as JsonObject)
       default: return invoke.reject("未知动作")
       }
       invoke.resolve(["platform": "ios", "view": true] as JsonObject)

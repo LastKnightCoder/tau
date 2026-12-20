@@ -1,7 +1,7 @@
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
-import { surface, painted } from "./native.mjs";
+import { surface, painted, encodeSamples } from "./native.mjs";
 import { captureFrames, distribution, summarize } from "./stress.mjs";
 
 function check(ok, reason) {
@@ -283,6 +283,7 @@ export async function volume({
 export async function allocations({ editor, native, record, refresh, platform }) {
   const page = serialize(grid(800, 80), editor.config);
   await record("fixture", page);
+  native.packedInput = platform === "ios" && native.viewPreview === true;
   native.pagePreview = native.tiledPreview = native.directPreview = true;
   editor.tool = "high";
   editor.config = { ...editor.config, width: 4, mode: 0 };
@@ -349,15 +350,29 @@ export async function allocations({ editor, native, record, refresh, platform })
     if (platform === "ios") {
       // 同一条空命令携带合成采样，不绘制、不存盘，单独检查参数跨语言调用后是否滞留。
       const rows = Array.from(trace(4096, i => [i % 700, 180 + Math.sin(i / 3), -1], 240));
-      const probe = async () => {
-        const { clockMs } = await surface("probe", { rows });
-        check(Number.isFinite(clockMs), "没有收到原生参数探测回执");
+      const samples = encodeSamples(rows);
+      const probe = async packed => {
+        const { clockMs, received } = await surface("probe", packed ? { samples } : { rows });
+        check(Number.isFinite(clockMs) && received === rows.length, "没有收到完整参数探测回执");
       };
-      for (let i = 0; i < 4; i++) await probe();
-      await mark("payloadWarm", 4);
-      for (let round = 0; round < 2; round++) {
-        for (let i = 0; i < 16; i++) await probe();
-        await mark("payload", 16);
+      const transport = async () => {
+        const { received } = await surface("transport", { rows });
+        check(received === rows.length, "传输对照未收到完整数组");
+      };
+      for (let i = 0; i < 4; i++) {
+        await probe(false);
+        await probe(true);
+        await transport();
+      }
+      await mark("payloadWarm", 12);
+      const phases = [
+        ["transport", transport],
+        ["payload", () => probe(false)],
+        ["packed", () => probe(true)],
+      ];
+      for (const [phase, action] of [...phases, ...phases.reverse()]) {
+        for (let i = 0; i < 16; i++) await action();
+        await mark(phase, 16);
       }
     }
     for (const [, , action] of stages) await action();

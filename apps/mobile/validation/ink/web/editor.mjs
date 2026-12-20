@@ -14,6 +14,7 @@ import {
   defaults,
   restore,
   serialize,
+  smoothOutline,
 } from "../../../../../packages/ink/validation/session.mjs";
 
 export const eraseRadius = tool => (tool === "remove" ? 14 : 24);
@@ -45,8 +46,14 @@ export class Editor {
     this.encoded = new WeakMap();
     this.selected = new Set();
     this.tool = "pen";
+    this.natural = false;
     this.color = 0;
     this.reset(null);
+  }
+
+  brushFor(tool) {
+    // 试写选择只作用于新压感笔，旧笔和其他工具仍按各自参数重放。
+    return this.natural && tool === "pen" ? { ...this.config, ...smoothOutline } : this.config;
   }
 
   reset(json) {
@@ -228,7 +235,7 @@ export class Editor {
     }
   }
 
-  gesture(rows, source, tool, preview = false, color = this.color, brush = this.config) {
+  gesture(rows, source, tool, preview = false, color = this.color, brush = this.brushFor(tool)) {
     if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
     if (tool === "move") {
       const dx = rows.at(-4) - rows[0],
