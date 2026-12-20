@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
@@ -279,7 +280,38 @@ export async function volume({
   }
 }
 
-// 只在专用模拟器中改变一个环节。不提交笔画，取消回执到达后再取样。
+export async function fileHeap({ editor, record, request }) {
+  const page = serialize(grid(800, 80), editor.config);
+  const methods = {
+    write: () => record("fixture", page),
+    read: () => invoke("record", { action: "fixture" }),
+    bytes: () => record("fixture"),
+  };
+  const readings = [];
+  async function mark(phase, times) {
+    await painted();
+    const { heapKiB, heapBlocks, memoryKiB, reservedKiB } = await surface("frames");
+    readings.push({ phase, ms: distribution(times), heapKiB, heapBlocks, memoryKiB, reservedKiB });
+  }
+  async function run(name, count) {
+    const times = [];
+    for (let i = 0; i < count; i++) {
+      const begin = performance.now();
+      const result = await methods[name]();
+      times.push(performance.now() - begin);
+      if (name !== "write") check(result === page, "读取合成稿与写入内容不符");
+    }
+    return times;
+  }
+  for (const op of Object.keys(methods)) await run(op, 2);
+  await mark("warm", []);
+  const phases = request.reverse ? ["bytes", "read", "write"] : ["write", "read", "bytes"];
+  for (const name of [...phases, ...phases.reverse()]) await mark(name, await run(name, 12));
+  check((await record("fixture")) === page, "合成稿发生变化");
+  return { pageBytes: new TextEncoder().encode(page).length, readings };
+}
+
+// 不提交笔画，取消回执到达后再取样。
 export async function allocations({ editor, native, record, refresh, platform }) {
   const page = serialize(grid(800, 80), editor.config);
   await record("fixture", page);

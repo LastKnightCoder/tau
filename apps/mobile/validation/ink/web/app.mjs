@@ -17,8 +17,16 @@ import { NativeInk, surface, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
 const get = id => document.getElementById(id);
-const record = (action, data = null, base = null, fileBacked = false, preferClone = false) =>
-  invoke("record", { action, data, base, fileBacked, preferClone });
+const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+async function record(action, data = null, base = null, fileBacked = false, preferClone = false) {
+  const bytes = data === null && action !== "clock";
+  const result = await invoke("record", { action, data, base, fileBacked, preferClone, bytes });
+  if (!bytes || result === null) return result;
+  // 直接读取原文件，避免先转义为外层 JSON 字符串再还原。
+  if (result instanceof ArrayBuffer) return decode.decode(result);
+  if (Array.isArray(result)) return decode.decode(Uint8Array.from(result));
+  throw Error("没有收到完整的文件字节");
+}
 const send = data => record("report", JSON.stringify({ id: "com.txiong.tau.inklab", ...data }));
 const started = performance.now();
 const webEvents = {};

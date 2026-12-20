@@ -40,11 +40,14 @@ python3 trial.py sim android --install --case input
 python3 budget.py save sim android
 python3 budget.py frames sim android
 python3 budget.py frames sim android --reverse
+python3 trial.py sim android --case fileHeap --no-snapshot
+python3 trial.py sim android --case fileHeap --reverse --no-snapshot
 python3 trial.py sim --case allocations --view-preview --no-snapshot
 ```
 
 - `save` 对比 800 笔底稿后的逐笔保存，按实际复制或克隆计时，模拟替换前中断、重试、过期基线及撤销后分叉，核对重开。只有 iOS 尝试克隆，未命中时按复制统计。
 - `frames` 让另一张密集页与前台书写争用时间。两组都要完成 16 次刷新并核对最终像素。`blockMs` 是单次占用，`redraw.elapsedMs` 是整页完成时间，`completedMs` 是发出预览至绘图调用结束。`--reverse` 交换组序。
+- `fileHeap` 只在专用模拟器上运行。依次测整稿写入、以 JSON 字符串读取、以原文件字节读取，再反序执行。`--reverse` 将首组换成字节读取。每次读取均与合成稿全文比较。`readings` 的 `heapKiB` 是在用堆，`memoryKiB` 是平台进程占用，两者分列。
 - iOS 的 `allocations` 先按正反序对照只传到 Rust 的数组 `transport`、继续传给 Swift 的数组 `payload` 和紧凑采样 `packed`，再测预览和文件操作。`report.json` 中读相邻采样的增量，避免把保留空间、在用字节和物理占用混算。详细口径见 [M1-B 记录](/docs/tasks/whiteboard-pdf-ink/performance.md)。
 
 ## 长帧和内存复查

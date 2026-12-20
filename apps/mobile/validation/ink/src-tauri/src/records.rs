@@ -5,7 +5,10 @@ use std::{
     sync::{LazyLock, Mutex, OnceLock},
     time::Instant,
 };
-use tauri::Manager;
+use tauri::{
+    ipc::{InvokeResponseBody, IpcResponse},
+    Manager,
+};
 
 // 页面只用同一轮的短往返校准单调时钟，不与系统时间相减。
 fn clock_ms() -> f64 {
@@ -287,13 +290,15 @@ pub async fn record(
     base: Option<u64>,
     file_backed: Option<bool>,
     prefer_clone: Option<bool>,
-) -> Result<Option<String>, String> {
+    bytes: Option<bool>,
+) -> Result<InvokeResponseBody, String> {
     let entered = clock_ms();
     if action == "clock" {
-        return Ok(Some(entered.to_string()));
+        return entered.to_string().body().map_err(|e| e.to_string());
     }
+    let raw = bytes.unwrap_or(false) && data.is_none();
     // 刷盘可能跨过多个显示周期，避免与预览、确认争用异步执行线程。
-    tauri::async_runtime::spawn_blocking(move || {
+    let value = tauri::async_runtime::spawn_blocking(move || {
         let worker = clock_ms();
         let fixture = app.state::<FixtureStore>();
         let dir = fixture.directory(&app)?;
@@ -332,5 +337,9 @@ pub async fn record(
         access(dir, &action, data.as_deref()).map_err(|e| e.to_string())
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())??;
+    match value {
+        Some(text) if raw => Ok(InvokeResponseBody::Raw(text.into_bytes())),
+        other => other.body().map_err(|e| e.to_string()),
+    }
 }

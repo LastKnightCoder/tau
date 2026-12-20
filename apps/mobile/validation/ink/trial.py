@@ -26,6 +26,7 @@ def run(
         "viewport",
         "latency",
         "saveCosts",
+        "fileHeap",
         "allocations",
         "handwriting",
     ) and device.target not in (
@@ -104,6 +105,7 @@ if __name__ == "__main__":
             "resume",
             "dense",
             "allocations",
+            "fileHeap",
             "limits",
             "cover",
             "recovery",
@@ -133,6 +135,7 @@ if __name__ == "__main__":
         help="验证合成稿以前一次已提交文件做增量基线时的恢复",
     )
     parser.add_argument("--no-snapshot", action="store_true")
+    parser.add_argument("--reverse", action="store_true", help="文件分配对照先测字节读取")
     parser.add_argument(
         "--directional", action="store_true", help="使用轻压收笔候选与旧笔对照"
     )
@@ -140,6 +143,8 @@ if __name__ == "__main__":
         "--view-preview", action="store_true", help="直接向 WebView 发送分配实验的预览"
     )
     args = parser.parse_args()
+    if args.reverse and args.case != "fileHeap":
+        parser.error("反向文件对照仅适用于 fileHeap")
     if args.view_preview and args.case != "allocations":
         parser.error("仅在分配实验使用 --view-preview")
     if sum((args.steady, args.fine, args.directional)) > 1:
@@ -160,6 +165,7 @@ if __name__ == "__main__":
             snapshot=not args.no_snapshot,
             seconds=args.seconds,
             driver=args.driver,
+            reverse=args.reverse,
             candidate=args.candidate,
             steady=args.steady,
             fine=args.fine,
@@ -171,7 +177,7 @@ if __name__ == "__main__":
             timeout=args.seconds + 150
             if args.case == "soak"
             else 230
-            if args.case in ("dense", "volume", "allocations")
+            if args.case in ("dense", "volume", "allocations", "fileHeap")
             else 35,
         )
         if args.case == "legibility":

@@ -1,6 +1,6 @@
 import { legibility, handwriting } from "./legibility.mjs";
 import { cover, handoff, latency, viewport } from "./cover.mjs";
-import { dense, limits, volume, allocations, saveCosts } from "./load.mjs";
+import { dense, limits, volume, allocations, fileHeap, saveCosts } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -571,6 +571,7 @@ function previewTrial(run) {
 
 export const probes = {
   allocations: previewTrial(allocations),
+  fileHeap,
   saveCosts,
   latency: previewTrial(latency),
   viewport,
