@@ -17,6 +17,7 @@ import { getDescriptionKit } from "@/services/editorKit";
 import { useOverlayDismiss } from "@/page/PageProvider";
 import type { Note, PdfAnnotation } from "@/types";
 import { COLOR_SPECS, annotationColor, annotationPage, isMarginNote } from "../annotationModel";
+import { NotePreview } from "./NotePreview";
 
 const emptyValue = (): Descendant[] => [
   { type: "paragraph", children: [{ type: "formatted", text: "" }] } as unknown as Descendant,
@@ -125,6 +126,7 @@ export function NoteCard({
           placeHolder={pdfText("note.placeholder")}
           readonly={false}
         />
+        {record && <NotePreview notes={record.notes} editingId={noteId} className="mt-2" />}
       </div>
       <div className="text-tau-meta text-ink-3 flex items-center gap-2">
         <span className="tabular-nums">

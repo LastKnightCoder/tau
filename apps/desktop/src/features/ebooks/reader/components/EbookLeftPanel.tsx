@@ -24,14 +24,17 @@ import {
 } from "lucide-react";
 import type { EbookTocItem } from "@tau/epub-engine";
 import { Button, FadeScroll, IconButton, Input, Menu, cn } from "@tau/ui";
+import { ContentPreview } from "@/components/ContentPreview";
 import type { EbookAnnotation, EbookBookmark, EbookRelatedItems } from "@/types";
 import { pdfText, usePdfI18n } from "@/features/pdfs/i18n";
 import {
   COLOR_SPECS,
   PICKABLE_COLORS,
+  noteContent,
+  notesPlainText,
   type AnnotationFilter,
 } from "@/features/pdfs/reader/annotationModel";
-import { ebookNotePlainText, filterEbookAnnotations, sortEbookAnnotations } from "../../model";
+import { filterEbookAnnotations, sortEbookAnnotations } from "../../model";
 import { useEbookI18n } from "../../i18n";
 import type { EbookLeftTab } from "../readerPrefs";
 
@@ -351,7 +354,7 @@ function AnnotationsTab({
           a =>
             a.quoteText.toLowerCase().includes(q) ||
             a.chapterTitle.toLowerCase().includes(q) ||
-            ebookNotePlainText(a.notes).toLowerCase().includes(q)
+            notesPlainText(a.notes).toLowerCase().includes(q)
         )
       : filtered;
     return sortEbookAnnotations(matched);
@@ -410,7 +413,7 @@ function AnnotationsTab({
       ) : (
         <div className="flex flex-col gap-2">
           {visible.map(ann => {
-            const note = ebookNotePlainText(ann.notes);
+            const note = noteContent(ann);
             const pct = Math.round(Math.max(0, Math.min(1, ann.progress)) * 100);
             return (
               <div
@@ -427,9 +430,10 @@ function AnnotationsTab({
                   {ann.quoteText || "（批注）"}
                 </div>
                 {note && (
-                  <p className="text-tau-meta text-ink-2 mt-1.5 line-clamp-3 whitespace-pre-wrap">
-                    {note}
-                  </p>
+                  <ContentPreview
+                    content={note}
+                    className="text-tau-meta text-ink-2 mt-1.5 line-clamp-3 max-h-16 [&_p]:mb-1"
+                  />
                 )}
                 <div className="text-tau-micro text-ink-3 mt-2 flex items-center gap-1.5">
                   <span className="min-w-0 flex-1 truncate">

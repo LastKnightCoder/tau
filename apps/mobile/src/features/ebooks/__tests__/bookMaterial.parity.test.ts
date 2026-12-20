@@ -5,6 +5,7 @@ import { mobileLocaleSource } from "../../../services/i18n";
 import { importBookFromBytes } from "../importBookFile";
 import { pageSelectionRange } from "@tau/shared/pdf-selection";
 import { DocumentIntent } from "../documentIntent";
+import { quickBookAiNotePatch } from "../ebookAi";
 import type { BookAnnotationRecord } from "../../../services/ebooks";
 import {
   nativeOverlayKeys,
@@ -25,6 +26,7 @@ import {
   textNotePatch,
   formatBookAnnotationsMarkdown,
   editableNoteText,
+  parseAnnotationNotes,
   updateTextNote,
 } from "../model";
 
@@ -90,6 +92,42 @@ it("文字批注经实际写入口满足复制契约，追加和清空单条笔�
     initial[0],
     appended[2],
   ]);
+});
+
+it("问 AI 的回复存为独立批注后，标题、强调和公式经过复制仍是富文本", async () => {
+  const answer = "## 证明\n\n**结论**\n\n$$\nx^2\n$$";
+  const notePatch = quickBookAiNotePatch(17, "explain", answer);
+  await saveBookAnnotations([
+    {
+      kind: "ebook",
+      bookId: 1,
+      id: 42,
+      origin: { createdAt: 1, updatedAt: 1, parseOptions: null },
+      notePatch,
+    },
+  ]);
+  const [{ notePatch: saved }] =
+    payloadFor<Array<{ notePatch: { replacement: unknown } }>>("ebook_annotation_upsert");
+  const codec = standardReplicaCodecs["inline-notes@1"];
+  const encoded = codec.fromSql([sqlValue(JSON.stringify([saved.replacement]))], undefined, {
+    actor: "phone",
+    event: "save",
+    clock: "1",
+    sequence: "1",
+  });
+  const material = codec.toSql(encoded)[0];
+  if (material.kind !== "text") throw new Error("Missing notes");
+  const [entry] = parseAnnotationNotes(material.value);
+  expect(editableNoteText(entry)).toBeNull();
+  expect(entry.note).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ type: "header", level: 2 }),
+      expect.objectContaining({
+        children: [expect.objectContaining({ text: "结论", bold: true })],
+      }),
+      expect.objectContaining({ type: "block-math", tex: "x^2" }),
+    ])
+  );
 });
 
 it("关联文章的摘录携带可解析的引用和正文契约", async () => {

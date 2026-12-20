@@ -5,6 +5,7 @@ import { useWindowClass } from "../../../router/windowClass";
 import type { BookAnnotationRecord, UnifiedBookEntry } from "../../../services/ebooks";
 import { useEbooksI18n } from "../i18n";
 import { annotationNotePlainText, formatBytes, PICKABLE_COLORS } from "../model";
+import { BookNotePreview } from "./BookNotePreview";
 
 interface PendingBookViewProps {
   book: UnifiedBookEntry;
@@ -98,7 +99,9 @@ export function PendingBookView({
                       {ann.quoteText}
                     </div>
                     {noteText && (
-                      <div className="text-ink-2 text-[12.5px] leading-relaxed">{noteText}</div>
+                      <div className="text-ink-2 space-y-2 text-[12.5px] leading-relaxed">
+                        <BookNotePreview notes={ann.notes} />
+                      </div>
                     )}
                     <div className="text-ink-3 flex items-center justify-between text-[11px]">
                       <span>{ann.chapterTitle}</span>

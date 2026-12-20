@@ -1,13 +1,22 @@
-import { ebooksT } from "../i18n";
+import { lazy, Suspense } from "react";
 import { Copy, Loader2, Sparkles, X } from "lucide-react";
+import { useThemeStore } from "@tau/themes/react";
 import { cn } from "@tau/ui";
+import { ebooksT } from "../i18n";
 import type { QuickBookAiAction } from "../ebookAi";
+
+const MarkdownRenderer = __TAU_MOBILE_AI_ENABLED__
+  ? lazy(() =>
+      import("@tau/chat-ui/conversation").then(module => ({ default: module.MarkdownRenderer }))
+    )
+  : null;
 
 interface BookQuickAiPopoverProps {
   open: boolean;
   action: QuickBookAiAction;
   content: string;
   loading: boolean;
+  saving: boolean;
   error?: string | null;
   onChangeAction: (action: QuickBookAiAction) => void;
   onSaveAsNote?: () => void;
@@ -42,6 +51,7 @@ export function BookQuickAiPopover({
   action,
   content,
   loading,
+  saving,
   error,
   onChangeAction,
   onSaveAsNote,
@@ -49,7 +59,15 @@ export function BookQuickAiPopover({
   onCopy,
   onClose,
 }: BookQuickAiPopoverProps) {
-  if (!open) return null;
+  const isDark = useThemeStore(state => state.mode === "dark");
+  if (!open || !MarkdownRenderer) return null;
+
+  const generating = (
+    <span className="inline-flex items-center gap-1.5">
+      <Loader2 size={14} className="animate-spin" />
+      <span>{ebooksT("reading.generating")}</span>
+    </span>
+  );
 
   return (
     <div
@@ -88,27 +106,27 @@ export function BookQuickAiPopover({
         </button>
       </div>
 
-      <div className="text-ink-2 max-h-44 overflow-y-auto text-[13px] leading-relaxed whitespace-pre-wrap">
+      <div className="text-ink-2 max-h-44 overflow-y-auto overscroll-contain text-[13px] leading-relaxed wrap-anywhere">
         {error ? (
-          <span className="text-danger">{error}</span>
+          <span className="text-danger whitespace-pre-wrap">{error}</span>
         ) : loading && !content ? (
-          <span className="inline-flex items-center gap-1.5">
-            <Loader2 size={14} className="animate-spin" />
-            <span>{ebooksT("reading.generating")}</span>
-          </span>
+          generating
         ) : (
-          content
+          <Suspense fallback={generating}>
+            <MarkdownRenderer content={content} isDark={isDark} />
+          </Suspense>
         )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {onSaveAsNote && content && !loading && (
+        {onSaveAsNote && !loading && !error && content.trim() && (
           <button
             type="button"
+            disabled={saving}
             onClick={onSaveAsNote}
             className="bg-accent text-ink-inverse h-7 rounded-lg px-2.5 text-[11.5px] font-semibold"
           >
-            {ebooksT("reading.saveMargin")}
+            {saving ? ebooksT("reading.saving") : ebooksT("reading.saveMargin")}
           </button>
         )}
         <button

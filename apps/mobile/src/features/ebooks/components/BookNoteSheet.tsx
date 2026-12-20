@@ -4,13 +4,8 @@ import { useEbooksI18n } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import BottomSheet from "../../../components/BottomSheet";
 import type { BookAnnotationRecord } from "../../../services/ebooks";
-import {
-  annotationNotePlainText,
-  parseAnnotationNotes,
-  editableNoteText,
-  textNotePatch,
-  PICKABLE_COLORS,
-} from "../model";
+import { parseAnnotationNotes, editableNoteText, textNotePatch, PICKABLE_COLORS } from "../model";
+import { BookNotePreview } from "./BookNotePreview";
 
 interface BookNoteSheetProps {
   scope: string;
@@ -214,13 +209,7 @@ export function BookNoteSheet({
           >
             {annotation.quoteText || t("note.empty")}
           </div>
-          {entries
-            .filter(entry => entry.id !== noteId.current)
-            .map(entry => (
-              <div key={entry.id} className="text-ink-2 whitespace-pre-wrap">
-                {annotationNotePlainText(JSON.stringify([entry])) || t("note.rich")}
-              </div>
-            ))}
+          {target && <BookNotePreview notes={target.notes} editingId={noteId.current} />}
           {failed && (
             <div className="flex justify-between">
               <button type="button" onClick={() => void flush()}>
@@ -234,7 +223,7 @@ export function BookNoteSheet({
           <textarea
             disabled={closing}
             rows={4}
-            autoFocus
+            autoFocus={!entries.some(entry => entry.id !== noteId.current)}
             value={draft}
             onChange={e => handleChange(e.target.value)}
             placeholder={t("note.placeholder")}

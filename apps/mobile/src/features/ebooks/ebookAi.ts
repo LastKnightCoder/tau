@@ -7,6 +7,8 @@ import {
 } from "@tau/epub-engine/txt";
 import { MOBILE_AI_ENABLED } from "../../config/aiFeature";
 import { findAssignedModel } from "../../services/ai-settings";
+import type { BookNotePatch } from "../../services/ebooks";
+import { mobileImportFromMarkdown } from "../../services/editorMarkdown";
 import type { SettingCompat } from "../../types";
 
 const loadMobileAi = () =>
@@ -15,6 +17,22 @@ const loadMobileAi = () =>
     : Promise.reject(new Error("AI_DISABLED"));
 
 export type QuickBookAiAction = "explain" | "translate" | "summarize";
+
+export function quickBookAiNotePatch(
+  annotationCreatedAt: number,
+  action: QuickBookAiAction,
+  answer: string
+) {
+  const id = crypto.randomUUID();
+  const now = Date.now();
+  const label = ebooksT(`reading.${action}`);
+  const note = mobileImportFromMarkdown(`**AI · ${label}**\n\n${answer.trim()}`);
+  return {
+    id,
+    annotationCreatedAt,
+    replacement: { id, note, createTime: now, updateTime: now },
+  } satisfies BookNotePatch;
+}
 
 export interface BookAiImageInput {
   data: string;

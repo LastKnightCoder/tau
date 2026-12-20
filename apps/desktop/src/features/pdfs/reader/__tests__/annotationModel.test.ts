@@ -25,6 +25,8 @@ import {
   layoutMarginNotes,
   layoutPins,
   markupStyleOf,
+  noteContent,
+  noteText,
   sortAnnotations,
 } from "../annotationModel";
 import { activeOutlineKey, flattenOutline, targetPage } from "../outline";
@@ -133,6 +135,23 @@ describe("摘录、排序、筛选", () => {
     expect(hasNote(empty)).toBe(false);
     expect(filterAnnotations([empty, noted, blue], "notes")).toEqual([noted]);
     expect(filterAnnotations([empty, noted, blue], EHighlightColor.Blue)).toEqual([blue]);
+  });
+
+  it("首条笔记清空后，仍能找到移动端追加的回答并保留富文本", () => {
+    const annotated = record(1, {
+      notes: [
+        { id: "draft", note: [] },
+        {
+          id: "answer",
+          note: [
+            { type: "paragraph", children: [{ type: "formatted", text: "结论", bold: true }] },
+          ],
+        },
+      ],
+    });
+    expect(filterAnnotations([annotated], "notes")).toEqual([annotated]);
+    expect(noteText(annotated)).toBe("结论");
+    expect(noteContent(annotated)).toMatchObject([{ children: [{ text: "结论", bold: true }] }]);
   });
 });
 

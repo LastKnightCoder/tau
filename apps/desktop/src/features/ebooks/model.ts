@@ -1,7 +1,6 @@
 /** 电子书域纯函数模型：文件识别、统一书库投影、标注排序/筛选、Markdown 导出与 AI 标注上下文拼接 */
 
 import { compareCfi } from "@tau/epub-engine";
-import { richTextPlainText } from "@tau/shared/rich-text-text";
 import {
   EHighlightColor,
   type Ebook,
@@ -9,11 +8,10 @@ import {
   type EbookFormat,
   type EbookIndexStatus,
   type EbookLibraryItem,
-  type Note,
   type PdfLibraryItem,
 } from "@/types";
 import type { PdfEntry, PdfIndexState } from "@/features/pdfs/model";
-import type { AnnotationFilter } from "@/features/pdfs/reader/annotationModel";
+import { notesPlainText, type AnnotationFilter } from "@/features/pdfs/reader/annotationModel";
 import { ebookDisplayTitle, ebookText } from "./i18n";
 
 const EBOOK_EXTENSIONS = [".epub", ".mobi", ".azw3", ".txt"] as const;
@@ -133,14 +131,6 @@ export function toUnifiedEbookEntry(
   };
 }
 
-export function ebookNotePlainText(notes: Note[] | undefined): string {
-  if (!notes?.length) return "";
-  return notes
-    .map(note => richTextPlainText(note.note).trim())
-    .filter(Boolean)
-    .join("\n\n");
-}
-
 export function sortEbookAnnotations(list: readonly EbookAnnotation[]): EbookAnnotation[] {
   return [...list].sort((a, b) => {
     if (a.spineIndex !== b.spineIndex) return a.spineIndex - b.spineIndex;
@@ -155,7 +145,7 @@ export function filterEbookAnnotations(
   filter: AnnotationFilter
 ): EbookAnnotation[] {
   if (filter === "all") return [...list];
-  if (filter === "notes") return list.filter(item => ebookNotePlainText(item.notes).length > 0);
+  if (filter === "notes") return list.filter(item => notesPlainText(item.notes).length > 0);
   return list.filter(item => item.color === filter);
 }
 
@@ -192,7 +182,7 @@ export function formatEbookAnnotationsMarkdown(
   const renderItem = (ann: EbookAnnotation) => {
     const out: string[] = [];
     const quote = ann.quoteText.trim();
-    const note = ebookNotePlainText(ann.notes);
+    const note = notesPlainText(ann.notes);
     if (options.includeQuote && quote) {
       out.push(`> ${quote.replace(/\n+/g, "\n> ")}`);
     }
@@ -250,7 +240,7 @@ export function buildEbookAnnotationsContextBlock(
   for (const ann of matched) {
     const chapter = ann.chapterTitle.trim() || `第 ${ann.spineIndex + 1} 章`;
     const quote = ann.quoteText.trim().replace(/\s+/g, " ");
-    const note = ebookNotePlainText(ann.notes).replace(/\s+/g, " ");
+    const note = notesPlainText(ann.notes).replace(/\s+/g, " ");
     const entry = note
       ? `- [${chapter}] 「${quote}」｜笔记：${note}`
       : `- [${chapter}] 「${quote}」`;

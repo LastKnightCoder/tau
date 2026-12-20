@@ -2,7 +2,7 @@ import { ReaderRequest } from "./reader/request";
 import { copyReaderText, copyReaderImage } from "./bookClipboard";
 import { bookErrorMessage, ebooksT } from "./i18n";
 import { DocumentIntent } from "./documentIntent";
-import { useMemoizedFn } from "ahooks";
+import { useLockFn, useMemoizedFn } from "ahooks";
 import { usePageLifecycle } from "../../router";
 import { prepareTxtResplit } from "@tau/epub-engine/resplit";
 import {
@@ -80,6 +80,7 @@ import { annotationExcerpt, buildBookExcerptNodes, type BookExcerptInput } from 
 import type { FlattenedTocItem } from "./reader/toc";
 import { BookLeftPanelContent } from "./components/BookLeftPanelContent";
 import { BookLinkDocSheet } from "./components/BookLinkDocSheet";
+import { BookMarginNote } from "./components/BookNotePreview";
 import { BookNoteSheet } from "./components/BookNoteSheet";
 import { BookQuickAiPopover } from "./components/BookQuickAiPopover";
 import { EbookExportSheet } from "./components/EbookExportSheet";
@@ -90,18 +91,14 @@ import { TypographySheet } from "./components/TypographySheet";
 import {
   dataUrlToAiImage,
   imageSrcToAiImage,
+  quickBookAiNotePatch,
   runQuickBookAi,
   type BookAiImageInput,
   type QuickBookAiAction,
 } from "./ebookAi";
 import { registerActiveBookReader } from "./editor/bookReference";
 import { useEbooksI18n } from "./i18n";
-import {
-  annotationNotePlainText,
-  textNotePatch,
-  PICKABLE_COLORS,
-  readingStatusLabel,
-} from "./model";
+import { annotationNotePlainText, PICKABLE_COLORS, readingStatusLabel } from "./model";
 import {
   useBookAnnotationsQuery,
   useBookBookmarksQuery,
@@ -505,7 +502,9 @@ export function EbookDetailPage({
     onPause: () => {
       intent.cancel();
       quickRequest.cancel();
-      setQuickAi(prev => ({ ...prev, loading: false }));
+      setQuickAi(prev =>
+        prev.loading ? { ...prev, loading: false, error: ebooksT("reading.incomplete") } : prev
+      );
       void flushProgress();
     },
     onLeave: () => {
@@ -935,7 +934,7 @@ export function EbookDetailPage({
       images,
     });
     try {
-      await runQuickBookAi({
+      const content = await runQuickBookAi({
         setting: app.syncSettings.safeSetting,
         bookTitle: book.title,
         chapterTitle: currentChapterTitle,
@@ -947,7 +946,13 @@ export function EbookDetailPage({
           if (quickRequest.current(ctrl)) setQuickAi(prev => ({ ...prev, content: text }));
         },
       });
-      if (quickRequest.current(ctrl)) setQuickAi(prev => ({ ...prev, loading: false }));
+      if (!quickRequest.current(ctrl)) return;
+      setQuickAi(prev => ({
+        ...prev,
+        loading: false,
+        content,
+        error: content.trim() ? null : ebooksT("reading.incomplete"),
+      }));
     } catch (err) {
       if (!ctrl.signal.aborted) {
         setQuickAi(prev => ({
@@ -958,6 +963,21 @@ export function EbookDetailPage({
       }
     }
   };
+
+  const saveQuickAiNote = useLockFn(async () => {
+    const target = annotations.find(a => a.id === quickAi.annId);
+    if (!target || !origin) throw new Error("EBOOK_ANNOTATION_CONFLICT");
+    await upsertAnnotationMutation.mutateAsync({
+      kind,
+      bookId: id,
+      origin,
+      id: target.id,
+      expectedUpdateTime: target.updateTime,
+      notePatch: quickBookAiNotePatch(target.createTime, quickAi.action, quickAi.content),
+    });
+    toast.success(ebooksT("reading.savedMargin"));
+    setQuickAi(prev => (prev === quickAi ? { ...prev, open: false } : prev));
+  });
 
   const findSeq = useRef(0);
   const handleFindSubmit = async (query: string) => {
@@ -1605,29 +1625,14 @@ export function EbookDetailPage({
                           minHeight: `${Math.max(360, (marginPins[marginPins.length - 1]?.top ?? 0) + 120)}px`,
                         }}
                       >
-                        {marginPins.map(({ annotation: ann, top }) => {
-                          const colorSpec =
-                            PICKABLE_COLORS.find(c => c.key === ann.color) ?? PICKABLE_COLORS[0];
-                          return (
-                            <button
-                              key={ann.id}
-                              type="button"
-                              onClick={() => setEditingNoteAnnId(ann.id)}
-                              style={{ top: `${Math.max(0, top - 28)}px` }}
-                              className="border-line-1 bg-surface shadow-card absolute right-0 left-0 flex flex-col gap-1 rounded-xl border p-2.5 text-left"
-                            >
-                              <div
-                                className="text-ink-2 line-clamp-2 border-l-2 pl-2 text-[11px]"
-                                style={{ borderLeftColor: colorSpec.dotColor }}
-                              >
-                                {ann.quoteText}
-                              </div>
-                              <div className="text-ink-1 line-clamp-3 text-[12.5px] leading-snug">
-                                {annotationNotePlainText(ann.notes)}
-                              </div>
-                            </button>
-                          );
-                        })}
+                        {marginPins.map(({ annotation, top }) => (
+                          <BookMarginNote
+                            key={annotation.id}
+                            annotation={annotation}
+                            top={top}
+                            onEdit={setEditingNoteAnnId}
+                          />
+                        ))}
                       </div>
                     ) : (
                       <div className="space-y-2">
@@ -1637,28 +1642,13 @@ export function EbookDetailPage({
                               a.spineIndex === currentSpineIndex &&
                               annotationNotePlainText(a.notes).length > 0
                           )
-                          .map(ann => {
-                            const colorSpec =
-                              PICKABLE_COLORS.find(c => c.key === ann.color) ?? PICKABLE_COLORS[0];
-                            return (
-                              <button
-                                key={ann.id}
-                                type="button"
-                                onClick={() => setEditingNoteAnnId(ann.id)}
-                                className="border-line-1 bg-surface shadow-card flex w-full flex-col gap-1 rounded-xl border p-2.5 text-left"
-                              >
-                                <div
-                                  className="text-ink-2 line-clamp-2 border-l-2 pl-2 text-[11px]"
-                                  style={{ borderLeftColor: colorSpec.dotColor }}
-                                >
-                                  {ann.quoteText}
-                                </div>
-                                <div className="text-ink-1 text-[12.5px] leading-snug">
-                                  {annotationNotePlainText(ann.notes)}
-                                </div>
-                              </button>
-                            );
-                          })}
+                          .map(ann => (
+                            <BookMarginNote
+                              key={ann.id}
+                              annotation={ann}
+                              onEdit={setEditingNoteAnnId}
+                            />
+                          ))}
                       </div>
                     )}
                   </aside>
@@ -1834,6 +1824,10 @@ export function EbookDetailPage({
                 action={quickAi.action}
                 content={quickAi.content}
                 loading={quickAi.loading}
+                saving={
+                  upsertAnnotationMutation.isPending &&
+                  upsertAnnotationMutation.variables.id === quickAi.annId
+                }
                 error={quickAi.error}
                 onChangeAction={act =>
                   void triggerQuickAi(
@@ -1846,26 +1840,7 @@ export function EbookDetailPage({
                   )
                 }
                 onSaveAsNote={
-                  quickAi.annId
-                    ? () => {
-                        const target = annotations.find(a => a.id === quickAi.annId);
-                        if (!target) return;
-                        void upsertAnnotationMutation
-                          .mutateAsync({
-                            kind,
-                            bookId: id,
-                            origin,
-                            id: target.id,
-                            expectedUpdateTime: target.updateTime,
-                            notePatch: textNotePatch(target, crypto.randomUUID(), quickAi.content),
-                          })
-                          .then(() => {
-                            toast.success(ebooksT("reading.savedMargin"));
-                            setQuickAi(prevState => ({ ...prevState, open: false }));
-                          })
-                          .catch(reportFailure);
-                      }
-                    : undefined
+                  quickAi.annId ? () => void saveQuickAiNote().catch(reportFailure) : undefined
                 }
                 onPromoteToChat={() => {
                   const q = ebooksT("reading.discuss", { quote: quickAi.quote });
