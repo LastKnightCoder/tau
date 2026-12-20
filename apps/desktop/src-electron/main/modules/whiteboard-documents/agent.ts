@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
 import { canonicalContractJson, prepareContentContract } from "@tau/db-schema/content-contracts";
-import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import {
+  formatBoardText,
+  readBoardFormat,
+  formattedLabel,
+  type BoardTextFormat,
+  DEFAULT_ARROW_COLOR_ID,
+  geometryItems,
+  prepareBuiltinWhiteboardTypes,
+} from "@tau/whiteboard/contracts";
 import {
   WHITEBOARD_LIMITS,
   type WhiteboardModel,
@@ -9,15 +17,25 @@ import {
   type WhiteboardModelCommand,
 } from "@tau/collaboration";
 import {
+  agentElementPrefix,
+  bounded,
   coordKeys,
   endpointId,
   pageElements,
   readGeometry,
+  updatedGeometry,
   simpleLabel,
   type AgentBoardRequest,
 } from "../../../../shared/whiteboard-agent";
 import { mindError } from "../../../../shared/whiteboard-mindmap";
 import { MindmapAgentCandidate } from "./mindmap-agent";
+import {
+  drawingStyle,
+  fitLabel,
+  connection,
+  arrowBounds,
+  updateConnectedArrows,
+} from "./agent-drawing";
 
 const digest = (value: unknown) =>
   createHash("sha256").update(canonicalContractJson(value)).digest("base64url");
@@ -61,7 +79,7 @@ export function identifyAgentBatch(req: AgentBoardRequest) {
         ? ["insert", "copy"].includes(String(op.kind)) ||
           (["summary", "boundary", "relation"].includes(String(op.kind)) &&
             (op.action === undefined || op.action === "create"))
-        : ["shape", "text", "connect"].includes(String(op.kind));
+        : ["shape", "text", "connect", "frame"].includes(String(op.kind));
     if (create) {
       const alias = key(op.id);
       if (ids.has(alias)) {
@@ -73,7 +91,7 @@ export function identifyAgentBatch(req: AgentBoardRequest) {
           });
         throw new Error("批次内的临时名称重复");
       }
-      ids.set(alias, "agent-" + digest([prefix, alias]));
+      ids.set(alias, agentElementPrefix + digest([prefix, alias]));
     }
   }
   return {
@@ -83,7 +101,9 @@ export function identifyAgentBatch(req: AgentBoardRequest) {
       digest(
         req.domain === "mindmap"
           ? { operations: req.operations, preconditions: req.preconditions ?? [] }
-          : req.operations
+          : req.beforeRevision === undefined
+            ? req.operations
+            : { operations: req.operations, beforeRevision: req.beforeRevision }
       ),
     ids,
     bytes,
@@ -105,62 +125,6 @@ export const agentContracts = () =>
     contracts = undefined;
     throw error;
   }));
-
-type BoardPoint = { x: number; y: number };
-
-function arrowBounds(points: readonly BoardPoint[]) {
-  const xs = points.map(p => p.x),
-    ys = points.map(p => p.y);
-  const x = Math.min(...xs),
-    y = Math.min(...ys);
-  return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y, rotation: 0 };
-}
-
-function movedEndpoint(point: BoardPoint, from: WhiteboardGeometry, to: WhiteboardGeometry) {
-  const u = from.width ? (point.x - from.x) / from.width : 0.5;
-  const v = from.height ? (point.y - from.y) / from.height : 0.5;
-  return { x: to.x + u * to.width, y: to.y + v * to.height };
-}
-
-function updateConnectedArrows(
-  nodes: Map<string, WhiteboardElementSnapshot>,
-  geometry: Map<string, WhiteboardGeometry>,
-  commands: WhiteboardModelCommand[]
-) {
-  for (const arrow of nodes.values()) {
-    if (arrow.type !== "arrow") continue;
-    const source = endpointId(arrow.data.source),
-      target = endpointId(arrow.data.target);
-    if (!(source && geometry.has(source)) && !(target && geometry.has(target))) continue;
-    const values = arrow.data.points;
-    if (!Array.isArray(values) || values.length < 2)
-      throw new Error("关联箭头缺少端点 " + arrow.id);
-    const points = values.map(p => {
-      if (
-        !p ||
-        typeof p !== "object" ||
-        !("x" in p) ||
-        !("y" in p) ||
-        typeof p.x !== "number" ||
-        typeof p.y !== "number"
-      )
-        throw new Error("关联箭头坐标无效 " + arrow.id);
-      return { x: p.x, y: p.y };
-    });
-    for (const [id, index] of [
-      [source, 0],
-      [target, points.length - 1],
-    ] as const) {
-      const from = id && nodes.get(id)?.geometry,
-        to = id && geometry.get(id);
-      if (from && to) points[index] = movedEndpoint(points[index], from, to);
-    }
-    commands.push(
-      { type: "set_data", id: arrow.id, patch: { points } },
-      { type: "set_node", id: arrow.id, patch: { geometry: arrowBounds(points) } }
-    );
-  }
-}
 
 export async function editAgentCandidate(
   model: WhiteboardModel,
@@ -191,10 +155,31 @@ export async function editAgentCandidate(
   const existing = new Map(pageElements(page.children).map(node => [node.id, node]));
   const locations = new Map<string, WhiteboardGeometry>();
   const commands: WhiteboardModelCommand[] = [];
-  const connections: (() => WhiteboardModelCommand)[] = [];
+  const connections: (() => void)[] = [];
+  const reconnected = new Set<string>();
   const types = new Set<string>();
+  const formats = new Map<string, BoardTextFormat>();
   const edits: { node: WhiteboardElementSnapshot; old: string; text: string }[] = [];
-  const changed = new Set<string>();
+  const removed = new Set<string>();
+  const routeFields = [
+    "from",
+    "to",
+    "fromPoint",
+    "toPoint",
+    "fromSide",
+    "toSide",
+    "fromOffset",
+    "toOffset",
+    "fromMarker",
+    "toMarker",
+    "waypoints",
+    "lineType",
+  ];
+  for (const op of req.operations) {
+    if (op.kind === "delete") removed.add(key(op.id));
+    if (op.kind === "update" && routeFields.some(field => op[field] !== undefined))
+      reconnected.add(key(op.id));
+  }
   const lookup = (value: unknown) => {
     const id = key(value);
     return ids.get(id) ?? id;
@@ -205,49 +190,126 @@ export async function editAgentCandidate(
       throw new Error("目标已变化或元素类型不支持编辑");
     return node;
   };
-  const pos = (value: unknown) => locations.get(lookup(value)) ?? target(value).geometry;
+  const pos = (value: unknown) => {
+    const id = lookup(value);
+    if (removed.has(id)) throw new Error("连线不能绑定本批删除的元素");
+    return locations.get(id) ?? target(value).geometry;
+  };
+  const commitPosition = (node: WhiteboardElementSnapshot, geometry: WhiteboardGeometry) => {
+    if (coordKeys.every(k => geometry[k] === node.geometry[k])) return;
+    commands.push({ type: "set_node", id: node.id, patch: { geometry } });
+    // 固定尺寸文本的内层编辑器按 maxWidth/maxHeight 排版，不能只移动外框。
+    if (
+      node.type === "richtext" &&
+      node.data.resized === true &&
+      (node.data.maxWidth !== geometry.width || node.data.maxHeight !== geometry.height)
+    )
+      commands.push({
+        type: "set_data",
+        id: node.id,
+        patch: { maxWidth: geometry.width, maxHeight: geometry.height },
+      });
+  };
 
-  for (const op of req.operations) {
-    if (op.kind === "shape" || op.kind === "text" || op.kind === "connect") {
+  const frames = new Set<string>();
+  const pairKey = (source: unknown, target: unknown) => canonicalContractJson([source, target]);
+  const retained = [...existing.values()].filter(n => !removed.has(n.id) && !reconnected.has(n.id));
+  const pairs = new Set(
+    retained
+      .filter(n => n.type === "arrow" && endpointId(n.data.source) && endpointId(n.data.target))
+      .map(n => pairKey(n.data.source, n.data.target))
+  );
+  const registerPair = (data: ReturnType<typeof connection>) => {
+    if (!endpointId(data.source) || !endpointId(data.target)) return;
+    const pair = pairKey(data.source, data.target);
+    if (pairs.has(pair)) throw new Error("已存在相同方向和端点的连线，请用 update 修改已有连线");
+    pairs.add(pair);
+  };
+  for (const [index, op] of req.operations.entries()) {
+    const size = req.labelSizes?.[index];
+    if (op.kind === "frame" || op.kind === "shape" || op.kind === "text" || op.kind === "connect") {
       const id = lookup(op.id);
       if (existing.has(key(op.id))) throw new Error("临时名称与已有元素身份重复");
-      const type = op.kind === "shape" ? "geometry" : op.kind === "text" ? "richtext" : "arrow";
+      const type =
+        op.kind === "frame"
+          ? "frame"
+          : op.kind === "shape"
+            ? "geometry"
+            : op.kind === "text"
+              ? "richtext"
+              : "arrow";
+      const parent = op.parentId === undefined ? undefined : lookup(op.parentId);
+      if (
+        parent &&
+        (removed.has(parent) ||
+          (!frames.has(parent) && existing.get(parent)?.type !== "frame") ||
+          type === "arrow")
+      )
+        throw new Error("无效的结构图父容器");
       types.add(type);
       const create = {
         type: "create" as const,
         id,
         contractId: builtins.types[type].contractId,
-        parent: { kind: "page" as const, id: page.id },
+        parent: parent
+          ? { kind: "element" as const, id: parent }
+          : { kind: "page" as const, id: page.id },
       };
-      if (op.kind === "connect") {
-        pos(op.from);
-        pos(op.to);
-        if (lookup(op.from) === lookup(op.to)) throw new Error("连线两端必须不同");
+      if (op.kind === "frame") {
+        const title = textValue(op.text ?? "");
+        if (title.length > 128 || /[\r\n]/.test(title)) throw new Error("画框标题需为单行短标题");
+        const geometry = fitLabel(readGeometry(op.geometry), size);
+        locations.set(id, geometry);
+        frames.add(id);
+        commands.push({
+          ...create,
+          geometry,
+          data: {
+            title,
+            titlePosition: "inline",
+            padding: 12,
+            minWidth: size ? bounded(size.width, 0, 10000, "标题宽度") : 40,
+            minHeight: 40,
+            autoResize: false,
+            containmentPolicy: "full",
+            removalPolicy: "partial",
+            borderStyle: "solid",
+            borderRadius: 10,
+            borderWidth: 1,
+            ...drawingStyle(type, op),
+          },
+        });
+      } else if (op.kind === "connect") {
+        const label = textValue(op.text ?? "");
+        if (label.length > 64 || label.includes("\n"))
+          throw new Error("箭头标签需为不超过 64 字的单行文字");
         connections.push(() => {
-          const a = pos(op.from),
-            b = pos(op.to);
-          const points = [
-            { x: a.x + a.width, y: a.y + a.height / 2 },
-            { x: b.x, y: b.y + b.height / 2 },
-          ];
-          return {
+          const data = connection(op, lookup, pos);
+          registerPair(data);
+          commands.push({
             ...create,
-            geometry: arrowBounds(points),
+            geometry: arrowBounds([...data.points, ...(data.waypoints ?? [])]),
             data: {
-              lineType: "straight",
-              lineWidth: 2,
-              points,
-              source: { bindId: lookup(op.from), connectId: "right", marker: "none" },
-              target: { bindId: lookup(op.to), connectId: "left", marker: "arrow" },
+              ...data,
+              lineWidth: 1.5,
+              themeColorId: DEFAULT_ARROW_COLOR_ID,
+              ...drawingStyle(type, op),
             },
-          };
+            body: [
+              {
+                type: "paragraph",
+                tauContract: paragraph.id,
+                children: formattedLabel(label, readBoardFormat(op.format)),
+              },
+            ],
+          });
         });
       } else {
-        const geometry = readGeometry(op.geometry),
+        const geometry = fitLabel(readGeometry(op.geometry), size),
           label = textValue(op.text ?? "");
-        const shape = op.shape ?? "rectangle";
-        if (shape !== "rectangle" && shape !== "capsule" && shape !== "cylinder")
-          throw new Error("形状类型无效");
+        const shape = geometryItems.find(item => item.geometryType === (op.shape ?? "rectangle"));
+        if (!shape) throw new Error("形状类型无效");
+        const style = drawingStyle(type, op);
         locations.set(id, geometry);
         commands.push({
           ...create,
@@ -255,36 +317,147 @@ export async function editAgentCandidate(
           data:
             type === "geometry"
               ? {
-                  geometryType: shape,
-                  paths: [],
+                  geometryType: shape.geometryType,
+                  paths: shape.paths,
                   text: { align: "center" },
-                  fill: "#ffffff",
-                  stroke: "#444444",
-                  strokeWidth: 2,
+                  strokeWidth: 1.5,
+                  ...style,
                 }
-              : { maxWidth: geometry.width, resized: true },
-          body: [{ type: "paragraph", tauContract: paragraph.id, children: [{ text: label }] }],
+              : { ...style, maxWidth: geometry.width, maxHeight: geometry.height, resized: true },
+          body: [
+            {
+              type: "paragraph",
+              tauContract: paragraph.id,
+              children: formattedLabel(label, readBoardFormat(op.format)),
+            },
+          ],
         });
       }
       continue;
     }
     const node = target(op.id);
-    if (changed.has(node.id)) throw new Error("同一批次对同一已有对象只允许一次修改");
-    changed.add(node.id);
-    if (op.kind === "move") {
+    if (op.kind === "delete") {
+      if (
+        node.children.length ||
+        node.entity ||
+        retained.some(
+          item =>
+            item.type === "arrow" &&
+            [endpointId(item.data.source), endpointId(item.data.target)].includes(node.id)
+        )
+      )
+        throw new Error("请同时删除或改接关联连线，含子元素的容器和引用不能直接删除");
+      continue;
+    }
+    if (op.kind !== "update") throw new Error("未知白板操作");
+    if (op.before !== undefined) {
       const expected = readGeometry(op.before);
       if (!coordKeys.every(k => node.geometry[k] === expected[k]))
         throw new Error("位置冲突，请重读 " + node.id);
-      if (node.type === "arrow" || node.children.length)
-        throw new Error("请移动独立图形或连线端点所属元素");
-      const geometry = readGeometry(op.geometry);
-      locations.set(node.id, geometry);
-      commands.push({ type: "set_node", id: node.id, patch: { geometry } });
-    } else if (op.kind === "label") {
-      const old = simpleLabel(node);
-      if (old === undefined || old !== op.beforeText)
-        throw new Error("文字冲突或含复杂格式，请重读 " + node.id);
+    }
+    if (op.layer !== undefined) {
+      if (
+        !["frame", "richtext", "geometry", "arrow"].includes(node.type) ||
+        !["front", "back"].includes(String(op.layer))
+      )
+        throw new Error("图层参数无效");
+      const parent = [...existing.values()].find(n => n.children.some(c => c.id === node.id));
+      if (parent && parent.type !== "frame") throw new Error("仅支持同级自由元素");
+      const siblings = (parent ?? page).children.filter(
+        n => n.id !== node.id && !removed.has(n.id)
+      );
+      const anchor = op.layer === "back" ? siblings[0] : siblings.at(-1);
+      if (anchor)
+        commands.push({
+          type: "move_node",
+          id: node.id,
+          parent: parent ? { kind: "element", id: parent.id } : { kind: "page", id: page.id },
+          ...(op.layer === "back" ? { beforeId: anchor.id } : { afterId: anchor.id }),
+        });
+    }
+    if (
+      op.geometry !== undefined &&
+      (node.type === "arrow" || (node.children.length && node.type !== "frame"))
+    )
+      throw new Error("请移动独立图形或连线端点所属元素");
+    let next = updatedGeometry(node, op.geometry);
+    if (node.type === "geometry" || node.type === "richtext") next = fitLabel(next, size, node);
+    const reroute = reconnected.has(node.id);
+    if (reroute && node.type !== "arrow") throw new Error("连线字段只能用于箭头");
+    if (["geometry", "arrow", "richtext", "frame"].includes(node.type)) {
+      const patch = drawingStyle(node.type, op, node);
+      const format = readBoardFormat(op.format);
+      if (format) {
+        if (
+          node.entity ||
+          node.data.readonly ||
+          !Array.isArray(node.body) ||
+          (!node.body.length && !(node.type === "arrow" && op.text !== undefined))
+        )
+          throw new Error("请指定包含白板内文字的元素，关联正文须在原文编辑");
+        formats.set(node.id, format);
+      }
+      if (
+        !Object.keys(patch).length &&
+        !format &&
+        !reroute &&
+        op.geometry === undefined &&
+        op.layer === undefined &&
+        op.text === undefined
+      )
+        throw new Error("没有适用于该元素的修改");
+
+      const unset: string[] = [];
+      if (node.type === "geometry" && patch.fill !== undefined && !patch.theme) unset.push("theme");
+      if (node.type === "arrow" && patch.themeColorId !== undefined && node.data.stroke)
+        unset.push("stroke");
+      if (Object.keys(patch).length)
+        commands.push({ type: "set_data", id: node.id, patch, ...(unset.length ? { unset } : {}) });
+    } else if (op.text === undefined && op.geometry === undefined)
+      throw new Error("不支持修改该元素");
+    if (reroute) {
+      connections.push(() => {
+        const patch = connection(op, lookup, pos, node);
+        registerPair(patch);
+        commands.push(
+          {
+            type: "set_node",
+            id: node.id,
+            patch: { geometry: arrowBounds([...patch.points, ...(patch.waypoints ?? [])]) },
+          },
+          {
+            type: "set_data",
+            id: node.id,
+            patch,
+            unset: patch.waypoints ? ["midPoint"] : ["waypoints", "midPoint"],
+          }
+        );
+      });
+    }
+    if (op.text !== undefined) {
+      if (!["geometry", "richtext", "arrow", "frame", "column"].includes(node.type))
+        throw new Error("该元素不支持修改文字");
+      const old =
+        node.type === "arrow" && Array.isArray(node.body) && node.body.length === 0
+          ? ""
+          : simpleLabel(node);
+      if (old === undefined || node.entity || node.data.readonly)
+        throw new Error("仅支持修改白板自身的单段同格式文字，请保留复杂格式或编辑原文");
+      if (op.beforeText !== undefined && old !== op.beforeText)
+        throw new Error("文字冲突，请重读 " + node.id);
       const text = textValue(op.text);
+      if (node.type === "arrow" && (text.length > 64 || text.includes("\n")))
+        throw new Error("箭头标签需为不超过 64 字的单行文字");
+      if (node.type === "frame" && (text.length > 128 || /[\r\n]/.test(text)))
+        throw new Error("画框标题需为单行短标题");
+      if (node.type === "frame" && size && node.id.startsWith(agentElementPrefix)) {
+        if (size.width > next.width) next = { ...next, width: size.width };
+        commands.push({
+          type: "set_data",
+          id: node.id,
+          patch: { minWidth: bounded(size.width, 0, 10000, "画框标题宽度") },
+        });
+      }
       if (node.type === "frame" || node.type === "column")
         commands.push({
           type: "edit_text",
@@ -292,35 +465,66 @@ export async function editAgentCandidate(
           field: "title",
           edit: { offset: 0, remove: old.length, text },
         });
-      else edits.push({ node, old, text });
-    } else if (op.kind === "delete") {
-      if (
-        req.operations.length !== 1 ||
-        node.children.length ||
-        node.entity ||
-        [...existing.values()].some(
-          item =>
-            item.type === "arrow" &&
-            [endpointId(item.data.source), endpointId(item.data.target)].includes(node.id)
-        )
-      )
-        throw new Error("请先解除连线或单独处理子元素及引用");
-      if (op.beforeRevision === undefined) throw new Error("删除需要读取时的修订");
-      commands.push({ type: "remove_nodes", ids: [node.id] });
-    } else throw new Error("未知白板操作");
+      else {
+        edits.push({ node, old, text });
+      }
+    }
+    if (op.geometry !== undefined || next !== node.geometry) locations.set(node.id, next);
   }
-  updateConnectedArrows(existing, locations, commands);
-  commands.push(...connections.map(create => create()));
+  // 先合并显式更新，再传播画框位移。子元素指定的坐标已经是最终绝对坐标。
+  const changes = new Map(req.operations.map(op => [op.id, op]));
+  function applyPositions(nodes: readonly WhiteboardElementSnapshot[], dx = 0, dy = 0) {
+    for (const node of nodes) {
+      if (removed.has(node.id)) continue;
+      const base = node.geometry;
+      let next = locations.get(node.id) ?? base;
+      if (dx || dy) {
+        const patch = changes.get(node.id)?.geometry;
+        next = readGeometry({
+          ...next,
+          x: next.x + (patch && typeof patch === "object" && "x" in patch ? 0 : dx),
+          y: next.y + (patch && typeof patch === "object" && "y" in patch ? 0 : dy),
+        });
+        locations.set(node.id, next);
+      }
+      if (next !== base) commitPosition(node, next);
+      if (node.children.length) applyPositions(node.children, next.x - base.x, next.y - base.y);
+    }
+  }
+  applyPositions(page.children);
+  updateConnectedArrows(existing, locations, commands, new Set([...reconnected, ...removed]));
+  for (const connect of connections) connect();
+  if (removed.size) commands.push({ type: "remove_nodes", ids: [...removed] });
   if (commands.length)
     model.submit(commands, "agent", [
       ...builtins.prepared.filter(c => types.has(c.contract.type)),
-      ...(types.has("geometry") || types.has("richtext") ? [paragraph] : []),
+      ...(types.has("geometry") ||
+      types.has("richtext") ||
+      types.has("arrow") ||
+      edits.some(e => e.node.type === "arrow")
+        ? [paragraph]
+        : []),
     ]);
   for (const { node, old, text } of edits) {
     const tree = model.richText(node.id),
       block = tree.read()[0];
+    if (!block && node.type === "arrow") {
+      tree.insertNode(
+        { type: "paragraph", tauContract: paragraph.id, children: [{ text }] },
+        null,
+        0,
+        "agent"
+      );
+      continue;
+    }
     if (typeof block.collabId !== "string") throw new Error("缺少文字块身份");
     if (old.length) tree.deleteText(block.collabId, 0, old.length, "agent");
-    if (text.length) tree.insertText(block.collabId, 0, text, "agent");
+    const leaf = block.children?.[0];
+    const marks = Object.fromEntries(
+      Object.entries(leaf ?? {}).filter(([key]) => key !== "text" && key !== "type")
+    );
+    if (text.length) tree.insertText(block.collabId, 0, text, "agent", marks);
+    else if (Object.keys(marks).length) tree.formatText(block.collabId, 0, 0, marks, "agent");
   }
+  for (const [id, format] of formats) formatBoardText(model.richText(id), format, "agent");
 }

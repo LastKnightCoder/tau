@@ -11,7 +11,8 @@ const SizedShapeRenderer: React.FC<GeometryRendererProps> = ({
   strokeWidth,
   strokeOpacity,
 }) => {
-  const paths = sizedShapePaths[element.geometryType]?.(width, height) ?? [];
+  const paths =
+    sizedShapePaths[element.geometryType]?.(width, height, element.extraInfo?.capRadius) ?? [];
 
   return (
     <>

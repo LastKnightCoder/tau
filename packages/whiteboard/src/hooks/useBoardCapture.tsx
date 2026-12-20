@@ -7,7 +7,15 @@ import { assertVisualExport } from "../utils/visualExport";
  * 等 Provider 之内（元素组件依赖这些上下文），再 `await capture(options)`。
  */
 
-import { useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useContext,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
 import { useMemoizedFn } from "ahooks";
 import { EditorThemeOverride } from "@tau/editor";
 import { useThemeStore } from "@tau/themes/react";
@@ -21,9 +29,18 @@ import {
 } from "../context";
 import type { BoardElement, Selection, ViewPort } from "../types";
 import { calculateExportBounds, createExportViewPort } from "../utils";
+import {
+  resolveCaptureFrame,
+  resolveExportBackgroundColor,
+  type CaptureRegion,
+  type CaptureTarget,
+} from "../utils/ExportImageUtil";
+import useTheme from "./useTheme";
 import { isInteriorConnectElement } from "../utils/ConnectPointUtil";
 
 export interface BoardCaptureOptions {
+  frame?: ReturnType<typeof resolveCaptureFrame>;
+  signal?: AbortSignal;
   allowPlaceholders?: boolean;
   elements: BoardElement[];
   padding: number;
@@ -44,7 +61,7 @@ export interface BoardCaptureOptions {
 }
 
 interface CaptureRenderState {
-  elements: BoardElement[];
+  frame?: BoardCaptureOptions["frame"];
   viewPort: ViewPort;
   backgroundColor: string | null;
   isolateSelection: boolean;
@@ -178,6 +195,18 @@ const waitImageReady = async (image: HTMLImageElement): Promise<void> => {
   }
 };
 
+// SVG 栅格化时替代字体可能把单行标签折到下一行，超出固定文字框后被裁掉。
+function preserveSingleLineLabels(root: Element) {
+  const range = document.createRange();
+  const singleLine: HTMLElement[] = [];
+  for (const text of root.querySelectorAll<HTMLElement>("[data-slate-string]")) {
+    if (!text.textContent || text.textContent.includes("\n")) continue;
+    range.selectNodeContents(text);
+    if (range.getClientRects().length === 1) singleLine.push(text);
+  }
+  for (const text of singleLine) text.style.whiteSpace = "pre";
+}
+
 const prepareCaptureNode = async (captureTarget: Element, allowPlaceholders = false) => {
   // 导出时移除 RichText 容器的 box-shadow，避免阴影影响导出效果
   captureTarget.querySelectorAll<HTMLElement>("[id^='rich-text-container-']").forEach(element => {
@@ -239,21 +268,25 @@ export function useBoardCapture(
 
   const capture = useMemoizedFn(async (options: BoardCaptureOptions): Promise<Blob | null> => {
     const { elements, padding, backgroundColor, dpr, type = "png", quality = 0.95 } = options;
-    if (runningRef.current || elements.length === 0) return null;
+    options.signal?.throwIfAborted();
+    if (runningRef.current || (!options.frame && elements.length === 0)) return null;
     assertVisualExport(board, elements, options.allowPlaceholders);
-    const bounds = calculateExportBounds(board, elements);
-    if (!bounds) return null;
+    let viewPort = options.frame?.viewPort;
+    if (!viewPort) {
+      const bounds = calculateExportBounds(board, elements);
+      if (!bounds) return null;
+      viewPort = createExportViewPort(bounds, padding);
+      if (options.aspect) viewPort = expandToAspect(viewPort, options.aspect);
+    }
 
     runningRef.current = true;
     try {
-      let viewPort = createExportViewPort(bounds, padding);
-      if (options.aspect) viewPort = expandToAspect(viewPort, options.aspect);
       const isolateSelection = Boolean(options.isolateSelection);
       const selectedIds = isolateSelection
         ? new Set<string>()
         : new Set((board.selection.selectedElements || []).map(element => element.id));
       setState({
-        elements,
+        frame: options.frame,
         viewPort,
         backgroundColor,
         isolateSelection,
@@ -264,6 +297,7 @@ export function useBoardCapture(
       await waitDoubleRaf();
       await waitDoubleRaf();
 
+      options.signal?.throwIfAborted();
       const captureTarget = containerRef.current;
       if (!captureTarget) {
         throw new Error("导出画布尚未准备完成");
@@ -279,6 +313,8 @@ export function useBoardCapture(
       await prepareCaptureNode(captureTarget, options.allowPlaceholders);
       await waitDoubleRaf();
 
+      options.signal?.throwIfAborted();
+      if (options.frame) preserveSingleLineLabels(captureTarget);
       const ratio = typeof dpr === "function" ? dpr(viewPort) : dpr;
       return await captureBlob(captureTarget, {
         dpr: ratio > 0 ? ratio : 1,
@@ -312,7 +348,7 @@ export function useBoardCapture(
             isolateStaticSelection={state.isolateSelection}
             showAssistLayers={false}
             backgroundColor={state.backgroundColor}
-            renderElementsOverride={state.elements}
+            preserveAspectRatio={state.frame ? "none" : undefined}
           />
         </StaticSelectionContext.Provider>
       </BoardStateContext.Provider>
@@ -326,36 +362,96 @@ export function useBoardCapture(
     ) : (
       content
     );
+    // 只隐藏抓取目标的父层。透明画布能透出负 z-index 的副本，直接隐藏目标又会导出空图。
     return (
       <div
-        ref={containerRef}
-        data-whiteboard-export-capture="true"
-        data-theme={state.themeMode ? themeKey : undefined}
-        data-mode={state.themeMode}
-        className={state.themeMode === "dark" ? "dark" : undefined}
+        aria-hidden="true"
+        inert
         style={{
           position: "fixed",
-          left: 0,
-          top: 0,
-          width: `${state.viewPort.width}px`,
-          height: `${state.viewPort.height}px`,
-          pointerEvents: "none",
-          zIndex: -1,
+          inset: 0,
+          width: 0,
+          height: 0,
           overflow: "hidden",
-          isolation: "isolate",
-          colorScheme: state.themeMode,
+          pointerEvents: "none",
+          opacity: 0,
         }}
       >
-        {state.isolateSelection ? (
-          <SelectionContext.Provider value={EMPTY_SELECTION}>
-            {wrappedContent}
-          </SelectionContext.Provider>
-        ) : (
-          wrappedContent
-        )}
+        <div
+          ref={containerRef}
+          data-whiteboard-export-capture="true"
+          data-theme={state.themeMode ? themeKey : undefined}
+          data-mode={state.themeMode}
+          className={state.themeMode === "dark" ? "dark" : undefined}
+          style={{
+            position: "relative",
+            width: state.frame?.pixelWidth ?? state.viewPort.width,
+            height: state.frame?.pixelHeight ?? state.viewPort.height,
+            pointerEvents: "none",
+            overflow: "hidden",
+            isolation: "isolate",
+            colorScheme: state.themeMode,
+          }}
+        >
+          {state.isolateSelection ? (
+            <SelectionContext.Provider value={EMPTY_SELECTION}>
+              {wrappedContent}
+            </SelectionContext.Provider>
+          ) : (
+            wrappedContent
+          )}
+        </div>
       </div>
     );
   }, [board, state, themeKey, exportBoardState]);
 
   return { capture, layer };
+}
+
+export type WhiteboardCapture = (
+  target: CaptureTarget,
+  signal: AbortSignal
+) => Promise<{
+  blob: Blob;
+  region: CaptureRegion;
+  pixelWidth: number;
+  pixelHeight: number;
+}>;
+
+export function useCaptureLayer(
+  board: Board,
+  captureBlob: CaptureBlob,
+  captureRef: Ref<WhiteboardCapture>
+) {
+  const { capture, layer } = useBoardCapture(board, captureBlob);
+  const { isDark } = useTheme();
+  useImperativeHandle(
+    captureRef,
+    () => async (target, signal) => {
+      signal.throwIfAborted();
+      const frame = resolveCaptureFrame(board, target);
+      const { viewPort, pixelWidth, pixelHeight } = frame;
+      const { minX: x, minY: y, width, height } = viewPort;
+      // ID 只决定镜头，按画布原有顺序渲染框内的连线、容器和相邻元素。
+      const elements = board
+        .filterElementsInViewport(board.children, 32, viewPort)
+        .map(item => item.element);
+      const themeMode = isDark ? "dark" : "light";
+      const blob = await capture({
+        frame,
+        elements,
+        signal,
+        padding: 0,
+        dpr: 1,
+        themeMode,
+        backgroundColor: resolveExportBackgroundColor(themeMode),
+        isolateSelection: true,
+      });
+      signal.throwIfAborted();
+      if (!blob) throw new Error("白板截图正在进行，请稍后重试");
+      return { blob, region: { x, y, width, height }, pixelWidth, pixelHeight };
+    },
+    [board, capture, isDark]
+  );
+  return layer;
 }

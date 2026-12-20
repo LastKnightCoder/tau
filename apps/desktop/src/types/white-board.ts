@@ -49,6 +49,7 @@ export type WhiteboardDirectoryEntry = Pick<
   Whiteboard,
   | "id"
   | "documentId"
+  | "updateTime"
   | "title"
   | "description"
   | "tags"

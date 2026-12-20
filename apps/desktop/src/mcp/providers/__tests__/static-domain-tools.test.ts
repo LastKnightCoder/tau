@@ -25,6 +25,7 @@ vi.mock("@/stores/useSettingStore", () => ({
 import { pdfToolsProvider } from "../pdf-tools";
 import { mediaNoteToolsProvider } from "../media-note-tools";
 import { whiteboardToolsProvider } from "../whiteboard-tools";
+import { backgroundBoards } from "@/services/whiteboard-documents/background";
 import { registerActiveWhiteboardHost } from "@/services/whiteboard-documents/agent-scope";
 import { rememberDatabaseConnection, updateDatabaseConnection } from "@/services/command-context";
 import type { ToolExecutionContext, ToolExecutionResult } from "@/types/tool";
@@ -325,6 +326,58 @@ describe("static domain MCP providers (pdf / media-note / whiteboard)", () => {
         { databaseName: undefined }
       )
     ).rejects.toThrow("数据库身份");
+  });
+
+  it("后台定位须选定页，句柄不能跨对话或跟随被复用的页编号，取消时释放离屏请求", async () => {
+    const pages = ["草图", "校对"].map((name, index) => ({
+      id: index + 1,
+      name,
+      data: { documentId: "doc", pageId: "p" + index },
+    }));
+    responses.set("get-white-board-directory", [
+      { id: 41, title: "批注", tags: [], documentId: "doc", whiteboardContentList: pages },
+    ]);
+    const call = (
+      name: string,
+      args: Record<string, unknown>,
+      ctx: Partial<ToolExecutionContext> = {}
+    ) => executeTool(whiteboardToolsProvider, name, args, ctx);
+    const list = await call("list_whiteboards", { keyword: "校对" });
+    const [{ whiteboardId }] = JSON.parse(list.content).whiteboards;
+    const select = { whiteboardId, contentId: 2 };
+    const ctx = await call("get_whiteboard_context", { whiteboardId });
+    expect(JSON.parse(ctx.content)).toMatchObject({
+      code: "PAGE_REQUIRED",
+      pages: [{ id: 1 }, { id: 2 }],
+    });
+    const pending = call("get_whiteboard_context", select);
+    await vi.waitFor(() => expect(backgroundBoards.snapshot()).toMatchObject([{ pageId: "p1" }]));
+    const request = backgroundBoards.snapshot()[0];
+    request.ready({
+      ...request,
+      hostId: "offscreen",
+      lifetime: new AbortController().signal,
+      executors: {
+        get_whiteboard_context: async () => ({
+          content: JSON.stringify({ target: "inner", pageId: request.pageId }),
+        }),
+      },
+    });
+    const { target } = JSON.parse((await pending).content);
+    expect(backgroundBoards.snapshot()).toEqual([]);
+    await expect(
+      call("read_whiteboard_elements", { target }, { conversationKey: "other" })
+    ).rejects.toThrow("会话");
+    pages[1].data.pageId = "replaced";
+    await expect(call("read_whiteboard_elements", { target })).rejects.toThrow("失效");
+    const abort = new AbortController();
+    const cancel = call("get_whiteboard_context", select, { signal: abort.signal });
+    await vi.waitFor(() =>
+      expect(backgroundBoards.snapshot()).toMatchObject([{ pageId: "replaced" }])
+    );
+    abort.abort();
+    await expect(cancel).rejects.toMatchObject({ name: "AbortError" });
+    expect(backgroundBoards.snapshot()).toEqual([]);
   });
 
   it("whiteboard-tools 无活跃白板时返回结构化 NO_ACTIVE_WHITEBOARD，切页释放后旧句柄立即失效", async () => {

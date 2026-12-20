@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { changeBoardFont, formatSelectionText, elementText } from "../boardText";
+import { textRuns } from "../textFormat";
 import Board from "../../Board";
 import { createStandardWhiteboardExtensions } from "../../extensions/builtins";
 import { createRemovalFixture } from "../../collaboration/__tests__/removal-fixture";
@@ -125,6 +127,71 @@ describe("fontScale 边界与批量操作", () => {
     }
   );
 
+  it.each([false, true])(
+    "整框格式保留局部标记、链接与字号，多选能一次撤销，文档=%s",
+    async documentMode => {
+      const text = makeRichText("notes", 1.35);
+      const shape = makeGeometry("block");
+      const arrow = {
+        ...makeArrow("line"),
+        description: [{ type: "paragraph", children: [{ text: "from" }] }],
+      };
+      const locked = { ...makeGeometry("locked"), locked: true };
+      text.content = [
+        {
+          type: "paragraph",
+          children: [
+            { text: "前", italic: true },
+            { type: "link", url: "https://example.com", children: [{ text: "链接" }] },
+            { text: "后" },
+          ],
+        },
+        { type: "paragraph", children: [{ text: "下一段" }] },
+      ];
+      const items = [text, shape, arrow, locked];
+      const fixture = documentMode ? await createRemovalFixture() : undefined;
+      const board = fixture?.board ?? setup(items);
+      try {
+        if (fixture) {
+          items.forEach(el => fixture.insert(el));
+          fixture.binding.history.clear();
+        }
+        board.undos = [];
+        const inspect = () =>
+          board.children.flatMap(el => textRuns(elementText(el)).map(r => r.leaf));
+        const before = inspect();
+        formatSelectionText(board, board.children, { bold: true, color: "green" });
+        expect(inspect()).toMatchObject([
+          { text: "前", bold: true, italic: true },
+          { text: "链接", bold: true },
+          { text: "后", bold: true },
+          { text: "下一段", bold: true },
+          { text: "box", bold: true },
+          { text: "from", bold: true },
+          { text: "box" },
+        ]);
+        expect(inspect()[0].color).not.toEqual(inspect()[0].darkColor);
+        expect(inspect().at(-1)?.bold).toBeUndefined();
+        expect(board.children[0].content[0].children[1].url).toBe("https://example.com");
+        board.undo();
+        expect(inspect()).toEqual(before);
+        expect(board.canUndo()).toBe(false);
+        changeBoardFont(board, board.children, "mono");
+        expect(board.children.map(el => el.fontFamily)).toEqual([
+          "mono",
+          "mono",
+          "mono",
+          undefined,
+        ]);
+        expect(board.children[0].fontScale).toBe(1.35);
+        expect(inspect()).toEqual(before);
+        board.undo();
+        expect(board.children.map(el => el.fontFamily)).toEqual(items.map(el => el.fontFamily));
+      } finally {
+        fixture?.dispose();
+      }
+    }
+  );
   it("跨类型样式复制粘贴携带并可清除 fontScale", () => {
     const rt = makeRichText("rt-style", 2);
     const geo = makeGeometry("geo-target");

@@ -10,6 +10,8 @@ import type { EditorTextField } from "@tau/editor/source-contracts";
 import type { EditorDocument } from "@tau/editor";
 import { canvasElement, flattenModel, authorElement, refresh } from "./projection";
 import { assertWritable, canEditElement } from "./element-access";
+import { formatBoardText, type BoardTextFormat } from "../utils/textFormat";
+import { isElementLocked } from "../utils/ElementEditUtil";
 import { enterGroup } from "./commands";
 import type { CanvasBinding } from "./binding";
 
@@ -206,6 +208,42 @@ export function textDocument(binding: CanvasBinding, id: string): EditorDocument
     binding.documents.set(id, document);
   }
   return document;
+}
+
+export function formatText(
+  binding: CanvasBinding,
+  ids: readonly string[],
+  format: BoardTextFormat
+) {
+  const board = assertWritable(binding);
+  flushInputs(binding);
+  const targets = ids.filter(id => {
+    const el = canvasElement(board.children, id);
+    return (
+      el &&
+      !isElementLocked(el) &&
+      !el.entity &&
+      !el.contentId &&
+      !el.readonly &&
+      ["geometry", "richtext", "arrow"].includes(el.type) &&
+      canEditElement(binding, id)
+    );
+  });
+  if (!targets.length) return;
+  enterGroup(binding);
+  binding.writing = true;
+  try {
+    binding.model.withPreparedContracts(
+      [],
+      candidate => {
+        for (const id of targets) formatBoardText(candidate.richText(id), format, binding.origin);
+      },
+      binding.origin
+    );
+  } finally {
+    binding.writing = false;
+    refresh(binding);
+  }
 }
 
 export function flushInputs(binding: CanvasBinding): void {

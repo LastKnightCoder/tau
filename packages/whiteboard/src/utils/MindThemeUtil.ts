@@ -100,7 +100,7 @@ function rootVisual(palette: MindPalette, mode: MindMode): MindNodeVisual {
   };
 }
 
-function branchVisual(
+export function branchVisual(
   hue: MindHue,
   level: number,
   style: MindThemeStyle,

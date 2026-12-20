@@ -95,7 +95,9 @@ export class RichTextPlugin extends CommonPlugin {
             getTextBoxPadding(resolveTextStyle(richText)),
             richText.contentId,
             handTextClass(resolveSketch(board.sketch, richText)),
-            richText.fontScale
+            richText.fontScale,
+            undefined,
+            richText.fontFamily
           );
         },
       },

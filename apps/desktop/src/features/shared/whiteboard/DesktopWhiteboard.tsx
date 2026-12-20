@@ -37,6 +37,7 @@ import {
   createServiceRegistry,
   IWhiteboardRichText,
   type WhiteboardTextEditorProps,
+  type WhiteboardCapture,
 } from "@tau/whiteboard/extensions";
 import { IResourceService } from "@tau/shared/host-services";
 import { IDownloadService, IMediaInfoService } from "@tau/shared/media-services";
@@ -60,6 +61,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type Ref,
 } from "react";
 import { useDesktopPlugins } from "@/app/plugins/context";
 import { createWhiteboardPluginServices } from "@/app/plugins/whiteboard-services";
@@ -174,6 +176,7 @@ function ContentSnapshotObserver({
 
 const NO_EXTENSIONS: readonly WhiteboardExtension[] = [];
 export type DesktopWhiteboardProps = Omit<WhiteboardProps, "extensions" | "services"> & {
+  captureRef?: Ref<WhiteboardCapture>;
   extensions?: readonly WhiteboardExtension[];
   onDockWidthChange?(width: number): void;
   documentResources?: ResourceService & import("@tau/shared/media-services").DownloadService;
@@ -257,7 +260,7 @@ function WhiteboardFindLayer() {
 }
 
 export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProps>((props, ref) => {
-  const { enableFind, onPresentationModeChange, ...whiteboardProps } = props;
+  const { enableFind, onPresentationModeChange, captureRef, ...whiteboardProps } = props;
   const [presenting, setPresenting] = useState(false);
   const findActive = Boolean(enableFind && !presenting);
   const searchText = useMemo(createWhiteboardSearchText, []);
@@ -460,7 +463,7 @@ export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProp
       createFileImportExtension(),
       createInteractionExtension(),
       createClipboardExtension(),
-      createExportExtension(captureBlobWithSnapdom),
+      createExportExtension(captureBlobWithSnapdom, captureRef),
       createPresentationExtension(),
       createImagePreviewExtension({ Image: desktopMediaImage }),
       defineWhiteboardExtension({
@@ -494,7 +497,7 @@ export const DesktopWhiteboard = forwardRef<WhiteboardRef, DesktopWhiteboardProp
       ...additionalExtensions,
       ...desktopContentPlugins.whiteboardExtensions,
     ];
-  }, [additionalExtensions, enableFind, services, props.document]);
+  }, [additionalExtensions, enableFind, services, props.document, captureRef]);
   return (
     <FindActiveContext value={findContext}>
       <Whiteboard

@@ -18,6 +18,7 @@ const SketchGeometry = memo(({ element, width, height, sketch }: SketchGeometryP
   const { geometryType, paths, extraInfo, fill, fillOpacity, fillStyle } = element;
   const { stroke, strokeWidth = 1, strokeOpacity } = element;
   const cornerRadius = extraInfo?.cornerRadius ?? 0;
+  const capRadius = extraInfo?.capRadius;
   const pathsKey = paths.join("|");
 
   const sketchPaths = useMemo(() => {
@@ -28,7 +29,7 @@ const SketchGeometry = memo(({ element, width, height, sketch }: SketchGeometryP
         : geometryType === "circle"
           ? { kind: "ellipse" }
           : sizedPaths
-            ? { kind: "path", paths: sizedPaths(width, height) }
+            ? { kind: "path", paths: sizedPaths(width, height, capRadius) }
             : {
                 kind: "path",
                 paths: pathsKey.split("|").map(p => transformPath(p, width, height)),
@@ -49,6 +50,7 @@ const SketchGeometry = memo(({ element, width, height, sketch }: SketchGeometryP
   }, [
     geometryType,
     cornerRadius,
+    capRadius,
     pathsKey,
     width,
     height,

@@ -65,7 +65,7 @@ import {
 } from "./transfer";
 import { beginConditional, receiveDocument, finishConditional } from "./conditional";
 import { createAuthorBridge } from "./author-bridge";
-import { pageTitle, textField, textDocument, flushInputs } from "./text-fields";
+import { pageTitle, textField, textDocument, flushInputs, formatText } from "./text-fields";
 
 import type { WhiteboardCanvasType } from "./types";
 import type { TransferResourceReader, TransferResourceFile } from "./transfer-file";
@@ -654,6 +654,9 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
     return textField(this, id, field);
   }
 
+  formatText(ids: readonly string[], format: import("../utils/textFormat").BoardTextFormat) {
+    formatText(this, ids, format);
+  }
   textDocument(id: string): EditorDocument | undefined {
     return textDocument(this, id);
   }

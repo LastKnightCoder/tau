@@ -4,6 +4,8 @@
  * 同一 L 下不同色相的明暗接近，才能保证一套主题里每个分支的对比度一致。
  */
 
+export * from "./inline-palette";
+
 export interface Tone {
   hex: string;
   /** WCAG 相对亮度（0~1） */

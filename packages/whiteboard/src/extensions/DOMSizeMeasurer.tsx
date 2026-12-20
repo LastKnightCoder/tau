@@ -1,5 +1,6 @@
 import type { EditorKit } from "@tau/editor";
 import type Board from "../Board";
+import type { BoardElement } from "../types/element";
 import { BOARD_TO_CONTAINER } from "../constants";
 import { createRoot } from "react-dom/client";
 
@@ -9,6 +10,8 @@ import { HTML5Backend } from "react-dnd-html5-backend";
 import { Descendant } from "slate";
 import { TEXT_BOX, TextBoxPadding, toCssPadding } from "../constants/text-style";
 import { fontScaleStyle, normalizeFontScale } from "../utils/fontScale";
+import { handTextClass, resolveSketch } from "../utils/sketch";
+import { embeddedTextOptions } from "./text";
 
 /** 与 RichText 的 .richTextContainer 保持一致（静态 Tailwind 类），改那边要同步这里 */
 const RICH_TEXT_BLOCK_DISTANCE = "10px";
@@ -42,8 +45,13 @@ const inheritTypography = (source: Element | null, target: HTMLElement) => {
 };
 
 /** 离屏渲染没有在屏容器可参照：字号/行高取白板画布处的继承值，元素滚出视口时画布仍在 */
-const inheritBoardTypography = (target: HTMLElement, source: Element | null) =>
+const inheritBoardTypography = (target: HTMLElement, source: Element | null) => {
   inheritTypography(source, target);
+  // computedStyle 将无单位行高换算成了固定像素，离屏文字缩放时要恢复比例。
+  const size = parseFloat(target.style.fontSize);
+  const line = parseFloat(target.style.lineHeight);
+  if (size > 0 && line > 0) target.style.lineHeight = String(line / size);
+};
 
 const DEFAULT_PADDING: TextBoxPadding = {
   top: TEXT_BOX.paddingY,
@@ -155,9 +163,13 @@ export class DOMSizeMeasurer {
     contentId?: number,
     /** 手绘字体等文字容器类名，仅离屏渲染用；克隆时直接继承在屏容器 */
     textClassName = "",
-    fontScale?: number
+    fontScale?: number,
+    signal?: AbortSignal,
+    fontFamily?: BoardElement["fontFamily"]
   ): Promise<number> {
-    const key = this.cacheKey(elementId, targetWidth, content, contentId, textClassName, fontScale);
+    const key =
+      this.cacheKey(elementId, targetWidth, content, contentId, textClassName, fontScale) +
+      (fontFamily ? JSON.stringify(fontFamily) : "");
     const cachedHeight = this.heightCache.get(key);
     if (cachedHeight !== undefined) return cachedHeight;
 
@@ -179,7 +191,9 @@ export class DOMSizeMeasurer {
       padding,
       contentId,
       textClassName,
-      fontScale
+      fontScale,
+      signal,
+      fontFamily
     );
     this.rememberHeight(key, renderedHeight);
     return renderedHeight;
@@ -202,9 +216,12 @@ export class DOMSizeMeasurer {
     padding: TextBoxPadding = DEFAULT_PADDING,
     contentId?: number,
     textClassName = "",
-    fontScale?: number
+    fontScale?: number,
+    fontFamily?: BoardElement["fontFamily"]
   ): Promise<number> {
-    const key = this.cacheKey(elementId, null, content, contentId, textClassName, fontScale);
+    const key =
+      this.cacheKey(elementId, null, content, contentId, textClassName, fontScale) +
+      (fontFamily ?? "");
     const cachedWidth = this.widthCache.get(key);
     if (cachedWidth !== undefined) return cachedWidth;
 
@@ -224,7 +241,8 @@ export class DOMSizeMeasurer {
       padding,
       contentId,
       textClassName,
-      fontScale
+      fontScale,
+      fontFamily
     );
     this.rememberWidth(key, renderedWidth);
     return renderedWidth;
@@ -354,7 +372,9 @@ export class DOMSizeMeasurer {
     padding: TextBoxPadding,
     contentId: number | undefined,
     textClassName: string,
-    fontScale?: number
+    fontScale?: number,
+    signal?: AbortSignal,
+    fontFamily?: BoardElement["fontFamily"]
   ): Promise<number> {
     const container = this.getContainer();
     const measureId = `measure-${++DOMSizeMeasurer.measurementId}`;
@@ -370,7 +390,7 @@ export class DOMSizeMeasurer {
 
     container.appendChild(wrapper);
 
-    return new Promise(resolve => {
+    return new Promise((resolve, reject) => {
       // 创建 React root
       const root = createRoot(wrapper);
 
@@ -382,6 +402,7 @@ export class DOMSizeMeasurer {
       const cleanup = () => {
         if (resolved) return;
         resolved = true;
+        signal?.removeEventListener("abort", abort);
         resizeObserver?.disconnect();
         if (measurementFrame !== null) cancelAnimationFrame(measurementFrame);
         clearTimeout(timeout);
@@ -392,6 +413,12 @@ export class DOMSizeMeasurer {
           container.removeChild(wrapper);
         }
       };
+
+      const abort = () => {
+        cleanup();
+        reject(signal?.reason);
+      };
+      signal?.addEventListener("abort", abort, { once: true });
 
       // 创建内部容器用于 ResizeObserver
       const innerContainerId = `${measureId}-inner`;
@@ -409,7 +436,7 @@ export class DOMSizeMeasurer {
               // 真实渲染容器（RichText 的 .richTextContainer）设了 10px；
               // 离屏 wrapper 挂在 body 下会继承全局的 1.25em，块间距偏大会把高度测多
               ["--block-distance" as string]: RICH_TEXT_BLOCK_DISTANCE,
-              ...(fontScale !== undefined ? fontScaleStyle(fontScale) : undefined),
+              ...fontScaleStyle(fontScale ?? 1, fontFamily),
             }}
           >
             <Editor kit={this.kit(contentId)} initValue={content} readonly={true} />
@@ -417,26 +444,19 @@ export class DOMSizeMeasurer {
         </DndProvider>
       );
 
-      // 使用 ResizeObserver 监听尺寸变化
-      measurementFrame = requestAnimationFrame(() => {
-        const innerContainer = document.getElementById(innerContainerId);
-        if (!innerContainer) {
-          // 如果内部容器还没准备好，再等一帧
-          measurementFrame = requestAnimationFrame(() => {
-            const retryInner = document.getElementById(innerContainerId);
-            if (retryInner) {
-              setupResizeObserver(retryInner);
-            } else {
-              // 最终降级：直接测量 wrapper
-              const height = wrapper.scrollHeight || 50;
-              cleanup();
-              resolve(height);
-            }
-          });
-          return;
-        }
-        setupResizeObserver(innerContainer);
-      });
+      let frames = 0;
+      measurementFrame = requestAnimationFrame(waitForEditor);
+      function waitForEditor() {
+        if (resolved) return;
+        const target = document.getElementById(innerContainerId);
+        if (target && (!signal || target.querySelector("[data-slate-editor]"))) {
+          setupResizeObserver(target);
+        } else if (!signal && ++frames >= 2) {
+          const height = wrapper.scrollHeight || 50;
+          cleanup();
+          resolve(height);
+        } else measurementFrame = requestAnimationFrame(waitForEditor);
+      }
 
       function setupResizeObserver(target: HTMLElement) {
         let lastHeight = 0;
@@ -470,6 +490,7 @@ export class DOMSizeMeasurer {
         if (!resolved) {
           const height = wrapper.scrollHeight || 50;
           cleanup();
+          if (signal) return reject(new Error("白板文字测量超时，请缩小批次后重试"));
           resolve(height);
         }
       }, 1000);
@@ -488,7 +509,8 @@ export class DOMSizeMeasurer {
     padding: TextBoxPadding,
     contentId: number | undefined,
     textClassName: string,
-    fontScale?: number
+    fontScale?: number,
+    fontFamily?: BoardElement["fontFamily"]
   ): Promise<number> {
     const container = this.getContainer();
     const measureId = `measure-width-${++DOMSizeMeasurer.measurementId}`;
@@ -536,7 +558,7 @@ export class DOMSizeMeasurer {
               // 真实渲染容器（RichText 的 .richTextContainer）设了 10px；
               // 离屏 wrapper 挂在 body 下会继承全局的 1.25em，块间距偏大会把高度测多
               ["--block-distance" as string]: RICH_TEXT_BLOCK_DISTANCE,
-              ...(fontScale !== undefined ? fontScaleStyle(fontScale) : undefined),
+              ...fontScaleStyle(fontScale ?? 1, fontFamily),
             }}
           >
             <Editor kit={this.kit(contentId)} initValue={content} readonly={true} />
@@ -625,3 +647,59 @@ export class DOMSizeMeasurer {
 }
 
 export default DOMSizeMeasurer;
+
+export interface BoardLabel {
+  type: "geometry" | "richtext";
+  text: string;
+  width: number;
+  fontFamily?: BoardElement["fontFamily"];
+  leaves?: readonly { text: string }[];
+  fontScale?: number;
+}
+
+/** 用候选正文测量，避免修改标签时误用画布上尚未更新的旧文字。 */
+export async function measureBoardLabels(board: Board, labels: BoardLabel[], signal: AbortSignal) {
+  // 普通标签只有一个纯文本段落，离屏根不加载需要桌面上下文的业务扩展。
+  const measurer = new DOMSizeMeasurer(board, embeddedTextOptions.kit);
+  const sizes: { width: number; height: number }[] = [];
+  const measure = async ({
+    type,
+    text,
+    width: requested,
+    fontScale,
+    fontFamily,
+    leaves,
+  }: BoardLabel) => {
+    const padding =
+      type === "geometry" ? { top: 12, right: 12, bottom: 12, left: 12 } : DEFAULT_PADDING;
+    const width = Math.max(requested, padding.left + padding.right + 32);
+    const id = "measure-" + crypto.randomUUID();
+    const height = await measurer.measureRichTextHeight(
+      id,
+      [
+        {
+          type: "paragraph",
+          children: (leaves ?? [{ text }]).map(leaf => ({ ...leaf, type: "formatted" as const })),
+        },
+      ],
+      width,
+      padding,
+      undefined,
+      handTextClass(resolveSketch(board.sketch, { type, id })),
+      fontScale,
+      signal,
+      fontFamily
+    );
+    return { width, height: Math.ceil(height) };
+  };
+  try {
+    // 每个离屏编辑器都有独立 React root，大批创建时分组挂载。
+    for (let i = 0; i < labels.length; i += 8) {
+      signal.throwIfAborted();
+      sizes.push(...(await Promise.all(labels.slice(i, i + 8).map(measure))));
+    }
+    return sizes;
+  } finally {
+    measurer.cleanup();
+  }
+}

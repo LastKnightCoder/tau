@@ -31,7 +31,7 @@ const mocks = vi.hoisted(() => ({
     updateWhiteboardMeta: vi.fn(),
     createWhiteboard: vi.fn(),
     deleteWhiteboard: vi.fn(),
-    getAllWhiteboards: vi.fn(),
+    getWhiteboardDirectory: vi.fn(),
   },
   prepareContentMarkdown: vi.fn(),
 }));

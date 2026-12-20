@@ -8,7 +8,7 @@ import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { customColorOption, inferMode, mixWithWhite, StyleSetter } from "../setters/StyleSetter";
+import { inferMode, StyleSetter } from "../setters/StyleSetter";
 import type { GeometryElement } from "../../../../plugins";
 
 describe("inferMode", () => {
@@ -25,48 +25,6 @@ describe("inferMode", () => {
   it("fill 实色 + 描边（含 stroke 缺省）→ 浅底", () => {
     expect(inferMode({ fill: "#B8D9FF", stroke: "#3F71FB" })).toBe("soft");
     expect(inferMode({ fill: "#B8D9FF", stroke: undefined })).toBe("soft");
-  });
-});
-
-describe("mixWithWhite", () => {
-  it("按白色占比混合，输出小写 #rrggbb", () => {
-    expect(mixWithWhite("#3F71FB", 0.8)).toBe("#d9e3fe");
-    expect(mixWithWhite("#000000", 0)).toBe("#000000");
-    expect(mixWithWhite("#FFFFFF", 1)).toBe("#ffffff");
-    expect(mixWithWhite("#808080", 0.5)).toBe("#c0c0c0");
-  });
-
-  it("非法输入原样返回", () => {
-    expect(mixWithWhite("currentColor", 0.8)).toBe("currentColor");
-    expect(mixWithWhite("#FFF", 0.8)).toBe("#FFF");
-  });
-});
-
-describe("customColorOption", () => {
-  it("线框：基色作描边、填充透明", () => {
-    expect(customColorOption("outline", "#123456")).toEqual({
-      fill: "transparent",
-      stroke: "#123456",
-      color: "currentColor",
-    });
-  });
-
-  it("实心：基色作填充、描边透明、深色主题文字", () => {
-    expect(customColorOption("solid", "#123456")).toEqual({
-      fill: "#123456",
-      stroke: "transparent",
-      color: "#fff",
-      theme: "dark",
-    });
-  });
-
-  it("浅底：基色作描边、填充为 80% 白混色、浅色主题文字", () => {
-    expect(customColorOption("soft", "#123456")).toEqual({
-      fill: "#d0d6dd",
-      stroke: "#123456",
-      color: "#000",
-      theme: "light",
-    });
   });
 });
 

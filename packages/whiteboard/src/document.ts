@@ -70,5 +70,6 @@ export interface WhiteboardDocumentBinding {
   canRedo(): boolean;
   undo(): void;
   redo(): void;
+  formatText?(ids: readonly string[], format: import("./utils/textFormat").BoardTextFormat): void;
   textDocument(elementId: string): EditorDocument | undefined;
 }

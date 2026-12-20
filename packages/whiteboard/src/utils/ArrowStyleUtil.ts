@@ -1,5 +1,5 @@
 import { ArrowElement, EArrowLineType, EMarkerType } from "../types/arrow";
-import { getDefaultThemeColorId } from "../constants/theme-colors";
+import { DEFAULT_ARROW_COLOR_ID } from "../constants/theme-colors";
 
 const LOCAL_STORAGE_KEY = "whiteboard-arrow-style-v1";
 
@@ -20,7 +20,7 @@ const DEFAULT_ARROW_STYLE_PRESET: ArrowStylePreset = {
   sourceMarker: EMarkerType.None,
   targetMarker: EMarkerType.Arrow,
   lineWidth: 2,
-  themeColorId: getDefaultThemeColorId(),
+  themeColorId: DEFAULT_ARROW_COLOR_ID,
   dashed: false,
   dashArray: [5, 5],
   animated: false,

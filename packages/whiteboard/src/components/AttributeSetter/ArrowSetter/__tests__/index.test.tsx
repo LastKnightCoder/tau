@@ -5,17 +5,20 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// 笔触弹层依赖 BoardProvider（useBoard），与本组件行为断言无关
+// 笔触弹层依赖扩展上下文，与连线属性无关。
 vi.mock("../../SketchPopover", () => ({
   default: () => null,
 }));
 
+import Board from "../../../../Board";
+import { BoardContext } from "../../../../context";
 import ArrowSetter from "../index";
 import { EArrowLineType, EMarkerType, type ArrowElement } from "../../../../types";
 
 /* ───────── 组件行为 ───────── */
 
 const roots: Root[] = [];
+const boards: Board[] = [];
 
 function makeElement(overrides: Partial<ArrowElement> = {}): ArrowElement {
   return {
@@ -41,6 +44,12 @@ function mountSetter(initial: ArrowElement) {
   roots.push(root);
   let current = initial;
   const received: ArrowElement[] = [];
+  const board = new Board(
+    [initial],
+    { minX: 0, minY: 0, width: 800, height: 600, zoom: 1 },
+    { selectedElements: [initial], selectArea: null }
+  );
+  boards.push(board);
   function Harness() {
     return (
       <ArrowSetter
@@ -53,7 +62,11 @@ function mountSetter(initial: ArrowElement) {
     );
   }
   void act(() => {
-    root.render(<Harness />);
+    root.render(
+      <BoardContext.Provider value={board}>
+        <Harness />
+      </BoardContext.Provider>
+    );
   });
   return { received };
 }
@@ -72,6 +85,7 @@ function clickOption(label: string) {
 
 afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
+  for (const board of boards.splice(0)) board.destroy();
   document.body.replaceChildren();
 });
 

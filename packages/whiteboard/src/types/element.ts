@@ -5,8 +5,11 @@ export type BoardEntityRef = EntityRef | { kind: "pdf"; id: number };
 import type { ElementSketch } from "./sketch";
 import type { Point } from "./point";
 
+export const boardFonts = ["default", "serif", "mono", "hand"] as const;
+
 /** 白板持久化元素；不依赖 Board 或内部插件实例。 */
 export interface BoardElement {
+  fontFamily?: (typeof boardFonts)[number];
   id: string;
   type: string;
   name?: string;

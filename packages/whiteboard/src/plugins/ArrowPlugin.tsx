@@ -16,6 +16,12 @@ import {
   MovementBehavior,
   ChildrenRenderOrder,
 } from "../types";
+import { Node } from "slate";
+import {
+  getFallbackLabelAnchor,
+  positionLabel,
+  ARROW_LABEL_MAX_WIDTH,
+} from "../components/ArrowElementComponent/labelGeometry";
 import ArrowElementComponent from "../components/ArrowElementComponent";
 import { ARROW_TOOL_ID } from "../constants/tools";
 import { ArrowUtil, BoardUtil, CanvasUtil, PointUtil, selectAreaToRect, PathUtil } from "../utils";
@@ -106,12 +112,18 @@ export class ArrowPlugin implements IBoardPlugin {
                 source: arrow.source,
                 target: arrow.target,
                 points: arrow.points,
+                ...(arrow.labelPosition !== undefined
+                  ? { labelPosition: arrow.labelPosition }
+                  : {}),
                 ...(arrow.waypoints ? { waypoints: arrow.waypoints } : {}),
               },
               newProperties: {
                 source: swap(arrow.target, arrow.source),
                 target: swap(arrow.source, arrow.target),
                 points: [...arrow.points].reverse(),
+                ...(arrow.labelPosition !== undefined
+                  ? { labelPosition: 1 - arrow.labelPosition }
+                  : {}),
                 ...(arrow.waypoints ? { waypoints: [...arrow.waypoints].reverse() } : {}),
               },
             });
@@ -368,7 +380,37 @@ export class ArrowPlugin implements IBoardPlugin {
     let maxX = -Infinity;
     let maxY = -Infinity;
 
-    const considerPoints = [...this.getPathPoints(board, element)];
+    const path = this.getPathPoints(board, element);
+    const considerPoints = [...path];
+    // 离屏截图取景时编辑器尚未挂载，按字宽上界预留线标和偏移量。
+    const text = element.description
+      ?.map(node => Node.string(node))
+      .join("\n")
+      .trim();
+    const anchor = text && getFallbackLabelAnchor(path, element.labelPosition);
+    if (anchor) {
+      const em = 18 * (element.fontScale ?? 1);
+      const lines = text.split("\n").map(line => line.length * em + 20);
+      const width = Math.min(ARROW_LABEL_MAX_WIDTH, Math.max(...lines));
+      const height = Math.max(
+        36,
+        8 + lines.reduce((n, w) => n + Math.ceil(w / width), 0) * em * 1.7
+      );
+      const center = positionLabel(
+        element,
+        anchor,
+        element.lineType === EArrowLineType.ORTHOGONAL ? path : null,
+        width,
+        height
+      );
+      const rad = (center.angle * Math.PI) / 180;
+      const w = (Math.abs(Math.cos(rad)) * width + Math.abs(Math.sin(rad)) * height) / 2;
+      const h = (Math.abs(Math.sin(rad)) * width + Math.abs(Math.cos(rad)) * height) / 2;
+      considerPoints.push(
+        { x: center.x - w, y: center.y - h },
+        { x: center.x + w, y: center.y + h }
+      );
+    }
 
     // 二次贝塞尔曲线的弓背会偏离两端点连线，包围盒必须包含贝塞尔控制点
     // （曲线必落在 start、controlPoint、end 三点构成的凸包内），否则弯曲后弓背

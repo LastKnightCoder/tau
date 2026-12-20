@@ -1048,6 +1048,231 @@ it.runIf(process.env.TAU_BOARD_AGENT_STRESS === "concurrency")(
   600000
 );
 
+it("图形按实测文字扩框，连线跟随最新边界，重试不会按另一台设备的测量再次调整", async () => {
+  const f = await fixture();
+  const view = await f.sessions.open("A", f.created.contentIds[0], 1, "author");
+  const geometry = { x: 10, y: 20, width: 100, height: 30, rotation: 0 };
+  const request = {
+    owner: "main-chat:drawing",
+    pageId: f.p1,
+    requestId: "draw",
+    operations: [
+      { kind: "shape", id: "top", text: "第一步", color: "green", geometry },
+      { kind: "shape", id: "bottom", text: "第二步", geometry: { ...geometry, y: 220 } },
+      { kind: "text", id: "note", text: "流程说明", geometry },
+      {
+        kind: "connect",
+        id: "link",
+        from: "top",
+        to: "bottom",
+        fromSide: "bottom",
+        toSide: "top",
+        lineType: "orthogonal",
+      },
+    ],
+    labelSizes: { 0: { width: 100, height: 62 } },
+  };
+  const first = await f.sessions.applyAgent(view.leaseId, 1, request);
+  const retry = await f.sessions.applyAgent(view.leaseId, 1, {
+    ...request,
+    labelSizes: { 0: { width: 100, height: 94 } },
+  });
+  expect(retry.operationRevision).toBe(first.operationRevision);
+  const read = () => document(f.sessions.snapshot(view.leaseId, 1).state).read().pages[0].children;
+  const arrow = () => read().find(n => n.id === first.ids.link);
+  expect(arrow()?.data.points).toEqual([
+    { x: 60, y: 82 },
+    { x: 60, y: 220 },
+  ]);
+  const patch = {
+    ...request,
+    requestId: "align",
+    operations: [
+      { kind: "label", id: first.ids.top, beforeText: "第一步", text: "第一步\n补充" },
+      {
+        kind: "reconnect",
+        id: first.ids.link,
+        fromSide: "right",
+        toSide: "left",
+        beforeRevision: first.operationRevision,
+      },
+      {
+        kind: "style",
+        id: first.ids.bottom,
+        color: "green",
+        beforeRevision: first.operationRevision,
+      },
+      {
+        kind: "move",
+        id: first.ids.note,
+        before: geometry,
+        geometry: { ...geometry, width: 240, height: 65 },
+      },
+    ],
+    labelSizes: { 0: { width: 100, height: 100, previousWidth: 100, previousText: "第一步" } },
+  };
+  const resized = await f.sessions.applyAgent(view.leaseId, 1, patch);
+  expect(arrow()?.data.points).toEqual([
+    { x: 110, y: 70 },
+    { x: 10, y: 235 },
+  ]);
+  const fill = (id: string) => must(read().find(n => n.id === id)).data.fill;
+  expect(fill(first.ids.top)).toMatch(/^#[\dA-F]{6}$/i);
+  expect(fill(first.ids.bottom)).toBe(fill(first.ids.top));
+  // 编辑器继续使用旧宽度时，外框拉宽后最后一个字仍然落在下一行。
+  const note = must(read().find(n => n.id === first.ids.note));
+  expect(note.data.maxWidth).toBe(note.geometry.width);
+  expect(note.data.maxHeight).toBe(note.geometry.height);
+  await expect(
+    f.sessions.applyAgent(view.leaseId, 1, {
+      ...patch,
+      requestId: "stale-measurement",
+      operations: [
+        { kind: "move", id: first.ids.top, before: { ...geometry, height: 100 }, geometry },
+      ],
+    })
+  ).rejects.toThrow("文字或宽度");
+  expect(f.sessions.snapshot(view.leaseId, 1).revision).toBe(resized.operationRevision);
+});
+
+it("助手局部着色后整框加粗保留分段，非法色和歧义匹配不会部分提交", async () => {
+  const f = await fixture();
+  const view = await f.sessions.open("A", f.created.contentIds[0], 1, "author");
+  const write = (requestId: string, operations: Record<string, unknown>[]) =>
+    f.sessions.applyAgent(view.leaseId, 1, {
+      owner: "chat:text",
+      pageId: f.p1,
+      requestId,
+      operations,
+    });
+  const geometry = { x: 0, y: 0, width: 200, height: 65 };
+  const initial = await write("create", [
+    {
+      kind: "shape",
+      id: "first",
+      text: "输入到输出",
+      geometry,
+      fontFamily: "mono",
+      fontScale: 1.25,
+      format: { match: "到", color: "red" },
+    },
+  ]);
+  const id = initial.ids.first;
+  const style = { kind: "style", id, beforeRevision: initial.operationRevision };
+  const result = await write("all", [{ ...style, format: { bold: true } }]);
+  const current = () =>
+    must(
+      document(f.sessions.snapshot(view.leaseId, 1).state)
+        .read()
+        .pages[0].children.find(n => n.id === id)
+    );
+  const node = current();
+  expect(node.data).toMatchObject({ fontFamily: "mono", fontScale: 1.25 });
+  expect(node.body).toMatchObject([
+    {
+      children: [
+        { text: "输入", bold: true },
+        { text: "到", bold: true, color: expect.any(String), darkColor: expect.any(String) },
+        { text: "输出", bold: true },
+      ],
+    },
+  ]);
+  const next = { ...style, beforeRevision: result.operationRevision };
+  await expect(write("invalid", [{ ...next, format: { color: "#fedcba" } }])).rejects.toThrow();
+  await expect(write("raw", [{ ...next, stroke: "#fedcba" }])).rejects.toThrow();
+  await expect(
+    write("ambiguous", [{ ...next, fontFamily: "serif", format: { match: "输", italic: true } }])
+  ).rejects.toThrow();
+  expect(current()).toEqual(node);
+});
+it("一次修订可以合并位置、文字、线标和改接，冲突或悬空时整批回滚", async () => {
+  const f = await fixture();
+  const view = await f.sessions.open("A", f.created.contentIds[0], 1, "author");
+  const apply = (
+    requestId: string,
+    operations: Record<string, unknown>[],
+    beforeRevision?: number
+  ) =>
+    f.sessions.applyAgent(view.leaseId, 1, {
+      owner: "chat:line",
+      pageId: f.p1,
+      requestId,
+      operations,
+      beforeRevision,
+    });
+  const read = () => document(f.sessions.snapshot(view.leaseId, 1).state).read().pages[0].children;
+  const geometry = { x: 0, y: 0, width: 80, height: 60 };
+  const initial = await apply("create", [
+    { kind: "shape", id: "a", geometry, text: "旧" },
+    { kind: "shape", id: "b", geometry: { ...geometry, x: 180 } },
+    { kind: "shape", id: "c", geometry: { ...geometry, x: 350 } },
+    { kind: "connect", id: "link", from: "a", to: "b", text: "说明" },
+  ]);
+  const { a, b, c, link } = initial.ids;
+  const revision = initial.operationRevision;
+  const changes = [
+    { kind: "delete", id: b },
+    {
+      kind: "update",
+      id: link,
+      to: c,
+      fromSide: "bottom",
+      text: "改接",
+      labelOrientation: "horizontal",
+      labelOffset: { x: 10, y: -4 },
+      labelPosition: 0.75,
+      waypoints: [{ x: 120, y: 150 }],
+    },
+    { kind: "update", id: a, geometry: { x: 80 }, text: "新", format: { bold: true } },
+    { kind: "style", id: a, format: { italic: true } },
+  ];
+  const before = read();
+  await expect(apply("dangling", [changes[0], changes[2]], revision)).rejects.toThrow();
+  await expect(
+    apply("two", [...changes, { kind: "update", id: a, geometry: { x: 15 } }], revision)
+  ).rejects.toThrow();
+  await expect(
+    apply("invalid", [{ ...changes[1], labelPosition: 1.1 }], revision)
+  ).rejects.toThrow();
+  expect(read()).toEqual(before);
+  const saved = await apply("modify", changes, revision);
+  const after = read();
+  expect(after.some(el => el.id === b)).toBe(false);
+  expect(after.find(el => el.id === a)).toMatchObject({
+    geometry: { ...geometry, x: 80 },
+    body: [{ children: [{ text: "新", bold: true, italic: true }] }],
+  });
+  expect(after.find(el => el.id === link)).toMatchObject({
+    data: {
+      points: [
+        { x: 120, y: 60 },
+        { x: 350, y: 30 },
+      ],
+      target: { bindId: c },
+      labelPosition: 0.75,
+      labelOffset: { x: 10, y: -4 },
+    },
+    body: [{ children: [{ text: "改接" }] }],
+  });
+  expect((await apply("modify", changes, revision)).operationRevision).toBe(
+    saved.operationRevision
+  );
+  await expect(apply("stale", [{ kind: "delete", id: link }], revision)).rejects.toThrow();
+  await apply(
+    "remove",
+    [
+      { kind: "delete", id: c },
+      { kind: "delete", id: link },
+    ],
+    saved.operationRevision
+  );
+  expect(
+    read()
+      .filter(n => [a, b, c, link].includes(n.id))
+      .map(n => n.id)
+  ).toEqual([a]);
+});
+
 it("Agent 批次缺少端点或请求身份复用于另一操作时，保留上次成功修订", async () => {
   const f = await fixture(),
     view = await f.sessions.open("A", f.created.contentIds[0], 1, "author");
@@ -1067,4 +1292,118 @@ it("Agent 批次缺少端点或请求身份复用于另一操作时，保留上�
   const receipt = await write(request.operations);
   await expect(write([{ ...request.operations[0], text: "另一内容" }])).rejects.toThrow("同一请求");
   expect(f.sessions.snapshot(view.leaseId, 1).revision).toBe(receipt.operationRevision);
+});
+
+it("自由画框改字只扩目标，端点跟随且保留折点，过期调层与重复连线整批回滚", async () => {
+  const f = await fixture();
+  const view = await f.sessions.open("A", f.created.contentIds[0], 1, "author");
+  const base = { owner: "main-chat:structure", pageId: f.p1 };
+  const geometry = { x: 0, y: 0, width: 140, height: 56, rotation: 0 };
+  const creation = {
+    ...base,
+    requestId: "diagram",
+    operations: [
+      { kind: "frame", id: "root", geometry: { ...geometry, width: 650, height: 340 } },
+      {
+        kind: "frame",
+        id: "ops",
+        parentId: "root",
+        text: "订单",
+        geometry: { ...geometry, width: 200, height: 300 },
+      },
+      { kind: "shape", id: "a", parentId: "ops", text: "核验", geometry },
+      { kind: "shape", id: "b", parentId: "ops", text: "配货", geometry: { ...geometry, y: 180 } },
+      {
+        kind: "frame",
+        id: "log",
+        parentId: "root",
+        text: "记录",
+        geometry: { ...geometry, x: 340, width: 200, height: 300 },
+      },
+      { kind: "shape", id: "c", parentId: "log", text: "日志", geometry: { ...geometry, x: 360 } },
+      {
+        kind: "connect",
+        id: "ac",
+        from: "a",
+        to: "c",
+        text: "核验结果",
+        lineType: "orthogonal",
+        waypoints: [
+          { x: 255, y: 56 },
+          { x: 255, y: 28 },
+        ],
+      },
+      {
+        kind: "connect",
+        id: "bc",
+        from: "b",
+        to: "c",
+        toOffset: { u: 0, v: 0.8 },
+        lineType: "orthogonal",
+      },
+    ],
+  };
+  const initial = await f.sessions.applyAgent(view.leaseId, 1, creation);
+  const read = () => document(f.sessions.snapshot(view.leaseId, 1).state).read().pages[0].children;
+  const root = must(read().find(n => n.id === initial.ids.root));
+  const [orders] = root.children;
+  const [first, second] = orders.children;
+  expect(first.id).toBe(initial.ids.a);
+  const request = {
+    ...base,
+    requestId: "resize",
+    // 单纯扩展外框不应占用子节点的移动操作。
+    operations: [
+      { kind: "label", id: first.id, beforeText: "核验", text: "核验配送地址与金额" },
+      {
+        kind: "move",
+        id: root.id,
+        before: root.geometry,
+        geometry: { ...root.geometry, height: 400 },
+      },
+    ],
+    labelSizes: { 0: { width: 140, height: 112, previousWidth: 140, previousText: "核验" } },
+  };
+  const receipt = await f.sessions.applyAgent(view.leaseId, 1, request);
+  const committed = read();
+  const [updated, ac, bc] = ["root", "ac", "bc"].map(k =>
+    must(committed.find(n => n.id === initial.ids[k]))
+  );
+  expect(updated.geometry.height).toBe(400);
+  expect(updated.children[0].geometry).toEqual(orders.geometry);
+  expect(updated.children[0].children[1].geometry).toEqual(second.geometry);
+  expect(ac.data.points).toEqual([
+    { x: 140, y: 56 },
+    { x: 360, y: 28 },
+  ]);
+  expect(ac.data.waypoints).toEqual([
+    { x: 255, y: 56 },
+    { x: 255, y: 28 },
+  ]);
+  expect(ac.data.target).not.toEqual(bc.data.target);
+  expect(ac.body).toMatchObject([{ children: [{ text: "核验结果" }] }]);
+  expect(bc.data.points).toMatchObject([{ y: second.geometry.y + geometry.height / 2 }, {}]);
+  const repeated = await f.sessions.applyAgent(view.leaseId, 1, creation);
+  expect(repeated.operationRevision).toBe(initial.operationRevision);
+  await expect(
+    f.sessions.applyAgent(view.leaseId, 1, {
+      ...base,
+      requestId: "stale",
+      operations: [
+        { kind: "layer", id: root.id, beforeRevision: initial.operationRevision, layer: "front" },
+      ],
+    })
+  ).rejects.toThrow("修订");
+  await expect(
+    f.sessions.applyAgent(view.leaseId, 1, {
+      ...base,
+      requestId: "duplicate",
+      operations: [
+        { kind: "shape", id: "junk", geometry },
+        { kind: "connect", id: "again", from: first.id, to: initial.ids.c },
+      ],
+    })
+  ).rejects.toThrow("相同方向");
+  expect(f.sessions.snapshot(view.leaseId, 1).revision).toBe(receipt.operationRevision);
+  expect(read()).toEqual(committed);
 });

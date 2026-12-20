@@ -333,9 +333,17 @@ const Richtext = (props: RichTextProps) => {
       color: TEXT_COLORS.ink,
       cursor: textMode ? "text" : isSelected ? "move" : "auto",
       width: !useSimplifiedRender && !resized && !autoHeight ? "fit-content" : undefined,
-      ...fontScaleStyle(fontScale),
+      ...fontScaleStyle(fontScale, element.fontFamily),
     } as React.CSSProperties;
-  }, [isSelected, textMode, resized, autoHeight, useSimplifiedRender, fontScale]);
+  }, [
+    isSelected,
+    textMode,
+    resized,
+    autoHeight,
+    useSimplifiedRender,
+    fontScale,
+    element.fontFamily,
+  ]);
 
   // 编辑器 DOM 的挂载时机不确定：contentId 对应的协作会话就绪前 ContentEditor 只渲染占位，
   // 简化渲染切回时又会重建。用 MutationObserver 跟住它，聚焦与渐隐都挂在这个时机上

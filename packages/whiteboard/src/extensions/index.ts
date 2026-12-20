@@ -33,3 +33,4 @@ export type { ServiceRegister, ServiceRegistration } from "@tau/shared/service-r
 export { IWhiteboardAuthorPermission } from "./authorAccess";
 export { IElementTextField } from "./elementTextFieldService";
 export { ElementFieldInput } from "../components/ElementFieldInput";
+export { measureBoardLabels, type BoardLabel } from "./DOMSizeMeasurer";

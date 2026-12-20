@@ -3,6 +3,7 @@ import { Board, BoardElement, MindNodeElement, Operation, EArrowLineType } from 
 import { BoardUtil } from "./BoardUtil";
 import { MindUtil } from "./MindUtil";
 import { PathUtil } from "./PathUtil";
+import { alignmentOffsets, distributionOffsets, type AlignKind } from "./arrange";
 import { isValid } from "./common";
 import {
   FLIPPABLE_TYPES,
@@ -38,8 +39,9 @@ const STYLE_KEYS: Readonly<Record<string, readonly string[]>> = {
     "strokeOpacity",
     "fillStyle",
     "fontScale",
+    "fontFamily",
   ],
-  richtext: ["variant", "tone", "fontScale"],
+  richtext: ["variant", "tone", "fontScale", "fontFamily"],
   arrow: [
     "lineType",
     "lineWidth",
@@ -48,6 +50,7 @@ const STYLE_KEYS: Readonly<Record<string, readonly string[]>> = {
     "animated",
     "animationSpeed",
     "fontScale",
+    "fontFamily",
     "themeColorId",
   ],
   frame: [
@@ -65,9 +68,9 @@ const STYLE_KEYS: Readonly<Record<string, readonly string[]>> = {
   excerpt: ["color"],
 };
 const styleKeysOf = (type: string) => [...(STYLE_KEYS[type] ?? []), "sketch"];
-const CROSS_TYPE_STYLE_KEYS = new Set(["sketch", "fontScale"]);
+const CROSS_TYPE_STYLE_KEYS = new Set(["sketch", "fontScale", "fontFamily"]);
 
-export type AlignKind = "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom";
+export type { AlignKind } from "./arrange";
 export type GroupUnavailableReason = "count" | "type" | "parent" | "locked";
 interface StyleClip {
   type: string;
@@ -325,33 +328,18 @@ export const alignElements = (
   const boxes = elements.map(element => board.getBounds(element));
   if (elements.length < 2 || boxes.some(box => !box)) return [];
   const valid = boxes.filter(isValid);
-  const minX = Math.min(...valid.map(box => box.minX)),
-    maxX = Math.max(...valid.map(box => box.maxX)),
-    minY = Math.min(...valid.map(box => box.minY)),
-    maxY = Math.max(...valid.map(box => box.maxY));
-  return elements
-    .map((element, index) => {
-      const box = valid[index];
-      const dx =
-        kind === "left"
-          ? minX - box.minX
-          : kind === "right"
-            ? maxX - box.maxX
-            : kind === "hcenter"
-              ? (minX + maxX) / 2 - (box.minX + box.maxX) / 2
-              : 0;
-      const dy =
-        kind === "top"
-          ? minY - box.minY
-          : kind === "bottom"
-            ? maxY - box.maxY
-            : kind === "vcenter"
-              ? (minY + maxY) / 2 - (box.minY + box.maxY) / 2
-              : 0;
-      return dx || dy ? board.moveElement(element, dx, dy) : null;
-    })
-    .filter(isValid);
+  return moveByOffsets(board, elements, alignmentOffsets(valid, kind));
 };
+
+function moveByOffsets(
+  board: Board,
+  elements: readonly BoardElement[],
+  offsets: { dx: number; dy: number }[]
+) {
+  return offsets
+    .map(({ dx, dy }, index) => (dx || dy ? board.moveElement(elements[index], dx, dy) : null))
+    .filter(isValid);
+}
 
 export const distributeElements = (
   board: Board,
@@ -359,44 +347,9 @@ export const distributeElements = (
   axis: "horizontal" | "vertical"
 ): BoardElement[] => {
   if (elements.length < 3) return [];
-  const items = elements.map((element, index) => ({
-    element,
-    index,
-    box: board.getBounds(element),
-  }));
-  if (items.some(item => !item.box)) return [];
-  const sorted = items
-    .map(item => ({
-      element: item.element,
-      index: item.index,
-      start: axis === "horizontal" ? item.box!.minX : item.box!.minY,
-      end: axis === "horizontal" ? item.box!.maxX : item.box!.maxY,
-      size:
-        axis === "horizontal" ? item.box!.maxX - item.box!.minX : item.box!.maxY - item.box!.minY,
-    }))
-    .sort((a, b) => a.start - b.start || a.index - b.index);
-
-  const first = sorted[0];
-  const last = sorted[sorted.length - 1];
-  const totalSize = sorted.reduce((sum, item) => sum + item.size, 0);
-  const gap = (last.end - first.start - totalSize) / (sorted.length - 1);
-
-  const moved: BoardElement[] = [];
-  let cursor = first.start + first.size;
-  for (let i = 1; i < sorted.length - 1; i++) {
-    const item = sorted[i];
-    const targetStart = cursor + gap;
-    const delta = targetStart - item.start;
-    cursor = targetStart + item.size;
-    if (Math.abs(delta) <= 1e-6) continue;
-    const next = board.moveElement(
-      item.element,
-      axis === "horizontal" ? delta : 0,
-      axis === "vertical" ? delta : 0
-    );
-    if (next) moved.push(next);
-  }
-  return moved;
+  const boxes = elements.map(element => board.getBounds(element));
+  if (boxes.some(box => !box)) return [];
+  return moveByOffsets(board, elements, distributionOffsets(boxes.filter(isValid), axis));
 };
 
 export const canMatchSize = (elements: BoardElement[]) =>

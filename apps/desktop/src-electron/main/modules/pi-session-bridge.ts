@@ -452,10 +452,24 @@ export class PiToolCallBridge {
       pending.reject(new Error(result.modelContent ?? result.content ?? "工具执行失败"));
       return;
     }
-    pending.resolve({
-      content: [{ type: "text", text: result.modelContent ?? result.content ?? "" }],
-      details: ipcDetails(result.metadata),
-    });
+    try {
+      const content: (TextContent | ImageContent)[] = [
+        { type: "text", text: result.modelContent ?? result.content ?? "" },
+      ];
+      let size = 0;
+      for (const url of result.modelImages ?? []) {
+        if (typeof url !== "string" || (size += url.length) > 12 * 1024 * 1024)
+          throw new Error("工具图片无效或过大，请缩小范围");
+        const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,([a-zA-Z0-9+/]+={0,2})$/.exec(
+          url
+        );
+        if (!match || match[2].length % 4 !== 0) throw new Error("工具必须返回有效的内联图片");
+        content.push({ type: "image", mimeType: match[1], data: match[2] });
+      }
+      pending.resolve({ content, details: ipcDetails(result.metadata) });
+    } catch (error) {
+      pending.reject(error instanceof Error ? error : new Error(String(error)));
+    }
   }
 
   /** 渲染端回传执行失败 */

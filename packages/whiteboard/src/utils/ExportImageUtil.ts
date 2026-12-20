@@ -1,5 +1,8 @@
 import { Board, BoardElement, ElementBounds, FrameElement, Selection, ViewPort } from "../types";
-import { getFramePresentationBounds } from "./PresentationViewportUtil";
+import {
+  getFramePresentationBounds,
+  mergePresentationElementBounds,
+} from "./PresentationViewportUtil";
 
 export type ExportImageAction = "board" | "selection";
 
@@ -122,6 +125,47 @@ export const createExportViewPort = (bounds: ElementBounds, padding: number): Vi
     zoom: 1,
   };
 };
+
+export type CaptureRegion = { x: number; y: number; width: number; height: number };
+export type CaptureTarget = { ids: string[] } | { region: CaptureRegion };
+
+export function resolveCaptureFrame(board: Board, target: CaptureTarget) {
+  let viewPort: ViewPort;
+  if ("region" in target) {
+    const { x, y, width, height } = target.region;
+    viewPort = { minX: x, minY: y, width, height, zoom: 1 };
+  } else {
+    const missing = new Set(target.ids);
+    const matched: BoardElement[] = [];
+    const visit = (elements: BoardElement[]) => {
+      for (const element of elements) {
+        if (missing.delete(element.id)) matched.push(element);
+        if (!missing.size) break;
+        if (element.children?.length)
+          visit(board.capabilityService.getVisibleChildren(element, element.children));
+      }
+    };
+    visit(board.children);
+    if (missing.size) throw new Error("元素不存在或被折叠：" + [...missing].join(", "));
+    const bounds = mergePresentationElementBounds(matched, element => board.getBounds(element));
+    if (!bounds) throw new Error("无法确定元素截图范围");
+    viewPort = createExportViewPort(bounds, 32);
+  }
+  const { minX, minY, width, height } = viewPort;
+  if (![minX, minY, width, height].every(Number.isFinite) || width <= 0 || height <= 0)
+    throw new Error("截图范围无效");
+  // 先约束离屏容器，再栅格化，避免按整个画布的逻辑尺寸分配位图。
+  const scale = Math.min(
+    2,
+    2048 / Math.max(width, height),
+    Math.sqrt(3_000_000 / (width * height))
+  );
+  return {
+    viewPort,
+    pixelWidth: Math.max(1, Math.floor(width * scale)),
+    pixelHeight: Math.max(1, Math.floor(height * scale)),
+  };
+}
 
 export const resolveExportBackgroundColor = (mode: ExportImageBackgroundMode): string | null => {
   if (mode === "dark") return DARK_BACKGROUND;

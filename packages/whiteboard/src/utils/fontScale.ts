@@ -11,14 +11,7 @@ export const FONT_SCALE_MIN_PERCENT = 60;
 export const FONT_SCALE_MAX_PERCENT = 400;
 export const FONT_SCALE_STEP_PERCENT = 10;
 
-export const FONT_SCALE_PRESETS = [
-  { key: "sm", scale: 0.75, percent: 75 },
-  { key: "md", scale: 1, percent: 100 },
-  { key: "lg", scale: 1.35, percent: 135 },
-  { key: "xl", scale: 2, percent: 200 },
-] as const;
-
-export type FontScalePresetKey = (typeof FONT_SCALE_PRESETS)[number]["key"];
+export { FONT_SCALE_PRESETS, type FontScalePresetKey } from "../constants/font-scale";
 
 const FONT_SCALABLE_TYPES = new Set(["richtext", "geometry", "arrow"]);
 
@@ -47,9 +40,21 @@ export function percentToFontScale(percent: number): number | undefined {
 }
 
 /** 相对画布继承的全局正文字号缩放；默认倍率返回 undefined，不产生多余内联样式 */
-export function fontScaleStyle(scale: number): CSSProperties | undefined {
+export function fontScaleStyle(
+  scale: number,
+  family?: BoardElement["fontFamily"]
+): CSSProperties | undefined {
   const normalized = normalizeFontScale(scale);
-  return normalized === undefined ? undefined : { fontSize: `${normalized}em` };
+  if (!normalized && (!family || family === "default")) return;
+  const fonts = {
+    serif: "ui-serif, Georgia, 'Songti SC', serif",
+    mono: "var(--tau-font-mono)",
+    hand: "var(--tau-font-hand)",
+  };
+  return {
+    ...(normalized ? { fontSize: normalized + "em" } : {}),
+    ...(family && family !== "default" ? { fontFamily: fonts[family] } : {}),
+  };
 }
 
 /** 多选字号的作用对象：去重并剔除锁定或不支持字号的元素 */

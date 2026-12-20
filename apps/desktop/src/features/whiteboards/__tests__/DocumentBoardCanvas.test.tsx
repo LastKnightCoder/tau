@@ -283,6 +283,7 @@ it("列表给未命名白板命名后可以再次改名，过期表单不能覆�
     getWhiteboardDirectory: async () => [
       {
         ...initial,
+        updateTime: 0,
         documentId: mocks.docId,
         activeWhiteboardContentId: null,
         whiteboardContentIds: [41],

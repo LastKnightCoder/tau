@@ -7,6 +7,7 @@ import {
   DEFAULT_GEOMETRY_CORNER_RADIUS,
   DEFAULT_GEOMETRY_TEXT_ALIGN,
 } from "../constants";
+import { findGeometryPreset } from "../constants/geometry-palette";
 import type { GeometryElement } from "../plugins/GeometryPlugin";
 import type { SketchFillStyle } from "../types";
 
@@ -41,17 +42,8 @@ export class GeometryUtil {
 
   // 获取上次创建几何图形时使用的样式，用于新建时复用
   static getPrevGeometryStyle() {
-    const fill = this.getLocalStorage("fill") ?? DEFAULT_GEOMETRY_FILL;
-    const fillOpacity = this.getNumber("fillOpacity", DEFAULT_GEOMETRY_FILL_OPACITY);
-    const stroke = this.getLocalStorage("stroke") ?? DEFAULT_GEOMETRY_STROKE;
+    const preset = findGeometryPreset(this.getLocalStorage("fill"), this.getLocalStorage("stroke"));
     const strokeWidth = this.getNumber("strokeWidth", DEFAULT_GEOMETRY_STROKE_WIDTH);
-    const strokeOpacity = this.getNumber("strokeOpacity", DEFAULT_GEOMETRY_STROKE_OPACITY);
-    const color = this.getLocalStorage("color") ?? undefined;
-
-    const themeRaw = this.getLocalStorage("theme");
-    const theme: "light" | "dark" | undefined =
-      themeRaw === "light" || themeRaw === "dark" ? themeRaw : undefined;
-
     const cornerRadius = this.getNumber("cornerRadius", DEFAULT_GEOMETRY_CORNER_RADIUS);
 
     const textAlignRaw = this.getLocalStorage("textAlign");
@@ -64,13 +56,13 @@ export class GeometryUtil {
     const fillStyle = FILL_STYLES.find(style => style === fillStyleRaw);
 
     return {
-      fill,
-      fillOpacity,
-      stroke,
+      fill: preset?.option.fill ?? DEFAULT_GEOMETRY_FILL,
+      fillOpacity: preset ? 1 : DEFAULT_GEOMETRY_FILL_OPACITY,
+      stroke: preset?.option.stroke ?? DEFAULT_GEOMETRY_STROKE,
       strokeWidth,
-      strokeOpacity,
-      color,
-      theme,
+      strokeOpacity: DEFAULT_GEOMETRY_STROKE_OPACITY,
+      color: preset?.option.color,
+      theme: preset?.option.theme,
       cornerRadius,
       textAlign,
       fillStyle,

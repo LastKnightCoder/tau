@@ -1,7 +1,7 @@
 import { getCommandTargets, isLockedOnBoard } from "../utils/ElementEditUtil";
 import { useWhiteboardI18n } from "../i18n";
 import { useWhiteboardUiI18n } from "../ui-i18n";
-import { useEffect, useState, type ComponentType } from "react";
+import { useEffect, useState, type ComponentType, type Ref } from "react";
 import {
   SquareMenu,
   Image,
@@ -123,7 +123,12 @@ import MultiSelectSetter from "../components/AttributeSetter/MultiSelectSetter";
 import ExportImageModal from "../components/ExportImageModal";
 import ImagePreviewModal from "../components/ImagePreviewModal";
 import MediaUrlDialog from "../components/MediaUrlDialog";
-import type { CaptureBlob } from "../hooks/useBoardCapture";
+import {
+  useCaptureLayer,
+  type CaptureBlob,
+  type WhiteboardCapture,
+} from "../hooks/useBoardCapture";
+export type { WhiteboardCapture } from "../hooks/useBoardCapture";
 import { getContentLength } from "../utils/text";
 import type { Descendant } from "slate";
 
@@ -913,7 +918,13 @@ const browserCapture: CaptureBlob = async (element, options) => {
   const { snapdom } = await import("@zumer/snapdom");
   return snapdom.toBlob(element, { ...options, embedFonts: true });
 };
-export function createExportExtension(captureBlob: CaptureBlob = browserCapture) {
+export function createExportExtension(
+  captureBlob: CaptureBlob = browserCapture,
+  captureRef?: Ref<WhiteboardCapture>
+) {
+  function CaptureLayer() {
+    return useCaptureLayer(useBoard(), captureBlob, captureRef ?? null);
+  }
   function ExportLayer() {
     const board = useBoard();
     const [dialog, setDialog] = useState<{
@@ -946,7 +957,12 @@ export function createExportExtension(captureBlob: CaptureBlob = browserCapture)
     );
   }
   return builtin("tau.export", () => [new ExportImagePlugin()], {
-    layers: [{ id: "tau.export.dialog", position: "outside", component: ExportLayer }],
+    layers: [
+      { id: "tau.export.dialog", position: "outside", component: ExportLayer },
+      ...(captureRef
+        ? [{ id: "tau.export.capture", position: "outside" as const, component: CaptureLayer }]
+        : []),
+    ],
   });
 }
 export function createImagePreviewExtension(options: MediaExtensionOptions = {}) {

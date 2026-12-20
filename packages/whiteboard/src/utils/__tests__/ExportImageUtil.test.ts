@@ -5,6 +5,7 @@ import {
   cloneSelection,
   createExportFilename,
   createExportViewPort,
+  resolveCaptureFrame,
   resolveExportBackgroundColor,
   resolveExportElements,
 } from "../ExportImageUtil";
@@ -106,6 +107,22 @@ describe("ExportImageUtil", () => {
     ]);
 
     expect(result).toBeNull();
+  });
+
+  it("元素截图拒绝只找到部分目标，避免把不完整画面当成核对结果", () => {
+    const board = createBoardMock([createRect("found")]);
+    expect(() => resolveCaptureFrame(board, { ids: ["found", "gone"] })).toThrow("gone");
+  });
+
+  it("空白区域也保留完整的画布坐标，大范围仅缩小输出图片", () => {
+    const region = { x: -8000, y: 30.5, width: 18000, height: 9000 };
+    const { viewPort, pixelWidth, pixelHeight } = resolveCaptureFrame(createBoardMock([]), {
+      region,
+    });
+    expect(viewPort).toMatchObject({ minX: -8000, minY: 30.5, width: 18000, height: 9000 });
+    expect(pixelWidth).toBeLessThan(region.width);
+    expect(pixelHeight).toBeGreaterThan(0);
+    expect(pixelWidth / pixelHeight).toBeCloseTo(2);
   });
 
   it("父元素 bounds 不覆盖子元素时，仍应包含子元素边界", () => {

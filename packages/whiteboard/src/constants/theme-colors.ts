@@ -3,6 +3,8 @@
  * 每个颜色包含浅色和深色两个版本，确保在不同主题下都有良好的视觉效果
  */
 
+export const DEFAULT_ARROW_COLOR_ID = "gray";
+
 export interface ThemeColorPair {
   id: string;
   label: string;

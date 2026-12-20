@@ -255,20 +255,6 @@ export async function preparePiToolSession(value: unknown, call: AgentMethodCont
   return { ...parsed, toolSetId };
 }
 
-/** 消息块数组（modelContent）→ 发给模型的纯文本 */
-const modelTextOf = (blocks: MessageContent[] | undefined): string | undefined => {
-  if (!blocks) return undefined;
-  return blocks
-    .map(block =>
-      block.type === "text"
-        ? block.text
-        : block.type === "image"
-          ? "[图片]"
-          : `[文件：${block.fileName ?? ""}]`
-    )
-    .join("\n");
-};
-
 const toBridgeResult = (result: {
   content?: string;
   modelContent?: MessageContent[];
@@ -276,10 +262,16 @@ const toBridgeResult = (result: {
   isParameterError?: boolean;
   isCancelled?: boolean;
 }): PiHostToolCallResult => {
-  const modelText = modelTextOf(result.modelContent);
+  const images: string[] = [];
+  const texts: string[] = [];
+  for (const block of result.modelContent ?? []) {
+    if (block.type === "image") images.push(block.image);
+    else texts.push(block.type === "text" ? block.text : `[文件：${block.fileName ?? ""}]`);
+  }
   return {
     content: result.content ?? "",
-    ...(modelText !== undefined ? { modelContent: limitToolText(modelText) } : {}),
+    ...(texts.length ? { modelContent: limitToolText(texts.join("\n")) } : {}),
+    ...(images.length ? { modelImages: images } : {}),
     ...(result.metadata !== undefined ? { metadata: result.metadata } : {}),
     ...(result.isParameterError || result.isCancelled || result.metadata?.isError === true
       ? { isError: true }

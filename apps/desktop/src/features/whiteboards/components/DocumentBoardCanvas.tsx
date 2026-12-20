@@ -1,3 +1,4 @@
+import type { BackgroundBoard } from "@/services/whiteboard-documents/background";
 import { useWhiteboardChromeI18n } from "../i18n-chrome";
 import {
   createWhiteboardHostExecutors,
@@ -36,6 +37,7 @@ import {
   prepareBuiltinWhiteboardTypes,
 } from "@tau/whiteboard/collaboration";
 import type { WhiteboardExtension } from "@tau/whiteboard";
+import type { WhiteboardCapture } from "@tau/whiteboard/extensions";
 import Whiteboard from "@/features/shared/whiteboard/DesktopWhiteboard";
 import useSettingStore from "@/stores/useSettingStore";
 import {
@@ -54,6 +56,7 @@ import {
 import { usePageOptional } from "@/page/PageProvider";
 
 interface Props {
+  background?: BackgroundBoard;
   contentId: number;
   documentId: string;
   pageId: string;
@@ -102,6 +105,11 @@ export function DocumentBoardCanvas(props: Props) {
     staleTime: Infinity,
   });
   const databaseName = useSettingStore(state => state.setting.database.active);
+  if (
+    props.background &&
+    databaseName.replace(/\.db$/, "") !== props.background.databaseName.replace(/\.db$/, "")
+  )
+    throw new Error("资料库已切换，请重新定位白板");
   const entry = useMemo(
     () => whiteboardDocumentEntry({ databaseName, contentId: props.contentId }, props.documentId),
     [databaseName, props.contentId, props.documentId]
@@ -115,6 +123,7 @@ export function DocumentBoardCanvas(props: Props) {
   }, [entry]);
   if (contracts.isPending) return <Loading />;
   const error = session.error ?? contracts.error;
+  if (props.background && error) throw error;
   const recovery = (
     <WhiteboardCollaborationBoundary resetKey={props.documentId}>
       <PendingTransition
@@ -174,6 +183,7 @@ function BoundDocumentCanvas({
   readonly: externalReadonlyProp,
   hostPriority,
   hostActive = true,
+  background,
   extensions,
   ref,
   onPresentationModeChange,
@@ -282,7 +292,7 @@ function BoundDocumentCanvas({
     [client, binding]
   );
   useEffect(() => {
-    if (!registerLeaveGuard) return;
+    if (background || !registerLeaveGuard) return;
     return registerLeaveGuard(async () => {
       try {
         if (client.needsReopen || client.isDisposed) {
@@ -295,14 +305,24 @@ function BoundDocumentCanvas({
         return false;
       }
     });
-  }, [registerLeaveGuard, client]);
+  }, [registerLeaveGuard, client, background]);
   const remoteSync = whiteboardRemoteSync(client);
+  const captureRef = useRef<WhiteboardCapture>(null);
   useLayoutEffect(() => {
-    if (!hostActive || (!standalone && hostPriority === undefined)) return;
+    if (!background && (!hostActive || (!standalone && hostPriority === undefined))) return;
     const hostId = "whiteboard-" + crypto.randomUUID();
     const lifetime = new AbortController();
-    const tools = whiteboardAgentTools(hostId, binding, client, remoteSync, lifetime.signal);
-    const release = registerActiveWhiteboardHost({
+    const tools = whiteboardAgentTools(
+      hostId,
+      binding,
+      client,
+      remoteSync,
+      lifetime.signal,
+      undefined,
+      captureRef,
+      Boolean(background)
+    );
+    const host = {
       hostId,
       documentId,
       pageId,
@@ -310,23 +330,45 @@ function BoundDocumentCanvas({
       priority: hostPriority ?? 0,
       lifetime: lifetime.signal,
       executors: createWhiteboardHostExecutors(tools),
-    });
+    };
+    const release = background ? undefined : registerActiveWhiteboardHost(host);
+    if (background) {
+      if (binding.pageId !== pageId || !client.model.read().pages.some(page => page.id === pageId))
+        background.fail(new Error("白板页已移除"));
+      else background.ready(host);
+    }
     return () => {
       lifetime.abort();
-      remoteSync?.reportAgent(null);
-      release();
+      if (!background) remoteSync?.reportAgent(null);
+      release?.();
     };
-  }, [binding, client, documentId, standalone, hostPriority, hostActive, pageId, remoteSync]);
+  }, [
+    binding,
+    client,
+    documentId,
+    standalone,
+    hostPriority,
+    hostActive,
+    pageId,
+    remoteSync,
+    background,
+  ]);
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <WhiteboardCollaborationBoundary resetKey={client.viewId}>
-        <WhiteboardCollaborationBar client={client} documentId={documentId} />
-      </WhiteboardCollaborationBoundary>
+      {!background && (
+        <WhiteboardCollaborationBoundary resetKey={client.viewId}>
+          <WhiteboardCollaborationBar client={client} documentId={documentId} />
+        </WhiteboardCollaborationBoundary>
+      )}
       <div className="min-h-0 flex-1">
         <Whiteboard
           key={client.viewId}
+          captureRef={captureRef}
           document={binding}
-          presence={remoteSync ? { pageId, channel: remoteSync } : undefined}
+          {...(background
+            ? { showToolbar: false, showAttributeSetter: false, showStatusBar: false }
+            : {})}
+          presence={!background && remoteSync ? { pageId, channel: remoteSync } : undefined}
           documentResources={{
             upload: (file, options) =>
               uploadWhiteboardResource(client, file, {

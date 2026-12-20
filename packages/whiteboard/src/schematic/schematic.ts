@@ -1,3 +1,4 @@
+import { geometryPaint, framePaint } from "../utils/drawingColor";
 import { boxCenter, builtinRotation, flipTransform, tiltedBounds } from "../utils/tilt";
 /**
  * 白板页示意图：直接从页数据（元素树）生成一张简略的结构示意，替代真实截图。
@@ -13,7 +14,7 @@ import type { WhiteboardElementDefinition } from "../extensions/api";
 import { createSnapshotReader } from "../extensions/snapshot";
 import MindThemeUtil from "../utils/MindThemeUtil";
 import { getMindLayout, isHiddenChild, rangeBox, summaryBrace } from "../utils/mind-layout";
-import { getThemeColorById } from "../constants/theme-colors";
+import { DEFAULT_ARROW_COLOR_ID, getThemeColorById } from "../constants/theme-colors";
 import { outlineToSvgPath } from "../utils/HandwriteUtil";
 import { getTextBandColor, getTextSurface, resolveTextStyle } from "../constants/text-style";
 import { ArrowUtil } from "../utils/ArrowUtil";
@@ -352,7 +353,7 @@ function arrow(ctx: Ctx, e: AnyElement) {
       rotations[rotationKey] = rotation;
     }
   }
-  const color = themeColor(e.themeColorId, ctx.dark, INK);
+  const color = themeColor(e.themeColorId ?? DEFAULT_ARROW_COLOR_ID, ctx.dark, INK);
   const first = points[0];
   const last = points[points.length - 1];
   let d: string;
@@ -470,8 +471,9 @@ function drawBuiltinElement(ctx: Ctx, e: AnyElement) {
     case "document":
       return card(ctx, e);
     case "geometry": {
-      const fill = isColor(e.fill) ? e.fill : undefined;
-      const stroke = isColor(e.stroke) ? e.stroke : undefined;
+      const paint = geometryPaint({ fill: e.fill, stroke: e.stroke }, ctx.dark);
+      const fill = isColor(paint.fill) ? paint.fill : undefined;
+      const stroke = isColor(paint.stroke) ? paint.stroke : undefined;
       for (const d of (e.paths ?? []) as string[]) {
         ctx.shapes.push({
           kind: "path",
@@ -496,7 +498,11 @@ function drawBuiltinElement(ctx: Ctx, e: AnyElement) {
       });
       return;
     }
-    case "frame":
+    case "frame": {
+      const paint = framePaint(
+        { backgroundColor: e.backgroundColor, borderColor: e.borderColor },
+        ctx.dark
+      );
       ctx.shapes.push({
         kind: "rect",
         x: e.x,
@@ -504,12 +510,13 @@ function drawBuiltinElement(ctx: Ctx, e: AnyElement) {
         w: e.width,
         h: e.height,
         r: e.borderRadius ?? 8,
-        fill: isColor(e.backgroundColor) ? parseFill(e.backgroundColor) : INK,
-        fillOpacity: isColor(e.backgroundColor) ? undefined : 0.03,
-        stroke: isColor(e.borderColor) ? e.borderColor : LINE,
+        fill: isColor(paint.backgroundColor) ? parseFill(paint.backgroundColor) : INK,
+        fillOpacity: isColor(paint.backgroundColor) ? undefined : 0.03,
+        stroke: isColor(paint.borderColor) ? paint.borderColor : LINE,
         strokeWidth: 1.2,
       });
       break;
+    }
     case "column":
       ctx.shapes.push({
         kind: "rect",

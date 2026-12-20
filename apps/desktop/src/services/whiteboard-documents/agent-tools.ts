@@ -1,8 +1,13 @@
+import type { WhiteboardElementSnapshot } from "@tau/collaboration";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
+import type { WhiteboardCapture } from "@tau/whiteboard/extensions";
+import { tiltedBounds } from "@tau/whiteboard/contracts";
+import { diagramCheck } from "./diagram-check";
+import { measureAgentLabels } from "./agent-drawing";
 import type { WhiteboardDocumentClient } from "./client";
 import type { WhiteboardRemoteSync } from "./remote";
 import { agentIdentity } from "../agent-identity";
-import type { ToolDefinition, ToolExecutionContext, ToolParameterSchema } from "@/types/tool";
+import type { ToolDefinition, ToolExecutionContext } from "@/types/tool";
 import { MINDMAP_TOOL_SPECS, mindmapAgentTools } from "./mindmap-tools";
 import { mindCapabilities, mindError, mindIndex } from "../../../shared/whiteboard-mindmap";
 import {
@@ -11,87 +16,84 @@ import {
 } from "@/commands/whiteboard-document";
 import { MindThemeUtil, resolveMindLayoutId, getPaletteById } from "@tau/whiteboard/mindmap";
 import {
-  coordKeys,
+  drawingOperations,
   endpointId,
   pageElements,
   readGeometry,
   simpleLabel,
+  readLabelFormat,
+  readDrawingColor,
+  textLevels,
+  textScale,
 } from "../../../shared/whiteboard-agent";
 
-const string = { type: "string" };
-const geometry: ToolParameterSchema = {
-  type: "object",
-  properties: Object.fromEntries(coordKeys.map(k => [k, { type: "number" }])),
-  required: [...coordKeys],
-  additionalProperties: false,
-};
-const op: ToolParameterSchema = {
-  type: "object",
-  properties: {
-    kind: { type: "string", enum: ["shape", "text", "connect", "move", "label", "delete"] },
-    id: { type: "string", description: "创建填本批临时名称，其余填读到的元素 ID" },
-    shape: { type: "string", enum: ["rectangle", "capsule", "cylinder"] },
-    geometry,
-    before: geometry,
-    text: string,
-    beforeText: string,
-    beforeRevision: { type: "integer" },
-    from: string,
-    to: string,
-  },
-  required: ["kind", "id"],
-  additionalProperties: false,
-};
-const parameters = (properties: Record<string, ToolParameterSchema>, required: string[] = []) => ({
-  type: "object" as const,
-  properties,
-  required,
-  additionalProperties: false,
-});
+import { captureSpec, CORE_WHITEBOARD_TOOL_SPECS } from "./agent-schema";
 
-const CORE_WHITEBOARD_TOOL_SPECS = [
-  {
-    name: "get_whiteboard_context",
-    displayName: "读取当前白板",
-    risk: "read" as const,
-    description: "读取左侧当前白板页、视口、选区和写入目标。操作白板前先调用。",
-    parameters: parameters({}),
-  },
-  {
-    name: "read_whiteboard_elements",
-    displayName: "读取白板元素",
-    risk: "read" as const,
-    description:
-      "分页读取当前页的元素 ID、位置、简单标签和连线。可指定元素或画布范围。导图节点的完整结构与编辑前提使用 read_whiteboard_mindmap 读取。删除前读取 revision。",
-    parameters: parameters(
-      {
-        target: string,
-        ids: { type: "array", items: string, maxItems: 64 },
-        region: geometry,
-        offset: { type: "integer", minimum: 0 },
-      },
-      ["target"]
-    ),
-  },
-  {
-    name: "apply_whiteboard_operations",
-    displayName: "修改当前白板",
-    risk: "write" as const,
-    description:
-      "原子提交普通白板操作。思维导图的父子节点、布局与分支必须使用 apply_whiteboard_mindmap_operations，不能用 text+connect 模拟导图节点。shape/text 填 geometry 和 text，connect 的 from/to 可指向本批先创建的临时 ID。move 带读取的 before 和新 geometry；label 带 beforeText 和 text；delete 单独提交并带 beforeRevision。重试复用 requestId。",
-    parameters: parameters(
-      {
-        target: string,
-        requestId: string,
-        operations: { type: "array", items: op, minItems: 1, maxItems: 256 },
-      },
-      ["target", "requestId", "operations"]
-    ),
-  },
-] as const;
+function captureRegion(
+  nodes: readonly WhiteboardElementSnapshot[],
+  board: NonNullable<ReturnType<typeof createWhiteboardBinding>["board"]>
+) {
+  if (!nodes.length) return;
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  const arrows = new Map(
+    board.children.filter(node => node.type === "arrow").map(node => [node.id, node])
+  );
+  for (const { geometry, id } of nodes) {
+    const arrow = arrows.get(id);
+    const { minX, minY, maxX, maxY } =
+      (arrow && board.getBounds(arrow)) ?? tiltedBounds(geometry, geometry.rotation);
+    left = Math.min(left, minX);
+    top = Math.min(top, minY);
+    right = Math.max(right, maxX);
+    bottom = Math.max(bottom, maxY);
+  }
+  const x = Math.floor(left) - 32,
+    y = Math.floor(top) - 32;
+  return { x, y, width: Math.ceil(right) - x + 32, height: Math.ceil(bottom) - y + 32 };
+}
+
+function captureTarget(args: Record<string, unknown>): Parameters<WhiteboardCapture>[0] {
+  const { ids, region } = args;
+  if ((ids === undefined) === (region === undefined)) throw new Error("ids 和 region 必须二选一");
+  if (ids !== undefined) {
+    if (
+      !Array.isArray(ids) ||
+      !ids.length ||
+      ids.length > 64 ||
+      !ids.every(id => typeof id === "string" && id.trim())
+    )
+      throw new Error("请指定 1 至 64 个有效元素 ID");
+    return { ids: [...new Set(ids)] };
+  }
+  if (
+    !region ||
+    typeof region !== "object" ||
+    Array.isArray(region) ||
+    Object.keys(region).some(key => !["x", "y", "width", "height"].includes(key))
+  )
+    throw new Error("region 必须指定画布坐标 x、y、width 和 height");
+  const { x, y, width, height } = readGeometry({ ...region, rotation: 0 });
+  if (!width || !height) throw new Error("截图宽高必须大于 0");
+  return { region: { x, y, width, height } };
+}
+
+function imageDataUrl(blob: Blob): Promise<string> {
+  if (!blob.size || blob.size > 8 * 1024 * 1024)
+    throw new Error("截图为空或超过 8 MiB，请缩小范围");
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
 
 export const WHITEBOARD_AGENT_TOOL_SPECS = [
   ...CORE_WHITEBOARD_TOOL_SPECS,
+  captureSpec,
   ...MINDMAP_TOOL_SPECS,
 ] as const;
 
@@ -101,7 +103,9 @@ export function whiteboardAgentTools(
   client: WhiteboardDocumentClient,
   remote: WhiteboardRemoteSync | undefined,
   lifetime: AbortSignal,
-  apply = applyWhiteboardAgentOperations
+  apply = applyWhiteboardAgentOperations,
+  captureRef?: { readonly current: WhiteboardCapture | null },
+  background = false
 ): ToolDefinition[] {
   const pageId = binding.pageId;
   const targets = new Map<string, string>();
@@ -141,7 +145,7 @@ export function whiteboardAgentTools(
   };
   const show = (ctx: ToolExecutionContext | undefined, ids: string[]) => {
     const board = binding.board;
-    if (!board || lifetime.aborted) return;
+    if (background || !board || lifetime.aborted) return;
     const selection = ids.slice(0, 64).map(id => ({ id, minX: 0, minY: 0, maxX: 0, maxY: 0 }));
     if (!selection.length) return;
     remote?.reportAgent({
@@ -168,12 +172,14 @@ export function whiteboardAgentTools(
         return {
           content: JSON.stringify({
             target: handle,
+            revision: client.getSnapshot().revision,
             title: page().title,
             pageId,
             viewport: board.viewPort,
             selected,
             writable: writable(),
             capabilities: {
+              captureTool: captureSpec.name,
               mindmap: mindCapabilities,
               mindmapReadTool: "read_whiteboard_mindmap",
               mindmapWriteTool: "apply_whiteboard_mindmap_operations",
@@ -189,6 +195,30 @@ export function whiteboardAgentTools(
         target(args, ctx);
         await client.observeRevision(client.getSnapshot().revision);
         check(ctx);
+        if (args.measure !== undefined) {
+          if (!Array.isArray(args.measure) || !args.measure.length || args.measure.length > 64)
+            throw new Error("每次可测量 1 至 64 段文字");
+          const items = args.measure.map(item => {
+            if (
+              !item ||
+              !["shape", "text"].includes(item.kind) ||
+              typeof item.text !== "string" ||
+              !item.text ||
+              !Number.isFinite(item.width) ||
+              item.width < 1 ||
+              item.width > 10000
+            )
+              throw new Error("请指定 kind、text 和 width");
+            return { ...item, geometry: { x: 0, y: 0, width: item.width, height: 0 } };
+          });
+          const sizes = await measureAgentLabels(
+            check(ctx),
+            items,
+            page,
+            ctx?.signal ? AbortSignal.any([ctx.signal, lifetime]) : lifetime
+          );
+          return { content: JSON.stringify({ sizes: items.map((_, i) => sizes?.[i]) }) };
+        }
         const ids = args.ids;
         if (
           ids !== undefined &&
@@ -214,8 +244,56 @@ export function whiteboardAgentTools(
           type: n.type,
           geometry: n.geometry,
           text: simpleLabel(n)?.slice(0, 1024),
+          locked: n.data.locked === true || undefined,
+          fontFamily: n.data.fontFamily,
+          ...readLabelFormat(n),
+          ...readDrawingColor(n),
+          strokeWidth: n.data.strokeWidth ?? n.data.lineWidth ?? n.data.borderWidth,
+          ...(n.type === "frame"
+            ? {
+                cornerRadius: n.data.borderRadius,
+              }
+            : {}),
+          ...(n.type === "geometry" || n.type === "richtext" || n.type === "arrow"
+            ? {
+                textLevel: textLevels.find(level => textScale(level) === (n.data.fontScale ?? 1)),
+                fontScale: n.data.fontScale ?? 1,
+              }
+            : {}),
           from: endpointId(n.data.source),
           to: endpointId(n.data.target),
+          ...(n.type === "geometry"
+            ? {
+                shape: n.data.geometryType,
+                align:
+                  n.data.text && typeof n.data.text === "object" && "align" in n.data.text
+                    ? n.data.text.align
+                    : undefined,
+                extraInfo: n.data.extraInfo,
+              }
+            : {}),
+          ...(n.type === "arrow"
+            ? {
+                fromSide:
+                  n.data.source && typeof n.data.source === "object" && "connectId" in n.data.source
+                    ? n.data.source.connectId
+                    : undefined,
+                toSide:
+                  n.data.target && typeof n.data.target === "object" && "connectId" in n.data.target
+                    ? n.data.target.connectId
+                    : undefined,
+                lineType: n.data.lineType,
+                labelPosition: n.data.labelPosition,
+                labelOrientation:
+                  n.data.labelOrientation ?? (n.data.diagramRoute ? "horizontal" : "along"),
+                labelOffset: n.data.labelOffset,
+                points: n.data.points,
+                waypoints: n.data.waypoints,
+                source: n.data.source,
+                target: n.data.target,
+                dashed: n.data.dashed,
+              }
+            : {}),
           children: n.children.length,
           parentId: index.parents.get(n.id)?.id ?? null,
           ...(n.type === "mind-node"
@@ -230,8 +308,42 @@ export function whiteboardAgentTools(
           content: JSON.stringify({
             revision: client.getSnapshot().revision,
             elements,
+            region: captureRegion(nodes, check(ctx)),
             next: offset + elements.length < nodes.length ? offset + elements.length : null,
           }),
+        };
+      },
+    },
+    {
+      ...captureSpec,
+      async executor(args, ctx) {
+        check(ctx);
+        target(args, ctx);
+        const framing = captureTarget(args);
+        await client.observeRevision(client.getSnapshot().revision);
+        const board = check(ctx);
+        const capture = captureRef?.current;
+        if (!capture) throw new Error("当前页尚未准备好截图，请稍后重试");
+        if (binding.gesture) throw new Error("画布正在交互，请结束手势后重试");
+        const revision = client.getSnapshot().revision;
+        const children = board.children;
+        const signal = ctx?.signal ? AbortSignal.any([ctx.signal, lifetime]) : lifetime;
+        const { blob, ...frame } = await capture(framing, signal);
+        const image = await imageDataUrl(blob);
+        if (
+          check(ctx) !== board ||
+          binding.gesture ||
+          board.children !== children ||
+          client.getSnapshot().revision !== revision
+        )
+          throw new Error("截图期间画布发生变化，请重新截图");
+        const content = JSON.stringify({ pageId, revision, ...frame });
+        return {
+          content,
+          modelContent: [
+            { type: "text", text: content },
+            { type: "image", image },
+          ],
         };
       },
     },
@@ -243,6 +355,22 @@ export function whiteboardAgentTools(
         const valid = board.captureSubmission();
         const checkWrite = () => {
           check(ctx);
+          if (
+            args.domain !== "mindmap" &&
+            board.isEditingElements.length &&
+            Array.isArray(args.operations)
+          ) {
+            const touched = new Set(args.operations.flatMap(o => (o ? [o.id, o.from, o.to] : [])));
+            for (const root of page().children) {
+              if (root.type !== "frame") continue;
+              const branch = pageElements([root]);
+              if (
+                branch.some(n => touched.has(n.id)) &&
+                branch.some(n => board.isEditingElements.includes(n.id))
+              )
+                throw new Error("结构图内有元素正在编辑，请结束编辑后重试");
+            }
+          }
           if (args.domain === "mindmap" && Array.isArray(args.operations)) {
             const nodes = mindIndex(page()).nodes;
             const busy = new Set(board.isEditingElements);
@@ -279,7 +407,11 @@ export function whiteboardAgentTools(
             binding.gesture ||
             (args.operations instanceof Array &&
               args.operations.some(
-                op => op && [op.id, op.from, op.to].some(id => board.isEditingElements.includes(id))
+                op =>
+                  op &&
+                  [op.id, op.from, op.to, op.parentId].some(id =>
+                    board.isEditingElements.includes(id)
+                  )
               ))
           )
             throw new Error("画布当前只读或正在编辑，请结束手势后重试");
@@ -288,6 +420,10 @@ export function whiteboardAgentTools(
         if (
           !ctx?.conversationKey ||
           typeof args.requestId !== "string" ||
+          (args.beforeRevision !== undefined &&
+            (typeof args.beforeRevision !== "number" ||
+              !Number.isSafeInteger(args.beforeRevision) ||
+              args.beforeRevision < 0)) ||
           !Array.isArray(args.operations) ||
           !args.operations.length ||
           args.operations.length > 256 ||
@@ -299,6 +435,15 @@ export function whiteboardAgentTools(
         await client.flush();
         checkWrite();
         const signal = ctx.signal ? AbortSignal.any([ctx.signal, lifetime]) : lifetime;
+        const operations =
+          args.domain === "mindmap"
+            ? args.operations
+            : drawingOperations(args.operations, args.beforeRevision);
+        const labelSizes =
+          args.domain === "mindmap"
+            ? undefined
+            : await measureAgentLabels(board, operations, page, signal);
+        checkWrite();
         const result = await apply(
           lease,
           {
@@ -306,6 +451,10 @@ export function whiteboardAgentTools(
             requestId: args.requestId,
             pageId,
             operations: args.operations,
+            ...(args.domain !== "mindmap" && args.beforeRevision !== undefined
+              ? { beforeRevision: args.beforeRevision }
+              : {}),
+            ...(labelSizes ? { labelSizes } : {}),
             ...(args.domain === "mindmap"
               ? {
                   domain: "mindmap" as const,
@@ -359,13 +508,52 @@ export function whiteboardAgentTools(
             actual: { ids: result.ids, revision: result.operationRevision },
             suggestion: "不要重复创建。重新打开白板并读取这些 ID，确认已保存结果。",
           });
-        show(
-          ctx,
-          args.operations.map(o => result.ids[o.id] ?? o.id).filter(id => typeof id === "string")
-        );
+        const touched = args.operations
+          .map(o => result.ids[o.id] ?? o.id)
+          .filter(id => typeof id === "string");
+        show(ctx, touched);
+        const checkResult =
+          args.domain !== "mindmap" && !lifetime.aborted
+            ? diagramCheck(page().children, new Set(touched))
+            : undefined;
+        const region = checkResult?.bounds.length
+          ? captureRegion(checkResult.bounds, board)
+          : undefined;
+        const measured =
+          labelSizes && !lifetime.aborted
+            ? new Map(pageElements(page().children).map(n => [n.id, n.geometry]))
+            : undefined;
+        const resized =
+          labelSizes && !lifetime.aborted
+            ? operations.flatMap((op, i) => {
+                if (!labelSizes[i]) return [];
+                const id = result.ids[op.id] ?? op.id;
+                const node = measured?.get(id);
+                if (
+                  !node ||
+                  (op.geometry?.width === node.width && op.geometry?.height === node.height)
+                )
+                  return [];
+                return [
+                  {
+                    id,
+                    geometry: {
+                      x: node.x,
+                      y: node.y,
+                      width: node.width,
+                      height: node.height,
+                      rotation: node.rotation ?? 0,
+                    },
+                  },
+                ];
+              })
+            : [];
         return {
           content: JSON.stringify({
             ids: result.ids,
+            region,
+            warnings: checkResult?.warnings,
+            ...(resized.length ? { resized } : {}),
             revision: result.operationRevision,
             localSaved: true,
             shared: remote?.confirmationFor(result.operationRevision) ?? "local",

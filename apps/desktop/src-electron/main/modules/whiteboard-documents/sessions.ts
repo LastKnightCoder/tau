@@ -20,7 +20,7 @@ import type {
   WhiteboardDocumentReceipt,
   WhiteboardDocumentEvent,
 } from "@/types/whiteboard-document";
-import type { AgentBoardRequest } from "../../../../shared/whiteboard-agent";
+import { drawingOperations, type AgentBoardRequest } from "../../../../shared/whiteboard-agent";
 import { agentContracts, editAgentCandidate, identifyAgentBatch } from "./agent";
 import { mindError, mindErrorDetails } from "../../../../shared/whiteboard-mindmap";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
@@ -783,9 +783,24 @@ export class WhiteboardDocumentSessions {
         let revision = this.journal.agentReceipt(lease.key, batch.prefix, batch.batchId);
         alreadySaved = revision !== undefined;
         if (revision === undefined) {
-          for (const op of request.operations)
-            if (op.kind === "delete" && op.beforeRevision !== session.value.revision)
-              throw new Error("删除目标可能已变化，请重新读取");
+          let operations = request.operations;
+          if (request.domain === "mindmap") {
+            for (const op of operations)
+              if (op.kind === "delete" && op.beforeRevision !== session.value.revision)
+                throw new Error("删除目标可能已变化，请重新读取");
+          } else {
+            const current = session.value.revision;
+            if (
+              (request.beforeRevision !== undefined && request.beforeRevision !== current) ||
+              operations.some(
+                op => op.beforeRevision !== undefined && op.beforeRevision !== current
+              )
+            )
+              throw new Error(
+                "白板修订不匹配，当前 revision=" + current + "，请重新读取目标后再修改"
+              );
+            operations = drawingOperations(operations, request.beforeRevision);
+          }
           const doc = new Y.Doc({ gc: false });
           const candidate = new WhiteboardModel(doc);
           try {
@@ -793,26 +808,32 @@ export class WhiteboardDocumentSessions {
             const vector = Y.encodeStateVector(doc);
             let state: Uint8Array;
             try {
-              await editAgentCandidate(candidate, request, batch.ids, contracts, {
-                reference: contentId =>
-                  ContentIdentityTable.reference(session.db, "content", contentId),
-                resolve: entity => {
-                  const id = ContentIdentityTable.resolve(session.db, entity);
-                  if (id === null || entity.kind === "content") return id;
-                  const tables: Partial<Record<typeof entity.kind, string>> = {
-                    card: "cards",
-                    article: "articles",
-                    "project-item": "project_item",
-                    "diary-moment": "diary_segments",
-                  };
-                  const table = tables[entity.kind];
-                  if (!table) return null;
-                  const row = session.db
-                    .prepare(`SELECT content_id FROM ${table} WHERE id=?`)
-                    .get(id) as { content_id: number | null } | undefined;
-                  return row?.content_id ?? null;
-                },
-              });
+              await editAgentCandidate(
+                candidate,
+                { ...request, operations },
+                batch.ids,
+                contracts,
+                {
+                  reference: contentId =>
+                    ContentIdentityTable.reference(session.db, "content", contentId),
+                  resolve: entity => {
+                    const id = ContentIdentityTable.resolve(session.db, entity);
+                    if (id === null || entity.kind === "content") return id;
+                    const tables: Partial<Record<typeof entity.kind, string>> = {
+                      card: "cards",
+                      article: "articles",
+                      "project-item": "project_item",
+                      "diary-moment": "diary_segments",
+                    };
+                    const table = tables[entity.kind];
+                    if (!table) return null;
+                    const row = session.db
+                      .prepare(`SELECT content_id FROM ${table} WHERE id=?`)
+                      .get(id) as { content_id: number | null } | undefined;
+                    return row?.content_id ?? null;
+                  },
+                }
+              );
               const previous = new WhiteboardModel(new Y.Doc({ gc: false }));
               try {
                 Y.applyUpdate(previous.doc, session.value.state);

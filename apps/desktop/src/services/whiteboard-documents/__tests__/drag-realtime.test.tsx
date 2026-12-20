@@ -803,11 +803,7 @@ it("拖动中收到对方同一元素的新位置，取消自身手势不覆盖�
   expect(errors).toEqual([]);
 }, 20000);
 
-it("主对话捕获的工具修改同页画布，经真实推送到第二端，离页后旧执行器失效", async () => {
-  const {
-    sides: [left, right],
-    elementId,
-  } = await setup();
+function drawingTools(left: Awaited<ReturnType<typeof setup>>["sides"][number]) {
   const lifetime = new AbortController(),
     registry = new ToolRegistry(),
     scope = crypto.randomUUID();
@@ -828,6 +824,95 @@ it("主对话捕获的工具修改同页画布，经真实推送到第二端，�
     );
     return JSON.parse(result!.content);
   };
+  return { call, lifetime };
+}
+
+it("直线从错误一侧斜穿绑定框会提示，贴边和只有包围盒相交的线段不误报", async () => {
+  const {
+    sides: [left],
+  } = await setup();
+  const { call } = drawingTools(left);
+  const { target } = await call("get_whiteboard_context", {});
+  await act(async () => {
+    const { ids, warnings } = await call("apply_whiteboard_operations", {
+      target,
+      requestId: "diagonal",
+      operations: [
+        { kind: "shape", id: "panel", geometry: { x: 1000, y: 500, width: 100, height: 100 } },
+        {
+          kind: "connect",
+          id: "wrong",
+          from: "panel",
+          fromSide: "bottom",
+          toPoint: { x: 900, y: 400 },
+        },
+        {
+          kind: "connect",
+          id: "near",
+          fromPoint: { x: 900, y: 510 },
+          toPoint: { x: 1010, y: 400 },
+        },
+        {
+          kind: "connect",
+          id: "touch",
+          fromPoint: { x: 950, y: 500 },
+          toPoint: { x: 1150, y: 500 },
+        },
+      ],
+    });
+    expect(warnings.map((item: { ids: string[] }) => item.ids)).toEqual([[ids.wrong, ids.panel]]);
+  });
+});
+
+it("同级调层保持几何位置，拒绝覆盖新修订，原样重试保留提交身份", async () => {
+  const {
+    sides: [left],
+  } = await setup();
+  const { call } = drawingTools(left);
+  const { target } = await call("get_whiteboard_context", {});
+  await act(async () => {
+    const created = await call("apply_whiteboard_operations", {
+      target,
+      requestId: "boxes",
+      operations: [
+        [0, 0, 60],
+        [72, 40, 30],
+        [190, 50, 80],
+      ].map(([x, y, width], i) => ({
+        kind: "shape",
+        id: "box" + i,
+        geometry: { x, y, width, height: 40, rotation: 0 },
+      })),
+    });
+    const { box0, box1, box2 } = created.ids;
+    const args = {
+      target,
+      requestId: "raise",
+      operations: [{ kind: "layer", id: box0, layer: "front", beforeRevision: created.revision }],
+    };
+    const raised = await call("apply_whiteboard_operations", args);
+    await expect(
+      call("apply_whiteboard_operations", { ...args, requestId: "stale" })
+    ).rejects.toThrow();
+    expect((await call("apply_whiteboard_operations", args)).revision).toBe(raised.revision);
+    const { elements } = await call("read_whiteboard_elements", {
+      target,
+      ids: [box0, box1, box2],
+    });
+    expect(elements).toMatchObject([
+      { id: box1, geometry: { x: 72, y: 40 } },
+      { id: box2, geometry: { x: 190, y: 50 } },
+      { id: box0, geometry: { x: 0, y: 0 } },
+    ]);
+  });
+});
+
+it("主对话捕获的工具修改同页画布，经真实推送到第二端，离页后旧执行器失效", async () => {
+  const {
+    sides: [left, right],
+    elementId,
+  } = await setup();
+  const { call, lifetime } = drawingTools(left);
   const { target } = await call("get_whiteboard_context", {});
   const {
     elements: [frame],

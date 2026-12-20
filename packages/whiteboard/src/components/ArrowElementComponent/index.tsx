@@ -17,7 +17,12 @@ import ArrowWaypointHandles from "./ArrowWaypointHandles";
 import { ArrowUtil, BoardUtil, PathUtil } from "../../utils";
 import { getArrowDisplayColor } from "../../utils/color";
 import useTheme from "../../hooks/useTheme";
-import { getLabelAnchorByPath, offsetAnchorAlongNormal } from "./labelGeometry";
+import {
+  ARROW_LABEL_MAX_WIDTH,
+  ARROW_LABEL_EDITOR_PADDING_Y,
+  getLabelAnchorByPath,
+  positionLabel,
+} from "./labelGeometry";
 import { handTextClass } from "../../utils/sketch";
 import { fontScaleStyle, resolveFontScale } from "../../utils/fontScale";
 import { mindRelationOpacity } from "../../utils/mindRelation";
@@ -33,12 +38,9 @@ interface ArrowElementProps {
 }
 
 const ARROW_LABEL_MIN_WIDTH = 80;
-const ARROW_LABEL_MAX_WIDTH = 420;
 const ARROW_LABEL_MIN_HEIGHT = 36;
 const ARROW_LABEL_READONLY_MIN_WIDTH = 1;
 const ARROW_LABEL_RENDER_PADDING = 6;
-const ARROW_LABEL_EDITOR_PADDING_Y = 4;
-const ARROW_LABEL_NORMAL_GAP = 1;
 const ARROW_LABEL_WIDTH_BUFFER = 2;
 
 const createEmptyDescription = (): Descendant[] => {
@@ -259,15 +261,17 @@ const ArrowElementComponent = memo((props: ArrowElementProps) => {
     target.customOffset,
     target.marker,
   ]);
-  const labelAnchor = useMemo(() => {
-    return getLabelAnchorByPath(labelPath, points);
-  }, [labelPath, points]);
   const displayAnchor = useMemo(() => {
-    if (!labelAnchor) return null;
-    if (isEditingDescription) return labelAnchor;
-    const offset = labelBoxSize.height / 2 - ARROW_LABEL_EDITOR_PADDING_Y + ARROW_LABEL_NORMAL_GAP;
-    return offsetAnchorAlongNormal(labelAnchor, offset);
-  }, [labelAnchor, isEditingDescription, labelBoxSize.height]);
+    const anchor = getLabelAnchorByPath(
+      labelPath,
+      orthogonalPoints ?? points,
+      element.labelPosition
+    );
+    return (
+      anchor &&
+      positionLabel(element, anchor, orthogonalPoints, labelBoxSize.width, labelBoxSize.height)
+    );
+  }, [labelPath, points, orthogonalPoints, labelBoxSize, element]);
   const descriptionMinWidth =
     isEditingDescription && descriptionIsEmpty
       ? ARROW_LABEL_MIN_WIDTH
@@ -297,7 +301,7 @@ const ArrowElementComponent = memo((props: ArrowElementProps) => {
   const fontScale = resolveFontScale(element);
   const descriptionEditorStyle = useMemo(() => {
     const base: React.CSSProperties = {
-      color: isDark ? "#f3f4f6" : "#111827",
+      color: "var(--tau-ink-1)",
       width: "fit-content",
       minWidth: Math.min(labelBoxSize.width + ARROW_LABEL_WIDTH_BUFFER, ARROW_LABEL_MAX_WIDTH),
       maxWidth: ARROW_LABEL_MAX_WIDTH,
@@ -306,7 +310,7 @@ const ArrowElementComponent = memo((props: ArrowElementProps) => {
       boxSizing: "border-box",
       overflow: "visible",
       padding: `${ARROW_LABEL_EDITOR_PADDING_Y}px 8px`,
-      ...fontScaleStyle(fontScale),
+      ...fontScaleStyle(fontScale, element.fontFamily),
     };
     if (isEditingDescription) {
       return {
@@ -322,7 +326,7 @@ const ArrowElementComponent = memo((props: ArrowElementProps) => {
         ? "0 1px 2px rgba(2, 6, 23, 0.9), 0 0 4px rgba(2, 6, 23, 0.7)"
         : "0 1px 2px rgba(255, 255, 255, 0.95), 0 0 4px rgba(255, 255, 255, 0.85)",
     } as React.CSSProperties;
-  }, [labelBoxSize.width, isDark, isEditingDescription, fontScale]);
+  }, [labelBoxSize.width, isDark, isEditingDescription, fontScale, element.fontFamily]);
   const labelRenderBoxSize = useMemo(() => {
     return {
       width: labelBoxSize.width + ARROW_LABEL_WIDTH_BUFFER + ARROW_LABEL_RENDER_PADDING * 2,
@@ -571,7 +575,14 @@ const ArrowElementComponent = memo((props: ArrowElementProps) => {
       cancelAnimationFrame(frameId);
     };
     // 画风或字号切换会改变文字尺寸，标签气泡要重新测量
-  }, [draftDescription, measureDescriptionBox, renderLabel, sketch.enabled, fontScale]);
+  }, [
+    draftDescription,
+    measureDescriptionBox,
+    renderLabel,
+    sketch.enabled,
+    fontScale,
+    element.fontFamily,
+  ]);
 
   useEffect(() => {
     if (!isEditingDescription) return;
