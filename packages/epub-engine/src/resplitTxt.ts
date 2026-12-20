@@ -4,9 +4,21 @@ import {
   reanchorTxtBook,
   type EbookQuoteContext,
   type TxtParseOptions,
-} from "@tau/epub-engine";
-import { splitTxtInWorker } from "../txtSplitPreview";
-import type { EbookAnnotation, EbookBookmark, EbookParseOptionsUpdate } from "@/types";
+} from "./index";
+import { splitTxtInWorker } from "./txtSplitPreview";
+interface AnchorRow {
+  id: number;
+  updateTime: number;
+  chapterTitle: string;
+  progress: number;
+}
+interface EbookAnnotation extends AnchorRow {
+  quoteText: string;
+  quoteContext: EbookQuoteContext;
+}
+interface EbookBookmark extends AnchorRow {
+  excerpt: string;
+}
 
 export async function prepareTxtResplit(
   bytes: Uint8Array,
@@ -16,7 +28,7 @@ export async function prepareTxtResplit(
   bookmarks: EbookBookmark[],
   current: { text: string; context?: EbookQuoteContext; progress: number },
   signal: AbortSignal
-): Promise<NonNullable<EbookParseOptionsUpdate["anchors"]>> {
+) {
   const decoded = decodeTxtBytes(bytes, options.encoding);
   const split = await splitTxtInWorker(decoded.text, options, decoded.detectedEncoding, signal);
   const book = createTxtBookFromSplit(split, fileName);
@@ -44,6 +56,7 @@ export async function prepareTxtResplit(
       }));
     const location = locations.get("current");
     return {
+      chapterCount: split.chapters.length,
       annotations: patches(annotations, "annotation"),
       bookmarks: patches(bookmarks, "bookmark"),
       lastCfi: location?.cfi ?? null,

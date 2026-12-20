@@ -7,6 +7,9 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./txt-worker": "./src/txtSplitPreview.ts",
+    "./resplit": "./src/resplitTxt.ts",
+    "./reference": "./src/reference.ts",
     "./archive-limits": "./src/archiveLimits.ts",
     "./txt": "./src/txtCore.ts",
     "./mobi": "./src/mobiCore.ts"

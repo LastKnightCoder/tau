@@ -45,6 +45,10 @@ export function pdfExcerptNodes(
   const reference: PdfReferenceElement = {
     type: "pdf-ref",
     databaseName,
+    ...(payload.librarySourceId ? { librarySourceId: payload.librarySourceId } : {}),
+    ...(payload.bookCreatedAt ? { bookCreatedAt: payload.bookCreatedAt } : {}),
+    ...(payload.bookHash ? { bookHash: payload.bookHash } : {}),
+    ...(payload.annotationCreatedAt ? { annotationCreatedAt: payload.annotationCreatedAt } : {}),
     pdfId: payload.pdfId,
     pageNumber: payload.pageNumber,
     ...(payload.annotationId ? { annotationId: payload.annotationId } : {}),

@@ -1227,6 +1227,45 @@ fn acknowledge_delivery(
     Ok(())
 }
 
+// 电子书解析只读取本次共享的暂存原件，不能触发图床上传。
+#[tauri::command]
+pub async fn incoming_share_read_book(
+    app: AppHandle,
+    batch_id: String,
+    attachment_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let batch = {
+        let store = app.state::<StagedShareBatches>();
+        let guard = store
+            .batches
+            .lock()
+            .map_err(|_| "INCOMING_SHARE_COMMIT_FAILED: staged store poisoned".to_string())?;
+        guard
+            .get(&batch_id)
+            .cloned()
+            .ok_or_else(|| "INCOMING_SHARE_NOT_FOUND: 分享附件已过期或不存在".to_string())?
+    };
+    let _read_lease = batch.read_lease()?;
+    let file = batch
+        .files
+        .get(&attachment_id)
+        .ok_or_else(|| "INCOMING_SHARE_NOT_FOUND: 分享附件已过期或不存在".to_string())?;
+
+    if file.oversized {
+        return Err("INCOMING_SHARE_TOO_LARGE: 文件超出 50 MB 上限".to_string());
+    }
+
+    let path = file.path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = _read_lease;
+        fs::read(path)
+            .map(tauri::ipc::Response::new)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 pub async fn incoming_share_commit_attachment(
     app: AppHandle,

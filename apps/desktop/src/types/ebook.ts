@@ -5,6 +5,7 @@ export type EbookFormat = "epub" | "mobi" | "azw3" | "fb2" | "cbz" | "txt";
 export type EbookReadingStatus = PdfReadingStatus;
 
 export interface Ebook {
+  sourceId?: string | null;
   id: number;
   format: EbookFormat;
   createTime: number;
@@ -66,6 +67,7 @@ export interface EbookAnchorPatch {
 }
 
 export interface EbookParseOptionsUpdate {
+  expectedParseOptions?: string | null;
   id: number;
   parseOptions: EbookParseOptions | null;
   chapterCount?: number | null;

@@ -9,6 +9,8 @@
 import { markdownCustomDirectives } from "@tau/shared/markdown-directives";
 import { normalizeAttachmentFileSize } from "@tau/shared/file-attachment";
 import {
+  bookIdentityAttributes,
+  readBookIdentity,
   decodeEbookCfi,
   decodeEbookReferenceAttribute,
   formatEbookReferenceMarkdown,
@@ -141,6 +143,7 @@ export const desktopMarkdownCodecs: MarkdownCodec[] = [
         const annotationId = Number(attributes.annotationId);
         return {
           type: "pdf-ref",
+          ...readBookIdentity(attributes),
           pdfId,
           pageNumber,
           ...(typeof attributes.databaseName === "string"
@@ -155,6 +158,7 @@ export const desktopMarkdownCodecs: MarkdownCodec[] = [
     serializer: {
       toMarkdown: element => {
         const attrs = [`pdfId=${element.pdfId}`, `page=${element.pageNumber}`];
+        attrs.push(...bookIdentityAttributes(element));
         if (element.annotationId) attrs.push(`annotationId=${element.annotationId}`);
         if (element.databaseName)
           attrs.push(`databaseName="${quoteAttr(String(element.databaseName))}"`);
@@ -181,6 +185,7 @@ export const desktopMarkdownCodecs: MarkdownCodec[] = [
         const annotationId = Number(attributes.annotationId);
         return {
           type: "ebook-ref",
+          ...readBookIdentity(attributes),
           bookId,
           chapterIndex,
           ...(typeof attributes.cfi === "string" && attributes.cfi
@@ -200,6 +205,7 @@ export const desktopMarkdownCodecs: MarkdownCodec[] = [
     serializer: {
       toMarkdown: element => {
         return formatEbookReferenceMarkdown({
+          ...readBookIdentity(element),
           bookId: Number(element.bookId),
           chapterIndex: Number(element.chapterIndex),
           cfi: typeof element.cfi === "string" ? element.cfi : undefined,

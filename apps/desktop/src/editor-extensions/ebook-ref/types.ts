@@ -1,8 +1,8 @@
+import type { BookReferenceIdentity } from "@tau/epub-engine/reference";
 import type { FormattedText } from "@tau/editor";
 
-export interface EbookReferenceElement {
+export interface EbookReferenceElement extends BookReferenceIdentity {
   type: "ebook-ref";
-  databaseName?: string;
   bookId: number;
   chapterIndex: number;
   cfi?: string;

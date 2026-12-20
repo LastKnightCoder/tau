@@ -177,6 +177,7 @@ export default class PdfTable {
       venue: (pdf.venue as string | null) ?? null,
       summary: (pdf.summary as string | null) ?? null,
       doi: (pdf.doi as string | null) ?? null,
+      sourceId: typeof pdf.library_source === "string" ? pdf.library_source : null,
       contentHash: (pdf.content_hash as string | null) ?? null,
     } as Pdf;
   }
@@ -326,13 +327,17 @@ export default class PdfTable {
   }
 
   static getPdfById(db: Database.Database, id: number): Pdf {
-    const stmt = db.prepare("SELECT * FROM pdfs WHERE id = ?");
+    const stmt = db.prepare(
+      "SELECT *, (SELECT source_id FROM library_identity WHERE id=1) AS library_source FROM pdfs WHERE id = ?"
+    );
     const pdf = stmt.get(id) as SqliteRow;
     return this.parsePdf(pdf, Boolean(replicaDatabaseProfile(db)));
   }
 
   static getPdfList(db: Database.Database): Pdf[] {
-    const stmt = db.prepare("SELECT * FROM pdfs ORDER BY create_time DESC");
+    const stmt = db.prepare(
+      "SELECT *, (SELECT source_id FROM library_identity WHERE id=1) AS library_source FROM pdfs ORDER BY create_time DESC"
+    );
     const pdfs = stmt.all() as SqliteRow[];
     const synchronized = Boolean(replicaDatabaseProfile(db));
     return pdfs.map(pdf => this.parsePdf(pdf, synchronized));
@@ -351,7 +356,7 @@ export default class PdfTable {
     const context = { directory: dirname(db.name), home: os.homedir(), locationId: "local" };
     const rows = db
       .prepare(
-        `SELECT p.*, f.file_path AS resource_file_path,
+        `SELECT p.*, (SELECT source_id FROM library_identity WHERE id=1) AS library_source, f.file_path AS resource_file_path,
            json_extract(b.manifest,'$.format')='tau-resource-unavailable' AS unavailable,
            (SELECT COUNT(*) FROM pdf_annotations a WHERE a.pdf_id = p.id) AS annotation_count
          FROM pdfs p LEFT JOIN resource_blobs b

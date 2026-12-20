@@ -256,6 +256,7 @@ export default class EbookTable {
       progress: Number(row.progress ?? 0),
       chapterCount: row.chapter_count == null ? null : Number(row.chapter_count),
       coverPath: (row.cover_path as string | null) ?? null,
+      sourceId: typeof row.library_source === "string" ? row.library_source : null,
       contentHash: (row.content_hash as string | null) ?? null,
       parseOptions: parseEbookParseOptionsJson(row.parse_options as string | null),
     };
@@ -305,12 +306,20 @@ export default class EbookTable {
   }
 
   static getEbookById(db: Database.Database, id: number): Ebook | null {
-    const row = db.prepare("SELECT * FROM ebooks WHERE id = ?").get(id) as SqliteRow | undefined;
+    const row = db
+      .prepare(
+        "SELECT *, (SELECT source_id FROM library_identity WHERE id=1) AS library_source FROM ebooks WHERE id = ?"
+      )
+      .get(id) as SqliteRow | undefined;
     return row ? this.parseEbook(row) : null;
   }
 
   static getEbookList(db: Database.Database): Ebook[] {
-    const rows = db.prepare("SELECT * FROM ebooks ORDER BY create_time DESC").all() as SqliteRow[];
+    const rows = db
+      .prepare(
+        "SELECT *, (SELECT source_id FROM library_identity WHERE id=1) AS library_source FROM ebooks ORDER BY create_time DESC"
+      )
+      .all() as SqliteRow[];
     return rows.map(row => this.parseEbook(row));
   }
 
@@ -467,14 +476,16 @@ export default class EbookTable {
     return this.getEbookById(db, patch.id)!;
   }
 
-  /** 更新每本书固化的格式解析参数（如 TXT 分章规则），会推进 update_time 触发阅读器重载与 AI 索引重建 */
+  /** 分章规则与定位一起提交。阅读器和索引单独核对规则，保留原件时间。 */
   static updateParseOptions(db: Database.Database, params: EbookParseOptionsUpdate): Ebook {
     db.transaction(() => {
       const existing = this.getEbookById(db, params.id);
       if (!existing) throw new Error("电子书不存在或已被删除");
       if (
-        params.expectedUpdateTime !== undefined &&
-        params.expectedUpdateTime !== existing.updateTime
+        (params.expectedUpdateTime !== undefined &&
+          params.expectedUpdateTime !== existing.updateTime) ||
+        (params.expectedParseOptions !== undefined &&
+          params.expectedParseOptions !== serializeEbookParseOptions(existing.parseOptions ?? null))
       )
         throw new Error("电子书已变化，请重新调整分章规则");
       const now = Math.max(Date.now(), existing.updateTime + 1);
@@ -526,12 +537,11 @@ export default class EbookTable {
       }
       const anchors = params.anchors;
       db.prepare(
-        `UPDATE ebooks SET parse_options = ?, chapter_count = COALESCE(?, chapter_count), update_time = ?,
+        `UPDATE ebooks SET parse_options = ?, chapter_count = COALESCE(?, chapter_count),
          last_cfi = ?, last_chapter_title = ?, progress = ? WHERE id = ?`
       ).run(
         serializeEbookParseOptions(params.parseOptions),
         params.chapterCount ?? null,
-        now,
         anchors?.lastCfi ?? null,
         anchors?.lastChapterTitle ?? null,
         Math.max(0, Math.min(1, anchors?.progress ?? existing.progress)),
@@ -550,7 +560,7 @@ export default class EbookTable {
     const context = { directory: dirname(db.name), home: os.homedir(), locationId: "local" };
     const rows = db
       .prepare(
-        `SELECT e.*,f.file_path AS resource_file_path,
+        `SELECT e.*, (SELECT source_id FROM library_identity WHERE id=1) AS library_source,f.file_path AS resource_file_path,
            json_extract(b.manifest,'$.format')='tau-resource-unavailable' AS unavailable,
            (SELECT COUNT(*) FROM ebook_annotations a WHERE a.book_id = e.id) AS annotation_count
          FROM ebooks e LEFT JOIN resource_blobs b
@@ -606,6 +616,7 @@ export default class EbookTable {
     request: {
       id: number;
       sourceUpdateTime?: number;
+      sourceParseOptions?: string | null;
       cfi?: string | null;
       chapterTitle?: string | null;
       progress: number;
@@ -614,13 +625,18 @@ export default class EbookTable {
       linearChapterCount?: number;
     }
   ): EbookReadingStatus | null {
-    if (
-      request.sourceUpdateTime !== undefined &&
-      this.getEbookById(db, request.id)?.updateTime !== request.sourceUpdateTime
-    )
-      throw new Error("电子书版本已变化，旧阅读进度已失效");
     const clamped = Math.max(0, Math.min(1, Number(request.progress) || 0));
     const next = db.transaction(() => {
+      if (request.sourceUpdateTime !== undefined) {
+        const current = this.getEbookById(db, request.id);
+        if (
+          !current ||
+          current.updateTime !== request.sourceUpdateTime ||
+          (request.sourceParseOptions ?? null) !==
+            serializeEbookParseOptions(current.parseOptions ?? null)
+        )
+          throw new Error("电子书版本已变化，旧阅读进度已失效");
+      }
       db.prepare(
         `UPDATE ebooks
          SET last_cfi = COALESCE(?, last_cfi),

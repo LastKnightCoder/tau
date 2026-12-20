@@ -555,5 +555,7 @@
   "reader.autoReading": "已标为在读",
   "reader.autoDone": "读到最后一页，已标为已读",
   "card.flashcard": "划词制卡",
-  "card.flashcardFailed": "划词制卡失败"
+  "card.flashcardFailed": "划词制卡失败",
+  "ref.choose": "旧引用缺少原书信息，请选择来源",
+  "ref.cancel": "取消"
 }

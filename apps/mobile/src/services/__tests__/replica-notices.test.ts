@@ -227,3 +227,37 @@ it("后台收到对话变更时保留通知，回前台补读最新历史", asyn
     client.clear();
   }
 });
+
+it("书签首读在复制提交后迟到，不能覆盖本次提交", async () => {
+  setActiveDatabase("library");
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+  });
+  const queryKey = ["ebooks", "library", "bookmarks", "pdf", 3];
+  let release!: (value: number[]) => void;
+  const stale = new Promise<number[]>(resolve => {
+    release = resolve;
+  });
+  let durable: number[] = [];
+  const observer = new QueryObserver(client, {
+    queryKey,
+    queryFn: () => (durable.length ? Promise.resolve(durable) : stale),
+  });
+  const context = { database: "library", generation: "generation", version: 0 };
+  const stop = await subscribeReplicaNotices(context, client);
+  // 初次订阅的全量刷新结束之后才挂载阅读器。
+  await vi.waitFor(() => expect(chats.refresh.mock.calls.length).toBeGreaterThan(0));
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    durable = [17];
+    events.deliver?.({ payload: { ...context, tables: ["pdf_bookmarks"] } });
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual([17]));
+    release([]);
+    await stale;
+    expect(client.getQueryData(queryKey)).toEqual([17]);
+  } finally {
+    stop();
+    unsubscribe();
+    client.clear();
+  }
+});

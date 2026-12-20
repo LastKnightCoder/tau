@@ -16,6 +16,7 @@ import { useAppUpdate } from "../features/settings/about/appUpdate";
 import { useFeedbackUnread } from "../features/settings/feedback/inboxStore";
 import { setScreenInsetLeft } from "../router/screenInset";
 import { useFeatureEntries, type FeatureEntry } from "../features/featureEntries/useFeatureEntries";
+import { useMobileEbookPrefs } from "../features/ebooks/reader/readerPrefs";
 import { fitRailPins, type RailFit } from "./railFit";
 import { useActiveChatActivity } from "./useActiveChatActivity";
 
@@ -59,6 +60,8 @@ export function AppRail() {
   const moreRef = useRef<HTMLDivElement | null>(null);
   const [moreBottom, setMoreBottom] = useState(0);
   const topKey = entries[entries.length - 1]?.key ?? "home";
+  const showTabletRailInReader = useMobileEbookPrefs(s => s.showTabletRailInReader);
+  const immersiveReader = topKey === "ebookDetail" && !showTabletRailInReader;
   const inAiScreen = MOBILE_AI_ENABLED && AI_PAGE_KEYS.has(topKey);
   const activePin = inAiScreen ? null : resolveActivePin(entries, features, isTabRoot);
   // AI 页面或自选入口打开的页面不归属任何 Tab，此时 Tab 不高亮
@@ -71,8 +74,12 @@ export function AppRail() {
   const topEntryId = entries[entries.length - 1]?.id;
   const navRef = useRef<HTMLElement | null>(null);
 
-  // 导航条实际宽度（含横屏刘海的左侧安全区）即页面层左偏移；卸载时归零交还 Dock 布局
+  // 导航条实际宽度（含横屏刘海的左侧安全区）即页面层左偏移；卸载或进入沉浸阅读时归零
   useLayoutEffect(() => {
+    if (immersiveReader) {
+      setScreenInsetLeft(0);
+      return;
+    }
     const nav = navRef.current;
     if (!nav) return;
     const apply = () => setScreenInsetLeft(nav.offsetWidth);
@@ -83,10 +90,11 @@ export function AppRail() {
       observer?.disconnect();
       setScreenInsetLeft(0);
     };
-  }, []);
+  }, [immersiveReader]);
 
   // 自选段可用高度随转屏、分屏、台前调度拖动变化，实时重算露出几个
   useLayoutEffect(() => {
+    if (immersiveReader) return;
     const slot = pinsRef.current;
     if (!slot) return;
     const apply = () => {
@@ -99,7 +107,7 @@ export function AppRail() {
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(apply);
     observer?.observe(slot);
     return () => observer?.disconnect();
-  }, [features.length]);
+  }, [features.length, immersiveReader]);
 
   // 导航条位于页面上下文外，直接向路由仲裁器登记当前页的浮层返回消费器
   const anyMenuOpen = menuOpen || moreOpen;
@@ -142,6 +150,8 @@ export function AppRail() {
   const rest = features.slice(fit.count);
   // 放不下时「更多」收起，不能让菜单挂在一个看不见的按钮上
   const moreVisible = fit.more && moreOpen;
+
+  if (immersiveReader) return null;
 
   return (
     <>

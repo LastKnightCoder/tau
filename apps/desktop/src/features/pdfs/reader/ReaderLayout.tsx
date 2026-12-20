@@ -1419,6 +1419,9 @@ export function ReaderLayout({
               if (!text) return;
               const ok = await targetDoc.insertPdfExcerpt({
                 pdfId: pdf.id,
+                librarySourceId: pdf.sourceId ?? undefined,
+                bookCreatedAt: pdf.createTime,
+                bookHash: pdf.contentHash ?? undefined,
                 sourceTitle: pdfTitle,
                 pageNumber: pageIndex + 1,
                 quote: text,
@@ -1462,6 +1465,9 @@ export function ReaderLayout({
                 if (!area || !isMaterialActionActive(scope)) return;
                 const ok = await targetDoc.insertPdfExcerpt({
                   pdfId: pdf.id,
+                  librarySourceId: pdf.sourceId ?? undefined,
+                  bookCreatedAt: pdf.createTime,
+                  bookHash: pdf.contentHash ?? undefined,
                   sourceTitle: pdfTitle,
                   pageNumber: area.pageIndex + 1,
                   imageUrl: area.captureUrl,
@@ -1500,12 +1506,16 @@ export function ReaderLayout({
             void Promise.resolve(
               targetDoc.insertPdfExcerpt({
                 pdfId: pdf.id,
+                librarySourceId: pdf.sourceId ?? undefined,
+                bookCreatedAt: pdf.createTime,
+                bookHash: pdf.contentHash ?? undefined,
                 sourceTitle: pdfTitle,
                 pageNumber: annotationPage(record),
                 quote: record.type === "area" ? "" : annotationText(record.annotation),
                 note: noteText(record),
                 imageUrl: record.areaData?.captureUrl,
                 annotationId: record.id,
+                annotationCreatedAt: record.createTime,
               })
             ).then(ok => {
               if (ok) {

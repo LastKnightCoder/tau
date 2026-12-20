@@ -22,6 +22,7 @@ const io = vi.hoisted(() => ({
   discard: vi.fn(),
   write: vi.fn(),
   draft: vi.fn(),
+  prepareContracts: vi.fn(async () => ({ additionalContracts: () => ({}) })),
   prepareResource: vi.fn(async () => `tau-resource:${"a".repeat(64)}`),
   resolveResource: vi.fn(async () => "~/.editor/resources/image.png"),
   historyVersion: vi.fn(),
@@ -49,10 +50,11 @@ vi.mock("../../app/plugins/content", () => ({
   mobileContentPlugins: {
     subscribe: () => () => {},
     getRevision: () => 0,
-    prepareEditorContracts: async () => ({ additionalContracts: () => ({}) }),
+    prepareEditorContracts: io.prepareContracts,
   },
 }));
-vi.mock("@tau/editor-collab", () => ({
+vi.mock("@tau/editor-collab", async importOriginal => ({
+  ...(await importOriginal<typeof import("@tau/editor-collab")>()),
   createNodeTreeDocument: (tree: NodeTree) => {
     io.tree = tree;
     return { flushInputs: () => undefined };
@@ -445,6 +447,76 @@ it("真实正文hook的历史恢复在原生日志拒绝时不改内存，准确
       .map(call => call[0].history)
       .filter(value => value?.kind === "restore");
     expect(versions.every(value => value.resourceProofs.length === 1)).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("详情成功后装配失败会结清等待，重试能够重新得到可写正文", async () => {
+  const contract = await prepareContentContract("tau.paragraph", {
+    type: "paragraph",
+    dataVersion: 1,
+    kind: "block",
+  });
+  const content: Descendant[] = [
+    {
+      type: "paragraph",
+      collabId: "p",
+      tauContract: contract.id,
+      children: [{ type: "formatted", text: "原文" }],
+    } as Descendant,
+  ];
+  const metadata = {
+    contentId: 7,
+    documentTitle: "已有持久标题",
+    createTime: 1,
+    updateTime: 1,
+    content,
+    count: 2,
+    card: null,
+    librarySourceId: "library",
+    documentId: "body",
+    revision: "revision",
+    contracts: { [contract.id]: contract.contract },
+  } as ContentDetailResponse;
+  let document: LocalContentDocument | undefined;
+
+  const onLoadError = vi.fn();
+  function Reader({ retryKey }: { retryKey: number }) {
+    document = useLocalContentDocument({
+      contentId: 7,
+      content,
+      metadata,
+      version: 1,
+      onChange: vi.fn(),
+      onLoadError,
+      retryKey,
+    });
+    return null;
+  }
+  const host = window.document.createElement("div");
+  const root = createRoot(host);
+  io.read.mockResolvedValue(null);
+  io.write.mockResolvedValue("saved");
+  const fault = new Error("assembly failed");
+  io.prepareContracts.mockRejectedValueOnce(fault);
+  try {
+    await act(async () => root.render(<Reader retryKey={0} />));
+    await vi.waitFor(() => expect(onLoadError).toHaveBeenCalledWith(fault));
+    expect(document?.checkpoint).toBeUndefined();
+    await act(async () => root.render(<Reader retryKey={1} />));
+    await vi.waitFor(() => {
+      const failure = onLoadError.mock.calls[1]?.[0];
+      if (failure) throw failure;
+      expect(document?.checkpoint?.dirty).toBe(false);
+    });
+    const tree = io.tree as NodeTree | null;
+    if (!tree || !document) throw new Error("No editor");
+    await act(async () => {
+      tree.insertText("p", 2, "甲", {});
+      await document?.flush();
+    });
+    expect(tree.read()[0]?.children?.[0]?.text).toBe("原文甲");
   } finally {
     await act(async () => root.unmount());
   }

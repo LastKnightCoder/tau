@@ -42,6 +42,7 @@ import { EditorConfirmHost, EditorPromptHost } from "../services/editorNotifier"
 import { KeyboardViewportProvider } from "../components/KeyboardViewportProvider";
 import { AppDock } from "../components/AppDock";
 import { AppRail } from "../components/AppRail";
+import { setBookRefFallbackNavigator } from "../features/ebooks/editor/bookReference";
 import { ChatActivityBar } from "../components/ChatActivityBar";
 import { MOBILE_AI_ENABLED } from "../config/aiFeature";
 import { useWindowClass } from "../router/windowClass";
@@ -53,6 +54,7 @@ import {
   getQueryClient,
   RouterDevTools,
   RouterProvider,
+  useNavigator,
 } from "../router";
 import { AppContext, type AppContextValue } from "./AppContext";
 import { FirstDatabaseGate } from "./FirstDatabaseGate";
@@ -620,6 +622,7 @@ function AppShellInner() {
                   >
                     <CollaborationBackground />
                     <LocalDatabaseBackground database={databaseName} />
+                    <BookRefNavigationBridge />
                     <main className="bg-page min-h-dvh">
                       <PageHost rootContent={<HomeScreen />} />
                       {MOBILE_AI_ENABLED && <ChatActivityBar />}
@@ -650,6 +653,24 @@ function AppShellInner() {
       </RemoteVideoDepsProvider>
     </KeyboardViewportProvider>
   );
+}
+
+function BookRefNavigationBridge() {
+  const navigator = useNavigator();
+  useEffect(() => {
+    setBookRefFallbackNavigator(target => {
+      navigator.push("ebookDetail", {
+        kind: target.kind,
+        id: target.id,
+        ...(target.annotationId ? { annotationId: target.annotationId } : {}),
+        ...(typeof target.chapterIndex === "number" ? { chapter: target.chapterIndex } : {}),
+        ...(target.cfi ? { cfi: target.cfi } : {}),
+        ...(typeof target.page === "number" ? { page: target.page } : {}),
+      });
+    });
+    return () => setBookRefFallbackNavigator(null);
+  }, [navigator]);
+  return null;
 }
 
 const EMPTY_CARDS_FALLBACK: CardsOverviewResponse = {

@@ -41,6 +41,43 @@ function bundledPluginCheck(index: string): Plugin {
   };
 }
 
+function embedpdfDedupePlugin(): Plugin {
+  return {
+    name: "mobile-embedpdf-dedupe",
+    enforce: "pre",
+    resolveId(id) {
+      if (id === "@embedpdf/engine-runtime-wasm32/wasm-url") {
+        return "\0embedpdf-empty-default";
+      }
+      return null;
+    },
+    load(id) {
+      if (id === "\0embedpdf-empty-default") {
+        return "export default '';";
+      }
+      return null;
+    },
+    transform(code, id) {
+      if (!id.includes("@embedpdf/engine")) return null;
+      if (
+        !code.includes("../workers/embedpdf-worker.js") &&
+        !code.includes("../workers/encoder-worker.js")
+      ) {
+        return null;
+      }
+      return code
+        .replaceAll(
+          'new URL("../workers/embedpdf-worker.js", import.meta.url)',
+          'new URL("about:blank")'
+        )
+        .replaceAll(
+          'new URL("../workers/encoder-worker.js?no-inline", import.meta.url)',
+          'new URL("about:blank")'
+        );
+    },
+  };
+}
+
 // https://vite.dev/config/
 export default defineConfig(async ({ mode }) => {
   const aiEnabled = resolveMobileAiEnabled();
@@ -120,6 +157,7 @@ export default defineConfig(async ({ mode }) => {
       ),
     },
     plugins: [
+      embedpdfDedupePlugin(),
       bundledIndex ? bundledPluginCheck(bundledIndex) : undefined,
       {
         // 首帧前应用两端共用的主题偏好。

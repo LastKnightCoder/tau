@@ -30,6 +30,7 @@ export type BottomSheetProps = {
    */
   backDismiss?: boolean;
   dismissible?: boolean;
+  beforeDismiss?: () => Promise<boolean>;
   children: React.ReactNode;
 };
 
@@ -41,6 +42,7 @@ export function BottomSheet({
   onClosed,
   backDismiss = true,
   dismissible = true,
+  beforeDismiss,
   children,
 }: BottomSheetProps) {
   const [shouldRender, setShouldRender] = useState(open);
@@ -54,16 +56,37 @@ export function BottomSheet({
   // 中等与宽档变成居中卡片：没有底边可贴，也就没有下拉关闭
   const centered = useWindowClass() !== "compact";
 
-  const requestClose = useCallback(() => {
-    if (!open || closing || !dismissible) return;
+  const pendingClose = useRef<symbol | undefined>(undefined);
+  useEffect(
+    () => () => {
+      pendingClose.current = undefined;
+    },
+    [open]
+  );
+  const requestClose = useCallback(async () => {
+    if (!open || closing || !dismissible || pendingClose.current) return;
+    if (beforeDismiss) {
+      const request = Symbol();
+      pendingClose.current = request;
+      try {
+        if (!(await beforeDismiss()) || pendingClose.current !== request) return;
+      } catch {
+        return;
+      } finally {
+        if (pendingClose.current === request) pendingClose.current = undefined;
+      }
+    }
     closeRequestedRef.current = true;
     onClosing?.();
     setClosing(true);
-  }, [open, closing, dismissible, onClosing]);
+  }, [open, closing, dismissible, onClosing, beforeDismiss]);
 
   const { y, dragging, panelBindings } = useSheetDragDismiss({
     enabled: visible && dismissible && !centered,
-    onClose: requestClose,
+    onClose: () => {
+      if (beforeDismiss) y.set(0);
+      void requestClose();
+    },
     scrollRef: contentRef,
   });
 

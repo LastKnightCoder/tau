@@ -1,8 +1,8 @@
+import type { BookReferenceIdentity } from "@tau/epub-engine/reference";
 import type { FormattedText } from "@tau/editor";
 
-export interface PdfReferenceElement {
+export interface PdfReferenceElement extends BookReferenceIdentity {
   type: "pdf-ref";
-  databaseName?: string;
   pdfId: number;
   pageNumber: number;
   annotationId?: number;

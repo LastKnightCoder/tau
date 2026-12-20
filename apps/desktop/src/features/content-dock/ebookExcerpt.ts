@@ -46,6 +46,10 @@ export function ebookExcerptNodes(
   const reference: EbookReferenceElement = {
     type: "ebook-ref",
     databaseName,
+    ...(payload.librarySourceId ? { librarySourceId: payload.librarySourceId } : {}),
+    ...(payload.bookCreatedAt ? { bookCreatedAt: payload.bookCreatedAt } : {}),
+    ...(payload.bookHash ? { bookHash: payload.bookHash } : {}),
+    ...(payload.annotationCreatedAt ? { annotationCreatedAt: payload.annotationCreatedAt } : {}),
     bookId: payload.bookId,
     chapterIndex: payload.chapterIndex,
     ...(payload.cfi ? { cfi: payload.cfi } : {}),
