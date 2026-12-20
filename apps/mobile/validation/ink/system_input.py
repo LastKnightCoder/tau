@@ -4,7 +4,9 @@ import argparse
 import json
 import shutil
 import subprocess as sp
+import tempfile
 import time
+from pathlib import Path
 
 from devices import HERE, ID, OUT, SIM, Device, android, simulator
 from trial import run
@@ -149,10 +151,10 @@ def eraser_events(target, case):
     print(target, case, "原生书写后切换并擦除通过")
 
 
-def stylus_reentry():
-    """用系统触控笔流跨出左边界两次，抬笔后核对三个目标和空白间隔。"""
+def stylus_reentry(backend="native", mixed=False):
+    """系统触控笔出界再回入。混合输入时，唯一的板外点与手指落下发生在同一事件。"""
     device = Device("android")
-    report, folder = run(device, "system", snapshot=False)
+    report, folder = run(device, "system", backend=backend, snapshot=False)
     rect, scale = report["bounds"], report["scale"]
 
     def point(x, y):
@@ -171,24 +173,30 @@ def stylus_reentry():
     )
     edge = round(rect["left"] * scale / 2)
     cy = round((rect["top"] + rect["height"] / 2) * scale)
-    for event, pos in [
-        ("DOWN", point(0.25, 0.5)),
-        ("MOVE", f"{edge} {cy}"),
-        ("MOVE", point(0.75, 0.5)),
-        ("MOVE", f"{edge} {cy}"),
-        ("MOVE", point(0.75, 0.64)),
-        ("UP", point(0.75, 0.64)),
-    ]:
-        commands.append(f"input stylus motionevent {event} {pos}")
+    if not mixed:
+        for event, pos in [
+            ("DOWN", point(0.25, 0.5)),
+            ("MOVE", f"{edge} {cy}"),
+            ("MOVE", point(0.75, 0.5)),
+            ("MOVE", f"{edge} {cy}"),
+            ("MOVE", point(0.75, 0.64)),
+            ("UP", point(0.75, 0.64)),
+        ]:
+            commands.append(f"input stylus motionevent {event} {pos}")
     sp.run([*device.adb, "shell", " && ".join(commands)], check=True, timeout=20)
+    if mixed:
+        inject_contacts(device, report, "erase")
     result = wait_for_input(device, report, folder, 4)
     raw = device.file("fixture.json")
     strokes = json.loads(raw)["strokes"]
-    counters = result["metrics"]["counters"]
+    counters = result["metrics"]["counters"] if backend == "native" else result["webEvents"]
     if (
-        counters.get("penDown") != 4
+        report["backend"] != backend
+        or result["metrics"]["pending"]
+        or result["metrics"]["accepted"] != (4 if backend == "native" else 0)
+        or counters.get("penDown") != 4
         or counters.get("penUp") != 4
-        or counters.get("ack") != 4
+        or (backend == "native" and counters.get("ack") != 4)
         or result["saved"] != 4
         or result["writeFailures"]
     ):
@@ -199,7 +207,10 @@ def stylus_reentry():
         or strokes[1]["cuts"]
     ):
         raise RuntimeError("橡皮出界回入误擦了中间笔或触控笔来源错误")
-    for index, y in [(0, 250), (2, 250), (2, 320)]:
+    targets = [(0, 250), (2, 250)]
+    if not mixed:
+        targets.append((2, 320))
+    for index, y in targets:
         stroke = strokes[index]
         x = stroke["rows"][0]
         if not any(
@@ -211,7 +222,100 @@ def stylus_reentry():
     reopened, _ = run(device, "resume", snapshot=False)
     if reopened["strokes"] != 3 or raw != device.file("fixture.json"):
         raise RuntimeError("系统橡皮冷启动后切口丢失")
-    print("Android 系统触控笔两次出界回入和冷启动通过")
+    print("Android", backend, "系统触控笔出界回入和冷启动通过")
+
+
+def inject_contacts(device, report, phase):
+    if device.target != "android" or report.get("case") != "system" or not report.get("nonce"):
+        raise RuntimeError("混合触点仅用于 Android 专用模拟器的隔离回放")
+    args = ["-e", "phase", phase]
+    for key in ("left", "top", "width", "height"):
+        args.extend(["-e", key, str(report["bounds"][key] * report["scale"])])
+    reply = sp.check_output(
+        [*device.adb, "shell", "am", "instrument", "-w", *args, ID + ".touch/.InkEvents"],
+        text=True, timeout=30,
+    )
+    if "INSTRUMENTATION_RESULT: status=sent" not in reply or "INSTRUMENTATION_CODE: -1" not in reply:
+        raise RuntimeError("系统没有送达笔与手指的混合输入 " + reply[-250:])
+
+
+def verify_contacts(device, backend):
+    report, folder = run(device, "system", backend=backend, snapshot=False)
+    inject_contacts(device, report, "write")
+    # 核对原始笔尖的空间顺序、压力和短时抬笔。只查笔数会漏掉消失的中间拐角。
+    expected = [
+        [(0.32, 0.35, 0.5), (0.32, 0.35, 0)],
+        [(0.35, 0.35, 0.3), (0.4, 0.6, 0.6), (0.45, 0.35, 0)],
+        [(0.3, 0.5, 0.25), (0.4, 0.3, 0.5), (0.43, 0.42, 0.625),
+         (0.47, 0.58, 0.7), (0.5, 0.7, 0.75), (0.6, 0.5, 0)],
+        [(0.55, 0.4, 0.75), (0.55, 0.4, 0)],
+        [(0.6, 0.4, 0.5), (0.61, 0.4, 0)],
+    ]
+    result = wait_for_input(device, report, folder, len(expected))
+    metrics = result["metrics"]
+    events = metrics["counters"] if backend == "native" else result["webEvents"]
+    accepted = len(expected) if backend == "native" else 0
+    raw = device.file("fixture.json")
+    strokes = json.loads(raw)["strokes"]
+    if (
+        report["backend"] != backend or metrics["pending"] or metrics["active"]
+        or metrics["accepted"] != accepted or metrics["counters"].get("ack", 0) != accepted
+        or metrics["different"] or metrics["rejected"] or result["writeFailures"]
+        or events.get("penInterrupted") != 2 or events.get("penUp") != len(expected)
+        or result["saved"] != len(expected) or len(strokes) != len(expected)
+    ):
+        raise RuntimeError(backend + " 取消、提笔或接纳次数异常")
+    frame = report["bounds"]
+    unit = min(frame["width"] / 960, frame["height"] / 500)
+    peak_px = peak_force = peak_ms = 0
+    for index, (stroke, targets) in enumerate(zip(strokes, expected), 1):
+        rows = stroke["rows"]
+        if stroke["source"] != "笔" or len(rows) != 4 * len(targets):
+            raise RuntimeError(f"{backend} 第 {index} 笔混入手指或丢失采样")
+        for i, (x, y, pressure) in enumerate(targets):
+            px, py, force, ms = rows[4*i:4*i+4]
+            dx = (px - 480) * unit - (x - 0.5) * frame["width"]
+            dy = (py - 250) * unit - (y - 0.5) * frame["height"]
+            peak_px = max(peak_px, max(abs(dx), abs(dy)) * report["scale"])
+            peak_force = max(peak_force, abs(force - pressure))
+            peak_ms = max(peak_ms, abs(ms - i * 4))
+            if peak_px > 1.001 or peak_force > 0.001 or peak_ms > 0.1:
+                raise RuntimeError(f"{backend} 第 {index} 笔第 {i + 1} 点位置、压力或时间不符")
+    reopened, _ = run(device, "resume", snapshot=False)
+    if reopened["strokes"] != len(expected) or device.file("fixture.json") != raw:
+        raise RuntimeError("混合接触冷启动后丢笔")
+    summary = {
+        "backend": backend,
+        "pointsPerStroke": [len(s["rows"]) // 4 for s in strokes],
+        "maxAxisPx": peak_px,
+        "maxPressureError": peak_force,
+        "maxTimeErrorMs": peak_ms,
+        "reopened": reopened["nonce"][:8],
+    }
+    (folder / "summary.json").write_text(json.dumps(summary, indent=2))
+    print(backend, "手指先落、笔先落、取消后连写和冷启动通过", flush=True)
+
+
+def stylus_contacts():
+    device = Device("android")
+    # 独立打包测试驱动，不能覆盖设备上已有的同名安装。
+    with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        project = Path(tmp) / "touch"
+        shutil.copytree(HERE / "touch/android", project)
+        sp.run([HERE / "src-tauri/gen/android/gradlew", "-p", project, "--offline", "assembleDebug"],
+               check=True, timeout=120)
+        apk = project / "build/outputs/apk/debug/InkTouch-debug.apk"
+        occupied = sp.run([*device.adb, "shell", "pm", "path", ID + ".touch"],
+                          check=False, capture_output=True, timeout=10)
+        if occupied.returncode != 1 or occupied.stdout:
+            raise RuntimeError("无法确认测试包名称空闲，拒绝覆盖")
+        sp.run([*device.adb, "install", "-t", "-R", apk], check=True, timeout=45)
+        try:
+            for backend in ("native", "web"):
+                verify_contacts(device, backend)
+                stylus_reentry(backend, mixed=True)
+        finally:
+            sp.run([*device.adb, "uninstall", ID + ".touch"], check=True, timeout=30)
 
 
 def consecutive():
@@ -344,11 +448,15 @@ def validate_strokes(device,report,folder,result):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs","multi-touch","stylus-reentry"),default="pen")
+    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs","multi-touch","stylus-reentry","stylus-contacts"),default="pen")
     parser.add_argument("--turn",type=int, choices=(0,1,2,3))
     parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
-    if args.tool == "stylus-reentry":
+    if args.tool == "stylus-contacts":
+        if args.target != "android":
+            parser.error("混合触点只在专用 Android 模拟器执行")
+        stylus_contacts()
+    elif args.tool == "stylus-reentry":
         if args.target != "android":
             parser.error("系统触控笔只在专用 Android 模拟器执行")
         stylus_reentry()

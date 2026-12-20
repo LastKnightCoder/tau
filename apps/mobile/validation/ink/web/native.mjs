@@ -156,6 +156,7 @@ export class NativeInk {
       beta: config.beta,
       alpha: tool === "high" ? 0.43 : 1,
       rgb: parseInt(this.editor.colors[color].slice(1), 16),
+      webInput: !this.suspended && !page?.pan && (this.backend === "web" || tool === "lasso"),
       enabled:
         !this.suspended &&
         !page?.pan &&

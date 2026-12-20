@@ -36,6 +36,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
 
     override fun load(webView: WebView) {
         web = webView
+        webView.setOnTouchListener { _, event -> ink.onWebTouch(webView, event) }
     }
 
     @Command

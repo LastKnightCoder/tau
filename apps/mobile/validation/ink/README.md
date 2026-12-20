@@ -53,9 +53,16 @@ python3 system_input.py sim --tool web-pairs
 python3 system_input.py sim --tool multi-touch
 python3 system_input.py sim --tool erase
 python3 system_input.py android --tool stylus-reentry
+python3 system_input.py android --tool stylus-contacts
 ```
 
 `multi-touch` 在专用 iPad 模拟器上分别用原生和 WebView 通道。允许手指书写时，系统双指从中间向外移动，只应接纳其中一指，轨迹不能串到另一侧。之后的单指点按应准确落在指定位置。检查两笔落盘和冷重开。该测试不模拟 Pencil 笔尖与掌根同时接触。
+
+`stylus-contacts` 仅在专用 Android 模拟器运行。先构建并安装 Lab，保持前台。驱动复用工程的 Gradle 和本机缓存，临时构建并安装 `touch/android` 中的测试包。目标系统需 Android 13 或更新版本。驱动检查模拟器名称、隔离请求和前台应用，拒绝替换同名包，结束时卸载测试包。首次取不到活动窗口时，检查系统是否仍在启动。
+
+原生和 WebView 各检查一次笔先落、手指先落、手指仍在时提笔再写、整次取消、单指针取消和橡皮越界回入。核对合成稿的各点位置、压力、相对时间和冷重开内容。`summary.json` 保存每笔点数与最大误差。事件时间按 4 ms 间隔构造，不能用来测物理延迟或判断系统对掌根的分类。
+
+Android 的 WebView 模式仍由页面接收指针、绘制和保存。混合输入时，宿主会把画板内起笔的触控笔单独交给 WebView，并转交系统的取消信号。比较浏览器原生事件行为时需注明这一步。PDF 平移和画布外的单独操作沿用原路径。
 
 `shortLine` 检查快速轻划、点按、自然细线、弱压跳变、页面指针、笔尖命中擦除、撤销和冷重开。几何对照在仓库根目录运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --bounded`，包含原有轮廓组及单向急停样本。新压感笔在抬笔时选择是否保留原始短线位置，已有笔按保存的参数显示。
 

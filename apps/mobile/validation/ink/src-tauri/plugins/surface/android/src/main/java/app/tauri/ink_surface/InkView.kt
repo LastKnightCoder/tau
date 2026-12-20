@@ -6,7 +6,6 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.graphics.Paint
 import android.graphics.Path
-import android.os.Build
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
@@ -52,6 +51,7 @@ class InkLayout {
     var refine = false
     var checkShortLine = false
     var viewPreview = false
+    var webInput = false
     var enabled = false
     var penOnly = false
 }
@@ -223,6 +223,7 @@ class InkView(context: Context) : View(context) {
     private var lastEpoch = -1
     private var spec: InkLayout? = null
     private var owner = -1
+    private val webPen = WebPen()
     private var lastPenNs: Long? = null
     private var sequence = 0
     private var webView: WeakReference<WebView>? = null
@@ -247,6 +248,7 @@ class InkView(context: Context) : View(context) {
         pending.clear()
         heldBytes = 0
         spec = null
+        webPen.reset()
         visibility = INVISIBLE
         channel = next
         return mapOf("epoch" to lastEpoch, "retired" to retired)
@@ -257,6 +259,7 @@ class InkView(context: Context) : View(context) {
         require(layout.units > 0 && layout.width > 0 && layout.height > 0)
         if (layout.epoch <= lastEpoch) return
         lastEpoch = layout.epoch
+        if (!layout.webInput) webPen.reset()
         webView = WeakReference(web)
         if (spec?.epoch != layout.epoch) cancel("changed")
         if (this.parent !== parent) {
@@ -430,6 +433,21 @@ class InkView(context: Context) : View(context) {
         append(if (used == rows.size) rows else rows.copyOf(used))
     }
 
+    // 多指按下和抬起时，事件也携带当前笔的位置。指针下标会变，按落笔时的编号取样。
+    private fun sampleOwner(event: MotionEvent) {
+        if (owner >= 0) sample(event, event.findPointerIndex(owner))
+    }
+
+    fun onWebTouch(web: WebView, event: MotionEvent): Boolean {
+        val layout = spec?.takeIf { it.webInput } ?: return false
+        return webPen.dispatch(web, event) { index ->
+            val x = event.getX(index) - layout.x * web.width
+            val y = event.getY(index) - layout.y * web.height
+            x >= 0 && x < layout.width * web.width && y >= 0 && y < layout.height * web.height &&
+                cover()?.contains(x, y) != true
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (spec?.enabled != true) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN && cover()?.contains(event.x,event.y)==true) return false
@@ -437,17 +455,22 @@ class InkView(context: Context) : View(context) {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) cancel("interrupted")
-                val tool = event.getToolType(index)
-                val source = if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) "pen" else "touch"
+                val source = if (event.isPen(index)) "pen" else "touch"
                 if (begin(source, event.eventTime * 1_000_000L)) {
+                    // 同一批次的预测位置可能越过真实拐点，笔输入优先按到达顺序分发。
+                    if (source == "pen") requestUnbufferedDispatch(event)
                     parent.requestDisallowInterceptTouchEvent(true)
                     owner = event.getPointerId(index)
                     sample(event, index)
+                } else if (event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
+                    sampleOwner(event)
                 }
             }
-            MotionEvent.ACTION_MOVE -> if (owner >= 0) sample(event, event.findPointerIndex(owner))
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (event.getPointerId(index) == owner) {
-                if (Build.VERSION.SDK_INT >= 33 && (event.flags and MotionEvent.FLAG_CANCELED) != 0) {
+            MotionEvent.ACTION_MOVE -> sampleOwner(event)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(index) != owner) {
+                    sampleOwner(event)
+                } else if (event.cancelledUp()) {
                     cancel("cancelled")
                 } else {
                     sample(event, index)
