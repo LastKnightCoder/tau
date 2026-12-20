@@ -215,6 +215,107 @@ if (process.argv.includes("--holdout")) {
 const edges = process.argv.includes("--edges");
 const natural = edges || process.argv.includes("--natural");
 if (edges) {
+  // 快速轻划曾缩成点。只用本次接触判断，不能把回钩、点按或笔身暂时报零当作短直线。
+  const light = { ...defaults, width: 5.5, curve: 2 };
+  for (const [name, expected, input] of [
+    ["轻压短划", true, [0, 0, 0.08, 0, 7, 0, 0, 4]],
+    ["弱压孤立跳变", false, [0, 0, 0.08, 0, 20, 0, 0, 4]],
+    ["弱压分批跳变", false, [0, 0, 0.08, 0, 0, -7, 0.08, 4, 0, -16, 0.04, 8, 0, -19, 0, 12]],
+    ["相同速度且有充分压力", true, [0, 0, 0.4, 0, 20, 0, 0, 4]],
+    ["反向短划", true, [12, 7, 0.13, 0, 10, 7, 0.08, 4, 8, 7, 0, 9]],
+    ["点按漂移", false, [0, 0, 0.2, 0, 0.6, 0, 0, 4]],
+    ["同一时刻的重复采样", false, [0, 0, 0.2, 0, 10, 0, 0, 0]],
+    ["缺压", false, [0, 0, -1, 0, 5, 0, -1, 4]],
+    ["折返", false, [0, 0, 0.2, 0, 8, 0, 0.2, 4, 4, 0, 0, 8]],
+    ["转折", false, [0, 0, 0.2, 0, 6, 0, 0.3, 4, 6, 6, 0, 8]],
+    ["中途零压", false, [0, 0, 0.2, 0, 4, 0, 0, 4, 8, 0, 0, 8]],
+    ["孤立跳点", false, [0, 0, 0.2, 0, 80, 0, 0, 4]],
+    ["末点仍在书写", false, [0, 0, 0.2, 0, 8, 0, 0.3, 4]],
+  ]) {
+    const rows = new Float32Array(input);
+    const filtered = filter(rows, light);
+    assert.equal(filter.shortenedLine(rows, filtered), expected, name);
+    if (!expected) continue;
+    const direct = filter(rows, { ...light, mode: 0 });
+    for (let i = 0; i < rows.length; i += 4) {
+      assert.equal(direct[i], rows[i], name);
+      assert.equal(direct[i + 1], rows[i + 1], name);
+      assert.equal(direct[i + 2], filtered[i + 2], name);
+      assert.equal(direct[i + 3], rows[i + 3], name);
+    }
+  }
+  // 独立列出弱压急跳的夹具。这些样本沿用原有滤波，另用同轨迹的确压组核对终点。
+  const jumps = new Set(["9/2/4", "16/2/4", "22/2/4", "22/2/8", "22/3/4"]);
+  report.shortLines = [];
+  for (const base of [light, { ...defaults, ...smoothOutline }]) {
+    for (const width of [1, 3, 5.5, 9.5, 18]) {
+      const style = { ...base, width };
+      let total = 0,
+        missed = 0,
+        guarded = 0,
+        remaining = 0,
+        changed = 0;
+      for (const span of [2, 3, 5, 9, 16, 22]) {
+        for (const count of [2, 3, 6, 11]) {
+          for (const dt of [4, 8]) {
+            for (let i = 0; i < 8; i++) {
+              const angle = (i * Math.PI) / 4;
+              const dx = Math.cos(angle) * span;
+              const dy = Math.sin(angle) * span;
+              const rows = trace(
+                count,
+                j => [
+                  400 + (dx * j) / (count - 1),
+                  200 + (dy * j) / (count - 1),
+                  j === count - 1 ? 0 : 0.1,
+                ],
+                1000 / dt
+              );
+              const out = filter(rows, style);
+              const covers = values =>
+                Math.hypot(rows.at(-4) - values.at(-4), rows.at(-3) - values.at(-3)) <=
+                values.at(-2) / 2;
+              if (!covers(out)) missed++;
+              const direct = filter.shortenedLine(rows, out);
+              if (direct) changed++;
+              const covered = covers(direct ? filter(rows, { ...style, mode: 0 }) : out);
+              if (!covered) remaining++;
+              if (jumps.has([span, count, dt].join("/"))) {
+                guarded++;
+                assert.equal(direct, false, "低压跳点画出了额外线段");
+                const firm = rows.slice();
+                for (let k = 2; k < firm.length - 4; k += 4) firm[k] = 0.4;
+                const normal = filter(firm, style);
+                assert.ok(
+                  covers(
+                    filter.shortenedLine(firm, normal)
+                      ? filter(firm, { ...style, mode: 0 })
+                      : normal
+                  ),
+                  "实际有压力的快划没有到达末点"
+                );
+              } else {
+                assert.ok(
+                  covered,
+                  "短直线末点未覆盖 " + JSON.stringify({ style, span, count, dt, i })
+                );
+              }
+              total++;
+            }
+          }
+        }
+      }
+      report.shortLines.push({
+        mode: style.mode,
+        width,
+        total,
+        missed,
+        changed,
+        guarded,
+        remaining,
+      });
+    }
+  }
   const brush = { ...defaults, ...smoothOutline, width: 7 };
   let points = 0,
     rendered = 0;

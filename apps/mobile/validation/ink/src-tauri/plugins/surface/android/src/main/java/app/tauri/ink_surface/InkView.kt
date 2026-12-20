@@ -50,12 +50,14 @@ class InkLayout {
     var directPreview = false
     var releaseGeometry = false
     var refine = false
+    var checkShortLine = false
     var viewPreview = false
     var enabled = false
     var penOnly = false
 }
 
 private object InkNative {
+    external fun shortenedLine(input: FloatArray, len: Int, x: Float, y: Float, diameter: Float): Boolean
     external fun envelope(input: FloatArray, offset: Int, len: Int, previous: Int,
                           out: FloatArray, stable: IntArray): Int
     external fun filter(rows: FloatArray, start: Boolean, mode: Int,
@@ -115,6 +117,18 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
         }
         size += input.size
         return true
+    }
+
+    fun finishLine() {
+        if (!spec.checkShortLine || source != "pen" || size < 8 || raw[size-2] != 0f) return
+        if (!InkNative.shortenedLine(raw, size, cooked[size-4], cooked[size-3], cooked[size-2])) return
+        for (index in 0 until size step 4) {
+            cooked[index] = raw[index]
+            cooked[index+1] = raw[index+1]
+        }
+        path.rewind()
+        tail?.rewind()
+        appendPath(cooked, 0, size, path)
     }
 
     private fun appendPath(rows: FloatArray, offset: Int, end: Int, path: Path) {
@@ -321,6 +335,7 @@ class InkView(context: Context) : View(context) {
     private fun finish() {
         val trace = current ?: return
         if (trace.size == 0) return cancel("empty")
+        trace.finishLine()
         if (trace.source == "pen" && owner < 0) lastPenNs = System.nanoTime()
         owner = -1
         current = null

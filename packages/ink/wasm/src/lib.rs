@@ -21,6 +21,11 @@ mod web {
     }
 
     #[no_mangle]
+    pub extern "C" fn shortened_line(end_x: f32, end_y: f32, diameter: f32) -> bool {
+        BATCH.with_borrow(|input| tau_ink_core::shortened_line(input, end_x, end_y, diameter))
+    }
+
+    #[no_mangle]
     pub extern "C" fn envelope() -> usize {
         BATCH.with_borrow(|input| {
             EDGE.with_borrow_mut(|out| {

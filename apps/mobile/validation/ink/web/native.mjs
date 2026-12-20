@@ -1,4 +1,4 @@
-import { usesContour } from "../../../../../packages/ink/validation/shared.mjs";
+import { checkShortLine, usesContour } from "../../../../../packages/ink/validation/shared.mjs";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { projection, occlusion } from "./viewport.mjs";
 import { eraseRadius } from "./editor.mjs";
@@ -137,6 +137,7 @@ export class NativeInk {
       occlusion: occlusion(this.editor.card && !page, rect),
       units: rect.width * unit,
       refine: usesContour(config.mode, tool),
+      checkShortLine: checkShortLine(config.mode, tool),
       mode: erasing ? 0 : config.mode,
       curve: config.curve ?? 1,
       erasing,
@@ -295,6 +296,7 @@ export class NativeInk {
     if (this.applied.size > 128) this.applied.delete(this.applied.keys().next().value);
     let accepted = false,
       changed,
+      shortLine = false,
       error;
     try {
       // 抬笔时已冻结内容坐标。仅布局改变不应丢弃在途动作，换页后绝不套到新目标。
@@ -310,13 +312,16 @@ export class NativeInk {
       if (!source || !raw?.length || !cooked?.length || raw.length !== cooked.length)
         throw Error("批次长度或来源异常");
       const input = raw instanceof Float32Array ? raw : new Float32Array(raw);
-      const reference = this.editor.filter(input, {
+      let reference = this.editor.filter(input, {
         mode: layout.mode,
         curve: layout.curve,
         width: layout.size,
         response: layout.response,
         beta: layout.beta,
       });
+      const brush = this.editor.completedBrush(input, source, tool, sourceLayout.brush, reference);
+      shortLine = brush.mode !== sourceLayout.brush.mode;
+      if (shortLine) reference = this.editor.filter(input, brush);
       let different = 0;
       for (let i = 0; i < cooked.length; i++) {
         if (reference[i] !== Math.fround(cooked[i])) different++;
@@ -333,7 +338,7 @@ export class NativeInk {
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
-      changed = this.receive(input, source, tool, color, sourceLayout.brush);
+      changed = this.receive(input, source, tool, color, brush);
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;
@@ -359,6 +364,7 @@ export class NativeInk {
       id,
       accepted,
       changed,
+      shortLine,
       error,
       batches: event.batches,
       points: raw?.length / 4,

@@ -153,6 +153,109 @@ async function arbitration({ editor, native, flush, record }) {
   return { simulatedOwnership: true };
 }
 
+// 低压快速接触曾在抬笔时缩成点。用单独的直线和折返核对末端，不使用手稿坐标。
+async function shortLine({ editor, native, flush, record, refresh, save }) {
+  editor.config = { ...editor.config, width: 5.5, curve: 2 };
+  refresh();
+  const ends = [];
+  const verify = () => {
+    for (const [index, x, y] of ends) {
+      const stroke = editor.strokes[index];
+      requireResult(
+        alphaAt(editor.canvas, x, y) &&
+          hitPoint(stroke, x, y, editor.filter, editor.config, editor.hit),
+        "短笔末点不可见或无法命中 " + index
+      );
+    }
+    requireResult(!alphaAt(editor.canvas, 250, 110), "独立点划被连线");
+  };
+  for (const [i, rows] of [
+    [190, 110, 0.08, 0, 210, 110, 0, 12],
+    [290, 110, 0.08, 0, 291, 110, 0.08, 4, 292, 110, 0.08, 8, 293, 110, 0.08, 12, 294, 110, 0, 16],
+    [360, 110, 0.08, 0],
+    [420, 110, 0.08, 0, 420, 110, 0, 4],
+    [510, 160, 0.08, 0, 516, 168, 0, 5],
+    [600, 190, 0.08, 0, 601, 190, 0.08, 4, 603, 190, 0, 8],
+    [670, 160, 0.1, 0, 686, 160, 0, 8],
+  ].entries()) {
+    editor.natural = i >= 4;
+    if (i === 6) editor.config.width = 1;
+    const input = new Float32Array(rows);
+    await native.submit(input, { batch: i % 2 ? 1 : 16, source: "pen" });
+    const stroke = editor.strokes[i];
+    requireResult(
+      stroke.rows.length === input.length && input.every((v, j) => stroke.rows[j] === v),
+      "原始点被修改或合并"
+    );
+    ends.push([i, rows.at(-4), rows.at(-3)]);
+  }
+  editor.natural = false;
+  editor.config.width = 5.5;
+  // 经过真实的页面指针处理和保存队列，时间戳由合成事件给定。
+  native.backend = "web";
+  await native.update();
+  const v = view(editor.canvas);
+  const rect = editor.canvas.getBoundingClientRect();
+  for (const [type, x, pressure, timeStamp] of [
+    ["pointerdown", 400, 0.08, 10],
+    ["pointerup", 418, 0, 22],
+  ]) {
+    const event = new PointerEvent(type, {
+      bubbles: true,
+      pointerId: 77,
+      pointerType: "pen",
+      isPrimary: true,
+      pressure,
+      clientX: rect.left + v.x + x * v.scale,
+      clientY: rect.top + v.y + 280 * v.scale,
+    });
+    Object.defineProperty(event, "timeStamp", { value: timeStamp });
+    editor.canvas.dispatchEvent(event);
+  }
+  requireResult(editor.strokes.length === ends.length + 1, "页面短笔丢失或重复");
+  const web = editor.strokes.at(-1);
+  ends.push([editor.strokes.length - 1, web.rows.at(-4), web.rows.at(-3)]);
+  await flush();
+  verify();
+  const saved = await record("fixture");
+  requireResult(saved === editor.save(), "短笔写入与画面不符");
+  editor.reset(saved);
+  native.backend = "native";
+  refresh();
+  // 实笔低压时出现过非常快的孤立位移；不能画满跳变的整段，也不能删除这次接触。
+  for (const rows of [
+    [140, 310, 0.08, 0, 160, 310, 0, 4],
+    [240, 310, 0.08, 0, 240, 303, 0.08, 4, 240, 294, 0.04, 8, 240, 291, 0, 12],
+  ]) {
+    const input = new Float32Array(rows);
+    await native.submit(input, { batch: 1, source: "pen" });
+    const stroke = editor.strokes.at(-1);
+    requireResult(
+      alphaAt(editor.canvas, rows[0], rows[1]) &&
+        !alphaAt(editor.canvas, rows.at(-4), rows.at(-3)) &&
+        stroke.rows.length === rows.length &&
+        input.every((v, i) => stroke.rows[i] === v),
+      "弱压跳变被放大或原始采样丢失"
+    );
+    editor.history(false);
+    refresh();
+  }
+  editor.tool = "remove";
+  refresh();
+  verify();
+  await native.submit([222, 110, -1, 0]);
+  requireResult(
+    editor.strokes.length === ends.length - 1 && !alphaAt(editor.canvas, 190, 110),
+    "末端命中整笔擦除失败"
+  );
+  editor.history(false);
+  refresh();
+  verify();
+  await save();
+  requireResult((await record("fixture")) === saved, "撤销未恢复短笔原始数据");
+  return { verifiedTips: ends.length, web: true, erasedAtTip: true };
+}
+
 async function fault({ editor, native, flush, record }) {
   await native.submit([180, 235, -1, 0, 720, 235, -1, 16]);
   await flush();
@@ -691,6 +794,7 @@ export const probes = {
   edge,
   burst,
   arbitration,
+  shortLine,
   fault,
   soak,
   erase,

@@ -282,7 +282,12 @@ async function start() {
     editor,
     (rows, source, tool) =>
       edit(() => {
-        return editor.gesture(rows, source, tool);
+        const base = editor.brushFor(tool);
+        const brush = editor.completedBrush(rows, source, tool, base);
+        const changed = editor.gesture(rows, source, tool, false, editor.color, brush);
+        if (changed && brush.mode !== base.mode)
+          webEvents.shortLine = (webEvents.shortLine ?? 0) + 1;
+        return changed;
       }),
     failed,
     key => {
@@ -383,6 +388,7 @@ async function start() {
           if (!result) continue;
           contact.accepted = result.accepted;
           contact.changed = result.changed;
+          contact.shortLine = result.shortLine;
         }
         await record(
           "diagnostics",

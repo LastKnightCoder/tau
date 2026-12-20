@@ -273,11 +273,17 @@ def diagnostics(device):
         "previewPoints",
         "fingerOverlap",
         "ignoredFingers",
+        "maxStep",
+        "maxReturn",
+        "peakPressure",
+        "estimatedForce",
+        "estimatedLocation",
         "exits",
         "returns",
         "endedOutside",
         "accepted",
         "changed",
+        "shortLine",
     )
     for contact in metrics.get("contacts", []):
         print(

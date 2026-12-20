@@ -8,6 +8,56 @@ const NATURAL_MOTION: u32 = 8;
 const SMOOTH_OUTLINE: u32 = 9;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
+pub const MAX_SHORT_LINE_POINTS: usize = 32;
+
+/// 仅在抬笔后判断一笔是否被滤波明显缩短。已提交的笔按原有模式重放。
+pub fn shortened_line(input: &[f32], end_x: f32, end_y: f32, diameter: f32) -> bool {
+    let (points, rest) = input.as_chunks::<4>();
+    if !rest.is_empty() || !(2..=MAX_SHORT_LINE_POINTS).contains(&points.len()) {
+        return false;
+    }
+    let [x, y, _, start] = points[0];
+    let [u, v, pressure, end] = points[points.len() - 1];
+    if pressure != 0.0 || !(0.0..=100.0).contains(&(end - start)) || end == start {
+        return false;
+    }
+    let (dx, dy) = (u - x, v - y);
+    let span = (dx * dx + dy * dy).sqrt();
+    // 点按的轻微漂移和孤立的大跳点不扩张。
+    if !(1.0..=24.0).contains(&span) {
+        return false;
+    }
+    let radius = diameter * 0.5;
+    let (ex, ey) = (u - end_x, v - end_y);
+    let loss = (ex * dx + ey * dy) / span;
+    // 细笔的终点可先于显著缩短落在圆头之外。粗笔覆盖了终点时，只保护有明显长度损失的线段。
+    let uncovered = ex * ex + ey * ey > radius * radius;
+    let shortened = span > diameter && loss >= span * 0.25;
+    if !loss.is_finite() || loss <= 0.0 || !(uncovered || shortened) {
+        return false;
+    }
+    let mut length = 0.0;
+    let mut peak = 0.0_f32;
+    let mut abrupt = false;
+    for pair in points.windows(2) {
+        let [px, py, p, t] = pair[0];
+        let [qx, qy, _, next] = pair[1];
+        let (sx, sy) = (qx - px, qy - py);
+        // 中途断压、回折和偏离直线的转角都保留原滤波。
+        if !(p > 0.0 && p <= 1.0 && next >= t)
+            || sx * dx + sy * dy < 0.0
+            || ((px - x) * dy - (py - y) * dx).abs() > radius.min(0.6) * span
+        {
+            return false;
+        }
+        let distance = (sx * sx + sy * sy).sqrt();
+        peak = peak.max(p);
+        // 轻触时的单帧位置跳变不能直接拉成长线。给浮点坐标的量化留出余量。
+        abrupt |= distance > 2.0 * (next - t) + 0.001;
+        length += distance;
+    }
+    length <= 1.05 * span && !(abrupt && peak <= 0.15)
+}
 
 #[derive(Default)]
 pub struct Filter {

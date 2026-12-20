@@ -13,7 +13,7 @@ struct InkLayout: Decodable {
   let size, response, beta: Float
   let rgb: Int
   let alpha: CGFloat
-  let refine: Bool
+  let refine, checkShortLine: Bool
   let viewPreview: Bool
   let enabled, penOnly, erasing, pagePreview, tiledPreview, directPreview, releaseGeometry: Bool
 }
@@ -23,7 +23,7 @@ private final class Trace {
   let spec: InkLayout
   let source: String
   let start: TimeInterval
-  let path = CGMutablePath()
+  private var path = CGMutablePath()
   private var tail: CGMutablePath?
   var raw: [Float] = []
   var cooked: [Float] = []
@@ -31,6 +31,24 @@ private final class Trace {
   var previewOffset = 0
   var batches = 0
   var filterUs = 0.0
+  var estimatedForce = 0
+  var estimatedLocation = 0
+  var peakPressure: Float = -1
+  var maxStepSquared: Float = 0
+  var maxReturnSquared: Float = 0
+  private var previousStep: SIMD2<Float>?
+
+  func noteStep(_ step: SIMD2<Float>) {
+    let length = step.x * step.x + step.y * step.y
+    maxStepSquared = max(maxStepSquared, length)
+    if let previousStep {
+      let residual = step + previousStep
+      if residual.x * residual.x + residual.y * residual.y <= 1 {
+        maxReturnSquared = max(maxReturnSquared, length)
+      }
+    }
+    previousStep = step
+  }
 
   init(id: Int, layout: InkLayout, source: String, start: TimeInterval) {
     self.id = id
@@ -78,6 +96,26 @@ private final class Trace {
     appendPath(points, Int(stable), Int(end), last)
     tail = last
     return true
+  }
+
+  func finishLine() {
+    guard spec.checkShortLine, source == "pen", raw.count >= 8, raw[raw.count - 2] == 0 else {
+      return
+    }
+    let end = cooked.count - 4
+    guard
+      tau_ink_shortened_line(raw, UInt32(raw.count), cooked[end], cooked[end + 1], cooked[end + 2])
+        == 1
+    else {
+      return
+    }
+    for i in stride(from: 0, to: raw.count, by: 4) {
+      cooked[i] = raw[i]
+      cooked[i + 1] = raw[i + 1]
+    }
+    path = CGMutablePath()
+    tail = nil
+    appendPath(cooked, 0, cooked.count, path)
   }
 
   private func appendPath(_ rows: [Float], _ offset: Int, _ end: Int, _ path: CGMutablePath) {
@@ -278,6 +316,10 @@ final class InkView: UIView {
       "end": reason, "gapMs": gap, "durationMs": elapsed * 1000,
       "points": trace.raw.count / 4, "exits": exits, "returns": returns,
       "fingerOverlap": fingerOverlap, "ignoredFingers": ignoredFingers,
+      "maxStep": trace.maxStepSquared.squareRoot(),
+      "maxReturn": trace.maxReturnSquared.squareRoot(),
+      "peakPressure": trace.peakPressure, "estimatedForce": trace.estimatedForce,
+      "estimatedLocation": trace.estimatedLocation,
       "endedOutside": outside, "previewPoints": trace.previewOffset / 4,
     ])
     if contacts.count > 32 { contacts.removeFirst() }
@@ -340,6 +382,7 @@ final class InkView: UIView {
       cancel("empty")
       return
     }
+    trace.finishLine()
     endContact("up")
     if trace.source == "pen" && owner == nil { lastPencil = CACurrentMediaTime() }
     owner = nil
@@ -408,6 +451,13 @@ final class InkView: UIView {
         {
           return
         }
+        trace.noteStep(SIMD2(x - last[last.count - 4], y - last[last.count - 3]))
+      }
+      if sample.type == .pencil {
+        trace.peakPressure = max(trace.peakPressure, p)
+        let estimated = sample.estimatedProperties
+        if estimated.contains(.force) { trace.estimatedForce += 1 }
+        if estimated.contains(.location) { trace.estimatedLocation += 1 }
       }
       rows.append(contentsOf: [x, y, p, elapsed])
     }

@@ -39,6 +39,7 @@ python3 trial.py sim android --install --case input
 ```sh
 node --test web/pointer.test.mjs web/preview.test.mjs
 python3 trial.py sim android --install --case arbitration --no-snapshot
+python3 trial.py sim android --case shortLine --no-snapshot
 python3 trial.py sim android --case erase --no-snapshot
 python3 trial.py sim android --case fault --no-snapshot
 python3 trial.py sim android --case sampleSwitch --no-snapshot
@@ -48,7 +49,11 @@ python3 system_input.py sim --tool erase
 python3 system_input.py android --tool stylus-reentry
 ```
 
+`shortLine` 检查快速轻划、点按、自然细线、弱压跳变、页面指针、笔尖命中擦除、撤销和冷重开。几何对照在仓库根目录运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --edges`。新压感笔在抬笔时选择是否保留原始短线位置，已有笔按保存的参数显示。
+
 `erase` 分别检查取消、出界回入、重开与长擦。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。两者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
+
+iOS 的 `shortLine` 表示抬笔时采用了短线原始位置。`maxStep` 是相邻采样最大位移，`maxReturn` 是连续两步回到起点一个画板单位以内时最大的回程位移。`peakPressure` 为峰值压力，缺压时为 −1。`estimatedForce` 和 `estimatedLocation` 分别记录系统标为估计值的压力和位置的采样个数。各项只描述已经送达应用的触点。
 
 授权试写后用 `python3 devices.py ipad diagnostics` 只读最后一份诊断。先核对采集时间和普通试写标识，旧版没有时间时不能仅凭最新文件认定复现。不要重启或安装。输出只有计数、模式与最近触点摘要，不提取手稿。iOS 的 `fingerOverlap` 只记录收到的手指触点是否与笔重叠，`ignoredFingers` 为上次接触结束以来被忽略的手指落下次数。`accepted` 代表页面接纳，`changed` 表示稿件内容发生变化。确认落盘另看保存状态，无法从撤帧回执推断。详见[排查顺序](/docs/tasks/whiteboard-pdf-ink/reliability.md)。
 

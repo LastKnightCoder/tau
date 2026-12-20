@@ -1,9 +1,11 @@
 export const contourMode = 9;
 export const usesContour = (mode, tool) => mode === contourMode && tool === "pen";
+export const checkShortLine = (mode, tool) =>
+  tool === "pen" && (mode === 2 || mode === contourMode);
 
 // 实验室与批量验证使用同一批量接口。prepare 后再取视图，避免内存增长使旧地址失效。
 export function createFilter(bytes) {
-  const { memory, prepare, process, envelope, edge_ptr } = new WebAssembly.Instance(
+  const { memory, prepare, process, envelope, edge_ptr, shortened_line } = new WebAssembly.Instance(
     new WebAssembly.Module(bytes)
   ).exports;
   const filter = (
@@ -17,6 +19,14 @@ export function createFilter(bytes) {
     new Float32Array(memory.buffer, addr, samples.length).set(samples);
     if (!process(mode, width, response, beta, reset, curve)) throw Error("非法笔迹输入");
     return new Float32Array(memory.buffer, addr, samples.length).slice();
+  };
+  filter.shortenedLine = (samples, filtered, brush) => {
+    if (samples.length < 8 || samples.length > 128 || samples.at(-2) !== 0) return false;
+    filtered ??= filter(samples, brush);
+    const addr = prepare(samples.length / 4);
+    if (!addr || samples.length % 4) throw Error("无效的短笔数据");
+    new Float32Array(memory.buffer, addr, samples.length).set(samples);
+    return Boolean(shortened_line(filtered.at(-4), filtered.at(-3), filtered.at(-2)));
   };
   filter.envelope = rows => {
     const addr = prepare(rows.length / 4);

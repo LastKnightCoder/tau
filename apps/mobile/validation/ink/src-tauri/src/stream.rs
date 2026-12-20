@@ -91,6 +91,48 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_filter(
     )
 }
 
+#[cfg(target_os = "ios")]
+#[no_mangle]
+/// # Safety
+/// 调用期间 input 指向可读取的连续 len 个 Float，单位为元素。
+pub unsafe extern "C" fn tau_ink_shortened_line(
+    input: *const f32,
+    len: u32,
+    x: f32,
+    y: f32,
+    diameter: f32,
+) -> u32 {
+    if input.is_null()
+        || !input.is_aligned()
+        || len as usize > tau_ink_core::MAX_SHORT_LINE_POINTS * 4
+    {
+        return 0;
+    }
+    let rows = unsafe { std::slice::from_raw_parts(input, len as usize) };
+    u32::from(tau_ink_core::shortened_line(rows, x, y, diameter))
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_shortenedLine(
+    env: jni::JNIEnv<'_>,
+    _receiver: jni::objects::JObject<'_>,
+    input: jni::objects::JFloatArray<'_>,
+    len: i32,
+    x: f32,
+    y: f32,
+    diameter: f32,
+) -> jni::sys::jboolean {
+    let mut buf = [0.; tau_ink_core::MAX_SHORT_LINE_POINTS * 4];
+    let Some(rows) = buf.get_mut(..len as usize) else {
+        return 0;
+    };
+    u8::from(
+        env.get_float_array_region(&input, 0, rows).is_ok()
+            && tau_ink_core::shortened_line(rows, x, y, diameter),
+    )
+}
+
 // 描线只借用最近四个已滤波点。返回长度和稳定段长度均按 Float 元素计。
 fn outline(input: &[f32], previous: usize) -> Option<(Vec<f32>, usize)> {
     let mut out = Vec::with_capacity(input.len() * 2);

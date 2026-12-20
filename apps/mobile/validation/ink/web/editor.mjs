@@ -1,5 +1,6 @@
 import { eraseSegments } from "./viewport.mjs";
 import { MarkerTiles } from "./marker.mjs";
+import { checkShortLine } from "../../../../../packages/ink/validation/shared.mjs";
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
   drawPage,
@@ -93,6 +94,12 @@ export class Editor {
   brushFor(tool) {
     // 试写选择只作用于新压感笔，旧笔和其他工具仍按各自参数重放。
     return this.natural && tool === "pen" ? { ...this.config, ...smoothOutline } : this.config;
+  }
+
+  // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
+  completedBrush(rows, source, tool, brush = this.brushFor(tool), filtered) {
+    if (source !== "笔" || !checkShortLine(brush.mode, tool) || rows.at(-2) !== 0) return brush;
+    return this.filter.shortenedLine(rows, filtered, brush) ? { ...brush, mode: 0 } : brush;
   }
 
   reset(json) {
