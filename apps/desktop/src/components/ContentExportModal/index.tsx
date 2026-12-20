@@ -136,6 +136,7 @@ const ContentExportModal = memo((props: ContentExportModalProps) => {
             <div className="shadow-card ring-line-1 shrink-0 ring-1">
               <div
                 ref={imageRef}
+                data-image-export
                 data-theme={themeKey}
                 data-mode={mode}
                 className="text-ink-1 [&_[data-slate-chunk]]:[content-visibility:visible]!"

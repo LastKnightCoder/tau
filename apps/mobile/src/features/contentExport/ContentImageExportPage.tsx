@@ -222,6 +222,7 @@ export function ContentImageExportPage({
           <div className="mx-auto w-full max-w-[420px]">
             <div
               ref={captureRef}
+              data-image-export
               style={{
                 backgroundColor: theme.outerBg,
                 padding: `${padding.outer}px`,
