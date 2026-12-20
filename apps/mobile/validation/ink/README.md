@@ -36,7 +36,7 @@ python3 latency.py android --variant ready --seconds 1800
 python3 handoff.py sim --direct --diagonal --dense
 ```
 
-- 默认按整页、增量、增量、整页、整页、增量轮换。`--pipeline` 对照增量组、原生帧回调直接交付组、另加页面准备组。`--variant` 可选 `full`、`tail`、`direct`、`ready` 或静止底图反例 `frozen`。`--seconds` 只配合单组，持续时间以完整一轮结束为界。`--direct` 只用于确认分块交付画面，不参加计时。
+- 默认按整页、增量、增量、整页、整页、增量轮换。`--pipeline` 对照增量组、原生帧回调直接交付组、另加页面准备组。`--variant` 可选 `full`、`tail`、`direct`、`ready`、静止底图反例 `frozen` 或按列调整分块的 `aligned`。后者沿用 `ready` 的交付和准备步骤。`--seconds` 只配合单组，持续时间以完整一轮结束为界。`--direct` 只用于确认分块交付画面，不参加计时。`handoff.py` 改传 `--aligned` 可录制按列分块组。
 - 记录中每笔的 `start` 和 `up` 来自原生时钟，`receive`、`begin`、`sent`、`dispatched`、`done`、`ackAt` 是页面时钟。`clock` 记录前后两组校准。`diskUs` 仅含原生原子替换，`rustUs` 包含恢复前缀，`ackMs` 从整笔事件到撤帧确认，不能当作跟笔延迟。应用内存用平台物理占用或 PSS，渲染进程由主机独立采样。长测前保证专用模拟器没有其他网页活动。
 - 从当前目录执行 `python3 timeline.py "$INK_OUT/runs/sim/latency-编号/report.json"`，`INK_OUT` 指仓库根目录下的 `output/ink-mobile`。同目录会生成 `timeline.json`。页面只保留最近八轮明细，驱动从本次进度文件中重建整段记录并核对重叠区间。`report.json` 中的 `result.retained` 为页面最终保留的轮数，`result.rounds` 是电脑汇总后的完整记录。过程采样文件位于 `memory/设备-编号/renderer.jsonl`。采样缺失或进程被替换不能当成内存下降。明细只保留每轮每层前 64 个长间隔。完整判据与反例见[复验记录](/docs/tasks/whiteboard-pdf-ink/latency.md)。
 
@@ -93,6 +93,7 @@ python3 handoff.py sim --tiles --diagonal --dense
 python3 trial.py sim android --case viewport --theme dark
 python3 contour.py
 python3 contour.py --caps
+python3 contour.py --tiles
 python3 handoff.py sim --tiles --repeat
 python3 preview_series.py
 python3 preview_series.py --record
@@ -107,7 +108,7 @@ python3 system_input.py android --tool remove
 - `reconnect` 仅专用模拟器。模拟结束回放时切到 WebView，实际重载页面，检查新页面能接管仍在的原生视图并写入第一笔。
 - `recovery` 在测试文件替换前模拟写入失败，核对旧文件、画面、换页限制和重试，最后重启读回。`volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
 - `dense` 按空板、240 笔和 800 笔分别预热后测三轮，每轮连续五笔。`limits` 校验实验室内部的笔数、采点边界，不代表正式数据库容量。`layers.py` 需要 Pillow，对比合成卡片前后、原生暂画及确认画面的内外采样区。
-- `contour.py` 用桌面 Chrome 逐像素比较分块预览和整笔落定，依赖上面的离线构建与 Playwright CLI。核查三档缩放、逐点和不同分批、往返及原地密集绕圈。查看 `output/playwright/ink-contour-*/result.json` 的 `deltaPixels`（透明度偏差大于 2 的像素数）、`maxDelta` 和 `flattened`（已达到路径容量上限的分块数）。抗锯齿结果依浏览器而异。加 `--caps` 则另查首尾减压，在三档倍率和两种像素位置对照内圈是否封闭。每行依次为倍率、模式、压力响应、闭合失败数、误封数和两类总数。
+- `contour.py` 用桌面 Chrome 逐像素比较分块预览和整笔落定，依赖上面的离线构建与 Playwright CLI。核查三档缩放、逐点和不同分批、往返及原地密集绕圈。查看 `output/playwright/ink-contour-*/result.json` 的 `deltaPixels`（透明度偏差大于 2 的像素数）、`maxDelta` 和 `flattened`（已达到路径容量上限的分块数）。抗锯齿结果依浏览器而异。加 `--caps` 则另查首尾减压，在三档倍率和两种像素位置对照内圈是否封闭。每行依次为倍率、模式、压力响应、闭合失败数、误封数和两类总数。另传 `--tiles` 检查不同方向笔迹的暂存底图、填充量、边缘和取消还原。
 - `viewport` 只在专用模拟器使用。分别在白板与 PDF 已有墨迹上分批画线并原路折返，取横截面查接缝。取消、旋转放大、切页并返回后，核对整幅墨层像素、两份文件和待确认笔数。为避免影响计时，这些读取单独运行。
 - `handoff.py` 需要 FFmpeg 和 ffprobe，仅支持专用 `sim` 与 `android`。录制前五行各一笔、第六行两笔相同的黄色荧光线。在 `--frames 2`（默认）、`1`、`0` 下分别等待两次、一次或不等待页面刷新就请原生撤下暂画。`--page` 试验单层绘制，原生照常采样，按帧把新点交到页面暂画。`--patch` 在同一层只恢复并重画上次暂画覆盖的区域，`--dense` 放入 800 笔背景，`--measure` 关闭录制与截图只计时。`--diagonal` 改用 240 Hz 长斜笔，首笔折返。`--tiles` 按原生已算出的几何分批更新，只恢复覆盖的分块，与 `--patch` 二选一。可加 `--repeat` 让同一进程连续回放四轮密集长斜笔，在同样的保存路径上比较应用内存。每组交替三轮，取本次 `colors.json` 和出现异常时的 `transition.png`，结合[判据](/docs/tasks/whiteboard-pdf-ink/quality.md)核对。回执成功表示可分析，仍要看变深或变空的帧。
 - `system_input.py` 仅操作专用模拟器，用 XCUITest 和 ADB 从系统产生触摸，`--tool` 可选 `pen`、`erase` 或 `remove`。校验应用内接纳、撤帧、保存和读回。笔压、掌触硬件与真实笔尖延迟不在模拟器结论内。

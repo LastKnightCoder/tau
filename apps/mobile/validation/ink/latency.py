@@ -121,8 +121,8 @@ def summarize(report):
 
 def measure(device, variant, seconds=0):
     incremental = variant != "full"
-    direct = variant in ("direct", "ready", "frozen")
-    seed = variant in ("ready", "frozen")
+    direct = variant in ("direct", "ready", "frozen", "aligned")
+    seed = variant in ("ready", "frozen", "aligned")
     monitor_stop = Event()
     worker = None
     windows = []
@@ -145,6 +145,7 @@ def measure(device, variant, seconds=0):
             incremental=incremental,
             direct=direct,
             freeze=variant == "frozen",
+            aligned=variant == "aligned",
             seed=seed,
             duration=seconds,
             timeout=seconds + 110,
@@ -171,6 +172,7 @@ def measure(device, variant, seconds=0):
         or result["direct"] != direct
         or result["seed"] != seed
         or result["freeze"] != (variant == "frozen")
+        or result["aligned"] != (variant == "aligned")
         or result["activeMs"] < seconds * 1000
         or m["accepted"] != count
         or m["counters"]["ack"] != count
@@ -226,7 +228,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--variant",
-        choices=["full", "tail", "direct", "ready", "frozen"],
+        choices=["full", "tail", "direct", "ready", "frozen", "aligned"],
         help="只跑指定组，可配合持续时长",
     )
     args = parser.parse_args()

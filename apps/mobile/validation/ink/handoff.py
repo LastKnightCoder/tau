@@ -38,6 +38,7 @@ def capture(
     tiled=False,
     repeat=False,
     direct=False,
+    aligned=False,
 ):
     if target not in ("sim", "android"):
         raise ValueError("只在专用模拟器录制")
@@ -92,6 +93,7 @@ def capture(
                 diagonal=diagonal,
                 tiled=tiled,
                 direct=direct,
+                aligned=aligned,
                 dense=dense,
                 measureOnly=measure,
                 snapshot=not measure,
@@ -109,7 +111,8 @@ def capture(
                     recorder.wait(timeout=5)
                     raise
         if (
-            report["result"].get("direct", False) != direct
+            report["result"].get("aligned", False) != aligned
+            or report["result"].get("direct", False) != direct
             or report["result"].get("tiled", False) != tiled
             or report["result"].get("diagonal", False) != diagonal
             or report["result"].get("patchPreview", False) != patch
@@ -296,7 +299,12 @@ if __name__ == "__main__":
         help="同一进程连续回放四轮密集长斜笔并保留内存读数",
     )
     parser.add_argument("--direct", action="store_true", help="按帧直接发出分块几何")
+    parser.add_argument(
+        "--aligned", action="store_true", help="按首次经过各列的方向分块"
+    )
     args = parser.parse_args()
+    if args.aligned:
+        args.direct = True
     if args.direct:
         args.tiles = True
     if args.repeat:
@@ -315,6 +323,7 @@ if __name__ == "__main__":
         args.tiles,
         args.repeat,
         args.direct,
+        args.aligned,
     )
     if args.repeat:
         print("每轮前后 KiB", report["result"]["memory"])

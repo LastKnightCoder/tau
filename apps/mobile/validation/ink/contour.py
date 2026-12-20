@@ -9,7 +9,7 @@ from devices import HERE, ROOT
 from relay import desktop_driver, run_chrome
 
 
-def run(caps=False):
+def run(caps=False, tiles=False):
     directory = ROOT / "output/playwright" / ("ink-contour-" + uuid.uuid4().hex[:8])
     site = directory / "site"
     site.mkdir(parents=True)
@@ -33,10 +33,21 @@ def run(caps=False):
         target = site / source.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-    (directory / "check.js").write_text(desktop_driver("caps" if caps else "contour"))
+    (directory / "check.js").write_text(
+        desktop_driver("caps" if caps else "tiles" if tiles else "contour")
+    )
     output = run_chrome(directory, "check.js")
     measured = json.loads(output.split("### Result")[1].split("### Ran")[0])
     (directory / "result.json").write_text(json.dumps(measured, indent=2))
+    if tiles:
+        if not measured or any(
+            r["lost"] or r["deepDiff"][1] > r["deepDiff"][0] for r in measured
+        ):
+            raise RuntimeError("分块取消残留或内部新增缺口")
+        print(directory.name)
+        for r in measured:
+            print(r["label"], r["area"], r["fill"], r["maxDiff"], r["deepDiff"])
+        return
     if caps:
         if not measured or any(not r["open"] or not r["closed"] for r in measured):
             raise RuntimeError("缺少开口或闭合样本")
@@ -69,4 +80,10 @@ def run(caps=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--caps", action="store_true", help="从内圈向外检查开口及闭合")
-    run(parser.parse_args().caps)
+    parser.add_argument(
+        "--tiles", action="store_true", help="多方向笔画的分块和取消对照"
+    )
+    args = parser.parse_args()
+    if args.tiles and args.caps:
+        parser.error("请选择一个场景")
+    run(args.caps, args.tiles)

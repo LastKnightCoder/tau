@@ -83,7 +83,6 @@ export async function latency(context) {
   const { request, queue, native, editor } = context;
   const seconds = request.duration ?? 0;
   if (!Number.isInteger(seconds) || seconds < 0 || seconds > 3600) throw Error("回放时长越界");
-  editor.freeze = request.freeze === true;
   queue.incremental = request.incremental === true;
   queue.measure = native.timing = true;
   const run = {
@@ -144,7 +143,8 @@ export async function latency(context) {
     incremental: queue.incremental,
     direct: native.layout.directPreview,
     seed: !!request.seed,
-    freeze: editor.freeze,
+    freeze: editor.backdrop === "frozen",
+    aligned: editor.backdrop === "aligned",
     completed,
     rounds,
     activeMs: performance.now() - begin,
@@ -176,7 +176,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
   if (frames === 1) native.beforeAck = nextFrame;
   else if (frames === 0) native.beforeAck = () => Promise.resolve();
   else if (frames !== 2) throw Error("不支持的撤帧对照");
-  editor.freeze = request.freeze === true;
+  editor.backdrop = request.aligned ? "aligned" : request.freeze ? "frozen" : "grid";
   native.pagePreview = request.pagePreview === true;
   native.patchPreview = request.patchPreview === true;
   native.tiledPreview = request.tiled === true;
@@ -311,6 +311,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       gaps,
       transit,
       direct: native.layout.directPreview,
+      aligned: editor.backdrop === "aligned",
       platform,
       previewMs,
       totalPreviewMs: +native.previewTimes.reduce((sum, time) => sum + time, 0).toFixed(3),
@@ -327,7 +328,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
 }
 
 // 用同一块画布上的像素检查接缝与回滚，避免把 PDF 底图或录制压缩当成墨迹。
-export async function viewport({ editor, native, refresh, flush, book, record }) {
+export async function viewport({ editor, native, refresh, flush, book, record, request }) {
+  if (request.aligned) editor.backdrop = "aligned";
   const { canvas } = editor;
   native.pagePreview = native.tiledPreview = true;
   const pixels = () =>

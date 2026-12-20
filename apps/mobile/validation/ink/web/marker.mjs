@@ -5,7 +5,7 @@ const maxPathPoints = 192;
 
 // 每个分块的左半保存落笔前画面，右半是不透明的本笔蒙版。每次只合成一次透明度。
 export class MarkerTiles {
-  constructor(canvas, color, alpha, freeze = false) {
+  constructor(canvas, color, alpha, backdrop = "grid") {
     this.canvas = canvas;
     this.color = color;
     this.alpha = alpha;
@@ -22,7 +22,8 @@ export class MarkerTiles {
     this.k = scale * ratio;
     this.width = canvas.width;
     this.height = canvas.height;
-    if (freeze) {
+    if (backdrop === "aligned") this.origins = new Map();
+    if (backdrop === "frozen") {
       this.frozen = document.createElement("canvas");
       this.frozen.width = this.width;
       this.frozen.height = this.height;
@@ -30,12 +31,30 @@ export class MarkerTiles {
     }
   }
 
-  tile(x, y) {
+  // 每列只在首次进入时按局部斜率确定一个行起点。折返时仍用原分区，底图不会互相覆盖。
+  rowStart(x, top, rows) {
+    if (!this.origins) return top - (top % tileSize);
+    let origin = this.origins.get(x);
+    if (origin === undefined) {
+      const dx = rows.at(-4) - rows[0],
+        dy = rows.at(-3) - rows[1];
+      const slope = Math.abs(dy) < Math.abs(dx) ? dy / dx : 0;
+      const mid = x + tileSize / 2;
+      const center = this.y + rows[1] * this.k + slope * (mid - this.x - rows[0] * this.k);
+      origin =
+        Math.abs(dy) >= Math.abs(dx) || center < tileSize / 2 || center > this.height - tileSize / 2
+          ? 0
+          : Math.round(center) - tileSize / 2;
+      this.origins.set(x, origin);
+    }
+    return origin + Math.floor((top - origin) / tileSize) * tileSize;
+  }
+
+  tile(x, y, h) {
     const key = y * this.width + x;
     let entry = this.tiles.get(key);
     if (entry) return entry;
-    const w = Math.min(tileSize, this.width - x),
-      h = Math.min(tileSize, this.height - y);
+    const w = Math.min(tileSize, this.width - x);
     const buffer = document.createElement("canvas");
     buffer.width = w * 2;
     buffer.height = h;
@@ -98,9 +117,10 @@ export class MarkerTiles {
     output.save();
     output.resetTransform();
     try {
-      for (let y = top - (top % tileSize); y < bottom; y += tileSize) {
-        for (let x = left - (left % tileSize); x < right; x += tileSize) {
-          const tile = this.tile(x, y);
+      for (let x = left - (left % tileSize); x < right; x += tileSize) {
+        for (let row = this.rowStart(x, top, rows); row < bottom; row += tileSize) {
+          const y = Math.max(0, row);
+          const tile = this.tile(x, y, Math.min(row + tileSize, this.height) - y);
           this.fill(tile, shape, rows.length / 4);
           const { ctx, w, h } = tile;
           const l = Math.max(left, x),
@@ -135,6 +155,7 @@ export class MarkerTiles {
     }
     output.restore();
     this.tiles.clear();
+    this.origins?.clear();
     if (this.frozen) this.frozen.width = 0;
   }
 }
