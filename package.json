@@ -39,7 +39,7 @@
     "publish:fonts": "node scripts/publish-fonts.mjs",
     "dev:ext": "pnpm --filter browser-extension dev",
     "build:ext": "pnpm --filter browser-extension build",
-    "db:schema:build": "node scripts/db/build-schema-bundles.mjs",
+    "db:schema:build": "node scripts/db/build-schema-bundles.mjs && node scripts/db/check-replication-compatibility.mjs --generate",
     "db:schema:check": "node scripts/db/check-schema-parity.mjs && node scripts/db/check-replication-compatibility.mjs",
     "db:replication:baseline": "node scripts/db/check-replication-compatibility.mjs --baseline",
     "db:schema:prepare": "pnpm db:schema:build && pnpm db:schema:check && node --experimental-sqlite scripts/db/validate-schema-sql.mjs",

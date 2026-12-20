@@ -1216,7 +1216,12 @@ it("打开旧链接可原位补回 PDF，哈希不符时只接受匹配的本地
     });
   vi.mocked(fetchMediaStream).mockResolvedValueOnce(new Response(bytes));
   const restored = await recover(1);
-  expect(restored).toMatchObject({ id: 1, lastPage: 8, originalUnavailable: false });
+  expect(restored).toMatchObject({
+    id: 1,
+    lastPage: 8,
+    originalUnavailable: false,
+    sourceId: db.prepare("SELECT source_id FROM library_identity WHERE id=1").pluck().get(),
+  });
   expect(await recover(1)).toEqual(restored);
   expect(db.prepare("SELECT pdf_id FROM pdf_bookmarks").pluck().all()).toEqual([1]);
   expect(readFileSync((await left.files.resolve(PdfTable.getPdfById(db, 1).filePath))!)).toEqual(

@@ -33,6 +33,7 @@ const tasks = {
 
 type Task = (typeof tasks)[keyof typeof tasks][1];
 interface Upgrade {
+  visible: boolean;
   stage: Stage;
   since: number;
   durations: Partial<Record<Stage, number>>;
@@ -44,8 +45,17 @@ export const startupUpgrade = createStore<{ current: Upgrade | null }>(() => ({ 
 
 export function beginStartupUpgrade() {
   startupUpgrade.setState({
-    current: { stage: "checking", since: performance.now(), durations: {} },
+    current: { visible: false, stage: "checking", since: performance.now(), durations: {} },
   });
+  const timer = setTimeout(() => {
+    const { current } = startupUpgrade.getState();
+    if (current && !current.visible)
+      startupUpgrade.setState({ current: { ...current, visible: true } });
+  }, 1000);
+  return () => {
+    clearTimeout(timer);
+    startupUpgrade.setState({ current: null });
+  };
 }
 
 export function reportUpgradeStep(reason: string | undefined) {
@@ -56,6 +66,7 @@ export function reportUpgradeStep(reason: string | undefined) {
   const now = performance.now();
   startupUpgrade.setState({
     current: {
+      visible: true,
       stage,
       since: now,
       durations: { ...current.durations, [current.stage]: now - current.since },

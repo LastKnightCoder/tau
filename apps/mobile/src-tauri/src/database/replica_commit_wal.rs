@@ -7,10 +7,15 @@ use std::{
     ffi::c_void,
     panic::{catch_unwind, AssertUnwindSafe},
     ptr,
+    rc::Rc,
 };
 
 pub(super) const MAX_FRAMES: usize = 1024;
 const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) fn fits(size: usize, frames: usize) -> bool {
+    frames <= MAX_FRAMES && frames.saturating_mul(size) <= MAX_BYTES
+}
 pub(super) type Pages = BTreeMap<u32, [u8; 32]>;
 type Publish = Box<dyn FnOnce(Pages, u32) -> Result<(), String>>;
 
@@ -51,6 +56,7 @@ pub(crate) fn spills(db: &Connection) -> Option<i32> {
 pub(crate) struct Evidence {
     size: usize,
     publish: Option<Publish>,
+    overflow: Option<Rc<Cell<bool>>>,
     frame: Option<(i64, u32, u32)>,
     changes: Pages,
     buffer: Vec<u8>,
@@ -65,10 +71,25 @@ impl Evidence {
         Self {
             size,
             publish: Some(Box::new(publish)),
+            overflow: None,
             frame: None,
             changes: Pages::new(),
             buffer: Vec::new(),
             next: None,
+        }
+    }
+
+    pub(super) fn required(mut self, overflow: Rc<Cell<bool>>) -> Self {
+        self.overflow = Some(overflow);
+        self
+    }
+
+    fn invalidate(&mut self) -> Result<(), String> {
+        self.publish = None;
+        if self.overflow.is_some() {
+            Err(super::INVALID.into())
+        } else {
+            Ok(())
         }
     }
 
@@ -84,8 +105,7 @@ impl Evidence {
             if at != offset + self.buffer.len() as i64
                 || self.buffer.len() + bytes.len() > self.size
             {
-                self.publish = None;
-                return Ok(());
+                return self.invalidate();
             }
             self.buffer.extend_from_slice(bytes);
             if self.buffer.len() != self.size {
@@ -101,8 +121,7 @@ impl Evidence {
             self.frame = None;
             if count != 0 {
                 if self.changes.keys().any(|page| *page > count) {
-                    self.publish = None;
-                    return Ok(());
+                    return self.invalidate();
                 }
                 if let Some(save) = self.publish.take() {
                     save(std::mem::take(&mut self.changes), count)?;
@@ -112,18 +131,21 @@ impl Evidence {
             && at >= 32
             && (at - 32) % (self.size as i64 + 24) == 0
             && self.next.is_none_or(|offset| offset == at)
-            && self.changes.len() < MAX_FRAMES
-            && (self.changes.len() + 1) * self.size <= MAX_BYTES
         {
+            if !fits(self.size, self.changes.len() + 1) {
+                if let Some(overflow) = &self.overflow {
+                    overflow.set(true);
+                }
+                return self.invalidate();
+            }
             let number = u32::from_be_bytes(bytes[..4].try_into().map_err(|_| super::INVALID)?);
             let count = u32::from_be_bytes(bytes[4..8].try_into().map_err(|_| super::INVALID)?);
             if number == 0 || self.changes.contains_key(&number) {
-                self.publish = None;
-                return Ok(());
+                return self.invalidate();
             }
             self.frame = Some((at + 24, number, count));
         } else {
-            self.publish = None;
+            return self.invalidate();
         }
         Ok(())
     }

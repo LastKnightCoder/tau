@@ -112,21 +112,29 @@ impl VerifiedPages {
     }
 }
 
-// 仅用来生成持久候选。下次复用仍由独立读者逐页核实，不能据此向页租约提供原始页面。
+// 普通提交只生成持久候选。加列提交另有刚通过整库核验的前值及全部变化页，限原连接交接一次。
 struct CommitIndex {
     stamp: String,
     context: String,
     size: usize,
     hashes: Vec<Hash>,
+    upgrade_pages: Option<Vec<u32>>,
 }
 static INSTALL: Mutex<Option<CommitIndex>> = Mutex::new(None);
-pub(super) fn remember_install(stamp: &str, context: &str, size: usize, hashes: Vec<Hash>) {
+pub(super) fn remember_install(
+    stamp: &str,
+    context: &str,
+    size: usize,
+    hashes: Vec<Hash>,
+    upgrade_pages: Option<Vec<u32>>,
+) {
     if let Ok(mut slot) = INSTALL.lock() {
         *slot = Some(CommitIndex {
             stamp: stamp.into(),
             context: context.into(),
             size,
             hashes,
+            upgrade_pages,
         });
     }
 }
@@ -151,6 +159,7 @@ pub(super) fn advance_capture(before: &str, after: &str, pages: super::wal::Page
                 context: prior.context.clone(),
                 size: prior.size,
                 hashes: prior.hashes.as_ref().clone(),
+                upgrade_pages: None,
             }
         }
     };
@@ -165,8 +174,49 @@ pub(super) fn advance_capture(before: &str, after: &str, pages: super::wal::Page
     for (page, hash) in pages {
         current.hashes[page as usize - 1] = hash;
     }
+    current.upgrade_pages = None;
     current.stamp = after.into();
     *slot = Some(current);
+}
+
+impl VerifiedPages {
+    pub(super) fn take_upgrade(&mut self, tx: &Transaction<'_>, count: u32) -> Option<u64> {
+        let (numbers, hashes) = {
+            let mut slot = INSTALL.lock().ok()?;
+            let prior = slot.as_mut()?;
+            if self.stamp != prior.stamp
+                || self.size != prior.size
+                || self.context != prior.context
+                || prior.hashes.len() != count as usize
+            {
+                return None;
+            }
+            let pages = prior.upgrade_pages.take()?;
+            (pages, slot.take()?.hashes)
+        };
+        let mut valid = true;
+        pages::visit_numbers(tx, self.size, numbers.iter().copied(), |number, page| {
+            if digest::digest(&SHA256, page).as_ref() != hashes[number as usize - 1] {
+                valid = false;
+            }
+        })
+        .ok()?;
+        if !valid {
+            return None;
+        }
+        self.hashes = Arc::new(hashes);
+        Some((numbers.len() * self.size) as u64)
+    }
+}
+
+pub(super) fn take_verified(expected: &str, context: &str) -> Option<(usize, Vec<Hash>)> {
+    let mut slot = PREVIOUS.lock().ok()?;
+    let prior = slot.as_ref()?;
+    if prior.stamp != expected || prior.context != context {
+        return None;
+    }
+    let current = slot.take()?;
+    Some((current.size, Arc::unwrap_or_clone(current.hashes)))
 }
 
 pub(super) fn before_install(

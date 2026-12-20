@@ -12,6 +12,10 @@
 6. 发布前若主库版本或同步规则指纹有变化，运行 `pnpm db:replication:baseline` 并提交更新后的基线，供下一次变更对照。该命令先核验旧基线、主库版本和协议代次，不能用更新快照绕过检查。
 7. 开库协议与保留边界见 [桌面架构的数据基线门禁](/docs/architecture/desktop/data-baseline.md#数据基线门禁)。
 
+移动端的[加列计划](/packages/db-schema/schema/nullable-upgrade.generated.json)由 `pnpm db:schema:build` 自动生成，随 SQL 一起提交，禁止手填。`pnpm db:schema:check` 独立重算并检查产物是否过期。`pnpm db:replication:baseline` 在冻结前完成同一判断，保留复算所需的上版摘要和旧表定义。同代次相邻版本仅在普通自增主键事实表末尾新增一个独立、无默认值的可空列时才可能生成快速操作。确认构建输出包含目标表和列，移动端完整迁移自动沿用已验证的加列清单，无须再手写相同的 ALTER。若产物为 `step: null`，仍须为本次变更提供完整迁移。验证跳版、无回执、超出处理预算及同名异构列，任何结构冲突都应在提交版本前拒绝。
+
+按[移动端加列评测](/apps/desktop/src-electron/eval/replication/mobile-nullable-upgrade.eval.test.ts)对照完整升级结果，验证原生拒绝漏行、事务失败回滚、旧队列确认、首轮同步与冷重开。首轮及重开应命中核验回执，输入新事件只处理本次增量。保留完整升级路径。
+
 ## 2. 修改唯一 SQL 来源
 
 1. 主库改 `packages/db-schema/schema/main/*.sql`，索引库改 `schema/index/*.sql`。

@@ -3,6 +3,7 @@ import type Database from "better-sqlite3";
 import {
   compileReplicationProfile,
   assertReplicaProtocolEpoch,
+  canonicalJson,
 } from "../../packages/db-schema/replication";
 import { auditMainReplicationCatalog } from "../../packages/db-schema/main-replication";
 import { readReplicationCatalog } from "../../packages/database-replication/src/catalog";
@@ -16,5 +17,6 @@ export async function compile(db: Database.Database) {
   );
 }
 
-export { assertReplicaProtocolEpoch };
+export { assertReplicaProtocolEpoch, canonicalJson };
+export { canonicalSql } from "../../packages/db-schema/src/replication/schema-shape";
 export { replicaReadProtocolEpochs } from "../../packages/database-replication/src/protocol-epochs";

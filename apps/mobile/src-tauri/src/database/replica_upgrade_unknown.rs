@@ -18,7 +18,7 @@ fn reference(value: &Value) -> Result<Reference, String> {
     ])
 }
 
-fn read_event_raw(
+pub(super) fn read_event_raw(
     db: &Connection,
     id: &str,
     scope: &capture::CaptureConfiguration,

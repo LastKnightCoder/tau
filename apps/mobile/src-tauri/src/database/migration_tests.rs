@@ -868,6 +868,69 @@ fn operation_daily_upgrade_preserves_raw_history_and_rolls_back_settlement_state
 }
 
 #[test]
+fn full_upgrade_adds_nullable_column_and_rejects_conflicting_storage_before_advancing() {
+    for declaration in [
+        "",
+        ", deletion_key INTEGER DEFAULT 7",
+        ", deletion_key TEXT CHECK(deletion_key IS NULL)",
+        ", deletion_key TEXT, CHECK(deletion_key IS NULL)",
+    ] {
+        let db = Connection::open_in_memory().unwrap();
+        let previous =
+            REPLICA_SCHEMA_SQL.replace(", deletion_key TEXT)", &format!("{declaration})"));
+        db.execute_batch(&previous).unwrap();
+        db.execute_batch("INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time) VALUES(1,'kept','countup',1,1)").unwrap();
+        set_meta(&db, "main_schema_version", "58").unwrap();
+        set_meta(&db, "main_schema_hash", "old").unwrap();
+        let original_row = || {
+            db.query_row(
+                "SELECT name,deletion_key FROM pomodoro_presets WHERE id=1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, rusqlite::types::Value>(1)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        let before = (!declaration.is_empty()).then(original_row);
+        let upgrade = upgrade_main_schema(&db, |_| Ok(()), |_| Ok(()));
+        if declaration.is_empty() {
+            upgrade.unwrap();
+            assert_eq!(
+                get_meta(&db, "main_schema_version").unwrap(),
+                Some(main_schema_version().to_string())
+            );
+            assert!(db
+                .query_row(
+                    "SELECT name='kept' AND deletion_key IS NULL FROM pomodoro_presets WHERE id=1",
+                    [],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap());
+        } else {
+            assert!(upgrade.unwrap_err().contains("DB_SCHEMA_MIGRATION_FAILED"));
+            assert_eq!(
+                get_meta(&db, "main_schema_version").unwrap().as_deref(),
+                Some("58")
+            );
+            assert_eq!(
+                get_meta(&db, "main_schema_hash").unwrap().as_deref(),
+                Some("old")
+            );
+            assert_eq!(Some(original_row()), before);
+        }
+        assert_eq!(
+            db.pragma_query_value(None, "integrity_check", |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+    }
+}
+
+#[test]
 fn pomodoro_timeline_upgrade_keeps_old_history_and_unknown_plans_null() {
     let conn = Connection::open_in_memory().unwrap();
     let pattern = regex::Regex::new(r",\s*calendar_plan TEXT\b").unwrap();

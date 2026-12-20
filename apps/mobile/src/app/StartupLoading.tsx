@@ -53,7 +53,9 @@ function Meter({
 
 export function StartupLoading() {
   const { t } = useShellI18n();
-  const current = useStore(startupUpgrade, state => state.current);
+  const current = useStore(startupUpgrade, state =>
+    state.current?.visible ? state.current : null
+  );
   useKeepScreenAwake(current !== null);
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {

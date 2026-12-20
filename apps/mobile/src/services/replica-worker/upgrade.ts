@@ -1,3 +1,7 @@
+import {
+  planNullableUpgrade,
+  supportsNullableUpgrade,
+} from "@tau/database-replication/main/nullable-upgrade";
 import { previewMobileRepairSnapshot } from "./repair";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { drainCapturedChanges } from "@tau/database-replication/capture-registration";
@@ -47,7 +51,15 @@ export function originalCaptureOptions(
   if (!previous.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制定义缺失");
   const policies = previous.definition.policies;
   // 旧队列仍需保护待发正文，元数据整理和投影留给后续升级与开库。
-  const { localScope, publicationPolicy, protocolEpoch } = mainReplicaStoreOptions(policies, {
+  const {
+    localScope,
+    publicationPolicy,
+    protocolEpoch,
+    compatibleReadEpochs,
+    replayByRow,
+    verificationScopeKind,
+    verificationScope,
+  } = mainReplicaStoreOptions(policies, {
     content: mobileContentReplicaProjection,
   });
   return {
@@ -59,6 +71,9 @@ export function originalCaptureOptions(
       protocolEpoch,
       localScope,
       publicationPolicy,
+      ...(supportsNullableUpgrade(previous.hash)
+        ? { compatibleReadEpochs, replayByRow, verificationScopeKind, verificationScope }
+        : {}),
     },
   };
 }
@@ -152,6 +167,35 @@ export async function upgradeMobileReplica(
       });
     } finally {
       await capture.planner.close();
+    }
+    if (supportsNullableUpgrade(previous.hash)) {
+      // 确认旧队列后重新固定水位。试算只写私有覆盖页，不进入文件快照和跨进程封存。
+      const candidate = await openMobileReplicaFileSnapshot(
+        scope,
+        "capture",
+        runtime,
+        () => undefined,
+        transport,
+        storage.overlay
+      );
+      try {
+        const plan = await planNullableUpgrade(
+          candidate.driver,
+          previous,
+          anchor,
+          scope.configuration.tables,
+          history.previousProfiles
+        );
+        if (plan) {
+          const reply = await transport<{ applied: boolean }>("replica_upgrade", {
+            payload: { command: "addColumn", scope, plan: { ...plan, expected: candidate.stamp } },
+          });
+          if (reply?.applied === true) return;
+          if (reply?.applied !== false) throw new Error("REPLICA_REPLY_INVALID: 加列回执无效");
+        }
+      } finally {
+        candidate.driver.close();
+      }
     }
     const prepared = await step("prepare-upgrade-file", () =>
       observeMobileReplicaFileSnapshot(

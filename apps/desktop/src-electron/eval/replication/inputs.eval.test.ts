@@ -109,7 +109,9 @@ async function equalFull(
   checkpoint: ReplicaCheckpoint,
   frames: readonly Uint8Array[]
 ) {
-  const oracle = await peer(checkpoint, ":memory:", "oracle");
+  const oracle = await peer(checkpoint, ":memory:", "oracle", {
+    storeOptions: { eventWindow: false },
+  });
   stores.push(oracle);
   await receive(oracle, frames);
   expect(oracle.replayDiagnostics.mode).toBe("full");
@@ -675,7 +677,9 @@ it("旧发布组仍缺片时，独立完整新组只追加新增事务且与全�
     ? resolve("../../output/replica-business/waiting-append-pressure", crypto.randomUUID())
     : undefined;
   if (directory) mkdirSync(directory, { recursive: true });
-  const f = await missing(undefined, directory),
+  // 常规场景的等待链仍在窗口内，压力场景会越过窗口并多次重开。
+  const storeOptions = { eventWindow: { maxTransactions: 32 } };
+  const f = await missing(storeOptions, directory),
     rounds = stress ? 256 : 16;
   let rollbacks = 0,
     restarts = 0;
@@ -724,7 +728,7 @@ it("旧发布组仍缺片时，独立完整新组只追加新增事务且与全�
       await equalFull(f.target, f.checkpoint, f.observed);
     if (directory && (round + 1) % 31 === 0) {
       f.target.close();
-      f.target = await peer(undefined, join(directory, "target.db"), "receiver");
+      f.target = await peer(undefined, join(directory, "target.db"), "receiver", { storeOptions });
       stores.push(f.target);
       f.target.reconcile();
       restarts++;
@@ -733,7 +737,6 @@ it("旧发布组仍缺片时，独立完整新组只追加新增事务且与全�
   }
   f.observed.push(f.last);
   await receive(f.target, [f.last]);
-  expect(f.target.replayDiagnostics.mode).toBe("full");
   expect(f.target.driver.db.prepare("SELECT title,body,done FROM notes").get()).toEqual({
     title: "prepared",
     body: "prepared",
@@ -741,6 +744,8 @@ it("旧发布组仍缺片时，独立完整新组只追加新增事务且与全�
   });
   await equalFull(f.target, f.checkpoint, f.observed);
   expect(canonicalJson(f.target.logicalRows())).toBe(canonicalJson(f.source.logicalRows()));
+  expect(f.target.outcomes().filter(outcome => outcome.status !== "applied")).toEqual([]);
+  expect(f.target.replayDiagnostics.mode).toBe(stress ? "full" : "window");
   if (directory) {
     const summary = {
       directory,

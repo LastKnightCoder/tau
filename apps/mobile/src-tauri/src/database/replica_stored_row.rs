@@ -181,13 +181,25 @@ pub(super) fn decode(
     reference: [&str; 3],
     dictionary: &[u8],
 ) -> Result<Value, String> {
+    decode_limited(bytes, reference, dictionary, u32::MAX as usize)
+}
+
+pub(super) fn decode_limited(
+    bytes: &[u8],
+    reference: [&str; 3],
+    dictionary: &[u8],
+    limit: usize,
+) -> Result<Value, String> {
     let (logical_bytes, start) = length(bytes, &[0x54, 0x52, 1, 0])?;
+    if logical_bytes > limit {
+        return Err(DAMAGED.into());
+    }
     let mut outer = Reader {
         bytes,
         position: start,
     };
     let expected = outer.uint()?;
-    if expected == 0 || expected > u32::MAX as usize {
+    if expected == 0 || expected > limit {
         return Err(DAMAGED.into());
     }
     let compressed = &bytes[outer.position..];

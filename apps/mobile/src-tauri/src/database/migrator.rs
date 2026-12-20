@@ -226,6 +226,70 @@ fn upgrade_create_receipts(conn: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+const NULLABLE_UPGRADE: &str =
+    include_str!("../../../../../packages/db-schema/schema/nullable-upgrade.generated.json");
+
+#[derive(serde::Deserialize)]
+struct NullableColumn {
+    table: String,
+    column: String,
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+// 跳版与无回执的资料库也必须补齐已发布的可空列。已有同名异构列不能覆盖或改写。
+fn apply_nullable_columns(conn: &Connection) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        sql: String,
+        columns: Vec<NullableColumn>,
+    }
+    let manifest: Manifest = serde_json::from_str(NULLABLE_UPGRADE).map_err(|e| e.to_string())?;
+    if manifest.sql != compute_hash(MAIN_SCHEMA_SQL) {
+        return Err("DB_SCHEMA_MIGRATION_FAILED: 加列计划与主库定义不符".into());
+    }
+    for column in manifest.columns {
+        let missing: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)
+             AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name=?2 COLLATE NOCASE)",
+                params![column.table, column.column],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if missing {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {} ADD COLUMN {} {}",
+                    column.table, column.column, column.kind
+                ),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn nullable_columns_ready(conn: &Connection) -> rusqlite::Result<bool> {
+    // table_xinfo 不含 CHECK 等约束，须同时匹配新建库或经 SQLite 验证的加列结果。
+    conn.query_row(
+        "SELECT NOT EXISTS(
+            SELECT 1 FROM json_each(?1,'$.definitions') d WHERE NOT EXISTS(
+                SELECT 1 FROM main.sqlite_schema s
+                WHERE s.type='table' AND s.name=d.key
+                  AND substr(s.sql,instr(s.sql,'(')) IN (SELECT value FROM json_each(d.value))))
+          AND NOT EXISTS(
+            SELECT 1 FROM json_each(?1,'$.columns') c WHERE NOT EXISTS(
+                SELECT 1 FROM pragma_table_xinfo(json_extract(c.value,'$.table')) p
+                WHERE p.name=json_extract(c.value,'$.column')
+                  AND upper(p.type)=json_extract(c.value,'$.type')
+                  AND p.[notnull]=0 AND p.dflt_value IS NULL AND p.pk=0 AND p.hidden=0))",
+        [NULLABLE_UPGRADE],
+        |row| row.get(0),
+    )
+}
+
 pub(super) fn needs_main_initialization(conn: &Connection) -> Result<bool, String> {
     let exists: bool = conn
         .query_row(
@@ -247,7 +311,8 @@ pub(super) fn needs_main_initialization(conn: &Connection) -> Result<bool, Strin
     Ok(get_meta(conn, "main_schema_version")?.as_deref()
         != Some(main_schema_version().to_string().as_str())
         || get_meta(conn, "main_schema_hash")?.as_deref()
-            != Some(compute_hash(MAIN_SCHEMA_SQL).as_str()))
+            != Some(compute_hash(MAIN_SCHEMA_SQL).as_str())
+        || !nullable_columns_ready(conn).map_err(|e| e.to_string())?)
 }
 
 const PDF_META_COLUMNS: &[(&str, &str)] = &[
@@ -792,7 +857,6 @@ fn prepare_main_schema(
                     ("break_min", "INTEGER NOT NULL DEFAULT 5"),
                     ("long_break_min", "INTEGER NOT NULL DEFAULT 15"),
                     ("auto_advance", "INTEGER NOT NULL DEFAULT 1"),
-                    ("deletion_key", "TEXT"),
                 ],
             ),
             (
@@ -911,6 +975,7 @@ fn prepare_main_schema(
                 .map_err(|e| e.to_string())?;
             }
         }
+        apply_nullable_columns(&tx)?;
         tx.execute_batch("DROP VIEW IF EXISTS document_task_invalid_parts")
             .map_err(|e| e.to_string())?;
         // 已配对库的事实来自原始基线和捕获，预演及提交都不能补种已删除的默认值。
@@ -952,6 +1017,9 @@ fn prepare_main_schema(
             .map_err(|e| {
                 format!("DB_SCHEMA_MIGRATION_FAILED: Failed to seed diary tag settings: {e}")
             })?;
+        }
+        if !nullable_columns_ready(&tx).map_err(|e| e.to_string())? {
+            return Err("DB_SCHEMA_MIGRATION_FAILED: 已发布可空列缺失或定义不符，保留原库".into());
         }
         set_meta(
             &tx,

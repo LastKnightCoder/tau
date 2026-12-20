@@ -245,6 +245,15 @@ pub(super) fn decode_logical_row(
     stored::decode(bytes, reference, dictionary)
 }
 
+pub(super) fn decode_upgrade_row(
+    bytes: &[u8],
+    reference: [&str; 3],
+    dictionary: &[u8],
+    limit: usize,
+) -> Result<Value, String> {
+    stored::decode_limited(bytes, reference, dictionary, limit)
+}
+
 pub(super) fn decode_sql_key(bytes: &[u8]) -> Result<Value, String> {
     stored::key(bytes)
 }

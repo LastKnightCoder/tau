@@ -532,7 +532,12 @@ fn native_capture_ports() {
     use serde_json::json;
     use std::io::BufRead;
     let path = std::path::PathBuf::from(std::env::var("TAU_NATIVE_CAPTURE_DB").unwrap());
-    let mut db = super::super::main_connection::MainConnection::open(&path).unwrap();
+    // 旧库升级连接和正式宿主一样，成功加列后才安装依赖新字段的临时插件触发器。
+    let mut db = if std::env::var("TAU_NATIVE_UPGRADE_SOURCE").as_deref() == Ok("1") {
+        super::super::main_connection::MainConnection::new(Connection::open(&path).unwrap())
+    } else {
+        super::super::main_connection::MainConnection::open(&path).unwrap()
+    };
     db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
     let page_url =
         (std::env::var("TAU_FACT_PAGE_BENCH").as_deref() == Ok("1")).then(page_benchmark_bridge);
@@ -1148,6 +1153,26 @@ fn native_capture_ports() {
                         )?;
                         Ok(json!({"resumed":token.is_some()}))
                     }
+                    UpgradeRequest::AddColumn { scope, plan } => {
+                        if scope.database != "library" {
+                            return Err("DATABASE_REPLACED".into());
+                        }
+                        let directory = path
+                            .parent()
+                            .ok_or("fixture root missing")?
+                            .join("replica-verification");
+                        let reject = input["rejectCommit"] == true;
+                        if reject {
+                            db.commit_hook(Some(|| true)).map_err(|e| e.to_string())?;
+                        }
+                        let result =
+                            replica_upgrade::nullable::apply(&db, &directory, &scope, &plan);
+                        if reject {
+                            db.commit_hook(None::<fn() -> bool>)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        result
+                    }
                     UpgradeRequest::Observe => {
                         let generation = super::super::schema::database_generation(&db)?;
                         Ok(
@@ -1222,9 +1247,31 @@ fn native_capture_ports() {
                         input["witness"].as_str(),serde_json::from_value::<Option<super::super::capture_isolation::Isolation>>(input["isolation"].clone()).map_err(|e|e.to_string())?.as_ref(),
                     )?
                 } else {
-                    super::super::capture_exchange::commit(
-                        &db, &scope, expected, &bytes, &receipts,
-                    )?
+                    let proof: Option<super::super::replica_snapshot::receipt::CommitReceipt> =
+                        serde_json::from_value(input["receipt"].clone())
+                            .map_err(|e| e.to_string())?;
+                    let directory = path
+                        .parent()
+                        .ok_or("fixture root missing")?
+                        .join("replica-verification");
+                    let install = proof.as_ref().and_then(|proof| {
+                        super::super::replica_snapshot::receipt::Install::new(
+                            proof, &scope, "main", &directory, true,
+                        )
+                    });
+                    let result = super::super::capture_exchange::commit_with_witness(
+                        &db,
+                        &scope,
+                        expected,
+                        &bytes,
+                        &receipts,
+                        input["witness"].as_str(),
+                        install.as_ref(),
+                    )?;
+                    if let (Some(install), Some(stamp)) = (install.as_ref(), result.as_deref()) {
+                        install.finish(&db, stamp);
+                    }
+                    result
                 };
                 if input["crashAfter"] == true && result.is_some() {
                     std::process::exit(94);

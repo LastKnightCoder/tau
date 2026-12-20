@@ -9,6 +9,9 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
+#[path = "replica_nullable_upgrade.rs"]
+pub(crate) mod nullable;
+
 const MAX_IMAGE: i64 = 256 * 1024 * 1024;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
@@ -649,6 +652,10 @@ fn upgrade_timing(
 #[serde(tag = "command", rename_all = "camelCase", deny_unknown_fields)]
 pub enum UpgradeRequest {
     Observe,
+    AddColumn {
+        scope: CaptureScope,
+        plan: Box<nullable::Plan>,
+    },
     Resume {
         scope: CaptureScope,
     },
@@ -679,6 +686,11 @@ pub async fn replica_upgrade(
                 let directory = app.path().app_cache_dir().map_err(|e|e.to_string())?.join("replica-changes");
                 let token = super::replica_changeset_transfer::resume_upgrade(&db, &scope, &directory)?;
                 Ok(json!({"resumed":token.is_some()}))
+            }
+            UpgradeRequest::AddColumn { scope, plan } => {
+                if db.database_name() != scope.database { return Err("DATABASE_REPLACED: 升级资料库已切换".into()); }
+                let directory = super::replica_snapshot::receipt::directory(&app)?;
+                nullable::apply(&db, &directory, &scope, &plan)
             }
             UpgradeRequest::Observe => {
                 let generation: String = db.query_row("SELECT value FROM schema_meta WHERE key='local_generation'",[],|row|row.get(0)).map_err(|_|"REPLICA_UPGRADE_INVALID: 原资料库代次缺失".to_string())?;

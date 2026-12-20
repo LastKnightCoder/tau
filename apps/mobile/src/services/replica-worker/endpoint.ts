@@ -597,8 +597,19 @@ async function createWorkerClient(
             if (typeof id !== "string" || !snapshotScopes.has(id))
               throw new Error("REPLICA_REQUEST_INVALID: 快照不属于当前线程");
             snapshotScope = snapshotScopes.get(id);
-            if (data.command === "replica_snapshot_receipt" && mode !== "open")
-              throw new Error("REPLICA_REQUEST_INVALID: 仅普通规划可使用核验回执");
+            // 升级只能沿原租约读取捕获前值。新规则回执由原生提交事务签发。
+            if (
+              data.command === "replica_snapshot_receipt" &&
+              mode !== "open" &&
+              !(
+                mode === "upgrade" &&
+                snapshotScope?.configuration.profileHash === frozen.configuration.profileHash &&
+                Reflect.get(incoming, "save") === undefined &&
+                !Reflect.get(incoming, "partial") &&
+                !Reflect.get(incoming, "blocked")
+              )
+            )
+              throw new Error("REPLICA_REQUEST_INVALID: 升级不能改写核验回执");
             snapshotPayload =
               data.command === "replica_snapshot_receipt"
                 ? {
@@ -631,18 +642,20 @@ async function createWorkerClient(
           (uploadScope ? { ...incoming, scope: uploadScope } : undefined) ??
           snapshotPayload ??
           (data.command === "replica_upgrade"
-            ? Reflect.get(incoming, "command") === "preview"
-              ? { command: "preview", scope: frozen }
-              : Reflect.get(incoming, "command") === "commit" &&
-                  Reflect.get(incoming, "request") &&
-                  typeof Reflect.get(incoming, "request") === "object"
-                ? {
-                    command: "commit",
-                    request: { ...Reflect.get(incoming, "request"), scope: frozen },
-                  }
-                : (() => {
-                    throw new Error("REPLICA_REQUEST_INVALID: 升级请求无效");
-                  })()
+            ? Reflect.get(incoming, "command") === "addColumn"
+              ? { command: "addColumn", scope: frozen, plan: Reflect.get(incoming, "plan") }
+              : Reflect.get(incoming, "command") === "preview"
+                ? { command: "preview", scope: frozen }
+                : Reflect.get(incoming, "command") === "commit" &&
+                    Reflect.get(incoming, "request") &&
+                    typeof Reflect.get(incoming, "request") === "object"
+                  ? {
+                      command: "commit",
+                      request: { ...Reflect.get(incoming, "request"), scope: frozen },
+                    }
+                  : (() => {
+                      throw new Error("REPLICA_REQUEST_INVALID: 升级请求无效");
+                    })()
             : data.command === "replica_capture_registration"
               ? { ...frozen, ...(frozenOptions.profile ? { profile: frozenOptions.profile } : {}) }
               : data.command === "replica_bootstrap_observe"

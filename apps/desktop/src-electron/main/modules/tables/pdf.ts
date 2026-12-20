@@ -53,6 +53,16 @@ const fileIdentity = (row: SqliteRow): PdfFileIdentity => ({
   remoteUrl: typeof row.remote_url === "string" ? row.remote_url : "",
 });
 
+function readPdfRow(db: Database.Database, id: number): SqliteRow {
+  const row = db
+    .prepare(
+      "SELECT *, (SELECT source_id FROM library_identity WHERE id=1) AS library_source FROM pdfs WHERE id = ?"
+    )
+    .get(id) as SqliteRow | undefined;
+  if (!row) throw new Error("PDF 来源已变化，请重新打开");
+  return row;
+}
+
 export default class PdfTable {
   static getListenEvents() {
     return {
@@ -239,8 +249,8 @@ export default class PdfTable {
   ): Promise<PdfRecoveryResult> {
     const { id, createTime, remoteUrl, updateTime } = request;
     const read = () => {
-      const row = db.prepare("SELECT * FROM pdfs WHERE id=?").get(id) as SqliteRow | undefined;
-      if (!row || row.create_time !== createTime || row.remote_url !== remoteUrl)
+      const row = readPdfRow(db, id);
+      if (row.create_time !== createTime || row.remote_url !== remoteUrl)
         throw new Error("PDF 来源已变化，请重新打开");
       return this.parsePdf(row, Boolean(replicaDatabaseProfile(db)));
     };
@@ -327,11 +337,7 @@ export default class PdfTable {
   }
 
   static getPdfById(db: Database.Database, id: number): Pdf {
-    const stmt = db.prepare(
-      "SELECT *, (SELECT source_id FROM library_identity WHERE id=1) AS library_source FROM pdfs WHERE id = ?"
-    );
-    const pdf = stmt.get(id) as SqliteRow;
-    return this.parsePdf(pdf, Boolean(replicaDatabaseProfile(db)));
+    return this.parsePdf(readPdfRow(db, id), Boolean(replicaDatabaseProfile(db)));
   }
 
   static getPdfList(db: Database.Database): Pdf[] {

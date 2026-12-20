@@ -14,7 +14,8 @@ pub(super) fn install(conn: &Connection) -> rusqlite::Result<()> {
         [],
         |r| r.get(0),
     )?;
-    if exists && !installed {
+    // 旧库确认捕获队列也会安装元数据，依赖新列的临时触发器须等本机结构就绪。
+    if exists && !installed && super::migrator::nullable_columns_ready(conn)? {
         conn.execute_batch("CREATE TEMP TABLE IF NOT EXISTS tau_plugin_event_context(id INTEGER PRIMARY KEY CHECK(id=1),plugin_id TEXT);")?;
         conn.execute_batch(include_str!("plugin_events.sql"))?;
     }

@@ -1,5 +1,5 @@
 import { withCollaborationTransfer } from "./collaboration-transfers";
-import { beginStartupUpgrade, startupUpgrade } from "./replica-upgrade-progress";
+import { beginStartupUpgrade } from "./replica-upgrade-progress";
 import { mediaSourceLocation } from "@tau/collaboration/replication";
 import type { TodoReminderAnchor } from "@tau/shared/reminders";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
@@ -310,7 +310,7 @@ async function runBootstrap(): Promise<BootstrapResponse> {
       .then(({ activeDatabase }) => failedOnThisBuild(activeDatabase))
       .catch(() => undefined);
     if (previous) throw new LibraryUpgradeFailure(previous);
-    beginStartupUpgrade();
+    const finishUpgrade = beginStartupUpgrade();
     try {
       const { prepareActiveMobileReplicaUpgrade } = await import("./replica-upgrade");
       await prepareActiveMobileReplicaUpgrade();
@@ -318,7 +318,7 @@ async function runBootstrap(): Promise<BootstrapResponse> {
     } catch (cause) {
       throw new LibraryUpgradeFailure(String(cause).replace(/^Error:\s*/, ""), { cause });
     } finally {
-      startupUpgrade.setState({ current: null });
+      finishUpgrade();
     }
   }
 }

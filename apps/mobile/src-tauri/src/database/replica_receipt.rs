@@ -13,7 +13,10 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[path = "replica_receipt_install.rs"]
 mod install;
+#[path = "replica_receipt_upgrade.rs"]
+mod upgrade;
 pub(crate) use install::Install;
+pub(crate) use upgrade::upgrade_columns;
 #[path = "replica_receipt_history.rs"]
 mod history;
 #[path = "replica_receipt_tail.rs"]
@@ -620,6 +623,10 @@ fn run_once<D: Deref<Target = MainConnection>>(
                 current.extend(&tx, count, frames?)
             }
         })
+    } else if !capture && !request.partial && !request.blocked {
+        cache
+            .as_mut()
+            .and_then(|current| current.take_upgrade(&tx, count))
     } else {
         None
     };
