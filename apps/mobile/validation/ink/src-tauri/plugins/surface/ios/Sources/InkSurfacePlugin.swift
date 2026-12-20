@@ -54,7 +54,8 @@ final class InkSurfacePlugin: Plugin {
       guard let web = self.web else { return invoke.reject("WebView 不可用") }
       switch args.action {
       case "connect":
-        self.ink.channel = args.onEvent
+        guard let channel = args.onEvent else { return invoke.reject("缺少输入通道") }
+        return invoke.resolve(self.ink.connect(channel))
       case "layout":
         guard let layout = args.layout else { return invoke.reject("缺少画布位置") }
         self.ink.configure(layout, in: web)
@@ -94,7 +95,10 @@ final class InkSurfacePlugin: Plugin {
         } catch { return invoke.reject("无法回收测试画面") }
       case "probe":
         return invoke.resolve(
-          ["platform": "ios", "view": true, "received": rows.count, "clockMs": CACurrentMediaTime() * 1000] as JsonObject)
+          [
+            "platform": "ios", "view": true, "received": rows.count,
+            "clockMs": CACurrentMediaTime() * 1000,
+          ] as JsonObject)
       default: return invoke.reject("未知动作")
       }
       invoke.resolve(["platform": "ios", "view": true] as JsonObject)

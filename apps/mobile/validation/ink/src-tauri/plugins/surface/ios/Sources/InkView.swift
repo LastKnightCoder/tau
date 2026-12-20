@@ -212,7 +212,8 @@ private final class Trace {
 }
 
 final class InkView: UIView {
-  var channel: Channel?
+  private var channel: Channel?
+  private var lastEpoch = -1
   private weak var webView: WKWebView?
   private var spec: InkLayout?
   private var owner: UITouch?
@@ -254,16 +255,32 @@ final class InkView: UIView {
     [
       "counters": counters, "pending": pending.count, "heldBytes": heldBytes,
       "active": current != nil, "contacts": contacts,
-      "epoch": spec?.epoch ?? -1,
+      "epoch": lastEpoch,
       "rect": [frame.minX, frame.minY, frame.width, frame.height],
     ]
+  }
+
+  // 重载后旧页面不会再撤帧。只清理待显示的内容，不补发写入或伪造确认。
+  func connect(_ next: Channel) -> JsonObject {
+    let retired = pending.count
+    channel = nil
+    cancel("reloaded")
+    if retired > 0 { count("retiredPreviews", retired) }
+    pending.removeAll()
+    heldBytes = 0
+    spec = nil
+    isHidden = true
+    isUserInteractionEnabled = false
+    channel = next
+    return ["epoch": lastEpoch, "retired": retired]
   }
 
   func configure(_ layout: InkLayout, in web: WKWebView) {
     guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
       return
     }
-    if let spec, layout.epoch < spec.epoch { return }
+    guard layout.epoch > lastEpoch else { return }
+    lastEpoch = layout.epoch
     webView = web
     if superview !== parent { parent.insertSubview(self, aboveSubview: web) }
     if spec?.epoch != layout.epoch { cancel("changed") }

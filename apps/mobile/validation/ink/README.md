@@ -45,7 +45,10 @@ python3 trial.py sim android --case erase --no-snapshot
 python3 trial.py sim android --case erase --theme dark --no-snapshot
 python3 trial.py sim android --case fault --no-snapshot
 python3 trial.py sim android --case sampleSwitch --no-snapshot
+python3 trial.py sim android --case reconnect --no-snapshot
+python3 trial.py sim android --case resume --no-snapshot
 python3 trial.py sim android --case recovery --no-snapshot
+python3 trial.py sim android --case recovery --lean --no-snapshot
 python3 system_input.py sim --tool web-pairs
 python3 system_input.py sim --tool multi-touch
 python3 system_input.py sim --tool erase
@@ -218,8 +221,9 @@ python3 system_input.py android --tool remove
 - `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，专用模拟器还核对合并后的最后一份诊断快照，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理、越界回入时的分段预览和提交、历史及重开。
 - `legibility` 用合成笔画写三行，依次是原轨迹、默认平滑及同样的采样点放慢一倍。每行核对负号、小数点、竖钩、直角、根号、上标及荧光往返和叠画。命令输出 `ready` 表明报告已收回，`result.needsReview` 为真时必须查未覆盖的位置和局部图，不能判为笔形通过。批次加速输入不参加计时。传 `--candidate` 或 `--steady` 用折返候选或慢写降噪候选替换第三行，速度与第一行相同，任一独立检查位置没有墨就中止。`--fine` 保留第一行原轨迹，改用慢写与细线候选对照第二、三行，右端增加线宽 2 的菱形。普通试写的默认参数不变。
 - `sampleSwitch` 只在专用模拟器上运行，使用独立的合成稿与样例副本。验证跨样例修改、返回白板、保存中断后拒绝切换、重试及冷启动重开。
-- `reconnect` 仅专用模拟器。模拟结束回放时切到 WebView，实际重载页面，检查新页面能接管仍在的原生视图并写入第一笔。
-- `recovery` 在测试文件替换前模拟写入失败，核对旧文件、画面、换页限制和重试，最后重启读回。`volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
+- `reconnect` 仅专用模拟器。保留一笔已保存但待撤帧、一笔未抬起的输入，重载 WebView。检查第一笔只恢复一次、旧预览释放、旧页面迟到的写入被拒绝，并在新页面写一笔再往返样例。紧接着跑 `resume` 应恢复两笔。普通启动若提示「重载前有笔迹未确认」，只对照已保存版本，原生撤帧数不能证明落盘。
+- `recovery` 在替换前分别中断单独一次写入、连续写入的第一份与最后一份。检查画面、已提交文件、换页限制、重试与冷启动。三次写入失败均来自故障注入。`--lean` 另验基于文件前缀的增量写入与样例隔离。
+- `volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
 - `dense` 按空板、240 笔和 800 笔分别预热后测三轮，每轮连续五笔。`limits` 校验实验室内部的笔数、采点边界，不代表正式数据库容量。`layers.py` 需要 Pillow，对比合成卡片前后、原生暂画及确认画面的内外采样区。
 - `contour.py` 用桌面 Chrome 逐像素比较分块预览和整笔落定，依赖上面的离线构建与 Playwright CLI。核查三档缩放、逐点和不同分批、往返及原地密集绕圈。查看 `output/playwright/ink-contour-*/result.json` 的 `deltaPixels`（透明度偏差大于 2 的像素数）、`maxDelta` 和 `flattened`（已达到路径容量上限的分块数）。抗锯齿结果依浏览器而异。加 `--caps` 则另查首尾减压，在三档倍率和两种像素位置对照内圈是否封闭。每行依次为倍率、模式、压力响应、闭合失败数、误封数和两类总数。另传 `--tiles` 检查不同方向笔迹的暂存底图、填充量、边缘和取消还原。
 - `viewport` 只在专用模拟器使用。分别在白板与 PDF 已有墨迹上分批画线并原路折返，取横截面查接缝。取消、旋转放大、切页并返回后，核对整幅墨层像素、两份文件和待确认笔数。为避免影响计时，这些读取单独运行。

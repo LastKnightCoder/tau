@@ -59,7 +59,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
             val page = web ?: return@runOnUiThread invoke.reject("页面不可用")
             try {
                 when (args.action) {
-                    "connect" -> ink.channel = args.onEvent
+                    "connect" -> return@runOnUiThread invoke.resolveObject(ink.connect(requireNotNull(args.onEvent)))
                     "layout" -> ink.configure(requireNotNull(args.layout), page)
                     "ack" -> {
                         val applied = System.nanoTime()

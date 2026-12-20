@@ -182,11 +182,16 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
     Ok(Some(value))
 }
 
-// 只缓存隔离回放的最后一次成功写入。页面提供对应版本才可沿用旧前缀。
 #[derive(Default)]
 pub struct FixtureStore {
-    page: Mutex<Fixture>,
+    writer: Mutex<Writer>,
     directory: OnceLock<PathBuf>,
+}
+
+#[derive(Default)]
+struct Writer {
+    generation: u64,
+    fixture: Fixture,
 }
 
 impl FixtureStore {
@@ -204,6 +209,7 @@ impl FixtureStore {
     }
 }
 
+// 只缓存隔离回放的最后一次成功写入。页面提供对应版本才可沿用旧前缀。
 #[derive(Default)]
 struct Fixture {
     revision: u64,
@@ -283,6 +289,11 @@ impl Fixture {
 }
 
 enum Stored {
+    Opened {
+        writer: u64,
+        request: Option<String>,
+        available: Vec<&'static str>,
+    },
     Data(Option<String>),
     Measured(serde_json::Value),
 }
@@ -291,7 +302,8 @@ enum Stored {
 pub async fn record(
     app: tauri::AppHandle,
     action: String,
-    mut data: Option<String>,
+    data: Option<String>,
+    writer: Option<u64>,
     base: Option<u64>,
     file_backed: Option<bool>,
     prefer_clone: Option<bool>,
@@ -308,46 +320,71 @@ pub async fn record(
         let fixture = app.state::<FixtureStore>();
         let dir = fixture.directory(&app)?;
         let resolved = clock_ms();
-        if let Some(value) = data.as_mut().filter(|_| {
-            matches!(
-                action.as_str(),
-                "fixture" | "interrupt-fixture" | "measure-fixture" | "interrupt-measure"
-            )
-        }) {
-            let mut store = fixture.page.lock().map_err(|_| "实验文件队列中断")?;
+        // 新页面读取原稿前先等待已进入替换阶段的写入。仍在排队的旧请求须在触碰临时文件前退出。
+        if action == "request" && data.is_none() {
+            let mut state = fixture.writer.lock().map_err(|_| "实验文件队列中断")?;
+            let request = access(dir, &action, None).map_err(|e| e.to_string())?;
+            // 备用稿只在选中时读取，单份损坏不能阻断主稿启动。
+            let available = ["trial", "replay", "copy1", "copy2"]
+                .into_iter()
+                .filter(|name| request.is_none() && dir.join(format!("{name}.json")).is_file())
+                .collect();
+            state.generation += 1;
+            state.fixture = Fixture::default();
+            return Ok(Stored::Opened {
+                writer: state.generation,
+                request,
+                available,
+            });
+        }
+        if let Some(value) = data {
+            let mut state = fixture.writer.lock().map_err(|_| "实验文件队列中断")?;
+            if writer != Some(state.generation) || state.generation == 0 {
+                return Err("页面已重载，拒绝旧页面写入".to_owned());
+            }
             if matches!(action.as_str(), "measure-fixture" | "interrupt-measure") {
                 fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                 let started = clock_ms();
-                let mut info = store
+                let mut info = state
+                    .fixture
                     .write(
                         dir,
-                        std::mem::take(value),
+                        value,
                         base,
                         action == "interrupt-measure",
                         file_backed.unwrap_or(false),
                         prefer_clone.unwrap_or(false),
                     )
                     .map_err(|e| e.to_string())?;
-                drop(store);
+                drop(state);
                 info["command"] = serde_json::json!({
                     "entered": entered, "worker": worker, "resolved": resolved,
                     "started": started, "finished": clock_ms()
                 });
                 return Ok(Stored::Measured(info));
             }
-            store.saved = String::new();
-            store.committed = None;
-            return access(dir, &action, Some(value))
+            if matches!(action.as_str(), "fixture" | "interrupt-fixture") {
+                state.fixture.saved = String::new();
+                state.fixture.committed = None;
+            }
+            return access(dir, &action, Some(&value))
                 .map(Stored::Data)
                 .map_err(|e| e.to_string());
         }
-        access(dir, &action, data.as_deref())
+        access(dir, &action, None)
             .map(Stored::Data)
             .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
     match value {
+        Stored::Opened {
+            writer,
+            request,
+            available,
+        } => serde_json::json!({ "writer": writer, "request": request, "available": available })
+            .body()
+            .map_err(|e| e.to_string()),
         Stored::Measured(mut info) => {
             info["command"]["resumed"] = clock_ms().into();
             info.to_string().body().map_err(|e| e.to_string())

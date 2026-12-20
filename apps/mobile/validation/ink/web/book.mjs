@@ -11,6 +11,7 @@ export const examples = {
   cut: "切口",
 };
 const get = id => document.getElementById(id);
+export const originals = { copy1: "trial", copy2: "replay" };
 const mark = (id, yes) => get(id).setAttribute("aria-pressed", String(yes));
 const workbook = volume => (volume ? "ink-lab-practice/1" : "ink-lab-mathematics/1");
 
@@ -104,14 +105,17 @@ export function createBook({
         await painted();
       }
       await flush();
-      const original = { copy1: "trial", copy2: "replay" }[destination];
+      const original = originals[destination];
       // 切换前队列仍属于上一个目标，按将要打开的目标读取，成功后再切换写入位置。
       let data = null;
       if (!fresh) {
         if (sample) data = await record(sampleFile(sample));
         else if (n) data = await record(storage(n));
         else if (trial) data = await record("fixture");
-        else data = (await record(destination)) ?? (original ? await record(original) : null);
+        else {
+          data = (await record(destination)) ?? (original ? await record(original) : null);
+          if (original && data === null) throw Error("试写稿已不可用");
+        }
       }
       const json = n
         ? openPacket(n, data, volume)

@@ -108,9 +108,9 @@ export class NativeInk {
   }
 
   async connect() {
-    await invoke("connect", { onEvent: this.channel });
+    const { epoch, retired } = await invoke("connect", { onEvent: this.channel });
     // 返回试写稿会重新加载页面，原生视图仍保留上一次的布局序号。
-    const { epoch } = await surface("metrics");
+    this.retired = retired;
     this.epoch = Math.max(this.epoch, epoch);
     this.key = null;
     await this.update();

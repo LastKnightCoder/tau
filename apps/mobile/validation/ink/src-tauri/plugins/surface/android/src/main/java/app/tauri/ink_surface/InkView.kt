@@ -219,7 +219,8 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
 }
 
 class InkView(context: Context) : View(context) {
-    var channel: Channel? = null
+    private var channel: Channel? = null
+    private var lastEpoch = -1
     private var spec: InkLayout? = null
     private var owner = -1
     private var lastPenNs: Long? = null
@@ -234,13 +235,28 @@ class InkView(context: Context) : View(context) {
 
     fun metrics(): Map<String, Any> = mapOf(
         "counters" to counters, "pending" to pending.size, "heldBytes" to heldBytes, "active" to (current != null),
-        "epoch" to (spec?.epoch ?: -1), "rect" to listOf(x, y, width, height)
+        "epoch" to lastEpoch, "rect" to listOf(x, y, width, height)
     )
+
+    // 旧页面的临时预览不能混入重载后的稿件，撤下它们也不代表保存成功。
+    fun connect(next: Channel): Map<String, Int> {
+        val retired = pending.size
+        channel = null
+        cancel("reloaded")
+        if (retired > 0) count("retiredPreviews", retired)
+        pending.clear()
+        heldBytes = 0
+        spec = null
+        visibility = INVISIBLE
+        channel = next
+        return mapOf("epoch" to lastEpoch, "retired" to retired)
+    }
 
     fun configure(layout: InkLayout, web: WebView) {
         val parent = web.parent as? ViewGroup ?: error("页面没有宿主")
         require(layout.units > 0 && layout.width > 0 && layout.height > 0)
-        if ((spec?.epoch ?: -1) > layout.epoch) return
+        if (layout.epoch <= lastEpoch) return
+        lastEpoch = layout.epoch
         webView = WeakReference(web)
         if (spec?.epoch != layout.epoch) cancel("changed")
         if (this.parent !== parent) {

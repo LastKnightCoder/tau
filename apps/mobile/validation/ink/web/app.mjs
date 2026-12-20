@@ -6,7 +6,7 @@ import {
 } from "../../../../../packages/ink/validation/session.mjs";
 import { WriteQueue } from "./writes.mjs";
 import { showCard } from "./cover.mjs";
-import { createBook, examples, pagePacket } from "./book.mjs";
+import { createBook, examples, originals, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { drawIcon } from "../../../../../packages/ink/validation/icons.mjs";
 import { palette } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -18,9 +18,18 @@ import { attachPointer } from "./pointer.mjs";
 
 const get = id => document.getElementById(id);
 const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+let writer;
 async function record(action, data = null, base = null, fileBacked = false, preferClone = false) {
   const bytes = data === null && action !== "clock";
-  const result = await invoke("record", { action, data, base, fileBacked, preferClone, bytes });
+  const result = await invoke("record", {
+    action,
+    data,
+    base,
+    fileBacked,
+    preferClone,
+    bytes,
+    writer,
+  });
   if (!bytes || result === null) return result;
   // 直接读取原文件，避免先转义为外层 JSON 字符串再还原。
   if (result instanceof ArrayBuffer) return decode.decode(result);
@@ -125,7 +134,7 @@ function refresh() {
 function save() {
   const begin = performance.now();
   const number = book.number();
-  if (trial && queue.measure && !number) {
+  if (trial && queue.measure && !number && !book.example()) {
     const page = encodePage(editor.strokes, editor.config, editor.encoded);
     return queue.enqueue("fixture", page, begin);
   }
@@ -234,6 +243,7 @@ function controls() {
 }
 
 async function start() {
+  document.body.inert = true;
   const filter = createFilter(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
   const probe = await invoke("surface", { payload: { action: "probe" } });
   if (!probe.view) throw Error("未连接原生视图");
@@ -241,7 +251,9 @@ async function start() {
     if (probe[side]) document.documentElement.style.setProperty("--" + side, probe[side] + "px");
   }
   platform = probe.platform;
-  const request = JSON.parse(await record("request")) ?? reconnectRequest();
+  const opened = await invoke("record", { action: "request" });
+  writer = opened.writer;
+  const request = JSON.parse(opened.request) ?? reconnectRequest();
   nonce = request.nonce;
   scenario = request.case ?? "boot";
   trial = Boolean(nonce);
@@ -268,11 +280,8 @@ async function start() {
     !Object.hasOwn(probes, scenario)
   )
     throw Error("未知自动化场景");
-  const existing = trial
-    ? scenario === "resume"
-      ? await record("fixture")
-      : null
-    : await record("board");
+  const resuming = scenario === "resume" || (scenario === "reconnect" && request.priorEpoch);
+  const existing = trial ? (resuming ? await record("fixture") : null) : await record("board");
   editor = new Editor(get("paper"), filter);
   editor.reset(!trial && existing === null ? serialize([], defaults) : existing);
   const appearance = matchMedia("(prefers-color-scheme: dark)");
@@ -285,7 +294,7 @@ async function start() {
     theme();
     refresh();
   });
-  if (trial && scenario === "resume" && (existing === null || editor.save() !== existing))
+  if (trial && resuming && (existing === null || editor.save() !== existing))
     throw Error("无法完整重开试验稿");
   controls();
   pointer = attachPointer(
@@ -339,9 +348,8 @@ async function start() {
     });
   if (!trial) {
     const select = get("restore");
-    const originals = { copy1: "trial", copy2: "replay" };
     for (const [key, source] of Object.entries(originals)) {
-      if ((await record(source)) !== null) {
+      if (opened.available.includes(key) || opened.available.includes(source)) {
         select.add(new Option(key === "copy1" ? "试写 A" : "试写 B", key));
       }
     }
@@ -377,6 +385,7 @@ async function start() {
   const stable = await native.settled();
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
+  document.body.inert = false;
   window.addEventListener("resize", () => native.update().catch(failed));
   // 诊断文件只含最后一次快照。连续抬笔只标脏，不给每一笔增加一次排队刷盘。
   let diagnosticTimer, collecting;
@@ -448,6 +457,7 @@ async function start() {
   });
   observer.observe(editor.canvas);
   get("store").textContent = trial ? "隔离回放" : existing === null ? "空白画板" : "已从本机恢复";
+  if (!trial && native.retired) get("store").textContent = "重载前有笔迹未确认，请核对";
   refresh();
   const samples = signals();
   const points = Object.values(samples).reduce((sum, rows) => sum + filter(rows).length / 4, 0);
@@ -472,7 +482,7 @@ async function start() {
   }
   let result;
   if (trial && Object.hasOwn(probes, scenario)) {
-    editor.replace([]);
+    if (!resuming) editor.replace([]);
     refresh();
     await native.update();
     result = await probes[scenario]({
@@ -482,6 +492,7 @@ async function start() {
       record,
       save,
       request,
+      writer,
       platform,
       book,
       writes: queue.measurements,

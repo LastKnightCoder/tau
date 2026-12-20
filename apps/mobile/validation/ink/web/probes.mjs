@@ -10,6 +10,7 @@ import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore } from "../../../../../packages/ink/validation/session.mjs";
 import { surface, painted } from "./native.mjs";
+import { invoke } from "@tauri-apps/api/core";
 
 export function requireResult(condition, reason) {
   if (!condition) throw Error(reason);
@@ -915,7 +916,7 @@ async function sampleSwitch({ editor, native, book, record, flush, queue }) {
   return { samplesIsolated: true };
 }
 
-async function recovery({ editor, native, queue, flush, record, book, request, refresh }) {
+async function recovery({ editor, native, queue, flush, record, book, request, refresh, save }) {
   if (request.incremental) queue.incremental = queue.measure = true;
   queue.fileBacked = native.releaseGeometry = request.lean === true;
   queue.preferClone = request.preferClone === true;
@@ -963,7 +964,63 @@ async function recovery({ editor, native, queue, flush, record, book, request, r
     if (queue.measurements.at(-1).append || editor.save() !== (await record("fixture")))
       throw Error("撤销后接错前缀");
   }
-  return { simulatedFailure: "before-rename", committedPrefixRetained: true, recovered: true };
+  // 连写时第一份快照失败，排在后面的快照仍包含两笔，不能把失败提示留给已经保存的稿件。
+  const append = x => {
+    editor.gesture([x, 390, -1, 0], "合成", "pen");
+    return save();
+  };
+  const count = editor.strokes.length;
+  queue.interrupt = true;
+  const first = append(410);
+  const second = append(420);
+  await rejected(() => first, "队首写入未按预期中断");
+  await second;
+  await flush();
+  requireResult(
+    !queue.failed &&
+      editor.strokes.length === count + 2 &&
+      editor.save() === (await record("fixture")),
+    "末次完整保存未恢复失败的前一笔"
+  );
+
+  // 反过来，队首的成功不能掩盖末笔失败。切换必须等待并保留原有目标。
+  const third = append(430);
+  const durable = editor.save();
+  queue.interrupt = true;
+  const fourth = append(440);
+  const latest = editor.save();
+  const blocked = rejected(() => book.openExample("formula", true), "末笔未保存时切换到了样例");
+  await third;
+  await rejected(() => fourth, "末笔故障注入未生效");
+  await blocked;
+  requireResult(
+    queue.failed &&
+      !book.example() &&
+      editor.save() === latest &&
+      (await record("fixture")) === durable,
+    "队首成功掩盖了末笔失败"
+  );
+  document.getElementById("retry").click();
+  await flush();
+  requireResult(
+    !queue.failed && queue.failures === 3 && (await record("fixture")) === latest,
+    "队尾失败后未能恢复最后一笔"
+  );
+  await book.openExample("formula", true);
+  await native.submit([720, 180, -1, 0]);
+  await book.open(0);
+  requireResult(
+    editor.save() === latest &&
+      (await record("fixture")) === latest &&
+      editor.strokes.length === count + 4,
+    "连续保存重试后错写到另一份稿件"
+  );
+  return {
+    simulatedFailure: "before-rename",
+    committedPrefixRetained: true,
+    recovered: true,
+    queuedRecovery: true,
+  };
 }
 
 // 只让同一 WebView 的这一次重载接续本轮合成验证。
@@ -973,21 +1030,48 @@ export function reconnectRequest() {
   sessionStorage.removeItem("ink-reconnect");
   history.replaceState(null, "", location.pathname);
   if (!packet) return {};
-  const { nonce, priorEpoch, snapshot } = JSON.parse(packet);
-  if (!/^[0-9a-f]{32}$/.test(nonce) || !Number.isInteger(priorEpoch)) return {};
-  return { case: "reconnect", nonce, priorEpoch, snapshot };
+  const { nonce, priorEpoch, priorWriter, snapshot } = JSON.parse(packet);
+  if (
+    !/^[0-9a-f]{32}$/.test(nonce) ||
+    !Number.isInteger(priorEpoch) ||
+    !Number.isSafeInteger(priorWriter)
+  )
+    return {};
+  return { case: "reconnect", nonce, priorEpoch, priorWriter, snapshot };
 }
 
-async function reconnect({ native, request, editor, flush, record }) {
+async function reconnect({ native, request, editor, flush, record, book, writer }) {
   if (!request.priorEpoch) {
+    // 第一笔已保存，原生仍在等旧页面的撤帧回执。另一笔还没有抬起。
+    let reached;
+    const received = new Promise(resolve => {
+      reached = resolve;
+    });
+    native.beforeAck = () => {
+      reached();
+      return new Promise(() => {});
+    };
+    await surface("simulate", { rows: [220, 165, -1, 0, 280, 192, -1, 35] });
+    await received;
+    await flush();
+    requireResult((await record("fixture")) === editor.save(), "重载前第一笔未落盘");
     editor.tool = "erase";
     await native.update();
     native.backend = "web";
     await native.update();
-    const { epoch } = await surface("metrics");
+    native.backend = "native";
+    editor.tool = "pen";
+    await native.submit([430, 250, -1, 0], { phase: "begin" });
+    const { epoch, pending, active, heldBytes } = await surface("metrics");
+    requireResult(pending === 1 && active && heldBytes > 0, "未实际进入重载时原生与页面交接的间隙");
     sessionStorage.setItem(
       "ink-reconnect",
-      JSON.stringify({ nonce: request.nonce, priorEpoch: epoch, snapshot: request.snapshot })
+      JSON.stringify({
+        nonce: request.nonce,
+        priorEpoch: epoch,
+        priorWriter: writer,
+        snapshot: request.snapshot,
+      })
     );
     location.hash = "ink-reconnect";
     location.reload();
@@ -998,15 +1082,41 @@ async function reconnect({ native, request, editor, flush, record }) {
     metrics.epoch === native.epoch,
     "页面重载后仍持有先前布局 " + metrics.epoch + " / " + native.epoch
   );
+  requireResult(
+    !metrics.active && !metrics.pending && !metrics.heldBytes,
+    "重载后上个页面还有预览待撤 " + metrics.pending + "，占用 " + metrics.heldBytes
+  );
+  requireResult(native.retired === 1 && !metrics.counters.ack, "旧预览被当成新的保存确认");
+  const saved = await record("fixture");
+  requireResult(
+    editor.strokes.length === 1 && editor.strokes[0].rows.at(-4) === 280 && editor.save() === saved,
+    "重载丢失或重复了确认笔迹"
+  );
   await native.submit([120, 210, -1, 0, 200, 210, -1, 120]);
   await flush();
+  requireResult(writer > request.priorWriter, "重载未更新文件写入资格");
+  await rejected(
+    () => invoke("record", { action: "fixture", data: saved, writer: request.priorWriter }),
+    "上个页面的迟到写入覆盖了新稿"
+  );
+  await book.openExample("formula", true);
+  await book.open(0);
   requireResult(
-    editor.strokes.length === 1 &&
-      editor.strokes[0].tool === "pen" &&
+    editor.strokes.length === 2 &&
+      editor.strokes[0].rows.at(-4) === 280 &&
+      editor.strokes[1].rows.at(-4) === 200 &&
+      editor.strokes[1].tool === "pen" &&
       (await record("fixture")) === editor.save(),
     "返回后首笔未能写入"
   );
-  return { priorEpoch: request.priorEpoch, epoch: metrics.epoch, firstAccepted: true };
+  return {
+    priorEpoch: request.priorEpoch,
+    epoch: metrics.epoch,
+    firstAccepted: true,
+    retired: native.retired,
+    restored: editor.strokes.length,
+    staleWriteRejected: true,
+  };
 }
 
 function previewTrial(run) {
