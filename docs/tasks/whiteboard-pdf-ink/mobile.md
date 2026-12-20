@@ -4,7 +4,7 @@
 
 ## 本轮交接
 
-**授权和目标**　从 `codex/whiteboard-pdf-ink@4822e26d0` 继续。用户已取消原有时间限制。按[任务入口的完成条件](README.md#当前交接)持续迭代，独立处理能复现的问题。已在用户指定的有线 iPad 和无线 Android 手机上运行独立验证包，iPhone 仅做识别。两台真机都已交还。接下来只用专用模拟器和已获授权的合成证据，不自动操作真机、正式产品、私人资料库、协作房间或发布流程。
+**授权和目标**　从 `codex/whiteboard-pdf-ink@ee87bf7c1` 继续。用户已取消原有时间限制。按[任务入口的完成条件](README.md#当前交接)持续迭代，独立处理能复现的问题。已在用户指定的有线 iPad 和无线 Android 手机上运行独立验证包，iPhone 仅做识别。两台真机都已交还。接下来只用专用模拟器和已获授权的合成证据，不自动操作真机、正式产品、私人资料库、协作房间或发布流程。
 
 **当前工作**　[本次复审](verification.md#证据表)保留实笔丢笔、橡皮不删除和白点的真人复验缺口。[质量对照](quality.md)查到短笔失真、荧光交接异常，替代方案仅在受控实验中验证。三份早期手写稿均按私人资料保全，实验只写独立测试文件。接手先读此页、`git status --short --branch` 和最近四个提交。主工作树有独立开发活动，只在 `~/.codex/worktrees/whiteboard-pdf-ink/editor` 工作。
 
@@ -23,10 +23,39 @@
 | 已交还的 iPad         | `c93eb2973`。已有输入、橡皮与恢复修正，短笔候选和荧光局部恢复尚未进入这次安装                                                                                                                                           |
 | 已交还的 Android 手机 | `9dcef7ffb`。这次无线试验较早，未安装后续重载修正和算法候选。独立 ADB 服务已退出，未改原配对和默认服务                                                                                                                  |
 | iPhone                | 真机仅做识别。移动小屏运行证据来自 SE 三代模拟器                                                                                                                                                                        |
-| 最新模拟器验证代码    | `0c24d7c65`。运行 `trial.py` 的 `--candidate`、`handoff.py` 的 `--patch` 或 `relay.py` 的 `--study` 进入对应实验。普通手写仍为基线                                                                                      |
+| 上轮模拟器基线        | `0c24d7c65`。`trial.py --candidate`、`handoff.py --patch`、`relay.py --study` 留作复跑                                                                                                                                  |
+| 最新模拟器验证代码    | `d07c0b333`。`trial.py --case legibility --steady`、`handoff.py --tiles --diagonal`、`relay.py --steady` 分别验证小字、长斜笔和三端互改。普通手写仍为基线                                                               |
 | 本地交接              | `output/ink-mobile/Tau-Ink-Evidence.html` 按设备和场景查看局部画面及长测，`output/ink-exploration/Tau-Ink-Lab.html` 可离线试写。`output/ink-validation/` 中的归档按[Windows 接手手册](windows.md)核对共同基线与完整提交 |
 
-### 交付复核
+### 本轮复核
+
+本轮只运行了专用模拟器和桌面 Chrome。构建、录屏和不录屏计时分开判读。慢写、短笔、异常末点、抗锯齿、合成、内存及长帧反例的条件和回执见[质量与性能复验](quality.md#底层质量与性能复验)。
+
+- **构建。** 从 `d07c0b333` 导出独立源码并重建 ARM64 调试包，包名 `com.txiong.tau.inklab`。`Tau-Ink-Lab-d07c0b333-arm64-debug.apk` 共 26,277,911 字节。签名复核通过，无网络权限，解包未发现开发机用户目录。安装此包到专用 Android 平板模拟器后再次复验，未安装到任何用户真机。普通输入保留原有默认值，新算法只供对照。
+- **交换。** 运行 `python3 relay.py sim --steady`，用原始模式 0 的下划线验证旧笔，公式与旁注使用模式 5。Chrome 用鼠标局部擦除并撤销重做，Android 移动九笔，圈外小点保留，再交回来源端。检查切口、原始采样、笔形配置、位移与重开。PDF 组另查换页、第二页和白板文件保全。下表桌面目录位于 `output/playwright`，每组都含原稿、切口、移动与独立的 10 笔及 800 笔成本探针。文件交换没有接入业务数据库或复制协议。
+
+| 场景         | iPad 起笔 | 桌面目录                    | Android 改写 / 重开 | iPad 导入 / 重开    | 移动后字节 |
+| ------------ | --------- | --------------------------- | ------------------- | ------------------- | ---------- |
+| 白板等宽     | ea8febdd  | ink-mono-board-0d34c89f     | 0358a946 / 738ffe72 | 4dcb7f18 / 667be0fe | 9,218      |
+| PDF 等宽     | db454e39  | ink-mono-pdf-5e98dde5       | 73c132a9 / 3ad20a8e | 8f7a74da / de87e16b | 9,218      |
+| 白板合成压力 | 7617797f  | ink-pressure-board-36a36b55 | 2ec067a9 / 595263ea | 1aff8ab0 / 3399de27 | 10,837     |
+| PDF 合成压力 | 7d9e4e6e  | ink-pressure-pdf-81e33867   | 3b3af309 / 5ce16310 | 48429c94 / 6f888680 | 10,837     |
+
+**重复验证。** 最终构建在每个模拟器各跑一轮 `trial.py` 场景。下表回执均位于 `output/ink-mobile/runs` 中相应的 `sim` 或 `android` 目录。坏输入场景故意送入一次倒序样本，故障恢复场景故意在替换文件前中断一次。两个受控错误都如期触发，重试后可以继续，不能据计数为零推断错误路径已测。
+
+| 动作                   | 对应场景                   | iPad 模拟器 / Android 模拟器                                  |
+| ---------------------- | -------------------------- | ------------------------------------------------------------- |
+| 容量边界、连续 80 笔   | edge、burst                | dc7fe560 / 1c7f089b、88fe4198 / 3c22cd47                      |
+| 输入所有权、24 次点划  | arbitration、input         | 0f3d62a9 / 60e581d8、d420960d / 0b194c4c                      |
+| 混合笔型、擦除         | brushes、erase             | e198e417 / 249c941c、a0099954 / 0ca53c66                      |
+| PDF 与视口切换         | pdf、viewport              | 6cd57892 / f111c8ee、70cd884e / 7fb7330e                      |
+| 坏输入、写入中断、重连 | fault、recovery、reconnect | 6ba566d7 / 34ace4ba、f0be2c35 / 66108d26、4bbea66c / bec237c1 |
+
+**系统触摸。** 在相同构建继续跑 `system_input.py` 的 `pen`、`erase`、`remove`。XCUITest 的 `system-aa623895` 和 ADB 的 `system-4fd4c305` 各 12 组点与短划都读回，24 次确认，最大起点单轴误差分别为 0.724、0.343 个物理像素。`4337c26c`、`082c9e3d` 验证从书写切到局部橡皮留下切口。`880cfc38`、`9cc9a4ca` 验证切到整笔橡皮后命中笔被删除。仅代表模拟器触摸事件，不能关闭真人丢笔、擦不掉和白点的反馈。两台专用模拟器已关闭。
+
+**离线交接。** `ink-report-03bd5b1` 用 Chrome 核对 1,350、390、320 像素宽度、深色模式、放大和五组设备共 53 幅受控画面，未出现横向溢出或页面异常。真机和六组半小时长测沿用上轮证据。最新模拟器实验可在证据页选择“慢写降噪”和“长斜笔与折返”。普通试写仍保持原参数，交接包中的 `examples/formula.json` 和 `examples/dense.json` 可在离线手写实验室直接导入。
+
+### 上轮交付复核
 
 - 代码基线 `0c24d7c65`。从 Git 导出独立包及 `packages/ink`，只复用工作区依赖，重建调试 APK。普通增量包可能残留 ZIP 预留空间和 Rust 编译目录，交接构建对 `RUSTFLAGS` 设 `--remap-path-prefix=$HOME=/build`。验证独立包名、ARM64、调试签名、不含联网权限，解包检索本机用户目录零命中。`Tau-Ink-Lab-0c24d7c65-arm64-debug.apk` 为 26,275,263 字节，只供隔离试验。构建工具仍有第三方弃用和 Java 目标版本警告。
 - 从这份 APK 启动专用 AVD。`android/legibility-dd9291d0`、`recovery-8d222f3b` 及 `resume-40c8b884`、`erase-8f866eff`、`reconnect-043b65f4`、`pdf-1611a75b` 与 `handoff-331a994e` 完成。局部恢复录像在 800 笔背景下没有捕获单笔闪断或变深。iPad 模拟器复跑 `legibility-1e215dca`、`recovery-8e6207f6` 及 `resume-2d629235`、`reconnect-9226cb13`、`erase-bffdaeca`。
