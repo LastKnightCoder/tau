@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from math import ceil
 from pathlib import Path
 from statistics import median
@@ -23,6 +23,77 @@ def quantiles(values):
 def calibration(samples):
     before, native, after = min(samples, key=lambda t: t[2] - t[0])
     return (before + after) / 2 - native, (after - before) / 2 + 1
+
+
+def delayed_lanes(lanes, begin, end):
+    # 只算校时误差范围内仍会相交的逾期区间。没有相交并不代表线程一直空闲。
+    return [
+        name
+        for name, (meter, offset, error) in lanes.items()
+        if any(
+            a + offset + error < end and a + dt + offset - error > begin
+            for a, dt in meter["late"]
+        )
+    ]
+
+
+def frame_summary(rounds):
+    windows = [r["platform"]["windowFrames"] for r in rounds]
+    stages = {}
+    for key in windows[0]["stages"]:
+        rows = [w["stages"][key] for w in windows]
+        stages[key] = {
+            "n": sum(row["n"] for row in rows),
+            "over16": sum(row["over16"] for row in rows),
+            "over49": sum(row["over49"] for row in rows),
+            "max": max(row["max"] for row in rows),
+        }
+    return {
+        "count": sum(w["count"] for w in windows),
+        "dropped": sum(w["dropped"] for w in windows),
+        "worst": max((w["worst"] for w in windows), key=lambda w: w.get("total", 0)),
+        "stages": stages,
+    }
+
+
+def pulse_summary(rounds):
+    timers = defaultdict(list)
+    frames = Counter()
+    returns = []
+    for cycle in rounds:
+        platform = cycle["platform"]
+        clock, clock_error = calibration(cycle["clock"])
+        storage, storage_error = calibration(cycle["saveClock"])
+        lanes = {
+            "page": (cycle["pagePulse"], 0, 0),
+            "main": (platform["mainPulse"], clock, clock_error),
+            "worker": (platform["workerPulse"], clock, clock_error),
+        }
+        for name, (meter, _, _) in lanes.items():
+            if not meter["ticks"] or meter["dropped"]:
+                raise ValueError("线程间隔明细丢失")
+            timers[name].extend(dt for _, dt in meter["late"])
+
+        for start, dt in cycle["gaps"]:
+            frames["+".join(delayed_lanes(lanes, start, start + dt)) or "none"] += 1
+        for stroke in cycle["strokes"]:
+            start = stroke["command"]["resumed"] + storage
+            end = stroke["done"]
+            if end - start - storage_error >= 16:
+                returns.append(
+                    {
+                        "id": stroke["id"],
+                        "ms": round(end - start, 3),
+                        "overlap": delayed_lanes(lanes, start + storage_error, end),
+                    }
+                )
+    return {
+        "lateMs": {
+            k: {"count": len(v), "duration": quantiles(v)} for k, v in timers.items()
+        },
+        "longFrameOverlap": dict(frames),
+        "slowReturns": returns,
+    }
 
 
 def costs(rounds):
@@ -51,8 +122,27 @@ def costs(rounds):
                 "sync": stroke["fileCosts"]["syncUs"] / 1000,
                 "ack": stroke["ackMs"],
             }
+            if "resumed" in cmd:
+                row["resumeWorker"] = cmd["resumed"] - cmd["finished"]
+                row["dispatchReturn"] = stroke["done"] - cmd["resumed"] - storage
             if cycle["platform"].get("callbacks") is not None:
                 ack = stroke["ack"]
+                if "rustEntered" in ack:
+                    row.update(
+                        ackToRust=ack["rustEntered"] + storage - stroke["ackAt"],
+                        rustToPlugin=ack["entered"]
+                        + clock
+                        - ack["rustEntered"]
+                        - storage,
+                        pluginToRust=ack["rustResumed"]
+                        + storage
+                        - ack["finished"]
+                        - clock,
+                        rustToPage=stroke["receive"]
+                        + stroke["ackMs"]
+                        - ack["rustResumed"]
+                        - storage,
+                    )
                 row.update(
                     toPlugin=ack["entered"] + clock - stroke["ackAt"],
                     toMain=ack["applied"] - ack["entered"],
@@ -70,6 +160,11 @@ def costs(rounds):
         "slowSave": max(stages, key=lambda r: r["save"]),
         "slowAck": max(stages, key=lambda r: r["ack"]),
     }
+    if rounds[0].get("pagePulse"):
+        result["pulses"] = pulse_summary(rounds)
+        window = rounds[0]["platform"].get("windowFrames", {})
+        if "stages" in window:
+            result["windowFrames"] = frame_summary(rounds)
     if "maxWorkMs" in rounds[0]["platform"]:
         result["maxWorkMs"] = max(c["platform"]["maxWorkMs"] for c in rounds)
         result["callbackGaps"] = len(delays)

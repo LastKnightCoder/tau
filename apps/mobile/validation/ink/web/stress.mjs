@@ -30,6 +30,29 @@ function frames(segments, longest) {
   };
 }
 
+// 计时器到期到实际执行之间的延迟。页面有机会运行脚本时，仍可能收不到显示回调。
+export function capturePulse() {
+  const meter = { ticks: 0, dropped: 0, late: [] };
+  let handle, due;
+  function schedule() {
+    due = performance.now() + 16;
+    handle = setTimeout(() => {
+      const dt = performance.now() - due;
+      meter.ticks++;
+      if (dt >= 16) {
+        if (meter.late.length < 128) meter.late.push([due, dt]);
+        else meter.dropped++;
+      }
+      schedule();
+    }, 16);
+  }
+  schedule();
+  return () => {
+    clearTimeout(handle);
+    return meter;
+  };
+}
+
 export function captureFrames(gaps) {
   let previous = 0,
     handle = 0,

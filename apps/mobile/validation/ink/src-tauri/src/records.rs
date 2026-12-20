@@ -11,7 +11,7 @@ use tauri::{
 };
 
 // 页面只用同一轮的短往返校准单调时钟，不与系统时间相减。
-fn clock_ms() -> f64 {
+pub(crate) fn clock_ms() -> f64 {
     static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
     ORIGIN.elapsed().as_secs_f64() * 1000.0
 }
@@ -282,6 +282,11 @@ impl Fixture {
     }
 }
 
+enum Stored {
+    Data(Option<String>),
+    Measured(serde_json::Value),
+}
+
 #[tauri::command]
 pub async fn record(
     app: tauri::AppHandle,
@@ -328,18 +333,26 @@ pub async fn record(
                     "entered": entered, "worker": worker, "resolved": resolved,
                     "started": started, "finished": clock_ms()
                 });
-                return Ok(Some(info.to_string()));
+                return Ok(Stored::Measured(info));
             }
             store.saved = String::new();
             store.committed = None;
-            return access(dir, &action, Some(value)).map_err(|e| e.to_string());
+            return access(dir, &action, Some(value))
+                .map(Stored::Data)
+                .map_err(|e| e.to_string());
         }
-        access(dir, &action, data.as_deref()).map_err(|e| e.to_string())
+        access(dir, &action, data.as_deref())
+            .map(Stored::Data)
+            .map_err(|e| e.to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
     match value {
-        Some(text) if raw => Ok(InvokeResponseBody::Raw(text.into_bytes())),
-        other => other.body().map_err(|e| e.to_string()),
+        Stored::Measured(mut info) => {
+            info["command"]["resumed"] = clock_ms().into();
+            info.to_string().body().map_err(|e| e.to_string())
+        }
+        Stored::Data(Some(text)) if raw => Ok(InvokeResponseBody::Raw(text.into_bytes())),
+        Stored::Data(other) => other.body().map_err(|e| e.to_string()),
     }
 }

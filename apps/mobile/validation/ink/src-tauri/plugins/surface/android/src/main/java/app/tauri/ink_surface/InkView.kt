@@ -17,7 +17,6 @@ import app.tauri.plugin.Channel
 import java.lang.ref.WeakReference
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import org.json.JSONArray
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -77,6 +76,7 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     var previewOffset = 0
     var batches = 0
     var filterUs = 0.0
+    var previewEncodeUs = 0.0
 
     fun append(input: FloatArray): Boolean {
         if (input.isEmpty()) return true
@@ -147,17 +147,27 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
 
     fun preview(channel: Channel?, web: WebView? = null) {
         if (channel != null && size > previewOffset) {
-            val field = if (spec.tiledPreview) "cooked" else "raw"
-            val rows = (if (spec.tiledPreview) cooked else raw).copyOfRange(previewOffset, size)
+            val encodeStart = System.nanoTime()
             val offset = previewOffset
             previewOffset = size
             if (web != null && source == "synthetic" && spec.viewPreview && spec.tiledPreview) {
                 // 只发送合成预览的数字参数，提交和确认仍走原通道。
                 val sent = System.nanoTime()/1000000.0
-                val values = JSONArray(rows)
-                web.evaluateJavascript("window.tauInkPreview?.(${spec.epoch},$id,$sent,$offset,$values)",null)
+                val script = buildString(80 + (size-offset)*12) {
+                    append("window.tauInkPreview?.(").append(spec.epoch).append(',')
+                    append(id).append(',').append(sent).append(',').append(offset).append(",[")
+                    for (index in offset until size) {
+                        if (index != offset) append(',')
+                        append(cooked[index])
+                    }
+                    append("])")
+                }
+                previewEncodeUs += (System.nanoTime()-encodeStart)/1000.0
+                web.evaluateJavascript(script,null)
                 return
             }
+            val field = if (spec.tiledPreview) "cooked" else "raw"
+            val rows = (if (spec.tiledPreview) cooked else raw).copyOfRange(offset, size)
             channel.sendObject(mapOf("kind" to "preview", "epoch" to spec.epoch, "id" to id,
                                       "sentMs" to System.nanoTime()/1000000.0, "offset" to offset, field to rows))
         }
@@ -319,7 +329,8 @@ class InkView(context: Context) : View(context) {
             "kind" to "stroke", "epoch" to trace.spec.epoch, "id" to trace.id,
             "source" to trace.source, "batches" to trace.batches,
             "startMs" to trace.start/1000000.0, "upMs" to System.nanoTime()/1000000.0,
-            "filterUs" to trace.filterUs
+            "filterUs" to trace.filterUs,
+            "previewEncodeUs" to trace.previewEncodeUs
         )
         if (trace.source == "synthetic" && trace.spec.viewPreview && trace.spec.tiledPreview) {
             // 合成回放保留两份完整的 Float32，避免在显示回调逐点转十进制。

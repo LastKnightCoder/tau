@@ -346,6 +346,7 @@ export class NativeInk {
       batches: event.batches,
       points: raw?.length / 4,
       filterUs: event.filterUs,
+      previewEncodeUs: event.previewEncodeUs,
       ...(this.timing && { start: event.startMs, up: event.upMs, receive: begin, ackAt, ack }),
       pageMs,
       ackMs: performance.now() - begin,

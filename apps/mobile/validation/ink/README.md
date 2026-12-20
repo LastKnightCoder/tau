@@ -69,6 +69,20 @@ python3 handoff.py sim --direct --diagonal --dense
 - `timeline.json` 的 `costs.ms` 按笔汇总，`slowSave` 和 `slowAck` 分开列最慢的一笔。`toRust` 与 `toPage` 各有 `storageError` 估计误差，`upToPage`、`toPlugin` 与 `ackReturn` 各有 `nativeError` 估计误差。小于误差的差值可能出现负数。
 - Android 的 `platform.callbacks` 与 `platform.gaps` 一一对应，分别看回调入口间隔、主线程 CPU、上一回调耗时、两次回调相对帧时间的迟到量。`finishMs` 是含最后一批采样及整笔发送的回调耗时。页面长间隔对齐原生后再与保存区间比较。
 
+### Android 回执和显示间隔
+
+用同一构建逐组执行。第三组在书写期间重绘额外的密集页。每组约七次长划。用各自的 `report.json` 运行 `timeline.py`。
+
+```sh
+python3 latency.py android --variant aligned --lean --view-preview --schedule
+python3 latency.py android --variant aligned --lean --view-preview --schedule --observe
+python3 latency.py android --variant aligned --lean --view-preview --schedule --observe --pressure render
+```
+
+- `--observe` 仅用于 Android 专用模拟器。默认关闭。它在页面、原生主线程和一个独立后台线程各设一个 16 ms 计时器。逾期至少 16 ms 才记录从到期至实际执行的区间。后台线程也收集窗口帧统计。额外调度会影响测量，不与关闭计时的组混算。
+- `costs.pulses.longFrameOverlap` 按计时器组合统计与页面长间隔相交的次数。`slowReturns` 记录扣除校准误差仍超过 16 ms 的 Rust 返回至页面区间。`none` 仅表示未匹配到逾期区间。查看 `windowFrames.dropped` 和各阶段有效样本数 `n`，再比较 `over16`（至少 16.667 ms）及 `over49`（至少 49.9 ms）。各窗口阶段可能重叠。
+- `resumeWorker` 为写入结束到 Rust 异步任务重新运行，`dispatchReturn` 为此后直到页面处理结果。Android 笔迹确认另拆分为 `ackToRust`、`rustToPlugin`、`toMain`、`apply`、`pluginToRust` 和 `rustToPage`。跨两个原生时钟的估计需要合计两次校准误差。
+
 ### 高负载显示和原生分配
 
 两台专用模拟器上用相同构建。开始前结束同一目标上的其他实验，保留应用和系统的显示刷新设置。长测用两个终端分别运行 `sim` 和 `android`，结束后再换组。默认每个命令会重开合成稿检查字节。
@@ -165,7 +179,7 @@ python3 system_input.py sim --tool web-pairs
 python3 system_input.py android --tool remove
 ```
 
-- `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理、越界回入时的分段预览和提交、历史及重开。
+- `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，专用模拟器还核对合并后的最后一份诊断快照，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理、越界回入时的分段预览和提交、历史及重开。
 - `legibility` 用合成笔画写三行，依次是原轨迹、默认平滑及同样的采样点放慢一倍。每行核对负号、小数点、竖钩、直角、根号、上标及荧光往返和叠画。命令输出 `ready` 表明报告已收回，`result.needsReview` 为真时必须查未覆盖的位置和局部图，不能判为笔形通过。批次加速输入不参加计时。传 `--candidate` 或 `--steady` 用折返候选或慢写降噪候选替换第三行，速度与第一行相同，任一独立检查位置没有墨就中止。`--fine` 保留第一行原轨迹，改用慢写与细线候选对照第二、三行，右端增加线宽 2 的菱形。普通试写的默认参数不变。
 - `sampleSwitch` 只在专用模拟器上运行，使用独立的合成稿与样例副本。验证跨样例修改、返回白板、保存中断后拒绝切换、重试及冷启动重开。
 - `reconnect` 仅专用模拟器。模拟结束回放时切到 WebView，实际重载页面，检查新页面能接管仍在的原生视图并写入第一笔。

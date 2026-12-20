@@ -348,12 +348,26 @@ async function start() {
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
   window.addEventListener("resize", () => native.update().catch(failed));
-  let diagnostics = Promise.resolve();
+  // 诊断文件只含最后一次快照。连续抬笔只标脏，不给每一笔增加一次排队刷盘。
+  let diagnosticTimer, collecting;
+  let dirty = false,
+    snapshots = 0;
   function summarize() {
-    diagnostics = diagnostics
-      .then(async () => {
+    dirty = true;
+    if (!collecting && diagnosticTimer === undefined) {
+      diagnosticTimer = setTimeout(() => flushDiagnostics().catch(failed), 200);
+    }
+  }
+  async function flushDiagnostics() {
+    clearTimeout(diagnosticTimer);
+    diagnosticTimer = undefined;
+    if (collecting) return collecting;
+    collecting = (async () => {
+      while (dirty) {
+        dirty = false;
         await queue.pending;
         const metrics = await native.report();
+        if (dirty) continue;
         await record(
           "diagnostics",
           JSON.stringify({
@@ -366,11 +380,28 @@ async function start() {
             frame: editor.canvas.getBoundingClientRect().toJSON(),
           })
         );
-      })
-      .catch(failed);
+        snapshots++;
+      }
+    })();
+    try {
+      await collecting;
+    } finally {
+      collecting = undefined;
+      if (dirty) summarize();
+    }
   }
-  if (!trial || scenario === "system" || (scenario === "pdf" && request.step === "show"))
+  const measureSnapshots = scenario === "burst" && !request.returnToDraft;
+  if (
+    !trial ||
+    measureSnapshots ||
+    scenario === "system" ||
+    (scenario === "pdf" && request.step === "show")
+  ) {
     native.onAck = summarize;
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && dirty) flushDiagnostics().catch(failed);
+    });
+  }
   const observer = new ResizeObserver(() => {
     stop();
     refresh();
@@ -417,6 +448,19 @@ async function start() {
       queue,
       flush,
     });
+    if (measureSnapshots) {
+      await flushDiagnostics();
+      const last = JSON.parse(await record("diagnostics"));
+      if (
+        last.nonce !== nonce ||
+        last.saved !== result.sent ||
+        last.metrics.counters.ack !== result.sent ||
+        last.writeFailures ||
+        last.strokes !== result.sent
+      )
+        throw Error("诊断合并丢失最后一次确认");
+      result.snapshots = snapshots;
+    }
     refresh();
     await painted();
     get("store").textContent = "隔离回放";

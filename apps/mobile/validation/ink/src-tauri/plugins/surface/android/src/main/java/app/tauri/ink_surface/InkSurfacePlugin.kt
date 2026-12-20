@@ -21,6 +21,7 @@ class Action {
     var layout: InkLayout? = null
     var id = 0
     var accepted = false
+    var observe = false
     var rows = floatArrayOf()
     var batch = 16
     var phase = "complete"
@@ -31,7 +32,7 @@ class Action {
 class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
     private var web: WebView? = null
     private val ink by lazy { InkView(host) }
-    private val meter by lazy { FrameMeter(ink) }
+    private val meter by lazy { FrameMeter(ink, host.window) }
 
     override fun load(webView: WebView) {
         web = webView
@@ -71,7 +72,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                     }
                     "snapshot" -> return@runOnUiThread capturePage(host,page,invoke)
                     "watch" -> {
-                        meter.start()
+                        meter.start(args.observe)
                         return@runOnUiThread invoke.resolveObject(meter.metrics())
                     }
                     "frames" -> return@runOnUiThread invoke.resolveObject(meter.metrics())

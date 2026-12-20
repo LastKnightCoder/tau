@@ -131,6 +131,7 @@ def measure(
     view_preview=False,
     sliced=False,
     prefer_clone=False,
+    observe=False,
 ):
     incremental = variant != "full"
     direct = variant in ("direct", "ready", "frozen", "aligned")
@@ -165,6 +166,7 @@ def measure(
             pressure=pressure,
             sliced=sliced,
             preferClone=prefer_clone,
+            observe=observe,
             duration=seconds,
             timeout=seconds + 110,
             snapshot=False,
@@ -281,13 +283,32 @@ def measure(
                 or any(not stroke.get("ack") for stroke in cycle["strokes"])
             ):
                 raise RuntimeError("显示回调与抬笔、确认明细不完整")
+            if observe:
+                window = platform["windowFrames"]
+                if not window["count"] or window["count"] != window["stages"]["total"]["n"]:
+                    raise RuntimeError("窗口绘制测量不完整")
+                for pulse in (
+                    platform["workerPulse"],
+                    platform["mainPulse"],
+                    cycle["pagePulse"],
+                ):
+                    if not pulse["ticks"] or pulse["dropped"]:
+                        raise RuntimeError("调度对照缺采样或明细截断")
+            elif (
+                cycle.get("pagePulse")
+                or platform.get("mainPulse")
+                or platform.get("workerPulse")
+            ):
+                raise RuntimeError("非对照组启动了额外计时")
         for stroke in cycle["strokes"]:
             command = stroke["command"]
             if not (
                 command["entered"]
+                <= command["worker"]
                 <= command["resolved"]
                 <= command["started"]
                 <= command["finished"]
+                <= command["resumed"]
             ):
                 raise RuntimeError("保存阶段顺序不符")
         if direct and cycle["work"]["verified"] != 1927:
@@ -312,6 +333,7 @@ def measure(
         previewDraws=m.get("previewBatches", 0) - len(cycles) if direct else None,
         pendingBytes=m["counters"]["pendingBytesPeak"],
         cacheBytes=max(s["cacheBytes"] for c in cycles for s in c["strokes"]),
+        observe=observe,
         cloned=sum(s["fileCosts"]["cloned"] for c in cycles for s in c["strokes"]),
     )
     stats["draws"] = m["counters"].get("draw", 0)
@@ -393,7 +415,14 @@ if __name__ == "__main__":
     parser.add_argument(
         "--quick", action="store_true", help="并行跑一次受控积压并重开合成稿"
     )
+    parser.add_argument(
+        "--observe",
+        action="store_true",
+        help="在 Android 单组回放时对照主线程、后台与页面计时器",
+    )
     args = parser.parse_args()
+    if args.observe and (args.targets != ["android"] or not args.variant or args.quick):
+        parser.error("独立计时对照需要 android 和 --variant")
     if args.prefer_clone and (
         not args.lean or args.targets != ["sim"] or not args.variant
     ):
@@ -476,6 +505,7 @@ if __name__ == "__main__":
                 lean=args.lean,
                 view_preview=args.view_preview,
                 prefer_clone=args.prefer_clone,
+                observe=args.observe,
             )
             if sample is not None and current != sample:
                 raise RuntimeError("整页与增量传输保存的内容不同")

@@ -12,6 +12,14 @@ async fn surface(state: State<'_, Surface<tauri::Wry>>, payload: Value) -> Resul
         let rows = payload["rows"].as_array().ok_or("缺少测量参数")?;
         return Ok(serde_json::json!({ "received": rows.len() }));
     }
+    #[cfg(target_os = "android")]
+    if payload["action"] == "ack" {
+        let entered = records::clock_ms();
+        let mut result = state.update(payload).await?;
+        result["rustEntered"] = entered.into();
+        result["rustResumed"] = records::clock_ms().into();
+        return Ok(result);
+    }
     state.update(payload).await
 }
 

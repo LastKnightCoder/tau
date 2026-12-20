@@ -3,11 +3,107 @@ package app.tauri.ink_surface
 import android.content.Context
 import android.os.Build
 import android.os.Debug
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
 import android.os.PowerManager
 import android.view.Choreographer
+import android.view.FrameMetrics
+import android.view.Window
 import kotlin.math.roundToInt
 
-class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
+// 只在调度对照中记录到期后仍未执行的区间。与显示时间分开，不依赖 Choreographer。
+private class Pulse(private val handler: Handler) : Runnable {
+    private val late = mutableListOf<List<Double>>()
+    private var due = 0L
+    private var ticks = 0
+    private var dropped = 0
+    private var running = true
+
+    init { schedule() }
+
+    private fun schedule() {
+        due = System.nanoTime() + 16_000_000L
+        handler.postDelayed(this, 16)
+    }
+
+    @Synchronized
+    override fun run() {
+        if (!running) return
+        val dt = System.nanoTime() - due
+        ticks++
+        if (dt >= 16_000_000L) {
+            if (late.size < 128) late.add(listOf(due/1000000.0, dt/1000000.0))
+            else dropped++
+        }
+        schedule()
+    }
+
+    @Synchronized
+    fun snapshot() = mapOf("ticks" to ticks, "dropped" to dropped, "late" to late.toList())
+
+    @Synchronized
+    fun stop() {
+        running = false
+        handler.removeCallbacks(this)
+    }
+}
+
+// FrameMetrics 供系统重复使用。只在回调内读取数值，独立统计被系统丢弃的通知。
+private class WindowFrames : Window.OnFrameMetricsAvailableListener {
+    private var count = 0
+    private var dropped = 0
+    private val fields = linkedMapOf(
+        "total" to FrameMetrics.TOTAL_DURATION,
+        "delay" to FrameMetrics.UNKNOWN_DELAY_DURATION,
+        "input" to FrameMetrics.INPUT_HANDLING_DURATION,
+        "animation" to FrameMetrics.ANIMATION_DURATION,
+        "layout" to FrameMetrics.LAYOUT_MEASURE_DURATION,
+        "draw" to FrameMetrics.DRAW_DURATION,
+        "sync" to FrameMetrics.SYNC_DURATION,
+        "commands" to FrameMetrics.COMMAND_ISSUE_DURATION,
+        "swap" to FrameMetrics.SWAP_BUFFERS_DURATION
+    ).apply {
+        if (Build.VERSION.SDK_INT >= 31) put("gpu", FrameMetrics.GPU_DURATION)
+    }
+    private val costs = fields.mapValues { LongArray(4) }
+    private var worst = emptyMap<String,Double>()
+
+    @Synchronized
+    override fun onFrameMetricsAvailable(window: Window, frame: FrameMetrics, missed: Int) {
+        count++
+        dropped += missed
+        val peak = frame.getMetric(FrameMetrics.TOTAL_DURATION) > costs.getValue("total")[3]
+        val sample = if (peak) mutableMapOf<String,Double>() else null
+        for ((key,metric) in fields) {
+            val ns = frame.getMetric(metric)
+            if (ns < 0) continue
+            val row = costs.getValue(key)
+            row[0]++
+            if (ns >= 16_666_667L) row[1]++
+            if (ns >= 49_900_000L) row[2]++
+            row[3] = maxOf(row[3], ns)
+            sample?.put(key, ns/1000000.0)
+        }
+        if (sample != null) {
+            if (Build.VERSION.SDK_INT >= 26) {
+                sample["intended"] = frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)/1000000.0
+                sample["vsync"] = frame.getMetric(FrameMetrics.VSYNC_TIMESTAMP)/1000000.0
+            }
+            worst = sample
+        }
+    }
+
+    @Synchronized
+    fun snapshot() = mapOf(
+        "count" to count, "dropped" to dropped, "worst" to worst,
+        "stages" to costs.mapValues { (_, row) ->
+            mapOf("n" to row[0], "over16" to row[1], "over49" to row[2], "max" to row[3]/1000000.0)
+        }
+    )
+}
+
+class FrameMeter(private val ink: InkView, private val window: Window) : Choreographer.FrameCallback {
     private var active = false
     private val gaps = mutableListOf<List<Double>>()
     private var previous = 0L
@@ -22,8 +118,24 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
     private var interruptions = 0
     private val expiry = Runnable { stop() }
 
-    fun start() {
+    private var reference: HandlerThread? = null
+    private var background: Pulse? = null
+    private var main: Pulse? = null
+    private var windowFrames: WindowFrames? = null
+
+    fun start(observe: Boolean) {
         stop()
+        if (observe) {
+            val thread = HandlerThread("InkFrameProbe")
+            thread.start()
+            reference = thread
+            val handler = Handler(thread.looper)
+            background = Pulse(handler)
+            windowFrames = WindowFrames().also {
+                window.addOnFrameMetricsAvailableListener(it, handler)
+            }
+            main = Pulse(Handler(Looper.getMainLooper()))
+        }
         gaps.clear()
         callbacks.clear()
         finishMs.clear()
@@ -46,6 +158,14 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
     fun stop() {
         if (!active) return
         active = false
+        windowFrames?.let { window.removeOnFrameMetricsAvailableListener(it) }
+        windowFrames = null
+        main?.stop()
+        background?.stop()
+        reference?.quitSafely()
+        main = null
+        background = null
+        reference = null
         ink.keepScreenOn = false
         ink.removeCallbacks(expiry)
         Choreographer.getInstance().removeFrameCallback(this)
@@ -91,7 +211,7 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
         if (active) renew()
         val power = ink.context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
-        return mapOf("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps,
+        val result = mutableMapOf<String,Any>("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps,
                      "callbacks" to callbacks, "maxWorkMs" to maxWork/1000000.0, "finishMs" to finishMs,
                      "heapKiB" to Debug.getNativeHeapAllocatedSize()/1024, "reservedKiB" to Debug.getNativeHeapSize()/1024,
                      "managedKiB" to (Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1024,
@@ -99,5 +219,9 @@ class FrameMeter(private val ink: InkView) : Choreographer.FrameCallback {
                      "thermal" to thermal, "maxHz" to (ink.display?.refreshRate ?: 0f),
                      "interruptions" to interruptions, "histogram" to buckets.map { listOf(it.key,it.value) },
                      "longest" to longest)
+        main?.let { result["mainPulse"] = it.snapshot() }
+        background?.let { result["workerPulse"] = it.snapshot() }
+        windowFrames?.let { result["windowFrames"] = it.snapshot() }
+        return result
     }
 }

@@ -1,6 +1,6 @@
 import { painted, nextFrame, surface } from "./native.mjs";
 import { grid } from "./load.mjs";
-import { captureFrames, distribution, summarize } from "./stress.mjs";
+import { captureFrames, capturePulse, distribution, summarize } from "./stress.mjs";
 import { PreviewFeed, renderingPressure } from "./preview.mjs";
 import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import { steadyMotion } from "../../../../../packages/ink/validation/session.mjs";
@@ -129,6 +129,7 @@ export async function latency(context) {
       prepared: request.seed ? queue.measurements.at(-8) : null,
       clock,
       saveClock: result.saveClock,
+      pagePulse: result.pagePulse,
       gaps,
       work,
       previewMs,
@@ -254,7 +255,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     }
   }
   const beforeWatch = performance.now();
-  const start = summarize(await surface("watch"));
+  const start = summarize(await surface("watch", { observe: request.observe === true }));
   const afterWatch = performance.now();
   const gaps = native.timing ? [] : undefined;
   const pressure =
@@ -267,6 +268,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       : null;
   native.feed = feed;
   const stop = captureFrames(gaps);
+  const stopPulse = request.observe ? capturePulse() : null;
   try {
     for (const y of [...rows, rows.at(-1)]) {
       const points = diagonal ? slantedLine(y, y === rows[0]) : trace(61, i => [180 + i * 10, y]);
@@ -282,6 +284,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     }
     await pressure?.drain();
     const pageFrames = stop();
+    const pagePulse = stopPulse?.();
     const beforeEnd = performance.now();
     const platform = summarize(await surface("frames"));
     const afterEnd = performance.now();
@@ -382,6 +385,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
       size,
       measureOnly: request.measureOnly === true,
       pageFrames,
+      pagePulse,
       saveClock,
       clock,
       gaps,
@@ -402,6 +406,7 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     native.feed = null;
     feed?.reset();
     pressure?.remove();
+    stopPulse?.();
     stop();
     await surface("unwatch");
   }
