@@ -180,6 +180,8 @@ function buildMobilePdfPlugins(): AnyPlugin[] {
 }
 
 const PDF_IDENTITY = { displayName: "Tau Mobile" } as const;
+// 页底和阴影由圆角页容器绘制，避免引擎的直角底板露出。
+const PDF_PAGE_APPEARANCE = { background: "transparent", shadow: "none" } as const;
 
 function PdfUnlockPrompt({
   docId,
@@ -791,11 +793,11 @@ function PdfInnerStage({
           return (
             <div
               className={cn(
-                "border-line-1 shadow-card relative h-full w-full overflow-hidden rounded-[6px] border bg-white transition-shadow",
+                "border-line-1 shadow-card relative isolate h-full w-full overflow-hidden rounded-[6px] border transition-shadow",
                 isFlashing && "ring-accent/60 ring-2"
               )}
             >
-              <div className="absolute inset-0" style={{ filter: pageFilterStyle }}>
+              <div className="absolute inset-0 bg-white" style={{ filter: pageFilterStyle }}>
                 <RenderLayer />
               </div>
               <AnnotationLayer renderers={nativeRenderers} />
@@ -862,8 +864,13 @@ function PdfInnerStage({
       </Stage>
 
       {snipping && (
-        <div className="bg-accent-soft text-accent-text border-accent/30 absolute top-3 left-1/2 z-20 -translate-x-1/2 rounded-full border px-3 py-1 text-[12px] font-semibold">
-          {ebooksT("pdf.capture")}
+        <div
+          role="status"
+          className="pointer-events-none absolute inset-x-3 top-3 z-20 flex justify-center"
+        >
+          <span className="bg-ink-1 text-ink-inverse shadow-float truncate rounded-full px-3 py-1 text-[12px] font-semibold">
+            {ebooksT("pdf.capture")}
+          </span>
         </div>
       )}
     </div>
@@ -915,6 +922,7 @@ export const PdfFlowReader = forwardRef<PdfFlowReaderHandle, PdfFlowReaderProps>
           plugins={plugins}
           onReady={openDocument}
           identity={PDF_IDENTITY}
+          page={PDF_PAGE_APPEARANCE}
           fallback={
             <div className="flex flex-1 flex-col items-center justify-center gap-2">
               <Loader2 size={24} className="text-accent animate-spin" />

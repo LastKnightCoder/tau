@@ -155,7 +155,7 @@
   "pdf.unlocking": "正在解锁…",
   "pdf.unlock": "解锁打开",
   "pdf.bookmarked": "已加书签",
-  "pdf.capture": "拖框截取公式或图表（再次点「框选」取消）",
+  "pdf.capture": "拖动截取，再点「框选」取消",
   "pdf.loading": "正在加载 PDF…",
   "import.invalid": "文件为空或与所选电子书格式不符",
   "source": "出处：",

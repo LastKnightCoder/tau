@@ -155,7 +155,7 @@
   "pdf.unlocking": "Unlocking…",
   "pdf.unlock": "Unlock",
   "pdf.bookmarked": "Bookmarked",
-  "pdf.capture": "Drag to capture a formula or figure. Tap Select again to cancel.",
+  "pdf.capture": "Drag to capture. Tap Snip to cancel.",
   "pdf.loading": "Loading PDF…",
   "import.invalid": "The file is empty or doesn’t match the selected format.",
   "source": "Source: ",

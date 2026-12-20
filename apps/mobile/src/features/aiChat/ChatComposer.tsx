@@ -371,6 +371,7 @@ export function ChatComposer(props: {
         {voiceMode ? (
           <div className="mr-1 flex">
             <HoldToTalkBar
+              embedded={embedded}
               disabled={props.disabled || props.running}
               onSend={spoken => send({ text: spoken, mentions, images })}
             />
