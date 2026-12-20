@@ -1,4 +1,5 @@
 import { eraseSegments } from "./viewport.mjs";
+import { proposeJoin } from "./continuation.mjs";
 import { MarkerTiles } from "./marker.mjs";
 import { checkShortLine } from "../../../../../packages/ink/validation/shared.mjs";
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -114,7 +115,20 @@ export class Editor {
     this.past = [];
     this.future = [];
     this.hidden = null;
+    this.clearJoin();
     this.selected.clear();
+  }
+
+  clearJoin() {
+    this.previousContact = null;
+    this.joinOffer = null;
+  }
+
+  join() {
+    if (this.suspended || !this.joinOffer) return false;
+    const { index, first, second, link } = this.joinOffer;
+    if (this.strokes[index] !== first || this.strokes[index + 1] !== second) return false;
+    return this.replace(this.strokes.concat(link));
   }
 
   save() {
@@ -218,6 +232,7 @@ export class Editor {
     if (strokes.some(s => Math.abs(s.dx) > 10000 || Math.abs(s.dy) > 10000))
       throw Error("移动超出范围");
     this.past.push(this.strokes);
+    this.clearJoin();
     if (this.past.length > 30) this.past.shift();
     this.future = [];
     for (const stroke of strokes) stroke.brush ??= { ...this.config };
@@ -229,6 +244,7 @@ export class Editor {
   history(redo) {
     const from = redo ? this.future : this.past;
     if (!from.length) return false;
+    this.clearJoin();
     (redo ? this.past : this.future).push(this.strokes);
     this.strokes = from.pop();
     this.selected.clear();
@@ -282,7 +298,15 @@ export class Editor {
     }
   }
 
-  gesture(rows, source, tool, preview = false, color = this.color, brush = this.brushFor(tool)) {
+  gesture(
+    rows,
+    source,
+    tool,
+    preview = false,
+    color = this.color,
+    brush = this.brushFor(tool),
+    contact
+  ) {
     if (!preview) validateSamples(rows);
     else if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
     if (tool === "move") {
@@ -298,7 +322,17 @@ export class Editor {
       stroke.brush = { ...brush };
       const next = this.strokes.concat(stroke);
       if (preview) return this.paint(Infinity, { strokes: next });
-      return this.replace(next);
+      if (!contact || source !== "笔" || tool !== "pen") return this.replace(next);
+      const previous = this.previousContact;
+      const current = { ...contact, stroke };
+      const link = proposeJoin(previous, current, this.filter);
+      const offer = link
+        ? { link, index: this.strokes.length - 1, first: previous.stroke, second: stroke }
+        : this.joinOffer;
+      this.replace(next);
+      this.previousContact = current;
+      this.joinOffer = offer;
+      return true;
     }
     const points = [];
     for (let i = 0; i < rows.length; i += 4) points.push([rows[i], rows[i + 1]]);

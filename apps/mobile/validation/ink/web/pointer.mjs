@@ -4,6 +4,7 @@ import { projection, toContent } from "./viewport.mjs";
 export function attachPointer(editor, done, failed, count = () => {}) {
   const canvas = editor.canvas;
   let draft, raf;
+  let sequence = 0;
   let lastPen = -Infinity;
   function cancel(reason = "interrupted") {
     cancelAnimationFrame(raf);
@@ -68,6 +69,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
     }
     draft = {
       pen,
+      sequence: ++sequence,
       type: e.pointerType,
       id: e.pointerId,
       rows: [],
@@ -129,13 +131,13 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       return;
     }
     add(e);
-    const { rows, source, tool } = draft;
+    const { rows, source, tool, start, sequence: id } = draft;
     cancelAnimationFrame(raf);
     raf = 0;
     draft = null;
     count(source === "笔" ? "penUp" : "otherUp");
     count("up");
-    done(rows, source, tool);
+    done(rows, source, tool, { channel: "web", id, startMs: start });
   }
   // WebKit 在捕获失败或被系统转移时可能把抬笔发到同一页面的其他元素。
   canvas.ownerDocument.addEventListener("pointerup", release, true);

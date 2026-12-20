@@ -256,6 +256,84 @@ async function shortLine({ editor, native, flush, record, refresh, save }) {
   return { verifiedTips: ends.length, web: true, erasedAtTip: true };
 }
 
+async function continuation({ editor, native, refresh, record, flush, queue }) {
+  editor.config = { ...editor.config, width: 5, curve: 2 };
+  native.backend = "web";
+  refresh();
+  await native.update();
+  const button = id => document.getElementById(id);
+  const v = view(editor.canvas);
+  const rect = editor.canvas.getBoundingClientRect();
+  // 32 个间隔后意外抬笔，12 ms 后在向前 4 个单位处恢复。两次接触复用指针。
+  for (const [x, start] of [
+    [280, 100],
+    [316, 240],
+  ]) {
+    for (let i = 0; i <= 32; i++) {
+      const type = i === 0 ? "pointerdown" : i === 32 ? "pointerup" : "pointermove";
+      const event = new PointerEvent(type, {
+        bubbles: true,
+        pointerId: 7,
+        pointerType: "pen",
+        isPrimary: true,
+        clientX: rect.left + v.x + (x + i) * v.scale,
+        clientY: rect.top + v.y + 250 * v.scale,
+        pressure: i === 32 ? 0 : i === 0 ? 0.08 : i < 10 ? 0.22 : 0.65,
+      });
+      Object.defineProperty(event, "timeStamp", { value: start + 4 * i });
+      editor.canvas.dispatchEvent(event);
+    }
+  }
+  const offered = !button("join").hidden;
+  await flush();
+  await painted();
+  const original = await record("fixture");
+  const before = editor.strokes.slice();
+  const visible = () => alphaAt(editor.canvas, 313, 250) > 0;
+  requireResult(before.length === 2 && editor.save() === original, "试接前改变了两笔原稿");
+  requireResult(!visible(), "测试定位的空隙已被轮廓覆盖");
+  requireResult(offered, "没有提供试接机会");
+  requireResult(
+    editor.canvas.getBoundingClientRect().height === rect.height,
+    "试接入口改变了画布高度"
+  );
+  requireResult(!button("join").hidden, "试接机会在保存后消失");
+  // 连接也走原来的保存与重试，不得连带覆盖前两笔。
+  queue.interrupt = true;
+  button("join").click();
+  await rejected(flush, "试接写失败没有上报");
+  requireResult(
+    (await record("fixture")) === original && visible(),
+    "试接失败未保留原稿和待重试状态"
+  );
+  button("retry").click();
+  await flush();
+  const joined = await record("fixture");
+  requireResult(
+    editor.strokes.length === 3 &&
+      before.every((stroke, i) => editor.strokes[i] === stroke) &&
+      editor.strokes[2].source === "合成" &&
+      hitPoint(editor.strokes[2], 313, 250, editor.filter, editor.config, editor.hit) &&
+      joined === editor.save(),
+    "试接改变了原笔或无法命中"
+  );
+  button("join").click();
+  requireResult(editor.save() === joined, "重复提交了同一段连接");
+  button("undo").click();
+  await flush();
+  requireResult(
+    editor.save() === original && !visible() && (await record("fixture")) === original,
+    "撤销未逐字节恢复两次独立接触"
+  );
+  button("redo").click();
+  await flush();
+  requireResult((await record("fixture")) === joined && visible(), "重做连接发生漂移");
+  editor.reset(joined);
+  refresh();
+  requireResult(visible() && button("join").hidden, "重读未保留连接或仍有旧候选");
+  return { originalContacts: before.length, preserved: true, separateUndo: true };
+}
+
 async function fault({ editor, native, flush, record }) {
   await native.submit([180, 235, -1, 0, 720, 235, -1, 16]);
   await flush();
@@ -795,6 +873,7 @@ export const probes = {
   burst,
   arbitration,
   shortLine,
+  continuation,
   fault,
   soak,
   erase,

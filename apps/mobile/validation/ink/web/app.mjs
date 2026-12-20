@@ -72,6 +72,7 @@ function stop() {
 }
 
 function failed(error) {
+  get("join").hidden = true;
   get("hint").textContent = String(error).slice(0, 120);
   if (!queue?.failed) get("store").textContent = "操作未完成";
 }
@@ -87,6 +88,10 @@ function refresh() {
     pressed(get("pencil"), editor.penOnly);
   }
   const { strokes, tool, selected } = editor;
+  const offer = editor.joinOffer;
+  get("join").hidden = !offer || editor.suspended || tool !== "pen";
+  if (offer)
+    get("join").textContent = "试接第 " + (offer.index + 1) + "、" + (offer.index + 2) + " 笔";
   const count = strokes.reduce((n, s) => n + s.rows.length / 4, 0);
   get("counts").textContent = strokes.length + " 笔  ·  " + count.toLocaleString() + " 点";
   get("hint").textContent = selected.size
@@ -192,6 +197,7 @@ function controls() {
     edit(() => {
       return editor.history(false);
     });
+  get("join").onclick = () => edit(() => editor.join());
   get("redo").onclick = () =>
     edit(() => {
       return editor.history(true);
@@ -280,11 +286,11 @@ async function start() {
   controls();
   cancelInput = attachPointer(
     editor,
-    (rows, source, tool) =>
+    (rows, source, tool, contact) =>
       edit(() => {
         const base = editor.brushFor(tool);
         const brush = editor.completedBrush(rows, source, tool, base);
-        const changed = editor.gesture(rows, source, tool, false, editor.color, brush);
+        const changed = editor.gesture(rows, source, tool, false, editor.color, brush, contact);
         if (changed && brush.mode !== base.mode)
           webEvents.shortLine = (webEvents.shortLine ?? 0) + 1;
         return changed;
@@ -297,9 +303,9 @@ async function start() {
   );
   native = new NativeInk(
     editor,
-    (rows, source, tool, color, brush) => {
+    (rows, source, tool, color, brush, contact) => {
       if (playing) stop();
-      const changed = editor.gesture(rows, source, tool, false, color, brush);
+      const changed = editor.gesture(rows, source, tool, false, color, brush, contact);
       refresh();
       if (tool === "erase" || tool === "remove") {
         get("hint").textContent = changed

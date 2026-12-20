@@ -40,6 +40,7 @@ python3 trial.py sim android --install --case input
 node --test web/pointer.test.mjs web/preview.test.mjs
 python3 trial.py sim android --install --case arbitration --no-snapshot
 python3 trial.py sim android --case shortLine --no-snapshot
+python3 trial.py sim android --case continuation --no-snapshot
 python3 trial.py sim android --case erase --no-snapshot
 python3 trial.py sim android --case fault --no-snapshot
 python3 trial.py sim android --case sampleSwitch --no-snapshot
@@ -50,6 +51,8 @@ python3 system_input.py android --tool stylus-reentry
 ```
 
 `shortLine` 检查快速轻划、点按、自然细线、弱压跳变、页面指针、笔尖命中擦除、撤销和冷重开。几何对照在仓库根目录运行 `node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --edges`。新压感笔在抬笔时选择是否保留原始短线位置，已有笔按保存的参数显示。
+
+`continuation` 只用专用模拟器，走合成 WebView 指针、页面按钮、写入中断、重试、撤销、重做和重开。正常试写没有自动接线。符合条件时画布下方显示「试接第几笔」，点它才新增一段独立的连接。点一次撤销只移除连接，点重做恢复。切页、重开、切换工具和编辑都会清除候选。连接和两次接触是三个可独立编辑的笔画。
 
 `erase` 分别检查取消、出界回入、重开与长擦。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。两者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
 

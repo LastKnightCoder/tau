@@ -185,11 +185,27 @@ canvas {
   font-variant-numeric: tabular-nums;
 }
 .status {
+  position: relative;
   padding: 14px 4px 18px;
   font-size: 14px;
 }
 #counts {
   white-space: nowrap;
+}
+#join {
+  position: absolute;
+  height: 2em;
+  color: var(--accent);
+  background: var(--light);
+  font-weight: 600;
+}
+#join::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
+}
+#join:not([hidden]) + #hint {
+  visibility: hidden;
 }
 .toolbar {
   margin: auto;

@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { attachPointer } from "./pointer.mjs";
+import { interruptedPair } from "./continuation.mjs";
+import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
+import { defaults } from "../../../../../packages/ink/validation/session.mjs";
 
 function setup(t) {
   // 在合成的系统事件边界验证跨指针仲裁和提交。坐标按 1:1 的内容画布手算。
@@ -144,4 +147,38 @@ test("另一支笔和迟到的落笔不能替换当前触点", t => {
     finished.map(s => [s.rows[0], s.rows.at(-4)]),
     [[80, 110]]
   );
+});
+
+test("断触候选排除正常提笔、点按、反向、切换输入通道和中途取消", () => {
+  const contact = (id, startMs, x, dx = 1, pressure = 0.58) => {
+    const rows = Array.from({ length: 12 }, (_, i) => [
+      x + i * dx,
+      50,
+      i === 11 ? 0 : pressure,
+      i * 4,
+    ]).flat();
+    const stroke = makeStroke(rows, "pen", 0, 1, "笔");
+    stroke.brush = { ...defaults, width: 5 };
+    return { channel: "native", id, epoch: 3, startMs, stroke };
+  };
+  const a = contact(11, 100, 100);
+  const b = contact(12, 156, 115);
+  assert.equal(interruptedPair(a, b), true);
+  assert.equal(interruptedPair(contact(11, 100, 100, 1, 0.05), b), false);
+  for (const other of [
+    { ...b, id: 13 },
+    { ...b, epoch: 4 },
+    { ...b, channel: "web" },
+    { ...b, startMs: 240 },
+    { ...b, startMs: 135 },
+    { ...b, stroke: { ...b.stroke, source: "触摸" } },
+    { ...b, stroke: { ...b.stroke, color: 1 } },
+    { ...b, stroke: { ...b.stroke, tool: "erase" } },
+    { ...b, stroke: { ...b.stroke, rows: new Float32Array([115, 50, 0.6, 0, 116, 50, 0, 4]) } },
+    contact(12, 156, 115, -1),
+    contact(12, 156, 108),
+    contact(12, 156, 160),
+    contact(12, 156, 115, 0),
+  ])
+    assert.equal(interruptedPair(a, other), false);
 });

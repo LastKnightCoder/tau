@@ -164,6 +164,7 @@ export class NativeInk {
     };
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
+    this.editor.clearJoin();
     this.feed?.reset();
     // 切换布局后旧取消消息会被丢弃，要在切换前撤掉这次橡皮的临时效果。
     if (this.eraseId !== undefined) {
@@ -338,7 +339,12 @@ export class NativeInk {
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
-      changed = this.receive(input, source, tool, color, brush);
+      changed = this.receive(input, source, tool, color, brush, {
+        channel: "native",
+        epoch,
+        id,
+        startMs: event.startMs,
+      });
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;
