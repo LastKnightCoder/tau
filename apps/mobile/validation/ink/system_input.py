@@ -6,7 +6,7 @@ import shutil
 import subprocess as sp
 import time
 
-from devices import Device, HERE, OUT, SIM, ID, simulator, android
+from devices import HERE, ID, OUT, SIM, Device, android, simulator
 from trial import run
 
 
@@ -33,7 +33,7 @@ def landscape():
     from PIL import Image
     device = Device("sim")
     for case in ("boot","pdf"):
-        report,folder = run(device,case,step="show",snapshot=False)
+        _,folder = run(device,case,step="show",snapshot=False)
         ios_events("testLandscape")
         latest = max((OUT/"touch/build/Logs/Test").glob("*.xcresult"), key=lambda p:p.stat().st_mtime)
         attachments = folder / "landscape"
@@ -109,26 +109,109 @@ def eraser_events(target, case):
     tool = report["controls"][case]
     if not all(0 < value < 1 for value in tool):
         raise RuntimeError("工具不在可见区内")
+    boundary = target == "sim" and case == "erase"
     if target == "sim":
-        ios_events("testEraserGesture", tool)
+        ios_events("testEraserBoundary" if boundary else "testEraserGesture", tool)
     else:
         adb = android()
         width, height = [report[axis] * report["scale"] for axis in ("width", "height")]
+
         def point(x, y):
-            return f"{round(width*x)} {round(height*y)}"
-        command = (f"input swipe {point(.22,.45)} {point(.78,.45)} 300 && input tap {point(*tool)}"
-                   f" && input swipe {point(.5,.37)} {point(.5,.53)} 180")
-        sp.run([*adb, "shell", command],check=True, timeout=12)
-    result = wait_for_input(device,report,folder,2)
-    if result.get("saved") != 2 or result["metrics"]["accepted"] != 2:
-        raise RuntimeError("写入或擦除没有收到回执 " + str(result))
+            return f"{round(width * x)} {round(height * y)}"
+
+        command = (
+            f"input swipe {point(0.22, 0.45)} {point(0.78, 0.45)} 300 && input tap {point(*tool)}"
+            f" && input swipe {point(0.5, 0.37)} {point(0.5, 0.53)} 180"
+        )
+        sp.run([*adb, "shell", command], check=True, timeout=12)
+    expected = 4 if boundary else 2
+    result = wait_for_input(device, report, folder, expected)
+    if result.get("saved") != expected or result["metrics"]["accepted"] != expected:
+        raise RuntimeError("写入或擦除没有收到回执")
+    if boundary:
+        contacts = result["metrics"]["contacts"]
+        if (
+            len(contacts) != expected
+            or not contacts[-2]["exits"]
+            or not contacts[-2]["endedOutside"]
+            or contacts[-1]["endedOutside"]
+            or not all(
+                c["end"] == "up" and c["accepted"] and c["changed"] for c in contacts
+            )
+        ):
+            raise RuntimeError("未验证板外抬笔后继续擦除")
     strokes = json.loads(device.file("fixture.json"))["strokes"]
     if case == "erase":
-        if len(strokes) != 1 or len(strokes[0]["cuts"]) != 1:
+        if len(strokes) != 1 or len(strokes[0]["cuts"]) != expected - 1:
             raise RuntimeError("局部橡皮未留下正确切口")
     elif strokes:
         raise RuntimeError("整笔橡皮未删除命中的笔")
-    print(target,case,"原生书写后切换并擦除通过")
+    print(target, case, "原生书写后切换并擦除通过")
+
+
+def stylus_reentry():
+    """用系统触控笔流跨出左边界两次，抬笔后核对三个目标和空白间隔。"""
+    device = Device("android")
+    report, folder = run(device, "system", snapshot=False)
+    rect, scale = report["bounds"], report["scale"]
+
+    def point(x, y):
+        return (
+            f"{round((rect['left'] + rect['width'] * x) * scale)} "
+            f"{round((rect['top'] + rect['height'] * y) * scale)}"
+        )
+
+    tool = report["controls"]["erase"]
+    commands = [
+        f"input stylus swipe {point(x, 0.26)} {point(x, 0.74)} 125"
+        for x in (0.25, 0.5, 0.75)
+    ]
+    commands.append(
+        f"input tap {round(report['width'] * scale * tool[0])} {round(report['height'] * scale * tool[1])}"
+    )
+    edge = round(rect["left"] * scale / 2)
+    cy = round((rect["top"] + rect["height"] / 2) * scale)
+    for event, pos in [
+        ("DOWN", point(0.25, 0.5)),
+        ("MOVE", f"{edge} {cy}"),
+        ("MOVE", point(0.75, 0.5)),
+        ("MOVE", f"{edge} {cy}"),
+        ("MOVE", point(0.75, 0.64)),
+        ("UP", point(0.75, 0.64)),
+    ]:
+        commands.append(f"input stylus motionevent {event} {pos}")
+    sp.run([*device.adb, "shell", " && ".join(commands)], check=True, timeout=20)
+    result = wait_for_input(device, report, folder, 4)
+    raw = device.file("fixture.json")
+    strokes = json.loads(raw)["strokes"]
+    counters = result["metrics"]["counters"]
+    if (
+        counters.get("penDown") != 4
+        or counters.get("penUp") != 4
+        or counters.get("ack") != 4
+        or result["saved"] != 4
+        or result["writeFailures"]
+    ):
+        raise RuntimeError("系统输入没有保持同一次连续擦除")
+    if (
+        len(strokes) != 3
+        or any(s["source"] != "笔" for s in strokes)
+        or strokes[1]["cuts"]
+    ):
+        raise RuntimeError("橡皮出界回入误擦了中间笔或触控笔来源错误")
+    for index, y in [(0, 250), (2, 250), (2, 320)]:
+        stroke = strokes[index]
+        x = stroke["rows"][0]
+        if not any(
+            abs(px - x) < 3 and abs(py - y) < 3
+            for cut in stroke["cuts"]
+            for px, py in cut["points"]
+        ):
+            raise RuntimeError("系统橡皮回入后未继续擦除")
+    reopened, _ = run(device, "resume", snapshot=False)
+    if reopened["strokes"] != 3 or raw != device.file("fixture.json"):
+        raise RuntimeError("系统橡皮冷启动后切口丢失")
+    print("Android 系统触控笔两次出界回入和冷启动通过")
 
 
 def consecutive():
@@ -220,11 +303,15 @@ def validate_strokes(device,report,folder,result):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs"),default="pen")
+    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs","stylus-reentry"),default="pen")
     parser.add_argument("--turn",type=int, choices=(0,1,2,3))
     parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
-    if args.tool == "web-pairs":
+    if args.tool == "stylus-reentry":
+        if args.target != "android":
+            parser.error("系统触控笔只在专用 Android 模拟器执行")
+        stylus_reentry()
+    elif args.tool == "web-pairs":
         if args.target != "sim":
             parser.error("连续双击只在专用 iPad 模拟器执行")
         consecutive()

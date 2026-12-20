@@ -72,6 +72,20 @@ export function encodePage(strokes, config, cache) {
 const between = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
 const coord = value => between(value, -10000, 10000);
 
+// 移动端提交与重开共用同一范围，避免接纳能显示却不能读回的采样。
+export function validateSamples(rows) {
+  if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
+  for (let i = 0; i < rows.length; i += 4) {
+    if (
+      !coord(rows[i]) ||
+      !coord(rows[i + 1]) ||
+      !(between(rows[i + 2], 0, 1) || rows[i + 2] === -1) ||
+      !between(rows[i + 3], i ? rows[i - 1] : 0, 3600000)
+    )
+      throw Error("采样值不合法");
+  }
+}
+
 function validateStyle(config, versioned) {
   if (
     !(versioned ? [0, 1, 2, 3, 4, 5, 6, 7, 8, contourMode] : [0, 1, 2]).includes(config?.mode) ||
@@ -98,8 +112,6 @@ export function restore(json, { mixed = false } = {}) {
     const { rows, dx, dy, color, tool, scale, source, cuts } = entry;
     if (
       !Array.isArray(rows) ||
-      !rows.length ||
-      rows.length % 4 ||
       !coord(dx) ||
       !coord(dy) ||
       !Number.isInteger(color) ||
@@ -112,15 +124,7 @@ export function restore(json, { mixed = false } = {}) {
       throw Error("笔迹格式不符");
     budget -= rows.length / 4;
     if (budget < 0) throw Error("采样数量超出范围");
-    for (let i = 0; i < rows.length; i += 4) {
-      if (
-        !coord(rows[i]) ||
-        !coord(rows[i + 1]) ||
-        !(between(rows[i + 2], 0, 1) || rows[i + 2] === -1) ||
-        !between(rows[i + 3], i ? rows[i - 1] : 0, 3600000)
-      )
-        throw Error("采样值不合法");
-    }
+    validateSamples(rows);
     const stroke = makeStroke(rows, tool, color, scale, source);
     if (versioned) {
       validateStyle(entry.brush, true);

@@ -8,6 +8,7 @@ import {
   view,
   line,
   selectedBy,
+  strokeGeometry,
   touchesStroke,
 } from "../../../../../packages/ink/validation/paper.mjs";
 import {
@@ -16,12 +17,48 @@ import {
   restore,
   serialize,
   smoothOutline,
+  validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
 export const eraseRadius = tool => (tool === "remove" ? 14 : 24);
 const colors = ["#382f29", "#b44826", "#28745f", "#396595", "#a44363", "#f4b42c"];
 
 const night = ["#f4ebd8", "#ff9270", "#7bcbb0", "#8ebfec", "#f093be", "#f6c84d"];
+
+// 只丢弃整段都在扩张包围盒同一侧的轨迹。跨过笔迹的长线保留两个端点，离开再进入不连线。
+function localCuts(stroke, points, radius, bounds) {
+  const left = bounds[0] + stroke.dx - radius;
+  const right = bounds[2] + stroke.dx + radius;
+  const top = bounds[1] + stroke.dy - radius;
+  const bottom = bounds[3] + stroke.dy + radius;
+  const local = ([x, y]) => {
+    const point = [x - stroke.dx, y - stroke.dy];
+    if (point.some(v => Math.abs(v) > 10000)) throw Error("擦除超出范围");
+    return point;
+  };
+  if (points.length === 1) return [cutMask([local(points[0])], radius)];
+  const runs = [];
+  let run;
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = points[i];
+    const [px, py] = points[i - 1];
+    if (
+      (x < left && px < left) ||
+      (x > right && px > right) ||
+      (y < top && py < top) ||
+      (y > bottom && py > bottom)
+    ) {
+      run = null;
+      continue;
+    }
+    if (!run) {
+      run = [local(points[i - 1])];
+      runs.push(run);
+    }
+    if (x !== px || y !== py) run.push(local(points[i]));
+  }
+  return runs.map(run => cutMask(run, radius));
+}
 
 export class Editor {
   get colors() {
@@ -69,6 +106,7 @@ export class Editor {
     for (const stroke of this.strokes) stroke.brush ??= { ...this.config };
     this.past = [];
     this.future = [];
+    this.hidden = null;
     this.selected.clear();
   }
 
@@ -238,7 +276,8 @@ export class Editor {
   }
 
   gesture(rows, source, tool, preview = false, color = this.color, brush = this.brushFor(tool)) {
-    if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
+    if (!preview) validateSamples(rows);
+    else if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
     if (tool === "move") {
       const dx = rows.at(-4) - rows[0],
         dy = rows.at(-3) - rows[1];
@@ -290,9 +329,9 @@ export class Editor {
       }
       changed = true;
       if (tool === "erase") {
-        const local = points.map(([x, y]) => [x - stroke.dx, y - stroke.dy]);
-        if (local.some(pt => pt.some(v => Math.abs(v) > 10000))) throw Error("擦除超出范围");
-        const updated = { ...stroke, cuts: stroke.cuts.concat(cutMask(local, radius)) };
+        const { bounds } = strokeGeometry(stroke, this.filter, this.config);
+        const cuts = localCuts(stroke, points, radius, bounds);
+        const updated = { ...stroke, cuts: stroke.cuts.concat(cuts) };
         if (touchesStroke(updated, null, this.filter, this.config, this.canvas, this.hit))
           next.push(updated);
       }

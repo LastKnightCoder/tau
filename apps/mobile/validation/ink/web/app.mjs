@@ -125,12 +125,15 @@ function save() {
 }
 
 function edit(action) {
+  if (editor.suspended) return;
   stop();
   try {
     const changed = action();
     refresh();
     if (changed) save();
   } catch (error) {
+    editor.hidden = null;
+    editor.paint();
     failed(error);
   }
 }
@@ -165,12 +168,16 @@ function controls() {
     swatch.append(document.createElement("i"));
   });
   input.oninput = () => {
+    if (editor.suspended) return;
     stop();
     editor.config.width = Number(input.value);
     refresh();
   };
-  input.onchange = () => save();
+  input.onchange = () => {
+    if (!editor.suspended) save();
+  };
   get("curve").onchange = () => {
+    if (editor.suspended) return;
     stop();
     const choice = get("curve").value;
     editor.natural = choice === "natural";
@@ -194,6 +201,7 @@ function controls() {
       return editor.replace([]);
     });
   get("play").onclick = () => {
+    if (editor.suspended) return;
     if (playing) {
       stop();
       return;
@@ -240,6 +248,7 @@ async function start() {
     if (state === "error") failed(error);
   });
   get("retry").onclick = () => {
+    if (editor.suspended) return;
     refresh();
     save();
   };
@@ -278,7 +287,7 @@ async function start() {
     failed,
     key => {
       webEvents[key] = (webEvents[key] ?? 0) + 1;
-      if (key === "up" || key === "cancelled") queueMicrotask(() => native?.onAck?.());
+      if (key === "up" || key === "cancelled") queueMicrotask(() => native?.onDiagnosticChange?.());
     }
   );
   native = new NativeInk(
@@ -295,6 +304,7 @@ async function start() {
           : "没有碰到可擦除的笔迹";
       } else if (!changed) throw Error("落笔未被接纳");
       if (changed) save();
+      return changed;
     },
     failed
   );
@@ -368,10 +378,18 @@ async function start() {
         await queue.pending;
         const metrics = await native.report();
         if (dirty) continue;
+        for (const contact of metrics.contacts ?? []) {
+          const result = native.applied.get(contact.id);
+          if (!result) continue;
+          contact.accepted = result.accepted;
+          contact.changed = result.changed;
+        }
         await record(
           "diagnostics",
           JSON.stringify({
             nonce,
+            sampledAt: Date.now(),
+            backend: native.backend,
             metrics,
             webEvents,
             saved: queue.saved,
@@ -397,7 +415,7 @@ async function start() {
     scenario === "system" ||
     (scenario === "pdf" && request.step === "show")
   ) {
-    native.onAck = summarize;
+    native.onDiagnosticChange = summarize;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && dirty) flushDiagnostics().catch(failed);
     });

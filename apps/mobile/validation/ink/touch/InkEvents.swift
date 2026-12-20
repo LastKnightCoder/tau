@@ -66,12 +66,21 @@ final class InkEvents: XCTestCase {
     app.activate()
     XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
     for i in 0..<6 {
-      let point = app.coordinate(withNormalizedOffset: CGVector(dx: 0.2 + Double(i) * 0.1, dy: 0.45))
+      let point = app.coordinate(
+        withNormalizedOffset: CGVector(dx: 0.2 + Double(i) * 0.1, dy: 0.45))
       point.doubleTap()
     }
   }
 
   func testEraserGesture() {
+    eraseGesture(checkBoundary: false)
+  }
+
+  func testEraserBoundary() {
+    eraseGesture(checkBoundary: true)
+  }
+
+  private func eraseGesture(checkBoundary: Bool) {
     continueAfterFailure = false
     let app = XCUIApplication(bundleIdentifier: "com.txiong.tau.inklab")
     app.activate()
@@ -85,5 +94,9 @@ final class InkEvents: XCTestCase {
     drag(0.22, 0.45, 0.78, 0.45)
     app.coordinate(withNormalizedOffset: toolPosition).tap()
     drag(0.50, 0.37, 0.50, 0.53)
+    if checkBoundary {
+      drag(0.32, 0.45, 0.01, 0.45)
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.69, dy: 0.45)).tap()
+    }
   }
 }

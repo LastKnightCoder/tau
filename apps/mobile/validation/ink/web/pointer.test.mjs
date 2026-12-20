@@ -21,16 +21,18 @@ function setup(t) {
     (rows, source) => finished.push({ rows, source }),
     assert.fail
   );
-  function send(type, id, x = 25, time = 0) {
+  function send(type, id, x = 25, time = 0, samples = []) {
     const event = new Event("pointer" + type);
     Object.defineProperty(event, "timeStamp", { value: time });
     Object.assign(event, {
-      pointerType: id === 1 ? "pen" : "touch",
+      pointerType: id === 1 || id === 3 ? "pen" : "touch",
       pointerId: id,
       pressure: 0.5,
       isPrimary: true,
       clientX: x,
       clientY: 50,
+      getCoalescedEvents: () =>
+        samples.map(([clientX, timeStamp]) => ({ ...event, clientX, timeStamp })),
     });
     if (type === "down") canvas.onpointerdown(event);
     else canvas.ownerDocument.dispatchEvent(event);
@@ -106,5 +108,40 @@ test("捕获失败后保留越界样本与回入点，其他手指移动不能�
   assert.deepEqual(
     finished.map(s => s.rows.filter((_, i) => i % 4 === 0)),
     [[120, -10, 640, 660]]
+  );
+});
+
+// 快速连写可复用同一指针编号。上次触点的迟到事件不能提前结束下一笔。
+test("同编号连写保留第二笔和真正的短点，拒收上一笔的尾包", t => {
+  const { send, finished } = setup(t);
+  send("down", 1, 10, 10);
+  send("up", 1, 10, 14);
+  send("down", 1, 110, 18);
+  send("move", 1, 130, 21, [
+    [11, 13],
+    [120, 20],
+  ]);
+  send("cancel", 1, 11, 15);
+  send("up", 1, 11, 16);
+  send("up", 1, 150, 24);
+  assert.deepEqual(
+    finished.map(s => s.rows.filter((_, i) => i % 4 === 0)),
+    [
+      [10, 10],
+      [110, 120, 130, 150],
+    ]
+  );
+});
+
+test("另一支笔和迟到的落笔不能替换当前触点", t => {
+  const { send, finished } = setup(t);
+  send("down", 1, 80, 20);
+  send("down", 1, 25, 17);
+  send("down", 3, 50, 24);
+  send("up", 3, 60, 25);
+  send("up", 1, 110, 26);
+  assert.deepEqual(
+    finished.map(s => [s.rows[0], s.rows.at(-4)]),
+    [[80, 110]]
   );
 });

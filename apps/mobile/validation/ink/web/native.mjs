@@ -164,6 +164,12 @@ export class NativeInk {
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
     this.feed?.reset();
+    // 切换布局后旧取消消息会被丢弃，要在切换前撤掉这次橡皮的临时效果。
+    if (this.eraseId !== undefined) {
+      this.eraseId = undefined;
+      this.editor.hidden = null;
+      this.editor.paint();
+    }
     if (this.preview) {
       this.preview = null;
       this.editor.restoreMarker();
@@ -252,15 +258,22 @@ export class NativeInk {
       return;
     }
     if (event.kind === "cancel" || event.kind === "erase") {
+      // 取消没有落笔回执，也要在最后一次接触后保存诊断。
+      if (event.kind === "cancel") this.onDiagnosticChange?.();
       if (epoch !== this.epoch || this.applied.has(id)) return;
       if (event.kind === "cancel") {
+        if (!this.layout.erasing && !this.layout.pagePreview) return;
+        if (this.layout.erasing && this.eraseId !== id) return;
+        this.eraseId = undefined;
         this.editor.hidden = null;
         if (this.editor.tiles) this.editor.restoreMarker();
         else this.editor.paint();
       } else if (this.layout.erasing) {
         try {
+          this.eraseId = id;
           this.editor.gesture(raw, "合成", this.editor.tool, true);
         } catch (error) {
+          this.editor.hidden = null;
           this.editor.paint();
           this.failed(error);
         }
@@ -273,6 +286,7 @@ export class NativeInk {
       return;
     }
     this.stats.received++;
+    if (this.eraseId === id) this.eraseId = undefined;
     if (this.applied.has(id)) {
       this.stats.duplicates++;
       return;
@@ -280,6 +294,7 @@ export class NativeInk {
     this.applied.set(id, null);
     if (this.applied.size > 128) this.applied.delete(this.applied.keys().next().value);
     let accepted = false,
+      changed,
       error;
     try {
       // 抬笔时已冻结内容坐标。仅布局改变不应丢弃在途动作，换页后绝不套到新目标。
@@ -318,12 +333,13 @@ export class NativeInk {
       this.stats.compared += reference.length;
       this.stats.different += different;
       if (different) throw Error("跨端几何漂移 " + different);
-      this.receive(input, source, tool, color, sourceLayout.brush);
+      changed = this.receive(input, source, tool, color, sourceLayout.brush);
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;
     } catch (e) {
-      this.editor.restoreMarker();
+      this.editor.hidden = null;
+      this.editor.paint();
       this.stats.rejected++;
       error = String(e);
       this.errors.push(error);
@@ -342,6 +358,7 @@ export class NativeInk {
     const sample = {
       id,
       accepted,
+      changed,
       error,
       batches: event.batches,
       points: raw?.length / 4,
@@ -354,7 +371,7 @@ export class NativeInk {
     this.applied.set(id, sample);
     this.trace.push(sample);
     if (this.trace.length > 256) this.trace.shift();
-    this.onAck?.();
+    this.onDiagnosticChange?.();
   }
 
   async submit(rows, options = {}) {

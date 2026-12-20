@@ -179,6 +179,8 @@ final class InkView: UIView {
   private var spec: InkLayout?
   private var owner: UITouch?
   private var lastPencil = -TimeInterval.infinity
+  private var fingerOverlap = false
+  private var ignoredFingers = 0
   private var outside = false
   private var exits = 0
   private var returns = 0
@@ -270,13 +272,16 @@ final class InkView: UIView {
     guard let trace = current, let touch = owner else { return }
     let elapsed = max(0, touch.timestamp - trace.start)
     let gap = lastEnd.map { (trace.start - $0) * 1000 } ?? -1
+    if trace.source == "pen" { lastPencil = touch.timestamp }
     contacts.append([
       "id": trace.id, "source": trace.source, "eraser": trace.spec.erasing,
       "end": reason, "gapMs": gap, "durationMs": elapsed * 1000,
       "points": trace.raw.count / 4, "exits": exits, "returns": returns,
+      "fingerOverlap": fingerOverlap, "ignoredFingers": ignoredFingers,
       "endedOutside": outside, "previewPoints": trace.previewOffset / 4,
     ])
     if contacts.count > 32 { contacts.removeFirst() }
+    ignoredFingers = 0
     lastEnd = touch.timestamp
   }
 
@@ -291,7 +296,7 @@ final class InkView: UIView {
       playback = nil
       channel?.send(["kind": "interrupted", "id": trace.id, "reason": reason] as JsonObject)
     }
-    if let trace = current, trace.spec.erasing || trace.spec.pagePreview {
+    if let trace = current, owner != nil || trace.spec.erasing || trace.spec.pagePreview {
       channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
     }
     current = nil
@@ -301,11 +306,14 @@ final class InkView: UIView {
 
   private func begin(_ source: String, _ time: TimeInterval) -> Bool {
     guard let spec, spec.enabled, channel != nil else { return false }
-    if source == "touch" && (spec.penOnly || current != nil) {
+    if (source == "touch" && (spec.penOnly || current != nil || time - lastPencil < 0.35))
+      || (source == "pen" && current?.source == "pen")
+    {
       count("ignored")
       return false
     }
     if current != nil { cancel("preempted") }
+    if source == "pen" { lastPencil = time }
     sequence += 1
     current = Trace(id: sequence, layout: spec, source: source, start: time)
     outside = false
@@ -333,6 +341,7 @@ final class InkView: UIView {
       return
     }
     endContact("up")
+    if trace.source == "pen" && owner == nil { lastPencil = CACurrentMediaTime() }
     owner = nil
     current = nil
     // 原生不再绘制这一笔时，等待回执只需要笔号。消息仍携带用于校验的完整数据。
@@ -412,14 +421,17 @@ final class InkView: UIView {
     let candidates = touches.sorted { $0.type == .pencil && $1.type != .pencil }
     for touch in candidates {
       let source = touch.type == .pencil ? "pen" : "touch"
-      // 提笔换笔画时，手掌先落回画板也不能留下短点。
-      if source == "touch" && touch.timestamp - lastPencil < 0.35 {
-        count("ignored")
-        continue
-      }
       if begin(source, touch.timestamp) {
         owner = touch
+        fingerOverlap =
+          source == "pen"
+          && event?.allTouches?.contains {
+            $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled
+          } == true
         sample(touch, event: event)
+      } else if source == "touch" {
+        ignoredFingers += 1
+        if current?.source == "pen" { fingerOverlap = true }
       }
     }
   }

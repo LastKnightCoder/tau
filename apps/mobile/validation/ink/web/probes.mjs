@@ -100,7 +100,12 @@ async function arbitration({ editor, native, flush, record }) {
   await native.submit(point, { phase: "begin", source: "touch" });
   await native.submit([200, 120, 0.6, 0], { phase: "begin", source: "pen" });
   await rejected(() => native.submit(point, { phase: "begin", source: "touch" }), "手掌抢占了笔");
+  await rejected(() => native.submit(point, { phase: "begin", source: "pen" }), "另一触点抢占了笔");
   await native.submit([240, 310, 0.3, 16], { phase: "end" });
+  await rejected(
+    () => native.submit(point, { phase: "begin", source: "touch" }),
+    "提笔间掌触留下点"
+  );
   editor.penOnly = true;
   await native.update();
   await rejected(
@@ -127,9 +132,23 @@ async function arbitration({ editor, native, flush, record }) {
     metrics.counters.cancelled === 1 &&
       metrics.counters.preempted === 1 &&
       metrics.counters.changed === 1 &&
-      metrics.counters.ignored === 2 &&
+      metrics.counters.ignored === 4 &&
       metrics.pending === 0,
     "中断计数不符"
+  );
+  // 实笔故障旁有数毫秒的短点。保留每次真实提笔，不用时长裁掉标点或连接两笔。
+  const short = [210, 380, 0.08, 0, 210, 380, 0, 4];
+  await native.submit(short, { source: "pen" });
+  await native.submit([230, 360, 0.08, 0, 245, 360, 0.4, 5], { source: "pen" });
+  await flush();
+  sameContent(editor, await record("fixture"));
+  requireResult(
+    editor.strokes.length === 4 &&
+      editor.strokes[2].rows.length === short.length &&
+      editor.strokes[2].rows.at(-1) === 4 &&
+      editor.strokes[3].rows[0] === 230 &&
+      editor.strokes[3].rows.at(-4) === 245,
+    "连续短点和短横被丢弃、合并或截断"
   );
   return { simulatedOwnership: true };
 }
@@ -148,6 +167,9 @@ async function fault({ editor, native, flush, record }) {
     await rejected(() => editor.reset(json), "损坏样本未被拒绝");
     requireResult(editor.save() === original, "拒绝后污染了当前画面");
   }
+  // 滤波允许更大的坐标范围，不能把无法重开的笔写进原稿。
+  await rejected(() => editor.gesture([10001, 50, 0.5, 0], "笔", "pen"), "接纳了无法重开的坐标");
+  requireResult(editor.save() === original, "非法笔迹改变了当前画面");
   await rejected(
     () => surface("simulate", { rows: [12, 15, 0.6, 18, 14, 15, 0.7, 8] }),
     "倒序样本未拒绝"
@@ -190,6 +212,20 @@ async function eraseReentry({ editor, native, refresh, flush, record }) {
         await painted();
       }
     };
+    // 改布局取消进行中的橡皮，下一次预览不能带上已取消的隐藏集合。
+    await native.submit([200, 250, -1, 0], { phase: "begin" });
+    await preview(200);
+    editor.penOnly = true;
+    refresh();
+    await native.update();
+    await native.submit([760, 250, -1, 0], { phase: "begin" });
+    await preview(760);
+    requireResult(visible(200), "上次已取消的擦除污染了本次预览");
+    await native.submit([], { phase: "cancel" });
+    await painted();
+    requireResult(visible(760) && editor.save() === before, "取消擦除后没有恢复原稿");
+    editor.penOnly = false;
+    refresh();
     // 抬笔前移出左边界再跳到另一处，两个板内段之间不能补一条切口。
     await native.submit([200, 245, -1, 0, 200, 255, -1, 8], { phase: "begin" });
     await preview(200);
@@ -213,6 +249,53 @@ async function eraseReentry({ editor, native, refresh, flush, record }) {
     refresh();
     requireResult(!visible(200) && visible(480) && !visible(760), "重开后擦除分段丢失");
   }
+}
+
+async function longErase({ editor, native, refresh, flush, record }) {
+  editor.replace([makeStroke([480, 130, -1, 0, 480, 370, -1, 40], "mono", 0)]);
+  editor.tool = "erase";
+  refresh();
+  await native.submit([
+    480, 180, -1, 0, 650, 180, -1, 10, 650, 425, -1, 20, 310, 425, -1, 30, 310, 320, -1, 40, 480,
+    320, -1, 50,
+  ]);
+  await flush();
+  editor.reset(await record("fixture"));
+  refresh();
+  requireResult(
+    !alphaAt(editor.canvas, 480, 180) &&
+      alphaAt(editor.canvas, 480, 250) &&
+      !alphaAt(editor.canvas, 480, 320),
+    "离开笔迹再擦回时误连了两段切口"
+  );
+  // 一次连续横擦经过密集短线，每一笔只应承担与自身相交的那一段。
+  const lines = Array.from({ length: 90 }, (_, index) => {
+    const x = 124 + index * 8;
+    return makeStroke([x, 130, -1, 0, x, 370, -1, 40], "mono", 0);
+  });
+  editor.replace(lines);
+  refresh();
+  const original = editor.save();
+  const path = trace(2401, i => [80 + i / 3, 250 + 3 * Math.sin(i / 60), -1], 240);
+  await native.submit(path);
+  await flush();
+  const saved = await record("fixture");
+  requireResult(saved === editor.save(), "连续擦除未落盘");
+  editor.history(false);
+  requireResult(editor.save() === original, "连续擦除没有一次撤销");
+  editor.reset(saved);
+  refresh();
+  for (const line of lines) {
+    const x = line.rows[0];
+    requireResult(
+      !alphaAt(editor.canvas, x, 250) && alphaAt(editor.canvas, x, 160),
+      "连续擦除重开后有遗漏或误删"
+    );
+  }
+  return restore(saved).strokes.reduce(
+    (n, s) => n + s.cuts.reduce((sum, cut) => sum + cut.points.length, 0),
+    0
+  );
 }
 
 async function erase(context) {
@@ -269,6 +352,7 @@ async function erase(context) {
   await native.submit([300, 200, -1, 0]);
   requireResult(!editor.strokes.length, "单点被完全擦掉后仍占一笔");
   await eraseReentry(context);
+  const cutPoints = await longErase(context);
   editor.tool = "erase";
   editor.reset(json);
   refresh();
@@ -276,6 +360,7 @@ async function erase(context) {
   requireResult(hits(420) === 0 && hits(645) === 63, "重开后切口复活");
   return {
     lines: 63,
+    cutPoints,
     partialMs: ms,
     blankMs,
     measurements: native.trace,
@@ -440,15 +525,30 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
 async function sampleSwitch({ editor, native, book, record, flush, queue }) {
   await native.submit([48, 180, 0.5, 0, 600, 200, 0.2, 70]);
   const board = editor.save();
-  await book.openExample("formula", true);
+  await native.submit([240, 320, -1, 0], { phase: "begin" });
+  const switching = book.openExample("formula", true);
+  // 正在切页时仍可从键盘触发已聚焦的操作。
+  document.getElementById("undo").click();
+  await switching;
   requireResult((await record("fixture")) === board, "打开公式覆盖了书写稿");
+  await rejected(() => native.submit([300, 380, -1, 20], { phase: "end" }), "切换后旧触点写进新稿");
   await native.submit([75, 250, -1, 0, 410, 250, -1, 50]);
   const formula = editor.save();
   await book.openExample("angle", true);
   requireResult(editor.save() !== formula, "两个样例共用同一份稿");
   await book.openExample("formula");
   requireResult(editor.save() === formula && formula !== board, "重开样例丢失修改");
+  // 原生已抬笔但还未撤帧时立即翻页，最后一笔必须留在样例且只出现一次。
+  const { id } = await surface("simulate", { rows: [330, 200, -1, 0, 340, 220, -1, 5] });
   await book.open(0);
+  await native.wait(id);
+  const completed = restore(await record("fixture-sample-formula"));
+  const prior = restore(formula);
+  requireResult(
+    completed.strokes.length === prior.strokes.length + 1 &&
+      completed.strokes.at(-1).rows.at(-4) === 340,
+    "抬笔后立即离开样例时漏写或重复保存"
+  );
   requireResult(editor.save() === board, "回到白板未恢复书写稿");
   queue.interrupt = true;
   await native.submit([50, 350, -1, 0]);

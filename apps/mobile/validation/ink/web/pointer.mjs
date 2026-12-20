@@ -17,6 +17,10 @@ export function attachPointer(editor, done, failed, count = () => {}) {
   }
   function add(event) {
     function push(e) {
+      if (e.timeStamp < draft.start) {
+        count("priorSample");
+        return;
+      }
       const pressure =
         e.pointerType === "pen" && Number.isFinite(e.pressure)
           ? Math.min(1, Math.max(0, e.pressure))
@@ -47,7 +51,10 @@ export function attachPointer(editor, done, failed, count = () => {}) {
       return;
     }
     if (draft) {
-      if (!pen && draft.id !== e.pointerId) {
+      if (
+        (draft.pen === pen && e.timeStamp < draft.start) ||
+        (draft.id !== e.pointerId && (!pen || draft.pen))
+      ) {
         count("ignored");
         return;
       }
@@ -61,6 +68,7 @@ export function attachPointer(editor, done, failed, count = () => {}) {
     }
     draft = {
       pen,
+      type: e.pointerType,
       id: e.pointerId,
       rows: [],
       start: e.timeStamp,
@@ -95,7 +103,13 @@ export function attachPointer(editor, done, failed, count = () => {}) {
   canvas.ontouchstart = e => {
     if (!editor.page?.pan && !editor.suspended && e.cancelable) e.preventDefault();
   };
-  const owns = e => draft?.id === e.pointerId && draft.pen === (e.pointerType === "pen");
+  // 同一个系统编号可连续用于两笔，迟到的取消或尾包仍属于前一次接触。
+  function owns(e) {
+    if (!draft || draft.id !== e.pointerId || draft.type !== e.pointerType) return false;
+    if (e.timeStamp >= draft.start) return true;
+    count("priorEvent");
+    return false;
+  }
   // 捕获失败时，越界的移动事件仍会经过当前文档。
   canvas.ownerDocument.addEventListener(
     "pointermove",

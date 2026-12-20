@@ -32,6 +32,26 @@ python3 trial.py sim android --install --case input
 
 运行 `python3 trial.py sim android --case handwriting` 检查自然书写。三行依次使用原始输入、模式 8 和轮廓细化候选，后两行配合压力曲线 3，核对原始采样、原生计算、Wasm 对账和重读。用 `--case resume` 另测冷启动。`python3 contour.py --edges` 从桌面 Wasm 的实际绘制测量边缘起伏，检查切口与命中。该场景只对专用模拟器开放，替换合成试验稿。桌面复现见[自然书写记录](/docs/tasks/whiteboard-pdf-ink/natural.md)。
 
+### M1-C 可靠性快测
+
+按问题选择对应命令。只在专用模拟器上注入输入。已安装当前构建时省去 `--install`。
+
+```sh
+node --test web/pointer.test.mjs web/preview.test.mjs
+python3 trial.py sim android --install --case arbitration --no-snapshot
+python3 trial.py sim android --case erase --no-snapshot
+python3 trial.py sim android --case fault --no-snapshot
+python3 trial.py sim android --case sampleSwitch --no-snapshot
+python3 trial.py sim android --case recovery --no-snapshot
+python3 system_input.py sim --tool web-pairs
+python3 system_input.py sim --tool erase
+python3 system_input.py android --tool stylus-reentry
+```
+
+`erase` 分别检查取消、出界回入、重开与长擦。iPad 模拟器的系统手势在板外抬起后另起一次擦除，Android 模拟器的系统触控笔在同一次接触中两次跨出再回入。两者不互相替代。需要退后台时运行 `python3 lifecycle.py sim --seconds 18` 或 `python3 lifecycle.py android --seconds 9`，必须捕获到后台切换并重开对账。
+
+授权试写后用 `python3 devices.py ipad diagnostics` 只读最后一份诊断。先核对采集时间和普通试写标识，旧版没有时间时不能仅凭最新文件认定复现。不要重启或安装。输出只有计数、模式与最近触点摘要，不提取手稿。iOS 的 `fingerOverlap` 只记录收到的手指触点是否与笔重叠，`ignoredFingers` 为上次接触结束以来被忽略的手指落下次数。`accepted` 代表页面接纳，`changed` 表示稿件内容发生变化。确认落盘另看保存状态，无法从撤帧回执推断。详见[排查顺序](/docs/tasks/whiteboard-pdf-ink/reliability.md)。
+
 ### M1-B 专项短测
 
 先安装当前构建。按改动选一项运行，计时期间暂停其他构建与压测。以下命令仅接受专用模拟器，使用合成稿，不录屏。
@@ -116,7 +136,7 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 
 「白板」打开书写稿。顶部「签名」「公式」「折线」「叠色」「切口」分别打开自己的样例页，修改会分开保存。点「白板」或再点当前样例返回原稿。保存失败时留在当前画面，点「重试保存」成功后再切换。重启后回到主书写稿。
 
-选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。iOS 原生与 WebView 在笔刚抬起后的 350 ms 内忽略新落下的手指。开启「仅用笔」后，原生与 WebView 均只接受笔，手指仍能操作工具栏。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。保持接触越出画板再回来时，两段分别生效，可以一次撤销。系统取消的手势不提交。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
+选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。iOS、Android 原生与 WebView 在笔刚抬起后的 350 ms 内忽略画板上新落下的手指。开启「仅用笔」后，原生与 WebView 均只接受笔，手指仍能操作工具栏。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。保持接触越出画板再回来时，两段分别生效，可以一次撤销。系统取消的手势不提交。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
 
 旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面验证页能重开带逐笔参数的第二版，旧版导出仍可重开。当前文件只用于隔离实验。
 

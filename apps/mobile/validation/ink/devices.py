@@ -3,12 +3,12 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import plistlib
 import re
 import subprocess as sp
 import tempfile
 import time
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
@@ -47,7 +47,7 @@ def dev(*args, timeout=20):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "result.json"
         proc = sp.run(["xcrun", "devicectl", *args, "--timeout", str(timeout),
-                       "-q", "--json-output", path], capture_output=True, timeout=timeout + 10)
+                       "-q", "--json-output", path], capture_output=True, timeout=timeout + 10, check=False)
         if proc.returncode or not path.is_file():
             raise RuntimeError("devicectl 失败，检查配对、锁屏和目标文件")
         return json.loads(path.read_bytes())["result"]
@@ -129,7 +129,7 @@ class Device:
             script=('for f in '+' '.join(filenames)+'; do if test -f "$f"; then '
                     'stat -c "%n %s %Y" "$f" || exit 1; fi; done')
             args=[*self.adb,"shell","run-as",ID,"sh","-c","'"+script+"'"]
-            result=sp.run(args,capture_output=True,timeout=10)
+            result=sp.run(args,capture_output=True,timeout=10,check=False)
             if result.returncode:
                 raise RuntimeError("无法核对手写区元数据")
             return {line.split()[0]:line.split()[1:] for line in result.stdout.decode().splitlines()
@@ -226,16 +226,79 @@ class Device:
             time.sleep(12 if timeout > 180 else 0.25)
 
 
+def diagnostics(device):
+    """只读取上一次诊断。仅输出计数与触点时序，不收集画面、原稿和设备标识。"""
+    data = json.loads(device.file("diagnostics.json"))
+    metrics = data["metrics"]
+    sampled = data.get("sampledAt")
+    stamp = (
+        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(sampled / 1000))
+        if sampled
+        else "旧版无时间"
+    )
+    print(
+        stamp, "隔离实验" if data.get("nonce") else "普通试写", data.get("backend", "")
+    )
+    print(
+        "笔数",
+        data["strokes"],
+        "保存次数",
+        data["saved"],
+        "写入失败",
+        data["writeFailures"],
+    )
+    print(
+        "原生",
+        {
+            key: metrics[key]
+            for key in ("received", "accepted", "pending", "rejected", "different")
+        },
+    )
+    for name, counts in (
+        ("触点", metrics["counters"]),
+        ("WebView", data.get("webEvents", {})),
+    ):
+        print(
+            name,
+            {key: value for key, value in counts.items() if isinstance(value, int)},
+        )
+    keys = (
+        "id",
+        "source",
+        "eraser",
+        "end",
+        "gapMs",
+        "durationMs",
+        "points",
+        "previewPoints",
+        "fingerOverlap",
+        "ignoredFingers",
+        "exits",
+        "returns",
+        "endedOutside",
+        "accepted",
+        "changed",
+    )
+    for contact in metrics.get("contacts", []):
+        print(
+            json.dumps(
+                {k: contact[k] for k in keys if k in contact}, ensure_ascii=False
+            )
+        )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=OS_TARGETS)
-    parser.add_argument("action", choices=("install", "launch", "report"))
+    parser.add_argument("action", choices=("install", "launch", "report", "diagnostics"))
     args = parser.parse_args()
     device = Device(args.target)
     if args.action == "install":
         device.install()
     elif args.action == "launch":
         device.launch()
+    elif args.action == "diagnostics":
+        diagnostics(device)
     else:
         report = device.report()
         (OUT / (args.target + "-report.json")).write_text(json.dumps(report, ensure_ascii=False))

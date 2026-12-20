@@ -72,6 +72,10 @@ export function strokeBounds(rows) {
   return bounds;
 }
 
+export function strokeGeometry(stroke, filter, config) {
+  return renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
+}
+
 export function renderRows(filter, stroke, config) {
   const cacheKey = [
     config.mode,
@@ -309,7 +313,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
 
 // 实验室的套索按可见中心线命中，每段按内容单位加密；细小外缘的相交留给正式轮廓算法。
 export function hitPoint(stroke, x, y, filter, config, ctx) {
-  const { outline } = renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
+  const { outline } = strokeGeometry(stroke, filter, config);
   const px = x - stroke.dx;
   const py = y - stroke.dy;
   ctx.resetTransform();
@@ -320,7 +324,7 @@ export function hitPoint(stroke, x, y, filter, config, ctx) {
 }
 
 export function selectedBy(stroke, path, filter, config, ctx) {
-  const { rows } = renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
+  const { rows } = strokeGeometry(stroke, filter, config);
   for (let i = 0; i < rows.length; i += 4) {
     const previous = Math.max(0, i - 4);
     const dx = rows[i] - rows[previous],
@@ -376,11 +380,7 @@ export function eraseBounds(points, radius) {
 // 只在笔和橡皮的交集取样。空白区擦过一笔不应把整张平板画布逐笔读回。
 export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region) {
   const { ratio, scale, x, y } = view(canvas);
-  const { rows, outline, bounds } = renderRows(
-    filter,
-    stroke,
-    filtersFor(stroke, config.mode, config)
-  );
+  const { rows, outline, bounds } = strokeGeometry(stroke, filter, config);
   const [x1, y1, x2, y2] = bounds;
   const left = Math.max(x1 + stroke.dx, region?.[0] ?? -Infinity);
   const right = Math.min(x2 + stroke.dx, region?.[2] ?? Infinity);

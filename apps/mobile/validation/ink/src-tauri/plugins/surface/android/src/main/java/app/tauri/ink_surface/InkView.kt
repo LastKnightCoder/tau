@@ -208,6 +208,7 @@ class InkView(context: Context) : View(context) {
     var channel: Channel? = null
     private var spec: InkLayout? = null
     private var owner = -1
+    private var lastPenNs: Long? = null
     private var sequence = 0
     private var webView: WeakReference<WebView>? = null
     private var current: Trace? = null
@@ -274,14 +275,15 @@ class InkView(context: Context) : View(context) {
     }
 
     private fun cancel(reason: String) {
-        if (current == null) return
+        val trace = current ?: return
+        count(trace.source + "Interrupted")
         count(reason)
         if (playback != null) {
             playback = null
-            channel?.sendObject(mapOf("kind" to "interrupted","id" to current?.id,"reason" to reason))
+            channel?.sendObject(mapOf("kind" to "interrupted","id" to trace.id,"reason" to reason))
         }
-        current?.takeIf { it.spec.erasing || it.spec.pagePreview }?.let {
-            channel?.sendObject(mapOf("kind" to "cancel","epoch" to it.spec.epoch,"id" to it.id))
+        if (owner >= 0 || trace.spec.erasing || trace.spec.pagePreview) {
+            channel?.sendObject(mapOf("kind" to "cancel","epoch" to trace.spec.epoch,"id" to trace.id))
         }
         owner = -1
         current = null
@@ -291,12 +293,16 @@ class InkView(context: Context) : View(context) {
     private fun begin(source: String, start: Long): Boolean {
         val layout = spec ?: return false
         if (!layout.enabled || channel == null) return false
-        if (source == "touch" && (layout.penOnly || current != null)) {
+        val recentPen = lastPenNs?.let { start - it < 350_000_000L } == true
+        if ((source == "touch" && (layout.penOnly || current != null || recentPen)) ||
+            (source == "pen" && current?.source == "pen")) {
             count("ignored")
             return false
         }
         if (current != null) cancel("preempted")
+        if (source == "pen") lastPenNs = start
         current = Trace(++sequence, layout, source, start)
+        count(source + "Down")
         count("down")
         return true
     }
@@ -315,6 +321,7 @@ class InkView(context: Context) : View(context) {
     private fun finish() {
         val trace = current ?: return
         if (trace.size == 0) return cancel("empty")
+        if (trace.source == "pen" && owner < 0) lastPenNs = System.nanoTime()
         owner = -1
         current = null
         val overlay = if (trace.spec.directPreview && trace.spec.releaseGeometry) null else trace
@@ -322,6 +329,7 @@ class InkView(context: Context) : View(context) {
         heldBytes += overlay?.capacityBytes ?: 0
         counters["pendingBytesPeak"] = maxOf(counters["pendingBytesPeak"] ?: 0, heldBytes)
         counters["strokeBytesPeak"] = maxOf(counters["strokeBytesPeak"] ?: 0, trace.capacityBytes)
+        count(trace.source + "Up")
         count("up")
         counters["maxPending"] = maxOf(counters["maxPending"] ?: 0, pending.size)
         if (!trace.spec.directPreview) invalidate()
@@ -362,6 +370,7 @@ class InkView(context: Context) : View(context) {
     private fun sample(event: MotionEvent, index: Int) {
         val trace = current ?: return
         if (width == 0 || index < 0) return
+        if (trace.source == "pen") lastPenNs = event.eventTime * 1_000_000L
         val ratio = trace.spec.units / width
         val rows = FloatArray((event.historySize + 1) * 4)
         var used = 0
@@ -369,7 +378,7 @@ class InkView(context: Context) : View(context) {
             val px = (localX*trace.spec.cos+localY*trace.spec.sin) * ratio + trace.spec.originX
             val py = (localY*trace.spec.cos-localX*trace.spec.sin) * ratio + trace.spec.originY
             val p = if (trace.source == "pen") pressure.coerceIn(0f, 1f) else -1f
-            val elapsed = maxOf(0, tick - trace.start).toFloat()
+            val elapsed = maxOf(0, tick - trace.start / 1_000_000L).toFloat()
             val last = if (used == 0) trace.raw else rows
             val n = if (used == 0) trace.size else used
             if (n > 0) {
@@ -399,7 +408,7 @@ class InkView(context: Context) : View(context) {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) cancel("interrupted")
                 val tool = event.getToolType(index)
                 val source = if (tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER) "pen" else "touch"
-                if (begin(source, event.eventTime)) {
+                if (begin(source, event.eventTime * 1_000_000L)) {
                     parent.requestDisallowInterceptTouchEvent(true)
                     owner = event.getPointerId(index)
                     sample(event, index)
