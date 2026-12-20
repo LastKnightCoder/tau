@@ -3,7 +3,6 @@ import path from "node:path";
 import log from "electron-log";
 import { resolveLibraryResourcePath } from "@tau/shared/resource-path";
 import { isOnlineVideoSourceType } from "@/types/vibe-learning";
-import { onlineVideoRef } from "@/types/online-video";
 import {
   isKnownAttachmentExtension,
   mediaKindForExtension,
@@ -14,7 +13,7 @@ import { libraryExecution, libraryRegistry } from "../../services/library-storag
 import { resourceContextForLocation } from "../../services/library-storage/resource-context";
 import databaseModule from "../database";
 import markitdownModule from "../markitdown";
-import { getOnlineVideoCacheStatus } from "../online-video-cache";
+import { extractRemoteVideoAudio, releaseOnlineVideoMedia } from "../online-video-cache";
 import { buildSourceStableId, downloadRemoteFile } from "./media-download";
 import { checkMediaKind } from "../../services/library-storage/attachment-inspection";
 import { isRemoteUrl } from "./utils";
@@ -96,27 +95,7 @@ const onlineVideoSourceHandler: VLSourceHandler = {
   id: "online-video",
   matches: (sourceType, sourceMetaInfo) =>
     Boolean(sourceType && isOnlineVideoSourceType(sourceType) && sourceMetaInfo),
-  resolveMissingMarkdownStatus: async (resource, mainDbName) => {
-    if (!resource.sourceType || !resource.sourceMetaInfo || resource.markdownPath) return null;
-    const { sourceType, sourceMetaInfo } = resource;
-    const cached = await Promise.resolve()
-      .then(() => {
-        const location = libraryRegistry.location(mainDbName);
-        return libraryExecution.run(location.name, location.locationId, () =>
-          getOnlineVideoCacheStatus({
-            providerId: sourceType,
-            ref: onlineVideoRef(JSON.parse(sourceMetaInfo) as Record<string, unknown>),
-          })
-        );
-      })
-      .catch(error => {
-        log.warn(
-          `[VibeLearningIndexQueue] Failed to check online video cache for resource ${resource.id}: ${error}`
-        );
-        return null;
-      });
-    return cached ? null : "need_download";
-  },
+  resolveMissingMarkdownStatus: async resource => (resource.markdownPath ? null : "need_convert"),
   convert: ctx =>
     ctx.manager.processOnlineVideo(
       ctx.resourceId,
@@ -138,6 +117,30 @@ const fileOrRemoteSourceHandler: VLSourceHandler = {
     let localFilePath = originalPath;
     let needCleanup = false;
 
+    if (
+      isRemoteUrl(originalPath) &&
+      (ctx.resourceType === "video" ||
+        notebookResourceType(extractFileName(ctx, originalPath)) === "video")
+    ) {
+      const location = libraryRegistry.location(mainDbName);
+      const media = await libraryExecution.run(location.name, location.locationId, () =>
+        extractRemoteVideoAudio(originalPath)
+      );
+      try {
+        ctx.check?.();
+        return await manager.processMediaResource(
+          media.localPath,
+          resourceId,
+          resourceName,
+          mainDbName,
+          await buildSourceStableId(originalPath, media.localPath),
+          media.mediaKind,
+          originalPath
+        );
+      } finally {
+        if (media.temporary) await releaseOnlineVideoMedia(media.temporaryId);
+      }
+    }
     if (isRemoteUrl(originalPath)) {
       manager.processingStatus.set(resourceId, "downloading");
       manager.emit("status-change", resourceId, "downloading");

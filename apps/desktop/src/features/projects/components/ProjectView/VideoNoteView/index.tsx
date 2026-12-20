@@ -48,6 +48,7 @@ import { usePage, usePageParams } from "@/page/PageProvider";
 import { useProjectTreeStore } from "@/features/projects/projectTreeStore";
 import VideoNoteEpubExportModal from "@/components/VideoNotePanel/VideoNoteEpubExportModal";
 import { VideoController } from "@/components/VideoNotePanel/VideoController";
+import { useVideoDownloadAction } from "@/services/video-downloads";
 import { useVideoNoteSource } from "@/components/VideoNotePanel/useVideoNoteSource";
 import { TranscriptionOptionsDialog } from "@/components/VideoNotePanel/TranscriptionOptionsDialog";
 import { SubtitleImportConfirmDialog } from "@/components/VideoNotePanel/SubtitleImportConfirmDialog";
@@ -261,6 +262,20 @@ const VideoNoteView = ({
 
   // 嵌入时画面在画布上，不解析、不缓存播放源
   const source = useVideoNoteSource(embedded ? undefined : videoNote?.metaInfo);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const download = useVideoDownloadAction(
+    embedded ? undefined : videoNote?.metaInfo,
+    source.playbackRef,
+    source.playback,
+    moreOpen
+  );
+  const downloadComplete = download.task?.state === "done";
+  const lastDownload = useRef(download.task);
+  useEffect(() => {
+    const justFinished = lastDownload.current?.state === "saving" && downloadComplete;
+    lastDownload.current = download.task;
+    if (justFinished && source.error) source.retry?.();
+  }, [download.task, downloadComplete, source]);
   const subtitleInputRef = useRef<HTMLInputElement>(null);
   const openSubtitlePicker = useCallback(() => {
     subtitleInputRef.current?.click();
@@ -454,6 +469,19 @@ const VideoNoteView = ({
   const moreMenuItems: MenuEntryList = [
     { key: "options", label: t("menu.options"), disabled: transcription.isTranscribing },
   ];
+  const hasCache = download.cached ?? (source.cached && videoNote.metaInfo.type !== "local");
+  if (hasCache && !embedded)
+    moreMenuItems.push({ key: "clear-video", label: t("menu.clearVideo") });
+  else if (!embedded && (source.canDownload || (source.cached && download.cached === false)))
+    moreMenuItems.push({
+      key: "download",
+      label:
+        download.task?.state === "saving"
+          ? `${t("menu.cancelDownload")} · ${download.task.percent}%`
+          : download.task?.state === "failed"
+            ? t("menu.retryDownload")
+            : t("menu.download"),
+    });
   moreMenuItems.push({
     key: "retranscribe",
     label: hasSegments ? t("menu.retranscribe") : t("menu.transcribe"),
@@ -506,7 +534,17 @@ const VideoNoteView = ({
   });
 
   const handleMoreMenu = (key: string) => {
-    if (key === "options") transcription.openOptions();
+    if (key === "clear-video") {
+      void download
+        .clear()
+        .then(() => {
+          if (source.cached) source.retry?.();
+        })
+        .catch(() => toast.error(t("menu.clearFailed")));
+    } else if (key === "download") {
+      if (download.task?.state === "saving") download.cancel();
+      else download.run();
+    } else if (key === "options") transcription.openOptions();
     else if (key === "retranscribe") void transcription.transcribe();
     else if (key === "import-subtitle") openSubtitlePicker();
     else if (key === "optimize") transcription.optimize();
@@ -542,6 +580,7 @@ const VideoNoteView = ({
             <>
               {headerExtra}
               <Menu
+                onOpenChange={setMoreOpen}
                 align="end"
                 fit
                 trigger={

@@ -22,7 +22,10 @@ impl Upstream {
         handler: impl Fn(Request<Incoming>) -> Response<Body> + Send + Sync + 'static,
     ) -> Self {
         let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let root = format!("http://{}", socket.local_addr().unwrap());
+        let root = format!(
+            "http://media-transport.test:{}",
+            socket.local_addr().unwrap().port()
+        );
         let handler = Arc::new(handler);
         let task = tokio::spawn(async move {
             while let Ok((client, _)) = socket.accept().await {

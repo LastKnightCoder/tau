@@ -64,6 +64,7 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({ resource, jumpTarget }) => 
       if (online.loading || online.error || !online.videoUrl) {
         return (
           <OnlineVideoLoader
+            videoQuality={online.videoQuality}
             providerId={onlineMeta.type}
             cover={typeof onlineMeta.thumbnail === "string" ? onlineMeta.thumbnail : undefined}
             coverKey={String(onlineMeta.title ?? originalPath)}
@@ -80,13 +81,21 @@ const VideoPreview: React.FC<VideoPreviewProps> = ({ resource, jumpTarget }) => 
           <VideoPlayer
             ref={setMediaRef}
             src={online.videoUrl}
+            videoQuality={online.videoQuality}
             persistKey={originalPath}
             crossOrigin="anonymous"
             className="w-full"
           />
         );
       }
-      return <LocalVideo ref={setMediaRef} src={online.videoUrl} className="w-full" />;
+      return (
+        <LocalVideo
+          ref={setMediaRef}
+          src={online.videoUrl}
+          videoQuality={online.videoQuality}
+          className="w-full"
+        />
+      );
     }
     if (remoteMeta) {
       if (!remote.ready || !remote.src) return remote.loader;

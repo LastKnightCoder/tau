@@ -1,4 +1,6 @@
 {
+  "quality": "Quality",
+  "quality.value": "Quality {{quality}}",
   "play": "Play",
   "pause": "Pause",
   "play.shortcut": "Play (Space / K)",

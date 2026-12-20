@@ -4,7 +4,7 @@ mod peaks;
 
 use crate::{
     library_resources::{self, ResourceScope},
-    plugin_fetch, plugin_transport,
+    media_network, plugin_fetch, plugin_transport,
     setting::resolve_app_dir,
 };
 use futures_util::StreamExt;
@@ -89,6 +89,8 @@ pub struct MediaCachePreparePayload {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity {
+    #[serde(default)]
+    remote: bool,
     plugin_id: String,
     cache_key: String,
     media_ref: serde_json::Value,
@@ -114,6 +116,15 @@ fn target(app: &AppHandle, context: &Context, identity: &Identity) -> Result<Pat
         identity.cache_key,
         config
     ]);
+    if identity.remote {
+        key = serde_json::json!([
+            source,
+            context.database,
+            context.generation,
+            "remote-video",
+            identity.cache_key
+        ]);
+    }
     key.sort_all_objects();
     let dir = resolve_app_dir(app)?.join("online-media-cache");
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -141,9 +152,44 @@ pub fn media_cache_status(
     window: WebviewWindow,
     context: Context,
     payload: Identity,
+    lease: Option<String>,
 ) -> Result<Option<MediaCacheResult>, String> {
     plugin_transport::window_allowed(&window)?;
-    Ok(cached(&target(&app, &context, &payload)?))
+    let path = target(&app, &context, &payload)?;
+    let hit = cached(&path);
+    if let (Some(lease), Some(_)) = (lease, &hit) {
+        active_paths()
+            .lock()
+            .map_err(|_| CANCELLED)?
+            .insert(lease, path);
+    }
+    Ok(hit)
+}
+
+#[tauri::command]
+pub fn media_cache_remove(
+    app: AppHandle,
+    window: WebviewWindow,
+    context: Context,
+    payload: Identity,
+    lease: Option<String>,
+) -> Result<(), String> {
+    plugin_transport::window_allowed(&window)?;
+    let path = target(&app, &context, &payload)?;
+    let mut paths = active_paths().lock().map_err(|_| CANCELLED)?;
+    if paths
+        .iter()
+        .any(|(id, p)| *p == path && Some(id) != lease.as_ref())
+    {
+        return Err("MEDIA_CACHE_BUSY".into());
+    }
+    if path.exists() {
+        fs::remove_file(&path).map_err(|_| "MEDIA_CACHE_IO")?;
+    }
+    if let Some(id) = lease {
+        paths.remove(&id);
+    }
+    Ok(())
 }
 
 type Tasks = HashMap<String, watch::Sender<bool>>;
@@ -153,6 +199,9 @@ fn tasks() -> &'static Mutex<Tasks> {
 }
 
 pub(crate) fn invalidate() {
+    if let Ok(mut paths) = active_paths().lock() {
+        paths.clear();
+    }
     if let Ok(map) = tasks().lock() {
         for task in map.values() {
             let _ = task.send(true);
@@ -189,6 +238,59 @@ impl Drop for Temporary {
     }
 }
 
+fn active_paths() -> &'static Mutex<HashMap<String, PathBuf>> {
+    static ACTIVE: OnceLock<Mutex<HashMap<String, PathBuf>>> = OnceLock::new();
+    ACTIVE.get_or_init(Default::default)
+}
+
+fn is_playing(path: &Path) -> bool {
+    active_paths()
+        .lock()
+        .map(|map| map.values().any(|p| p == path))
+        .unwrap_or(true)
+}
+
+#[tauri::command]
+pub fn media_cache_release(window: WebviewWindow, lease: String) -> Result<(), String> {
+    plugin_transport::window_allowed(&window)?;
+    active_paths().lock().map_err(|_| CANCELLED)?.remove(&lease);
+    Ok(())
+}
+
+// 仅处理宿主创建的完整视频文件，不接受渲染端传入的文件路径。
+#[tauri::command]
+pub fn media_cache_manage(
+    app: AppHandle,
+    window: WebviewWindow,
+    clear: bool,
+) -> Result<u64, String> {
+    plugin_transport::window_allowed(&window)?;
+    let dir = resolve_app_dir(&app)?.join("online-media-cache");
+    if !dir.exists() {
+        return Ok(0);
+    }
+    let mut total = 0;
+    for item in fs::read_dir(dir).map_err(|_| "MEDIA_CACHE_DIR")? {
+        let item = item.map_err(|_| "MEDIA_CACHE_IO")?;
+        let path = item.path();
+        if !item.file_type().map_err(|_| "MEDIA_CACHE_IO")?.is_file()
+            || path.extension().and_then(|x| x.to_str()) != Some("mp4")
+            || !path
+                .file_stem()
+                .and_then(|x| x.to_str())
+                .is_some_and(|key| key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            continue;
+        }
+        if clear && !is_playing(&path) {
+            fs::remove_file(path).map_err(|_| "MEDIA_CACHE_IO")?;
+        } else {
+            total += item.metadata().map_err(|_| "MEDIA_CACHE_IO")?.len();
+        }
+    }
+    Ok(total)
+}
+
 fn reserve(dir: &Path, additional: u64) -> Result<(), String> {
     let mut total = additional;
     let mut files = Vec::new();
@@ -216,7 +318,7 @@ fn reserve(dir: &Path, additional: u64) -> Result<(), String> {
         if total <= CACHE_QUOTA {
             break;
         }
-        if fs::remove_file(path).is_ok() {
+        if !is_playing(&path) && fs::remove_file(path).is_ok() {
             total -= size;
         }
     }
@@ -265,13 +367,8 @@ async fn download(
     }
     let mut redirects = 0;
     let response = loop {
-        if !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return Err("MEDIA_CACHE_URL".into());
-        }
-        let response = plugin_fetch::client("manual")?
+        let response = media_network::client(&url)
+            .await?
             .get(url.clone())
             .headers(headers.clone())
             .timeout(Duration::from_secs(600))
@@ -325,7 +422,8 @@ async fn download(
                 if size == 0 || size >= total {
                     return Err("MEDIA_CACHE_INCOMPLETE".into());
                 }
-                let continued = plugin_fetch::client("manual")?
+                let continued = media_network::client(&url)
+                    .await?
                     .get(url.clone())
                     .headers(headers.clone())
                     .header(header::RANGE, format!("bytes={size}-"))
@@ -541,7 +639,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let file = Temporary::new(&root.join("media"));
         let input = MediaStreamInput {
-            url: format!("http://{address}/file"),
+            url: format!("http://media-transport.test:{}/file", address.port()),
             headers: HashMap::new(),
         };
         download(input.clone(), &file.0, MAX_BYTES, |_| {})

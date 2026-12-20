@@ -27,6 +27,7 @@ export interface VideoSourceLoaderProps {
   framed?: boolean;
   /** 失败后重新取源；不传则不显示重试按钮 */
   onRetry?: () => void;
+  recovery?: React.ReactNode;
   /** 视频封面地址（视频插件给的 thumbnail），下载中作画面区 */
   cover?: string;
   /** 无封面或封面加载失败时派生兜底渐变的稳定 key（视频标题 / 链接） */
@@ -135,6 +136,7 @@ export function VideoSourceLoader({
   tips,
   framed = false,
   onRetry,
+  recovery,
   cover,
   coverKey = "",
 }: VideoSourceLoaderProps) {
@@ -232,10 +234,11 @@ export function VideoSourceLoader({
             </ul>
           )}
           {onRetry && (
-            <div className="pl-11">
+            <div className="flex items-center gap-2 pl-11">
               <Button size="sm" variant="primary" onClick={onRetry}>
                 {t("loader.retry")}
               </Button>
+              {recovery}
             </div>
           )}
         </div>

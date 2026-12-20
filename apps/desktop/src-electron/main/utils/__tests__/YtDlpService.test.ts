@@ -207,7 +207,7 @@ describe("YtDlpService", () => {
     expect(spawnMock).toHaveBeenCalledTimes(1);
   });
 
-  it("downloadVideo 在格式不可用时应自动回退到 best 格式", async () => {
+  it("指定画质失效时下载失败，未指定格式的旧引用仍可下载最佳格式", async () => {
     spawnPlans.push(
       {
         code: 1,
@@ -218,13 +218,20 @@ describe("YtDlpService", () => {
       }
     );
 
-    const result = await YtDlpService.downloadVideo({
+    const target = {
       url: "https://www.youtube.com/watch?v=DFyc0rFBptE",
-      videoFormatId: "96",
-      audioFormatId: "140",
       outputDir: "/tmp",
       basename: "yt-cache",
       targetExt: "mp4",
+    } as const;
+    await expect(
+      YtDlpService.downloadVideo({ ...target, videoFormatId: "96", audioFormatId: "140" })
+    ).rejects.toThrow();
+    expect(spawnMock).toHaveBeenCalledTimes(1);
+    const result = await YtDlpService.downloadVideo({
+      ...target,
+      videoFormatId: "",
+      audioFormatId: "",
     });
 
     expect(result.outputPath).toBe(path.join("/tmp", "yt-cache.mp4"));

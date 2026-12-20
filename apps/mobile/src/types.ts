@@ -821,6 +821,7 @@ export type CustomMcpServersMutation =
   | { kind: "setEnabled"; id: string; enabled: boolean };
 
 export interface SettingCompat {
+  misc?: { video?: { autoCacheOnPlay?: boolean }; [key: string]: unknown };
   language?: import("@tau/shared/language").LanguagePreference;
   imageGeneration?: ImageGenerationSetting;
   mcpServers?: CustomMcpServer[];

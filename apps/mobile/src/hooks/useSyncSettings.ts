@@ -45,6 +45,7 @@ export function normalizeSetting(setting: SettingCompat): SettingCompat {
 
   return {
     ...raw,
+    misc: { ...raw.misc, video: { autoCacheOnPlay: raw.misc?.video?.autoCacheOnPlay === true } },
     language: normalizeLanguagePreference(raw.language),
     ttsProviders: Array.isArray(raw.ttsProviders) ? raw.ttsProviders : [],
     ttsUsageSettings: {

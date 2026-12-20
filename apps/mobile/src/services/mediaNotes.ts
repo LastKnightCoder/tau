@@ -188,6 +188,7 @@ export interface MediaStreamInput {
 }
 
 export interface MediaCacheIdentity {
+  remote?: boolean;
   cacheKey: string;
   pluginId: string;
   mediaRef: Record<string, unknown>;
@@ -396,7 +397,7 @@ interface StreamBinding {
   context: ContentWriteContext;
   signal: AbortSignal;
   mode: PlaybackStream["kind"];
-  refresh: RefreshStream;
+  refresh?: RefreshStream;
   onAbort: () => void;
   refreshing?: AbortController;
 }
@@ -438,7 +439,7 @@ async function refreshRequested(request: RefreshRequest) {
         );
     });
   };
-  if (!binding) {
+  if (!binding?.refresh) {
     reply();
     return;
   }
@@ -483,7 +484,7 @@ export async function openMediaStream(
   source: PlaybackStream,
   context: ContentWriteContext,
   signal: AbortSignal,
-  refresh: RefreshStream
+  refresh?: RefreshStream
 ): Promise<OpenedMediaStream> {
   signal.throwIfAborted();
   assertContentWriteContext(context);
@@ -504,7 +505,7 @@ export async function openMediaStream(
           headers: source.headers,
           mimeType: source.mimeType,
           expiresAt: source.expiresAt,
-          refreshable: true,
+          refreshable: !!refresh,
         },
         context: { database, generation },
       });
@@ -548,10 +549,19 @@ export async function checkMediaStreamHealth(sessionId: string): Promise<boolean
 
 export function getMediaCacheStatus(
   identity: MediaCacheIdentity,
-  context: ContentWriteContext
+  context: ContentWriteContext,
+  lease?: string
 ): Promise<MediaCacheResult | null> {
-  return invokeMedia("media_cache_status", { payload: identity }, context);
+  return invokeMedia("media_cache_status", { payload: identity, lease }, context);
 }
+
+export const removeMediaCache = (
+  identity: MediaCacheIdentity,
+  context: ContentWriteContext,
+  lease?: string
+) => invokeMedia<void>("media_cache_remove", { payload: identity, lease }, context);
+export const releaseMediaCache = (lease: string) => invoke<void>("media_cache_release", { lease });
+export const manageMediaCache = (clear = false) => invoke<number>("media_cache_manage", { clear });
 
 export async function prepareMediaCache(
   payload: MediaCachePreparePayload,

@@ -1,4 +1,11 @@
 {
+  "quality.failed": "切换失败，正在恢复原画质",
+  "cache.remove": "清除本机缓存",
+  "cache.clearFailed": "缓存操作失败，请重试",
+  "cache.action": "下载到本机",
+  "cache.cancel": "取消下载",
+  "cache.retry": "下载失败，重试",
+  "cache.required": "此来源需要手动下载后播放",
   "record.busy": "DATABASE_BUSY: 录音中",
   "source.unavailable": "媒体来源不可用",
   "load.video": "正在加载视频…",

@@ -1,4 +1,9 @@
 {
+  "menu.download": "下载到本机",
+  "menu.cancelDownload": "取消下载",
+  "menu.clearFailed": "缓存操作失败，请重试",
+  "menu.retryDownload": "下载失败，重试",
+  "menu.clearVideo": "清除本机缓存",
   "video.missing": "视频笔记不存在",
   "video.missingHint": "该笔记可能已被删除或加载异常",
   "video.untitled": "未命名视频",

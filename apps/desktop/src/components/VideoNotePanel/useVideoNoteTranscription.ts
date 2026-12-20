@@ -1,6 +1,6 @@
 /**
  * 视频笔记转录：通用转录流程（useMediaNoteTranscription）接上视频的取本地文件
- * （本地 / 远程缓存 / 在线视频下载）、平台字幕与写库命令。
+ * （已有文件或临时音频）、平台字幕与写库命令。
  * 项目条目视频页与白板视频抽屉共用。
  */
 
@@ -15,16 +15,11 @@ import {
   extractRemoteVideoAudio,
   releaseOnlineVideoMedia,
 } from "@/commands/online-video-cache";
-import {
-  downloadRemoteVideoWithProgress,
-  getRemoteVideoCacheStatus,
-} from "@/commands/remote-video-cache";
-import useSettingStore from "@/stores/useSettingStore";
+import { getRemoteVideoCacheStatus } from "@/commands/remote-video-cache";
 import { isLocalVideoMeta, isRemoteVideoMeta, type VideoNote } from "@/types";
 import { onlineVideoRef } from "@/types/online-video";
 import type { OnlineVideoMediaResult } from "../../../shared/video-renderer";
 import type { LocalMediaSource } from "@/components/MediaNote/localMedia";
-import { isHlsVideoUrl } from "@/utils/video";
 import {
   useMediaNoteTranscription,
   type TranscriptPatch,
@@ -53,14 +48,12 @@ export const getVideoLocalPath = async (
   const commands = bindDatabaseCommands(
     {
       getRemoteVideoCacheStatus,
-      downloadRemoteVideoWithProgress,
       ensureOnlineVideoMedia,
       extractRemoteVideoAudio,
     },
     currentCommandScope()
   );
   const { metaInfo } = videoNote;
-  const autoCacheRemoteVideo = useSettingStore.getState().setting.misc.video.autoCacheRemote;
 
   const retainMedia = async (media: OnlineVideoMediaResult): Promise<LocalMediaSource> => {
     if (signal.aborted) {
@@ -81,35 +74,20 @@ export const getVideoLocalPath = async (
     signal.throwIfAborted();
     if (status?.localPath) return status.localPath;
 
-    if (isHlsVideoUrl(remoteUrl) || !autoCacheRemoteVideo) {
-      setProgress({ kind: "extracting" });
-      const extracted = await commands.extractRemoteVideoAudio(remoteUrl, {
-        signal,
-        onProgress: p => {
-          if (signal.aborted) return;
-          setProgress({
-            kind: "service",
-            progress: p,
-            download: true,
-            downloadPercent: typeof p.percent === "number" ? p.percent : undefined,
-          });
-        },
-      });
-      return retainMedia(extracted);
-    }
-
-    setProgress({ kind: "downloading" });
-    const result = await commands.downloadRemoteVideoWithProgress({ url: remoteUrl }, p => {
-      if (signal.aborted) return;
-      setProgress({
-        kind: "service",
-        progress: p,
-        download: true,
-        downloadPercent: typeof p.progress === "number" ? p.progress : undefined,
-      });
+    setProgress({ kind: "extracting" });
+    const extracted = await commands.extractRemoteVideoAudio(remoteUrl, {
+      signal,
+      onProgress: p => {
+        if (signal.aborted) return;
+        setProgress({
+          kind: "service",
+          progress: p,
+          download: true,
+          downloadPercent: typeof p.percent === "number" ? p.percent : undefined,
+        });
+      },
     });
-    signal.throwIfAborted();
-    return result.localPath || null;
+    return retainMedia(extracted);
   };
 
   if (isLocalVideoMeta(metaInfo))

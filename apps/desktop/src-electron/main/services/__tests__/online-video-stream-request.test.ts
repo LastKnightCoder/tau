@@ -11,16 +11,26 @@ import {
 
 const wire = vi.hoisted(() => ({
   lookup: vi.fn(),
+  local: "198.18.0.1",
   request: vi.fn(),
   payload: Buffer.from(""),
   headers: {} as Record<string, string>,
 }));
 vi.mock("node:dns/promises", () => ({ lookup: wire.lookup }));
+vi.mock("node:dgram", () => ({
+  createSocket: () =>
+    Object.assign(new EventEmitter(), {
+      connect: (_port: number, _host: string, ready: () => void) => ready(),
+      address: () => ({ address: wire.local }),
+      close: vi.fn(),
+    }),
+}));
 vi.mock("node:http", () => ({ request: wire.request }));
 vi.mock("node:https", () => ({ request: wire.request }));
 
 beforeEach(() => {
   vi.clearAllMocks();
+  wire.local = "198.18.0.1";
   wire.payload = Buffer.from("media bytes");
   wire.headers = {};
   wire.lookup.mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
@@ -71,6 +81,81 @@ it("连接固定到校验过的地址，下一次 DNS 变为私网时拒绝再�
     code: "destination",
   });
   expect(wire.request).toHaveBeenCalledTimes(1);
+});
+
+it("媒体范围请求沿用上游代理，代理拒绝时不直连，目标始终是已校验的公网 IP", async () => {
+  const proxy = "http://127.0.0.1:8877";
+  wire.request.mockImplementationOnce(() => {
+    const outgoing = Object.assign(new EventEmitter(), {
+      setTimeout: vi.fn(),
+      end: () => outgoing.emit("connect", { statusCode: 502 }, new PassThrough(), Buffer.alloc(0)),
+    });
+    return outgoing;
+  });
+  await expect(
+    fetchMediaStream(
+      { url: "https://cdn.test/video" },
+      {
+        range: "bytes=0-262143",
+        signal: new AbortController().signal,
+        proxy,
+      }
+    )
+  ).rejects.toMatchObject({ code: "network" });
+  expect(wire.request).toHaveBeenCalledTimes(1);
+  const [endpoint, request] = wire.request.mock.calls[0];
+  expect(endpoint.origin).toBe(proxy);
+  expect(request).toMatchObject({ method: "CONNECT", path: "93.184.216.34:443" });
+});
+
+it("虚拟网卡双栈只允许域名 HTTPS，固定连接的目标与出接口，切网后重新判断", async () => {
+  wire.lookup.mockResolvedValue([
+    { address: "fdfe:dcba:9876::107", family: 6 },
+    { address: "198.18.1.7", family: 4 },
+  ]);
+  const response = await requestVideoStream("https://cdn.test:8082/track", options());
+  await response.body?.cancel();
+  const [url, connect] = wire.request.mock.calls[0];
+  expect(url.hostname).toBe("cdn.test");
+  expect(connect.localAddress).toBe("198.18.0.1");
+  const selected = vi.fn();
+  connect.lookup("cdn.test", {}, selected);
+  expect(selected).toHaveBeenCalledWith(null, "198.18.1.7", 4);
+  wire.local = "192.168.1.20";
+  await expect(requestVideoStream("https://cdn.test/track", options())).rejects.toMatchObject({
+    code: "destination",
+  });
+  expect(wire.request).toHaveBeenCalledTimes(1);
+});
+
+it("启用隧道时仍拒绝直接 IP、明文、网关和混入内网的解析结果", async () => {
+  wire.lookup.mockResolvedValue([{ address: "198.18.1.7", family: 4 }]);
+  for (const url of [
+    "https://198.18.1.7/",
+    "https://[fdfe:dcba:9876::107]/",
+    "http://cdn.test/",
+    "https://nas.home.arpa/",
+  ]) {
+    await expect(requestVideoStream(url, options())).rejects.toMatchObject({ code: "destination" });
+  }
+  for (const ip of [
+    "198.18.0.1",
+    "198.18.0.2",
+    "fd00::1",
+    "::ffff:127.0.0.1",
+    "10.1.2.3",
+    "169.254.169.254",
+    "93.184.216.34",
+  ]) {
+    wire.lookup.mockResolvedValue([
+      { address: "198.18.1.7", family: 4 },
+      { address: ip, family: ip.includes(":") ? 6 : 4 },
+    ]);
+    await expect(requestVideoStream("https://cdn.test/track", options())).rejects.toMatchObject({
+      code: "destination",
+    });
+  }
+  expect(wire.request).not.toHaveBeenCalled();
 });
 
 it("压缩清单解码后删除压缩长度，取消在途读取也能回收流", async () => {

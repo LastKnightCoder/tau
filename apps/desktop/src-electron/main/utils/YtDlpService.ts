@@ -44,6 +44,7 @@ interface RawFormat {
   video_ext?: string;
   mime_type?: string;
   protocol?: string;
+  has_drm?: boolean;
   vbr?: number;
   uploader?: string;
   url?: string;
@@ -177,6 +178,9 @@ export default class YtDlpService {
         bitrate: format.tbr ?? format.abr,
         size: format.filesize ?? format.filesize_approx,
         note: format.format_note,
+        ...(format.protocol === "https" && format.url?.startsWith("https://") && !format.has_drm
+          ? { stream: { videoCodec: format.vcodec, audioCodec: format.acodec } }
+          : {}),
       }));
     return {
       title: info.title || info.fulltitle || url,
@@ -246,42 +250,8 @@ export default class YtDlpService {
         : options.videoFormatId || YtDlpService.BEST_FALLBACK_FORMAT;
     const args = this.buildDownloadArgs(options, ffmpegPath, outputTemplate, selectedFormat);
 
-    log.info(`[YtDlp] Download command: ${args}`);
-
-    try {
-      await this.runDownloadCommand(bin, args, options);
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      const shouldFallback =
-        selectedFormat !== YtDlpService.BEST_FALLBACK_FORMAT &&
-        this.isFormatUnavailableError(error);
-
-      if (!shouldFallback || options.signal?.aborted) {
-        log.error(`[YtDlp] Download failed: ${error.message}`);
-        throw error;
-      }
-
-      log.warn(
-        `[YtDlp] Selected format unavailable, retrying with fallback format: ${YtDlpService.BEST_FALLBACK_FORMAT}`
-      );
-      const fallbackArgs = this.buildDownloadArgs(
-        options,
-        ffmpegPath,
-        outputTemplate,
-        YtDlpService.BEST_FALLBACK_FORMAT
-      );
-      await fs.rm(finalOutput, { force: true }).catch(() => {});
-      log.info(`[YtDlp] Download fallback command: ${fallbackArgs}`);
-      try {
-        await this.runDownloadCommand(bin, fallbackArgs, options);
-      } catch (fallbackErr) {
-        const fallbackError =
-          fallbackErr instanceof Error ? fallbackErr : new Error(String(fallbackErr));
-        log.error(`[YtDlp] Download fallback failed: ${fallbackError.message}`);
-        throw fallbackError;
-      }
-    }
-
+    // 缓存身份包含所选格式，格式失效不能用其他画质填充该缓存。
+    await this.runDownloadCommand(bin, args, options);
     const stat = await fs.stat(finalOutput);
     return { outputPath: finalOutput, fileSize: stat.size };
   }
@@ -699,7 +669,7 @@ export default class YtDlpService {
     });
   }
 
-  private static async fetchRawInfo(
+  static async fetchRawInfo(
     url: string,
     proxy?: string,
     signal?: AbortSignal

@@ -59,6 +59,7 @@ export function MediaDetailMetaPill(props: { entry: MediaNoteEntry; onClick: () 
 }
 
 interface MediaMetaSheetProps {
+  download?: { label: string; onClick: () => void; disabled?: boolean };
   open: boolean;
   entry: MediaNoteEntry;
   onClose: () => void;
@@ -388,6 +389,16 @@ export function MediaMetaSheet(props: MediaMetaSheetProps) {
             )}
           </div>
 
+          {props.download && (
+            <button
+              type="button"
+              className="text-accent-text bg-accent-soft w-full rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-60"
+              onClick={props.download.onClick}
+              disabled={props.download.disabled}
+            >
+              {props.download.label}
+            </button>
+          )}
           <div className="flex items-center gap-2.5 pt-1">
             {(!isCompact || detailsExpanded) && (
               <button

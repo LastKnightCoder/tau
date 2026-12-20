@@ -97,13 +97,46 @@ async function start() {
     await call("k1", { kind: "cacheKey", pluginId: "bilibili", ref: bilibili.ref }),
     "BV1xx411c7mD-200-112"
   );
-  // 主进程调用路径（学习资料后台索引）
-  const playback = await relay.call({ kind: "playback", pluginId: "bilibili", ref: bilibili.ref });
-  assert.equal(playback.kind, "split");
-  assert.equal(
-    playback.kind === "split" && playback.video.headers?.Referer,
-    "https://www.bilibili.com/"
+  const list = await relay.call({
+    kind: "qualities",
+    pluginId: "bilibili",
+    ref: bilibili.ref,
+    dashCodecs: ["avc1"],
+  });
+  assert.deepEqual(
+    list.map(item => item.ref.quality),
+    [112, 32]
   );
+  assert.ok(list.every(item => item.ref.cid === bilibili.ref.cid));
+  assert.equal(list.find(item => item.current)?.ref.quality, 112);
+  const lower = await relay.call({
+    kind: "playback",
+    pluginId: "bilibili",
+    ref: list[1].ref,
+    options: { dashCodecs: ["avc1"] },
+  });
+  assert.equal(lower.kind, "dash");
+  assert.equal(lower.video.url, "https://cdn.test/v32");
+  const source = { kind: "playback", pluginId: "bilibili", ref: bilibili.ref } as const;
+  const mp4 = await relay.call({ ...source, options: { dashCodecs: ["avc1"] } });
+  assert.equal(mp4.kind, "stream");
+  assert.equal(mp4.canDownload, true);
+  if (!mp4.candidate) throw new Error("缺少播放候选标识");
+  const dash = await relay.call({
+    ...source,
+    options: { dashCodecs: ["avc1"], failed: [mp4.candidate] },
+  });
+  assert.equal(dash.kind, "dash");
+  assert.equal(dash.video.headers?.Referer, "https://www.bilibili.com/");
+  assert.equal(dash.audio.indexRange, "512-711");
+  const audio = await relay.call({ ...source, options: { purpose: "audio", dashCodecs: [] } });
+  assert.equal(audio.kind, "stream");
+  assert.equal(audio.stream.url, "https://cdn.test/a");
+  const download = await relay.call({
+    ...source,
+    options: { purpose: "download", dashCodecs: [] },
+  });
+  assert.equal(download.kind, "file");
 
   const youtube = await call("r2", {
     kind: "resolveUrl",
@@ -115,8 +148,22 @@ async function start() {
     videoStream: "299",
     audioStream: "140",
   });
+  const youtubeQualities = await relay.call({
+    kind: "qualities",
+    pluginId: "youtube",
+    ref: youtube.ref,
+    dashCodecs: ["avc1"],
+  });
+  assert.deepEqual(
+    youtubeQualities.map(q => [q.ref.videoStream, q.ref.audioStream]),
+    [
+      ["299", "140"],
+      ["136", "140"],
+    ]
+  );
   assert.deepEqual(await call("p2", { kind: "playback", pluginId: "youtube", ref: youtube.ref }), {
     kind: "extract",
+    canDownload: true,
     url: "https://www.youtube.com/watch?v=abc",
     videoFormat: "299",
     audioFormat: "140",

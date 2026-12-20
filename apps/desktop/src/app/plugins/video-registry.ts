@@ -1,3 +1,4 @@
+import { validDash } from "@tau/shared/video-stream";
 import { VideoHostFailure } from "../../../shared/video-host-failure";
 import type {
   JsonValue,
@@ -9,7 +10,7 @@ import type {
   VideoProviderDefinition,
   VideoRef,
 } from "@tau/plugins";
-import { copyJson } from "@tau/plugins/host";
+import { copyJson, readVideoQualities } from "@tau/plugins/host";
 import { MediaProviderRegistry } from "./media-provider-registry";
 import type { VideoRendererRequest, VideoRendererResults } from "../../../shared/video-renderer";
 
@@ -81,6 +82,36 @@ const optionalExpiresAt = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 
 function validatePlayback(value: VideoPlaybackSource): VideoPlaybackSource {
+  const source = validateSource(value);
+  if (typeof value.candidate === "string" && /^[a-zA-Z0-9._-]{1,128}$/.test(value.candidate))
+    source.candidate = value.candidate;
+  if (typeof value.canDownload === "boolean") source.canDownload = value.canDownload;
+  return source;
+}
+
+function validateSource(value: VideoPlaybackSource): VideoPlaybackSource {
+  if (
+    isRecord(value) &&
+    value.kind === "dash" &&
+    isHttpStream(value.video) &&
+    isHttpStream(value.audio) &&
+    validDash(value)
+  ) {
+    const track = (input: typeof value.video) => ({
+      ...stream(input),
+      codecs: input.codecs,
+      bandwidth: input.bandwidth,
+      initialization: input.initialization,
+      indexRange: input.indexRange,
+    });
+    return {
+      kind: "dash",
+      video: track(value.video),
+      audio: track(value.audio),
+      duration: value.duration,
+      expiresAt: optionalExpiresAt(value.expiresAt),
+    };
+  }
   if (isRecord(value) && value.kind === "file" && isStream(value.stream))
     return { kind: "file", stream: stream(value.stream) };
   if (isRecord(value) && value.kind === "split" && isStream(value.video) && isStream(value.audio))
@@ -186,11 +217,21 @@ export class RendererVideoRegistry extends MediaProviderRegistry<
         if (typeof key !== "string" || !key) throw new VideoHostFailure("cacheKey");
         return key;
       }
+      case "qualities":
+        return this.run(request.pluginId, signal, (instance, scoped) =>
+          readVideoQualities(instance, request.ref, scoped, request.dashCodecs)
+        );
       case "playback":
         return validatePlayback(
-          await this.run(request.pluginId, signal, (instance, scoped) =>
-            instance.getPlayback(copyJson(request.ref) as VideoRef, scoped)
-          )
+          await this.run(request.pluginId, signal, async (instance, scoped) => {
+            const ref = copyJson(request.ref) as VideoRef;
+            if (request.options?.purpose === "download" && instance.getDownload) {
+              const download = await instance.getDownload(ref, scoped, request.options);
+              if (!download) throw new VideoHostFailure("playback");
+              return { ...download, canDownload: true };
+            }
+            return instance.getPlayback(ref, scoped, request.options);
+          })
         );
       case "captions":
         return validateCaptions(

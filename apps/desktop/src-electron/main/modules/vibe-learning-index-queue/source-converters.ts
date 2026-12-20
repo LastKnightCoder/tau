@@ -86,7 +86,7 @@ export async function processNoteResource(
 }
 
 /**
- * 处理在线视频：经提供方插件取源并缓存到本地，然后走统一媒体处理管线
+ * 已有缓存可直接使用，否则只准备临时音轨。
  */
 export async function processOnlineVideo(
   manager: Pick<VibeLearningIndexQueue, "processingStatus" | "emit" | "processMediaResource">,
@@ -117,7 +117,6 @@ export async function processOnlineVideo(
   const media = cached
     ? { localPath: cached.localPath, mediaKind: "video" as const, temporary: false as const }
     : await scoped(() => ensureOnlineVideoMedia(target));
-  log.info(`[VibeLearningIndexQueue] Online video ready: ${media.localPath}`);
   try {
     let sourceStableId = `online:${providerId}:${basename(media.localPath)}`;
     if (media.temporary) {

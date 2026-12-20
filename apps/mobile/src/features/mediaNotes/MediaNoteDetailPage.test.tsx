@@ -215,7 +215,7 @@ it.each([
   ["audio", "stream", true],
   ["video", "hls", false],
 ] as const)(
-  "%s 的 %s 按鉴权要求使用代理并响应续签与前台恢复 (代理=%s)",
+  "%s 的 %s 经本机代理逐跳校验，支持续签与前台恢复 (附带鉴权或有效期=%s)",
   async (kind, mode, protectedStream) => {
     const controller = transferableAbortController();
     vi.stubGlobal("AbortController", controller.constructor);
@@ -253,8 +253,16 @@ it.each([
               name: "Video",
               picker: () => null,
               create: () => ({
-                cacheKey: () => "video",
-                async getPlayback() {
+                cacheKey: ref => String(ref.level ?? 1),
+                async getQualities(ref) {
+                  return [
+                    { label: "HD", current: true, ref: { ...ref, level: 1 } },
+                    { label: "SD", ref: { ...ref, level: 2 } },
+                  ];
+                },
+                async getPlayback(ref) {
+                  if (ref.level === 2)
+                    return { kind: "stream", stream: { url: "https://example.org/alternate.mp4" } };
                   const stream = {
                     url: url(),
                     headers: protectedStream ? { Referer: "https://example.org/" } : undefined,
@@ -339,12 +347,6 @@ it.each([
         await vi.advanceTimersByTimeAsync(0);
       });
       const player = container.querySelector<HTMLMediaElement>(kind)!;
-      if (!protectedStream) {
-        expect(player.src).toBe(upstream + "?v=1");
-        expect(opened).toEqual([]);
-        expect(events.size).toBe(0);
-        return;
-      }
       expect(player.src).toBe(proxy("s1"));
       expect(opened[0]).toMatchObject({
         kind: mode,
@@ -352,7 +354,7 @@ it.each([
         refreshable: true,
         ...(kind === "audio"
           ? { expiresAt: 123456789 }
-          : { headers: { Referer: "https://example.org/" } }),
+          : { headers: protectedStream ? { Referer: "https://example.org/" } : undefined }),
       });
       await act(async () => {
         for (const deliver of events) deliver({ payload: { sessionId: "s1", requestId: "r" } });
@@ -376,12 +378,37 @@ it.each([
       expect(resumed.src).toBe(proxy("s2"));
       await act(async () => resumed.dispatchEvent(new Event("loadedmetadata")));
       expect(resumed.currentTime).toBe(18.25);
+      if (kind === "video" && mode === "stream") {
+        const trigger = container.querySelector<HTMLButtonElement>(
+          'button[aria-haspopup="listbox"]'
+        );
+        if (!trigger) throw Error("missing quality selector");
+        vi.spyOn(resumed, "pause").mockImplementation(() => undefined);
+        const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+        try {
+          await act(async () => trigger.click());
+          const options = container.querySelectorAll<HTMLButtonElement>('button[role="option"]');
+          await act(async () => options[1].click());
+          expect(opened[2]).toMatchObject({ url: "https://example.org/alternate.mp4" });
+          const alternate = container.querySelector("video");
+          if (!alternate) throw Error("missing switched player");
+          await act(async () => {
+            alternate.dispatchEvent(new Event("loadedmetadata"));
+          });
+          expect(alternate.currentTime).toBe(18.25);
+          expect(play).not.toHaveBeenCalled();
+        } finally {
+          play.mockRestore();
+        }
+      }
     } finally {
       await act(async () => root.unmount());
       client.clear();
       await runtime.dispose();
     }
-    expect(closed).toEqual(["s1", "s2"]);
+    expect(closed).toEqual(
+      kind === "video" && mode === "stream" ? ["s1", "s2", "s3"] : ["s1", "s2"]
+    );
     expect(events.size).toBe(0);
   }
 );
@@ -466,6 +493,12 @@ it("视频手势区分长按、调音量和横滑定位，只有轻点切换播�
         noteItems: [{ id: 1, contentId: 2, title: "课堂笔记" }],
       };
     }
+    if (cmd === "media_stream_open")
+      return {
+        sessionId: "direct",
+        mode: "stream",
+        url: "http://127.0.0.1:3000/video-stream/direct/media",
+      };
     if (cmd === "prepare_content_entity_reference")
       return { sourceId: "library", kind: "video-note", entityId: "fractal" };
     if (cmd === "media_note_record_progress")

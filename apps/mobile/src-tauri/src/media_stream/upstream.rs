@@ -1,5 +1,5 @@
 use super::{cancelled, Body, ProxyResult, SourceInput, BAD_GATEWAY, READ_TIMEOUT};
-use crate::plugin_fetch;
+use crate::media_network;
 use futures_util::{stream, StreamExt};
 use http_body_util::{BodyExt, StreamBody};
 use hyper::{
@@ -18,12 +18,7 @@ use tokio::{
 use url::Url;
 
 pub(super) fn http_url(mut url: Url) -> ProxyResult<Url> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.has_host()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.as_str().len() > 16_384
-    {
+    if !media_network::allowed_url(&url) {
         return Err(BAD_GATEWAY);
     }
     url.set_fragment(None);
@@ -100,8 +95,8 @@ impl Source {
         method: Method,
         range: &HeaderMap,
     ) -> ProxyResult<reqwest::Response> {
-        let client = plugin_fetch::client("manual").map_err(|_| BAD_GATEWAY)?;
         for _ in 0..=5 {
+            let client = media_network::client(&url).await.map_err(|_| BAD_GATEWAY)?;
             // 子清单和每一次跳转都与原始播放源比较，第三方 CDN 只得到播放器的范围头。
             let mut request = client.request(method.clone(), url.clone());
             if url.origin() == self.url.origin() {

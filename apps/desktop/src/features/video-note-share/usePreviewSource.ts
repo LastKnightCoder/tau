@@ -19,7 +19,7 @@ export function usePreviewSource(metaInfo: VideoMetaInfo | null, enabled: boolea
   });
   const choice = selection.url === remoteUrl ? selection.choice : null;
   const stream = enabled && !!remoteUrl && (choice === "stream" || isHlsVideoUrl(remoteUrl));
-  const remoteStream = useRemoteVideoStream(stream ? remoteUrl : undefined);
+  const remoteStream = useRemoteVideoStream(stream ? remoteUrl : undefined, false);
   const source = useVideoNoteSource(enabled && !stream ? metaInfo : null, {
     autoDownload: choice === "download",
   });

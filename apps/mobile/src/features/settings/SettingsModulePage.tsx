@@ -7,6 +7,7 @@ import { settingsShellTranslator, useSettingsShellI18n } from "./shell.i18n";
 
 import { useCallback, useRef, useState } from "react";
 import { MoreHorizontal, Plus } from "lucide-react";
+import { VideoCacheSection } from "./components/VideoCacheSection";
 import { AboutSection } from "./about/AboutSection";
 import { FeedbackSection } from "./feedback/FeedbackSection";
 import { PublicShareManagePage } from "../publicShareManage/PublicShareManagePage";
@@ -56,6 +57,8 @@ function getTitle(module: SettingModuleKey): string {
       return settingsShellTranslator.t("module.public-share");
     case "sync-status-resource":
       return settingsShellTranslator.t("module.sync-status-resource");
+    case "cache":
+      return settingsShellTranslator.t("module.cache");
     case "resource":
       return settingsShellTranslator.t("module.resource");
     case "voice":
@@ -167,6 +170,10 @@ function ModuleSection(props: ModuleSectionProps) {
           onSyncUpload={props.onSyncUpload}
           onSyncDownload={props.onSyncDownload}
         />
+      );
+    case "cache":
+      return (
+        <VideoCacheSection safeSetting={props.safeSetting} updateSetting={props.updateSetting} />
       );
     case "resource":
       return (

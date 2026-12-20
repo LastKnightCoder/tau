@@ -166,6 +166,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
           <If condition={!!onlineMeta}>
             <>
               <OnlineVideoLoader
+                videoQuality={online.videoQuality}
                 providerId={String(onlineMeta?.type)}
                 cover={onlineMeta?.thumbnail}
                 coverKey={onlineMeta?.title ?? src}
@@ -179,6 +180,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
                   <VideoPlayer
                     ref={setVideoRef}
                     src={online.videoUrl as string}
+                    videoQuality={online.videoQuality}
                     persistKey={src}
                     crossOrigin="anonymous"
                     className="h-full"
@@ -187,6 +189,7 @@ const VideoElementComponent = memo((props: VideoElementProps) => {
                   <LocalVideo
                     ref={setVideoRef}
                     src={online.videoUrl as string}
+                    videoQuality={online.videoQuality}
                     className="h-full"
                   />
                 )}
