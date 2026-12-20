@@ -88,6 +88,29 @@ export interface StreamedCapturedRow extends CapturedRow {
     readonly newValues: readonly (Uint8Array | undefined)[];
   };
 }
+// 结算语义参与回执身份。尾段索引等可丢弃提示只在各自的解码器中判断兼容性。
+export function settlementVersion(byRow: boolean) {
+  return byRow ? ["row-replay-v2"] : [];
+}
+
+export function replicaImageScope(
+  configuration: { source: string; epoch: string; actor: string },
+  profile: string,
+  protocolEpoch: number,
+  byRow: boolean,
+  pendingInbox = false
+) {
+  return canonicalJson([
+    configuration.source,
+    configuration.epoch,
+    configuration.actor,
+    profile,
+    protocolEpoch,
+    ...settlementVersion(byRow),
+    ...(pendingInbox ? ["pending-inbox"] : []),
+  ]);
+}
+
 export interface ReplicaImageEvidence {
   resumedCommits?: number;
   skipReason?:

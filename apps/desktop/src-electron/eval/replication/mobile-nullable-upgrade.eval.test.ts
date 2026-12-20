@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "vite";
@@ -22,6 +23,7 @@ import {
   resolveReplicationCatalog,
   type ReplicationCatalogTable,
 } from "@tau/database-replication/catalog";
+import { replicaImageScope } from "@tau/database-replication/driver";
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
   mainReplicaCaptureTables,
@@ -32,6 +34,12 @@ import {
   planNullableUpgrade,
 } from "@tau/database-replication/main/nullable-upgrade";
 import { rememberMainReplicaProfile } from "@tau/database-replication/main/profile-material";
+import {
+  runReplicaUpgrade,
+  type UpgradeStep,
+} from "../../main/modules/database-replication/upgrade";
+import { installEventSchema } from "../../main/modules/database-replication/verified-image";
+import { assertCurrentMainSchema, ensureMainSchema } from "../../main/modules/main-schema";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { contentReplicaProjection } from "../../main/modules/database-replication/content-projection";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
@@ -180,6 +188,142 @@ upgradeTest("局部加列与按原事件完整重放得到相同字段版本，�
   } finally {
     if (driver.db.open) driver.close();
     if (full.db.open) full.close();
+  }
+});
+
+upgradeTest("旧版回执只接续原样的本机历史，不跨收件、改写或沿用旧尾段", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "tau-receipt-"));
+  const file = join(directory, "main.db");
+  const { driver, previous, step } = await original(file);
+  const reader = new ReplicaDriver({ verificationHost: { getPath: () => directory } }, file);
+  const db = reader.db;
+  try {
+    const folder = join(directory, "replica-verification");
+    mkdirSync(folder, { recursive: true });
+    const day = "2026-01-01";
+    const scope = replicaImageScope(identity, previous.hash, step.protocolEpoch, true);
+    // v3 的日期、临时目录与尾段属于映像头，旧版没有独立的结算版本。
+    const originalScope = JSON.stringify([
+      identity.source,
+      identity.epoch,
+      identity.actor,
+      previous.hash,
+      step.protocolEpoch,
+    ]);
+    const saveOriginal = () => {
+      const header = JSON.stringify([3, originalScope, day, new Date().getTimezoneOffset(), "[]"]);
+      const digest = createHash("sha256")
+        .update(header)
+        .update(JSON.stringify(["publication-tail", "obsolete"]))
+        .update(db.serialize())
+        .digest("hex");
+      writeFileSync(
+        join(folder, createHash("sha256").update(originalScope).digest("hex")),
+        JSON.stringify([day, digest, "obsolete"])
+      );
+    };
+    db.exec("INSERT INTO replica_inbox(encoding_id,payload,status) VALUES('peer',X'00','known')");
+    saveOriginal();
+    expect(reader.verifiedImage?.(scope, day, "read")).toBe(false);
+    db.exec("DELETE FROM replica_inbox WHERE encoding_id='peer'");
+    expect(reader.verifiedImage?.(scope, day, "read")).toBe(false);
+    saveOriginal();
+    const evidence: { tail?: string; previousDay?: string } = {};
+    expect(reader.verifiedImage?.(scope, "2026-01-02", "read", evidence)).toBe("day-changed");
+    expect(evidence.previousDay).toBe(day);
+    expect(evidence.tail).toBeUndefined();
+    db.exec("UPDATE pomodoro_presets SET name='changed outside' WHERE id=1");
+    expect(reader.verifiedImage?.(scope, day, "read")).toBe(false);
+  } finally {
+    reader.close();
+    driver.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+upgradeTest("桌面加列从完整旧映像接续，保留删除行的创建来源及原事件", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "tau-columns-"));
+  const file = join(directory, "main.db");
+  const { driver, policies, previous, options, step, anchor } = await original(file);
+  const db = driver.db;
+  const controlFile = join(directory, "control.db");
+  await db.backup(controlFile);
+  const control = new ReplicaDriver({}, controlFile);
+  const eventSchema = "CREATE TEMP TABLE old_queue(id INTEGER PRIMARY KEY)";
+  try {
+    const reader = new ReplicaDriver({ verificationHost: { getPath: () => directory } }, file);
+    try {
+      installEventSchema(reader.db, eventSchema);
+      expect(
+        reader.verifiedImage?.(
+          replicaImageScope(identity, previous.hash, step.protocolEpoch, true),
+          "2026-01-01",
+          "save"
+        )
+      ).toBe(true);
+    } finally {
+      reader.close();
+    }
+    const steps: UpgradeStep[] = [];
+    const install = (assertSchema: () => void) =>
+      runReplicaUpgrade(
+        db,
+        {
+          kind: "upgrade",
+          file,
+          snapshot: join(directory, "candidate.db"),
+          originalProfile: previous.hash,
+          registration: {
+            ...anchor,
+            format: "tau-replica-registration",
+            version: 1,
+            providerId: "local",
+            initialization: "create",
+            phase: "active",
+            enabled: true,
+            intentId: "test",
+          },
+          verification: { directory, eventSchema },
+        },
+        {
+          check: () => undefined,
+          async confirm(step) {
+            steps.push(step);
+          },
+          migrate: ensureMainSchema,
+          assertSchema,
+        }
+      );
+    await expect(
+      install(() => {
+        throw new Error("中断提交");
+      })
+    ).rejects.toThrow("中断提交");
+    expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(previous.hash);
+    expect(
+      db.prepare("SELECT name FROM pragma_table_info(?) WHERE name=?").get(step.table, step.column)
+    ).toBeUndefined();
+    await install(() => assertCurrentMainSchema(db));
+    expect(steps).toContainEqual({
+      verified: expect.objectContaining({ scope: "2026-01-01", profile: step.to.profile }),
+    });
+    control.db.exec(`ALTER TABLE ${step.table} ADD COLUMN ${step.column} ${step.type}`);
+    const open = (source: ReplicaDriver) =>
+      ReplicaStore.open(source, identity, policies, undefined, undefined, desktopReplicaCodecs, {
+        ...options,
+        initialization: "resume",
+        previousProfiles: [previous],
+        upgradeOnly: true,
+      });
+    const expected = await open(control);
+    const actual = await open(driver);
+    expect(actual.logicalRows()).toEqual(expected.logicalRows());
+    expect(actual.outcomes()).toEqual(expected.outcomes());
+    expect(actual.frames()).toEqual(expected.frames());
+  } finally {
+    if (db.open) driver.close();
+    if (control.db.open) control.close();
+    rmSync(directory, { recursive: true, force: true });
   }
 });
 

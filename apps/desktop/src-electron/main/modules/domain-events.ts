@@ -98,7 +98,7 @@ function rowTriggers(spec: RowTriggers): string {
  * 引用型项目条目只是入口，不作为项目文档；文章、划线软删按删除处理；插件实体在插件卸载后成为孤儿，
  * 按删除处理，重装恢复时按新建处理。
  */
-const TRIGGERS_SQL = [
+const pomodoroTriggers = [
   rowTriggers({
     name: "pomodoro_presets",
     table: "pomodoro_presets",
@@ -110,6 +110,8 @@ const TRIGGERS_SQL = [
     table: "pomodoro_sessions",
     entity: "pomodoro-session",
   }),
+];
+const commonTriggers = [
   rowTriggers({ name: "cards", table: "cards", entity: "card" }),
   ...(
     [
@@ -223,12 +225,22 @@ CREATE TEMP TRIGGER IF NOT EXISTS tau_de_contents_upd AFTER UPDATE OF content ON
 CREATE TEMP TRIGGER IF NOT EXISTS tau_de_content_blocks_upd AFTER UPDATE OF update_time ON main.contents
   WHEN NEW.content IS NULL
   BEGIN SELECT ${FUNCTION_NAME}('content', NEW.id, 'updated'); END;`,
-]
-  .join("\n")
-  .replaceAll(
-    `SELECT ${FUNCTION_NAME}(`,
-    `INSERT INTO ${QUEUE_TABLE}(payload) SELECT ${FUNCTION_NAME}(COALESCE((SELECT active FROM main.replica_install_context WHERE id='main'),0), `
-  );
+];
+
+export function domainEventSchema(revision?: number) {
+  const triggers = revision === 58 ? commonTriggers : [...pomodoroTriggers, ...commonTriggers];
+  const sql = triggers
+    .join("\n")
+    .replaceAll(
+      `SELECT ${FUNCTION_NAME}(`,
+      `INSERT INTO ${QUEUE_TABLE}(payload) SELECT ${FUNCTION_NAME}(COALESCE((SELECT active FROM main.replica_install_context WHERE id='main'),0), `
+    );
+  return `CREATE TEMP TABLE IF NOT EXISTS ${QUEUE_TABLE}(seq INTEGER PRIMARY KEY,payload TEXT NOT NULL);
+CREATE TEMP TRIGGER IF NOT EXISTS tau_de_data_changes AFTER INSERT ON main.data_change_log
+   WHEN NEW.domain IN ('todo','todo-list','event','calendar')
+   BEGIN SELECT ${FUNCTION_NAME}(COALESCE((SELECT active FROM main.replica_install_context WHERE id='main'),0), 'schedule-domain', NEW.domain, 'updated'); END;
+${sql}`;
+}
 
 /** 内部通知仅唤醒已提交日志，不制造对象或第二种公开事件。 */
 const WAKE_CHANNELS = new Set(["schedule:changed", "task-assistant:changed", "doc-tasks:changed"]);
@@ -407,14 +419,7 @@ class DomainEventsModule implements Module {
           });
         }
       );
-      installEventSchema(
-        db,
-        `CREATE TEMP TABLE IF NOT EXISTS ${QUEUE_TABLE}(seq INTEGER PRIMARY KEY,payload TEXT NOT NULL);
-CREATE TEMP TRIGGER IF NOT EXISTS tau_de_data_changes AFTER INSERT ON main.data_change_log
-   WHEN NEW.domain IN ('todo','todo-list','event','calendar')
-   BEGIN SELECT ${FUNCTION_NAME}(COALESCE((SELECT active FROM main.replica_install_context WHERE id='main'),0), 'schedule-domain', NEW.domain, 'updated'); END;
-${TRIGGERS_SQL}`
-      );
+      installEventSchema(db, domainEventSchema());
       this.objectCursors.set(dbName, { db, after: DataChangeEventsTable.head(db) });
       this.installed.add(db);
     } catch (error) {

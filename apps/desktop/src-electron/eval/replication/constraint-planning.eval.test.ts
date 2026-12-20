@@ -211,6 +211,27 @@ it("只删除JSON归属关系时仍检查未改写的正文，原候选原子保
   expect(planner.validate(rows)).toBeUndefined();
 });
 
+it.each(["node", "wasm"] as const)(
+  "%s 增量改键失败后保留反向引用，下次成功时更新未改写的引用者",
+  async engine => {
+    const { mirror, rows, planner, edit, field } = await fixture(engine);
+    expect(planner.validate(rows)).toBeUndefined();
+    const rename = (value: string) =>
+      edit("parents", 1, row => field(row, "code", value)).filter(
+        (row, index) => row !== rows[index]
+      );
+    const alias = () => mirror.db.prepare("SELECT code FROM aliases").pluck().get();
+    expect(planner.validate(rename("first"), true)).toBeUndefined();
+    expect(alias()).toBe("first");
+    expect(planner.validate(rename("b"), true)).toEqual(
+      expect.objectContaining({ code: expect.stringMatching(/CONSTRAINT/) })
+    );
+    expect(alias()).toBe("first");
+    expect(planner.validate(rename("last"), true)).toBeUndefined();
+    expect(alias()).toBe("last");
+  }
+);
+
 it("引用非主键的目标值改变时重建未改写的引用者", async () => {
   const { mirror, rows, planner, edit, field } = await fixture();
   expect(planner.validate(rows)).toBeUndefined();

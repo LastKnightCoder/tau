@@ -101,6 +101,8 @@ import {
 import {
   ReplicaApplyError,
   ReplicaDriver,
+  replicaImageScope,
+  settlementVersion,
   type CapturedRow,
   type NativeScalar,
   type ReplicaImageEvidence,
@@ -4169,12 +4171,8 @@ export class ReplicaStore {
       this.profile.hash,
       this.protocolEpoch,
       this.compatibleReadEpochs,
-      ...this.replayReceiptVersion(),
+      ...settlementVersion(!!this.#replayByRow),
     ]);
-  }
-  // 旧的按行回放未证明切点前的生命期，不能用它签发的映像跳过本次修正。
-  private replayReceiptVersion() {
-    return this.#replayByRow ? ["row-replay-v2"] : [];
   }
   private pageProjectionContext(
     scope = this.#verificationScope?.(),
@@ -4972,6 +4970,21 @@ export class ReplicaStore {
       if (upgrade?.reads) this.#admissions.restoreVerifiedImage(upgrade.reads);
       this.#projectionScope = scope + ":" + zone;
       return;
+    }
+    if (
+      current &&
+      upgrade.zone === zone &&
+      this.#verificationScopeKind === "business-day" &&
+      this.#backgroundVerification &&
+      scope &&
+      upgrade.scope !== scope &&
+      this.driver.stamp() === stamp
+    ) {
+      const request = this.imageRequest("read");
+      if (request && request.stamp === stamp && !request.pendingInbox) {
+        request.evidence.previousDay = upgrade.scope;
+        if (this.finishImage(request, () => "day-changed")) return;
+      }
     }
     const verified =
       opening === true || current || (this.#verifiedFactsStamp === stamp && !!this.planningBase);
@@ -5888,16 +5901,55 @@ export class ReplicaStore {
           throw new EventWindowFallback("受影响记录的重放依据不完整");
       }
       progress?.({ stage: "applying", completed: 0, total: decoded.length });
+      const replayWork = replicaWork(this.driver.db);
       let validateMs = 0;
+      const validate = (rows: readonly LogicalRow[], delta = false) => {
+        const start = Date.now();
+        replayWork.replayValidations++;
+        if (delta) replayWork.replayDeltaUnits++;
+        replayWork.replayValidationRows += rows.length;
+        const issue = planner.validate(rows, delta);
+        validateMs += Date.now() - start;
+        return issue;
+      };
       const plan = reconcileReplicaEvents(
         this.profile,
         checkpoint,
         decoded,
-        rows => {
-          const start = Date.now();
-          const issue = planner.validate(rows);
-          validateMs += Date.now() - start;
-          return issue;
+        {
+          baseline: validate,
+          changes: rows => validate(rows, true),
+          accepted:
+            progress ||
+            (nextWindow &&
+              !deferredEvents.size &&
+              (window || incremental || this.#lateEventPolicy || replayStart !== undefined))
+              ? (events, before) => {
+                  if (progress) {
+                    replayed += events.length;
+                    progress({ stage: "applying", completed: replayed, total: decoded.length });
+                  }
+                  if (!nextWindow || deferredEvents.size) return;
+                  if (!window?.sparse && (window || incremental))
+                    nextWindow.appendUnit(events, before, this.driver.db);
+                  else if (
+                    replayStart !== undefined &&
+                    events.every(event => BigInt(event.clock) > replayStart)
+                  ) {
+                    // 延迟解码的 getter 引用规划连接，不能随窗口跨事务保留。
+                    nextWindow.appendUnit(
+                      events.map(event => ({ ...event })),
+                      before,
+                      this.driver.db
+                    );
+                  }
+                  if (this.#replayByRow)
+                    for (const event of events)
+                      rememberAccess(nextWindow.tail, data.references?.get(event) ?? event);
+                  if (this.#lateEventPolicy)
+                    nextWindow.tail.remember(events, before, this.#lateEventPolicy);
+                }
+              : undefined,
         },
         quarantined,
         planner.codecs,
@@ -5905,36 +5957,7 @@ export class ReplicaStore {
         undefined,
         publications,
         deferredEvents,
-        progress ||
-          (nextWindow &&
-            !deferredEvents.size &&
-            (window || incremental || this.#lateEventPolicy || replayStart !== undefined))
-          ? (events, before) => {
-              if (progress) {
-                replayed += events.length;
-                progress({ stage: "applying", completed: replayed, total: decoded.length });
-              }
-              if (!nextWindow || deferredEvents.size) return;
-              if (!window?.sparse && (window || incremental))
-                nextWindow.appendUnit(events, before, this.driver.db);
-              else if (
-                replayStart !== undefined &&
-                events.every(event => BigInt(event.clock) > replayStart)
-              ) {
-                // 延迟解码的 getter 引用规划连接，不能随窗口跨事务保留。
-                nextWindow.appendUnit(
-                  events.map(event => ({ ...event })),
-                  before,
-                  this.driver.db
-                );
-              }
-              if (this.#replayByRow)
-                for (const event of events)
-                  rememberAccess(nextWindow.tail, data.references?.get(event) ?? event);
-              if (this.#lateEventPolicy)
-                nextWindow.tail.remember(events, before, this.#lateEventPolicy);
-            }
-          : undefined,
+        undefined,
         data.references,
         data.hasPublications
       );
@@ -6554,15 +6577,13 @@ export class ReplicaStore {
         .get();
     if (operation === "save" && stamp !== this.#reconciledStamp && !pendingInbox)
       return this.skipImage(operation, "receipt-unreconciled");
-    const scope = canonicalJson([
-      this.configuration.source,
-      this.configuration.epoch,
-      this.configuration.actor,
+    const scope = replicaImageScope(
+      this.configuration,
       this.profile.hash,
       this.protocolEpoch,
-      ...this.replayReceiptVersion(),
-      ...(pendingInbox ? ["pending-inbox"] : []),
-    ]);
+      !!this.#replayByRow,
+      pendingInbox
+    );
     const evidence: ReplicaImageEvidence =
       operation === "save"
         ? {

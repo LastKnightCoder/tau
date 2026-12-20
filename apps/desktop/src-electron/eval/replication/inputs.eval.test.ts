@@ -1,4 +1,8 @@
-import { measureReplicaWork, replicaDiagnosticId } from "@tau/database-replication/diagnostics";
+import {
+  measureReplicaWork,
+  replicaDiagnosticId,
+  ReplicaDiagnostics,
+} from "@tau/database-replication/diagnostics";
 import type { ReplicaStore, ReplicaStoreOptions } from "@tau/database-replication/store";
 import {
   canonicalJson,
@@ -15,7 +19,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import Database from "better-sqlite3";
 import { standardReplicaCodecs } from "@tau/collaboration/replication";
-import { binding, peer, policies } from "./fixture";
+import { binding, namespace, peer, policies } from "./fixture";
 
 it("本机捕获直接还原来源触发器结果，失败后仍恢复触发器并保留正常安装的副作用检查", () => {
   const schema = `CREATE TABLE raw_records(id INTEGER PRIMARY KEY,value TEXT NOT NULL);
@@ -431,6 +435,52 @@ it("已核对的账本只读新增输入，外部删除旧回执后重新建账"
   await receive(target, [f.last]);
   await equalFull(target, f.checkpoint, f.source.frames());
 });
+
+it.runIf(process.env.TAU_REPLAY_PRESSURE === "1")(
+  "密集更新完整重放与逐笔写入的事实和裁决一致",
+  async () => {
+    const rows = Number(process.env.TAU_REPLAY_ROWS ?? 600);
+    const updates = Number(process.env.TAU_REPLAY_UPDATES ?? 1200);
+    if (![rows, updates].every(value => Number.isSafeInteger(value) && value > 0))
+      throw new Error("重放基准的行数与更新次数必须为正整数");
+    const diagnostics = (actor: string) => ({
+      storeOptions: {
+        diagnostics: new ReplicaDiagnostics({ ...namespace, actor }, event => {
+          if (event.action === "prepared" && event.mode === "full") console.info("完整规划", event);
+        }),
+      },
+    });
+    const source = await peer(undefined, ":memory:", "writer", diagnostics("writer"));
+    stores.push(source);
+    const target = await peer(source.checkpoint(), ":memory:", "reader", diagnostics("reader"));
+    stores.push(target);
+    source.write(db => {
+      const insert = db.prepare("INSERT INTO notes(title,body) VALUES(?, 'initial')");
+      for (let index = 0; index < rows; index++) insert.run(String(index));
+    });
+    for (let index = 0; index < updates; index++) {
+      source.write(db =>
+        db.prepare("UPDATE notes SET body=? WHERE id=?").run(String(index), (index % rows) + 1)
+      );
+    }
+    for (const frame of source.frames()) await target.receive(frame);
+    target.reconcile();
+    target.driver.db.exec("DELETE FROM replica_applications");
+    const work = measureReplicaWork(target.driver.db);
+    const start = performance.now();
+    target.reconcile();
+    console.info("密集更新完整重放", {
+      rows,
+      updates,
+      elapsedMs: performance.now() - start,
+      ...work(),
+    });
+    expect(target.replayDiagnostics.mode).toBe("full");
+    expect(target.logicalRows()).toEqual(source.logicalRows());
+    expect(target.outcomes()).toEqual(source.outcomes());
+  },
+  300000
+);
 
 it.runIf(process.env.TAU_REPLAY_PRESSURE === "1")(
   "历史正文超过驻留预算后从原件回读，迟到重排的结果仍与逐笔提交一致",

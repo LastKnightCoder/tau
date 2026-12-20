@@ -94,6 +94,11 @@ export function rowDependencies(row: LogicalRow): string[] {
 
 class MergeConflict extends Error {}
 
+type AppliedObserver = (
+  event: ReplicaEvent,
+  before: ReadonlyMap<string, LogicalRow>,
+  after: ReadonlyMap<string, LogicalRow>
+) => void;
 type AppliedUnitObserver = (
   events: readonly ReplicaEvent[],
   before: ReadonlyMap<string, LogicalRow>,
@@ -125,13 +130,22 @@ function applyEvent(
   event: ReplicaEvent,
   codecs: ReplicaCodecs,
   decisions?: MergeDecisions,
-  births = new BirthIndex()
+  births = new BirthIndex(),
+  journal?: {
+    state: Map<string, LogicalRow>;
+    before: Map<string, LogicalRow>;
+    touched: Set<string>;
+  }
 ): Map<string, LogicalRow> {
-  const next = new Map(state);
+  const next = journal?.state ?? new Map(state);
   const stamp: Stamp = { clock: event.clock, actor: event.actor, sequence: event.sequence };
   for (const mutation of event.mutations) {
     const key = referenceKey(mutation.row);
     const current = next.get(key);
+    if (journal && !journal.touched.has(key)) {
+      journal.touched.add(key);
+      if (current) journal.before.set(key, current);
+    }
     const table = replicationTable(profile, mutation.row.table);
     if (table.appendOnly) {
       if (mutation.kind !== "create") throw new MergeConflict("append-only-mutation");
@@ -356,20 +370,89 @@ function effectiveDependencies(
   return [...dependencies].sort(compareText);
 }
 
+type ValidateRows = (rows: readonly LogicalRow[]) => ValidationIssue | undefined;
+interface UnitValidation {
+  baseline: ValidateRows;
+  changes: ValidateRows;
+  /** 只交付本组涉及行的前值，新建行在前值中不存在。 */
+  accepted?(events: readonly ReplicaEvent[], before: ReadonlyMap<string, LogicalRow>): void;
+}
+
+// 全量校验器和逐事件观察者可持有快照，不能复用下一组的可变状态。
+function snapshotUnits(
+  profile: ReplicationProfile,
+  baseline: ReadonlyMap<string, LogicalRow>,
+  codecs: ReplicaCodecs,
+  decisions: MergeDecisions,
+  births: BirthIndex,
+  validate: ValidateRows,
+  onApplied?: AppliedObserver,
+  onAppliedUnit?: AppliedUnitObserver
+) {
+  let state = baseline;
+  return (events: readonly ReplicaEvent[]) => {
+    let candidate = state;
+    const steps: Parameters<AppliedObserver>[] = [];
+    for (const event of events) {
+      const after = applyEvent(profile, candidate, event, codecs, decisions, births);
+      if (onApplied) steps.push([event, candidate, after]);
+      candidate = after;
+    }
+    const issue = validate(sortedRows(candidate));
+    if (issue) throw new MergeConflict(issue.code);
+    for (const step of steps) onApplied?.(...step);
+    onAppliedUnit?.(events, state, candidate);
+    state = candidate;
+    return state;
+  };
+}
+
+// 依赖推导仍读取原检查点。候选只复制一次，冲突时撤销整个发布组，包括组内多次修改的同一行。
+function incrementalUnits(
+  profile: ReplicationProfile,
+  baseline: ReadonlyMap<string, LogicalRow>,
+  codecs: ReplicaCodecs,
+  decisions: MergeDecisions,
+  births: BirthIndex,
+  validation: UnitValidation
+) {
+  const state = new Map(baseline);
+  return (events: readonly ReplicaEvent[]) => {
+    const before = new Map<string, LogicalRow>();
+    const touched = new Set<string>();
+    try {
+      for (const event of events)
+        applyEvent(profile, state, event, codecs, decisions, births, { state, before, touched });
+      const changes: LogicalRow[] = [];
+      for (const key of [...touched].sort(compareText)) {
+        const row = state.get(key);
+        if (row && before.get(key) !== row) changes.push(row);
+      }
+      const issue = validation.changes(changes);
+      if (issue) throw new MergeConflict(issue.code);
+    } catch (error) {
+      for (const key of touched) {
+        const row = before.get(key);
+        if (row) state.set(key, row);
+        else state.delete(key);
+      }
+      throw error;
+    }
+    validation.accepted?.(events, before);
+    return state;
+  };
+}
+
 /** 规范顺序基准规划；收到较早事件时重算，不能把到达顺序变成冲突裁判。 */
 export function reconcileReplicaEvents(
   profile: ReplicationProfile,
   checkpoint: ReplicaCheckpoint,
   inputs: readonly ReplicaEvent[],
-  validate: (rows: readonly LogicalRow[]) => ValidationIssue | undefined,
+  validate: ValidateRows | UnitValidation,
   quarantined: readonly string[] = [],
   codecs: ReplicaCodecs = {},
   knownApplied: ReadonlySet<string> = new Set(),
-  onApplied?: (
-    event: ReplicaEvent,
-    before: ReadonlyMap<string, LogicalRow>,
-    after: ReadonlyMap<string, LogicalRow>
-  ) => void,
+  onApplied?: AppliedObserver,
   publicationGroups: readonly ReplicaPublicationGroup[] = [],
   deferredEvents: ReadonlyMap<string, readonly string[]> = new Map(),
   onAppliedUnit?: AppliedUnitObserver,
@@ -380,7 +463,10 @@ export function reconcileReplicaEvents(
   if (checkpoint.profile !== profile.hash) throw new Error("复制检查点 schema 不兼容");
   const baseline = new Map(checkpoint.rows.map(row => [referenceKey(row.ref), row]));
   if (baseline.size !== checkpoint.rows.length) throw new Error("复制检查点身份重复");
-  const initialIssue = validate(checkpoint.rows);
+  if (typeof validate !== "function" && (onApplied || onAppliedUnit))
+    throw new Error("增量校验不提供整组快照");
+  const initialIssue =
+    typeof validate === "function" ? validate(checkpoint.rows) : validate.baseline(checkpoint.rows);
   if (initialIssue) throw new Error(`复制检查点约束无效: ${initialIssue.code}`);
   const events = new Map<string, ReplicaEvent>();
   const invalid = new Map(quarantined.map(id => [id, "equivocation"]));
@@ -412,6 +498,20 @@ export function reconcileReplicaEvents(
         : (actorClocks.get(event.actor) ?? 0n)
     );
   }
+  const births = new BirthIndex();
+  const applyUnit =
+    typeof validate === "function"
+      ? snapshotUnits(
+          profile,
+          baseline,
+          codecs,
+          decisions,
+          births,
+          validate,
+          onApplied,
+          onAppliedUnit
+        )
+      : incrementalUnits(profile, baseline, codecs, decisions, births, validate);
   if (hasPublications || publicationGroups.length)
     return reconcilePublications(
       profile,
@@ -419,17 +519,13 @@ export function reconcileReplicaEvents(
       events,
       invalid,
       publicationGroups,
-      validate,
-      codecs,
+      applyUnit,
       knownApplied,
-      onApplied,
       deferredEvents,
-      onAppliedUnit,
       decisions,
       references
     );
   const ordered = [...events.values()].filter(event => !invalid.has(event.id)).sort(compareStamp);
-  const births = new BirthIndex();
   const outcomes = new Map<string, EventOutcome>();
   for (const [event, reason] of invalid)
     outcomes.set(event, {
@@ -473,12 +569,7 @@ export function reconcileReplicaEvents(
       continue;
     }
     try {
-      const candidate = applyEvent(profile, state, event, codecs, decisions, births);
-      const issue = validate(sortedRows(candidate));
-      if (issue) throw new MergeConflict(issue.code);
-      onApplied?.(event, state, candidate);
-      onAppliedUnit?.([event], state, candidate);
-      state = candidate;
+      state = applyUnit([event]);
       outcomes.set(event.id, { event: event.id, status: "applied" });
     } catch (error) {
       if (!(error instanceof MergeConflict)) throw error;
@@ -596,23 +687,13 @@ function reconcilePublications(
   events: ReadonlyMap<string, ReplicaEvent>,
   invalid: ReadonlyMap<string, string>,
   groups: readonly ReplicaPublicationGroup[],
-  validate: (rows: readonly LogicalRow[]) => ValidationIssue | undefined,
-  codecs: ReplicaCodecs,
+  applyUnit: (events: readonly ReplicaEvent[]) => ReadonlyMap<string, LogicalRow>,
   knownApplied: ReadonlySet<string>,
-  onApplied:
-    | ((
-        event: ReplicaEvent,
-        before: ReadonlyMap<string, LogicalRow>,
-        after: ReadonlyMap<string, LogicalRow>
-      ) => void)
-    | undefined,
   deferredEvents: ReadonlyMap<string, readonly string[]>,
-  onAppliedUnit: AppliedUnitObserver | undefined,
   decisions: MergeDecisions,
   references?: ReadonlyMap<ReplicaEvent, ReplicaReferenceInput>
 ): MergePlan {
   let pending = publicationUnits(events, groups, knownApplied);
-  const births = new BirthIndex();
   const outcomes = new Map<string, EventOutcome>();
   let state: ReadonlyMap<string, LogicalRow> = baseline;
   const dependencies = new Map<string, readonly string[]>();
@@ -679,22 +760,7 @@ function reconcilePublications(
         continue;
       }
       try {
-        let candidate = state;
-        const steps: {
-          event: ReplicaEvent;
-          before: ReadonlyMap<string, LogicalRow>;
-          after: ReadonlyMap<string, LogicalRow>;
-        }[] = [];
-        for (const event of unit.events) {
-          const after = applyEvent(profile, candidate, event, codecs, decisions, births);
-          steps.push({ event, before: candidate, after });
-          candidate = after;
-        }
-        const issue = validate(sortedRows(candidate));
-        if (issue) throw new MergeConflict(issue.code);
-        for (const step of steps) onApplied?.(step.event, step.before, step.after);
-        onAppliedUnit?.(unit.events, state, candidate);
-        state = candidate;
+        state = applyUnit(unit.events);
         for (const event of unit.events)
           outcomes.set(event.id, { event: event.id, status: "applied" });
       } catch (error) {

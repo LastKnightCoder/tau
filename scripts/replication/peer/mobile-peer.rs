@@ -90,6 +90,11 @@ mod common {
             .unwrap_or(0)
     }
 }
+mod migrator {
+    use rusqlite::Connection;
+    const NULLABLE_UPGRADE: &str = include_str!("../../../packages/db-schema/schema/nullable-upgrade.generated.json");
+    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/nullable_columns.rs"));
+}
 #[path = "../../../apps/mobile/src-tauri/src/database/plugin_events.rs"]
 pub(crate) mod plugin_events;
 mod database {
