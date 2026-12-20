@@ -119,7 +119,8 @@ export class NativeInk {
   update() {
     const { tool, color, page } = this.editor;
     const config = this.editor.brushFor(tool);
-    const { box: rect, cos, sin, turn, unit, originX, originY } = projection(this.editor);
+    const frame = projection(this.editor);
+    const { box: rect, cos, sin, turn, unit, originX, originY } = frame;
     if (!rect.width || !rect.height) return this.setup;
 
     const erasing = tool === "erase" || tool === "remove";
@@ -183,6 +184,7 @@ export class NativeInk {
     this.layout = layout;
     this.layouts.set(layout.epoch, {
       layout,
+      frame: erasing ? frame : undefined,
       tool,
       color,
       brush: { ...config },
@@ -219,7 +221,7 @@ export class NativeInk {
     const { rows } = this.preview;
     for (const value of raw) rows.push(value);
     if (this.patchPreview) editor.previewMarker(rows);
-    else editor.gesture(rows, "合成", "high", true);
+    else editor.gesture(rows, "合成", "high", { preview: true });
     if (work) {
       const area = editor.markerArea;
       work.points += raw.length / 4;
@@ -276,7 +278,10 @@ export class NativeInk {
         try {
           if (this.eraseId !== id) this.onEraseStart?.();
           this.eraseId = id;
-          this.editor.gesture(raw, "合成", this.editor.tool, true);
+          this.editor.gesture(raw, "合成", this.editor.tool, {
+            preview: true,
+            frame: this.layouts.get(epoch).frame,
+          });
         } catch (error) {
           this.editor.hidden = null;
           this.editor.paint();
@@ -346,6 +351,7 @@ export class NativeInk {
       const previous = this.editor.previousContact;
       changed = this.receive(input, source, tool, color, brush, {
         channel: "native",
+        frame: sourceLayout.frame,
         epoch,
         id,
         startMs: event.startMs,

@@ -95,7 +95,7 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
       try {
         const incremental = draft.tool === "erase" || draft.tool === "remove";
         const rows = incremental ? draft.rows.slice(draft.previewOffset ?? 0) : draft.rows;
-        editor.gesture(rows, draft.source, draft.tool, true);
+        editor.gesture(rows, draft.source, draft.tool, { preview: true, frame: draft.view });
         if (incremental) draft.previewOffset = draft.rows.length - 4;
       } catch (error) {
         cancel("previewError");
@@ -132,13 +132,13 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
       return;
     }
     add(e);
-    const { rows, source, tool, start, sequence: id } = draft;
+    const { rows, source, tool, start, sequence: id, view: frame } = draft;
     cancelAnimationFrame(raf);
     raf = 0;
     draft = null;
     count(source === "笔" ? "penUp" : "otherUp");
     count("up");
-    done(rows, source, tool, { channel: "web", id, startMs: start });
+    done(rows, source, tool, { channel: "web", id, startMs: start, frame });
   }
   // WebKit 在捕获失败或被系统转移时可能把抬笔发到同一页面的其他元素。
   canvas.ownerDocument.addEventListener("pointerup", release, true);

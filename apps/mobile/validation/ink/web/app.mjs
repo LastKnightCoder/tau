@@ -157,6 +157,15 @@ function edit(action) {
 }
 
 function controls() {
+  // 保护仍在画板上的笔，防止另一只手触发清空、切页或改笔。抬笔后不延迟工具操作。
+  function guardControls(event) {
+    if (!pointer?.active && native?.eraseId === undefined) return;
+    if (!event.target.closest?.("button, input, select, label")) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }
+  document.addEventListener("touchstart", guardControls, { capture: true, passive: false });
+  document.addEventListener("click", guardControls, true);
   document.querySelectorAll("[data-icon]").forEach(n => drawIcon(n, n.dataset.icon));
   for (const [id, name] of Object.entries(examples)) {
     const node = button("samples", name, () => book.openExample(id).catch(failed));
@@ -220,7 +229,7 @@ function controls() {
       return editor.replace([]);
     });
   get("play").onclick = () => {
-    if (editor.suspended || pointer.active || native.eraseId !== undefined) return;
+    if (editor.suspended) return;
     if (playing) {
       stopPlayback();
       return;
@@ -303,7 +312,7 @@ async function start() {
       edit(() => {
         const base = editor.brushFor(tool);
         const brush = editor.completedBrush(rows, source, tool, base);
-        const changed = editor.gesture(rows, source, tool, false, editor.color, brush, contact);
+        const changed = editor.gesture(rows, source, tool, { brush, contact });
         if (changed && brush.mode !== base.mode)
           webEvents.shortLine = (webEvents.shortLine ?? 0) + 1;
         return changed;
@@ -322,7 +331,7 @@ async function start() {
     editor,
     (rows, source, tool, color, brush, contact) => {
       stopPlayback();
-      const changed = editor.gesture(rows, source, tool, false, color, brush, contact);
+      const changed = editor.gesture(rows, source, tool, { color, brush, contact });
       refresh();
       if (tool === "erase" || tool === "remove") {
         get("hint").textContent = changed
@@ -465,6 +474,14 @@ async function start() {
   await native.update();
   const readyMs = performance.now() - started;
   if (trial && scenario === "system") {
+    if (request.step === "reentry" && !request.returnToDraft) {
+      // 让系统旋转手势两次离开画板，起点和终点仍在板内。
+      const sheet = get("sheet");
+      sheet.style.height = "68px";
+      sheet.style.alignSelf = "center";
+      const box = sheet.getBoundingClientRect();
+      sheet.style.top = (innerHeight - box.height) / 2 - box.top + "px";
+    }
     editor.reset(null);
     editor.replace([]);
     refresh();

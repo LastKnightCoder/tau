@@ -43,6 +43,7 @@ python3 trial.py sim android --case shortLine --no-snapshot
 python3 trial.py sim android --case continuation --no-snapshot
 python3 trial.py sim android --case erase --no-snapshot
 python3 trial.py sim android --case erase --theme dark --no-snapshot
+python3 trial.py sim android --case pdf --no-snapshot
 python3 trial.py sim android --case fault --no-snapshot
 python3 trial.py sim android --case sampleSwitch --no-snapshot
 python3 trial.py sim android --case reconnect --no-snapshot
@@ -50,13 +51,22 @@ python3 trial.py sim android --case resume --no-snapshot
 python3 trial.py sim android --case recovery --no-snapshot
 python3 trial.py sim android --case recovery --lean --no-snapshot
 python3 system_input.py sim --tool web-pairs
+python3 system_input.py sim --tool web-pen
+python3 system_input.py android --tool web-pen
 python3 system_input.py sim --tool multi-touch
 python3 system_input.py sim --tool erase
+python3 system_input.py sim --tool touch-reentry
 python3 system_input.py android --tool stylus-reentry
 python3 system_input.py android --tool stylus-contacts
 ```
 
+`web-pen` 用系统触摸在 WebView 里交替点按和短划，与 `pen` 共用 12 组坐标。检查每笔位置、点划形状和保存，WebView 还要冷重开比对字节。最大起点误差见 `offsets.json` 中各笔物理像素误差的最大值。
+
 `multi-touch` 在专用 iPad 模拟器上分别用原生和 WebView 通道。允许手指书写时，系统双指从中间向外移动，只应接纳其中一指，轨迹不能串到另一侧。之后的单指点按应准确落在指定位置。检查两笔落盘和冷重开。该测试不模拟 Pencil 笔尖与掌根同时接触。
+
+`touch-reentry` 只在专用 iPad 模拟器的隔离画板中使用窄画板。系统先画横线，再切到局部橡皮，双指旋转一周。只接纳一指，检查同次出界回入、两端切口、中段保留与冷重开。原生另查预览点和出入次数。常规 `--tool erase` 仍测板外抬起再落下。
+
+`trial.py --case erase` 在 WebView 合成擦除期间派发清空点击，核对抬笔后立即撤销和重做。`--case pdf` 在两倍放大时出界回入，延后原生消息到缩回整页后投递，核对中间笔画、落盘和撤销。
 
 `stylus-contacts` 仅在专用 Android 模拟器运行。先构建并安装 Lab，保持前台。驱动复用工程的 Gradle 和本机缓存，临时构建并安装 `touch/android` 中的测试包。目标系统需 Android 13 或更新版本。驱动检查模拟器名称、隔离请求和前台应用，拒绝替换同名包，结束时卸载测试包。首次取不到活动窗口时，检查系统是否仍在启动。
 

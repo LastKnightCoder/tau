@@ -1,4 +1,4 @@
-import { eraseSegments } from "./viewport.mjs";
+import { eraseSegments, projection } from "./viewport.mjs";
 import { proposeJoin } from "./continuation.mjs";
 import { MarkerTiles } from "./marker.mjs";
 import { checkShortLine } from "../../../../../packages/ink/validation/shared.mjs";
@@ -295,10 +295,13 @@ export class Editor {
     rows,
     source,
     tool,
-    preview = false,
-    color = this.color,
-    brush = this.brushFor(tool),
-    contact
+    {
+      preview = false,
+      color = this.color,
+      brush = this.brushFor(tool),
+      contact,
+      frame = contact?.frame,
+    } = {}
   ) {
     if (!preview) validateSamples(rows);
     else if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
@@ -339,7 +342,8 @@ export class Editor {
       return false;
     }
     if (tool !== "erase" && tool !== "remove") throw Error("未知工具");
-    const segments = eraseSegments(this, points);
+    // 采样与裁切使用同一视口，抬笔后发生的缩放不能把板外两段重新接起来。
+    const segments = eraseSegments(frame ?? projection(this), points);
     if (preview) {
       for (const segment of segments) this.previewErase(segment, tool);
       return;

@@ -151,6 +151,57 @@ def eraser_events(target, case):
     print(target, case, "原生书写后切换并擦除通过")
 
 
+def touch_reentry():
+    """系统旋转在横线左右各穿过一次，板外弧段不能切掉中间。"""
+    device = Device("sim")
+    for backend in ("native", "web"):
+        report, folder = run(device, "system", backend=backend, step="reentry", snapshot=False)
+        ios_events("testEraserReentry", report["controls"]["erase"])
+        result = wait_for_input(device, report, folder, 2)
+        metrics = result["metrics"]
+        counters = metrics["counters"] if backend == "native" else result["webEvents"]
+        if (
+            report["backend"] != backend or result["saved"] != 2 or result["writeFailures"]
+            or metrics["pending"] or metrics["different"] or metrics["rejected"]
+            or counters.get("down") != 2 or counters.get("up") != 2 or counters.get("cancelled")
+            or counters.get("ignored") != 1
+        ):
+            raise RuntimeError(backend + " 系统连续擦除被打断或重复")
+        if backend == "native":
+            contact = metrics["contacts"][-1]
+            if (
+                counters.get("ack") != 2 or not contact["eraser"] or not contact["changed"]
+                or contact["exits"] != 2 or contact["returns"] != 2 or contact["endedOutside"]
+                or not contact["previewPoints"]
+            ):
+                raise RuntimeError("原生橡皮没有在同一次接触中两次出界回入")
+        saved = device.file("fixture.json")
+        strokes = json.loads(saved)["strokes"]
+        if len(strokes) != 1 or strokes[0]["source"] != "触摸":
+            raise RuntimeError(backend + " 横线丢失或出现多余笔迹")
+        stroke = strokes[0]
+        if min(stroke["rows"][::4]) >= 130 or max(stroke["rows"][::4]) <= 830:
+            raise RuntimeError(backend + " 系统横线未覆盖左右交点")
+        sides = set()
+        for cut in stroke["cuts"]:
+            xs, ys = zip(*cut["points"])
+            radius = cut["radius"]
+            if min(ys) - radius > 250 or max(ys) + radius < 250:
+                raise RuntimeError(backend + " 切口未穿过横线")
+            if max(xs) + radius < 300:
+                sides.add("left")
+            elif min(xs) - radius > 660:
+                sides.add("right")
+            else:
+                raise RuntimeError(backend + " 橡皮跨板外弧段误擦了中间")
+        if sides != {"left", "right"}:
+            raise RuntimeError(backend + " 回入后漏掉一侧切口")
+        reopened, _ = run(device, "resume", snapshot=False)
+        if reopened["strokes"] != 1 or device.file("fixture.json") != saved:
+            raise RuntimeError(backend + " 系统连续擦除重开不一致")
+        print("iPad", backend, "系统旋转连续擦除与冷重开通过", flush=True)
+
+
 def stylus_reentry(backend="native", mixed=False):
     """系统触控笔出界再回入。混合输入时，唯一的板外点与手指落下发生在同一事件。"""
     device = Device("android")
@@ -379,15 +430,17 @@ def concurrent_touches():
         print(backend, "双指移动与后续单点均只落盘一次", flush=True)
 
 
-def events(target):
+def events(target, backend):
     device = Device(target)
-    report, folder = run(device, "system", snapshot=False)
+    report, folder = run(device, "system", backend=backend, snapshot=False)
+    if report["backend"] != backend:
+        raise RuntimeError("实际输入通道与请求不一致")
     if target == "sim":
         ios_events()
     else:
         android_events(report)
-    result = wait_for_input(device,report,folder,24)
-    validate_strokes(device,report,folder,result)
+    result = wait_for_input(device, report, folder, 24)
+    validate_strokes(device, report, folder, result)
 
 
 def wait_for_input(device,report,folder,expected):
@@ -420,10 +473,16 @@ def validate_strokes(device,report,folder,result):
     if result.get("saved") != 24 or result["writeFailures"]:
         raise RuntimeError("未收到全部落盘回执 " + str(result))
     metrics = result["metrics"]
-    if (metrics["accepted"] != 24 or metrics["pending"] or metrics["different"]
-            or metrics["counters"].get("ack") != 24):
+    web = report["backend"] == "web"
+    counters = result["webEvents"] if web else metrics["counters"]
+    if (
+        metrics["accepted"] != (0 if web else 24) or metrics["pending"] or metrics["different"]
+        or metrics["rejected"] or counters.get("down") != 24 or counters.get("up") != 24
+        or counters.get("cancelled") or (not web and counters.get("ack") != 24)
+    ):
         raise RuntimeError("预览与页面交接不符 " + str(metrics))
-    strokes = json.loads(device.file("fixture.json"))["strokes"]
+    saved = device.file("fixture.json")
+    strokes = json.loads(saved)["strokes"]
     if len(strokes) != 24 or not all(s["source"] == "触摸" for s in strokes):
         raise RuntimeError("触摸笔迹未完整读回")
     frame = result["frame"]
@@ -439,16 +498,23 @@ def validate_strokes(device,report,folder,result):
         span = max(rows[1::4]) - min(rows[1::4])
         if (index % 2 == 0 and span > 5) or (index % 2 == 1 and span < 20):
             raise RuntimeError(f"第 {index + 1} 笔的几何与点按或短划不符")
-    print(target, "12 组点和短划已读回", metrics["counters"], "最大起点误差 px", max(errors))
     (folder / "offsets.json").write_text(json.dumps(errors))
     if max(errors) > 1.001:
         raise RuntimeError("起点偏差超过一个物理像素")
+    if web:
+        reopened, _ = run(device, "resume", snapshot=False)
+        if reopened["strokes"] != 24 or device.file("fixture.json") != saved:
+            raise RuntimeError("WebView 交替点按和短划重开不一致")
+    print(target, report["backend"], "12 组点和短划已读回", counters, "最大起点误差 px", max(errors))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("target", choices=("sim", "android"))
-    parser.add_argument("--tool", choices=("pen", "erase", "remove","pdf","landscape","web-pairs","multi-touch","stylus-reentry","stylus-contacts"),default="pen")
+    parser.add_argument("--tool", choices=(
+        "pen", "erase", "remove", "pdf", "landscape", "web-pairs", "web-pen",
+        "multi-touch", "touch-reentry", "stylus-reentry", "stylus-contacts",
+    ), default="pen")
     parser.add_argument("--turn",type=int, choices=(0,1,2,3))
     parser.add_argument("--zoom",type=float,choices=(1,1.5,2),default=1)
     args = parser.parse_args()
@@ -460,6 +526,10 @@ if __name__ == "__main__":
         if args.target != "android":
             parser.error("系统触控笔只在专用 Android 模拟器执行")
         stylus_reentry()
+    elif args.tool == "touch-reentry":
+        if args.target != "sim":
+            parser.error("系统旋转只在专用 iPad 模拟器执行")
+        touch_reentry()
     elif args.tool == "web-pairs":
         if args.target != "sim":
             parser.error("连续双击只在专用 iPad 模拟器执行")
@@ -475,7 +545,7 @@ if __name__ == "__main__":
     elif args.tool == "pdf":
         for turn in (range(4) if args.turn is None else (args.turn,)):
             page_events(args.target,turn,args.zoom)
-    elif args.tool == "pen":
-        events(args.target)
+    elif args.tool in ("pen", "web-pen"):
+        events(args.target, "web" if args.tool == "web-pen" else "native")
     else:
         eraser_events(args.target,args.tool)

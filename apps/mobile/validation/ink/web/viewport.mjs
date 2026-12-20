@@ -46,8 +46,8 @@ export function toContent(projection, x, y) {
 }
 
 // 保留一次按下的所有可见段。两次进入之间没有板内采样，不能补一条擦除线。
-export function eraseSegments(editor, points) {
-  const { box, unit, cos, sin, originX, originY } = projection(editor);
+export function eraseSegments(frame, points) {
+  const { box, unit, cos, sin, originX, originY } = frame;
   const right = box.width * unit;
   const bottom = box.height * unit;
   const segments = [];

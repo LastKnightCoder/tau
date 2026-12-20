@@ -437,6 +437,15 @@ async function webReentry({ editor, native, refresh, flush, record }) {
       send("down", 200);
       await painted();
       document.getElementById("play").click();
+      document.getElementById("clear").dispatchEvent(
+        new PointerEvent("click", {
+          bubbles: true,
+          cancelable: true,
+          pointerType: "touch",
+          pointerId: 10,
+        })
+      );
+      requireResult(editor.save() === before, "手指误触清空中断了笔的擦除");
       send("move", -2000);
       send("down", 340, "touch");
       send("cancel", 340, "touch");
@@ -457,9 +466,18 @@ async function webReentry({ editor, native, refresh, flush, record }) {
     await flush();
     const saved = await record("fixture");
     requireResult(correct() && editor.save() === saved, "页面橡皮预览与提交不一致");
-    editor.history(false);
-    refresh();
-    requireResult(editor.save() === before, "页面连续擦除未能一次撤销");
+    document.getElementById("undo").click();
+    await flush();
+    requireResult(
+      editor.save() === before && (await record("fixture")) === before,
+      "抬笔后未能立即撤销连续擦除"
+    );
+    document.getElementById("redo").click();
+    await flush();
+    requireResult(
+      editor.save() === saved && (await record("fixture")) === saved,
+      "连续擦除重做后切口漂移"
+    );
     editor.reset(saved);
     refresh();
     requireResult(correct(), "页面橡皮重读后切口或整笔错误");
@@ -616,7 +634,7 @@ function cutBoundary(editor) {
     ["remove", margin - 0.2],
   ]) {
     const contact = [x + offset, y, -1, 0];
-    editor.gesture(contact, "合成", tool, true);
+    editor.gesture(contact, "合成", tool, { preview: true });
     requireResult(
       pixels().every((n, i) => n === before[i]),
       "空擦改变切口边缘的预览"
@@ -716,6 +734,48 @@ async function erase(context) {
   };
 }
 
+async function eraseAcrossZoom({ editor, book, native, flush, record }) {
+  const original = editor.save();
+  editor.replace([380, 480, 580].map(x => makeStroke([x, 110, -1, 0, x, 390, -1, 100], "mono", 0)));
+  const before = editor.save();
+  editor.tool = "erase";
+  await book.transform(0, 2);
+  await painted();
+  // 横屏可能只裁上下，竖屏可能只裁左右。左上角在放大时不可见，缩回整页后才可见。
+  const page = editor.canvas.getBoundingClientRect();
+  const sheet = document.getElementById("sheet").getBoundingClientRect();
+  requireResult(
+    page.left + (page.width * 5) / 960 < sheet.left ||
+      page.top + (page.height * 5) / 500 < sheet.top,
+    "放大时橡皮未经过视口外"
+  );
+  const packets = [];
+  native.feed = { receive: event => packets.push(event), reset() {} };
+  let id;
+  try {
+    ({ id } = await surface("simulate", {
+      rows: [380, 250, -1, 0, 5, 5, -1, 10, 580, 250, -1, 20],
+    }));
+    await book.transform(0, 1);
+  } finally {
+    native.feed = null;
+    for (const packet of packets) native.dispatch(packet);
+  }
+  await native.wait(id);
+  await flush();
+  const visible = x => alphaAt(editor.canvas, x, 250) > 0;
+  requireResult(
+    !visible(380) && visible(480) && !visible(580) && !editor.strokes[1].cuts.length,
+    "缩放后重新连接了橡皮的板外段"
+  );
+  requireResult(openPacket(1, await record("fixture1")) === editor.save(), "缩放后切口未保存");
+  document.getElementById("undo").click();
+  requireResult(editor.save() === before, "缩放后擦除未能一次撤销");
+  document.getElementById("undo").click();
+  await flush();
+  requireResult(openPacket(1, await record("fixture1")) === original, "缩放后未能恢复原来的批注");
+}
+
 async function pdf({ request, editor, book, native, flush, record, refresh }) {
   if (request.step === "show") {
     await book.open(request.number ?? 1, true);
@@ -802,6 +862,7 @@ async function pdf({ request, editor, book, native, flush, record, refresh }) {
     "视图改变写入了笔迹"
   );
   await painted();
+  await eraseAcrossZoom({ editor, book, native, flush, record });
   return { firstMs, page1, page2, rotations };
 }
 
