@@ -13,6 +13,7 @@
     ]
   },
   "step": {
+    "desktop": true,
     "protocolEpoch": 1,
     "from": {
       "revision": 58,

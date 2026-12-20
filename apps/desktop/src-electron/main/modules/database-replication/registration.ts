@@ -553,7 +553,7 @@ async function upgradeDesktopReplicaRegistration(
       snapshot: file,
       registration,
       originalProfile: state.profileHash,
-      verification: input.upgradeVerification,
+      verification: await input.upgradeVerification?.(),
     };
     const check = () => {
       input.signal?.throwIfAborted();
@@ -619,7 +619,7 @@ export async function restoreDesktopReplicaRegistration(input: {
   readonly onUpgradeProgress?: ReplicaProgressListener;
   readonly diagnostics?: Parameters<typeof runActivationWorker>[3];
   readonly migrateSchema?: (database: Database.Database) => void;
-  readonly upgradeVerification?: UpgradeJob["verification"];
+  readonly upgradeVerification?: () => Promise<UpgradeJob["verification"]>;
   readonly policies?: DesktopReplicaRegistration["policies"];
 }): Promise<boolean> {
   const database = replicaDatabasePhysicalConnection(input.database);

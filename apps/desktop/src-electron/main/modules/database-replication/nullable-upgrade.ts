@@ -96,13 +96,7 @@ export async function prepareDesktopColumns(
 ) {
   const step = nullableUpgradeStep;
   const { registration, originalProfile } = job;
-  if (
-    !step ||
-    step.from.revision !== 58 ||
-    step.from.profile !== originalProfile ||
-    !job.verification
-  )
-    return;
+  if (step?.desktop !== true || step.from.profile !== originalProfile || !job.verification) return;
   const db = source.db;
   const copy = candidate.db;
   if (db.prepare("SELECT 1 FROM temp.sqlite_schema LIMIT 1").get()) return;

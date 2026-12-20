@@ -265,6 +265,7 @@ upgradeTest("桌面加列从完整旧映像接续，保留删除行的创建来�
       reader.close();
     }
     const steps: UpgradeStep[] = [];
+    let replayed = false;
     const install = (assertSchema: () => void) =>
       runReplicaUpgrade(
         db,
@@ -291,22 +292,33 @@ upgradeTest("桌面加列从完整旧映像接续，保留删除行的创建来�
             steps.push(step);
           },
           migrate: ensureMainSchema,
+          diagnostic(event) {
+            if (event.step === "replay" && event.mode === "full") replayed = true;
+          },
           assertSchema,
         }
       );
-    await expect(
-      install(() => {
-        throw new Error("中断提交");
-      })
-    ).rejects.toThrow("中断提交");
-    expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(previous.hash);
-    expect(
-      db.prepare("SELECT name FROM pragma_table_info(?) WHERE name=?").get(step.table, step.column)
-    ).toBeUndefined();
+    if (step.desktop) {
+      await expect(
+        install(() => {
+          throw new Error("中断提交");
+        })
+      ).rejects.toThrow("中断提交");
+      expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(
+        previous.hash
+      );
+      expect(
+        db
+          .prepare("SELECT name FROM pragma_table_info(?) WHERE name=?")
+          .get(step.table, step.column)
+      ).toBeUndefined();
+    }
     await install(() => assertCurrentMainSchema(db));
-    expect(steps).toContainEqual({
-      verified: expect.objectContaining({ scope: "2026-01-01", profile: step.to.profile }),
-    });
+    expect(replayed).toBe(!step.desktop);
+    if (step.desktop)
+      expect(steps).toContainEqual({
+        verified: expect.objectContaining({ scope: "2026-01-01", profile: step.to.profile }),
+      });
     control.db.exec(`ALTER TABLE ${step.table} ADD COLUMN ${step.column} ${step.type}`);
     const open = (source: ReplicaDriver) =>
       ReplicaStore.open(source, identity, policies, undefined, undefined, desktopReplicaCodecs, {

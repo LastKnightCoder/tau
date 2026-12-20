@@ -999,10 +999,10 @@ class DatabaseModule implements Module {
           resourceDirectory: libraryRegistry.paths(name).resources,
           assertCurrentSchema: () => assertCurrentMainSchema(database),
           migrateSchema,
-          upgradeVerification: {
+          upgradeVerification: async () => ({
             directory: app.getPath("userData"),
-            eventSchema: (await import("./domain-events")).domainEventSchema(58),
-          },
+            eventSchema: (await import("./domain-events")).domainEventSchema(database),
+          }),
           signal,
           checkCurrent: () => {
             const current = statSync(dbPath, { bigint: true });

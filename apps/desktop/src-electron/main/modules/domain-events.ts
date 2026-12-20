@@ -227,8 +227,16 @@ CREATE TEMP TRIGGER IF NOT EXISTS tau_de_content_blocks_upd AFTER UPDATE OF upda
   BEGIN SELECT ${FUNCTION_NAME}('content', NEW.id, 'updated'); END;`,
 ];
 
-export function domainEventSchema(revision?: number) {
-  const triggers = revision === 58 ? commonTriggers : [...pomodoroTriggers, ...commonTriggers];
+export function domainEventSchema(previous?: Database.Database) {
+  // 同批发布的预设与会话事件共用安装条件，旧回执仍须逐字匹配完整临时结构。
+  const supportsPomodoro =
+    !previous ||
+    previous
+      .prepare(
+        "SELECT 1 FROM pragma_table_xinfo('pomodoro_presets','main') WHERE name='deletion_key'"
+      )
+      .get();
+  const triggers = supportsPomodoro ? [...pomodoroTriggers, ...commonTriggers] : commonTriggers;
   const sql = triggers
     .join("\n")
     .replaceAll(
