@@ -1,12 +1,16 @@
-import { encodePage } from "../../../../../packages/ink/validation/session.mjs";
+import {
+  defaults,
+  encodePage,
+  serialize,
+  timeSpan,
+} from "../../../../../packages/ink/validation/session.mjs";
 import { WriteQueue } from "./writes.mjs";
 import { showCard } from "./cover.mjs";
-import { createBook, pagePacket } from "./book.mjs";
+import { createBook, examples, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { drawIcon } from "../../../../../packages/ink/validation/icons.mjs";
-import { palette, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
+import { palette } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
-import { timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { Editor } from "./editor.mjs";
 import { probes, reconnectRequest } from "./probes.mjs";
 import { NativeInk, surface, painted } from "./native.mjs";
@@ -28,9 +32,7 @@ let trial = false,
   nonce,
   editor,
   cancelInput,
-  current = "script",
   playing = 0;
-const examples = { script: "签名", formula: "公式", angle: "折线", mark: "叠色", cut: "切口" };
 const tools = {
   pen: ["压感笔", "nib"],
   mono: ["等宽笔", "pen"],
@@ -95,7 +97,7 @@ function refresh() {
     pressed(child, index === editor.color);
     child.style.setProperty("--swatch", editor.colors[index]);
   }
-  for (const child of get("samples").children) pressed(child, child.dataset.id === current);
+  for (const child of get("samples").children) pressed(child, child.dataset.id === book?.example());
   get("curve").value = editor.natural ? "natural" : String(editor.config.curve ?? 1);
   get("curve").hidden = tool !== "pen";
   input.value = editor.config.width;
@@ -128,13 +130,7 @@ function edit(action) {
 function controls() {
   document.querySelectorAll("[data-icon]").forEach(n => drawIcon(n, n.dataset.icon));
   for (const [id, name] of Object.entries(examples)) {
-    const node = button("samples", name, () =>
-      edit(() => {
-        current = id;
-        editor.target++;
-        return editor.replace(preset(id));
-      })
-    );
+    const node = button("samples", name, () => book.openExample(id).catch(failed));
     node.dataset.id = id;
     node.textContent = name;
   }
@@ -179,17 +175,14 @@ function controls() {
   get("grid").onclick = () => pressed(get("grid"), get("sheet").classList.toggle("grid"));
   get("undo").onclick = () =>
     edit(() => {
-      current = null;
       return editor.history(false);
     });
   get("redo").onclick = () =>
     edit(() => {
-      current = null;
       return editor.history(true);
     });
   get("clear").onclick = () =>
     edit(() => {
-      current = null;
       return editor.replace([]);
     });
   get("play").onclick = () => {
@@ -254,7 +247,7 @@ async function start() {
       : null
     : await record("board");
   editor = new Editor(get("paper"), filter);
-  editor.reset(existing);
+  editor.reset(!trial && existing === null ? serialize([], defaults) : existing);
   const appearance = matchMedia("(prefers-color-scheme: dark)");
   const theme = () => {
     editor.dark = trial && request.theme ? request.theme === "dark" : appearance.matches;
@@ -267,13 +260,11 @@ async function start() {
   });
   if (trial && scenario === "resume" && (existing === null || editor.save() !== existing))
     throw Error("无法完整重开试验稿");
-  if (existing !== null) current = null;
   controls();
   cancelInput = attachPointer(
     editor,
     (rows, source, tool) =>
       edit(() => {
-        current = null;
         return editor.gesture(rows, source, tool);
       }),
     failed,
@@ -286,7 +277,6 @@ async function start() {
     editor,
     (rows, source, tool, color, brush) => {
       if (playing) stop();
-      current = null;
       const changed = editor.gesture(rows, source, tool, false, color, brush);
       refresh();
       if (tool === "erase" || tool === "remove") {
@@ -339,7 +329,6 @@ async function start() {
     slot: () => slot,
     selectSlot: key => {
       slot = key;
-      current = null;
     },
     flush,
     record,
@@ -379,7 +368,7 @@ async function start() {
     refresh();
   });
   observer.observe(editor.canvas);
-  get("store").textContent = trial ? "隔离回放" : existing === null ? "合成样本" : "已从本机恢复";
+  get("store").textContent = trial ? "隔离回放" : existing === null ? "空白画板" : "已从本机恢复";
   refresh();
   const samples = signals();
   const points = Object.values(samples).reduce((sum, rows) => sum + filter(rows).length / 4, 0);
@@ -389,12 +378,10 @@ async function start() {
   if (trial && scenario === "system") {
     editor.reset(null);
     editor.replace([]);
-    current = null;
     refresh();
   }
   if (trial && scenario === "input") {
     editor.replace([]);
-    current = null;
     for (let i = 0; i < 12; i++) {
       const x = 90 + i * 65;
       await native.submit([x, 135, 0.2, 0, x + 12, 204, 0.8, 8, x + 23, 265, 0.43, 16], {
@@ -407,7 +394,6 @@ async function start() {
   let result;
   if (trial && Object.hasOwn(probes, scenario)) {
     editor.replace([]);
-    current = null;
     refresh();
     await native.update();
     result = await probes[scenario]({

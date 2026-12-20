@@ -1,7 +1,15 @@
+import { preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { surface, painted } from "./native.mjs";
 import { fitPage } from "./viewport.mjs";
 import { defaults, serialize } from "../../../../../packages/ink/validation/session.mjs";
 
+export const examples = {
+  script: "签名",
+  formula: "公式",
+  angle: "折线",
+  mark: "叠色",
+  cut: "切口",
+};
 const get = id => document.getElementById(id);
 const mark = (id, yes) => get(id).setAttribute("aria-pressed", String(yes));
 const workbook = volume => (volume ? "ink-lab-practice/1" : "ink-lab-mathematics/1");
@@ -39,10 +47,15 @@ export function createBook({
   const rasters = new Map();
   let busy = false,
     drag,
+    example = null,
     last = 1;
   const number = () => editor.page?.number ?? 0;
-  const storage = n =>
-    n ? (volume ? "volume-" : trial ? "fixture" : "page") + n : trial ? "fixture" : slot();
+  const sampleFile = id => (trial ? "fixture-sample-" : "sample-") + id;
+  function storage(n) {
+    if (n) return (volume ? "volume-" : trial ? "fixture" : "page") + n;
+    if (example) return sampleFile(example);
+    return trial ? "fixture" : slot();
+  }
   async function render(n) {
     if (!rasters.has(n)) {
       const result = await surface("pdf", {
@@ -68,16 +81,17 @@ export function createBook({
     mark("first", number() === 1);
     mark("second", number() === 2);
     mark("pdf", !!page);
-    mark("board", !page);
+    mark("board", !page && !example);
     mark("pan", !!page?.pan);
     get("zoom").textContent = (page?.zoom ?? 1) + "×";
     get("pan").disabled = page?.zoom === 1;
   }
 
-  async function open(n, fresh = false, destination = slot()) {
+  async function open(n, fresh = false, destination = slot(), sample = null) {
     if (!Number.isInteger(n) || n < 0 || n > (volume ? 100 : 2) || busy)
       throw Error("无效翻页请求");
-    if (number() === n && !fresh && destination === slot()) return;
+    if (sample !== null && (n || !Object.hasOwn(examples, sample))) throw Error("无效的样例");
+    if (number() === n && !fresh && destination === slot() && sample === example) return;
     busy = true;
     stop();
     native.suspended = editor.suspended = true;
@@ -91,14 +105,20 @@ export function createBook({
       }
       await flush();
       const original = { copy1: "trial", copy2: "replay" }[destination];
-      const data = fresh
-        ? null
-        : n || trial
-          ? await record(storage(n))
-          : ((await record(destination)) ?? (original ? await record(original) : null));
-      const json = n ? openPacket(n, data, volume) : data;
+      // 切换前队列仍属于上一个目标，按将要打开的目标读取，成功后再切换写入位置。
+      let data = null;
+      if (!fresh) {
+        if (sample) data = await record(sampleFile(sample));
+        else if (n) data = await record(storage(n));
+        else if (trial) data = await record("fixture");
+        else data = (await record(destination)) ?? (original ? await record(original) : null);
+      }
+      const json = n
+        ? openPacket(n, data, volume)
+        : (data ?? serialize(sample ? preset(sample) : [], defaults));
       const src = n ? await render(n) : null;
       editor.reset(json);
+      example = sample;
       selectSlot(destination);
       editor.page = n ? { number: n, turn: 0, zoom: 1, panX: 0, panY: 0, pan: false } : null;
       if (n) last = n;
@@ -110,12 +130,15 @@ export function createBook({
       get("grid").hidden = !!n;
       get("pin").hidden = !!n;
       get("card").hidden = !!n || !editor.card;
-      get("restore").hidden = !!n || get("restore").options.length === 1;
+      get("restore").hidden = !!n || !!sample || get("restore").options.length === 1;
       get("folio").textContent = n
         ? String(n).padStart(2, "0") + "   /   PDF"
         : "01   /   WHITEBOARD";
-      get("title").textContent =
-        volume && n ? "百页练习纸" : ["自由书写", "曲线的切线", "相似三角形"][n];
+      get("title").textContent = sample
+        ? "样例 · " + examples[sample]
+        : volume && n
+          ? "百页练习纸"
+          : ["自由书写", "曲线的切线", "相似三角形"][n];
       update();
       refresh();
       get("store").textContent = trial
@@ -124,7 +147,9 @@ export function createBook({
           ? "已从本机恢复"
           : n
             ? "空白批注"
-            : "合成样本";
+            : sample
+              ? "样例 · 点白板返回"
+              : "空白画板";
     } finally {
       native.suspended = editor.suspended = false;
       document.body.classList.remove("switching");
@@ -182,5 +207,8 @@ export function createBook({
   new ResizeObserver(() => {
     if (editor.page) fitPage(world, editor.page);
   }).observe(sheet);
-  return { open, transform, storage, number, update, volume };
+  function openExample(id, fresh = false) {
+    return open(0, fresh, slot(), id === example && !fresh ? null : id);
+  }
+  return { open, openExample, example: () => example, transform, storage, number, update, volume };
 }

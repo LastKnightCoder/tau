@@ -75,6 +75,7 @@ python3 latency.py sim android --install --compare-schedule
 python3 latency.py sim --variant aligned --seconds 900
 python3 latency.py sim --variant aligned --seconds 900 --lean
 python3 trial.py sim android --case recovery --lean
+python3 trial.py sim android --case sampleSwitch --no-snapshot
 python3 trial.py sim android --case allocations --no-snapshot
 python3 trial.py sim android --case allocations --view-preview --no-snapshot
 python3 latency.py sim android --compare-schedule --lean --view-preview
@@ -96,7 +97,9 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 
 ## 试写
 
-顶部选择白板或 PDF。选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。iOS 原生与 WebView 在笔刚抬起后的 350 ms 内忽略新落下的手指。开启「仅用笔」后，原生与 WebView 均只接受笔，手指仍能操作工具栏。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。保持接触越出画板再回来时，两段分别生效，可以一次撤销。系统取消的手势不提交。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
+「白板」打开书写稿。顶部「签名」「公式」「折线」「叠色」「切口」分别打开自己的样例页，修改会分开保存。点「白板」或再点当前样例返回原稿。保存失败时留在当前画面，点「重试保存」成功后再切换。重启后回到主书写稿。
+
+选择「压感笔」后，底部下拉框可选「线性」「柔和」或「自然」。选「自然」可试用平滑轮廓和自然压感，仅影响新写的压感笔，已写笔迹重开后保留原笔型。重新启动会退出「自然」，需要时再选。线宽和压力调整只改变新笔。iOS 原生与 WebView 在笔刚抬起后的 350 ms 内忽略新落下的手指。开启「仅用笔」后，原生与 WebView 均只接受笔，手指仍能操作工具栏。轻点底部的「原生预览」可切换 WebView 对照。局部橡皮只擦走经过的部分，整笔橡皮移除命中的整笔。保持接触越出画板再回来时，两段分别生效，可以一次撤销。系统取消的手势不提交。套索圈选后拖动选框。白板点阵默认关闭，点标题行的点阵按钮切换。
 
 旧稿只有全局配置时仍可直接读入。混用笔型参数会产生 `tau-ink-lab/2`，旧实验页会明确拒绝。桌面验证页能重开带逐笔参数的第二版，旧版导出仍可重开。当前文件只用于隔离实验。
 
@@ -161,6 +164,7 @@ python3 system_input.py android --tool remove
 
 - `boot` 为冷启动探针。`input` 在平台采样后送入点与短划，`edge` 覆盖分批边界，`burst` 在页面回执前连续写入，`arbitration` 模拟触点归属，`fault` 检验坏数据和恢复，`erase` 检查密集切口、空擦、整笔移除、单点清理、越界回入时的分段预览和提交、历史及重开。
 - `legibility` 用合成笔画写三行，依次是原轨迹、默认平滑及同样的采样点放慢一倍。每行核对负号、小数点、竖钩、直角、根号、上标及荧光往返和叠画。命令输出 `ready` 表明报告已收回，`result.needsReview` 为真时必须查未覆盖的位置和局部图，不能判为笔形通过。批次加速输入不参加计时。传 `--candidate` 或 `--steady` 用折返候选或慢写降噪候选替换第三行，速度与第一行相同，任一独立检查位置没有墨就中止。`--fine` 保留第一行原轨迹，改用慢写与细线候选对照第二、三行，右端增加线宽 2 的菱形。普通试写的默认参数不变。
+- `sampleSwitch` 只在专用模拟器上运行，使用独立的合成稿与样例副本。验证跨样例修改、返回白板、保存中断后拒绝切换、重试及冷启动重开。
 - `reconnect` 仅专用模拟器。模拟结束回放时切到 WebView，实际重载页面，检查新页面能接管仍在的原生视图并写入第一笔。
 - `recovery` 在测试文件替换前模拟写入失败，核对旧文件、画面、换页限制和重试，最后重启读回。`volume` 使用仅对自动回放开放的 `fixtures/practice.pdf`。本机渲染 100 页并解出每页校验格，前十页分别存 100 笔，第 100 页存 1,000 笔，核对页内擦除和撤销，再自动冷启动抽查。可用与双页样本相同的 Python 环境运行 `fixtures/volume.py` 重建。
 - `dense` 按空板、240 笔和 800 笔分别预热后测三轮，每轮连续五笔。`limits` 校验实验室内部的笔数、采点边界，不代表正式数据库容量。`layers.py` 需要 Pillow，对比合成卡片前后、原生暂画及确认画面的内外采样区。

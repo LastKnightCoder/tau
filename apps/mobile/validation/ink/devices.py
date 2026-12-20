@@ -28,6 +28,10 @@ SDK = Path(os.environ.get("ANDROID_HOME", Path.home() / "Library/Android/sdk"))
 ADB = SDK / "platform-tools/adb"
 SIM = ["xcrun", "simctl"]
 APP = "Tau Ink Lab.app"
+MANUAL_FILES = {
+    "board.json", "trial.json", "replay.json", "copy1.json", "copy2.json", "page1.json", "page2.json",
+    "sample-script.json", "sample-formula.json", "sample-angle.json", "sample-mark.json", "sample-cut.json",
+}
 
 
 def artifact(target):
@@ -121,7 +125,7 @@ class Device:
     def manual_drafts(self):
         """外部验证只看试写文件元数据，不回收私人内容。"""
         if self.target=="handset":
-            filenames=["files/"+name+".json" for name in ("board","trial","replay","copy1","copy2","page1","page2")]
+            filenames=["files/"+name for name in sorted(MANUAL_FILES)]
             script=('for f in '+' '.join(filenames)+'; do if test -f "$f"; then '
                     'stat -c "%n %s %Y" "$f" || exit 1; fi; done')
             args=[*self.adb,"shell","run-as",ID,"sh","-c","'"+script+"'"]
@@ -137,8 +141,7 @@ class Device:
                       "--subdirectory", "Documents")
         return {item["name"]: (item["metadata"]["size"], item["metadata"]["lastModDate"])
                 for item in listing["files"]
-                if item.get("name") in {"board.json", "trial.json", "replay.json", "copy1.json", "copy2.json",
-                                        "page1.json", "page2.json"}}
+                if item.get("name") in MANUAL_FILES}
 
     def install(self):
         path = artifact(self.target)

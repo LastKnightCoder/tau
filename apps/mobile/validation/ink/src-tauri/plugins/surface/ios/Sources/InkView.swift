@@ -180,6 +180,10 @@ final class InkView: UIView {
   private var owner: UITouch?
   private var lastPencil = -TimeInterval.infinity
   private var outside = false
+  private var exits = 0
+  private var returns = 0
+  private var lastEnd: TimeInterval?
+  private var contacts: [JsonObject] = []
   private var sequence = 0
   private var current: Trace?
   private var playback: [Float]?
@@ -209,7 +213,7 @@ final class InkView: UIView {
   var metrics: JsonObject {
     [
       "counters": counters, "pending": pending.count, "heldBytes": heldBytes,
-      "active": current != nil,
+      "active": current != nil, "contacts": contacts,
       "epoch": spec?.epoch ?? -1,
       "rect": [frame.minX, frame.minY, frame.width, frame.height],
     ]
@@ -261,10 +265,26 @@ final class InkView: UIView {
 
   private func count(_ name: String, _ n: Int = 1) { counters[name, default: 0] += n }
 
+  // 只留最近一小段真实触点的时序与计数，诊断不包含坐标或原始笔迹。
+  private func endContact(_ reason: String) {
+    guard let trace = current, let touch = owner else { return }
+    let elapsed = max(0, touch.timestamp - trace.start)
+    let gap = lastEnd.map { (trace.start - $0) * 1000 } ?? -1
+    contacts.append([
+      "id": trace.id, "source": trace.source, "eraser": trace.spec.erasing,
+      "end": reason, "gapMs": gap, "durationMs": elapsed * 1000,
+      "points": trace.raw.count / 4, "exits": exits, "returns": returns,
+      "endedOutside": outside, "previewPoints": trace.previewOffset / 4,
+    ])
+    if contacts.count > 32 { contacts.removeFirst() }
+    lastEnd = touch.timestamp
+  }
+
   @objc private func background() { cancel("background") }
 
   func cancel(_ reason: String) {
     guard current != nil else { return }
+    endContact(reason)
     count(reason)
     if let trace = current { count(trace.source + "Interrupted") }
     if playback != nil, let trace = current {
@@ -289,6 +309,8 @@ final class InkView: UIView {
     sequence += 1
     current = Trace(id: sequence, layout: spec, source: source, start: time)
     outside = false
+    exits = 0
+    returns = 0
     count(source + "Down")
     count("down")
     return true
@@ -310,6 +332,7 @@ final class InkView: UIView {
       cancel("empty")
       return
     }
+    endContact("up")
     owner = nil
     current = nil
     // 原生不再绘制这一笔时，等待回执只需要笔号。消息仍携带用于校验的完整数据。
@@ -353,6 +376,7 @@ final class InkView: UIView {
       let point = sample.preciseLocation(in: self)
       let beyond = !bounds.contains(point)
       if outside != beyond {
+        if beyond { exits += 1 } else { returns += 1 }
         count(beyond ? "exit" : "reentry")
         outside = beyond
       }

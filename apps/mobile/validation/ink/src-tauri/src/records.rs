@@ -122,6 +122,17 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
         "fixture2" => "fixture2.json",
         "copy1" => "copy1.json",
         "copy2" => "copy2.json",
+        key if key.starts_with("sample-") || key.starts_with("fixture-sample-") => {
+            let id = key.strip_prefix("fixture-").unwrap_or(key);
+            if !matches!(
+                id,
+                "sample-script" | "sample-formula" | "sample-angle" | "sample-mark" | "sample-cut"
+            ) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "无效的样例"));
+            }
+            scoped = format!("{key}.json");
+            &scoped
+        }
         "progress" => "progress.json",
         "diagnostics" => "diagnostics.json",
         key if key.starts_with("volume-") => {

@@ -21,6 +21,7 @@ def run(
 ):
     if case in (
         "reconnect",
+        "sampleSwitch",
         "handoff",
         "viewport",
         "latency",
@@ -106,6 +107,7 @@ if __name__ == "__main__":
             "limits",
             "cover",
             "recovery",
+            "sampleSwitch",
             "volume",
             "legibility",
             "handwriting",
@@ -197,7 +199,7 @@ if __name__ == "__main__":
                 snapshot=not args.no_snapshot,
                 timeout=90,
             )
-        elif args.case == "recovery":
+        elif args.case in ("recovery", "sampleSwitch"):
             saved = device.file("fixture.json")
             reopened, _ = run(device, "resume", snapshot=not args.no_snapshot)
             if (

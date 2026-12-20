@@ -436,6 +436,40 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
   };
 }
 
+// 样例曾直接替换当前稿并自动保存，切页清空历史后无法恢复。
+async function sampleSwitch({ editor, native, book, record, flush, queue }) {
+  await native.submit([48, 180, 0.5, 0, 600, 200, 0.2, 70]);
+  const board = editor.save();
+  await book.openExample("formula", true);
+  requireResult((await record("fixture")) === board, "打开公式覆盖了书写稿");
+  await native.submit([75, 250, -1, 0, 410, 250, -1, 50]);
+  const formula = editor.save();
+  await book.openExample("angle", true);
+  requireResult(editor.save() !== formula, "两个样例共用同一份稿");
+  await book.openExample("formula");
+  requireResult(editor.save() === formula && formula !== board, "重开样例丢失修改");
+  await book.open(0);
+  requireResult(editor.save() === board, "回到白板未恢复书写稿");
+  queue.interrupt = true;
+  await native.submit([50, 350, -1, 0]);
+  await rejected(flush, "故障注入未生效");
+  const unsaved = editor.save();
+  await rejected(() => book.openExample("script"), "未保存时切进了样例");
+  requireResult(
+    editor.save() === unsaved && !book.example() && (await record("fixture")) === board,
+    "打开样例丢失未保存笔迹或破坏已确认稿"
+  );
+  document.getElementById("retry").click();
+  await flush();
+  await book.openExample("formula");
+  await book.openExample("formula");
+  requireResult(
+    editor.save() === unsaved && (await record("fixture")) === unsaved,
+    "重试后回稿不符"
+  );
+  return { samplesIsolated: true };
+}
+
 async function recovery({ editor, native, queue, flush, record, book, request, refresh }) {
   if (request.incremental) queue.incremental = queue.measure = true;
   queue.fileBacked = native.releaseGeometry = request.lean === true;
@@ -546,6 +580,7 @@ export const probes = {
   handwriting,
   volume,
   recovery,
+  sampleSwitch,
   cover,
   dense,
   limits,
