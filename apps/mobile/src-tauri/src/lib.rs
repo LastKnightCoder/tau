@@ -27,7 +27,9 @@ mod library_resources;
 mod logger;
 mod mcp_settings;
 mod media_cache;
+mod media_network;
 mod media_stream;
+mod network_address;
 mod models;
 mod plugin_ai;
 mod plugin_ai_skills;
@@ -592,6 +594,9 @@ pub fn run() {
             media_stream::media_stream_resolve_refresh,
             media_stream::media_stream_health,
             media_cache::media_cache_status,
+            media_cache::media_cache_manage,
+            media_cache::media_cache_remove,
+            media_cache::media_cache_release,
             media_cache::media_cache_prepare,
             media_cache::media_cache_cancel,
             media_cache::media_audio_peaks,

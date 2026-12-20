@@ -1,4 +1,11 @@
 {
+  "quality.failed": "Couldn’t switch quality. Restoring previous quality.",
+  "cache.remove": "Clear local copy",
+  "cache.clearFailed": "Unable to update video cache. Try again.",
+  "cache.action": "Download to device",
+  "cache.cancel": "Cancel download",
+  "cache.retry": "Download failed. Retry",
+  "cache.required": "Download this video to play it",
   "record.busy": "DATABASE_BUSY: Recording in progress",
   "source.unavailable": "Media source unavailable",
   "load.video": "Loading video…",

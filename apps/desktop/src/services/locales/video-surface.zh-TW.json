@@ -1,4 +1,7 @@
 {
+  "quality.failed": "切換失敗，正在恢復原畫質",
+  "source.downloadOnly": "請先手動下載影片再播放",
+  "source.failed": "影片無法播放，請重試或更換畫質",
   "board.video": "影片筆記",
   "board.close": "關閉影片筆記",
   "board.unlinkTitle": "取消關聯筆記？",

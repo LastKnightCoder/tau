@@ -220,3 +220,15 @@ describe("useSettingStore persistence snapshot", () => {
     expect(merged.embedding.plugins).toEqual({ "test.embedding": { config: { apiKey: "keep" } } });
   });
 });
+
+it("升级不扩大旧远程视频开关的范围，主动开启后保存并重启仍生效", () => {
+  const original = structuredClone(useSettingStore.getState().setting);
+  const legacy = JSON.parse(JSON.stringify(original));
+  legacy.misc.video = { autoCacheRemote: true };
+  const migrated = mergeSettingWithDefaults(legacy);
+  expect(migrated.misc.video.autoCacheOnPlay).toBe(false);
+  migrated.misc.video.autoCacheOnPlay = true;
+  const saved = JSON.parse(JSON.stringify(buildPersistedSettingSnapshot(migrated)));
+  expect(mergeSettingWithDefaults(saved).misc.video.autoCacheOnPlay).toBe(true);
+  expect(saved.misc.video).not.toHaveProperty("autoCacheRemote");
+});

@@ -57,6 +57,7 @@ const PAGE_MAPPINGS: Record<string, PageMapping> = {
 
 const SETTINGS_SECTION_TITLES: Record<SettingModuleKey, string> = {
   about: "关于 Tau",
+  cache: "缓存",
   database: "数据同步",
   databases: "资料库管理",
   "sync-overwrite": "同步覆写保护",

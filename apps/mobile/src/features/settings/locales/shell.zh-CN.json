@@ -1,4 +1,11 @@
 {
+  "module.cache": "缓存",
+  "cache.autoVideo": "自动缓存视频",
+  "cache.videoHint": "开始播放后自动保存可下载的视频，可能使用移动流量。关闭后保留已有缓存。",
+  "cache.clear": "清除视频缓存",
+  "cache.size": "可释放 {{size}}",
+  "cache.failure": "缓存操作失败，请重试",
+  "cache.confirm": "清除这台设备上所有资料库的视频缓存？正在使用的缓存、笔记和原件会保留。",
   "me": "我的",
   "search": "搜索所有内容",
   "settings": "设置",

@@ -54,7 +54,7 @@ export async function checkAndRecoverResources(
       const needsDownload =
         status === "need_download" && !resource.markdownPath?.startsWith("tau-resource:");
       if (status === "pending" || status === "need_convert" || needsDownload) {
-        // 需要完整处理（对于在线视频，full 任务会自动处理下载）
+        // 完整处理会按来源准备索引需要的内容。
         const result = manager.addTask({
           resourceId: resource.id,
           projectId: resource.projectId,
@@ -143,7 +143,7 @@ export async function computeResourceStatus(
     return queueStatus;
   }
 
-  // 来源特有的缺失正文状态（如未缓存的在线视频返回 need_download）
+  // 来源可独立决定缺少正文时的处理方式。
   if (!resource.markdownPath) {
     const missingStatus = await resolveMissingMarkdownStatus(resource, mainDbName);
     if (missingStatus) return missingStatus;

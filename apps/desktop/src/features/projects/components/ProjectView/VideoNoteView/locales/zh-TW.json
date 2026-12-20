@@ -1,4 +1,9 @@
 {
+  "menu.download": "下載到本機",
+  "menu.cancelDownload": "取消下載",
+  "menu.clearFailed": "快取操作失敗，請重試",
+  "menu.retryDownload": "下載失敗，重試",
+  "menu.clearVideo": "清除本機快取",
   "video.missing": "影片筆記不存在",
   "video.missingHint": "該筆記可能已被刪除或載入異常",
   "video.untitled": "未命名影片",

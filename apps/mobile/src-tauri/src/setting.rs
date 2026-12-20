@@ -212,7 +212,7 @@ fn default_setting_value() -> Value {
       },
       "misc": {
         "webClip": { "translateToChinese": false },
-        "video": { "autoCacheRemote": true },
+        "video": { "autoCacheOnPlay": false },
         "image": { "autoCacheRemote": true },
         "audio": { "autoCacheRemote": true },
         "transcription": {
@@ -384,6 +384,15 @@ pub fn normalize_setting(raw: Value) -> Value {
         object.remove("embeddingProvider");
     }
     merge_defaults(&mut setting, &default_setting_value());
+    if let Some(video) = setting
+        .pointer_mut("/misc/video")
+        .and_then(Value::as_object_mut)
+    {
+        video.remove("autoCacheRemote");
+        if video.get("autoCacheOnPlay").and_then(Value::as_bool) != Some(true) {
+            video.insert("autoCacheOnPlay".into(), Value::Bool(false));
+        }
+    }
     normalize_database_section(&mut setting);
     setting
 }

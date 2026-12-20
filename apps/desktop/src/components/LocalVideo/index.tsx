@@ -10,7 +10,6 @@ import {
 } from "@/utils/localMediaPath";
 import { resolveMediaSource } from "@/utils/mediaSource";
 import { useRemoteVideoStream } from "@/hooks/useRemoteVideoStream";
-import useSettingStore from "@/stores/useSettingStore";
 import { VideoPlayer, type VideoPlayerProps } from "@tau/shared";
 import {
   MissingSyncedResourceCard,
@@ -37,8 +36,7 @@ const LocalVideo = memo(
       onLoadError,
       ...rest
     } = props;
-    const autoCacheSetting = useSettingStore(state => state.setting.misc.video.autoCacheRemote);
-    const autoCacheRemoteVideo = autoCacheRemote ?? autoCacheSetting;
+    const autoCacheRemoteVideo = autoCacheRemote ?? false;
     const loadError = useRef(onLoadError);
     loadError.current = onLoadError;
     const sourceVersion = useRef(0);
@@ -53,7 +51,10 @@ const LocalVideo = memo(
     const [diagnosticSource, setDiagnosticSource] = useState<string>();
     const [reloadNonce, setReloadNonce] = useState(0);
     const needsProxy = /^https?:\/\//i.test(previewUrl) && !isDirectMediaUrl(previewUrl);
-    const stream = useRemoteVideoStream(needsProxy ? previewUrl : undefined);
+    const stream = useRemoteVideoStream(
+      needsProxy ? previewUrl : undefined,
+      autoCacheRemote !== false
+    );
     const playbackUrl = needsProxy ? stream.streamUrl : previewUrl;
     useEffect(() => {
       if (stream.error) loadError.current?.(new Error(stream.error));

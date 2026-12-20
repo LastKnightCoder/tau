@@ -1,4 +1,7 @@
 {
+  "quality.failed": "Couldn’t switch quality. Restoring previous quality.",
+  "source.downloadOnly": "Download this video to play it",
+  "source.failed": "Unable to play. Retry or select another quality.",
   "board.video": "Video notes",
   "board.close": "Close video notes",
   "board.unlinkTitle": "Unlink note?",

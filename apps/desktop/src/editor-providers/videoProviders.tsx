@@ -14,7 +14,6 @@ import { getVideoProviders } from "@/commands/plugin-video";
 import { rendererVideoRegistry } from "@/app/plugins/video-bridge";
 import { useOnlineVideo } from "@/hooks/useOnlineVideo";
 import { useRemoteVideoStream } from "@/hooks/useRemoteVideoStream";
-import useSettingStore from "@/stores/useSettingStore";
 import {
   buildOnlineVideoMeta,
   isOnlineVideoType,
@@ -33,13 +32,14 @@ import { showMediaNode } from "./mediaModalHost";
 
 const OnlineContent: VideoContentProvider["Content"] = ({ element, renderPlayback }) => {
   const providerId = String(element.metaInfo?.type);
-  const { videoUrl, mode, loading, error, streamProgress, retry } = useOnlineVideo(
+  const { videoUrl, videoQuality, mode, loading, error, streamProgress, retry } = useOnlineVideo(
     element.metaInfo
   );
   const isStreaming = mode === "stream" || mode === "hls";
   return (
     <>
       <OnlineVideoLoader
+        videoQuality={videoQuality}
         providerId={providerId}
         cover={
           typeof element.metaInfo?.thumbnail === "string" ? element.metaInfo.thumbnail : undefined
@@ -55,7 +55,8 @@ const OnlineContent: VideoContentProvider["Content"] = ({ element, renderPlaybac
         ? renderPlayback(
             videoUrl,
             !isStreaming,
-            onlineVideoPlaybackKey(element.src, { ...element.metaInfo, type: providerId })
+            onlineVideoPlaybackKey(element.src, { ...element.metaInfo, type: providerId }),
+            videoQuality
           )
         : null}
     </>
@@ -63,13 +64,11 @@ const OnlineContent: VideoContentProvider["Content"] = ({ element, renderPlaybac
 };
 
 const RemoteContent: VideoContentProvider["Content"] = ({ element, renderPlayback }) => {
-  const autoCacheRemoteVideo = useSettingStore(state => state.setting.misc.video.autoCacheRemote);
   const isHls = isHlsVideoUrl(element.src);
-  const remote = useRemoteVideoWithContext(
-    isHls ? undefined : element.src,
-    autoCacheRemoteVideo ? undefined : { autoDownload: false }
-  );
-  const shouldStream = isHls || (!autoCacheRemoteVideo && remote.needsDownload);
+  const remote = useRemoteVideoWithContext(isHls ? undefined : element.src, {
+    autoDownload: false,
+  });
+  const shouldStream = isHls || remote.needsDownload;
   const stream = useRemoteVideoStream(shouldStream ? element.src : undefined);
   const videoUrl = shouldStream ? stream.streamUrl : remote.videoUrl;
   const loading = shouldStream ? stream.loading : remote.loading;

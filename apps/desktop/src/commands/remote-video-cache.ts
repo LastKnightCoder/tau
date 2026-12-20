@@ -19,6 +19,7 @@ export interface RemoteVideoCacheEntry {
 
 export interface RemoteVideoCacheProgress extends MediaProgressSemantic {
   requestId: number;
+  clientId?: string;
   stage: "downloading" | "completed" | "error";
   progress: number;
   message: string;
@@ -27,6 +28,7 @@ export interface RemoteVideoCacheProgress extends MediaProgressSemantic {
 }
 
 export interface RemoteVideoCacheStatus {
+  id?: string;
   cached: boolean;
   localPath?: string;
   fileSize?: number;
@@ -59,15 +61,21 @@ export const downloadRemoteVideoWithProgress = async (
     url: string;
     fileName?: string;
   },
-  onProgress?: (progress: RemoteVideoCacheProgress) => void
+  onProgress?: (progress: RemoteVideoCacheProgress) => void,
+  signal?: AbortSignal
 ): Promise<{ localPath: string; fileSize: number; cached: boolean; requestId: number }> => {
   let progressHandler:
     | ((event: IpcRendererEvent, data: RemoteVideoCacheProgress) => void)
     | undefined;
 
+  signal?.throwIfAborted();
+  const clientId = crypto.randomUUID();
+  const cancel = () =>
+    void invoke("remote-video-cache:cancel", { clientId }).catch(() => undefined);
+  signal?.addEventListener("abort", cancel, { once: true });
   if (onProgress) {
     progressHandler = (_event: IpcRendererEvent, data: RemoteVideoCacheProgress) => {
-      onProgress(data);
+      if (data.clientId === clientId) onProgress(data);
     };
     on("remote-video-cache-progress", progressHandler);
   }
@@ -81,9 +89,10 @@ export const downloadRemoteVideoWithProgress = async (
           cached: boolean;
           requestId: number;
         }>
-      >("remote-video-cache:download-with-progress", payload)
+      >("remote-video-cache:download-with-progress", { ...payload, clientId })
     );
   } finally {
+    signal?.removeEventListener("abort", cancel);
     const handler = progressHandler;
     if (handler) {
       setTimeout(() => {

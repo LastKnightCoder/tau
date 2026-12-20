@@ -1,4 +1,5 @@
 import { useMediaPlayerI18n, type MediaOsdMessage } from "./i18n";
+import type { VideoQualityControl } from "./useVideoPlaybackSession";
 import React, { useEffect, useRef, useState } from "react";
 import { cn } from "@tau/ui";
 import { AnimatePresence, motion } from "motion/react";
@@ -342,6 +343,84 @@ export function RateMenu({
   className?: string;
 }) {
   const { t, locale } = useMediaPlayerI18n();
+  return (
+    <PlaybackMenu
+      tone={tone}
+      className={className}
+      title={t("rate")}
+      label={t("rate.value", { rate: rate.toLocaleString(locale) })}
+      button={rate.toLocaleString(locale) + "×"}
+      choices={PLAYBACK_RATES.map(n => n.toLocaleString(locale) + "×")}
+      selected={PLAYBACK_RATES.indexOf(rate)}
+      onSelect={index => onRateChange(PLAYBACK_RATES[index])}
+      onOpenChange={onOpenChange}
+    />
+  );
+}
+
+export function VideoQualityMenu({
+  control,
+  video,
+  recovery = false,
+  tone = "surface",
+  mobile,
+  onOpenChange,
+}: {
+  control?: Pick<VideoQualityControl, "labels" | "current" | "pending" | "select">;
+  video?: HTMLVideoElement | null;
+  recovery?: boolean;
+  tone?: MediaTone;
+  mobile?: boolean;
+  onOpenChange?: (open: boolean) => void;
+}) {
+  const { t } = useMediaPlayerI18n();
+  if (
+    !control ||
+    (control.labels.length < 2 && !(recovery && control.labels.length && control.current < 0))
+  )
+    return null;
+  const label = recovery ? t("quality") : (control.labels[control.current] ?? t("quality"));
+  return (
+    <PlaybackMenu
+      tone={tone}
+      mobile={mobile}
+      title={t("quality")}
+      label={recovery ? label : t("quality.value", { quality: label })}
+      button={control.pending ? "…" : label}
+      choices={control.labels}
+      selected={control.current}
+      onOpenChange={onOpenChange}
+      disabled={control.pending || (!recovery && !video)}
+      onSelect={index => control.select(index, recovery ? undefined : (video ?? undefined))}
+    />
+  );
+}
+
+function PlaybackMenu({
+  tone,
+  title,
+  label,
+  button,
+  choices,
+  selected,
+  onSelect,
+  onOpenChange,
+  className,
+  disabled,
+  mobile,
+}: {
+  tone: MediaTone;
+  title: string;
+  label: string;
+  button: string;
+  choices: readonly string[];
+  selected: number;
+  onSelect: (index: number) => void;
+  onOpenChange?: (open: boolean) => void;
+  className?: string;
+  disabled?: boolean;
+  mobile?: boolean;
+}) {
   const [open, setOpenState] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const styles = TONES[tone];
@@ -373,45 +452,61 @@ export function RateMenu({
     <div ref={rootRef} className={cn("relative shrink-0", className)}>
       <button
         type="button"
-        title={t("rate")}
-        aria-label={t("rate.value", { rate: rate.toLocaleString(locale) })}
+        title={title}
+        disabled={disabled}
+        aria-label={label}
         aria-haspopup="listbox"
         aria-expanded={open}
+        onKeyDown={event => {
+          if (event.key === "Escape") setOpen(false);
+        }}
         onClick={() => setOpen(!open)}
         className={cn(
           "rounded-tau-sm font-tau-mono text-tau-sm flex h-[26px] items-center px-2 transition-colors",
+          mobile && "h-7 px-1.5 text-[11.5px]",
+          "max-w-[6rem] truncate disabled:opacity-60",
           styles.ghost,
           open && styles.iconActive
         )}
       >
-        {rate.toLocaleString(locale)}×
+        {button}
       </button>
       {open && (
         <div
+          onKeyDown={event => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              setOpen(false);
+              rootRef.current?.querySelector("button")?.focus();
+            }
+          }}
           role="listbox"
-          aria-label={t("rate")}
+          aria-label={title}
           className={cn(
-            "rounded-tau-sm absolute bottom-full right-0 z-30 mb-2 flex min-w-[88px] flex-col gap-0.5 p-1",
+            "rounded-tau-sm absolute bottom-full right-0 z-30 mb-2 flex min-w-[88px] max-h-[min(45vh,15rem)] overflow-y-auto overscroll-contain flex-col gap-0.5 p-1",
             styles.pop
           )}
         >
-          {PLAYBACK_RATES.map(option => (
+          {choices.map((option, index) => (
             <button
-              key={option}
+              key={index}
               type="button"
               role="option"
-              aria-selected={rate === option}
+              aria-selected={selected === index}
               onClick={() => {
-                onRateChange(option);
+                onSelect(index);
                 setOpen(false);
               }}
               className={cn(
                 "font-tau-mono text-tau-sm flex items-center justify-between gap-3 rounded-[6px] px-2 py-1 transition-colors",
+                mobile && "min-h-10",
+                "whitespace-nowrap",
                 styles.popItem,
-                rate === option && styles.popItemActive
+                selected === index && styles.popItemActive
               )}
             >
-              {option.toLocaleString(locale)}×{rate === option && <Check size={12} />}
+              {option}
+              {selected === index && <Check size={12} />}
             </button>
           ))}
         </div>

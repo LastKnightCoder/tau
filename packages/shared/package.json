@@ -5,6 +5,7 @@
   "types": "src/index.ts",
   "exports": {
     "./performance": "./src/utils/performance.ts",
+    "./video-stream": "./video-stream.ts",
     "./media-types": "./media-types.ts",
     "./resource-path": "./resource-path.ts",
     "./escape-html": "./escape-html.ts",
@@ -96,6 +97,7 @@
     "@tau/ui": "workspace:*",
     "ahooks": "^3.7.8",
     "classnames": "^2.3.2",
+    "dashjs": "5.3.0",
     "dayjs": "^1.11.13",
     "hls.js": "^1.7.4",
     "jsqr": "^1.4.0",

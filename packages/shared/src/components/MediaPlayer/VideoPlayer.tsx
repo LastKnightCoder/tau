@@ -8,6 +8,9 @@ import ProgressBar from "./ProgressBar";
 import { formatTime } from "./formatTime";
 import { useMediaController } from "./useMediaController";
 import { useFramePreview } from "./useFramePreview";
+import type { VideoQualityControl } from "./useVideoPlaybackSession";
+import { bindVideoSession } from "./videoSession";
+import { useDashSource } from "./useDashSource";
 import { isHlsSource, isStreamingMediaUrl, useHlsSource } from "./useHlsSource";
 import { usePlaybackResume } from "./usePlaybackResume";
 import {
@@ -23,6 +26,7 @@ import {
   PipButton,
   PlayButton,
   RateMenu,
+  VideoQualityMenu,
   ResumeNotice,
   TimeCode,
   VolumeControl,
@@ -45,6 +49,7 @@ export interface VideoMarker {
 export interface VideoPlayerProps extends React.VideoHTMLAttributes<HTMLVideoElement> {
   /** 宿主已解析的本地源路径，仅供本机诊断探测。 */
   diagnosticSource?: string;
+  videoQuality?: VideoQualityControl;
   /** 长按加速倍率，默认 2；设为 0 关闭长按加速 */
   longPressRate?: number;
   /** 基础播放速率。React 原生类型未收录该属性，这里显式支持并真正写入媒体元素 */
@@ -90,6 +95,11 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
     {
       src,
       diagnosticSource,
+      videoQuality,
+      onCanPlay,
+      onError,
+      onPlaying,
+      onSeeked,
       className,
       style,
       // 自定义控件始终接管，忽略原生 controls；尺寸由容器布局决定
@@ -140,8 +150,17 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
       if (videoElement) return observeVideoPlayback(videoElement, src, diagnosticSource);
     }, [videoElement, src, diagnosticSource]);
 
+    useEffect(() => {
+      if (videoElement) return bindVideoSession(videoElement, src);
+    }, [videoElement, src]);
+    const isDash = useDashSource(videoElement, src);
     const isHls = isHlsSource(src);
     useHlsSource(videoElement, src, isHls);
+    // DASH/HLS 销毁时可能清掉 React 刚设置的单文件地址，等旧会话释放后再核对。
+    useEffect(() => {
+      if (videoElement && src && !isDash && !isHls && videoElement.getAttribute("src") !== src)
+        videoElement.src = src;
+    }, [videoElement, src, isDash, isHls]);
 
     const {
       playing,
@@ -157,7 +176,7 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
       setMuted,
     } = useMediaController(videoRef);
 
-    const resume = usePlaybackResume(videoRef, persistKey);
+    const resume = usePlaybackResume(videoRef, persistKey, { restoring: videoQuality?.restoring });
 
     // ---- 宽高比：加载前 16:9 占位，元数据就绪后按视频真实比例钉住 ----
     const [aspectRatio, setAspectRatio] = useState("16 / 9");
@@ -204,8 +223,9 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
         // 换源后 playbackRate 会被重置，元数据就绪时恢复
         video.playbackRate = baseRateRef.current;
         onLoadedMetadata?.(event);
+        if (videoQuality?.restore(video)) setBaseRate(video.playbackRate);
       },
-      [onLoadedMetadata]
+      [onLoadedMetadata, videoQuality]
     );
 
     // ---- 全屏 / 画中画 ----
@@ -459,7 +479,8 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
     const buffered = duration > 0 ? bufferedEnd / duration : undefined;
 
     // 流式源（HLS / 本机流式代理）关闭离屏悬停帧预览，避免拖动时高频请求上游
-    const showPreview = framePreview && !isStreamingMediaUrl(src) && hasPicture && duration > 0;
+    const showPreview =
+      framePreview && !isDash && !isStreamingMediaUrl(src) && hasPicture && duration > 0;
     const preview = useFramePreview(showPreview ? src : undefined, rest.crossOrigin);
 
     // ---- 章节与刻度 ----
@@ -537,9 +558,11 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
     });
 
     // ---- 控件组装（底栏与全屏胶囊共用，只换色板） ----
+    const [qualityOpen, setQualityOpen] = useState(false);
     const [rateOpen, setRateOpen] = useState(false);
     const [volumeActive, setVolumeActive] = useState(false);
-    const floatVisible = !playing || scrubTime !== null || rateOpen || volumeActive || !idle;
+    const floatVisible =
+      !playing || scrubTime !== null || rateOpen || qualityOpen || volumeActive || !idle;
     controlsHiddenRef.current = fullscreen && !floatVisible;
 
     // 触屏：滚出视口自动暂停（全屏除外），避免看不见还在响
@@ -612,6 +635,12 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
             onActiveChange={setVolumeActive}
           />
         )}
+        <VideoQualityMenu
+          tone={tone}
+          control={videoQuality}
+          video={videoElement}
+          onOpenChange={setQualityOpen}
+        />
         <RateMenu
           tone={tone}
           rate={baseRate}
@@ -672,7 +701,7 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
           >
             <video
               ref={setVideoRefs}
-              src={isHls ? undefined : src}
+              src={isHls || isDash ? undefined : src}
               playsInline
               preload="metadata"
               className={cn("block h-full w-full object-contain", !playing && "cursor-pointer")}
@@ -684,6 +713,22 @@ const VideoPlayer = forwardRef<HTMLVideoElement, VideoPlayerProps>(
                 onDoubleClick?.(event);
               }}
               onLoadedMetadata={handleLoadedMetadata}
+              onSeeked={event => {
+                videoQuality?.ready(event.currentTarget);
+                onSeeked?.(event);
+              }}
+              onPlaying={event => {
+                videoQuality?.ready(event.currentTarget);
+                onPlaying?.(event);
+              }}
+              onCanPlay={event => {
+                videoQuality?.ready(event.currentTarget);
+                onCanPlay?.(event);
+              }}
+              onError={event => {
+                if (videoQuality) videoQuality.failed(event.currentTarget);
+                else onError?.(event);
+              }}
               onPointerDown={onPointerDown}
               {...rest}
             >

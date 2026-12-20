@@ -38,7 +38,7 @@ export function RemoteMediaPicker({
     const run = async () => {
       await showAndFocusWindow();
       controller.signal.throwIfAborted();
-      const call = kind === "video" ? callPluginVideo : callPluginAudio;
+      const call = kind === "video" ? callPluginVideo<"picker"> : callPluginAudio<"picker">;
       const validate =
         kind === "video" ? validateVideoPickerSelection : validateAudioPickerSelection;
       const confirmed = await call(

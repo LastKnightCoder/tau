@@ -10,7 +10,15 @@ import {
   assertContentWriteContext,
   type ContentWriteContext,
 } from "../../services/content-write-context";
-import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useSyncExternalStore,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   AlignLeft,
@@ -31,6 +39,22 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { AppContext } from "../../app/AppContext";
+import type { VideoRef } from "@tau/plugins";
+import { VideoQualityMenu } from "@tau/shared/src/components/MediaPlayer/MediaControls";
+import { useVideoPlaybackSession } from "@tau/shared/src/components/MediaPlayer/useVideoPlaybackSession";
+import { dashCodecs } from "@tau/shared/video-stream";
+import { useDashSource } from "@tau/shared/src/components/MediaPlayer/useDashSource";
+import {
+  useVideoDownload,
+  useVideoCachePresence,
+} from "@tau/shared/src/components/MediaPlayer/videoDownloads";
+import {
+  mobileVideoDownloads,
+  openMobileDash,
+  saveVideo,
+  supportsVideoCache,
+} from "../../services/videoDownloads";
 import { isHlsSource, useHlsSource } from "@tau/shared";
 import type { VideoPlaybackSource } from "@tau/plugins";
 import type { MediaNoteKind, TranscriptSegmentItem } from "../../services/mediaNotes";
@@ -38,7 +62,8 @@ import {
   getMediaAudioPeaks,
   prepareMediaSource,
   getMediaCacheStatus,
-  prepareMediaCache,
+  releaseMediaCache,
+  removeMediaCache,
   type PlaybackStream,
   openMediaStream,
   checkMediaStreamHealth,
@@ -329,6 +354,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   );
   const hlsLoaderEnabled = hlsEnabled && registration?.context.environment.platform !== "ios";
   useHlsSource(videoEl, prep.status === "ready" ? prep.src : undefined, hlsLoaderEnabled);
+  const dashEnabled = useDashSource(videoEl, prep.status === "ready" ? prep.src : undefined);
   const canFetchCaptions = Boolean(registration);
   const captionRequest = useRef<AbortController | null>(null);
   useEffect(
@@ -336,9 +362,68 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     [registration, detail?.revision.sourceHash, pageContext?.phase]
   );
 
-  // 自动解析并准备播放源（插件分离流在 16:9 画面内自动下载合并；同步附件自动下载）
+  // 只有第一次起播或主动下载才会创建离线任务。
   const [prepNonce, setPrepNonce] = useState(0);
   const sourceKey = entry?.key + "|" + detail?.revision.sourceHash;
+  const automatic =
+    useContext(AppContext)?.syncSettings?.safeSetting?.misc?.video?.autoCacheOnPlay === true;
+  const libraryVideo = activeDatabase() + "|" + sourceKey;
+  const stopPlayback = useRef<(() => void) | undefined>(undefined);
+  const quality = useVideoPlaybackSession<VideoRef>(
+    kind === "video" && (!pluginProviderId || registration)
+      ? libraryVideo + "|" + (pluginProviderId ?? "")
+      : undefined,
+    async signal =>
+      runtime && pluginProviderId
+        ? runtime.video.getQualities(
+            pluginProviderId,
+            extractPluginRef("video", detail?.metaInfo),
+            signal,
+            dashCodecs()
+          )
+        : [],
+    () => toast({ type: "error", text: mediaT("quality.failed") }),
+    () => {
+      stopPlayback.current?.();
+      setPrep({ status: "error", message: mediaT("load.failed") });
+    }
+  );
+  const { target: qualityTarget, menu: qualityMenu, failed: qualityFailed } = quality;
+  const playbackRef = qualityTarget.choice?.ref;
+  const downloadKey = playbackRef ? libraryVideo + "|" + JSON.stringify(playbackRef) : libraryVideo;
+  const savedQuality = useRef({ video: libraryVideo, key: downloadKey });
+  useEffect(() => {
+    if (qualityMenu?.pending) return;
+    const previous = savedQuality.current;
+    if (previous.video === libraryVideo && previous.key !== downloadKey)
+      mobileVideoDownloads.cancelAutomatic(previous.key);
+    savedQuality.current = { video: libraryVideo, key: downloadKey };
+  }, [qualityMenu?.pending, downloadKey, libraryVideo]);
+  const task = useVideoDownload(mobileVideoDownloads, downloadKey);
+  const [save, setSave] = useState<{ key: string; start: (automatic: boolean) => void }>();
+  const [cachedItem, setCachedItem] = useState<{
+    key: string;
+    local: boolean;
+    lookup: () => Promise<boolean>;
+    clear: () => Promise<void>;
+  }>();
+  const cached = useVideoCachePresence(
+    downloadKey,
+    metaSheetOpen,
+    task,
+    cachedItem?.key === downloadKey ? cachedItem.lookup : undefined
+  );
+  const candidate = useRef<string | undefined>(undefined);
+  const previousTask = useRef(task);
+  useEffect(() => {
+    if (
+      previousTask.current?.state === "saving" &&
+      task?.state === "done" &&
+      prep.status === "error"
+    )
+      setPrepNonce(n => n + 1);
+    previousTask.current = task;
+  }, [task, prep.status]);
   const pluginPaused = entry?.sourceKind === "plugin" && pageContext?.phase === "paused";
   useEffect(() => {
     if (!entry) return;
@@ -358,6 +443,37 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     const controller = new AbortController();
     let cancelled = false;
     let sessionId: string | undefined;
+    let audioSessionId: string | undefined;
+    let lease: string | undefined;
+    setSave(undefined);
+    setCachedItem(undefined);
+    candidate.current = undefined;
+    const lookupCache = async (
+      identity: Parameters<typeof getMediaCacheStatus>[0],
+      context: ContentWriteContext
+    ) => {
+      const id = crypto.randomUUID();
+      const cached = await getMediaCacheStatus(identity, context, id);
+      if (!cancelled)
+        setCachedItem({
+          key: downloadKey,
+          local: !!cached?.localPath,
+          lookup: async () => !!(await getMediaCacheStatus(identity, context))?.localPath,
+          clear: () => removeMediaCache(identity, context, lease),
+        });
+      if (!cached?.localPath) return false;
+      if (cancelled) {
+        void releaseMediaCache(id).catch(() => undefined);
+        return true;
+      }
+      lease = id;
+      setPrep({
+        status: "ready",
+        src: convertFileSrc(cached.localPath),
+        localPath: cached.localPath,
+      });
+      return true;
+    };
     let unobserve: (() => void) | undefined;
     const remember = () => {
       const el = mediaRef.current;
@@ -370,29 +486,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       }
     };
     const abort = () => {
+      if (cancelled) return;
       cancelled = true;
       unobserve?.();
+      if (lease) void releaseMediaCache(lease).catch(() => undefined);
       controller.abort();
     };
+    stopPlayback.current = abort;
     const release = closeBeforeLibraryReplacement(activeDatabase(), async () => {
-      const closing = sessionId ? closeMediaStream(sessionId) : undefined;
+      const closing = Promise.all([
+        sessionId && closeMediaStream(sessionId),
+        audioSessionId && closeMediaStream(audioSessionId),
+      ]);
       abort();
       await closing;
       return () => setPrepNonce(n => n + 1);
     });
 
-    const playStream = async (
-      source: PlaybackStream,
-      context: ContentWriteContext,
-      refresh: (signal: AbortSignal) => Promise<PlaybackStream>
-    ) => {
-      if (!Object.keys(source.headers ?? {}).length && source.expiresAt === undefined) {
-        setPrep({ status: "ready", src: source.url, hls: source.kind === "hls" });
-        return;
-      }
-      const opened = await openMediaStream(source, context, controller.signal, refresh);
-      if (cancelled) return;
-      sessionId = opened.sessionId;
+    const monitor = (...ids: string[]) => {
       let checking = false;
       unobserve = observeMobileLifecycle(foreground => {
         if (!foreground) {
@@ -401,8 +512,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         }
         if (cancelled || checking) return;
         checking = true;
-        void checkMediaStreamHealth(opened.sessionId)
-          .catch(() => false)
+        void Promise.all(ids.map(checkMediaStreamHealth))
+          .then(
+            states => states.every(Boolean),
+            () => false
+          )
           .then(alive => {
             checking = false;
             if (cancelled) return;
@@ -414,6 +528,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             setPrepNonce(n => n + 1);
           });
       });
+    };
+    const playStream = async (
+      source: PlaybackStream,
+      context: ContentWriteContext,
+      refresh?: (signal: AbortSignal) => Promise<PlaybackStream>
+    ) => {
+      if (
+        kind === "audio" &&
+        !Object.keys(source.headers ?? {}).length &&
+        source.expiresAt === undefined
+      ) {
+        setPrep({ status: "ready", src: source.url, hls: source.kind === "hls" });
+        return;
+      }
+      const opened = await openMediaStream(source, context, controller.signal, refresh);
+      if (cancelled) return;
+      sessionId = opened.sessionId;
+      monitor(opened.sessionId);
       setPrep({ status: "ready", src: opened.url, hls: opened.mode === "hls", proxied: true });
     };
 
@@ -445,7 +577,28 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             setPrep({ status: "error", message: mediaT("media.noUrl") });
             return;
           }
-          setPrep({ status: "ready", src: url, hls: isHlsSource(url) });
+          if (kind === "video" && !isHlsSource(url) && supportsVideoCache(url)) {
+            const identity = { remote: true, pluginId: "remote", cacheKey: url, mediaRef: {} };
+            if ((await lookupCache(identity, context)) || cancelled) return;
+            setSave({
+              key: downloadKey,
+              start: auto =>
+                mobileVideoDownloads.start(downloadKey, auto, (signal, report) =>
+                  saveVideo(
+                    identity,
+                    context,
+                    async () => ({ kind: "file", stream: { url } }),
+                    signal,
+                    report
+                  )
+                ),
+            });
+          }
+          if (kind === "video") {
+            await playStream({ kind: isHlsSource(url) ? "hls" : "stream", url }, context);
+          } else {
+            setPrep({ status: "ready", src: url, hls: isHlsSource(url) });
+          }
           return;
         }
 
@@ -454,7 +607,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           setPrep({ status: "error", message: mediaT("plugin.disabled") });
           return;
         }
-        const ref = extractPluginRef(kind, detail?.metaInfo);
+        const ref = playbackRef ?? extractPluginRef(kind, detail?.metaInfo);
 
         if (kind === "video") {
           setPrep({ status: "loading", label: mediaT("prepare.video") });
@@ -462,74 +615,87 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           if (cancelled) return;
 
           const identity = { pluginId: pluginProviderId, mediaRef: ref, cacheKey };
-          const cached = await getMediaCacheStatus(identity, context);
-          if (cancelled) return;
-          if (cached?.localPath) {
-            setPrep({
-              status: "ready",
-              src: convertFileSrc(cached.localPath),
-              localPath: cached.localPath,
-            });
-            return;
-          }
-
+          if ((await lookupCache(identity, context)) || cancelled) return;
+          const options = { dashCodecs: dashCodecs(), failed: [...qualityTarget.failed] };
           const playback = await runtime.video.getPlayback(
             pluginProviderId,
             ref,
-            controller.signal
+            controller.signal,
+            options
           );
           if (cancelled) return;
-
           assertContentWriteContext(context);
-          if (playback.kind === "hls" || playback.kind === "stream") {
-            await playStream(asVideoStream(playback), context, async signal => {
-              const next = await runtime.video.getPlayback(pluginProviderId, ref, signal);
-              if (next.kind !== playback.kind) throw new Error("MEDIA_STREAM_KIND_CHANGED");
-              return asVideoStream(next);
+          candidate.current = playback.candidate;
+          const manualOnly =
+            playback.canDownload === undefined &&
+            (playback.kind === "file" || playback.kind === "split");
+          if (
+            (playback.canDownload || manualOnly) &&
+            playback.kind !== "extract" &&
+            playback.kind !== "hls" &&
+            (playback.kind !== "stream" ||
+              supportsVideoCache(playback.stream.url, playback.mimeType)) &&
+            (playback.kind !== "file" || supportsVideoCache(playback.stream.url))
+          ) {
+            setSave({
+              key: downloadKey,
+              start: auto => {
+                if (auto && manualOnly) return;
+                mobileVideoDownloads.start(downloadKey, auto, (signal, report) =>
+                  saveVideo(
+                    identity,
+                    context,
+                    async next => {
+                      const current = await runtime.video.getPlayback(pluginProviderId, ref, next, {
+                        ...options,
+                        refresh: playback.candidate,
+                        purpose: "download",
+                      });
+                      if ((await runtime.video.cacheKey(pluginProviderId, ref, next)) !== cacheKey)
+                        throw new Error("MEDIA_SOURCE_CHANGED");
+                      return current;
+                    },
+                    signal,
+                    report
+                  )
+                );
+              },
             });
-            return;
           }
-
-          if (playback.kind === "file" || playback.kind === "split") {
-            setPrep({ status: "loading", label: mediaT("cache.video"), percent: 0 });
-            const prepared = await prepareMediaCache(
-              playback.kind === "split"
-                ? {
-                    ...identity,
-                    kind: "split",
-                    video: playback.video,
-                    audio: playback.audio,
-                  }
-                : {
-                    ...identity,
-                    kind: playback.kind,
-                    stream: playback.stream,
-                  },
-              context,
-              controller.signal,
-              progress => {
-                if (cancelled) return;
-                if (progress.stage === "muxing") {
-                  setPrep({ status: "loading", label: mediaT("cache.finishing"), percent: 99 });
-                } else {
-                  setPrep({
-                    status: "loading",
-                    label: mediaT("cache.percent", { value: Math.round(progress.percent) }),
-                    percent: progress.percent,
-                  });
-                }
-              }
-            );
+          const refresh = (signal: AbortSignal) =>
+            runtime.video.getPlayback(pluginProviderId, ref, signal, {
+              ...options,
+              refresh: playback.candidate,
+            });
+          if (playback.kind === "dash") {
+            const opened = await openMobileDash(playback, context, controller.signal, refresh);
             if (cancelled) return;
-            setPrep({
-              status: "ready",
-              src: convertFileSrc(prepared.localPath),
-              localPath: prepared.localPath,
+            sessionId = opened.sessionId;
+            audioSessionId = opened.audioSessionId;
+            monitor(sessionId, audioSessionId);
+            setPrep({ status: "ready", src: opened.src, proxied: true });
+            return;
+          }
+          if (playback.kind === "file" || playback.kind === "hls" || playback.kind === "stream") {
+            const stream =
+              playback.kind === "file"
+                ? { ...playback.stream, kind: "stream" as const }
+                : asVideoStream(playback);
+            await playStream(stream, context, async signal => {
+              const next = await refresh(signal);
+              if (next.kind !== playback.kind || next.candidate !== playback.candidate)
+                throw new Error("MEDIA_STREAM_KIND_CHANGED");
+              return next.kind === "file"
+                ? { ...next.stream, kind: "stream" }
+                : asVideoStream(next);
             });
             return;
           }
-
-          setPrep({ status: "error", message: mediaT("source.unsupported") });
+          if (qualityFailed()) return;
+          setPrep({
+            status: "error",
+            message: mediaT(playback.kind === "split" ? "cache.required" : "source.unsupported"),
+          });
         } else {
           setPrep({ status: "loading", label: mediaT("load.audio") });
           const playback = await runtime.audio.getPlayback(
@@ -550,7 +716,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           });
         }
       } catch (error) {
-        if (cancelled || controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted || qualityFailed()) return;
         const rawMsg = String(error);
         console.warn("[media-notes] 准备播放源失败", {
           kind,
@@ -574,6 +740,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     registration?.context.signal.addEventListener("abort", abort, { once: true });
     void run();
     return () => {
+      if (stopPlayback.current === abort) stopPlayback.current = undefined;
       release();
       registration?.context.signal.removeEventListener("abort", abort);
       if (sessionId && !resume.current) remember();
@@ -581,6 +748,10 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     };
   }, [
     sourceKey,
+    downloadKey,
+    playbackRef,
+    qualityTarget,
+    qualityFailed,
     pluginPaused,
     entry?.sourceKind,
     entry?.sourcePath,
@@ -876,11 +1047,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     }
     const restore = resume.current;
     resume.current = null;
-    if (restore?.key === sourceKey) {
-      el.currentTime = restore.time;
-      if (restore.playing) void el.play().catch(() => setPlaying(false));
-    } else if (!initialSeekDoneRef.current && currentTimeRef.current > 0)
-      el.currentTime = currentTimeRef.current;
+    if (!(el instanceof HTMLVideoElement && quality.restore(el))) {
+      if (restore?.key === sourceKey) {
+        el.currentTime = restore.time;
+        if (restore.playing) void el.play().catch(() => setPlaying(false));
+      } else if (!initialSeekDoneRef.current && currentTimeRef.current > 0)
+        el.currentTime = currentTimeRef.current;
+    }
     initialSeekDoneRef.current = true;
     el.playbackRate = longPressActiveRef.current
       ? Math.min(4, Math.max(2, Number((baseSpeedRef.current * 2).toFixed(2))))
@@ -901,6 +1074,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const onMediaError = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     const el = event.currentTarget;
     if (el !== mediaRef.current || prep.status !== "ready") return;
+    if (
+      el instanceof HTMLVideoElement &&
+      qualityFailed(el, candidate.current, { time: currentTimeRef.current, playing })
+    )
+      return;
     console.warn("[media-notes] 播放失败", {
       kind,
       sourceKind: entry?.sourceKind,
@@ -910,10 +1088,12 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       readyState: el.readyState,
       networkState: el.networkState,
     });
+    stopPlayback.current?.();
     onPause();
     setPrep({ status: "error", message: mediaT("load.failed") });
   };
   const retryPlayback = () => {
+    quality.retry();
     resume.current = { key: sourceKey, time: currentTimeRef.current, playing: false };
     setPrepNonce(n => n + 1);
   };
@@ -1528,13 +1708,23 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             ref={attachVideo}
             crossOrigin={prep.proxied ? "anonymous" : undefined}
             poster={coverUrl || EMPTY_VIDEO_POSTER}
-            src={hlsLoaderEnabled ? undefined : prep.src}
+            src={hlsLoaderEnabled || dashEnabled ? undefined : prep.src}
             playsInline
             preload="metadata"
             onLoadedMetadata={onMetadata}
             onLoadedData={onVideoData}
-            onSeeked={onVideoData}
-            onPlaying={onVideoData}
+            onSeeked={event => {
+              onVideoData(event);
+              quality.ready(event.currentTarget);
+            }}
+            onCanPlay={event => quality.ready(event.currentTarget)}
+            onPlaying={event => {
+              quality.ready(event.currentTarget);
+              onVideoData(event);
+              if (quality.firstPlay()) {
+                if (automatic && save?.key === downloadKey) save.start(true);
+              }
+            }}
             onError={onMediaError}
             onTimeUpdate={onTimeUpdate}
             onPlay={() => setPlaying(true)}
@@ -1760,6 +1950,12 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
               {ccEnabled && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
             </button>
           )}
+          <VideoQualityMenu
+            mobile
+            control={qualityMenu}
+            recovery={prep.status === "error"}
+            video={prep.status === "ready" ? videoEl : null}
+          />
           <button
             type="button"
             onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
@@ -2413,6 +2609,36 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       </div>
 
       <MediaMetaSheet
+        download={
+          cachedItem?.key === downloadKey && (cached ?? cachedItem.local)
+            ? {
+                label: mediaT("cache.remove"),
+                onClick: () =>
+                  void cachedItem
+                    .clear()
+                    .then(() => {
+                      mobileVideoDownloads.cancel(downloadKey);
+                      if (cachedItem.local) {
+                        quality.firstPlay();
+                        setPrepNonce(n => n + 1);
+                      }
+                    })
+                    .catch(() => toast({ type: "error", text: mediaT("cache.clearFailed") })),
+              }
+            : save?.key === downloadKey
+              ? {
+                  label:
+                    task?.state === "saving"
+                      ? `${mediaT("cache.cancel")} · ${task.percent}%`
+                      : mediaT(task?.state === "failed" ? "cache.retry" : "cache.action"),
+                  disabled: task?.state === "done" && cached === undefined,
+                  onClick: () =>
+                    task?.state === "saving"
+                      ? mobileVideoDownloads.cancel(downloadKey)
+                      : save.start(false),
+                }
+              : undefined
+        }
         open={metaSheetOpen}
         entry={entry}
         onClose={() => setMetaSheetOpen(false)}

@@ -116,7 +116,7 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 [白板标签插件](./tasks/whiteboard-tag-plugin/README.md) 记录标签插件的数据模型、为它补的 SDK 通用倾斜与元素文字输入、设计稿位置与验收清单。
 
-[在线视频流式播放与目录选片](./tasks/online-video-streaming/README.md) 记录与具体平台解耦的宿主视频流式反代（HTTP Range / HLS）、目录浏览选片协议、按需抽音频转录，以及夸克网盘与 OpenList 验证蓝图和交互设计稿位置。
+[在线视频播放与离线缓存](./tasks/online-video-streaming/playback-and-cache.md) 说明桌面和移动端的播放、下载与回退边界，以及 B 站单文件和双轨播放方案。[前期流式播放与目录选片](./tasks/online-video-streaming/README.md) 保留选片协议与交互设计稿。
 
 [功能开关与首次启动选用途](./tasks/feature-toggles.md) 记录设置 › 功能、侧栏就地隐藏、常用组合与新工作区首次启动的存储、接入点与验证方案。
 

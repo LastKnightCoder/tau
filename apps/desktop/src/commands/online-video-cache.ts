@@ -2,7 +2,7 @@ import {
   unwrapVideoCacheResponse,
   type VideoCacheResponse,
 } from "../../shared/video-cache-failure";
-import type { VideoRef } from "@tau/plugins";
+import type { VideoRef, VideoPlaybackOptions } from "@tau/plugins";
 import { invoke, off, on } from "@/electron";
 import { withModule } from "./module-init";
 import { bindDatabaseCommands, currentCommandScope } from "@/services/command-context";
@@ -18,6 +18,8 @@ export interface OnlineVideoTarget {
   providerId: string;
   ref: VideoRef;
   title?: string;
+  playback?: VideoPlaybackOptions;
+  automatic?: boolean;
 }
 
 const module = <T>(run: (command: { invoke: typeof invoke }) => Promise<T>) => {
@@ -70,7 +72,7 @@ export function ensureOnlineVideo(
   return runTracked<OnlineVideoCacheResult>("online-video-cache:ensure", target, options);
 }
 
-/** 打开在线视频用于播放：流式源返回本机代理地址，下载型或已缓存源返回本地文件路径。 */
+/** 优先使用已有缓存，其次建立在线会话。只有下载描述时留给用户选择。 */
 export function openOnlineVideoPlayback(
   target: OnlineVideoTarget,
   options: {
@@ -82,12 +84,11 @@ export function openOnlineVideoPlayback(
     "online-video-cache:open",
     target,
     options,
-    result =>
-      result.mode === "local" ? Promise.resolve() : closeOnlineVideoStream(result.sessionId)
+    result => ("sessionId" in result ? releaseVideoSessions(result) : Promise.resolve())
   );
 }
 
-/** 为转录/索引准备本地媒体：下载型返回本地视频，流式源按需仅提取临时音频轨。 */
+/** 转录和索引复用已有缓存，未命中时只提取临时音频。 */
 export function ensureOnlineVideoMedia(
   target: OnlineVideoTarget,
   options: {
@@ -109,6 +110,13 @@ export function releaseOnlineVideoMedia(media: OnlineVideoMediaResult): Promise<
   return withModule("online-video-cache", () =>
     invoke<void>("online-video-stream:release-media", media.temporaryId)
   ).catch(() => undefined);
+}
+
+export async function releaseVideoSessions(result: { sessionId: string; audioSessionId?: string }) {
+  await Promise.all([
+    closeOnlineVideoStream(result.sessionId),
+    result.audioSessionId && closeOnlineVideoStream(result.audioSessionId),
+  ]);
 }
 
 /** 释放当前窗口持有的流式播放代理会话。 */
