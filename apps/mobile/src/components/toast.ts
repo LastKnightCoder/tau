@@ -1,5 +1,5 @@
 // 移动端提示的调用形态：toast({ type, text })、toast.success("…")。显示统一由 @tau/ui 的 toast
-// 承担（ToastViewport 挂深色外观的 ToastHost），插件与公共包里调用的 @tau/ui toast 走同一条通道。
+// 承担（ToastViewport 挂载 ToastHost），插件与公共包里调用的 @tau/ui toast 走同一条通道。
 
 import { toast as uiToast } from "@tau/ui";
 
