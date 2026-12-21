@@ -10,7 +10,7 @@ import { blocks, line } from "./lifetime.mjs";
 import { edit, create, encode } from "./board.mjs";
 
 // 低余量时只保全一个未确认请求，先占用固定槽位再尝试写日志。
-function hold(tail, op, patch) {
+export function hold(tail, op, patch) {
   const { db } = tail;
   tail.space();
   db.transaction(() => {
@@ -29,7 +29,7 @@ function hold(tail, op, patch) {
   }).immediate();
 }
 
-function staged(tail) {
+export function staged(tail) {
   const { db } = tail;
   const body = db.prepare("SELECT body FROM escrow").pluck().get();
   const end = 4 + body.readUInt32LE();
@@ -46,7 +46,7 @@ function staged(tail) {
   return { last, op, patch };
 }
 
-function resume(tail) {
+export function resume(tail) {
   const { db } = tail;
   tail.space();
   return db
@@ -61,7 +61,7 @@ function resume(tail) {
     .immediate();
 }
 
-function limit(db, pages) {
+export function limit(db, pages) {
   db.prepare("UPDATE budget SET pages=?").run(pages);
   assert.equal(db.pragma("max_page_count=" + pages, { simple: true }), pages);
 }

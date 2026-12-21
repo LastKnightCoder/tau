@@ -1,7 +1,7 @@
 import { deflateSync, inflateSync } from "node:zlib";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { prepareWhiteboardContract } from "@tau/db-schema/content-contracts";
-import { bytes, decode } from "./facts.mjs";
+import { bytes, validatedPayload } from "./facts.mjs";
 
 const limit = WHITEBOARD_LIMITS.patchBytes;
 const format = "lab/columns-1";
@@ -32,9 +32,9 @@ export function seal(paths, mode = true) {
   if (!paths.length || bytes({ paths }) > limit) throw Error("原笔组超过预算");
   const chunks = [];
   const headers = paths.map(f => {
-    decode(f);
-    const { points, ...head } = f;
-    const chunk = Buffer.from(points, "base64");
+    const chunk = validatedPayload(f);
+    const { format, id, style } = f;
+    const head = { format, id, style };
     if (mode === "residual") transform(chunk, false);
     chunks.push(chunk);
     return [head, chunk.length / 16];
@@ -95,13 +95,37 @@ export function unseal(data) {
   if (offset !== n || bytes({ paths }) > limit) throw Error("展开后超过预算");
   return paths;
 }
-// 仍按展开后的原笔计量。实验只封存初始不可变组，新增和编辑仍以原有命令提交。
+const prefix = "ink-point-1:";
+export function compactPen(fact) {
+  if (fact.points.length < 512) return;
+  const data = seal([fact], "residual");
+  if (data.block.length < fact.points.length) return data;
+}
+export function compactSlot(fact, plain) {
+  const data = compactPen(fact);
+  return data ? prefix + data.block : plain;
+}
+export function readSlot(value) {
+  if (!value.startsWith(prefix)) return JSON.parse(value);
+  const rows = unseal({ format: residual, block: value.slice(prefix.length) });
+  if (rows.length !== 1) throw Error("追加槽只能含一笔");
+  return rows[0];
+}
+
+// 组与追加槽均按展开后的原笔计量。
 export function checkExpanded(board, state) {
   let upper = state.length;
   for (const { data } of board.read().pages[0].children) {
-    if (!Object.hasOwn(data, "block")) continue;
-    const paths = unseal(data);
-    upper += Math.max(0, bytes({ paths }) - bytes({ format: data.format, block: data.block })) + 64;
+    if (Object.hasOwn(data, "block")) {
+      const paths = unseal(data);
+      upper +=
+        Math.max(0, bytes({ paths }) - bytes({ format: data.format, block: data.block })) + 64;
+    }
+    for (const [key, value] of Object.entries(data)) {
+      if (key.startsWith("slot-") && typeof value === "string" && value.startsWith(prefix)) {
+        upper += Math.max(0, bytes(JSON.stringify(readSlot(value))) - bytes(value)) + 16;
+      }
+    }
     if (upper > WHITEBOARD_LIMITS.documentBytes) throw Error("展开后文档超过预算");
   }
 }

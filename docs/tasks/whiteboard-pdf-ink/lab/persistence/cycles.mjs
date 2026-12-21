@@ -108,6 +108,9 @@ async function round(ctx, round) {
     { op: "late", patch: suffix },
   ]);
   if (round === 1) {
+    crash(scope, "released", 92);
+    assert.equal(measure(tail).patches, before.patches);
+    assert.deepEqual(await rescue(tail), encode(board));
     crash(scope, "inside", 87);
     assert.equal(measure(tail).patches, before.patches);
     assert.deepEqual(await rescue(tail), encode(board));

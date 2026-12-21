@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { statSync } from "node:fs";
+import { canonicalJson } from "@tau/db-schema/replication";
 import { stateHash } from "../../../../../apps/desktop/src-electron/main/modules/whiteboard-documents/journal";
 import { anchor, aliases, material, pin, verify } from "./anchor.mjs";
 import { current, rebuild } from "./tail.mjs";
@@ -80,6 +81,8 @@ export function head(tail) {
 export function agreed(writer, peer, scope, state, resources) {
   const position = writer.peerPosition(),
     other = peer.peerPosition();
+  // 复制编码器规范化 JSON 键顺序。来源事务仍用原始字节做条件更新。
+  const expected = canonicalJson(JSON.parse(resources));
   return (
     position.settled &&
     other.settled &&
@@ -87,7 +90,9 @@ export function agreed(writer, peer, scope, state, resources) {
       ([key, n]) => BigInt(other.applied[key] ?? 0) >= BigInt(n)
     ) &&
     [writer, peer].every(
-      replica => current(replica, scope).equals(state) && aliases(replica) === resources
+      replica =>
+        current(replica, scope).equals(state) &&
+        canonicalJson(JSON.parse(aliases(replica))) === expected
     )
   );
 }
@@ -124,16 +129,29 @@ export function installFold(tail, writer, peer, scope, plan, fail) {
     )
       throw Error("过期整理候选");
     const digest = pin(owner, done, plan.state, plan.resources);
-    db.prepare("UPDATE rescue SET seq=?,base=?,resources=?,digest=? WHERE owner=?").run(
+    // 在同一事务内先腾出已覆盖的页。安装失败或进程中断时 SQLite 一并恢复旧点和增量。
+    // 原地清空短 BLOB 会留下大量页内碎片。重排已确认回执，序号和摘要保持不变。
+    const receipts = db
+      .prepare("SELECT seq,op,digest FROM edits WHERE seq<=? ORDER BY seq")
+      .all(done);
+    if (receipts.length !== done) throw Error("整理前回执不完整");
+    db.prepare("DELETE FROM edits WHERE seq<=?").run(done);
+    const keep = db.prepare("INSERT INTO edits(seq,op,digest) VALUES(@seq,@op,@digest)");
+    for (const row of receipts) keep.run(row);
+    const remove = db.prepare("DELETE FROM inbound WHERE digest=?");
+    for (const key of plan.incoming) assert.equal(remove.run(key).changes, 1);
+    assert.equal(
+      db.prepare("DELETE FROM rescue WHERE owner=? AND digest=?").run(owner, plan.prior).changes,
+      1
+    );
+    if (fail === "released") process.exit(92);
+    db.prepare("INSERT INTO rescue(seq,base,resources,digest,owner) VALUES(?,?,?,?,?)").run(
       done,
       plan.state,
       plan.resources,
       digest,
       owner
     );
-    db.prepare("UPDATE edits SET patch=NULL WHERE seq<=? AND patch IS NOT NULL").run(done);
-    const remove = db.prepare("DELETE FROM inbound WHERE digest=?");
-    for (const key of plan.incoming) assert.equal(remove.run(key).changes, 1);
     if (fail === "inside") process.exit(87);
   }).immediate();
   if (fail === "after") process.exit(88);

@@ -16,6 +16,7 @@ const trial =
     ["--dense", "dense"],
     ["--lifetime", "lifetime"],
     ["--retention", "retention"],
+    ["--growth", "growth"],
   ]).get(process.argv[2]) ?? "replay";
 try {
   const entry = join(dir, "replay.mjs");
@@ -49,7 +50,11 @@ try {
         : reverse
           ? "-reverse"
           : "";
-    const report = trial === "replay" ? "m2.json" : "m2-" + trial + suffix + ".json";
+    const subset =
+      trial === "growth"
+        ? (result.matrix ? "" : "-quick") + (result.attachments ? "" : "-net")
+        : "";
+    const report = trial === "replay" ? "m2.json" : "m2-" + trial + subset + suffix + ".json";
     const summary = join(dir, report);
     writeFileSync(summary, JSON.stringify(result, null, 2) + "\n");
     renameSync(summary, join(reports, report));

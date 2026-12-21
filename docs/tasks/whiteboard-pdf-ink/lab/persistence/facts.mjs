@@ -9,6 +9,7 @@ import {
   boundedOutline,
   restore,
   serialize,
+  validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
 export const bytes = value => Buffer.byteLength(JSON.stringify(value));
@@ -50,7 +51,7 @@ export function fromLab(id, entry) {
 }
 
 // 仅识别本实验的紧凑记录。历史 Lab 样本由原读者验证，拒绝时保留原字节。
-export function decode(fact, dx = 0, dy = 0, cuts = []) {
+function payloadBytes(fact) {
   if (
     fact?.format !== format ||
     typeof fact.id !== "string" ||
@@ -64,8 +65,31 @@ export function decode(fact, dx = 0, dy = 0, cuts = []) {
   )
     throw Error("笔迹格式或身份不支持");
   const raw = Buffer.from(fact.points, "base64");
-  if (!raw.length || raw.length % 16 || raw.toString("base64") !== fact.points)
+  if (
+    !raw.length ||
+    raw.length > 200000 * 16 ||
+    raw.length % 16 ||
+    raw.toString("base64") !== fact.points
+  )
     throw Error("笔迹采样字节损坏");
+  return raw;
+}
+
+// 编码只读取点字节，所有采样走 Lab 同一校验，笔型用首点核对可无损回写。
+export function validatedPayload(fact) {
+  const raw = payloadBytes(fact);
+  const rows = new Float32Array(raw.length / 4);
+  for (let i = 0; i < rows.length; i++) {
+    rows[i] = raw.readFloatLE(i * 4);
+    if (Object.is(rows[i], -0)) throw Error("重写会改变采样");
+  }
+  validateSamples(rows);
+  decode({ ...fact, points: raw.subarray(0, 16).toString("base64") });
+  return raw;
+}
+
+export function decode(fact, dx = 0, dy = 0, cuts = []) {
+  const raw = payloadBytes(fact);
   const rows = Array.from({ length: raw.length / 4 }, (_, i) => raw.readFloatLE(i * 4));
   if (!rows.every(Number.isFinite)) throw Error("采样值非有限");
   const entry = { ...fact.style, rows, dx, dy, cuts };

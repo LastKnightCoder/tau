@@ -13,7 +13,7 @@ import {
   stateHash,
 } from "../../../../../apps/desktop/src-electron/main/modules/whiteboard-documents/journal";
 import { withCopies, deliver, delta, blobs } from "./replicas.mjs";
-import { unseal } from "./sealed.mjs";
+import { unseal, readSlot } from "./sealed.mjs";
 
 function model(state) {
   const doc = new Y.Doc({ gc: false });
@@ -87,7 +87,7 @@ export function pathsIn(data) {
     ...Object.keys(data)
       .filter(key => key.startsWith("slot-"))
       .sort()
-      .map(key => JSON.parse(data[key])),
+      .map(key => readSlot(data[key])),
   ];
 }
 export function visible(data) {

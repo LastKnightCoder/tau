@@ -53,20 +53,49 @@ const policies = {
   write_gate: { scope: "local" },
 };
 
+const attachmentProfile = {
+  schema: `
+CREATE TABLE IF NOT EXISTS resource_blobs (
+ id TEXT PRIMARY KEY NOT NULL CHECK(length(id)=64),
+ manifest TEXT NOT NULL CHECK(json_valid(manifest) AND json_extract(manifest,'$.rootHash') IS id));
+CREATE TABLE IF NOT EXISTS resource_local_files (
+ blob_id TEXT PRIMARY KEY NOT NULL REFERENCES resource_blobs(id) ON DELETE CASCADE,file_path TEXT NOT NULL);`,
+  policies: {
+    resource_blobs: {
+      identity: "natural",
+      appendOnly: true,
+      rowSnapshot: "immutable-physical@1",
+      codecs: { manifest: "resource-manifest@2" },
+    },
+    resource_local_files: { scope: "local" },
+    boards: {
+      identity: "natural",
+      codecs: { resources: "resource-aliases@1" },
+      codecReferences: { resources: [{ targetTable: "resource_blobs", required: true }] },
+      codecGroups: [
+        { columns: ["state", "epoch", "creation_hash"], codec: "whiteboard-document@2" },
+      ],
+    },
+  },
+};
+
 export async function withCopies(
   dir,
   run,
-  namespace = { source: randomUUID(), epoch: randomUUID() }
+  namespace = { source: randomUUID(), epoch: randomUUID() },
+  attached = namespace.attached
 ) {
+  const extension = attached ? attachmentProfile : undefined;
   const opened = [];
   async function open(actor, checkpoint, full = false) {
     const driver = new ReplicaDriver({}, join(dir, namespace.source + "-" + actor + ".db"));
     try {
       driver.db.exec(schema);
+      if (extension) driver.db.exec(extension.schema);
       const store = await ReplicaStore.open(
         driver,
         { ...namespace, actor },
-        policies,
+        extension ? { ...policies, ...extension.policies } : policies,
         checkpoint,
         undefined,
         desktopReplicaCodecs,

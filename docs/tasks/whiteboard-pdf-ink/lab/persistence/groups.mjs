@@ -44,7 +44,7 @@ function nextSlot(board, id, next, size) {
   return cursor;
 }
 
-export function appendPen(board, cursor, fact, target = targetBytes, openGroup) {
+export function appendPen(board, cursor, fact, target = targetBytes, openGroup, pack) {
   const single = create([fact]);
   const size = bytes(single.data);
   if (size > hard) throw Error("单笔超过创建预算");
@@ -53,6 +53,7 @@ export function appendPen(board, cursor, fact, target = targetBytes, openGroup) 
     const patch = { [slot]: JSON.stringify(fact) };
     const total = cursor.size + bytes(patch) - 1;
     if (total <= Math.min(target, hard)) {
+      if (pack) patch[slot] = pack(fact, patch[slot]);
       board.submit([{ type: "set_data", id: cursor.id, patch }], "local");
       return nextSlot(board, cursor.id, cursor.next + 1, total);
     }
