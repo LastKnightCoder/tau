@@ -15,14 +15,6 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), "../.."),
   output = join(root, "output/replica-e2e"),
   cargo = join(output, "mobile");
 mkdirSync(cargo, { recursive: true });
-// 独立节点不链接 Tauri 迁移器。直接编译产品的列检查，避免测试端另写一份判定。
-const migrations = readFileSync(
-  join(root, "apps/mobile/src-tauri/src/database/migrator.rs"),
-  "utf8"
-);
-const checkColumns = migrations.match(/^pub\(super\) fn nullable_columns_ready\([\s\S]*?^\}/m);
-if (!checkColumns) throw new Error("Missing mobile nullable column check");
-writeFileSync(join(cargo, "nullable_columns.rs"), checkColumns[0] + "\n");
 const product = readFileSync(join(root, "apps/mobile/src-tauri/Cargo.toml"), "utf8");
 const dependencies = ["rusqlite", "base64", "uuid", "regex", "sha2", "flate2", "chrono", "ring"]
   .map(name => {

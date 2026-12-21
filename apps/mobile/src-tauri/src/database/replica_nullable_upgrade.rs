@@ -289,9 +289,7 @@ pub(crate) fn apply(
                 step.table, step.column, step.kind
             ))
             .map_err(|e| e.to_string())?;
-            if !migrator::nullable_columns_ready(tx).map_err(|e| e.to_string())? {
-                return Err(INVALID.into());
-            }
+            migrator::verify_nullable_columns(tx)?;
             // 保存本机真实建表文本，避免下次登记因排版差异重写规则并使新回执失效。
             for path in ["/tables", "/definition/catalog"] {
                 let tables = profile

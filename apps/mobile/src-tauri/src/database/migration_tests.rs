@@ -949,6 +949,36 @@ fn operation_daily_upgrade_preserves_raw_history_and_rolls_back_settlement_state
 }
 
 #[test]
+fn formatted_legacy_presets_survive_upgrade_and_cold_reopen() {
+    let file = std::env::temp_dir().join(format!("tau-presets-{}.db", uuid::Uuid::new_v4()));
+    {
+        let db = Connection::open(&file).unwrap();
+        // 旧库保留创建时的换行和缩进，覆盖安装不会重建已有表。
+        let old = MAIN_SCHEMA_SQL
+            .replace(", deletion_key TEXT)", ")")
+            .replace("      , rounds INTEGER", ",\r\n\trounds INTEGER")
+            .replace("\n        mode TEXT", "\r\n  mode TEXT");
+        db.execute_batch(&old).unwrap();
+        db.execute_batch("INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time) VALUES(92,'阅读','countup',1,2)").unwrap();
+        set_meta(&db, "main_schema_version", "58").unwrap();
+        set_meta(&db, "main_schema_hash", &compute_hash(&old)).unwrap();
+        assert!(db
+            .prepare("SELECT deletion_key FROM pomodoro_presets")
+            .is_err());
+    }
+    for _ in 0..2 {
+        let db = Connection::open(&file).unwrap();
+        ensure_main_schema(&db).unwrap();
+        assert!(!needs_main_initialization(&db).unwrap());
+        assert!(db.query_row(
+            "SELECT name='阅读' AND update_time=2 AND deletion_key IS NULL FROM pomodoro_presets WHERE id=92",
+            [], |row| row.get::<_, bool>(0)
+        ).unwrap());
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
 fn full_upgrade_adds_nullable_column_and_rejects_conflicting_storage_before_advancing() {
     for declaration in [
         "",

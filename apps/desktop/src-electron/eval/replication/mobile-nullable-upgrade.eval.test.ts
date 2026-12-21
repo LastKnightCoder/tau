@@ -10,6 +10,7 @@ import { nativeResourcePort, prepareNativeResourceExecutable } from "./native-re
 import type * as Workers from "../../../../mobile/src/services/replica-worker/endpoint";
 import type { ReplicaInvoke } from "../../../../mobile/src/services/replica-capture";
 import schema from "@tau/db-schema/schema/main-replica.sql?raw";
+import baseline from "@tau/db-schema/schema/replication-baseline.json";
 import revision from "@tau/db-schema/schema/main-version.json";
 import {
   compileReplicationProfile,
@@ -47,11 +48,22 @@ import { desktopReplicaCodecs } from "../../main/modules/database-replication/co
 // 58 → 59 是已验证的正式迁移。后续评测跟随构建产物，预设仍用于检查跨表数据和事件保全。
 const upgradeTest = it.runIf(revision === 59 || !!nullableUpgradeStep);
 function requireStep() {
-  if (!nullableUpgradeStep) throw new Error("缺少兼容加列计划");
-  return nullableUpgradeStep;
+  if (nullableUpgradeStep) return nullableUpgradeStep;
+  // 迁移器变化会关闭局部升级，仍从冻结基线重建已发布的旧库并验证完整升级。
+  const previous = baseline.previous;
+  const field = baseline.nullableColumns.find(item => item.previousSql === previous?.definition);
+  if (revision !== 59 || !previous || !field) throw new Error("缺少旧库加列定义");
+  return {
+    ...field,
+    desktop: false,
+    protocolEpoch: baseline.protocolEpoch,
+    from: previous,
+    to: { revision: baseline.schemaRevision, profile: baseline.profile.hash },
+  };
 }
 const identity = { source: "library", actor: "phone", epoch: "batch" };
 type Scenario =
+  | "formatted"
   | "regular"
   | "pending"
   | "older-registration"
@@ -94,7 +106,11 @@ async function original(file = ":memory:", scenario: Scenario = "regular") {
     db.exec("PRAGMA journal_mode=DELETE; PRAGMA page_size=512; VACUUM;");
     expect(Number(db.pragma("page_size", { simple: true }))).toBe(512);
   }
-  db.exec(previousSchema);
+  db.exec(
+    scenario === "formatted"
+      ? previousSchema.replace("      , rounds INTEGER", ",\r\n\trounds INTEGER")
+      : previousSchema
+  );
   db.exec(`INSERT INTO library_identity VALUES(1,'library','base',NULL,1);
     INSERT INTO schema_meta VALUES('local_generation','generation',1), ('main_schema_version','${step.from.revision}',1),('main_schema_hash','${step.from.sql}',1),('calendar_records_storage','2',1);
     INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time) VALUES(1,'baseline','countup',1,1);`);
@@ -158,7 +174,7 @@ async function original(file = ":memory:", scenario: Scenario = "regular") {
   return { driver, policies, options, previous, capture, remote, step, anchor };
 }
 
-upgradeTest("局部加列与按原事件完整重放得到相同字段版本，已删除预设仍保留创建来源", async () => {
+upgradeTest("加列升级与按原事件完整重放得到相同字段版本，已删除预设仍保留创建来源", async () => {
   const { driver, policies, previous, capture, options, step, anchor } = await original();
   const image = driver.db.serialize();
   const full = new ReplicaDriver({}, image);
@@ -180,12 +196,17 @@ upgradeTest("局部加列与按原事件完整重放得到相同字段版本，�
       reopen
     );
     const plan = await planNullableUpgrade(driver, previous, anchor, capture.tables);
-    if (!plan) throw new Error(`未选中 ${step.from.revision} → ${step.to.revision} 的加列路径`);
-    for (const row of plan.rows)
-      driver.db
-        .prepare("UPDATE replica_rows SET materialized=? WHERE id=?")
-        .run(Buffer.from(row.payload, "base64"), row.id);
-    driver.db.prepare("UPDATE replica_state SET profile_hash=?").run(step.to.profile);
+    if (nullableUpgradeStep) {
+      if (!plan) throw new Error(`未选中 ${step.from.revision} → ${step.to.revision} 的加列路径`);
+      for (const row of plan.rows)
+        driver.db
+          .prepare("UPDATE replica_rows SET materialized=? WHERE id=?")
+          .run(Buffer.from(row.payload, "base64"), row.id);
+      driver.db.prepare("UPDATE replica_state SET profile_hash=?").run(step.to.profile);
+    } else {
+      expect(plan).toBeUndefined();
+      ensureMainSchema(driver.db);
+    }
     const migrated = await ReplicaStore.open(
       driver,
       identity,
@@ -369,7 +390,8 @@ const scenarios: Scenario[] = [
   "lost-commit",
   "offline",
 ];
-if (nullableUpgradeStep?.table === "pomodoro_presets") scenarios.push("external");
+if (revision === 59 || nullableUpgradeStep?.table === "pomodoro_presets")
+  scenarios.push("external", "formatted");
 upgradeTest.each(scenarios)(
   "移动端加列保留原事件和离线修改，首轮同步及冷重开与远端一致（%s）",
   async scenario => {
@@ -382,7 +404,10 @@ upgradeTest.each(scenarios)(
     const crashBefore = scenario === "damaged-receipt";
     const crashAfter = scenario === "lost-commit";
     const full =
-      older || crashBefore || ["untracked-write", "small-pages", "external"].includes(scenario);
+      !nullableUpgradeStep ||
+      older ||
+      crashBefore ||
+      ["untracked-write", "small-pages", "external", "formatted"].includes(scenario);
     const root = mkdtempSync(join(tmpdir(), "tau-columns-"));
     const file = join(root, "main.db");
     const log = join(root, "native.log");
@@ -516,7 +541,8 @@ upgradeTest.each(scenarios)(
             if (!full) throw new Error("FULL_UPGRADE_SELECTED");
           }
           const committing = action === "upgrade" && payload.command === "addColumn";
-          if (committing && injectWrite) {
+          const fullCommit = action === "bootstrapStream" && payload.command === "commit";
+          if ((committing || fullCommit) && injectWrite) {
             injectWrite = false;
             await port.request({
               action: "write",
@@ -548,7 +574,7 @@ upgradeTest.each(scenarios)(
                         crashBefore && action === "bootstrapStream" && payload.command === "commit",
                     }
           );
-          if (crashAfter && committing && response.applied) {
+          if (crashAfter && ((committing && response.applied) || fullCommit)) {
             committedWithoutReply = true;
             await port.crash();
             throw new Error("lost-upgrade-response");
@@ -657,7 +683,7 @@ upgradeTest.each(scenarios)(
             ),
           { capture, policies, anchor }
         );
-      if (scenario === "regular") {
+      if (scenario === "regular" && !full) {
         // 缺可信映像时必须让原路接管，不能给未核验的数据库续签。
         await expect(upgrade()).rejects.toThrow("FULL_UPGRADE_SELECTED");
         expect(fallback).toBe(true);

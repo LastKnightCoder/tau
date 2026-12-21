@@ -12,27 +12,5 @@
       "(\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        name TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        duration_min INTEGER NOT NULL DEFAULT 25,\n        sort_order INTEGER NOT NULL DEFAULT 0,\n        archived INTEGER NOT NULL DEFAULT 0,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL\n      , rounds INTEGER NOT NULL DEFAULT 1, break_min INTEGER NOT NULL DEFAULT 5, long_break_min INTEGER NOT NULL DEFAULT 15, auto_advance INTEGER NOT NULL DEFAULT 1, deletion_key TEXT)"
     ]
   },
-  "step": {
-    "desktop": true,
-    "protocolEpoch": 1,
-    "from": {
-      "revision": 58,
-      "sql": "58302a48e062e0b3bf70fe2f3fa10388dd8f54b4",
-      "profile": "a4ce4e5247d46110fb944d69cf39258a82c8723450cc238e0794f75af723be26"
-    },
-    "to": {
-      "revision": 59,
-      "sql": "571f9f06dec3305a39d45bfe6444fbd6d1ed8c06",
-      "profile": "be5edecf932a222253047a7669e2280f9950af0f567ff3fe505bd15a00eab495",
-      "material": "fab2811f3efdf0545a1d6c9ee9854b782f9ef788c2bbd62dd667a023bf270dc0"
-    },
-    "table": "pomodoro_presets",
-    "column": "deletion_key",
-    "type": "TEXT",
-    "previousSql": "CREATE TABLE pomodoro_presets (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        name TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        duration_min INTEGER NOT NULL DEFAULT 25,\n        sort_order INTEGER NOT NULL DEFAULT 0,\n        archived INTEGER NOT NULL DEFAULT 0,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL\n      , rounds INTEGER NOT NULL DEFAULT 1, break_min INTEGER NOT NULL DEFAULT 5, long_break_min INTEGER NOT NULL DEFAULT 15, auto_advance INTEGER NOT NULL DEFAULT 1)",
-    "formats": {
-      "CREATE TABLE calendar_event (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL,\n        calendar_id INTEGER NOT NULL,\n        title TEXT NOT NULL,\n        detail_content_id INTEGER DEFAULT 0,\n        start_date INTEGER NOT NULL,\n        end_date INTEGER,\n        start_time INTEGER,\n        end_time INTEGER,\n        color TEXT,\n        all_day INTEGER DEFAULT 0,\n        todo_item_id INTEGER,\n        start_utc_ms INTEGER,\n        end_utc_ms INTEGER,\n        start_time_zone TEXT,\n        end_time_zone TEXT, location TEXT)": "CREATE TABLE calendar_event (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL,\n        calendar_id INTEGER NOT NULL,\n        title TEXT NOT NULL,\n        detail_content_id INTEGER DEFAULT 0,\n        start_date INTEGER NOT NULL,\n        end_date INTEGER,\n        start_time INTEGER,\n        end_time INTEGER,\n        color TEXT,\n        all_day INTEGER DEFAULT 0,\n        todo_item_id INTEGER,\n        start_utc_ms INTEGER,\n        end_utc_ms INTEGER,\n        start_time_zone TEXT,\n        end_time_zone TEXT,\n        location TEXT\n      )",
-      "CREATE TABLE calendar_event_records (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  create_time INTEGER NOT NULL,\n  update_time INTEGER NOT NULL,\n  calendar_id INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  detail_content_id INTEGER DEFAULT 0,\n  start_date INTEGER NOT NULL,\n  end_date INTEGER,\n  start_time INTEGER,\n  end_time INTEGER,\n  color TEXT,\n  all_day INTEGER DEFAULT 0,\n  todo_item_id INTEGER,\n  start_utc_ms INTEGER,\n  end_utc_ms INTEGER,\n  start_time_zone TEXT,\n  end_time_zone TEXT, location TEXT)": "CREATE TABLE calendar_event_records (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  create_time INTEGER NOT NULL,\n  update_time INTEGER NOT NULL,\n  calendar_id INTEGER NOT NULL,\n  title TEXT NOT NULL,\n  detail_content_id INTEGER DEFAULT 0,\n  start_date INTEGER NOT NULL,\n  end_date INTEGER,\n  start_time INTEGER,\n  end_time INTEGER,\n  color TEXT,\n  all_day INTEGER DEFAULT 0,\n  todo_item_id INTEGER,\n  start_utc_ms INTEGER,\n  end_utc_ms INTEGER,\n  start_time_zone TEXT,\n  end_time_zone TEXT,\n  location TEXT\n)"
-    }
-  }
+  "step": null
 }
