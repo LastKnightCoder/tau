@@ -36,7 +36,13 @@ import { ReplicaIdentities } from "@tau/database-replication/reference-storage";
 import { createContentPublicationPolicy } from "@tau/database-replication/main/content-publication";
 import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { bytesHash } from "@tau/database-replication/transport";
-import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { replicaImageScope } from "@tau/database-replication/driver";
+import { prepareReplicaImage } from "../../main/modules/database-replication/verified-image";
+import {
+  ReplicaDriver,
+  pendingReplicaPages,
+  readReplicaImageDigest,
+} from "../../main/modules/database-replication/driver";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
 import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
 import { initializeReplicaMainSchema } from "../../main/modules/main-schema";
@@ -622,10 +628,7 @@ function receiptConnection(
   };
 }
 
-// 大批收件移交隔离连接时曾丢失增量判定，即使待收件回执命中也会重放已结算的发布组。
-it("待收件回执重开后，大批顺序追加只处理新事件且与原基线重放一致", async ({ onTestFinished }) => {
-  const workers = await upgradeWorkers(onTestFinished);
-  const file = join(workers.directory, "pending-batch.db");
+async function seedInbox(file: string) {
   const db = new Database(file);
   initializeReplicaMainSchema(db, "bench");
   db.prepare("INSERT INTO library_identity VALUES(1,?,'base',NULL,1)").run(configuration.source);
@@ -633,11 +636,12 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
   const seed = await open(db);
   const ref = seed.logicalRows().find(row => row.ref.table === "todo_group")?.ref;
   if (!ref) throw new Error("缺少基线行");
+  const profile = seed.profile.hash;
   const frame = (n: number) =>
     encodeReplicaEvent({
       ...configuration,
       protocol: 1,
-      profile: seed.profile.hash,
+      profile,
       actor: "phone",
       id: "phone#" + n,
       sequence: String(n),
@@ -660,6 +664,14 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
   } finally {
     seed.close();
   }
+  return frame;
+}
+
+// 大批收件移交隔离连接时曾丢失增量判定，即使待收件回执命中也会重放已结算的发布组。
+it("待收件回执重开后，大批顺序追加只处理新事件且与原基线重放一致", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "pending-batch.db");
+  const frame = await seedInbox(file);
   const trace: ReplicaDiagnosticEvent[] = [];
   const connect = receiptConnection(file, workers, () => ({
     diagnostics: new ReplicaDiagnostics(configuration, e => trace.push(e)),
@@ -737,6 +749,125 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
     full.close();
   }
 }, 30000);
+
+it.runIf(process.env.TAU_RECEIVE_PAGES === "1")(
+  "待收件的 WAL 页证明只能接续本机事实，回滚和外部改写不能越过原件核验",
+  async ({ onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "receive-pages.db");
+    const frame = await seedInbox(file);
+    const trace: ReplicaDiagnosticEvent[] = [];
+    const day = "2026-12-21";
+    const host = { getPath: () => workers.directory };
+    const connect = receiptConnection(file, workers, () => ({
+      verificationScope: () => day,
+      diagnostics: new ReplicaDiagnostics(configuration, e => trace.push(e)),
+      onReconcileNeeded: () => undefined,
+    }));
+    const first = await connect();
+    const { store } = first;
+    const db = store.driver.db;
+    const scope = (pending: boolean) =>
+      replicaImageScope(configuration, store.profile.hash, 1, true, pending);
+    const pages: number[] = [];
+    try {
+      await store.prepareOpening(yieldTask);
+      await store.saveVerifiedImage();
+      expect(trace.some(e => e.reason === "receipt-saved")).toBe(true);
+      expect(prepareReplicaImage(host, db, scope(true), day, "read")).toBeUndefined();
+      // 仅在隔离夹具对同一已核验映像预签待收件作用域。普通回执不能用来认可未合并的输入。
+      let stamp = store.driver.stamp();
+      const chain = db.transaction(() => {
+        const base = prepareReplicaImage(host, db, scope(true), day, "save");
+        if (!base?.hashes || store.driver.stamp() !== stamp) throw new Error("缺少稳定的事实映像");
+        expect(base.finish(readReplicaImageDigest(db, base, () => undefined))).toBe(true);
+        return base.track();
+      })();
+      if (!chain) throw new Error("无法跟踪 WAL 变化页");
+      const receive = async (n: number, rollback = false) => {
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          expect(store.driver.stamp()).toBe(stamp);
+          expect(chain.valid()).toBe(true);
+          expect(await store.receive(frame(n), 1)).toBe("known");
+          const staged = chain.commits.stage((buffer, size) =>
+            pendingReplicaPages(db, buffer, size)
+          );
+          if (!staged?.durable) throw new Error("未取得完整收件页证明");
+          if (rollback) db.exec("ROLLBACK");
+          else {
+            db.exec("COMMIT");
+            staged.confirm();
+            pages.push(staged.pages);
+          }
+          stamp = store.driver.stamp();
+        } finally {
+          if (db.inTransaction) db.exec("ROLLBACK");
+        }
+      };
+      await receive(2);
+      await receive(3);
+      await receive(4);
+      await receive(5, true);
+      expect(
+        db.prepare("SELECT count(*) FROM replica_events WHERE actor='phone'").pluck().get()
+      ).toBe(4n);
+      const ordinary = prepareReplicaImage(host, db, scope(false), day, "read");
+      if (!ordinary) throw new Error("缺少普通回执对照");
+      expect(ordinary.finish(readReplicaImageDigest(db, ordinary, () => undefined))).toBe(false);
+    } finally {
+      await first.close(false);
+    }
+    const changed = join(workers.directory, "changed.db");
+    copyFileSync(file, changed);
+    const outside = new Database(changed);
+    try {
+      outside.exec("UPDATE todo_group SET title='external' WHERE id=1");
+    } finally {
+      outside.close();
+    }
+    const rejected = await connect(changed);
+    try {
+      await expect(rejected.store.prepareOpening(yieldTask)).rejects.toThrow(
+        /REPLICA_UNTRACKED_WRITE/
+      );
+      expect(trace.some(e => e.reason === "receipt-image-changed")).toBe(true);
+    } finally {
+      await rejected.close(false);
+    }
+    trace.length = 0;
+    const next = await connect();
+    const title = () =>
+      next.store.driver.db.prepare("SELECT title FROM todo_group WHERE id=1").pluck().get();
+    try {
+      await next.store.prepareOpening(yieldTask);
+      expect(
+        trace.some(e => e.step === "receipt-read" && e.reason === "receipt-facts" && e.count === 3)
+      ).toBe(true);
+      expect(next.store.backlog().waiting).toBe(true);
+      expect(title()).toBe("item1");
+      expect(next.store.outcomes().map(o => o.event)).toEqual(["phone#1"]);
+      await next.store.reconcileRemote();
+      expect(next.store.replayDiagnostics).toMatchObject({ mode: "append", events: 3 });
+      expect(trace.some(e => e.step === "replay" && e.mode === "full")).toBe(false);
+      expect(title()).toBe("item4");
+      expect(next.store.backlog().waiting).toBe(false);
+      console.info("RECEIVE_PAGES", { pages, events: next.store.replayDiagnostics.events });
+    } finally {
+      await next.close(false);
+    }
+    const full = await open(new Database(file), { initialization: "resume" });
+    try {
+      full.assertOriginalReplay();
+      expect(full.replayDiagnostics.events).toBe(4);
+      expect(full.driver.db.pragma("foreign_key_check")).toEqual([]);
+      expect(full.driver.db.prepare("SELECT count(*) FROM replica_outbox").pluck().get()).toBe(0n);
+    } finally {
+      full.close();
+    }
+  },
+  30000
+);
 
 // 关库前的同步推送已入收件箱，后台合并被退出取消，曾导致下次开库阻塞在整库核验和回放。
 it("收件后退出可先打开并编辑本机数据，未合并的收件由后台继续安装", async ({ onTestFinished }) => {

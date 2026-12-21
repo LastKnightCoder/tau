@@ -1,6 +1,6 @@
 # 通用升级与本机重放检查点
 
-已完成相邻版本兼容升级、归档重放计时和本机证明的离线验证。正式开库流程未接入检查点，未新增事务日志。
+已完成兼容升级、大批收件增量规划和桌面回执调度优化。滚动归档恢复和收件 WAL 续接仅做离线验证，未新增事务日志。
 
 [开库路径选择图](checkpoint-opening.html) 描述最终的优先顺序。图中的本机检查点仅在离线实验中评估。
 
@@ -101,6 +101,26 @@ done
 
 ```sh
 TAU_CHECKPOINT_CONTINUITY=1 pnpm --filter desktop exec vitest run --config vitest.eval.config.ts --maxWorkers=1 src-electron/eval/replication/checkpoint-continuity.eval.test.ts
+```
+
+## 阶段 4 收件增量规划与回执
+
+大批收件与回执调度已按[增量复制架构](/docs/architecture/database-replication.md)独立交付。在有旧发布组的桌面主库中，32 条旧事件后追加 256、257、300 条，同一会话与保存待收件回执后重开均只处理新增事件。超出交接预算时，隔离副本仍会重算一次新增输入。同钟迟到样本保留原来的重放保护。
+
+签发期间追加最后一条事件，旧水位的结果被拒绝，补签后跳过关库签发，重开仍能接续待收件状态。后台合并结束后再次重开直接命中普通回执。调度优化缩短了补签前的空档，无法消除提交后立即异常退出时的空档。
+
+### 4C 只验证待收件的 WAL 页证明
+
+[环境门控实验](/apps/desktop/src-electron/eval/replication/project-publication-benchmark.eval.test.ts)在临时主库的普通回执签发后，给同一个已核验映像预签独立的待收件回执。每笔收件在隔离夹具的外层事务中调用现有 `CommitPages.stage`，用原有双槽文件和事务标记记录变化。只在 SQLite 提交成功后确认，不调用关库补签。
+
+- 已合并 1 条旧事件，随后 3 笔顺序收件分别记录 11、10、10 个变化页，另 1 笔写入备用槽后回滚。该页数仅为本次观测。
+- 普通回执拒绝变化后的映像。重开使用待收件证明接续 3 笔提交，业务行和裁决仍停在第 1 条，收件保留待处理状态。后台只合并新增 3 条，与原基线完整重放 4 条的逻辑行和裁决一致，外键检查通过，发件箱为空。
+- 另一个连接在副本上改写业务行后，映像核验失败，原有未追踪写入保护生效。
+
+此样本不需要新事务日志。实验预签时额外读取一次完整映像，收件事务还要等待证明落盘。未验证正式收件链路中的并发本机写入、歧义原包、跨组重排或长期写入成本。待收件证明也不能授权合并后的普通回执。保持实验隔离，不把预签与收件事务接入产品。
+
+```sh
+TAU_RECEIVE_PAGES=1 pnpm --filter desktop exec vitest run --config vitest.eval.config.ts --maxWorkers=1 src-electron/eval/replication/project-publication-benchmark.eval.test.ts -t '待收件的 WAL'
 ```
 
 ## 暂缓的正式接入方案
