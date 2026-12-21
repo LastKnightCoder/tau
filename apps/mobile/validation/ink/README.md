@@ -161,6 +161,21 @@ SIMCTL_CHILD_TAU_INK_LIVE_RANGES=1 python3 latency.py sim --variant aligned --le
 
 分别查 `result.readings` 与每轮的 `platform`。`heapBlocks`、`heapKiB` 来自分配器统计，`liveRanges`、`liveKiB` 来自同进程各分配区的在用范围计数与大小合计，后者不读取分配内容或输出地址。缺字段表示未启用或未取得完整枚举，不能按零计算。枚举非原子，会改变驻留和耗时。用 `timeline.py` 查看 `memoryMiB.live`，另用关闭诊断的构建运行条件复核物理占用和帧间隔。
 
+### Android 普通笔首帧
+
+在同一构建上先测原生短笔。将下列命令反向再跑一次，安装、应用冷启动和首笔均保留。手机要先按[同版本真机短测](#同版本真机短测)检查空闲与试写区，用 `handset` 替换 `android`。真机不注入手势、不截屏。
+
+```sh
+python3 trial.py android --case soak --seconds 6 --no-snapshot
+python3 trial.py android --case soak --seconds 6 --no-snapshot --observe
+```
+
+30 秒以内的 Android 原生普通笔回放在报告旁生成 `startup.json`。附加的窗口与线程观察只允许 5 到 12 秒、单台 Android。原生在主线程固定帧记录，后台读取进程 PSS 和编码回执，读完才返回。`pssMs` 首项是启测，其后对应各次检查点。内存读取和帧快照分列，采样返回之后才提交首笔。
+
+- 以 `watch.clockMs` 为零点。`offsetMs` 中的 `firstCallback` 是首次进入显示回调，`started` 是原生开始这笔回放，`batch` 是处理完首批点，`drawn` 是首次在原生视图中绘制该笔后取样。前两项顺序可以不同。
+- `vsync` 是绘制对应的刷新时间，`windowCompletedMs` 只在同一时间戳能唯一配对时记录。窗口完成不等同于屏幕实际出光。缺少窗口信息时该值为空。核对原报告中 `result.end.windowFrames` 的丢通知和索引信息。
+- `longGapsMs` 和 `pageGapsMs` 分别是原生与页面的前 64 个长间隔。页面申请回放的 `pageRequestMs` 和页面间隔使用短测结束后的三次往返校准，比较时考虑 `clockErrorMs`。停顿在起笔前已经开始时，不能把整段计为手写耗时。
+
 ### Android 回执和显示间隔
 
 用同一构建逐组执行。第三组在书写期间重绘额外的密集页。每组约七次长划。用各自的 `report.json` 运行 `timeline.py`。

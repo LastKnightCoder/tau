@@ -229,6 +229,7 @@ class InkView(context: Context) : View(context) {
     private var webView: WeakReference<WebView>? = null
     private var current: Trace? = null
     private var playback: FloatArray? = null
+    internal var firstInk: FirstInk? = null
     private class Pending(val id: Int, val overlay: Trace?)
     private val pending = mutableListOf<Pending>()
     private var heldBytes = 0
@@ -295,6 +296,11 @@ class InkView(context: Context) : View(context) {
         }
         for (trace in pending) trace.overlay?.draw(canvas, width)
         current?.draw(canvas, width, channel)
+        firstInk?.let { first ->
+            if (first.drawn == 0L && first.batch != 0L && current?.id == first.id) {
+                first.drawn = System.nanoTime()
+            }
+        }
         if (current != null || pending.isNotEmpty()) count("draw")
     }
 
@@ -484,7 +490,16 @@ class InkView(context: Context) : View(context) {
         val start = trace.size
         var end = start
         while (end < rows.size && rows[end+3] <= elapsed) end += 4
-        if (end <= start || !append(rows.copyOfRange(start,end)) || end != rows.size) return false
+        if (end <= start || !append(rows.copyOfRange(start,end))) return false
+        if (start == 0) firstInk?.let { first ->
+            if (first.batch == 0L) {
+                first.id = trace.id
+                first.started = trace.start
+                first.batch = System.nanoTime()
+                first.points = end/4
+            }
+        }
+        if (end != rows.size) return false
         playback = null
         finish()
         return true

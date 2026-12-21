@@ -146,7 +146,7 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
     }
 
     @Synchronized
-    fun snapshot(gapStarts: List<Long>) = mapOf(
+    fun snapshot(gapStarts: List<Long>, firstDraw: Long?) = mapOf(
         "count" to count, "dropped" to dropped, "worst" to worst,
         "omitted" to count - byVsync.size,
         "index" to mapOf("indexed" to byVsync.size, "repeated" to repeated,
@@ -154,9 +154,27 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
         "ambiguous" to ambiguous.size,
         "beforeGaps" to gapStarts.map { details(it) },
         "priorFrames" to gapStarts.map { details(byVsync.lowerKey(it)) },
+        "firstDraw" to details(firstDraw),
         "stages" to costs.mapValues { (_, row) ->
             mapOf("n" to row[0], "over16" to row[1], "over49" to row[2], "max" to row[3]/1000000.0)
         }
+    )
+}
+
+// 只跟踪短笔回放的第一笔，不保留轨迹。onDraw 返回、窗口完成和实际出光分开解释。
+internal class FirstInk {
+    var id = 0
+    var started = 0L
+    var batch = 0L
+    var points = 0
+    var drawn = 0L
+    var vsync = 0L
+    var firstCallback = 0L
+
+    fun snapshot() = mapOf(
+        "id" to id, "started" to started/1000000.0, "batch" to batch/1000000.0,
+        "points" to points, "drawn" to drawn/1000000.0, "vsync" to vsync/1000000.0,
+        "firstCallback" to firstCallback/1000000.0
     )
 }
 
@@ -182,8 +200,9 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
     private var main: Pulse? = null
     private var windowFrames: WindowFrames? = null
 
-    fun start(observe: Boolean, catchUp: Boolean) {
+    fun start(observe: Boolean, catchUp: Boolean, startup: Boolean) {
         stop()
+        ink.firstInk = if (startup) FirstInk() else null
         this.catchUp = catchUp
         if (observe) {
             val thread = HandlerThread("InkFrameProbe")
@@ -219,6 +238,7 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
     fun stop() {
         if (!active) return
         active = false
+        ink.firstInk = null
         windowFrames?.let { window.removeOnFrameMetricsAvailableListener(it) }
         windowFrames = null
         main?.stop()
@@ -263,6 +283,10 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
             threadCpu = cpu
             // 刷新间隔仍按系统原始帧时间记录。回放可补上回调等待期间已到期的点。
             val finished = ink.advance(if (catchUp) now else frameTimeNanos)
+            ink.firstInk?.let { first ->
+                if (first.firstCallback == 0L) first.firstCallback = now
+                if (first.batch != 0L && first.drawn == 0L) first.vsync = frameTimeNanos
+            }
             work = System.nanoTime()-now
             if (finished && finishMs.size < 64) finishMs.add(work/1000000.0)
             maxWork = maxOf(maxWork,work)
@@ -270,21 +294,24 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
         Choreographer.getInstance().postFrameCallback(this)
     }
 
-    fun metrics(): Map<String,Any> {
+    fun snapshot(): MutableMap<String,Any> {
         if (active) renew()
         val power = ink.context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
-        val result = mutableMapOf<String,Any>("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps,
-                     "callbacks" to callbacks, "maxWorkMs" to maxWork/1000000.0, "finishMs" to finishMs,
+        // 后台序列化时下一帧可能已经追加，所有列表必须对应同一个采样时刻。
+        val result = mutableMapOf<String,Any>("clockMs" to System.nanoTime()/1000000.0, "gaps" to gaps.toList(),
+                     "callbacks" to callbacks.toList(), "maxWorkMs" to maxWork/1000000.0, "finishMs" to finishMs.toList(),
                      "heapKiB" to Debug.getNativeHeapAllocatedSize()/1024, "reservedKiB" to Debug.getNativeHeapSize()/1024,
                      "managedKiB" to (Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1024,
-                     "enabled" to active, "catchUp" to catchUp, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
+                     "enabled" to active, "catchUp" to catchUp, "measurement" to "pss",
                      "thermal" to thermal, "maxHz" to (ink.display?.refreshRate ?: 0f),
                      "interruptions" to interruptions, "histogram" to buckets.map { listOf(it.key,it.value) },
                      "longest" to longest)
         main?.let { result["mainPulse"] = it.snapshot() }
         background?.let { result["workerPulse"] = it.snapshot() }
-        windowFrames?.let { result["windowFrames"] = it.snapshot(gapStarts) }
+        val first = ink.firstInk
+        if (first != null) result["firstInk"] = first.snapshot()
+        windowFrames?.let { result["windowFrames"] = it.snapshot(gapStarts, first?.vsync) }
         return result
     }
 }

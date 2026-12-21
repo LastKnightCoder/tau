@@ -4,6 +4,8 @@ import android.app.Activity
 import android.webkit.WebView
 import android.view.WindowInsets
 import android.os.Build
+import android.os.Debug
+import android.os.Looper
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.plugin.Channel
@@ -11,6 +13,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.util.concurrent.ForkJoinPool
 
 @InvokeArg
 class Action {
@@ -22,6 +25,7 @@ class Action {
     var id = 0
     var accepted = false
     var observe = false
+    var startup = false
     var catchUp = false
     var rows = floatArrayOf()
     var batch = 16
@@ -34,6 +38,23 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
     private var web: WebView? = null
     private val ink by lazy { InkView(host) }
     private val meter by lazy { FrameMeter(ink, host.window) }
+
+    private fun sendMeasurements(invoke: Invoke) {
+        val snapshot = meter.snapshot()
+        ForkJoinPool.commonPool().execute {
+            try {
+                val start = System.nanoTime()
+                snapshot["memoryKiB"] = Debug.getPss()
+                snapshot["pss"] = mapOf(
+                    "start" to start/1000000.0, "end" to System.nanoTime()/1000000.0,
+                    "main" to (Looper.myLooper() == Looper.getMainLooper())
+                )
+                invoke.resolveObject(snapshot)
+            } catch (_: Exception) {
+                invoke.reject("显示和内存采样失败")
+            }
+        }
+    }
 
     override fun load(webView: WebView) {
         web = webView
@@ -74,13 +95,13 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                     }
                     "snapshot" -> return@runOnUiThread capturePage(host,page,invoke)
                     "watch" -> {
-                        meter.start(args.observe, args.catchUp)
-                        return@runOnUiThread invoke.resolveObject(meter.metrics())
+                        meter.start(args.observe, args.catchUp, args.startup)
+                        return@runOnUiThread sendMeasurements(invoke)
                     }
-                    "frames" -> return@runOnUiThread invoke.resolveObject(meter.metrics())
+                    "frames" -> return@runOnUiThread sendMeasurements(invoke)
                     "unwatch" -> {
                         meter.stop()
-                        return@runOnUiThread invoke.resolveObject(meter.metrics())
+                        return@runOnUiThread sendMeasurements(invoke)
                     }
                     "metrics" -> return@runOnUiThread invoke.resolveObject(ink.metrics())
                     "simulate" -> {

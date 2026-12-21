@@ -1,6 +1,6 @@
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore } from "../../../../../packages/ink/validation/session.mjs";
-import { surface, nextFrame, painted } from "./native.mjs";
+import { surface, nextFrame } from "./native.mjs";
 
 export function distribution(values) {
   if (!values.length) return null;
@@ -131,8 +131,15 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
   check(["native", "web"].includes(driver), "回放驱动不可用");
   check(Number.isInteger(seconds) && seconds >= 5 && seconds <= 2400, "持续时间超出实验范围");
   const groups = Array.from({ length: 24 }, (_, i) => chord(i));
-  const watch = summarize(await surface("watch"));
-  const stopWeb = captureFrames();
+  const startup = platform === "android" && driver === "native" && seconds <= 30;
+  const watch = summarize(
+    await surface("watch", {
+      observe: request.observe === true,
+      startup,
+    })
+  );
+  const pageGaps = startup ? [] : undefined;
+  const stopWeb = captureFrames(pageGaps);
   const begin = performance.now();
   const memory = [],
     acks = [],
@@ -140,7 +147,8 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
     filter = [],
     batch = [],
     latency = [];
-  let count = 0,
+  let firstRequest,
+    count = 0,
     first = 0,
     last = 0,
     hiddenAt = null,
@@ -186,6 +194,7 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
       kib: meter.memoryKiB,
       thermal: meter.thermal,
       strokes: count,
+      ...(meter.pss && { pss: meter.pss, clockMs: meter.clockMs }),
     });
     await record(
       "progress",
@@ -207,6 +216,7 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
         await native.update();
       }
       const start = performance.now();
+      firstRequest ??= start;
       let sample;
       try {
         const rows = groups[count - first];
@@ -238,10 +248,23 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
       if (count - first === groups.length || count === 1) current = await checkpoint();
     } while (elapsed() < seconds * 1000);
     if (last !== count) current = await checkpoint();
+    const activeMs = Math.round(elapsed());
+    const webFrames = stopWeb();
+    const clock = [];
+    // 校时留到短测结束，避免探针本身推迟冷启动后的首笔。
+    if (startup) {
+      for (let i = 0; i < 3; i++) {
+        const before = performance.now();
+        const { clockMs } = await surface("probe");
+        check(Number.isFinite(clockMs), "首笔回放无法校时");
+        clock.push([before, clockMs, performance.now()]);
+      }
+    }
     return {
       driver,
       requested: seconds,
-      activeMs: Math.round(elapsed()),
+      activeMs,
+      ...(startup && { firstRequest, clock, pageGaps }),
       hiddenMs,
       restarts,
       count,
@@ -250,7 +273,7 @@ export async function soak({ editor, native, request, record, flush, refresh, pl
       watch,
       end: current,
       memory,
-      webFrames: stopWeb(),
+      webFrames,
       ackMs: distribution(acks),
       pageMs: distribution(page),
       filterUs: distribution(filter),

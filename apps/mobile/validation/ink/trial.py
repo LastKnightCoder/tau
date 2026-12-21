@@ -9,6 +9,68 @@ import uuid
 from devices import ANDROID_TARGETS, ID, OS_TARGETS, OUT, Device
 
 
+def first_stroke(report, observe):
+    data = report["result"]
+    watch, end = data["watch"], data["end"]
+    base = watch["clockMs"]
+    first = end["firstInk"]
+    if end["interruptions"] or data["hiddenMs"] or data["restarts"]:
+        raise RuntimeError("首笔短测受前后台切换影响，不能合并比较")
+    if (
+        report["saved"] != data["count"] or report["writeFailures"]
+        or report["metrics"]["points"] != data["points"]
+        or report["metrics"]["pending"] or report["metrics"]["active"]
+    ):
+        raise RuntimeError("首笔短测的输入、保存或撤帧未完成")
+    samples = [watch, *data["memory"]]
+    if not data["memory"] or any(
+        sample["pss"]["main"]
+        or not sample["clockMs"] <= sample["pss"]["start"] <= sample["pss"]["end"]
+        for sample in samples
+    ):
+        raise RuntimeError("内存读取线程或采样顺序异常")
+    if not (
+        watch["pss"]["end"] <= first["started"] <= first["vsync"] <= first["batch"]
+        <= first["drawn"] <= end["clockMs"]
+        and base <= first["firstCallback"] <= first["batch"]
+        and first["points"] > 0
+    ):
+        raise RuntimeError("首笔输入、采样与绘制顺序异常")
+    window = end.get("windowFrames")
+    if bool(window) != observe:
+        raise RuntimeError("窗口观察开关未生效")
+    if observe and (
+        not window["count"] or sum(window["index"].values()) != window["count"]
+        or len(window["beforeGaps"]) != len(end["gaps"])
+    ):
+        raise RuntimeError("窗口通知或长间隔缺少明细")
+    frame = window.get("firstDraw") if window else None
+    if frame and frame["vsync"] != first["vsync"]:
+        raise RuntimeError("首笔绘制和窗口帧不匹配")
+    if len(data["pageGaps"]) != min(data["webFrames"]["over49"], 64):
+        raise RuntimeError("页面间隔与帧统计不一致")
+    before, native, after = min(data["clock"], key=lambda t: t[2] - t[0])
+    offset = native - (before + after) / 2 - base
+    return {
+        "buildId": report["buildId"],
+        "offsetMs": {
+            k: round(first[k] - base, 3)
+            for k in ("firstCallback", "started", "batch", "drawn", "vsync")
+        },
+        "windowCompletedMs": (
+            round(frame["intended"] + frame["total"] - base, 3)
+            if frame and "intended" in frame and "total" in frame else None
+        ),
+        "pssMs": [
+            round(row["pss"]["end"] - row["pss"]["start"], 3) for row in samples
+        ],
+        "clockErrorMs": round((after - before) / 2 + 1, 3),
+        "pageRequestMs": round(data["firstRequest"] + offset, 3),
+        "pageGapsMs": [[round(t + offset, 3), round(dt, 3)] for t, dt in data["pageGaps"]],
+        "longGapsMs": [[round(t - base, 3), round(dt, 3)] for t, dt in end["gaps"]],
+    }
+
+
 def run(
     device,
     case="boot",
@@ -123,6 +185,7 @@ if __name__ == "__main__":
     )
     parser.add_argument("--theme", choices=("dark", "light"))
     parser.add_argument("--driver", choices=("native", "web"), default="native")
+    parser.add_argument("--observe", action="store_true", help="Android 普通笔短测记录首笔窗口和线程调度")
     parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument(
         "--candidate", action="store_true", help="用新起笔算法替换小字对照第三行"
@@ -147,6 +210,11 @@ if __name__ == "__main__":
         "--view-preview", action="store_true", help="直接向 WebView 发送分配实验的预览"
     )
     args = parser.parse_args()
+    if args.observe and (
+        args.case != "soak" or args.driver != "native" or not 5 <= args.seconds <= 12
+        or len(args.targets) != 1 or args.targets[0] not in ANDROID_TARGETS
+    ):
+        parser.error("窗口观察只适用于一台 Android 上 5 到 12 秒的原生普通笔回放")
     if args.reverse and args.case != "fileHeap":
         parser.error("反向文件对照仅适用于 fileHeap")
     if args.view_preview and args.case != "allocations":
@@ -161,14 +229,23 @@ if __name__ == "__main__":
         parser.error("候选参数仅用于小字对照")
     for target in args.targets:
         device = Device(target)
+        startup = (
+            args.case == "soak" and target in ANDROID_TARGETS
+            and args.driver == "native" and args.seconds <= 30
+        )
+        if startup:
+            device.check_performance_target()
         if args.install:
             device.install()
-        result, _ = run(
+        if startup:
+            build = device.performance_build()
+        result, folder = run(
             device,
             args.case,
             snapshot=not args.no_snapshot,
             seconds=args.seconds,
             driver=args.driver,
+            observe=args.observe,
             reverse=args.reverse,
             candidate=args.candidate,
             steady=args.steady,
@@ -184,6 +261,11 @@ if __name__ == "__main__":
             if args.case in ("dense", "volume", "allocations", "fileHeap")
             else 35,
         )
+        if startup:
+            if result.get("buildId") != build["id"]:
+                raise RuntimeError("普通笔回放与本地构建不一致")
+            summary = first_stroke(result, args.observe)
+            (folder / "startup.json").write_text(json.dumps(summary, indent=2))
         if args.case == "legibility":
             for lane in result["result"]["measured"]:
                 print(
