@@ -271,7 +271,7 @@ function applyEvent(
       }
       if (natural !== row.ref.key) throw new MergeConflict("key-mutated");
     }
-    if (!current) births.add(row.ref, key);
+    if (!current && table.identity === "allocated") births.add(row.ref, key);
     next.set(key, row);
   }
   const affected = new Set(

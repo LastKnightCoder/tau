@@ -14,10 +14,12 @@ import { capturedEffects, type CapturedRow, type ReplicaDriver, type NativeScala
 import { quoteIdentifier } from "./catalog";
 import { replicaDataChanges } from "./install-scope";
 
-interface CaptureSnapshot {
-  readonly bytes: Uint8Array;
-  take(): Buffer;
-}
+type CaptureSnapshot =
+  | { verify(): void }
+  | {
+      readonly bytes: Uint8Array;
+      take(): Buffer;
+    };
 
 export type ReplicaProjectionSource = "capture" | "materialization";
 export interface ReplicaProjector {
@@ -351,12 +353,15 @@ export class ReplicaProjections {
     };
     if (before !== undefined) {
       apply();
-      const after = before.take();
-      if (!after.equals(before.bytes)) {
-        const original = this.facts(before.bytes);
-        const projected = this.facts(after);
-        if (!capturedEffects(original)(projected))
-          throw new Error("复制派生更新意外修改事实，原事务已拒绝");
+      if ("verify" in before) before.verify();
+      else {
+        const after = before.take();
+        if (!after.equals(before.bytes)) {
+          const original = this.facts(before.bytes);
+          const projected = this.facts(after);
+          if (!capturedEffects(original)(projected))
+            throw new Error("复制派生更新意外修改事实，原事务已拒绝");
+        }
       }
     } else {
       this.driver.start(this.profile.tables.map(table => table.name));

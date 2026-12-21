@@ -46,6 +46,12 @@ const code = [
   "assert.equal(rows.length,1);assert.deepEqual(rows[0].newValues[1],Buffer.from([0,255]));assert.equal(rows[0].newValues[2],9223372036854775806n);",
   "const restored=new Database(':memory:');restored.exec('CREATE TABLE probe(id INTEGER PRIMARY KEY,value BLOB,wide INTEGER);CREATE TABLE effects(id INTEGER);CREATE TRIGGER source_effect AFTER INSERT ON probe BEGIN INSERT INTO effects VALUES(NEW.id);END');",
   "const raw=restored[cppdb];restored.transaction(()=>assert.equal(raw.tauSync('applyCaptured',bytes).status,0))();assert.equal(restored.prepare('SELECT count(*) FROM effects').pluck().get(),0);",
+  "restored.transaction(()=>{assert.equal(raw.tauSync('applyInverseCaptured',bytes).status,0);raw.tauSync('restoreInsertRowid',9223372036854775806n)})();",
+  "assert.equal(restored.prepare('SELECT count(*) FROM probe').pluck().get(),0);assert.equal(restored.prepare('SELECT last_insert_rowid()').safeIntegers().pluck().get(),9223372036854775806n);",
+  "const stream=()=>{let at=0;return size=>{const part=bytes.subarray(at,at+Math.min(size,7));at+=part.length;return part;}};",
+  "restored.transaction(()=>{for(const method of ['applyCaptured','applyInverseCaptured'])assert.equal(raw.tauSync(method,stream()).status,0)})();",
+  "assert.equal(restored.prepare('SELECT count(*) FROM probe').pluck().get(),0);assert.equal(restored.prepare('SELECT count(*) FROM effects').pluck().get(),0);",
+  "assert.throws(()=>restored.transaction(()=>raw.tauSync('applyCaptured',()=>{throw new Error('read-failed')}))(),/read-failed/);",
   "restored.exec(\"INSERT INTO probe VALUES(2,x'01',3)\");assert.equal(restored.prepare('SELECT count(*) FROM effects').pluck().get(),1);restored.close();",
   "returned=true;",
 ].join("\n");

@@ -1,5 +1,6 @@
 import { isReplicaBytes, Buffer } from "./bytes";
 import type Database from "better-sqlite3";
+import { physicalStatement } from "./physical-statement";
 import { replicaWork } from "./diagnostics";
 import { createHash } from "./crypto";
 import { LocalRows, type LocalRowsOptions } from "./local-rows";
@@ -208,12 +209,11 @@ export class CodecRowAdmissions {
     const columns = table.primaryKey.map(q).join(",");
     if (readVariants?.lookup) {
       const { key, inactive } = readVariants.lookup;
-      const statement = this.db
-        .prepare(
-          `SELECT ${columns} FROM ${q(owner)} WHERE ${q(readVariants.column)}=? AND ${q(key)} IS ? AND ${q(inactive)} IS NULL`
-        )
-        .safeIntegers(true)
-        .raw();
+      const statement = physicalStatement(
+        this.db,
+        `SELECT ${columns} FROM ${q(owner)} WHERE ${q(readVariants.column)}=? AND ${q(key)} IS ? AND ${q(inactive)} IS NULL`,
+        "array"
+      );
       return changed.flatMap(change =>
         Object.entries(readVariants.targets).flatMap(([kind, target]) =>
           target === change.table
@@ -348,12 +348,17 @@ export class CodecRowAdmissions {
       );
     });
   }
-  // 仅从已核验的整库映像恢复读取关系。没有精确来源时，旧目标集合只证明未命中。
-  restoreVerifiedImage(coverage?: unknown): void {
+  // 本机写入只检查本次变化。缺少反查地址的读取方必须按变更范围回查。
+  trackChanges(): void {
     this.invalidate();
     if (!this.reusable) return;
     for (const [owner, reads] of this.readOwners) if (reads.size) this.unindexed.add(owner);
     this.initialized = true;
+  }
+  // 仅从已核验的整库映像恢复读取关系。没有精确来源时，旧目标集合只证明未命中。
+  restoreVerifiedImage(coverage?: unknown): void {
+    this.trackChanges();
+    if (!this.initialized) return;
     if (!Array.isArray(coverage)) return;
     try {
       for (const pair of coverage) {

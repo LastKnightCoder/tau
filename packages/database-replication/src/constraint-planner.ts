@@ -23,8 +23,10 @@ import {
   type ReplicaRowAddress,
   type ReplicaAdmissionRead,
 } from "./codec-admissions";
+import { physicalStatement } from "./physical-statement";
 import { LocalRows } from "./local-rows";
 import { ConstraintValidation } from "./constraint-validation";
+import { boundedSize } from "./event-window";
 import { preparePageForeignKeys } from "./page-foreign-keys";
 import {
   bindValue,
@@ -100,6 +102,8 @@ export class ReplicaConstraintPlanner {
       this.#bindings.map(binding => [referenceKey(binding.ref), binding])
     );
     this.#original = new Set(bindings.map(binding => referenceKey(binding.ref)));
+    // 合并结果会持有字段到提交结束，弱键不足以限制解码后正文的总驻留量。
+    let remaining = 1024 * 1024;
     this.codecs = Object.fromEntries(
       Object.entries(codecs).map(([id, codec]) => {
         const decoded = new WeakMap<FieldValue, readonly SqlValue[]>();
@@ -111,7 +115,11 @@ export class ReplicaConstraintPlanner {
               let sql = decoded.get(value);
               if (!sql) {
                 sql = codec.toSql(value);
-                decoded.set(value, sql);
+                const size = boundedSize(sql, Math.min(remaining, 32768));
+                if (size <= remaining) {
+                  decoded.set(value, sql);
+                  remaining -= size;
+                }
               }
               return sql;
             },
@@ -213,8 +221,12 @@ export class ReplicaConstraintPlanner {
         .flatMap(row => {
           activeRow = row.ref;
           activeTable = row.ref.table;
-          const values = physical.values(row);
-          if (compareBaseline) {
+          // 隔离规划从稳定的来源连接读取原值，插入时再逐行解码。
+          const values =
+            compareBaseline || this.localDatabase === this.driver.db
+              ? physical.values(row)
+              : undefined;
+          if (compareBaseline && values) {
             const key = referenceKey(row.ref);
             const binding = this.#bindingIndex.get(key);
             if (binding && this.#original.has(key) && this.matchesStoredRow(binding, values)) {
@@ -256,21 +268,22 @@ export class ReplicaConstraintPlanner {
           const table = replicationTable(this.profile, binding.ref.table);
           const ownerColumn = blobs.ownerColumn(table.name);
           if (ownerColumn) {
-            const owner = database
-              .prepare(
-                `SELECT ${quoteIdentifier(ownerColumn)} AS value FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-              )
+            const owner = physicalStatement(
+              database,
+              `SELECT ${quoteIdentifier(ownerColumn)} AS value FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
+            )
               .safeIntegers(true)
               .get(...binding.local.map(bindValue)) as { value: NativeScalar } | undefined;
             if (owner) changedBlobs.push({ table: table.name, key: owner.value });
           }
-          database
-            .prepare(
-              `DELETE FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-            )
-            .run(...binding.local.map(bindValue));
+          physicalStatement(
+            database,
+            `DELETE FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
+          ).run(...binding.local.map(bindValue));
         }
-        for (const { row, values } of replacements) {
+        for (const replacement of replacements) {
+          const { row } = replacement;
+          const values = replacement.values ?? physical.values(row);
           activeRow = row.ref;
           activeTable = row.ref.table;
           const table = replicationTable(this.profile, row.ref.table);
@@ -279,11 +292,10 @@ export class ReplicaConstraintPlanner {
             const value = values[table.columns.findIndex(column => column.name === ownerColumn)];
             if (value !== undefined) changedBlobs.push({ table: table.name, key: value });
           }
-          database
-            .prepare(
-              `INSERT INTO ${quoteIdentifier(table.name)}(${table.columns.map(column => quoteIdentifier(column.name)).join(",")}) VALUES(${table.columns.map(() => "?").join(",")})`
-            )
-            .run(...values.map(value => (isReplicaBytes(value) ? Buffer.from(value) : value)));
+          physicalStatement(
+            database,
+            `INSERT INTO ${quoteIdentifier(table.name)}(${table.columns.map(column => quoteIdentifier(column.name)).join(",")}) VALUES(${table.columns.map(() => "?").join(",")})`
+          ).run(...values.map(value => (isReplicaBytes(value) ? Buffer.from(value) : value)));
         }
         const foreignKeys = (
           checkForeignKeys?.()
@@ -291,12 +303,12 @@ export class ReplicaConstraintPlanner {
             : tables
               ? [...tables].flatMap(
                   table =>
-                    database.pragma(`foreign_key_check(${quoteIdentifier(table)})`) as Record<
-                      string,
-                      unknown
-                    >[]
+                    physicalStatement(
+                      database,
+                      `PRAGMA foreign_key_check(${quoteIdentifier(table)})`
+                    ).all() as Record<string, unknown>[]
                 )
-              : database.pragma("foreign_key_check")
+              : physicalStatement(database, "PRAGMA foreign_key_check").all()
         ) as Record<string, unknown>[];
         if (foreignKeys.length) {
           diagnosticReason = "SQLITE_CONSTRAINT_FOREIGNKEY";
@@ -359,14 +371,12 @@ export class ReplicaConstraintPlanner {
   }
   private matchesStoredRow(binding: IdentityBinding, values: readonly NativeScalar[]) {
     const table = replicationTable(this.profile, binding.ref.table);
-    const current = this.driver.db
-      .prepare(
-        `SELECT ${table.columns.map(column => quoteIdentifier(column.name)).join(",")} FROM ${quoteIdentifier(table.name)}
-       WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-      )
-      .safeIntegers(true)
-      .raw()
-      .get(...binding.local.map(bindValue)) as NativeScalar[] | undefined;
+    const current = physicalStatement(
+      this.driver.db,
+      `SELECT ${table.columns.map(column => quoteIdentifier(column.name)).join(",")} FROM ${quoteIdentifier(table.name)}
+       WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`,
+      "array"
+    ).get(...binding.local.map(bindValue)) as NativeScalar[] | undefined;
     return (
       current?.length === values.length &&
       values.every((value, index) => {

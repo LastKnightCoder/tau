@@ -6,6 +6,7 @@ import {
   type CapturedSourceAccess,
 } from "@tau/database-replication/captured-source";
 import { drainCapturedChanges } from "@tau/database-replication/capture-registration";
+import { readVerifiedChanges, withCapturedChanges } from "@tau/database-replication/changeset";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { standaloneImage } from "@tau/database-replication/physical";
 import { ReplicaStore } from "@tau/database-replication/store";
@@ -29,6 +30,40 @@ import {
 } from "../../main/modules/database-replication/local-relay";
 import { nativeCaptureTail, nativeResourcePort } from "./native-resource-port";
 vi.mock("electron");
+
+it("嵌套捕获派生写入后，外层原件仍能独立还原完整业务行", () => {
+  const source = new ReplicaDriver();
+  const target = new ReplicaDriver();
+  const spool = () => createReplicaChangesetFile(tmpdir());
+  try {
+    for (const driver of [source, target])
+      driver.db.exec("CREATE TABLE documents(id INTEGER PRIMARY KEY, body BLOB NOT NULL)");
+    const original = Buffer.alloc(96000, 0xab);
+    source.startDelta(["documents"]);
+    source.db.prepare("INSERT INTO documents VALUES(1,?),(2,?)").run(original, original);
+    withCapturedChanges(
+      source,
+      spool,
+      outer => {
+        source.start(["documents"]);
+        source.db.prepare("UPDATE documents SET body=?").run(Buffer.alloc(96000, 0xcd));
+        withCapturedChanges(source, spool, inner => {
+          expect(inner.byteLength).toBeGreaterThan(0);
+        });
+        target.db.transaction(() => {
+          if ("read" in outer) readVerifiedChanges(outer, read => target.applyChanges(read));
+          else target.apply(outer);
+        })();
+      },
+      true
+    );
+    const rows = target.db.prepare("SELECT body FROM documents ORDER BY id").pluck().all();
+    expect(rows).toEqual([original, original]);
+  } finally {
+    source.close();
+    target.close();
+  }
+});
 
 it.runIf(process.env.TAU_CAPTURE_LEGACY_METADATA === "1").each([false, true])(
   "旧源缺少可重建表仍可转换，紧凑身份基准丢失时保全队列并拒绝确认 (基准丢失 %s)",

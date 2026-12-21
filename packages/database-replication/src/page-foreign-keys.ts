@@ -2,6 +2,7 @@ import type Database from "better-sqlite3";
 import type { ReplicationProfile, ReplicationTable } from "@tau/db-schema/replication";
 import { quoteIdentifier as quote } from "./catalog";
 import type { ReplicaRowAddress } from "./codec-admissions";
+import { physicalStatement } from "./physical-statement";
 import { bindValue } from "./physical";
 
 // 复合外键任意一列为 NULL 即不要求父行。比较时由父列提供亲和性和排序规则。
@@ -64,11 +65,11 @@ function checkReferencedColumn(
   const type = column?.type.toUpperCase();
   if (type !== "TEXT" && type !== "INTEGER") return;
   const checks: (() => boolean)[] = [];
-  const read = db
-    .prepare(
-      `SELECT typeof(${quote(name)}) || ':' || hex(${quote(name)}) FROM ${quote(target.name)} WHERE ${target.primaryKey.map(pk => quote(pk) + " IS ?").join(" AND ")}`
-    )
-    .pluck();
+  const read = physicalStatement(
+    db,
+    `SELECT typeof(${quote(name)}) || ':' || hex(${quote(name)}) FROM ${quote(target.name)} WHERE ${target.primaryKey.map(pk => quote(pk) + " IS ?").join(" AND ")}`,
+    "value"
+  );
   for (const address of changes) {
     if (address.table !== target.name) continue;
     const values = address.key.map(bindValue);
@@ -137,11 +138,11 @@ export function preparePageForeignKeys(
     if (!changed.has(table.name)) continue;
     const sql = rowChecks(table, profile, true);
     if (!sql) return;
-    const check = db
-      .prepare(
-        `${sql} WHERE ${table.primaryKey.map(column => "c." + quote(column) + " IS ?").join(" AND ")}`
-      )
-      .pluck();
+    const check = physicalStatement(
+      db,
+      `${sql} WHERE ${table.primaryKey.map(column => "c." + quote(column) + " IS ?").join(" AND ")}`,
+      "value"
+    );
     for (const address of changes) {
       if (address.table !== table.name) continue;
       checks.push(() => {
@@ -166,12 +167,15 @@ export function preparePageForeignKeys(
           )
       );
     // 旧键可能是非主键，文本以原字节往返，避免 JS 字符串转换改变键。
-    const read = db
-      .prepare(`SELECT ${names.map(name => `typeof(${quote(name)}),CAST(${quote(name)} AS BLOB)`).join(",")}
-      FROM ${quote(target.name)} WHERE ${target.primaryKey.map(pk => quote(pk) + " IS ?").join(" AND ")}`)
-      .raw();
+    const read = physicalStatement(
+      db,
+      `SELECT ${names.map(name => `typeof(${quote(name)}),CAST(${quote(name)} AS BLOB)`).join(",")}
+      FROM ${quote(target.name)} WHERE ${target.primaryKey.map(pk => quote(pk) + " IS ?").join(" AND ")}`,
+      "array"
+    );
     const lookup = (table: ReplicationTable, columns: readonly string[]) =>
-      db.prepare(
+      physicalStatement(
+        db,
         `SELECT 1 FROM ${quote(table.name)} WHERE ${columns.map((column, i) => `${quote(column)}=CAST(? AS ${types[i]})`).join(" AND ")} LIMIT 1`
       );
     const exists = lookup(target, names);

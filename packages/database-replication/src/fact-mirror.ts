@@ -5,6 +5,37 @@ import type { ReplicaDriver, NativeScalar, CapturedRow } from "./driver";
 import { quoteIdentifier } from "./catalog";
 import type { ReplicaRowAddress } from "./codec-admissions";
 import { bindValue } from "./physical";
+import { createHash } from "./crypto";
+
+// 历史重放会先清空基线再逐步还原。只在私有镜像上核对首尾，避免 session 常驻全部删除前像。
+export function factMirrorDigest(db: Database.Database, profile: ReplicationProfile) {
+  const hash = createHash("sha256");
+  for (const table of profile.tables) {
+    const columns = table.columns.map(({ name }) => {
+      const column = quoteIdentifier(name);
+      // 文本按原始字节核对，保留 SQLite 存储类型，避免 UTF-8 替换字符或数字转换掩盖差异。
+      return `typeof(${column}),CASE typeof(${column}) WHEN 'text' THEN CAST(${column} AS BLOB) ELSE ${column} END`;
+    });
+    const order = table.primaryKey.map(quoteIdentifier).join(",");
+    const rows = db
+      .prepare(
+        `SELECT ${columns.join(",")} FROM main.${quoteIdentifier(table.name)} ORDER BY ${order}`
+      )
+      .safeIntegers(true)
+      .raw();
+    hash.update("[");
+    for (const row of rows.iterate() as Iterable<NativeScalar[]>) {
+      for (let i = 0; i < row.length; i += 2) {
+        const value = row[i + 1];
+        hash.update(String(row[i]));
+        if (isReplicaBytes(value)) hash.update(String(value.length) + ":").update(value);
+        else hash.update(Object.is(value, -0) ? "-0;" : String(value) + ";");
+      }
+    }
+    hash.update("]");
+  }
+  return hash.digest("hex");
+}
 
 /** 仅修改私有分叉的目录，隐藏非事实表和触发器，避免 DROP TABLE 遍历并释放整棵树。 */
 export function forkFactMirror(

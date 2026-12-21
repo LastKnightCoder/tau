@@ -18,6 +18,7 @@ import {
 import type Database from "better-sqlite3";
 import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import type { CodecRowAdmissions } from "./codec-admissions";
+import type { NativeScalar } from "./driver";
 import type { IdentityBinding, PhysicalLookup } from "./physical";
 import { decodeStoredRow, encodeStoredRow, type StoredReplicaRow } from "./row-encoding";
 import type { ReplicaReferenceIndex } from "./reference-index";
@@ -377,12 +378,21 @@ export class ReplicaRows {
       binding: ref => (keys.has(referenceKey(ref)) ? this.byReference(ref) : undefined),
     };
   }
+  private *ownersByKey(table: string, keys: readonly NativeScalar[][]) {
+    for (const key of keys) {
+      const binding = this.binding(table, key.map(sqlValue));
+      const row = binding && this.current(binding.ref);
+      if (row) yield row;
+    }
+  }
   relevant(
     events: readonly ReplicaReferenceInput[],
     previousRows: Iterable<LogicalRow> = [],
     admissions?: CodecRowAdmissions,
     verifiedAppend = false,
-    useReferenceIndex = false
+    useReferenceIndex = false,
+    stageReplayFields?: (row: LogicalRow) => void,
+    deferredCurrent?: Set<string>
   ): {
     baseline: LogicalRow[];
     current: LogicalRow[];
@@ -397,11 +407,11 @@ export class ReplicaRows {
       return owners?.(ref);
     };
     const validationReads = admissions?.readOwners ?? new Map<string, ReadonlySet<string>>();
-    const validationBacklinks = new Map<string, LogicalRow[]>();
+    const validationBacklinks = new Map<string, RowReference[]>();
     const scanned = new Set<string>();
     const lookups = new Map<string, number>();
     const validationOwners = (ref: RowReference, binding: IdentityBinding | undefined) => {
-      const direct: LogicalRow[] = [];
+      const direct: RowReference[] = [];
       let indexed: readonly RowReference[] | undefined;
       // 多态读取按目标分区，其他读取方只在首次命中时展开一次。
       for (const [owner, reads] of validationReads) {
@@ -446,7 +456,7 @@ export class ReplicaRows {
         ) {
           const key = naturalRowKey(table, { [field.id]: { kind: "reference", target: ref } });
           for (const row of this.lifetimes({ table: owner, key }))
-            if (!row.deleted) direct.push(row);
+            if (!row.deleted) direct.push(row.ref);
           continue;
         }
         indexed ??= lookup(ref);
@@ -465,7 +475,7 @@ export class ReplicaRows {
                 )
               )
             )
-              direct.push(row);
+              direct.push(row.ref);
           }
           continue;
         }
@@ -490,16 +500,7 @@ export class ReplicaRows {
         const keys = admissions?.ownerKeys(owner, new Set([ref.table]), match);
         if (!match || !keys) scanned.add(keys ? partition : owner);
         else lookups.set(partition, (lookups.get(partition) ?? 0) + 1);
-        const rows = keys
-          ? keys.flatMap(key => {
-              const binding = this.binding(
-                owner,
-                key.map(value => sqlValue(value))
-              );
-              const row = binding && this.current(binding.ref);
-              return row ? [row] : [];
-            })
-          : this.inTable(owner);
+        const rows = keys ? this.ownersByKey(owner, keys) : this.inTable(owner);
         const work = replicaWork(this.db);
         if (!match || !keys) work.referenceScans++;
         for (const row of rows) {
@@ -515,7 +516,7 @@ export class ReplicaRows {
                 targets.add(referenceKey(reference.target));
           for (const key of targets) {
             const list = validationBacklinks.get(key) ?? [];
-            list.push(row);
+            list.push(row.ref);
             validationBacklinks.set(key, list);
           }
         }
@@ -530,11 +531,6 @@ export class ReplicaRows {
       seen.add(key);
       queue.push(ref);
     };
-    for (const row of previousRows) {
-      enqueue(row.ref);
-      for (const field of Object.values(row.fields))
-        for (const reference of valueReferences(field.value)) enqueue(reference.target);
-    }
     const deletions = new Map<string, RowReference>();
     const incoming = new Set<string>();
     const births = new Set<string>();
@@ -551,9 +547,15 @@ export class ReplicaRows {
           for (const value of Object.values(mutation.fields))
             for (const reference of valueReferences(value)) enqueue(reference.target);
       }
+    // 优先复用事件里的行地址，以免完整升级还为每个绑定保留一份重复地址。
+    for (const row of previousRows) {
+      enqueue(row.ref);
+      for (const field of Object.values(row.fields))
+        for (const reference of valueReferences(field.value)) enqueue(reference.target);
+    }
     for (const owner of this.deletionOwners(deletions, lookup)) enqueue(owner.ref);
     const ancestors = new Set<string>();
-    const roots = new Set(queue.map(entityKey));
+    const roots = verifiedAppend ? new Set(queue.map(entityKey)) : undefined;
     const links = new Map<string, Set<string>>();
     if (verifiedAppend) {
       // 已验证的物理外键只读取目标主键。新增、修改及显式引用的每一代仍按原路径展开。
@@ -616,7 +618,7 @@ export class ReplicaRows {
         !births.has(referenceKey(ref)) ||
         this.records.get(ref, "COALESCE(materialized,baseline)")
       )
-        for (const owner of validationOwners(ref, local)) enqueue(owner.ref);
+        for (const owner of validationOwners(ref, local)) enqueue(owner);
       if (local) {
         const id = referenceKey(ref);
         bindings.set(id, local);
@@ -635,12 +637,18 @@ export class ReplicaRows {
           if (!bytes) continue;
           const row = this.decode({ ...value, payload: bytes }, kind),
             key = referenceKey(row.ref);
-          const initial = kind === "current" && baseline.get(key);
-          if (initial && sameLogicalRow(initial, row)) {
-            current.set(key, initial);
-            continue;
+          if (kind === "current" && deferredCurrent) {
+            const address = referenceKey(ref);
+            deferredCurrent.add(key === address ? address : key);
+          } else {
+            stageReplayFields?.(row);
+            const initial = kind === "current" && baseline.get(key);
+            if (initial && sameLogicalRow(initial, row)) {
+              current.set(key, initial);
+              continue;
+            }
+            (kind === "baseline" ? baseline : current).set(key, row);
           }
-          (kind === "baseline" ? baseline : current).set(key, row);
           enqueue(row.ref);
           for (const [id, field] of Object.entries(row.fields)) {
             if (field.value.kind === "reference" && links.get(row.ref.table)?.has(id)) {
@@ -648,7 +656,7 @@ export class ReplicaRows {
               const key = referenceKey(ref);
               if (
                 ref.table === row.ref.table &&
-                !roots.has(entityKey(ref)) &&
+                !roots?.has(entityKey(ref)) &&
                 (ancestors.has(key) ||
                   (this.byReference(ref) && this.current(ref)?.deleted === false))
               ) {

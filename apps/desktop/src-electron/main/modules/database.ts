@@ -978,8 +978,9 @@ class DatabaseModule implements Module {
           }
         }
       };
-      const migrateSchema = (db: Database.Database) =>
+      const migrateSchema: typeof ensureMainSchema = (db, options) =>
         ensureMainSchema(db, {
+          ...options,
           onUpgradeStart: () => {
             upgrading = true;
             reportPhase("upgrading");
@@ -999,6 +1000,7 @@ class DatabaseModule implements Module {
           resourceDirectory: libraryRegistry.paths(name).resources,
           assertCurrentSchema: () => assertCurrentMainSchema(database),
           migrateSchema,
+          backgroundUpgradeDirectory: app.getPath("userData"),
           upgradeVerification: async () => ({
             directory: app.getPath("userData"),
             eventSchema: (await import("./domain-events")).domainEventSchema(database),

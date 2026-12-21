@@ -287,7 +287,7 @@ export function decodeReplicaEvent(
 
 // 本机捕获已是对象。仍拒绝额外字段、重复成员及非规范顺序，避免将整份正文再次解析成对象。
 export function validateCapturedEvent(
-  input: ReplicaEvent,
+  input: unknown,
   profile: ReplicationProfile,
   limits: ReplicaDecodeLimits
 ) {

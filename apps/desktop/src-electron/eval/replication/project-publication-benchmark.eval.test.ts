@@ -5,6 +5,13 @@ import { join, resolve } from "node:path";
 import { threadId } from "node:worker_threads";
 import { platform, arch, cpus } from "node:os";
 import { setImmediate as yieldTask } from "node:timers/promises";
+import {
+  configuration,
+  open,
+  projectImage,
+  receiptConnection,
+  expectSameFrames,
+} from "./project-image-fixture";
 import { upgradeWorkers } from "./activation-worker-fixture";
 import {
   prepareDatabaseCommand,
@@ -21,11 +28,8 @@ import {
   referenceKey,
   sqlValue,
   replicaMetadataPolicies,
-  type ReplicaCheckpoint,
 } from "@tau/db-schema/replication";
 import Database from "better-sqlite3";
-import { createInitialNodeDocument, storeDocumentState } from "@tau/collaboration";
-import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
 import { databaseProfile, readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
@@ -51,120 +55,6 @@ import ProjectTable from "../../main/modules/tables/project";
 import RandomWalkTable from "../../main/modules/tables/random-walk";
 
 vi.mock("electron");
-
-const configuration = { source: "project-bench", epoch: "epoch", actor: "desktop" };
-
-async function open(
-  db: Database.Database,
-  options: ReplicaStoreOptions = {},
-  checkpoint?: ReplicaCheckpoint
-) {
-  const { policies } = auditMainReplicationCatalog(readReplicationCatalog(db));
-  const identity = checkpoint ? { ...configuration, actor: "receiver" } : configuration;
-  return ReplicaStore.open(
-    new ReplicaDriver({}, db),
-    identity,
-    policies,
-    checkpoint,
-    undefined,
-    desktopReplicaCodecs,
-    {
-      ...desktopMainReplicaStoreOptions(policies),
-      initialization: "create",
-      ...options,
-    }
-  );
-}
-
-async function projectImage(size: number, extraRows = 0) {
-  const db = new Database(":memory:");
-  initializeReplicaMainSchema(db, "bench");
-  db.prepare("INSERT INTO library_identity VALUES(1,?,'base',NULL,1)").run(configuration.source);
-  // 用小行补足反馈中的事实与事件规模，正文形状仍由真实协作文档提供。
-  if (extraRows) {
-    const insert = db.prepare("INSERT INTO home_panel_layout VALUES(?,?,0,1)");
-    db.transaction(() => {
-      for (let i = 0; i < extraRows; i++) insert.run(String(i), i);
-    })();
-  }
-  const store = await open(db);
-  try {
-    store.reconcile();
-    const paragraph = await prepareContentContract("host.paragraph", {
-      type: "paragraph",
-      dataVersion: 1,
-      kind: "block",
-      isVoid: false,
-    });
-    const documents: { id: number; documentId: string; hash: string; state: Buffer }[] = [];
-    for (let id = 1; id <= size; id++) {
-      const documentId = "doc" + id;
-      const doc = await createInitialNodeDocument(
-        { sourceId: configuration.source, documentId, revision: "initial" },
-        {
-          title: "",
-          bannerBg: "",
-          bannerPosition: "center",
-          content: Array.from({ length: 28 }, (_, index) => ({
-            type: "paragraph",
-            collabId: "p" + index,
-            tauContract: paragraph.id,
-            children: [{ text: "营养学和生活".repeat(40) + id + index }],
-          })),
-        },
-        { [paragraph.id]: paragraph.contract }
-      );
-      try {
-        const { state, hash } = ContentDocumentStateTable.capture(doc);
-        documents.push({ id, documentId, hash, state: Buffer.from(storeDocumentState(state)) });
-      } finally {
-        doc.destroy();
-      }
-    }
-    store.write(database => {
-      database
-        .prepare(
-          "INSERT INTO project(id,create_time,update_time,title,desc,children) VALUES(1,1,1,'知识库','[]',?)"
-        )
-        .run(JSON.stringify(documents.map(doc => doc.id)));
-      for (const { id, documentId, hash, state } of documents) {
-        database
-          .prepare(
-            "INSERT INTO contents(id,create_time,update_time,content,count,ref_count) VALUES(?,1,1,'[]',0,1)"
-          )
-          .run(id);
-        database
-          .prepare(
-            "INSERT INTO content_documents(content_id,document_id,format_version,contract_ids,revision) VALUES(?,?,4,'[]','')"
-          )
-          .run(id, documentId);
-        database
-          .prepare(
-            "INSERT INTO project_item(id,title,create_time,update_time,children,parents,projects,ref_type,ref_id,content_id) VALUES(?,'',1,1,'[]','[]','[1]','',0,?)"
-          )
-          .run(id, id);
-        database.prepare("INSERT INTO content_document_states VALUES(?,'','',?)").run(id, state);
-        database.prepare("INSERT INTO content_document_history_receipts VALUES(?,?)").run(id, hash);
-      }
-    });
-    // 规模样本从初始正文已经整组发布后开始，超前台预算的组由显式冲刷完成。
-    expect(store.flushPublications().pending).toBe(false);
-    if (extraRows) {
-      const update = db.prepare("UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id=?");
-      for (let i = 0; i < 441; i++) store.write(() => update.run(String(i)));
-    }
-    return db.serialize();
-  } finally {
-    store.close();
-  }
-}
-
-// 对大事件逐帧比较原字节，避免断言库枚举每个二进制下标。
-function expectSameFrames(store: ReplicaStore, original: readonly Uint8Array[]) {
-  const current = store.frames();
-  expect(current.length).toBe(original.length);
-  original.forEach((bytes, index) => expect(Buffer.compare(bytes, current[index])).toBe(0));
-}
 
 // 历史上一个无关的标题意图能挡住整库浏览记录。混合事务仍须等待正文准备完成。
 it("浏览记录越过无关正文的等待，混合修改不可提前发出，逆序重复收件与完整重放一致", async () => {
@@ -261,10 +151,13 @@ it("首次建立引用索引在隔离连接完成，抢先写入不发布半份�
   db.pragma("journal_mode=WAL");
   const { policies } = auditMainReplicationCatalog(readReplicationCatalog(db));
   const { signal } = new AbortController();
+  let hasMemory = false;
   const verification = desktopBackgroundVerification(
     { getPath: () => directory },
     policies,
-    signal
+    signal,
+    undefined,
+    async () => hasMemory
   );
   const planner = desktopIncrementalPlanner(
     policies,
@@ -272,7 +165,8 @@ it("首次建立引用索引在隔离连接完成，抢先写入不发布半份�
     join(directory, "replica-incremental-worker.js")
   );
   let interrupt = true;
-  let rescue = false;
+  const collected = Promise.withResolvers<void>();
+  const publish = Promise.withResolvers<void>();
   const store = await open(db, {
     incrementalPlanner: planner,
     initialization: "resume",
@@ -283,10 +177,9 @@ it("首次建立引用索引在隔离连接完成，抢先写入不发布半份�
       async admissions(source, owners) {
         if (!verification.admissions) throw new Error("缺少隔离补验能力");
         const result = await verification.admissions(source, owners);
-        if (rescue) {
-          rescue = false;
-          source.write(db => ProjectTable.recordOpen(db, 1, 4));
-        }
+        if (!result.size) return result;
+        collected.resolve();
+        await publish.promise;
         return result;
       },
       references(source, target, beforeInstall) {
@@ -321,9 +214,21 @@ it("首次建立引用索引在隔离连接完成，抢先写入不发布半份�
     await store.prepareReferenceTarget("contents");
     expect(coverage()).toBe(1n);
     await store.prepareLocalCapture();
-    rescue = true;
-    await expect(store.prepareWrite()).rejects.toThrow("REPLICA_PLAN_STALE");
-    await store.prepareWrite();
+    await store.warmAdmissionReads();
+    expect(store.prepareWrite()).toBeUndefined();
+    store.write(db => ProjectTable.recordOpen(db, 1, 2));
+    hasMemory = true;
+    const pending = store.warmAdmissionReads();
+    await Promise.race([collected.promise, pending]);
+    try {
+      expect(store.prepareWrite()).toBeUndefined();
+      store.write(db => ProjectTable.recordOpen(db, 1, 4));
+    } finally {
+      publish.resolve();
+    }
+    await expect(pending).rejects.toThrow("REPLICA_PLAN_STALE");
+    expect(db.prepare("SELECT last_open_item_id FROM project WHERE id=1").pluck().get()).toBe(4n);
+    await store.warmAdmissionReads();
     store.write(db => ProjectTable.recordOpen(db, 1, 5));
     expect(store.prepareWrite()).toBeUndefined();
   } finally {
@@ -587,47 +492,6 @@ it("首次基线交付后可在原连接继续捕获并由独立读线程接续"
     if (db.open) driver.close();
   }
 }, 30000);
-
-function receiptConnection(
-  file: string,
-  workers: Awaited<ReturnType<typeof upgradeWorkers>>,
-  options: (db: Database.Database) => ReplicaStoreOptions,
-  verificationDirectory = workers.directory
-) {
-  const { directory, desktopBackgroundPlan, desktopBackgroundVerification } = workers;
-  return async (path = file) => {
-    const db = new Database(path);
-    db.pragma("journal_mode=WAL");
-    const { policies } = auditMainReplicationCatalog(readReplicationCatalog(db));
-    const activation = new AbortController();
-    const { signal } = activation;
-    const planner = desktopIncrementalPlanner(
-      policies,
-      signal,
-      join(directory, "replica-incremental-worker.js")
-    );
-    const store = await open(db, {
-      initialization: "resume",
-      ...options(db),
-      incrementalPlanner: planner,
-      backgroundPlan: desktopBackgroundPlan(policies, () => undefined, signal),
-      backgroundVerification: desktopBackgroundVerification(
-        { getPath: () => verificationDirectory },
-        policies,
-        signal
-      ),
-    });
-    return {
-      activation,
-      store,
-      async close(save = true) {
-        await planner.drain();
-        if (save) await store.saveVerifiedImage();
-        store.close();
-      },
-    };
-  };
-}
 
 async function seedInbox(file: string, history = 1) {
   const db = new Database(file);

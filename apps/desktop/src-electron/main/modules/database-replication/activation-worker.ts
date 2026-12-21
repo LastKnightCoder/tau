@@ -1,3 +1,5 @@
+import type { SyncUpgradeJob, SyncUpgradeResult } from "./sync-upgrade";
+import type { DesktopCaptureJob, DesktopCaptureCommit } from "./local-capture";
 import type { FactRepair } from "./fact-repair";
 import { beginReplicaPlanning } from "./planning-load";
 import { recordMemory, type ReplicaMemoryMessage } from "../../services/replica-memory";
@@ -7,6 +9,7 @@ import { activationDiagnostics } from "./activation-diagnostics";
 import type { ReplicaDiagnosticState } from "@tau/database-replication/diagnostics";
 import type { HistoricalBoard } from "../whiteboard-documents/resource-references";
 import { Worker } from "node:worker_threads";
+import type Database from "better-sqlite3";
 import { libraryObjectRoot, type ReplicaObjectProvider } from "@tau/database-replication/transport";
 import type { ProfileAnchor } from "@tau/database-replication/main/profile-material";
 import { join } from "node:path";
@@ -21,6 +24,14 @@ import type {
   ReplicaProgressListener,
   ReplicaSyncProgress,
 } from "@tau/database-replication/progress";
+
+// 只给需要解码不可拆分大值的任务留出额外空间。常规批量事务仍使用固定工作集。
+export function hasWideReplicaField(db: Database.Database) {
+  return !!db
+    .prepare(`SELECT 1 FROM replica_field_objects WHERE kind='roots'
+    AND CASE WHEN json_valid(CAST(bytes AS TEXT)) THEN CAST(json_extract(CAST(bytes AS TEXT),'$[2]') AS INTEGER) END > 8388608 LIMIT 1`)
+    .get();
+}
 
 export interface JoinJob {
   kind: "join";
@@ -58,6 +69,8 @@ export type InstallationStep =
     };
 
 export type ActivationJob =
+  | SyncUpgradeJob
+  | DesktopCaptureJob
   | { kind: "repair-preview"; file: string; registration: UpgradeJob["registration"] }
   | {
       kind: "repair-install";
@@ -98,6 +111,8 @@ export type ActivationJob =
       | { kind: "references"; targetIndex: string | boolean; device: bigint; inode: bigint }
       | {
           kind: "plan";
+          localFirst?: boolean;
+          wide?: boolean;
           verified: boolean;
           appendRevision?: bigint;
           mirrorFile?: string;
@@ -113,6 +128,8 @@ export type ActivationJob =
     });
 export type ActivationMessage =
   | ReplicaMemoryMessage
+  | { upgraded: SyncUpgradeResult }
+  | { capture: DesktopCaptureCommit }
   | { confirm: UpgradeStep }
   | { installBaseline: "before" | "committed" }
   | { installation: InstallationStep }
@@ -141,6 +158,8 @@ export function runActivationWorker(
     join?: Pick<ReplicaObjectProvider, "get" | "list">;
     installation?: (step: InstallationStep) => void;
     references?: () => void;
+    capture?: (commit: DesktopCaptureCommit) => void;
+    upgraded?: (commit: SyncUpgradeResult) => Promise<void>;
     admissions?: (ranges: ReturnType<ReplicaStore["collectAdmissionRanges"]>) => void;
     installBaseline?: (step: "before" | "committed") => void;
     imageDigest?: (digest: string, threadId: number) => void;
@@ -157,6 +176,13 @@ export function runActivationWorker(
   return new Promise<ReplicaBackgroundPlan | undefined>((resolve, reject) => {
     const worker = new Worker(join(__dirname, "replica-activation-worker.js"), {
       workerData: { job, cancel },
+      // 独立转换超出堆预算时保留队首，不能以主进程内存兜底。
+      resourceLimits:
+        job.kind === "sync-upgrade" ||
+        job.kind === "capture" ||
+        (job.kind === "plan" && job.localFirst)
+          ? { maxOldGenerationSizeMb: job.wide ? 384 : 128, maxYoungGenerationSizeMb: 8 }
+          : undefined,
     });
     worker.once("exit", beginReplicaPlanning());
     const { threadId } = worker;
@@ -166,6 +192,9 @@ export function runActivationWorker(
         : undefined;
     const stop = () => {
       Atomics.store(cancel, 0, 1);
+      // 捕获线程只持有私有文件，关库无需等长事务的冷核验自然结束。
+      if ((job.kind === "capture" || job.kind === "sync-upgrade") && signal?.aborted)
+        void worker.terminate().catch(() => undefined);
       if (root) worker.postMessage({ cancelled: true } satisfies JoinReply);
     };
     signal?.addEventListener("abort", stop, { once: true });
@@ -201,6 +230,8 @@ export function runActivationWorker(
         "board" in message ||
         "installBaseline" in message ||
         "installation" in message ||
+        "upgraded" in message ||
+        "capture" in message ||
         "references" in message
       ) {
         void (async () => {
@@ -226,6 +257,10 @@ export function runActivationWorker(
               handlers?.beforeRepair
             )
               await handlers.beforeRepair();
+            else if ("upgraded" in message && job.kind === "sync-upgrade" && handlers?.upgraded)
+              await handlers.upgraded(message.upgraded);
+            else if ("capture" in message && job.kind === "capture" && handlers?.capture)
+              handlers.capture(message.capture);
             else if ("references" in message && job.kind === "references" && handlers?.references)
               handlers.references();
             else if ("board" in message && job.kind === "whiteboards" && handlers?.board)

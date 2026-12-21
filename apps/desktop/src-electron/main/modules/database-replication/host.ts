@@ -104,6 +104,7 @@ import {
 } from "./managed";
 import { ReplicaResourceFiles } from "./resource-files";
 import { SessionReceipts } from "./session-receipts";
+import { desktopLocalCapture } from "./local-capture";
 import { desktopIncrementalPlanner } from "./incremental-plan";
 import { app } from "electron";
 import {
@@ -118,6 +119,7 @@ import { desktopRollupReader } from "./rollup-reader";
 import { perfBuildId } from "../../../../shared/perf-build";
 
 export interface DesktopReplicaRegistration {
+  readonly syncUpgrade?: import("./pending-upgrade").DesktopSyncUpgrade;
   readonly verifiedUpgrade?: Parameters<ReplicaStore["prepareOpening"]>[2];
   readonly uploadPolicy?: import("@tau/database-replication/resource-sync-page").ReplicaUploadPolicy;
   readonly schedule?: ReplicaSyncConfigurationPort;
@@ -148,6 +150,7 @@ export interface DesktopReplicaRegistration {
 }
 interface Session {
   checkpoints?: ReturnType<typeof desktopImageCheckpoints>;
+  localCapture?: ReturnType<typeof desktopLocalCapture>;
   readonly drainPlanner?: () => Promise<void>;
   readonly planning: AbortController;
   store: ReplicaStore;
@@ -307,6 +310,7 @@ export class DesktopReplicaHost {
       registration = this.registrations.get(key(name));
     if (!session || !registration || session.closing) throw new Error("REPLICA_CLOSED");
     const generation = session.generation;
+    await session.store.prepareTransfer?.();
     await registration.prepareRetention?.();
     check();
     if (needsHorizon) await session.store.preparePeerHorizon();
@@ -536,7 +540,10 @@ export class DesktopReplicaHost {
         const session = this.sessions.get(key(name));
         if (!session || session.store !== store || session.closing || session.activationError)
           return;
-        return { store: session.store, busy: session.sync.status.phase === "syncing" };
+        return {
+          store: session.store,
+          busy: session.sync.status.phase === "syncing" || this.optimizing.has(key(name)),
+        };
       });
       const incrementalPlanner =
         process.type === "browser" &&
@@ -602,6 +609,11 @@ export class DesktopReplicaHost {
         (!registration.resourceDirectory || !isAbsolute(registration.resourceDirectory))
       )
         throw new Error("资料库资源宿主目录尚未配置");
+      if (
+        registration.syncUpgrade &&
+        (!incrementalPlanner || !registration.joinGeneration || !hasResources)
+      )
+        throw new Error("REPLICA_CAPTURE_MIGRATION_REQUIRED");
       const joining =
         registration.join && !database.prepare("SELECT 1 FROM replica_state LIMIT 1").get();
       const pages =
@@ -742,13 +754,19 @@ export class DesktopReplicaHost {
               checkpoint,
               undefined,
               codecs,
-              joinGeneration || resumedBaseline
-                ? { ...storeOptions, initialization: "resume" }
-                : preparedBaseline
-                  ? { ...initialOptions, preparedBaseline }
-                  : initialOptions
+              registration.syncUpgrade
+                ? { ...storeOptions, deferUpgradeFrom: registration.syncUpgrade.boundary.from }
+                : joinGeneration || resumedBaseline
+                  ? { ...storeOptions, initialization: "resume" }
+                  : preparedBaseline
+                    ? { ...initialOptions, preparedBaseline }
+                    : initialOptions
             );
-      if (storeOptions.metadataStorage === 2 && !replicaMetadataStorageReady(database)) {
+      if (
+        !registration.syncUpgrade &&
+        storeOptions.metadataStorage === 2 &&
+        !replicaMetadataStorageReady(database)
+      ) {
         const previousProfiles = store.previousProfiles;
         database
           .transaction(() => {
@@ -1076,10 +1094,22 @@ export class DesktopReplicaHost {
         ));
       };
       let activationError: Error | undefined;
+      const localCapture =
+        incrementalPlanner && registration.joinGeneration && hasResources
+          ? desktopLocalCapture(
+              store,
+              registration.joinGeneration,
+              policies,
+              opening.planning.signal,
+              verifiedBaseline ?? registration.verifiedUpgrade,
+              registration.syncUpgrade
+            )
+          : undefined;
       if (
-        joinGeneration ||
-        resumedBaseline ||
-        registration.storeOptions?.initialization === "resume"
+        !localCapture &&
+        (joinGeneration ||
+          resumedBaseline ||
+          registration.storeOptions?.initialization === "resume")
       ) {
         try {
           await store.prepareOpening(
@@ -1103,6 +1133,7 @@ export class DesktopReplicaHost {
       }
       const sync = createSync();
       const session: Session = {
+        localCapture,
         pairingRequired: Boolean(registration.rejoin && store.retirement()),
         activationError,
         planning: opening.planning,
@@ -1173,10 +1204,12 @@ export class DesktopReplicaHost {
         if (options?.allowLocalAfterRollback) return replicaDatabaseConnection(database);
         throw session.activationError;
       }
-      void store.warmIncrementalPlanner().catch(error => {
-        if (!opening.planning.signal.aborted)
-          diagnostics.changed("plan", "stale", { role: "candidate" }, error);
-      });
+      if (localCapture) scheduleReconcile();
+      else
+        void store.warmIncrementalPlanner().catch(error => {
+          if (!opening.planning.signal.aborted)
+            diagnostics.changed("plan", "stale", { role: "candidate" }, error);
+        });
       return replicaDatabaseConnection(database);
     } catch (error) {
       if (initialized) throw error;
@@ -1437,6 +1470,8 @@ export class DesktopReplicaHost {
         check();
         await session.sync.stop();
         check();
+        await session.store.prepareTransfer?.();
+        check();
         await rejoin(session.store, check);
         check();
         session.sync = session.createSync();
@@ -1493,6 +1528,7 @@ export class DesktopReplicaHost {
     };
     try {
       await this.pause(name);
+      await session?.store.prepareTransfer?.();
       return restore;
     } catch (error) {
       await restore();
@@ -1579,11 +1615,13 @@ export class DesktopReplicaHost {
         session.provider.close(),
         session.drainPlanner?.(),
         session.checkpoints?.drain(),
+        session.localCapture?.drain()?.catch(() => undefined),
       ]);
       await session.lifecycle.catch(() => undefined);
       try {
         session.stopStatus();
-        if (!keepDatabase) await session.store.saveVerifiedImage();
+        if (!keepDatabase && !session.localCapture?.pending())
+          await session.store.saveVerifiedImage();
         else
           session.store.diagnostics.emit("plan", "skip", {
             step: "receipt-save",

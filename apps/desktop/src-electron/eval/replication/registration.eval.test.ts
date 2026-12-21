@@ -35,12 +35,14 @@ import {
   canonicalJson,
   canonicalReplicationTable,
   compileReplicationProfile,
+  createUnavailableResource,
   decodeReplicaEvent,
   replicaMetadataPolicies,
   sqlValue,
   type TableDefinition,
   type TablePolicy,
 } from "@tau/db-schema/replication";
+import { assertFileName, CHUNK_BYTES, rootPayload } from "@tau/db-schema/sync-protocol";
 import agentSchema from "@tau/db-schema/schema/content-agent.sql?raw";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import MAIN_SQL from "@tau/db-schema/schema/main.sql?raw";
@@ -4831,6 +4833,17 @@ it.runIf(!!process.env.TAU_REPLICA_FULL_LIBRARY)(
           ).map(column => column.name),
         ])
       );
+      // 首次准备会给旧的空排除标识补值，按冻结文件单独核对，已绑定的标识必须原样保留。
+      const exclusionColumns = originalColumns.resource_sync_blacklist;
+      const priorId = exclusionColumns.includes("resource_id") ? "resource_id" : "NULL";
+      originalColumns.resource_sync_blacklist = exclusionColumns.filter(
+        name => name !== "resource_id"
+      );
+      const exclusions = frozen
+        .prepare(
+          `SELECT file_name, ${priorId} AS resource_id FROM resource_sync_blacklist ORDER BY file_name`
+        )
+        .all() as { file_name: string; resource_id: string | null }[];
       const portableColumns = Object.fromEntries(
         names.map(table => [
           table,
@@ -5116,15 +5129,35 @@ it.runIf(!!process.env.TAU_REPLICA_FULL_LIBRARY)(
           originalPortableRows[table]
         );
       }
-      expect(
-        target
-          .prepare("SELECT file_name,resource_id FROM resource_sync_blacklist ORDER BY file_name")
-          .all()
-      ).toEqual(
-        db
-          .prepare("SELECT file_name,resource_id FROM resource_sync_blacklist ORDER BY file_name")
-          .all()
-      );
+      for (const row of exclusions) {
+        if (row.resource_id !== null) continue;
+        assertFileName(row.file_name);
+        const path = join(sample, "resources", row.file_name);
+        if (!existsSync(path)) {
+          row.resource_id = createUnavailableResource(
+            source,
+            `~/.editor/resources/${row.file_name}`,
+            digest
+          ).rootHash;
+          continue;
+        }
+        const size = statSync(path).size;
+        const chunks = [];
+        for (let start = 0; start < size; start += CHUNK_BYTES) {
+          const end = Math.min(start + CHUNK_BYTES, size) - 1;
+          const hash = createHash("sha256");
+          for await (const bytes of createReadStream(path, { start, end })) hash.update(bytes);
+          chunks.push({ size: end - start + 1, sha256: hash.digest("hex") });
+        }
+        row.resource_id = digest(rootPayload({ name: "resource", size, chunks }));
+      }
+      for (const connection of [db, target]) {
+        expect(
+          connection
+            .prepare("SELECT file_name,resource_id FROM resource_sync_blacklist ORDER BY file_name")
+            .all()
+        ).toEqual(exclusions);
+      }
       const targets: Record<string, string> = {
         card: "cards",
         article: "articles",

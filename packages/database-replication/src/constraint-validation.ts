@@ -6,6 +6,7 @@ import {
 } from "@tau/db-schema/replication";
 import type { ReplicaDriver, CapturedRow, NativeScalar } from "./driver";
 import { preparePageReferenceTargets } from "./page-foreign-keys";
+import { physicalStatement } from "./physical-statement";
 import { randomUUID } from "./crypto";
 import { updatedColumns, type ReplicaRowAddress } from "./codec-admissions";
 import { quoteIdentifier as quote } from "./catalog";
@@ -128,12 +129,11 @@ export function createReplicaConstraintScope(profile: ReplicationProfile) {
       /\bCOLLATE\b/i.test(source.sql + reader.sql)
     )
       return;
-    const read = driver.db
-      .prepare(
-        `SELECT ${quote(column)} FROM ${quote(target)} WHERE ${source.primaryKey.map(key => `${quote(key)} IS ?`).join(" AND ")}`
-      )
-      .safeIntegers(true)
-      .pluck();
+    const read = physicalStatement(
+      driver.db,
+      `SELECT ${quote(column)} FROM ${quote(target)} WHERE ${source.primaryKey.map(key => `${quote(key)} IS ?`).join(" AND ")}`,
+      "value"
+    );
     const keys: SqlValue[][] = [];
     for (const [i, change] of changes.entries()) {
       if (change.table !== target) continue;
@@ -259,21 +259,24 @@ export class ConstraintValidation {
     this.#scope = createReplicaConstraintScope(profile);
   }
   private stamp() {
-    return `${this.driver.stamp()}:${String(this.driver.db.pragma("temp.schema_version", { simple: true }))}`;
+    return `${this.driver.stamp()}:${String(physicalStatement(this.driver.db, "PRAGMA temp.schema_version", "value").get())}`;
   }
   private schema(): string {
     return ["main", "temp"]
-      .map(schema => String(this.driver.db.pragma(`${schema}.schema_version`, { simple: true })))
+      .map(schema =>
+        String(physicalStatement(this.driver.db, `PRAGMA ${schema}.schema_version`, "value").get())
+      )
       .join(":");
   }
   current(): boolean {
     return (
       this.#stamp !== undefined &&
       this.#stamp === this.stamp() &&
-      this.driver.db
-        .prepare("SELECT token FROM temp.tau_replica_constraint_validation WHERE id=1")
-        .pluck()
-        .get() === this.#token
+      physicalStatement(
+        this.driver.db,
+        "SELECT token FROM temp.tau_replica_constraint_validation WHERE id=1",
+        "value"
+      ).get() === this.#token
     );
   }
   scope(changes: readonly ReplicaRowAddress[], verifyTargets = false) {
@@ -283,7 +286,8 @@ export class ConstraintValidation {
   prepare(): () => void {
     const token = randomUUID(),
       db = this.driver.db;
-    db.prepare(
+    physicalStatement(
+      db,
       "INSERT INTO temp.tau_replica_constraint_validation VALUES(1,?) ON CONFLICT(id) DO UPDATE SET token=excluded.token"
     ).run(token);
     return () => {

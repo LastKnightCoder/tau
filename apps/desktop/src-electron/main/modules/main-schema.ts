@@ -248,7 +248,11 @@ function prepareMainSchema(
   const meta = tables.some(table => table.name === "schema_meta")
     ? Object.fromEntries(
         (
-          db.prepare("SELECT key, value FROM schema_meta").all() as { key: string; value: string }[]
+          db
+            .prepare(
+              "SELECT key,value FROM schema_meta WHERE key IN ('main_schema_hash','main_schema_version')"
+            )
+            .all() as { key: string; value: string }[]
         ).map(({ key, value }) => [key, value])
       )
     : {};

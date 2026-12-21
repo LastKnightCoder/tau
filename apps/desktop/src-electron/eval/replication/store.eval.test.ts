@@ -42,6 +42,7 @@ import {
 } from "../../main/modules/database-replication/fact-repair";
 import { upgradeImageDigest, ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { managedReplicaDatabase } from "../../main/modules/database-replication/managed";
+import { ReplayFields } from "../../main/modules/database-replication/replay-fields";
 import { binding, exchange, namespace, peer, policies, schema, visible } from "./fixture";
 
 const owned: ReplicaStore[] = [];
@@ -1616,6 +1617,43 @@ it("唯一约束冲突的结果与到达顺序无关且不阻塞同设备的独�
   expect(left.driver.db.prepare("SELECT title FROM folders").all()).toEqual([
     { title: "独立文件夹" },
   ]);
+});
+
+it("没有新收件时重开仍能安装上轮等待的二进制原件，重复回放不重复写入", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tau-replay-"));
+  directories.push(home);
+  const file = join(home, "receiver.db");
+  const source = await peer();
+  owned.push(source);
+  const target = await peer(source.checkpoint(), file, "receiver", {
+    storeOptions: { deferApply: () => ["local-preparation:document"] },
+  });
+  owned.push(target);
+  const bytes = Buffer.alloc(48000, 0xab);
+  source.write(db => db.prepare("INSERT INTO opaque(bits) VALUES(?)").run(bytes));
+  await exchange(source, target);
+  expect(target.outcomes().map(row => row.status)).toEqual(["waiting"]);
+  expect(target.driver.db.prepare("SELECT bits FROM opaque").get()).toBeUndefined();
+  target.close();
+
+  const fields = new ReplayFields(join(home, "values"));
+  try {
+    const resumed = await peer(undefined, file, "receiver", {
+      storeOptions: {
+        eventWindow: false,
+        stageReplayFields: input => fields.stage(input),
+        stageInstall: driver => fields.install(driver, file),
+      },
+    });
+    owned.push(resumed);
+    resumed.reconcile();
+    resumed.reconcile();
+    fields.check();
+    expect(resumed.outcomes().map(row => row.status)).toEqual(["applied"]);
+    expect(resumed.driver.db.prepare("SELECT bits FROM opaque").pluck().all()).toEqual([bytes]);
+  } finally {
+    fields.close();
+  }
 });
 
 it("乱序与重复收件等待前置创建并且只物化一次", async () => {

@@ -18,7 +18,7 @@ patchedDependencies:
   '@earendil-works/pi-agent-core@1.5.2': b69038e90905e4c3c0f441ad45381c7677426b0c89fa65829099977855c4f949
   '@earendil-works/pi-coding-agent@1.5.2': ef53b8544affa655c1170c5de962a258793667883b16f5b66d2079e447ded3b4
   '@embedpdf/plugin-annotation@3.5.0': ada4d06c60f3c25d734b4f401585c29d958c3b34b96fa59a23928dd98f94c0c0
-  better-sqlite3@13.2.0: bcd9f053c8efcbf27a4a3e6ec24741af8f133714bcd720613f6eb5191699d18b
+  better-sqlite3@13.2.0: 8c856012d8abedf9bdf2c4867ad94271d1971833d820b64b00bc12db8ae8c77c
   lib0@0.2.117: 7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199
   slate-dom@0.126.0: 14d4506500ba5a5aae47f8aa880d9b0262a6cb1f1057a01bf913c3e0005ebd14
   slate-react@0.126.4: 8b19b73a1dff38040f2b952b5b597934040cda22b14957410898b9fce8790062
@@ -475,7 +475,7 @@ importers:
         version: 6.0.0
       better-sqlite3:
         specifier: 13.2.0
-        version: 13.2.0(patch_hash=bcd9f053c8efcbf27a4a3e6ec24741af8f133714bcd720613f6eb5191699d18b)
+        version: 13.2.0(patch_hash=8c856012d8abedf9bdf2c4867ad94271d1971833d820b64b00bc12db8ae8c77c)
       electron-updater:
         specifier: ^6.6.4
         version: 6.8.9
@@ -19051,7 +19051,7 @@ snapshots:
       bindings: 1.5.0
       prebuild-install: 7.1.3
 
-  better-sqlite3@13.2.0(patch_hash=bcd9f053c8efcbf27a4a3e6ec24741af8f133714bcd720613f6eb5191699d18b):
+  better-sqlite3@13.2.0(patch_hash=8c856012d8abedf9bdf2c4867ad94271d1971833d820b64b00bc12db8ae8c77c):
     dependencies:
       node-addon-api: 8.9.2
 

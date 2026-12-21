@@ -272,6 +272,14 @@ NODE_METHOD(Database::JS_tauSync) {
 		TauSnapshot::pending = nullptr;
 		return result;
 	}
+	if (action == "restoreInsertRowid") {
+		if (sqlite3_get_autocommit(db->db_handle) || !info[1].IsBigInt()) return ThrowTypeError(env, "Expected transaction and row id");
+		bool exact = false;
+		auto id = info[1].As<Napi::BigInt>().Int64Value(&exact);
+		if (!exact) return ThrowRangeError(env, "Invalid row id");
+		sqlite3_set_last_insert_rowid(db->db_handle, id);
+		return env.Undefined();
+	}
 	if (action == "pendingPages") {
 		if (!info[1].IsBuffer() || !info[2].IsNumber()) return ThrowTypeError(env, "Expected page buffer and page size");
 		auto output = info[1].As<Napi::Buffer<unsigned char>>();
@@ -442,20 +450,28 @@ NODE_METHOD(Database::JS_tauSync) {
 		sqlite3_free(bytes);
 		return result;
 	}
-	if (action == "inspect" || action == "apply" || action == "applyCaptured") {
-		if (!info[1].IsBuffer()) return ThrowTypeError(env, "Expected a changeset Buffer");
-		auto bytes = info[1].As<Napi::Buffer<char>>();
-		if (bytes.Length() > static_cast<size_t>(MAX_BUFFER_SIZE)) return ThrowRangeError(env, "Changeset exceeds SQLite input limit");
+	const bool captured = action == "applyCaptured" || action == "applyInverseCaptured";
+	if (action == "inspect" || action == "apply" || captured) {
+		const bool streamed = captured && info[1].IsFunction();
+		void* data = nullptr;
+		int size = 0;
+		if (!streamed) {
+			if (!info[1].IsBuffer()) return ThrowTypeError(env, "Expected a changeset Buffer");
+			auto bytes = info[1].As<Napi::Buffer<char>>();
+			if (bytes.Length() > static_cast<size_t>(MAX_BUFFER_SIZE)) return ThrowRangeError(env, "Changeset exceeds SQLite input limit");
+			data = bytes.Data();
+			size = static_cast<int>(bytes.Length());
+		}
 		if (action == "inspect") {
 			auto rows = Napi::Array::New(env);
-			int status = TauSync::Inspect(env, bytes.Data(), static_cast<int>(bytes.Length()), rows);
+			int status = TauSync::Inspect(env, data, size, rows);
 			if (env.IsExceptionPending()) return env.Undefined();
 			if (status != SQLITE_OK) return TauSync::Fail(env, db, status);
 			return rows;
 		}
 		if (sqlite3_get_autocommit(db->db_handle)) return ThrowTypeError(env, "Apply requires an outer transaction");
 		int triggers = 1;
-		if (action == "applyCaptured") {
+		if (captured) {
 			int status = sqlite3_db_config(db->db_handle, SQLITE_DBCONFIG_ENABLE_TRIGGER, -1, &triggers);
 			if (status != SQLITE_OK) return TauSync::Fail(env, db, status);
 			status = sqlite3_db_config(db->db_handle, SQLITE_DBCONFIG_ENABLE_TRIGGER, 0, nullptr);
@@ -463,9 +479,17 @@ NODE_METHOD(Database::JS_tauSync) {
 		}
 		std::vector<TauSync::Conflict> conflicts;
 		db->busy = true;
-		int status = sqlite3changeset_apply_v2(db->db_handle, static_cast<int>(bytes.Length()), bytes.Data(), nullptr, TauSync::AbortConflict, &conflicts, nullptr, nullptr, SQLITE_CHANGESETAPPLY_FKNOACTION);
+		int flags = SQLITE_CHANGESETAPPLY_FKNOACTION;
+		if (action == "applyInverseCaptured") flags |= SQLITE_CHANGESETAPPLY_INVERT;
+		int status;
+		if (streamed) {
+			TauSync::Stream stream{info[1].As<Napi::Function>()};
+			status = sqlite3changeset_apply_v2_strm(db->db_handle, TauSync::Read, &stream, nullptr, TauSync::AbortConflict, &conflicts, nullptr, nullptr, flags);
+		} else {
+			status = sqlite3changeset_apply_v2(db->db_handle, size, data, nullptr, TauSync::AbortConflict, &conflicts, nullptr, nullptr, flags);
+		}
 		db->busy = false;
-		if (action == "applyCaptured") {
+		if (captured) {
 			int restored = sqlite3_db_config(db->db_handle, SQLITE_DBCONFIG_ENABLE_TRIGGER, triggers, nullptr);
 			if (restored != SQLITE_OK) return TauSync::Fail(env, db, restored);
 		}

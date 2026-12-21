@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { join } from "node:path";
 import type { ReplicaCheckpoint } from "@tau/db-schema/replication";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
+import { rememberMainReplicaProfile } from "@tau/database-replication/main/profile-material";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
   ReplicaDiagnostics,
@@ -253,11 +254,17 @@ export function audit(store: ReplicaStore) {
   };
 }
 
-export async function generate(directory: string, scenario: History, count: number) {
+export async function generate(
+  directory: string,
+  scenario: History,
+  count: number,
+  forUpgrade = false
+) {
   const trace: ReplicaDiagnosticEvent[] = [];
   const file = join(directory, "history.db");
   const target = await open(file, identity.actor, trace, directory);
   try {
+    if (forUpgrade) rememberMainReplicaProfile(target.driver.db, target.profile);
     target.reconcile();
     const source = await open(":memory:", "phone", [], undefined, target.checkpoint());
     try {
@@ -269,6 +276,12 @@ export async function generate(directory: string, scenario: History, count: numb
       const byRow = !!desktopMainReplicaStoreOptions(policies).replayByRow;
       return {
         file,
+        revision: Number(
+          target.driver.db
+            .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+            .pluck()
+            .get()
+        ),
         profile: target.profile.hash,
         scenario,
         modes,

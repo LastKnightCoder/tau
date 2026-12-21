@@ -225,3 +225,69 @@ export class CommitPages {
     }
   }
 }
+
+/** 首次核验返回前只记录小笔受管提交涉及的页。新页必须完整覆盖，旧页只保留首次前值。 */
+export class OpeningPages {
+  private constructor(
+    private readonly size: number,
+    private readonly initial: number,
+    private readonly pages: number,
+    private readonly changed: ReadonlyMap<number, { before?: Buffer; after: Buffer }>
+  ) {}
+
+  static stage(
+    db: Database.Database,
+    reader: Database.Database,
+    pending: (data: Buffer, size: number) => number,
+    read: (data: Buffer, page: number) => void,
+    prior?: OpeningPages
+  ) {
+    const start = performance.now();
+    const size = Number(db.pragma("main.page_size", { simple: true }));
+    const pages = Number(db.pragma("main.page_count", { simple: true }));
+    const limit = Math.min(maxPages, Math.floor((2 * 1024 * 1024) / size));
+    if (!db.inTransaction || !reader.inTransaction || !limit) return;
+    const old = Number(reader.pragma("main.page_count", { simple: true }));
+    if (
+      old > pages ||
+      (prior && (prior.pages !== old || prior.size !== size)) ||
+      pages - old > limit ||
+      size !== Number(reader.pragma("main.page_size", { simple: true }))
+    )
+      return;
+    const stride = size + 4;
+    const data = Buffer.allocUnsafe(stride * limit);
+    const count = pending(data, size);
+    if (!Number.isSafeInteger(count) || count <= 0 || count > limit) return;
+    const changed = new Map(prior?.changed);
+    const previous = Buffer.allocUnsafe(size);
+    for (let i = 0; i < count; i++) {
+      const offset = i * stride;
+      const page = data.readUInt32BE(offset);
+      if (page < 1 || page > pages || performance.now() - start > 8) return;
+      let before = changed.get(page)?.before;
+      if (page <= old && !changed.has(page)) {
+        read(previous, page);
+        before = hash("sha256", previous, "buffer");
+      }
+      changed.set(page, {
+        before,
+        after: hash("sha256", data.subarray(offset + 4, offset + stride), "buffer"),
+      });
+    }
+    if (changed.size > maxChanged) return;
+    for (let page = old + 1; page <= pages; page++) if (!changed.has(page)) return;
+    return new OpeningPages(size, prior?.initial ?? old, pages, changed);
+  }
+
+  // 只改写本次核对专用的临时摘要，不能据此签发当前映像的回执。
+  rewind(actual: Uint8Array, pageSize: number) {
+    if (pageSize !== this.size || actual.byteLength !== this.pages * digestSize) return;
+    for (const [page, { before, after }] of this.changed) {
+      const current = leaf(actual, page);
+      if (!current.equals(after) || page <= this.initial !== Boolean(before)) return;
+      if (before) before.copy(current);
+    }
+    return actual.subarray(0, this.initial * digestSize);
+  }
+}

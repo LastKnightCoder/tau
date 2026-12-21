@@ -1,0 +1,87 @@
+import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import { rememberMainReplicaProfile } from "@tau/database-replication/main/profile-material";
+import { ReplicaStore } from "@tau/database-replication/store";
+import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
+import initCounts from "@tau/db-schema/src/operation-counts/initialize.sql?raw";
+import { bootstrapCalendarRecords } from "../../main/modules/main-calendar-records";
+import main from "@tau/db-schema/schema/main.sql?raw";
+import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
+import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
+import { expect } from "vitest";
+
+export async function seedOldUpgrade(file: string, rows: number, events: number, pending = false) {
+  const driver = new ReplicaDriver({}, file);
+  const db = driver.db;
+  db.exec(main);
+  db.exec(
+    "DROP INDEX idx_vlr_pending_clip; ALTER TABLE vibe_learning_resources DROP COLUMN markdown_images"
+  );
+  db.exec(
+    "INSERT INTO library_identity VALUES(1,'upgrade-source','base',NULL,1);INSERT INTO schema_meta VALUES('main_schema_version','56',1)"
+  );
+  db.exec(initCounts);
+  db.transaction(() => bootstrapCalendarRecords(db, true))();
+  const insert = db.prepare("INSERT INTO home_panel_layout VALUES(?,?,0,1)");
+  db.transaction(() => {
+    for (let i = 0; i < rows; i++) insert.run(String(i), i);
+  })();
+  const policies = { ...requireMainReplicationPolicies(readReplicationCatalog(db)) };
+  const learning = policies.vibe_learning_resources;
+  const refs = { ...learning.jsonReferences };
+  delete refs.markdown_images;
+  policies.vibe_learning_resources = { ...learning, jsonReferences: refs };
+  const configuration = { source: "upgrade-source", epoch: "old-epoch", actor: "original-actor" };
+  const store = await ReplicaStore.open(
+    driver,
+    configuration,
+    policies,
+    undefined,
+    undefined,
+    desktopReplicaCodecs,
+    desktopMainReplicaStoreOptions(policies)
+  );
+  rememberMainReplicaProfile(db, store.profile);
+  for (let i = 0; i < events; i++)
+    store.write(db =>
+      db.prepare("UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id=?").run(String(i % rows))
+    );
+  if (pending) {
+    await db.backup(file + ".sender");
+    const sender = await ReplicaStore.open(
+      new ReplicaDriver({}, file + ".sender"),
+      configuration,
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      desktopMainReplicaStoreOptions(policies)
+    );
+    try {
+      sender.write(db => db.exec("INSERT INTO home_panel_layout VALUES('incoming',7,0,1)"));
+      for (const frame of sender.frames()) expect(await store.receive(frame)).toBe("known");
+    } finally {
+      sender.close();
+    }
+  }
+  db.exec(
+    "INSERT OR REPLACE INTO replica_capture_state VALUES('main','{}',(SELECT schema_version FROM pragma_schema_version))"
+  );
+  const profileHash = store.profile.hash;
+  store.close();
+  return {
+    format: "tau-replica-registration",
+    version: 1,
+    sourceId: configuration.source,
+    epoch: configuration.epoch,
+    actor: configuration.actor,
+    generation: "upgrade-generation",
+    profileHash,
+    schemaRevision: 56,
+    providerId: "test",
+    initialization: "create",
+    phase: "active",
+    enabled: true,
+    intentId: "upgrade",
+  } as const;
+}

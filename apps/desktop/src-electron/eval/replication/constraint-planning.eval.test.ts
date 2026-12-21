@@ -8,7 +8,7 @@ import {
   type TablePolicy,
 } from "@tau/db-schema/replication";
 import { ReplicaConstraintPlanner } from "@tau/database-replication/constraint-planner";
-import { createFactMirror } from "@tau/database-replication/fact-mirror";
+import { createFactMirror, factMirrorDigest } from "@tau/database-replication/fact-mirror";
 import { preparePageForeignKeys } from "@tau/database-replication/page-foreign-keys";
 import { readBindings } from "@tau/database-replication/physical";
 import { ReplicaStore } from "@tau/database-replication/store";
@@ -101,6 +101,21 @@ const physical = (mirror: SharedDriver) =>
       "SELECT 'parent' AS kind,id,code AS value FROM parents UNION ALL SELECT 'child',id,parent_id FROM children UNION ALL SELECT 'independent',id,value FROM independent ORDER BY kind,id"
     )
     .all();
+
+it("回放首尾核对能区分相同字节的不同类型及解码后相同的损坏文本", async () => {
+  const { store, mirror } = await fixture();
+  const read = () => factMirrorDigest(mirror.db, store.profile);
+  const before = read();
+  mirror.db.exec("SAVEPOINT replay");
+  mirror.db.exec("UPDATE independent SET value=CAST(value AS BLOB)");
+  expect(read()).not.toBe(before);
+  mirror.db.exec("UPDATE independent SET value=CAST(x'610080' AS TEXT)");
+  const text = read();
+  mirror.db.exec("UPDATE independent SET value=CAST(x'610081' AS TEXT)");
+  expect(read()).not.toBe(text);
+  mirror.db.exec("ROLLBACK TO replay; RELEASE replay");
+  expect(read()).toBe(before);
+});
 
 it("镜像按同一事务保留宽整数、二进制和内嵌零字节，并排除本机行", async () => {
   const { store } = await fixture();

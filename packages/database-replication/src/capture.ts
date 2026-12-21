@@ -115,7 +115,18 @@ type CaptureInput = [
   localScope?: ReplicaLocalScope,
   metadataOnly?: ReplicaPublicationPolicy["metadataOnly"],
   privateRows?: ReadonlyMap<string, ReplicaRowAddress>,
+  pendingCreates?: ReadonlyMap<string, unknown>,
 ];
+
+// 只有同一原件里尚未分配身份的新增行才允许调整事件顺序。
+export class PendingCaptureTarget extends Error {
+  constructor(
+    readonly address: string,
+    readonly restore = false
+  ) {
+    super("REPLICA_CAPTURE_PENDING: 当前事务中的引用目标尚未生成");
+  }
+}
 
 export function normalizeCapture(...input: CaptureInput): CapturedEvent {
   return captureRows(input);
@@ -148,6 +159,7 @@ function captureRows(
     localScope,
     metadataOnly,
     privateRows,
+    pendingCreates,
   ]: CaptureInput,
   bootstrapReader?: ReturnType<typeof referenceReader>
 ): CapturedEvent {
@@ -170,7 +182,7 @@ function captureRows(
     return row;
   };
   const inputs = new Map<string, CapturedInput>();
-  if (!bootstrap)
+  if (!bootstrap && !pendingCreates)
     changes = scopeCapturedRows(
       driver.db,
       profile,
@@ -283,6 +295,7 @@ function captureRows(
           []) {
           const local = localKey(intent.table, intent.key),
             target = inputs.get(local);
+          if (!target && pendingCreates?.has(local)) throw new PendingCaptureTarget(local, true);
           if (target?.change.operation !== "insert") continue;
           const binding = knownBinding(intent.table, intent.previousKey ?? intent.key),
             previous = binding && knownRow(binding.ref);
@@ -413,6 +426,11 @@ function captureRows(
           throw new Error("整数历史目标要求规范十进制地址");
         return sqlValue(BigInt(value.value));
       });
+    if (pendingCreates && targetRow) {
+      const address = localKey(target.name, targetKey);
+      if (!inputs.has(address) && pendingCreates.has(address))
+        throw new PendingCaptureTarget(address);
+    }
     const binding = lookup(target.name, targetKey, !required);
     const observed = knownRow(binding.ref);
     if (observed)
@@ -495,7 +513,9 @@ function captureRows(
                 before.values.some((value, index) => {
                   const other = merged.values[index];
                   return (
-                    value.kind === "blob" && other?.kind === "blob" && value.value !== other.value
+                    (value.kind === "blob" || value.kind === "text") &&
+                    other?.kind === value.kind &&
+                    value.value !== other.value
                   );
                 })
               )

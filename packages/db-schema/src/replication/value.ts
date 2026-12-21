@@ -137,16 +137,18 @@ export function nativeValue(value: SqlValue): null | bigint | number | string | 
     case "text":
       return unicodeText(value.value);
     case "blob": {
-      if (value.value.length % 2) throw new Error("SQLite 二进制编码无效");
-      if (nativeBuffer && value.value.length >= 2048) {
+      // 大字段可能按需从文件读回，校验与解码必须使用同一次读取的内容。
+      const text = value.value;
+      if (text.length % 2) throw new Error("SQLite 二进制编码无效");
+      if (nativeBuffer && text.length >= 2048) {
         // Buffer 接受大写并会静默截断非法输入，必须先验证协议的规范小写表示。
-        if (invalidHex.test(value.value)) throw new Error("SQLite 二进制编码无效");
-        return new Uint8Array(nativeBuffer.from(value.value, "hex"));
+        if (invalidHex.test(text)) throw new Error("SQLite 二进制编码无效");
+        return new Uint8Array(nativeBuffer.from(text, "hex"));
       }
-      const bytes = new Uint8Array(value.value.length / 2);
+      const bytes = new Uint8Array(text.length / 2);
       for (let index = 0; index < bytes.length; index++) {
-        const high = hexDigits[value.value.charCodeAt(index * 2)] ?? -1,
-          low = hexDigits[value.value.charCodeAt(index * 2 + 1)] ?? -1;
+        const high = hexDigits[text.charCodeAt(index * 2)] ?? -1,
+          low = hexDigits[text.charCodeAt(index * 2 + 1)] ?? -1;
         if (high < 0 || low < 0) throw new Error("SQLite 二进制编码无效");
         bytes[index] = (high << 4) | low;
       }

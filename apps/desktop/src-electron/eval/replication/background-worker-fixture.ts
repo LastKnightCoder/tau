@@ -5,3 +5,7 @@ export {
   desktopBackgroundVerification,
 } from "../../main/modules/database-replication/background-plan";
 export { installEventSchema } from "../../main/modules/database-replication/verified-image";
+export {
+  desktopLocalCapture,
+  drainBeforeUpgrade,
+} from "../../main/modules/database-replication/local-capture";

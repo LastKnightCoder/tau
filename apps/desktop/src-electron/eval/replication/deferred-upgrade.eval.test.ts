@@ -1,0 +1,453 @@
+// @vitest-environment node
+import { it, expect } from "vitest";
+import { spawnSync } from "node:child_process";
+import { copyFileSync, writeFileSync, readFileSync, renameSync } from "node:fs";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import { recoverMainReplicaProfile } from "@tau/database-replication/main/profile-material";
+import { ReplicaStore } from "@tau/database-replication/store";
+import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
+import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
+import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
+import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
+import { ensureMainSchema, initializeReplicaMainSchema } from "../../main/modules/main-schema";
+import { upgradeWorkers } from "./activation-worker-fixture";
+import { openUpgradeFixture } from "./deferred-upgrade-fixture";
+import { seedOldUpgrade } from "./upgrade-seed";
+
+it
+  .runIf(process.env.TAU_DESKTOP_UPGRADE_CRASH === "1")
+  .for([
+    "schema-tx",
+    "schema-saved",
+    "capture-tx",
+    "capture-saved",
+    "upgrade-tx",
+    "confirm-tx",
+    "confirmed",
+  ])(
+  "在 %s 强制退出后仅恢复已提交的整笔数据，重试不复写历史",
+  { timeout: 60000 },
+  async (stage, { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished, true);
+    const root = workers.directory;
+    const file = join(root, "source.db");
+    const registration = await seedOldUpgrade(file, 8, 3);
+    writeFileSync(join(root, "test-registration.json"), JSON.stringify(registration));
+    const events = (db: Database.Database) =>
+      db.prepare("SELECT id,hex(payload) FROM replica_events ORDER BY sequence").all();
+    const before = new Database(file, { readonly: true });
+    const history = events(before);
+    before.close();
+    const result = spawnSync(process.execPath, [join(root, "upgrade-crash.js"), stage], {
+      timeout: 35000,
+      encoding: "utf8",
+      env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root },
+    });
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.status, result.stderr).not.toBe(0);
+    if (process.platform !== "win32") expect(result.signal, result.stderr).toBe("SIGKILL");
+    expect(readFileSync(join(root, "interrupted"), "utf8")).toBe(stage);
+    const saved = ["capture-saved", "upgrade-tx", "confirm-tx", "confirmed"].includes(stage);
+    const checkRows = (db: Database.Database) => {
+      expect(
+        Number(db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get())
+      ).toBe(saved ? 700 : 1);
+      expect(
+        Number(
+          db
+            .prepare("SELECT count(*) FROM home_panel_layout WHERE panel_id='saved' AND sort=9")
+            .pluck()
+            .get()
+        )
+      ).toBe(saved ? 1 : 0);
+      expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+    };
+    const recovered = new Database(file);
+    try {
+      checkRows(recovered);
+      expect(
+        recovered
+          .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+          .pluck()
+          .get()
+      ).toBe(stage === "schema-tx" ? "56" : String(SCHEMA_REVISION));
+      const oldRules =
+        recovered.prepare("SELECT profile_hash FROM replica_state").pluck().get() ===
+        registration.profileHash;
+      expect(oldRules).toBe(!["confirm-tx", "confirmed"].includes(stage));
+      expect(recovered.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get()).toBe(
+        saved && stage !== "confirmed" ? 1 : 0
+      );
+      expect(events(recovered).length).toBe(history.length + Number(stage === "confirmed"));
+    } finally {
+      recovered.close();
+    }
+    const next = await openUpgradeFixture(file, registration, root, workers);
+    try {
+      await next.store.reconcileRemote();
+      const final = events(next.db);
+      expect(final.slice(0, history.length)).toEqual(history);
+      expect(final.length).toBe(history.length + Number(saved));
+      expect(next.queue.pending()).toBe(false);
+      await next.store.reconcileRemote();
+      expect(events(next.db)).toEqual(final);
+      checkRows(next.db);
+      next.store.assertOriginalReplay();
+    } finally {
+      next.close();
+    }
+  }
+);
+
+async function offlineSeed(file: string, workers: Awaited<ReturnType<typeof upgradeWorkers>>) {
+  const registration = await seedOldUpgrade(file, 12, 3);
+  const driver = new ReplicaDriver({}, file);
+  const { definition } = await recoverMainReplicaProfile(driver.db, registration.profileHash);
+  if (!definition) throw new Error("升级前规则缺失");
+  const { policies } = definition;
+  const signal = new AbortController().signal;
+  const original = await ReplicaStore.open(
+    driver,
+    { source: registration.sourceId, epoch: registration.epoch, actor: registration.actor },
+    policies,
+    undefined,
+    undefined,
+    desktopReplicaCodecs,
+    {
+      ...desktopMainReplicaStoreOptions(policies),
+      initialization: "resume",
+      backgroundPlan: workers.desktopBackgroundPlan(policies, () => undefined, signal),
+    }
+  );
+  try {
+    const queue = workers.desktopLocalCapture(original, registration.generation, policies, signal);
+    original.write(db =>
+      db.exec(
+        "UPDATE home_panel_layout SET sort=31 WHERE panel_id='0'; DELETE FROM home_panel_layout WHERE panel_id='1'"
+      )
+    );
+    original.write(db => db.exec("INSERT INTO home_panel_layout VALUES('offline',42,0,1)"));
+    expect(queue.pending()).toBe(true);
+  } finally {
+    original.close();
+  }
+  return registration;
+}
+
+function history(db: Database.Database) {
+  return {
+    state: db
+      .prepare(
+        "SELECT actor_id,epoch,source_id,profile_hash,revision,hex(checkpoint) FROM replica_state"
+      )
+      .get(),
+    events: db.prepare("SELECT id,hex(payload) FROM replica_events ORDER BY id").all(),
+    outbox: db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all(),
+    batches: db
+      .prepare(
+        "SELECT id,transaction_id,payload_hash,part_count FROM replica_capture_batches ORDER BY id"
+      )
+      .all(),
+    parts: db
+      .prepare(
+        "SELECT batch_id,part,sha256,hex(bytes) FROM replica_capture_parts ORDER BY batch_id,part"
+      )
+      .all(),
+  };
+}
+function panels(db: Database.Database) {
+  return db
+    .prepare("SELECT panel_id,sort,hidden FROM home_panel_layout ORDER BY panel_id")
+    .safeIntegers()
+    .all();
+}
+function healthy(db: Database.Database) {
+  expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+  expect(db.pragma("foreign_key_check")).toEqual([]);
+}
+
+it("主库迁移提交前空间耗尽，重开仍是完整旧库，恢复空间后能接续旧编辑", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "full.db");
+  const registration = await offlineSeed(file, workers);
+  const snapshot = () => {
+    const db = new Database(file);
+    try {
+      healthy(db);
+      return {
+        schema: db.prepare("SELECT type,name,sql FROM sqlite_schema ORDER BY type,name").all(),
+        meta: db.prepare("SELECT * FROM schema_meta ORDER BY key").all(),
+        rows: panels(db),
+        history: history(db),
+      };
+    } finally {
+      db.close();
+    }
+  };
+  const before = snapshot();
+  await expect(
+    openUpgradeFixture(file, registration, workers.directory, workers, {}, (db, options) => {
+      const pages = Number(db.pragma("page_count", { simple: true })) + 128;
+      const size = Number(db.pragma("page_size", { simple: true }));
+      db.pragma(`max_page_count=${pages}`);
+      ensureMainSchema(db, {
+        ...options,
+        beforeCommit() {
+          options?.beforeCommit?.();
+          db.prepare("INSERT INTO schema_meta VALUES('fill',hex(zeroblob(?)),1)").run(pages * size);
+        },
+      });
+    })
+  ).rejects.toMatchObject({ code: "SQLITE_FULL" });
+  expect(snapshot()).toEqual(before);
+  const next = await openUpgradeFixture(file, registration, workers.directory, workers);
+  try {
+    await next.store.reconcileRemote();
+    expect(panels(next.db)).toEqual(before.rows);
+    expect(next.queue.pending()).toBe(false);
+    next.store.assertOriginalReplay();
+    healthy(next.db);
+  } finally {
+    next.close();
+  }
+}, 60000);
+
+it("升级未完成时拒绝其他库、代次或设备的登记，换回原登记可继续且保留离线编辑", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "identity.db");
+  const registration = await offlineSeed(file, workers);
+  const session = await openUpgradeFixture(file, registration, workers.directory, workers);
+  let before;
+  let expected;
+  try {
+    session.store.write(db =>
+      db.exec("UPDATE home_panel_layout SET sort=83 WHERE panel_id='offline'")
+    );
+    before = history(session.db);
+    expected = panels(session.db);
+  } finally {
+    session.close();
+  }
+  for (const key of ["sourceId", "generation", "actor", "epoch", "profileHash"]) {
+    const changed = { ...registration, [key]: "other" };
+    await expect(openUpgradeFixture(file, changed, workers.directory, workers)).rejects.toThrow(
+      /REPLICA_UPGRADE_STALE/
+    );
+  }
+  const next = await openUpgradeFixture(file, registration, workers.directory, workers);
+  try {
+    expect(history(next.db)).toEqual(before);
+    await next.store.reconcileRemote();
+    expect(panels(next.db)).toEqual(expected);
+    expect(next.queue.pending()).toBe(false);
+    next.store.assertOriginalReplay();
+    healthy(next.db);
+  } finally {
+    next.close();
+  }
+}, 60000);
+
+it("旧副本丢失或损坏时保留两代编辑，补回原件后逆序和重复投递仍与第二端逐行一致", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "offline.db");
+  const registration = await offlineSeed(file, workers);
+  const session = await openUpgradeFixture(file, registration, workers.directory, workers);
+  const { db, store, pending } = session;
+  if (!pending) throw new Error("旧库未进入同步升级");
+  const archive = join(pending.directory, "original.db");
+  const saved = archive + ".safe";
+  try {
+    renameSync(archive, saved);
+    const before = history(db);
+    await expect(store.reconcileRemote()).rejects.toThrow(/ENOENT/);
+    expect(history(db)).toEqual(before);
+    store.write(db =>
+      db.exec(
+        "UPDATE home_panel_layout SET sort=77 WHERE panel_id='0';INSERT INTO home_panel_layout VALUES('new',61,0,1)"
+      )
+    );
+    const retained = history(db);
+    writeFileSync(archive, Buffer.from("truncated"));
+    await expect(store.reconcileRemote()).rejects.toThrow(/REPLICA_CAPTURE_CONFLICT/);
+    expect(history(db)).toEqual(retained);
+    expect(() => store.framesPage()).toThrow(/REPLICA_CAPTURE_PENDING/);
+    copyFileSync(saved, archive);
+    const expected = panels(db);
+    await store.reconcileRemote();
+    expect((await store.flushPublicationsRemote()).pending).toBe(false);
+    expect(panels(db)).toEqual(expected);
+    expect(session.queue.pending()).toBe(false);
+    expect(db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()).toBe(
+      77n
+    );
+    expect(db.prepare("SELECT 1 FROM home_panel_layout WHERE panel_id='1'").get()).toBeUndefined();
+    expect(
+      db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'").pluck().get()
+    ).toBe(42n);
+    expect(
+      db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='new'").pluck().get()
+    ).toBe(61n);
+    const receiver = new Database(":memory:");
+    initializeReplicaMainSchema(receiver, "second");
+    const policies = requireMainReplicationPolicies(readReplicationCatalog(receiver));
+    const peer = await ReplicaStore.open(
+      new ReplicaDriver({}, receiver),
+      { ...store.configuration, actor: "second" },
+      policies,
+      store.checkpoint(),
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(policies),
+        previousProfiles: store.previousProfiles,
+        initialization: "create",
+      }
+    );
+    try {
+      const frames = store.frames();
+      for (const frame of [...frames].reverse()) expect(await peer.receive(frame)).toBe("known");
+      for (const frame of frames) expect(await peer.receive(frame)).toBe("known");
+      peer.reconcile();
+      expect(panels(receiver)).toEqual(expected);
+      expect(history(receiver).events).toEqual(history(db).events);
+      expect(peer.outcomes()).toEqual(store.outcomes());
+      peer.assertOriginalReplay();
+      store.assertOriginalReplay();
+      healthy(receiver);
+      healthy(db);
+    } finally {
+      peer.close();
+    }
+  } finally {
+    session.close();
+  }
+}, 60000);
+
+it("旧批次确认时发生写入故障，规则版本、原包和新旧队列一起回滚，重开不漏发也不重发", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "rollback.db");
+  const registration = await offlineSeed(file, workers);
+  const connect = () => openUpgradeFixture(file, registration, workers.directory, workers);
+  const first = await connect();
+  const { db, store } = first;
+  store.write(db => db.exec("UPDATE home_panel_layout SET sort=55 WHERE panel_id='offline'"));
+  const before = history(db);
+  const expected = panels(db);
+  try {
+    db.exec(
+      "CREATE TEMP TRIGGER reject_ack AFTER DELETE ON main.replica_capture_batches BEGIN SELECT RAISE(ABORT,'ack failed'); END"
+    );
+    await expect(store.reconcileRemote()).rejects.toThrow(/ack failed/);
+    expect(history(db)).toEqual(before);
+    expect(panels(db)).toEqual(expected);
+    expect(first.queue.pending()).toBe(true);
+    healthy(db);
+  } finally {
+    first.close();
+  }
+  const recovered = await connect();
+  try {
+    expect(history(recovered.db)).toEqual(before);
+    await recovered.store.reconcileRemote();
+    expect(recovered.queue.pending()).toBe(false);
+    const after = history(recovered.db);
+    expect(after.events).toEqual(expect.arrayContaining(before.events));
+    expect(after.outbox).toEqual(expect.arrayContaining(before.outbox));
+    expect(after.events.length).toBeGreaterThan(before.events.length);
+    expect(panels(recovered.db)).toEqual(expected);
+    await recovered.store.reconcileRemote();
+    expect(history(recovered.db)).toEqual(after);
+    recovered.store.assertOriginalReplay();
+    healthy(recovered.db);
+  } finally {
+    recovered.close();
+  }
+}, 60000);
+
+it("新队列分片损坏时升级停在提交前，离线继续保存，修复后保留最后一次修改", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "broken.db");
+  const registration = await seedOldUpgrade(file, 12, 2);
+  const session = await openUpgradeFixture(file, registration, workers.directory, workers);
+  const { db, store } = session;
+  try {
+    const update = (n: number) =>
+      store.write(db =>
+        db.prepare("UPDATE home_panel_layout SET sort=? WHERE panel_id='0'").run(n)
+      );
+    update(81);
+    const bytes = db.prepare("SELECT bytes FROM replica_capture_parts").pluck().get() as Buffer;
+    db.exec("UPDATE replica_capture_parts SET bytes=zeroblob(length(bytes))");
+    const before = history(db);
+    await expect(store.reconcileRemote()).rejects.toThrow(/捕获分片/);
+    expect(history(db)).toEqual(before);
+    update(82);
+    expect(db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()).toBe(
+      82n
+    );
+    db.prepare(
+      "UPDATE replica_capture_parts SET bytes=? WHERE batch_id=(SELECT min(id) FROM replica_capture_batches)"
+    ).run(bytes);
+    await store.reconcileRemote();
+    expect(session.queue.pending()).toBe(false);
+    expect(db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()).toBe(
+      82n
+    );
+    store.assertOriginalReplay();
+    healthy(db);
+  } finally {
+    session.close();
+  }
+}, 60000);
+
+it("升级期间待收的远端事件与本机编辑都保留，正常合并后再次重开不重复应用", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "inbox.db");
+  const registration = await seedOldUpgrade(file, 8, 3, true);
+  const connect = () => openUpgradeFixture(file, registration, workers.directory, workers);
+  let expected;
+  const first = await connect();
+  try {
+    const { db, store } = first;
+    expect(
+      db.prepare("SELECT 1 FROM home_panel_layout WHERE panel_id='incoming'").get()
+    ).toBeUndefined();
+    first.store.write(db => db.exec("UPDATE home_panel_layout SET sort=938 WHERE panel_id='0'"));
+    await store.reconcileRemote();
+    expect(
+      db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='incoming'").pluck().get()
+    ).toBe(7n);
+    expect(db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()).toBe(
+      938n
+    );
+    expected = panels(db);
+    store.assertOriginalReplay();
+    healthy(db);
+  } finally {
+    first.close();
+  }
+  const next = await connect();
+  try {
+    await next.store.reconcileRemote();
+    expect(panels(next.db)).toEqual(expected);
+    expect(next.queue.pending()).toBe(false);
+  } finally {
+    next.close();
+  }
+}, 60000);

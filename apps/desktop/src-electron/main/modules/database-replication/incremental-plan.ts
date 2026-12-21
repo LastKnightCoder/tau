@@ -5,6 +5,7 @@ import { Worker } from "node:worker_threads";
 import { setImmediate as yieldTask } from "node:timers/promises";
 import type { TablePolicy } from "@tau/db-schema/replication";
 import type { PublicationPlan } from "@tau/database-replication/publication-queue";
+import type { CapturedSourceHeader } from "@tau/database-replication/captured-source";
 import type { CapturedRow } from "@tau/database-replication/driver";
 import type { ReplicaDiagnosticEvent } from "@tau/database-replication/diagnostics";
 import type {
@@ -13,6 +14,7 @@ import type {
   ReplicaIsolatedAppend,
   ReplicaIncrementalPlanner,
   ReplicaPlanningInput,
+  ReplicaQueuedPlan,
   ReplicaStore,
 } from "@tau/database-replication/store";
 
@@ -28,6 +30,7 @@ export interface PlanningReader {
   previousProfiles: ReplicaStore["previousProfiles"];
 }
 type PlanningResult =
+  | ReplicaQueuedPlan
   | ReplicaIncrementalPlan
   | ReplicaIsolatedAppend
   | ReplicaBatchPlan
@@ -38,6 +41,7 @@ export interface PlanningRequest {
   input:
     | ReplicaPlanningInput
     | { batch: Uint8Array; revision: bigint }
+    | { batches: readonly CapturedSourceHeader[]; revision: bigint }
     | Parameters<ReplicaStore["planPeerHorizon"]>[0]
     | Parameters<NonNullable<ReplicaIncrementalPlanner["publication"]>>[2];
   changes: { bytes: Uint8Array; projections: readonly CapturedRow[] }[];
@@ -109,7 +113,13 @@ export function desktopIncrementalPlanner(
         profileHash: source.profile.hash,
         previousProfiles: source.previousProfiles,
       };
-      const worker = new Worker(entry, { workerData: job });
+      const worker = new Worker(entry, {
+        workerData: job,
+        resourceLimits:
+          "batches" in input
+            ? { maxOldGenerationSizeMb: 64, maxYoungGenerationSizeMb: 4 }
+            : undefined,
+      });
       current = { worker, mirror, actor: job.configuration.actor, diagnostics: source.diagnostics };
       worker.on("error", () => {
         if (current?.worker === worker) reset();
@@ -121,7 +131,10 @@ export function desktopIncrementalPlanner(
     const { worker } = current;
     const message: PlanningRequest = {
       input,
-      changes: "batch" in input || "publication" in input || "horizon" in input ? [] : changes,
+      changes:
+        "batches" in input || "batch" in input || "publication" in input || "horizon" in input
+          ? []
+          : changes,
       round: source.diagnostics.context().syncRound,
     };
     if (message.changes.length) {
@@ -238,6 +251,11 @@ export function desktopIncrementalPlanner(
     async publication(source, mirror, input) {
       const result = await dispatch(source, mirror, input);
       if (!result || !("ready" in result)) throw new Error("REPLICA_PLAN_INVALID");
+      return result;
+    },
+    async queue(source, mirror, revision, batches) {
+      const result = await dispatch(source, mirror, { revision, batches });
+      if (result && !("deltas" in result)) throw new Error("REPLICA_PLAN_INVALID");
       return result;
     },
     async batch(source, mirror, revision, batch) {

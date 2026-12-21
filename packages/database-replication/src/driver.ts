@@ -221,7 +221,7 @@ export class ReplicaDriver {
       const bytes = read(limit);
       if (!isReplicaBytes(bytes) || bytes.length > limit)
         throw new Error("变化流读取超出预算或返回无效字节");
-      return Buffer.from(bytes);
+      return Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
     };
   }
   visitChanges(read: ReplicaChangesetRead, visit: (row: StreamedCapturedRow) => void): void {
@@ -252,7 +252,9 @@ export class ReplicaDriver {
     });
   }
   inspect(bytes: Uint8Array): readonly CapturedRow[] {
-    const rows = this.command("inspect", Buffer.from(bytes));
+    const input =
+      Buffer.isBuffer(bytes) && bytes.buffer instanceof ArrayBuffer ? bytes : Buffer.from(bytes);
+    const rows = this.command("inspect", input);
     if (!Array.isArray(rows)) throw new Error("同步捕获行无效");
     for (const row of rows) validateCapturedRow(row);
     return rows as CapturedRow[];
@@ -295,11 +297,11 @@ export class ReplicaDriver {
     });
   }
   /** 本机原始捕获已包含来源触发器结果；仅在隔离规划观察中还原。 */
-  applyCaptured(bytes: Uint8Array, inverse = false): void {
+  applyCaptured(bytes: Uint8Array | ReplicaChangesetRead, inverse = false): void {
     withReplicaInstallScope(this.db, () => {
       const value = this.command(
         inverse ? "applyInverseCaptured" : "applyCaptured",
-        Buffer.from(bytes)
+        typeof bytes === "function" ? this.streamRead(bytes) : Buffer.from(bytes)
       );
       if (!value || typeof value !== "object" || Reflect.get(value, "status") !== 0)
         throw new Error("本机捕获还原失败，原批次保留");

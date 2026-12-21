@@ -16,6 +16,14 @@ const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 export const damagedReplicaStorage = () =>
   new Error("REPLICA_STORAGE_DAMAGED: 复制私有存储格式损坏，原材料保留");
 
+// 大字段末尾还有版本信息。把独立字节作为完整段交给 lib0，避免下一次写入按字段长度翻倍扩容。
+function writeLargeValue(encoder: encoding.Encoder, bytes: Uint8Array) {
+  encoding.writeVarUint(encoder, bytes.length);
+  encoder.bufs.push(encoder.cbuf.subarray(0, encoder.cpos), bytes);
+  encoder.cbuf = new Uint8Array(256);
+  encoder.cpos = 0;
+}
+
 export function writeStoredSqlValue(encoder: encoding.Encoder, input: SqlValue): void {
   const value = readSqlValue(input);
   switch (value.kind) {
@@ -41,11 +49,15 @@ export function writeStoredSqlValue(encoder: encoding.Encoder, input: SqlValue):
       return;
     case "text":
       encoding.writeUint8(encoder, 3);
-      encoding.writeVarString(encoder, value.value);
+      if (value.value.length >= 1024 * 1024) writeLargeValue(encoder, encodeUtf8(value.value));
+      else encoding.writeVarString(encoder, value.value);
       return;
-    case "blob":
+    case "blob": {
       encoding.writeUint8(encoder, 4);
-      encoding.writeVarUint8Array(encoder, Buffer.from(value.value, "hex"));
+      const bytes = Buffer.from(value.value, "hex");
+      if (bytes.length >= 1024 * 1024) writeLargeValue(encoder, bytes);
+      else encoding.writeVarUint8Array(encoder, bytes);
+    }
   }
 }
 

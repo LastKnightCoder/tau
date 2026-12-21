@@ -2,6 +2,7 @@
 import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
 import {
   deflateReplicaFields,
+  encodeCapturedPacket,
   inflateReplicaFields,
   readReplicaFieldPage,
   readReplicaFieldRoot,
@@ -15,7 +16,7 @@ import {
 import { ReplicaStore } from "@tau/database-replication/store";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
-import { canonicalJson } from "@tau/db-schema/replication";
+import { canonicalJson, type ReplicaEvent } from "@tau/db-schema/replication";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -65,6 +66,33 @@ JSON.stringify({bytes:bytes.length,invalidRejected:rejected});`,
     expect(JSON.parse(result.stdout.trim())).toEqual({ bytes: 2600000, invalidRejected: true });
   }
 );
+
+it("跨片的代理对、引号和控制字符与既有事件规范编码逐字节一致", () => {
+  const text = ("x".repeat(65535) + '😀"\\\n汉字').repeat(17);
+  const event: ReplicaEvent = {
+    protocol: 1,
+    source: "source",
+    epoch: "epoch",
+    profile: "profile",
+    actor: "author",
+    sequence: "1",
+    clock: "1",
+    id: "author#1",
+    dependencies: [],
+    mutations: [
+      {
+        kind: "create",
+        row: { table: "project", key: "title", birth: "author#1" },
+        fields: { title: { kind: "values", values: [{ kind: "text", value: text }] } },
+      },
+    ],
+  };
+  const fields = new Map<string, Uint8Array>();
+  const wire = encodeCapturedPacket(event, (kind, hash, bytes) => fields.set(kind + hash, bytes));
+  expect(replicaFieldRoots(wire)).toHaveLength(1);
+  const decoded = inflateReplicaFields(wire, (kind, hash) => fields.get(kind + hash));
+  expect(sha(decoded)).toBe(sha(canonicalJson(event)));
+});
 
 it("独立规范向量能重建超大文本，缺页、乱序与超额引用均不能产生字段", () => {
   const value = { kind: "values", values: [{ kind: "text", value: "x".repeat(16 * mb + 1) }] };

@@ -32,6 +32,10 @@ function adler32(bytes: Uint8Array, initial = 1): number {
   return ((second << 16) | first) >>> 0;
 }
 
+function byteView(bytes: Uint8Array) {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 export function encodeStoredPayload(
   bytes: Uint8Array,
   logicalByteLength: number,
@@ -55,15 +59,12 @@ export function encodeStoredPayload(
   encoding.writeUint8Array(header, prefix);
   encoding.writeUint8Array(header, encodeUtf8(String(logicalByteLength) + "|"));
   encoding.writeVarUint(header, bytes.length);
-  const result = Buffer.concat([
-    Buffer.from(encoding.toUint8Array(header)),
-    Buffer.from(compressed),
-  ]);
+  const result = Buffer.concat([Buffer.from(encoding.toUint8Array(header)), byteView(compressed)]);
   if (dictionary) {
     // 当前压缩库的字典模式在不可压缩块可能带出历史前缀，写前核对并退回普通zlib。
     try {
       const restored = decodeStoredPayload(result, () => dictionary);
-      if (restored && Buffer.from(restored.bytes).equals(Buffer.from(bytes))) return result;
+      if (restored && byteView(restored.bytes).equals(byteView(bytes))) return result;
     } catch {
       // 普通zlib仍保存同一完整原文，不接受损坏的字典结果。
     }

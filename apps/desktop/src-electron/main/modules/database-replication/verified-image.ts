@@ -19,7 +19,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { App } from "electron";
-import { CommitPages, indexPages, pageIndex, rewindPages } from "./commit-pages";
+import { CommitPages, indexPages, pageIndex, rewindPages, type OpeningPages } from "./commit-pages";
 
 import { nativeCommand } from "./native-connection";
 
@@ -336,6 +336,21 @@ export function prepareReplicaImage(
     pages,
     pageSize,
     hashes,
+    matchesOpening(changes: OpeningPages) {
+      if (
+        operation !== "read" ||
+        !previous?.paged ||
+        previousScope !== scope ||
+        previous.day !== context ||
+        !hashes ||
+        !matchesImageFile(db, identity) ||
+        schema !== temporarySchema(db) ||
+        zone !== new Date().getTimezoneOffset()
+      )
+        return false;
+      const before = changes.rewind(hashes, pageSize);
+      return !!before && previous.digest === seal(root(before), previous);
+    },
     track(memoryOnly = false): ImageContinuation | undefined {
       if (
         !hashes ||

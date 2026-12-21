@@ -99,6 +99,8 @@ export interface ReplicaValueCodec {
   };
   merge(left: FieldValue, right: FieldValue): FieldValue;
   normalizeSql?(values: readonly SqlValue[], row?: ReplicaSqlRow): readonly SqlValue[];
+  /** 校验并解开单列二进制的本机存储封装，供逐字节比较。 */
+  unpackStoredBlob?(stored: Uint8Array): Uint8Array;
   /** 在引用编码前转换存储表示，复用共同引用处理。 */
   prepareSql?(values: readonly SqlValue[], row?: ReplicaSqlRow): readonly SqlValue[];
   /** 在引用还原后生成本机SQL表示。 */

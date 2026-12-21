@@ -20,6 +20,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import { build } from "esbuild";
+import { upgradeWorkers } from "./activation-worker-fixture";
+import { openUpgradeFixture } from "./deferred-upgrade-fixture";
 import { it, vi } from "vitest";
 import { audit, identity, open, day, type History, type generate } from "./receipt-release";
 
@@ -34,7 +36,7 @@ const releases = {
 };
 
 // 旧版本只能读取标签内的工作区源码。第三方依赖及 SQLite 原生绑定复用本机安装。
-async function release(directory: string, tag: string, commit: string) {
+async function release(directory: string, tag: string, commit: string, forUpgrade = false) {
   const root = resolve(__dirname, "../../../../..");
   const digest = execFileSync("git", ["rev-parse", tag + "^{}"], {
     cwd: root,
@@ -67,7 +69,7 @@ async function release(directory: string, tag: string, commit: string) {
       contents: `import {parentPort,workerData} from "node:worker_threads";
       import {generate} from "./receipt-release";
       (async()=>{ const results=[];
-        for(const {dir,name,count} of workerData)results.push(await generate(dir,name,count));
+        for(const {dir,name,count,forUpgrade} of workerData)results.push(await generate(dir,name,count,forUpgrade));
         parentPort.postMessage(results);
       })()`,
       loader: "ts",
@@ -112,7 +114,7 @@ async function release(directory: string, tag: string, commit: string) {
   const workerData = names.map(name => {
     const dir = join(directory, name);
     mkdirSync(dir);
-    return { dir, name, count: historySize };
+    return { dir, name, count: historySize, forUpgrade };
   });
   const worker = new Worker(output, { workerData });
   try {
@@ -361,4 +363,52 @@ it.runIf(process.env.TAU_RECEIPT_COMPAT === "1")(
     );
   },
   600000
+);
+
+it.runIf(process.env.TAU_DESKTOP_UPGRADE_RELEASES === "1").for(Object.entries(releases))(
+  "%s 原版生成的资料库后台升级并重放后，业务内容、身份、历史原包和未决裁决不变",
+  { timeout: 600000 },
+  async ([tag, commit], { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const directory = mkdtempSync(join(workers.directory, "previous-"));
+    const cases = await release(directory, tag, commit, true);
+    assert(cases.length > 0);
+    for (const sample of cases) {
+      const registration = {
+        format: "tau-replica-registration",
+        version: 1,
+        sourceId: identity.source,
+        actor: identity.actor,
+        epoch: identity.epoch,
+        generation: "bench",
+        providerId: "test",
+        initialization: "create",
+        phase: "active",
+        enabled: true,
+        intentId: "upgrade",
+        profileHash: sample.profile,
+        schemaRevision: sample.revision,
+      } as const;
+      const fixture = await openUpgradeFixture(
+        sample.file,
+        registration,
+        workers.directory,
+        workers
+      );
+      const { store, queue, db } = fixture;
+      try {
+        assert.equal(queue.pending(), true);
+        assert.throws(() => store.framesPage(), /REPLICA_CAPTURE_PENDING/);
+        await store.reconcileRemote();
+        assert.equal(queue.pending(), false);
+        assert.equal(db.pragma("integrity_check", { simple: true }), "ok");
+        assert.deepEqual(audit(store), sample.original, sample.scenario);
+        store.assertOriginalReplay();
+        assert.deepEqual(audit(store), sample.original, sample.scenario);
+        console.info("UPGRADE_COMPAT", tag, sample.scenario, sample.originalEvents);
+      } finally {
+        fixture.close();
+      }
+    }
+  }
 );

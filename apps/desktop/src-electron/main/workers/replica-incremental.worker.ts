@@ -1,6 +1,7 @@
 import { memorySample } from "../services/replica-memory";
 import { parentPort, workerData } from "node:worker_threads";
 import Database from "better-sqlite3";
+import { readSmallCaptureBatches } from "@tau/database-replication/captured-source";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { ReplicaPlanningInputStale, ReplicaStore } from "@tau/database-replication/store";
 import { desktopReplicaCodecs } from "../modules/database-replication/codecs";
@@ -58,13 +59,25 @@ async function run() {
         const result = store.planPublications(input.revision, after, limit);
         sample("publication");
         send({ result });
-      } else if ("batch" in input) {
+      } else if ("batch" in input || "batches" in input) {
         const copy = openPlanningSnapshot(db);
         try {
           const driver = new ReplicaDriver({}, copy);
           copy.exec(
             "PRAGMA journal_mode=MEMORY; PRAGMA cache_spill=OFF; PRAGMA temp_store=MEMORY; BEGIN"
           );
+          if ("batches" in input) {
+            const result = store.planCapturedBatches(
+              driver,
+              input.revision,
+              readSmallCaptureBatches(driver, input.batches),
+              options,
+              desktopReplicaCodecs
+            );
+            copy.exec("ROLLBACK");
+            send({ result });
+            return;
+          }
           const result = store.planBatch(
             driver,
             input.revision,

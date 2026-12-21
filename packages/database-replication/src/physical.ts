@@ -1,6 +1,7 @@
 import { isReplicaBytes, Buffer } from "./bytes";
 import { ReplicaIdentities } from "./reference-storage";
 import type Database from "better-sqlite3";
+import { physicalStatement } from "./physical-statement";
 import { randomUUID } from "./crypto";
 import { validateReplicaHierarchies } from "./hierarchy";
 import { validateReplicaSlotKeys } from "./slot-keys";
@@ -49,34 +50,6 @@ export const bindValue = (value: SqlValue) => {
   const raw = nativeValue(value);
   return isReplicaBytes(raw) ? Buffer.from(raw) : raw;
 };
-
-// 跨分页复用读取语句，避免逐行准备的原生对象积压到GC才释放。
-const readStatements = new WeakMap<Database.Database, Map<string, Database.Statement>>();
-function physicalRead(
-  db: Database.Database,
-  sql: string,
-  mode: "object" | "value" | "array" = "object"
-): Database.Statement {
-  let statements = readStatements.get(db);
-  if (!statements) {
-    statements = new Map();
-    readStatements.set(db, statements);
-  }
-  const key = mode + ":" + sql;
-  let statement = statements.get(key);
-  if (!statement) {
-    statement = db.prepare(sql).safeIntegers(true);
-    if (mode === "value") statement.pluck();
-    if (mode === "array") statement.raw();
-  } else statements.delete(key);
-  statements.set(key, statement);
-  while (statements.size > 256) {
-    const first = statements.keys().next().value;
-    if (first === undefined) break;
-    statements.delete(first);
-  }
-  return statement;
-}
 
 // 代理编号无法还原已删除行的业务键，即使同键重建也必须保留独立的历史地址。
 export function needsRetiredAddress(table: ReplicationTable): boolean {
@@ -186,12 +159,14 @@ export class PhysicalRows {
     const watermark = (name: string) => {
       const known = watermarks.get(name);
       if (known !== undefined) return known;
-      hasSequence ??= !!physicalRead(
+      hasSequence ??= !!physicalStatement(
         database,
         "SELECT 1 FROM sqlite_schema WHERE name='sqlite_sequence'"
       ).get();
       const value = hasSequence
-        ? physicalRead(database, "SELECT seq FROM sqlite_sequence WHERE name=?", "value").get(name)
+        ? physicalStatement(database, "SELECT seq FROM sqlite_sequence WHERE name=?", "value").get(
+            name
+          )
         : undefined;
       const high = value === undefined ? 0n : integerWatermark(value);
       watermarks.set(name, high);
@@ -202,7 +177,7 @@ export class PhysicalRows {
         const key = table.primaryKey[0];
         if (!key) throw new Error("复制整数主键缺失");
         const max = integerWatermark(
-          physicalRead(
+          physicalStatement(
             database,
             `SELECT COALESCE(MAX(${quoteIdentifier(key)}),0) FROM ${quoteIdentifier(table.name)}`,
             "value"
@@ -390,7 +365,7 @@ export class PhysicalRows {
     if (!row) throw new Error("复制引用行缺失");
     if (table.columnScopes[column]) {
       const binding = this.binding(ref);
-      const local = physicalRead(
+      const local = physicalStatement(
         this.localDatabase,
         `SELECT ${quoteIdentifier(column)} FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
       ).get(...binding.local.map(bindValue)) as Record<string, NativeScalar> | undefined;
@@ -402,7 +377,7 @@ export class PhysicalRows {
       if (!definition) throw new Error("本机列定义缺失");
       if (definition.defaultValue !== null)
         return sqlValue(
-          physicalRead(
+          physicalStatement(
             this.database,
             `SELECT ${definition.defaultValue}`,
             "value"
@@ -476,11 +451,32 @@ export class PhysicalRows {
           decodeJsonReferences(value, field.jsonReferences ?? [], resolveJsonReference)
         );
       if (codec?.projectSql) sql = codec.projectSql(sql);
+      // 原件解包后与重放字节完全相同才保留压缩编码，避免整库正文进入变更流。
+      if (
+        existing &&
+        codec?.unpackStoredBlob &&
+        field.columns.length === 1 &&
+        sql.length === 1 &&
+        sql[0]?.kind === "blob"
+      ) {
+        const original = physicalStatement(
+          this.localDatabase,
+          `SELECT ${quoteIdentifier(column)} FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(key => quoteIdentifier(key) + " IS ?").join(" AND ")}`,
+          "value"
+        ).get(...existing.local.map(bindValue)) as NativeScalar | undefined;
+        if (isReplicaBytes(original)) {
+          const unpacked = codec.unpackStoredBlob(original);
+          if (unpacked !== original) {
+            const raw = sqlValue(unpacked);
+            if (raw.kind === "blob" && raw.value === sql[0].value) sql = [sqlValue(original)];
+          }
+        }
+      }
       // 等价集合保留原 SQL 顺序，避免仅因排序触发联动写入，改掉同批后续行的旧值。
       const normalizeSet =
         field.codec === "set@1" && !codec?.sqlReferences ? codec?.normalizeSql : undefined;
       if ((field.jsonReferences || normalizeSet) && existing) {
-        const original = physicalRead(
+        const original = physicalStatement(
           this.localDatabase,
           `SELECT ${field.columns.map(quoteIdentifier).join(",")} FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`,
           "array"
@@ -516,7 +512,7 @@ export class PhysicalRows {
       /CHAR|CLOB|TEXT/.test(type) &&
       (resolved.kind === "integer" || resolved.kind === "real")
     ) {
-      const text = physicalRead(this.database, "SELECT CAST(? AS TEXT)", "value").get(
+      const text = physicalStatement(this.database, "SELECT CAST(? AS TEXT)", "value").get(
         bindValue(resolved)
       );
       if (typeof text !== "string") throw new Error("复制文本引用无法按SQLite类型还原");
@@ -531,7 +527,7 @@ export class PhysicalRows {
     if (!binding || !current)
       return table.columns.map(column => nativeValue(this.column(row.ref, column.name)));
     const visiting = new Set<string>();
-    return table.columns.map(({ name }) =>
+    const values = table.columns.map(({ name }) =>
       nativeValue(
         this.resolveColumn(
           table,
@@ -544,6 +540,9 @@ export class PhysicalRows {
         )
       )
     );
+    // 同组列读取完即可释放解码结果，整库核对时逻辑行会一直存活到提交。
+    this.decodedFields.delete(current);
+    return values;
   }
 }
 
@@ -636,7 +635,8 @@ export function validateImplicitReferences(
       const column = field.columns[0];
       if (!column) throw new Error("JSON 引用列缺失");
       const selected = changedRows?.get(table.name);
-      const read = db.prepare(
+      const read = physicalStatement(
+        db,
         `SELECT ${quoteIdentifier(column)} AS payload,${quoteIdentifier(table.primaryKey[0] ?? "")} AS owner FROM ${quoteIdentifier(table.name)} WHERE ${quoteIdentifier(column)} IS NOT NULL${selected ? ` AND ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}` : ""}`
       );
       for (const key of selected ?? [undefined])
@@ -731,7 +731,8 @@ export function validateImplicitReferences(
               `parent.${quoteIdentifier(column)} IS child.${quoteIdentifier(field.columns[index] ?? "")}`
           )
           .join(" AND ");
-        const read = db.prepare(
+        const read = physicalStatement(
+          db,
           `SELECT 1 FROM ${quoteIdentifier(table.name)} AS child WHERE ${present.join(" AND ")}${selected ? ` AND ${table.primaryKey.map(column => `child.${quoteIdentifier(column)} IS ?`).join(" AND ")}` : ""} AND NOT EXISTS(SELECT 1 FROM ${quoteIdentifier(target)} AS parent WHERE ${match}) LIMIT 1`
         );
         for (const key of selected ?? [undefined])

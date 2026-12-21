@@ -31,6 +31,7 @@ import {
   readSqlValue,
   readReplicaCheckpointIdentity,
   readReplicaPublicationFrame,
+  validateReplicaPublicationFrame,
   readReplicaPublicationGroup,
   reconcileReplicaEvents,
   referenceKey,
@@ -64,6 +65,14 @@ import {
 import { seedBootstrapSource } from "./bootstrap-source";
 import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import { normalizeCapture } from "./capture";
+import {
+  readVerifiedChanges,
+  withCapturedChanges,
+  visitCapturePages,
+  type ReplicaChangesetSpool,
+  type ReplicaChangesetSource,
+} from "./changeset";
+import type { CapturedSourceHeader } from "./captured-source";
 import { ReplicaCascades } from "./cascade-install";
 import { databaseProfile, quoteIdentifier } from "./catalog";
 import {
@@ -110,6 +119,7 @@ import {
 import { ReplicaEventWindow, type EventWindowLimits, type LateEventPolicy } from "./event-window";
 import {
   createFactMirror,
+  factMirrorDigest,
   forkFactMirror,
   syncFactProjections,
   syncFactSequences,
@@ -129,26 +139,28 @@ import { withReplicaInstallScope } from "./install-scope";
 import {
   containsReplicaFieldMarker,
   encodeCapturedPacket,
-  inflateReplicaFields,
+  readReplicaFields,
   replicaFieldMaxBytes,
   replicaFieldStorage,
   validateReplicaFieldWire,
   type ReplicaFieldKind,
 } from "./large-field";
 import { findLocalAdoption, stageLocalOriginals, type LocalAdoption } from "./local-adoption";
-import { LocalRows } from "./local-rows";
+import { LocalRows, scopeCapturedRows } from "./local-rows";
+import { publishCapturePages } from "./capture-pages";
 import { checkPageForeignKeys } from "./page-foreign-keys";
 import { encodeStoredKey } from "./stored-values";
 import { createConstraintChangeCheck, createReplicaConstraintScope } from "./constraint-validation";
 import {
   assertMaterializedScope,
+  createMaterializedReader,
   auditStoredReplicaFacts,
   auditPagePrefix,
   readAuditPrefix,
   type PageAudit,
   untrackedWrite,
   planFactUpdates,
-  normalizedMaterializedValues,
+  sameMaterializedRow,
   preserveUpgradeEncoding,
 } from "./materialized-audit";
 import {
@@ -360,13 +372,69 @@ interface UpgradeSession {
 }
 const upgradePlans = new WeakMap<UpgradeSession, { key: string; data: PreparedData }>();
 
+export interface ReplicaOpeningProof {
+  extend(): ReplicaOpeningProof | undefined;
+  verify(): Promise<boolean>;
+}
+interface CapturedBase {
+  stamp: string;
+  mirror: object;
+  revision: bigint;
+  scope?: string;
+  zone: number;
+  proof?: ReplicaOpeningProof;
+}
+const localCaptureLimit = {
+  batches: 32,
+  bytes: 4 * 1024 * 1024,
+  single: 512 * 1024,
+} as const;
+export function fitsLocalCaptureLimit(batches: readonly { readonly length: number }[]) {
+  return (
+    batches.length > 0 &&
+    batches.length <= localCaptureLimit.batches &&
+    batches.every(
+      batch =>
+        Number.isSafeInteger(batch.length) &&
+        batch.length > 0 &&
+        batch.length <= localCaptureLimit.single
+    ) &&
+    batches.reduce((total, batch) => total + batch.length, 0) <= localCaptureLimit.bytes
+  );
+}
+
+export interface ReplicaQueuedPlan {
+  readonly deltas: readonly (Uint8Array | null)[];
+  readonly revision: bigint;
+}
+export interface ReplicaLocalCapture {
+  readonly tables: readonly string[];
+  readonly projector?: ReplicaProjectorFactory;
+  check(): void;
+  append(input: Uint8Array | ReplicaChangesetSource, wide: boolean): boolean;
+  createSpool(): ReplicaChangesetSpool;
+  committed(previous: string, current: string): void;
+  pending(): boolean;
+  prepare(): Promise<void>;
+}
+
+export interface ReplicaStreamedInstall {
+  readonly rows: readonly CapturedRow[];
+  readonly byteLength: number;
+  apply(driver: ReplicaDriver, tables: readonly string[]): void;
+}
 export interface ReplicaStoreOptions {
+  readonly stageInstall?: (driver: ReplicaDriver) => Buffer | ReplicaStreamedInstall;
+  readonly stageReplayFields?: (input: ReplicaEvent | LogicalRow) => void;
   readonly batchReceive?: boolean;
   readonly upgradeSession?: UpgradeSession;
   readonly pageSession?: PageSession;
   readonly onBootstrapProgress?: import("./progress").ReplicaProgressListener;
   /** 升级阶段只提交规则迁移，待收事件留给正式开库。 */
   readonly upgradeOnly?: boolean;
+  /** 结构已就绪，旧同步状态由宿主在隔离副本中升级。此连接须先绑定耐久捕获。 */
+  readonly deferUpgradeFrom?: string;
+  readonly upgradeCheckpoint?: { prefix?: string; save(prefix: string): void };
   /** 仅用于独占的升级副本，分段核验时让宿主处理暂停和恢复。 */
   readonly yieldUpgrade?: () => Promise<void>;
   readonly onUpgradeProgress?: import("./progress").ReplicaProgressListener;
@@ -418,6 +486,7 @@ export interface ReplicaStoreOptions {
   readonly incrementalPlanner?: ReplicaIncrementalPlanner;
   readonly backgroundVerification?: {
     check(): void;
+    opening?(source: ReplicaStore, scope: string, context: string): ReplicaOpeningProof | undefined;
     verifyPages?(
       source: ReplicaStore,
       stamp: string,
@@ -491,6 +560,7 @@ export interface ReplicaStoreOptions {
   ) => ReplicaPublicationPolicy;
 }
 class EventWindowFallback extends Error {}
+class FactCaptureRequired extends Error {}
 class LocalAdoptionRequired extends Error {
   constructor(readonly adoption: LocalAdoption) {
     super("复制规划需要先核验本机原行接管");
@@ -506,6 +576,7 @@ interface PreparedData {
   readonly plan: MergePlan;
   readonly bindings: readonly IdentityBinding[];
   readonly changeset: Buffer;
+  readonly streamed?: ReplicaStreamedInstall;
   readonly rowsChanged: boolean;
   readonly outcomesChanged: boolean;
   readonly ledger?: "extend" | "replace";
@@ -515,6 +586,9 @@ interface PreparedData {
   readonly windowed: boolean;
   readonly reordered?: boolean;
   readonly adoption?: LocalAdoption;
+}
+function hasPhysicalChanges(plan: Pick<PreparedData, "changeset" | "streamed">) {
+  return !!plan.streamed || plan.changeset.length > 0;
 }
 /** 仅在受信任的宿主规划线程与所属连接之间传递，不能用作外部导入格式。 */
 export interface ReplicaBackgroundPlan {
@@ -545,6 +619,7 @@ function includePrivateRow(candidates: PrivateCandidates, address: ReplicaRowAdd
 }
 type WindowSnapshot = ReturnType<ReplicaEventWindow["snapshot"]>;
 export interface ReplicaPlanningInput {
+  readonly localFirst?: boolean;
   readonly ledgerGeneration?: number;
   readonly revision: bigint;
   readonly replayRequired: boolean;
@@ -590,6 +665,12 @@ interface ReplicaBatchEvent extends CapturedPublication {
   readonly tables: readonly string[];
 }
 export interface ReplicaIncrementalPlanner {
+  queue?(
+    source: ReplicaStore,
+    mirror: object,
+    revision: bigint,
+    batches: readonly CapturedSourceHeader[]
+  ): Promise<ReplicaQueuedPlan | undefined>;
   horizon?(
     source: ReplicaStore,
     mirror: object,
@@ -707,6 +788,10 @@ export class ReplicaStore {
   readonly #prepared = new WeakMap<PreparedReplicaPlan, PreparedData>();
   readonly #listeners = new Set<(change: ReplicaCommitted) => void>();
   #depth = 0;
+  #localCapture?: ReplicaLocalCapture;
+  #capturedBase?: CapturedBase;
+  #localWrite?: <T>(body: (db: Database.Database) => T) => T;
+  prepareTransfer?: () => Promise<void>;
   #closed = false;
   #batchPending?: Promise<unknown>;
   #remotePlan?: { stamp: string; done: Promise<void> };
@@ -739,6 +824,8 @@ export class ReplicaStore {
   #privateCandidates?: PrivateCandidates;
   #pageLocalTables?: ReadonlySet<string>;
   readonly #lateEventPolicy: LateEventPolicy | undefined;
+  readonly #stageInstall: ReplicaStoreOptions["stageInstall"];
+  readonly #stageReplayFields: ReplicaStoreOptions["stageReplayFields"];
   readonly #replayByRow: ReplicaStoreOptions["replayByRow"];
   #eventWindow: ReplicaEventWindow | undefined;
   #publicationReplayRequired = true;
@@ -766,6 +853,7 @@ export class ReplicaStore {
   readonly #schemaHistory: ReplicaStoreOptions["schemaHistory"];
   readonly #history: ReplicaProfileHistory;
   #materializedProfile: string;
+  #deferredUpgrade = false;
   #upgradeSession?: UpgradeSession;
   #upgradeAudit?: { rows: Map<string, RowReference>; remaining: number };
   #openingProgress?: ReplicaStoreOptions["onBootstrapProgress"];
@@ -821,6 +909,8 @@ export class ReplicaStore {
     this.#rootPolicies = structuredClone(policies);
     this.#localRoots = options.localRoots;
     this.diagnostics = options.diagnostics ?? new ReplicaDiagnostics(configuration);
+    this.#stageInstall = options.stageInstall;
+    this.#stageReplayFields = options.stageReplayFields;
     this.#diagnosticRole = options.diagnosticRole ?? "source";
     this.#verificationScope = options.verificationScope;
     this.#verificationScopeKind = options.verificationScopeKind;
@@ -1094,6 +1184,18 @@ export class ReplicaStore {
         existing.actor_id !== configuration.actor
       )
         throw new Error("复制身份或结构不匹配，必须先完成显式迁移或分支初始化");
+      if (options.deferUpgradeFrom !== undefined) {
+        if (
+          reader ||
+          !options.backgroundPlan ||
+          options.initialization !== "resume" ||
+          existing.profile_hash !== options.deferUpgradeFrom ||
+          !sameBytes(existing.materialized, ROW_STORAGE_FORMAT)
+        )
+          throw new Error("REPLICA_PROFILE_CHANGED");
+        store.#deferredUpgrade = true;
+        return store;
+      }
       if (existing.profile_hash !== profile.hash) {
         if (reader) throw new Error("REPLICA_PROFILE_CHANGED");
         if (!sameBytes(existing.materialized, ROW_STORAGE_FORMAT))
@@ -1103,7 +1205,12 @@ export class ReplicaStore {
         try {
           store.#upgradeProgress = options.onUpgradeProgress;
           if (options.upgradeOnly) {
-            await store.commitUpgrade(options.upgradeSession, options.yieldUpgrade);
+            await store.commitUpgrade(
+              options.upgradeSession,
+              options.yieldUpgrade,
+              true,
+              options.upgradeCheckpoint
+            );
             // 交接证明只供原连接首次开库使用，升级连接不能代替普通接收。
             store.#reconciledStamp = undefined;
           } else store.reconcile();
@@ -1477,6 +1584,7 @@ export class ReplicaStore {
   confirmTransfer(input: ReplicaTransferReceipt): void {
     const receipt = sealTransferReceipt(input);
     if (!readTransferReceipt(receipt)) throw new Error("REPLICA_TRANSFER_INVALID");
+    this.requireCapturedPrefix();
     if (this.#depth || this.driver.db.inTransaction) throw new Error("传输回执需要空闲观察");
     // 与原检查点发布回执同属本机头部，解码对外检查点时不会携带传输状态。
     const before = this.state().checkpoint;
@@ -1583,18 +1691,19 @@ export class ReplicaStore {
       !this.compatibleReadEpochs.includes(sourceProtocolEpoch)
     )
       throw new UnsupportedReplicaProtocol("REPLICA_PROTOCOL_EPOCH_REQUIRED");
-    const logical = inflateReplicaFields(bytes, replicaFieldStorage(this.driver.db).get);
+    const { frame, size } = containsReplicaFieldMarker(bytes)
+      ? readReplicaFields(bytes, replicaFieldStorage(this.driver.db).get)
+      : { frame: bytes, size: bytes.length };
     const work = replicaWork(this.driver.db);
     work.decodedEvents++;
-    work.decodedEventBytes += logical.byteLength;
-    return {
-      logical,
-      limits: logical === bytes ? this.limits : { ...this.limits, maxBytes: logical.length },
-    };
+    work.decodedEventBytes += size;
+    return frame;
   }
   readStoredEvent(bytes: Uint8Array, profile = this.frameProfile(bytes)) {
-    const { logical, limits } = this.logicalFrame(bytes);
-    return decodeReplicaEvent(logical, profile, limits);
+    const frame = this.logicalFrame(bytes);
+    return isReplicaBytes(frame)
+      ? decodeReplicaEvent(frame, profile, this.limits)
+      : validateCapturedEvent(frame, profile, this.limits);
   }
   /** 载荷校验使用展开逻辑值；事件身份和发布分叉比较只使用所属轨道实际发送的原件。 */
   readStoredFrame(
@@ -1602,16 +1711,24 @@ export class ReplicaStore {
     profile = this.frameProfile(bytes),
     sourceProtocolEpoch = this.protocolEpoch
   ) {
-    const { logical, limits } = this.logicalFrame(bytes, sourceProtocolEpoch);
-    const publication = readReplicaPublicationFrame(logical, profile, limits);
-    const event = publication?.event ?? decodeReplicaEvent(logical, profile, limits);
+    const frame = this.logicalFrame(bytes, sourceProtocolEpoch);
+    const publication = isReplicaBytes(frame)
+      ? readReplicaPublicationFrame(frame, profile, this.limits)
+      : validateReplicaPublicationFrame(frame, profile, this.limits);
+    const event =
+      publication?.event ??
+      (isReplicaBytes(frame)
+        ? decodeReplicaEvent(frame, profile, this.limits)
+        : validateCapturedEvent(frame, profile, this.limits));
     const eventBytes = publication
       ? encodeUtf8(canonicalJson(readObject(JSON.parse(decodeUtf8(bytes))).event))
       : bytes;
     return { event, group: publication?.group, eventBytes };
   }
-  private replayEvent(bytes: Uint8Array): ReplicaEvent {
-    return this.#history.convert(this.readStoredEvent(bytes), this.limits);
+  private replayEvent(bytes: Uint8Array, summaryOnly = false): ReplicaEvent {
+    const event = this.#history.convert(this.readStoredEvent(bytes), this.limits);
+    if (!summaryOnly) this.#stageReplayFields?.(event);
+    return event;
   }
   admitMaintenancePublication(request: unknown): ReplicaAdmittedPublication {
     if (!this.#maintenanceAdmission)
@@ -1661,6 +1778,7 @@ export class ReplicaStore {
     validate?: () => Promise<void>
   ): Promise<T> {
     this.assertActive();
+    this.requireCapturedPrefix();
     if (!this.#backgroundPlan) {
       await validate?.();
       return this.commitMaintenance(request, () => this.reconcile(), body);
@@ -1974,7 +2092,7 @@ export class ReplicaStore {
     while (!retained.next().done) {
       /* 分页读取会核验每份释放后的原字节。 */
     }
-    return replicaResourceCollectionHeld(this.driver.db);
+    return !!this.#localCapture?.pending() || replicaResourceCollectionHeld(this.driver.db);
   }
   logicalRows(): LogicalRow[] {
     return this.rowStorage.all("current");
@@ -2087,32 +2205,27 @@ export class ReplicaStore {
     const local = new LocalRows(driver.db, this.profile, this.codecs, undefined, {
       ...this.#localScope,
     });
-    const touched = new Set([...rows, ...physical.bindings].map(item => item.ref.table));
-    for (const table of this.profile.tables) {
-      if (!touched.has(table.name)) continue;
-      const normalizedValues = (input: readonly ReturnType<typeof sqlValue>[]) =>
-        normalizedMaterializedValues(table, this.codecs, input);
-      const select = driver.db.prepare(
-        `SELECT * FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-      );
-      const actual = physical.bindings
-        .filter(binding => binding.ref.table === table.name)
-        .flatMap(binding => {
-          const row = select.get(...binding.local.map(bindValue));
-          return row ? [row] : [];
-        }) as Record<string, null | bigint | number | string | Buffer>[];
-      const current = actual
-        .filter(row => !local.isLocal(table, row, undefined, true))
-        .map(row =>
-          normalizedValues(table.columns.map(column => sqlValue(row[column.name] ?? null)))
-        )
-        .sort();
-      const expected = rows
-        .filter(row => !row.deleted && row.ref.table === table.name)
-        .map(row => normalizedValues(physical.values(row).map(sqlValue)))
-        .sort();
-      if (canonicalJson(current) !== canonicalJson(expected)) throw untrackedWrite(table.name);
+    // 只索引待核对的活行，逐个消费绑定，避免同时保留整表的原值和两份规范化正文。
+    const pending = new Map<string, LogicalRow>();
+    for (const row of rows) {
+      if (row.deleted) continue;
+      const key = referenceKey(row.ref);
+      if (pending.has(key)) throw untrackedWrite(row.ref.table);
+      pending.set(key, row);
     }
+    const read = createMaterializedReader(driver.db);
+    for (const binding of physical.bindings) {
+      const table = replicationTable(this.profile, binding.ref.table);
+      const actual = read(table, binding);
+      if (!actual || local.isLocal(table, actual, undefined, true)) continue;
+      const key = referenceKey(binding.ref);
+      const row = pending.get(key);
+      if (!row || !sameMaterializedRow(table, this.codecs, physical.values(row), actual))
+        throw untrackedWrite(table.name);
+      pending.delete(key);
+    }
+    const missing = pending.values().next().value;
+    if (missing) throw untrackedWrite(missing.ref.table);
   }
   private assertActive() {
     if (this.#closed || !this.driver.db.open) throw new Error("REPLICA_PLAN_CANCELLED");
@@ -2131,6 +2244,11 @@ export class ReplicaStore {
   /** 在业务回调前让行，等待期间不持有事务。 */
   prepareWrite(): Promise<void> | undefined {
     if (this.#depth || !this.#backgroundPlan || this.#preparingApply) return;
+    if (this.#localCapture) {
+      this.assertActive();
+      if (this.#installing) return this.#installing.then(() => this.prepareWrite());
+      return;
+    }
     if (this.#installationTurn && !this.#captureOnly && !this.driver.db.inTransaction)
       return this.#installationTurn.done.then(() => this.verifyBeforeWrite());
     return this.verifyBeforeWrite();
@@ -2138,18 +2256,17 @@ export class ReplicaStore {
   private verifyBeforeWrite(): Promise<void> | undefined {
     this.assertActive();
     if (this.#installing) return this.#installing.then(() => this.verifyBeforeWrite());
-    if (!this.needsWriteVerification(this.driver.stamp())) return this.verifyAdmissionReads();
+    if (!this.needsWriteVerification(this.driver.stamp())) return;
     if (this.driver.db.inTransaction) throw new Error("REPLICA_PLAN_CANCELLED");
-    return (this.#captureOnly ? this.prepareLocalCapture() : this.reconcileRemote()).then(() =>
-      this.verifyAdmissionReads()
-    );
+    return this.#captureOnly ? this.prepareLocalCapture() : this.reconcileRemote();
   }
   collectAdmissionRanges(owners: readonly string[], check: () => void) {
     if (!this.driver.db.readonly || this.#diagnosticRole !== "candidate")
       throw new Error("REPLICA_PLAN_INVALID");
     return this.driver.db.transaction(() => this.#admissions.collectRanges(owners, check))();
   }
-  private verifyAdmissionReads(): Promise<void> | undefined {
+  /** 区间只加速反查。覆盖不足时，事务仍按实际变更核验读取方。 */
+  async warmAdmissionReads(): Promise<void> {
     const supplement = this.#backgroundVerification?.admissions;
     if (!supplement) return;
     if (this.#admissionAudit) return this.#admissionAudit;
@@ -2181,8 +2298,346 @@ export class ReplicaStore {
     body: (database: Database.Database) => T,
     admit?: (event: ReplicaEvent | undefined) => undefined
   ): T {
+    if (this.#localWrite && !this.#depth && !this.applyingMaintenance) {
+      if (admit) throw new Error("REPLICA_CAPTURE_PENDING: 核准写入需要已结算的复制状态");
+      return this.#localWrite(body);
+    }
+    if (this.#deferredUpgrade && !this.#depth) throw new Error("REPLICA_CAPTURE_PENDING");
     return this.writeTransaction(body, admit, false);
   }
+  private checkCapturedRows(rows: readonly CapturedRow[], projections: ReplicaProjections) {
+    if (rows.length && !projections.preservesFacts(rows)) {
+      const scope = this.#constraintScope(
+        codecAdmissionChanges(this.profile, rows),
+        this.driver,
+        rows
+      );
+      if (!scope || rows.some(this.#constraintChanged))
+        validateImplicitReferences(this.driver.db, this.profile, scope);
+    }
+    this.#chunkedBlobs.validate(rows, true);
+  }
+  /** 本机提交只维护业务约束、读取投影和耐久原件。同步必须先确认队首才可接收。 */
+  attachLocalCapture(capture: ReplicaLocalCapture): void {
+    this.assertActive();
+    const driver = this.driver,
+      db = driver.db;
+    if (this.#localCapture || db.inTransaction || db.readonly || !this.#backgroundPlan)
+      throw new Error("REPLICA_CONNECTION_CONFLICT");
+    capture.check();
+    const tables = this.profile.tables.map(table => table.name);
+    const covered = new Set(capture.tables);
+    if (tables.some(name => !covered.has(name))) throw new Error("REPLICA_PROFILE_CHANGED");
+    const projections = new ReplicaProjections(
+      driver,
+      this.profile,
+      this.#rootPolicies,
+      capture.projector,
+      this.codecs,
+      this.#localScope,
+      true
+    );
+    projections.complete();
+    const admissions = new CodecRowAdmissions(
+      db,
+      this.profile,
+      this.codecs,
+      this.#localScope,
+      this.#readAdmission
+    );
+    const total = db.prepare("SELECT total_changes()").safeIntegers(true).pluck();
+    // 资源本机缓存标记和资源文件在同一事务中更新。
+    const protectedTables = REPLICA_METADATA.filter(name => name !== "replica_resource_cache");
+    const metadata = new Set<string>(protectedTables);
+    const observed = [...tables, ...protectedTables];
+    const captured = [...new Set([...capture.tables, ...protectedTables])];
+    const facts = new Set(tables);
+    const initial =
+      !capture.pending() && this.#backgroundVerification?.opening
+        ? this.imageRequest("read")
+        : undefined;
+    this.#localCapture = capture;
+    this.prepareTransfer = () => this.reconcileRemote({ retryFailed: true });
+    this.#localWrite = <T>(body: (database: Database.Database) => T) => {
+      this.assertActive();
+      if (this.#installing || db.inTransaction) throw new Error("REPLICA_TRANSACTION_ACTIVE");
+      const previous = driver.stamp();
+      const schema = db.pragma("schema_version", { simple: true });
+      const started = performance.now();
+      let base: CapturedBase | undefined =
+        this.#capturedBase?.stamp === previous
+          ? this.#capturedBase
+          : this.#verifiedGeneration &&
+              this.#verifiedFactsStamp === previous &&
+              this.#reconciledStamp === previous &&
+              !this.#projections.pending &&
+              !this.#publicationReplayRequired &&
+              !capture.pending()
+            ? {
+                stamp: previous,
+                mirror: this.#verifiedGeneration,
+                revision: this.state().revision,
+                scope: this.#verificationScope?.(),
+                zone: new Date().getTimezoneOffset(),
+              }
+            : undefined;
+      let appended = false;
+      let written: string | undefined;
+      let changed: readonly string[] = [];
+      let updates: ReplicaTableUpdate[] | undefined;
+      const result = db
+        .transaction(() => {
+          capture.check();
+          if (driver.stamp() !== previous) throw new Error("REPLICA_PLAN_STALE");
+          if (
+            this.#temporaryFactShadows.get(...tables) ||
+            db.pragma("foreign_keys", { simple: true }) !== 1n
+          )
+            throw new Error("REPLICA_PLAN_INVALID: 本机写入需要完整约束和未遮蔽的主库");
+          driver.startDelta(captured);
+          const mode = driver.mode;
+          driver.mode = 0;
+          this.#depth++;
+          try {
+            let value: T;
+            try {
+              value = body(db);
+              if (
+                value &&
+                typeof value === "object" &&
+                typeof Reflect.get(value, "then") === "function"
+              )
+                throw new Error("复制写事务不能等待异步工作");
+              capture.check();
+              if (db.pragma("schema_version", { simple: true }) !== schema)
+                throw new Error("REPLICA_PROFILE_CHANGED");
+              const current =
+                previous === this.#verifiedFactsStamp && this.#admissions.snapshot()
+                  ? this.#admissions
+                  : admissions;
+              if (current === admissions) admissions.trackChanges();
+              const changedTables = new Set<string>();
+              let wide = false;
+              const businessRows = (rows: readonly CapturedRow[]) => {
+                if (rows.some(row => metadata.has(row.table)))
+                  throw new Error("REPLICA_LOCAL_CAPTURE_SIDE_EFFECT");
+                if (rows.length === 1 && !wide) {
+                  for (const values of [rows[0].oldValues, rows[0].newValues])
+                    for (const value of values)
+                      if (
+                        (typeof value === "string" || isReplicaBytes(value)) &&
+                        value.length > 8 * 1024 * 1024
+                      )
+                        wide = true;
+                }
+                return rows.filter(row => facts.has(row.table));
+              };
+              const forEachPage = (
+                input: Buffer | ReplicaChangesetSource,
+                visit: (rows: readonly CapturedRow[]) => void
+              ) => {
+                if (isReplicaBytes(input)) visit(businessRows(driver.inspect(input)));
+                else visitCapturePages(driver, input, rows => visit(businessRows(rows)));
+              };
+              const version = total.get();
+              projections.begin(previous);
+              // 同一份流同时用于约束核对和排队。只有派生 SQL 产生变化时才重新导出。
+              const projected = withCapturedChanges(
+                driver,
+                capture.createSpool,
+                input => {
+                  let small: readonly CapturedRow[] | undefined;
+                  let addresses: ReplicaRowAddress[] | undefined = [];
+                  forEachPage(input, rows => {
+                    this.checkCapturedRows(rows, projections);
+                    for (const row of rows) changedTables.add(row.table);
+                    if (isReplicaBytes(input)) small = rows;
+                    if (addresses) {
+                      const next = codecAdmissionChanges(this.profile, rows);
+                      if (
+                        addresses.length + next.length > 4096 ||
+                        next.some(row =>
+                          row.key.some(
+                            value =>
+                              value.kind === "blob" ||
+                              (value.kind === "text" && value.value.length > 256)
+                          )
+                        )
+                      )
+                        addresses = undefined;
+                      else addresses.push(...next);
+                    }
+                  });
+                  driver.start(observed);
+                  const projected = projections.apply(small, {
+                    verify: () => {
+                      if (version === total.get()) return;
+                      withCapturedChanges(driver, capture.createSpool, after => {
+                        forEachPage(after, rows => {
+                          if (!projections.preservesFacts(rows))
+                            throw new Error("复制派生更新意外修改事实，原事务已拒绝");
+                        });
+                      });
+                    },
+                  });
+                  driver.stop();
+                  const append = (material: Buffer | ReplicaChangesetSource) => {
+                    if (material === input && addresses) current.prepare(addresses);
+                    else
+                      forEachPage(material, rows => {
+                        current.prepare(codecAdmissionChanges(this.profile, rows));
+                        for (const row of rows) changedTables.add(row.table);
+                        if (isReplicaBytes(material)) small = rows;
+                      });
+                    if (small && isReplicaBytes(material))
+                      updates = this.tableUpdates(small, projected);
+                    driver.stopDelta();
+                    appended = capture.append(material, wide);
+                  };
+                  if (version === total.get()) append(input);
+                  else withCapturedChanges(driver, capture.createSpool, append, true);
+                  return projected;
+                },
+                true
+              );
+              changed = [...new Set([...changedTables, ...projected])];
+            } finally {
+              driver.stop();
+            }
+            if (
+              appended &&
+              initial &&
+              !initial.pendingInbox &&
+              (base?.proof || (!base && initial.stamp === previous))
+            ) {
+              // 捕获证明只决定能否走短队列，缺失时始终保留完整后台核验。
+              try {
+                const proof = base?.proof
+                  ? base.proof.extend()
+                  : this.#backgroundVerification?.opening?.(this, initial.scope, initial.context);
+                base = proof && {
+                  stamp: previous,
+                  mirror: {},
+                  revision: this.state().revision,
+                  scope: initial.currentScope,
+                  zone: initial.zone,
+                  proof,
+                };
+              } catch {
+                base = undefined;
+              }
+            }
+            written = driver.stamp();
+            if (!appended && changed.length)
+              throw new Error("REPLICA_CAPTURE_CONFLICT: 业务变更缺少捕获原件");
+            return value;
+          } finally {
+            this.#depth--;
+            driver.mode = mode;
+            driver.stopDelta();
+          }
+        })
+        .immediate();
+      projections.complete(written);
+      if (appended && written) {
+        capture.committed(previous, written);
+        this.invalidatePlanning();
+        this.#capturedBase =
+          base && driver.stampChange?.(previous, written) === "connection-changes"
+            ? { ...base, stamp: written }
+            : undefined;
+        this.#onReconcileNeeded?.();
+        this.notify("local", changed, updates, projections.documentKeys);
+      }
+      this.diagnostics.emit("capture", "transaction", {
+        durationMs: performance.now() - started,
+        role: "source",
+        tables: changed.slice(0, 16),
+      });
+      return result;
+    };
+  }
+
+  /** 只有本连接从已结算水位连续捕获，才能用私有回滚快照代替冷核验。 */
+  async settleCapturedBatches(
+    batches: readonly CapturedSourceHeader[],
+    install: (index: number, delta: Uint8Array | null) => void,
+    yieldToHost: () => Promise<void>
+  ): Promise<boolean> {
+    const base = this.#capturedBase;
+    const current = (stamp = base?.stamp) =>
+      base &&
+      this.#capturedBase === base &&
+      this.driver.stamp() === stamp &&
+      this.#verificationScope?.() === base.scope &&
+      new Date().getTimezoneOffset() === base.zone &&
+      !this.driver.db.inTransaction &&
+      !this.#installing &&
+      !this.#temporaryFactShadows.get(...this.profile.tables.map(t => t.name));
+    if (
+      !base ||
+      !this.#localCapture ||
+      !this.#incrementalPlanner?.queue ||
+      !current() ||
+      this.hasUnsettledInputs()
+    )
+      return false;
+    if (base.proof) {
+      const verified = await base.proof.verify();
+      this.assertActive();
+      if (!current()) throw new Error("REPLICA_PLAN_STALE");
+      if (!verified) return false;
+    }
+    const plan = await this.#incrementalPlanner
+      .queue(this, base.mirror, base.revision, batches)
+      .catch(error => {
+        this.assertActive();
+        if (!current()) throw new Error("REPLICA_PLAN_STALE", { cause: error });
+        throw error;
+      });
+    this.assertActive();
+    if (!plan) return false;
+    if (!current() || plan.deltas.length !== batches.length) throw new Error("REPLICA_PLAN_STALE");
+    // 每笔原件与其发件一起提交。让出主线程后只能沿上次确认的水位继续。
+    let confirmed = base.stamp;
+    let revision = base.revision;
+    let index = 0;
+    while (index < plan.deltas.length) {
+      if (index) {
+        await yieldToHost();
+        this.assertActive();
+        if (!current(confirmed)) throw new Error("REPLICA_PLAN_STALE");
+      }
+      confirmed = this.driver.db
+        .transaction(() => {
+          if (this.driver.stamp() !== confirmed || this.state().revision !== revision)
+            throw new Error("REPLICA_PLAN_STALE");
+          const start = performance.now();
+          do {
+            const delta = plan.deltas[index];
+            install(index++, delta);
+            if (delta) revision = increment(revision);
+          } while (index < plan.deltas.length && performance.now() - start < 6);
+          if (
+            this.state().revision !== revision ||
+            (index === plan.deltas.length &&
+              (this.#localCapture?.pending() || revision !== plan.revision))
+          )
+            throw new Error("REPLICA_PLAN_INVALID");
+          return this.driver.stamp();
+        })
+        .immediate();
+    }
+    this.#capturedBase = undefined;
+    if (this.driver.stamp() !== confirmed) throw new Error("REPLICA_PLAN_STALE");
+    this.#verifiedGeneration = base.mirror;
+    this.#eventWindow?.clear();
+    this.acceptVerifiedFacts(confirmed);
+    // 转换期间增量线程未消费事实变化，下一次接收必须从正式主库重新读取。
+    this.#incrementalPlanner.reset();
+    return true;
+  }
+
   /** 开库回放受阻时只接纳经核验的本机事实。事件、绑定及发件原件仍与业务写入同事务提交。 */
   prepareLocalCapture(): Promise<void> {
     return (this.#captureAudit ??= this.auditLocalCapture().finally(() => {
@@ -2255,6 +2710,87 @@ export class ReplicaStore {
       true
     );
   }
+  /** 仅供桌面私有副本转换。业务前后像各验一次，事件页经同一发布组对外可见。 */
+  applyCapturedStream(
+    source: ReplicaChangesetSource,
+    touch: (table: string) => void,
+    check: () => void,
+    stage?: (row: CapturedRow) => CapturedRow
+  ) {
+    const { driver } = this;
+    const { db } = driver;
+    if (
+      db.inTransaction ||
+      driver.pages ||
+      !this.#publicationQueue ||
+      db.pragma("foreign_keys", { simple: true }) !== 1n
+    )
+      throw new Error("REPLICA_PLAN_INVALID");
+    const tables = new Set(this.profile.tables.map(table => table.name));
+    const previousMode = driver.mode;
+    try {
+      driver.mode = 0;
+      db.transaction(() => {
+        this.verifyStoredFacts();
+        check();
+        db.exec("PRAGMA defer_foreign_keys=ON");
+        readVerifiedChanges(source, read => driver.applyCaptured(read));
+        const changes: CapturedRow[] = [];
+        visitCapturePages(driver, source, rows => {
+          check();
+          for (const row of rows) touch(row.table);
+          const facts = rows.filter(row => tables.has(row.table));
+          if (!facts.length) return;
+          this.checkCapturedRows(facts, this.#projections);
+          this.#admissions.prepare(codecAdmissionChanges(this.profile, facts))();
+          for (const row of facts) changes.push(stage ? stage(row) : row);
+        });
+        const scoped = scopeCapturedRows(
+          db,
+          this.profile,
+          this.codecs,
+          changes,
+          (name, key) => {
+            const binding = this.rowStorage.binding(name, key.map(sqlValue));
+            return !!binding && !!this.rowStorage.current(binding.ref);
+          },
+          this.#localScope,
+          this.#privateCandidates?.rows
+        );
+        let previous: string | undefined;
+        publishCapturePages(this.profile, this.codecs, scoped, (rows, pending) => {
+          check();
+          const generated = this.generateLocalEvent(
+            rows,
+            this.state(),
+            { normalizeMs: 0, encodeMs: 0, scopeCount: 0, observedRows: 0, dependencyCount: 0 },
+            () => 0,
+            undefined,
+            undefined,
+            previous,
+            pending
+          );
+          if (generated) previous = generated.event.id;
+        });
+        check();
+        this.invalidateCapturedFacts();
+        this.verifyStoredFacts();
+      })();
+      this.#verifiedFactsStamp = driver.stamp();
+    } finally {
+      driver.mode = previousMode;
+    }
+  }
+
+  private invalidateCapturedFacts() {
+    this.#verifiedFactsStamp = undefined;
+    this.#reconciledStamp = undefined;
+    this.#privateCandidates = undefined;
+    this.#admissions.invalidate();
+    this.#projections.invalidate();
+    this.#eventWindow?.clear();
+  }
+
   private generateLocalEvent(
     changes: readonly CapturedRow[],
     state: LocalState,
@@ -2267,7 +2803,9 @@ export class ReplicaStore {
     },
     lap: () => number,
     references?: PublicationReferences,
-    privateRows?: ReadonlyMap<string, ReplicaRowAddress>
+    privateRows?: ReadonlyMap<string, ReplicaRowAddress>,
+    previousPart?: string,
+    pendingCreates?: ReadonlyMap<string, unknown>
   ) {
     const checkpoint = this.#history.checkpoint(state.checkpoint);
     const knownSequence = this.driver.db
@@ -2300,13 +2838,21 @@ export class ReplicaStore {
       this.rowStorage,
       this.#localScope,
       this.#publicationPolicy?.metadataOnly,
-      privateRows
+      privateRows,
+      pendingCreates
     );
     timing.observedRows = captured.observedRows.length;
     timing.dependencyCount = captured.event.dependencies.length;
     timing.normalizeMs = lap();
     if (captured.event.mutations.length) {
-      const event = validateCapturedEvent(captured.event, this.profile, this.limits);
+      const input =
+        previousPart && !captured.event.dependencies.includes(previousPart)
+          ? {
+              ...captured.event,
+              dependencies: [...captured.event.dependencies, previousPart].sort(),
+            }
+          : captured.event;
+      const event = validateCapturedEvent(input, this.profile, this.limits);
       const payload = encodeCapturedPacket(event, replicaFieldStorage(this.driver.db).put);
       if (payload.length > this.limits.maxBytes) throw new Error("复制包超出接纳预算");
       timing.encodeMs = lap();
@@ -2348,13 +2894,61 @@ export class ReplicaStore {
       };
     }
   }
+  /** 读取快照已经包含队尾。先逆放到已核验的起点，再逐笔生成事件，原连接按序接纳同一水位的结果。 */
+  planCapturedBatches(
+    driver: ReplicaDriver,
+    revision: bigint,
+    batches: readonly Uint8Array[],
+    options: ReplicaStoreOptions,
+    codecs: ReplicaCodecs
+  ): ReplicaQueuedPlan | undefined {
+    if (
+      !driver.db.inTransaction ||
+      !driver.db.memory ||
+      this.#diagnosticRole !== "candidate" ||
+      !this.driver.db.readonly
+    )
+      throw new Error("REPLICA_PLAN_INVALID");
+    if (!fitsLocalCaptureLimit(batches)) return;
+    driver.db.pragma("defer_foreign_keys=ON");
+    if (
+      driver.db
+        .prepare(
+          `SELECT count(*) FROM (SELECT 1 FROM replica_capture_batches LIMIT ${localCaptureLimit.batches + 1})`
+        )
+        .pluck()
+        .get() !== BigInt(batches.length)
+    )
+      throw new Error("REPLICA_PLAN_STALE");
+    for (let i = batches.length - 1; i >= 0; i--) driver.applyCaptured(batches[i], true);
+    let size = 0;
+    const deltas = [];
+    for (const batch of batches) {
+      const plan = this.planBatch(driver, revision, batch, options, codecs, true);
+      if (!plan) return;
+      if (plan.delta) {
+        size += plan.delta.byteLength;
+        if (
+          size > localCaptureLimit.bytes ||
+          plan.delta.byteLength > 1024 * 1024 ||
+          plan.retainedBindings?.length
+        )
+          return;
+        revision = increment(revision);
+      }
+      deltas.push(plan.delta);
+    }
+    return { deltas, revision };
+  }
+
   /** 仅供规划线程中的隔离副本调用，返回复制元数据，不接管业务投影或触发器。 */
   planBatch(
     driver: ReplicaDriver,
     revision: bigint,
     bytes: Uint8Array,
     options: ReplicaStoreOptions,
-    codecs: ReplicaCodecs
+    codecs: ReplicaCodecs,
+    captured = false
   ): ReplicaBatchPlan | undefined {
     if (
       this.#diagnosticRole !== "candidate" ||
@@ -2398,8 +2992,9 @@ export class ReplicaStore {
         )
       );
       try {
+        const rows = driver.inspect(bytes);
         const generated = candidate.generateLocalEvent(
-          driver.inspect(bytes),
+          captured ? rows.filter(row => this.profile.tables.some(t => t.name === row.table)) : rows,
           state,
           { normalizeMs: 0, encodeMs: 0, scopeCount: 0, observedRows: 0, dependencyCount: 0 },
           () => 0
@@ -2442,6 +3037,7 @@ export class ReplicaStore {
       db.memory ||
       db.readonly ||
       db.inTransaction ||
+      this.#localCapture ||
       this.#captureOnly ||
       this.#preparingApply ||
       this.#installing ||
@@ -2614,7 +3210,7 @@ export class ReplicaStore {
   /** 回调必须可重复执行且只有事务内 SQL 副作用。试写完整回滚，等待线程期间不持有写锁。 */
   async writeBatch<T>(body: (db: Database.Database, preview?: boolean) => T): Promise<T> {
     if (this.#depth || this.driver.db.inTransaction) return this.write(body);
-    if (this.#captureOnly) {
+    if (this.#localCapture || this.#captureOnly) {
       const ready = this.prepareWrite();
       if (ready) await ready;
       return this.write(body);
@@ -3222,6 +3818,7 @@ export class ReplicaStore {
   }
   readonly #frameReader = new ReplicaFrameReader();
   framesPage(after?: string): Promise<ReplicaFramePage> {
+    this.requireCapturedPrefix();
     return this.#frameReader.read(
       async sql => this.driver.db.prepare(sql).all() as Record<string, unknown>[],
       after,
@@ -3247,7 +3844,10 @@ export class ReplicaStore {
     return known;
   }
   localPending(): boolean {
-    return readReplicaLocalPending(this.driver.db.prepare(replicaLocalPendingSql).get());
+    return (
+      this.#deferredUpgrade ||
+      readReplicaLocalPending(this.driver.db.prepare(replicaLocalPendingSql).get())
+    );
   }
   backlog(): ReplicaBacklog {
     return readReplicaBacklog(this.driver.db.prepare(replicaBacklogSql).get());
@@ -3597,6 +4197,7 @@ export class ReplicaStore {
   }
 
   async flushPublicationsRemote(limit = 16): Promise<PublicationFlushResult> {
+    this.requireCapturedPrefix();
     const planner = this.#incrementalPlanner,
       queue = this.#publicationQueue;
     if (!queue || !planner?.publication) return this.flushPublications(limit);
@@ -3639,6 +4240,7 @@ export class ReplicaStore {
     limit: number,
     prepared?: { plan: PublicationPlan; current: () => boolean }
   ): PublicationFlushResult {
+    this.requireCapturedPrefix();
     if (this.driver.db.inTransaction) throw new Error("复制发布冲刷不能在业务事务内嵌套调用");
     const queue = this.#publicationQueue;
     if (!queue) {
@@ -3828,6 +4430,7 @@ export class ReplicaStore {
   }
 
   private async receiveFrames(frames: readonly Uint8Array[], sourceProtocolEpoch?: number) {
+    if (this.#deferredUpgrade) throw new Error("REPLICA_CAPTURE_PENDING: 同步规则升级中");
     const receivedAt = Date.now();
     const packets = frames.map(bytes => {
       if (bytes.length > this.limits.maxBytes) throw new Error("复制输入超过接纳预算");
@@ -4417,6 +5020,8 @@ export class ReplicaStore {
       try {
         return this.prepareOnce(true, undefined, false, beforeFull);
       } catch (error) {
+        if (error instanceof FactCaptureRequired)
+          return this.prepareOnce(false, undefined, false, beforeFull);
         if (!(error instanceof EventWindowFallback)) throw error;
         this.#eventWindow?.clear();
         this.#replay.fallbacks++;
@@ -5003,7 +5608,8 @@ export class ReplicaStore {
   private async commitUpgrade(
     session?: UpgradeSession,
     yieldToHost?: () => Promise<void>,
-    recheckContext = true
+    recheckContext = true,
+    checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"]
   ): Promise<void> {
     const saved = session && upgradePlans.get(session);
     if (session) upgradePlans.delete(session);
@@ -5030,7 +5636,7 @@ export class ReplicaStore {
     } else {
       if (yieldToHost && !session && !this.#verifiedFactsStamp && !this.driver.pages) {
         this.#upgradeAudit = { rows: new Map(), remaining: 1024 * 1024 };
-        await this.auditOpening(yieldToHost, this.#upgradeProgress, true);
+        await this.auditOpening(yieldToHost, this.#upgradeProgress, true, checkpoint);
       }
       const audit = this.#upgradeAudit;
       this.#upgradeAudit = undefined;
@@ -5039,7 +5645,7 @@ export class ReplicaStore {
       if (
         audit &&
         plan?.stamp === stamp &&
-        !plan.changeset.length &&
+        !hasPhysicalChanges(plan) &&
         !plan.adoption &&
         !plan.windowed
       )
@@ -5075,7 +5681,7 @@ export class ReplicaStore {
       !session.installing &&
       key &&
       data &&
-      !data.changeset.length &&
+      !hasPhysicalChanges(data) &&
       !data.rowsChanged &&
       !data.adoption &&
       !data.windowed &&
@@ -5087,7 +5693,7 @@ export class ReplicaStore {
     if (
       session?.installing &&
       data?.upgradeSettled &&
-      !data.changeset.length &&
+      !hasPhysicalChanges(data) &&
       !data.rowsChanged &&
       !data.adoption &&
       scope &&
@@ -5119,7 +5725,7 @@ export class ReplicaStore {
       }
     }
   }
-  /** 仅在交付连接前使用，核验期间不发布部分结果，也不跳过后续回放。 */
+  /** 本机优先连接在后台执行开库核验，新提交使旧候选失效。 */
   async prepareOpening(
     yieldToHost: () => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
@@ -5127,6 +5733,7 @@ export class ReplicaStore {
   ): Promise<void> {
     this.assertActive();
     if (this.driver.db.inTransaction) throw new Error("复制开库核验需要空闲连接");
+    this.requireCapturedPrefix();
     if (this.#verifiedFactsStamp) return;
     if (
       !verifiedOpening &&
@@ -5134,14 +5741,11 @@ export class ReplicaStore {
         ? await this.verifyBackgroundImage("read")
         : this.verifiedImage("read"))
     ) {
-      await this.verifyAdmissionReads();
       if (this.#reconciledStamp !== this.#verifiedFactsStamp) this.#onReconcileNeeded?.();
       return;
     }
-    if (this.#backgroundPlan) {
-      await this.installBackgroundPlan(yieldToHost, progress, verifiedOpening);
-      return this.verifyAdmissionReads();
-    }
+    if (this.#backgroundPlan)
+      return this.installBackgroundPlan(yieldToHost, progress, verifiedOpening);
     await this.auditOpening(yieldToHost, progress);
     const token = this.prepare();
     await yieldToHost();
@@ -5151,7 +5755,8 @@ export class ReplicaStore {
   private async auditOpening(
     yieldToHost: () => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
-    isolated = false
+    isolated = false,
+    checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"]
   ) {
     const stage = isolated ? "verifying-facts" : "scanning";
     const stamp = this.driver.stamp();
@@ -5165,9 +5770,35 @@ export class ReplicaStore {
     const stale = upgrading
       ? "REPLICA_UPGRADE_STALE: 升级副本已变化"
       : "复制开库核验期间资料库发生变化，请重试";
-    if (upgrading) progress?.({ stage, completed: 0, total });
-    for (const rows of this.auditFacts(pages)) {
-      count += rows;
+    const revision = this.state().revision;
+    const resumed = checkpoint && readAuditPrefix(checkpoint.prefix, revision, this.profile);
+    const audit: PageAudit | undefined =
+      checkpoint && (resumed ?? { cursor: { keys: new Map() }, counts: new Map(), completed: 0 });
+    // 续跑时前缀没有保留逐字段差异，安装须回到全范围的逐页转换。
+    if (resumed) this.#upgradeAudit = undefined;
+    count = audit?.completed ?? 0;
+    let saved = count;
+    let lastSave = started;
+    if (upgrading) progress?.({ stage, completed: count, total });
+    for (const rows of this.auditFacts(pages, audit)) {
+      count = audit ? audit.completed : count + rows;
+      if (
+        checkpoint &&
+        audit?.cursor?.after !== undefined &&
+        count > saved &&
+        (count === total || count - saved >= 4096 || Date.now() - lastSave >= 1500)
+      ) {
+        checkpoint.save(
+          JSON.stringify({
+            version: String(revision),
+            after: String(audit.cursor.after),
+            completed: count,
+            counts: this.profile.tables.map(table => Number(audit.counts.get(table.name) ?? 0n)),
+          })
+        );
+        saved = count;
+        lastSave = Date.now();
+      }
       progress?.({ stage, completed: count, total });
       if (count > rows && Date.now() - slice < 12) continue;
       await yieldToHost();
@@ -5263,7 +5894,7 @@ export class ReplicaStore {
       admissions &&
       projectionsCurrent &&
       !prepared.adoption &&
-      !prepared.changeset.length &&
+      !hasPhysicalChanges(prepared) &&
       !prepared.rowsChanged &&
       !prepared.outcomesChanged
         ? { reads: this.#admissions.coverage(admissions) }
@@ -5324,6 +5955,7 @@ export class ReplicaStore {
         this.state().revision !== append.appendRevision)
     )
       throw new Error("REPLICA_PLAN_STALE");
+    this.requireCapturedPrefix();
     const opening = verifiedOpening?.(this.driver);
     const upgrade = typeof opening === "object" ? opening : undefined;
     const current =
@@ -5520,6 +6152,25 @@ export class ReplicaStore {
     }
   }
 
+  finishLocalUpgrade() {
+    if (
+      !this.#deferredUpgrade ||
+      !this.#localCapture ||
+      this.driver.db.inTransaction ||
+      this.state().profile_hash !== this.profile.hash
+    )
+      throw new Error("REPLICA_PROFILE_CHANGED");
+    this.#materializedProfile = this.profile.hash;
+    this.#deferredUpgrade = false;
+    this.#capturedBase = undefined;
+    this.invalidatePlanning();
+  }
+
+  private requireCapturedPrefix() {
+    if (this.#deferredUpgrade || this.#localCapture?.pending())
+      throw new Error("REPLICA_CAPTURE_PENDING: 本机事务尚未确认，保留原件");
+  }
+
   private checkFailedReplay(): void {
     if (this.#failedReplay?.stamp === this.driver.stamp()) throw this.#failedReplay.error;
   }
@@ -5542,6 +6193,20 @@ export class ReplicaStore {
       )
         throw new Error("REPLICA_PLAN_STALE");
       if (state.revision !== input.revision) throw new ReplicaPlanningInputStale();
+      // 大发布组直接交给磁盘规划，避免先在增量线程完整解码并因交接超额重算。
+      if (
+        input.localFirst &&
+        !input.warm &&
+        db
+          .prepare(
+            `SELECT 1 WHERE (SELECT SUM(${packetLengthSql("payload")}) FROM replica_events WHERE id IN (
+           SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL
+           UNION SELECT event_id FROM replica_applications WHERE status='waiting'
+         ))>4*1024*1024`
+          )
+          .get()
+      )
+        return;
       const stamp = this.driver.stamp();
       if (!this.#factMirror) this.restoreVerifiedMirror(stamp);
       else {
@@ -5616,6 +6281,7 @@ export class ReplicaStore {
     )
       throw new Error("REPLICA_PLAN_INVALID");
     const result = await planner.plan(this, mirror, {
+      localFirst: !!this.#localCapture,
       revision: this.state().revision,
       replayRequired: this.#publicationReplayRequired,
       ledgerGeneration: this.#ledger?.stamp === stamp ? this.#ledger.generation : undefined,
@@ -5677,6 +6343,11 @@ export class ReplicaStore {
     forceHistory?: boolean;
   }): Promise<void> {
     this.assertActive();
+    if (this.#localCapture) {
+      await this.#localCapture.prepare();
+      this.assertActive();
+      this.requireCapturedPrefix();
+    }
     if (options?.forceHistory) this.#historyFailure = undefined;
     if (this.#historyFailure?.stamp === this.driver.stamp()) {
       this.diagnostics.changed(
@@ -5805,6 +6476,7 @@ export class ReplicaStore {
         if (!(error instanceof BackgroundReplayRequired)) throw error;
       }
     }
+    this.requireCapturedPrefix();
     const started = performance.now();
     const previous = this.#verifiedFactsStamp;
     const current = this.driver.stamp();
@@ -5984,8 +6656,8 @@ export class ReplicaStore {
                 );
             }
           : undefined,
-        bytes => {
-          const event = this.replayEvent(bytes);
+        (bytes, summaryOnly) => {
+          const event = this.replayEvent(bytes, summaryOnly);
           progress?.({ stage: "scanning", completed: ++completed, total });
           return event;
         },
@@ -6020,7 +6692,8 @@ export class ReplicaStore {
           : undefined,
         verified && this.#ledger?.stamp === before ? this.#ledger : undefined,
         !checkScopes,
-        bytes => this.replayEvent(bytes)
+        bytes => this.replayEvent(bytes),
+        !!this.#stageReplayFields
       );
       if (pendingRepairEvents)
         inputs.decoded = inputs.decoded.filter(event => !pendingRepairEvents.has(event.id));
@@ -6030,6 +6703,11 @@ export class ReplicaStore {
           ? this.publicationsFor(inputs.decoded)
           : this.publications();
       const references = inputs.references;
+      // 冻结升级副本在整个规划期间只读，可在安装核对时逐行取回当前值。
+      const deferredCurrent =
+        this.#stageReplayFields && !inputs.incremental && !inputs.window && !prefix && !adoption
+          ? new Set<string>()
+          : undefined;
       const relevant = this.rowStorage.relevant(
         references?.size
           ? inputs.decoded.map(event => references.get(event) ?? event)
@@ -6052,7 +6730,9 @@ export class ReplicaStore {
               mutation => mutation.kind === "create" || mutation.kind === "update"
             )
           ),
-        verified && state.profile_hash === this.profile.hash
+        verified && state.profile_hash === this.profile.hash,
+        this.#stageReplayFields,
+        deferredCurrent
       );
       if (prefix) {
         // 保留全部历史的核对范围，只有合并起点和待执行的事件集合可以前移。
@@ -6111,6 +6791,7 @@ export class ReplicaStore {
         state,
         ...inputs,
         relevant,
+        deferredCurrent,
         publications: prefix
           ? publications.filter(group => group.events.every(id => !prefix.applied.has(id)))
           : publications,
@@ -6240,8 +6921,18 @@ export class ReplicaStore {
         mirror.db.exec("SAVEPOINT tau_replica_local_adoption");
         stageLocalOriginals(mirror, this.profile, adoption.rows);
       }
-      mirror.start(this.profile.tables.map(table => table.name));
-      capturing = true;
+      const originalFacts =
+        allowWindow &&
+        data.deferredCurrent &&
+        !this.#applyingMaintenance &&
+        !mirror.pages &&
+        !this.driver.db.prepare("SELECT 1 FROM replica_inbox WHERE status='received' LIMIT 1").get()
+          ? factMirrorDigest(mirror.db, this.profile)
+          : undefined;
+      if (!originalFacts) {
+        mirror.start(this.profile.tables.map(table => table.name));
+        capturing = true;
+      }
       mirror.db.exec("SAVEPOINT tau_replica_plan");
       saved = true;
       const checkpoint = {
@@ -6308,7 +6999,11 @@ export class ReplicaStore {
                     replayed += events.length;
                     progress({ stage: "applying", completed: replayed, total: decoded.length });
                   }
-                  if (!nextWindow || deferredEvents.size) return;
+                  if (!nextWindow || deferredEvents.size) {
+                    if (this.#stageReplayFields)
+                      for (const event of events) data.references?.delete(event);
+                    return;
+                  }
                   if (!window?.sparse && (window || incremental))
                     nextWindow.appendUnit(events, before, this.driver.db);
                   else if (
@@ -6391,16 +7086,27 @@ export class ReplicaStore {
           : undefined;
         if (local) throw new LocalAdoptionRequired(local);
       }
-      let changeset = result.driver.take();
-      if (state.profile_hash !== this.profile.hash && !adoption && changeset.length) {
-        changeset = preserveUpgradeEncoding(
+      const capture = () =>
+        !adoption && this.#stageInstall ? this.#stageInstall(result.driver) : result.driver.take();
+      // 只有首尾事实逐列一致才能省去捕获。存在差异时先回滚，再按原事务捕获、核验和安装。
+      if (originalFacts && factMirrorDigest(mirror.db, this.profile) !== originalFacts)
+        throw new FactCaptureRequired();
+      let staged = originalFacts ? Buffer.alloc(0) : capture();
+      if (
+        state.profile_hash !== this.profile.hash &&
+        !adoption &&
+        staged.byteLength &&
+        preserveUpgradeEncoding(
           this.driver.db,
           mirror,
           this.profile,
           this.codecs,
-          changeset
-        );
-      }
+          isReplicaBytes(staged) ? mirror.inspect(staged) : staged.rows
+        )
+      )
+        staged = capture();
+      const streamed = isReplicaBytes(staged) ? undefined : staged;
+      const changeset = isReplicaBytes(staged) ? staged : Buffer.alloc(0);
       const adoptedKeys = new Set(adoption?.bindings.map(binding => binding.ref.key));
       const acceptedAdoptions = new Set(
         adoption
@@ -6437,11 +7143,15 @@ export class ReplicaStore {
         !this.#applyingMaintenance;
       const install = installationScope(
         this.profile,
-        current,
+        data.deferredCurrent
+          ? { keys: data.deferredCurrent, read: ref => this.rowStorage.current(ref) }
+          : current,
         plan.rows,
         bindings,
         result.bindings,
-        compact ? () => (changeset.length ? mirror.inspect(changeset) : []) : undefined
+        compact
+          ? () => streamed?.rows ?? (changeset.length ? mirror.inspect(changeset) : [])
+          : undefined
       );
       const { rowsChanged } = install;
       const outcome = this.driver.db.prepare(
@@ -6471,7 +7181,7 @@ export class ReplicaStore {
       if (!rowsChanged && !outcomesChanged && !adoption && !this.#admissions.snapshot()) {
         unchangedAdmissions = planner.admissionSnapshot();
         // 等价的逻辑行也可能有不同的物理编码，按原连接重新校验差异及其读取方。
-        if (unchangedAdmissions && changeset.length) {
+        if (unchangedAdmissions && (streamed || changeset.length)) {
           const verified = new CodecRowAdmissions(
             this.driver.db,
             this.profile,
@@ -6480,7 +7190,9 @@ export class ReplicaStore {
             this.#readAdmission
           );
           verified.restore(unchangedAdmissions);
-          verified.prepare(codecAdmissionChanges(this.profile, mirror.inspect(changeset)))();
+          verified.prepare(
+            codecAdmissionChanges(this.profile, streamed?.rows ?? mirror.inspect(changeset))
+          )();
           unchangedAdmissions = verified.snapshot();
         }
       }
@@ -6501,6 +7213,7 @@ export class ReplicaStore {
         plan: noInstall ? { rows: [], outcomes: [] } : { rows: install.rows, outcomes },
         bindings: noInstall ? [] : install.bindings,
         changeset: noInstall ? Buffer.alloc(0) : changeset,
+        streamed: noInstall ? undefined : streamed,
         rowsChanged,
         outcomesChanged,
         ledger:
@@ -6625,14 +7338,14 @@ export class ReplicaStore {
     if (
       this.#prepareApply &&
       !this.#preparingApply &&
-      prepared.changeset.length &&
+      hasPhysicalChanges(prepared) &&
       this.driver.stamp() === prepared.stamp
     ) {
       this.#preparingApply = true;
       try {
         const result: unknown = this.#prepareApply(
           this,
-          this.driver.inspect(prepared.changeset),
+          prepared.streamed?.rows ?? this.driver.inspect(prepared.changeset),
           prepared.plan.rows
         );
         if (result !== undefined)
@@ -6675,7 +7388,7 @@ export class ReplicaStore {
           : undefined
       );
       const upgrading = state.profile_hash !== this.profile.hash;
-      const factChanges = this.driver.inspect(prepared.changeset);
+      const factChanges = prepared.streamed?.rows ?? this.driver.inspect(prepared.changeset);
       const upgradeChanges = upgrading ? factChanges : [];
       const previousProfile = this.previousProfiles.find(
         profile => profile.hash === state.profile_hash
@@ -6718,11 +7431,9 @@ export class ReplicaStore {
       this.driver.mode = 1;
       try {
         cascaded = this.#cascades.apply(factChanges);
-        this.driver.applyVerified(
-          prepared.changeset,
-          this.profile.tables.map(table => table.name),
-          factChanges
-        );
+        const tables = this.profile.tables.map(table => table.name);
+        if (prepared.streamed) prepared.streamed.apply(this.driver, tables);
+        else this.driver.applyVerified(prepared.changeset, tables, factChanges);
         timings.applyMs = elapsed();
         this.assertMaterialized(
           this.driver,
@@ -6828,7 +7539,11 @@ export class ReplicaStore {
     if (changed) {
       stageStart = Date.now();
       confirmAdmission?.();
-      this.updateFactMirror(prepared.changeset, [], prepared.adoption);
+      // 大型安装只在一次性写连接内完成，交接后由正式连接从提交结果重建镜像。
+      if (prepared.streamed) {
+        this.#factMirror?.close();
+        this.#factMirror = undefined;
+      } else this.updateFactMirror(prepared.changeset, [], prepared.adoption);
       if (this.#projections.changeset) this.updateFactMirror(this.#projections.changeset);
       timings.mirrorMs = elapsed();
     }
@@ -6894,7 +7609,7 @@ export class ReplicaStore {
         applied: counts.applied,
         waiting: counts.waiting,
         conflicts: counts.conflict,
-        bytes: prepared.changeset.length,
+        bytes: prepared.streamed?.byteLength ?? prepared.changeset.length,
         count: prepared.plan.rows.length,
       });
     if (changed) this.notify("remote", appliedTables, updates, documentKeys);
@@ -7207,6 +7922,7 @@ export class ReplicaStore {
   }
   reconcile(): void {
     this.assertActive();
+    this.requireCapturedPrefix();
     if (this.#preparingApply) return;
     // 回收授权可能晚于原事件到达。授权本身不改变数据库水位，不能复用此前的等待结果。
     const maintenance = this.#applyingMaintenance;

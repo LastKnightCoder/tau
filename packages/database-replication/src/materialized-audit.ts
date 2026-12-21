@@ -11,10 +11,10 @@ import {
   type SqlValue,
 } from "@tau/db-schema/replication";
 import type Database from "better-sqlite3";
-import { Buffer, isReplicaBytes } from "./bytes";
+import { isReplicaBytes } from "./bytes";
 import { quoteIdentifier } from "./catalog";
 import { ChunkedBlobVerifier } from "./chunked-blobs";
-import type { NativeScalar, ReplicaDriver } from "./driver";
+import type { CapturedRow, NativeScalar, ReplicaDriver } from "./driver";
 import { validateReplicaHierarchies } from "./hierarchy";
 import { LocalRows } from "./local-rows";
 import { bindValue, type IdentityBinding, PhysicalRows } from "./physical";
@@ -41,7 +41,7 @@ export function assertMaterializedScope(
   if (complete) new ChunkedBlobVerifier(driver.db, profile).validate(undefined, true);
 }
 
-export function normalizedMaterializedValues(
+function normalizedMaterializedValues(
   table: ReplicationTable,
   codecs: ReplicaCodecs,
   input: readonly SqlValue[]
@@ -70,10 +70,10 @@ export function preserveUpgradeEncoding(
   mirror: ReplicaDriver,
   profile: ReplicationProfile,
   codecs: ReplicaCodecs,
-  changeset: Buffer
+  changes: readonly CapturedRow[]
 ) {
   let restored = false;
-  for (const change of mirror.inspect(changeset)) {
+  for (const change of changes) {
     if (change.operation !== "update") continue;
     const table = profile.tables.find(table => table.name === change.table);
     if (!table) continue;
@@ -112,7 +112,7 @@ export function preserveUpgradeEncoding(
       .run(...columns.map(column => original[column]), ...keys);
     restored = true;
   }
-  return restored ? mirror.take() : changeset;
+  return restored;
 }
 
 function sameScalar(expected: NativeScalar, actual: NativeScalar) {
@@ -122,6 +122,42 @@ function sameScalar(expected: NativeScalar, actual: NativeScalar) {
   for (let index = 0; index < expected.length; index++)
     if (expected[index] !== actual[index]) return false;
   return true;
+}
+
+export function createMaterializedReader(db: Database.Database) {
+  const reads = new Map<string, Database.Statement>();
+  return (table: ReplicationTable, binding: IdentityBinding) => {
+    let read = reads.get(table.name);
+    if (!read) {
+      read = db.prepare(
+        `SELECT * FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
+      );
+      reads.set(table.name, read);
+    }
+    return read.get(...binding.local.map(bindValue)) as Record<string, NativeScalar> | undefined;
+  };
+}
+
+export function sameMaterializedRow(
+  table: ReplicationTable,
+  codecs: ReplicaCodecs,
+  expected: readonly NativeScalar[],
+  actual: Record<string, NativeScalar>
+) {
+  // 原值已逐列核对类型与字节，只有差异才需要 codec 规范化和二进制转码。
+  const identical = table.columns.every((column, index) => {
+    const value = expected[index];
+    return value !== undefined && sameScalar(value, actual[column.name] ?? null);
+  });
+  return (
+    identical ||
+    normalizedMaterializedValues(table, codecs, expected.map(sqlValue)) ===
+      normalizedMaterializedValues(
+        table,
+        codecs,
+        table.columns.map(column => sqlValue(actual[column.name] ?? null))
+      )
+  );
 }
 
 export const untrackedWrite = (table: string) =>
@@ -236,8 +272,8 @@ export function* auditStoredReplicaFacts(
     );
     const tables = new Map(profile.tables.map(table => [table.name, table]));
     const inserts = new Map<number, Database.Statement>();
-    const counts = audit?.counts ?? new Map<string, bigint>(),
-      reads = new Map<string, Database.Statement>();
+    const counts = audit?.counts ?? new Map<string, bigint>();
+    const read = createMaterializedReader(driver.db);
     const local = new LocalRows(driver.db, profile, codecs, undefined, localScope);
     // 只有私有临时库保持事务。开库分批让出线程时，来源连接由调用方复核。
     proof?.db.exec("BEGIN");
@@ -285,33 +321,11 @@ export function* auditStoredReplicaFacts(
         if (row.deleted) continue;
         const table = tables.get(row.ref.table);
         if (!table) throw new Error("复制核验事实表缺失");
-        let read = reads.get(table.name);
-        if (!read) {
-          read = driver.db.prepare(
-            `SELECT * FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-          );
-          reads.set(table.name, read);
-        }
-        const actual = read.get(...physical.binding(row.ref).local.map(bindValue)) as
-          | Record<string, NativeScalar>
-          | undefined;
+        const actual = read(table, physical.binding(row.ref));
         if (!actual || local.isLocal(table, actual, undefined, true))
           throw untrackedWrite(table.name);
-        // 相等的原值已经由物理映射核对类型，只有差异才需要 codec 规范化和二进制转码。
         const expected = physical.values(row);
-        const identical = table.columns.every((column, index) => {
-          const value = expected[index];
-          return value !== undefined && sameScalar(value, actual[column.name] ?? null);
-        });
-        if (
-          !identical &&
-          normalizedMaterializedValues(table, codecs, expected.map(sqlValue)) !==
-            normalizedMaterializedValues(
-              table,
-              codecs,
-              table.columns.map(column => sqlValue(actual[column.name] ?? null))
-            )
-        ) {
+        if (!sameMaterializedRow(table, codecs, expected, actual)) {
           if (!collect || table.appendOnly) throw untrackedWrite(table.name);
           const fields = table.columns.flatMap(({ name }, index) =>
             sameScalar(expected[index], actual[name] ?? null)

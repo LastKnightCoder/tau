@@ -1,3 +1,6 @@
+import { planSyncUpgrade } from "../modules/database-replication/sync-upgrade";
+import { ReplayFields } from "../modules/database-replication/replay-fields";
+import { convertCaptureSnapshot } from "../modules/database-replication/convert-capture";
 import {
   installFactRepair,
   previewDesktopRepair,
@@ -48,6 +51,8 @@ const check = () => {
 async function confirm(
   message: Extract<
     ActivationMessage,
+    | { upgraded: unknown }
+    | { capture: unknown }
     | { confirm: unknown }
     | { board: unknown }
     | { installBaseline: unknown }
@@ -77,7 +82,23 @@ async function run() {
       job.kind === "admissions" ||
       job.kind === "references",
   });
+  const fields =
+    job.kind === "plan" && job.localFirst ? new ReplayFields(job.file + ".fields") : undefined;
   try {
+    if (job.kind === "sync-upgrade") {
+      await planSyncUpgrade(
+        db,
+        job,
+        check,
+        throttleReplicaProgress(progress => send({ progress })),
+        upgraded => confirm({ upgraded })
+      );
+      return;
+    }
+    if (job.kind === "capture") {
+      await convertCaptureSnapshot(db, job, check, capture => confirm({ capture }));
+      return;
+    }
     if (job.kind === "repair-preview") {
       db.loadExtension(sqliteVecExtensionPath());
       send({ repair: await previewDesktopRepair(db, job.registration, check) });
@@ -172,6 +193,11 @@ async function run() {
         initialization: job.kind === "baseline" ? "create" : "resume",
         diagnostics: new ReplicaDiagnostics(job.configuration, diagnostic => send({ diagnostic })),
         diagnosticRole: "candidate",
+        stageReplayFields: fields && (input => fields.stage(input)),
+        stageInstall:
+          fields && job.kind === "plan" && job.target && !job.maintenance
+            ? driver => fields.install(driver, job.file)
+            : undefined,
         resolvePreviousProfiles: async (_, profile) => {
           check();
           if (profile.hash !== job.profileHash) throw new Error("REPLICA_PROFILE_CHANGED");
@@ -230,6 +256,7 @@ async function run() {
         job.kind === "plan" ? job.appendRevision : undefined
       );
       check();
+      fields?.check();
       if (job.kind === "baseline" && job.target) {
         const target = job.target;
         const current = () => {
@@ -296,8 +323,9 @@ async function run() {
       store.close({ keepDatabase: true });
     }
   } finally {
+    fields?.close();
     send({ memory: memorySample("activation", job.kind) });
-    db.close();
+    if (db.open) db.close();
   }
 }
 void run().then(

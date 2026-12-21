@@ -1,4 +1,5 @@
 import type Database from "better-sqlite3";
+import { physicalStatement } from "./physical-statement";
 import {
   nativeValue,
   type ReplicationProfile,
@@ -28,7 +29,8 @@ export function hasReplicaDuplicate(
     .map(column => `item.${quoteIdentifier(column)} IS ?`)
     .join(" AND ");
   // 已验证的原库中只有新键可能冲突，第二个匹配项即足以拒绝。
-  const read = db.prepare(
+  const read = physicalStatement(
+    db,
     `SELECT 1 FROM ${name} AS item WHERE ${where} AND EXISTS (
       SELECT 1 FROM ${name} AS peer WHERE ${match} LIMIT 1 OFFSET 1)`
   );

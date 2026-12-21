@@ -232,6 +232,7 @@ export interface ReplicaEndpoint
   frames(): readonly Uint8Array[] | Promise<readonly Uint8Array[]>;
   framesPage(after?: string): Promise<ReplicaFramePage>;
   prepareLocal?(): Promise<void>;
+  prepareTransfer?(): Promise<void>;
   settleLocal?(): Promise<ReplicaLocalSettlement>;
   flushPublications?(): PublicationFlushResult | Promise<PublicationFlushResult>;
   flushPublicationsRemote?(): Promise<PublicationFlushResult>;
@@ -1602,6 +1603,8 @@ export class AutomaticReplicaSync {
           );
           if (local !== undefined) this.prepareLocalCapture();
           await setup;
+          if (this.endpoint.prepareTransfer)
+            await this.observe("capture-queue", () => this.endpoint.prepareTransfer?.());
           const publishedThrough = await this.once(local !== undefined);
           if (this.#running && !this.#dirty && !this.#deferredLocal && this.endpoint.settleLocal) {
             // 发件分页完成后仍可能发生原生写入，收尾以耐久水位为准，不依赖通知到达。

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { existsSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -27,9 +28,24 @@ import {
 } from "./whiteboard-host-fixture";
 import { exchange } from "./fixture";
 
+let appendWorkerPath: string | undefined;
+vi.mock("../../main/modules/whiteboard-documents/append-worker", async importOriginal => {
+  const actual =
+    await importOriginal<typeof import("../../main/modules/whiteboard-documents/append-worker")>();
+  return {
+    ...actual,
+    WhiteboardAppendWorker: class extends actual.WhiteboardAppendWorker {
+      constructor() {
+        super(appendWorkerPath);
+      }
+    },
+  };
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
   closeWhiteboardHosts();
+  appendWorkerPath = undefined;
 });
 type Peer = Awaited<ReturnType<typeof peer>>;
 function runtime(target: Peer, path = ":memory:", external = false) {
@@ -430,6 +446,19 @@ it.runIf(process.env.TAU_WHITEBOARD_SESSION_STRESS === "1")(
   async () => {
     const path = resolve("../../output/replica-business/whiteboard-session-pressure", randomUUID());
     mkdirSync(path, { recursive: true });
+    const { build } = await import("esbuild");
+    const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");
+    appendWorkerPath = join(path, "whiteboard-append-worker.cjs");
+    await build({
+      entryPoints: [join(__dirname, "../../main/workers/whiteboard-append.worker.ts")],
+      outfile: appendWorkerPath,
+      bundle: true,
+      platform: "node",
+      format: "cjs",
+      alias: { "better-sqlite3": sqlite },
+      external: [sqlite],
+      loader: { ".sql": "text" },
+    });
     const seed = await peer("seed", undefined, join(path, "seed.db")),
       content = await create(seed.db),
       baseline = seed.store.checkpoint(),

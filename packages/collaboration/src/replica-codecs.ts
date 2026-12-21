@@ -260,6 +260,7 @@ function documentReferences(doc: Y.Doc) {
 
 export const nodeDocumentReferenceReplicaCodec: ReplicaValueCodec = {
   ...nodeDocumentReplicaCodec,
+  unpackStoredBlob: readDocumentState,
   fromSql(values, previous, context) {
     return nodeDocumentReplicaCodec.fromSql(documentValues(values), previous, context);
   },

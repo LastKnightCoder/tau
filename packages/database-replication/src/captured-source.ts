@@ -15,14 +15,21 @@ import type Database from "better-sqlite3";
 import { applyAllocatorSequences } from "./allocator-sequences";
 import { Buffer, isReplicaBytes } from "./bytes";
 import { databaseProfile } from "./catalog";
-import { readReplicaDelta, type ReplicaChangesetSource, type ReplicaDeltaSpool } from "./changeset";
+import {
+  readReplicaDelta,
+  readVerifiedChanges,
+  visitCapturePages,
+  type ReplicaChangesetSource,
+  type ReplicaDeltaSpool,
+  type ReplicaChangesetSpool,
+} from "./changeset";
 import { createHash } from "./crypto";
 import { ReplicaDiagnostics } from "./diagnostics";
 import { capturedEffects, type CapturedRow, type ReplicaDriver } from "./driver";
 import { initializeReplicaMetadata } from "./metadata-maintenance";
 import { standaloneImage } from "./physical";
 import type { PlannedReplicaCommit } from "./planned-endpoint";
-import { ReplicaStore, type ReplicaStoreOptions } from "./store";
+import { fitsLocalCaptureLimit, ReplicaStore, type ReplicaStoreOptions } from "./store";
 export type { CaptureIsolation, CaptureIssue } from "./capture-isolation";
 export interface CapturedSourceConfiguration {
   readonly sourceId: string;
@@ -37,9 +44,11 @@ export interface CapturedSourceReceipt {
   readonly transactionId: string;
   readonly payloadHash: string;
 }
-interface Batch extends CapturedSourceReceipt {
+export interface CapturedSourceHeader extends CapturedSourceReceipt {
   readonly length: number;
   readonly parts: number;
+}
+interface Batch extends CapturedSourceHeader {
   readonly bytes?: Buffer;
 }
 export type CapturedSourceTail =
@@ -96,6 +105,8 @@ export interface CapturedSourceAccess {
   check(): void;
 }
 export interface CapturedSourceOptions {
+  readonly stageCaptureRow?: (row: CapturedRow) => CapturedRow;
+  readonly createCaptureSpool?: () => ReplicaChangesetSpool;
   readonly onRewind?: (completed: number, total: number) => void;
   readonly recovery?: {
     readonly tables: readonly string[];
@@ -189,14 +200,18 @@ function readBatchPage(
   driver: ReplicaDriver,
   configuration: CapturedSourceConfiguration,
   descending: boolean,
-  after?: string
+  after?: string,
+  since?: bigint
 ): Batch[] {
   const rows = driver.db
     .prepare(`SELECT id,transaction_id,configuration,byte_length,part_count,payload_hash
-       FROM replica_capture_batches ${after === undefined ? "" : descending ? "WHERE id<?" : "WHERE id>?"}
+       FROM replica_capture_batches ${since !== undefined ? "WHERE id>?" : ""} ${after === undefined ? "" : since !== undefined ? "AND id<?" : descending ? "WHERE id<?" : "WHERE id>?"}
        ORDER BY id ${descending ? "DESC" : "ASC"} LIMIT ${capturePageSize}`)
     .safeIntegers(true)
-    .all(...(after === undefined ? [] : [BigInt(after)])) as {
+    .all(
+      ...(since === undefined ? [] : [since]),
+      ...(after === undefined ? [] : [BigInt(after)])
+    ) as {
     id: bigint;
     transaction_id: string;
     configuration: string;
@@ -212,7 +227,7 @@ function readBatchPage(
         canonicalJson(JSON.parse(row.configuration)) !== expected) ||
       row.id <= 0n ||
       row.byte_length <= 0n ||
-      row.byte_length > 64n * 1024n * 1024n ||
+      row.byte_length > BigInt(Number.MAX_SAFE_INTEGER) ||
       row.part_count !== (row.byte_length + 524287n) / 524288n ||
       !row.transaction_id ||
       !/^[a-f0-9]{64}$/.test(row.payload_hash)
@@ -235,6 +250,17 @@ function readBytes(driver: ReplicaDriver, batch: Batch): Buffer {
       throw new Error("新增捕获载荷损坏，原件保留");
     return batch.bytes;
   }
+  if (batch.length > maxCaptureBytes) throw new Error("单份原生捕获超过内存读取预算，原批次保留");
+  const result = Buffer.alloc(batch.length);
+  readParts(driver, batch, (part, offset) => part.copy(result, offset));
+  return result;
+}
+
+function readParts(
+  driver: ReplicaDriver,
+  batch: Batch,
+  write: (bytes: Buffer, offset: number) => void
+) {
   let query = partQueries.get(driver);
   if (!query) {
     query = driver.db
@@ -247,7 +273,7 @@ function readBytes(driver: ReplicaDriver, batch: Batch): Buffer {
     bytes: Buffer;
     sha256: string;
   }>;
-  const result = Buffer.alloc(batch.length);
+  const digest = createHash("sha256");
   let part = 0,
     offset = 0;
   for (const row of rows) {
@@ -256,18 +282,101 @@ function readBytes(driver: ReplicaDriver, batch: Batch): Buffer {
       !Buffer.isBuffer(row.bytes) ||
       !row.bytes.length ||
       row.bytes.length > 524288 ||
-      offset + row.bytes.length > result.length ||
+      offset + row.bytes.length > batch.length ||
       hash(row.bytes) !== row.sha256
     )
       throw new Error("原生捕获分片顺序、长度或摘要不一致");
-    row.bytes.copy(result, offset);
+    digest.update(row.bytes);
+    write(row.bytes, offset);
     offset += row.bytes.length;
     part++;
   }
-  if (offset !== result.length || part !== batch.parts || hash(result) !== batch.payloadHash)
+  if (offset !== batch.length || part !== batch.parts || digest.digest("hex") !== batch.payloadHash)
     throw new Error("原生捕获批次不完整，原件保留");
-  return result;
 }
+
+// 读取回调不能重入正在回放的连接。在私有副本旁暂存并核对输入，再流式访问。
+function withCaptureFile(
+  driver: ReplicaDriver,
+  batch: Batch,
+  create: () => ReplicaChangesetSpool,
+  body: (source: ReplicaChangesetSource) => void
+) {
+  const file = create();
+  try {
+    readParts(driver, batch, part => file.write(part));
+    const source = file.seal();
+    if (source.byteLength !== batch.length || source.sha256 !== batch.payloadHash)
+      throw new Error("REPLICA_CHANGESET_DAMAGED");
+    body(source);
+  } finally {
+    file.close();
+  }
+}
+
+function rewindFile(
+  driver: ReplicaDriver,
+  batch: Batch,
+  configuration: CapturedSourceConfiguration,
+  create: () => ReplicaChangesetSpool,
+  check: () => void
+) {
+  withCaptureFile(driver, batch, create, source => {
+    visitCapturePages(driver, source, rows => {
+      check();
+      if (rows.some(row => !configuration.tables.includes(row.table)))
+        throw new Error("逆向捕获超出已配置物理表");
+    });
+    driver.db.transaction(() => {
+      driver.db.exec("PRAGMA defer_foreign_keys=ON");
+      readVerifiedChanges(source, read => driver.applyCaptured(read, true));
+    })();
+  });
+}
+
+/** 仅限升级私有副本。回到结构迁移结束时的业务状态，保留旧布局的捕获前缀供单独转换。 */
+export function rewindUpgradeTail(
+  driver: ReplicaDriver,
+  configuration: CapturedSourceConfiguration,
+  through: bigint,
+  create: () => ReplicaChangesetSpool,
+  check: () => void
+) {
+  let after: string | undefined;
+  for (;;) {
+    const page = readBatchPage(driver, configuration, true, after, through);
+    if (!page.length) break;
+    for (const batch of page) {
+      check();
+      rewindFile(driver, batch, configuration, create, check);
+      after = batch.id;
+    }
+  }
+  driver.db.prepare("DELETE FROM replica_capture_batches WHERE id>?").run(through);
+}
+
+const streamThreshold = 2 * 1024 * 1024;
+
+/** 限于本连接从已结算状态开始的短队列。仍按原件逐片核对，超额交给文件规划。 */
+export function smallCaptureBatches(
+  driver: ReplicaDriver,
+  configuration: CapturedSourceConfiguration
+) {
+  const batches = readBatchPage(driver, configuration, false);
+  if (!fitsLocalCaptureLimit(batches)) return;
+  return batches;
+}
+
+/** 仅在同一只读快照的工作线程内读取载荷，主连接只交接有界的批次头。 */
+export function readSmallCaptureBatches(
+  driver: ReplicaDriver,
+  headers: readonly CapturedSourceHeader[]
+) {
+  if (!driver.db.inTransaction || !fitsLocalCaptureLimit(headers))
+    throw new Error("REPLICA_PLAN_INVALID");
+  return headers.map(header => readBytes(driver, header));
+}
+
 // UPDATE 的主键只出现在旧值中，逆向验收时也必须留在旧值一侧。
 function reversedChange(row: CapturedRow): CapturedRow {
   const update = row.operation === "update";
@@ -380,6 +489,21 @@ async function openObservation(
           access.check();
           if (rewound) options.onRewind?.(rewound, total);
           slice = Date.now();
+        }
+        if (
+          batch.length > streamThreshold &&
+          options.createCaptureSpool &&
+          access.localInverse &&
+          !driver.pages &&
+          !inspect &&
+          !batch.bytes
+        ) {
+          verifiedInverse = false;
+          rewindFile(driver, batch, configuration, options.createCaptureSpool, () =>
+            access.check()
+          );
+          rewound++;
+          continue;
         }
         const original = readBytes(driver, batch);
         const inverse = access.localInverse
@@ -937,6 +1061,32 @@ export class CapturedSourcePlanner {
           (receipts.length > 0 && total + batch.length > this.#budget)
         )
           break;
+        if (
+          batch.length > streamThreshold &&
+          this.options.createCaptureSpool &&
+          this.access.localInverse &&
+          !driver.pages &&
+          !recovery &&
+          !batch.bytes
+        ) {
+          if (receipts.length) break;
+          localOnly = false;
+          withCaptureFile(driver, batch, this.options.createCaptureSpool, source => {
+            store.applyCapturedStream(
+              source,
+              table => touched.add(table),
+              () => this.check(),
+              this.options.stageCaptureRow
+            );
+          });
+          receipts.push({
+            id: batch.id,
+            transactionId: batch.transactionId,
+            payloadHash: batch.payloadHash,
+          });
+          total += batch.length;
+          break;
+        }
         if (batch.length > (this.options.maxBytes ?? maxCaptureBytes))
           throw new Error("单份原生捕获超过本轮转换预算，原批次保留");
         if (this.access.yieldToHost && Date.now() - slice >= 12) {

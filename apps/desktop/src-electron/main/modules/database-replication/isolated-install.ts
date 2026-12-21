@@ -17,6 +17,7 @@ export function requiresIsolatedInstall(result: ReplicaIncrementalPlan | Replica
   const { prepared } = result;
   if (!prepared.rowsChanged && !prepared.outcomesChanged) return false;
   if (
+    prepared.streamed ||
     prepared.plan.rows.length > 128 ||
     prepared.plan.outcomes.length > 256 ||
     prepared.bindings.length > 256 ||

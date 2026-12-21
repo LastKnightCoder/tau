@@ -1,3 +1,10 @@
+import {
+  prepareLocalSchema,
+  hasPendingUpgrade,
+  checkUpgrade,
+  type DesktopSyncUpgrade,
+} from "./pending-upgrade";
+import { drainBeforeUpgrade } from "./local-capture";
 import { activationDiagnostics, traceActivation } from "./activation-diagnostics";
 import { runActivationWorker } from "./activation-worker";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
@@ -529,21 +536,49 @@ async function upgradeDesktopReplicaRegistration(
   if (
     currentSchema &&
     state.profileHash === path.steps.at(-1)?.profile &&
-    replicaMetadataStorageReady(database)
+    replicaMetadataStorageReady(database) &&
+    !hasPendingUpgrade(database)
   )
     return;
-  if (
-    database.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get() ||
-    database.prepare("SELECT 1 FROM replica_capture_parts LIMIT 1").get()
-  )
-    throw new Error(
-      "REPLICA_CAPTURE_MIGRATION_REQUIRED: 须先按原规则确认原生捕获队列，未执行结构升级"
-    );
   const capture = prepareReplicaDatabaseConnection(database);
   let directory: string | undefined;
   let completed = false;
   try {
+    if (input.backgroundUpgradeDirectory && !input.policies && !database.memory) {
+      const check = () => {
+        input.signal?.throwIfAborted();
+        input.checkCurrent?.();
+      };
+      const pending = await prepareLocalSchema(
+        database,
+        registration,
+        state.profileHash,
+        input.backgroundUpgradeDirectory,
+        input.migrateSchema,
+        check
+      );
+      input.assertCurrentSchema();
+      completed = true;
+      return pending;
+    }
     const driver = new ReplicaDriver({}, database);
+    if (
+      database
+        .prepare(
+          "SELECT 1 FROM replica_capture_batches UNION ALL SELECT 1 FROM replica_capture_parts LIMIT 1"
+        )
+        .get()
+    ) {
+      input.checkCurrent?.();
+      await drainBeforeUpgrade(
+        driver,
+        registration,
+        state.profileHash,
+        input.signal ?? new AbortController().signal,
+        input.diagnostics
+      );
+      input.checkCurrent?.();
+    }
     const stamp = driver.stamp();
     directory = await mkdtemp(join(tmpdir(), "tau-replica-upgrade-"));
     const file = join(directory, "planning.db");
@@ -618,7 +653,8 @@ export async function restoreDesktopReplicaRegistration(input: {
   readonly checkCurrent?: () => void;
   readonly onUpgradeProgress?: ReplicaProgressListener;
   readonly diagnostics?: Parameters<typeof runActivationWorker>[3];
-  readonly migrateSchema?: (database: Database.Database) => void;
+  readonly backgroundUpgradeDirectory?: string;
+  readonly migrateSchema?: typeof import("../main-schema").ensureMainSchema;
   readonly upgradeVerification?: () => Promise<UpgradeJob["verification"]>;
   readonly policies?: DesktopReplicaRegistration["policies"];
 }): Promise<boolean> {
@@ -635,12 +671,15 @@ export async function restoreDesktopReplicaRegistration(input: {
   }
   packReplicaMetadata(database);
   await confirmDesktopReplicaActor(input);
-  const verifiedUpgrade = await upgradeDesktopReplicaRegistration(input);
+  const upgrade = await upgradeDesktopReplicaRegistration(input);
+  const verifiedUpgrade = typeof upgrade === "function" ? upgrade : undefined;
+  const pending = typeof upgrade === "object" ? upgrade : undefined;
   const inspected = await inspectMainReplicaRegistration(
     database,
     input.generation,
     input.registrations,
-    input.policies
+    input.policies,
+    pending?.boundary.from
   );
   if (!inspected) return false;
   // 没有基线的创建意图可在设置里重新准备，普通开库不重试上次失败的启用。
@@ -660,12 +699,32 @@ export async function restoreDesktopReplicaRegistration(input: {
   };
   if (!inspected.initialized && registration.initialization === "join" && !registration.enabled)
     throw new Error("REPLICA_REGISTRATION_PAUSED: 首次加入已暂停，原资料与登记保留");
+  if (pending && pending.target !== inspected.profile.hash)
+    throw new Error("REPLICA_PROFILE_CHANGED");
+  const syncUpgrade: DesktopSyncUpgrade | undefined = pending && {
+    ...pending,
+    async current() {
+      const expected = registration.intentId;
+      const saved = await current();
+      if (saved.generation !== pending.boundary.generation || saved.intentId !== expected)
+        throw new Error("REPLICA_PLAN_STALE");
+      checkUpgrade(database, pending.boundary);
+    },
+  };
+  const validate = (db: Database.Database) => {
+    if (pending && hasPendingUpgrade(db)) {
+      checkUpgrade(db, pending.boundary);
+      return assertMainReplicaRegistration(db, registration, pending.boundary.from);
+    }
+    return assertMainReplicaRegistration(db, registration, inspected.profile.hash);
+  };
   const retention = mainReplicaStorageTypes(inspected.policies).includes("content")
     ? await import("../content-runtime/replica-retention")
     : undefined;
   const { default: collaboration } = await import("../collaboration");
   input.host.register(input.name, {
     verifiedUpgrade,
+    syncUpgrade,
     uploadPolicy: input.registrations.uploadPolicy(registration),
     schedule: {
       read: () => input.registrations.readSyncConfiguration(registration.generation),
@@ -708,12 +767,12 @@ export async function restoreDesktopReplicaRegistration(input: {
           ?.bytes,
     },
     validateConnection: database => {
-      assertMainReplicaRegistration(database, registration, inspected.profile.hash);
+      validate(database);
     },
     repairContent: (db, check) =>
       prepareRegistrationContent(input.name, db, inspected.policies, check),
     async ready() {
-      if (!assertMainReplicaRegistration(database, registration, inspected.profile.hash))
+      if (!validate(database))
         throw new Error("REPLICA_REGISTRATION_MIGRATION_REQUIRED: 登记基线未就绪，禁止发布");
       registration = await input.registrations.update(registration, { phase: "active" });
     },

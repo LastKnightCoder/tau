@@ -7,8 +7,10 @@ import type {
 } from "@tau/database-replication/changeset";
 
 /** 文件由宿主的私有规划目录持有；失败、重规划和提交完成后统一释放。 */
-export function createReplicaChangesetFile(directory: string): ReplicaChangesetSpool {
-  const filename = join(directory, randomUUID() + ".changeset");
+export function createReplicaChangesetFile(
+  directory: string,
+  filename = join(directory, randomUUID() + ".changeset")
+): ReplicaChangesetSpool {
   const fd = openSync(filename, "wx+", 0o600);
   const hash = createHash("sha256");
   let length = 0,
@@ -36,7 +38,7 @@ export function createReplicaChangesetFile(directory: string): ReplicaChangesetS
       return (source ??= {
         byteLength: length,
         sha256: hash.digest("hex"),
-        read(offset, capacity) {
+        read(offset, capacity, scratch) {
           check();
           if (
             !Number.isSafeInteger(offset) ||
@@ -46,7 +48,8 @@ export function createReplicaChangesetFile(directory: string): ReplicaChangesetS
             capacity <= 0
           )
             throw new Error("变化流临时文件读取范围无效");
-          const bytes = Buffer.allocUnsafe(Math.min(capacity, length - offset));
+          const count = Math.min(capacity, length - offset);
+          const bytes = scratch ? scratch.subarray(0, count) : Buffer.allocUnsafe(count);
           const size = readSync(fd, bytes, 0, bytes.length, offset);
           return bytes.subarray(0, size);
         },

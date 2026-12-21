@@ -1,5 +1,10 @@
 import type Database from "better-sqlite3";
-import { canonicalJson, encodeReplicaEvent, type ReplicaEvent } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  compareText,
+  encodeReplicaEvent,
+  type ReplicaEvent,
+} from "@tau/db-schema/replication";
 import { isReplicaBytes, Buffer, encodeUtf8 } from "./bytes";
 import { createHash } from "./crypto";
 import { bytesHash } from "./objects";
@@ -90,47 +95,94 @@ export function readReplicaFieldPage(bytes: Uint8Array, expected: string) {
   });
 }
 
-function putValue(bytes: Uint8Array, put: ObjectPut) {
-  if (bytes.length > replicaFieldMaxBytes) return invalid();
+// 字符串按 UTF-16 边界分段转义，输出字节和 canonicalJson 相同，不能切开代理对。
+export function* quotedTextParts(text: string): Generator<string> {
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(text.length, offset + 65536);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+    yield JSON.stringify(text.slice(offset, end)).slice(1, -1);
+    offset = end;
+  }
+}
+
+function* canonicalParts(value: unknown): Generator<string> {
+  if (typeof value === "string" && value.length > 65536) {
+    yield '"';
+    yield* quotedTextParts(value);
+    yield '"';
+  } else if (Array.isArray(value)) {
+    yield "[";
+    for (let i = 0; i < value.length; i++) {
+      if (i) yield ",";
+      yield* canonicalParts(value[i]);
+    }
+    yield "]";
+  } else if (object(value)) {
+    yield "{";
+    let first = true;
+    for (const key of Object.keys(value).sort(compareText)) {
+      if (!first) yield ",";
+      first = false;
+      yield JSON.stringify(key) + ":";
+      yield* canonicalParts(value[key]);
+    }
+    yield "}";
+  } else yield canonicalJson(value);
+}
+
+function putValue(input: Iterable<Uint8Array>, put: ObjectPut) {
   const save = (kind: ReplicaFieldKind, b: Uint8Array) => {
     const hash = bytesHash(b);
     put(kind, hash, b);
     return hash;
   };
-  const pages: string[][] = [];
-  let parts: string[][] = [];
-  for (let offset = 0; offset < bytes.length; offset += replicaFieldChunkBytes) {
-    const chunk = bytes.subarray(offset, offset + replicaFieldChunkBytes);
-    parts.push([String(chunk.length), save("chunks", chunk)]);
-    if (parts.length === pageChunks || offset + chunk.length === bytes.length) {
-      pages.push([
-        String(parts.length),
-        save("pages", encodeUtf8(canonicalJson(["tau.field-parts@1", parts]))),
-      ]);
-      parts = [];
+  const whole = createHash("sha256");
+  const parts: string[][] = [];
+  const emit = (bytes: Uint8Array) => parts.push([String(bytes.length), save("chunks", bytes)]);
+  let size = 0,
+    used = 0;
+  let chunk = Buffer.allocUnsafe(replicaFieldChunkBytes);
+  for (const bytes of input) {
+    size += bytes.length;
+    if (size > replicaFieldMaxBytes) return invalid();
+    whole.update(bytes);
+    for (let offset = 0; offset < bytes.length;) {
+      const count = Math.min(chunk.length - used, bytes.length - offset);
+      chunk.set(bytes.subarray(offset, offset + count), used);
+      offset += count;
+      used += count;
+      if (used === chunk.length) {
+        emit(chunk);
+        chunk = Buffer.allocUnsafe(replicaFieldChunkBytes);
+        used = 0;
+      }
     }
   }
-  return save(
+  if (used) emit(chunk.subarray(0, used));
+  if (parts.length > pageChunks || size <= replicaFieldChunkBytes) return invalid();
+  const page = save("pages", encodeUtf8(canonicalJson(["tau.field-parts@1", parts])));
+  const root = save(
     "roots",
     encodeUtf8(
       canonicalJson([
         "tau.field@1",
         "canonical-field-json@1",
-        String(bytes.length),
-        bytesHash(bytes),
-        pages,
+        String(size),
+        whole.digest("hex"),
+        [[String(parts.length), page]],
       ])
     )
   );
+  return { root, size };
 }
 
 type FieldRequest = readonly [ReplicaFieldKind, string];
 function* getValue(
   root: ReturnType<typeof readReplicaFieldRoot>
 ): Generator<FieldRequest, JsonObject, Uint8Array> {
-  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   const whole = createHash("sha256");
-  const strings: string[] = [];
+  const raw = Buffer.allocUnsafe(root.length);
   let offset = 0;
   for (const page of root.pages) {
     const parts = readReplicaFieldPage(yield ["pages", page.hash], page.hash);
@@ -140,25 +192,20 @@ function* getValue(
       const bytes = yield ["chunks", part.hash];
       if (bytes.length !== part.size || bytesHash(bytes) !== part.hash) return invalid();
       whole.update(bytes);
-      try {
-        strings.push(text.decode(bytes, { stream: true }));
-      } catch {
-        return invalid();
-      }
+      raw.set(bytes, offset);
       offset += part.size;
     }
   }
   if (offset !== root.length || whole.digest("hex") !== root.sha256) return invalid();
-  let raw: string, value: unknown;
-  try {
-    strings.push(text.decode());
-    raw = strings.join("");
-    value = JSON.parse(raw);
-  } catch {
-    return invalid();
+  const value = json(raw);
+  if (!object(value) || typeof value.kind !== "string") return invalid();
+  let through = 0;
+  for (const part of canonicalParts(value)) {
+    const bytes = encodeUtf8(part);
+    if (!bytes.equals(raw.subarray(through, through + bytes.length))) return invalid();
+    through += bytes.length;
   }
-  if (!object(value) || typeof value.kind !== "string" || canonicalJson(value) !== raw)
-    return invalid();
+  if (through !== raw.length) return invalid();
   return value;
 }
 
@@ -211,13 +258,14 @@ export function assertReplicaFieldBudget(
   frameBytes: number,
   refs: ReadonlyMap<string, number>,
   sizes: ReadonlyMap<string, number>
-): void {
+) {
   let total = frameBytes;
   for (const [hash, occurrences] of refs) {
     const size = sizes.get(hash) ?? pending();
     total += occurrences * (size - encodeUtf8(canonicalJson({ $tauField: hash })).length);
     if (!Number.isSafeInteger(total) || total > replicaFieldMaxBytes) return invalid();
   }
+  return total;
 }
 export function validateReplicaFieldWire(bytes: Uint8Array): void {
   if (bytes.length <= replicaFieldChunkBytes) return;
@@ -236,9 +284,23 @@ export function deflateReplicaFields(bytes: Uint8Array, put: ObjectPut): Uint8Ar
 }
 
 export function encodeCapturedPacket(event: ReplicaEvent, put: ObjectPut): Uint8Array {
-  const bytes = encodeReplicaEvent(event);
-  if (bytes.length <= replicaFieldChunkBytes) return bytes;
-  if (bytes.length > replicaFieldMaxBytes) return invalid();
+  // 若一个字段本身就超过分片大小，先外置它，避免为计算长度展开整个事件。
+  const wide = event.mutations.some(
+    m =>
+      m.kind !== "delete" &&
+      Object.values(m.fields).some(
+        field =>
+          field.kind === "values" &&
+          field.values.some(
+            value =>
+              (value.kind === "text" || value.kind === "blob") &&
+              value.value.length >= replicaFieldChunkBytes
+          )
+      )
+  );
+  const bytes = wide ? undefined : encodeReplicaEvent(event);
+  if (bytes && bytes.length <= replicaFieldChunkBytes) return bytes;
+  if (bytes && bytes.length > replicaFieldMaxBytes) return invalid();
   // 只复制会被大字段标记替换的字段容器，保留已校验的逻辑事件交给本机合并。
   const mutations = event.mutations.map(mutation =>
     mutation.kind === "delete" ? mutation : { ...mutation, fields: { ...mutation.fields } }
@@ -246,7 +308,8 @@ export function encodeCapturedPacket(event: ReplicaEvent, put: ObjectPut): Uint8
   return deflate({ ...event, mutations }, bytes, put);
 }
 
-function deflate(frame: unknown, bytes: Uint8Array, put: ObjectPut): Uint8Array {
+function deflate(frame: unknown, bytes: Uint8Array | undefined, put: ObjectPut): Uint8Array {
+  let expansion = 0;
   let changed = false;
   const written = new Set<string>();
   const save: ObjectPut = (kind, hash, value) => {
@@ -256,19 +319,39 @@ function deflate(frame: unknown, bytes: Uint8Array, put: ObjectPut): Uint8Array 
   };
   visitFieldSlots(frame, (fields, key) => {
     if (marker(fields[key])) return;
-    const raw = encodeUtf8(canonicalJson(fields[key]));
-    if (raw.length <= replicaFieldChunkBytes) return;
-    fields[key] = { $tauField: putValue(raw, save) };
+    const field = fields[key];
+    const stream =
+      object(field) &&
+      Array.isArray(field.values) &&
+      field.values.some(
+        value =>
+          object(value) &&
+          typeof value.value === "string" &&
+          value.value.length >= replicaFieldChunkBytes
+      );
+    const raw = stream ? undefined : encodeUtf8(canonicalJson(field));
+    if (raw && raw.length <= replicaFieldChunkBytes) return;
+    function* chunks() {
+      for (const piece of canonicalParts(field)) yield encodeUtf8(piece);
+    }
+    const { root, size } = putValue(raw ? [raw] : chunks(), save);
+    fields[key] = { $tauField: root };
+    expansion += size - encodeUtf8(canonicalJson(fields[key])).length;
+    if (expansion > replicaFieldMaxBytes) return invalid();
     changed = true;
   });
-  return changed ? encodeUtf8(canonicalJson(frame)) : bytes;
+  const wire = changed || !bytes ? encodeUtf8(canonicalJson(frame)) : bytes;
+  if (wire.length + expansion > replicaFieldMaxBytes) return invalid();
+  return wire;
 }
 // 同步存储与异步下载共用解码器。先按出现次数核对整帧预算，再逐块读取原件。
-function* inflate(bytes: Uint8Array): Generator<FieldRequest, Uint8Array, Uint8Array> {
-  if (!containsReplicaFieldMarker(bytes)) return bytes;
+function* restoreFields(
+  bytes: Uint8Array
+): Generator<FieldRequest, { frame: unknown; size: number }, Uint8Array> {
+  if (!containsReplicaFieldMarker(bytes)) return { frame: bytes, size: bytes.length };
   const frame = json(bytes);
   const refs = fieldReferences(frame);
-  if (!refs.size) return bytes;
+  if (!refs.size) return { frame: bytes, size: bytes.length };
   const sizes = new Map<string, number>();
   const roots = new Map<string, ReturnType<typeof readReplicaFieldRoot>>();
   for (const hash of refs.keys()) {
@@ -276,7 +359,7 @@ function* inflate(bytes: Uint8Array): Generator<FieldRequest, Uint8Array, Uint8A
     sizes.set(hash, root.length);
     roots.set(hash, root);
   }
-  assertReplicaFieldBudget(bytes.length, refs, sizes);
+  const size = assertReplicaFieldBudget(bytes.length, refs, sizes);
   if (canonicalJson(frame) !== decoder.decode(bytes)) return invalid();
   const values = new Map<string, JsonObject>();
   for (const [hash, root] of roots) values.set(hash, yield* getValue(root));
@@ -284,7 +367,29 @@ function* inflate(bytes: Uint8Array): Generator<FieldRequest, Uint8Array, Uint8A
     const hash = marker(fields[key]);
     if (hash) fields[key] = values.get(hash) ?? invalid();
   });
-  return encodeUtf8(canonicalJson(frame));
+  return { frame, size };
+}
+
+export function readReplicaFields(bytes: Uint8Array, get: ObjectGet) {
+  const reader = restoreFields(bytes);
+  let step = reader.next();
+  while (!step.done) step = reader.next(get(...step.value) ?? pending());
+  return step.value;
+}
+
+function* inflate(bytes: Uint8Array): Generator<FieldRequest, Uint8Array, Uint8Array> {
+  const { frame, size } = yield* restoreFields(bytes);
+  if (isReplicaBytes(frame)) return frame;
+  const result = Buffer.allocUnsafe(size);
+  let offset = 0;
+  for (const piece of canonicalParts(frame)) {
+    const part = encodeUtf8(piece);
+    if (offset + part.length > size) return invalid();
+    result.set(part, offset);
+    offset += part.length;
+  }
+  if (offset !== size) return invalid();
+  return result;
 }
 
 export function inflateReplicaFields(bytes: Uint8Array, get: ObjectGet): Uint8Array {

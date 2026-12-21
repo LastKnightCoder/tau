@@ -11,6 +11,7 @@ import {
 } from "@tau/db-schema/replication";
 import * as encoding from "lib0/encoding";
 import { Buffer } from "./bytes";
+import { quotedTextParts } from "./large-field";
 import { readReplicaRowWitness, type ReplicaRowWitness } from "./row-witness";
 import { decodeStoredPayload, encodeStoredPayload } from "./stored-payload";
 import { StoredValueReader, damagedReplicaStorage, writeStoredSqlValue } from "./stored-values";
@@ -76,6 +77,10 @@ function readField(reader: StoredValueReader): FieldValue {
 function logicalBytes(row: LogicalRow) {
   let bytes = 0;
   const json = JSON.stringify(row, (_key, value: unknown) => {
+    if (typeof value === "string" && value.length > 65536) {
+      for (const part of quotedTextParts(value)) bytes += Buffer.byteLength(part, "utf8");
+      return "";
+    }
     if (value && typeof value === "object" && Reflect.get(value, "kind") === "blob") {
       const hex: unknown = Reflect.get(value, "value");
       if (typeof hex === "string") {
