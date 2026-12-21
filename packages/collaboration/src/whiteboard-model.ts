@@ -493,6 +493,68 @@ export class WhiteboardModel {
       write(this);
     }, origin);
   }
+  /** 同次粘贴的多个 Slate 操作共用正文候选；已有契约和未变的白板结构沿用基线校验。 */
+  tryLocalBodyStructure(
+    target: string,
+    prepared: readonly (PreparedWhiteboardContract | PreparedContentContract)[],
+    write: (tree: NodeTree) => void,
+    origin: object
+  ): { isolated: boolean } | undefined {
+    this.active();
+    const proof = this.translationBudget;
+    if (
+      !proof ||
+      this.doc.gc ||
+      this.doc._transaction ||
+      this.doc._transactionCleanups.length ||
+      this.doc.store.pendingStructs ||
+      this.doc.store.pendingDs ||
+      proof.revision !== this.revision ||
+      proof.rootCount !== this.doc.share.size ||
+      this.structure?.revision !== this.revision ||
+      !this.structure.nodes.has(target) ||
+      this.preparedAdditions(prepared).size
+    )
+      return;
+
+    const tree = this.richText(target);
+    let encodedBytes = 0;
+    tree.commitCheckedStructure(write, origin, (candidate, tx) => {
+      const roots = new Set<unknown>([
+        candidate.nodes,
+        candidate.root,
+        candidate.creations,
+        candidate.segments.records,
+      ]);
+      for (const changed of tx.changed.keys()) {
+        let root = changed;
+        while (root.parent) root = root.parent;
+        if (!roots.has(root)) throw new Error("正文编辑超出当前节点范围");
+      }
+      candidate.snapshot();
+      // 空节点池不会进入 Yjs 编码，仍须计入整板富文本根数量。
+      for (const name of this.doc.share.keys()) if (nodePool(name)) candidate.doc.getMap(name);
+      const trial = new WhiteboardModel(candidate.doc);
+      try {
+        encodedBytes = Y.encodeStateAsUpdate(candidate.doc).byteLength;
+        trial.assertBudget(encodedBytes);
+      } finally {
+        trial.dispose();
+      }
+      if (this.revision !== proof.revision || this.doc.share.size !== proof.rootCount)
+        throw new Error("正文提交期间白板状态已变化，请重试");
+    });
+    const isolated =
+      encodedBytes > 0 &&
+      this.revision === proof.revision + 1 &&
+      this.doc.share.size === proof.rootCount;
+    if (isolated) {
+      this.translationBudget = { ...proof, revision: this.revision, upperBytes: encodedBytes };
+      this.publishBodyStructure(target, proof.revision);
+    }
+    return { isolated };
+  }
+
   /** 普通文本只修改已有段落的字符；结构变更、复杂标记与容量临界由完整候选处理。 */
   tryLocalBodyEdit(
     target: string,
@@ -586,8 +648,20 @@ export class WhiteboardModel {
         upperBytes: merged ? proof.upperBytes + 4 * edit.text.length + 10 : upperBytes,
         revision: this.revision,
       };
+      this.publishBodyStructure(target, proof.revision);
     }
     return { isolated };
+  }
+
+  private publishBodyStructure(target: string, previousRevision: number) {
+    const base = this.structure;
+    if (base?.revision !== previousRevision || !base.nodes.has(target)) return;
+    // 页根的独立文本框由画布直接替换，避免每次键入扫描同页其余元素。
+    if (base.parents.get(target)?.kind === "page" && !base.nodes.get(target)?.children.length)
+      return;
+    const draft = new WhiteboardStructureDraft(base);
+    draft.patch(target, { body: this.richText(target).snapshot() });
+    draft.finish(this.revision).commit();
   }
 
   /** 大操作在隔离候选内按预算分批，最终以一个增量进入当前视图历史。 */

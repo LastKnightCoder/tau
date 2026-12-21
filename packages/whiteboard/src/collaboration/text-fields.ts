@@ -145,6 +145,7 @@ export function textDocument(binding: CanvasBinding, id: string): EditorDocument
   if (body?.body?.mode !== "richtext") return;
   let document = binding.documents.get(id);
   if (!document) {
+    const mindBody = element.type === "mind-node";
     const tree = binding.model.richText(id);
     const documentId = binding.options.documentId ?? tree.doc.guid;
     const prepared = (binding.options.preparedContracts ?? []).filter(
@@ -189,7 +190,9 @@ export function textDocument(binding: CanvasBinding, id: string): EditorDocument
         binding.writing = true;
         let projected = false;
         try {
-          const result = textEdit && binding.model.tryLocalBodyEdit(id, textEdit, origin);
+          const result = textEdit
+            ? binding.model.tryLocalBodyEdit(id, textEdit, origin)
+            : mindBody && binding.model.tryLocalBodyStructure(id, prepared, write, origin);
           if (result) {
             if (result.isolated) projected = binding.publishBody(before, id);
             return;

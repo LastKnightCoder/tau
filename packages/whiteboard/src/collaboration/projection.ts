@@ -109,10 +109,7 @@ const leafProjections = new WeakMap<
   CanvasBinding,
   WeakMap<WhiteboardElementSnapshot, { inputs: readonly unknown[]; value: BoardElement }>
 >();
-const layoutProjections = new WeakMap<
-  CanvasBinding,
-  WeakMap<BoardElement, Map<string | undefined, BoardElement>>
->();
+const layoutProjections = new WeakMap<CanvasBinding, WeakMap<BoardElement, BoardElement>>();
 
 export function clearProjectionCache(binding: CanvasBinding): void {
   leafProjections.delete(binding);
@@ -231,38 +228,23 @@ export function refresh(binding: CanvasBinding): void {
     layouts = new WeakMap();
     layoutProjections.set(binding, layouts);
   }
-  const layout = (node: BoardElement, parent?: string): BoardElement => {
-    const cached = layouts.get(node)?.get(parent);
+  const layout = (node: BoardElement): BoardElement => {
+    const cached = layouts.get(node);
     if (cached) return cached;
-    const value = computeLayout(node, parent);
-    if (node.type !== "mind-node") {
-      const variants = layouts.get(node) ?? new Map();
-      variants.set(parent, value);
-      layouts.set(node, variants);
-    }
+    const value = computeLayout(node);
+    layouts.set(node, value);
     return value;
   };
-  const computeLayout = (node: BoardElement, parent?: string): BoardElement => {
-    const children = (node.children ?? []).map(child => layout(child, node.type));
-    const value = { ...node, ...(node.children ? { children } : {}) };
+  const computeLayout = (node: BoardElement): BoardElement => {
     if (!matchesCanvasContract(binding.options.types[node.type], node.contractId)) return node;
+    if (node.type === "mind-node") return MindUtil.layoutProjection(node);
+    const children = (node.children ?? []).map(layout);
+    const value = { ...node, ...(node.children ? { children } : {}) };
     if (node.type === "column")
       return ColumnUtil.layoutColumn({
         ...value,
         children,
       } as import("../types/column").ColumnElement);
-    if (node.type === "mind-node" && parent !== "mind-node") {
-      const initialize = (entry: BoardElement, level: number): BoardElement => ({
-        ...entry,
-        level,
-        actualHeight: entry.height,
-        childrenHeight: 0,
-        leftChildrenHeight: 0,
-        rightChildrenHeight: 0,
-        children: (entry.children ?? []).map(child => initialize(child, level + 1)),
-      });
-      return MindUtil.layout(initialize(value, 1) as import("../types/mind").MindNodeElement);
-    }
     return node.children?.length ? value : node;
   };
   // 与整笔删除并发的新分段仍可恢复，但存储节点不能独立进入画布。

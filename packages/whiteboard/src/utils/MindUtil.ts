@@ -3,7 +3,7 @@ import type { Descendant } from "slate";
 import { v4 as uuid } from "uuid";
 import BoardUtil from "./BoardUtil.ts";
 import PathUtil from "./PathUtil.ts";
-import { Board, ElementBounds, MindNodeElement, MindDragTarget } from "../types";
+import { Board, BoardElement, ElementBounds, MindNodeElement, MindDragTarget } from "../types";
 import type { MindRange } from "../types/mind";
 import MindThemeUtil from "./MindThemeUtil.ts";
 import {
@@ -64,12 +64,33 @@ export class MindUtil {
   /** 按根节点上的 layout 重排整棵树；未知布局回落思维导图 */
   static layout(node: MindNodeElement): MindNodeElement {
     const draft = copyLayoutTree(node);
+    this.place(draft);
+    return freeze(shareLayoutTree(node, draft), true);
+  }
+
+  /** 协作投影没有派生布局字段，只构造一次可写的布局树。 */
+  static layoutProjection(node: BoardElement): MindNodeElement {
+    const initialize = (entry: BoardElement, level: number): MindNodeElement =>
+      ({
+        ...entry,
+        level,
+        actualHeight: entry.height,
+        childrenHeight: 0,
+        leftChildrenHeight: 0,
+        rightChildrenHeight: 0,
+        children: (entry.children ?? []).map(child => initialize(child, level + 1)),
+      }) as MindNodeElement;
+    const draft = initialize(node, 1);
+    this.place(draft);
+    return freeze(draft, true);
+  }
+
+  private static place(draft: MindNodeElement) {
     const layout = getMindLayout(draft);
     reconcileRanges(draft, layout.sides.length > 1);
     normalizeTree(draft, layout.sides.length === 1);
     layout.place(draft);
     resolveSummaryCollisions(draft, layout);
-    return freeze(shareLayoutTree(node, draft), true);
   }
 
   static visibleChildren(node: MindNodeElement) {

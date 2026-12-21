@@ -2935,3 +2935,139 @@ it.skipIf(process.env.WHITEBOARD_MIND_STRESS !== "1")(
   },
   120000
 );
+
+it("导图叶节点连续输入和多段粘贴后，重排、同步、撤销及重做保留段落与格式", async () => {
+  const f = await setup(undefined, { coalesceLocalGesture: () => true });
+  f.insert(
+    MindUtil.layout(mindNode("root", [mindNode("branch", [mindNode("leaf")]), mindNode("other")]))
+  );
+  const remote = await setup(Y.encodeStateAsUpdate(f.doc));
+  const body = f.binding.textDocument("leaf")?.binding;
+  if (!body) throw new Error("缺少导图正文");
+  const editor = body.install(createEditor()) as NodeTreeEditor;
+  editor.connectNodeTree();
+  const at = { path: [0, 0], offset: 0 };
+  const current = () => BoardUtil.getElementById(f.board, "leaf");
+  try {
+    Transforms.insertText(editor, "甲", { at });
+    expect(current()?.text[0].children[0].text).toBe("甲leaf");
+    const before = f.binding.readSnapshot();
+    f.binding.splitHistory();
+    Transforms.insertFragment(
+      editor,
+      [...markdownLineToText("**首段**"), ...markdownLineToText("次段")],
+      { at }
+    );
+    const after = f.binding.readSnapshot();
+    expect(current()?.text).toMatchObject([
+      { children: [{ text: "首段", bold: true }] },
+      { children: [{ text: "次段" }] },
+      { children: [{ text: "甲leaf" }] },
+    ]);
+    f.binding.measureElement("leaf", { width: 150, height: 160 });
+    expect(current()?.height).toBe(160);
+    expect(current()?.text).toEqual(f.model.richText("leaf").read());
+    await remote.model.receive(Y.encodeStateAsUpdate(f.doc, Y.encodeStateVector(remote.doc)));
+    expect(remote.model.read()).toEqual(after);
+    f.binding.undo();
+    expect(f.binding.readSnapshot()).toEqual(before);
+    f.binding.redo();
+    expect(f.binding.readSnapshot()).toEqual(after);
+    f.doc.once("update", () => f.model.title.insert(0, "并发标题"));
+    Transforms.insertText(editor, "乙", { at });
+    expect(f.binding.readSnapshot().title).toBe("并发标题");
+    expect(f.binding.readSnapshot()).toEqual(f.model.read());
+  } finally {
+    editor.disposeNodeTree();
+  }
+});
+
+it("导图结构预检拒绝跨正文写入，失败候选不影响下一次编辑", async () => {
+  const f = await setup(undefined, { coalesceLocalGesture: () => true });
+  f.insert(MindUtil.layout(mindNode("root", [mindNode("leaf")])));
+  f.model.prepareLocalTranslations();
+  const before = Y.encodeStateAsUpdate(f.doc);
+  expect(() =>
+    f.model.tryLocalBodyStructure(
+      "leaf",
+      [],
+      candidate => {
+        candidate.doc.getText("whiteboard:title").insert(0, "不能写入");
+      },
+      {}
+    )
+  ).toThrow();
+  expect(Y.encodeStateAsUpdate(f.doc)).toEqual(before);
+  f.model.tryLocalBodyStructure(
+    "leaf",
+    [],
+    candidate => {
+      candidate.insertNode({ type: "paragraph", children: [{ text: "后续输入" }] }, null, 1, {});
+    },
+    {}
+  );
+  expect(f.model.richText("leaf").read()[1].children?.[0].text).toBe("后续输入");
+  expect(f.model.readSummary().title).toBe("");
+});
+
+it.skipIf(process.env.WHITEBOARD_MIND_TEXT_BENCH !== "1")(
+  "导图正文交互基准：连续输入、纯文本和多段粘贴、同快照投影",
+  async () => {
+    for (const count of [80, 300, 1000]) {
+      const f = await setup(undefined, { coalesceLocalGesture: () => true });
+      const kids = Array.from({ length: count - 2 }, (_, i) => mindNode(`n${i}`));
+      f.insert(MindUtil.layout(mindNode("root", [mindNode("branch", kids)])));
+      const id = kids[kids.length - 1].id;
+      const body = f.binding.textDocument(id)?.binding;
+      if (!body) throw new Error("导图节点没有正文");
+      const editor = body.install(createEditor()) as NodeTreeEditor;
+      editor.connectNodeTree();
+      try {
+        const measure = (run: () => void, rounds = 7) => {
+          const samples: number[] = [];
+          for (let i = 0; i <= rounds; i++) {
+            const start = performance.now();
+            run();
+            if (i) samples.push(performance.now() - start);
+          }
+          return Number(samples.sort((a, b) => a - b)[Math.floor(rounds / 2)].toFixed(2));
+        };
+        const insert = (text: string) =>
+          Transforms.insertText(editor, text, { at: { path: [0, 0], offset: 0 } });
+        const input = measure(() => insert("字"));
+        const plain = measure(() => insert("导图正文".repeat(128)));
+        const project = measure(() => f.binding.refreshLayout());
+        let height = 60;
+        const resize = measure(() => {
+          height = height === 60 ? 80 : 60;
+          f.binding.measureElement(id, { width: 100, height });
+        });
+        const paste = () => {
+          Transforms.insertFragment(
+            editor,
+            [...markdownLineToText("**段落一**"), ...markdownLineToText("段落二")],
+            { at: { path: [0, 0], offset: 0 } }
+          );
+        };
+        // 每次粘贴单独进入一个事件轮次，不能跨粘贴复用预检候选。
+        const fragments: number[] = [];
+        for (let i = 0; i < 4; i++) {
+          await Promise.resolve();
+          const start = performance.now();
+          paste();
+          if (i) fragments.push(performance.now() - start);
+        }
+        const fragment = Number(fragments.sort((a, b) => a - b)[1].toFixed(2));
+        console.log(
+          "MIND_TEXT",
+          JSON.stringify({ count, input, plain, project, resize, fragment })
+        );
+        expect(f.binding.readSnapshot()).toEqual(f.model.read());
+        expect(BoardUtil.getElementById(f.board, id)?.text).toEqual(f.model.richText(id).read());
+      } finally {
+        editor.disposeNodeTree();
+      }
+    }
+  },
+  180000
+);

@@ -17,6 +17,9 @@ import type { WhiteboardAuthorBridge } from "../extensions/authorTypes";
 import { resolveBoardAccess } from "../extensions/access";
 import type Board from "../Board";
 import { BoardUtil } from "../utils/BoardUtil";
+import BoardOperations from "../utils/BoardOperations";
+import { PathUtil } from "../utils/PathUtil";
+import { matchesCanvasContract } from "./types";
 import type { BoardElement } from "../types/element";
 import type { Operation } from "../types/operation";
 import type { WhiteboardDocumentBinding } from "../document";
@@ -380,8 +383,32 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   publishBody(before: ReturnType<WhiteboardModel["read"]>, id: string) {
     const board = this.board;
     const page = before.pages.find(entry => entry.id === this.page);
-    const at = page?.children.findIndex(node => node.id === id) ?? -1;
-    if (!board || !page || at < 0 || board.children[at]?.id !== id) return false;
+    if (!board || !page) return false;
+    const at = page.children.findIndex(node => node.id === id);
+    if (at < 0 || page.children[at].type === "mind-node") {
+      const snapshot = this.model.readIncrementalSnapshot();
+      const current = snapshot && BoardUtil.getElementById(board, id);
+      const codec = this.options.types["mind-node"];
+      if (
+        !current ||
+        current.type !== "mind-node" ||
+        codec?.bodyProperty !== "text" ||
+        !matchesCanvasContract(codec, current.contractId) ||
+        current.entity?.kind === "content"
+      )
+        return false;
+      const path = PathUtil.getPathByElement(board, current);
+      if (!path) return false;
+      // 文字变化先沿祖先路径替换正文，尺寸确实变化时由测量回调重排。
+      const body = this.model.richText(id).snapshot();
+      const rendered = BoardOperations.applyToChildren(board.children, [
+        { type: "set_node", path, properties: {}, newProperties: { body, text: body } },
+      ]);
+      this.snapshot = snapshot;
+      board.publishDocument(rendered);
+      return true;
+    }
+    if (board.children[at]?.id !== id) return false;
     const previous = page.children[at];
     if (previous.type !== "richtext" || previous.children.length) return false;
     const node = Object.freeze({ ...previous, body: this.model.richText(id).snapshot() });

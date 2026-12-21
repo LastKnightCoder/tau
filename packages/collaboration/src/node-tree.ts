@@ -219,7 +219,11 @@ export class NodeTree {
   };
 
   /** 在独立根上执行并检查本次结构操作，只有通过检查的增量可进入正文和撤销历史。 */
-  commitCheckedStructure(write: (candidate: NodeTree) => void, origin: unknown): void {
+  commitCheckedStructure(
+    write: (candidate: NodeTree) => void,
+    origin: unknown,
+    validate?: (candidate: NodeTree, transaction: Y.Transaction) => void
+  ): void {
     this.assertActive();
     if (this.doc.store.pendingStructs || this.doc.store.pendingDs)
       throw new Error("正文尚未收到完整的结构更新");
@@ -256,6 +260,7 @@ export class NodeTree {
       candidate.doc.off("update", capture);
       const bytes = update;
       if (!bytes) return;
+      validate?.(candidate, checked);
       this.doc.transact(tx => {
         const local = tx.local;
         for (const range of nodeInitializationRanges(checked))

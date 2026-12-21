@@ -182,6 +182,16 @@ describe("白板模型预算与写入边界", () => {
         origin
       )
     ).toThrow("预算");
+    expect(() =>
+      board.tryLocalBodyStructure(
+        target,
+        [],
+        candidate => {
+          candidate.insertNode({ type: "paragraph", children: [{ text: large }] }, null, 1, origin);
+        },
+        origin
+      )
+    ).toThrow("预算");
     expect(Buffer.compare(before, Y.encodeStateAsUpdate(doc))).toBe(0);
     history.destroy();
   });
