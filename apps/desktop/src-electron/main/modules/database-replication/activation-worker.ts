@@ -50,7 +50,12 @@ export interface InstallationTarget {
 export type InstallationStep =
   | { phase: "before" }
   | { phase: "events"; rows: string[] }
-  | { phase: "committed"; notice: ReplicaCommitted; events: number };
+  | {
+      phase: "committed";
+      notice: ReplicaCommitted;
+      events: number;
+      mode: ReplicaBackgroundPlan["mode"];
+    };
 
 export type ActivationJob =
   | { kind: "repair-preview"; file: string; registration: UpgradeJob["registration"] }
@@ -94,6 +99,7 @@ export type ActivationJob =
       | {
           kind: "plan";
           verified: boolean;
+          appendRevision?: bigint;
           mirrorFile?: string;
           maintenance?: unknown;
           target?: InstallationTarget;

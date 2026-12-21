@@ -160,10 +160,11 @@ export class PhysicalRows {
   private readonly byRow: Map<string, LogicalRow>;
   private readonly sequences: Map<string, bigint>;
   private currentRows: readonly LogicalRow[] = [];
+  private replayRows?: ReadonlyMap<string, LogicalRow>;
   private readonly preparedRows = new WeakSet<LogicalRow>();
   private decodedFields = new WeakMap<LogicalRow, Map<string, readonly SqlValue[]>>();
   get rows(): readonly LogicalRow[] {
-    return this.currentRows;
+    return this.replayRows ? [...this.replayRows.values()] : this.currentRows;
   }
   constructor(
     readonly profile: ReplicationProfile,
@@ -222,17 +223,28 @@ export class PhysicalRows {
       }
     this.updateRows(rows);
   }
-  updateRows(rows: readonly LogicalRow[]): void {
+  // 祖先可能由 lookup 惰性读入，回滚只撤销本组覆盖的地址。
+  rollbackRows(rows: readonly LogicalRow[], accepted: ReadonlyMap<string, LogicalRow>) {
     this.decodedFields = new WeakMap();
-    const previous = this.currentRows,
+    for (const row of rows) {
+      const key = referenceKey(row.ref);
+      const previous = accepted.get(key);
+      if (previous) this.byRow.set(key, previous);
+      else this.byRow.delete(key);
+    }
+  }
+  updateRows(rows: readonly LogicalRow[], accepted?: ReadonlyMap<string, LogicalRow>): void {
+    this.decodedFields = new WeakMap();
+    const previous = accepted ? this.currentRows : this.rows,
       originalSize = this.bindings.length,
       sequencesBefore = new Map(this.sequences);
     const profile = this.profile,
       sequences = this.sequences;
     // 重放只替换改动行。行集变化或读过额外的祖先时，仍从本次候选重建地址索引。
-    const rebuild = !!this.lookup || rows.length !== previous.length;
+    const rebuild =
+      !accepted && (!!this.lookup || !!this.replayRows || rows.length !== previous.length);
     if (rebuild) this.byRow.clear();
-    else {
+    else if (!accepted) {
       for (let index = 0; index < previous.length; index++) {
         const row = previous[index];
         if (row && row !== rows[index]) this.byRow.delete(referenceKey(row.ref));
@@ -241,7 +253,7 @@ export class PhysicalRows {
     const pending: LogicalRow[] = [];
     for (let index = 0; index < rows.length; index++) {
       const row = rows[index];
-      if (!row || (!rebuild && row === previous[index])) continue;
+      if (!row || (!accepted && !rebuild && row === previous[index])) continue;
       this.byRow.set(referenceKey(row.ref), row);
       if (!this.preparedRows.has(row)) pending.push(row);
     }
@@ -272,7 +284,8 @@ export class PhysicalRows {
               reserve(reference.target);
       }
       for (const row of pending) this.binding(row.ref);
-      this.currentRows = rows;
+      this.replayRows = accepted;
+      if (!accepted) this.currentRows = rows;
       for (const row of pending) this.preparedRows.add(row);
     } catch (error) {
       this.decodedFields = new WeakMap();
@@ -280,8 +293,10 @@ export class PhysicalRows {
         this.byReference.delete(referenceKey(binding.ref));
       sequences.clear();
       for (const [key, value] of sequencesBefore) sequences.set(key, value);
-      this.byRow.clear();
-      for (const row of previous) this.byRow.set(referenceKey(row.ref), row);
+      if (!accepted) {
+        this.byRow.clear();
+        for (const row of previous) this.byRow.set(referenceKey(row.ref), row);
+      }
       throw error;
     }
   }

@@ -1371,7 +1371,7 @@ export class DesktopReplicaHost {
     session.stopStatus();
     let syncing = false;
     session.stopStatus = session.sync.onStatus(status => {
-      if (syncing && status.phase !== "syncing") session.checkpoints?.schedule();
+      if (syncing && status.phase !== "syncing") session.checkpoints?.syncFinished();
       syncing = status.phase === "syncing";
       // 广播只含进度和时序，错误明细、历史与资源清单通过绑定连接的查询获取。
       const {

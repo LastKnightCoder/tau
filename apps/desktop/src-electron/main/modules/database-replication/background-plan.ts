@@ -2,6 +2,7 @@ import type {
   ReplicaStore,
   ReplicaStoreOptions,
   ReplicaCommitted,
+  ReplicaBackgroundPlan,
 } from "@tau/database-replication/store";
 import type { TablePolicy } from "@tau/db-schema/replication";
 import Database from "better-sqlite3";
@@ -33,7 +34,7 @@ export class PlanningMirror extends ReplicaDriver {
   }
 }
 
-const renewImage = new WeakMap<ReplicaStore, () => void>();
+const requestImage = new WeakMap<ReplicaStore, (reason: "received" | "renew") => void>();
 
 // 合并连续写入。传输和空间维护期间不启动读库，关库先等已开始的核验结束。
 export function desktopImageCheckpoints(
@@ -43,47 +44,67 @@ export function desktopImageCheckpoints(
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<void> | undefined;
+  let inbox = false;
   let urgent = false;
-  function schedule() {
-    if (signal.aborted || (urgent && timer)) return;
+  let queued = false;
+  function schedule(immediate = false) {
+    if (signal.aborted) return;
+    urgent ||= immediate;
+    if (saving) {
+      queued = true;
+      return;
+    }
+    if (timer && urgent && !immediate) return;
     clearTimeout(timer);
-    timer = setTimeout(
-      () => {
-        timer = undefined;
-        if (signal.aborted) return;
-        if (busy() || saving) {
-          urgent = false;
-          return schedule();
-        }
-        urgent = false;
-        saving = store.saveVerifiedImage().finally(() => {
-          saving = undefined;
-        });
-      },
-      urgent ? 0 : 2500
-    );
+    timer = setTimeout(run, urgent ? 0 : 2500);
     timer.unref?.();
   }
-  const release = store.onCommitted(schedule);
-  // 纯元数据提交不广播业务变化，也要在页差预算耗尽前唤醒一次签发。
-  renewImage.set(store, () => {
-    if (urgent) return;
-    clearTimeout(timer);
+  function run() {
     timer = undefined;
-    urgent = true;
+    urgent = false;
+    if (signal.aborted || !store.driver.db.open) return;
+    if (busy()) {
+      store.diagnostics.changed("plan", "skip", {
+        step: "receipt-save",
+        role: "source",
+        reason: "receipt-busy",
+      });
+      return schedule();
+    }
+    const stamp = store.driver.stamp();
+    inbox = false;
+    saving = store.saveVerifiedImage().finally(() => {
+      saving = undefined;
+      if (signal.aborted || !store.driver.db.open) return;
+      // 页摘要在独立连接读取，期间到达的收件或水位变化只补签一次。
+      if (queued || store.driver.stamp() !== stamp) {
+        queued = false;
+        schedule();
+      }
+    });
+  }
+  const release = store.onCommitted(change => {
+    if (change.origin === "remote") inbox = true;
+    schedule(change.origin === "remote" && !busy());
+  });
+  requestImage.set(store, reason => {
+    if (reason === "renew") return schedule(true);
+    // 收件还没产生业务变更，等待一轮结束，离线时也能由空闲定时器补签。
+    if (inbox) return;
+    inbox = true;
     schedule();
   });
   signal.addEventListener(
     "abort",
     () => {
       clearTimeout(timer);
-      renewImage.delete(store);
+      requestImage.delete(store);
       release();
     },
     { once: true }
   );
   schedule();
-  return { schedule, drain: () => saving };
+  return { syncFinished: () => schedule(inbox), drain: () => saving };
 }
 
 /** 离线或暂停时合并本机唤醒，规划碰撞后即使没有新写入也能重试。 */
@@ -152,6 +173,7 @@ export function desktopBackgroundPlan(
   return async (source, verified, progress, request) => {
     const started = Date.now();
     const { db } = source.driver;
+    const appendStamp = request?.appendRevision === undefined ? undefined : source.driver.stamp();
     const eventSchema =
       request?.beforeInstall && request.workerMirror && !request.maintenance
         ? replicaEventSchema(db)
@@ -165,7 +187,14 @@ export function desktopBackgroundPlan(
       identity && eventSchema !== undefined
         ? { file, device: identity.dev, inode: identity.ino, eventSchema }
         : undefined;
-    let receipt: { installed: ReplicaCommitted; stamp: string; events: number } | undefined;
+    let receipt:
+      | {
+          installed: ReplicaCommitted;
+          stamp: string;
+          events: number;
+          mode: ReplicaBackgroundPlan["mode"];
+        }
+      | undefined;
     const snapshot = await backupDesktopRollup(source, check);
     const mirrorFile = request?.workerMirror ? undefined : snapshot.file + ".facts";
     const workerStart = Date.now();
@@ -176,9 +205,12 @@ export function desktopBackgroundPlan(
       durationMs: workerStart - started,
     });
     try {
+      if (appendStamp !== undefined && source.driver.stamp() !== appendStamp)
+        throw new Error("REPLICA_PLAN_STALE");
       const result = await runActivationWorker(
         {
           kind: "plan",
+          appendRevision: request?.appendRevision,
           file: snapshot.file,
           mirrorFile,
           verified,
@@ -206,6 +238,7 @@ export function desktopBackgroundPlan(
                 installed: step.notice,
                 stamp: source.driver.stamp(),
                 events: step.events,
+                mode: step.mode,
               };
           },
         }
@@ -226,7 +259,7 @@ export function desktopBackgroundPlan(
       check();
       source.diagnostics.emit("plan", "summary", {
         role: "candidate",
-        mode: "full",
+        mode: result.mode,
         count: result.events,
         durationMs: Date.now() - started,
       });
@@ -331,6 +364,9 @@ export function desktopBackgroundVerification(
       tracking = { source, stamp, context, chain };
       return true;
     },
+    received(source) {
+      requestImage.get(source)?.("received");
+    },
     rolledBack(source, previous, stamp) {
       if (tracking?.source === source && tracking.stamp === previous) tracking.stamp = stamp;
     },
@@ -354,18 +390,41 @@ export function desktopBackgroundVerification(
         durable: staged.durable,
         confirm(stamp) {
           staged.confirm();
-          if (staged.renew) renewImage.get(source)?.();
+          if (staged.renew) requestImage.get(source)?.("renew");
           tracking = { ...prior, stamp };
         },
       };
     },
-    async image(source, scope, context, operation, evidence) {
+    async image(source, scope, context, operation, evidence, pendingScope) {
       const db = source.driver.db;
       const plan = prepareReplicaImage(host, db, scope, context, operation, evidence);
       if (!plan) return;
       const digest = await readImage(source, plan, operation === "read");
       return () => {
         const accepted = plan.finish(digest);
+        if (operation === "save" && accepted === true && pendingScope && plan.hashes) {
+          // 仅分页格式按作用域重算根摘要；不复制尾段、准入提示或正在推进的提交链。
+          try {
+            const pending = prepareReplicaImage(host, db, pendingScope, context, "save");
+            if (
+              pending?.hashes &&
+              pending.pages === plan.pages &&
+              pending.pageSize === plan.pageSize &&
+              pending.identity.device === plan.identity.device &&
+              pending.identity.inode === plan.identity.inode
+            ) {
+              pending.hashes.set(plan.hashes);
+              pending.finish(digest);
+            }
+          } catch (error) {
+            source.diagnostics.changed(
+              "plan",
+              "skip",
+              { step: "receipt-save", role: "source", reason: "receipt-error" },
+              error
+            );
+          }
+        }
         tracking = undefined;
         if (accepted === true && !signal.aborted) {
           try {

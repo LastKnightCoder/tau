@@ -12582,7 +12582,8 @@
     "sql": "571f9f06dec3305a39d45bfe6444fbd6d1ed8c06",
     "replicaSql": "dcb0caec1e7d402a6fc32d1092c191175057c52a",
     "material": "fab2811f3efdf0545a1d6c9ee9854b782f9ef788c2bbd62dd667a023bf270dc0",
-    "migrations": "826f62af0feb14d2c50dc89b279fad0201f87135f4aeceb8dca277b0325c99dd"
+    "migrations": "826f62af0feb14d2c50dc89b279fad0201f87135f4aeceb8dca277b0325c99dd",
+    "desktopMigrations": "5058944593c469c37a314eaa826af418b8dc3973e03863b2f3dcd37835fa740d"
   },
   "previous": {
     "protocolEpoch": 1,
@@ -12592,6 +12593,7 @@
     "replicaSql": "d9e3367f37ba5c646f00d611af78991d04afe3e7",
     "material": "7e4a480d5190feee0fb48cfccb429021f75ca84af4d6cfc420e285883df09740",
     "migrations": "826f62af0feb14d2c50dc89b279fad0201f87135f4aeceb8dca277b0325c99dd",
+    "desktopMigrations": "5058944593c469c37a314eaa826af418b8dc3973e03863b2f3dcd37835fa740d",
     "table": "pomodoro_presets",
     "definition": "CREATE TABLE pomodoro_presets (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        name TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        duration_min INTEGER NOT NULL DEFAULT 25,\n        sort_order INTEGER NOT NULL DEFAULT 0,\n        archived INTEGER NOT NULL DEFAULT 0,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL\n      , rounds INTEGER NOT NULL DEFAULT 1, break_min INTEGER NOT NULL DEFAULT 5, long_break_min INTEGER NOT NULL DEFAULT 15, auto_advance INTEGER NOT NULL DEFAULT 1)"
   },

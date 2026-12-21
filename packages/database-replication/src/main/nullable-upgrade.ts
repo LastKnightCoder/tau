@@ -38,6 +38,7 @@ interface Endpoint {
 }
 
 interface NullableUpgrade {
+  desktop?: boolean;
   protocolEpoch: number;
   from: Endpoint;
   to: Endpoint & { material: string };

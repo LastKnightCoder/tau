@@ -91,7 +91,7 @@ export async function installDesktopPlan(
     try {
       const notice = store.installIsolatedPlan(result, mirror, stamp, current);
       await forwardWriterEvents(db, target, rows => confirm({ phase: "events", rows }));
-      await confirm({ phase: "committed", notice, events: result.events });
+      await confirm({ phase: "committed", notice, events: result.events, mode: result.mode });
       current();
       if (db.pragma("data_version", { simple: true }) !== version)
         throw new Error("REPLICA_PLAN_STALE");

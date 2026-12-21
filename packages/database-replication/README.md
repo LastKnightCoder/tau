@@ -92,7 +92,7 @@
 
 `ReplicaStoreOptions.protocolEpoch`显式开启加法兼容；未指定时保留原严格规则轨道。`schemaMaterial`导出经指纹核验的公开事实规则，`acceptSchema`在同代次核验纯加法后耐久保存到replica_schema_versions，提供方仍只传字节。原事件按来源规则完整解码，已知表／列进入共用合并，未知表／列及其原始值按事件身份写入replica_unknown_state；旧版捕获只描述本机已知字段，转发仍使用原事件字节。未知字段独占事件可以收件并形成回执，不阻止独立已知业务。
 
-移动端可在进入 `ReplicaStore.open` 的完整升级前调用 `main/nullable-upgrade`。受限加列只在可丢弃的分页副本上规划，旧行按原规则解码，返回需要原生逐行核对的派生值。适用条件及提交、回执边界见[增量复制架构](/docs/architecture/database-replication.md)。
+桌面端和移动端可在进入 `ReplicaStore.open` 的完整升级前调用 `main/nullable-upgrade`。受限加列只在可丢弃的副本上规划，旧行按原规则解码，返回目标表需要安装的派生值。适用条件及提交、回执边界见[增量复制架构](/docs/architecture/database-replication.md)。
 
 其余加法升级复用原事件完整重放。没有未知输入时只允许新表／新列物化；解包未知输入前先核验旧SQL与原逻辑状态，随后允许新表约束按同一规则重新裁决旧端已经执行的操作，原事件／删除输入完整保留。原基线始终不被改写。实际业务、派生行与成功解包的保留盒删除在同一事务提交，COMMIT失败保留原包、发件、未知状态与旧profile，可直接重试。未能应用的未知输入继续保留。自动通道在data/epoch-<protocolEpoch>/events收发，检查点继续由原dataScope绑定；第一代轨道只读兼容原事件位置，已发布原对象不搬运或重新发布。schema/epoch-<protocolEpoch>中的描述绑定公开规则材料，发现更高破坏性代次停同步并保留队列；首次join仍按原结构及检查点要求升级。两端普通main装配集中提供protocolEpoch；移动升级变化流包含实际解包业务与本机引用投影，原生按原代次／队列／未知输入核验并同事务安装。reference-index只读取公开稳定引用，为旧端未来规则窗口建立可重建点查投影，资源清单先到时不会自动下载未知业务原件；出现已知共享持有后立即接管，升级结束后清除投影。未知状态仍是后续GC的保留边界。
 

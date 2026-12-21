@@ -208,6 +208,9 @@ export async function nullableUpgrade(baseline, current, sources, Database, comp
     return {
       previous,
       step: {
+        desktop:
+          !!previous.desktopMigrations &&
+          previous.desktopMigrations === current.source.desktopMigrations,
         protocolEpoch: current.protocolEpoch,
         from: { revision: previous.revision, sql: previous.sql, profile: previous.profile },
         to: {

@@ -190,7 +190,7 @@ function marker(value: unknown) {
   return digest(value.$tauField);
 }
 /** Only the declared FieldValue slots belong to the frame codec. */
-function containsMarker(bytes: Uint8Array) {
+export function containsReplicaFieldMarker(bytes: Uint8Array) {
   return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).includes('"$tauField"');
 }
 function fieldReferences(frame: unknown) {
@@ -202,7 +202,7 @@ function fieldReferences(frame: unknown) {
   return refs;
 }
 export function replicaFieldReferences(bytes: Uint8Array): Map<string, number> {
-  return containsMarker(bytes) ? fieldReferences(json(bytes)) : new Map();
+  return containsReplicaFieldMarker(bytes) ? fieldReferences(json(bytes)) : new Map();
 }
 export function replicaFieldRoots(bytes: Uint8Array): string[] {
   return [...replicaFieldReferences(bytes).keys()];
@@ -265,7 +265,7 @@ function deflate(frame: unknown, bytes: Uint8Array, put: ObjectPut): Uint8Array 
 }
 // 同步存储与异步下载共用解码器。先按出现次数核对整帧预算，再逐块读取原件。
 function* inflate(bytes: Uint8Array): Generator<FieldRequest, Uint8Array, Uint8Array> {
-  if (!containsMarker(bytes)) return bytes;
+  if (!containsReplicaFieldMarker(bytes)) return bytes;
   const frame = json(bytes);
   const refs = fieldReferences(frame);
   if (!refs.size) return bytes;

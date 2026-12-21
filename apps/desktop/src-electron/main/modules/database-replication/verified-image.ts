@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import type { ReplicaImageEvidence } from "@tau/database-replication/driver";
+import { replicaImageScope, type ReplicaImageEvidence } from "@tau/database-replication/driver";
 import { createHash, randomUUID } from "node:crypto";
 import {
   type BigIntStats,
@@ -238,6 +238,38 @@ export function matchesImageFile(
   );
 }
 
+// 只接续从未接收、没有跨设备排序和未决裁决的旧本机历史。旧尾段不能证明切点前的生命期。
+function localReceipt(db: Database.Database, scope: string, folder: string) {
+  if (!scope.endsWith(',"row-replay-v2"]')) return;
+  const [source, epoch, actor, profile, protocol] = JSON.parse(scope);
+  const configuration = { source, epoch, actor };
+  if (replicaImageScope(configuration, profile, protocol, true) !== scope) return;
+  const original = replicaImageScope(configuration, profile, protocol, false);
+  const receipt = readReceipt(join(folder, createHash("sha256").update(original).digest("hex")));
+  if (!receipt?.legacy) return;
+  if (
+    !db
+      .prepare(`SELECT 1 FROM main.replica_state WHERE id='main'
+    AND actor_id=? AND source_id=? AND epoch=? AND profile_hash=?
+    AND NOT EXISTS(SELECT 1 FROM main.replica_events WHERE actor<? OR actor>?)
+    AND NOT EXISTS(SELECT 1 FROM main.replica_events WHERE equivocated=1)
+    AND NOT EXISTS(SELECT 1 FROM main.replica_applications WHERE status IN ('waiting','conflict'))
+    AND NOT EXISTS(SELECT 1 FROM main.replica_events e WHERE NOT EXISTS(
+      SELECT 1 FROM main.replica_applications a WHERE a.event_id=e.id AND a.status='applied'))
+    AND NOT EXISTS(SELECT 1 FROM main.replica_publication_members m
+      LEFT JOIN main.replica_events e ON e.id=m.event_id GROUP BY m.publication_id
+      HAVING count(e.id)<>count(*) OR max(e.sequence)-min(e.sequence)+1<>count(*))
+    AND NOT EXISTS(SELECT 1 FROM main.replica_inbox)
+    AND NOT EXISTS(SELECT 1 FROM main.replica_publication_disputes)
+    AND NOT EXISTS(SELECT 1 FROM main.replica_publication_pending)
+    AND NOT EXISTS(SELECT 1 FROM main.replica_rollup_state)
+    AND NOT EXISTS(SELECT 1 FROM main.replica_unknown_state)`)
+      .get(actor, source, epoch, profile, actor, actor)
+  )
+    return;
+  return { original, receipt };
+}
+
 // 摘要只留在本机应用目录，不能由外来的资料库自行提供核验依据。
 export function prepareReplicaImage(
   app: VerificationHost,
@@ -260,13 +292,19 @@ export function prepareReplicaImage(
   if (schema !== (eventSchemas.get(db)?.schema ?? "[]")) return skip("receipt-temporary-schema");
   const folder = join(app.getPath("userData"), "replica-verification");
   const file = join(folder, createHash("sha256").update(scope).digest("hex"));
-  const previous = operation === "read" ? readReceipt(file) : undefined;
+  let previous = operation === "read" ? readReceipt(file) : undefined;
   const backups = [
     ".advance",
     ...Array.from({ length: checkpoints }, (_, i) => ".checkpoint-" + i),
   ];
-  if (operation === "read" && !previous && !backups.some(suffix => existsSync(file + suffix)))
-    return skip(existsSync(file) ? "receipt-rejected" : "receipt-miss");
+  let previousScope = scope;
+  if (operation === "read" && !previous && !backups.some(suffix => existsSync(file + suffix))) {
+    if (existsSync(file)) return skip("receipt-rejected");
+    const compatible = localReceipt(db, scope, folder);
+    if (!compatible) return skip("receipt-miss");
+    previousScope = compatible.original;
+    previous = compatible.receipt;
+  }
   const pages = Number(db.pragma("main.page_count", { simple: true }));
   const pageSize = Number(db.pragma("main.page_size", { simple: true }));
   if (pages * pageSize < chunkSize) return skip("receipt-small-database");
@@ -274,8 +312,8 @@ export function prepareReplicaImage(
   const zone = new Date().getTimezoneOffset();
   let header = JSON.stringify([VERIFICATION_VERSION, scope, zone, schema, pages, pageSize]);
   const legacy = previous?.legacy && !existsSync(file + ".advance");
-  if (legacy) {
-    header = JSON.stringify([3, scope, previous.day, zone, schema]);
+  if (legacy && previous) {
+    header = JSON.stringify([3, previousScope, previous.day, zone, schema]);
     if (previous.tail !== undefined) header += JSON.stringify(["publication-tail", previous.tail]);
     if (previous.reads) header += JSON.stringify(["admission-reads", previous.reads]);
   }
@@ -386,6 +424,11 @@ export function prepareReplicaImage(
           }
         }
         if (!accepted) return false;
+        if (previousScope !== scope) {
+          // 原回执只核对旧映像，新回执必须用当前作用域的页摘要签发。
+          if (!hashes) return false;
+          accepted = { day: accepted.day, digest: "" };
+        }
         if (evidence) {
           evidence.tail = accepted.tail;
           evidence.previousDay = accepted.day;

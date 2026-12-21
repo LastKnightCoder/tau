@@ -15,7 +15,7 @@ import { ReplicaActivations } from "@tau/database-replication/main/activation";
 import { assertDatabaseNotSyncing } from "@tau/db-schema/sync";
 import { setCommandBroadcastSink, type CommandContext } from "@tau/rpc";
 import Database from "better-sqlite3";
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import log from "electron-log";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
@@ -999,6 +999,10 @@ class DatabaseModule implements Module {
           resourceDirectory: libraryRegistry.paths(name).resources,
           assertCurrentSchema: () => assertCurrentMainSchema(database),
           migrateSchema,
+          upgradeVerification: async () => ({
+            directory: app.getPath("userData"),
+            eventSchema: (await import("./domain-events")).domainEventSchema(database),
+          }),
           signal,
           checkCurrent: () => {
             const current = statSync(dbPath, { bigint: true });

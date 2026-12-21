@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { nullableColumns, nullableUpgrade, schemaSource } from "./nullable-upgrade.mjs";
 import { readFileSync, writeFileSync, mkdtempSync, rmSync, existsSync } from "node:fs";
@@ -10,6 +11,45 @@ const require = createRequire(join(root, "apps/desktop/package.json"));
 const { build } = require("esbuild");
 const Database = require("better-sqlite3");
 const readJson = file => JSON.parse(readFileSync(file, "utf8"));
+
+// 两份 SQL 与版本由加列计划单独核对。只对实际参与桌面迁移的本地代码及其他输入建立见证。
+async function desktopMigrationDigest() {
+  const { metafile } = await build({
+    absWorkingDir: root,
+    entryPoints: ["apps/desktop/src-electron/main/modules/main-schema.ts"],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    write: false,
+    metafile: true,
+    external: [
+      "better-sqlite3",
+      "electron",
+      "electron-log",
+      "@tau/db-schema/schema/nullable-upgrade.generated.json",
+    ],
+    loader: { ".sql": "text" },
+  });
+  const generated = new Set([
+    "packages/db-schema/schema/main.sql",
+    "packages/db-schema/schema/main-replica.sql",
+    "packages/db-schema/schema/main-version.json",
+    "packages/db-schema/schema/nullable-upgrade.generated.json",
+  ]);
+  const files = Object.entries(Object.values(metafile.outputs)[0].inputs)
+    .filter(([, info]) => info.bytesInOutput > 0)
+    .map(([file]) => file.replace(/\\/g, "/").replace(/\?raw$/, ""))
+    .filter(file => !file.includes("node_modules/") && !generated.has(file))
+    .sort();
+  if (!files.includes("apps/desktop/src-electron/main/modules/main-schema.ts"))
+    throw new Error("缺少桌面迁移入口");
+  const hash = createHash("sha256");
+  for (const file of files)
+    hash.update(
+      JSON.stringify([file, readFileSync(join(root, file), "utf8").replaceAll("\r\n", "\n")])
+    );
+  return hash.digest("hex");
+}
 
 export async function checkReplication(
   schema,
@@ -45,6 +85,7 @@ export async function checkReplication(
     replicaReadProtocolEpochs(protocolEpoch, compatibleReadEpochs);
     const schemaRevision = readJson(join(schema, "main-version.json"));
     const source = schemaSource(sources, compiled, canonicalJson);
+    source.desktopMigrations = await desktopMigrationDigest();
     const current = { protocolEpoch, schemaRevision, profile, source };
     const baselineFile = join(schema, "replication-baseline.json");
     const baseline = freeze && !existsSync(baselineFile) ? current : readJson(baselineFile);
@@ -77,7 +118,7 @@ export async function checkReplication(
     ) {
       if (!generate && !freeze)
         throw new Error(
-          "REPLICA_NULLABLE_UPGRADE_STALE: 请运行 pnpm db:schema:build 重新生成移动端加列计划"
+          "REPLICA_NULLABLE_UPGRADE_STALE: 请运行 pnpm db:schema:build 重新生成加列计划"
         );
       writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
     }
@@ -99,6 +140,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     generate: process.argv.includes("--generate"),
   });
   const { kind, protocolEpoch, hash, step } = result;
-  const upgrade = step ? ` addColumn=${step.table}.${step.column}` : "";
+  const upgrade = step ? ` addColumn=${step.table}.${step.column} desktop=${step.desktop}` : "";
   console.log(`[replica-compatibility] ${kind} protocolEpoch=${protocolEpoch} ${hash}${upgrade}`);
 }

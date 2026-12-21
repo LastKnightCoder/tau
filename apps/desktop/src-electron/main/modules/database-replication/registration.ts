@@ -3,7 +3,12 @@ import { runActivationWorker } from "./activation-worker";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { settleOperationDailyCounts } from "@tau/database-replication/main/operation-counts";
 import { replaceReplicaActor } from "@tau/database-replication/actor-replacement";
-import { runReplicaUpgrade, verifiedUpgradeOpening, type UpgradeStep } from "./upgrade";
+import {
+  runReplicaUpgrade,
+  verifiedUpgradeOpening,
+  type UpgradeJob,
+  type UpgradeStep,
+} from "./upgrade";
 import { prepareLegacySchema } from "@tau/database-replication/main/legacy-schema";
 import { mainReplicaBootstrapPreparation } from "@tau/database-replication/main/preparation";
 import {
@@ -548,6 +553,7 @@ async function upgradeDesktopReplicaRegistration(
       snapshot: file,
       registration,
       originalProfile: state.profileHash,
+      verification: await input.upgradeVerification?.(),
     };
     const check = () => {
       input.signal?.throwIfAborted();
@@ -613,6 +619,7 @@ export async function restoreDesktopReplicaRegistration(input: {
   readonly onUpgradeProgress?: ReplicaProgressListener;
   readonly diagnostics?: Parameters<typeof runActivationWorker>[3];
   readonly migrateSchema?: (database: Database.Database) => void;
+  readonly upgradeVerification?: () => Promise<UpgradeJob["verification"]>;
   readonly policies?: DesktopReplicaRegistration["policies"];
 }): Promise<boolean> {
   const database = replicaDatabasePhysicalConnection(input.database);

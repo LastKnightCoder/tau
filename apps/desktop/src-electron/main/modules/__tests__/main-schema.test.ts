@@ -50,6 +50,26 @@ it("旧库补充预设删除标记后保留原身份和归档状态，重开不�
   }
 });
 
+it("同名列带有额外约束时拒绝升级并保留旧库和版本标记", () => {
+  const db = new Database(":memory:");
+  try {
+    ensureMainSchema(db);
+    db.exec(`ALTER TABLE pomodoro_presets DROP COLUMN deletion_key;
+      ALTER TABLE pomodoro_presets ADD COLUMN deletion_key TEXT CHECK(deletion_key IS NOT NULL);
+      INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time,deletion_key) VALUES(42,'old','countup',1,1,'original');
+      UPDATE schema_meta SET value='58' WHERE key='main_schema_version'`);
+    expect(() => ensureMainSchema(db)).toThrow(/pomodoro_presets/);
+    expect(
+      db.prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'").pluck().get()
+    ).toBe("58");
+    expect(db.prepare("SELECT deletion_key FROM pomodoro_presets WHERE id=42").pluck().get()).toBe(
+      "original"
+    );
+  } finally {
+    db.close();
+  }
+});
+
 it("新建与配对空库直接允许增量回收，既有库开库不强制重建", () => {
   for (const create of [
     ensureMainSchema,

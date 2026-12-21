@@ -1,5 +1,6 @@
 import OPERATION_COUNTS_INITIALIZE_SQL from "@tau/db-schema/src/operation-counts/initialize.sql?raw";
 import REPLICA_SCHEMA_SQL from "@tau/db-schema/schema/main-replica.sql?raw";
+import nullablePlan from "@tau/db-schema/schema/nullable-upgrade.generated.json";
 import MAIN_SCHEMA_VERSION from "@tau/db-schema/schema/main-version.json";
 import MAIN_SCHEMA_SQL from "@tau/db-schema/schema/main.sql?raw";
 import assistantUpgrade from "@tau/db-schema/src/task-assistant/upgrade.sql?raw";
@@ -159,6 +160,35 @@ function mediaMetadataMigration(table: string, column: string, hasProjectItem: b
 
 const schemaHash = createHash("sha1").update(MAIN_SCHEMA_SQL).digest("hex");
 const independentRowIdTables = rowIdTables(MAIN_SCHEMA_SQL);
+const nullable: {
+  sql: string;
+  columns: { table: string; column: string; type: string }[];
+  definitions: Record<string, string[]>;
+} = nullablePlan;
+
+// 跳版或缺失回执的旧库仍需补齐历史加列，不能用同名但带约束的列冒充。
+function applyNullableColumns(db: Database.Database) {
+  const existsTable = db.prepare("SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?");
+  const exists = db.prepare("SELECT 1 FROM pragma_table_xinfo(?,'main') WHERE name=?");
+  for (const { table, column, type } of nullable.columns) {
+    if (existsTable.get(table) && !exists.get(table, column))
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+  }
+}
+
+function assertNullableColumns(db: Database.Database) {
+  if (nullable.sql !== schemaHash) throw new Error("主库加列计划与结构不匹配");
+  const definition = db
+    .prepare(
+      "SELECT substr(sql,instr(sql,'(')) FROM main.sqlite_schema WHERE type='table' AND name=?"
+    )
+    .pluck();
+  for (const [table, accepted] of Object.entries(nullable.definitions)) {
+    const actual = definition.get(table);
+    if (typeof actual !== "string" || !accepted.includes(actual))
+      throw new Error(`主库表 ${table} 的加列结果不符合声明，保留原资料`);
+  }
+}
 
 export function assertCurrentMainSchema(db: Database.Database): void {
   const meta = Object.fromEntries(
@@ -177,6 +207,7 @@ export function assertCurrentMainSchema(db: Database.Database): void {
     throw new Error(
       "REPLICA_REGISTRATION_MIGRATION_REQUIRED: 已登记资料库须显式升级，原结构与队列保留"
     );
+  assertNullableColumns(db);
 }
 
 /** 版本标记仅记录初始化结果，不作为开库门禁；结构与标记同事务提交。
@@ -256,6 +287,7 @@ function prepareMainSchema(
     !hashChanged &&
     !versionChanged
   ) {
+    assertNullableColumns(db);
     return prepareTaskIdentities();
   }
   // 升级期间资料库不可用；每次启动都触发升级说明标记没有落住，靠 reasons 定位
@@ -448,6 +480,10 @@ function prepareMainSchema(
             if (!columns.some(column => column.name === name))
               db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
       }
+      // 已有复制基线的库只迁移结构，重插默认行会复活已删除的事实并使原件核验失败。
+      const registered =
+        tables.some(entry => entry.name === "replica_state") &&
+        !!db.prepare("SELECT 1 FROM replica_state LIMIT 1").get();
       const dataMigrations: string[] = [];
       for (const [table, columns] of [
         [
@@ -457,7 +493,6 @@ function prepareMainSchema(
             ["break_min", "INTEGER NOT NULL DEFAULT 5"],
             ["long_break_min", "INTEGER NOT NULL DEFAULT 15"],
             ["auto_advance", "INTEGER NOT NULL DEFAULT 1"],
-            ["deletion_key", "TEXT"],
           ],
         ],
         [
@@ -495,10 +530,7 @@ function prepareMainSchema(
               ? { key: PDF_READING_STATUS_MIGRATION, sql: PDF_READING_STATUS_BACKFILL }
               : mediaMetadataMigration(table, name, hasProjectItem);
           if (migration) {
-            if (
-              tables.some(entry => entry.name === "replica_state") &&
-              db.prepare("SELECT 1 FROM replica_state LIMIT 1").get()
-            )
+            if (registered)
               db.prepare(
                 "INSERT INTO schema_meta(key,value,updated_at)VALUES(?,'pending',?) ON CONFLICT(key) DO NOTHING"
               ).run(migration.key, Date.now());
@@ -506,6 +538,7 @@ function prepareMainSchema(
           }
         }
       }
+      applyNullableColumns(db);
       for (const sql of dataMigrations) db.exec(sql);
       const logExists = db
         .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='data_change_log'")
@@ -595,7 +628,8 @@ function prepareMainSchema(
         db.exec("ALTER TABLE task_assistant_operation RENAME TO task_assistant_operation_legacy");
       }
       db.exec("DROP VIEW IF EXISTS document_task_invalid_parts");
-      db.exec(replicaGeneration === undefined ? MAIN_SCHEMA_SQL : REPLICA_SCHEMA_SQL);
+      db.exec(replicaGeneration !== undefined || registered ? REPLICA_SCHEMA_SQL : MAIN_SCHEMA_SQL);
+      assertNullableColumns(db);
       db.exec(OPERATION_COUNTS_INITIALIZE_SQL);
       if (assistantUpgradeNeeded) db.exec(assistantUpgrade);
       bootstrapCalendarRecords(db, calendarRecordsBootstrap);

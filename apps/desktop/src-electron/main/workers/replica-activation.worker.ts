@@ -226,7 +226,8 @@ async function run() {
           check();
           report(progress);
         },
-        job.kind === "plan" ? job.maintenance : undefined
+        job.kind === "plan" ? job.maintenance : undefined,
+        job.kind === "plan" ? job.appendRevision : undefined
       );
       check();
       if (job.kind === "baseline" && job.target) {
