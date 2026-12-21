@@ -81,6 +81,19 @@ test("另一张表加列后自动生成计划，冻结、重新生成和下一�
     definitions(live).map(sql => next.step.formats[sql] ?? sql),
     definitions(fresh)
   );
+  // 历史日历迁移早于计划清单，两张表的地点列都由旧版 SQLite 追加。
+  const legacy = new Database(":memory:");
+  t.after(() => legacy.close());
+  const tableSql = (db, name) =>
+    db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").pluck().get(name);
+  for (const name of ["calendar_event", "calendar_event_records"]) {
+    const sql = tableSql(fresh, name);
+    legacy.exec(sql.slice(0, sql.lastIndexOf(",")) + ")");
+    legacy.exec(`ALTER TABLE ${name} ADD COLUMN location TEXT`);
+    const actual = tableSql(legacy, name);
+    assert.equal(next.step.formats[actual] ?? actual, sql);
+    assert.equal(next.step.formats[actual.replace("location TEXT", "location BLOB")], undefined);
+  }
 });
 
 test("有默认值、索引、单边初始化、原生回填或跳版时不沿用已有加列计划", async t => {

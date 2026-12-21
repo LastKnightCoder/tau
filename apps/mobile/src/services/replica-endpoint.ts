@@ -29,7 +29,8 @@ export async function createMobileReplicaEndpoint(
   check: () => void,
   transport: ReplicaInvoke = invoke,
   storage?: MobileCaptureStorage,
-  retention?: MobileReplicaRetentionPorts
+  retention?: MobileReplicaRetentionPorts,
+  verifyOnly = false
 ) {
   const frozen = structuredClone(scope);
   const spools = storage?.spools;
@@ -121,7 +122,8 @@ export async function createMobileReplicaEndpoint(
     capture.storeOptions
   );
   try {
-    await endpoint.initialize();
+    if (verifyOnly) await endpoint.verifyLocal();
+    else await endpoint.initialize();
   } catch (error) {
     closed = true;
     await endpoint.close();

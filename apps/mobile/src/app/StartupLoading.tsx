@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import { Check } from "lucide-react";
+import { BookOpen, Check } from "lucide-react";
 import { useStore } from "zustand";
 import appIcon from "../assets/app-icon.png";
+import { KeyboardViewportProvider } from "../components/KeyboardViewportProvider";
+import { RecoveryReader } from "./RecoveryReader";
 import { useKeepScreenAwake } from "../hooks/useKeepScreenAwake";
 import { startupUpgrade, upgradeStages } from "../services/replica-upgrade-progress";
 import { useShellI18n } from "./shell.i18n";
@@ -57,6 +59,7 @@ export function StartupLoading() {
     state.current?.visible ? state.current : null
   );
   useKeepScreenAwake(current !== null);
+  const [reading, setReading] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   useEffect(() => {
     const start = performance.now();
@@ -66,6 +69,16 @@ export function StartupLoading() {
     );
     return () => clearInterval(timer);
   }, []);
+  if (reading && current?.database)
+    return (
+      <KeyboardViewportProvider>
+        <RecoveryReader
+          database={current.database}
+          onBack={() => setReading(false)}
+          backLabel={t("startup.upgrade.title")}
+        />
+      </KeyboardViewportProvider>
+    );
   const detail = current?.detail;
   const task = detail?.task;
   const format =
@@ -125,6 +138,16 @@ export function StartupLoading() {
               <p className="text-ink-2 text-[14px] leading-relaxed">
                 {t("startup.upgrade.keepOpen")}
               </p>
+              {current.database && (
+                <button
+                  type="button"
+                  onClick={() => setReading(true)}
+                  className="text-accent-text inline-flex min-h-11 items-center gap-2 text-sm font-semibold"
+                >
+                  <BookOpen size={16} aria-hidden="true" />
+                  {t("recovery.read")}
+                </button>
+              )}
             </div>
           </div>
 

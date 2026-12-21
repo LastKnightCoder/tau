@@ -31,8 +31,9 @@ const tasks = {
   installing: ["installing", "save"],
 } as const satisfies Partial<Record<ReplicaSyncProgress["stage"], readonly [Stage, string]>>;
 
-type Task = (typeof tasks)[keyof typeof tasks][1];
+type Task = (typeof tasks)[keyof typeof tasks][1] | "rewind";
 interface Upgrade {
+  database?: string;
   visible: boolean;
   stage: Stage;
   since: number;
@@ -43,9 +44,15 @@ interface Upgrade {
 // 只在启动屏障内接收升级进度。重试不继承上次的计数或用时。
 export const startupUpgrade = createStore<{ current: Upgrade | null }>(() => ({ current: null }));
 
-export function beginStartupUpgrade() {
+export function beginStartupUpgrade(database?: string) {
   startupUpgrade.setState({
-    current: { visible: false, stage: "checking", since: performance.now(), durations: {} },
+    current: {
+      database,
+      visible: false,
+      stage: "checking",
+      since: performance.now(),
+      durations: {},
+    },
   });
   const timer = setTimeout(() => {
     const { current } = startupUpgrade.getState();
@@ -66,6 +73,7 @@ export function reportUpgradeStep(reason: string | undefined) {
   const now = performance.now();
   startupUpgrade.setState({
     current: {
+      database: current.database,
       visible: true,
       stage,
       since: now,
@@ -74,10 +82,27 @@ export function reportUpgradeStep(reason: string | undefined) {
   });
 }
 
-export function reportUpgradeProgress({ stage, completed, total }: ReplicaSyncProgress) {
+export function reportUpgradeProgress({
+  stage,
+  completed,
+  total,
+  checked,
+  checkedTotal,
+}: ReplicaSyncProgress) {
   const { current } = startupUpgrade.getState();
-  if (!current || !Object.hasOwn(tasks, stage) || completed === undefined) return;
+  if (!current || !Object.hasOwn(tasks, stage)) return;
+  if (current.stage === "checking" && stage === "preparing-local" && checked !== undefined) {
+    startupUpgrade.setState({
+      current: { ...current, detail: { task: "rewind", completed: checked, total: checkedTotal } },
+    });
+    return;
+  }
+  if (completed === undefined) return;
   const [owner, task] = tasks[stage as keyof typeof tasks];
-  if (owner !== current.stage) return;
+  if (
+    owner !== current.stage &&
+    !(current.stage === "checking" && (task === "copy" || task === "records"))
+  )
+    return;
   startupUpgrade.setState({ current: { ...current, detail: { task, completed, total } } });
 }

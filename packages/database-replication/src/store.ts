@@ -367,6 +367,8 @@ export interface ReplicaStoreOptions {
   readonly onBootstrapProgress?: import("./progress").ReplicaProgressListener;
   /** 升级阶段只提交规则迁移，待收事件留给正式开库。 */
   readonly upgradeOnly?: boolean;
+  /** 仅用于独占的升级副本，分段核验时让宿主处理暂停和恢复。 */
+  readonly yieldUpgrade?: () => Promise<void>;
   readonly onUpgradeProgress?: import("./progress").ReplicaProgressListener;
   readonly metadataStorage?: 2;
   readonly verificationScope?: () => string;
@@ -497,6 +499,7 @@ class LocalAdoptionRequired extends Error {
 class PublicationConflict extends Error {}
 interface PreparedData {
   readonly upgradeSettled?: boolean;
+  readonly upgradeRows?: ReadonlyMap<string, RowReference>;
   readonly unchangedAdmissions?: ReturnType<CodecRowAdmissions["snapshot"]>;
   readonly stamp: string;
   readonly revision: bigint;
@@ -764,6 +767,7 @@ export class ReplicaStore {
   readonly #history: ReplicaProfileHistory;
   #materializedProfile: string;
   #upgradeSession?: UpgradeSession;
+  #upgradeAudit?: { rows: Map<string, RowReference>; remaining: number };
   #openingProgress?: ReplicaStoreOptions["onBootstrapProgress"];
   #upgradeProgress?: ReplicaStoreOptions["onUpgradeProgress"];
   #baselineIdentity:
@@ -875,11 +879,13 @@ export class ReplicaStore {
       (input, kind) => {
         const baseline = this.originalCheckpointIdentity();
         // 升级前的缓存只供SQL核对；新增字段的最终版本由完整事件重放生成。
-        return this.#history.rows(
+        const rows = this.#history.rows(
           input,
           kind === "baseline" ? baseline.profile : this.#materializedProfile,
           baseline.id
         );
+        if (kind === "current" && this.#upgradeAudit) this.trackUpgradeRows(input, rows);
+        return rows;
       },
       () => this.originalCheckpointIdentity().id,
       this.#referenceIndex
@@ -1097,7 +1103,7 @@ export class ReplicaStore {
         try {
           store.#upgradeProgress = options.onUpgradeProgress;
           if (options.upgradeOnly) {
-            await store.commitUpgrade(options.upgradeSession);
+            await store.commitUpgrade(options.upgradeSession, options.yieldUpgrade);
             // 交接证明只供原连接首次开库使用，升级连接不能代替普通接收。
             store.#reconciledStamp = undefined;
           } else store.reconcile();
@@ -1110,6 +1116,7 @@ export class ReplicaStore {
           throw error;
         } finally {
           store.#upgradeSession = undefined;
+          store.#upgradeAudit = undefined;
           store.#upgradeProgress = undefined;
         }
         return store;
@@ -4972,7 +4979,32 @@ export class ReplicaStore {
       durationMs: Date.now() - started,
     });
   }
-  private async commitUpgrade(session?: UpgradeSession) {
+  private trackUpgradeRows(input: unknown, rows: readonly LogicalRow[]) {
+    const audit = this.#upgradeAudit;
+    if (!audit || !Array.isArray(input) || input.length !== rows.length) {
+      this.#upgradeAudit = undefined;
+      return;
+    }
+    // 原件经新旧规则完整解码后只保留差异地址，超出预算时仍按原流程分页核对。
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (sameLogicalRow(input[i], row)) continue;
+      const key = referenceKey(row.ref);
+      if (audit.rows.has(key)) continue;
+      audit.remaining -= 4 * key.length + 256;
+      if (audit.remaining < 0) {
+        this.#upgradeAudit = undefined;
+        return;
+      }
+      audit.rows.set(key, row.ref);
+    }
+  }
+
+  private async commitUpgrade(
+    session?: UpgradeSession,
+    yieldToHost?: () => Promise<void>,
+    recheckContext = true
+  ): Promise<void> {
     const saved = session && upgradePlans.get(session);
     if (session) upgradePlans.delete(session);
     this.#upgradeSession = session;
@@ -4995,14 +5027,44 @@ export class ReplicaStore {
     if (saved && saved.key === key) {
       token = { prepared: true };
       this.#prepared.set(token, { ...saved.data, stamp });
-    } else token = this.prepare();
+    } else {
+      if (yieldToHost && !session && !this.#verifiedFactsStamp && !this.driver.pages) {
+        this.#upgradeAudit = { rows: new Map(), remaining: 1024 * 1024 };
+        await this.auditOpening(yieldToHost, this.#upgradeProgress, true);
+      }
+      const audit = this.#upgradeAudit;
+      this.#upgradeAudit = undefined;
+      token = this.prepare();
+      const plan = this.#prepared.get(token);
+      if (
+        audit &&
+        plan?.stamp === stamp &&
+        !plan.changeset.length &&
+        !plan.adoption &&
+        !plan.windowed
+      )
+        this.#prepared.set(token, { ...plan, upgradeRows: audit.rows });
+    }
     const data = this.#prepared.get(token);
     if (session) await session.beforeCommit();
+    else if (yieldToHost) await yieldToHost();
+    const contextChanged =
+      this.#verificationScope?.() !== scope || new Date().getTimezoneOffset() !== zone;
+    // 跨日或时区变化只重验未提交的独占副本。水位改变或结果未知的提交不能重试。
     if (
-      (session &&
-        (this.driver.stamp() !== stamp ||
-          this.#verificationScope?.() !== scope ||
-          new Date().getTimezoneOffset() !== zone)) ||
+      contextChanged &&
+      recheckContext &&
+      yieldToHost &&
+      !session &&
+      !this.driver.pages &&
+      this.driver.stamp() === stamp
+    ) {
+      this.#prepared.delete(token);
+      this.#verifiedFactsStamp = undefined;
+      return this.commitUpgrade(undefined, yieldToHost, false);
+    }
+    if (
+      ((session || yieldToHost) && (this.driver.stamp() !== stamp || contextChanged)) ||
       this.commit(token) === "stale" ||
       this.state().profile_hash !== this.profile.hash
     )
@@ -5045,6 +5107,7 @@ export class ReplicaStore {
 
   private verifyStoredFacts(): void {
     const report = this.#upgradeProgress;
+    if (report && this.#factMirror && this.#verifiedFactsStamp === this.driver.stamp()) return;
     const total = report ? this.rowStorage.currentCount() : 0;
     let completed = 0;
     report?.({ stage: "verifying-facts", completed, total });
@@ -5098,20 +5161,26 @@ export class ReplicaStore {
       slice = started;
     // 冻结副本可连续读取行和本机键。活动连接仍逐页释放迭代器，允许宿主复核代次。
     const pages = isolated ? undefined : this.rowStorage.currentPages(64);
+    const upgrading = !!this.#upgradeAudit;
+    const stale = upgrading
+      ? "REPLICA_UPGRADE_STALE: 升级副本已变化"
+      : "复制开库核验期间资料库发生变化，请重试";
+    if (upgrading) progress?.({ stage, completed: 0, total });
     for (const rows of this.auditFacts(pages)) {
       count += rows;
       progress?.({ stage, completed: count, total });
       if (count > rows && Date.now() - slice < 12) continue;
       await yieldToHost();
       slice = Date.now();
-      if (this.driver.stamp() !== stamp) throw new Error("复制开库核验期间资料库发生变化，请重试");
+      if (this.driver.stamp() !== stamp) throw new Error(stale);
     }
-    progress?.({ stage: "applying" });
+    if (upgrading && count !== total) throw new Error("REPLICA_UPGRADE_STALE: 核验范围已变化");
+    if (!upgrading) progress?.({ stage: "applying" });
     await yieldToHost();
     if (this.driver.stamp() !== stamp) {
       this.#factMirror?.close();
       this.#factMirror = undefined;
-      throw new Error("复制开库核验期间资料库发生变化，请重试");
+      throw new Error(stale);
     }
     this.#verifiedFactsStamp = stamp;
     this.diagnostics.emit("lifecycle", "prepared", {
@@ -6524,6 +6593,14 @@ export class ReplicaStore {
       }
     }
   }
+  private *upgradePages(rows?: ReadonlyMap<string, RowReference>) {
+    if (!rows) return yield* this.rowStorage.currentPages(64);
+    for (const ref of rows.values()) {
+      const row = this.rowStorage.current(ref);
+      if (!row) throw new Error("REPLICA_UPGRADE_STALE: 升级行缺失");
+      yield [row];
+    }
+  }
   commit(token: PreparedReplicaPlan): "applied" | "stale" | "unchanged" {
     const started = Date.now();
     const work = measureReplicaWork(this.driver.db);
@@ -6657,10 +6734,10 @@ export class ReplicaStore {
         persistBindings(this.driver.db, prepared.bindings, this.profile);
         if (upgrading) {
           const report = this.#upgradeProgress;
-          const total = report ? this.rowStorage.currentCount() : 0;
+          const total = report ? (prepared.upgradeRows?.size ?? this.rowStorage.currentCount()) : 0;
           let completed = 0;
           report?.({ stage: "writing-changes", completed, total });
-          for (const page of this.rowStorage.currentPages(64)) {
+          for (const page of this.upgradePages(prepared.upgradeRows)) {
             this.rowStorage.save(page.filter(row => !prepared.scope.has(referenceKey(row.ref))));
             completed += page.length;
             report?.({ stage: "writing-changes", completed, total });

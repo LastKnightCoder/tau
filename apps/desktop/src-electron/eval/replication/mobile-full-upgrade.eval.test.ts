@@ -20,6 +20,7 @@ import {
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { build, createServer } from "vite";
 import { chromium } from "@playwright/test";
+import type { WorkerReplicaReply } from "../../../../mobile/src/services/replica-worker/protocol";
 import {
   parseMainReplicaProfilePath,
   recoverMainReplicaProfile,
@@ -83,6 +84,17 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       );
     }
     const addTransaction = !coldOnly && !resumedUpgrade;
+    const idle = process.env.TAU_MOBILE_FULL_UPGRADE_IDLE;
+    const currentSchema = idle === "current";
+    const extraEdits = currentSchema ? 330 : Number(addTransaction);
+    const interruptIdle = idle === "resume" || idle === "stale-prefix";
+    if (
+      idle &&
+      (fullNetwork ||
+        !addTransaction ||
+        !["clean", "edit", "resume", "stale", "stale-prefix", "current"].includes(idle))
+    )
+      throw new Error("idle verification requires an isolated upgrade");
     if (coldOnly && !fullNetwork) throw new Error("cold recovery requires full network");
     const resumedRelay = process.env.TAU_MOBILE_FULL_RELAY_DB;
     const within = relative(resolve("../../output/replica-business"), source);
@@ -297,12 +309,20 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         );
       }
     }
-    const native = nativeResourcePort(root, join(root, "native.log"), {
-      executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
-      test: "database::capture::tests::native_capture_ports",
-      environment: { TAU_NATIVE_CAPTURE_DB: file },
-      marker: "TAU_NATIVE_CAPTURE_REPLY:",
-    });
+    const startNative = () =>
+      nativeResourcePort(root, join(root, "native.log"), {
+        executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
+        test: "database::capture::tests::native_capture_ports",
+        environment: { TAU_NATIVE_CAPTURE_DB: file },
+        marker: "TAU_NATIVE_CAPTURE_REPLY:",
+      });
+    let native = startNative();
+    const edit = () =>
+      native.request({
+        action: "business",
+        kind: "transaction",
+        sql: "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
+      });
     let browser: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
     let server: Awaited<ReturnType<typeof createServer>> | undefined;
     let relay: Awaited<ReturnType<typeof startLocalReplicaRelay>> | undefined;
@@ -324,9 +344,8 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       originalNativeBatches: existingBatches,
       originalBatchesPrivate,
       originalFactBatches,
-      queueProvenance: coldOnly
-        ? "already confirmed validation source; no source business transaction added"
-        : "previous validation events and any retained capture batches preserved; one actual native transaction added in this run",
+      addedNativeTransactions: extraEdits,
+      queueProvenance: "isolated source retains original events and capture batches",
       platform: "production Chrome dedicated Worker/WASM and real Rust SQLite; not a phone process",
     };
     let processPeak = 0,
@@ -390,20 +409,15 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       });
     }, validationBudget);
     try {
-      if (addTransaction)
-        await native.request({
-          action: "business",
-          kind: "transaction",
-          sql: "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
-        });
+      if (idle !== "edit") for (let i = 0; i < extraEdits; i++) await edit();
       expect(Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())).toBe(
-        existingBatches + (addTransaction ? 1 : 0)
+        existingBatches + (idle === "edit" ? 0 : extraEdits)
       );
       const { required: upgradeRequired } = await native.request<{ required: boolean }>({
         action: "upgrade",
         payload: { command: "observe" },
       });
-      if (!fullNetwork) expect(upgradeRequired).toBe(true);
+      if (!fullNetwork) expect(upgradeRequired).toBe(!currentSchema);
       report.ordinaryUpgradeRequired = upgradeRequired;
       await db.backup(join(root, "before.db"));
       const site = join(root, "site");
@@ -514,6 +528,40 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         before: await page.evaluate(() => navigator.storage.estimate()),
       };
       await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
+      // 在核验已经读过一部分行后切后台，必须收到暂停确认才能恢复。
+      const pause =
+        process.env.TAU_MOBILE_FULL_UPGRADE_PAUSE === "1" &&
+        (await page.evaluateHandle(() => {
+          const audit = { paused: 0, resumed: 0, completed: 0, total: 0, restarted: false };
+          window.Worker = class extends Worker {
+            constructor(...args: ConstructorParameters<typeof Worker>) {
+              super(...args);
+              let verifying = false;
+              this.addEventListener("message", ({ data }: MessageEvent<WorkerReplicaReply>) => {
+                if (
+                  data.type === "diagnostic" &&
+                  data.event.reason === "logical-storage-and-profile"
+                )
+                  verifying = data.event.state === "requested";
+                if (!verifying) return;
+                if (data.type === "upgradePaused" && audit.paused) {
+                  audit.resumed = audit.completed;
+                  window.dispatchEvent(new Event("pageshow"));
+                }
+                if (data.type !== "progress" || data.progress.stage !== "verifying-facts") return;
+                const { completed = 0, total = 0 } = data.progress;
+                if (completed < audit.completed) audit.restarted = true;
+                audit.completed = completed;
+                audit.total = total;
+                if (!audit.paused && completed >= total / 2 && completed < total) {
+                  audit.paused = completed;
+                  window.dispatchEvent(new Event("pagehide"));
+                }
+              });
+            }
+          };
+          return audit;
+        }));
       const registration: ReplicaRegistration = {
         format: "tau-replica-registration",
         version: 1,
@@ -529,6 +577,52 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         enabled: true,
         intentId: "full-library-upgrade",
       };
+      if (idle) {
+        const preparing = performance.now();
+        const policies = profile.definition.policies;
+        const prepare = (prepareOffline: "pause" | "once") =>
+          page.evaluate(input => window.runReplicationUpgrade(input), {
+            registration,
+            policies,
+            prepareOffline,
+            relayToken: "unused-upgrade-only",
+          });
+        const invalidate = () =>
+          expect(
+            db
+              .prepare(
+                "UPDATE schema_meta SET updated_at=updated_at+1 WHERE key='main_schema_version'"
+              )
+              .run().changes
+          ).toBe(1);
+        if (interruptIdle) {
+          await prepare("pause");
+          await native.crash();
+          if (idle === "stale-prefix") invalidate();
+          native = startNative();
+          report.restartedAtCheckpoint = true;
+        }
+        const prepared = await prepare("once");
+        report.idleElapsedMs = performance.now() - preparing;
+        report.idle = idle;
+        expect(prepared.puts).toEqual([]);
+        expect(db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get()).toBeUndefined();
+        expect(await native.request({ action: "snapshotInventory" })).toBe(0);
+        if (interruptIdle) {
+          const resumed = readFileSync(join(root, "worker-diagnostics.log"), "utf8")
+            .split("\n")
+            .find(line => line.includes('"reason":"receipt-resumed"'));
+          report.resumedRows = resumed ? JSON.parse(resumed.slice(resumed.indexOf("{"))).count : 0;
+          if (idle === "stale-prefix") expect(resumed).toBeUndefined();
+          else expect(report.resumedRows).toBeGreaterThan(0);
+        }
+        // 绕过受管写入制造一处水位之外的变化，旧回执必须失效。
+        if (idle === "stale") invalidate();
+        if (idle === "edit") await edit();
+        await native.close();
+        native = startNative();
+        report.beforeUpgradeCommands = commands.splice(0);
+      }
       const started = performance.now();
       expect(report.validationTimedOut).not.toBe(true);
       report.upgrade = await page.evaluate(input => window.runReplicationUpgrade(input), {
@@ -539,8 +633,20 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
           ? { drainResources: true as const, resumeCurrent: true as const }
           : { upgradeOnly: true as const }),
         ...(coldOnly ? { receiveOnly: true as const, coldSource: true as const } : {}),
+        ...(currentSchema
+          ? { resumeCurrent: true as const, expectedProfileHash: state.profile_hash }
+          : {}),
       });
       report.upgradeElapsedMs = performance.now() - started;
+      if (pause) {
+        const audit = await pause.jsonValue();
+        report.auditPause = audit;
+        expect(audit.paused).toBeGreaterThan(0);
+        expect(audit.resumed).toBeGreaterThanOrEqual(audit.paused);
+        expect(audit.resumed).toBeLessThan(audit.total);
+        expect(audit.completed).toBe(audit.total);
+        expect(audit.restarted).toBe(false);
+      }
       expect(errors).toEqual([]);
       expect(auditMainReplicationCatalog(readReplicationCatalog(db)).issues).toEqual([]);
       const current = immutable(db);
@@ -578,12 +684,8 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         report.remoteObjects = relay?.objects();
       } else {
         for (const event of old.outbox) expect(current.outbox).toContainEqual(event);
-        expect(current.events.length).toBe(
-          old.events.length + originalFactBatches + (addTransaction ? 1 : 0)
-        );
-        expect(current.outbox.length).toBe(
-          old.outbox.length + originalFactBatches + (addTransaction ? 1 : 0)
-        );
+        expect(current.events.length).toBe(old.events.length + originalFactBatches + extraEdits);
+        expect(current.outbox.length).toBe(old.outbox.length + originalFactBatches + extraEdits);
       }
       expect(Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())).toBe(
         0
@@ -596,10 +698,14 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       assertPlanningFilesReleased(file);
       expect(
         commands.some(item => item.command === "snapshotOpen" && item.purpose === "upgrade")
-      ).toBe(upgradeRequired);
+      ).toBe(upgradeRequired && (!idle || idle === "stale"));
       expect(
         commands.some(item => item.command === "bootstrapStream" && item.part === "commit")
-      ).toBe(upgradeRequired);
+      ).toBe(upgradeRequired && (!idle || idle === "stale"));
+      if (idle)
+        expect(commands.some(item => item.command === "upgrade" && item.part === "addColumn")).toBe(
+          !currentSchema
+        );
       expect(
         commands.some(
           item => item.command === "upgrade" && ["preview", "commit"].includes(item.part ?? "")

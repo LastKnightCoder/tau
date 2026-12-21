@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createServer } from "vite";
@@ -51,7 +51,17 @@ function requireStep() {
   return nullableUpgradeStep;
 }
 const identity = { source: "library", actor: "phone", epoch: "batch" };
-type Scenario = "regular" | "pending" | "older-registration" | "small-pages" | "external";
+type Scenario =
+  | "regular"
+  | "pending"
+  | "older-registration"
+  | "small-pages"
+  | "external"
+  | "interrupted"
+  | "damaged-receipt"
+  | "untracked-write"
+  | "lost-commit"
+  | "offline";
 async function original(file = ":memory:", scenario: Scenario = "regular") {
   const step = requireStep();
   const anchor = {
@@ -59,7 +69,9 @@ async function original(file = ":memory:", scenario: Scenario = "regular") {
     actor: identity.actor,
     epoch: identity.epoch,
     generation: "generation",
-    schemaRevision: scenario === "older-registration" ? step.from.revision - 1 : step.from.revision,
+    schemaRevision: ["older-registration", "interrupted", "offline"].includes(scenario)
+      ? step.from.revision - 1
+      : step.from.revision,
     profileHash: step.from.profile,
   };
   const fresh = new ReplicaDriver({}, ":memory:");
@@ -346,23 +358,68 @@ declare global {
   }
 }
 
-const scenarios: Scenario[] = ["regular", "pending", "older-registration", "small-pages"];
+const scenarios: Scenario[] = [
+  "regular",
+  "pending",
+  "older-registration",
+  "small-pages",
+  "interrupted",
+  "damaged-receipt",
+  "untracked-write",
+  "lost-commit",
+  "offline",
+];
 if (nullableUpgradeStep?.table === "pomodoro_presets") scenarios.push("external");
 upgradeTest.each(scenarios)(
   "移动端加列保留原事件和离线修改，首轮同步及冷重开与远端一致（%s）",
   async scenario => {
     const pending = scenario === "pending";
-    const older = scenario === "older-registration";
-    const full = older || scenario === "small-pages" || scenario === "external";
+    const interrupted = scenario === "interrupted";
+    const older = scenario === "older-registration" || interrupted || scenario === "offline";
+    const offline = interrupted
+      ? Array.from({ length: 330 }, (_, i) => "offline-" + i)
+      : ["offline"];
+    const crashBefore = scenario === "damaged-receipt";
+    const crashAfter = scenario === "lost-commit";
+    const full =
+      older || crashBefore || ["untracked-write", "small-pages", "external"].includes(scenario);
     const root = mkdtempSync(join(tmpdir(), "tau-columns-"));
     const file = join(root, "main.db");
     const log = join(root, "native.log");
     const executable = process.env.TAU_PAGE_FIXTURE ?? prepareNativeResourceExecutable(log);
     const { driver, capture, policies, remote, step, anchor } = await original(file, scenario);
     const originalEvents = driver.db
-      .prepare("SELECT id,payload FROM replica_events ORDER BY id")
+      .prepare("SELECT id,payload FROM replica_events ORDER BY actor,sequence")
       .all();
+    const originalCheckpoint = driver.db.prepare("SELECT checkpoint FROM replica_state").get();
     driver.close();
+    const assertOriginal = (name: string) => {
+      const reopened = new ReplicaDriver({}, file);
+      try {
+        const db = reopened.db;
+        expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+        expect(db.pragma("foreign_key_check")).toEqual([]);
+        expect(db.prepare("SELECT checkpoint FROM replica_state").get()).toEqual(
+          originalCheckpoint
+        );
+        expect(
+          db.prepare("SELECT id,payload FROM replica_events ORDER BY actor,sequence").all()
+        ).toEqual(originalEvents);
+        expect(
+          db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all()
+        ).toEqual(["phone#1", "phone#2"]);
+        expect(db.prepare("SELECT name FROM pomodoro_presets WHERE id=2").pluck().get()).toBe(name);
+        expect(
+          db
+            .prepare(
+              "SELECT 1 FROM pragma_table_info('pomodoro_presets') WHERE name='deletion_key'"
+            )
+            .get()
+        ).toBeUndefined();
+      } finally {
+        reopened.close();
+      }
+    };
     const start = (old = false) =>
       nativeResourcePort(root, log, {
         executable,
@@ -396,6 +453,11 @@ upgradeTest.each(scenarios)(
         {
           name: "column-upgrade",
           configureServer(vite) {
+            vite.middlewares.use("/expired", (_, res) => {
+              res.statusCode = 409;
+              res.end();
+            });
+            vite.middlewares.use("/unavailable", (_, res) => res.destroy());
             vite.middlewares.use("/probe.html", (_, res) => {
               res.setHeader("content-type", "text/html");
               res.end(
@@ -421,6 +483,11 @@ upgradeTest.each(scenarios)(
       let injectWrite = false;
       let omitPatch = false;
       let rejectCommit = false;
+      let committedWithoutReply = false;
+      let loseConfirmation = interrupted;
+      let hide = false;
+      let expireCapture = false;
+      let expireProfile = scenario === "regular";
       let commits = 0;
       const receipts: string[] = [];
       const reads: number[] = [];
@@ -473,12 +540,53 @@ upgradeTest.each(scenarios)(
                 ? { action, request: payload }
                 : action === "convert"
                   ? { action, ...payload }
-                  : { action, payload, rejectCommit: committing && rejectCommit }
+                  : {
+                      action,
+                      payload,
+                      rejectCommit: committing && rejectCommit,
+                      crashBefore:
+                        crashBefore && action === "bootstrapStream" && payload.command === "commit",
+                    }
           );
+          if (crashAfter && committing && response.applied) {
+            committedWithoutReply = true;
+            await port.crash();
+            throw new Error("lost-upgrade-response");
+          }
+          if (
+            scenario === "older-registration" &&
+            action === "observe" &&
+            Reflect.get(response, "pending")
+          )
+            expireCapture = true;
+          if (action === "convert") expireCapture = false;
+          if (expireProfile && action === "snapshotOpen" && payload.purpose === "capture") {
+            expireProfile = false;
+            return { ...response, url: "/expired" };
+          }
+          if (expireCapture && action === "snapshotOpen" && response.status === "pages")
+            return { ...response, url: "/expired" };
+          if (
+            scenario === "older-registration" &&
+            action === "snapshotOpen" &&
+            response.status === "snapshot"
+          ) {
+            // 旧库的页通道也可能在切换到文件后不可用，仍须能确认原件并完成升级。
+            if (payload.purpose === "upgradeCapture") return { ...response, url: "/unavailable" };
+            Reflect.deleteProperty(response, "url");
+          }
           if (action === "snapshotReceipt" && !payload.blocked && !payload.partial)
             receipts.push(String(response.status));
           if (action === "snapshotReceipt" && response.status === "hit")
             reads.push(Number(response.bytes));
+          if (hide && action === "snapshotOpen" && payload.purpose === "upgradeCapture") {
+            hide = false;
+            await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+          }
+          if (loseConfirmation && action === "convert" && response) {
+            loseConfirmation = false;
+            throw new Error("lost-capture-response");
+          }
           return response;
         }
       );
@@ -499,7 +607,7 @@ upgradeTest.each(scenarios)(
           bytesHash(bytes)
         );
         expect(profile.hash).toEqual(profileHash);
-        return page.evaluate(
+        const waiting = await page.evaluate(
           async ({ configuration, policies, anchor, frame, profile }) => {
             const worker = await window.columnWorkers.createMobileReplicaWorker(
               { database: "library", configuration },
@@ -508,15 +616,22 @@ upgradeTest.each(scenarios)(
               window.columnTransport
             );
             try {
-              if (frame) await worker.endpoint.receive(new Uint8Array(frame));
+              if (frame) {
+                await worker.endpoint.receive(new Uint8Array(frame));
+                await worker.verifyLocal(new AbortController().signal);
+              }
+              const pending = frame && (await worker.endpoint.backlog())?.waiting;
               await worker.endpoint.reconcile();
               await worker.flushPageReceipt("suspend");
+              return pending;
             } finally {
               await worker.close();
             }
           },
           { configuration: { ...capture, profileHash }, policies, anchor, frame, profile }
         );
+        // 空闲核验不能越过同步入口应用刚刚收到的远端修改。
+        if (frame) expect(waiting).toBe(true);
       };
       const upgrade = () =>
         page.evaluate(
@@ -529,6 +644,19 @@ upgradeTest.each(scenarios)(
             ),
           { capture, anchor }
         );
+      const prepareOffline = () =>
+        page.evaluate(
+          ({ capture, policies, anchor }) =>
+            window.columnWorkers.prepareOfflineCaptures(
+              { database: "library", configuration: capture },
+              { policies, profileAnchor: anchor },
+              () => undefined,
+              new AbortController().signal,
+              undefined,
+              window.columnTransport
+            ),
+          { capture, policies, anchor }
+        );
       if (scenario === "regular") {
         // 缺可信映像时必须让原路接管，不能给未核验的数据库续签。
         await expect(upgrade()).rejects.toThrow("FULL_UPGRADE_SELECTED");
@@ -537,13 +665,109 @@ upgradeTest.each(scenarios)(
         fallback = false;
         commits = 0;
       }
-      await open(capture.profileHash);
+      // 没有待确认编辑的旧库也应能在离线空闲时完成第一次核验。
+      if (scenario === "regular" || crashBefore || crashAfter || scenario === "untracked-write")
+        await prepareOffline();
+      else await open(capture.profileHash);
       expect(receipts).toContain("saved");
+      if (crashBefore || scenario === "untracked-write") {
+        await port.close();
+        if (crashBefore) {
+          // 主回执和历史副本都损坏时只能完整核验，随后在 SQLite 提交钩子中退出。
+          const directory = join(root, "replica-verification");
+          const files = readdirSync(directory, { withFileTypes: true }).filter(item =>
+            item.isFile()
+          );
+          expect(files.length).toBeGreaterThan(0);
+          for (const item of files) writeFileSync(join(directory, item.name), "{");
+        } else {
+          const unmanaged = new ReplicaDriver({}, file);
+          try {
+            expect(
+              unmanaged.db.prepare("UPDATE pomodoro_presets SET name='outside' WHERE id=2").run()
+                .changes
+            ).toBe(1);
+          } finally {
+            unmanaged.close();
+          }
+        }
+        port = start(true);
+        if (scenario === "untracked-write") {
+          await expect(upgrade()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+          expect(fallback).toBe(true);
+          expect((await inspect()).observation.capture).toEqual(capture);
+          assertOriginal("outside");
+          expect(await port.request({ action: "snapshotInventory" })).toBe(0);
+          return;
+        }
+      }
       if (pending || older)
-        await port.request({
-          action: "write",
-          sql: "UPDATE pomodoro_presets SET name='offline' WHERE id=2",
-        });
+        for (const name of offline)
+          await port.request({
+            action: "write",
+            sql: `UPDATE pomodoro_presets SET name='${name}' WHERE id=2`,
+          });
+      if (interrupted) {
+        const pendingBytes = () => {
+          const reader = new ReplicaDriver({}, file);
+          try {
+            return reader.db
+              .prepare(
+                "SELECT batch_id,part,bytes FROM replica_capture_parts ORDER BY batch_id,part"
+              )
+              .all();
+          } finally {
+            reader.close();
+          }
+        };
+        const originalParts = pendingBytes();
+        expect(originalParts.length).toBeGreaterThan(0);
+        for (const damage of ["truncate", "flip"]) {
+          let damaged = false;
+          await page.route("**/io", async route => {
+            if (damaged || !route.request().headers()["x-tau-pages"]?.startsWith("{"))
+              return route.continue();
+            const response = await route.fetch();
+            const body = await response.body();
+            if (damage === "flip") body[body.length - 1] ^= 1;
+            damaged = true;
+            await route.fulfill({
+              response,
+              body: damage === "truncate" ? body.subarray(0, -1) : body,
+            });
+          });
+          await expect(upgrade()).rejects.toThrow(/REPLICA_SNAPSHOT_INVALID/);
+          await page.unroute("**/io");
+          expect(damaged).toBe(true);
+          expect((await inspect()).observation.capture).toEqual(capture);
+          expect(pendingBytes()).toEqual(originalParts);
+          expect(await port.request({ action: "snapshotInventory" })).toBe(0);
+        }
+        // 真机升级在处理积压时中断。首批已经提交但回执丢失，重开不能重复发件。
+        hide = true;
+        const paused = page.waitForEvent(
+          "console",
+          message =>
+            message.text().startsWith("[replica:lifecycle]") &&
+            message.text().includes('"state":"paused"')
+        );
+        const attempt = expect(upgrade()).rejects.toThrow(/lost-capture-response/);
+        await paused;
+        await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+        await attempt;
+        await port.close();
+        port = start(true);
+        expect((await inspect()).required).toBe(true);
+      }
+      if (scenario === "offline") {
+        await prepareOffline();
+        expect(
+          await port.request({
+            action: "observe",
+            scope: { database: "library", configuration: capture },
+          })
+        ).toMatchObject({ pending: false, pendingLocal: true });
+      }
       if (pending) {
         // 旧队列刚确认时，新规则的临时触发器还不能读取尚未添加的列。
         injectWrite = true;
@@ -562,7 +786,27 @@ upgradeTest.each(scenarios)(
         expect((await inspect()).observation.capture).toEqual(capture);
         rejectCommit = false;
       }
-      await upgrade();
+      if (crashBefore) {
+        await expect(upgrade()).rejects.toThrow(/native resource peer exited 96/);
+        await expect(port.close()).rejects.toThrow(/native resource peer exited 96/);
+        port = start(true);
+        expect(await inspect()).toMatchObject({ required: true, observation: { capture } });
+        assertOriginal("changed");
+        expect(
+          await port.request({
+            action: "upgrade",
+            payload: { command: "resume", scope: { database: "library", configuration: capture } },
+          })
+        ).toEqual({ resumed: true });
+      } else if (crashAfter) {
+        // Worker 释放租约时也可能先收到原生进程已退出的错误。
+        await expect(upgrade()).rejects.toThrow(
+          /lost-upgrade-response|native resource peer exited/
+        );
+        expect(committedWithoutReply).toBe(true);
+        expect(port.running).toBe(false);
+        port = start();
+      } else await upgrade();
       expect(fallback).toBe(full);
       if (older) expect(commits).toBe(0);
       if (!full) expect(trace.filter(item => item.mode === "full")).toEqual([]);
@@ -596,11 +840,21 @@ upgradeTest.each(scenarios)(
       try {
         expect(final.db.pragma("integrity_check", { simple: true })).toBe("ok");
         expect(final.db.pragma("foreign_key_check")).toEqual([]);
-        if (older) {
-          // 两笔历史编辑和升级前的离线修改都应可发，不能只留下本地显示值。
+        expect(final.db.prepare("SELECT checkpoint FROM replica_state").get()).toEqual(
+          originalCheckpoint
+        );
+        if (crashBefore || crashAfter)
           expect(
             final.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all()
-          ).toEqual(["phone#1", "phone#2", "phone#3"]);
+          ).toEqual(["phone#1", "phone#2"]);
+        if (older) {
+          // 每笔历史编辑和离线修改都应可发，不能只留下本地显示值。
+          expect(
+            final.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all()
+          ).toEqual(["phone#1", "phone#2", ...offline.map((_, i) => `phone#${i + 3}`)].sort());
+          expect(
+            final.db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get()
+          ).toBeUndefined();
           const path = final.db
             .prepare("SELECT value FROM schema_meta WHERE key='replica:profile-path'")
             .pluck()
@@ -620,7 +874,7 @@ upgradeTest.each(scenarios)(
         expect(
           final.db
             .prepare(
-              "SELECT id,payload FROM replica_events WHERE actor='phone' ORDER BY id LIMIT ?"
+              "SELECT id,payload FROM replica_events WHERE actor='phone' ORDER BY sequence LIMIT ?"
             )
             .all(originalEvents.length)
         ).toEqual(originalEvents);
@@ -628,13 +882,16 @@ upgradeTest.each(scenarios)(
           final.db.prepare("SELECT name,deletion_key FROM pomodoro_presets ORDER BY id").all()
         ).toEqual([
           { name: "changed", deletion_key: "deleted-remotely" },
-          { name: pending ? "newer-local" : older ? "offline" : "changed", deletion_key: null },
+          {
+            name: pending ? "newer-local" : older ? offline.at(-1) : "changed",
+            deletion_key: null,
+          },
         ]);
       } finally {
         final.close();
       }
     } finally {
-      await port.close();
+      if (port.running) await port.close();
       await browser.close();
       await server.close();
       rmSync(root, { recursive: true, force: true });

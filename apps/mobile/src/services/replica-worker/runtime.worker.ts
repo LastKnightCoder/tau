@@ -33,6 +33,8 @@ import { observeMobileReplicaFileSnapshot } from "../replica-file-snapshot";
 import type {
   MobileReplicaLiveRoots,
   MobileReplicaResourcePins,
+  UpgradeVisibility,
+  InterruptVerification,
   WorkerNativeReply,
   WorkerReplicaCall,
   WorkerReplicaReply,
@@ -67,7 +69,27 @@ const boundary = <T>(message: (id: number) => WorkerReplicaReply): Promise<T> =>
   });
 const transport: ReplicaInvoke = <T>(command: string, args: { payload: unknown }) =>
   boundary<T>(id => ({ type: "native", id, command, args }));
-async function call(request: WorkerReplicaCall): Promise<unknown> {
+let pause: { ready: Promise<void>; resume: () => void; reported: boolean } | undefined;
+async function waitForForeground() {
+  while (pause) {
+    if (!pause.reported) {
+      pause.reported = true;
+      post({ type: "upgradePaused" });
+    }
+    await pause.ready;
+  }
+}
+const upgradeTransport: ReplicaInvoke = async <T>(command: string, args: { payload: unknown }) => {
+  await waitForForeground();
+  return transport<T>(command, args);
+};
+let verificationGeneration = 0;
+let activeVerification: number | undefined;
+function checkVerification() {
+  if (activeVerification !== undefined && activeVerification !== verificationGeneration)
+    throw new DOMException("本机核验已暂停", "AbortError");
+}
+async function call(request: WorkerReplicaCall, generation: number): Promise<unknown> {
   if (request.method === "previewRepair") {
     if (endpoint || typeof document !== "undefined") throw new Error("REPLICA_WORKER_REQUIRED");
     return previewMobileFactRepair(request.input, transport);
@@ -77,16 +99,23 @@ async function call(request: WorkerReplicaCall): Promise<unknown> {
       throw new Error("REPLICA_WORKER_REQUIRED: 升级要求独立规划线程");
     return upgradeMobileReplica(
       request.input,
-      transport,
+      upgradeTransport,
       event => post({ type: "diagnostic", event }),
-      throttleReplicaProgress(progress => post({ type: "progress", progress }))
+      throttleReplicaProgress(progress => post({ type: "progress", progress })),
+      waitForForeground
     );
   }
-  if (request.method === "open" || request.method === "bootstrap") {
+  if (
+    request.method === "open" ||
+    request.method === "bootstrap" ||
+    request.method === "prepareCaptured"
+  ) {
     if (endpoint) throw new Error("REPLICA_OPEN: 工作线程已经持有资料库");
     if (typeof document !== "undefined")
       throw new Error("REPLICA_WORKER_REQUIRED: 规划只能运行于工作线程");
     const { scope, options } = request.input;
+    if (request.method === "prepareCaptured" && options.bootstrap)
+      throw new Error("REPLICA_REQUEST_INVALID: 本机整理不能创建基线");
     diagnostics = new ReplicaDiagnostics(
       {
         source: scope.configuration.sourceId,
@@ -156,6 +185,31 @@ async function call(request: WorkerReplicaCall): Promise<unknown> {
     };
     const storage = await openPlanningStorage(scope, transport, diagnostics);
     const planningRuntime = storage.runtime;
+    if (request.method === "prepareCaptured") {
+      // 只用当前登记的本地页租约。没有可安装的收件，也不启动提供方。
+      try {
+        const idle = await createMobileReplicaEndpoint(
+          scope,
+          {
+            ...capturedOptions,
+            storeOptions: { ...capturedOptions.storeOptions, initialization: "resume" },
+          },
+          () => undefined,
+          transport,
+          storage,
+          undefined,
+          true
+        );
+        try {
+          await idle.flushPageReceipt?.(true);
+        } finally {
+          await idle.close();
+        }
+      } finally {
+        await planningRuntime.closePlanningFiles();
+      }
+      return;
+    }
     if (options.bootstrap === "create" || options.bootstrap === "join") {
       const changes = await storage.spools();
       const cache =
@@ -281,7 +335,7 @@ async function call(request: WorkerReplicaCall): Promise<unknown> {
     endpoint = await createMobileReplicaEndpoint(
       scope,
       capturedOptions,
-      () => undefined,
+      checkVerification,
       transport,
       storage,
       {
@@ -419,6 +473,16 @@ async function call(request: WorkerReplicaCall): Promise<unknown> {
       return value.backlog();
     case "prepareLocal":
       return value.prepareLocal();
+    case "verifyLocal":
+      activeVerification = generation;
+      try {
+        await value.verifyLocal();
+        checkVerification();
+        await endpoint.flushPageReceipt?.(true);
+        return;
+      } finally {
+        activeVerification = undefined;
+      }
     case "settleLocal":
       return value.settleLocal();
     case "flushPublications": {
@@ -487,7 +551,29 @@ async function call(request: WorkerReplicaCall): Promise<unknown> {
     }
   }
 }
-self.onmessage = ({ data }: MessageEvent<WorkerReplicaCall | WorkerNativeReply>) => {
+self.onmessage = ({
+  data,
+}: MessageEvent<
+  WorkerReplicaCall | WorkerNativeReply | UpgradeVisibility | InterruptVerification
+>) => {
+  if (data.type === "interruptVerification") {
+    verificationGeneration++;
+    return;
+  }
+  // 前后台消息不能排在正在等待恢复的升级任务后面。
+  if (data.type === "upgradeVisibility") {
+    if (data.foreground) {
+      pause?.resume();
+      pause = undefined;
+    } else if (!pause) {
+      let resume!: () => void;
+      const ready = new Promise<void>(resolve => {
+        resume = resolve;
+      });
+      pause = { ready, resume, reported: false };
+    }
+    return;
+  }
   if (data.type === "nativeReply") {
     const task = pending.get(data.id);
     if (!task) throw new Error("REPLICA_REPLY_INVALID: 原生回执身份无效");
@@ -496,9 +582,10 @@ self.onmessage = ({ data }: MessageEvent<WorkerReplicaCall | WorkerNativeReply>)
     else task.reject(new Error(data.error));
     return;
   }
+  const generation = verificationGeneration;
   queue = queue.then(async () => {
     try {
-      post({ type: "reply", id: data.id, ok: true, value: await call(data) });
+      post({ type: "reply", id: data.id, ok: true, value: await call(data, generation) });
     } catch (error) {
       post({
         type: "reply",

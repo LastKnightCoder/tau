@@ -105,7 +105,8 @@ export async function checkReplication(
       current,
       upgrade?.step,
       Database,
-      compiler
+      compiler,
+      compiled.definition.catalog
     );
     if (freeze) {
       const next = { ...current, previous: upgrade?.previous, nullableColumns: history };

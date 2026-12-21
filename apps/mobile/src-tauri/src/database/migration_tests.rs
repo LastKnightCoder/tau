@@ -1,6 +1,87 @@
 use super::*;
 
 #[test]
+#[ignore = "requires local mobile release tags"]
+fn released_mobile_libraries_keep_original_data_after_rollback_and_retry() {
+    let tags = std::iter::once("mobile-v0.11.0".to_owned())
+        .chain((0..=19).map(|patch| format!("mobile-v0.12.{patch}")))
+        .chain(std::iter::once("mobile-v0.13.0".to_owned()));
+    for tag in tags {
+        let published = |name: &str| {
+            let output = std::process::Command::new("git")
+                .args(["show", &format!("{tag}:packages/db-schema/schema/{name}")])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "missing {tag} {name}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let sql = published("main.sql");
+        let revision = published("main-version.json");
+        let mut db = Connection::open_in_memory().unwrap();
+        db.execute_batch(&sql)
+            .unwrap_or_else(|e| panic!("{tag}: {e}"));
+        set_meta(&db, "main_schema_version", revision.trim()).unwrap();
+        set_meta(&db, "main_schema_hash", &compute_hash(&sql)).unwrap();
+        db.execute_batch(
+            "INSERT INTO contents(id,create_time,update_time,content) VALUES(91,1,2,'旧正文 📝');
+             INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time) VALUES(92,'阅读','countup',1,2);
+             INSERT INTO plugin_kv(plugin_id,key,value,update_time) VALUES('fixture','key','离线记录',2);",
+        )
+        .unwrap();
+        let check_data = |db: &Connection| {
+            let preserved: bool = db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM contents WHERE id=91 AND content='旧正文 📝' AND update_time=2)
+                    AND EXISTS(SELECT 1 FROM pomodoro_presets WHERE id=92 AND name='阅读')
+                    AND EXISTS(SELECT 1 FROM plugin_kv WHERE plugin_id='fixture' AND key='key' AND value='离线记录')
+                    AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+                [], |row| row.get(0),
+            ).unwrap();
+            assert!(preserved, "{tag}");
+            let integrity: String = db
+                .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(integrity, "ok", "{tag}");
+        };
+        check_data(&db);
+        if sql != MAIN_SCHEMA_SQL {
+            db.commit_hook(Some(|| true)).unwrap();
+            let error = ensure_main_schema(&db).unwrap_err();
+            db.commit_hook(None::<fn() -> bool>).unwrap();
+            assert!(
+                error.contains("Failed to commit schema update"),
+                "{tag}: {error}"
+            );
+            assert_eq!(
+                get_meta(&db, "main_schema_version").unwrap().unwrap(),
+                revision.trim(),
+                "{tag}"
+            );
+            assert_eq!(
+                get_meta(&db, "main_schema_hash").unwrap().unwrap(),
+                compute_hash(&sql),
+                "{tag}"
+            );
+            check_data(&db);
+        }
+        for _ in 0..2 {
+            ensure_main_schema(&db).unwrap_or_else(|e| panic!("{tag}: {e}"));
+            assert!(!needs_main_initialization(&db).unwrap(), "{tag}");
+            assert!(
+                db.query_row(
+                    "SELECT deletion_key IS NULL FROM pomodoro_presets WHERE id=92",
+                    [],
+                    |r| r.get::<_, bool>(0)
+                )
+                .unwrap(),
+                "{tag}"
+            );
+            check_data(&db);
+        }
+        println!("{tag} {} -> {} ok", revision.trim(), main_schema_version());
+    }
+}
+
+#[test]
 fn new_libraries_enable_incremental_reclaim_without_rebuilding_existing_files() {
     let mode = |db: &Connection| {
         db.pragma_query_value(None, "auto_vacuum", |row| row.get::<_, i64>(0))

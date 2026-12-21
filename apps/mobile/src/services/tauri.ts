@@ -306,11 +306,10 @@ async function runBootstrap(): Promise<BootstrapResponse> {
     return await load();
   } catch (error) {
     if (!String(error).includes("REPLICA_UPGRADE_REQUIRED:")) throw error;
-    const previous = await listDatabases()
-      .then(({ activeDatabase }) => failedOnThisBuild(activeDatabase))
-      .catch(() => undefined);
+    const database = (await listDatabases().catch(() => undefined))?.activeDatabase;
+    const previous = database && failedOnThisBuild(database);
     if (previous) throw new LibraryUpgradeFailure(previous);
-    const finishUpgrade = beginStartupUpgrade();
+    const finishUpgrade = beginStartupUpgrade(database);
     try {
       const { prepareActiveMobileReplicaUpgrade } = await import("./replica-upgrade");
       await prepareActiveMobileReplicaUpgrade();

@@ -34,7 +34,11 @@ import {
 } from "@tau/db-schema/replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import REPLICA_VERSION from "@tau/db-schema/schema/replication-version.json";
-import { createMobileCapturePlanner, type ReplicaInvoke } from "../replica-capture";
+import {
+  createMobileCapturePlanner,
+  yieldReplicaWorker,
+  type ReplicaInvoke,
+} from "../replica-capture";
 import { transferMobileReplicaChanges } from "../replica-changeset-transfer";
 import { mobileReplicaCodecs } from "../replica-codecs";
 import { mobileContentReplicaProjection } from "../replica-content-projection";
@@ -83,7 +87,8 @@ export async function upgradeMobileReplica(
   input: WorkerReplicaCalls["upgrade"]["input"],
   transport: ReplicaInvoke,
   report?: (event: import("@tau/database-replication/diagnostics").ReplicaDiagnosticEvent) => void,
-  progress?: ReplicaProgressListener
+  progress?: ReplicaProgressListener,
+  waitForForeground: () => Promise<void> = async () => undefined
 ) {
   const { scope, anchor } = input;
   const diagnostics = new ReplicaDiagnostics(
@@ -118,51 +123,119 @@ export async function upgradeMobileReplica(
   };
   const storage = await openPlanningStorage(scope, transport, diagnostics);
   const runtime = storage.runtime;
+  const openPages = () =>
+    openMobileReplicaFileSnapshot(
+      scope,
+      "capture",
+      runtime,
+      () => undefined,
+      transport,
+      storage.overlay
+    );
+  // 只重试未提交的短读。进入后台期间即使原生已经返回，页租约也可能在到达 Worker 之前过期。
+  const readPages = async <T>(
+    read: (snapshot: Awaited<ReturnType<typeof openPages>>) => Promise<T>
+  ) => {
+    for (let attempt = 0; ; attempt++) {
+      await waitForForeground();
+      try {
+        const snapshot = await openPages();
+        try {
+          return await read(snapshot);
+        } catch (error) {
+          throw snapshot.driver.pages?.failure?.() ?? error;
+        } finally {
+          snapshot.driver.close();
+        }
+      } catch (error) {
+        if (
+          attempt ||
+          !(error instanceof Error) ||
+          !["REPLICA_PAGES_STALE", "REPLICA_PAGES_IO"].includes(error.message)
+        )
+          throw error;
+        diagnostics.emit("capture", "stale", { role: "candidate" }, error);
+      }
+    }
+  };
   const spools = await storage.spools();
   let spool: ReplicaChangesetSpool | undefined;
   try {
-    const initial = await step("read-original-profile", () =>
-      openMobileReplicaFileSnapshot(
-        scope,
-        "capture",
-        runtime,
-        () => undefined,
-        transport,
-        storage.overlay
-      )
+    const { previous, history } = await step("read-original-profile", () =>
+      readPages(async ({ driver: original }) => {
+        const hash = original.db
+          .prepare("SELECT profile_hash FROM replica_state WHERE id='main'")
+          .pluck()
+          .get();
+        if (typeof hash !== "string")
+          throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制规则身份缺失");
+        const previous = await recoverMainReplicaProfile(original.db, hash);
+        const history = await recoverMainReplicaProfilePath(
+          original.db,
+          anchor,
+          previous,
+          SCHEMA_REVISION
+        );
+        if (
+          scope.configuration.sourceId !== anchor.sourceId ||
+          scope.configuration.generation !== anchor.generation ||
+          scope.configuration.epoch !== anchor.epoch ||
+          scope.configuration.actor !== anchor.actor ||
+          scope.configuration.profileHash !== previous.hash
+        )
+          throw new Error("REPLICA_IDENTITY_CHANGED: 旧队列与原登记不符，原材料保留");
+        return { previous, history };
+      })
     );
-    const original = initial.driver;
-    let previous, history;
-    try {
-      const hash = original.db
-        .prepare("SELECT profile_hash FROM replica_state WHERE id='main'")
-        .pluck()
-        .get();
-      if (typeof hash !== "string")
-        throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制规则身份缺失");
-      previous = await recoverMainReplicaProfile(original.db, hash);
-      history = await recoverMainReplicaProfilePath(original.db, anchor, previous, SCHEMA_REVISION);
-      if (
-        scope.configuration.sourceId !== anchor.sourceId ||
-        scope.configuration.generation !== anchor.generation ||
-        scope.configuration.epoch !== anchor.epoch ||
-        scope.configuration.actor !== anchor.actor ||
-        scope.configuration.profileHash !== previous.hash
-      )
-        throw new Error("REPLICA_IDENTITY_CHANGED: 旧队列与原登记不符，原材料保留");
-    } finally {
-      original.close();
-    }
+    const options = originalCaptureOptions(previous, history.previousProfiles);
+    let useFile = false;
     const capture = await createMobileCapturePlanner(
       scope,
-      originalCaptureOptions(previous, history.previousProfiles),
+      {
+        ...options,
+        storeOptions: { ...options.storeOptions, diagnostics, onBootstrapProgress: progress },
+        onRewind: (checked, checkedTotal) =>
+          progress?.({ stage: "preparing-local", checked, checkedTotal }),
+      },
       () => undefined,
       transport,
-      storage
+      storage,
+      {
+        waitForForeground,
+        async openSnapshot(backlog) {
+          useFile ||= backlog;
+          if (!useFile) return openPages();
+          const frozen = await observeMobileReplicaFileSnapshot(
+            scope,
+            "upgradeCapture",
+            runtime,
+            () => undefined,
+            transport,
+            (completed, total) => progress?.({ stage: "backing-up", completed, total }),
+            waitForForeground
+          );
+          if (frozen.status !== "snapshot") throw new Error("REPLICA_SNAPSHOT_INVALID");
+          return frozen;
+        },
+      }
     );
     try {
       await step("confirm-original-capture", async () => {
-        if ((await drainCapturedChanges(capture.planner, () => undefined)) === "isolated")
+        // 分页失效后只切换一次读取方式，重读原生队首，不重发结果未知的提交。
+        const convert = async () => {
+          await waitForForeground();
+          try {
+            const result = await capture.planner.convert();
+            if (result.status === "stale") useFile = true;
+            return result;
+          } catch (error) {
+            if (useFile || !(error instanceof Error) || error.message !== "REPLICA_PAGES_IO")
+              throw error;
+            useFile = true;
+            return { status: "stale" as const, converted: 0 as const };
+          }
+        };
+        if ((await drainCapturedChanges({ convert }, () => undefined)) === "isolated")
           throw new Error("REPLICA_CAPTURE_PENDING: 请先补齐原捕获中的资源");
       });
     } finally {
@@ -170,31 +243,22 @@ export async function upgradeMobileReplica(
     }
     if (supportsNullableUpgrade(previous.hash)) {
       // 确认旧队列后重新固定水位。试算只写私有覆盖页，不进入文件快照和跨进程封存。
-      const candidate = await openMobileReplicaFileSnapshot(
-        scope,
-        "capture",
-        runtime,
-        () => undefined,
-        transport,
-        storage.overlay
-      );
-      try {
-        const plan = await planNullableUpgrade(
-          candidate.driver,
+      const plan = await readPages(async ({ driver, stamp }) => {
+        const patch = await planNullableUpgrade(
+          driver,
           previous,
           anchor,
           scope.configuration.tables,
           history.previousProfiles
         );
-        if (plan) {
-          const reply = await transport<{ applied: boolean }>("replica_upgrade", {
-            payload: { command: "addColumn", scope, plan: { ...plan, expected: candidate.stamp } },
-          });
-          if (reply?.applied === true) return;
-          if (reply?.applied !== false) throw new Error("REPLICA_REPLY_INVALID: 加列回执无效");
-        }
-      } finally {
-        candidate.driver.close();
+        return patch && { ...patch, expected: stamp };
+      });
+      if (plan) {
+        const reply = await transport<{ applied: boolean }>("replica_upgrade", {
+          payload: { command: "addColumn", scope, plan },
+        });
+        if (reply?.applied === true) return;
+        if (reply?.applied !== false) throw new Error("REPLICA_REPLY_INVALID: 加列回执无效");
       }
     }
     const prepared = await step("prepare-upgrade-file", () =>
@@ -204,7 +268,8 @@ export async function upgradeMobileReplica(
         runtime,
         () => undefined,
         transport,
-        (completed, total) => progress?.({ stage: "backing-up", completed, total })
+        (completed, total) => progress?.({ stage: "backing-up", completed, total }),
+        waitForForeground
       )
     );
     if (prepared.status !== "snapshot")
@@ -263,6 +328,7 @@ export async function upgradeMobileReplica(
           {
             initialization: "resume",
             upgradeOnly: true,
+            yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
             onUpgradeProgress: progress,
             previousProfiles,
             protocolEpoch: REPLICA_VERSION.protocolEpoch,

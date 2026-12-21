@@ -25,13 +25,31 @@ export interface MobileCaptureScope {
 }
 export type ReplicaInvoke = <T>(command: string, args: { payload: unknown }) => Promise<T>;
 
+// 排到新的消息任务，避免连续嵌套定时器的最小延迟。
+export async function yieldReplicaWorker(waitForForeground?: () => Promise<void>) {
+  await new Promise<void>(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = () => {
+      channel.port1.close();
+      channel.port2.close();
+      resolve();
+    };
+    channel.port2.postMessage(null);
+  });
+  await waitForForeground?.();
+}
+
 /** 捕获规划只消费准确原生作用域，业务写入与耐久确认仍由Rust完成。 */
 export async function createMobileCapturePlanner(
   scope: MobileCaptureScope,
   options: Omit<CapturedSourceOptions, "configuration" | "createDriver">,
   check: () => void,
   transport: ReplicaInvoke = invoke,
-  storage?: MobileCaptureStorage
+  storage?: MobileCaptureStorage,
+  upgrade?: {
+    waitForForeground(): Promise<void>;
+    openSnapshot(backlog: boolean): ReturnType<typeof openMobileReplicaFileSnapshot>;
+  }
 ) {
   const frozen = structuredClone(scope);
   const spools = storage?.spools;
@@ -44,17 +62,7 @@ export async function createMobileCapturePlanner(
   };
   const runtime = storage?.runtime ?? (await WasmReplicaRuntime.create({ wasmUrl }));
   check();
-  // 每次让出都排到新的消息任务，避免连续嵌套定时器的最小延迟。
-  const yieldToHost = () =>
-    new Promise<void>(resolve => {
-      const channel = new MessageChannel();
-      channel.port1.onmessage = () => {
-        channel.port1.close();
-        channel.port2.close();
-        resolve();
-      };
-      channel.port2.postMessage(null);
-    });
+  const yieldToHost = () => yieldReplicaWorker(upgrade?.waitForForeground);
   const storeOptions = {
     ...options.storeOptions,
     pageSession: overlay
@@ -84,6 +92,7 @@ export async function createMobileCapturePlanner(
         }
       : undefined,
   };
+  let backlog = false;
   const access: CapturedSourceAccess = {
     localInverse: true,
     yieldToHost,
@@ -111,11 +120,29 @@ export async function createMobileCapturePlanner(
           },
         }
       : {}),
-    observe: () => request("replica_capture_observe", frozen),
+    async observe() {
+      const result = await request<
+        Awaited<ReturnType<CapturedSourceAccess["observe"]>> & {
+          pendingBatches?: number | null;
+        }
+      >("replica_capture_observe", frozen);
+      // 原生限量计数，超过统计范围会明确返回 null。
+      backlog = result.pending && result.pendingBatches === null;
+      return result;
+    },
     ...(overlay
       ? {
           openSnapshot: () =>
-            openMobileReplicaFileSnapshot(frozen, "capture", runtime, check, transport, overlay),
+            upgrade
+              ? upgrade.openSnapshot(backlog)
+              : openMobileReplicaFileSnapshot(
+                  frozen,
+                  "capture",
+                  runtime,
+                  check,
+                  transport,
+                  overlay
+                ),
         }
       : {}),
     async snapshot() {

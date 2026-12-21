@@ -9,7 +9,10 @@ import { ReplicaStore } from "@tau/database-replication/store";
 import { mainReplicaProtocolOptions } from "@tau/database-replication/main/storage";
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import { createMobileCapturePlanner, type ReplicaInvoke } from "../../src/services/replica-capture";
-import { createMobileReplicaWorker } from "../../src/services/replica-worker/endpoint";
+import {
+  createMobileReplicaWorker,
+  prepareOfflineCaptures,
+} from "../../src/services/replica-worker/endpoint";
 import { settleLibraryRequests } from "../../src/services/ipc-requests";
 import type { MobileReplicaHost } from "../../src/services/replica-host";
 import { restoreMobileReplicaRegistration } from "../../src/services/replica-registration";
@@ -1569,6 +1572,7 @@ window.runReplicationUpgrade = runReplicationUpgrade;
 
 export async function runReplicationUpgrade(input: {
   registration: ReplicaRegistration;
+  prepareOffline?: "once" | "pause";
   policies?: Record<string, TablePolicy>;
   relayToken: string;
   upgradeOnly?: true;
@@ -1648,6 +1652,50 @@ export async function runReplicationUpgrade(input: {
     },
   });
   setActiveDatabase("library");
+  if (input.prepareOffline && input.policies) {
+    const {
+      observation: { capture },
+    } = await transport<{
+      observation: { capture: CapturedSourceConfiguration };
+    }>("replica_upgrade", { payload: { command: "observe" } });
+    const options = { policies: input.policies, profileAnchor: input.registration };
+    const scope = { database: "library", configuration: capture };
+    const prepare = (signal: AbortSignal, port: ReplicaInvoke) =>
+      prepareOfflineCaptures(scope, options, () => undefined, signal, undefined, port);
+    if (input.prepareOffline === "pause") {
+      const controller = new AbortController();
+      const stopAfterCheckpoint: ReplicaInvoke = async <T>(
+        command: string,
+        args: { payload: unknown }
+      ) => {
+        const reply = await transport<T>(command, args);
+        if (
+          command === "replica_snapshot_receipt" &&
+          (args.payload as { partial?: boolean }).partial &&
+          (reply as { status?: string }).status === "saved"
+        )
+          controller.abort();
+        return reply;
+      };
+      try {
+        await prepare(controller.signal, stopAfterCheckpoint);
+        throw new Error("idle worker did not pause");
+      } catch (error) {
+        if (
+          !controller.signal.aborted ||
+          !(error instanceof Error) ||
+          !error.message.includes("REPLICA_CLOSED")
+        )
+          throw error;
+      }
+    } else await prepare(new AbortController().signal, transport);
+    setActiveDatabase("");
+    return {
+      puts: [] as string[],
+      profile: capture.profileHash,
+      origin: input.registration.profileHash,
+    };
+  }
   const context = {
     database: "library",
     generation: input.registration.generation,

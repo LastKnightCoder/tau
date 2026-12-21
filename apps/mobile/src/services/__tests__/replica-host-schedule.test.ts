@@ -7,8 +7,11 @@ import { MobileReplicaHost } from "../replica-host";
 import { peer } from "../../../../desktop/src-electron/eval/replication/fixture";
 import { bytesHash } from "@tau/database-replication/transport";
 
-const planning = vi.hoisted(() => ({ open: vi.fn() }));
-vi.mock("../replica-worker/endpoint", () => ({ createMobileReplicaWorker: planning.open }));
+const planning = vi.hoisted(() => ({ open: vi.fn(), prepareOffline: vi.fn() }));
+vi.mock("../replica-worker/endpoint", () => ({
+  createMobileReplicaWorker: planning.open,
+  prepareOfflineCaptures: planning.prepareOffline,
+}));
 import { defaultReplicaSyncConfiguration } from "@tau/database-replication/schedule";
 
 afterEach(() => vi.useRealTimers());
@@ -208,11 +211,23 @@ it.each(["REPLICA_CAPTURE_PENDING", "REPLICA_STORAGE_FULL"])(
   }
 );
 
-it("关闭自动同步的冷宿主只读耐久状态，不创建网络会话；暂停和前台恢复不丢本机配置", async () => {
+it("关闭自动同步后本机整理不联网，切后台撤销在途整理，回来后仍保留待办与配置", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   let config = { ...defaultReplicaSyncConfiguration, autoSyncEnabled: false },
     pending = true,
     connects = 0;
+  let active: AbortSignal | undefined;
+  planning.prepareOffline
+    .mockReset()
+    .mockImplementationOnce(async () => {
+      pending = false;
+    })
+    .mockImplementationOnce(async (_scope, _options, _check, signal: AbortSignal) => {
+      active = signal;
+      await new Promise<void>(resolve =>
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      );
+    });
   const host = new MobileReplicaHost(
     {
       scope: {
@@ -253,12 +268,18 @@ it("关闭自动同步的冷宿主只读耐久状态，不创建网络会话；�
     await host.resume();
     expect(host.status).toMatchObject({ phase: "waiting", pendingLocal: true });
     await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(host.status).toMatchObject({ phase: "idle", pendingLocal: false });
+    pending = true;
     await host.resume();
+    host.localCommitted();
+    await vi.runOnlyPendingTimersAsync();
+    expect(active?.aborted).toBe(false);
     expect(connects).toBe(0);
     // 点击立即同步时仍在等资料库身份，回复到达时用户已经切走。
     vi.stubGlobal("document", { visibilityState: "hidden" });
     try {
       await host.suspend();
+      expect(active?.aborted).toBe(true);
       await expect(host.syncNow()).rejects.toMatchObject({ name: "AbortError" });
       expect(host.status.phase).toBe("stopped");
     } finally {
@@ -290,8 +311,24 @@ it("关闭自动同步的冷宿主只读耐久状态，不创建网络会话；�
     pending = false;
     await host.refreshLocalStatus();
     expect(host.status).toMatchObject({ phase: "idle", pendingLocal: false });
+    // 旧库可能没有排队的编辑，也没有可用的核验回执。断网恢复不能等提供方连接。
+    vi.stubGlobal("navigator", { onLine: false });
+    planning.prepareOffline.mockImplementationOnce(
+      async (_scope, _options, _check, signal: AbortSignal) => {
+        active = signal;
+        await new Promise<void>(resolve =>
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        );
+      }
+    );
+    await host.writeSyncConfiguration({ ...config, autoSyncEnabled: true });
+    await vi.runOnlyPendingTimersAsync();
+    expect(active?.aborted).toBe(false);
+    await host.pause();
+    expect(active?.aborted).toBe(true);
     expect(connects).toBe(0);
   } finally {
+    vi.unstubAllGlobals();
     await host.close();
   }
 });

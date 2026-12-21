@@ -185,16 +185,19 @@ export class PlannedReplicaEndpoint {
     this.#trace = storeOptions.diagnostics ?? new ReplicaDiagnostics(configuration);
   }
   async initialize(checkpoint?: ReplicaCheckpoint): Promise<void> {
-    await this.mutate(async store => {
-      this.profile = store.profile;
-      this.#checkpoint = store.publicationCheckpointHeader();
-      this.#history = new ReplicaProfileHistory(
-        store.driver,
-        store.profile,
-        store.previousProfiles,
-        this.codecs
-      );
-    }, checkpoint);
+    await this.mutate(
+      async store => {
+        this.profile = store.profile;
+        this.#checkpoint = store.publicationCheckpointHeader();
+        this.#history = new ReplicaProfileHistory(
+          store.driver,
+          store.profile,
+          store.previousProfiles,
+          this.codecs
+        );
+      },
+      { checkpoint }
+    );
   }
   private exclusive<T>(operation: () => Promise<T>): Promise<T> {
     const next = this.#queue.then(operation);
@@ -318,12 +321,23 @@ export class PlannedReplicaEndpoint {
   }
   private mutate<T>(
     operation: (store: ReplicaStore, retention?: PlannedReplicaRetention) => T | Promise<T>,
-    checkpoint?: ReplicaCheckpoint,
-    crashBeforeCommit = false,
-    retain = false,
-    progress?: ReplicaProgressListener,
-    preserveInput?: { force: boolean; context: string }
+    options: {
+      checkpoint?: ReplicaCheckpoint;
+      crashBeforeCommit?: boolean;
+      retain?: boolean;
+      progress?: ReplicaProgressListener;
+      preserveInput?: { force: boolean; context: string };
+      verifyOnly?: boolean;
+    } = {}
   ): Promise<T> {
+    const {
+      checkpoint,
+      crashBeforeCommit = false,
+      retain,
+      progress,
+      preserveInput,
+      verifyOnly,
+    } = options;
     return this.exclusive(async () => {
       for (let attempt = 0; attempt < 3; attempt++) {
         const started = Date.now();
@@ -461,6 +475,11 @@ export class PlannedReplicaEndpoint {
           if (!length && canonicalJson(sequences) === canonicalJson(originalSequences)) {
             if (!this.#cache.isolated) store.confirmPageFacts(token, "receive");
             effects?.publish();
+            return result;
+          }
+          // 空闲核验不安装副本产生的修复或投影，留给正式协调。
+          if (verifyOnly) {
+            this.discardCache();
             return result;
           }
           if (driver.pages && !driver.pages.valid()) {
@@ -760,8 +779,7 @@ export class PlannedReplicaEndpoint {
         await store.preparePageFacts();
         return store.write(body);
       },
-      undefined,
-      crashBeforeCommit
+      { crashBeforeCommit }
     );
   }
 
@@ -977,11 +995,7 @@ export class PlannedReplicaEndpoint {
             role: "candidate",
           });
       },
-      undefined,
-      false,
-      false,
-      progress,
-      { force, context }
+      { progress, preserveInput: { force, context } }
     );
   }
   retentionRoots(target: string) {
@@ -1010,7 +1024,7 @@ export class PlannedReplicaEndpoint {
   collection<T>(
     operation: (store: ReplicaStore, retention?: PlannedReplicaRetention) => T | Promise<T>
   ): Promise<T> {
-    return this.mutate(operation, undefined, false, true);
+    return this.mutate(operation, { retain: true });
   }
   resourceGcParticipation(
     input: ReplicaResourceGcRequest,
@@ -1131,6 +1145,29 @@ export class PlannedReplicaEndpoint {
       await this.access.prepare?.(this.advanceCaptured, this.#cache?.token);
       this.access.check();
     });
+  }
+  verifyLocal(): Promise<void> {
+    return this.mutate(
+      async store => {
+        this.access.check();
+        if (this.#cache?.isolated || !store.driver.pages) return;
+        // 只核对已经应用的本机历史。新收件、待决事件和隔离输入由同步流程接管。
+        if (
+          store.driver.db
+            .prepare(`SELECT 1 WHERE
+          EXISTS(SELECT 1 FROM replica_inbox WHERE status IN ('received','incompatible'))
+          OR EXISTS(SELECT 1 FROM replica_unknown_state)
+          OR EXISTS(SELECT 1 FROM replica_events e LEFT JOIN replica_applications a ON a.event_id=e.id
+            WHERE e.equivocated<>0 OR a.status IS NOT 'applied')`)
+            .get()
+        )
+          return;
+        await store.preparePageFacts();
+        this.access.check();
+        store.reconcile();
+      },
+      { verifyOnly: true }
+    );
   }
   private query(sql: string): Promise<Record<string, unknown>[]> {
     return this.exclusive(async () => {

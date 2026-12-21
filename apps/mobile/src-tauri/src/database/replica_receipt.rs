@@ -170,7 +170,7 @@ struct AuditPrefix {
     prefix: String,
 }
 
-fn hex(value: digest::Digest) -> String {
+pub(super) fn hex(value: digest::Digest) -> String {
     use std::fmt::Write;
     let mut result = String::with_capacity(64);
     for byte in value.as_ref() {

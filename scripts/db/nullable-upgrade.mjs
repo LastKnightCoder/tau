@@ -44,12 +44,34 @@ function restore(sql, table, previous) {
 }
 
 // 连续升级的建表文本取决于最初建库的版本。只替换 SQLite 实际产生且词法一致的写法。
-function columnFormats(columns, current, step, Database, compiler) {
+function columnFormats(columns, current, step, Database, compiler, catalog) {
   const forms = new Map();
   const formats = {};
   const definitions = {};
   const db = new Database(":memory:");
   try {
+    // 日历地点列早于加列清单，两端旧迁移均用 ALTER 添加。只接纳 SQLite 复现的同义建表文本。
+    for (const name of ["calendar_event", "calendar_event_records"]) {
+      const sql =
+        columns.find(item => item.table === name)?.previousSql ??
+        catalog.find(table => table.name === name)?.sql;
+      if (!sql || !/,\s*location TEXT\s*\)$/.test(sql)) continue;
+      db.exec(sql);
+      db.exec(`ALTER TABLE ${name} DROP COLUMN location`);
+      db.exec(`ALTER TABLE ${name} ADD COLUMN location TEXT`);
+      const variant = db
+        .prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?")
+        .pluck()
+        .get(name);
+      db.exec(`DROP TABLE ${name}`);
+      if (
+        compiler.canonicalJson(compiler.canonicalSql(variant)) !==
+        compiler.canonicalJson(compiler.canonicalSql(sql))
+      )
+        continue;
+      if (columns.some(item => item.table === name)) forms.set(name, new Set([variant]));
+      else if (variant !== sql) formats[variant] = sql;
+    }
     for (const { table, column, type, previousSql } of columns) {
       const sources = forms.get(table) ?? new Set();
       sources.add(previousSql);
@@ -97,7 +119,7 @@ function columnFormats(columns, current, step, Database, compiler) {
   }
 }
 
-export function nullableColumns(baseline, current, step, Database, compiler) {
+export function nullableColumns(baseline, current, step, Database, compiler, catalog) {
   const history = (baseline.nullableColumns ?? []).filter(({ table, column, type }) => {
     const field = current.profile.tables
       .find(item => item.name === table)
@@ -115,7 +137,14 @@ export function nullableColumns(baseline, current, step, Database, compiler) {
     if (!history.some(item => item.table === table && item.column === column))
       history.push({ table, column, type, previousSql });
   }
-  const { formats, definitions } = columnFormats(history, current, step, Database, compiler);
+  const { formats, definitions } = columnFormats(
+    history,
+    current,
+    step,
+    Database,
+    compiler,
+    catalog
+  );
   return {
     history,
     manifest: {

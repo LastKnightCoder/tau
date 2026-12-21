@@ -1,9 +1,9 @@
 use super::{capture_exchange::CaptureScope, replica_commit};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use ring::digest::{self, SHA256};
 use rusqlite::{ffi, Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
@@ -139,7 +139,7 @@ impl SnapshotFile {
     fn seal(&mut self, cancelled: &AtomicBool) -> Result<(), String> {
         let file = self.file.as_mut().ok_or(FAILURE)?;
         file.seek(SeekFrom::Start(0)).map_err(|_| FAILURE)?;
-        let mut hash = Sha256::new();
+        let mut hash = digest::Context::new(&SHA256);
         let mut buffer = vec![0; PART_BYTES];
         loop {
             if cancelled.load(Ordering::Relaxed) {
@@ -151,10 +151,13 @@ impl SnapshotFile {
             }
             hash.update(&buffer[..length]);
         }
-        self.sha256 = format!("{:x}", hash.finalize());
+        self.sha256 = receipt::hex(hash.finish());
         Ok(())
     }
     fn read(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, String> {
+        if self.sha256.len() != 64 {
+            return Err("REPLICA_SNAPSHOT_NOT_READY: 快照摘要尚未完成".into());
+        }
         if length == 0 || length > PART_BYTES || offset > self.bytes {
             return Err("REPLICA_SNAPSHOT_INVALID: 快照读取超过范围".into());
         }
@@ -207,6 +210,7 @@ fn owns(left: &CaptureScope, right: &CaptureScope) -> bool {
 pub enum SnapshotPurpose {
     Bootstrap,
     Capture,
+    UpgradeCapture,
     Receive,
     Upgrade,
     Retention,
@@ -268,11 +272,57 @@ fn read_owned(input: &ReadRequest) -> Result<Value, String> {
         Arc::clone(&owned.snapshot)
     };
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
-    if snapshot.sha256.len() != 64 {
-        return Err("REPLICA_SNAPSHOT_NOT_READY: 快照摘要尚未完成".into());
-    }
     let bytes = snapshot.read(input.offset, input.length)?;
     Ok(json!({"offset":input.offset,"bytes":STANDARD.encode(bytes)}))
+}
+
+pub(crate) fn validate_active_scope(app: &AppHandle, scope: &CaptureScope) -> Result<(), String> {
+    let db = super::schema::open_active_replica_database(app)?;
+    if db.database_name() != scope.database {
+        return Err("DATABASE_REPLACED: 规划资料库已切换".into());
+    }
+    validate_generation(&db, scope)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpgradeChunk {
+    id: String,
+    offset: u64,
+    length: usize,
+}
+
+fn read_upgrade_chunk(
+    input: UpgradeChunk,
+    validate: impl FnOnce(&CaptureScope) -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    // 作用域只取自原生冻结登记。检查活动库时不能持有快照锁。
+    let (scope, file, cancelled) = {
+        let state = snapshots()?;
+        let owned = state.files.get(&input.id).ok_or(FAILURE)?;
+        if !matches!(
+            owned.purpose,
+            SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+        ) {
+            return Err(FAILURE.into());
+        }
+        (
+            owned.scope.clone(),
+            Arc::clone(&owned.snapshot),
+            Arc::clone(&owned.cancelled),
+        )
+    };
+    validate(&scope)?;
+    let mut snapshot = file.lock().map_err(|_| FAILURE)?;
+    if cancelled.load(Ordering::Relaxed)
+        || input
+            .offset
+            .checked_add(input.length as u64)
+            .is_none_or(|end| end > snapshot.bytes)
+    {
+        return Err(FAILURE.into());
+    }
+    snapshot.read(input.offset, input.length)
 }
 
 pub(super) fn copy_for_planning(
@@ -387,7 +437,8 @@ fn open_pinned(
                 return Ok(json!({"status":"ready"}));
             }
         }
-        SnapshotPurpose::Capture => {
+        // 旧队列仍按原布局读取，不能提前执行结构迁移。
+        SnapshotPurpose::Capture | SnapshotPurpose::UpgradeCapture => {
             super::capture::verify_configuration(tx, &input.scope.configuration)?
         }
         SnapshotPurpose::Receive => {
@@ -658,12 +709,7 @@ pub async fn replica_snapshot_read(
 ) -> Result<Value, String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let db = super::schema::open_active_replica_database(&app)?;
-        if db.database_name() != payload.scope.database {
-            return Err("DATABASE_REPLACED: 规划资料库已切换".into());
-        }
-        validate_generation(&db, &payload.scope)?;
-        drop(db);
+        validate_active_scope(&app, &payload.scope)?;
         read_owned(&payload)
     })
     .await
@@ -681,6 +727,7 @@ pub async fn replica_snapshot_release(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::{Digest, Sha256};
 
     fn fingerprints(db: &Connection) -> Vec<(String, u64, String)> {
         use rusqlite::types::ValueRef;
@@ -1444,8 +1491,9 @@ mod tests {
         })
         .unwrap();
         assert!(pages::read("main", newer_id, root, 1).is_err());
+        let respond = |owner: &str, request| pages::respond(owner, request, |_| unreachable!());
         let scatter = |owner, numbers: &[u32]| {
-            pages::respond(
+            respond(
                 owner,
                 tauri::http::Request::builder()
                     .header("x-tau-pages", json!([id, numbers]).to_string())
@@ -1497,9 +1545,9 @@ mod tests {
                 .body(Vec::new())
                 .unwrap()
         };
-        assert_eq!(pages::respond("main", request_header(0)).status(), 400);
+        assert_eq!(respond("main", request_header(0)).status(), 400);
         pages::expire(id);
-        assert_eq!(pages::respond("main", request_header(root)).status(), 409);
+        assert_eq!(respond("main", request_header(root)).status(), 409);
         assert!(pages::read("main", id, root, 1).is_err());
         assert_eq!(pages::active_count(), 0);
         let next = pages::open(&active, &request, "main").unwrap();
@@ -1513,12 +1561,82 @@ mod tests {
             .header("x-tau-pages", json!([next_id, root, 1]).to_string())
             .body(Vec::new())
             .unwrap();
-        let response = pages::respond("main", request);
+        let response = respond("main", request);
         assert_eq!(response.status(), 200);
         assert!(response.body().windows(5).any(|part| part == b"again"));
         release(&ReleaseRequest { scope, id: None }).unwrap();
         assert!(pages::read("main", next_id, root, 1).is_err());
         drop(active);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn binary_upgrade_reads_require_sealed_live_upgrade_in_current_library() {
+        let _registry = SNAPSHOT_TEST_LOCK.lock().unwrap();
+        let directory = std::env::temp_dir().join(format!("tau-upgrade-{}", uuid::Uuid::new_v4()));
+        let (db, scope) = scope_fixture();
+        let freeze = |purpose| {
+            open(
+                &db,
+                &OpenRequest {
+                    scope: scope.clone(),
+                    purpose,
+                },
+                &directory,
+            )
+            .unwrap()
+        };
+        let read = |owner: &str, file: &Value, offset: u64, length: usize| {
+            let request = tauri::http::Request::builder()
+                .header(
+                    "x-tau-pages",
+                    json!({"id":file["id"], "offset":offset, "length":length}).to_string(),
+                )
+                .body(Vec::new())
+                .unwrap();
+            pages::respond(owner, request, |registered| {
+                assert!(owns(registered, &scope));
+                validate_generation(&db, registered)
+            })
+        };
+        let frozen = freeze(SnapshotPurpose::UpgradeCapture);
+        assert_ne!(read("main", &frozen, 0, 16).status(), 200);
+        let file = seal(frozen).unwrap();
+        let regular = seal(freeze(SnapshotPurpose::Capture)).unwrap();
+        assert_ne!(read("main", &regular, 0, 16).status(), 200);
+        assert_ne!(read("other", &file, 0, 16).status(), 200);
+        assert_ne!(read("main", &file, 0, PART_BYTES + 1).status(), 200);
+        assert_ne!(read("main", &file, u64::MAX, 2).status(), 200);
+        let total = file["bytes"].as_u64().unwrap();
+        assert_ne!(read("main", &file, total - 1, 2).status(), 200);
+        let mut digest = Sha256::new();
+        let mut offset = 0;
+        while offset < total {
+            let length = PART_BYTES.min((total - offset) as usize);
+            let reply = read("main", &file, offset, length);
+            assert_eq!(reply.status(), 200);
+            assert_eq!(reply.body().len(), length);
+            digest.update(reply.body());
+            offset += length as u64;
+        }
+        assert_eq!(format!("{:x}", digest.finalize()), file["sha256"]);
+        db.execute(
+            "UPDATE schema_meta SET value='replaced' WHERE key='local_generation'",
+            [],
+        )
+        .unwrap();
+        assert_ne!(read("main", &file, 0, 16).status(), 200);
+        db.execute(
+            "UPDATE schema_meta SET value=?1 WHERE key='local_generation'",
+            [&scope.configuration.generation],
+        )
+        .unwrap();
+        release(&ReleaseRequest {
+            scope: scope.clone(),
+            id: None,
+        })
+        .unwrap();
+        assert_ne!(read("main", &file, 0, 16).status(), 200);
         fs::remove_dir_all(directory).unwrap();
     }
 

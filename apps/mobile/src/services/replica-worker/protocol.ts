@@ -43,6 +43,13 @@ import type {
 } from "@tau/db-schema/replication";
 import type { MobileCaptureScope } from "../replica-capture";
 import type { createMobileReplicaEndpoint } from "../replica-endpoint";
+export interface UpgradeVisibility {
+  readonly type: "upgradeVisibility";
+  readonly foreground: boolean;
+}
+export interface InterruptVerification {
+  readonly type: "interruptVerification";
+}
 export interface MobileReplicaLiveRoots {
   readonly complete: boolean;
   readonly roots: readonly RowReference[];
@@ -154,6 +161,8 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
   knownEncodings: { input: readonly string[]; output: readonly string[] };
   backlog: { input: undefined; output: ReplicaBacklog };
   prepareLocal: { input: undefined; output: void };
+  prepareCaptured: { input: WorkerReplicaCalls["open"]["input"]; output: void };
+  verifyLocal: { input: undefined; output: void };
   settleLocal: { input: undefined; output: ReplicaLocalSettlement };
   flushPublications: { input: undefined; output: PublicationFlushResult };
   refreshProjections: { input: undefined; output: void };
@@ -196,6 +205,7 @@ export type WorkerNativeReply = { type: "nativeReply"; id: number } & (
   | { ok: false; error: string }
 );
 export type WorkerReplicaReply =
+  | { type: "upgradePaused" }
   | { type: "progress"; id?: number; progress: ReplicaSyncProgress }
   | ({ type: "reply"; id: number } & ({ ok: true; value: unknown } | { ok: false; error: string }))
   | { type: "native"; id: number; command: string; args: { payload: unknown } }

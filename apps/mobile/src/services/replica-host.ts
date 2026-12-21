@@ -33,7 +33,7 @@ import { bindMobileReplicaWork, type ReplicaWorkOutcome } from "./replica-work";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { MobileReplicaResources } from "./replica-resources";
 import { mobilePdfSessionSync, type SessionObservations } from "./replica-session-preparation";
-import { createMobileReplicaWorker } from "./replica-worker/endpoint";
+import { createMobileReplicaWorker, prepareOfflineCaptures } from "./replica-worker/endpoint";
 import type { WorkerReplicaOptions } from "./replica-worker/protocol";
 
 type MobileReplicaProvider = ReplicaObjectProvider & { close?(): Promise<void> };
@@ -98,6 +98,8 @@ export class MobileReplicaHost {
   private recovering?: Promise<void>;
   private pairingRequired: boolean;
   private recoveryTimer?: ReturnType<typeof setTimeout>;
+  private localTimer?: ReturnType<typeof setTimeout>;
+  private localController?: AbortController;
   private sessionObservations: SessionObservations = { persistent: true };
   private background?: ReturnType<typeof startBackgroundTask> & {
     system: boolean;
@@ -395,6 +397,7 @@ export class MobileReplicaHost {
   async applySyncConfiguration(value: ReplicaSyncConfiguration): Promise<void> {
     this.configuration = readReplicaSyncConfiguration(value);
     this.configurationRevision++;
+    if (this.configuration.autoSyncEnabled) this.cancelLocalPreparation();
     if (!this.configuration.autoSyncEnabled) {
       clearTimeout(this.recoveryTimer);
       this.recoveryTimer = undefined;
@@ -405,6 +408,7 @@ export class MobileReplicaHost {
     this.session?.sync.configure(this.configuration);
     if (this.configuration.autoSyncEnabled && this.wanted && !this.session)
       await this.openSession(false, false);
+    else this.scheduleLocalPreparation();
   }
   private publishLocalPending(pendingLocal: boolean) {
     if (this.state.phase === "error" || this.state.phase === "syncing") {
@@ -462,8 +466,70 @@ export class MobileReplicaHost {
     if (!this.closed && !this.background && this.wanted)
       void this.session?.sync.preparingLocalCommit().catch(() => undefined);
   }
+  private cancelLocalPreparation() {
+    clearTimeout(this.localTimer);
+    this.localController?.abort();
+  }
+  private scheduleLocalPreparation() {
+    const generation = this.generation;
+    const available = () =>
+      this.wanted &&
+      !this.closed &&
+      !this.background &&
+      !this.optimizing &&
+      this.initialized &&
+      !this.pairingRequired &&
+      generation === this.generation &&
+      (!!this.session ||
+        !this.configuration.autoSyncEnabled ||
+        globalThis.navigator?.onLine === false) &&
+      isMobileForeground();
+    if (!available()) return;
+    // 给同一篇正文的保存和历史清单留出合并时间，手动同步和切库优先。
+    clearTimeout(this.localTimer);
+    this.localTimer = setTimeout(() => {
+      void this.exclusive(async () => {
+        if (!available()) return;
+        if (this.state.phase === "syncing" || this.registration.preparation?.()?.running?.()) {
+          this.scheduleLocalPreparation();
+          return;
+        }
+        const controller = new AbortController();
+        this.localController = controller;
+        const check = () => {
+          if (controller.signal.aborted || !available())
+            throw new DOMException("本机整理已暂停", "AbortError");
+          this.check();
+        };
+        try {
+          if (this.registration.enabled && !(await this.registration.enabled())) return;
+          check();
+          if (this.session) await this.session.worker.verifyLocal(controller.signal);
+          else
+            await prepareOfflineCaptures(
+              this.registration.scope,
+              this.registration.options,
+              check,
+              controller.signal,
+              this.diagnostics,
+              this.transport
+            );
+          check();
+          if (this.registration.pendingLocal) await this.refreshLocalStatus();
+        } catch (error) {
+          if (!controller.signal.aborted) throw error;
+        } finally {
+          this.localController = undefined;
+        }
+      }).catch(error => {
+        if (available() && !(error instanceof DOMException && error.name === "AbortError"))
+          this.diagnostics.changed("capture", "unconfirmed", {}, error);
+      });
+    }, 3000);
+  }
   localCommitted(preparedSince?: number): void {
     this.check();
+    this.cancelLocalPreparation();
     const { pendingLocal, scope } = this.registration;
     if (this.session)
       this.session.sync.localCommitted(
@@ -472,6 +538,7 @@ export class MobileReplicaHost {
           : undefined
       );
     else this.publishLocalPending(true);
+    this.scheduleLocalPreparation();
   }
   async syncNow(approved: readonly string[] = []): Promise<void> {
     // 确认资料库或附件期间可能已切走，只有调度器已启动的手动轮次能收尾。
@@ -482,6 +549,7 @@ export class MobileReplicaHost {
         throw new DOMException("手动同步尚未启动，请回到前台重试", "AbortError");
     };
     checkStart();
+    this.cancelLocalPreparation();
     if (this.pairingRequired) throw new Error(replicaDeviceRetired);
     if (approved.length) {
       const session = this.session;
@@ -537,6 +605,8 @@ export class MobileReplicaHost {
     }
   }
   resume(): Promise<void> {
+    if (this.configuration.autoSyncEnabled && globalThis.navigator?.onLine !== false)
+      this.cancelLocalPreparation();
     if (this.background && (this.background.system || Date.now() >= this.background.until)) {
       // 系统挂起期间计时器可能没有运行，过期会话的释放必须排在恢复之前。
       void this.pause().catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
@@ -627,8 +697,16 @@ export class MobileReplicaHost {
       if (!this.wanted || this.closed || generation !== this.generation) return;
       if (manual && (this.background || !isMobileForeground())) return;
       if (this.pairingRequired && !manual) return;
-      if (!manual && !this.configuration.autoSyncEnabled && this.initialized && !this.session) {
+      if (
+        !manual &&
+        (!this.configuration.autoSyncEnabled ||
+          (!this.background && globalThis.navigator?.onLine === false)) &&
+        this.initialized &&
+        !this.session
+      ) {
         await this.refreshLocalStatus();
+        // 即使没有待发改动，旧版本也可能尚未签发过完整核验回执。
+        this.scheduleLocalPreparation();
         return;
       }
       if (this.session?.worker.closed) {
@@ -657,6 +735,7 @@ export class MobileReplicaHost {
           session.sync.setBackgroundDeadline(undefined);
           if (this.takeForeground()) await session.sync.foreground();
         }
+        this.scheduleLocalPreparation();
         return;
       }
       this.diagnostics.emit("lifecycle", "resume");
@@ -823,6 +902,7 @@ export class MobileReplicaHost {
         const planning = worker;
         const unsubscribe = sync.onStatus(status => {
           if (!controller.signal.aborted && this.wanted && generation === this.generation) {
+            if (status.phase === "syncing") this.cancelLocalPreparation();
             if (
               this.state.phase === "syncing" &&
               (status.phase === "idle" || status.phase === "waiting" || status.phase === "error")
@@ -858,6 +938,7 @@ export class MobileReplicaHost {
         } else {
           if (this.background?.system) sync.setBackgroundDeadline(this.background.until);
           await sync.start({ foreground: foreground && this.takeForeground() });
+          this.scheduleLocalPreparation();
         }
       } catch (error) {
         this.diagnostics.changed("lifecycle", "open", {}, error);
@@ -1022,6 +1103,7 @@ export class MobileReplicaHost {
   }
   async suspend(): Promise<void> {
     if (this.background || this.closed) return;
+    this.cancelLocalPreparation();
     if (!this.supportsBackground) return this.pause();
     const session = this.session;
     const opening = this.opening;
@@ -1068,6 +1150,7 @@ export class MobileReplicaHost {
     })());
   }
   pause(): Promise<void> {
+    this.cancelLocalPreparation();
     this.cancelBackgroundRelease();
     clearTimeout(this.recoveryTimer);
     this.recoveryTimer = undefined;

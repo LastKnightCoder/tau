@@ -29,8 +29,8 @@ mod mcp_settings;
 mod media_cache;
 mod media_network;
 mod media_stream;
-mod network_address;
 mod models;
+mod network_address;
 mod plugin_ai;
 mod plugin_ai_skills;
 mod plugin_center;
@@ -104,8 +104,11 @@ pub fn run() {
         .manage(media_stream::MediaStreamManager::default())
         .register_asynchronous_uri_scheme_protocol("taupages", |context, request, responder| {
             let owner = context.webview_label().to_owned();
+            let app = context.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(database::replica_snapshot::pages::respond(&owner, request));
+                responder.respond(database::replica_snapshot::pages::respond(&owner, request, |scope| {
+                    database::replica_snapshot::validate_active_scope(&app, scope)
+                }));
             });
         })
         .register_asynchronous_uri_scheme_protocol("tauplan", |context, request, responder| {

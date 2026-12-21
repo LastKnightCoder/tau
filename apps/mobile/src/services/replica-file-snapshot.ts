@@ -457,7 +457,6 @@ export async function openMobileReplicaFileSnapshot(
         throw new Error(stale ? "REPLICA_PAGES_STALE" : "REPLICA_PAGES_IO");
       return new Uint8Array(xhr.response);
     };
-    // 首块也走工作线程的二进制页桥，文件快照的分片仍由宿主按原协议读取。
     const initial = read(1, length / pageSize);
     const driver = runtime.openPages(
       {
@@ -550,14 +549,34 @@ export async function openMobileReplicaFileSnapshot(
   }
 }
 
+function readUpgradeChunk(url: string, id: string, offset: number, length: number) {
+  return new Promise<Uint8Array | undefined>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("GET", url);
+    xhr.responseType = "arraybuffer";
+    xhr.timeout = 15000;
+    xhr.setRequestHeader("x-tau-pages", JSON.stringify({ id, offset, length }));
+    // 部分 WebView 无法访问页桥。仅传输不可用时才从同一快照沿原端口续读。
+    xhr.onerror = xhr.ontimeout = () => resolve(undefined);
+    xhr.onabort = () => reject(new Error("REPLICA_SNAPSHOT_CANCELLED"));
+    xhr.onload = () => {
+      if (xhr.status !== 200 || !(xhr.response instanceof ArrayBuffer))
+        reject(new Error("REPLICA_SNAPSHOT_INVALID: 升级快照不可用"));
+      else resolve(new Uint8Array(xhr.response));
+    };
+    xhr.send();
+  });
+}
+
 /** 原生只交付所属作用域的不可变字节；WASM副本通过原CAS水位提交。 */
 export async function observeMobileReplicaFileSnapshot(
   scope: MobileCaptureScope,
-  purpose: "bootstrap" | "upgrade" | "retention",
+  purpose: "bootstrap" | "upgrade" | "upgradeCapture" | "retention",
   runtime: WasmReplicaRuntime,
   check: () => void,
   transport: ReplicaInvoke,
-  onCopy?: (received: number, total: number) => void
+  onCopy?: (received: number, total: number) => void,
+  waitForForeground?: () => Promise<void>
 ): Promise<
   | { status: "ready" }
   | {
@@ -591,6 +610,7 @@ export async function observeMobileReplicaFileSnapshot(
       bytes: number;
       sha256: string;
       mainStamp?: string;
+      url?: string;
     }>("replica_snapshot_open", { payload: { scope: frozen, purpose } }),
     "replica_snapshot_open"
   );
@@ -633,11 +653,20 @@ export async function observeMobileReplicaFileSnapshot(
       throw new Error("REPLICA_SNAPSHOT_INVALID: 原主库见证无效");
     onCopy?.(0, result.bytes);
     const chunks = async function* () {
-      for (let offset = 0; offset < result.bytes;) {
-        const length = Math.min(
-          runtime.storage?.importSnapshot ? 100 : 512 * 1024,
-          result.bytes - offset
-        );
+      const nativeCopy = !!runtime.storage?.importSnapshot;
+      let url =
+        !nativeCopy && (purpose === "upgrade" || purpose === "upgradeCapture")
+          ? result.url
+          : undefined;
+      const readPart = async (offset: number, length: number) => {
+        if (url) {
+          await waitForForeground?.();
+          check();
+          const bytes = await readUpgradeChunk(url, result.id, offset, length);
+          check();
+          if (bytes) return bytes;
+          url = undefined;
+        }
         const part = await request<{ offset: number; bytes: string }>("replica_snapshot_read", {
           scope: frozen,
           id: result.id,
@@ -651,7 +680,11 @@ export async function observeMobileReplicaFileSnapshot(
           part.bytes.length > Math.ceil(length / 3) * 4
         )
           throw new Error("REPLICA_SNAPSHOT_INVALID: 原生分片超出读取范围");
-        const bytes = Buffer.from(part.bytes, "base64");
+        return Buffer.from(part.bytes, "base64");
+      };
+      for (let offset = 0; offset < result.bytes;) {
+        const length = Math.min(nativeCopy ? 100 : 512 * 1024, result.bytes - offset);
+        const bytes = await readPart(offset, length);
         if (bytes.length !== length) throw new Error("REPLICA_SNAPSHOT_INVALID: 原生分片不完整");
         offset += bytes.length;
         yield bytes;

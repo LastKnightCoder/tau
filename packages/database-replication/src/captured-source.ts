@@ -96,6 +96,7 @@ export interface CapturedSourceAccess {
   check(): void;
 }
 export interface CapturedSourceOptions {
+  readonly onRewind?: (completed: number, total: number) => void;
   readonly recovery?: {
     readonly tables: readonly string[];
     create(
@@ -363,6 +364,12 @@ async function openObservation(
     if (recoveryTables) driver.startDelta([...metadata, ...recoveryTables]);
     const verifiedAt = Date.now();
     let page = prior ? [] : readBatchPage(driver, configuration, true);
+    const total =
+      options.onRewind && page.length
+        ? Number(driver.db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())
+        : 0;
+    let rewound = 0;
+    if (total) options.onRewind?.(0, total);
     const snapshotLast = prior ? "0" : page[0]!.id;
     let verifiedInverse = true;
     let slice = Date.now();
@@ -371,6 +378,7 @@ async function openObservation(
         if (access.yieldToHost && Date.now() - slice >= 12) {
           await access.yieldToHost();
           access.check();
+          if (rewound) options.onRewind?.(rewound, total);
           slice = Date.now();
         }
         const original = readBytes(driver, batch);
@@ -409,12 +417,14 @@ async function openObservation(
             apply();
           }
         })();
+        rewound++;
       }
       page =
         page.length === capturePageSize
           ? readBatchPage(driver, configuration, true, page.at(-1)!.id)
           : [];
     }
+    if (total) options.onRewind?.(rewound, total);
     const invertedAt = Date.now();
     if (!recoveryTables) driver.startDelta(metadata);
     store = await ReplicaStore.open(
