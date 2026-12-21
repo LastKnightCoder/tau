@@ -303,7 +303,7 @@ export class WhiteboardDocumentRepository {
   }
   /** 纯接收只确认本机修订，不改写来源时间或产生新的编辑事实。 */
   acknowledgeReplica(value: JournalDocument): void {
-    this.db.transaction(() => {
+    const readCurrent = () => {
       const current = this.read(value.documentId);
       if (
         !current ||
@@ -315,6 +315,15 @@ export class WhiteboardDocumentRepository {
         (current.revision !== value.projectedRevision && current.revision !== value.revision)
       )
         throw new Error("白板复制确认水位已变化，原输入保留");
+      return current;
+    };
+    // 释放已确认的视图只需读回水位，不与另一块白板的工作线程争用写入许可。
+    if (value.projectedRevision === value.revision) {
+      readCurrent();
+      return;
+    }
+    this.db.transaction(() => {
+      const current = readCurrent();
       if (current.revision === value.revision) return;
       if (current.revision > value.revision) throw new Error("白板复制确认不能回退本机修订");
       this.db

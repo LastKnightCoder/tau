@@ -79,6 +79,11 @@ interface Session {
   db: Database.Database;
   shared: boolean;
   appendWorker?: WhiteboardAppendWorker;
+  pendingProjection?: {
+    value: JournalDocument;
+    prepared: PreparedProjection;
+    verified: JournalDocument;
+  };
   uncleanRelease?: boolean;
   error?: string;
 }
@@ -209,6 +214,12 @@ export class WhiteboardDocumentSessions {
   ): Promise<void> {
     try {
       const value = session.value;
+      const pending = session.pendingProjection;
+      if (pending && pending.value !== value) session.pendingProjection = undefined;
+      if (!prepared && pending?.value === value) {
+        prepared = pending.prepared;
+        verified = pending.verified;
+      }
       // 崩溃或投影失败后从日志重建同一候选需要的映射。
       const resources =
         additions ??
@@ -237,6 +248,7 @@ export class WhiteboardDocumentSessions {
         await this.projectReplica(session, repo, prepared, verified);
       } else repo.project(value, undefined, prepared, verified);
       this.journal.markProjected(session.value);
+      session.pendingProjection = undefined;
       session.value = {
         ...session.value,
         projectedRevision: session.value.revision,
@@ -282,17 +294,23 @@ export class WhiteboardDocumentSessions {
     try {
       let installed = false;
       if (session.appendWorker) {
-        for (let attempt = 0; attempt < 2; attempt++) {
+        // 前两轮允许其他写入穿插。连续失效后在受管写入许可内重算，避免在主线程重放整板。
+        for (let attempt = 0; attempt <= 2; attempt++) {
           try {
             installed = await session.appendWorker.project(
               repo.db,
               { document: value, projection: prepared, now },
-              check
+              check,
+              attempt === 2
             );
+            if (!installed && (attempt > 0 || session.pendingProjection?.value === value))
+              throw new Error("REPLICA_PLAN_STALE");
             break;
           } catch (error) {
             if (!(error instanceof Error && error.message.startsWith("REPLICA_PLAN_STALE")))
               throw error;
+            session.pendingProjection = { value, prepared, verified };
+            if (attempt === 2) throw error;
             await prepareReplicaWrite(repo.db);
             check();
           }

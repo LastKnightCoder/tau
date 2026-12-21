@@ -220,7 +220,8 @@ export class NodeTree {
   };
 
   /** 只读编码视图：保留正文及契约的物理身份，其他根用连续时钟占位。占位仅存在于候选，绝不能合回原文档。 */
-  private encodeBodyDraft(): Uint8Array {
+  encodeBodyDraft(): Uint8Array {
+    this.assertActive();
     const retained = new Set<unknown>([
       this.nodes,
       this.root,

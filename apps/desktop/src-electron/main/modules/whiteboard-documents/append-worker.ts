@@ -43,7 +43,12 @@ export class WhiteboardAppendWorker {
     return this.closed;
   }
 
-  async project(database: Database.Database, input: BoardWriteInput, check: () => void) {
+  async project(
+    database: Database.Database,
+    input: BoardWriteInput,
+    check: () => void,
+    reserveWrite = false
+  ) {
     const db = replicaDatabasePhysicalConnection(database);
     if (this.closed || db.memory || !db.name) return false;
     const eventSchema = replicaEventSchema(db);
@@ -54,6 +59,11 @@ export class WhiteboardAppendWorker {
       database,
       (snapshot, before, committed) =>
         new Promise<boolean>((resolve, reject) => {
+          // 连续冲突时提前取得同一受管写入许可，规划仍在工作线程完成，不提前开启 SQLite 事务。
+          if (reserveWrite) {
+            check();
+            before();
+          }
           const { port1, port2 } = new MessageChannel();
           const close = () => {
             port1.removeAllListeners("close");
@@ -74,7 +84,7 @@ export class WhiteboardAppendWorker {
               if (reply.phase === "committed") committed(reply.commit);
               check();
               if (replicaEventSchema(db) !== eventSchema) throw new Error("REPLICA_PLAN_STALE");
-              if (reply.phase === "before") before();
+              if (reply.phase === "before" && !reserveWrite) before();
               if (reply.phase === "events") appendReplicaEvents(db, reply.rows);
               port1.postMessage(true);
             } catch (error) {

@@ -13,6 +13,7 @@ import {
 } from "@tau/collaboration";
 import {
   prepareCandidate,
+  prepareValidatedAppend,
   checkpointFacts,
   type AppendInput,
   type PreparedAppend,
@@ -99,6 +100,11 @@ function candidateKind(update: Uint8Array) {
     )
   )
     return "elements";
+  for (const item of structs) {
+    if (!(item instanceof Y.Item) || typeof item.parent !== "string") continue;
+    const match = /^node-tree:roots:([^:]+):nodes$/.exec(item.parent);
+    if (match) return { rootId: match[1] };
+  }
 }
 
 /** 只接纳同一个可见元素上的正文字符或顶层几何。替换、删除也要核对原结构的归属。 */
@@ -371,9 +377,33 @@ export class WhiteboardAppendCandidate {
           return { projection, retained, facts, bodyOnly: false };
         }
       }
-      const { model, result, bodyRoot } = await prepareCandidate(input, previous);
+      const vector = previous && base?.canonical ? Y.encodeStateVector(previous.doc) : undefined;
+      let scoped: Awaited<ReturnType<typeof prepareCandidate>> | undefined;
+      if (
+        base &&
+        typeof kind === "object" &&
+        base.hash === input.validatedHash &&
+        !base.facts.shared
+      ) {
+        // 尝试会修改线程私有模型。若不能证明范围，必须从原始字节恢复，不能拿它作前值。
+        previous = undefined;
+        const { encoder } = base;
+        const state = await base.model.tryBodyUpdate(
+          kind.rootId,
+          input.update,
+          base.snapshot,
+          doc => encoder.encode(doc)
+        );
+        if (state)
+          scoped = {
+            model: base.model,
+            bodyRoot: kind.rootId,
+            result: prepareValidatedAppend(input.identity, input.revision, base.model, state),
+          };
+      }
+      const { model, result, bodyRoot } = scoped ?? (await prepareCandidate(input, previous));
       this.previous = {
-        encoder: new AppendCheckpointEncoder(),
+        encoder: scoped && base ? base.encoder : new AppendCheckpointEncoder(),
         cache: new ProjectionCache(),
         model,
         facts: result.facts,
@@ -383,10 +413,11 @@ export class WhiteboardAppendCandidate {
         relations: result.projection.relations,
         retained: result.retained,
       };
-      // 完整候选已基于同一前值验证了稳定记录、契约和容量。只复用持有与资源均未改变的单正文增量。
+      // 候选已基于同一前值验证了稳定记录、契约和容量。只复用持有与资源均未改变的单正文增量。
       if (
         bodyRoot &&
-        previous &&
+        vector &&
+        (scoped || previous) &&
         base?.canonical &&
         input.validatedHash === base.hash &&
         !result.facts.shared &&
@@ -404,7 +435,7 @@ export class WhiteboardAppendCandidate {
             this.delta = {
               before: base.canonical,
               after,
-              update: Y.encodeStateAsUpdate(model.doc, Y.encodeStateVector(previous.doc)),
+              update: Y.encodeStateAsUpdate(model.doc, vector),
               retained: result.retained,
               resources: resources.references,
             };

@@ -2235,7 +2235,7 @@ export class WhiteboardModel {
       )
     );
   }
-  private assertBudget(knownEncodedBytes?: number): void {
+  protected assertBudget(knownEncodedBytes?: number): void {
     const pools = [...this.doc.share.keys()].filter(nodePool);
     const materializedRoots = new Set<string>();
     for (const pool of pools)
