@@ -34,10 +34,14 @@ export async function upgradeWorkers(onTestFinished: (cleanup: () => void) => vo
   const { runActivationWorker } = createRequire(import.meta.url)(
     join(directory, "runner.js")
   ) as typeof import("../../main/modules/database-replication/activation-worker");
-  const { desktopBackgroundPlan, desktopBackgroundVerification, installEventSchema } =
-    createRequire(import.meta.url)(
-      join(directory, "background.js")
-    ) as typeof import("./background-worker-fixture");
+  const {
+    desktopImageCheckpoints,
+    desktopBackgroundPlan,
+    desktopBackgroundVerification,
+    installEventSchema,
+  } = createRequire(import.meta.url)(
+    join(directory, "background.js")
+  ) as typeof import("./background-worker-fixture");
   const { prepareDesktopBaseline } = createRequire(import.meta.url)(
     join(directory, "baseline.js")
   ) as typeof import("../../main/modules/database-replication/isolated-baseline");
@@ -45,6 +49,7 @@ export async function upgradeWorkers(onTestFinished: (cleanup: () => void) => vo
     directory,
     runActivationWorker,
     installEventSchema,
+    desktopImageCheckpoints,
     desktopBackgroundPlan,
     desktopBackgroundVerification,
     prepareDesktopBaseline,

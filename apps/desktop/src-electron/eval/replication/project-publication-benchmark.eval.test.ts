@@ -669,16 +669,42 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
   const incoming = 257;
   try {
     await source.store.prepareOpening(yieldTask);
-    for (let n = 2; n <= incoming + 1; n++)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let syncing = true;
+    const pending = workers.desktopImageCheckpoints(
+      source.store,
+      source.activation.signal,
+      () => syncing
+    );
+    for (let n = 2; n <= incoming; n++)
       expect(await source.store.receive(frame(n), 1)).toBe("known");
+    vi.runOnlyPendingTimers();
+    expect(trace.some(e => e.reason === "receipt-busy")).toBe(true);
+    syncing = false;
+    pending.syncFinished();
+    vi.advanceTimersByTime(0);
+    // 后台正在核验时又收到最后一条，过期回执不能发布，补签须覆盖最后一条。
+    expect(await source.store.receive(frame(incoming + 1), 1)).toBe("known");
+    await pending.drain();
+    expect(trace.some(e => e.reason === "receipt-stale")).toBe(true);
+    vi.runOnlyPendingTimers();
+    await pending.drain();
   } finally {
-    await source.close();
+    source.activation.abort();
+    vi.useRealTimers();
+    await source.close(false);
   }
   trace.length = 0;
   const cold = await connect();
   try {
     await cold.store.prepareOpening(yieldTask);
     expect(trace.some(e => e.step === "receipt-read" && e.reason === "receipt-facts")).toBe(true);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const settled = workers.desktopImageCheckpoints(
+      cold.store,
+      cold.activation.signal,
+      () => false
+    );
     await cold.store.reconcileRemote();
     expect(cold.store.replayDiagnostics).toMatchObject({ mode: "append", events: incoming });
     expect(trace.some(e => e.step === "replay" && e.mode === "full")).toBe(false);
@@ -686,8 +712,21 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
       cold.store.driver.db.prepare("SELECT title FROM todo_group WHERE id=1").pluck().get()
     ).toBe("item" + (incoming + 1));
     expect(cold.store.backlog().waiting).toBe(false);
+    vi.advanceTimersByTime(0);
+    await settled.drain();
   } finally {
+    cold.activation.abort();
+    vi.useRealTimers();
     await cold.close(false);
+  }
+  trace.length = 0;
+  const reopened = await connect();
+  try {
+    await reopened.store.prepareOpening(yieldTask);
+    expect(trace.some(e => e.step === "receipt-read" && e.reason === "receipt-hit")).toBe(true);
+    expect(reopened.store.replayDiagnostics.events).toBe(0);
+  } finally {
+    await reopened.close(false);
   }
   const full = await open(new Database(file), { initialization: "resume" });
   try {

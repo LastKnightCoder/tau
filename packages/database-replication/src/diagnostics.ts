@@ -663,6 +663,7 @@ const reasons = new Set([
   "receipt-unavailable",
   "receipt-saved",
   "receipt-skipped",
+  "receipt-busy",
   "receipt-stale",
   "receipt-error",
   "receipt-unchanged",

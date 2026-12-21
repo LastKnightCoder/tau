@@ -418,6 +418,7 @@ export interface ReplicaStoreOptions {
       context: string,
       previous?: string
     ): Promise<boolean>;
+    received?(source: ReplicaStore): void;
     rolledBack?(source: ReplicaStore, previous: string, stamp: string): void;
     stageCommit?(
       source: ReplicaStore,
@@ -3621,6 +3622,8 @@ export class ReplicaStore {
       )
         this.#cleanMetadataStamp = verifiedStamp;
     }
+    if (received && verifiedStamp && !this.driver.db.inTransaction)
+      this.#backgroundVerification?.received?.(this);
     if (received && event)
       this.diagnostics.emit("transport", "transaction", {
         role: this.#diagnosticRole,
@@ -6729,7 +6732,11 @@ export class ReplicaStore {
         }
         const result = finish();
         if (!result) {
-          reason = evidence.skipReason ?? "receipt-rejected";
+          reason =
+            evidence.skipReason ??
+            (operation === "read" && result === false && this.#backgroundVerification
+              ? "receipt-image-changed"
+              : "receipt-rejected");
           return;
         }
         if (this.driver.stamp() !== stamp) return;
