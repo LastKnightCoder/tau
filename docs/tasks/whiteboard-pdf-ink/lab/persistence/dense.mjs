@@ -14,18 +14,22 @@ import { withCopies, deliver, delta, blobs } from "./replicas.mjs";
 import { openTail, current, rebuild } from "./tail.mjs";
 import { background } from "./projection.mjs";
 
-async function fixture(dir, count, target, run) {
+export async function fixture(dir, count, target, run, setup = {}) {
   const namespace = { source: randomUUID(), epoch: randomUUID() };
   return withCopies(
     dir,
     async open => {
       const original = await open("source");
-      const commands = group(
-        Array.from({ length: count }, (_, i) => stroke("s-" + i)),
-        target
-      );
-      const seed = await seedGroups(commands);
-      const frame = delta(original, () => save(original, seed), { external: true });
+      const commands =
+        setup.commands ??
+        group(
+          Array.from({ length: count }, (_, i) => stroke("s-" + i)),
+          target
+        );
+      const seed = await seedGroups(commands, setup.contracts);
+      const frame = delta(original, () => save(original, seed, undefined, setup.resources), {
+        external: true,
+      });
       close(seed);
       const closure = await blobs(original, frame);
       const checkpoint = original.checkpoint();
@@ -37,14 +41,14 @@ async function fixture(dir, count, target, run) {
       }
       const writer = await copy("writer");
       const creation = writer.driver.db.prepare("SELECT creation_hash FROM boards").pluck().get();
-      const scope = { ...namespace, creation };
+      const scope = { ...namespace, creation, ...setup.options };
       const base = current(writer, scope);
       writer.close();
       const board = model(base);
-      const id = board.read().pages[0].children.find(c => c.data.paths[0].id === "s-0").id;
+      const id = board.read().pages[0].children[0].id;
       const tail = openTail(dir, scope, true);
       try {
-        return await run({ scope, base, board, id, copy, tail, elements: commands.length });
+        return await run({ scope, base, board, id, copy, tail, elements: commands.length, open });
       } finally {
         if (tail.db.open) tail.db.close();
         close(board);
@@ -54,7 +58,7 @@ async function fixture(dir, count, target, run) {
   );
 }
 
-function record(board, fn) {
+export function record(board, fn) {
   const updates = [];
   const receive = u => updates.push(Buffer.from(u));
   board.doc.on("update", receive);

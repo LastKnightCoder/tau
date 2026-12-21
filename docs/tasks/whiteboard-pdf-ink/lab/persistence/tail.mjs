@@ -4,12 +4,15 @@ import Database from "better-sqlite3";
 import * as Y from "yjs";
 import { stateHash } from "../../../../../apps/desktop/src-electron/main/modules/whiteboard-documents/journal";
 import { model, close, encode } from "./board.mjs";
+import { checkExpanded } from "./sealed.mjs";
+import { material, aliases } from "./anchor.mjs";
 
-// 本机实验日志。只保留未投影的增量，有效载荷清理后仍能校验重送。
+// 实验日志按文档代次隔离。旧实验只保留未投影更新，保护模式另保留恢复点之后的增量。
 export function openTail(dir, scope, initialize = false) {
-  const file = join(dir, scope.source + ".tail");
+  const generation = scope.generation ?? 0;
+  const file = join(dir, scope.source + (generation ? "." + generation : "") + ".tail");
   const db = new Database(file, { fileMustExist: !initialize });
-  const owner = JSON.stringify([scope.source, scope.epoch, "sheet", 0, scope.creation]);
+  const owner = JSON.stringify([scope.source, scope.epoch, "sheet", generation, scope.creation]);
   try {
     if (initialize) {
       db.pragma("journal_mode=WAL");
@@ -20,6 +23,8 @@ export function openTail(dir, scope, initialize = false) {
       db.prepare("INSERT INTO head VALUES(?,0,0)").run(owner);
     }
     db.pragma("synchronous=FULL");
+    const version = () => db.pragma("user_version", { simple: true });
+    if (version() > 1) throw Error("不支持的日志版本");
     if (db.prepare("SELECT owner FROM head").pluck().get() !== owner) throw Error("日志归属已变");
     const receipt = db.prepare("SELECT seq,digest FROM edits WHERE op=?");
     const last = db.prepare("SELECT last FROM head").pluck();
@@ -33,6 +38,7 @@ export function openTail(dir, scope, initialize = false) {
     const advance = db.prepare("UPDATE head SET done=? WHERE done=? AND owner=?");
     const clear = db.prepare("UPDATE edits SET patch=NULL WHERE seq>? AND seq<=?");
     const append = db.transaction((prior, op, patch) => {
+      if (version() > 1) throw Error("不支持的日志版本");
       const hash = stateHash(patch);
       const known = receipt.get(op);
       if (known) {
@@ -78,7 +84,8 @@ export function openTail(dir, scope, initialize = false) {
         advance.run(through, from, owner).changes !== 1
       )
         throw Error("过期投影回执");
-      clear.run(from, through);
+      if (version() > 1) throw Error("不支持的日志版本");
+      if (version() === 0) clear.run(from, through);
     }).immediate;
     return { db, append, read, acknowledge, last: () => last.get() };
   } catch (error) {
@@ -89,13 +96,13 @@ export function openTail(dir, scope, initialize = false) {
 
 export function current(store, scope) {
   const row = store.driver.db.prepare("SELECT * FROM boards WHERE id='sheet'").get();
-  if (!row || Number(row.epoch) !== 0 || row.creation_hash !== scope.creation)
+  if (!row || Number(row.epoch) !== (scope.generation ?? 0) || row.creation_hash !== scope.creation)
     throw Error("白板基线已变");
   return row.state;
 }
 
 // 先从实际已安装版本开始，再合入日志前缀。远端来的删除集也属于基线。
-export async function rebuild(base, { entries }) {
+export async function rebuild(base, { entries }, audit = false) {
   const board = model(base);
   try {
     if (entries.length) {
@@ -103,33 +110,55 @@ export async function rebuild(base, { entries }) {
       const receipt = await board.receive(combined);
       assert.equal(receipt.status, "applied", "待投影更新缺少前序");
     }
-    return encode(board);
+    const state = encode(board);
+    if (audit) checkExpanded(board, state);
+    return state;
   } finally {
     close(board);
   }
 }
 
-export async function prepare(store, tail, scope, limit) {
+export async function prepare(store, tail, scope, limit, previous) {
   const start = performance.now();
   const cut = tail.read(limit);
   const base = current(store, scope);
-  const state = await rebuild(base, cut);
-  return { ...cut, base, state, prepareMs: performance.now() - start };
+  const resources = aliases(store);
+  if (tail.db.pragma("user_version", { simple: true }) !== 0) {
+    const saved = material(tail, false);
+    if (saved.resources !== resources) throw Error("原件映射已变");
+    // 同一保存进程只复用上一份已确认的完整状态，重启或序号变化时从保护材料重建。
+    const confirmed =
+      previous?.owner === cut.owner && previous.through === cut.from
+        ? previous.state
+        : await rebuild(saved.base, saved, true);
+    if (!confirmed.equals(base)) {
+      // 从已确认前缀出发补入远端差量。必须能完整重现当前基线，不能仅比较状态向量。
+      const incoming = Y.diffUpdate(base, Y.encodeStateVectorFromUpdate(confirmed));
+      const check = await rebuild(confirmed, { entries: [{ patch: incoming }] }, true);
+      if (!check.equals(base)) throw Error("已确认历史缺失或远端更新无法重建");
+      tail.db
+        .prepare("INSERT OR IGNORE INTO inbound VALUES(?,?)")
+        .run(stateHash(incoming), Buffer.from(incoming));
+    }
+  }
+  const state = await rebuild(base, cut, scope.audit);
+  return { ...cut, base, resources, state, prepareMs: performance.now() - start };
 }
 
 export function project(store, scope, task, fail) {
   const { state, base } = task;
   const begin = performance.now();
-  if (!current(store, scope).equals(base)) return { status: "changed" };
+  if (!current(store, scope).equals(base) || aliases(store) !== task.resources)
+    return { status: "changed" };
   if (task.through === task.from || base.equals(state)) return { status: "already", captureMs: 0 };
   const stale = new Error("写入前基线改变");
   try {
     store.write(db => {
       const hit = db
         .prepare(
-          "UPDATE boards SET state=? WHERE id='sheet' AND epoch=0 AND creation_hash=? AND state=?"
+          "UPDATE boards SET state=? WHERE id='sheet' AND epoch=? AND creation_hash=? AND state=? AND resources=?"
         )
-        .run(state, scope.creation, base);
+        .run(state, scope.generation ?? 0, scope.creation, base, task.resources);
       if (Number(hit.changes) !== 1) throw stale;
       if (fail === "inside") process.exit(81);
     });

@@ -16,7 +16,7 @@ async function runWorker(scope) {
     async open => {
       const store = await open("writer");
       const tail = openTail(dir, scope);
-      let task;
+      let task, confirmed;
       try {
         current(store, scope);
         process.send("ready");
@@ -28,19 +28,25 @@ async function runWorker(scope) {
             process.send("installed");
           } else if (action === "prepare") {
             assert.ok(!task);
-            task = await prepare(store, tail, scope, request.limit);
+            task = await prepare(store, tail, scope, request.limit, confirmed);
             if (fail === "prepared") process.exit(80);
             const { from, through, last, prepareMs } = task;
             process.send({ from, through, last, prepareMs });
           } else if (action === "commit") {
+            const cpu = process.cpuUsage();
             const result = project(store, scope, task, fail);
+            const used = process.cpuUsage(cpu);
             const { through, from } = task;
             const begin = performance.now();
-            if (result.status !== "changed" && through > from) tail.acknowledge(task);
+            if (result.status !== "changed" && through > from) {
+              tail.acknowledge(task);
+              confirmed = { owner: task.owner, through, state: task.state };
+            }
             if (fail === "acknowledged") process.exit(83);
             task = null;
             process.send({
               ...result,
+              captureCpuMs: (used.user + used.system) / 1000,
               through,
               last: tail.last(),
               ackMs: performance.now() - begin,

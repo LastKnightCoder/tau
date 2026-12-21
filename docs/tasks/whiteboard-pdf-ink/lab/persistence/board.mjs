@@ -13,6 +13,7 @@ import {
   stateHash,
 } from "../../../../../apps/desktop/src-electron/main/modules/whiteboard-documents/journal";
 import { withCopies, deliver, delta, blobs } from "./replicas.mjs";
+import { unseal } from "./sealed.mjs";
 
 function model(state) {
   const doc = new Y.Doc({ gc: false });
@@ -29,14 +30,14 @@ function encode(board) {
 function read(store) {
   return model(store.driver.db.prepare("SELECT state FROM boards WHERE id='sheet'").pluck().get());
 }
-function save(store, board, state = encode(board)) {
+function save(store, board, state = encode(board), resources = "{}") {
   const hash = createHash("sha256").update(state).digest("hex");
   store.write(db =>
     db
       .prepare(
-        "INSERT INTO boards VALUES('sheet',?,0,?,'{}') ON CONFLICT(id) DO UPDATE SET state=excluded.state"
+        "INSERT INTO boards VALUES('sheet',?,0,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state"
       )
-      .run(state, hash)
+      .run(state, hash, resources)
   );
 }
 const contract = await prepareWhiteboardContract("lab.ink", {
@@ -61,9 +62,9 @@ async function seed(count, unit) {
   }
   return seedGroups(groups);
 }
-export async function seedGroups(groups) {
+export async function seedGroups(groups, extra = {}) {
   const board = model();
-  await board.installContracts({ [contract.id]: contract.contract });
+  await board.installContracts({ [contract.id]: contract.contract, ...extra });
   board.submit([{ type: "create_page", title: "合成", id: page }], "base");
   for (let i = 0; i < groups.length;) {
     // 以序列化后的实际命令为准，不能因记录较少就默认装得下一批。
@@ -82,7 +83,7 @@ export async function seedGroups(groups) {
 }
 export function pathsIn(data) {
   return [
-    ...data.paths,
+    ...(Object.hasOwn(data, "block") ? unseal(data) : data.paths),
     ...Object.keys(data)
       .filter(key => key.startsWith("slot-"))
       .sort()

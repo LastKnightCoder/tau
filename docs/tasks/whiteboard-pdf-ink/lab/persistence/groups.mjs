@@ -44,7 +44,7 @@ function nextSlot(board, id, next, size) {
   return cursor;
 }
 
-export function appendPen(board, cursor, fact, target = targetBytes) {
+export function appendPen(board, cursor, fact, target = targetBytes, openGroup) {
   const single = create([fact]);
   const size = bytes(single.data);
   if (size > hard) throw Error("单笔超过创建预算");
@@ -57,7 +57,7 @@ export function appendPen(board, cursor, fact, target = targetBytes) {
       return nextSlot(board, cursor.id, cursor.next + 1, total);
     }
   }
-  const [id] = board.submit([single], "local").createdIds;
+  const [id] = (openGroup?.(single) ?? board.submit([single], "local")).createdIds;
   return nextSlot(board, id, 1, size);
 }
 
