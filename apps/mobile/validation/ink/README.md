@@ -37,7 +37,7 @@ python3 latency.py handset --variant aligned --lean --view-preview --schedule --
 python3 latency.py handset --variant aligned --lean --view-preview --schedule --pressure render --sliced
 ```
 
-最后两组只比较重绘另一页的调度。`--sliced` 在相同压力下把每次重绘分到多个刷新周期，核对 16 次各 800 笔、最终像素和落盘内容。对照前台等待和后台完成时间，必要时按反向顺序复核。
+最后两组只比较重绘另一页的调度。`--sliced` 在相同压力下把每次重绘分到多个刷新周期，按含像素读回的分片耗时调节下一片笔数，核对 16 次各 800 笔、最终像素和落盘内容。对照前台等待和后台完成时间，必要时按反向顺序复核。
 
 有 iPad 时从同份源码执行 `python3 build.py ipad`，先跑 `python3 latency.py ipad --install --quick`，再用 `python3 latency.py ipad --variant aligned --lean --view-preview --schedule --prefer-clone`。两台设备都空闲并已装好时可用 `python3 latency.py handset ipad --quick` 逐字节比较。试验覆盖合成稿，重开后按画面提示回到试写。真机只允许显式快测或指定单组。iPad 无法归属的独立网页进程记作不可用。
 
@@ -173,6 +173,7 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 
 - `--observe` 适用于 Android 模拟器和已选手机。默认关闭。它在页面、原生主线程和一个独立后台线程各设一个 16 ms 计时器。逾期至少 16 ms 才记录从到期至实际执行的区间。后台线程也收集窗口帧统计。额外调度会影响测量，不与关闭计时的组混算。
 - `windowFrames.beforeGaps` 只匹配与原生长间隔起点具有相同 VSYNC 时间戳的窗口帧。`priorFrames` 另看时间戳更早的最近一张已收窗口帧，计划起点加总耗时仍晚于间隔起点才算重叠。每轮最多索引 2,048 帧、保留前 64 个长间隔。核对未索引、系统丢通知、未匹配和超出明细上限各项。重叠帧的慢阶段不保证发生在重叠区间内。
+- `windowFrames.count` 和各阶段统计按收到的通知计算。先看 `index` 中的独立时间戳、内容相同的重复通知、同一时间戳下的冲突通知、无时间戳和超出索引上限五项。总和须等于通知数。`ambiguous` 为有冲突的时间戳数，这些时刻不配对。系统漏报另计在 `dropped`。
 - Android 单组另加 `--catch-up`，以显示回调到达时刻为合成回放的截止点。默认按帧时间投递。分别看 `delivery.dueToSendMs`（每点到期到发包）、`dueToDrawMs`（到页面绘制返回）和 `completedMs`（按包从发出计时）。合批仍按原始输入的每个点核算。跨时钟看 `clockErrorMs`，这些数字均不代表物理笔尖到屏幕的延迟。
 - `costs.pulses.longFrameOverlap` 按计时器组合统计与页面长间隔相交的次数。`slowReturns` 记录扣除校准误差仍超过 16 ms 的 Rust 返回至页面区间。`none` 仅表示未匹配到逾期区间。查看 `windowFrames.dropped` 和各阶段有效样本数 `n`，再比较 `over16`（至少 16.667 ms）及 `over49`（至少 49.9 ms）。各窗口阶段可能重叠。
 - `resumeWorker` 为写入结束到 Rust 异步任务重新运行，`dispatchReturn` 为此后直到页面处理结果。Android 笔迹确认另拆分为 `ackToRust`、`rustToPlugin`、`toMain`、`apply`、`pluginToRust` 和 `rustToPage`。跨两个原生时钟的估计需要合计两次校准误差。

@@ -298,6 +298,13 @@ def measure(
                 window = platform["windowFrames"]
                 if not window["count"] or window["count"] != window["stages"]["total"]["n"]:
                     raise RuntimeError("窗口绘制测量不完整")
+                index = window["index"]
+                if (
+                    sum(index.values()) != window["count"]
+                    or index["indexed"] + window["omitted"] != window["count"]
+                    or window["ambiguous"] > index["conflicting"]
+                ):
+                    raise RuntimeError("窗口通知与时间戳索引数量不一致")
                 if len(window["beforeGaps"]) != len(platform["gaps"]) or any(
                     frame and frame["vsync"] != start
                     for frame, (start, _) in zip(window["beforeGaps"], platform["gaps"])

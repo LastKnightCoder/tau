@@ -178,12 +178,14 @@ export function renderingPressure(editor, sliced) {
     activeMs = [],
     jobs = [];
   let work = 0,
-    backlog = 0;
+    backlog = 0,
+    sliceSize = 80;
 
   function paint() {
     const start = performance.now();
     // 提交绘图命令的时间不包括延后的栅格化，单帧还需限制笔数。
-    const limit = sliced ? Math.min(strokes.length, offset + 160) : strokes.length;
+    const first = offset;
+    const limit = sliced ? Math.min(strokes.length, offset + sliceSize) : strokes.length;
     do {
       const end = sliced ? Math.min(limit, offset + 40) : limit;
       drawPage(canvas, buffer, editor.filter, editor.config, strokes.slice(offset, end), {
@@ -195,8 +197,13 @@ export function renderingPressure(editor, sliced) {
     // 触发实际栅格化，不能把未完成的绘制排除在阻塞时间之外。
     canvas.getContext("2d").getImageData(0, 0, 1, 1);
     const end = performance.now();
-    activeMs.push(end - start);
-    work += end - start;
+    const duration = end - start;
+    activeMs.push(duration);
+    work += duration;
+    // 把像素读回也计入分片预算。短尾片不能用来估计一整个分片的成本。
+    if (sliced && duration > 8) sliceSize = Math.max(40, sliceSize - 40);
+    else if (sliced && duration < 4 && offset - first === sliceSize)
+      sliceSize = Math.min(160, sliceSize + 40);
     if (offset === strokes.length) {
       jobs.push({ cost: work, elapsed: end - pending.shift() });
       offset = work = 0;

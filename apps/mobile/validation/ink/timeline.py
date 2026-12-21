@@ -54,6 +54,11 @@ def frame_summary(rounds):
         "worst": max((w["worst"] for w in windows), key=lambda w: w.get("total", 0)),
         "stages": stages,
     }
+    if all("index" in w for w in windows):
+        result["index"] = {
+            key: sum(w["index"][key] for w in windows) for key in windows[0]["index"]
+        }
+        result["ambiguous"] = sum(w["ambiguous"] for w in windows)
     if all("beforeGaps" in w for w in windows):
         matched = []
         missing = 0

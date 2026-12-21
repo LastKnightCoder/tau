@@ -72,7 +72,41 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
     // 后台仅保留一轮，回传长间隔起点及其上一张窗口帧，区分跨帧等待。
     private class Sample(val intended: Long, val stages: LongArray)
     private val byVsync = TreeMap<Long, Sample>()
-    private var omitted = 0
+    private val ambiguous = mutableSetOf<Long>()
+    private var repeated = 0
+    private var conflicting = 0
+    private var untimed = 0
+    private var overflow = 0
+
+    private fun index(frame: FrameMetrics) {
+        if (Build.VERSION.SDK_INT < 26) {
+            untimed++
+            return
+        }
+        val vsync = frame.getMetric(FrameMetrics.VSYNC_TIMESTAMP)
+        val intended = frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+        val prior = byVsync[vsync]
+        when {
+            vsync <= 0 -> untimed++
+            prior != null -> {
+                var same = prior.intended == intended
+                fields.values.forEachIndexed { i, metric ->
+                    if (prior.stages[i] != frame.getMetric(metric)) same = false
+                }
+                if (same) repeated++ else {
+                    // 相同帧时间的阶段数据相互矛盾时，保留全量统计，放弃该时刻的配对。
+                    conflicting++
+                    ambiguous.add(vsync)
+                }
+            }
+            byVsync.size >= 2048 -> overflow++
+            else -> {
+                val stages = LongArray(fields.size)
+                fields.values.forEachIndexed { i, metric -> stages[i] = frame.getMetric(metric) }
+                byVsync[vsync] = Sample(intended, stages)
+            }
+        }
+    }
 
     @Synchronized
     override fun onFrameMetricsAvailable(window: Window, frame: FrameMetrics, missed: Int) {
@@ -80,19 +114,9 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
         dropped += missed
         val peak = frame.getMetric(FrameMetrics.TOTAL_DURATION) > costs.getValue("total")[3]
         val sample = if (peak) mutableMapOf<String,Double>() else null
-        val vsync = if (Build.VERSION.SDK_INT >= 26) frame.getMetric(FrameMetrics.VSYNC_TIMESTAMP) else -1L
-        val values = if (Build.VERSION.SDK_INT >= 26 && vsync > 0 &&
-                         byVsync.size < 2048 && !byVsync.containsKey(vsync)) {
-            val intended = frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
-            LongArray(fields.size).also { byVsync[vsync] = Sample(intended, it) }
-        } else {
-            omitted++
-            null
-        }
-        var index = 0
+        index(frame)
         for ((key,metric) in fields) {
             val ns = frame.getMetric(metric)
-            if (values != null) values[index++] = ns
             if (ns < 0) continue
             val row = costs.getValue(key)
             row[0]++
@@ -111,7 +135,8 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
     }
 
     private fun details(time: Long?): Map<String, Double> {
-        val row = byVsync[time ?: return emptyMap()] ?: return emptyMap()
+        if (time == null || time in ambiguous) return emptyMap()
+        val row = byVsync[time] ?: return emptyMap()
         val sample = mutableMapOf("vsync" to time/1000000.0)
         if (row.intended > 0) sample["intended"] = row.intended/1000000.0
         fields.keys.forEachIndexed { i, key ->
@@ -123,7 +148,10 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
     @Synchronized
     fun snapshot(gapStarts: List<Long>) = mapOf(
         "count" to count, "dropped" to dropped, "worst" to worst,
-        "omitted" to omitted,
+        "omitted" to count - byVsync.size,
+        "index" to mapOf("indexed" to byVsync.size, "repeated" to repeated,
+                         "conflicting" to conflicting, "untimed" to untimed, "overflow" to overflow),
+        "ambiguous" to ambiguous.size,
         "beforeGaps" to gapStarts.map { details(it) },
         "priorFrames" to gapStarts.map { details(byVsync.lowerKey(it)) },
         "stages" to costs.mapValues { (_, row) ->
