@@ -33,17 +33,38 @@ pub struct LocalCachePreparationPage {
     has_more: bool,
 }
 
+impl LocalCachePreparationPayload {
+    fn validate(&self, cursor_limit: usize) -> Result<(), String> {
+        if !(1..=64).contains(&self.limit) || self.after.len() > cursor_limit {
+            return Err("CONTENT_PREPARATION_INVALID: 缓存准备分页超过预算".into());
+        }
+        Ok(())
+    }
+
+    fn empty_page(self, cursor_limit: usize) -> Result<LocalCachePreparationPage, String> {
+        self.validate(cursor_limit)?;
+        Ok(LocalCachePreparationPage {
+            entries: Vec::new(),
+            after: self.after,
+            has_more: false,
+        })
+    }
+}
+
 #[tauri::command]
 pub async fn collab_local_cache_preparation_page(
     app: AppHandle,
     payload: LocalCachePreparationPayload,
 ) -> Result<LocalCachePreparationPage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = database::content_preparation_scope(
+        let Some(source) = database::content_preparation_scope(
             &app,
             &payload.expected_database_name,
             &payload.expected_generation,
-        )?;
+        )?
+        else {
+            return payload.empty_page(256);
+        };
         // 主库作用域检查先释放连接，再进入缓存锁，避免两个持久存储互相等待。
         let _lock = CACHE_WRITE_LOCK.lock().map_err(|_| "缓存保存锁不可用")?;
         read_page(&session_store(&app)?, &payload, &source)
@@ -57,12 +78,7 @@ pub(super) fn read_page(
     payload: &LocalCachePreparationPayload,
     source: &str,
 ) -> Result<LocalCachePreparationPage, String> {
-    if payload.limit == 0 || payload.limit > 64 {
-        return Err("CONTENT_PREPARATION_INVALID: 缓存准备分页超过预算".into());
-    }
-    if payload.after.len() > 256 {
-        return Err("CONTENT_PREPARATION_INVALID: 缓存分页游标超过预算".into());
-    }
+    payload.validate(256)?;
     let mut query = conn.prepare(
         "WITH local AS (
            SELECT id,CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END AS m FROM sessions
@@ -124,9 +140,7 @@ fn recovery_candidates(
     source: &str,
     payload: &LocalCachePreparationPayload,
 ) -> Result<(Vec<RecoveryCandidate>, bool), String> {
-    if payload.limit == 0 || payload.limit > 64 || payload.after.len() > 64 {
-        return Err("CONTENT_PREPARATION_INVALID: 原件分页超过预算".into());
-    }
+    payload.validate(64)?;
     let mut query=conn.prepare("SELECT s.record_id,s.document_id,s.created_at FROM cache_recovery_sources s JOIN cache_recovery_batches b ON b.id=s.batch_id WHERE s.library_source_id=?1 AND s.record_id>?2 AND b.status='pending' ORDER BY s.record_id LIMIT ?3").map_err(|e|e.to_string())?;
     let mut rows = query
         .query_map(params![source, payload.after, payload.limit + 1], |row| {
@@ -225,11 +239,14 @@ pub async fn collab_local_recovery_preparation_page(
     payload: LocalCachePreparationPayload,
 ) -> Result<LocalCachePreparationPage, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let source = database::content_preparation_scope(
+        let Some(source) = database::content_preparation_scope(
             &app,
             &payload.expected_database_name,
             &payload.expected_generation,
-        )?;
+        )?
+        else {
+            return payload.empty_page(64);
+        };
         let (rows, has_more) = {
             let _lock = CACHE_WRITE_LOCK.lock().map_err(|_| "缓存保存锁不可用")?;
             recovery_candidates(&session_store(&app)?, &source, &payload)?

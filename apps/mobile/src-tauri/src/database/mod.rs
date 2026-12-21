@@ -954,12 +954,12 @@ pub(crate) fn content_preparation_scope(
     app: &AppHandle,
     database: &str,
     generation: &str,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let conn = schema::open_active_database(app)?;
     if conn.database_name() != database {
         return Err("DATABASE_REPLACED: 资料库已切换".into());
     }
-    content_preparation::scope(&conn, generation)
+    content_preparation::scan_scope(&conn, generation)
 }
 
 pub(crate) fn history_generation(conn: &rusqlite::Connection) -> Result<String, String> {
