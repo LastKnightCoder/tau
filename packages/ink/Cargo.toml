@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "wasm"]
+members = ["core", "document", "store", "wasm"]
 resolver = "2"
 
 [profile.release]

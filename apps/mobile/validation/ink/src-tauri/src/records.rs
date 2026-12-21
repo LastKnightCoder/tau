@@ -5,6 +5,8 @@ use std::{
     sync::{LazyLock, Mutex, OnceLock},
     time::Instant,
 };
+use tau_ink_document::Change;
+use tau_ink_store::Store;
 use tauri::{
     ipc::{InvokeResponseBody, IpcResponse},
     Manager,
@@ -151,7 +153,7 @@ fn access(dir: &Path, action: &str, data: Option<&str>) -> io::Result<Option<Str
     };
     let path = dir.join(name);
     if let Some(value) = data {
-        if matches!(action, "request" | "trial" | "replay") {
+        if matches!(action, "request" | "trial" | "replay") || draft_key(action).is_some() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "只读实验材料"));
         }
         replace(
@@ -192,6 +194,86 @@ pub struct FixtureStore {
 struct Writer {
     generation: u64,
     fixture: Fixture,
+    database: Option<PathBuf>,
+    drafts: Option<Store>,
+}
+
+fn draft_key(key: &str) -> Option<&str> {
+    match key {
+        "page1" => Some("ink-lab-mathematics/1/page/1"),
+        "page2" => Some("ink-lab-mathematics/1/page/2"),
+        "board" | "copy1" | "copy2" | "sample-script" | "sample-formula" | "sample-angle"
+        | "sample-mark" | "sample-cut" => Some(key),
+        _ => None,
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    base: Option<String>,
+    change: Change,
+}
+
+#[tauri::command]
+pub async fn draft(
+    app: tauri::AppHandle,
+    writer: u64,
+    key: String,
+    data: Option<String>,
+) -> Result<InvokeResponseBody, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let key = draft_key(&key).ok_or("无效的手写页")?;
+        let fixture = app.state::<FixtureStore>();
+        let mut state = fixture.writer.lock().map_err(|_| "手写队列中断")?;
+        if state.generation != writer || writer == 0 {
+            return Err("手写页面已重载".to_owned());
+        }
+        // WebView 重连时请求已被消费。只有实际打开手写页才允许碰该库。
+        if state.drafts.is_none() {
+            let path = state.database.as_ref().ok_or("当前回放不访问手写库")?;
+            state.drafts = Some(Store::open(path).map_err(|e| e.to_string())?);
+        }
+        let store = state.drafts.as_mut().ok_or("手写库未打开")?;
+        let bytes = if let Some(data) = data {
+            if data.len() as u64 > LIMIT {
+                return Err("手写编辑超出容量".to_owned());
+            }
+            let input: Submission = serde_json::from_str(&data).map_err(|_| "手写编辑无效")?;
+            let result = store
+                .commit(key, input.base.as_deref(), input.change)
+                .map_err(|e| e.to_string())?;
+            serde_json::to_vec(&serde_json::json!({
+                "token":result.token, "revision":result.revision,
+                "bytes":result.bytes, "checkpoint":result.checkpoint
+            }))
+        } else {
+            #[derive(serde::Serialize)]
+            struct Opened<'a> {
+                token: &'a str,
+                revision: i64,
+                document: &'a tau_ink_document::Document,
+            }
+            let mut copies = Vec::new();
+            if key == "board" {
+                for name in ["copy1", "copy2"] {
+                    if store.contains(name).map_err(|e| e.to_string())? {
+                        copies.push(name);
+                    }
+                }
+            }
+            let page = store.read(key).map_err(|e| e.to_string())?.map(|p| Opened {
+                token: p.token(),
+                revision: p.revision(),
+                document: p.document(),
+            });
+            serde_json::to_vec(&(page, copies))
+        }
+        .map_err(|_| "无法读取手写稿")?;
+        Ok(InvokeResponseBody::Raw(bytes))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 impl FixtureStore {
@@ -324,13 +406,26 @@ pub async fn record(
         if action == "request" && data.is_none() {
             let mut state = fixture.writer.lock().map_err(|_| "实验文件队列中断")?;
             let request = access(dir, &action, None).map_err(|e| e.to_string())?;
+            state.generation += 1;
+            state.fixture = Fixture::default();
+            state.drafts = None;
+            state.database = None;
+            // 文件名由宿主选择，自动化不能给出任意路径或切入普通试写区。
+            let database = match &request {
+                None => Some("handwriting.sqlite"),
+                Some(text) => {
+                    let input: serde_json::Value =
+                        serde_json::from_str(text).map_err(|_| "实验请求无效")?;
+                    matches!(input["case"].as_str(), Some("journal" | "journalReopen"))
+                        .then_some("fixture-ink.sqlite")
+                }
+            };
+            state.database = database.map(|name| dir.join(name));
             // 备用稿只在选中时读取，单份损坏不能阻断主稿启动。
             let available = ["trial", "replay", "copy1", "copy2"]
                 .into_iter()
                 .filter(|name| request.is_none() && dir.join(format!("{name}.json")).is_file())
                 .collect();
-            state.generation += 1;
-            state.fixture = Fixture::default();
             return Ok(Stored::Opened {
                 writer: state.generation,
                 request,

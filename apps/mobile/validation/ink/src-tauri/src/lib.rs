@@ -38,7 +38,12 @@ pub fn run() {
     tauri::Builder::default()
         .manage(records::FixtureStore::default())
         .plugin(tauri_plugin_ink_surface::init())
-        .invoke_handler(tauri::generate_handler![surface, connect, records::record])
+        .invoke_handler(tauri::generate_handler![
+            surface,
+            connect,
+            records::record,
+            records::draft
+        ])
         .run(tauri::generate_context!())
         .expect("无法启动手写验证应用");
 }

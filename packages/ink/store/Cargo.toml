@@ -1,0 +1,11 @@
+[package]
+name = "tau-ink-store"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tau-ink-document = { path = "../document" }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled"] }
+sha2 = "0.10"
+thiserror = "2"

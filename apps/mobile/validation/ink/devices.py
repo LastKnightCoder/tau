@@ -30,6 +30,7 @@ ADB = SDK / "platform-tools/adb"
 SIM = ["xcrun", "simctl"]
 APP = "Tau Ink Lab.app"
 MANUAL_FILES = {
+    "handwriting.sqlite", "handwriting.sqlite-wal", "handwriting.sqlite-shm",
     "board.json", "trial.json", "replay.json", "copy1.json", "copy2.json", "page1.json", "page2.json",
     "sample-script.json", "sample-formula.json", "sample-angle.json", "sample-mark.json", "sample-cut.json",
 }

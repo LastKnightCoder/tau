@@ -82,6 +82,8 @@ def run(
     **options,
 ):
     if case in (
+        "journal",
+        "journalReopen",
         "reconnect",
         "sampleSwitch",
         "shortLine",
@@ -155,6 +157,7 @@ if __name__ == "__main__":
         "--case",
         default="boot",
         choices=(
+            "journal",
             "boot",
             "input",
             "system",
@@ -283,7 +286,11 @@ if __name__ == "__main__":
                 or not result["result"].get("candidate")
             ):
                 raise RuntimeError("候选笔迹未覆盖所有关键位置")
-        if args.case == "volume":
+        if args.case == "journal":
+            reopened, _ = run(device, "journalReopen", snapshot=False)
+            if result["result"] != reopened["result"] or reopened["saved"]:
+                raise RuntimeError("重开改变了手写页回执")
+        elif args.case == "volume":
             run(
                 device,
                 "volume",

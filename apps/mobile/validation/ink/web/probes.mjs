@@ -1216,7 +1216,78 @@ function previewTrial(run) {
     context.request.viewPreview ? context.native.withViewPreview(() => run(context)) : run(context);
 }
 
+// Use the ordinary editor, save queue and native page store in a disposable database.
+async function journal({ request, editor, native, book, save, flush, refresh, currentDraft }) {
+  const writing = request.case === "journal";
+  const receipts = {};
+  const note = () => {
+    const { key, token, revision } = currentDraft();
+    requireResult(token && revision > 0, "手写页没有持久回执");
+    receipts[key] = { token, revision };
+  };
+  if (writing) {
+    editor.tool = "pen";
+    refresh();
+    await native.submit([110, 150, -1, 0, 310, 150, 0, 20, 510, 150, 0.8, 40]);
+    await native.submit([100, 250, 0.5, 0]);
+    await flush();
+    requireResult(
+      editor.gesture([300, 100, -1, 0, 300, 200, -1, 30], "合成", "erase"),
+      "切口未命中"
+    );
+    const cut = save();
+    editor.selected.add(editor.strokes[0]);
+    editor.gesture([0, 0, -1, 0, 12, 8, -1, 12], "合成", "move");
+    const move = save();
+    editor.history(false);
+    const undo = save();
+    editor.history(true);
+    const redo = save();
+    const edits = await Promise.all([cut, move, undo, redo]);
+    requireResult(
+      edits.some(r => !r.checkpoint && r.bytes > 0),
+      "未产生增量"
+    );
+  }
+  await flush();
+  const first = editor.strokes[0];
+  requireResult(
+    editor.strokes.length === 2 &&
+      first.dx === 12 &&
+      first.dy === 8 &&
+      first.cuts.length === 1 &&
+      first.rows[2] === -1 &&
+      first.rows[6] === 0,
+    "白板编辑未完整恢复"
+  );
+  const board = editor.save();
+  note();
+  for (const page of [1, 2]) {
+    await book.open(page);
+    if (writing) {
+      editor.replace([]);
+      editor.tool = "mono";
+      refresh();
+      await native.submit([100 * page, 200, -1, 0, 500, 220, -1, 15]);
+      await flush();
+    }
+    requireResult(
+      editor.strokes.length === 1 &&
+        editor.strokes[0].rows[0] === 100 * page &&
+        editor.strokes[0].tool === "mono",
+      "练习页串页或丢失"
+    );
+    note();
+  }
+  await book.openExample("formula");
+  await book.open(0);
+  requireResult(editor.save() === board, "从样例返回后手写稿发生变化");
+  return receipts;
+}
+
 export const probes = {
+  journal,
+  journalReopen: journal,
   allocations: previewTrial(allocations),
   fileHeap,
   saveCosts,

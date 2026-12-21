@@ -1,10 +1,6 @@
-import {
-  defaults,
-  encodePage,
-  serialize,
-  timeSpan,
-} from "../../../../../packages/ink/validation/session.mjs";
+import { defaults, encodePage, timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { WriteQueue } from "./writes.mjs";
+import { Draft, legacyPage } from "./draft.mjs";
 import { showCard } from "./cover.mjs";
 import { createBook, examples, originals, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
@@ -19,6 +15,23 @@ import { attachPointer } from "./pointer.mjs";
 const get = id => document.getElementById(id);
 const decode = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 let writer;
+let draft;
+function rawText(result) {
+  if (result instanceof ArrayBuffer) return decode.decode(result);
+  if (Array.isArray(result)) return decode.decode(Uint8Array.from(result));
+  throw Error("没有收到完整的文件字节");
+}
+
+function createDraft(key, available) {
+  return new Draft(key, async (key, data) => {
+    const result = JSON.parse(rawText(await invoke("draft", { writer, key, data })));
+    if (data !== null) return result;
+    const [page, copies] = result;
+    for (const copy of copies) available?.add(copy);
+    return page;
+  });
+}
+
 async function record(action, data = null, base = null, fileBacked = false, preferClone = false) {
   const bytes = data === null && action !== "clock";
   const result = await invoke("record", {
@@ -32,9 +45,7 @@ async function record(action, data = null, base = null, fileBacked = false, pref
   });
   if (!bytes || result === null) return result;
   // 直接读取原文件，避免先转义为外层 JSON 字符串再还原。
-  if (result instanceof ArrayBuffer) return decode.decode(result);
-  if (Array.isArray(result)) return decode.decode(Uint8Array.from(result));
-  throw Error("没有收到完整的文件字节");
+  return rawText(result);
 }
 const send = data => record("report", JSON.stringify({ id: "com.txiong.tau.inklab", ...data }));
 const started = performance.now();
@@ -147,6 +158,7 @@ function refresh() {
 
 function save() {
   const begin = performance.now();
+  if (draft) return queue.enqueue(draft.key, draft.save(editor.strokes, editor.config), begin);
   const number = book.number();
   if (trial && queue.measure && !number && !book.example()) {
     const page = encodePage(editor.strokes, editor.config, editor.encoded);
@@ -305,9 +317,17 @@ async function start() {
   )
     throw Error("未知自动化场景");
   const resuming = scenario === "resume" || (scenario === "reconnect" && request.priorEpoch);
-  const existing = trial ? (resuming ? await record("fixture") : null) : await record("board");
+  const available = new Set(opened.available);
+  if (!trial || scenario === "journal" || scenario === "journalReopen")
+    draft = createDraft("board", available);
+  const stored = await draft?.open();
+  const existing =
+    stored ?? (trial ? (resuming ? await record("fixture") : null) : await record("board"));
   editor = new Editor(get("paper"), filter);
-  editor.reset(!trial && existing === null ? serialize([], defaults) : existing);
+  if (stored) editor.load(stored);
+  else if (draft)
+    editor.load(existing === null ? { strokes: [], config: defaults } : legacyPage(existing));
+  else editor.reset(existing);
   const appearance = matchMedia("(prefers-color-scheme: dark)");
   const theme = () => {
     editor.dark = trial && request.theme ? request.theme === "dark" : appearance.matches;
@@ -373,7 +393,7 @@ async function start() {
   if (!trial) {
     const select = get("restore");
     for (const [key, source] of Object.entries(originals)) {
-      if (opened.available.includes(key) || opened.available.includes(source)) {
+      if (available.has(key) || available.has(source)) {
         select.add(new Option(key === "copy1" ? "试写 A" : "试写 B", key));
       }
     }
@@ -395,6 +415,10 @@ async function start() {
     editor,
     native,
     trial,
+    createDraft: draft ? createDraft : null,
+    setDraft: value => {
+      draft = value;
+    },
     volume: trial && scenario === "volume",
     slot: () => slot,
     selectSlot: key => {
@@ -514,7 +538,7 @@ async function start() {
   }
   let result;
   if (trial && Object.hasOwn(probes, scenario)) {
-    if (!resuming) editor.replace([]);
+    if (!resuming && scenario !== "journalReopen") editor.replace([]);
     refresh();
     await native.update();
     result = await probes[scenario]({
@@ -529,6 +553,7 @@ async function start() {
       book,
       writes: queue.measurements,
       queue,
+      currentDraft: () => draft,
       flush,
     });
     if (measureSnapshots) {

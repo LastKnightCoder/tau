@@ -104,6 +104,10 @@ export class Editor {
       json === null
         ? { strokes: preset("script"), config: { ...defaults } }
         : restore(json, { mixed: true });
+    this.load(data);
+  }
+
+  load(data) {
     this.target = (this.target ?? 0) + 1;
     this.config = { ...data.config, curve: data.config.curve ?? 1 };
     this.strokes = data.strokes;

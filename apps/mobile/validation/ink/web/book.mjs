@@ -2,6 +2,7 @@ import { preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { surface, painted } from "./native.mjs";
 import { fitPage } from "./viewport.mjs";
 import { defaults, serialize } from "../../../../../packages/ink/validation/session.mjs";
+import { legacyPage } from "./draft.mjs";
 
 export const examples = {
   script: "签名",
@@ -38,6 +39,8 @@ export function createBook({
   volume = false,
   slot,
   selectSlot,
+  createDraft,
+  setDraft,
   flush,
   record,
   stop,
@@ -107,8 +110,11 @@ export function createBook({
       await flush();
       const original = originals[destination];
       // 切换前队列仍属于上一个目标，按将要打开的目标读取，成功后再切换写入位置。
+      const key = sample ? "sample-" + sample : n ? "page" + n : destination;
+      const draft = createDraft?.(key);
+      const stored = await draft?.open();
       let data = null;
-      if (!fresh) {
+      if (!stored && !fresh && !(draft && trial)) {
         if (sample) data = await record(sampleFile(sample));
         else if (n) data = await record(storage(n));
         else if (trial) data = await record("fixture");
@@ -117,11 +123,16 @@ export function createBook({
           if (original && data === null) throw Error("试写稿已不可用");
         }
       }
-      const json = n
-        ? openPacket(n, data, volume)
-        : (data ?? serialize(sample ? preset(sample) : [], defaults));
+      const json = stored
+        ? null
+        : n
+          ? openPacket(n, data, volume)
+          : (data ?? serialize(sample ? preset(sample) : [], defaults));
       const src = n ? await render(n) : null;
-      editor.reset(json);
+      if (stored) editor.load(stored);
+      else if (draft && data !== null) editor.load(legacyPage(json));
+      else editor.reset(json);
+      if (draft) setDraft(draft);
       example = sample;
       selectSlot(destination);
       editor.page = n ? { number: n, turn: 0, zoom: 1, panX: 0, panY: 0, pan: false } : null;
@@ -147,7 +158,7 @@ export function createBook({
       refresh();
       get("store").textContent = trial
         ? "隔离回放"
-        : data
+        : stored || data
           ? "已从本机恢复"
           : n
             ? "空白批注"
