@@ -2,8 +2,13 @@ import { create } from "zustand";
 import { Editor } from "slate";
 import { SearchResult } from "@/types";
 import { wrapContentLink } from "../components/utils";
-import { cleanupMentionPanel } from "../plugins/withMentionCommands";
-import { IMentionPanelState, IMentionPanelActions } from "./MentionPanelContext";
+import type {
+  IMentionPanelState,
+  IMentionPanelActions,
+  MentionPanelStoreType,
+} from "./MentionPanelContext";
+
+export const mentionStores = new WeakMap<Editor, MentionPanelStoreType>();
 
 const defaultPanelState: IMentionPanelState = {
   mentionPanelVisible: false,
@@ -63,10 +68,6 @@ export const createMentionPanelStore = (editor: Editor) => {
       wrapContentLink(editor, item.contentId, item.type, item.title, item.id, displayText);
 
       reset();
-      // 卸载面板
-      setTimeout(() => {
-        cleanupMentionPanel(editor);
-      }, 0);
     },
 
     reset: () => {

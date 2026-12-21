@@ -3,7 +3,7 @@ import { createParagraph, type ParagraphElement, type ElementBehaviors } from "@
 
 import type { ContentLinkElement } from "./types";
 import { resolveMentionTrigger } from "./triggers";
-import { editorPanels, createPanel } from "./plugins/withMentionCommands";
+import { mentionStores } from "./stores/createMentionPanelStore";
 
 /** 只有落在根节点或块级子节点之间的引用才需要补段落。 */
 const normalize: ElementBehaviors<ContentLinkElement>["normalize"] = (editor, [, path]) => {
@@ -36,10 +36,10 @@ const getCharBeforeCursor = (editor: Editor): string => {
  * 文本插入本身交给默认行为（返回 false），这里只管面板。
  */
 const insertMention: ElementBehaviors<ParagraphElement>["insertText"] = (editor, _entry, text) => {
+  const store = mentionStores.get(editor);
+  if (!store) return false;
   const trigger = resolveMentionTrigger(text, getCharBeforeCursor(editor));
   if (trigger) {
-    // 动态创建面板
-    const { store } = createPanel(editor);
     const state = store.getState();
 
     if (!state.mentionPanelVisible) {
@@ -62,30 +62,25 @@ const insertMention: ElementBehaviors<ParagraphElement>["insertText"] = (editor,
     return false;
   }
 
-  // 如果面板已存在，更新输入
-  const panelInfo = editorPanels.get(editor);
-  if (panelInfo) {
-    const { store } = panelInfo;
-    const state = store.getState();
-    const { mentionPanelVisible, inputValue, trigger: activeTrigger } = state;
+  const state = store.getState();
+  const { mentionPanelVisible, inputValue, trigger: activeTrigger } = state;
 
-    if (mentionPanelVisible) {
-      if (text === " " && activeTrigger === "@") {
-        store.getState().reset();
-      } else {
-        const selection = window.getSelection();
-        if (selection && selection.rangeCount > 0) {
-          const range = selection.getRangeAt(0);
-          const rect = range.getBoundingClientRect();
-          const position = {
-            x: rect.left,
-            y: rect.top + rect.height,
-          };
-          store.setState({
-            inputValue: inputValue + text,
-            position,
-          });
-        }
+  if (mentionPanelVisible) {
+    if (text === " " && activeTrigger === "@") {
+      store.getState().reset();
+    } else {
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount > 0) {
+        const range = selection.getRangeAt(0);
+        const rect = range.getBoundingClientRect();
+        const position = {
+          x: rect.left,
+          y: rect.top + rect.height,
+        };
+        store.setState({
+          inputValue: inputValue + text,
+          position,
+        });
       }
     }
   }
