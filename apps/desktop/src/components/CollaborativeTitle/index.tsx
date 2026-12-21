@@ -1,8 +1,8 @@
 import {
-  forwardRef,
   useCallback,
   useEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
@@ -14,12 +14,21 @@ import useContentSession from "@/hooks/useContentSession";
 import useCollaborationDocument from "@/hooks/useCollaborationDocument";
 import useCollaborationPresence from "@/hooks/useCollaborationPresence";
 
-type Props = ComponentProps<typeof EditText> & {
+type TitleProps =
+  | (ComponentProps<typeof EditText> & { singleLine?: false })
+  | (Pick<ComponentProps<"input">, "className" | "placeholder" | "aria-label"> & {
+      singleLine: true;
+      defaultValue: string;
+      contentEditable: boolean;
+      onChange: (title: string) => void;
+    });
+
+type Props = TitleProps & {
   contentId: number;
   source: Omit<ContentSessionTarget, "contentId">;
 };
 
-type FieldProps = ComponentProps<typeof EditText> & {
+type FieldProps = TitleProps & {
   binding?: ContentCollaborationBinding;
   article?: SharedContent;
   frozen?: boolean;
@@ -28,135 +37,78 @@ type FieldProps = ComponentProps<typeof EditText> & {
 };
 
 /** 按本地内容接入会话的标题（文章 / 项目文档等编辑页） */
-const CollaborativeTitle = forwardRef<EditTextHandle, Props>(
-  ({ contentId, source, ...props }, ref) => {
-    const { entry, error: sessionError } = useContentSession(contentId, source);
-    const { binding, article, frozen, error } = useCollaborationDocument(
-      entry?.documentId,
-      entry?.mode
-    );
-    return (
-      <CollaborativeTitleField
-        {...props}
-        ref={ref}
-        binding={binding}
-        article={article}
-        frozen={frozen}
-        error={error || sessionError}
-      />
-    );
-  }
-);
+export default function CollaborativeTitle({ contentId, source, ...props }: Props) {
+  const { entry, error: sessionError } = useContentSession(contentId, source);
+  const { binding, article, frozen, error } = useCollaborationDocument(
+    entry?.documentId,
+    entry?.mode
+  );
+  return (
+    <CollaborativeTitleField
+      {...props}
+      binding={binding}
+      article={article}
+      frozen={frozen}
+      error={error || sessionError}
+    />
+  );
+}
 
 /**
  * 协作标题输入：直接消费调用方已建立的会话绑定（协作页同一视图的正文与标题共用一个
  * binding）。远端改动时按 Y 相对位置恢复本地选区，输入法组合期间不写入共享文本。
  */
-export const CollaborativeTitleField = forwardRef<EditTextHandle, FieldProps>(
-  ({ binding, article, frozen = false, error, onChange, ...props }, ref) => {
-    const subscribeTitle = useCallback(
-      (notify: () => void) => {
-        const text = binding?.doc.getText("title");
-        if (!text) return () => undefined;
-        text.observe(notify);
-        return () => text.unobserve(notify);
-      },
-      [binding]
-    );
-    const readTitle = useCallback(
-      () => (binding ? binding.doc.getText("title").toString() : article?.title),
-      [binding, article?.title]
-    );
-    const title = useSyncExternalStore(subscribeTitle, readTitle);
-    const presence = useCollaborationPresence(binding, !props.contentEditable || frozen);
-    const container = useRef<HTMLSpanElement>(null);
-    const input = useRef<EditTextHandle | null>(null);
-    const releaseUpdates = useRef<(() => void) | undefined>(undefined);
-    const selection = useRef<{ anchor: Y.RelativePosition; focus: Y.RelativePosition } | undefined>(
-      undefined
-    );
-    const callback = useRef(onChange);
-    callback.current = onChange;
-    const readInput = useCallback(() => {
-      const value = input.current?.getValue() ?? "";
-      // Chromium 清空可编辑区域后会留下占位的 <br>。
-      if (
-        value === "\n" &&
-        container.current?.querySelector("[contenteditable]")?.innerHTML === "<br>"
-      )
-        return "";
-      return value;
-    }, []);
-    const commitTitle = useCallback(() => {
-      if (releaseUpdates.current || !binding || frozen || !props.contentEditable || !input.current)
-        return;
-      const title = readInput().slice(0, 500);
-      const text = binding.doc.getText("title");
-      if (title !== text.toString())
-        binding.doc.transact(() => replaceText(text, title), binding.origin);
-    }, [binding, frozen, props.contentEditable, readInput]);
-    const finishComposition = useCallback(() => {
-      const release = releaseUpdates.current;
-      if (!release) return;
-      releaseUpdates.current = undefined;
-      try {
-        commitTitle();
-      } finally {
-        release();
-      }
-    }, [commitTitle]);
-    useEffect(() => {
-      if (!binding) return;
-      const before = (transaction: Y.Transaction) => {
-        selection.current = undefined;
-        if (transaction.origin === binding.origin) return;
-        const range = window.getSelection();
-        if (
-          !range?.anchorNode ||
-          !container.current?.contains(range.anchorNode) ||
-          !range.focusNode
-        )
-          return;
-        const root = container.current.querySelector("[contenteditable]");
-        if (!root) return;
-        const offset = (node: Node, end: number) => {
-          const value = document.createRange();
-          value.selectNodeContents(root);
-          value.setEnd(node, end);
-          return value.toString().length;
-        };
-        const title = binding.doc.getText("title");
-        selection.current = {
-          anchor: Y.createRelativePositionFromTypeIndex(
-            title,
-            Math.min(title.length, offset(range.anchorNode, range.anchorOffset))
-          ),
-          focus: Y.createRelativePositionFromTypeIndex(
-            title,
-            Math.min(title.length, offset(range.focusNode, range.focusOffset))
-          ),
-        };
-      };
-      binding.doc.on("beforeTransaction", before);
-      const flush = binding.flushLocal;
-      const flushInputs = () => {
-        finishComposition();
-        flush?.();
-      };
-      binding.flushLocal = flushInputs;
-      return () => {
-        binding.doc.off("beforeTransaction", before);
-        if (binding.flushLocal === flushInputs) binding.flushLocal = flush;
-        releaseUpdates.current?.();
-        releaseUpdates.current = undefined;
-      };
-    }, [binding, finishComposition]);
-    useEffect(() => {
-      if (!binding || title === undefined) return;
+export function CollaborativeTitleField({
+  binding,
+  article,
+  frozen = false,
+  error,
+  onChange,
+  ...props
+}: FieldProps) {
+  const subscribeTitle = useCallback(
+    (notify: () => void) => {
+      const text = binding?.doc.getText("title");
+      if (!text) return () => undefined;
+      text.observe(notify);
+      return () => text.unobserve(notify);
+    },
+    [binding]
+  );
+  const readTitle = useCallback(
+    () => (binding ? binding.doc.getText("title").toString() : article?.title),
+    [binding, article?.title]
+  );
+  const title = useSyncExternalStore(subscribeTitle, readTitle);
+  const editable = Boolean(binding && props.contentEditable && !frozen);
+  const presence = useCollaborationPresence(binding, !editable);
+  const container = useRef<HTMLSpanElement>(null);
+  const input = useRef<EditTextHandle | HTMLInputElement | null>(null);
+  const [initialTitle] = useState(props.defaultValue);
+  const releaseUpdates = useRef<(() => void) | undefined>(undefined);
+  const selection = useRef<{ anchor: Y.RelativePosition; focus: Y.RelativePosition } | undefined>(
+    undefined
+  );
+  const callback = useRef(onChange);
+  callback.current = onChange;
+  const readInput = useCallback(() => {
+    if (input.current instanceof HTMLInputElement) return input.current.value;
+    const value = input.current?.getValue() ?? "";
+    // Chromium 清空可编辑区域后会留下占位的 <br>。
+    if (
+      value === "\n" &&
+      container.current?.querySelector("[contenteditable]")?.innerHTML === "<br>"
+    )
+      return "";
+    return value;
+  }, []);
+  const syncInput = useCallback(
+    (title: string) => {
+      if (!binding || releaseUpdates.current) return;
       if (readInput() !== title) {
-        input.current?.setValue(title);
-        const text = container.current?.querySelector("[contenteditable]")?.firstChild;
-        if (selection.current && text?.nodeType === Node.TEXT_NODE) {
+        if (input.current instanceof HTMLInputElement) input.current.value = title;
+        else input.current?.setValue(title);
+        if (selection.current) {
           const anchor = Y.createAbsolutePositionFromRelativePosition(
             selection.current.anchor,
             binding.doc
@@ -166,48 +118,154 @@ export const CollaborativeTitleField = forwardRef<EditTextHandle, FieldProps>(
             binding.doc
           );
           if (anchor && focus)
-            window
-              .getSelection()
-              ?.setBaseAndExtent(
-                text,
-                Math.min(anchor.index, text.textContent?.length || 0),
-                text,
-                Math.min(focus.index, text.textContent?.length || 0)
-              );
+            restoreSelection(input.current, container.current, anchor.index, focus.index);
         }
       }
       selection.current = undefined;
-      callback.current?.(title);
-    }, [binding, title, readInput]);
-    return (
-      <span
-        ref={container}
-        style={{ display: "contents" }}
-        title={error}
-        onFocusCapture={presence.onFocus}
-        onBlurCapture={presence.onBlur}
-        onInputCapture={event => {
-          if (!(event.nativeEvent as InputEvent).isComposing) commitTitle();
-        }}
-        onCompositionStartCapture={() => {
-          if (binding) releaseUpdates.current ??= holdRemoteDocumentUpdates(binding.doc);
-        }}
-        onCompositionEndCapture={finishComposition}
-      >
+    },
+    [binding, readInput]
+  );
+  // 已确认的输入立即进入文档，冲刷正文时不能替输入法确认候选词。
+  const commitTitle = () => {
+    if (releaseUpdates.current || !binding || !editable || !input.current) return;
+    const title = readInput().slice(0, 500);
+    const text = binding.doc.getText("title");
+    if (title !== text.toString())
+      binding.doc.transact(() => replaceText(text, title), binding.origin);
+  };
+  const finishComposition = () => {
+    const release = releaseUpdates.current;
+    if (!release) return;
+    releaseUpdates.current = undefined;
+    try {
+      commitTitle();
+    } finally {
+      release();
+    }
+    // 部分输入法会紧接着再发 input，先把合并后的标题和选区同步回来。
+    if (binding) syncInput(binding.doc.getText("title").toString());
+  };
+  useEffect(() => {
+    if (!binding) return;
+    if (!editable) {
+      syncInput(binding.doc.getText("title").toString());
+      return;
+    }
+    const before = (transaction: Y.Transaction) => {
+      selection.current = undefined;
+      if (transaction.origin === binding.origin) return;
+      const range = readSelection(input.current, container.current);
+      if (!range) return;
+      const title = binding.doc.getText("title");
+      selection.current = {
+        anchor: Y.createRelativePositionFromTypeIndex(title, Math.min(title.length, range.anchor)),
+        focus: Y.createRelativePositionFromTypeIndex(title, Math.min(title.length, range.focus)),
+      };
+    };
+    binding.doc.on("beforeTransaction", before);
+    return () => {
+      binding.doc.off("beforeTransaction", before);
+      releaseUpdates.current?.();
+      releaseUpdates.current = undefined;
+    };
+  }, [binding, editable, syncInput]);
+  useEffect(() => {
+    if (!binding || title === undefined) return;
+    syncInput(title);
+    callback.current?.(title);
+  }, [binding, title, syncInput]);
+  return (
+    <span
+      ref={container}
+      style={{ display: "contents" }}
+      title={error}
+      onFocusCapture={presence.onFocus}
+      onBlurCapture={presence.onBlur}
+      onInputCapture={event => {
+        if (!(event.nativeEvent as InputEvent).isComposing) commitTitle();
+      }}
+      onCompositionStartCapture={() => {
+        if (binding && editable) releaseUpdates.current ??= holdRemoteDocumentUpdates(binding.doc);
+      }}
+      onCompositionEndCapture={finishComposition}
+    >
+      {props.singleLine ? (
+        <input
+          ref={node => {
+            input.current = node;
+          }}
+          defaultValue={initialTitle}
+          readOnly={!editable}
+          maxLength={500}
+          aria-label={props["aria-label"]}
+          placeholder={props.placeholder}
+          className={props.className}
+          onKeyDown={event => {
+            if (event.key === "Enter" && !releaseUpdates.current && !event.nativeEvent.isComposing)
+              event.currentTarget.blur();
+          }}
+        />
+      ) : (
         <EditText
           {...props}
           ref={value => {
             input.current = value;
-            if (typeof ref === "function") ref(value);
-            else if (ref) ref.current = value;
+            if (typeof props.ref === "function") props.ref(value);
+            else if (props.ref) props.ref.current = value;
           }}
-          contentEditable={props.contentEditable && Boolean(binding) && !frozen}
+          contentEditable={editable}
         />
-      </span>
-    );
-  }
-);
+      )}
+    </span>
+  );
+}
 
-CollaborativeTitle.displayName = "CollaborativeTitle";
-CollaborativeTitleField.displayName = "CollaborativeTitleField";
-export default CollaborativeTitle;
+function readSelection(
+  input: EditTextHandle | HTMLInputElement | null,
+  container: HTMLSpanElement | null
+) {
+  if (input instanceof HTMLInputElement) {
+    if (document.activeElement !== input) return;
+    const start = input.selectionStart ?? 0;
+    const end = input.selectionEnd ?? start;
+    return input.selectionDirection === "backward"
+      ? { anchor: end, focus: start }
+      : { anchor: start, focus: end };
+  }
+  const range = window.getSelection();
+  if (!range?.anchorNode || !container?.contains(range.anchorNode) || !range.focusNode) return;
+  const root = container.querySelector("[contenteditable]");
+  if (!root) return;
+  const offset = (node: Node, end: number) => {
+    const value = document.createRange();
+    value.selectNodeContents(root);
+    value.setEnd(node, end);
+    return value.toString().length;
+  };
+  return {
+    anchor: offset(range.anchorNode, range.anchorOffset),
+    focus: offset(range.focusNode, range.focusOffset),
+  };
+}
+
+function restoreSelection(
+  input: EditTextHandle | HTMLInputElement | null,
+  container: HTMLSpanElement | null,
+  anchor: number,
+  focus: number
+) {
+  if (input instanceof HTMLInputElement) {
+    input.setSelectionRange(
+      Math.min(anchor, focus),
+      Math.max(anchor, focus),
+      anchor > focus ? "backward" : "forward"
+    );
+    return;
+  }
+  const text = container?.querySelector("[contenteditable]")?.firstChild;
+  if (text?.nodeType !== Node.TEXT_NODE) return;
+  const length = text.textContent?.length ?? 0;
+  window
+    .getSelection()
+    ?.setBaseAndExtent(text, Math.min(anchor, length), text, Math.min(focus, length));
+}

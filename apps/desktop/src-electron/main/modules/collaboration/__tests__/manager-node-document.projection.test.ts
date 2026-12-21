@@ -285,8 +285,14 @@ describe("桌面编辑投影与资产保全", () => {
     ).updateTime;
     const read = vi.spyOn(ContentDocumentTable, "read");
     const localize = vi.spyOn(localAssets, "localizeDocument");
+    const indexed: unknown[] = [];
+    host.notifyExternalWrite.mockImplementation((event, name) => {
+      if (event === "update-article" && host.databases.get(name) === db && !db.inTransaction)
+        indexed.push(db.prepare("SELECT title FROM articles WHERE id=1").pluck().get());
+    });
     session.doc.getText("title").insert(0, "修改标题");
     await local.project(session);
+    expect(indexed).toEqual(["修改标题"]);
     expect(read).not.toHaveBeenCalled();
     expect(localize).not.toHaveBeenCalled();
     expect(ArticleTable.getArticleById(db, 1).title).toBe("修改标题");

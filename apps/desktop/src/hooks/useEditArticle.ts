@@ -1,24 +1,23 @@
 import { useEffect, useRef, useState } from "react";
 import { useMemoizedFn } from "ahooks";
-import { Descendant, Editor } from "slate";
-import { produce } from "immer";
+import type { Descendant, Editor } from "slate";
 
 import { getContentLength } from "@/utils";
-import { IArticle } from "@/types";
+import { sameTags } from "@/utils/tags";
+import type { IArticle } from "@/types";
 import { DEFAULT_ARTICLE_CONTENT } from "@/constants";
-import { updateArticle } from "@/commands";
 import { articleCommands } from "@/commands/contracts/article";
-import { patchScopedArticle } from "@/commands/article";
+import { getWindowDatabaseConnection } from "@/services/command-context";
 import useSettingStore from "@/stores/useSettingStore";
-import { useDatabaseConnectionId } from "./useDatabaseCommands";
+import { useDatabaseCommands } from "./useDatabaseCommands";
 import { useDatabaseQuery } from "./useDatabaseQuery";
 
 const useEditArticle = (articleId?: number, onLoadError?: () => void) => {
   const [readonly, setReadonly] = useState(false);
   const databaseName = useSettingStore(state => state.setting.database.active);
-  const connectionId = useDatabaseConnectionId(databaseName);
+  const { commands, connectionId } = useDatabaseCommands(articleCommands, databaseName);
   const loaded = useRef<string | undefined>(undefined);
-  const scope = `${databaseName}:${connectionId}:${articleId}`;
+  const scope = `${databaseName}:${connectionId}`;
   const query = useDatabaseQuery(
     articleCommands,
     { databaseName, connectionId },
@@ -35,122 +34,94 @@ const useEditArticle = (articleId?: number, onLoadError?: () => void) => {
 
   const prevArticle = useRef<IArticle | undefined>(undefined);
 
-  useEffect(() => {
-    const article = query.data;
-    if (!article || article.id !== articleId) return;
+  const onArticleUpdated = useMemoizedFn((article: IArticle) => {
+    if (article.id !== articleId) return;
     const previous = prevArticle.current;
-    const fresh = loaded.current !== scope || !previous;
+    const fresh =
+      loaded.current !== scope ||
+      previous?.id !== article.id ||
+      previous.contentId !== article.contentId;
     if (fresh) setInitValue(article.content);
     setEditingArticle(current => {
       if (fresh || !current || current.id !== article.id || !previous) return article;
-      const merged = { ...article, content: current.content, count: current.count };
-      for (const key of [
-        "title",
-        "tags",
-        "isTop",
-        "isDelete",
-        "bannerBg",
-        "bannerPosition",
-        "author",
-        "links",
-      ] as const)
-        if (JSON.stringify(current[key]) !== JSON.stringify(previous[key]))
-          Object.assign(merged, { [key]: current[key] });
-      return merged;
+      // 文档会话中的标题和正文可能已领先于数据库投影。
+      return {
+        ...article,
+        title: current.title,
+        content: current.content,
+        count: current.count,
+        tags: sameTags(current.tags, previous.tags) ? article.tags : current.tags,
+      };
     });
     prevArticle.current = article;
     loaded.current = scope;
-  }, [query.data, articleId, scope]);
+  });
+  useEffect(() => {
+    if (query.data) onArticleUpdated(query.data);
+  }, [query.data, articleId, scope, onArticleUpdated]);
   useEffect(() => {
     if (query.error) onLoadError?.();
   }, [query.error, onLoadError]);
 
   const onInit = useMemoizedFn((editor: Editor, content: Descendant[]) => {
-    if (!editor || !editingArticle) return;
+    if (!editor) return;
     const wordsCount = getContentLength(content);
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.count = wordsCount;
-    });
-    setEditingArticle(newEditingArticle);
+    setEditingArticle(current => current && { ...current, count: wordsCount });
   });
 
   const onContentChange = useMemoizedFn((content: Descendant[]) => {
-    if (!editingArticle) return;
     const wordsCount = getContentLength(content);
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.content = content;
-      draft.count = wordsCount;
-    });
-    setEditingArticle(newEditingArticle);
+    setEditingArticle(current => current && { ...current, content, count: wordsCount });
   });
 
   const onTitleChange = useMemoizedFn((title: string) => {
-    if (!editingArticle) return;
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.title = title;
-    });
-    setEditingArticle(newEditingArticle);
+    setEditingArticle(current =>
+      current && current.title !== title ? { ...current, title } : current
+    );
   });
 
   const onAddTag = useMemoizedFn((tag: string) => {
-    if (!editingArticle || editingArticle.tags.includes(tag)) return;
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.tags.push(tag);
-    });
-    setEditingArticle(newEditingArticle);
+    setEditingArticle(current =>
+      current && !current.tags.includes(tag)
+        ? { ...current, tags: [...current.tags, tag] }
+        : current
+    );
   });
 
   const onDeleteTag = useMemoizedFn((tag: string) => {
-    if (!editingArticle) return;
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.tags = draft.tags.filter(t => t !== tag);
-    });
-    setEditingArticle(newEditingArticle);
+    setEditingArticle(
+      current => current && { ...current, tags: current.tags.filter(t => t !== tag) }
+    );
   });
 
   const onTagsChange = useMemoizedFn((tags: string[]) => {
-    if (!editingArticle) return;
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.tags = tags;
-    });
-    setEditingArticle(newEditingArticle);
+    setEditingArticle(current => current && { ...current, tags });
   });
 
   const saveArticle = useMemoizedFn(async () => {
-    if (!editingArticle) return null;
-    const changed =
-      JSON.stringify({
-        ...editingArticle,
-        content: undefined,
-        count: undefined,
-      }) !==
-      JSON.stringify({
-        ...prevArticle.current,
-        content: undefined,
-        count: undefined,
-      });
-    if (!changed) return null;
-    const titleChanged = editingArticle.title !== prevArticle.current?.title;
-    const updatedTitle = titleChanged
-      ? await patchScopedArticle(databaseName, editingArticle.id, {
-          title: editingArticle.title,
-          expectedTitle: prevArticle.current?.title,
-        })
-      : undefined;
-    const newEditingArticle = await updateArticle({
-      ...editingArticle,
-      title: updatedTitle?.title ?? editingArticle.title,
+    const previous = prevArticle.current;
+    if (
+      !editingArticle ||
+      loaded.current !== scope ||
+      previous?.id !== editingArticle.id ||
+      sameTags(editingArticle.tags, previous.tags)
+    )
+      return null;
+    // 置顶由列表和文章切换器独立写入，回执中的其他字段不代表本地编辑。
+    const saved = await commands.patchScoped.call({
+      databaseName,
+      id: editingArticle.id,
+      patch: { tags: editingArticle.tags },
     });
-    prevArticle.current = newEditingArticle;
-    return newEditingArticle;
-  });
-
-  const toggleIsTop = useMemoizedFn(() => {
-    if (!editingArticle) return;
-    const newEditingArticle = produce(editingArticle, draft => {
-      draft.isTop = !editingArticle.isTop;
-    });
-    setEditingArticle(newEditingArticle);
+    if (
+      getWindowDatabaseConnection()?.connectionId !== connectionId ||
+      loaded.current !== scope ||
+      prevArticle.current?.id !== saved.id ||
+      prevArticle.current.contentId !== saved.contentId
+    )
+      return null;
+    prevArticle.current = saved;
+    return saved;
   });
 
   const toggleReadOnly = useMemoizedFn(() => {
@@ -176,10 +147,9 @@ const useEditArticle = (articleId?: number, onLoadError?: () => void) => {
     onDeleteTag,
     onTagsChange,
     saveArticle,
-    toggleIsTop,
     toggleReadOnly,
     clear,
-    setEditingArticle,
+    onArticleUpdated,
   };
 };
 

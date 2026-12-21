@@ -4,9 +4,7 @@
  * 面包屑（含速切器）经 usePageBreadcrumb 注入壳层。标题和元信息在封面下方，
  * ⋯ 菜单（含「发起协作」）贴元信息行右侧；不展示保存态与阅读进度。
  *
- * 保存分工：正文持久化和跨实例同步由 ContentEditor 的文档会话负责，元数据
- * （标题/标签/置顶等）走 useEditArticle.saveArticle（updateArticle 的类型
- * IUpdateArticle 本身不含 content）+ article:updated 广播。
+ * 标题和正文由文档会话保存，标签单独按差量提交。
  *
  * 搬用（legacy 组件直接消费，后续按新体系重写）：
  * · 正文编辑器 ContentEditor（@tau/editor 包装，编辑器正式迁移时替换）；
@@ -18,7 +16,7 @@
 
 import { useArticlesI18n } from "../i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useRafInterval, useUnmount } from "ahooks";
+import { useRafInterval } from "ahooks";
 import type { Descendant, Range } from "slate";
 import { Transforms } from "slate";
 import { ReactEditor } from "slate-react";
@@ -135,7 +133,7 @@ export function ArticleDetailView() {
     onDeleteTag,
     onTagsChange,
     saveArticle,
-    setEditingArticle,
+    onArticleUpdated,
     loadError,
   } = useEditArticle(id, viewport.onLoadError);
 
@@ -179,15 +177,14 @@ export function ArticleDetailView() {
   const [changingCover, setChangingCover] = useState(false);
   const [exportKind, setExportKind] = useState<"image" | "epub" | "pdf" | null>(null);
 
-  /* 多实例同步：文章层（保存后广播，订阅远端更新本地态与标题）。
-     订阅走 editor 实例（sourceUuid 过滤，收不到自己的广播） */
+  /* 会话投影和其他窗口都可能发来文章快照，按字段合并。 */
   const articleEventBus = useMemo(() => defaultArticleEventBus.createEditor(), []);
   useEffect(() => {
     if (!id) return;
     return articleEventBus.subscribeToArticleWithId("article:updated", id, data => {
-      setEditingArticle(data.article);
+      onArticleUpdated(data.article);
     });
-  }, [id, articleEventBus, setEditingArticle]);
+  }, [id, articleEventBus, onArticleUpdated]);
 
   /* 制卡（useFlashcardCreation 已去 antd，反馈走 toast） */
   const flashcardsEnabled = useFeatureEnabled("review");
@@ -200,28 +197,19 @@ export function ArticleDetailView() {
     }),
   });
 
-  /* 元数据定时落库（无变化时 saveArticle 内部跳过；正文由文档会话保存）；
-     离开页面/切换文章兜底保存；保存成功广播 article:updated（多实例同步） */
-  const persistAndBroadcast = async () => {
+  // 文章切换复用同一页面，切换与卸载都要保存尚未提交的标签。
+  const persistAndBroadcast = useCallback(async () => {
     const updated = await saveArticle();
     if (updated) {
       articleEventBus.publishArticleEvent("article:updated", updated);
     }
-  };
+  }, [articleEventBus, saveArticle]);
   useRafInterval(() => void persistAndBroadcast(), 500);
-  useUnmount(() => {
-    void saveArticle().then(updated => {
-      if (updated) articleEventBus.publishArticleEvent("article:updated", updated);
-    });
-  });
-  /* 切换文章是原位更新（栈机去重）不卸载组件：id 变更的 cleanup 里
-     先落库旧文章（闭包持有旧编辑态），再由 useEditArticle 重载新文章 */
   useEffect(() => {
     return () => {
-      void saveArticle();
+      void persistAndBroadcast();
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }, [id, persistAndBroadcast]);
 
   /* 沉浸模式：进入记录选区，退出回传选区，正文 remount 后恢复光标 */
   const immersiveEntrySelectionRef = useRef<Range | null>(null);
@@ -270,8 +258,7 @@ export function ArticleDetailView() {
         toast.error(t("cover.failed"));
         return;
       }
-      await updateArticleBannerBg(editingArticle.id, url);
-      setEditingArticle({ ...editingArticle, bannerBg: url });
+      onArticleUpdated(await updateArticleBannerBg(editingArticle.id, url));
       toast.success(t("cover.success"));
     } finally {
       setChangingCover(false);
@@ -546,9 +533,7 @@ export function ArticleDetailView() {
                 <ArticleHero
                   article={editingArticle}
                   gridStyle={gridStyle}
-                  onTitleChange={title => {
-                    onTitleChange(title);
-                  }}
+                  onTitleChange={onTitleChange}
                   onChangeCover={() => void handleChangeCover()}
                   changingCover={changingCover}
                   extraMeta={

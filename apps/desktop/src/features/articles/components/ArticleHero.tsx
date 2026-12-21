@@ -11,6 +11,7 @@ import { ImagePlus } from "lucide-react";
 import type { IArticle } from "@/types";
 import { getContentLength } from "@/utils/helper";
 import { formatRecentDateTime } from "@/features/shared/list/format";
+import CollaborativeTitle from "@/components/CollaborativeTitle";
 import LocalImage from "@/components/LocalImage";
 import { PAGE_GRID_CLASS, SYMMETRIC_PAGE_GRID_STYLE } from "@/utils/pageMargin";
 import { cn } from "@tau/ui";
@@ -106,12 +107,14 @@ export function ArticleHero({
             {t(changingCover ? "cover.uploading" : "cover.add")}
           </button>
         )}
-        <input
-          value={article.title || ""}
-          onChange={event => onTitleChange(event.target.value)}
-          onKeyDown={event => {
-            if (event.key === "Enter") event.currentTarget.blur();
-          }}
+        <CollaborativeTitle
+          key={`${article.id}:${article.contentId}`}
+          contentId={article.contentId}
+          source={{ sourceType: "article", sourceId: article.id, sourceTitle: article.title }}
+          singleLine
+          contentEditable
+          defaultValue={article.title}
+          onChange={onTitleChange}
           placeholder={t("hero.placeholder")}
           aria-label={t("hero.title")}
           className="rounded-tau-sm text-ink-1 placeholder:text-ink-3 w-full bg-transparent text-[27px] leading-[1.35] font-semibold tracking-[-0.01em] outline-none"
