@@ -290,7 +290,7 @@ class Board {
   public isEditingElements: string[] = [];
   private lastUndoTimestamp = 0; // 记录上次创建新 undo entry 的时间戳
   private elementVersion = 0;
-  private containerRectCache: { x: number; y: number } | null = null;
+  private containerRectCache: DOMRect | null = null;
 
   /**
    * 容器视口矩形（缓存）：指针热路径（每次 pointermove 的坐标转换）高频读取，
@@ -298,12 +298,11 @@ class Board {
    * 新手势在 pointerdown 捕获阶段刷新，移动期间复用；尺寸变化与滚动也会失效缓存
    * （见 Whiteboard 接线），避免只移位时沿用上一手势的位置。
    */
-  getContainerRect(): { x: number; y: number } | null {
+  getContainerRect(): DOMRect | null {
     const container = BOARD_TO_CONTAINER.get(this);
     if (!container) return null;
     if (!this.containerRectCache) {
-      const { x, y } = container.getBoundingClientRect();
-      this.containerRectCache = { x, y };
+      this.containerRectCache = container.getBoundingClientRect();
     }
     return this.containerRectCache;
   }

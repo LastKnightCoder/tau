@@ -11,9 +11,21 @@ import {
   isLockedOnBoard,
   isPointInAnySelectedGroupBounds,
 } from "../../utils";
-import { SelectTransforms } from "../../transforms";
+import { SelectTransforms, ViewPortTransforms } from "../../transforms";
 import type { InteractionState } from "../InteractionState";
 import { DraggingState } from "./DraggingState";
+
+const EDGE_ZONE_PX = 40;
+const MAX_PAN_PX_PER_SECOND = 800;
+
+function edgeSpeed(position: number, size: number) {
+  if (!(size > 0)) return 0;
+  const zone = Math.min(EDGE_ZONE_PX, size / 2);
+  const distance = Math.min(position, size - position);
+  if (distance >= zone) return 0;
+  const intensity = 1 - Math.max(0, distance) / zone;
+  return (position < zone ? -1 : 1) * intensity ** 2 * MAX_PAN_PX_PER_SECOND;
+}
 
 /**
  * 点选/框选手势（原 SelectPlugin 的指针部分）。
@@ -34,6 +46,9 @@ export class SelectingState implements InteractionState {
   /** 按下处最上层是锁定元素：按空白处框选，松手时没移动才选中它 */
   private lockedHit: BoardElement | null = null;
   private moved = false;
+  private readonly initialIds = new Set<string>();
+  private panFrame: number | null = null;
+  private panPointer: { clientX: number; clientY: number } | null = null;
   /** 命中元素时的拖拽阶段，容器 pointerup 提交后清空 */
   private drag: DraggingState | null = null;
 
@@ -75,6 +90,9 @@ export class SelectingState implements InteractionState {
       state.hitElements.length === 0 &&
       isPointInAnySelectedGroupBounds(board, selectedElements, startPoint.x, startPoint.y);
     state.hitSelectedGroupBounds = isHitSelectedGroupBounds;
+    if (e.shiftKey && !state.hitElements.length && !isHitSelectedGroupBounds) {
+      for (const element of selectedElements) state.initialIds.add(element.id);
+    }
 
     // 阻止原生 mousedown 把焦点从画布转移到 SVG portal 宿主（点击锁定元素/多选/框选不经过 DraggingState）
     if (!isEditablePointerTarget(e.target)) {
@@ -85,11 +103,9 @@ export class SelectingState implements InteractionState {
       board,
       {
         selectedElements:
-          state.hitElements && state.hitElements.length > 0
+          state.hitElements.length || isHitSelectedGroupBounds || state.initialIds.size
             ? selectedElements
-            : isHitSelectedGroupBounds
-              ? selectedElements
-              : [],
+            : [],
       },
       true
     );
@@ -106,6 +122,7 @@ export class SelectingState implements InteractionState {
   }
 
   onExit(board: Board): void {
+    this.stopEdgePan();
     this.drag?.onExit(board);
     this.drag = null;
     if (!this.isFinished && board.selection.selectArea) {
@@ -184,7 +201,7 @@ export class SelectingState implements InteractionState {
 
     selectedElements = expandSelectionByGroup(board, selectedElements);
     if (this.moved && !this.hitElements?.length && !this.hitSelectedGroupBounds)
-      selectedElements = selectedElements.filter(element => !isLockedOnBoard(board, element));
+      selectedElements = this.filterBoxSelection(board, selectedElements);
 
     // 确保选择区域被清除
     SelectTransforms.updateSelectArea(board, {
@@ -218,6 +235,12 @@ export class SelectingState implements InteractionState {
 
     if ((this.hitElements && this.hitElements.length > 0) || this.hitSelectedGroupBounds) return;
 
+    this.applyBoxSelection(board, endPoint);
+    if (this.moved) this.updateEdgePan(board, e);
+  }
+
+  private applyBoxSelection(board: Board, endPoint: { x: number; y: number }) {
+    if (!this.startPoint) return;
     const selectArea = {
       anchor: this.startPoint,
       focus: endPoint,
@@ -228,14 +251,57 @@ export class SelectingState implements InteractionState {
       element => !isLockedOnBoard(board, element)
     );
 
-    const expandedSelectedElements = expandSelectionByGroup(board, selectedElements).filter(
-      element => !isLockedOnBoard(board, element)
-    );
+    // 每帧从按下时的选区合并，缩小选框时移除本次划过但已离开的元素。
+    const combined = this.initialIds.size
+      ? [
+          ...board.selection.selectedElements.filter(element => this.initialIds.has(element.id)),
+          ...selectedElements,
+        ]
+      : selectedElements;
 
     SelectTransforms.updateSelectArea(board, {
       selectArea,
-      selectedElements: expandedSelectedElements,
+      selectedElements: this.filterBoxSelection(board, expandSelectionByGroup(board, combined)),
     });
+  }
+
+  private filterBoxSelection(board: Board, elements: BoardElement[]) {
+    return elements.filter(
+      element => this.initialIds.has(element.id) || !isLockedOnBoard(board, element)
+    );
+  }
+
+  private stopEdgePan() {
+    if (this.panFrame !== null) cancelAnimationFrame(this.panFrame);
+    this.panFrame = null;
+    this.panPointer = null;
+  }
+
+  private updateEdgePan(board: Board, { clientX, clientY }: PointerEvent) {
+    this.panPointer = { clientX, clientY };
+    if (this.panFrame !== null) return;
+
+    let previous = performance.now();
+    const tick = (now: number) => {
+      const pointer = this.panPointer;
+      const rect = board.getContainerRect();
+      if (!pointer || !rect || !board.selection.selectArea) return this.stopEdgePan();
+      const vx = edgeSpeed(pointer.clientX - rect.x, rect.width);
+      const vy = edgeSpeed(pointer.clientY - rect.y, rect.height);
+      if (!vx && !vy) return this.stopEdgePan();
+
+      // 限制卡顿后的单帧位移，按屏幕像素计速以保持不同缩放下的手感一致。
+      const { minX, minY, zoom } = board.viewPort;
+      const step = Math.min(50, Math.max(0, now - previous)) / 1000 / zoom;
+      previous = now;
+      this.panFrame = requestAnimationFrame(tick);
+      if (!step) return;
+      ViewPortTransforms.moveViewPort(board, minX + vx * step, minY + vy * step);
+      const focus = PointUtil.screenToViewPort(board, pointer.clientX, pointer.clientY);
+      if (!focus || !this.panPointer) return;
+      this.applyBoxSelection(board, focus);
+    };
+    tick(previous);
   }
 }
 

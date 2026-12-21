@@ -129,6 +129,26 @@ it.each(["host", "author"])(
   }
 );
 
+// 框选同时命中画框和内容时，重复的删除操作曾导致协作层拒绝整批提交。
+it("同时删除画框、框内笔迹和独立笔迹后可一次撤销", async () => {
+  const f = await setup();
+  f.insert({ ...FrameUtil.createFrame(0, 0, 600, 500), id: "frame" });
+  f.stroke("inside");
+  f.stroke("outside");
+  f.stroke("kept");
+  f.binding.submit([{ type: "move_node", id: "inside", parent: { kind: "element", id: "frame" } }]);
+  const before = f.model.read();
+  f.binding.splitHistory();
+  const [frame, outside] = f.board.children;
+  const inside = frame.children?.[0];
+  if (!inside) throw new Error("画框内缺少待删除笔迹");
+  deleteBoardElements(f.board, [inside, outside, frame]);
+  expect(f.board.children.map(node => node.id)).toEqual(["kept"]);
+  expect(f.model.read().pages[0].recovery).toEqual([]);
+  f.binding.undo();
+  expect(f.model.read()).toEqual(before);
+});
+
 it("同批先删除一个孩子再删除父容器不重复删除已移除的节点", async () => {
   const f = await setup();
   f.insert({ ...FrameUtil.createFrame(0, 0, 600, 500), id: "frame" });

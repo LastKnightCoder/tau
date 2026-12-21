@@ -91,7 +91,7 @@ function setup(children: BoardElement[]) {
   };
   const selectedIds = () => board.selection.selectedElements.map(element => element.id).sort();
   const byId = (id: string) => board.children.find(element => element.id === id);
-  return { board, press, selectedIds, byId };
+  return { board, press, selectedIds, byId, pointer };
 }
 
 const key = (type: "keydown" | "keyup", value: string) =>
@@ -188,6 +188,63 @@ it.each(
     }
   }
 );
+
+it("Shift 框选保留原选区，重叠不重复，回缩只移除本次新增的对象", () => {
+  const { board, press, pointer, selectedIds } = setup([
+    card("a", 500, 100),
+    card("b", 200, 100),
+    card("c", 350, 100),
+    card("locked", 250, 180, { locked: true }),
+  ]);
+  press([510, 110]);
+  board.onPointerDown(pointer(100, 60, { shiftKey: true }));
+  board.onPointerMove(pointer(650, 260, { shiftKey: true }));
+  expect(selectedIds()).toEqual(["a", "b", "c"]);
+  board.onPointerMove(pointer(310, 260, { shiftKey: true }));
+  board.onGlobalPointerUp(pointer(310, 260));
+  expect(selectedIds()).toEqual(["a", "b"]);
+  press([320, 60], [460, 180]);
+  expect(selectedIds()).toEqual(["c"]);
+});
+
+it.each(["松手", "取消"])("缩小后停在边缘持续选中屏外对象，移回内部和%s后停止平移", finish => {
+  vi.useFakeTimers();
+  disposers.push(() => {
+    vi.useRealTimers();
+  });
+  const { board, pointer, selectedIds } = setup([card("outside", 5100, 1500)]);
+  board.apply(
+    {
+      type: "set_viewport",
+      properties: board.viewPort,
+      newProperties: { zoom: 0.2, width: 5000, height: 3500 },
+    },
+    false
+  );
+  board.onPointerDown(pointer(200, 200));
+  board.onPointerMove(pointer(1000, 400));
+  expect(selectedIds()).toEqual([]);
+  vi.advanceTimersByTime(160);
+  expect(selectedIds()).toEqual(["outside"]);
+  expect(board.selection.selectArea).toEqual({
+    anchor: { x: 1000, y: 1000 },
+    focus: { x: 5000 + board.viewPort.minX, y: 2000 },
+  });
+  board.onPointerMove(pointer(500, 400));
+  const paused = board.viewPort.minX;
+  vi.advanceTimersByTime(80);
+  expect(board.viewPort.minX).toBe(paused);
+  board.onPointerMove(pointer(0, 0));
+  vi.advanceTimersByTime(80);
+  expect(board.viewPort.minX).toBeLessThan(paused);
+  expect(board.viewPort.minY).toBeLessThan(0);
+  if (finish === "松手") board.onGlobalPointerUp(pointer(0, 0));
+  else board.interactions.cancel();
+  const stopped = { ...board.viewPort };
+  vi.advanceTimersByTime(80);
+  expect(board.viewPort).toEqual(stopped);
+  expect(board.selection.selectArea ?? null).toBeNull();
+});
 
 it("在锁定元素上拖动是框选：锁定元素不动，只选中框里未锁定的元素；不移动就松手则选中它", () => {
   // 锁定的底板铺在下面，上面放一张卡片
