@@ -395,13 +395,36 @@ export function desktopBackgroundVerification(
         },
       };
     },
-    async image(source, scope, context, operation, evidence) {
+    async image(source, scope, context, operation, evidence, pendingScope) {
       const db = source.driver.db;
       const plan = prepareReplicaImage(host, db, scope, context, operation, evidence);
       if (!plan) return;
       const digest = await readImage(source, plan, operation === "read");
       return () => {
         const accepted = plan.finish(digest);
+        if (operation === "save" && accepted === true && pendingScope && plan.hashes) {
+          // 仅分页格式按作用域重算根摘要；不复制尾段、准入提示或正在推进的提交链。
+          try {
+            const pending = prepareReplicaImage(host, db, pendingScope, context, "save");
+            if (
+              pending?.hashes &&
+              pending.pages === plan.pages &&
+              pending.pageSize === plan.pageSize &&
+              pending.identity.device === plan.identity.device &&
+              pending.identity.inode === plan.identity.inode
+            ) {
+              pending.hashes.set(plan.hashes);
+              pending.finish(digest);
+            }
+          } catch (error) {
+            source.diagnostics.changed(
+              "plan",
+              "skip",
+              { step: "receipt-save", role: "source", reason: "receipt-error" },
+              error
+            );
+          }
+        }
         tracking = undefined;
         if (accepted === true && !signal.aborted) {
           try {

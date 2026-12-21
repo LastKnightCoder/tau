@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import { copyFileSync, mkdirSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { threadId } from "node:worker_threads";
 import { platform, arch, cpus } from "node:os";
@@ -36,7 +36,7 @@ import { ReplicaIdentities } from "@tau/database-replication/reference-storage";
 import { createContentPublicationPolicy } from "@tau/database-replication/main/content-publication";
 import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { bytesHash } from "@tau/database-replication/transport";
-import { replicaImageScope } from "@tau/database-replication/driver";
+import { replicaImageScope, type ReplicaImageEvidence } from "@tau/database-replication/driver";
 import { prepareReplicaImage } from "../../main/modules/database-replication/verified-image";
 import {
   ReplicaDriver,
@@ -750,6 +750,52 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
   }
 }, 30000);
 
+it("同一已结算映像一次读取可分别核验两个作用域，待收件回执不携带历史提示", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "dual.db");
+  await seedInbox(file);
+  const trace: ReplicaDiagnosticEvent[] = [];
+  const day = "2026-12-21";
+  const connect = receiptConnection(file, workers, () => ({
+    verificationScope: () => day,
+    diagnostics: new ReplicaDiagnostics(configuration, event => trace.push(event)),
+    onReconcileNeeded: () => undefined,
+  }));
+  const first = await connect();
+  const scope = (pending: boolean) =>
+    replicaImageScope(configuration, first.store.profile.hash, 1, true, pending);
+  try {
+    await first.store.prepareOpening(yieldTask);
+    trace.length = 0;
+    await first.store.saveVerifiedImage();
+    expect(trace.filter(e => e.step === "fact-receipt")).toHaveLength(1);
+  } finally {
+    await first.close(false);
+  }
+  const reader = new ReplicaDriver(
+    { verificationHost: { getPath: () => workers.directory } },
+    file
+  );
+  try {
+    const evidence: ReplicaImageEvidence = {};
+    expect(reader.verifiedImage?.(scope(true), day, "read", evidence)).toBe(true);
+    expect(evidence.tail).toBeUndefined();
+    expect(evidence.admissionReads).toBeUndefined();
+    const pending = join(
+      workers.directory,
+      "replica-verification",
+      bytesHash(Buffer.from(scope(true)))
+    );
+    for (const suffix of ["", ".advance"]) writeFileSync(pending + suffix, "{");
+    expect(reader.verifiedImage?.(scope(true), day, "read")).toBe(false);
+    expect(reader.verifiedImage?.(scope(false), day, "read")).toBe(true);
+  } finally {
+    reader.close();
+  }
+}, 30000);
+
 it.runIf(process.env.TAU_RECEIVE_PAGES === "1")(
   "待收件的 WAL 页证明只能接续本机事实，回滚和外部改写不能越过原件核验",
   async ({ onTestFinished }) => {
@@ -774,11 +820,10 @@ it.runIf(process.env.TAU_RECEIVE_PAGES === "1")(
       await store.prepareOpening(yieldTask);
       await store.saveVerifiedImage();
       expect(trace.some(e => e.reason === "receipt-saved")).toBe(true);
-      expect(prepareReplicaImage(host, db, scope(true), day, "read")).toBeUndefined();
-      // 仅在隔离夹具对同一已核验映像预签待收件作用域。普通回执不能用来认可未合并的输入。
+      // 夹具独立重读已签发的待收件回执，仅在实验中让后续收件推进这份证明。
       let stamp = store.driver.stamp();
       const chain = db.transaction(() => {
-        const base = prepareReplicaImage(host, db, scope(true), day, "save");
+        const base = prepareReplicaImage(host, db, scope(true), day, "read");
         if (!base?.hashes || store.driver.stamp() !== stamp) throw new Error("缺少稳定的事实映像");
         expect(base.finish(readReplicaImageDigest(db, base, () => undefined))).toBe(true);
         return base.track();
@@ -1054,8 +1099,9 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
   expect(images().some(event => (event.count ?? 0) > 0)).toBe(true);
   // 异常退出时主回执可能截断。实际映像未变才能从已保存的证明恢复，后面的并发写入仍须拒绝。
   const receipts = join(workers.directory, "replica-verification");
-  const primary = readdirSync(receipts).find(name => /^[a-f0-9]{64}$/.test(name));
-  if (!primary) throw new Error("首次核验没有产生回执");
+  const primary = bytesHash(
+    Buffer.from(replicaImageScope(configuration, cold.store.profile.hash, 1, true))
+  );
   writeFileSync(join(receipts, primary), "{");
   events.length = 0;
   const warm = await connect();

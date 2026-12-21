@@ -430,7 +430,8 @@ export interface ReplicaStoreOptions {
       scope: string,
       context: string,
       operation: "read" | "save",
-      evidence: ReplicaImageEvidence
+      evidence: ReplicaImageEvidence,
+      pendingScope?: string
     ): Promise<(() => boolean | "day-changed") | undefined>;
     audit(source: ReplicaStore): Promise<void>;
     admissions?(
@@ -6658,7 +6659,16 @@ export class ReplicaStore {
         scope,
         context,
         operation,
-        evidence
+        evidence,
+        operation === "save" && !request.pendingInbox
+          ? replicaImageScope(
+              this.configuration,
+              this.profile.hash,
+              this.protocolEpoch,
+              !!this.#replayByRow,
+              true
+            )
+          : undefined
       );
       if (operation === "read") this.assertActive();
       if (!finish) return this.skipImage(operation, evidence.skipReason ?? "receipt-unavailable");
