@@ -6,6 +6,8 @@ import {
   type AudioInstance,
   type AudioPlayback,
   type EditorDragPreviewData,
+  type OCRImage,
+  type OCRResult,
   type PluginContext,
   type PluginPageProps,
   type PluginStorageDefinition,
@@ -31,6 +33,21 @@ import {
   validatePortableDistributionManifest,
   type PortablePluginManifest,
 } from "@tau/plugins/portable";
+
+export function ocrContract(
+  context: PluginContext,
+  recognizePage: (image: OCRImage, signal: AbortSignal) => Promise<OCRResult>
+) {
+  return context.ocr.register({
+    id: context.pluginId,
+    name: "文字识别",
+    processing: "local",
+    create: () => ({
+      recognize: (images, { signal }) =>
+        Promise.all(images.map(image => recognizePage(image, signal))),
+    }),
+  });
+}
 
 export function notificationContract(context: PluginContext, isOnSurface: () => boolean) {
   const options = {

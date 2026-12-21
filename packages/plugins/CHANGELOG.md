@@ -1,5 +1,10 @@
 # 更新记录
 
+## 0.81.0
+
+- 新增 `context.ocr.register`，插件可以提供本地或远程文字识别引擎，按页处理 Notebook 的 PDF。根入口导出 `OCRImage`、`OCRBlock`、`OCRResult`、`OCRInstance`、`OCRProviderDefinition` 和 `PluginOCR`。
+- 文字识别提供方仅支持 Tau 桌面端 0.78.1 及以上版本。未使用这一接口的插件沿用原有最低版本，配套的 `@tau/ui` 仍为 0.10.0。
+
 ## 0.80.0
 
 最低支持 Tau 桌面端 0.78.0、Android 和 iOS 0.13.0。配套的 `@tau/ui` 仍为 0.10.0。
