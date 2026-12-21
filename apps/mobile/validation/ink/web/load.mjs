@@ -165,7 +165,8 @@ export async function limits({ editor, record, save, refresh }) {
   const full = editor.save();
   attempt(() => editor.gesture([760, 150, -1, 0], "合成", "mono"));
   check(editor.save() === full, "越界写入改变长笔前缀");
-  check(restore(full).strokes[0].rows.length === 199999 * 4, "长笔重读丢点");
+  const restored = restore(full, { mixed: true }).strokes;
+  check(restored[0].rows.length === 199999 * 4 && restored[1].rows[0] === 750, "长笔重读丢点");
   editor.reset(checkpoint);
   refresh();
   return {
@@ -359,7 +360,8 @@ export async function allocations({ editor, native, record, refresh, platform })
   const readings = [];
   async function mark(phase, count) {
     await painted();
-    const { heapKiB, reservedKiB, memoryKiB, managedKiB, heapBlocks } = await surface("frames");
+    const { heapKiB, reservedKiB, memoryKiB, managedKiB, heapBlocks, liveRanges, liveKiB } =
+      await surface("frames");
     readings.push({
       phase,
       count,
@@ -369,6 +371,8 @@ export async function allocations({ editor, native, record, refresh, platform })
       memoryKiB,
       managedKiB,
       heapBlocks,
+      liveRanges,
+      liveKiB,
     });
   }
   const stages = [

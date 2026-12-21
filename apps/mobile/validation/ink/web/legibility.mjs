@@ -4,7 +4,7 @@ import {
   naturalWriting,
 } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { inspectLoop } from "../../../../../packages/ink/validation/caps.mjs";
-import { view } from "../../../../../packages/ink/validation/paper.mjs";
+import { strokeGeometry, view } from "../../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
   continuousSpeed,
@@ -294,15 +294,11 @@ function inspectTerminals(editor, groups) {
 
 function inspect(editor, groups) {
   const read = (x, y) => inkAt(editor.canvas, x, y);
-  return groups.map(({ name, y, mode, tick, beta = defaults.beta, fine }) => {
-    const path = writing(y, tick).find(s => s.name === "minus");
-    const out = editor.filter(path.rows, {
-      ...defaults,
-      mode,
-      beta,
-      width: path.width,
-      response: 0,
-    });
+  return groups.map(({ name, y, mode, beta = defaults.beta, fine }) => {
+    // 逐笔参数可能与页面默认值不同，量实际落定的负号。
+    const minus = editor.strokes.find(s => s.rows[0] === 290 && s.rows[1] === y + 4);
+    if (!minus) throw Error("负号未落定");
+    const { rows: out } = strokeGeometry(minus, editor.filter, editor.config);
     const marks = {
       dot: read(363, y + 18),
       start: read(290, y + 4),
@@ -317,6 +313,8 @@ function inspect(editor, groups) {
       two = read(783, y + 16);
     if (one === 0 || two <= one) throw Error("荧光往返与分笔叠画未区分");
     if (mode === 0 && missed.length) throw Error("未滤波对照未覆盖指定位置 " + missed.join(","));
+    if (mode === defaults.mode && missed.length)
+      throw Error("等宽笔缺少小字或公式关键笔画 " + missed.join(","));
     let gap;
     if (fine) {
       const line = editor.filter(diamond(918, y), { mode, beta, width: 2, response: 0 });

@@ -2,6 +2,38 @@ import Darwin
 import Tauri
 import UIKit
 
+#if targetEnvironment(simulator)
+  // 分配器的统计块数可能与在用范围数不同。只在独立诊断时计数，不读取分配内容。
+  private struct LiveRanges {
+    var count = 0
+    var bytes = 0
+
+    static func sample() -> LiveRanges? {
+      var zones: UnsafeMutablePointer<vm_address_t>?
+      var n: UInt32 = 0
+      guard malloc_get_all_zones(mach_task_self_, nil, &zones, &n) == KERN_SUCCESS,
+        let zones, n > 0
+      else { return nil }
+      var total = LiveRanges()
+      for address in UnsafeBufferPointer(start: zones, count: Int(n)) {
+        guard let zone = UnsafePointer<malloc_zone_t>(bitPattern: address),
+          let enumerate = zone.pointee.introspect?.pointee.enumerator
+        else { return nil }
+        let status = enumerate(
+          mach_task_self_, &total, UInt32(MALLOC_PTR_IN_USE_RANGE_TYPE), address, nil
+        ) { _, context, _, ranges, count in
+          guard let context, let ranges else { return }
+          let result = context.assumingMemoryBound(to: LiveRanges.self)
+          result.pointee.count += Int(count)
+          for i in 0..<Int(count) { result.pointee.bytes += Int(ranges[i].size) }
+        }
+        guard status == KERN_SUCCESS else { return nil }
+      }
+      return total
+    }
+  }
+#endif
+
 // 只采样本进程与本机显示回调。WebContent 进程、合成器和屏幕发光不在此口径内。
 final class FrameMeter: NSObject {
   var onFrame: ((TimeInterval) -> Void)?
@@ -13,6 +45,9 @@ final class FrameMeter: NSObject {
   private var interruptions = 0
   private var idleDisabled = false
   private var expiry: Timer?
+  #if targetEnvironment(simulator)
+    private let countRanges = ProcessInfo.processInfo.environment["TAU_INK_LIVE_RANGES"] == "1"
+  #endif
 
   override init() {
     super.init()
@@ -87,7 +122,7 @@ final class FrameMeter: NSObject {
     if link != nil { renew() }
     var heap = malloc_statistics_t()
     malloc_zone_statistics(nil, &heap)
-    return [
+    var result: JsonObject = [
       "heapBlocks": Int(heap.blocks_in_use),
       "heapKiB": heap.size_in_use / 1024, "reservedKiB": heap.size_allocated / 1024,
       "clockMs": CACurrentMediaTime() * 1000, "gaps": gaps,
@@ -96,5 +131,12 @@ final class FrameMeter: NSObject {
       "maxHz": UIScreen.main.maximumFramesPerSecond, "interruptions": interruptions,
       "histogram": histogram.map { [$0.key, $0.value] }, "longest": longest,
     ]
+    #if targetEnvironment(simulator)
+      if countRanges, let sample = LiveRanges.sample() {
+        result["liveRanges"] = sample.count
+        result["liveKiB"] = sample.bytes / 1024
+      }
+    #endif
+    return result
   }
 }

@@ -8,7 +8,7 @@ import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs"
 import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
-import { restore } from "../../../../../packages/ink/validation/session.mjs";
+import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
 import { surface, painted } from "./native.mjs";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -879,6 +879,37 @@ async function brushes({ editor, native, record, refresh, flush, request }) {
     );
     return { cold: true };
   }
+  // 同一短横在旧稿中只覆盖约一半。新笔必须到达末端，不能顺带伸长旧笔。
+  const minus = y => [290, y, -1, 0, 293, y, -1, 8, 296, y, -1, 16, 299, y, -1, 24, 302, y, -1, 32];
+  const legacy = serialize([makeStroke(minus(100), "mono", 0)], {
+    mode: 2,
+    width: 3,
+    beta: 0.075,
+    response: 0.95,
+  });
+  editor.reset(legacy);
+  editor.tool = "mono";
+  refresh();
+  await native.submit(minus(200), { batch: 1 });
+  await flush();
+  const withNewLine = await record("fixture");
+  const hasBoth = () => hit(0, 295, 100) && !hit(0, 302, 100) && hit(1, 302, 200);
+  requireResult(hasBoth(), "新等宽笔缩短或旧等宽笔变形");
+  editor.history(false);
+  requireResult(editor.save() === legacy, "撤销未恢复旧格式");
+  editor.reset(withNewLine);
+  requireResult(editor.save() === withNewLine && hasBoth(), "重开后两种等宽笔的命中范围漂移");
+  editor.config.width = 1;
+  refresh();
+  await native.submit([290, 250, 0.25, 0, 296, 250, 0.8, 32, 302, 250, 0, 64], { source: "pen" });
+  await flush();
+  editor.reset(await record("fixture"));
+  refresh();
+  requireResult(
+    hasBoth() && hit(2, 302, 250) && !hit(2, 296, 250.7),
+    "细等宽笔收笔缺墨或随笔压变粗"
+  );
+  editor.replace([]);
   editor.tool = "pen";
   editor.config = { mode: 0, width: 22, response: 1, beta: 0.075, curve: 1 };
   const stroke = y => [120, y, 0.25, 0, 520, y, 0.25, 24, 660, y, 0.75, 48, 830, y, 0.75, 64];

@@ -13,8 +13,11 @@ def run(caps=False, tiles=False, edges=False):
     directory = ROOT / "output/playwright" / ("ink-contour-" + uuid.uuid4().hex[:8])
     site = directory / "site"
     site.mkdir(parents=True)
+    modules = ["marker"]
+    if edges:
+        modules.extend(["editor", "continuation", "viewport"])
     for source in [
-        HERE / "web/marker.mjs",
+        *(HERE / f"web/{name}.mjs" for name in modules),
         *(ROOT / "packages/ink/validation").glob("*.mjs"),
     ]:
         target = site / source.relative_to(ROOT)
@@ -43,10 +46,10 @@ def run(caps=False, tiles=False, edges=False):
     (directory / "result.json").write_text(json.dumps(measured, indent=2))
     if edges:
         print(directory.name)
-        if not measured or not any(r["name"] == "wave" for r in measured):
+        if not any(r["name"] == "wave" and r["candidate"] for r in measured):
             raise RuntimeError("缺少边缘对照")
         for row in measured:
-            print(row["name"], row["scale"], round(100 * row["reduction"], 1))
+            print(row["name"], row["mode"], row["scale"], round(100 * row["reduction"], 1))
             if row["name"] == "wave" and row["scale"] >= 4 and row["reduction"] < 0.3:
                 raise RuntimeError("放大波形的轮廓改善不足")
             if abs(row["after"]["area"] / row["before"]["area"] - 1) > 0.05:
@@ -62,7 +65,7 @@ def run(caps=False, tiles=False, edges=False):
             print(r["label"], r["area"], r["fill"], r["maxDiff"], r["deepDiff"])
         return
     if caps:
-        if not measured or any(not r["open"] or not r["closed"] for r in measured):
+        if not any(r["candidate"] for r in measured) or any(not r["open"] or not r["closed"] for r in measured):
             raise RuntimeError("缺少开口或闭合样本")
         print(directory.name)
         for row in measured:
@@ -78,11 +81,11 @@ def run(caps=False, tiles=False, edges=False):
                 row["open"],
             )
         for r in measured:
-            if r["mode"] not in (7, 8, 9):
+            if r["mode"] not in (7, 8, 9) and not r["candidate"]:
                 continue
             if r["filled"] or (not r["response"] and r["leak"]):
                 raise RuntimeError("吞掉故意开口或等宽笔新增缺口")
-            if r["mode"] == 9 and r["scale"] >= 2 and r["leak"]:
+            if r["refine"] and r["scale"] >= 2 and r["leak"]:
                 raise RuntimeError("轮廓细化后新增开口")
             if r["scale"] == 6 and r["sample"] == "original" and r["leak"] > 6:
                 raise RuntimeError("减压闭合改善未达一半")

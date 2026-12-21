@@ -125,6 +125,23 @@ python3 handoff.py sim --direct --diagonal --dense
 - `timeline.json` 的 `costs.ms` 按笔汇总，`slowSave` 和 `slowAck` 分开列最慢的一笔。`toRust` 与 `toPage` 各有 `storageError` 估计误差，`upToPage`、`toPlugin` 与 `ackReturn` 各有 `nativeError` 估计误差。小于误差的差值可能出现负数。
 - Android 的 `platform.callbacks` 与 `platform.gaps` 一一对应，分别看回调入口间隔、主线程 CPU、上一回调耗时、两次回调相对帧时间的迟到量。`finishMs` 是含最后一批采样及整笔发送的回调耗时。页面长间隔对齐原生后再与保存区间比较。
 
+### 核对长测明细
+
+汇总前核对 `completed` 与回收轮数、笔的顺序、接纳数和直送预览覆盖。缺少主机回收的轮次时，仅凭页面的 `ready` 不能还原长测。`fullMemoryWindows` 只计完整五分钟，尾窗仍保留在 `memoryMiB`。查 `rendererSamples`、`unavailable` 和 `restarted` 后再比较渲染进程。
+
+`gapsDuringSave` 统计和页面保存全程有交集的长间隔，其中还与原生长间隔重合的记入 `matchedDuringSave`。`gapsDuringFileWrite` 单独统计与 Rust 文件写入区间在校时误差内仍相交的长间隔。三个指标均受长间隔明细上限影响，时间重合不能证明写盘导致停顿。
+
+### iPad 模拟器在用堆复核
+
+分配器报告的块数持续上升时，另起诊断轮。只在专用模拟器用以下前缀启动 Lab。iOS 真机不编译枚举代码。测时组和试写组不设置该变量。
+
+```sh
+SIMCTL_CHILD_TAU_INK_LIVE_RANGES=1 python3 trial.py sim --case allocations --view-preview --no-snapshot
+SIMCTL_CHILD_TAU_INK_LIVE_RANGES=1 python3 latency.py sim --variant aligned --lean --view-preview --schedule --prefer-clone --seconds 900
+```
+
+分别查 `result.readings` 与每轮的 `platform`。`heapBlocks`、`heapKiB` 来自分配器统计，`liveRanges`、`liveKiB` 来自同进程各分配区的在用范围计数与大小合计，后者不读取分配内容或输出地址。缺字段表示未启用或未取得完整枚举，不能按零计算。枚举非原子，会改变驻留和耗时。用 `timeline.py` 查看 `memoryMiB.live`，另用关闭诊断的构建运行条件复核物理占用和帧间隔。
+
 ### Android 回执和显示间隔
 
 用同一构建逐组执行。第三组在书写期间重绘额外的密集页。每组约七次长划。用各自的 `report.json` 运行 `timeline.py`。
@@ -169,6 +186,8 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 ```
 
 ## 试写
+
+等宽笔在普通试写中新落下的笔使用方向自适应滤波。使用触控笔时，若快速短直线在滤波后明显缩短或末端落在笔尖以外，抬笔时沿用原采样位置，宽度仍然固定。已有笔按各自保存的参数重画。包含新旧笔型的试写稿使用已有的逐笔参数格式，旧版实验室可能无法打开。
 
 「白板」打开书写稿。顶部「签名」「公式」「折线」「叠色」「切口」分别打开自己的样例页，修改会分开保存。点「白板」或再点当前样例返回原稿。保存失败时留在当前画面，点「重试保存」成功后再切换。重启后回到主书写稿。
 

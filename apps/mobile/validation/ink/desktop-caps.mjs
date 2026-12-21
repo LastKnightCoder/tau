@@ -3,9 +3,15 @@ export default async page =>
     const { capInputs, releaseInputs, releaseWitnesses, zeroInputs } =
       await import("/docs/tasks/whiteboard-pdf-ink/lab/fidelity.mjs");
     const { inspectLoop } = await import("/packages/ink/validation/caps.mjs");
-    const { createFilter } = await import("/packages/ink/validation/shared.mjs");
-    const { steadyMotion, fineMotion, directionalMotion, naturalMotion, smoothOutline } =
-      await import("/packages/ink/validation/session.mjs");
+    const { createFilter, usesContour } = await import("/packages/ink/validation/shared.mjs");
+    const {
+      steadyMotion,
+      fineMotion,
+      directionalMotion,
+      naturalMotion,
+      smoothOutline,
+      boundedOutline,
+    } = await import("/packages/ink/validation/session.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
@@ -31,11 +37,13 @@ export default async page =>
           directionalMotion,
           naturalMotion,
           smoothOutline,
+          boundedOutline,
         ]) {
+          const refine = usesContour(brush.mode, "pen");
+          if (refine && curve !== 1) continue;
           for (const response of [0, 0.95]) {
-            if (brush.mode === smoothOutline.mode && curve !== 1) continue;
-            for (const mapping of brush.mode === smoothOutline.mode
-              ? [3]
+            for (const mapping of refine
+              ? [brush.curve]
               : brush.mode === naturalMotion.mode && curve === 1 && response
                 ? [1, 3]
                 : [curve]) {
@@ -44,6 +52,8 @@ export default async page =>
                 curve: mapping,
                 scale,
                 mode: brush.mode,
+                refine,
+                candidate: brush === boundedOutline,
                 response,
                 open: 0,
                 closed: 0,
@@ -53,19 +63,12 @@ export default async page =>
               };
               for (const { samples, closed, hz, duration, phase, shape, direction } of inputs()) {
                 const center = filter(samples, { ...brush, width: 2, response, curve: mapping });
-                const points = brush.mode === smoothOutline.mode ? filter.envelope(center) : center;
+                const points = refine ? filter.envelope(center) : center;
                 for (const offset of [0, 0.5]) {
                   summary[closed ? "closed" : "open"]++;
                   if (
-                    inspectLoop(
-                      ctx,
-                      points,
-                      200,
-                      200,
-                      scale,
-                      offset,
-                      brush.mode === smoothOutline.mode ? scratch : null
-                    ) === closed
+                    inspectLoop(ctx, points, 200, 200, scale, offset, refine ? scratch : null) ===
+                    closed
                   ) {
                     summary[closed ? "leak" : "filled"]++;
 

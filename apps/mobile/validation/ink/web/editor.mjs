@@ -16,6 +16,7 @@ import {
 import {
   cutMask,
   defaults,
+  directionalMotion,
   restore,
   serialize,
   boundedOutline,
@@ -85,14 +86,17 @@ export class Editor {
   }
 
   brushFor(tool) {
-    // 试写选择只作用于新压感笔，旧笔和其他工具仍按各自参数重放。
+    // 等宽短横和折钩在旧滤波下明显缩短。只为新笔选取参数，旧笔按原参数重放。
+    if (tool === "mono" && this.config.mode === defaults.mode)
+      return { ...this.config, ...directionalMotion };
     return this.natural && tool === "pen" ? { ...this.config, ...boundedOutline } : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
   completedBrush(rows, source, tool, brush = this.brushFor(tool), filtered) {
     if (source !== "笔" || !checkShortLine(brush.mode, tool) || rows.at(-2) !== 0) return brush;
-    return this.filter.shortenedLine(rows, filtered, brush) ? { ...brush, mode: 0 } : brush;
+    const style = tool === "mono" ? { ...brush, response: 0 } : brush;
+    return this.filter.shortenedLine(rows, filtered, style) ? { ...style, mode: 0 } : brush;
   }
 
   reset(json) {

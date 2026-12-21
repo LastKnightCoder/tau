@@ -179,12 +179,25 @@ def costs(rounds):
     return result
 
 
+def increasing(rows, field):
+    return all(rows[i - 1][field] < rows[i][field] for i in range(1, len(rows)))
+
+
 def summarize(path):
     report = json.loads(path.read_bytes())
     data = report["result"]
     rounds = data["rounds"]
     if not rounds or report["case"] != "latency" or report["status"] != "ready":
         raise ValueError("不是一次完整的长笔回放")
+    # 页面仅带回最近八轮。驱动中途退出时就绪回执也可能尚未合并主机采集的前缀。
+    records = [row for cycle in rounds for row in cycle["strokes"]]
+    if (
+        data.get("completed", len(rounds)) != len(rounds)
+        or len(records) != report["metrics"]["accepted"]
+        or not increasing(rounds, "elapsed")
+        or not increasing(records, "id")
+    ):
+        raise ValueError("回放明细缺失、重复或乱序，不能汇总阶段结果")
     key = (
         ("sim" if report["platform"] == "ios" else "android")
         + "-"
@@ -196,7 +209,6 @@ def summarize(path):
         "rounds": len(rounds),
         "points": report["metrics"]["points"],
     }
-    records = [row for cycle in rounds for row in cycle["strokes"]]
     if "saveClock" in rounds[0]:
         result["costs"] = costs(rounds)
     longest = max(records, key=lambda row: row["ackMs"])
@@ -226,6 +238,8 @@ def summarize(path):
     result["nativeFrames"] = sum(c["platform"]["frames"]["n"] for c in rounds)
     result["pageFrames"] = sum(c["pageFrames"]["n"] for c in rounds)
     result["visiblePoints"] = sum(c["work"]["verified"] for c in rounds)
+    if data.get("direct") and result["visiblePoints"] != result["points"]:
+        raise ValueError("原生采样与直接交付的预览点数不一致")
     result["sentBytes"] = sum(s["sentBytes"] for s in records)
     result["seedBytes"] = sum(
         c["prepared"]["sentBytes"] for c in rounds if c.get("prepared")
@@ -246,6 +260,9 @@ def summarize(path):
         result["cacheBytesPeak"] = max(s["cacheBytes"] for s in records)
     result["matchedDisplayGaps"] = 0
     result["gapsDuringSave"] = 0
+    result["matchedDuringSave"] = 0
+    if "saveClock" in rounds[0]:
+        result["gapsDuringFileWrite"] = 0
     result["recordedGaps"] = 0
     buckets = defaultdict(lambda: defaultdict(list))
 
@@ -255,7 +272,7 @@ def summarize(path):
 
     for cycle in rounds:
         remember(cycle["elapsed"] / 1000, "app", cycle["platform"]["memoryKiB"])
-        for metric in ("heapKiB", "reservedKiB", "managedKiB"):
+        for metric in ("heapKiB", "reservedKiB", "managedKiB", "liveKiB"):
             if metric in cycle["platform"]:
                 remember(
                     cycle["elapsed"] / 1000, metric[:-3], cycle["platform"][metric]
@@ -263,27 +280,40 @@ def summarize(path):
         before, stamp, after = min(cycle["clock"], key=lambda x: x[2] - x[0])
         lower = before - stamp
         upper = after - stamp
+        if "saveClock" in cycle:
+            offset, error = calibration(cycle["saveClock"])
         for begin, dt in cycle["gaps"]:
             result["recordedGaps"] += 1
             # 用误差区间内仍有交集的长帧计数，不推断因果。
-            if any(
+            matched = any(
                 a + upper < begin + dt and a + b + lower > begin
                 for a, b in cycle["platform"]["gaps"]
-            ):
+            )
+            if matched:
                 result["matchedDisplayGaps"] += 1
             if any(
                 s["begin"] < begin + dt and s["done"] > begin for s in cycle["strokes"]
             ):
                 result["gapsDuringSave"] += 1
+                if matched:
+                    result["matchedDuringSave"] += 1
+            if "saveClock" in cycle and any(
+                s["command"]["started"] + offset + error < begin + dt
+                and s["command"]["finished"] + offset - error > begin
+                for s in cycle["strokes"]
+            ):
+                result["gapsDuringFileWrite"] += 1
     sample = OUT / "memory" / key / "renderer.jsonl"
     if sample.is_file():
         points = [json.loads(line) for line in sample.read_text().splitlines()]
+        result["rendererSamples"] = len(points)
         result["unavailable"] = sum("unavailable" in p for p in points)
         result["restarted"] = sum(bool(p.get("changed")) for p in points)
         for p in points:
             for name in ("webRss", "gpuRss", "webPss"):
                 if name in p:
                     remember(p["seconds"], name, p[name])
+    result["fullMemoryWindows"] = int(data["activeMs"] // 300000)
     result["memoryMiB"] = {
         name: [
             {

@@ -1,8 +1,9 @@
 export default async page =>
   page.evaluate(async () => {
     const { naturalWriting, makeStroke } = await import("/packages/ink/validation/fixtures.mjs");
-    const { createFilter } = await import("/packages/ink/validation/shared.mjs");
-    const { naturalPen, smoothOutline, cutMask } =
+    const { Editor } = await import("/apps/mobile/validation/ink/web/editor.mjs");
+    const { createFilter, usesContour } = await import("/packages/ink/validation/shared.mjs");
+    const { naturalPen, smoothOutline, boundedOutline, cutMask } =
       await import("/packages/ink/validation/session.mjs");
     const { outline, strokeBounds, paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
       await import("/packages/ink/validation/paper.mjs");
@@ -57,52 +58,95 @@ export default async page =>
       for (const scale of [1, 2, 4, 8]) {
         canvas.width = 300 * scale;
         canvas.height = 90 * scale;
-        const samples = [];
-        for (const profile of [naturalPen, smoothOutline]) {
+        let before;
+        for (const profile of [naturalPen, smoothOutline, boundedOutline]) {
           const center = filter(input, { ...profile, width: 9, response });
-          const refine = profile.mode === smoothOutline.mode;
+          const refine = usesContour(profile.mode, "pen");
           const rows = refine ? filter.envelope(center) : center;
           ctx.resetTransform();
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.setTransform(scale, 0, 0, scale, -615 * scale, 45 * scale);
           paintStroke(ctx, layer, outline(rows), strokeBounds(rows), { color: "#000", refine });
-          samples.push({ ...read(scale), points: rows.length / 4 });
+          const after = { ...read(scale), points: rows.length / 4 };
+          if (profile === naturalPen) before = after;
+          else
+            result.push({
+              name,
+              scale,
+              mode: profile.mode,
+              candidate: profile === boundedOutline,
+              before,
+              after,
+              reduction: 1 - after.rms / before.rms,
+            });
         }
-        const [before, after] = samples;
-        result.push({ name, scale, before, after, reduction: 1 - after.rms / before.rms });
       }
     }
     // 同一笔切掉中段并平移，切口在重画和命中检查中都应为空。
-    const mark = makeStroke(straight, "pen", 2);
-    mark.brush = { ...smoothOutline, width: 9, response: 0.95 };
-    mark.cuts = [
-      cutMask(
-        [
-          [760, -10],
-          [760, 10],
-        ],
-        6
-      ),
-    ];
-    mark.dx = 4;
-    const geometry = renderRows(filter, mark, mark.brush);
-    canvas.width = 300;
-    canvas.height = 90;
-    ctx.translate(-615 + mark.dx, 45);
-    paintStroke(ctx, layer, geometry.outline, geometry.bounds, {
-      color: "#000",
-      refine: true,
-      cuts: mark.cuts,
-    });
-    for (const [x, expected] of [
-      [735, true],
-      [764, false],
-      [790, true],
-    ]) {
-      const painted = ctx.getImageData(x - 615, 45, 1, 1).data[3] > 127;
-      const hit = hitPoint(mark, x, 0, filter, mark.brush, ctx);
-      if (painted !== expected || hit !== expected) throw Error("切口画面与命中不一致");
+    for (const profile of [smoothOutline, boundedOutline]) {
+      const mark = makeStroke(straight, "pen", 2);
+      mark.brush = { ...profile, width: 9, response: 0.95 };
+      mark.cuts = [
+        cutMask(
+          [
+            [760, -10],
+            [760, 10],
+          ],
+          6
+        ),
+      ];
+      mark.dx = 4;
+      const geometry = renderRows(filter, mark, mark.brush);
+      canvas.width = 300;
+      canvas.height = 90;
+      ctx.translate(-615 + mark.dx, 45);
+      paintStroke(ctx, layer, geometry.outline, geometry.bounds, {
+        color: "#000",
+        refine: true,
+        cuts: mark.cuts,
+      });
+      for (const [x, expected] of [
+        [735, true],
+        [764, false],
+        [790, true],
+      ]) {
+        const painted = ctx.getImageData(x - 615, 45, 1, 1).data[3] > 127;
+        const hit = hitPoint(mark, x, 0, filter, mark.brush, ctx);
+        if (painted !== expected || hit !== expected) throw Error("切口画面与命中不一致");
+      }
     }
+    // 固定切口在笔的局部坐标。移动、撤销和重开不能把中间已擦掉的部分复活。
+    const editor = new Editor(canvas, filter);
+    editor.config = { ...editor.config, mode: 0, width: 2 };
+    const bar = makeStroke([0, 0, -1, 0, 100, 0, -1, 100], "mono", 0);
+    editor.replace([bar]);
+    editor.replace([
+      {
+        ...bar,
+        cuts: [
+          cutMask(
+            [
+              [50, -2],
+              [50, 2],
+            ],
+            10
+          ),
+        ],
+      },
+    ]);
+    editor.gesture([-5, -5, -1, 0, 105, -5, -1, 1, 105, 5, -1, 2, -5, 5, -1, 3], "合成", "lasso");
+    editor.gesture([10, 0, -1, 0, 30, 10, -1, 1], "合成", "move");
+    const point = (x, y) => hitPoint(editor.strokes[0], x, y, filter, editor.config, ctx);
+    const moved = () => point(30, 10) && point(110, 10) && !point(70, 10) && !point(30, 0);
+    if (!moved()) throw Error("套索移动后切口或两侧命中错误");
+    const saved = editor.save();
+    editor.history(false);
+    if (!point(10, 0) || point(50, 0)) throw Error("撤销移动时切口丢失");
+    editor.history(false);
+    if (!point(50, 0)) throw Error("撤销擦除未恢复中线");
+    editor.reset(saved);
+    if (!moved() || editor.save() !== saved) throw Error("切口平移重开后命中漂移");
+
     // 切口半径 24，整笔橡皮半径 14。移动不到 10 时不能删笔，越过边缘时必须命中。
     const hit = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     const config = { ...smoothOutline, mode: 0, width: 4, response: 0 };
