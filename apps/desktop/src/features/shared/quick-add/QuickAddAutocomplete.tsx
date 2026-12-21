@@ -150,7 +150,6 @@ export function useQuickAddAutocomplete({
 
   const handleKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLInputElement>): boolean => {
-      if (e.nativeEvent.isComposing) return false;
       const liveCaret = e.currentTarget.selectionStart;
       const liveMatch = focused ? detectQuickAddTrigger(value, liveCaret) : null;
       if (!liveMatch || liveMatch.start === dismissedStart) return false;

@@ -2,6 +2,7 @@
 // 三类选择统一 BottomSheet（内置返回拦截）；未保存改动经 requestExit 确认，
 // 顶栏取消与系统返回手势走同一入口（对齐闪卡 cardEdit 审查修复项）。
 
+import { Input } from "@tau/ui";
 import { calendarColorLabel, formatDateTimeLine } from "./format";
 import { useCalendarI18n, calendarTranslator } from "./i18n";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -90,7 +91,6 @@ export function CalendarEventEditPage({
   const contentKit = useMobileContentKit("edit");
   const isDark = useThemeStore(s => s.mode === "dark");
   const editorRef = useRef<EditorRef | null>(null);
-  const locationComposing = useRef(false);
   const [pageContainer, setPageContainer] = useState<HTMLDivElement | null>(null);
   const toolbarController = useMobileEditorToolbarController({ editorRef });
   const originalTimes = useRef<CalendarEvent | null>(null);
@@ -489,7 +489,8 @@ export function CalendarEventEditPage({
           className="edge-fade-scroll mobile-page-scroll flex-1 overflow-y-auto overscroll-contain"
         >
           <div className="bg-surface shadow-card mx-[18px] mt-3 rounded-[20px] p-[18px]">
-            <input
+            <Input
+              data-unstyled
               value={draft.title}
               onChange={event => setValue({ title: event.target.value })}
               placeholder={translate("event.title")}
@@ -590,21 +591,11 @@ export function CalendarEventEditPage({
 
           <div className="bg-surface shadow-card mx-[18px] mt-3 flex items-center gap-3 rounded-[20px] px-[18px] py-[15px]">
             <MapPin size={17} strokeWidth={2} className="text-ink-3 flex-none" aria-hidden />
-            <input
+            <Input
+              data-unstyled
               value={draft.location}
-              onCompositionStart={() => {
-                locationComposing.current = true;
-              }}
-              onCompositionEnd={event => {
-                locationComposing.current = false;
-                setValue({ location: truncateEventLocation(event.currentTarget.value) });
-              }}
               onChange={event =>
-                setValue({
-                  location: locationComposing.current
-                    ? event.target.value
-                    : truncateEventLocation(event.target.value),
-                })
+                setValue({ location: truncateEventLocation(event.currentTarget.value) })
               }
               placeholder={translate("event.locationPlaceholder")}
               aria-label={translate("event.location")}

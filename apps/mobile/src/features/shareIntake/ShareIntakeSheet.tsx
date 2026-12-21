@@ -29,7 +29,7 @@ import {
   type AttachmentFileCategory,
   type AttachmentTagSlot,
 } from "@tau/shared/file-attachment";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import { useAppContext } from "../../app/AppContext";
 import { BottomSheet } from "../../components/BottomSheet";
 import { normalizeTagName, tagToneVars } from "../../components/tagTone";
@@ -953,13 +953,14 @@ export function ShareIntakeSheet({
             )}
 
             <div className="flex items-center gap-2">
-              <input
+              <Input
+                data-unstyled
                 type="text"
                 value={tagDraft}
                 disabled={busy}
                 onChange={event => setTagDraft(event.target.value)}
                 onKeyDown={event => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                  if (event.key === "Enter") {
                     event.preventDefault();
                     commitCustomTag();
                   }

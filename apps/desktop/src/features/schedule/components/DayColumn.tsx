@@ -11,7 +11,7 @@
 import { scheduleText, scheduleValue, scheduleFormat, useScheduleI18n } from "../i18n";
 import { useMemo, useState, type CSSProperties, type DragEvent } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { IconButton, cn, toast } from "@tau/ui";
+import { Input, IconButton, cn, toast } from "@tau/ui";
 import { FadeScroll } from "@tau/ui";
 import { useScheduleStore } from "../uiStore";
 import {
@@ -507,7 +507,8 @@ function RecordGap({
     );
   }
   return (
-    <input
+    <Input
+      data-unstyled
       autoFocus
       value={text}
       disabled={saving}
@@ -515,7 +516,7 @@ function RecordGap({
       placeholder={scheduleText("record.placeholder", { range: scheduleValue(range) })}
       onChange={e => setText(e.target.value)}
       onKeyDown={e => {
-        if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit();
+        if (e.key === "Enter") void submit();
         if (e.key === "Escape") {
           e.stopPropagation();
           cancel();

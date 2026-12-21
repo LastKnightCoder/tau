@@ -157,7 +157,6 @@ export function EntityPicker({
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing) return;
     const count = items?.length ?? 0;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();

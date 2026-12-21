@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { mediaT } from "../i18n";
 import { useRef, useEffect, useState } from "react";
 import {
@@ -276,7 +277,8 @@ export function MediaMetaSheet(props: MediaMetaSheetProps) {
               </div>
             )}
             <div className="flex items-center gap-2">
-              <input
+              <Input
+                data-unstyled
                 type="text"
                 value={newTag}
                 onChange={e => setNewTag(e.target.value)}

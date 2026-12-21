@@ -6,7 +6,7 @@
 import { useTagsI18n } from "./i18n";
 import { useMemo, useState } from "react";
 import { Hash, Plus } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import { matchTagSuggestions, type TagCount } from "@/utils/tags";
 
 const RECENT_LIMIT = 3;
@@ -88,7 +88,8 @@ export function TagPickerPanel({ selected, suggestions, onPick }: TagPickerPanel
     <div className="p-1.5">
       <label className="border-line-1 rounded-tau-sm mb-1 flex h-8 items-center gap-2 border px-2.5">
         <Hash className="text-ink-3 size-[14px] shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           data-autofocus
           value={query}
           placeholder={t("picker.search")}
@@ -98,7 +99,6 @@ export function TagPickerPanel({ selected, suggestions, onPick }: TagPickerPanel
             setHighlight(0);
           }}
           onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return;
             if (event.key === "ArrowDown" || event.key === "ArrowUp") {
               event.preventDefault();
               const step = event.key === "ArrowDown" ? 1 : -1;

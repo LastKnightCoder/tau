@@ -27,6 +27,7 @@ import {
 import { WHITEBOARD_LIMITS, assertWhiteboardBudget } from "./model-limits";
 import { assertWhiteboardDataPatch, assertWhiteboardJson } from "./whiteboard-contract";
 import { sharedValueEquals } from "./shared-values";
+import { waitForDocumentInput } from "./remote-updates";
 import {
   hasWhiteboardRecords,
   patchWhiteboardRecords,
@@ -2712,6 +2713,7 @@ export class WhiteboardModel {
   }
 
   private async receiveNow(update: Uint8Array): Promise<{ status: "applied" | "pending" }> {
+    await waitForDocumentInput(this.doc);
     this.active();
     const merged = this.pending ? Y.mergeUpdates([this.pending, update]) : update;
     assertWhiteboardBudget({ documentBytes: merged.byteLength });
@@ -2737,6 +2739,7 @@ export class WhiteboardModel {
           return { status: "pending" };
         }
         await validateContentContracts(trial.contracts.toJSON());
+        await waitForDocumentInput(this.doc);
         this.active();
         if (revision !== this.revision) continue;
         // 候选在契约校验期间保持私有，复用刚核算的精确编码长度。

@@ -104,7 +104,7 @@ export function WhiteboardInfoDialog({
               value={title}
               onChange={e => setTitle(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
+                if (e.key === "Enter") submit();
               }}
               placeholder={t("untitled")}
             />
@@ -143,11 +143,12 @@ export function WhiteboardInfoDialog({
               ))}
               <label className="border-line-1 focus-within:border-accent text-ink-3 inline-flex h-[26px] items-center gap-1 rounded-full border border-dashed pr-2.5 pl-2 focus-within:border-solid">
                 <Plus className="size-[12px]" strokeWidth={1.75} />
-                <input
+                <Input
+                  data-unstyled
                   value={draft}
                   onChange={e => setDraft(e.target.value)}
                   onKeyDown={e => {
-                    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    if (e.key === "Enter") {
                       e.preventDefault();
                       e.stopPropagation();
                       addDraft();

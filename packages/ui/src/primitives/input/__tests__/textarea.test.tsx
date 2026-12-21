@@ -49,6 +49,29 @@ describe("Textarea", () => {
     cleanups = [];
   });
 
+  it("未确认时失焦只读到原文，下一次普通输入照常交付", () => {
+    const saved: string[] = [];
+    const changes: string[] = [];
+    const h = render(
+      <Textarea
+        data-unstyled
+        defaultValue="原文"
+        onChange={e => changes.push(e.currentTarget.value)}
+        onBlur={e => saved.push(e.currentTarget.value)}
+      />
+    );
+    cleanups.push(h.cleanup);
+    const field = h.textarea();
+    field.focus();
+    act(() => field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    typeInto(field, "原文xiao");
+    act(() => field.blur());
+    expect(saved).toEqual(["原文"]);
+    expect(changes).toEqual([]);
+    typeInto(field, "原文新");
+    expect(changes).toEqual(["原文新"]);
+  });
+
   it("不传 maxLength 无计数器；传值即渲染 n / maxLength", () => {
     const h = render(<Textarea placeholder="备注" />);
     cleanups.push(h.cleanup);

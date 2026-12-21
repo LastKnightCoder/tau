@@ -10,7 +10,7 @@ import {
   PencilLine,
   Trash2,
 } from "lucide-react";
-import { ContextMenu, Menu, cn } from "@tau/ui";
+import { Input, ContextMenu, Menu, cn } from "@tau/ui";
 import { Board, BoardElement, MindNodeElement, Operation } from "../../../types";
 import { useBoard } from "../../../hooks";
 import { useElementDnD, DragPosition } from "./useElementDnD";
@@ -519,7 +519,8 @@ const Node: React.FC<NodeProps> = ({ element, depth, selectedIds, flat, siblingI
             className={cn("flex-none", isSelected ? "text-accent-text" : "text-ink-2")}
           />
           {isRenaming ? (
-            <input
+            <Input
+              data-unstyled
               autoFocus
               value={tempName}
               onChange={e => setTempName(e.target.value)}

@@ -230,7 +230,7 @@ function AccountHeader({
             onChange={event => onRename(event.target.value)}
             onBlur={() => setRenaming(false)}
             onKeyDown={event => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) setRenaming(false);
+              if (event.key === "Enter") setRenaming(false);
             }}
           />
         ) : (

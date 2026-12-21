@@ -4,10 +4,10 @@
  */
 
 import { useTitleEditorI18n } from "./i18n";
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { useMemoizedFn } from "ahooks";
 import { PenLine } from "lucide-react";
-import { Button, Dialog, DialogBody, Textarea } from "@tau/ui";
+import { Button, Dialog, DialogBody, Textarea, useDraftValue } from "@tau/ui";
 
 export interface EditTitleResult {
   title: string;
@@ -35,11 +35,7 @@ const EditTitleModal: React.FC<EditTitleModalProps> = ({
   placeholder,
 }) => {
   const { t } = useTitleEditorI18n();
-  const [title, setTitle] = useState(initialTitle);
-
-  useEffect(() => {
-    if (open) setTitle(initialTitle);
-  }, [open, initialTitle]);
+  const [title, setTitle] = useDraftValue(initialTitle, open);
 
   const handleSubmit = useMemoizedFn(() => {
     const next = title.trim();
@@ -70,12 +66,12 @@ const EditTitleModal: React.FC<EditTitleModalProps> = ({
         <Textarea
           data-autofocus
           value={title}
+          onChange={event => setTitle(event.currentTarget.value)}
           rows={3}
           placeholder={placeholder ?? t("placeholder")}
-          onChange={e => setTitle(e.target.value)}
           onFocus={e => e.currentTarget.select()}
           onKeyDown={e => {
-            if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
               handleSubmit();
             }

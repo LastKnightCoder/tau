@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Copy, Download, Plus, X } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import BottomSheet from "../../../components/BottomSheet";
 import { toast } from "../../../components/toast";
 import type { BookReadingStatus, UnifiedBookEntry } from "../../../services/ebooks";
@@ -214,7 +214,8 @@ export function EbookMetaSheet({ open, book, onClose, onOpenExport }: EbookMetaS
             ))}
           </div>
           <div className="flex gap-2">
-            <input
+            <Input
+              data-unstyled
               type="text"
               value={tagDraft}
               onChange={e => setTagDraft(e.target.value)}

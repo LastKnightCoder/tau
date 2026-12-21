@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, forwardRef, useImperativeHandle, memo } from "react";
 import { useMemoizedFn, useMutationObserver } from "ahooks";
+import { isCompositionKey } from "./input/inputKeyDown";
 import { cn as cx } from "../cn";
 import { EDIT_TEXT_PLACEHOLDER } from "./editTextClasses";
 
@@ -58,7 +59,8 @@ export const EditText = memo(
     const [initValue] = useState(value ?? defaultValue);
     const [isEditing, setIsEditing] = useState<boolean>(false);
     const ref = useRef<HTMLDivElement>(null);
-    const isComposing = useRef(false);
+    const beforeComposition = useRef<string | null>(null);
+    const beforeEdit = useRef<string | null>(null);
     const isProgrammaticUpdate = useRef(false);
     const innerText = useRef(initValue);
     const [isEmpty, setIsEmpty] = useState<boolean>(() => {
@@ -151,14 +153,14 @@ export const EditText = memo(
     }, [defaultFocus, focusEnd]);
 
     useEffect(() => {
-      if (typeof value !== "string") {
+      if (isEditing || typeof value !== "string") {
         return;
       }
 
       innerText.current = value;
       setIsEmpty(value.trim().length === 0);
 
-      if (!isEditing && ref.current && ref.current.innerText !== value) {
+      if (ref.current && ref.current.innerText !== value) {
         isProgrammaticUpdate.current = true;
         ref.current.innerText = value;
       }
@@ -184,12 +186,13 @@ export const EditText = memo(
     );
 
     const defaultKeyDownHandler = useMemoizedFn((e: KeyboardEvent) => {
-      if (e.key === "Enter" && isEditing && !isComposing.current && !e.shiftKey) {
+      if (!isEditing || beforeComposition.current !== null || isCompositionKey(e)) return;
+      if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         e.stopPropagation();
         ref.current?.blur();
         onPressEnter?.();
-      } else if (e.key === "Backspace" && isEditing && !isComposing.current && !innerText.current) {
+      } else if (e.key === "Backspace" && !innerText.current) {
         e.preventDefault();
         e.stopPropagation();
         onDeleteEmpty?.();
@@ -205,13 +208,23 @@ export const EditText = memo(
     }, [onKeyDown, defaultKeyDownHandler]);
 
     const handleFocus = () => {
+      beforeEdit.current = ref.current?.innerText ?? null;
       setIsEditing(true);
     };
 
     const handleBlur = useMemoizedFn(() => {
       if (!ref.current) return;
+      // 只聚焦或取消组词时，不能用进入编辑时的旧标题覆盖远端改名。
+      const draft = beforeComposition.current ?? ref.current.innerText;
+      const text = draft === beforeEdit.current ? (value ?? draft) : draft;
+      beforeComposition.current = null;
+      beforeEdit.current = null;
+      if (ref.current.innerText !== text) {
+        isProgrammaticUpdate.current = true;
+        ref.current.innerText = text;
+      }
       setIsEditing(false);
-      onChange?.(ref.current.innerText || "");
+      onChange?.(text || "");
       onBlur?.();
     });
 
@@ -238,8 +251,12 @@ export const EditText = memo(
         suppressContentEditableWarning
         onFocus={handleFocus}
         onBlur={handleBlur}
-        onCompositionStart={() => (isComposing.current = true)}
-        onCompositionEnd={() => (isComposing.current = false)}
+        onCompositionStart={event => {
+          beforeComposition.current = event.currentTarget.innerText;
+        }}
+        onCompositionEnd={() => {
+          beforeComposition.current = null;
+        }}
       >
         {initValue}
       </div>

@@ -96,7 +96,7 @@ export function SpeakerDialog({
               placeholder={t("speakers.name", { number: target.speakerId.slice(1) })}
               onChange={event => setName(event.target.value)}
               onKeyDown={event => {
-                if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                if (event.key === "Enter") {
                   onRename(target.speakerId, name.trim());
                   onClose();
                 }

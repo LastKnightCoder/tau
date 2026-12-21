@@ -80,8 +80,10 @@ function activeTextarea(): HTMLTextAreaElement {
 
 function setInputValue(input: HTMLInputElement | HTMLTextAreaElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(input.constructor.prototype, "value")!.set!;
-  setter.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  act(() => {
+    setter.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void> {
@@ -94,13 +96,14 @@ async function waitFor(condition: () => boolean, timeoutMs = 2000): Promise<void
   }
 }
 
-/** 提交按钮：顶部的「发送反馈」页签与它同名，取不带 aria-pressed 的那个 */
-function submitButton(label = "发送反馈"): HTMLElement | null {
-  const nodes = [...document.querySelectorAll('[data-page-active="true"] button')] as HTMLElement[];
-  return (
-    nodes.find(node => node.textContent?.includes(label) && !node.hasAttribute("aria-pressed")) ??
-    null
+function submitButton(): HTMLButtonElement {
+  const label = feedbackTranslator.t("window.title");
+  const nodes = document.querySelectorAll<HTMLButtonElement>(
+    '[data-page-active="true"] button:not([role="tab"])'
   );
+  const button = [...nodes].find(node => node.textContent?.includes(label));
+  if (!button) throw new Error("反馈提交入口未挂载");
+  return button;
 }
 
 async function openFeedbackPage(): Promise<void> {
@@ -113,14 +116,14 @@ async function openFeedbackPage(): Promise<void> {
 async function clickSubmit(): Promise<void> {
   // 提交的 Promise 链在同一次 act 内 resolve，避免状态更新落在 act 外告警
   await act(async () => {
-    submitButton()!.click();
+    submitButton().click();
     await new Promise(resolve => setTimeout(resolve, 0));
   });
 }
 
 async function submitWithMessage(message: string): Promise<void> {
   setInputValue(activeTextarea(), message);
-  await waitFor(() => !submitButton()!.hasAttribute("disabled"));
+  await waitFor(() => !submitButton().disabled);
   await clickSubmit();
   await waitFor(() => submitFeedback.mock.calls.length > 0);
 }
@@ -155,7 +158,13 @@ describe("反馈页", () => {
     expect(input.includeLogs).toBe(false);
     expect(input.clientRequestId).toMatch(/^[\w-]{16,80}$/);
     await waitFor(() => toastSuccess.mock.calls.some(call => call[0] === "反馈已发送，谢谢你"));
-    await waitFor(() => activeTextarea().value === "");
+    // 发送成功后会转到「我的反馈」，切回写作页检查已清空的草稿。
+    const compose = document.querySelector<HTMLButtonElement>(
+      '[data-page-active="true"] [role="tab"][aria-selected="false"]'
+    );
+    if (!compose) throw new Error("未找到写反馈页签");
+    act(() => compose.click());
+    expect(activeTextarea().value).toBe("");
     expect(localStorage.getItem("tau-feedback-draft")).toBeNull();
   });
 
@@ -183,10 +192,18 @@ describe("反馈页", () => {
     expect(submitFeedback.mock.calls[0][0].clientRequestId).not.toBe(firstId);
   });
 
-  it("正文为空时不能发送", async () => {
+  it("正文为空或只有输入法预编辑文字时不能发送，草稿只保存选词结果", async () => {
     await openFeedbackPage();
-    expect(submitButton()).toBeTruthy();
-    expect(submitButton()!.hasAttribute("disabled")).toBe(true);
+    const field = activeTextarea();
+    expect(submitButton().disabled).toBe(true);
+    act(() => field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    setInputValue(field, "xiao he");
+    expect(submitButton().disabled).toBe(true);
+    expect(localStorage.getItem("tau-feedback-draft")).toBeNull();
+    setInputValue(field, "小鹤");
+    act(() => field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    expect(submitButton().disabled).toBe(false);
+    expect(JSON.parse(localStorage.getItem("tau-feedback-draft") ?? "{}").message).toBe("小鹤");
     expect(submitFeedback).not.toHaveBeenCalled();
   });
 
@@ -216,9 +233,7 @@ describe("反馈页", () => {
         expect(getVersion).toHaveBeenCalledTimes(reads);
         expect(submitFeedback).toHaveBeenCalledTimes(1);
       }
-      const retry = submitButton(feedbackTranslator.t("window.title"));
-      if (!retry) throw new Error("反馈提交入口未挂载");
-      await act(async () => retry.click());
+      await act(async () => submitButton().click());
       expect(submitFeedback).toHaveBeenCalledTimes(2);
       const second = submitFeedback.mock.calls[1][0];
       expect(second.message).toBe(first.message);

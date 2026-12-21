@@ -70,7 +70,7 @@ const CreateGroupDialog = ({ open, onClose }: CreateGroupDialogProps) => {
             onChange={e => setName(e.target.value)}
             placeholder={scheduleText("group.namePlaceholder")}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleSubmit();
+              if (e.key === "Enter") void handleSubmit();
             }}
           />
         </label>

@@ -2,6 +2,7 @@
 // 格式集），新建态与编辑态同构——编辑器原生读写 Slate JSON，桌面端富文本可无损往返。
 // cloze：选中文字「设为填空」，填空块的答案/备选答案经 ✎ 配置（BottomSheet）。
 
+import { Input } from "@tau/ui";
 import { flashcardTranslator, flashcardCount, useFlashcardI18n } from "./i18n";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { extractCardSrs, cardSuspensionPatch } from "@tau/shared/flashcard-schedule";
@@ -999,7 +1000,8 @@ export function CardEditPage({
                 ))}
               </div>
             ) : null}
-            <input
+            <Input
+              data-unstyled
               value={tagDraft}
               onChange={event => setTagDraft(event.target.value)}
               onKeyDown={event => {

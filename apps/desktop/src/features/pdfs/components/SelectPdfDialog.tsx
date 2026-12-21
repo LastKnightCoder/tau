@@ -93,7 +93,7 @@ export function SelectPdfDialog({
             value={query}
             onChange={e => setQuery(e.target.value)}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) void confirm(selectedEntry);
+              if (e.key === "Enter") void confirm(selectedEntry);
             }}
             placeholder={pdfText("select.filter")}
           />

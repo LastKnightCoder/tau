@@ -11,7 +11,7 @@ import { createYamlScalarField } from "../../yamlScalarField";
 import { useMemo, useCallback, useState, useRef, useLayoutEffect } from "react";
 import { Transforms } from "slate";
 import { RenderElementProps, useSlateStatic, useReadOnly, ReactEditor } from "slate-react";
-import { cn } from "@tau/ui";
+import { Input, Textarea, cn } from "@tau/ui";
 import YAML from "yaml";
 import { type FrontMatterElement } from "../../types.ts";
 import { FiTag, FiAlignLeft, FiClock, FiList } from "react-icons/fi";
@@ -40,9 +40,6 @@ const FrontMatter = (props: FrontMatterProps) => {
   const readOnly = useReadOnly() || !canEditElement(editor, element) || (bound && source.readOnly);
   const value = bound ? source.value : element.value;
 
-  // 用于跟踪是否正在输入中文
-  const isComposingRef = useRef(false);
-  // 本地编辑状态，用于处理中文输入
   const [localValues, setLocalValues] = useState<Record<string, string>>({});
 
   const parsedValue: Record<string, unknown> = useMemo(() => {
@@ -158,7 +155,8 @@ const FrontMatter = (props: FrontMatterProps) => {
       if (bound && source.binding)
         return <BoundDescription field={source.binding} initialValue={stringValue} />;
       return (
-        <textarea
+        <Textarea
+          data-unstyled
           className={cn(
             VALUE_CLASS,
             FIELD_CLASS,
@@ -166,14 +164,6 @@ const FrontMatter = (props: FrontMatterProps) => {
           )}
           value={getDisplayValue(key)}
           onChange={e => handleLocalChange(key, e.target.value)}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={e => {
-            isComposingRef.current = false;
-            // 中文输入结束时，更新本地状态
-            handleLocalChange(key, e.currentTarget.value);
-          }}
           onBlur={() => handleBlur(key)}
           placeholder={t("editorCommon.frontmatterDescriptionPlaceholder")}
           rows={2}
@@ -183,18 +173,12 @@ const FrontMatter = (props: FrontMatterProps) => {
 
     // 其他可编辑字段使用单行输入框
     return (
-      <input
+      <Input
+        data-unstyled
         type="text"
         className={cn(VALUE_CLASS, FIELD_CLASS)}
         value={getDisplayValue(key)}
         onChange={e => handleLocalChange(key, e.target.value)}
-        onCompositionStart={() => {
-          isComposingRef.current = true;
-        }}
-        onCompositionEnd={e => {
-          isComposingRef.current = false;
-          handleLocalChange(key, e.currentTarget.value);
-        }}
         onBlur={() => handleBlur(key)}
         placeholder={t("editorCommon.frontmatterFieldPlaceholder", { key })}
       />

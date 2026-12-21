@@ -54,6 +54,32 @@ const optionRow = (name: string) =>
   );
 
 describe("SelectEditor multiple", () => {
+  it.each([false, true])("选词回车不新建拼音选项，确认文字后仍可选择已有项，多选=%s", multiple => {
+    const onChange = renderEditor(multiple ? ["opt-a"] : "opt-a", multiple);
+    const cell = host.querySelector("div");
+    if (!cell) throw new Error("单元格未挂载");
+    click(cell);
+    const input = document.querySelector("input");
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!input || !setter) throw new Error("选项输入框未打开");
+    const enter = (text: string, composing: boolean) => {
+      act(() => {
+        setter.call(input, text);
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: composing }));
+      });
+      act(() =>
+        input.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, isComposing: composing })
+        )
+      );
+    };
+    enter("xuan xiang", true);
+    expect(input.value).toBe("xuan xiang");
+    expect(onChange).not.toHaveBeenCalled();
+    enter("选项B", false);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(multiple ? ["opt-a", "opt-b"] : "opt-b");
+  });
+
   it("多选：点击选项在已选数组上叠加", () => {
     const onCellValueChange = renderEditor(["opt-a"], true);
     click(host.querySelector("div")!);

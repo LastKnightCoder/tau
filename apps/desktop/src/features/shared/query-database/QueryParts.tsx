@@ -12,7 +12,7 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { Button, Menu, Tooltip, cn } from "@tau/ui";
+import { Input, Button, Menu, Tooltip, cn } from "@tau/ui";
 import type { QueryDefinition, QueryValue } from "@tau/shared/query-database";
 import { formatAgo, relativeAge } from "@/utils/formatAgo";
 import { useQueryStatusI18n } from "./status.i18n";
@@ -238,7 +238,8 @@ export function ParamChips({
         />
       ))}
       {adding && !readOnly && (
-        <input
+        <Input
+          data-unstyled
           autoFocus
           aria-label={t("param.name")}
           placeholder={t("param.name")}
@@ -287,7 +288,8 @@ function ParamChip({
     >
       <span className="text-ink-3 px-[7px] font-mono text-[11.5px]">{name}</span>
       {editing ? (
-        <input
+        <Input
+          data-unstyled
           autoFocus
           aria-label={t("param.value", { name })}
           value={draft}

@@ -144,7 +144,7 @@ export function useShareMenu(
           onChange={event => setDraft(event.target.value)}
           onFocus={event => event.currentTarget.select()}
           onKeyDown={event => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            if (event.key === "Enter") {
               event.preventDefault();
               void confirmTitle();
             }

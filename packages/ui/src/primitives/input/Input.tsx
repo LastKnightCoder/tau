@@ -19,18 +19,22 @@
  */
 
 import { useUiI18n } from "../../i18n";
-import { useRef, useState, type ComponentProps } from "react";
+import { useMemo, useRef, useState, type ComponentProps } from "react";
 import type { LucideIcon } from "lucide-react";
 import { X } from "lucide-react";
 import { cn } from "../../cn";
+import { useTextInput } from "./useTextInput";
 import { mergeRefs } from "../mergeRefs";
 
 export interface InputProps extends Omit<ComponentProps<"input">, "size"> {
+  /** 直接渲染原生控件，样式和布局由调用方提供。 */
+  "data-unstyled"?: boolean;
   /** 前缀 icon（16px lucide；focus 时转 accent-text） */
   lead?: LucideIcon;
   /** 有值时容器 hover/focus 显现清空 ×；点击清空并保留焦点 */
   clearable?: boolean;
-  size?: "sm" | "md";
+  /** 数字保留原生字符宽度语义。 */
+  size?: "sm" | "md" | number;
   /** 形态：outlined（默认，亮底描边浮起物）| bare（无皮行内形态——无边框背景与
    *  focus 反馈，高度与选中表现归宿主，如行内编辑单元格） */
   variant?: "outlined" | "bare";
@@ -53,6 +57,7 @@ export function Input({
   clearable = false,
   size = "md",
   variant = "outlined",
+  "data-unstyled": unstyled,
   className,
   wrapperClassName,
   onChange,
@@ -62,10 +67,40 @@ export function Input({
 }: InputProps) {
   const { t } = useUiI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const controlRef = useMemo(() => mergeRefs(ref, inputRef), [ref]);
   // 非受控时镜像有值态驱动 ×；受控时以 value 为准
   const [mirror, setMirror] = useState(() => String(defaultValue ?? "") !== "");
-  const hasValue = props.value !== undefined ? String(props.value) !== "" : mirror;
+  const input = useTextInput<HTMLInputElement>({
+    ...props,
+    defaultValue,
+    onChange(event) {
+      if (!unstyled && props.value === undefined) setMirror(event.currentTarget.value !== "");
+      onChange?.(event);
+    },
+  });
+  const control = (
+    <input
+      {...props}
+      {...input}
+      size={typeof size === "number" ? size : undefined}
+      ref={unstyled ? ref : controlRef}
+      defaultValue={defaultValue}
+      className={
+        unstyled
+          ? className
+          : cn(
+              "text-ink-1 placeholder:text-ink-3 min-w-0 flex-1 bg-transparent text-[13px] outline-none",
+              "read-only:text-ink-2 read-only:cursor-default",
+              "selection:bg-selected",
+              size === "sm" && "text-tau-sm",
+              className
+            )
+      }
+    />
+  );
+  if (unstyled) return control;
 
+  const hasValue = props.value !== undefined ? String(input.value) !== "" : mirror;
   return (
     <div
       data-disabled={props.disabled || undefined}
@@ -99,24 +134,7 @@ export function Input({
           )}
         />
       )}
-      <input
-        {...props}
-        ref={mergeRefs(ref, el => {
-          inputRef.current = el;
-        })}
-        defaultValue={defaultValue}
-        onChange={e => {
-          setMirror(e.target.value !== "");
-          onChange?.(e);
-        }}
-        className={cn(
-          "text-ink-1 placeholder:text-ink-3 min-w-0 flex-1 bg-transparent text-[13px] outline-none",
-          "read-only:text-ink-2 read-only:cursor-default",
-          "selection:bg-selected",
-          size === "sm" && "text-tau-sm",
-          className
-        )}
-      />
+      {control}
       {clearable && (
         <button
           type="button"

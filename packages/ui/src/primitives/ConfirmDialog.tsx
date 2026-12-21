@@ -26,6 +26,7 @@ import {
 import clsx from "clsx";
 import { Dialog, DialogBody } from "./Dialog";
 import { Button } from "./Button";
+import { Input } from "./input/Input";
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -113,7 +114,7 @@ export function ConfirmDialog({
 
   // Enter 默认应答：焦点不在按钮上时转发主按钮（焦点在按钮上走原生点击）
   const onCardKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    if (e.key !== "Enter") return;
     if (e.target instanceof HTMLElement && e.target.closest("button")) return;
     e.preventDefault();
     if (canConfirm) confirmRef.current?.click();
@@ -165,7 +166,8 @@ export function ConfirmDialog({
           {description}
           {typeToConfirm && (
             <div className={hasDescription ? "mt-3" : undefined}>
-              <input
+              <Input
+                data-unstyled
                 type="text"
                 value={confirmInput}
                 onChange={e => setConfirmInput(e.target.value)}

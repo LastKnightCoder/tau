@@ -3,7 +3,7 @@
 import { useMobileI18n } from "../services/i18n-react";
 import { useRef, type InputHTMLAttributes, type Ref } from "react";
 import { Search, X } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 
 type SearchFieldProps = Omit<
   InputHTMLAttributes<HTMLInputElement>,
@@ -32,7 +32,8 @@ export function SearchField(props: SearchFieldProps) {
   return (
     <label className={cn("search-field", tone === "page" ? "bg-page" : "bg-surface", className)}>
       <Search size={18} className="shrink-0" aria-hidden="true" />
-      <input
+      <Input
+        data-unstyled
         ref={setRefs}
         type="search"
         enterKeyHint="search"

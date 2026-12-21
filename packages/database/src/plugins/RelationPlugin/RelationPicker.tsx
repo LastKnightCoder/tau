@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMemoizedFn } from "ahooks";
 import { ArrowUpRight, Check, Plus } from "lucide-react";
-import { cn, toast } from "@tau/ui";
+import { Input, cn, toast } from "@tau/ui";
 import type { ColumnDef, RowData } from "../../types";
 import { relationConfigOf } from "../../core/relations";
 import { useRelationContext } from "../../RelationHostContext";
@@ -124,10 +124,6 @@ export const RelationPicker: React.FC<RelationPickerProps> = ({
   });
 
   const handleKeyDown = useMemoizedFn((event: React.KeyboardEvent) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      event.stopPropagation();
-      return;
-    }
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!optionCount) return;
@@ -168,7 +164,8 @@ export const RelationPicker: React.FC<RelationPickerProps> = ({
             onRemove={() => changeSelection(value.filter(id => id !== row.id))}
           />
         ))}
-        <input
+        <Input
+          data-unstyled
           autoFocus
           value={query}
           onChange={event => {

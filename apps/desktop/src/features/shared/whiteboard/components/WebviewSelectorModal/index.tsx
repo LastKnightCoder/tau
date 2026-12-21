@@ -162,7 +162,7 @@ const WebviewSelectorModal = ({ open, onClose, board }: WebviewSelectorModalProp
               value={url}
               onChange={e => setUrl(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter") {
                   e.preventDefault();
                   handleSubmit();
                 }

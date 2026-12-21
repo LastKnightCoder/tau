@@ -9,7 +9,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { ArrowLeftRight, Loader2, Search, X } from "lucide-react";
-import { Dialog, DialogBody, cn } from "@tau/ui";
+import { Input, Dialog, DialogBody, cn } from "@tau/ui";
 import { grepVLResourceContent, searchVLContent } from "@/commands/vibe-learning";
 import type { VLResource } from "@/types/vibe-learning";
 import { formatVLCitationTime, type VLCitationTarget } from "@/utils/vlCitation";
@@ -282,7 +282,6 @@ export function NotebookSearchDialog({
   );
 
   const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown") {
       if (hits.length === 0) return;
       event.preventDefault();
@@ -332,7 +331,8 @@ export function NotebookSearchDialog({
           ) : (
             <Search className="text-accent-text size-4 shrink-0" strokeWidth={1.75} />
           )}
-          <input
+          <Input
+            data-unstyled
             ref={inputRef}
             data-autofocus
             type="text"

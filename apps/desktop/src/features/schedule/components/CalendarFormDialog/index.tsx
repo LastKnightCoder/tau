@@ -5,8 +5,18 @@
  */
 
 import { scheduleText, useScheduleI18n } from "../../i18n";
-import { useEffect, useMemo, useState } from "react";
-import { Button, Dialog, DialogBody, Input, Select, cn, toast, type SelectOption } from "@tau/ui";
+import { useMemo, useState } from "react";
+import {
+  Button,
+  Dialog,
+  DialogBody,
+  Input,
+  Select,
+  cn,
+  toast,
+  useDraftValue,
+  type SelectOption,
+} from "@tau/ui";
 import { useCalendarCatalog, useScheduleMutations } from "../../queries";
 import { PROJECT_COLORS, type ProjectColorName } from "@/constants/project-colors";
 import type { Calendar } from "@/types";
@@ -32,9 +42,9 @@ const CalendarFormDialog = ({
   const { calendarGroups } = useCalendarCatalog();
   const { createCalendar, updateCalendar, createCalendarGroup } = useScheduleMutations();
 
-  const [title, setTitle] = useState("");
-  const [color, setColor] = useState<ProjectColorName>("blue");
-  const [groupName, setGroupName] = useState<string | null>(null);
+  const session = open ? (calendar?.id ?? "new") : null;
+  const [title, setTitle] = useDraftValue(calendar?.title ?? "", session);
+  const [color, setColor] = useDraftValue<ProjectColorName>(calendar?.color ?? "blue", session);
   const [saving, setSaving] = useState(false);
 
   const editing = calendar !== null;
@@ -45,13 +55,11 @@ const CalendarFormDialog = ({
     [calendarGroups]
   );
 
-  useEffect(() => {
-    if (!open) return;
-    setTitle(calendar?.title ?? "");
-    setColor(calendar?.color ?? "blue");
-    const groupId = calendar ? calendar.groupId : defaultGroupId;
-    setGroupName(userGroups.find(g => g.id === groupId)?.name ?? null);
-  }, [open, calendar, defaultGroupId, userGroups]);
+  const originalGroup = calendar ? calendar.groupId : defaultGroupId;
+  const [groupName, setGroupName] = useDraftValue(
+    userGroups.find(group => group.id === originalGroup)?.name ?? null,
+    session
+  );
 
   const groupOptions = useMemo<SelectOption<string>[]>(
     () => [
@@ -152,11 +160,12 @@ const CalendarFormDialog = ({
               <span className="text-ink-2 text-[12px]">{scheduleText("field.name")}</span>
               <Input
                 data-autofocus
+                key={session}
                 value={title}
-                onChange={e => setTitle(e.target.value)}
+                onChange={event => setTitle(event.currentTarget.value)}
                 placeholder={scheduleText("calendar.namePlaceholder")}
                 onKeyDown={e => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleSave();
+                  if (e.key === "Enter") void handleSave();
                 }}
               />
             </label>

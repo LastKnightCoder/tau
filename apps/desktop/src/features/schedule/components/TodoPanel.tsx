@@ -10,6 +10,7 @@ import { dateTimeWord, dayWord } from "@/utils/date-format";
 import { scheduleText, useScheduleI18n } from "../i18n";
 import { CalendarPlus, Inbox, Plus, Search, X } from "lucide-react";
 import {
+  Input,
   FadeScroll,
   IconButton,
   ResizeHandle,
@@ -238,12 +239,12 @@ export function TodoPanel({ onClose }: { onClose(): void }) {
         <div className="border-line-2 border-t px-3 py-2">
           <label className="border-line-1 bg-surface focus-within:border-accent flex items-center gap-1.5 rounded-[8px] border px-2 transition-colors">
             <Plus className="text-accent size-3.5 shrink-0" strokeWidth={1.85} />
-            <input
+            <Input
+              data-unstyled
               value={quickText}
               disabled={adding}
               onChange={e => setQuickText(e.target.value)}
               onKeyDown={e => {
-                if (e.nativeEvent.isComposing) return;
                 if (e.key === "Enter") {
                   e.preventDefault();
                   void handleQuickAdd();

@@ -4,6 +4,7 @@
 // 产品设计：标签与具体 segment 绑定，一天的多条日记各自独立打标签；
 // 落库走 diary_update_tags(segmentId)，不要改回按 entry 更新（旧模型会整天共享标签）。
 
+import { Input } from "@tau/ui";
 import { useDiaryI18n, diaryTranslator } from "./i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMemoizedFn } from "ahooks";
@@ -292,7 +293,8 @@ export function DiaryTagEditorSheet({
             <span className="text-accent mr-[2px] text-[11px] font-bold" aria-hidden>
               #
             </span>
-            <input
+            <Input
+              data-unstyled
               value={draft}
               disabled={saving}
               onChange={event => setDraft(event.target.value)}
@@ -494,7 +496,8 @@ export function DiaryTagManageSheet({
             return (
               <div key={setting.name} className="bg-page rounded-2xl p-3.5">
                 <div className="flex items-center gap-2">
-                  <input
+                  <Input
+                    data-unstyled
                     value={edit.draftName}
                     autoFocus
                     onChange={event =>
@@ -577,7 +580,8 @@ export function DiaryTagManageSheet({
         {edit.creating ? (
           <div className="bg-page rounded-2xl p-3.5">
             <div className="flex items-center gap-2">
-              <input
+              <Input
+                data-unstyled
                 value={edit.draftName}
                 autoFocus
                 onChange={event => setEdit(prev => ({ ...prev, draftName: event.target.value }))}

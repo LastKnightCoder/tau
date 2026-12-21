@@ -4,6 +4,8 @@ import * as Y from "yjs";
 import { HocuspocusProviderWebsocket } from "@hocuspocus/provider";
 import {
   createNodeDocument,
+  holdRemoteDocumentUpdates,
+  waitForDocumentInput,
   NodeTree,
   bytesToBase64,
   base64ToBytes,
@@ -404,6 +406,60 @@ it("作者正在保存成员图片时插入新图，切走后仍在同一轮发�
     expect(session.assetsPending).toBe(false);
   } finally {
     leaveBackground(collaborationManager);
+    doc.destroy();
+  }
+});
+
+it("实时协作在上屏后合入同段远端文字，断开后不重放旧连接的消息", async () => {
+  const { doc, info, state } = await fixture();
+  io.read.mockResolvedValue({ metadata: info, state, updates: [], revision: "cache" });
+  const session = await manager.createSession(info);
+  const socket = new HocuspocusProviderWebsocket({
+    url: "ws://127.0.0.1:9/ws",
+    autoConnect: false,
+  });
+  vi.spyOn(socket, "connect").mockResolvedValue(undefined);
+  const sent = vi.spyOn(socket, "send").mockImplementation(() => undefined);
+  vi.mocked(manager.attach).mockRestore();
+  manager.transports.set(info.serverUrl, socket);
+  manager.attach(session);
+  const provider = session.provider;
+  if (!provider) throw new Error("文档会话未连接");
+  const remote = new NodeTree(doc);
+  const local = new NodeTree(session.doc);
+  const text = () => local.read()[0].children?.[0].text;
+  const receive = (value: string) => {
+    const vector = Y.encodeStateVector(doc);
+    remote.insertText("p", 0, value, {});
+    provider.documentUpdateHandler(Y.encodeStateAsUpdate(doc, vector), null);
+    provider.flushPendingUpdates();
+    const data = sent.mock.calls.at(-1)?.[0];
+    if (!(data instanceof Uint8Array)) throw new Error("协作帧缺失");
+    provider.onMessage(new MessageEvent("message", { data }));
+  };
+  try {
+    const finish = holdRemoteDocumentUpdates(session.doc);
+    receive("新");
+    expect(text()).toBe("原文");
+    local.insertText("p", 2, "小鹤", {});
+    const ready = waitForDocumentInput(session.doc);
+    finish();
+    await ready;
+    expect(text()).toBe("新原文小鹤");
+    const cancel = holdRemoteDocumentUpdates(session.doc);
+    receive("旧");
+    const detached = waitForDocumentInput(session.doc);
+    provider.detach();
+    provider.attach();
+    cancel();
+    await detached;
+    expect(text()).toBe("新原文小鹤");
+  } finally {
+    remote.dispose();
+    local.dispose();
+    provider.destroy();
+    socket.destroy();
+    manager.transports.clear();
     doc.destroy();
   }
 });

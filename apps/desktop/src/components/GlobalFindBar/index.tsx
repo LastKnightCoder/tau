@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   useCallback,
@@ -242,7 +243,8 @@ const GlobalFindBar = () => {
       data-global-find-ui="true"
     >
       <Search className={styles.searchIcon} size={14} aria-hidden="true" />
-      <input
+      <Input
+        data-unstyled
         ref={inputRef}
         value={query}
         onChange={event => setQuery(event.target.value)}

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import dayjs from "dayjs";
 import { Check, ChevronDown } from "lucide-react";
-import { Button, DatePicker, DateRangePicker, Menu, Popover, cn } from "@tau/ui";
+import { Input, Button, DatePicker, DateRangePicker, Menu, Popover, cn } from "@tau/ui";
 import type PluginManager from "../../../PluginManager";
 import type { CellValue, ColumnDef, SelectOption } from "../../../types";
 import {
@@ -208,10 +208,6 @@ const BatchEditPopover: React.FC<BatchEditPopoverProps> = ({
   };
 
   const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      event.stopPropagation();
-      return;
-    }
     if (event.key === "Enter" && !event.altKey && !event.metaKey && !event.ctrlKey) {
       event.preventDefault();
       event.stopPropagation();
@@ -338,7 +334,8 @@ const BatchEditPopover: React.FC<BatchEditPopoverProps> = ({
         return (
           <div className="bg-surface ring-line-1 focus-within:ring-accent flex h-9 items-center gap-1.5 rounded-lg px-2.5 ring-1 ring-inset focus-within:ring-[1.5px]">
             {prefix && <span className="text-ink-3 text-tau-sm shrink-0">{prefix}</span>}
-            <input
+            <Input
+              data-unstyled
               type="text"
               autoFocus
               value={numberText}
@@ -449,7 +446,8 @@ const BatchEditPopover: React.FC<BatchEditPopoverProps> = ({
               <span className="text-ink-3 text-tau-meta">
                 {t("batch.editPopover.progressCurrent")}
               </span>
-              <input
+              <Input
+                data-unstyled
                 type="number"
                 min={0}
                 value={progressCurrent}
@@ -461,7 +459,8 @@ const BatchEditPopover: React.FC<BatchEditPopoverProps> = ({
               <span className="text-ink-3 text-tau-meta">
                 {t("batch.editPopover.progressTarget")}
               </span>
-              <input
+              <Input
+                data-unstyled
                 type="number"
                 min={0}
                 step="any"
@@ -475,7 +474,8 @@ const BatchEditPopover: React.FC<BatchEditPopoverProps> = ({
 
       default:
         return (
-          <input
+          <Input
+            data-unstyled
             type="text"
             autoFocus
             value={typeof draft === "string" ? draft : ""}
@@ -503,12 +503,7 @@ const BatchEditPopover: React.FC<BatchEditPopoverProps> = ({
       arrow={false}
       className="w-[336px] p-3.5"
     >
-      <div
-        onMouseDown={event => event.stopPropagation()}
-        onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) event.stopPropagation();
-        }}
-      >
+      <div onMouseDown={event => event.stopPropagation()}>
         <div className="mb-3 flex items-center justify-between">
           <h4 className="text-ink-1 text-[13.5px] font-semibold">
             {fixedColumn

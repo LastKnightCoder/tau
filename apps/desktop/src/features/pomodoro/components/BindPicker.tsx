@@ -7,7 +7,7 @@ import { pomoText, pomoValue, usePomodoroI18n } from "../i18n";
 
 import { useMemo, useState } from "react";
 import { CalendarClock, CircleCheck, Link2, X } from "lucide-react";
-import { Popover, cn } from "@tau/ui";
+import { Input, Popover, cn } from "@tau/ui";
 import { useCalendarRoles, useEventsOfDay } from "@/features/schedule/queries";
 import { useTodoSnapshot } from "@/features/todos/queries";
 import { liveEntries, openRoots } from "@/features/todos/model";
@@ -126,7 +126,8 @@ function PickerPanel({
 
   return (
     <div className="flex max-h-[420px] flex-col py-2">
-      <input
+      <Input
+        data-unstyled
         data-autofocus
         value={query}
         onChange={e => {
@@ -134,7 +135,6 @@ function PickerPanel({
           setCursor(0);
         }}
         onKeyDown={e => {
-          if (e.nativeEvent.isComposing) return;
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             setCursor(c => (c + (e.key === "ArrowDown" ? 1 : count - 1)) % count);

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Trash2 } from "lucide-react";
-import { Popover, cn } from "@tau/ui";
+import { Textarea, Popover, cn } from "@tau/ui";
 import { OverlayBackDismiss } from "@tau/editor/api";
 import { AnnotationNumber, CopyButton } from "./parts.tsx";
 import { dangerButtonClass, iconButtonClass } from "./classes.ts";
@@ -57,9 +57,8 @@ export default function AnnotationCard({
     >
       <OverlayBackDismiss open onDismiss={() => close(true)} />
       <div
-        onKeyDownCapture={event => {
-          if (event.key === "Escape" && !event.nativeEvent.isComposing)
-            keyboardCloseRef.current = true;
+        onKeyDown={event => {
+          if (event.key === "Escape") keyboardCloseRef.current = true;
         }}
       >
         <div className="flex h-9 items-center gap-1 pt-1 pr-2 pl-3.5">
@@ -81,19 +80,24 @@ export default function AnnotationCard({
         </div>
         {readOnly ? (
           <div className="max-h-60 overflow-y-auto px-3.5 pt-1 pb-3 text-[14px] leading-[1.65] break-words whitespace-pre-wrap">
-            {content || <span className="text-[var(--ed-text-tertiary)]">{t("editorCommon.emptyAnnotation")}</span>}
+            {content || (
+              <span className="text-[var(--ed-text-tertiary)]">
+                {t("editorCommon.emptyAnnotation")}
+              </span>
+            )}
           </div>
         ) : (
           <>
-            <textarea
+            <Textarea
+              data-unstyled
               ref={textareaRef}
               data-autofocus
               aria-label={t("editorCommon.annotationAria", { number })}
               value={content}
+              onChange={event => onChange(event.currentTarget.value)}
               placeholder={t("editorCommon.annotationPlaceholder")}
               rows={3}
               className="block [field-sizing:content] max-h-60 min-h-[66px] w-full resize-none border-none bg-transparent px-3.5 pt-1 pb-2 text-[14px] leading-[1.65] text-[var(--ed-text)] outline-none placeholder:text-[var(--ed-text-tertiary)]"
-              onChange={event => onChange(event.target.value)}
               onFocus={event => {
                 // 首次聚焦把光标放到末尾，方便接着写
                 if (caretPlacedRef.current) return;
@@ -102,7 +106,6 @@ export default function AnnotationCard({
                 el.setSelectionRange(el.value.length, el.value.length);
               }}
               onKeyDown={event => {
-                if (event.nativeEvent.isComposing) return;
                 if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
                   event.preventDefault();
                   close(true);

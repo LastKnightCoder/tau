@@ -14,11 +14,17 @@ import underline, { unwrapUnderline, wrapUnderline } from "@tau/editor/extension
 import styledText, { unwrapStyledText, wrapStyledText } from "@tau/editor/extensions/styled-text";
 import { textFormattingExtension } from "@tau/editor/extensions/text-formatting";
 import divideLine from "@tau/editor/extensions/divide-line";
-import { NodeTree, validateNodeTree, type ContentNode } from "@tau/collaboration";
+import {
+  NodeTree,
+  validateNodeTree,
+  type ContentNode,
+  applyRemoteDocumentUpdate,
+  holdRemoteDocumentUpdates,
+  waitForDocumentInput,
+} from "@tau/collaboration";
 import { ElementContractCatalog } from "../../../plugins/src/editor-contracts";
 import { applyNodeTreeContent, createNodeTreeDocument } from "../nodeTreeDocument";
 import type { NodeTreeEditor } from "../withNodeTree";
-import { applyRemoteDocumentUpdate, holdRemoteDocumentUpdates } from "../remoteUpdates";
 
 describe("稳定节点文档与真实编辑器", () => {
   it("本地视频无需附加元数据即可上传并在稳定正文中回放", async () => {
@@ -186,13 +192,17 @@ describe("稳定节点文档与真实编辑器", () => {
     }
   });
 
-  it("多个视图组词期间先保留原输入结构，最后一个视图结束后合入远端且不重复应用", () => {
+  it("多个视图组词期间先保留原输入结构，最后一个视图结束后合入远端且不重复应用", async () => {
     const local = new Y.Doc({ gc: false }),
       remote = new Y.Doc({ gc: false });
     local.getText("body").insert(0, "原文");
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(local));
     const first = holdRemoteDocumentUpdates(local),
       second = holdRemoteDocumentUpdates(local);
+    const receipts: string[] = [];
+    const received = waitForDocumentInput(local)?.then(() =>
+      receipts.push(local.getText("body").toString())
+    );
     const vector = Y.encodeStateVector(remote);
     remote.getText("body").insert(0, "远端-");
     const update = Y.encodeStateAsUpdate(remote, vector);
@@ -202,9 +212,13 @@ describe("稳定节点文档与真实编辑器", () => {
     local.getText("body").insert(2, "中文");
     first();
     first();
+    await Promise.resolve();
+    expect(receipts).toEqual([]);
     expect(local.getText("body").toString()).toBe("原文中文");
     second();
     second();
+    await received;
+    expect(receipts).toEqual(["远端-原文中文"]);
     expect(local.getText("body").toString()).toBe("远端-原文中文");
     Y.applyUpdate(remote, Y.encodeStateAsUpdate(local));
     expect(remote.getText("body").toString()).toBe("远端-原文中文");

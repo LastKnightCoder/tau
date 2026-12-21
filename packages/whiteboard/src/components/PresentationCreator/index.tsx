@@ -8,7 +8,7 @@ import { usePresentationI18n } from "../../presentation-i18n";
 import React, { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useMemoizedFn } from "ahooks";
-import { Button, ConfirmDialog, IconButton, Tooltip, cn, toast, useEdgeFade } from "@tau/ui";
+import { Input, Button, ConfirmDialog, IconButton, Tooltip, cn, toast, useEdgeFade } from "@tau/ui";
 import { ChevronLeft, ChevronRight, Eye, Film, Plus, Trash2, X } from "lucide-react";
 import usePresentationState from "../../hooks/usePresentationState";
 import { useBoard } from "../../hooks";
@@ -242,7 +242,8 @@ const PresentationCreator: React.FC = () => {
     >
       {/* 头部：序列名称就地编辑 + 关闭 */}
       <div className="flex flex-none items-center gap-1.5 pt-2.5 pr-2 pb-1 pl-2.5">
-        <input
+        <Input
+          data-unstyled
           ref={nameInputRef}
           value={sequenceName}
           placeholder={t("presentation.name")}
@@ -251,7 +252,7 @@ const PresentationCreator: React.FC = () => {
           onKeyDown={e => {
             // 输入时的按键不落到画布快捷键（Backspace 删元素等）
             e.stopPropagation();
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter") {
               e.currentTarget.blur();
             }
           }}

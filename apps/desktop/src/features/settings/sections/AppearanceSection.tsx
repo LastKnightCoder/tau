@@ -720,7 +720,7 @@ function ThresholdStepper({
               if (next != null && next >= min && next <= max) onChange(Math.round(next));
             }}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter") {
                 e.currentTarget.blur();
               }
             }}

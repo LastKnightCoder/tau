@@ -10,6 +10,7 @@ import { useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Search } from "lucide-react";
 import { Input } from "../Input";
+import { useDraftValue } from "../../../hooks/useDraftValue";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -49,6 +50,87 @@ describe("Input（方案 A）", () => {
   afterEach(() => {
     cleanups.forEach(fn => fn());
     cleanups = [];
+  });
+
+  it("组词和已输入草稿不被远端刷新覆盖，取消后保留已输入的部分，切换记录清空草稿", () => {
+    function Title({ id, title }: { id: number; title: string }) {
+      const [draft, setDraft] = useDraftValue(title, id);
+      return <Input key={id} value={draft} onChange={e => setDraft(e.currentTarget.value)} />;
+    }
+    const h = render(<Title id={1} title="原" />);
+    cleanups.push(h.cleanup);
+    const field = h.input();
+    field.focus();
+    typeInto(field, "原文");
+    act(() => field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    typeInto(field, "原文xiao");
+    act(() => h.root.render(<Title id={1} title="其他设备改名" />));
+    expect(document.activeElement).toBe(field);
+    expect(field.value).toBe("原文xiao");
+    typeInto(field, "原文");
+    act(() => field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
+    expect(field.value).toBe("原文");
+    act(() => h.root.render(<Title id={1} title="原文" />));
+    act(() => h.root.render(<Title id={1} title="同步后" />));
+    expect(field.value).toBe("同步后");
+    typeInto(field, "新草稿");
+    act(() => h.root.render(<Title id={2} title="下一篇" />));
+    expect(h.input().value).toBe("下一篇");
+  });
+
+  it.each(["先确认", "后确认"])("组合输入%s时仅交付一次最终文字，外部刷新不改变落点", order => {
+    const changes: string[] = [];
+    const renderField = (value: string) => (
+      <Input
+        value={value}
+        onChange={event => {
+          expect(event.type).toBe("change");
+          expect(event.currentTarget).toBe(event.target);
+          changes.push(event.currentTarget.value);
+        }}
+      />
+    );
+    const h = render(renderField("原"));
+    cleanups.push(h.cleanup);
+    const field = h.input();
+    field.focus();
+    act(() => field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
+    typeInto(field, "原xiao he");
+    field.setSelectionRange(3, 3);
+    act(() => h.root.render(renderField("远端")));
+    expect([field.value, field.selectionStart]).toEqual(["原xiao he", 3]);
+    expect(changes).toEqual([]);
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!setter) throw new Error("无法模拟输入");
+    act(() => {
+      setter.call(field, "原小鹤");
+      if (order === "后确认")
+        field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "小鹤" }));
+      if (order === "先确认") field.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    expect(changes).toEqual(["原小鹤"]);
+  });
+
+  it("选词回车留给输入法，之后的普通回车仍交给输入框和外层表单", () => {
+    const actions: string[] = [];
+    const h = render(
+      <div onKeyDown={() => actions.push("form")}>
+        <Input onKeyDown={() => actions.push("input")} />
+      </div>
+    );
+    cleanups.push(h.cleanup);
+    for (const init of [{ isComposing: true }, { keyCode: 229 }, {}]) {
+      const event = new KeyboardEvent("keydown", {
+        key: "Enter",
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => h.input().dispatchEvent(event));
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(actions).toEqual(["input", "form"]);
   });
 
   it("原生透传：placeholder / value / type / aria 属性直达 input", () => {

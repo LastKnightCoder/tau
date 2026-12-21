@@ -155,10 +155,8 @@ export function SearchPage({ onClose, onSearch, onOpenResult, isSearching }: Sea
   const [hasSearched, setHasSearched] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState(false);
-  const [compositionTick, setCompositionTick] = useState(0);
   const hostRevision = useMobileEntityHostRevision();
   const inputRef = useRef<HTMLInputElement>(null);
-  const isComposingRef = useRef(false);
   const onSearchRef = useRef(onSearch);
   onSearchRef.current = onSearch;
   // 请求序号：快速连续搜索时只保留最后一次的结果，防止乱序覆盖
@@ -228,9 +226,8 @@ export function SearchPage({ onClose, onSearch, onOpenResult, isSearching }: Sea
     }
   };
 
-  // 即时检索：180ms 防抖 + 中文输入法组字保护；仅清空时还原历史列表
+  // 即时检索：180ms 防抖；仅清空时还原历史列表
   useEffect(() => {
-    if (isComposingRef.current) return;
     const trimmed = query.trim();
     if (!trimmed) {
       if (lastExecutedKeyRef.current !== "" || hasSearched) {
@@ -251,13 +248,13 @@ export function SearchPage({ onClose, onSearch, onOpenResult, isSearching }: Sea
     if (lastExecutedKeyRef.current === key) return;
 
     const timer = window.setTimeout(() => {
-      if (isComposingRef.current || lastExecutedKeyRef.current === key) return;
+      if (lastExecutedKeyRef.current === key) return;
       void executeSearch(trimmed, selectedType);
     }, INSTANT_SEARCH_DEBOUNCE_MS);
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, selectedType, compositionTick]);
+  }, [query, selectedType]);
 
   const loadMore = async () => {
     const key = `${query.trim()}\0${selectedType}`;
@@ -308,7 +305,7 @@ export function SearchPage({ onClose, onSearch, onOpenResult, isSearching }: Sea
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && !isComposingRef.current && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter") {
       void executeSearch(query, selectedType, { recordHistory: true });
     }
   };
@@ -365,13 +362,6 @@ export function SearchPage({ onClose, onSearch, onOpenResult, isSearching }: Sea
           tone="surface"
           value={query}
           onValueChange={setQuery}
-          onCompositionStart={() => {
-            isComposingRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            isComposingRef.current = false;
-            setCompositionTick(tick => tick + 1);
-          }}
           onKeyDown={handleKeyDown}
           placeholder={t("placeholder")}
           className="flex-1"

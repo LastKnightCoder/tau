@@ -1,6 +1,6 @@
 import React, { memo, useRef, useEffect, useState } from "react";
 import { useMemoizedFn, useUnmount } from "ahooks";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import { ColumnDef } from "../../../types";
 import { ProgressValue } from "../types";
 import { useDatabaseI18n } from "../../../i18n";
@@ -147,7 +147,8 @@ const ProgressEditor: React.FC<ProgressEditorProps> = memo(
     return (
       <div className={cn(TABLE_CELL_EDITOR_CLASS, "px-2")} onKeyDown={handleKeyDown}>
         <div className="flex min-h-[22px] items-center gap-2">
-          <input
+          <Input
+            data-unstyled
             ref={currentInputRef}
             value={currentValue}
             onChange={handleCurrentChange}
@@ -159,7 +160,8 @@ const ProgressEditor: React.FC<ProgressEditorProps> = memo(
 
           <span className="text-ink-3 text-tau-sm font-medium">/</span>
 
-          <input
+          <Input
+            data-unstyled
             ref={targetInputRef}
             value={targetValue}
             onChange={handleTargetChange}

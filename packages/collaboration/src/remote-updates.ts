@@ -3,6 +3,8 @@ import * as Y from "yjs";
 interface PendingUpdates {
   holds: number;
   updates: Map<unknown, Uint8Array>;
+  resume?: () => void;
+  ready?: Promise<void>;
 }
 const pending = new WeakMap<Y.Doc, PendingUpdates>();
 
@@ -21,11 +23,27 @@ export function holdRemoteDocumentUpdates(doc: Y.Doc): () => void {
     released = true;
     if (--held.holds > 0) return;
     pending.delete(doc);
+    held.resume?.();
     const updates = [...held.updates];
     held.updates.clear();
     if (!doc.isDestroyed)
       for (const [origin, update] of updates) Y.applyUpdate(doc, update, origin);
   };
+}
+
+/** 需要接纳回执的宿主必须连同校验和确认一起等待，不能只缓存更新字节。 */
+export function waitForDocumentInput(doc: Y.Doc): Promise<void> | undefined {
+  const state = pending.get(doc);
+  if (!state || doc.isDestroyed) return;
+  state.ready ??= new Promise<void>(resolve => {
+    const resume = () => {
+      doc.off("destroy", resume);
+      resolve();
+    };
+    state.resume = resume;
+    doc.on("destroy", resume);
+  }).then(() => waitForDocumentInput(doc));
+  return state.ready;
 }
 
 export function applyRemoteDocumentUpdate(doc: Y.Doc, update: Uint8Array, origin: unknown): void {

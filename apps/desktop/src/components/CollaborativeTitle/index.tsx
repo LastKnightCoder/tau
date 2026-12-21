@@ -9,7 +9,7 @@ import {
 import * as Y from "yjs";
 import { replaceText, type ContentSessionTarget, type SharedContent } from "@tau/collaboration";
 import { holdRemoteDocumentUpdates, type ContentCollaborationBinding } from "@tau/editor-collab";
-import { EditText, type EditTextHandle } from "@tau/ui";
+import { EditText, Input, type EditTextHandle } from "@tau/ui";
 import useContentSession from "@/hooks/useContentSession";
 import useCollaborationDocument from "@/hooks/useCollaborationDocument";
 import useCollaborationPresence from "@/hooks/useCollaborationPresence";
@@ -133,12 +133,12 @@ export function CollaborativeTitleField({
     if (title !== text.toString())
       binding.doc.transact(() => replaceText(text, title), binding.origin);
   };
-  const finishComposition = () => {
+  const finishComposition = (confirmed: boolean) => {
     const release = releaseUpdates.current;
     if (!release) return;
     releaseUpdates.current = undefined;
     try {
-      commitTitle();
+      if (confirmed) commitTitle();
     } finally {
       release();
     }
@@ -187,10 +187,12 @@ export function CollaborativeTitleField({
       onCompositionStartCapture={() => {
         if (binding && editable) releaseUpdates.current ??= holdRemoteDocumentUpdates(binding.doc);
       }}
-      onCompositionEndCapture={finishComposition}
+      onCompositionEndCapture={() => finishComposition(true)}
+      onBlur={() => finishComposition(false)}
     >
       {props.singleLine ? (
-        <input
+        <Input
+          data-unstyled
           ref={node => {
             input.current = node;
           }}
@@ -201,8 +203,7 @@ export function CollaborativeTitleField({
           placeholder={props.placeholder}
           className={props.className}
           onKeyDown={event => {
-            if (event.key === "Enter" && !releaseUpdates.current && !event.nativeEvent.isComposing)
-              event.currentTarget.blur();
+            if (event.key === "Enter") event.currentTarget.blur();
           }}
         />
       ) : (

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUp, X } from "lucide-react";
-import { IconButton, Spinner, toast, usePortalContainer } from "@tau/ui";
+import { Textarea, IconButton, Spinner, toast, usePortalContainer } from "@tau/ui";
 import { useOverlayDismiss } from "@/page/PageProvider";
 
 export interface QuickChatTarget {
@@ -170,7 +170,8 @@ export default function QuickChatInput({
       }}
       className="bg-surface border-line-1 shadow-float rounded-tau-lg ease-tau-out fixed inset-x-4 bottom-5 z-[330] mx-auto max-w-[620px] border p-3 transition-[opacity,translate] duration-200 starting:translate-y-2 starting:opacity-0"
     >
-      <textarea
+      <Textarea
+        data-unstyled
         ref={input}
         aria-label={t("quick.input")}
         placeholder={target.placeholder ?? t("quick.placeholder")}
@@ -179,14 +180,7 @@ export default function QuickChatInput({
         rows={1}
         onChange={event => setText(event.target.value)}
         onKeyDown={event => {
-          if (
-            event.nativeEvent.isComposing ||
-            event.keyCode === 229 ||
-            event.key !== "Enter" ||
-            event.altKey ||
-            event.shiftKey
-          )
-            return;
+          if (event.key !== "Enter" || event.altKey || event.shiftKey) return;
           event.preventDefault();
           event.stopPropagation();
           void send();

@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { formatTimestampSec } from "../../../services/mediaTime";
 import { mediaT } from "../i18n";
 import {
@@ -367,7 +368,8 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
           data-page-footer
           data-allow-touchmove="true"
         >
-          <input
+          <Input
+            data-unstyled
             type="text"
             value={title}
             aria-label={mediaT("tab.name")}
@@ -382,7 +384,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
             }}
             onBlur={() => void saveTitle()}
             onKeyDown={event => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (event.key !== "Enter") return;
               event.preventDefault();
               editorRef.current?.focus();
             }}

@@ -88,7 +88,7 @@ export function GroupDialog({
               maxLength={120}
               onChange={e => setTitle(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) save();
+                if (e.key === "Enter") save();
               }}
               placeholder={placeholder ?? t("placeholder")}
             />

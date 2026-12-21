@@ -65,6 +65,7 @@ const renderViewTabs = (
     readonly?: boolean;
     allowViewEditing?: boolean;
     onUpdateView?: () => Promise<void>;
+    onRenameView?: (id: number, name: string) => Promise<void>;
   } = {}
 ) => {
   const { pluginManager, store } = fixture;
@@ -112,6 +113,46 @@ describe("ViewTabs 工具栏", () => {
       click(tabActions);
       expect(document.querySelector('[role="menuitem"][data-label="编辑"]')).not.toBeNull();
     }
+  });
+
+  it("重命名视图时同步不打断组词，取消后不写回旧名称，按回车只提交一次", async () => {
+    const { store, pluginManager } = buildFixture();
+    const saved: string[] = [];
+    renderViewTabs(
+      { store, pluginManager },
+      {
+        onRenameView: async (_, name) => {
+          saved.push(name);
+        },
+      }
+    );
+    const field = host.querySelector<HTMLElement>("[contenteditable]");
+    if (!field) throw new Error("找不到视图名称");
+    field.tabIndex = 0;
+    const start = () =>
+      act(() => {
+        field.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      });
+    start();
+    const view = store.getState().views[0];
+    act(() => {
+      field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      field.innerText = "xiao he";
+      store
+        .getState()
+        .dispatch({ type: "view.receive", view: { ...view, name: "远端" } }, "external");
+    });
+    expect(document.activeElement).toBe(field);
+    expect(field.innerText).toBe("xiao he");
+    await act(async () => field.blur());
+    expect(saved).toEqual([]);
+    expect(field.innerText).toBe("远端");
+    start();
+    await act(async () => {
+      field.innerText = "小鹤";
+      field.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    expect(saved).toEqual(["小鹤"]);
   });
 
   it("禁用通用分组的图表视图不在视图设置中提供分组操作", () => {

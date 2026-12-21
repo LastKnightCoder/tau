@@ -217,17 +217,12 @@ const MindMapNodeContent = memo(
 
     useEffect(() => {
       if (!editing) return;
-      const finishEditing = () => {
-        const nextTitle = titleRef.current?.getValue().trim();
-        setEditing(false);
-        titleRef.current?.setContentEditable(false);
-        if (nextTitle) onRename(meta, nextTitle);
-      };
+      const finishEditing = () => titleRef.current?.blur();
       window.addEventListener("mindmap:canvas-pointer-down", finishEditing);
       return () => {
         window.removeEventListener("mindmap:canvas-pointer-down", finishEditing);
       };
-    }, [editing, meta, onRename]);
+    }, [editing]);
 
     const content = (
       <div
@@ -268,17 +263,11 @@ const MindMapNodeContent = memo(
             }}
           >
             <EditText
-              key={`${meta.projectItemId}-${meta.title}`}
+              key={meta.nodeId}
               ref={titleRef}
-              defaultValue={meta.title}
+              value={meta.title}
               contentEditable={editing}
               className="text-sm leading-6 font-medium whitespace-nowrap outline-none"
-              onPressEnter={() => {
-                const nextTitle = titleRef.current?.getValue().trim();
-                setEditing(false);
-                titleRef.current?.setContentEditable(false);
-                if (nextTitle) onRename(meta, nextTitle);
-              }}
               onBlur={() => {
                 if (!editing) return;
                 const nextTitle = titleRef.current?.getValue().trim();

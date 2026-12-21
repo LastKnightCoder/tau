@@ -19,7 +19,7 @@ import {
   WandSparkles,
   X,
 } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Textarea, cn } from "@tau/ui";
 import type { AiSkillDescriptor } from "@tau/ai/skills";
 import { THINKING_LEVEL_OPTIONS, type MentionRef, type ThinkingLevel } from "@tau/shared/chat-core";
 import { ActionSheet } from "../../components/ActionSheet";
@@ -377,7 +377,8 @@ export function ChatComposer(props: {
             />
           </div>
         ) : null}
-        <textarea
+        <Textarea
+          data-unstyled
           ref={inputRef}
           rows={1}
           hidden={voiceMode}
@@ -410,7 +411,7 @@ export function ChatComposer(props: {
             edit({ value: next });
           }}
           onKeyDown={event => {
-            if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+            if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               submit();
             }

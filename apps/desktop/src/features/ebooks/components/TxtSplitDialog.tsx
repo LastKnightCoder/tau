@@ -581,12 +581,13 @@ export function TxtSplitDialog({
         <div className="flex items-center gap-2">
           <div className="border-line-1 focus-within:border-accent bg-surface flex h-[34px] min-w-0 flex-1 items-center gap-1.5 rounded-[9px] border pr-1 pl-2.5 transition-colors">
             <Sparkles size={13} className="text-accent-text shrink-0" />
-            <input
+            <Input
+              data-unstyled
               type="text"
               value={aiPrompt}
               onChange={e => setAiPrompt(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter") {
                   e.preventDefault();
                   void runAiSplit(aiPrompt);
                 }

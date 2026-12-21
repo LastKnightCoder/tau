@@ -692,7 +692,7 @@ const ChatManagementSidebar = memo(
               value={groupName}
               onChange={e => setGroupName(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter") {
                   e.preventDefault();
                   void handleGroupDialogOk();
                 }

@@ -1,6 +1,6 @@
 import { createEditor } from "slate";
 import { projectNodeTree } from "./nodeTreeProjection";
-import type { ContentNode } from "@tau/collaboration";
+import { holdRemoteDocumentUpdates, type ContentNode } from "@tau/collaboration";
 import type * as Y from "yjs";
 import type { Descendant, Editor } from "slate";
 // 主进程经 editor-collab 消费本模块，走 core 子入口避免把编辑器根入口
@@ -19,7 +19,6 @@ import {
 import type { ContentCollaborationBinding } from "./types";
 import { CollaborationContext } from "./context";
 import { NodeTreeCursors } from "./NodeTreeCursors";
-import { holdRemoteDocumentUpdates } from "./remoteUpdates";
 
 export interface NodeTreeDocumentOptions {
   clipboardDocumentId?: string;

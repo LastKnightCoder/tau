@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { useState } from "react";
 import { RenderElementProps } from "slate-react";
 import { InlineChromiumBugfix } from "@tau/editor";
@@ -60,14 +61,15 @@ const FlashcardBlank = ({ attributes, children, element }: FlashcardBlankProps) 
         );
       } else {
         control = (
-          <input
+          <Input
+            data-unstyled
             data-cloze-input
             value={value}
             placeholder={element.placeholder || undefined}
             onChange={e => reviewCtx.onChange(element.blankId, e.target.value)}
             onKeyDown={e => {
               if (e.key !== "Escape") e.stopPropagation();
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter") {
                 e.preventDefault();
                 focusNext(e.currentTarget);
               }

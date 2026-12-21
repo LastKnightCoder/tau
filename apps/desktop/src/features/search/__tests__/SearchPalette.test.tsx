@@ -139,7 +139,9 @@ beforeEach(async () => {
 async function typeQuery(value: string) {
   await act(async () => {
     const element = input();
-    element.value = value;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+    if (!setter) throw new Error("搜索框不可写");
+    setter.call(element, value);
     element.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -363,14 +365,7 @@ it("插件的文字动作排在「记录」组末尾，回车把输入的文字�
     button => button.textContent === "命令与页面"
   );
   await act(async () => commandsChip?.click());
-  await act(async () => {
-    const element = input();
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(
-      element,
-      "渲染为什么会卡"
-    );
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await typeQuery("渲染为什么会卡");
   const titles = rows().map(row => row.textContent ?? "");
   const pluginIndex = titles.findIndex(text =>
     text.includes("记为问题：渲染为什么会卡来自「问题插件」")

@@ -11,7 +11,7 @@ import {
   StickyNote,
   type LucideIcon,
 } from "lucide-react";
-import { Button, Dialog, cn, toast } from "@tau/ui";
+import { Input, Button, Dialog, cn, toast } from "@tau/ui";
 import { QUERY_SOURCES, type QueryDefinition, type QuerySource } from "@tau/shared/query-database";
 import { createDatabaseItem } from "@/commands/database-item";
 import { emptyQuery, queueQueryOpenIntent } from "@/features/shared/query-database/headerSlot";
@@ -127,7 +127,8 @@ export function CreateDatabaseDialog({ open, onClose, onCreated }: CreateDatabas
               )}
             >
               <Sparkles className="text-accent-text size-[15px] shrink-0" strokeWidth={1.75} />
-              <input
+              <Input
+                data-unstyled
                 data-autofocus
                 value={request}
                 onChange={event => {
@@ -135,8 +136,7 @@ export function CreateDatabaseDialog({ open, onClose, onCreated }: CreateDatabas
                   if (event.target.value.trim()) setSource(undefined);
                 }}
                 onKeyDown={event => {
-                  if (event.key === "Enter" && !event.nativeEvent.isComposing && ready)
-                    void submit();
+                  if (event.key === "Enter" && ready) void submit();
                 }}
                 placeholder={t("create.request.placeholder")}
                 aria-label={t("create.request.aria")}

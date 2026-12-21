@@ -18,7 +18,7 @@ import {
   Pencil,
   Trash2,
 } from "lucide-react";
-import { ContextMenu, Menu, cn, toast } from "@tau/ui";
+import { Input, ContextMenu, Menu, cn, toast } from "@tau/ui";
 import {
   createDir,
   createTextFileExclusive,
@@ -432,7 +432,8 @@ function NameInput({
   };
 
   return (
-    <input
+    <Input
+      data-unstyled
       ref={ref}
       value={value}
       title={error ? nameFailureText(error, t) : undefined}
@@ -444,7 +445,6 @@ function NameInput({
       }}
       onKeyDown={event => {
         event.stopPropagation();
-        if (event.nativeEvent.isComposing) return;
         if (event.key === "Enter") void submit();
         else if (event.key === "Escape") onCancel();
       }}

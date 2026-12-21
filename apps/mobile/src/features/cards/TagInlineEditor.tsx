@@ -2,6 +2,7 @@
 // 编辑态下 chip 自带 × 可直接删除；新增与删除统一经 onCommit 串行写回。
 // 写回经 onCommit 注入（卡片走 updateCardTags，文章 / 文档走各自 update 命令）。
 
+import { Input } from "@tau/ui";
 import { useMobileI18n } from "../../services/i18n-react";
 import { useEffect, useRef, useState } from "react";
 import { Check, Plus } from "lucide-react";
@@ -89,7 +90,8 @@ export function TagInlineEditor({ tags, onCommit, onError }: TagInlineEditorProp
               <span className="text-accent mr-[2px] text-[11px] font-bold" aria-hidden>
                 #
               </span>
-              <input
+              <Input
+                data-unstyled
                 ref={inputRef}
                 value={draft}
                 disabled={saving}

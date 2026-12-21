@@ -7,10 +7,10 @@
  * - 底部：字数 · 已自动保存；「完成」关闭（footerActions 排在「完成」之前）
  */
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { Descendant } from "slate";
 import type { EditorRef } from "@tau/editor";
-import { Button, Dialog, DialogBody } from "@tau/ui";
+import { Textarea, Button, Dialog, DialogBody, useDraftValue } from "@tau/ui";
 import ContentEditor from "@/components/ContentEditor";
 import { ErrorBoundary } from "@tau/ui";
 import { getContentLength } from "@/utils";
@@ -116,39 +116,38 @@ function TitleField({
   onCommit?(title: string): void;
   onEnter(): void;
 }) {
-  const [text, setText] = useState(value);
-  useEffect(() => setText(value), [value]);
+  const [text, setText] = useDraftValue(value);
 
   if (!onCommit)
-    return <div className="text-[16px] font-semibold leading-[1.5]">{value || placeholder}</div>;
+    return <div className="text-[16px] leading-[1.5] font-semibold">{value || placeholder}</div>;
 
   const commit = () => {
     const next = text.trim();
-    if (!next) setText(value);
-    else if (next !== value) onCommit(next);
+    setText(next || value);
+    if (next && next !== value) onCommit(next);
   };
 
   return (
-    <textarea
+    <Textarea
+      data-unstyled
       rows={1}
       value={text}
+      onChange={event => setText(event.currentTarget.value.replace(/\n/g, ""))}
       spellCheck={false}
       aria-label="标题"
       placeholder={placeholder}
-      onChange={e => setText(e.target.value.replace(/\n/g, ""))}
       onBlur={commit}
       onKeyDown={e => {
-        if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter") {
           e.preventDefault();
-          commit();
+          e.currentTarget.blur();
           onEnter();
         } else if (e.key === "Escape" && text !== value) {
           e.stopPropagation();
           setText(value);
         }
       }}
-      className="field-sizing-content placeholder:text-ink-3 block w-full resize-none bg-transparent text-[16px] font-semibold leading-[1.5] outline-none"
+      className="placeholder:text-ink-3 block field-sizing-content w-full resize-none bg-transparent text-[16px] leading-[1.5] font-semibold outline-none"
     />
   );
 }

@@ -1,7 +1,7 @@
 import { useEditorI18n } from "../../../../../i18n";
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowUp } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Textarea, cn } from "@tau/ui";
 
 interface CommentInputProps {
   placeholder?: string;
@@ -59,7 +59,6 @@ const CommentInput: React.FC<CommentInputProps> = ({
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
       event.preventDefault();
       handleSubmit();
@@ -80,7 +79,8 @@ const CommentInput: React.FC<CommentInputProps> = ({
         className
       )}
     >
-      <textarea
+      <Textarea
+        data-unstyled
         ref={textareaRef}
         value={value}
         rows={1}
