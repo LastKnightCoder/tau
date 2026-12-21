@@ -104,6 +104,14 @@ export function canonicalJson(value: unknown): string {
   throw new Error("复制值不可规范编码");
 }
 
+// 只记住本机编码器生成或已完整核对的大列。对象若被复用，仍逐字比对不可变字符串。
+const knownBlobs = new WeakMap<object, string>();
+function blob(value: string): SqlValue {
+  const result = { kind: "blob" as const, value };
+  if (value.length >= 65536) knownBlobs.set(result, value);
+  return result;
+}
+
 export function sqlValue(value: null | bigint | number | string | Uint8Array): SqlValue {
   if (value === null) return { kind: "null" };
   if (typeof value === "bigint") {
@@ -115,10 +123,7 @@ export function sqlValue(value: null | bigint | number | string | Uint8Array): S
     return { kind: "real", value };
   }
   if (typeof value === "string") return { kind: "text", value: unicodeText(value) };
-  return {
-    kind: "blob",
-    value: hex(value),
-  };
+  return blob(hex(value));
 }
 
 export function nativeValue(value: SqlValue): null | bigint | number | string | Uint8Array {
@@ -184,10 +189,16 @@ export function readSqlValue(input: unknown): SqlValue {
     case "text":
       if (typeof value.value !== "string") throw new Error("SQLite 文本无效");
       return { kind: "text", value: unicodeText(value.value) };
-    case "blob":
-      if (typeof value.value !== "string" || value.value.length % 2 || invalidHex.test(value.value))
+    case "blob": {
+      const text = value.value;
+      if (
+        typeof text !== "string" ||
+        text.length % 2 ||
+        (knownBlobs.get(value) !== text && invalidHex.test(text))
+      )
         throw new Error("SQLite 二进制编码无效");
-      return { kind: "blob", value: value.value };
+      return blob(text);
+    }
     default:
       throw new Error("未知 SQLite 值类型");
   }

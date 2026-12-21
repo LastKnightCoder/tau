@@ -32,6 +32,7 @@ import {
 export interface MainReplicaStoragePorts {
   readonly taskDay?: () => string;
   readonly content?: ReplicaProjectorFactory;
+  readonly localWhiteboard?: Parameters<typeof whiteboardReplicaProjection>[3];
   readonly readContentCheckpoint?: Parameters<typeof createContentPublicationPolicy>[0];
   readonly retention?: MainReplicaRootPorts;
 }
@@ -71,7 +72,8 @@ export function mainReplicaStoreOptions(
     localScope = mainReplicaLocalScope(policies);
   const handlers: Record<MainReplicaStorage, ReplicaProjectorFactory | undefined> = {
     content: ports.content,
-    whiteboard: whiteboardReplicaProjection,
+    whiteboard: (db, profile, scope) =>
+      whiteboardReplicaProjection(db, profile, scope, ports.localWhiteboard),
     flashcards: flashcardReplicaProjection,
     "calendar-records": calendarRecordProjection,
     "chat-sessions": chatSessionReplicaProjection,

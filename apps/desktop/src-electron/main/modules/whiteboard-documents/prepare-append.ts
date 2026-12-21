@@ -8,6 +8,7 @@ import {
   IsolatedWhiteboardCandidate,
   shouldReclaimWhiteboard,
 } from "@tau/collaboration/whiteboard-checkpoint";
+import type { collectBoardResources } from "./resource-references";
 import type { WhiteboardDocumentIdentity } from "@/types/whiteboard-document";
 import {
   prepareProjection,
@@ -90,4 +91,5 @@ export type PreparedAppend<T = string | Uint8Array> = Omit<
   "projection"
 > & {
   projection: PreparedProjection<T>;
+  resources?: ReturnType<typeof collectBoardResources>;
 };

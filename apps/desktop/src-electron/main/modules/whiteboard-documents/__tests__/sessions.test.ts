@@ -2,12 +2,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import * as Y from "yjs";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import { prepareWhiteboardContract } from "@tau/db-schema/content-contracts";
 import { WhiteboardModel } from "@tau/collaboration";
@@ -840,15 +848,17 @@ it.runIf(process.env.TAU_BOARD_AGENT_STRESS === "recovery")(
       worker = join(f.dir, "worker.cjs");
     const sqlite = createRequire(
       join(process.cwd(), "../collaboration-server/package.json")
-    ).resolve("better-sqlite3");
+    ).resolve("better-sqlite3/package.json");
+    mkdirSync(join(f.dir, "node_modules"));
+    symlinkSync(dirname(sqlite), join(f.dir, "node_modules/better-sqlite3"), "junction");
     await build({
       entryPoints: [join(__dirname, "fixtures/kill-agent-write.ts")],
       bundle: true,
       platform: "node",
       format: "cjs",
+      loader: { ".sql": "text" },
       outfile: worker,
-      alias: { "better-sqlite3": sqlite },
-      external: [sqlite],
+      external: ["better-sqlite3"],
       logLevel: "silent",
     });
     const base = await f.sessions.open("A", f.created.contentIds[0], 1, "initial");

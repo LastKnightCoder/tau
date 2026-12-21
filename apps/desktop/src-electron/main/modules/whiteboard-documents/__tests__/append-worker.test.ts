@@ -236,6 +236,7 @@ it("正文连续追加和未落盘候选回退后，检查点、恢复快照及�
         const { projection } = await worker.prepare({
           ...request,
           state,
+          validatedHash: createHash("sha256").update(state).digest("hex"),
           update: Y.encodeStateAsUpdate(local.doc, before),
         });
         const expected = local.read();
@@ -269,12 +270,39 @@ it("正文连续追加和未落盘候选回退后，检查点、恢复快照及�
       const { projection } = await worker.prepare({
         ...request,
         state,
+        validatedHash: createHash("sha256").update(state).digest("hex"),
         update: Y.encodeStateAsUpdate(doc, before),
       });
       expect(projection.state).toEqual(Y.encodeStateAsUpdate(doc));
       expect(JSON.parse(new TextDecoder().decode(projection.snapshot))).toEqual(model.read());
       state = projection.state;
     }
+    // 上屏替换和移动可以合进同一批。检查点和页面必须同时反映删除、插字及新位置。
+    const previous = Y.encodeStateVector(doc);
+    tree.deleteText(pid, 1, 2, null);
+    tree.insertText(pid, 1, "替换", null);
+    model.submit(
+      [
+        {
+          type: "set_node",
+          id: "text",
+          patch: { geometry: { x: 71, y: 8, width: 120, height: 32, rotation: 0 } },
+        },
+      ],
+      null
+    );
+    const { projection } = await worker.prepare({
+      ...request,
+      state,
+      validatedHash: createHash("sha256").update(state).digest("hex"),
+      update: Y.encodeStateAsUpdate(doc, previous),
+    });
+    expect(projection.state).toEqual(Y.encodeStateAsUpdate(doc));
+    expect(JSON.parse(new TextDecoder().decode(projection.snapshot))).toEqual(model.read());
+    expect(JSON.parse(new TextDecoder().decode(projection.pages[0].data)).children[0].body).toEqual(
+      tree.read()
+    );
+    state = projection.state;
     const before = Y.encodeStateVector(doc);
     tree.insertText(pid, 0, "失败候选", null);
     const page = model.pages.get("page");
@@ -284,6 +312,7 @@ it("正文连续追加和未落盘候选回退后，检查点、恢复快照及�
       worker.prepare({
         ...request,
         state,
+        validatedHash: createHash("sha256").update(state).digest("hex"),
         update: Y.encodeStateAsUpdate(doc, before),
       })
     ).rejects.toThrow("重建稳定记录");

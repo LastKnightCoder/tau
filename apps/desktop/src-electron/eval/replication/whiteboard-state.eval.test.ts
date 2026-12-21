@@ -1,4 +1,6 @@
 // @vitest-environment node
+import { createWhiteboardWriteCodec } from "@tau/collaboration/replication";
+import { validateContentContractsSync } from "@tau/db-schema/content-contracts-node";
 import { WhiteboardModel } from "@tau/collaboration";
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
@@ -20,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
+import { WhiteboardAppendCandidate } from "../../main/modules/whiteboard-documents/append-candidate";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { NativeReplicaEndpoint } from "../../main/modules/database-replication/native-endpoint";
@@ -88,6 +91,116 @@ async function fixture() {
   ).createdIds[0];
   return { board, page, second, id, shape: shape.id, rich: rich.id };
 }
+it("位置增量与普通编解码生成同一同步事件，换用并发前值时保留另一端的独立编辑", async () => {
+  const f = await fixture();
+  const full = desktopReplicaCodecs["whiteboard-document@2"]!;
+  const prior = Y.encodeStateAsUpdate(f.board.doc);
+  const hash = (state: Uint8Array) => createHash("sha256").update(state).digest("hex");
+  const projectedHash = hash(prior);
+  const identity = {
+    databaseName: "board.db",
+    documentId: "board",
+    sourceId: "source",
+    baselineId: "base",
+    epoch: 0,
+  };
+  const candidate = new WhiteboardAppendCandidate();
+  const vector = Y.encodeStateVector(f.board.doc);
+  f.board.submit(
+    [{ type: "set_node", id: f.id, patch: { geometry: { ...geometry, x: 97 } } }],
+    "move"
+  );
+  const { projection } = await candidate.prepare({
+    identity,
+    revision: 1,
+    state: prior,
+    validatedHash: projectedHash,
+    update: Y.encodeStateAsUpdate(f.board.doc, vector),
+  });
+  const document = {
+    ...identity,
+    revision: 1,
+    projectedRevision: 0,
+    projectedHash,
+    state: projection.state,
+    hash: hash(projection.state),
+  };
+  const accepted = candidate.verifiedEdit(document, projection);
+  if (!accepted) throw new Error("移动未通过前后值核验，无法对账");
+  const stored = (state: Uint8Array) => ({
+    kind: "values" as const,
+    values: [sqlValue(state), sqlValue(0n), sqlValue(projectedHash)],
+  });
+  const context = { actor: "a", event: "a#1", clock: "1", sequence: "1" };
+  const writer = createWhiteboardWriteCodec(validateContentContractsSync, accepted.edit);
+  try {
+    const current = stored(Y.encodeStateAsUpdate(f.board.doc));
+    const before = stored(prior);
+    const delta = writer.codec.fromSql(current.values, before, context);
+    expect(delta).toEqual(full.fromSql(current.values, before, context));
+    expect(full.merge(before, delta)).toEqual(current);
+    const concurrent = model(prior);
+    concurrent.submit(
+      [{ type: "edit_title", edit: { offset: 0, remove: 0, text: "另一端" } }],
+      "rename"
+    );
+    const other = stored(Y.encodeStateAsUpdate(concurrent.doc));
+    const merged = writer.codec.merge(other, delta);
+    const raw = nativeValue(full.toSql(merged)[0]);
+    if (!(raw instanceof Uint8Array)) throw new Error("缺少合并后的状态");
+    const snapshot = model(raw).read();
+    expect(snapshot.title).toBe("另一端");
+    expect(snapshot.pages[0].children[0].geometry.x).toBe(97);
+    expect(() =>
+      writer.codec.fromSql(
+        [...current.values.slice(0, 2), sqlValue("f".repeat(64))],
+        before,
+        context
+      )
+    ).toThrow("代次");
+  } finally {
+    writer.dispose();
+    accepted.model.dispose();
+    accepted.model.doc.destroy();
+  }
+});
+
+it("同一白板增量在不同前值上合并时保留各自并发编辑", async () => {
+  const f = await fixture();
+  const prior = encoded(f.board);
+  const left = model(bytes(prior)),
+    right = model(bytes(prior));
+  const doc = (board: WhiteboardModel) => ({
+    kind: "values" as const,
+    values: [...encoded(board).values, sqlValue(0n), sqlValue("a".repeat(64))],
+  });
+  left.submit([{ type: "edit_title", edit: { offset: 0, remove: 0, text: "标题" } }], "left");
+  right.submit(
+    [{ type: "set_node", id: f.id, patch: { geometry: { ...geometry, x: 45 } } }],
+    "right"
+  );
+  const writer = createWhiteboardWriteCodec(validateContentContractsSync);
+  try {
+    const delta = writer.codec.fromSql(doc(left).values, doc(f.board), {
+      actor: "local",
+      event: "local#1",
+      clock: "1",
+      sequence: "1",
+    });
+    const read = (base: WhiteboardModel) => {
+      const merged = writer.codec.merge(doc(base), delta);
+      const state = nativeValue(writer.codec.toSql(merged)[0]);
+      if (!(state instanceof Uint8Array)) throw new Error("缺少白板状态");
+      return model(state).read();
+    };
+    expect(read(f.board)).toEqual(left.read());
+    const combined = read(right);
+    expect(combined.title).toBe("标题");
+    expect(combined.pages[0].children[0].geometry.x).toBe(45);
+  } finally {
+    writer.dispose();
+  }
+});
 it("白板存储类型往返原结构，字段并发和仅删除更新保留共同身份", async () => {
   const f = await fixture(),
     base = encoded(f.board),

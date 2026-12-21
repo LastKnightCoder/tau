@@ -372,9 +372,25 @@ export function encodeSqlFieldValue(
     const complete = withCodecValueReferences(field, merged, codecs);
     references = complete.kind === "values" ? complete.references : undefined;
   }
+  const restored = decoded?.values ?? codec.toSql(merged);
+  const normalized = codec.normalizeSql ? codec.normalizeSql(sql, context.row) : sql;
+  // 大 BLOB 已经是规范十六进制，逐列核对可避免为相同内容再分配两份 JSON。
   if (
-    canonicalJson(decoded?.values ?? codec.toSql(merged)) !==
-    canonicalJson(codec.normalizeSql ? codec.normalizeSql(sql, context.row) : sql)
+    restored.length !== normalized.length ||
+    Array.from(restored).some((value, index) => {
+      const expected = normalized[index];
+      if (
+        value?.kind === "blob" &&
+        expected?.kind === "blob" &&
+        typeof value.value === "string" &&
+        Object.hasOwn(value, "value") &&
+        Object.hasOwn(expected, "value") &&
+        Object.keys(value).length === 2 &&
+        Object.keys(expected).length === 2
+      )
+        return value.value !== expected.value;
+      return canonicalJson(value) !== canonicalJson(expected);
+    })
   )
     throw new Error(`合并类型不能还原本机写入，保留原状态: ${field.id}`);
   if (encoded.kind !== "values") throw new Error("合并类型不能返回整列引用");

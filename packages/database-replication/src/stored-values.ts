@@ -2,6 +2,7 @@ import {
   canonicalJson,
   nativeValue,
   readSqlValue,
+  sqlValue,
   type RowReference,
   type SqlValue,
 } from "@tau/db-schema/replication";
@@ -98,9 +99,7 @@ export class StoredValueReader {
   }
   sql(): SqlValue {
     const value = this.readSql();
-    return isReplicaBytes(value)
-      ? { kind: "blob", value: Buffer.from(value).toString("hex") }
-      : value;
+    return isReplicaBytes(value) ? sqlValue(value) : value;
   }
   native(): ReturnType<typeof nativeValue> {
     const value = this.readSql();

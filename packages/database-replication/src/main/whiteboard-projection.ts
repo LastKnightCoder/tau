@@ -1,3 +1,4 @@
+import { Buffer } from "../bytes";
 import { isReplicaBytes } from "../bytes";
 import {
   entityRetentionProjection,
@@ -16,7 +17,8 @@ import type { ReplicaProjector } from "../projections";
 export function whiteboardReplicaProjection(
   database: Database.Database,
   profile: ReplicationProfile,
-  scope?: EntityProjectionScope
+  scope?: EntityProjectionScope,
+  local?: { id: string; state: Uint8Array; model: WhiteboardModel }
 ): ReplicaProjector {
   const db = new Proxy(database, {
     get(target, key) {
@@ -116,17 +118,24 @@ export function whiteboardReplicaProjection(
           .get(id);
         if (state === undefined) continue;
         if (!isReplicaBytes(state)) throw new Error("白板协同状态缺失");
-        const doc = new Y.Doc({ gc: false }),
-          model = new WhiteboardModel(doc);
+        const accepted =
+          source === "capture" &&
+          local?.id === id &&
+          Buffer.from(state.buffer, state.byteOffset, state.byteLength).equals(local.state);
+        const model = accepted ? local.model : new WhiteboardModel(new Y.Doc({ gc: false }));
         try {
-          Y.applyUpdate(doc, state);
-          model.validateWithContracts(validateContentContractsSync(model.contracts.toJSON()));
+          if (!accepted) {
+            Y.applyUpdate(model.doc, state);
+            model.validateWithContracts(validateContentContractsSync(model.contracts.toJSON()));
+          }
           if (changes) entities.board(id);
-          changed = repository.replicate(id, model) || changed;
+          changed = repository.replicate(id, model, accepted ? local.state : undefined) || changed;
           if (changes) entities.board(id);
         } finally {
-          model.dispose();
-          doc.destroy();
+          if (!accepted) {
+            model.dispose();
+            model.doc.destroy();
+          }
         }
       }
       if (

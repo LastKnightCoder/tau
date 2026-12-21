@@ -66,24 +66,7 @@ export async function installDesktopPlan(
   const db = new Database(target.file, { fileMustExist: true });
   try {
     const driver = new ReplicaDriver({}, db);
-    if (target.eventSchema) {
-      db.function(
-        "tau_domain_change",
-        { varargs: true, safeIntegers: false },
-        (_active, entity, id, action, owner, kind) =>
-          entity === "schedule-domain"
-            ? null
-            : JSON.stringify({
-                entity,
-                id,
-                action,
-                origin: "sync",
-                ...(typeof owner === "string" ? { owner } : {}),
-                ...(typeof kind === "string" ? { kind } : {}),
-              })
-      );
-      db.exec(target.eventSchema);
-    }
+    installWriterEvents(db, target, "sync");
     const stamp = driver.stamp();
     const version = db.pragma("data_version", { simple: true });
     await confirm({ phase: "before" });
@@ -107,19 +90,7 @@ export async function installDesktopPlan(
     );
     try {
       const notice = store.installIsolatedPlan(result, mirror, stamp, current);
-      if (target.eventSchema) {
-        const page = db.prepare(
-          `SELECT seq,payload FROM temp.${domainEventQueue} WHERE seq>? ORDER BY seq LIMIT 128`
-        );
-        let through = 0n;
-        for (;;) {
-          const rows = page.all(through) as { seq: bigint; payload: string }[];
-          const last = rows.at(-1);
-          if (!last) break;
-          await confirm({ phase: "events", rows: rows.map(row => row.payload) });
-          through = last.seq;
-        }
-      }
+      await forwardWriterEvents(db, target, rows => confirm({ phase: "events", rows }));
       await confirm({ phase: "committed", notice, events: result.events });
       current();
       if (db.pragma("data_version", { simple: true }) !== version)
@@ -129,5 +100,50 @@ export async function installDesktopPlan(
     }
   } finally {
     db.close();
+  }
+}
+
+export function installWriterEvents(
+  db: Database.Database,
+  target: InstallationTarget,
+  origin: "app" | "sync"
+) {
+  if (target.eventSchema) {
+    db.function(
+      "tau_domain_change",
+      { varargs: true, safeIntegers: false },
+      (_active, entity, id, action, owner, kind) =>
+        entity === "schedule-domain"
+          ? null
+          : JSON.stringify({
+              entity,
+              id,
+              action,
+              origin,
+              ...(typeof owner === "string" ? { owner } : {}),
+              ...(typeof kind === "string" ? { kind } : {}),
+            })
+    );
+    db.exec(target.eventSchema);
+  }
+}
+
+export async function forwardWriterEvents(
+  db: Database.Database,
+  target: InstallationTarget,
+  send: (rows: string[]) => Promise<void>
+) {
+  if (target.eventSchema) {
+    const page = db.prepare(
+      `SELECT seq,payload FROM temp.${domainEventQueue} WHERE seq>? ORDER BY seq LIMIT 128`
+    );
+    let through = 0n;
+    for (;;) {
+      const rows = page.all(through) as { seq: bigint; payload: string }[];
+      const last = rows.at(-1);
+      if (!last) break;
+      await send(rows.map(row => row.payload));
+      through = last.seq;
+    }
   }
 }

@@ -1,12 +1,13 @@
 import { Unzlib, unzlibSync, zlibSync } from "fflate";
 import * as encoding from "lib0/encoding";
-import { Buffer, decodeUtf8, encodeUtf8 } from "./bytes";
+import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import { StoredValueReader, damagedReplicaStorage } from "./stored-values";
 import { REPLICA_ROW_WITNESS_PREFIX } from "./row-witness";
 
 const prefix = Buffer.from([0x54, 0x52, 1, 0]);
 const lengthBytes = 11;
-const nativeDeflate = globalThis.process?.getBuiltinModule?.("node:zlib")?.deflateSync;
+const zlib = globalThis.process?.getBuiltinModule?.("node:zlib");
+const nativeDeflate = zlib?.deflateSync;
 
 export function storedPayloadSizeSql(projection: string): string {
   const header = `hex(substr(${projection},${prefix.length + 1},${lengthBytes}))`;
@@ -35,7 +36,7 @@ export function encodeStoredPayload(
   bytes: Uint8Array,
   logicalByteLength: number,
   dictionary?: Uint8Array,
-  level: 0 | 6 = 6
+  level: 0 | 1 | 6 = 6
 ): Buffer {
   if (
     !bytes.length ||
@@ -108,6 +109,31 @@ export function decodeStoredPayload(
     if (restored.length !== expected || adler32(restored) !== view.getUint32(compressed.length - 4))
       throw damagedReplicaStorage();
     return { bytes: restored, logicalByteLength };
+  }
+  // 原生流按实际输出扩容，同时限制展开长度并要求消耗完整输入（包括 zlib 校验尾）。
+  if (zlib?.inflateSync) {
+    try {
+      const inflated: unknown = zlib.inflateSync(compressed, {
+        info: true,
+        maxOutputLength: expected,
+        ...(shared ? { dictionary: shared } : {}),
+      });
+      if (
+        inflated &&
+        typeof inflated === "object" &&
+        "buffer" in inflated &&
+        "engine" in inflated &&
+        inflated.engine &&
+        typeof inflated.engine === "object" &&
+        Reflect.get(inflated.engine, "bytesWritten") === compressed.byteLength &&
+        isReplicaBytes(inflated.buffer) &&
+        inflated.buffer.byteLength === expected
+      )
+        return { bytes: inflated.buffer, logicalByteLength };
+    } catch {
+      throw damagedReplicaStorage();
+    }
+    throw damagedReplicaStorage();
   }
   const parts: Uint8Array[] = [];
   let count = 0,

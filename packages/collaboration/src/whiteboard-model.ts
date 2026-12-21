@@ -75,7 +75,7 @@ function keys(value: unknown, allowed: readonly string[]): void {
 function id(value: unknown): asserts value is string {
   if (!identifier(value)) throw new Error("白板身份无效");
 }
-function geometry(value: WhiteboardGeometry): void {
+export function assertWhiteboardGeometry(value: WhiteboardGeometry): void {
   keys(value, ["x", "y", "width", "height", "rotation"]);
   if (
     [value.x, value.y, value.width, value.height, value.rotation].some(
@@ -985,7 +985,7 @@ export class WhiteboardModel {
           if (newRemoved.length) trial.erase(newRemoved, plan.token);
         } else if (command.type === "set_node" && command.patch.geometry) {
           keys(command, ["type", "id", "patch"]);
-          geometry(command.patch.geometry);
+          assertWhiteboardGeometry(command.patch.geometry);
           draft.patch(command.id, { geometry: Object.freeze({ ...command.patch.geometry }) });
         } else if (command.type === "set_node" || command.type === "set_data") {
           if (!scalarBatch) return;
@@ -1201,7 +1201,7 @@ export class WhiteboardModel {
     const record = this.live(this.elements, target);
     const before = record.get("geometry") as WhiteboardGeometry;
     assertWhiteboardJson(value);
-    geometry(value);
+    assertWhiteboardGeometry(value);
     const next = structuredClone(value);
     if (
       before.width !== next.width ||
@@ -1321,7 +1321,7 @@ export class WhiteboardModel {
       const prepared = this.geometryValues.has(value.geometry);
       if (!prepared) {
         assertWhiteboardJson(value.geometry);
-        geometry(value.geometry);
+        assertWhiteboardGeometry(value.geometry);
       }
       const item = record._map.get("geometry");
       if (!item || item.deleted || item.length !== 1) throw new Error("几何记录无效");
@@ -1949,7 +1949,7 @@ export class WhiteboardModel {
           (contract.structure.reference !== "entity" || !isContentEntityReference(command.entity))
         )
           throw new Error("白板实体槽无效");
-        geometry(command.geometry);
+        assertWhiteboardGeometry(command.geometry);
         keys(command.data, Object.keys(command.data));
         assertWhiteboardJson(command.data);
         const ordinary = { ...command.data };
@@ -2054,7 +2054,7 @@ export class WhiteboardModel {
           record.set("name", command.patch.name);
         }
         if (command.patch.geometry !== undefined) {
-          geometry(command.patch.geometry);
+          assertWhiteboardGeometry(command.patch.geometry);
           record.set("geometry", structuredClone(command.patch.geometry));
         }
         if (command.patch.style !== undefined) {
@@ -2248,7 +2248,7 @@ export class WhiteboardModel {
         throw new Error("白板名称无效");
       this.visible(record);
       placements.set(elementId, this.placement(record));
-      geometry(record.get("geometry") as WhiteboardGeometry);
+      assertWhiteboardGeometry(record.get("geometry") as WhiteboardGeometry);
       const contract = this.contract(record),
         bindings = this.bindings(record);
       if (

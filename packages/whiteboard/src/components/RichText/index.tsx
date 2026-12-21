@@ -541,7 +541,11 @@ const Richtext = (props: RichTextProps) => {
                 contentId={contentId}
                 ref={editorRef}
                 style={fadeStyle}
-                className={cn(styles.editor, (scrolled || canScrollDown) && "tau-board-text-mask")}
+                className={cn(
+                  styles.editor,
+                  !autoHeight && "tau-board-text-scroll",
+                  (scrolled || canScrollDown) && "tau-board-text-mask"
+                )}
                 initValue={collaborativeDocument ? undefined : initValue}
                 onChange={handleOnContentChange}
                 readonly={readonly}

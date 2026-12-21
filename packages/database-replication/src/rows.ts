@@ -677,8 +677,13 @@ export class ReplicaRows {
     for (const row of rows)
       this.records.write(row.ref, "baseline", this.encode(row, "baseline"), ordinal++);
   }
-  save(rows: readonly LogicalRow[]): void {
+  save(rows: readonly LogicalRow[], insertedEvent?: string): void {
     for (const row of rows) {
+      // 当前事务才插入的事件不可能出现在旧物化行或基线。依赖行仍须逐行对照。
+      if (insertedEvent && Object.values(row.fields).some(field => field.event === insertedEvent)) {
+        this.records.write(row.ref, "materialized", this.encode(row, "current"));
+        continue;
+      }
       const known = this.records.pair(row.ref);
       const canonical = known && canonicalJson(row);
       if (known && canonicalJson(this.decodeRaw(known)) === canonical) continue;

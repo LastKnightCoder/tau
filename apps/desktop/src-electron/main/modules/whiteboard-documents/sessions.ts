@@ -1,4 +1,4 @@
-import { mergeBoardAliases } from "./resource-references";
+import { mergeBoardAliases, type WhiteboardResourceInput } from "./resource-references";
 import { replicaDiagnosticId } from "@tau/database-replication/diagnostics";
 import { sqlValue, canonicalJson } from "@tau/db-schema/replication";
 import { readResourceAliases, type ResourceAlias } from "@tau/collaboration/replication";
@@ -24,7 +24,11 @@ import { drawingOperations, type AgentBoardRequest } from "../../../../shared/wh
 import { agentContracts, editAgentCandidate, identifyAgentBatch } from "./agent";
 import { mindError, mindErrorDetails } from "../../../../shared/whiteboard-mindmap";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
-import { prepareReplicaWrite } from "../database-replication/managed";
+import {
+  prepareReplicaWrite,
+  replicaDatabaseBatch,
+  replicaDatabaseProfile,
+} from "../database-replication/managed";
 import { WhiteboardJournal, journalKey, stateHash, type JournalDocument } from "./journal";
 import {
   WhiteboardDocumentRepository,
@@ -49,13 +53,17 @@ import {
 } from "./prepare-append";
 import type { PreparedProjection } from "@tau/database-replication/main/whiteboard-snapshot";
 import { tmpdir } from "node:os";
+import { setImmediate as yieldToMain } from "node:timers/promises";
 
 /** 修复备份与日志同目录；内存日志（测试）落到系统临时目录 */
 const journalDirectory = (journal: WhiteboardJournal) =>
   journal.db.memory ? join(tmpdir(), "tau-whiteboard-documents") : dirname(journal.db.name);
 
 function prepareDocumentAppend(input: AppendInput, session: Session): Promise<PreparedAppend> {
-  if (input.state.byteLength < 128 * 1024) {
+  if (
+    input.state.byteLength < 128 * 1024 &&
+    (session.db.memory || !replicaDatabaseProfile(session.db))
+  ) {
     session.appendWorker?.dispose();
     session.appendWorker = undefined;
     return prepareAppend(input);
@@ -131,7 +139,7 @@ export class WhiteboardDocumentSessions {
     private readonly prepareResources: (
       db: Database.Database,
       documentId: string,
-      state: Uint8Array,
+      state: WhiteboardResourceInput,
       pending?: Record<string, ResourceAlias>
     ) => Promise<Record<string, ResourceAlias>> = async () => ({}),
     private readonly external: (name: string, documentId: string) => boolean = () => false
@@ -163,7 +171,7 @@ export class WhiteboardDocumentSessions {
     if (repo.db !== session.db) throw new Error("数据库连接代次已变化，旧会话禁止写入");
     return repo;
   }
-  private connection(session: Session): WhiteboardDocumentRepository {
+  private connection(session: Session) {
     const repo = this.sessionRepository(session);
     const current = repo.read(session.value.documentId, session.value);
     if (
@@ -173,7 +181,7 @@ export class WhiteboardDocumentSessions {
       current.epoch !== session.value.epoch
     )
       throw new Error("白板来源或代次已变化");
-    return repo;
+    return { repo, current };
   }
   private receipt(session: Session): WhiteboardDocumentReceipt {
     const { needsReclaim } = session;
@@ -184,7 +192,7 @@ export class WhiteboardDocumentSessions {
       ...(session.error ? { error: session.error } : {}),
     };
   }
-  private prepareSessionResources(session: Session, state: Uint8Array) {
+  private prepareSessionResources(session: Session, state: WhiteboardResourceInput) {
     return this.prepareResources(
       session.db,
       session.value.documentId,
@@ -225,6 +233,8 @@ export class WhiteboardDocumentSessions {
           repo.project(value, undefined, prepared, verified);
         })();
         this.journal.clearPendingResources(journalKey(value), Object.keys(resources));
+      } else if (prepared && verified && this.replicated(value.databaseName)) {
+        await this.projectReplica(session, repo, prepared, verified);
       } else repo.project(value, undefined, prepared, verified);
       this.journal.markProjected(session.value);
       session.value = {
@@ -246,6 +256,52 @@ export class WhiteboardDocumentSessions {
       }
     } catch (error) {
       session.error = error instanceof Error ? error.message : String(error);
+    }
+  }
+  private async projectReplica(
+    session: Session,
+    repo: WhiteboardDocumentRepository,
+    prepared: PreparedProjection,
+    verified: JournalDocument
+  ) {
+    const value = session.value;
+    const now = Date.now();
+    const stopPreview = new Error("白板关系或页面变动需要直接提交");
+    const check = () => {
+      if (session.value !== value || !this.journal.db.open)
+        throw new Error("白板投影期间会话已变化");
+      this.sessionRepository(session);
+    };
+    const commit = (preview?: boolean) => {
+      check();
+      repo.project(value, undefined, prepared, verified, {
+        now,
+        stopPreview: preview ? stopPreview : undefined,
+      });
+    };
+    try {
+      let installed = false;
+      if (session.appendWorker) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            installed = await session.appendWorker.project(
+              repo.db,
+              { document: value, projection: prepared, now },
+              check
+            );
+            break;
+          } catch (error) {
+            if (!(error instanceof Error && error.message.startsWith("REPLICA_PLAN_STALE")))
+              throw error;
+            await prepareReplicaWrite(repo.db);
+            check();
+          }
+        }
+      }
+      if (!installed) await replicaDatabaseBatch(repo.db, "whiteboard-checkpoint", commit);
+    } catch (error) {
+      if (error !== stopPreview) throw error;
+      commit();
     }
   }
   private notify(session: Session, update?: Uint8Array, origin?: Lease): void {
@@ -279,10 +335,8 @@ export class WhiteboardDocumentSessions {
     // 安装可能推进同一白板的修订，须从安装后的主库读取合并基线。
     const ready = prepareReplicaWrite(session.db);
     if (ready) await ready;
-    const repo = this.connection(session),
-      observed = repo.read(session.value.documentId),
+    const { current: observed } = this.connection(session),
       previous = session.value;
-    if (!observed) throw new Error("复制白板已不存在，原日志保留");
     if (
       (observed.revision === previous.projectedRevision &&
         observed.hash === previous.projectedHash) ||
@@ -295,7 +349,7 @@ export class WhiteboardDocumentSessions {
       { identity: observed, state: previous.state, revision, update: observed.state },
       session
     );
-    const current = this.connection(session).read(observed.documentId);
+    const { current } = this.connection(session);
     if (
       !this.journal.db.open ||
       session.value !== previous ||
@@ -396,8 +450,7 @@ export class WhiteboardDocumentSessions {
       journalKey(expected.identity) !== lease.key
     )
       throw new Error("原白板尚未完成保存确认");
-    const repo = this.connection(session);
-    const stored = repo.read(previous.documentId);
+    const { repo, current: stored } = this.connection(session);
     if (!stored || stored.hash !== previous.hash || stored.revision !== previous.revision)
       throw new Error("原白板保存修订已变化");
     const hash = stateHash(Y.encodeStateAsUpdate(confirmed.doc));
@@ -536,6 +589,7 @@ export class WhiteboardDocumentSessions {
     return {
       identity: documentIdentity(session.value),
       leaseId: lease.id,
+      ...(this.replicated(databaseName) && !session.shared ? { coalesceUpdates: true } : {}),
       pageId: lease.pageId,
       state: new Uint8Array(session.value.state),
       ...this.receipt(session),
@@ -619,6 +673,28 @@ export class WhiteboardDocumentSessions {
       };
       try {
         if (!(await this.mergeReplica(session))) await this.project(session);
+        if (
+          !session.shared &&
+          !session.error &&
+          !session.db.memory &&
+          this.replicated(source.databaseName) &&
+          replicaDatabaseProfile(session.db) &&
+          !session.appendWorker
+        ) {
+          session.appendWorker = new WhiteboardAppendWorker();
+          try {
+            await session.appendWorker.project(
+              session.db,
+              { document: session.value, prime: true },
+              () => this.sessionRepository(session)
+            );
+          } catch {
+            // 预热仅减少首次写入延迟。正式保存仍会从已验证检查点重建并校验。
+            await session.appendWorker.dispose();
+            session.appendWorker = undefined;
+          }
+          this.sessionRepository(session);
+        }
       } catch (error) {
         session.appendWorker?.dispose();
         throw error;
@@ -719,7 +795,11 @@ export class WhiteboardDocumentSessions {
         },
         session
       );
-      const resources = await this.prepareSessionResources(session, prepared.projection.state);
+      const resources = await this.prepareSessionResources(
+        session,
+        prepared.resources ?? prepared.projection.state
+      );
+      if (session.appendWorker) await yieldToMain();
       this.connection(session);
       if (
         session.value.revision !== revision ||
@@ -753,6 +833,8 @@ export class WhiteboardDocumentSessions {
     rememberValidatedCheckpoint(next.hash, { ...facts, emptyHolds: !retained.length });
     session.needsReclaim = facts.needsReclaim;
     session.value = next;
+    // 日志事务已经完成，先让出主线程，再准备主库提交。
+    if (session.appendWorker) await yieldToMain();
     await this.project(session, projection, bodyOnly, previous, resources);
     this.notify(session, update, origin);
   }

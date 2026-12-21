@@ -271,13 +271,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   }
   private cancelGeometryWarmup?: () => void;
   prepareGeometryWhenIdle(): void {
-    if (
-      this.closed ||
-      this.gesture ||
-      this.cancelGeometryWarmup ||
-      !this.options.coalesceLocalGesture
-    )
-      return;
+    if (this.closed || this.gesture || !this.options.coalesceLocalGesture) return;
+    this.cancelGeometryWarmup?.();
     const prepare = () => {
       this.cancelGeometryWarmup = undefined;
       if (!this.closed && !this.gesture && this.board?.captureSubmission()()) {
@@ -287,13 +282,13 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
         BoardUtil.prepareHitQueries(this.board);
       }
     };
-    if (typeof requestIdleCallback === "function") {
+    // 输入间隙也会触发 idle，连续编辑时等停笔后再重建整板结构索引。
+    const timer = setTimeout(() => {
+      if (typeof requestIdleCallback !== "function") return prepare();
       const handle = requestIdleCallback(prepare);
       this.cancelGeometryWarmup = () => cancelIdleCallback(handle);
-    } else {
-      const handle = setTimeout(prepare, 0);
-      this.cancelGeometryWarmup = () => clearTimeout(handle);
-    }
+    }, 180);
+    this.cancelGeometryWarmup = () => clearTimeout(timer);
   }
 
   private readonly disconnect = () => {

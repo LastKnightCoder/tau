@@ -360,7 +360,7 @@ function BoundDocumentCanvas({
           <WhiteboardCollaborationBar client={client} documentId={documentId} />
         </WhiteboardCollaborationBoundary>
       )}
-      <div className="min-h-0 flex-1">
+      <div className="min-h-0 flex-1" onCompositionEndCapture={() => client.finishComposition()}>
         <Whiteboard
           key={client.viewId}
           captureRef={captureRef}

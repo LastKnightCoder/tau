@@ -5,9 +5,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import * as Y from "yjs";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createServer as createTcpServer, createConnection, type Socket } from "node:net";
 import { Transform } from "node:stream";
 import { transferableAbortController } from "node:util";
@@ -470,7 +470,13 @@ async function packagedSessions() {
   const { execFileSync } = await import("node:child_process");
   const { createRequire } = await import("node:module");
   const require = createRequire(import.meta.url);
-  const sqlite = require.resolve("better-sqlite3");
+  // 复制驱动在运行时按包路径查找与数据库实例配套的原生句柄。
+  mkdirSync(join(dir, "node_modules"));
+  symlinkSync(
+    dirname(require.resolve("better-sqlite3/package.json")),
+    join(dir, "node_modules/better-sqlite3"),
+    "junction"
+  );
   // 大检查点按桌面包的相邻路径启动真实工作线程，两份构建都留在临时目录。
   execFileSync(require.resolve("esbuild/bin/esbuild"), [
     `sessions=${join(__dirname, "../../../../src-electron/main/modules/whiteboard-documents/sessions.ts")}`,
@@ -478,9 +484,9 @@ async function packagedSessions() {
     "--bundle",
     "--platform=node",
     "--format=cjs",
+    "--loader:.sql=text",
     `--outdir=${dir}`,
-    `--alias:better-sqlite3=${sqlite}`,
-    `--external:${sqlite}`,
+    "--external:better-sqlite3",
   ]);
   const { WhiteboardDocumentSessions: SessionClass } = require(
     join(dir, "sessions.js")

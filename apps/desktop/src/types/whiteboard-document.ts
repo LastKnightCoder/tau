@@ -11,6 +11,8 @@ export interface WhiteboardDocumentReceipt {
   error?: string;
 }
 export interface WhiteboardDocumentOpen extends WhiteboardDocumentReceipt {
+  /** 本机复制库的普通输入可在草稿落盘后合并投影；共享会话仍即时提交。 */
+  coalesceUpdates?: boolean;
   identity: WhiteboardDocumentIdentity;
   leaseId: string;
   pageId: string;

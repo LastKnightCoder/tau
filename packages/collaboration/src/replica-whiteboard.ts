@@ -5,6 +5,7 @@ import {
   canonicalJson,
   type ReplicaValueCodec,
   type FieldValue,
+  type SqlValue,
 } from "@tau/db-schema/replication";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
 import { collectWhiteboardRelations } from "./whiteboard-relations";
@@ -30,14 +31,103 @@ const roots = [
   "node-tree:contracts",
 ];
 
-/** 主库同步必须在宿主提供的摘要校验后接纳模型，不能只信任投影 JSON。 */
+export function checkReplicaEnvelope(model: WhiteboardModel) {
+  const { doc } = model;
+  const allowed = new Set(roots);
+  for (const record of model.elements.values()) {
+    const binding = record.get("fieldBindings") as { body?: { mode: string; rootId: string } };
+    if (binding.body?.mode === "richtext") {
+      const prefix =
+        binding.body.rootId === "content" ? "node-tree" : `node-tree:roots:${binding.body.rootId}`;
+      for (const suffix of ["nodes", "root", "creations", "segments"])
+        allowed.add(`${prefix}:${suffix}`);
+    }
+  }
+  if ([...doc.share.keys()].some(key => !allowed.has(key)))
+    throw new Error("白板包含未声明的文档根");
+  if (doc.share.has("meta")) {
+    const meta = doc.getMap("meta");
+    if (
+      readDocumentIdentity(doc).version !== 3 ||
+      meta.get("kind") !== "whiteboard" ||
+      meta._start !== null ||
+      [...meta.keys()].some(
+        key => !["version", "kind", "documentId", "baselineId", "epoch"].includes(key)
+      )
+    )
+      throw new Error("白板共享信封类型无效");
+  }
+}
+
+/** 仅限隔离线程已经证明只修改文字内容或几何的本机更新，前后值均为完整规范字节。 */
+export interface WhiteboardWriteDelta {
+  before: string;
+  after: Extract<SqlValue, { kind: "blob" }>;
+  update: Uint8Array;
+  retained: ReturnType<typeof collectWhiteboardRelations>[number]["target"][];
+  resources: readonly string[];
+}
+
+type VerifiedBoard = { model: WhiteboardModel; state: Uint8Array };
+type VerifiedInput = { bytes: string; prior?: VerifiedBoard; board: VerifiedBoard };
+
+function disposeBoard({ model }: VerifiedBoard) {
+  model.dispose();
+  model.doc.destroy();
+}
+
+/** 本机一次写入的前值、后值和两种合并候选。增量只在前值也相同时复用。 */
+export function createWhiteboardWriteCodec(
+  verifyContracts: (value: unknown) => ContentContractDictionary,
+  edit?: WhiteboardWriteDelta
+) {
+  const cache: VerifiedInput[] = [];
+  const codec = documentCodec(stateCodec(verifyContracts, cache, edit), edit);
+  return {
+    codec,
+    dispose() {
+      for (const entry of cache) disposeBoard(entry.board);
+      cache.length = 0;
+    },
+  };
+}
+
 export function whiteboardReplicaCodec(
   verifyContracts: (value: unknown) => ContentContractDictionary
 ): ReplicaValueCodec {
-  type VerifiedBoard = { model: WhiteboardModel; state: Uint8Array };
+  return stateCodec(verifyContracts);
+}
+
+/** 主库同步必须在宿主提供的摘要校验后接纳模型，不能只信任投影 JSON。 */
+function stateCodec(
+  verifyContracts: (value: unknown) => ContentContractDictionary,
+  cache?: VerifiedInput[],
+  edit?: WhiteboardWriteDelta
+): ReplicaValueCodec {
+  const delta = edit && sqlValue(edit.update);
+  // 同一列会依次参与引用收集、合并、还原和行校验。只复用本批已逐字核对的不可变字符串。
+  const checked = new WeakMap<SqlValue, { text: string; version: "before" | "after" }>();
+  const version = (value?: FieldValue) => {
+    const field = value?.kind === "values" && value.values.length === 1 && value.values[0];
+    if (!edit || !field || field.kind !== "blob") return;
+    const known = checked.get(field);
+    if (known?.text === field.value) return known.version;
+    const version =
+      field.value === edit.after.value
+        ? "after"
+        : field.value === edit.before
+          ? "before"
+          : undefined;
+    if (version) checked.set(field, { text: field.value, version });
+    return version;
+  };
+
   const open = (value: FieldValue, prior?: VerifiedBoard): VerifiedBoard => {
-    const encoded = value.kind === "values" && value.values.length === 1 && value.values[0],
-      raw = encoded && nativeValue(encoded);
+    const encoded = value.kind === "values" && value.values.length === 1 && value.values[0];
+    if (!encoded || encoded.kind !== "blob") throw new Error("白板状态必须是单列二进制");
+    const found = cache?.find(entry => entry.prior === prior && entry.bytes === encoded.value);
+    if (found) return found.board;
+    const raw = nativeValue(encoded);
     if (!(raw instanceof Uint8Array)) throw new Error("白板状态必须是单列二进制");
     const doc = new Y.Doc({ gc: false });
     try {
@@ -47,32 +137,7 @@ export function whiteboardReplicaCodec(
       const model = new WhiteboardModel(doc),
         dictionary = verifyContracts(model.contracts.toJSON());
       const state = model.validateWithContracts(dictionary, prior?.model);
-      const allowed = new Set(roots);
-      for (const record of model.elements.values()) {
-        const binding = record.get("fieldBindings") as { body?: { mode: string; rootId: string } };
-        if (binding.body?.mode === "richtext") {
-          const prefix =
-            binding.body.rootId === "content"
-              ? "node-tree"
-              : `node-tree:roots:${binding.body.rootId}`;
-          for (const suffix of ["nodes", "root", "creations", "segments"])
-            allowed.add(`${prefix}:${suffix}`);
-        }
-      }
-      if ([...doc.share.keys()].some(key => !allowed.has(key)))
-        throw new Error("白板包含未声明的文档根");
-      if (doc.share.has("meta")) {
-        const meta = doc.getMap("meta");
-        if (
-          readDocumentIdentity(doc).version !== 3 ||
-          meta.get("kind") !== "whiteboard" ||
-          meta._start !== null ||
-          [...meta.keys()].some(
-            key => !["version", "kind", "documentId", "baselineId", "epoch"].includes(key)
-          )
-        )
-          throw new Error("白板共享信封类型无效");
-      }
+      checkReplicaEnvelope(model);
       if (prior) {
         const previous = prior.model.doc;
         if (previous.share.has("meta") !== doc.share.has("meta"))
@@ -86,17 +151,19 @@ export function whiteboardReplicaCodec(
           assertStableDocumentIdentity(doc, previous);
         }
       }
-      return { model, state };
+      const board = { model, state };
+      if (cache && cache.length < 4) cache.push({ bytes: encoded.value, prior, board });
+      return board;
     } catch (error) {
       doc.destroy();
       throw error;
     }
   };
-  const close = ({ model }: VerifiedBoard) => {
-    model.dispose();
-    model.doc.destroy();
+  const close = (board: VerifiedBoard) => {
+    if (!cache?.some(entry => entry.board === board)) disposeBoard(board);
   };
   const toSql: ReplicaValueCodec["toSql"] = value => {
+    if (version(value) && value.kind === "values") return value.values;
     const board = open(value);
     try {
       return [sqlValue(board.state)];
@@ -108,6 +175,9 @@ export function whiteboardReplicaCodec(
     diagnosticKind: "yjs",
     fromSql(values, previous) {
       const next: FieldValue = { kind: "values", values };
+      if (!previous && version(next)) return next;
+      if (edit && delta && version(previous) === "before" && version(next) === "after")
+        return { kind: "values", values: [delta] };
       const board = open(next);
       let before: VerifiedBoard | undefined;
       try {
@@ -130,6 +200,16 @@ export function whiteboardReplicaCodec(
       return toSql({ kind: "values", values });
     },
     merge(left, right) {
+      if (
+        edit &&
+        delta?.kind === "blob" &&
+        version(left) === "before" &&
+        right.kind === "values" &&
+        right.values.length === 1 &&
+        right.values[0]?.kind === "blob" &&
+        right.values[0].value === delta.value
+      )
+        return { kind: "values", values: [edit.after] };
       const before = open(left);
       let candidate: VerifiedBoard | undefined;
       try {
@@ -141,9 +221,12 @@ export function whiteboardReplicaCodec(
       }
     },
     references(value) {
-      const board = open(value);
+      const board = version(value) ? undefined : open(value);
       try {
-        return collectWhiteboardRelations(board.model, true).map(({ target }) => ({
+        const targets = board
+          ? collectWhiteboardRelations(board.model, true).map(ref => ref.target)
+          : edit!.retained;
+        return targets.map(target => ({
           required: false,
           target: {
             table: "entity_identities",
@@ -155,7 +238,7 @@ export function whiteboardReplicaCodec(
           },
         }));
       } finally {
-        close(board);
+        if (board) close(board);
       }
     },
   };
@@ -165,7 +248,10 @@ export function whiteboardReplicaCodec(
 export function whiteboardDocumentReplicaCodec(
   verifyContracts: (value: unknown) => ContentContractDictionary
 ): ReplicaValueCodec {
-  const state = whiteboardReplicaCodec(verifyContracts);
+  return documentCodec(whiteboardReplicaCodec(verifyContracts));
+}
+
+function documentCodec(state: ReplicaValueCodec, edit?: WhiteboardWriteDelta): ReplicaValueCodec {
   const read = (value: FieldValue) => {
     if (value.kind !== "values" || value.values.length !== 3) throw new Error("白板代次材料无效");
     const [bytes, epoch, hash] = value.values;
@@ -236,21 +322,27 @@ export function whiteboardDocumentReplicaCodec(
         const bytes = row.state,
           aliases = readResourceAliases([row.resources!]);
         if (bytes?.kind !== "blob") throw new Error("白板资源校验缺少状态");
-        const doc = new Y.Doc({ gc: false });
-        try {
-          const raw = nativeValue(bytes);
-          if (!(raw instanceof Uint8Array)) throw new Error("白板资源状态无效");
-          Y.applyUpdate(doc, raw);
-          for (const reference of collectWhiteboardDocumentResources(doc))
-            if (
-              !(/^https?:\/\//i.test(reference) && isSafeResource(reference)) &&
-              !Object.hasOwn(aliases, reference)
-            )
-              throw new Error("白板原资源尚未准备，原材料保留");
-        } finally {
-          doc.destroy();
-        }
+        const references =
+          edit && bytes.value === edit.after.value ? edit.resources : readResources(bytes);
+        for (const reference of references)
+          if (
+            !(/^https?:\/\//i.test(reference) && isSafeResource(reference)) &&
+            !Object.hasOwn(aliases, reference)
+          )
+            throw new Error("白板原资源尚未准备，原材料保留");
       },
     },
   };
+}
+
+function readResources(bytes: Parameters<typeof nativeValue>[0]) {
+  const doc = new Y.Doc({ gc: false });
+  try {
+    const raw = nativeValue(bytes);
+    if (!(raw instanceof Uint8Array)) throw new Error("白板资源状态无效");
+    Y.applyUpdate(doc, raw);
+    return collectWhiteboardDocumentResources(doc);
+  } finally {
+    doc.destroy();
+  }
 }

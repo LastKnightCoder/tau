@@ -488,6 +488,18 @@ function captureRows(
               const merged = definition?.codec
                 ? codecs[definition.codec].merge(before, value)
                 : value;
+              // 大字段的规范十六进制已经唯一。任一二进制列不同即可确认原子组改变。
+              if (
+                before.kind === "values" &&
+                merged.kind === "values" &&
+                before.values.some((value, index) => {
+                  const other = merged.values[index];
+                  return (
+                    value.kind === "blob" && other?.kind === "blob" && value.value !== other.value
+                  );
+                })
+              )
+                return true;
               return canonicalJson(before) !== canonicalJson(merged);
             })
         )

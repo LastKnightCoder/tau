@@ -1,10 +1,20 @@
 import { join } from "node:path";
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker } from "node:worker_threads";
+import { stat } from "node:fs/promises";
+import type Database from "better-sqlite3";
+import type { BoardWrite, BoardWriteInput, BoardWriteStep } from "./replica-write";
+import {
+  isolatedReplicaWrite,
+  replicaDatabasePhysicalConnection,
+} from "../database-replication/managed";
+import { appendReplicaEvents } from "../database-replication/driver";
+import { replicaEventSchema } from "../database-replication/verified-image";
 import type { AppendInput, PreparedAppend } from "./prepare-append";
 
 export type AppendWorkerResult =
   | { ok: true; value: PreparedAppend<Uint8Array> }
   | { ok: false; message: string };
+export type BoardWriteReply = BoardWriteStep | { done: boolean } | { error: string };
 
 /** 会话复用一个隔离线程，提交前以主进程本次确认的状态为准。 */
 export class WhiteboardAppendWorker {
@@ -31,6 +41,59 @@ export class WhiteboardAppendWorker {
 
   get isClosed() {
     return this.closed;
+  }
+
+  async project(database: Database.Database, input: BoardWriteInput, check: () => void) {
+    const db = replicaDatabasePhysicalConnection(database);
+    if (this.closed || db.memory || !db.name) return false;
+    const eventSchema = replicaEventSchema(db);
+    if (eventSchema === undefined) return false;
+    const { dev: device, ino: inode } = await stat(db.name, { bigint: true });
+    const target = { file: db.name, device, inode, eventSchema };
+    return isolatedReplicaWrite(
+      database,
+      (snapshot, before, committed) =>
+        new Promise<boolean>((resolve, reject) => {
+          const { port1, port2 } = new MessageChannel();
+          const close = () => {
+            port1.removeAllListeners("close");
+            port1.close();
+            this.worker.unref();
+          };
+          port1.once("close", () => {
+            this.worker.unref();
+            reject(new Error("白板写入线程已断开"));
+          });
+          port1.on("message", (reply: BoardWriteReply) => {
+            try {
+              if ("done" in reply) {
+                resolve(reply.done);
+                return close();
+              }
+              if ("error" in reply) throw new Error(reply.error);
+              if (reply.phase === "committed") committed(reply.commit);
+              check();
+              if (replicaEventSchema(db) !== eventSchema) throw new Error("REPLICA_PLAN_STALE");
+              if (reply.phase === "before") before();
+              if (reply.phase === "events") appendReplicaEvents(db, reply.rows);
+              port1.postMessage(true);
+            } catch (error) {
+              reject(error);
+              close();
+            }
+          });
+          this.worker.ref();
+          try {
+            this.worker.postMessage(
+              { job: { ...input, target, snapshot } satisfies BoardWrite, port: port2 },
+              [port2]
+            );
+          } catch (error) {
+            close();
+            reject(error);
+          }
+        })
+    );
   }
 
   prepare(input: AppendInput): Promise<PreparedAppend<Uint8Array>> {

@@ -1,71 +1,82 @@
-import { alternateWhiteboardDatabaseName } from "@/types/whiteboard-document";
+import OutboxWorker from "./outbox.worker?worker";
+import type { DraftCommand, DraftResponse } from "./outbox.worker";
 import type { PendingWhiteboardUpdate, WhiteboardOutbox } from "./client";
+
+type DraftReceipt = Exclude<DraftResponse, { error: string }>;
+
+/** 每个窗口共用一个草稿写入线程，避免输入、排版和重绘延迟耐久事务。 */
 export class IndexedWhiteboardOutbox implements WhiteboardOutbox {
-  private opening?: Promise<IDBDatabase>;
-  private database(): Promise<IDBDatabase> {
-    return (this.opening ??= new Promise((resolve, reject) => {
-      const request = indexedDB.open("tau-whiteboard-outbox", 1);
-      request.onupgradeneeded = () =>
-        request.result.createObjectStore("updates", { keyPath: "batchId" });
-      request.onerror = () => {
-        this.opening = undefined;
-        reject(request.error);
+  private writer?: Worker;
+  private sequence = 0;
+  private pending = new Map<
+    number,
+    {
+      method: DraftCommand["method"];
+      resolve(reply: DraftReceipt): void;
+      reject(error: Error): void;
+    }
+  >();
+
+  private start() {
+    const writer = new OutboxWorker();
+    // Chromium 会把普通 Worker 回信排在输入后的绘制之后。每个窗口单独接收无内容的落盘回执。
+    const receive = (data: DraftResponse) => {
+      const request = this.pending.get(data.id);
+      if (!request) return;
+      this.pending.delete(data.id);
+      if ("error" in data) request.reject(new Error(data.error));
+      else request.resolve(data);
+    };
+    writer.onmessage = ({ data }: MessageEvent<DraftResponse>) => receive(data);
+    let receipts: BroadcastChannel | undefined;
+    try {
+      receipts = new BroadcastChannel(crypto.randomUUID());
+      receipts.onmessage = ({ data }: MessageEvent<DraftReceipt>) => {
+        const request = this.pending.get(data?.id);
+        if (request && request.method !== "list" && Number.isFinite(data.durableAt)) receive(data);
       };
-      request.onsuccess = () => {
-        const db = request.result;
-        db.onclose = db.onversionchange = () => {
-          this.opening = undefined;
-          db.close();
-        };
-        resolve(db);
-      };
-    }));
+      writer.postMessage({ receiptChannel: receipts.name });
+    } catch {
+      receipts?.close();
+    }
+    writer.onmessageerror = writer.onerror = () => {
+      if (writer !== this.writer) return;
+      receipts?.close();
+      writer.terminate();
+      this.writer = undefined;
+      for (const request of this.pending.values()) request.reject(new Error("白板草稿线程已中断"));
+      this.pending.clear();
+    };
+    return writer;
   }
-  private async transaction<T>(
-    mode: IDBTransactionMode,
-    run: (store: IDBObjectStore) => IDBRequest<T>
-  ): Promise<T> {
-    const db = await this.database();
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction("updates", mode, { durability: "strict" });
-      let request: IDBRequest<T>;
-      try {
-        request = run(transaction.objectStore("updates"));
-      } catch (error) {
-        transaction.abort();
-        reject(error);
-        return;
-      }
-      transaction.oncomplete = () => resolve(request.result);
-      transaction.onabort = () =>
-        reject(transaction.error ?? request.error ?? new Error("白板草稿写入中止"));
-      transaction.onerror = () => reject(transaction.error ?? request.error);
+  private send(command: DraftCommand) {
+    return new Promise<DraftReceipt>((resolve, reject) => {
+      const writer = (this.writer ??= this.start());
+      const id = ++this.sequence;
+      writer.postMessage({ id, command });
+      this.pending.set(id, { method: command.method, resolve, reject });
     });
   }
-  async list(
-    databaseName: string,
-    documentId: string,
-    includeDatabaseAlias = false
-  ): Promise<PendingWhiteboardUpdate[]> {
-    const records = await this.transaction("readonly", store => store.getAll());
-    return records.filter(
-      (record: PendingWhiteboardUpdate) =>
-        record.documentId === documentId &&
-        (record.databaseName === databaseName ||
-          (includeDatabaseAlias &&
-            record.databaseName === alternateWhiteboardDatabaseName(databaseName)))
-    );
+  async list(...args: Parameters<WhiteboardOutbox["list"]>) {
+    const { records } = await this.send({ method: "list", args });
+    if (!records) throw new Error("白板草稿读取失败");
+    return records;
   }
-  async put(record: PendingWhiteboardUpdate): Promise<void> {
-    await this.transaction("readwrite", store => store.put(record));
+  async put(record: PendingWhiteboardUpdate) {
+    const start = performance.now();
+    const { durableAt } = await this.send({ method: "put", record });
+    if (durableAt == null) throw new Error("白板草稿写入未确认");
+    if (import.meta.env.MODE === "whiteboard-benchmark")
+      performance.measure("whiteboard-draft", {
+        start,
+        end: performance.now(),
+        detail: {
+          bytes: record.update.byteLength,
+          elapsedMs: durableAt - performance.timeOrigin - start,
+        },
+      });
   }
-  async remove(batchIds: readonly string[]): Promise<void> {
-    if (!batchIds.length) return;
-    // 同一耐久回执的草稿一并删除，中断时保留完整的重试批次。
-    await this.transaction("readwrite", store => {
-      let request = store.delete(batchIds[0]);
-      for (let i = 1; i < batchIds.length; i++) request = store.delete(batchIds[i]);
-      return request;
-    });
+  async remove(ids: readonly string[]) {
+    await this.send({ method: "remove", ids });
   }
 }

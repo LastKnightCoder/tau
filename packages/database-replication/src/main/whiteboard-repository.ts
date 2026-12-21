@@ -46,6 +46,8 @@ interface StoredRow {
   board_id: number | null;
   board_created_at: number | null;
 }
+const readDocument =
+  "SELECT document_id,source_id,baseline_id,epoch,revision,revision_hash,creation_hash,state,board_id,board_created_at FROM whiteboard_documents WHERE document_id=?";
 const parse = (databaseName: string, row: StoredRow): StoredWhiteboardDocument => ({
   databaseName,
   documentId: row.document_id,
@@ -76,11 +78,7 @@ export class WhiteboardDocumentRepository {
     documentId: string,
     verified?: Pick<JournalDocument, "hash" | "state">
   ): StoredWhiteboardDocument | null {
-    const row = this.db
-      .prepare(
-        "SELECT document_id,source_id,baseline_id,epoch,revision,revision_hash,creation_hash,state,board_id,board_created_at FROM whiteboard_documents WHERE document_id=?"
-      )
-      .get(documentId) as StoredRow | undefined;
+    const row = this.db.prepare(readDocument).get(documentId) as StoredRow | undefined;
     if (!row) return null;
     this.assertIdentity(row);
     if (!matchesCheckpoint(row.state, row.revision_hash, verified))
@@ -259,7 +257,8 @@ export class WhiteboardDocumentRepository {
     value: JournalDocument,
     model: WhiteboardModel | undefined,
     prepared?: PreparedProjection,
-    verified?: JournalDocument
+    verified?: JournalDocument,
+    capture?: { now: number; stopPreview?: Error }
   ): void {
     this.db.transaction(() => {
       const current = this.read(value.documentId, verified);
@@ -275,7 +274,15 @@ export class WhiteboardDocumentRepository {
         throw new Error("主库投影与本机日志分叉，不能用旧会话覆盖");
       const projection = prepared ?? (model && prepareProjection(value, model, value.revision));
       if (projection) {
-        this.writeProjection(value, value.revision, value.hash, projection, current);
+        this.writeProjection(
+          value,
+          value.revision,
+          value.hash,
+          projection,
+          current,
+          "update",
+          capture
+        );
         return;
       }
       // 只有故障恢复需要用已验证的耐久状态重建缺失投影。
@@ -334,15 +341,13 @@ export class WhiteboardDocumentRepository {
   }
 
   /** 复制只重建读取投影，页面事实必须已按稳定槽位安装。 */
-  replicate(documentId: string, model: WhiteboardModel): boolean {
-    const row = this.db
-      .prepare("SELECT * FROM whiteboard_documents WHERE document_id=?")
-      .get(documentId) as StoredRow | undefined;
+  replicate(documentId: string, model: WhiteboardModel, canonicalState?: Uint8Array): boolean {
+    const row = this.db.prepare(readDocument).get(documentId) as StoredRow | undefined;
     if (!row) return false;
     const library = ContentIdentityTable.library(this.db);
     if (!library || library.sourceId !== row.source_id || library.baselineId !== row.baseline_id)
       throw new Error("白板复制来源与资料库不一致");
-    const state = Y.encodeStateAsUpdate(model.doc);
+    const state = canonicalState ?? Y.encodeStateAsUpdate(model.doc);
     const hash = stateHash(state);
     const missing = this.db
       .prepare(`SELECT 1 FROM white_board_contents c WHERE c.page_key IN(
@@ -526,7 +531,8 @@ export class WhiteboardDocumentRepository {
     hash: string,
     prepared: PreparedProjection,
     document = this.read(identity.documentId),
-    mode: "update" | "insert" | "replica" = "update"
+    mode: "update" | "insert" | "replica" = "update",
+    capture?: { now: number; stopPreview?: Error }
   ): void {
     const db = this.db,
       state = prepared.state;
@@ -552,6 +558,12 @@ export class WhiteboardDocumentRepository {
     const next = prepared.relations,
       oldKeys = new Set(previous.map(whiteboardRelationKey)),
       newKeys = new Set(next.map(whiteboardRelationKey));
+    // 引用计数会触发宿主回调，新页面会分配身份，这些操作只能在正式事务中执行。
+    if (
+      capture?.stopPreview &&
+      (oldKeys.size !== newKeys.size || [...oldKeys].some(key => !newKeys.has(key)))
+    )
+      throw capture.stopPreview;
     if (!installation) {
       for (const ref of previous)
         if (!newKeys.has(whiteboardRelationKey(ref))) this.adjust(ref, -1);
@@ -581,8 +593,8 @@ export class WhiteboardDocumentRepository {
           ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
           : new TextDecoder().decode(value);
     const pageIds: number[] = [];
+    const now = capture?.now ?? Date.now();
     for (const { pageId, title, index, data } of prepared.pages) {
-      const now = Date.now();
       let mapping = db
         .prepare(
           "SELECT content_id,content_created_at FROM whiteboard_document_pages WHERE document_id=? AND page_id=?"
@@ -591,6 +603,7 @@ export class WhiteboardDocumentRepository {
         | { content_id: number; content_created_at: number }
         | undefined;
       if (!mapping) {
+        if (capture?.stopPreview) throw capture.stopPreview;
         const installed = installation
           ? (db
               .prepare(
@@ -660,7 +673,7 @@ export class WhiteboardDocumentRepository {
         prepared.contracts,
         text(prepared.snapshot),
         installation ? 1 : 0,
-        Date.now(),
+        now,
         identity.documentId
       );
     if (document.boardId !== null && installation)
@@ -677,7 +690,7 @@ export class WhiteboardDocumentRepository {
         JSON.stringify(pageIds),
         identity.documentId,
         pageIds[0] ?? null,
-        Date.now(),
+        now,
         document.boardId
       );
   }

@@ -547,6 +547,19 @@ export interface ReplicaIncrementalPlan {
 export type ReplicaBatchPlan =
   | ReplicaBatchEvent
   | { readonly revision: bigint; readonly delta: null };
+export interface ReplicaLocalCommit {
+  notice: ReplicaCommitted;
+  settled: boolean;
+  admissionReads?: unknown[][];
+}
+export interface ReplicaWriteSnapshot {
+  configuration: ReplicaConfiguration;
+  profileHash: string;
+  admissionReads?: unknown[][];
+  policies: Readonly<Record<string, TablePolicy>>;
+  previousProfiles: readonly ReplicationProfile[];
+  revision: bigint;
+}
 interface ReplicaBatchEvent extends CapturedPublication {
   readonly revision: bigint;
   readonly delta: Uint8Array;
@@ -580,6 +593,15 @@ export interface ReplicaIncrementalPlanner {
   advance(mirror: object, bytes: Uint8Array, projections: readonly CapturedRow[]): void;
   reset(): void;
 }
+function bindReplicaCodecs(profile: ReplicationProfile, codecs: ReplicaCodecs): ReplicaCodecs {
+  return Object.fromEntries(
+    Object.entries(codecs).map(([name, codec]) => [
+      name,
+      codec.forProfile?.(profile, codecs) ?? codec,
+    ])
+  );
+}
+
 class BackgroundReplayRequired extends Error {}
 const digest = async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const sameBytes = (left: Uint8Array, right: Uint8Array) =>
@@ -646,7 +668,10 @@ export class ReplicaStore {
   readonly #temporaryFactShadows: Database.Statement;
   readonly #projections: ReplicaProjections;
   readonly #localObservationTables: ReadonlySet<string>;
-  readonly #cascades: ReplicaCascades;
+  #installedCascades?: ReplicaCascades;
+  get #cascades() {
+    return (this.#installedCascades ??= new ReplicaCascades(this.driver, this.profile));
+  }
   get cascadeTables() {
     return this.#cascades.tables;
   }
@@ -736,7 +761,8 @@ export class ReplicaStore {
     readonly codecs: ReplicaCodecs,
     options: ReplicaStoreOptions,
     policies: Readonly<Record<string, TablePolicy>>,
-    historicalCodecs: ReplicaCodecs
+    historicalCodecs: ReplicaCodecs,
+    localWriter = false
   ) {
     this.#configuration = structuredClone(configuration);
     if (driver.pages && options.pageSession) {
@@ -885,7 +911,8 @@ export class ReplicaStore {
         policy.scope === "local" && !protectedTables.has(table) ? [table] : []
       )
     );
-    this.#cascades = new ReplicaCascades(driver, profile);
+    // 本机批次只捕获变更，不安装远端删除，无需为每次短事务枚举全库外键。
+    if (!localWriter) this.#installedCascades = new ReplicaCascades(driver, profile);
     this.#chunkedBlobs = new ChunkedBlobVerifier(driver.db, profile);
     const publicationPolicy = combineChunkedPublicationPolicy(
       chunkedBlobPublicationPolicy(driver.db, this.#chunkedBlobs),
@@ -960,12 +987,7 @@ export class ReplicaStore {
       driver.pages ? options.pageSession : undefined
     );
     const declaredCodecs = codecs;
-    codecs = Object.fromEntries(
-      Object.entries(declaredCodecs).map(([name, codec]) => [
-        name,
-        codec.forProfile?.(profile, declaredCodecs) ?? codec,
-      ])
-    );
+    codecs = bindReplicaCodecs(profile, declaredCodecs);
     for (const table of profile.tables)
       for (const field of table.fields)
         if (
@@ -2261,7 +2283,7 @@ export class ReplicaStore {
         .prepare("INSERT INTO replica_applications VALUES(?,'applied',?)")
         .run(event.id, canonicalJson({ event: event.id, status: "applied" }));
       persistBindings(this.driver.db, captured.bindings, this.profile);
-      this.rowStorage.save(rows);
+      this.rowStorage.save(rows, event.id);
       this.#referenceIndex?.update(rows);
       const observed = new Map(captured.observedRows.map(row => [referenceKey(row.ref), row]));
       // 更新仍以旧行追溯原引用；新增行直接复用同一事务刚保存的事实。
@@ -2315,7 +2337,7 @@ export class ReplicaStore {
       this.profile,
       this.configuration,
       this.limits,
-      this.codecs,
+      bindReplicaCodecs(this.profile, codecs),
       options,
       this.#rootPolicies,
       codecs
@@ -2363,6 +2385,193 @@ export class ReplicaStore {
         driver.stopDelta();
       }
     })();
+  }
+
+  /** 原连接只在独立连接实际安装期间让出写入权。规划期间的并发提交使候选失效。 */
+  async isolatedWrite(
+    run: (
+      snapshot: ReplicaWriteSnapshot,
+      before: () => void,
+      committed: (commit: ReplicaLocalCommit) => void
+    ) => Promise<boolean>
+  ): Promise<boolean> {
+    this.assertActive();
+    const db = this.driver.db;
+    const stamp = this.driver.stamp();
+    const scope = this.#verificationScope?.();
+    const zone = new Date().getTimezoneOffset();
+    if (
+      this.#depth ||
+      db.memory ||
+      db.readonly ||
+      db.inTransaction ||
+      this.#captureOnly ||
+      this.#preparingApply ||
+      this.#installing ||
+      this.applyingMaintenance ||
+      this.#verifiedFactsStamp !== stamp ||
+      this.#publicationReplayRequired ||
+      this.#projections.pending ||
+      this.#temporaryFactShadows.get(...this.profile.tables.map(table => table.name))
+    )
+      return false;
+    let settled = this.#reconciledStamp === stamp;
+    const revision = this.state().revision;
+    const admissions = this.#admissions.snapshot();
+    let release: (() => void) | undefined;
+    let notice: ReplicaCommitted | undefined;
+    let installed: string | undefined;
+    let admissionReads: unknown[][] | undefined;
+    try {
+      const result = await run(
+        {
+          configuration: this.configuration,
+          profileHash: this.profile.hash,
+          admissionReads:
+            admissions && admissions.checks.size <= 1024
+              ? this.#admissions.coverage(admissions)
+              : undefined,
+          policies: this.#rootPolicies,
+          previousProfiles: this.previousProfiles,
+          revision,
+        },
+        () => {
+          this.assertActive();
+          if (
+            this.#installing ||
+            this.#preparingApply ||
+            this.#projections.pending ||
+            this.#publicationReplayRequired ||
+            db.inTransaction ||
+            this.driver.stamp() !== stamp ||
+            this.#verifiedFactsStamp !== stamp ||
+            scope !== this.#verificationScope?.() ||
+            zone !== new Date().getTimezoneOffset()
+          )
+            throw new Error("REPLICA_PLAN_STALE");
+          this.#installing = new Promise<void>(resolve => {
+            release = resolve;
+          });
+        },
+        commit => {
+          notice = commit.notice;
+          settled &&= commit.settled;
+          admissionReads = commit.admissionReads;
+          this.assertActive();
+          installed = this.driver.stamp();
+        }
+      );
+      if (!result && !release) return false;
+      this.assertActive();
+      if (
+        !release ||
+        !notice ||
+        notice.origin !== "local" ||
+        db.inTransaction ||
+        BigInt(notice.revision) <= revision ||
+        this.driver.stamp() !== installed ||
+        this.state().revision.toString() !== notice.revision ||
+        this.state().profile_hash !== this.profile.hash ||
+        scope !== this.#verificationScope?.() ||
+        zone !== new Date().getTimezoneOffset()
+      )
+        throw new Error("REPLICA_PLAN_STALE");
+      this.#incrementalPlanner?.reset();
+      this.#factMirror?.close();
+      this.#factMirror = undefined;
+      this.#verifiedGeneration = this.#backgroundVerification ? {} : undefined;
+      this.#eventWindow?.clear();
+      this.#failedReplay = undefined;
+      this.acceptVerifiedFacts(installed, settled, admissionReads);
+      this.#projectionScope = scope && scope + ":" + zone;
+      return true;
+    } finally {
+      if (release) {
+        this.#installing = undefined;
+        release();
+        if (notice && !this.#closed) {
+          this.emitCommitted({ ...notice, diagnosticContext: this.diagnostics.context() });
+          if (!settled) this.#onReconcileNeeded?.();
+        }
+      }
+    }
+  }
+
+  /** 只读规划器在已获原连接授权的独立写连接上复核并安装本机批次。 */
+  installLocalBatch(
+    driver: ReplicaDriver,
+    options: ReplicaStoreOptions,
+    codecs: ReplicaCodecs,
+    plan:
+      | (ReplicaBatchPlan & { input: Buffer })
+      | { revision: bigint; inline: true; admissionReads?: unknown[][] },
+    body: (db: Database.Database) => void,
+    check: () => void
+  ): ReplicaLocalCommit {
+    if (
+      !this.driver.db.readonly ||
+      this.#diagnosticRole !== "candidate" ||
+      driver.db.readonly ||
+      driver.db.inTransaction ||
+      driver.db.memory ||
+      (!("inline" in plan) && !plan.delta)
+    )
+      throw new Error("REPLICA_PLAN_INVALID");
+    const writer = new ReplicaStore(
+      driver,
+      this.profile,
+      this.configuration,
+      this.limits,
+      bindReplicaCodecs(this.profile, codecs),
+      options,
+      this.#rootPolicies,
+      codecs,
+      true
+    );
+    check();
+    const stamp = driver.stamp();
+    // 原连接已封住写入；独立连接还需在写锁内复核文件、data_version 和事件水位。
+    writer.#verifiedFactsStamp = stamp;
+    if ("inline" in plan && plan.admissionReads)
+      writer.#admissions.restoreVerifiedImage(plan.admissionReads);
+    let notice: ReplicaCommitted | undefined;
+    writer.onCommitted(change => {
+      notice = change;
+    });
+    try {
+      writer.writeTransaction(
+        db => {
+          check();
+          const current = writer.state();
+          if (
+            current.revision !== plan.revision ||
+            current.actor_id !== this.configuration.actor ||
+            current.source_id !== this.configuration.source ||
+            current.epoch !== this.configuration.epoch ||
+            current.profile_hash !== this.profile.hash ||
+            !sameBytes(current.materialized, ROW_STORAGE_FORMAT) ||
+            db
+              .prepare("SELECT active FROM replica_install_context WHERE id='main'")
+              .pluck()
+              .get() !== 0n
+          )
+            throw new Error("REPLICA_PLAN_STALE");
+          body(db);
+        },
+        undefined,
+        false,
+        "inline" in plan ? undefined : { ...plan, stamp },
+        check
+      );
+      if (!notice) throw new Error("REPLICA_PLAN_INVALID");
+      return {
+        notice,
+        settled: writer.#reconciledStamp === driver.stamp(),
+        admissionReads: writer.#admissions.coverage(writer.#admissions.snapshot()),
+      };
+    } finally {
+      writer.close({ keepDatabase: true });
+    }
   }
 
   /** 回调必须可重复执行且只有事务内 SQL 副作用。试写完整回滚，等待线程期间不持有写锁。 */
@@ -2490,7 +2699,8 @@ export class ReplicaStore {
     body: (database: Database.Database) => T,
     admit: ((event: ReplicaEvent | undefined) => undefined) | undefined,
     captured: boolean,
-    candidate?: (ReplicaBatchPlan & { input: Buffer; stamp: string }) | null
+    candidate?: (ReplicaBatchPlan & { input: Buffer; stamp: string }) | null,
+    isolated?: () => void
   ): T {
     this.assertActive();
     if (this.#depth) {
@@ -2550,7 +2760,7 @@ export class ReplicaStore {
     if (captured || (this.#captureOnly && !this.#backgroundVerification)) {
       this.driver.db.transaction(() => this.verifyStoredFacts())();
       this.#verifiedFactsStamp = this.driver.stamp();
-    } else if (!background && !this.#captureOnly && !this.applyingMaintenance)
+    } else if (!isolated && !background && !this.#captureOnly && !this.applyingMaintenance)
       this.reconcileForWrite("before-write");
     let event: ReplicaEvent | undefined;
     let installed: ReplicaBatchEvent | undefined;
@@ -2634,6 +2844,7 @@ export class ReplicaStore {
           state.revision === candidate.revision &&
           bytes.equals(candidate.input);
         // 已登记的批命令若实际变化过大且无法复用预演，整笔回滚，不能占住写锁再编码。
+        if (isolated && candidate && !matched) throw new Error("REPLICA_PLAN_STALE");
         if (candidate !== undefined && !matched && bytes.byteLength > 1024 * 1024)
           throw new Error("REPLICA_PLAN_STALE: 大批写入与预演不符，已回滚，请重试");
         const changes = this.driver.inspect(bytes);
@@ -2844,6 +3055,9 @@ export class ReplicaStore {
           }
         }
         timing.publicationMs = lap();
+        if (isolated && !installed && (!event || retainedBindings.length))
+          throw new Error("REPLICA_PLAN_STALE");
+        isolated?.();
         return value;
       } finally {
         this.driver.stop();
@@ -2937,7 +3151,7 @@ export class ReplicaStore {
       ]);
     if (background || this.applyingMaintenance) {
       if (!verifiedStamp && writtenStamp !== beforeWrite) this.#onReconcileNeeded?.();
-    } else if (!captured && !this.#captureOnly) this.reconcileForWrite("after-write");
+    } else if (!isolated && !captured && !this.#captureOnly) this.reconcileForWrite("after-write");
     return result;
   }
   frames(): Uint8Array[] {
@@ -6762,9 +6976,9 @@ export class ReplicaStore {
     this.#factMirror = mirror;
     this.acceptVerifiedFacts(stamp);
   }
-  private acceptVerifiedFacts(stamp: string, settled = true) {
+  private acceptVerifiedFacts(stamp: string, settled = true, admissionReads?: unknown[][]) {
     this.#privateCandidates = undefined;
-    this.#admissions.restoreVerifiedImage();
+    this.#admissions.restoreVerifiedImage(admissionReads);
     this.#verifiedFactsStamp = stamp;
     this.#reconciledStamp = settled ? stamp : undefined;
     this.#projections.complete();

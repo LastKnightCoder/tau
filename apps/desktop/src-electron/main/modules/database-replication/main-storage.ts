@@ -6,11 +6,13 @@ import type { MainReplicaRootPorts } from "@tau/database-replication/main/retent
 
 export function desktopMainReplicaStoreOptions(
   policies: Readonly<Record<string, TablePolicy>>,
-  retention?: MainReplicaRootPorts
+  retention?: MainReplicaRootPorts,
+  localWhiteboard?: Parameters<typeof mainReplicaStoreOptions>[1]["localWhiteboard"]
 ) {
   return mainReplicaStoreOptions(policies, {
     content: contentReplicaProjection,
     retention,
+    localWhiteboard,
     readContentCheckpoint: (db, id) => ContentDocumentStateTable.read(db, id),
   });
 }

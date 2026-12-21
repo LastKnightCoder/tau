@@ -16,17 +16,42 @@ interface Connection {
   failure?: Error;
 }
 const connections = new WeakMap<Database.Database, Connection>();
+
+export async function isolatedReplicaWrite(
+  database: Database.Database,
+  run: Parameters<ReplicaStore["isolatedWrite"]>[0]
+) {
+  const connection = connections.get(database);
+  const store = connection?.store;
+  if (!store || connection?.proxy !== database) return false;
+  const check = () => {
+    checkReplicaCommand(database);
+    if (connection.store !== store || connection.opening || connection.failure)
+      throw new Error("REPLICA_PLAN_CANCELLED");
+  };
+  check();
+  return store.isolatedWrite((snapshot, before, committed) =>
+    run(
+      snapshot,
+      () => {
+        check();
+        before();
+      },
+      committed
+    )
+  );
+}
 /** 只供可重复执行、没有事务外副作用的批量 SQL 命令使用。 */
 export async function replicaDatabaseBatch<T>(
   database: Database.Database,
-  size: number | "content-checkpoint",
+  size: number | "content-checkpoint" | "whiteboard-checkpoint",
   body: (preview?: boolean) => T
 ): Promise<T> {
   const connection = connections.get(database);
   if (!connection?.store || connection.proxy !== database || database.inTransaction)
     return database.transaction(body)();
-  // 一条正文检查点也可能包含整篇 Yjs 文档，行数不能衡量编码开销。
-  if (size !== "content-checkpoint" && size < 64) {
+  // 一条检查点也可能包含整篇 Yjs 文档，行数不能衡量编码开销。
+  if (typeof size === "number" && size < 64) {
     const ready = prepareReplicaWrite(database);
     if (ready) await ready;
     return database.transaction(body)();

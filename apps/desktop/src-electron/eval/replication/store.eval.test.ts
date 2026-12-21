@@ -10,7 +10,7 @@ import {
   ReplicaProjections,
   type ReplicaProjectionScope,
 } from "@tau/database-replication/projections";
-import { encodeStoredRow } from "@tau/database-replication/row-encoding";
+import { decodeStoredRow, encodeStoredRow } from "@tau/database-replication/row-encoding";
 import { readReplicaRowWitness } from "@tau/database-replication/row-witness";
 import { ReplicaRows } from "@tau/database-replication/rows";
 import { replicaReferenceStorageCompleted } from "@tau/database-replication/reference-storage";
@@ -46,6 +46,43 @@ import { binding, exchange, namespace, peer, policies, schema, visible } from ".
 
 const owned: ReplicaStore[] = [];
 const directories: string[] = [];
+
+it("二进制物化行保留规范逻辑长度，错误字典、尾部损坏或超限都不能被采纳", () => {
+  const stamp = { clock: "1", actor: "设备", sequence: "1" };
+  const ref = { table: "notes", key: "abc", birth: "keyed" };
+  const row = {
+    ref,
+    deleted: false,
+    lifecycle: stamp,
+    lifecycleEvent: "a#1",
+    fields: {
+      body: {
+        stamp,
+        event: "a#1",
+        value: {
+          kind: "values" as const,
+          values: [sqlValue(new Uint8Array(70000).fill(42)), sqlValue('中"文')],
+        },
+      },
+    },
+  };
+  const dictionary = Buffer.from("local-baseline");
+  const payload = encodeStoredRow(row, dictionary);
+  const record = {
+    row_key: JSON.stringify([ref.table, ref.key, ref.birth]),
+    table_name: ref.table,
+    global_key: ref.key,
+    birth: ref.birth,
+    payload,
+  };
+  const limit = Buffer.byteLength(canonicalJson(row));
+  expect(decodeStoredRow(record, () => dictionary, limit)).toEqual(row);
+  expect(() => decodeStoredRow(record, () => dictionary, limit - 1)).toThrow();
+  expect(() => decodeStoredRow(record, () => Buffer.from("another-baseline"))).toThrow();
+  const damaged = Buffer.from(payload);
+  damaged[damaged.length - 1] ^= 1;
+  expect(() => decodeStoredRow({ ...record, payload: damaged }, () => dictionary)).toThrow();
+});
 
 it("手改已同步字段后只预览可重放的更新，保留待发修改并拒绝猜测缺失行", async () => {
   const store = await peer();

@@ -1,3 +1,14 @@
+.tau-board-text-scroll {
+  overflow: auto;
+}
+
+/* 闲置文本框无需各自的滚动合成层。hidden 保留滚动位置，触屏仍使用原生滚动。 */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .tau-board-text-scroll:not(:hover):not(:focus-within) {
+    overflow: hidden;
+  }
+}
+
 .tau-board-text-mask {
   --fade-top: calc(var(--gap-top) + var(--fade-size) * var(--edge-top-on, 0));
   --fade-bottom: calc(var(--gap-bottom) + var(--fade-size) * var(--edge-bottom-on, 0));
