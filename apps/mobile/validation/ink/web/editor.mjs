@@ -56,6 +56,13 @@ function localCuts(stroke, points, radius, bounds) {
 }
 
 export class Editor {
+  get suspended() {
+    return this.busy || this.blocked;
+  }
+  set suspended(value) {
+    this.busy = value;
+  }
+
   get colors() {
     return this.dark && !this.page ? night : colors;
   }

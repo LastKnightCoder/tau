@@ -11,6 +11,7 @@ import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
 import { surface, painted } from "./native.mjs";
 import { invoke } from "@tauri-apps/api/core";
+import { exportSheet, prepareImport } from "./exchange.mjs";
 
 export function requireResult(condition, reason) {
   if (!condition) throw Error(reason);
@@ -1286,6 +1287,116 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
 }
 
 export const probes = {
+  async journalDense({ editor, currentDraft, save, flush }) {
+    const draft = currentDraft();
+    editor.replace(
+      Array.from({ length: 800 }, (_, i) =>
+        makeStroke(
+          trace(73, j => {
+            const phase = (i * 73 + j) * 0.17;
+            return [
+              (i % 20) * 40 + j / 2,
+              Math.floor(i / 20) * 10 + Math.sin(phase),
+              0.5 + Math.cos(phase) * 0.4,
+            ];
+          }),
+          "pen",
+          0
+        )
+      )
+    );
+    const initial = await save();
+    const times = [],
+      commit = [];
+    let bytes = 0;
+    for (let i = 1; i <= 160; i++) {
+      const [first, ...rest] = editor.strokes;
+      editor.replace([{ ...first, dx: i, dy: 2 }, ...rest]);
+      const start = performance.now();
+      const result = await save();
+      times.push(performance.now() - start);
+      commit.push(result.commitUs);
+      bytes += result.bytes;
+    }
+    await flush();
+    const page = await draft.request(draft.key, null, true);
+    requireResult(
+      page.snapshot >= initial.revision &&
+        page.token === draft.token &&
+        page.document.strokes.length === 800 &&
+        page.document.strokes[0].dx === 160,
+      "整理后缺少新编辑"
+    );
+    const costs = values => {
+      values.sort((a, b) => a - b);
+      return { p95: values[Math.ceil(values.length * 0.95) - 1], max: values.at(-1) };
+    };
+    return {
+      first: initial.revision,
+      snapshot: page.snapshot,
+      revision: page.revision,
+      bytes,
+      commitUs: costs(commit),
+      saveMs: costs(times),
+    };
+  },
+  async exchange({ request, editor, book, currentDraft, native, refresh, save, flush }) {
+    if (request.pdf) await book.open(1);
+    const draft = currentDraft();
+    if (request.step === "send") {
+      editor.replace([]);
+      editor.tool = "mono";
+      refresh();
+      await native.submit([180, 190, -1, 0, 420, 190, -1, 10, 690, 190, -1, 20]);
+    } else if (request.step === "receive") {
+      const context = { editor, draft, save };
+      const prior = editor.save();
+      await prepareImport(context, request.packet).apply();
+      requireResult(
+        editor.strokes[0].cuts.length === 1 && editor.strokes.length === 2,
+        "桌面编辑未安装"
+      );
+      editor.history(false);
+      requireResult(editor.save() === prior, "撤销未保留原笔");
+      await save();
+      editor.history(true);
+      await save();
+      await rejected(() => prepareImport(context, request.packet), "旧交换稿覆盖了新修订");
+      editor.selected.add(editor.strokes[1]);
+      editor.gesture([0, 0, -1, 0, 18, 5, -1, 10], "合成", "move");
+      await save();
+    } else if (request.step !== "reopen") throw Error("未知互编步骤");
+    await flush();
+    if (request.step !== "send")
+      requireResult(
+        editor.strokes[1].dx === 18 && editor.strokes[0].cuts.length === 1,
+        "返回稿未恢复"
+      );
+    return { packet: exportSheet(editor, draft), revision: draft.revision };
+  },
+  async journalHold({ editor, currentDraft }) {
+    // Interrupt between SQL commit and receipt, with a second unsent change behind it.
+    const draft = currentDraft();
+    for (const x of [214, 317]) {
+      editor.gesture([x, 310, -1, 0], "合成", "pen");
+      draft.save(editor.strokes, editor.config);
+    }
+    await draft.staged;
+    const { base, changes } = await draft.queued();
+    await draft.request(draft.key, JSON.stringify({ base, change: changes[0] }));
+    return { revision: draft.revision };
+  },
+  async journalRecover({ editor, currentDraft }) {
+    const draft = currentDraft();
+    requireResult(
+      !(await draft.queued()) &&
+        draft.recovered === 2 &&
+        editor.strokes.at(-2).rows[0] === 214 &&
+        editor.strokes.at(-1).rows[0] === 317,
+      "未完整重放待确认编辑"
+    );
+    return { revision: draft.revision };
+  },
   journal,
   journalReopen: journal,
   allocations: previewTrial(allocations),

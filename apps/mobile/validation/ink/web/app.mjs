@@ -1,6 +1,7 @@
 import { defaults, encodePage, timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { WriteQueue } from "./writes.mjs";
 import { Draft, legacyPage } from "./draft.mjs";
+import { showExchange } from "./exchange.mjs";
 import { showCard } from "./cover.mjs";
 import { createBook, examples, originals, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
@@ -23,13 +24,19 @@ function rawText(result) {
 }
 
 function createDraft(key, available) {
-  return new Draft(key, async (key, data) => {
-    const result = JSON.parse(rawText(await invoke("draft", { writer, key, data })));
-    if (data !== null) return result;
-    const [page, copies] = result;
-    for (const copy of copies) available?.add(copy);
-    return page;
-  });
+  const session = new Draft(
+    key,
+    async (key, data, drain = false) => {
+      const result = JSON.parse(rawText(await invoke("draft", { writer, key, data, drain })));
+      if (data !== null) return result;
+      const [page, copies, lowSpace] = result;
+      session.lowSpace = lowSpace;
+      for (const copy of copies) available?.add(copy);
+      return page;
+    },
+    trial ? "fixture" : "manual"
+  );
+  return session;
 }
 
 async function record(action, data = null, base = null, fileBacked = false, preferClone = false) {
@@ -294,6 +301,11 @@ async function start() {
   trial = Boolean(nonce);
   returnToDraft = trial && request.returnToDraft === true;
   queue = new WriteQueue(record, trial, (state, error) => {
+    if (draft && state !== "writing" && Boolean(editor.blocked) !== (state === "error")) {
+      editor.blocked = state === "error";
+      if (editor.blocked) stop();
+      native?.update().catch(failed);
+    }
     get("retry").hidden = state !== "error";
     get("store").textContent =
       state === "error"
@@ -304,9 +316,11 @@ async function start() {
             ? "隔离回放"
             : "已存于本机";
     if (state === "error") failed(error);
+    if (state === "saved" && draft?.lowSpace)
+      get("store").textContent = "已保存，空间不足，请先清理";
   });
   get("retry").onclick = () => {
-    if (editor.suspended) return;
+    if (editor.suspended && !editor.blocked) return;
     refresh();
     save();
   };
@@ -318,7 +332,17 @@ async function start() {
     throw Error("未知自动化场景");
   const resuming = scenario === "resume" || (scenario === "reconnect" && request.priorEpoch);
   const available = new Set(opened.available);
-  if (!trial || scenario === "journal" || scenario === "journalReopen")
+  if (
+    !trial ||
+    [
+      "journal",
+      "journalReopen",
+      "journalHold",
+      "journalRecover",
+      "journalDense",
+      "exchange",
+    ].includes(scenario)
+  )
     draft = createDraft("board", available);
   const stored = await draft?.open();
   const existing =
@@ -375,6 +399,7 @@ async function start() {
             : "已删除命中的整笔 · 可撤销"
           : "没有碰到可擦除的笔迹";
       } else if (!changed) throw Error("落笔未被接纳");
+      if (changed && draft) return save().then(() => true);
       if (changed) save();
       return changed;
     },
@@ -431,6 +456,11 @@ async function start() {
     failed,
   });
   const stable = await native.settled();
+  if (!trial) {
+    get("exchange").hidden = false;
+    get("exchange").onclick = () =>
+      showExchange({ editor, native, draft, stop, refresh, save, flush, failed });
+  }
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
   document.body.inert = trial && (scenario === "latency" || (returnToDraft && scenario === "soak"));
@@ -505,6 +535,8 @@ async function start() {
   });
   observer.observe(editor.canvas);
   get("store").textContent = trial ? "隔离回放" : existing === null ? "空白画板" : "已从本机恢复";
+  if (draft?.recovered) get("store").textContent = "已恢复待保存编辑";
+  if (draft?.lowSpace) get("store").textContent = "空间不足，请先清理";
   if (!trial && native.retired) get("store").textContent = "重载前有笔迹未确认，请核对";
   refresh();
   const samples = signals();
@@ -538,7 +570,11 @@ async function start() {
   }
   let result;
   if (trial && Object.hasOwn(probes, scenario)) {
-    if (!resuming && scenario !== "journalReopen") editor.replace([]);
+    if (
+      !resuming &&
+      !["journalReopen", "journalHold", "journalRecover", "exchange"].includes(scenario)
+    )
+      editor.replace([]);
     refresh();
     await native.update();
     result = await probes[scenario]({
@@ -628,6 +664,12 @@ async function start() {
 start().catch(async error => {
   document.body.inert = returnToDraft;
   failed(error);
+  if (!trial && !editor) {
+    get("store").textContent = "手写稿未打开";
+    get("retry").hidden = false;
+    get("retry").textContent = "重试恢复";
+    get("retry").onclick = () => location.reload();
+  }
   await send({
     status: "error",
     nonce,

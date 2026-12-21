@@ -1,11 +1,15 @@
 //! Transactional local recovery for one active ink document at a time.
 //! Only the caller owns the database path and maps host pages to stable keys.
+mod compact;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 use tau_ink_document::{decode, encode, Change, Document, Frame, MAX_FRAME_BYTES};
 
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
+const RESERVE_BYTES: i64 = 256 * 1024;
+const MAX_BACKLOG: i64 = 1024;
+const MAX_BACKLOG_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DELTAS: i64 = 128;
 const MAX_LOG_BYTES: usize = 1024 * 1024;
 
@@ -17,6 +21,10 @@ pub enum Error {
     Corrupt,
     #[error("手写稿已变化，请保留当前页面并核对")]
     Conflict,
+    #[error("手写库空间不足，请腾出空间后重试")]
+    Full,
+    #[error("手写库仍需整理，请稍后重试")]
+    Maintenance,
     #[error(transparent)]
     Document(#[from] tau_ink_document::Error),
     #[error("手写库读写失败")]
@@ -49,6 +57,9 @@ impl Page {
     pub fn revision(&self) -> i64 {
         self.head.revision
     }
+    pub fn snapshot_revision(&self) -> i64 {
+        self.head.revision - self.deltas
+    }
 }
 
 pub struct Receipt {
@@ -56,11 +67,13 @@ pub struct Receipt {
     pub revision: i64,
     pub bytes: usize,
     pub checkpoint: bool,
+    pub low_space: bool,
 }
 
 pub struct Store {
     db: Connection,
     active: Option<Page>,
+    worker: Option<compact::Worker>,
 }
 
 fn digest(key: &str, revision: i64, parent: &str, token: &str, payload: &[u8]) -> String {
@@ -128,8 +141,8 @@ fn recover(db: &Connection, key: &str) -> Result<Option<Page>> {
             }
             (Some(prior), Frame::Delta(change))
                 if prior.revision().checked_add(1) == Some(revision)
-                    && prior.deltas < MAX_DELTAS
-                    && prior.bytes + size <= MAX_LOG_BYTES =>
+                    && prior.deltas < MAX_BACKLOG
+                    && prior.bytes + size <= MAX_BACKLOG_BYTES =>
             {
                 prior.document = prior.document.apply(&change)?;
                 prior.head = head;
@@ -143,6 +156,14 @@ fn recover(db: &Connection, key: &str) -> Result<Option<Page>> {
         return Err(Error::Corrupt);
     }
     Ok(page)
+}
+
+fn storage_error(error: rusqlite::Error) -> Error {
+    if error.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) {
+        Error::Full
+    } else {
+        Error::Database(error)
+    }
 }
 
 impl Store {
@@ -160,15 +181,37 @@ impl Store {
                  CREATE TABLE frames(page TEXT NOT NULL REFERENCES pages(id),revision INTEGER NOT NULL,
                    token TEXT NOT NULL,checksum TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(page,revision)) WITHOUT ROWID;"
             )?;
-            tx.pragma_update(None, "user_version", FORMAT)?;
-        } else if version != FORMAT {
+        } else if version != FORMAT && version != 1 {
             return Err(Error::Unsupported);
+        }
+        if version < FORMAT {
+            // Reject unrelated databases before upgrading an older Lab journal.
+            tx.prepare("SELECT id,revision,token FROM pages LIMIT 0")?;
+            tx.prepare("SELECT page,revision,checksum,token,body FROM frames LIMIT 0")?;
+            tx.execute(
+                "CREATE TABLE reserve(id INTEGER PRIMARY KEY CHECK(id=1),space BLOB NOT NULL)",
+                [],
+            )?;
+            tx.pragma_update(None, "user_version", FORMAT)?;
         }
         tx.commit()?;
         db.pragma_update(None, "foreign_keys", true)?;
         db.pragma_update_and_check(None, "journal_mode", "WAL", |r| r.get::<_, String>(0))?;
         db.pragma_update(None, "synchronous", "FULL")?;
-        Ok(Self { db, active: None })
+        let worker = db
+            .path()
+            .filter(|name| !name.is_empty())
+            .map(|name| compact::Worker::start(name.into()))
+            .transpose()?;
+        let mut store = Self {
+            db,
+            active: None,
+            worker,
+        };
+        match store.rearm() {
+            Ok(()) | Err(Error::Full) => Ok(store),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn contains(&self, key: &str) -> Result<bool> {
@@ -182,10 +225,70 @@ impl Store {
         let page = recover(&tx, key)?;
         tx.commit()?;
         self.active = page;
+        self.schedule();
         Ok(self.active.as_ref())
     }
 
+    fn rearm(&mut self) -> Result<()> {
+        self.db
+            .execute(
+                "INSERT INTO reserve SELECT 1,zeroblob(?1) WHERE NOT EXISTS(SELECT 1 FROM reserve)",
+                [RESERVE_BYTES],
+            )
+            .map_err(storage_error)?;
+        Ok(())
+    }
+
+    pub fn low_space(&self) -> Result<bool> {
+        Ok(self
+            .db
+            .query_row("SELECT NOT EXISTS(SELECT 1 FROM reserve)", [], |r| r.get(0))?)
+    }
+
+    fn schedule(&self) {
+        if let (Some(worker), Some(page)) = (&self.worker, &self.active) {
+            if page.deltas >= MAX_DELTAS || page.bytes >= MAX_LOG_BYTES {
+                worker.schedule(&page.key);
+            }
+        }
+    }
+
+    pub fn drain(&self) -> Result<()> {
+        self.worker.as_ref().map_or(Ok(()), compact::Worker::drain)
+    }
+
     pub fn commit(&mut self, key: &str, base: Option<&str>, change: Change) -> Result<Receipt> {
+        let delta = Frame::Delta(change);
+        let payload = encode(&delta)?;
+        let Frame::Delta(change) = delta else {
+            return Err(Error::Corrupt);
+        };
+        let result = self.append(key, base, &change, &payload, false);
+        let result = match result {
+            Err(Error::Database(db))
+                if db.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull) =>
+            {
+                // Free preallocated pages and append the very same edit atomically.
+                self.append(key, base, &change, &payload, true)
+                    .map_err(|e| match e {
+                        Error::Database(db) => storage_error(db),
+                        other => other,
+                    })
+            }
+            other => other,
+        };
+        self.schedule();
+        result
+    }
+
+    fn append(
+        &mut self,
+        key: &str,
+        base: Option<&str>,
+        change: &Change,
+        payload: &[u8],
+        release: bool,
+    ) -> Result<Receipt> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -211,10 +314,8 @@ impl Store {
             empty = Document::new(change.config, Vec::new())?;
             &empty
         };
-        let delta = Frame::Delta(change);
-        let payload = encode(&delta)?;
         let parent = base.unwrap_or_default();
-        let token = digest(key, 0, parent, "", &payload);
+        let token = digest(key, 0, parent, "", payload);
         if let Some(page) = prior {
             if page.token() == token {
                 return Ok(Receipt {
@@ -222,45 +323,71 @@ impl Store {
                     revision: page.revision(),
                     bytes: 0,
                     checkpoint: false,
+                    low_space: tx.query_row(
+                        "SELECT NOT EXISTS(SELECT 1 FROM reserve)",
+                        [],
+                        |r| r.get(0),
+                    )?,
                 });
             }
         }
         if base != prior.map(Page::token) {
             return Err(Error::Conflict);
         }
-        let Frame::Delta(change) = delta else {
-            return Err(Error::Corrupt);
-        };
-        let next = document.apply(&change)?;
+        if release {
+            if tx.execute("DELETE FROM reserve WHERE id=1", [])? != 1 {
+                return Err(Error::Full);
+            }
+        } else if tx.query_row("SELECT NOT EXISTS(SELECT 1 FROM reserve)", [], |r| {
+            r.get::<_, bool>(0)
+        })? {
+            tx.execute(
+                "INSERT INTO reserve VALUES(1,zeroblob(?1))",
+                [RESERVE_BYTES],
+            )
+            .map_err(storage_error)?;
+        }
+        let next = document.apply(change)?;
         let revision = prior
             .map_or(0, Page::revision)
             .checked_add(1)
             .ok_or(Error::Corrupt)?;
-        let checkpoint =
-            prior.is_none_or(|p| p.deltas >= MAX_DELTAS || p.bytes + payload.len() > MAX_LOG_BYTES);
-        let (body, deltas, bytes) = if checkpoint {
-            // A cached page must never replace damaged recovery material.
-            if let Some(page) = prior {
-                if recover(&tx, key)?.as_ref().map(|p| &p.document) != Some(&page.document) {
-                    return Err(Error::Corrupt);
-                }
-            }
-            let snapshot = encode(&Frame::Snapshot(next.clone()))?;
-            if !matches!(decode(&snapshot)?, Frame::Snapshot(check) if check == next) {
+        let checkpoint = prior.is_none();
+        let initial;
+        let (body, deltas, bytes) = if let Some(page) = prior {
+            // A background fold advances the first revision without changing the tip.
+            let first: i64 = tx.query_row(
+                "SELECT min(revision) FROM frames WHERE page=?1",
+                [key],
+                |row| row.get(0),
+            )?;
+            let count = page.revision() - first;
+            if count < 0 || count > page.deltas {
                 return Err(Error::Corrupt);
             }
-            (snapshot, 0, 0)
+            let old_bytes = if count == page.deltas {
+                page.bytes
+            } else {
+                let n:i64=tx.query_row("SELECT coalesce(sum(length(body)),0) FROM frames WHERE page=?1 AND revision>?2",params![key,first],|r|r.get(0))?;
+                usize::try_from(n).map_err(|_| Error::Corrupt)?
+            };
+            if count >= MAX_BACKLOG || old_bytes + payload.len() > MAX_BACKLOG_BYTES {
+                return Err(Error::Maintenance);
+            }
+            (payload, count + 1, old_bytes + payload.len())
         } else {
-            let page = prior.ok_or(Error::Corrupt)?;
-            let bytes = page.bytes + payload.len();
-            (payload, page.deltas + 1, bytes)
+            initial = encode(&Frame::Snapshot(next.clone()))?;
+            if !matches!(decode(&initial)?, Frame::Snapshot(check) if check == next) {
+                return Err(Error::Corrupt);
+            }
+            (initial.as_slice(), 0, 0)
         };
         let checksum = digest(
             key,
             revision,
             if checkpoint { "" } else { parent },
             &token,
-            &body,
+            body,
         );
         tx.execute(
             "INSERT INTO pages VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,token=excluded.token",
@@ -270,12 +397,6 @@ impl Store {
             "INSERT INTO frames VALUES(?1,?2,?3,?4,?5)",
             params![key, revision, token, checksum, body],
         )?;
-        if checkpoint {
-            tx.execute(
-                "DELETE FROM frames WHERE page=?1 AND revision<?2",
-                params![key, revision],
-            )?;
-        }
         tx.commit()?;
         self.active = Some(Page {
             key: key.to_owned(),
@@ -292,6 +413,7 @@ impl Store {
             revision,
             bytes: body.len(),
             checkpoint,
+            low_space: release,
         })
     }
 }
@@ -340,27 +462,55 @@ mod tests {
     }
 
     #[test]
+    fn last_edit_uses_the_reserve_then_blocks_until_room_is_available() {
+        let mut store = Store::open(":memory:").unwrap();
+        let mut receipt = store.commit("paper", None, settings(3.0)).unwrap();
+        let pages: i64 = store
+            .db
+            .pragma_query_value(None, "page_count", |r| r.get(0))
+            .unwrap();
+        store
+            .db
+            .pragma_update_and_check(None, "max_page_count", pages, |r| r.get::<_, i64>(0))
+            .unwrap();
+        while !receipt.low_space {
+            receipt = store
+                .commit("paper", Some(&receipt.token), settings(7.0))
+                .unwrap();
+        }
+        assert!(matches!(
+            store.commit("paper", Some(&receipt.token), settings(8.0)),
+            Err(Error::Full)
+        ));
+        assert_eq!(store.read("paper").unwrap().unwrap().token(), receipt.token);
+        store
+            .db
+            .pragma_update_and_check(None, "max_page_count", pages * 2, |r| r.get::<_, i64>(0))
+            .unwrap();
+        let next = store
+            .commit("paper", Some(&receipt.token), settings(8.0))
+            .unwrap();
+        assert_eq!(next.revision, receipt.revision + 1);
+        assert!(!next.low_space);
+    }
+
+    #[test]
     fn interrupted_rollover_preserves_the_last_edit_and_a_bad_tail_stops_writes() {
         let mut store = Store::open(":memory:").unwrap();
-        let mut last = store.commit("a", None, settings(2.0)).unwrap();
-        loop {
-            let next = store.commit("a", Some(&last.token), settings(6.0)).unwrap();
-            last = next;
-            if last.checkpoint {
-                break;
-            }
-            assert!(last.revision <= MAX_DELTAS + 1);
-        }
-        let mut token = last.token;
-        for _ in 0..MAX_DELTAS {
-            token = store
-                .commit("a", Some(&token), settings(9.0))
-                .unwrap()
-                .token;
-        }
+        let first = store.commit("a", None, settings(2.0)).unwrap();
+        let edit = store
+            .commit("a", Some(&first.token), settings(6.0))
+            .unwrap();
+        let plan = compact::plan(&mut store.db, "a").unwrap().unwrap();
+        let token = store
+            .commit("a", Some(&edit.token), settings(9.0))
+            .unwrap()
+            .token;
+        assert!(compact::install(&mut store.db, plan).unwrap());
+        let plan = compact::plan(&mut store.db, "a").unwrap().unwrap();
         store.db.execute_batch("CREATE TEMP TRIGGER stop BEFORE DELETE ON frames BEGIN SELECT RAISE(ABORT,'fail'); END").unwrap();
         assert!(matches!(
-            store.commit("a", Some(&token), settings(12.0)),
+            compact::install(&mut store.db, plan),
             Err(Error::Database(_))
         ));
         let page = store.read("a").unwrap().unwrap();

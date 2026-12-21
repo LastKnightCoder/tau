@@ -1,6 +1,9 @@
 package app.tauri.ink_surface
 
 import android.app.Activity
+import android.content.Intent
+import androidx.activity.result.ActivityResult
+import app.tauri.annotation.ActivityCallback
 import android.webkit.WebView
 import android.view.WindowInsets
 import android.os.Build
@@ -18,6 +21,7 @@ import java.util.concurrent.ForkJoinPool
 @InvokeArg
 class Action {
     lateinit var action: String
+    var packet: String? = null
     var pdf = ""
     var number = 0
     var onEvent: Channel? = null
@@ -38,6 +42,23 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
     private var web: WebView? = null
     private val ink by lazy { InkView(host) }
     private val meter by lazy { FrameMeter(ink, host.window) }
+
+    @ActivityCallback
+    fun saveExchange(invoke: Invoke, result: ActivityResult) {
+        val uri = result.data?.data
+        if (result.resultCode != Activity.RESULT_OK || uri == null) return invoke.reject("已取消保存")
+        kotlin.concurrent.thread {
+            try {
+                val packet = requireNotNull(invoke.parseArgs(Action::class.java).packet)
+                requireNotNull(host.contentResolver.openOutputStream(uri, "wt")).use {
+                    it.write(packet.toByteArray(Charsets.UTF_8))
+                }
+                invoke.resolveObject(mapOf("saved" to true))
+            } catch (_: Exception) {
+                invoke.reject("交换稿保存失败")
+            }
+        }
+    }
 
     private fun sendMeasurements(invoke: Invoke) {
         val snapshot = meter.snapshot()
@@ -82,6 +103,18 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
             val page = web ?: return@runOnUiThread invoke.reject("页面不可用")
             try {
                 when (args.action) {
+                    "exportInk" -> {
+                        val data = args.packet ?: return@runOnUiThread invoke.reject("缺少交换稿")
+                        if (data.length > 34 * 1024 * 1024 || !data.startsWith("tauink1."))
+                            return@runOnUiThread invoke.reject("交换稿无效")
+                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "application/octet-stream"
+                            putExtra(Intent.EXTRA_TITLE, "ink-lab.tauink")
+                        }
+                        startActivityForResult(invoke, intent, "saveExchange")
+                        return@runOnUiThread
+                    }
                     "connect" -> return@runOnUiThread invoke.resolveObject(ink.connect(requireNotNull(args.onEvent)))
                     "layout" -> ink.configure(requireNotNull(args.layout), page)
                     "ack" -> {

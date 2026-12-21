@@ -26,7 +26,10 @@ function standalone(output, wasm, entry, page, name) {
   const payload =
     '<script id="wasm" type="application/octet-stream">' + wasm.toString("base64") + "</script>";
   const html = read(page)
-    .replace("/* EMBED_CSS */", () => read("page.css"))
+    .replace(
+      "/* EMBED_CSS */",
+      () => read("page.css") + read("../../../../packages/ink/validation/exchange.css")
+    )
     .replace("/* EMBED_JS */", () => code)
     .replace('<script type="module">', () => payload + '<script type="module">');
   if (!html.includes(payload) || !html.includes(code)) throw Error("未生成可运行的单文件");

@@ -221,6 +221,7 @@ pub async fn draft(
     writer: u64,
     key: String,
     data: Option<String>,
+    drain: Option<bool>,
 ) -> Result<InvokeResponseBody, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let key = draft_key(&key).ok_or("无效的手写页")?;
@@ -240,18 +241,21 @@ pub async fn draft(
                 return Err("手写编辑超出容量".to_owned());
             }
             let input: Submission = serde_json::from_str(&data).map_err(|_| "手写编辑无效")?;
+            let start = Instant::now();
             let result = store
                 .commit(key, input.base.as_deref(), input.change)
                 .map_err(|e| e.to_string())?;
             serde_json::to_vec(&serde_json::json!({
                 "token":result.token, "revision":result.revision,
-                "bytes":result.bytes, "checkpoint":result.checkpoint
+                "bytes":result.bytes, "checkpoint":result.checkpoint, "lowSpace":result.low_space,
+                "commitUs":start.elapsed().as_micros() as u64
             }))
         } else {
             #[derive(serde::Serialize)]
             struct Opened<'a> {
                 token: &'a str,
                 revision: i64,
+                snapshot: i64,
                 document: &'a tau_ink_document::Document,
             }
             let mut copies = Vec::new();
@@ -262,12 +266,17 @@ pub async fn draft(
                     }
                 }
             }
+            if drain == Some(true) {
+                store.drain().map_err(|e| e.to_string())?;
+            }
+            let low_space = store.low_space().map_err(|e| e.to_string())?;
             let page = store.read(key).map_err(|e| e.to_string())?.map(|p| Opened {
                 token: p.token(),
                 revision: p.revision(),
+                snapshot: p.snapshot_revision(),
                 document: p.document(),
             });
-            serde_json::to_vec(&(page, copies))
+            serde_json::to_vec(&(page, copies, low_space))
         }
         .map_err(|_| "无法读取手写稿")?;
         Ok(InvokeResponseBody::Raw(bytes))
@@ -416,8 +425,18 @@ pub async fn record(
                 Some(text) => {
                     let input: serde_json::Value =
                         serde_json::from_str(text).map_err(|_| "实验请求无效")?;
-                    matches!(input["case"].as_str(), Some("journal" | "journalReopen"))
-                        .then_some("fixture-ink.sqlite")
+                    matches!(
+                        input["case"].as_str(),
+                        Some(
+                            "journal"
+                                | "journalReopen"
+                                | "journalHold"
+                                | "journalRecover"
+                                | "journalDense"
+                                | "exchange"
+                        )
+                    )
+                    .then_some("fixture-ink.sqlite")
                 }
             };
             state.database = database.map(|name| dir.join(name));

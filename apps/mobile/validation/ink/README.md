@@ -240,9 +240,11 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 
 白板、试写 A 和 B、五个样例以及两张练习纸在 `handwriting.sqlite` 中分别保存。首次打开某一页且库里还没有该页时，Lab 才读取对应的旧 JSON，编辑保存后以库中的版本为准，旧文件原样保留。遇到未知旧字段、损坏记录或不支持的版本时停止打开该稿。不要用旧包覆盖安装，旧包只会看见旧文件，无法显示最近的编辑。
 
-「已存于本机」表示该页最后排队的操作已经提交。「未保存」时先保留当前页面，点「重试保存」。进程退出前仍未落盘的笔迹没有恢复保证。跨次启动恢复笔迹、笔型、位移和切口，撤销历史只在本次编辑期间可用。
+「已存于本机」表示该页已写入原生库。保存过程中退出，重新打开对应页时会尝试恢复已在 WebView 暂存成功的编辑。仍在落笔、暂存事务尚未完成或系统已经清除了 WebView 数据时不能保证恢复。提示空间不足时先腾出空间，保留当前页面，再点「重试保存」。撤销栈只在本次编辑期间可用。
 
-普通自动回放继续用各自的合成文件。验证当前保存路径时，按上文构建并启动专用模拟器后执行 `python3 trial.py sim android --install --case journal --no-snapshot`。脚本用 `fixture-ink.sqlite`，自动重启并核对三页的回执。不要把测试库当作手写稿备份。[模块与恢复约定](/docs/tasks/whiteboard-pdf-ink/journal.md)说明各类故障如何处理。
+点「互编」可通过 `.tauink` 文件或复制文本与桌面离线实验页往返。[互编步骤与冲突处理](/docs/tasks/whiteboard-pdf-ink/laboratory.md#跨端互编)说明哪些稿可以返回原页。不要在未完成保存时降级或清除应用数据。
+
+普通自动回放继续用各自的合成文件。按上文构建并启动专用模拟器后执行 `python3 trial.py sim android --install --case journal --no-snapshot`。脚本使用独立的 IndexedDB 和 `fixture-ink.sqlite`，自动重启核对三页回执，再复核积压编辑的恢复。密集页使用 `--case journalDense`。不要把测试库当作手写稿备份。[模块与复跑](/docs/tasks/whiteboard-pdf-ink/journal.md#验证和局限)列出完整步骤。
 
 ## 练习纸与页角定位
 

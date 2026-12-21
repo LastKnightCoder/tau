@@ -4,6 +4,7 @@ import WebKit
 
 private struct Action: Decodable {
   let action: String
+  let packet: String?
   let onEvent: Channel?
   let layout: InkLayout?
   let id: Int?
@@ -40,6 +41,38 @@ final class InkSurfacePlugin: Plugin {
       rows = decoded
     } else {
       rows = args.rows ?? []
+    }
+    if args.action == "exportInk" {
+      guard let packet = args.packet, packet.hasPrefix("tauink1."), packet.utf8.count <= 34 * 1024 * 1024 else {
+        return invoke.reject("交换稿无效")
+      }
+      DispatchQueue.global(qos: .userInitiated).async {
+        let path = FileManager.default.temporaryDirectory
+          .appendingPathComponent("ink-" + UUID().uuidString + ".tauink")
+        do {
+          try Data(packet.utf8).write(to: path, options: .atomic)
+        } catch {
+          return invoke.reject("交换稿保存失败")
+        }
+        DispatchQueue.main.async {
+          guard let web = self.web, let root = web.window?.rootViewController,
+            root.presentedViewController == nil else {
+            try? FileManager.default.removeItem(at: path)
+            return invoke.reject("页面不可用")
+          }
+          let share = UIActivityViewController(activityItems: [path], applicationActivities: nil)
+          share.popoverPresentationController?.sourceView = web
+          share.popoverPresentationController?.sourceRect = CGRect(
+            x: web.bounds.midX, y: web.bounds.midY, width: 1, height: 1)
+          share.completionWithItemsHandler = { _, done, _, _ in
+            try? FileManager.default.removeItem(at: path)
+            if done { invoke.resolve(["saved": true] as JsonObject) }
+            else { invoke.reject("已取消保存") }
+          }
+          root.present(share, animated: true)
+        }
+      }
+      return
     }
     if args.action == "pdf" {
       DispatchQueue.global(qos: .userInitiated).async {

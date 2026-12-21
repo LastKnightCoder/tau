@@ -1,40 +1,8 @@
-import { cutMask, restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
-
-const sources = { 笔: "pen", 触摸: "touch", 鼠标: "mouse", 合成: "synthetic" };
-const labels = Object.fromEntries(Object.entries(sources).map(([key, value]) => [value, key]));
-
-function pack(rows) {
-  const data = new DataView(new ArrayBuffer(rows.length * 4));
-  rows.forEach((value, i) => data.setFloat32(4 * i, value, true));
-  const bytes = new Uint8Array(data.buffer);
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += 8192)
-    binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
-  return btoa(binary);
-}
-
-function unpack(text) {
-  const binary = atob(text);
-  const view = new DataView(new ArrayBuffer(binary.length));
-  for (let i = 0; i < binary.length; i++) view.setUint8(i, binary.charCodeAt(i));
-  return Float32Array.from({ length: binary.length / 4 }, (_, i) => view.getFloat32(i * 4, true));
-}
-
-function brush({ mode, width, beta, response, curve = 1 }) {
-  return { mode, width, response, beta, curve };
-}
+import { openOutbox, transaction } from "./outbox.mjs";
+import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
+import { brush, equivalent, StrokeIds } from "../../../../../packages/ink/validation/document.mjs";
 
 // A legacy file with unrecognised fields must not be shadowed by a lossy import.
-function equivalent(a, b) {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
-  return (
-    Array.isArray(a) === Array.isArray(b) &&
-    Object.keys(a).length === Object.keys(b).length &&
-    Object.keys(a).every(key => Object.hasOwn(b, key) && equivalent(a[key], b[key]))
-  );
-}
-
 export function legacyPage(json) {
   const data = restore(json, { mixed: true });
   if (!equivalent(JSON.parse(json), JSON.parse(serialize(data.strokes, data.config))))
@@ -44,56 +12,52 @@ export function legacyPage(json) {
 
 // Committed strokes are immutable. Moves and masks reuse the original Float32Array,
 // including when undo brings a deleted stroke back at its original position.
-export class Draft {
-  constructor(key, request) {
+export class Draft extends StrokeIds {
+  constructor(key, request, namespace) {
+    super();
     this.key = key;
     this.request = request;
-    this.ids = new WeakMap();
+    this.namespace = namespace;
     this.strokes = [];
     this.token = null;
     this.revision = 0;
-  }
-
-  id(object) {
-    let id = this.ids.get(object);
-    if (!id) {
-      id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n =>
-        n.toString(16).padStart(2, "0")
-      ).join("");
-      this.ids.set(object, id);
-    }
-    return id;
+    this.pending = [];
   }
 
   async open() {
-    const saved = await this.request(this.key, null);
+    let saved = await this.request(this.key, null);
+    this.outbox = await openOutbox(this.namespace);
+    const raw = await this.queued();
+    if (raw !== undefined) {
+      const { key, base, revision, changes } = raw;
+      if (
+        key !== this.key ||
+        !Number.isSafeInteger(revision) ||
+        revision < 0 ||
+        !Array.isArray(changes) ||
+        !changes.length ||
+        ![revision, revision + 1].includes(saved?.revision ?? 0) ||
+        ((saved?.revision ?? 0) === revision && (saved?.token ?? null) !== base)
+      )
+        throw Error("待恢复编辑与原稿不一致，已停止写入");
+      this.token = base;
+      this.revision = revision;
+      this.pending = changes.map(change => ({ change }));
+      while (this.pending.length) await this.send();
+      saved = await this.request(this.key, null);
+      if (saved?.token !== this.token) throw Error("恢复后的版本不符");
+      this.recovered = changes.length;
+    }
     if (!saved) return null;
-    const strokes = saved.document.strokes.map(({ id, rows, cuts, source, ...style }) => {
-      const samples = unpack(rows);
-      this.ids.set(samples, id);
-      return {
-        ...style,
-        rows: samples,
-        source: labels[source],
-        cuts: cuts.map(c => {
-          const mask = cutMask(c.points, c.radius);
-          this.ids.set(mask, c.id);
-          return mask;
-        }),
-      };
-    });
-    this.strokes = strokes;
+    const data = this.restore(saved.document);
+    this.strokes = data.strokes;
     this.token = saved.token;
     this.revision = saved.revision;
-    return { config: saved.document.config, strokes };
+    return data;
   }
 
-  cuts(items) {
-    return items.map(c => ({ id: this.id(c), points: c.points, radius: c.radius }));
-  }
-
-  diff(strokes, config) {
-    const old = new Map(this.strokes.map((s, index) => [s.rows, { s, index }]));
+  diff(strokes, config, priorStrokes) {
+    const old = new Map(priorStrokes.map((s, index) => [s.rows, { s, index }]));
     const insert = [],
       edit = [];
     let cursor = -1;
@@ -120,51 +84,70 @@ export class Draft {
           cuts: prior.s.cuts === cuts ? null : this.cuts(cuts),
         });
       } else {
-        insert.push({
-          index,
-          stroke: {
-            id: this.id(rows),
-            brush: brush(stroke.brush),
-            rows: pack(rows),
-            dx,
-            dy,
-            color,
-            tool,
-            scale,
-            source: sources[source],
-            cuts: this.cuts(cuts),
-          },
-        });
+        insert.push({ index, stroke: this.encode(stroke, config) });
       }
     }
     return { config, insert, edit, remove: Array.from(old.keys(), rows => this.id(rows)) };
   }
 
-  async send(pending) {
-    this.uncertain = pending;
-    const result = await this.request(this.key, pending.data);
+  queued() {
+    return transaction(this.outbox, this.key);
+  }
+
+  // A single row prevents a failed write leaving a gap between queued edits.
+  stage() {
+    const record = this.pending.length
+      ? {
+          key: this.key,
+          base: this.token,
+          revision: this.revision,
+          changes: this.pending.map(p => p.change),
+        }
+      : null;
+    this.staged = transaction(this.outbox, this.key, record);
+    this.staged.catch(() => {
+      /* The queue reports the error when it reaches this edit. */
+    });
+    return this.staged;
+  }
+
+  async send() {
+    await this.staged;
+    const item = this.pending[0];
+    const data = JSON.stringify({ base: this.token, change: item.change });
+    const result = await this.request(this.key, data);
     if (result.revision !== this.revision + 1 || !result.token) throw Error("手写回执与原稿不符");
+    this.pending.shift();
     this.token = result.token;
     this.revision = result.revision;
-    this.strokes = pending.strokes;
-    this.uncertain = null;
+    this.strokes = item.strokes;
+    this.lowSpace = result.lowSpace;
+    // A stale final record only repeats an already durable edit. A nonempty
+    // queue must advance its durable base before dispatching the next edit.
+    const advanced = this.stage();
+    if (this.pending.length) await advanced;
     return result;
   }
 
-  // Capture this gesture now, but compare only with the last durable page when the queue runs.
   save(strokes, settings) {
     const config = brush(settings);
-    return async () => {
-      if (this.uncertain) {
-        const stored = await this.request(this.key, null);
-        if ((stored?.token ?? null) !== this.token) {
-          const prior = this.uncertain;
-          const receipt = await this.send(prior);
-          if (prior.strokes === strokes && equivalent(prior.config, config)) return receipt;
-        } else this.uncertain = null;
+    const prior = this.pending.at(-1);
+    let item = prior;
+    if (!prior || prior.strokes !== strokes || !equivalent(prior.change.config, config)) {
+      try {
+        item = { strokes, change: this.diff(strokes, config, prior?.strokes ?? this.strokes) };
+        this.pending.push(item);
+      } catch (error) {
+        return async () => {
+          throw error;
+        };
       }
-      const data = JSON.stringify({ base: this.token, change: this.diff(strokes, config) });
-      return this.send({ data, strokes, config });
+    }
+    this.stage();
+    return async () => {
+      let result;
+      while (this.pending.includes(item)) result = await this.send();
+      return result;
     };
   }
 }

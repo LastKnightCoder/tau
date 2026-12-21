@@ -158,13 +158,17 @@ export function createBook({
       refresh();
       get("store").textContent = trial
         ? "隔离回放"
-        : stored || data
-          ? "已从本机恢复"
-          : n
-            ? "空白批注"
-            : sample
-              ? "样例 · 点白板返回"
-              : "空白画板";
+        : draft?.lowSpace
+          ? "空间不足，请先清理"
+          : draft?.recovered
+            ? "已恢复待保存编辑"
+            : stored || data
+              ? "已从本机恢复"
+              : n
+                ? "空白批注"
+                : sample
+                  ? "样例 · 点白板返回"
+                  : "空白画板";
     } finally {
       native.suspended = editor.suspended = false;
       document.body.classList.remove("switching");

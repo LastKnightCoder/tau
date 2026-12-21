@@ -84,6 +84,10 @@ def run(
     if case in (
         "journal",
         "journalReopen",
+        "journalHold",
+        "journalRecover",
+        "journalDense",
+        "exchange",
         "reconnect",
         "sampleSwitch",
         "shortLine",
@@ -158,6 +162,7 @@ if __name__ == "__main__":
         default="boot",
         choices=(
             "journal",
+            "journalDense",
             "boot",
             "input",
             "system",
@@ -261,7 +266,7 @@ if __name__ == "__main__":
             timeout=args.seconds + 150
             if args.case == "soak"
             else 230
-            if args.case in ("dense", "volume", "allocations", "fileHeap")
+            if args.case in ("dense", "volume", "allocations", "fileHeap","journalDense")
             else 35,
         )
         if startup:
@@ -290,6 +295,11 @@ if __name__ == "__main__":
             reopened, _ = run(device, "journalReopen", snapshot=False)
             if result["result"] != reopened["result"] or reopened["saved"]:
                 raise RuntimeError("重开改变了手写页回执")
+            held, _ = run(device, "journalHold", snapshot=False)
+            restored, _ = run(device, "journalRecover", snapshot=False)
+            if (held["result"]["revision"] + 2 != restored["result"]["revision"]
+                    or restored["strokes"] != reopened["strokes"] + 2):
+                raise RuntimeError("异常重启后丢失或重复应用笔迹")
         elif args.case == "volume":
             run(
                 device,

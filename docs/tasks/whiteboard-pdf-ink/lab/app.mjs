@@ -19,6 +19,12 @@ import {
   pressurePlot,
 } from "../../../../packages/ink/validation/session.mjs";
 import { drawIcon } from "../../../../packages/ink/validation/icons.mjs";
+import { StrokeIds } from "../../../../packages/ink/validation/document.mjs";
+import {
+  exchangeDialog,
+  packSheet,
+  unpackSheet,
+} from "../../../../packages/ink/validation/transfer.mjs";
 
 const get = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
@@ -55,7 +61,10 @@ const modeLabels = ["原始", "固定低通", "自适应"];
 const activeButtons = () => all("#tools button,#colors button");
 const formatSeconds = ms => (ms / 1000).toFixed(2) + " s";
 const extent = () => Math.max(1, timeSpan(strokes));
-const remember = () => ({ strokes, sample: get("sample").value });
+const ids = new StrokeIds();
+const standalone = { page: "board", base: null };
+let origin = standalone;
+const remember = () => ({ strokes, sample: sampleId, origin, config: { ...config } });
 let sampleId = "script";
 
 function say(text, error = false) {
@@ -190,7 +199,7 @@ function leave() {
   clearGesture();
   display.selected.clear();
 }
-function push(next, newId = sampleId) {
+function push(next, newId = sampleId, source = origin, settings) {
   const total = next.reduce(
     (sum, s) => sum + s.rows.length / 4 + s.cuts.reduce((n, c) => n + c.points.length, 0),
     0
@@ -205,11 +214,13 @@ function push(next, newId = sampleId) {
     say("本次操作超出实验页容量，原有内容已保留。请先导出样本。", true);
     return;
   }
-  past.push({ strokes, sample: sampleId });
+  past.push(remember());
   if (past.length > 40) past.shift();
   future.length = 0;
   strokes = next;
   sampleId = newId;
+  origin = source;
+  if (settings) Object.assign(config, { curve: 1 }, settings);
   leave();
   get("sample").value = sampleId;
   refresh();
@@ -220,6 +231,11 @@ function undo(from, to) {
   to.push(remember());
   const snap = from.pop();
   strokes = snap.strokes;
+  if (origin !== snap.origin) {
+    origin = snap.origin;
+    Object.assign(config, { curve: 1 }, snap.config);
+    parameters();
+  }
   sampleId = snap.sample;
   get("sample").value = sampleId;
   refresh();
@@ -423,7 +439,7 @@ for (const flag of ["raw", "points"])
 get("sample").onchange = e => {
   const id = e.target.value;
   if (id === "imported") return;
-  push(preset(id), id);
+  push(preset(id), id, standalone);
   if (id === "blank" && display.compare) get("write").click();
 };
 get("clear").onclick = () => push([], "blank");
@@ -450,6 +466,32 @@ get("save").onclick = () => {
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 };
+function loadSample(next, source) {
+  if (!get("imported")) {
+    const option = new Option("导入的样本", "imported");
+    option.id = "imported";
+    option.disabled = true;
+    get("sample").add(option);
+  }
+  display.compare = false;
+  push(next.strokes, "imported", source, next.config);
+  parameters();
+}
+get("exchange").onclick = () => {
+  leave();
+  exchangeDialog({
+    read: () => packSheet(filter, ids, strokes, config, origin.page, origin.base),
+    prepare(text) {
+      const { page, base, document } = unpackSheet(filter, text);
+      const next = ids.restore(document);
+      return {
+        description: `导入 ${page} 的 ${next.strokes.length} 笔，替换当前画纸，可撤销。`,
+        apply: () => loadSample(next, { page, base }),
+      };
+    },
+    close: refresh,
+  });
+};
 get("import").onclick = () => get("file").click();
 get("file").onchange = async e => {
   const file = e.target.files[0];
@@ -457,15 +499,7 @@ get("file").onchange = async e => {
   try {
     if (file.size > 32000000) throw Error("样本超出 32 MB");
     const next = restore(await file.text(), { mixed: true });
-    if (!get("imported")) {
-      const option = new Option("导入的样本", "imported");
-      option.id = "imported";
-      option.disabled = true;
-      get("sample").add(option);
-    }
-    Object.assign(config, { curve: 1 }, next.config);
-    push(next.strokes, "imported");
-    parameters();
+    loadSample(next, standalone);
   } catch {
     say("导入失败。请使用实验室导出的有效样本，原画纸已保留。", true);
   } finally {
@@ -473,7 +507,11 @@ get("file").onchange = async e => {
   }
 };
 document.addEventListener("keydown", e => {
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !get("details").open) {
+  if (
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === "z" &&
+    !document.querySelector("dialog[open]")
+  ) {
     e.preventDefault();
     get(e.shiftKey ? "redo" : "undo").click();
   }

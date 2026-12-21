@@ -1,0 +1,65 @@
+.ink-exchange {
+  width: min(420px, 90vw);
+  padding: 20px;
+  border: 1px solid var(--rule);
+  border-radius: 18px;
+  background: #fffefb;
+  color: #392e27;
+  font:
+    15px/1.55 system-ui,
+    sans-serif;
+  box-sizing: border-box;
+  overflow-y: auto;
+  max-height: 88vh;
+}
+.ink-exchange::backdrop {
+  background: #30282066;
+}
+.ink-exchange div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ink-exchange strong {
+  font-size: 20px;
+}
+.ink-exchange p {
+  margin: 12px 0;
+  font-size: 14px;
+  color: #705e52;
+}
+.ink-exchange p:empty {
+  display: none;
+}
+.ink-exchange button {
+  padding: 8px 14px;
+  border-radius: 12px;
+  color: #823815;
+  border: none;
+  background: #f7ece1;
+  font: inherit;
+  cursor: pointer;
+  width: auto;
+  height: auto;
+}
+.ink-exchange button[data-apply] {
+  background: #a84424;
+  color: white;
+}
+.ink-exchange textarea {
+  width: 100%;
+  margin: 14px 0;
+  padding: 10px;
+  border: 1px solid #cdbbaa;
+  border-radius: 10px;
+  font-size: 16px;
+  color: #392e27;
+  background: #fff;
+  -webkit-user-select: text;
+  user-select: text;
+  box-sizing: border-box;
+}
+.ink-exchange input[hidden] {
+  display: none;
+}

@@ -1,4 +1,7 @@
 #[cfg(target_arch = "wasm32")]
+mod transfer;
+
+#[cfg(target_arch = "wasm32")]
 mod web {
     use std::cell::RefCell;
     use tau_ink_core::{Filter, MAX_SAMPLES};

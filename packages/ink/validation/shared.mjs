@@ -7,8 +7,9 @@ export const checkShortLine = (mode, tool) =>
 
 // 实验室与批量验证使用同一批量接口。prepare 后再取视图，避免内存增长使旧地址失效。
 export function createFilter(bytes) {
+  const module = new WebAssembly.Module(bytes);
   const { memory, prepare, process, envelope, edge_ptr, shortened_line } = new WebAssembly.Instance(
-    new WebAssembly.Module(bytes)
+    module
   ).exports;
   const filter = (
     samples,
@@ -37,6 +38,20 @@ export function createFilter(bytes) {
     const length = envelope();
     if (!length) throw Error("无法生成笔迹轮廓");
     return new Float32Array(memory.buffer, edge_ptr(), length).slice();
+  };
+  // Transfer buffers can dwarf the drawing buffers. Give each conversion its own memory.
+  filter.transfer = (text, packing) => {
+    const { memory, packet_input, packet_convert, packet_output } = new WebAssembly.Instance(module)
+      .exports;
+    const data = new TextEncoder().encode(text);
+    const address = packet_input(data.length);
+    if (!address) throw Error("互编稿超出容量");
+    new Uint8Array(memory.buffer, address, data.length).set(data);
+    const size = packet_convert(packing);
+    if (!size) throw Error("互编稿损坏或版本不支持");
+    return new TextDecoder("utf-8", { fatal: true }).decode(
+      new Uint8Array(memory.buffer, packet_output(), size)
+    );
   };
   return filter;
 }

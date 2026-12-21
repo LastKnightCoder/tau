@@ -166,9 +166,14 @@ export class NativeInk {
       beta: config.beta,
       alpha: tool === "high" ? 0.43 : 1,
       rgb: parseInt(this.editor.colors[color].slice(1), 16),
-      webInput: !this.suspended && !page?.pan && (this.backend === "web" || tool === "lasso"),
+      webInput:
+        !this.suspended &&
+        !this.editor.blocked &&
+        !page?.pan &&
+        (this.backend === "web" || tool === "lasso"),
       enabled:
         !this.suspended &&
+        !this.editor.blocked &&
         !page?.pan &&
         this.backend === "native" &&
         ["pen", "mono", "high", "erase", "remove"].includes(tool),
@@ -368,6 +373,12 @@ export class NativeInk {
       });
       if (changed && source === "笔" && tool === "pen")
         transition = contactTransition(previous, this.editor.previousContact);
+      // Ordinary drafts acknowledge native input only after the durable receipt.
+      if (changed instanceof Promise) {
+        const saving = changed;
+        changed = false;
+        changed = await saving;
+      }
       accepted = true;
       this.stats.accepted++;
       this.stats.points += raw.length / 4;
