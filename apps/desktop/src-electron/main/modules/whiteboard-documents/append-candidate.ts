@@ -100,7 +100,7 @@ function candidateKind(update: Uint8Array) {
     return "elements";
 }
 
-/** 只接纳同一个可见顶层元素上的正文字符或几何。替换、删除也要核对原结构的归属。 */
+/** 只接纳同一个可见元素上的正文字符或顶层几何。替换、删除也要核对原结构的归属。 */
 function editElement(candidate: Candidate, update: Uint8Array) {
   const { model, snapshot } = candidate;
   const doc = model.doc;
@@ -176,36 +176,46 @@ function editElement(candidate: Candidate, update: Uint8Array) {
       !(record.parent instanceof Y.Map))
   )
     return;
-  for (const page of snapshot.pages) {
-    const index = page.children.findIndex(node => {
-      if (moved && node.id !== moved) return false;
+  type Elements = WhiteboardSnapshot["pages"][number]["children"];
+  const patch = (nodes: Elements): Elements | undefined => {
+    for (const [index, node] of nodes.entries()) {
+      if (moved && node.id !== moved) continue;
       const body = node.fieldBindings.body;
-      return (
-        !text ||
-        (body?.mode === "richtext" &&
-          Object.is(doc.share.get(`node-tree:roots:${body.rootId}:nodes`), record?.parent))
-      );
-    });
-    if (index < 0) continue;
-    const node = page.children[index];
-    const children = [...page.children];
-    let next = node;
-    if (text) {
-      validateNodeTreeWithContracts(
-        doc,
-        validateContentContractsSync(model.contracts.toJSON()),
-        node.fieldBindings.body!.rootId,
-        undefined,
-        { allowLocalResources: true }
-      );
-      next = { ...next, body: model.richText(node.id).read() };
+      if (
+        text &&
+        !(
+          body?.mode === "richtext" &&
+          Object.is(doc.share.get(`node-tree:roots:${body.rootId}:nodes`), record?.parent)
+        )
+      ) {
+        if (!moved && node.type === "mind-node" && node.children.length) {
+          const children = patch(node.children);
+          if (children) return nodes.with(index, { ...node, children });
+        }
+        continue;
+      }
+      let next = node;
+      if (text) {
+        validateNodeTreeWithContracts(
+          doc,
+          validateContentContractsSync(model.contracts.toJSON()),
+          node.fieldBindings.body!.rootId,
+          undefined,
+          { allowLocalResources: true }
+        );
+        next = { ...next, body: model.richText(node.id).read() };
+      }
+      if (moved) {
+        const geometry = model.elements.get(moved)?.get("geometry") as WhiteboardGeometry;
+        assertWhiteboardGeometry(geometry);
+        next = { ...next, geometry: structuredClone(geometry) };
+      }
+      return nodes.with(index, next);
     }
-    if (moved) {
-      const geometry = model.elements.get(moved)?.get("geometry") as WhiteboardGeometry;
-      assertWhiteboardGeometry(geometry);
-      next = { ...next, geometry: structuredClone(geometry) };
-    }
-    children[index] = next;
+  };
+  for (const page of snapshot.pages) {
+    const children = patch(page.children);
+    if (!children) continue;
     return {
       snapshot: {
         ...snapshot,

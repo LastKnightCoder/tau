@@ -125,8 +125,9 @@ const MindNode = (props: MindNodeProps) => {
   const editorRef = useRef<EditorRef>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const { isSelected, isSelecting } = useSelectState(id);
-  const useSimplifiedRender = isLowZoom && !isEditing && !isSelected && !defaultFocus;
+  const { isSelected, isSingleSelected, isSelecting } = useSelectState(id);
+  const useSimplifiedRender =
+    isLowZoom && !isEditing && (isSelecting || !isSingleSelected) && !defaultFocus;
   const collaborativeDocument = useSimplifiedRender
     ? undefined
     : board.document?.textDocument(element.id);

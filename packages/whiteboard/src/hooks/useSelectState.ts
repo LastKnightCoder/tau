@@ -3,7 +3,7 @@ import { BoardContext, StaticSelectionContext } from "../context";
 import type Board from "../Board";
 import type { Selection } from "../types";
 
-/** 按选区引用缓存的选中 id 集合：选区通知时每元素 O(1) 取布尔快照 */
+/** 按选区引用缓存的选中 id 集合：选区通知时每元素 O(1) 取选中快照 */
 const selectedIdsCache = new WeakMap<Selection, ReadonlySet<string>>();
 const selectedIdsOf = (board: Board): ReadonlySet<string> => {
   const selection = board.selection;
@@ -17,7 +17,7 @@ const selectedIdsOf = (board: Board): ReadonlySet<string> => {
 
 /**
  * 单元素的选中态订阅。不读 SelectionContext——那会让任何选区变化穿透 memo
- * 重渲整棵元素树；这里按元素 id 订阅 selection:change，并在通知侧先比较布尔值，
+ * 重渲整棵元素树；这里按元素 id 订阅 selection:change，并在通知侧先比较快照，
  * 选中态未翻转的元素不通知 React（点选/框选的渲染成本从全树降到翻转的元素）。
  */
 export const useSelectState = (elementId: string) => {
@@ -26,14 +26,18 @@ export const useSelectState = (elementId: string) => {
 
   // 原生 useSyncExternalStore 每次 store 通知都会重渲订阅组件（无值比较短路），
   // 这里在监听器里先行比较：值未翻转不触发 listener，React 对未调度的组件零开销。
-  const isSelectedRef = useRef(false);
+  const readSelection = useCallback(() => {
+    if (!board || isolated || !selectedIdsOf(board).has(elementId)) return "none";
+    return board.selection.selectedElements.length === 1 ? "single" : "multiple";
+  }, [board, elementId, isolated]);
+  const isSelectedRef = useRef<ReturnType<typeof readSelection>>("none");
   const isSelectingRef = useRef(false);
 
   const subscribeIsSelected = useCallback(
     (listener: () => void) => {
       if (!board) return () => {};
       const wrapped = () => {
-        const next = !isolated && selectedIdsOf(board).has(elementId);
+        const next = readSelection();
         if (next === isSelectedRef.current) return;
         isSelectedRef.current = next;
         listener();
@@ -43,14 +47,10 @@ export const useSelectState = (elementId: string) => {
         board.off("selection:change", wrapped);
       };
     },
-    [board, elementId, isolated]
+    [board, readSelection]
   );
-  const isSelected = useSyncExternalStore(
-    subscribeIsSelected,
-    () => (board ? !isolated && selectedIdsOf(board).has(elementId) : false),
-    () => false
-  );
-  isSelectedRef.current = isSelected;
+  const selection = useSyncExternalStore(subscribeIsSelected, readSelection, () => "none" as const);
+  isSelectedRef.current = selection;
 
   const subscribeIsSelecting = useCallback(
     (listener: () => void) => {
@@ -76,7 +76,8 @@ export const useSelectState = (elementId: string) => {
   isSelectingRef.current = isSelecting;
 
   return {
-    isSelected,
+    isSelected: selection !== "none",
+    isSingleSelected: selection === "single",
     isSelecting,
   };
 };

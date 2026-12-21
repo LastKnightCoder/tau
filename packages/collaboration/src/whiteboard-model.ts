@@ -54,6 +54,22 @@ import type {
   WhiteboardTextEdit,
 } from "./whiteboard-types";
 
+function installContracts(
+  transaction: Y.Transaction,
+  additions: ReadonlyMap<string, DataContract>,
+  contracts: Y.Map<DataContract>
+) {
+  const doc = transaction.doc;
+  const client = doc.clientID,
+    clock = Y.getState(doc.store, client);
+  for (const [id, contract] of additions) contracts.set(id, contract);
+  preserveNodeInitialization(transaction, {
+    client,
+    clock,
+    len: Y.getState(doc.store, client) - clock,
+  });
+}
+
 const PROFILE = "whiteboard-w1-v1";
 const remoteOrigin = Object.freeze({ kind: "whiteboard-remote" });
 const identifier = (value: unknown): value is string =>
@@ -482,14 +498,7 @@ export class WhiteboardModel {
       write(candidate);
     });
     this.doc.transact(transaction => {
-      const client = this.doc.clientID,
-        clock = Y.getState(this.doc.store, client);
-      for (const [id, contract] of additions) this.contracts.set(id, contract);
-      preserveNodeInitialization(transaction, {
-        client,
-        clock,
-        len: Y.getState(this.doc.store, client) - clock,
-      });
+      installContracts(transaction, additions, this.contracts);
       write(this);
     }, origin);
   }
@@ -512,21 +521,37 @@ export class WhiteboardModel {
       proof.revision !== this.revision ||
       proof.rootCount !== this.doc.share.size ||
       this.structure?.revision !== this.revision ||
-      !this.structure.nodes.has(target) ||
-      this.preparedAdditions(prepared).size
+      !this.structure.nodes.has(target)
     )
       return;
 
     const tree = this.richText(target);
     let upperBytes = 0;
-    tree.commitCheckedStructure(write, origin, (candidate, tx, update) => {
+    const additions = this.preparedAdditions(prepared);
+    for (const contract of additions.values()) if (contract.domain !== "editor-node") return;
+    const edit = (candidate: NodeTree) => {
+      if (additions.size)
+        candidate.doc.transact(tx => installContracts(tx, additions, candidate.contracts));
+      write(candidate);
+    };
+    tree.commitCheckedStructure(edit, origin, (candidate, tx, update) => {
       const roots = new Set<unknown>([
         candidate.nodes,
         candidate.root,
         candidate.creations,
         candidate.segments.records,
       ]);
-      for (const changed of tx.changed.keys()) {
+      for (const [changed, keys] of tx.changed) {
+        if (Object.is(changed, candidate.contracts)) {
+          for (const key of keys)
+            if (
+              !key ||
+              !additions.has(key) ||
+              !sharedValueEquals(candidate.contracts.get(key), additions.get(key))
+            )
+              throw new Error("正文编辑不能修改未授权的契约");
+          continue;
+        }
         let root = changed;
         while (root.parent) root = root.parent;
         if (!roots.has(root)) throw new Error("正文编辑超出当前节点范围");

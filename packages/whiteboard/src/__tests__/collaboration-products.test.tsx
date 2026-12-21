@@ -2986,6 +2986,22 @@ it("导图结构预检拒绝跨正文写入，失败候选不影响下一次编�
   const f = await setup(undefined, { coalesceLocalGesture: () => true });
   f.insert(MindUtil.layout(mindNode("root", [mindNode("leaf")])));
   f.model.prepareLocalTranslations();
+  const extra = await prepareContentContract("test.extra", {
+    type: "extra",
+    dataVersion: 1,
+    kind: "block",
+  });
+  expect(() =>
+    f.model.tryLocalBodyStructure(
+      "leaf",
+      [extra],
+      candidate => {
+        candidate.contracts.delete(extra.id);
+      },
+      {}
+    )
+  ).toThrow();
+  expect(f.model.contracts.has(extra.id)).toBe(false);
   const before = Y.encodeStateAsUpdate(f.doc);
   expect(() =>
     f.model.tryLocalBodyStructure(
@@ -3000,12 +3016,13 @@ it("导图结构预检拒绝跨正文写入，失败候选不影响下一次编�
   expect(Y.encodeStateAsUpdate(f.doc)).toEqual(before);
   f.model.tryLocalBodyStructure(
     "leaf",
-    [],
+    [extra],
     candidate => {
       candidate.insertNode({ type: "paragraph", children: [{ text: "后续输入" }] }, null, 1, {});
     },
     {}
   );
+  expect(f.model.contracts.get(extra.id)).toEqual(extra.contract);
   expect(f.model.richText("leaf").read()[1].children?.[0].text).toBe("后续输入");
   expect(f.model.readSummary().title).toBe("");
 });
