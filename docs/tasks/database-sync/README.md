@@ -4,7 +4,7 @@
 
 最终同口径指标、六阶段结果、已知缺口与用户操作见[工程收口与人工验收](final-acceptance.md)。详细证据见[b2-results](b2-results.md)，唯一执行台账见[pending-plan](pending-plan.md)。本页后续分批记录保留当时边界，不代表当前仍从零未接。
 
-开库优化已完成相邻版本兼容升级，验证结果和待评审的离线实验见[通用升级与本机重放检查点](opening-checkpoints.md)。
+开库优化已完成相邻版本兼容升级和检查点离线实验，结果与后续方案见[通用升级与本机重放检查点](opening-checkpoints.md)。
 
 超大字段的线协议、旧队列接续及跨端验收判据见[超大逻辑字段的增量协议](large-field-protocol.md)。
 
