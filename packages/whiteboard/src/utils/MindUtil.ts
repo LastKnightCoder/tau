@@ -23,7 +23,7 @@ import {
 import { assertMindOutlineDepth, type MindOutline } from "./mind-markdown";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { resolveSummaryCollisions } from "./mind-layout/summary-collisions";
-import { adjacentMindSiblings } from "./mind-structure";
+import { adjacentMindSiblings, mindNodeIndex } from "./mind-structure";
 
 const MIND_DRAG_TARGET_RETENTION_SCALE = 1.2;
 
@@ -320,31 +320,7 @@ export class MindUtil {
   }
 
   static getRoot(board: Board, node: MindNodeElement): MindNodeElement | null {
-    const roots: MindNodeElement[] = [];
-
-    BoardUtil.dfs(board, currentNode => {
-      if (currentNode.type === "mind-node" && currentNode.level === 1) {
-        roots.push(currentNode as MindNodeElement);
-      }
-    });
-
-    if (roots.length === 0) return null;
-
-    let root: MindNodeElement | null = null;
-    for (let i = 0; i < roots.length; i++) {
-      const currentRoot = roots[i];
-      this.dfs(currentRoot, {
-        before: currentNode => {
-          if (root) return;
-          if (currentNode.id === node.id) {
-            root = currentRoot;
-          }
-        },
-      });
-      if (root) break;
-    }
-
-    return root;
+    return mindNodeIndex(board.children).get(node.id)?.root ?? null;
   }
 
   static addChild(
@@ -559,12 +535,15 @@ export class MindUtil {
   /** 删除节点；括住它们的概要与外框收缩到剩下的区间，整段删光时一并移除 */
   static deleteNodes(root: MindNodeElement, nodes: MindNodeElement[]) {
     const bothSides = getMindLayout(root).sides.length > 1;
+    const ids = new Set(nodes.map(node => node.id));
     const newRoot = produce(root, draft => {
       this.dfs(draft, {
         before: current => {
-          const removed = new Set(
-            nodes.map(node => node.id).filter(id => current.children.some(child => child.id === id))
-          );
+          if (!current.children.length) return;
+          const removed = new Set<string>();
+          for (const child of current.children) {
+            if (ids.has(child.id)) removed.add(child.id);
+          }
           if (!removed.size) return;
           shrinkRangesBeforeRemoval(current, removed, bothSides);
           current.children = current.children.filter(child => !removed.has(child.id));
@@ -925,18 +904,12 @@ export class MindUtil {
   }
 
   static findNodeInTree(root: MindNodeElement, nodeId: string): MindNodeElement | null {
-    let foundNode: MindNodeElement | null = null;
-
-    MindUtil.dfs(root, {
-      before: node => {
-        if (foundNode) return;
-        if (node.id === nodeId) {
-          foundNode = node;
-        }
-      },
-    });
-
-    return foundNode;
+    if (root.id === nodeId) return root;
+    for (const child of root.children ?? []) {
+      const match = MindUtil.findNodeInTree(child, nodeId);
+      if (match) return match;
+    }
+    return null;
   }
 
   static canMoveNode(root: MindNodeElement, node: MindNodeElement): boolean {

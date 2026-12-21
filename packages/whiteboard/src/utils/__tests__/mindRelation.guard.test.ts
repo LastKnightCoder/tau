@@ -86,6 +86,7 @@ it("投影在发布前按传入的新树求折叠端点，后续展开和移动�
       newProperties: { isLeftFold: true, isRightFold: true },
     });
     expect(mindRelationOpacity(board, arrow)).toBeLessThan(expandedOpacity);
+    expect(board.isHit(leaf, leaf.x, leaf.y)).toBe(false);
     const hidden = MindUtil.findNodeInTree(board.children[0] as MindNodeElement, "leaf")!;
     const ancestor = MindUtil.findNodeInTree(board.children[0] as MindNodeElement, "branch")!;
     expect(
@@ -101,6 +102,7 @@ it("投影在发布前按传入的新树求折叠端点，后续展开和移动�
       newProperties: { isLeftFold: false, isRightFold: false },
     });
     expect(mindRelationOpacity(board, arrow)).toBe(expandedOpacity);
+    expect(board.isHit(leaf, leaf.x, leaf.y)).toBe(true);
     const translated = MindUtil.moveAll(collapsed, 200, 100);
     const moved = projectArrowTree(board, [translated, arrow], value => value.type === "arrow");
     expect(moved[1].points[0]).toEqual({

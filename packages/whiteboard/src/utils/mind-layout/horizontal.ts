@@ -31,6 +31,11 @@ export function createHorizontalLayout(id: MindLayoutId, bothSides: boolean): Mi
     };
 
     const measure = (node: MindNodeElement) => {
+      if (!node.children.length) {
+        node.leftChildrenHeight = node.rightChildrenHeight = node.childrenHeight = 0;
+        node.actualHeight = Math.max(0, node.height);
+        return;
+      }
       visibleChildren(node).forEach(measure);
       const left = stackHeight(node, onSide(node, "left"));
       const right = stackHeight(node, onSide(node, "right"));
@@ -41,6 +46,7 @@ export function createHorizontalLayout(id: MindLayoutId, bothSides: boolean): Mi
     };
 
     const position = (node: MindNodeElement) => {
+      if (!node.children.length) return;
       const geometry = createRangeGeometry(bothSides);
       for (const side of ["left", "right"] as const) {
         const total = side === "left" ? node.leftChildrenHeight : node.rightChildrenHeight;

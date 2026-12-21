@@ -246,10 +246,12 @@ export class SelectingState implements InteractionState {
       focus: endPoint,
     };
 
-    // 锁定元素只能点选，框选跳过
-    const selectedElements = BoardUtil.getElementsInSelectArea(board, selectArea).filter(
-      element => !isLockedOnBoard(board, element)
-    );
+    const hits = BoardUtil.getElementsInSelectArea(board, selectArea);
+    // 仅分组需要在扩展前排除锁定成员，避免命中锁定元素时带出整组。
+    const grouped = hits.some(element => getElementGroupId(element));
+    const selectedElements = grouped
+      ? hits.filter(element => !isLockedOnBoard(board, element))
+      : hits;
 
     // 每帧从按下时的选区合并，缩小选框时移除本次划过但已离开的元素。
     const combined = this.initialIds.size
@@ -261,7 +263,10 @@ export class SelectingState implements InteractionState {
 
     SelectTransforms.updateSelectArea(board, {
       selectArea,
-      selectedElements: this.filterBoxSelection(board, expandSelectionByGroup(board, combined)),
+      selectedElements: this.filterBoxSelection(
+        board,
+        grouped || this.initialIds.size ? expandSelectionByGroup(board, combined) : combined
+      ),
     });
   }
 

@@ -295,6 +295,7 @@ export class BoardUtil {
       }
 
       const oldElement = oldInfo.element;
+      if (oldElement === newElement) continue;
       const path = [...basePath, i];
 
       const changes = this.getElementChanges(oldElement, newElement);

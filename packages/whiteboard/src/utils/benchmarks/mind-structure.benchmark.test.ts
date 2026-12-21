@@ -3,6 +3,9 @@ import MindUtil from "../MindUtil";
 import type { MindNodeElement } from "../../types";
 import { boundaryBox } from "../mind-layout/ranges";
 import Board from "../../Board";
+import BoardUtil from "../BoardUtil";
+import { BOARD_TO_CONTAINER } from "../../constants/map";
+import { createMindExtension } from "../../extensions/builtins";
 import { MindPlugin } from "../../plugins/MindPlugin";
 import { createMindRelation, mindRelationOpacity } from "../mindRelation";
 
@@ -143,4 +146,77 @@ it.skipIf(process.env.WHITEBOARD_MIND_STRESS !== "1")(
         }
       }
   }
+);
+
+it.skipIf(process.env.WHITEBOARD_MIND_STRESS !== "1")(
+  "大导图交互：框选、命中和结构编辑",
+  () => {
+    const median = (run: (round: number) => void) => {
+      const samples: number[] = [];
+      for (let round = 0; round < 11; round++) {
+        const start = performance.now();
+        run(round);
+        if (round >= 2) samples.push(performance.now() - start);
+      }
+      return Number(samples.sort((a, b) => a - b)[4].toFixed(3));
+    };
+    for (const count of [80, 250, 500, 1000]) {
+      // 固定密集坐标，确保 20% 缩放下每次移动都覆盖全部节点。
+      const kids = Array.from({ length: count - 1 }, (_, i) => ({
+        ...node(`n${i}`),
+        level: 2,
+        x: 200 + (i % 40) * 100,
+        y: 100 + Math.floor(i / 40) * 100,
+      }));
+      const root = { ...node("root", kids), x: 100, y: 100 };
+      const board = new Board(
+        [root],
+        { minX: 0, minY: 0, width: 5000, height: 3500, zoom: 0.2 },
+        { selectedElements: [], selectArea: null }
+      );
+      board.installExtensions([createMindExtension()]);
+      const host = document.createElement("div");
+      host.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 700);
+      BOARD_TO_CONTAINER.set(board, host);
+      const pointer = (x: number, y: number) =>
+        new MouseEvent("pointermove", { clientX: x, clientY: y }) as PointerEvent;
+      try {
+        board.interactions.tryStartPointerGesture(pointer(5, 5));
+        const boxMs = median(i => board.interactions.routePointerMove(pointer(900 + i, 600)));
+        expect(board.selection.selectedElements).toHaveLength(count);
+        board.interactions.routeGlobalPointerUp(pointer(910, 600));
+        const last = kids[kids.length - 1];
+        const hit = () => BoardUtil.getHitElements(board, last.x + 1, last.y + 1);
+        expect(hit().map(element => element.id)).toEqual([last.id]);
+        const hits100Ms = median(() => {
+          for (let i = 0; i < 100; i++) hit();
+        });
+
+        // 结构编辑使用正常排布的同一快照；只计子树挂接或删除、布局和生成操作。
+        const tree = MindUtil.layout(root);
+        const incoming = [node("branch", [node("leaf")])];
+        const targets = tree.children.slice(0, Math.floor(count / 2));
+        const pasteMs = median(() => {
+          const next = MindUtil.attachSubtrees(tree, last.id, incoming);
+          if (!next || !BoardUtil.diffNode(tree, next.root, [0]).length)
+            throw new Error("挂接失败");
+        });
+        const deleteMs = median(() => {
+          const next = MindUtil.deleteNodes(tree, targets);
+          if (
+            next.children.length !== kids.length - targets.length ||
+            !BoardUtil.diffNode(tree, next, [0]).length
+          )
+            throw new Error("删除失败");
+        });
+        console.log(
+          "MIND_INTERACTION",
+          JSON.stringify({ count, boxMs, hits100Ms, pasteMs, deleteMs })
+        );
+      } finally {
+        board.destroy();
+      }
+    }
+  },
+  60000
 );

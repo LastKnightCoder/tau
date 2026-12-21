@@ -1,6 +1,40 @@
+import type { BoardElement } from "../types";
 import type { MindNodeElement } from "../types/mind";
 import { getMindLayout } from "./mind-layout";
-import { isSummary } from "./mind-layout/tree-shape";
+import { isHiddenChild, isSummary } from "./mind-layout/tree-shape";
+
+type MindNodeInfo = {
+  root: MindNodeElement | null;
+  node: MindNodeElement;
+  visible: MindNodeElement;
+  hidden: boolean;
+};
+const indexes = new WeakMap<readonly BoardElement[], Map<string, MindNodeInfo>>();
+
+/** 画布树不可变；一次快照共用索引，折叠、结构或坐标变更后的新树重新计算。 */
+export function mindNodeIndex(
+  children: readonly BoardElement[]
+): ReadonlyMap<string, MindNodeInfo> {
+  const index = indexes.get(children);
+  if (index) return index;
+  const created = new Map<string, MindNodeInfo>();
+  const walk = (nodes: readonly BoardElement[], parent?: MindNodeInfo) => {
+    for (const node of nodes) {
+      if (node.type === "mind-node") {
+        const mind = node as MindNodeElement;
+        const root = parent?.root ?? (mind.level === 1 ? mind : null);
+        const visible =
+          parent && (parent.hidden || isHiddenChild(parent.node, mind)) ? parent.visible : mind;
+        const info = { node: mind, root, visible, hidden: visible !== mind };
+        created.set(mind.id, info);
+        walk(mind.children ?? [], info);
+      } else if (node.children) walk(node.children);
+    }
+  };
+  walk(children);
+  indexes.set(children, created);
+  return created;
+}
 
 /** 概要与外框只接受同父、同侧、连续的普通兄弟。 */
 export function adjacentMindSiblings(root: MindNodeElement, ids: readonly string[]) {
