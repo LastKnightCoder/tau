@@ -37,6 +37,7 @@ import VideoNoteTable from "./video-note";
 import { isOnlineVideoType } from "@/types/online-video";
 import { isOnlineAudioType } from "@/types/online-audio";
 import Operation from "./operation";
+import { parseStoredTags } from "./stored-tags";
 import { Descendant } from "slate";
 import { getContentLength } from "@/utils/helper";
 import { getMarkdownText, mapContentSnapshots } from "../../services/content-conversion";
@@ -271,7 +272,7 @@ export default class ProjectTable {
       projectItemType: ((item.project_item_type as string) || "document") as EProjectItemType,
       contentId: item.content_id as number,
       whiteboardContentId: (item.white_board_content_id as number) || 0,
-      tags: JSON.parse((item.tags as string) || "[]"),
+      tags: parseStoredTags(item.tags),
     };
   }
 
@@ -501,7 +502,7 @@ export default class ProjectTable {
       refType: item.refType,
       refId: item.refId,
       itemType: item.projectItemType,
-      tags: item.tags === undefined ? null : JSON.stringify(item.tags),
+      tags: Array.isArray(item.tags) ? JSON.stringify(item.tags) : null,
       id: item.id,
     }).changes;
 

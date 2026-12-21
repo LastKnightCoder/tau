@@ -35,6 +35,19 @@ describe("白板列表数据投影", () => {
   });
   afterEach(() => db.close());
 
+  it("旧版白板保存的 JSON null 不影响侧栏读取目录和其他白板的标签", () => {
+    const insert = db.prepare(
+      "INSERT INTO white_boards(create_time,update_time,tags) VALUES(1,1,?)"
+    );
+    const legacy = Number(insert.run("null").lastInsertRowid);
+    const tagged = Number(insert.run('["阅读","学习"]').lastInsertRowid);
+
+    const directory = WhiteboardTable.getDirectory(db);
+    expect(directory.find(board => board.id === legacy)?.tags).toEqual([]);
+    expect(directory.find(board => board.id === tagged)?.tags).toEqual(["阅读", "学习"]);
+    expect(WhiteboardTable.getWhiteboard(db, legacy).tags).toEqual([]);
+  });
+
   it("全新资料库的首块白板可编辑，删除首页后重开仍能读到新增页", async () => {
     const board = WhiteboardTable.createWhiteboard(db, {
       title: "测试",

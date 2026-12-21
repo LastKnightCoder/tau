@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 import type { ContentEntityTarget } from "@tau/db-schema/content-identities";
 import { Whiteboard, WhiteboardContent, type WhiteboardDirectoryEntry } from "@/types";
 import Operation from "./operation";
+import { parseStoredTags } from "./stored-tags";
 import Project from "./project";
 import WhiteboardContentTable from "./white-board-content";
 import { asynchronousDatabaseCommand, snapshotQueryCommand } from "../database-command";
@@ -86,7 +87,7 @@ export default class WhiteboardTable {
     return {
       id: whiteboard.id as number,
       ...(typeof whiteboard.document_id === "string" && { documentId: whiteboard.document_id }),
-      tags: JSON.parse((whiteboard.tags as string) || "[]"),
+      tags: parseStoredTags(whiteboard.tags),
       whiteboardContentIds,
       whiteboardContentList: whiteboard.white_board_content_list as WhiteboardContent[],
       activeWhiteboardContentId:
