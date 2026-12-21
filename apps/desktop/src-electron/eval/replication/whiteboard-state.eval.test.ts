@@ -91,9 +91,31 @@ async function fixture() {
   ).createdIds[0];
   return { board, page, second, id, shape: shape.id, rich: rich.id };
 }
-it("位置增量与普通编解码生成同一同步事件，换用并发前值时保留另一端的独立编辑", async () => {
+it.each(["位置", "多段粘贴"])("%s与整板同步事件一致且保留并发编辑", async kind => {
   const f = await fixture();
   const full = desktopReplicaCodecs["whiteboard-document@2"]!;
+  const pasted = kind === "多段粘贴";
+  const paragraph = await prepareContentContract("host.paragraph", {
+    type: "paragraph",
+    dataVersion: 1,
+    kind: "block",
+  });
+  if (pasted)
+    f.board.submit(
+      [
+        {
+          type: "create",
+          id: "rich",
+          contractId: f.rich,
+          parent: { kind: "page", id: f.page },
+          data: {},
+          geometry,
+          body: [{ type: "paragraph", tauContract: paragraph.id, children: [{ text: "原文" }] }],
+        },
+      ],
+      "seed",
+      [paragraph]
+    );
   const prior = Y.encodeStateAsUpdate(f.board.doc);
   const hash = (state: Uint8Array) => createHash("sha256").update(state).digest("hex");
   const projectedHash = hash(prior);
@@ -106,10 +128,21 @@ it("位置增量与普通编解码生成同一同步事件，换用并发前值�
   };
   const candidate = new WhiteboardAppendCandidate();
   const vector = Y.encodeStateVector(f.board.doc);
-  f.board.submit(
-    [{ type: "set_node", id: f.id, patch: { geometry: { ...geometry, x: 97 } } }],
-    "move"
-  );
+  if (pasted) {
+    candidate.prime(prior, projectedHash);
+    const tree = f.board.richText("rich");
+    for (const [i, text] of ["甲", "乙"].entries())
+      tree.insertNode(
+        { type: "paragraph", tauContract: paragraph.id, children: [{ text, bold: true }] },
+        null,
+        i + 1,
+        "paste"
+      );
+  } else
+    f.board.submit(
+      [{ type: "set_node", id: f.id, patch: { geometry: { ...geometry, x: 97 } } }],
+      "move"
+    );
   const { projection } = await candidate.prepare({
     identity,
     revision: 1,
@@ -126,7 +159,10 @@ it("位置增量与普通编解码生成同一同步事件，换用并发前值�
     hash: hash(projection.state),
   };
   const accepted = candidate.verifiedEdit(document, projection);
-  if (!accepted) throw new Error("移动未通过前后值核验，无法对账");
+  if (!accepted) throw new Error("增量未通过前后值核验，无法对账");
+  expect(
+    candidate.verifiedEdit({ ...document, projectedHash: "0".repeat(64) }, projection)
+  ).toBeUndefined();
   const stored = (state: Uint8Array) => ({
     kind: "values" as const,
     values: [sqlValue(state), sqlValue(0n), sqlValue(projectedHash)],
@@ -150,7 +186,13 @@ it("位置增量与普通编解码生成同一同步事件，换用并发前值�
     if (!(raw instanceof Uint8Array)) throw new Error("缺少合并后的状态");
     const snapshot = model(raw).read();
     expect(snapshot.title).toBe("另一端");
-    expect(snapshot.pages[0].children[0].geometry.x).toBe(97);
+    if (pasted)
+      expect(snapshot.pages[0].children.find(node => node.id === "rich")?.body).toMatchObject([
+        { children: [{ text: "原文" }] },
+        { children: [{ text: "甲", bold: true }] },
+        { children: [{ text: "乙", bold: true }] },
+      ]);
+    else expect(snapshot.pages[0].children[0].geometry.x).toBe(97);
     expect(() =>
       writer.codec.fromSql(
         [...current.values.slice(0, 2), sqlValue("f".repeat(64))],

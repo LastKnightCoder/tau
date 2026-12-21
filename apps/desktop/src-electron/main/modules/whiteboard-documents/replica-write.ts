@@ -156,7 +156,7 @@ export async function writeBoardReplica(
       diagnosticRole: "candidate" as const,
       previousProfiles,
     };
-    // 普通插字和几何变动在正式事务内捕获实际 SQL，复杂变更才在私有快照上预演。
+    // 已核对前后状态且持有关系不变的正文或几何更新可在正式事务内捕获实际 SQL。
     let batch: Parameters<ReplicaStore["installLocalBatch"]>[3];
     if (fast) batch = { revision, inline: true, admissionReads: snapshot.admissionReads };
     else {

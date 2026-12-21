@@ -1,6 +1,7 @@
 import * as Y from "yjs";
 import type { JournalDocument } from "@tau/database-replication/main/whiteboard-types";
 import type { PreparedProjection } from "@tau/database-replication/main/whiteboard-snapshot";
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import {
   assertWhiteboardBudget,
@@ -370,7 +371,7 @@ export class WhiteboardAppendCandidate {
           return { projection, retained, facts, bodyOnly: false };
         }
       }
-      const { model, result } = await prepareCandidate(input, previous);
+      const { model, result, bodyRoot } = await prepareCandidate(input, previous);
       this.previous = {
         encoder: new AppendCheckpointEncoder(),
         cache: new ProjectionCache(),
@@ -382,6 +383,34 @@ export class WhiteboardAppendCandidate {
         relations: result.projection.relations,
         retained: result.retained,
       };
+      // 完整候选已基于同一前值验证了稳定记录、契约和容量。只复用持有与资源均未改变的单正文增量。
+      if (
+        bodyRoot &&
+        previous &&
+        base?.canonical &&
+        input.validatedHash === base.hash &&
+        !result.facts.shared &&
+        isDeepStrictEqual(result.retained, base.retained) &&
+        isDeepStrictEqual(result.projection.relations, base.relations)
+      ) {
+        checkReplicaEnvelope(model);
+        const resources = collectBoardResources(input.identity.documentId, model.doc);
+        this.previous.resources = resources;
+        const after = sqlValue(result.projection.state);
+        if (after.kind === "blob") {
+          this.previous.canonical = after.value;
+          if (isDeepStrictEqual(resources.references, base.resources?.references)) {
+            this.beforeHash = base.hash;
+            this.delta = {
+              before: base.canonical,
+              after,
+              update: Y.encodeStateAsUpdate(model.doc, Y.encodeStateVector(previous.doc)),
+              retained: result.retained,
+              resources: resources.references,
+            };
+          }
+        }
+      }
       return result;
     } finally {
       if (this.previous?.model !== base?.model) base?.model.doc.destroy();

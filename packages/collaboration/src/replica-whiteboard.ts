@@ -59,7 +59,7 @@ export function checkReplicaEnvelope(model: WhiteboardModel) {
   }
 }
 
-/** 仅限隔离线程已经证明只修改文字内容或几何的本机更新，前后值均为完整规范字节。 */
+/** 仅限隔离线程已经证明只修改单个正文或几何且引用不变的本机更新，前后值均为完整规范字节。 */
 export interface WhiteboardWriteDelta {
   before: string;
   after: Extract<SqlValue, { kind: "blob" }>;

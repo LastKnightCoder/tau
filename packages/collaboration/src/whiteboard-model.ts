@@ -2646,13 +2646,15 @@ export class WhiteboardModel {
       throw new Error("已核验契约与白板不一致");
     const state = Y.encodeStateAsUpdate(this.doc);
     this.validateState(state.byteLength);
+    const roots: string[] = [];
     for (const record of this.elements.values()) {
       const body = this.bindings(record).body;
-      if (body?.mode === "richtext")
-        validateNodeTreeWithContracts(this.doc, dictionary, body.rootId, previous?.doc, {
-          allowLocalResources: true,
-        });
+      if (body?.mode === "richtext") roots.push(body.rootId);
     }
+    if (roots.length)
+      validateNodeTreeWithContracts(this.doc, dictionary, roots, previous?.doc, {
+        allowLocalResources: true,
+      });
     if (previous) {
       for (const [key, value] of previous.contracts)
         if (!sharedValueEquals(value, this.contracts.get(key)))
