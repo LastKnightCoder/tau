@@ -193,7 +193,76 @@ describe("白板模型预算与写入边界", () => {
       )
     ).toThrow("预算");
     expect(Buffer.compare(before, Y.encodeStateAsUpdate(doc))).toBe(0);
+    // 局部估算重复计入原段落，精确核算仍能写入一个带格式的字符。
+    board.tryLocalBodyStructure(
+      target,
+      [],
+      candidate => {
+        candidate.insertText(nodeId, 1, "乙", origin, { bold: true });
+      },
+      origin
+    );
+    expect(tree.read()[0].children).toMatchObject([{ text: "甲" }, { text: "乙", bold: true }]);
+    expect(Y.encodeStateAsUpdate(doc).byteLength).toBeLessThanOrEqual(
+      WHITEBOARD_LIMITS.documentBytes
+    );
     history.destroy();
+  });
+
+  it("不同客户端交错写入多个正文后，局部拆段不删除相邻正文，重开和同步保留位置", async () => {
+    const seed = await fixture();
+    const add = (text: string) =>
+      create(seed.board, seed.rich, pageParent(seed.page), "seed", [
+        { type: "paragraph", children: [{ text }] },
+      ]);
+    const target = add("甲乙");
+    const other = add("旁支");
+    const doc = new Y.Doc({ gc: false });
+    documents.push(doc);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed.board.doc));
+    const board = new WhiteboardModel(doc);
+    const tree = board.richText(target);
+    const id = tree.read()[0].collabId as string;
+    tree.insertText(id, 1, "中", null);
+    board.title.insert(0, "标题");
+    tree.insertText(id, 2, "间", null);
+    tree.deleteText(id, 2, 1, null);
+    const peer = model(Y.encodeStateAsUpdate(doc));
+    const before = Y.encodeStateVector(peer.doc);
+    const sibling = peer.richText(other);
+    sibling.insertText(sibling.read()[0].collabId as string, 2, "编辑", null);
+    board.prepareLocalTranslations();
+    board.tryLocalBodyStructure(
+      target,
+      [],
+      candidate => {
+        candidate.splitNode(
+          id,
+          2,
+          { type: "paragraph", collabId: "next", children: [{ text: "" }] },
+          null
+        );
+      },
+      {}
+    );
+    board.tryLocalBodyStructure(
+      target,
+      [],
+      candidate => {
+        candidate.insertText("next", 0, "新", null);
+      },
+      {}
+    );
+    const reopened = model(Y.encodeStateAsUpdate(doc));
+    expect(reopened.richText(target).read()).toMatchObject([
+      { children: [{ text: "甲中" }] },
+      { children: [{ text: "新乙" }] },
+    ]);
+    expect(reopened.richText(other).read()[0].children?.[0].text).toBe("旁支");
+    await peer.receive(Y.encodeStateAsUpdate(doc, before));
+    expect(peer.richText(target).read()).toEqual(reopened.richText(target).read());
+    expect(peer.readSummary().title).toBe("标题");
+    expect(sibling.read()[0].children?.[0].text).toBe("旁支编辑");
   });
 
   it("连续字符写入后再修改几何仍使用当前正文并可同步与撤销", async () => {

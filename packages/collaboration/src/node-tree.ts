@@ -91,6 +91,7 @@ export class NodeTree {
   private snapshots = new Map<string, ContentNode>();
   private rootSnapshot?: readonly ContentNode[];
   private draft?: NodeTree;
+  private scopedDraft = false;
   private changes = new WeakMap<Y.Transaction, { structural: boolean; nodes: Set<string> }>();
 
   constructor(
@@ -218,19 +219,64 @@ export class NodeTree {
     this.draft = undefined;
   };
 
-  /** 在独立根上执行并检查本次结构操作，只有通过检查的增量可进入正文和撤销历史。 */
+  /** 只读编码视图：保留正文及契约的物理身份，其他根用连续时钟占位。占位仅存在于候选，绝不能合回原文档。 */
+  private encodeBodyDraft(): Uint8Array {
+    const retained = new Set<unknown>([
+      this.nodes,
+      this.root,
+      this.creations,
+      this.segments.records,
+      this.contracts,
+    ]);
+    const view = new Y.Doc({ gc: false });
+    try {
+      for (const [client, structs] of this.doc.store.clients) {
+        const items: (Y.Item | Y.GC)[] = [];
+        let clock = 0;
+        for (const item of structs) {
+          if (!(item instanceof Y.Item)) continue;
+          let root = item.parent;
+          if (!(root instanceof Y.AbstractType)) return Y.encodeStateAsUpdateV2(this.doc);
+          while (root.parent) root = root.parent;
+          if (!retained.has(root)) continue;
+          if (item.id.clock > clock)
+            items.push(new Y.GC(Y.createID(client, clock), item.id.clock - clock));
+          items.push(item);
+          clock = item.id.clock + item.length;
+        }
+        const end = Y.getState(this.doc.store, client);
+        if (end > clock) items.push(new Y.GC(Y.createID(client, clock), end - clock));
+        if (items.length) view.store.clients.set(client, items);
+      }
+      return Y.encodeStateAsUpdateV2(view);
+    } finally {
+      view.store.clients.clear();
+      view.destroy();
+    }
+  }
+
+  /** 传入 validateScoped 时仅复制当前正文，由宿主按原文档核对全局额度；只提交本次事务的增量。 */
   commitCheckedStructure(
     write: (candidate: NodeTree) => void,
     origin: unknown,
-    validate?: (candidate: NodeTree, transaction: Y.Transaction) => void
+    validateScoped?: (candidate: NodeTree, transaction: Y.Transaction, update: Uint8Array) => void
   ): void {
     this.assertActive();
     if (this.doc.store.pendingStructs || this.doc.store.pendingDs)
       throw new Error("正文尚未收到完整的结构更新");
     // 一次粘贴可能连续提交多个块，只在同一轮同步调用内复用候选。
+    if (this.draft && this.scopedDraft !== Boolean(validateScoped)) this.releaseDraft();
     if (!this.draft) {
       const doc = new Y.Doc({ gc: false });
-      Y.applyUpdateV2(doc, Y.encodeStateAsUpdateV2(this.doc));
+      this.scopedDraft = Boolean(validateScoped);
+      Y.applyUpdateV2(
+        doc,
+        this.scopedDraft ? this.encodeBodyDraft() : Y.encodeStateAsUpdateV2(this.doc)
+      );
+      if (doc.store.pendingStructs || doc.store.pendingDs) {
+        doc.destroy();
+        throw new Error("正文候选缺少先行结构");
+      }
       doc.clientID = this.doc.clientID;
       this.draft = new NodeTree(doc, {
         rootId: this.rootId,
@@ -260,7 +306,7 @@ export class NodeTree {
       candidate.doc.off("update", capture);
       const bytes = update;
       if (!bytes) return;
-      validate?.(candidate, checked);
+      validateScoped?.(candidate, checked, bytes);
       this.doc.transact(tx => {
         const local = tx.local;
         for (const range of nodeInitializationRanges(checked))

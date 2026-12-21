@@ -3042,26 +3042,25 @@ it.skipIf(process.env.WHITEBOARD_MIND_TEXT_BENCH !== "1")(
           height = height === 60 ? 80 : 60;
           f.binding.measureElement(id, { width: 100, height });
         });
-        const paste = () => {
-          Transforms.insertFragment(
-            editor,
-            [...markdownLineToText("**段落一**"), ...markdownLineToText("段落二")],
-            { at: { path: [0, 0], offset: 0 } }
+        for (const paragraphs of [2, 10]) {
+          // 每次粘贴独立进入一个事件轮次，避免复用上次的隔离候选。
+          const samples: number[] = [];
+          for (let i = 0; i < 4; i++) {
+            await Promise.resolve();
+            const fragment = Array.from({ length: paragraphs }, (_, index) =>
+              markdownLineToText(index % 2 ? "段落二" : "**段落一**")
+            ).flat();
+            const start = performance.now();
+            Transforms.insertFragment(editor, fragment, { at: { path: [0, 0], offset: 0 } });
+            const elapsed = performance.now() - start;
+            if (i) samples.push(elapsed);
+          }
+          const fragment = Number(samples.sort((a, b) => a - b)[1].toFixed(2));
+          console.log(
+            "MIND_TEXT",
+            JSON.stringify({ count, input, plain, project, resize, paragraphs, fragment })
           );
-        };
-        // 每次粘贴单独进入一个事件轮次，不能跨粘贴复用预检候选。
-        const fragments: number[] = [];
-        for (let i = 0; i < 4; i++) {
-          await Promise.resolve();
-          const start = performance.now();
-          paste();
-          if (i) fragments.push(performance.now() - start);
         }
-        const fragment = Number(fragments.sort((a, b) => a - b)[1].toFixed(2));
-        console.log(
-          "MIND_TEXT",
-          JSON.stringify({ count, input, plain, project, resize, fragment })
-        );
         expect(f.binding.readSnapshot()).toEqual(f.model.read());
         expect(BoardUtil.getElementById(f.board, id)?.text).toEqual(f.model.richText(id).read());
       } finally {

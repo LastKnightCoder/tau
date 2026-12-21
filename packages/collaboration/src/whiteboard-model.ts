@@ -518,8 +518,8 @@ export class WhiteboardModel {
       return;
 
     const tree = this.richText(target);
-    let encodedBytes = 0;
-    tree.commitCheckedStructure(write, origin, (candidate, tx) => {
+    let upperBytes = 0;
+    tree.commitCheckedStructure(write, origin, (candidate, tx, update) => {
       const roots = new Set<unknown>([
         candidate.nodes,
         candidate.root,
@@ -532,24 +532,39 @@ export class WhiteboardModel {
         if (!roots.has(root)) throw new Error("正文编辑超出当前节点范围");
       }
       candidate.snapshot();
-      // 空节点池不会进入 Yjs 编码，仍须计入整板富文本根数量。
-      for (const name of this.doc.share.keys()) if (nodePool(name)) candidate.doc.getMap(name);
-      const trial = new WhiteboardModel(candidate.doc);
-      try {
-        encodedBytes = Y.encodeStateAsUpdate(candidate.doc).byteLength;
-        trial.assertBudget(encodedBytes);
-      } finally {
-        trial.dispose();
+      // 节点池数量不变，保留其他正文（包括墓碑）的节点用量。
+      let richTextNodes = candidate.nodes.size - tree.nodes.size;
+      for (const name of this.doc.share.keys())
+        if (nodePool(name)) richTextNodes += this.doc.getMap(name).size;
+      // V1 按客户端独立编码。保留原整板上界，再计入完整局部记录（含拆分）与本次增量的删除区间。
+      upperBytes =
+        Y.encodeStateAsUpdate(candidate.doc).byteLength + proof.upperBytes + update.byteLength;
+      if (
+        upperBytes > WHITEBOARD_LIMITS.documentBytes ||
+        richTextNodes > WHITEBOARD_LIMITS.richTextNodes
+      ) {
+        // 接近额度时只回放本次已检查的增量，不能提交候选中的时钟占位。
+        const trial = this.clone(false);
+        try {
+          Y.applyUpdate(trial.doc, update);
+          if (trial.doc.store.pendingStructs || trial.doc.store.pendingDs)
+            throw new Error("正文候选缺少先行结构");
+          upperBytes = Y.encodeStateAsUpdate(trial.doc).byteLength;
+          trial.assertBudget(upperBytes);
+        } finally {
+          trial.dispose();
+          trial.doc.destroy();
+        }
       }
       if (this.revision !== proof.revision || this.doc.share.size !== proof.rootCount)
         throw new Error("正文提交期间白板状态已变化，请重试");
     });
     const isolated =
-      encodedBytes > 0 &&
+      upperBytes > 0 &&
       this.revision === proof.revision + 1 &&
       this.doc.share.size === proof.rootCount;
     if (isolated) {
-      this.translationBudget = { ...proof, revision: this.revision, upperBytes: encodedBytes };
+      this.translationBudget = { ...proof, revision: this.revision, upperBytes };
       this.publishBodyStructure(target, proof.revision);
     }
     return { isolated };
@@ -648,7 +663,10 @@ export class WhiteboardModel {
         upperBytes: merged ? proof.upperBytes + 4 * edit.text.length + 10 : upperBytes,
         revision: this.revision,
       };
-      this.publishBodyStructure(target, proof.revision);
+      // 页根的独立文本框由画布直接替换，避免每次键入扫描同页其余元素。
+      const base = this.structure;
+      if (base?.parents.get(target)?.kind !== "page" || base.nodes.get(target)?.children.length)
+        this.publishBodyStructure(target, proof.revision);
     }
     return { isolated };
   }
@@ -656,9 +674,6 @@ export class WhiteboardModel {
   private publishBodyStructure(target: string, previousRevision: number) {
     const base = this.structure;
     if (base?.revision !== previousRevision || !base.nodes.has(target)) return;
-    // 页根的独立文本框由画布直接替换，避免每次键入扫描同页其余元素。
-    if (base.parents.get(target)?.kind === "page" && !base.nodes.get(target)?.children.length)
-      return;
     const draft = new WhiteboardStructureDraft(base);
     draft.patch(target, { body: this.richText(target).snapshot() });
     draft.finish(this.revision).commit();
