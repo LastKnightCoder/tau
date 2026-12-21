@@ -385,6 +385,46 @@ it.each([false, true])(
   }
 );
 
+it("批量收件中途失败时不确认部分输入，重试保留原顺序和发布组，重复收件不重复应用", async () => {
+  const f = await missing();
+  const target = await peer(f.checkpoint, ":memory:", "batch", {
+    storeOptions: { batchReceive: true },
+  });
+  stores.push(target);
+  const batch = target.receiveBatch;
+  if (!batch) throw new Error("未启用批量收件");
+  const db = target.driver.db;
+  const frames = [...f.observed, f.last];
+  const before = target.peerPosition();
+  db.exec(`CREATE TEMP TRIGGER reject_member BEFORE INSERT ON main.replica_events
+    WHEN NEW.id='source#2' BEGIN SELECT RAISE(ABORT,'reject-member'); END`);
+  await expect(batch(frames, 1)).rejects.toThrow("reject-member");
+  for (const table of [
+    "replica_inbox",
+    "replica_events",
+    "replica_publications",
+    "replica_publication_members",
+  ])
+    expect(db.prepare(`SELECT * FROM ${table}`).all()).toEqual([]);
+  expect(target.peerPosition()).toEqual(before);
+  db.exec("DROP TRIGGER reject_member");
+  const invalid = new Uint8Array([0]);
+  expect(await batch([invalid, ...frames], 1)).toEqual(["invalid", ...frames.map(() => "known")]);
+  expect(target.backlog().waiting).toBe(true);
+  expect(target.outcomes()).toEqual([]);
+  target.reconcile();
+  const settled = target.peerPosition();
+  expect(await batch(frames, 1)).toEqual(frames.map(() => "known"));
+  target.reconcile();
+  expect(target.peerPosition()).toEqual(settled);
+  expect(db.prepare("SELECT title,body,done FROM notes").get()).toEqual({
+    title: "prepared",
+    body: "prepared",
+    done: 1n,
+  });
+  await equalFull(target, f.checkpoint, f.source.frames());
+});
+
 it("已核对的账本只读新增输入，外部删除旧回执后重新建账", async () => {
   const f = await missing();
   // SQLite Count 只占一条 VM 指令，仍需访问整棵索引的叶页。

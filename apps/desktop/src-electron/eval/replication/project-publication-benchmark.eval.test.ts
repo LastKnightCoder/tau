@@ -688,8 +688,14 @@ it("待收件回执重开后，大批顺序追加只处理新事件且与原基�
       source.activation.signal,
       () => syncing
     );
-    for (let n = 2; n <= incoming; n++)
-      expect(await source.store.receive(frame(n), 1)).toBe("known");
+    const batch = source.store.receiveBatch;
+    if (!batch) throw new Error("桌面主库未启用批量收件");
+    for (let first = 2; first <= incoming; first += 16) {
+      const frames = Array.from({ length: Math.min(16, incoming + 1 - first) }, (_, i) =>
+        frame(first + i)
+      );
+      expect(await batch(frames, 1)).toEqual(frames.map(() => "known"));
+    }
     vi.runOnlyPendingTimers();
     expect(trace.some(e => e.reason === "receipt-busy")).toBe(true);
     syncing = false;

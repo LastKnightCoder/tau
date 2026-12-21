@@ -122,9 +122,12 @@ import {
 } from "./transfer-receipt";
 import { ReplicaFrameReader, type ReplicaFramePage } from "./frame-pages";
 import { readReplicaInputs, type InputLedger } from "./inputs";
+import { intakeBytes, intakeLimit } from "./receive-window";
+import type { ReplicaEndpoint } from "./transport";
 import { independentPublications, rememberAccess } from "./affected-events";
 import { withReplicaInstallScope } from "./install-scope";
 import {
+  containsReplicaFieldMarker,
   encodeCapturedPacket,
   inflateReplicaFields,
   replicaFieldMaxBytes,
@@ -358,6 +361,7 @@ interface UpgradeSession {
 const upgradePlans = new WeakMap<UpgradeSession, { key: string; data: PreparedData }>();
 
 export interface ReplicaStoreOptions {
+  readonly batchReceive?: boolean;
   readonly upgradeSession?: UpgradeSession;
   readonly pageSession?: PageSession;
   readonly onBootstrapProgress?: import("./progress").ReplicaProgressListener;
@@ -596,7 +600,7 @@ export interface ReplicaIncrementalPlanner {
   reset(): void;
 }
 class BackgroundReplayRequired extends Error {}
-const digest = async (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+type ReceiveStatus = Awaited<ReturnType<ReplicaEndpoint["receive"]>>;
 const sameBytes = (left: Uint8Array, right: Uint8Array) =>
   Buffer.from(left).equals(Buffer.from(right));
 const increment = (value: bigint) => {
@@ -618,6 +622,7 @@ interface PeerHorizon {
   appendedCount?: number;
 }
 export class ReplicaStore {
+  readonly receiveBatch?: ReplicaEndpoint["receiveBatch"];
   readonly #onReconcileNeeded: ReplicaStoreOptions["onReconcileNeeded"];
   readonly #incrementalPlanner?: ReplicaIncrementalPlanner;
   readonly #backgroundPlan: ReplicaStoreOptions["backgroundPlan"];
@@ -754,6 +759,16 @@ export class ReplicaStore {
     historicalCodecs: ReplicaCodecs
   ) {
     this.#configuration = structuredClone(configuration);
+    if (options.batchReceive)
+      this.receiveBatch = async (frames, epoch) => {
+        if (
+          !frames.length ||
+          frames.length > intakeLimit ||
+          frames.reduce((bytes, frame) => bytes + frame.byteLength, 0) > intakeBytes
+        )
+          throw new Error("REPLICA_CAPACITY: 收件批次超过预算");
+        return this.receiveFrames(frames, epoch);
+      };
     if (driver.pages && options.pageSession) {
       this.#pageSession = options.pageSession;
       this.#pageScope = options.pageSession.scope();
@@ -3452,19 +3467,11 @@ export class ReplicaStore {
     if (verifiedStamp) this.#verifiedFactsStamp = verifiedStamp;
     return result;
   }
-  async receive(
-    bytes: Uint8Array,
-    sourceProtocolEpoch?: number
-  ): Promise<"known" | "incompatible" | "invalid"> {
-    if (bytes.length > this.limits.maxBytes) throw new Error("复制输入超过接纳预算");
-    const receivedAt = Date.now();
-    let received = false;
-    const payload = Buffer.from(bytes),
-      encoding = await digest(payload);
-    if (this.#installing) {
-      await this.#installing;
-      this.assertActive();
-    }
+  async receive(bytes: Uint8Array, sourceProtocolEpoch?: number): Promise<ReceiveStatus> {
+    const [status] = await this.receiveFrames([bytes], sourceProtocolEpoch);
+    return status;
+  }
+  private decodeReceipt(payload: Buffer, sourceProtocolEpoch?: number) {
     let event: ReplicaEvent | undefined,
       originalEvent: ReplicaEvent | undefined,
       group: ReplicaPublicationGroup | undefined,
@@ -3492,125 +3499,169 @@ export class ReplicaStore {
       status = error instanceof UnsupportedReplicaProtocol ? "incompatible" : "invalid";
       detail = error instanceof Error ? error.message : String(error);
     }
+    return { status, detail, event, originalEvent, eventPayload, group };
+  }
+
+  private persistReceipt(
+    payload: Buffer,
+    encoding: string,
+    input: ReturnType<ReplicaStore["decodeReceipt"]>
+  ) {
+    const { status, detail, event, originalEvent, eventPayload, group } = input;
+    this.driver.db
+      .prepare(
+        "INSERT OR IGNORE INTO replica_inbox(encoding_id,payload,event_id,status,detail) VALUES(?,?,?,?,?)"
+      )
+      .run(encoding, payload, event?.id ?? null, status, detail);
+    if (status !== "known" || !event) {
+      if (status !== "known")
+        this.driver.db
+          .prepare(
+            "UPDATE replica_inbox SET status=?,detail=? WHERE encoding_id=? AND status IN('invalid','incompatible') AND (status IS NOT ? OR detail IS NOT ?)"
+          )
+          .run(status, detail, encoding, status, detail);
+      return { status };
+    }
+    if (group) {
+      try {
+        this.driver.db.transaction(() => this.recordPublication(group))();
+      } catch (error) {
+        if (!(error instanceof PublicationConflict)) throw error;
+        // 规范片段仍可转发；规划时隔离全部相连声明，不能让到达顺序决定赢家。
+        const added = this.driver.db
+          .prepare("INSERT OR IGNORE INTO replica_publication_disputes(manifest) VALUES(?)")
+          .run(canonicalJson(group));
+        if (added.changes) {
+          this.#publicationReplayRequired = true;
+          const state = this.state();
+          this.driver.db
+            .prepare("UPDATE replica_state SET revision=? WHERE id='main'")
+            .run(increment(state.revision));
+          this.#eventWindow?.clear();
+        }
+      }
+    }
+    this.driver.db
+      .prepare(
+        "UPDATE replica_inbox SET event_id=?,status=CASE WHEN status IN('invalid','incompatible') THEN 'known' ELSE status END,detail=NULL WHERE encoding_id=? AND (event_id IS NOT ? OR status IN('invalid','incompatible') OR detail IS NOT NULL)"
+      )
+      .run(event.id, encoding, event.id);
+    const previous = this.driver.db
+      .prepare("SELECT payload,equivocated FROM replica_events WHERE id=?")
+      .get(event.id) as
+      | {
+          payload: Buffer;
+          equivocated: bigint;
+        }
+      | undefined;
+    const state = this.state();
+    let changed = false;
+    let appendedRevision: bigint | undefined;
+    if (previous) {
+      if (
+        !sameBytes(readPacket(this.driver.db, previous.payload), eventPayload) &&
+        !previous.equivocated
+      ) {
+        this.driver.db.prepare("UPDATE replica_events SET equivocated=1 WHERE id=?").run(event.id);
+        changed = true;
+      }
+    } else {
+      this.driver.db
+        .prepare("INSERT INTO replica_events(id,actor,sequence,lamport,payload) VALUES(?,?,?,?,?)")
+        .run(event.id, event.actor, BigInt(event.sequence), BigInt(event.clock), eventPayload);
+      changed = true;
+      appendedRevision = increment(state.revision);
+    }
+    if (changed)
+      this.driver.db
+        .prepare("UPDATE replica_inbox SET status='received' WHERE encoding_id=?")
+        .run(encoding);
+    if (changed && !previous && originalEvent)
+      this.#unknownState?.retain(originalEvent, eventPayload);
+    const ownSequence =
+      event.actor === state.actor_id ? BigInt(event.sequence) : state.next_sequence;
+    const nextSequence = ownSequence > state.next_sequence ? ownSequence : state.next_sequence;
+    if (changed || BigInt(event.clock) > state.lamport || nextSequence > state.next_sequence)
+      this.driver.db
+        .prepare("UPDATE replica_state SET next_sequence=?,lamport=?,revision=? WHERE id='main'")
+        .run(
+          nextSequence,
+          BigInt(event.clock) > state.lamport ? BigInt(event.clock) : state.lamport,
+          increment(state.revision)
+        );
+    return {
+      status,
+      appended:
+        appendedRevision === undefined
+          ? undefined
+          : { actor: event.actor, revision: appendedRevision, grouped: !!group },
+      received: changed
+        ? {
+            packageHash: encoding,
+            eventHash: replicaDiagnosticId(event.id),
+            tables: [...new Set(event.mutations.map(mutation => mutation.row.table))],
+            count: event.mutations.length,
+          }
+        : undefined,
+    };
+  }
+
+  private async receiveFrames(frames: readonly Uint8Array[], sourceProtocolEpoch?: number) {
+    const receivedAt = Date.now();
+    const packets = frames.map(bytes => {
+      if (bytes.length > this.limits.maxBytes) throw new Error("复制输入超过接纳预算");
+      const payload = Buffer.from(bytes);
+      return { payload, encoding: bytesHash(payload) };
+    });
+    while (this.#installing) {
+      await this.#installing;
+      this.assertActive();
+    }
+    // 普通帧在写锁外解码。分片引用展开后可能远超传输预算，批内按需逐个读取并释放。
+    const decoded = packets.map(({ payload }) =>
+      packets.length > 1 && containsReplicaFieldMarker(payload)
+        ? undefined
+        : this.decodeReceipt(payload, sourceProtocolEpoch)
+    );
+    const db = this.driver.db;
     const beforeReceipt = this.driver.stamp();
     let verifiedStamp: string | undefined;
-    let appendedRevision: bigint | undefined;
-    this.driver.db
+    const results = db
       .transaction(() => {
         const owned = this.#verifiedFactsStamp === this.driver.stamp();
-        this.driver.db
-          .prepare(
-            "INSERT OR IGNORE INTO replica_inbox(encoding_id,payload,event_id,status,detail) VALUES(?,?,?,?,?)"
+        const saved = packets.map(({ payload, encoding }, index) =>
+          this.persistReceipt(
+            payload,
+            encoding,
+            decoded[index] ?? this.decodeReceipt(payload, sourceProtocolEpoch)
           )
-          .run(encoding, payload, event?.id ?? null, status, detail);
-        if (status !== "known" || !event) {
-          if (status !== "known")
-            this.driver.db
-              .prepare(
-                "UPDATE replica_inbox SET status=?,detail=? WHERE encoding_id=? AND status IN('invalid','incompatible') AND (status IS NOT ? OR detail IS NOT ?)"
-              )
-              .run(status, detail, encoding, status, detail);
-          if (owned) verifiedStamp = this.driver.stamp();
-          return;
-        }
-        if (group) {
-          try {
-            this.driver.db.transaction(() => this.recordPublication(group))();
-          } catch (error) {
-            if (!(error instanceof PublicationConflict)) throw error;
-            // 规范片段仍可转发；规划时隔离全部相连声明，不能让到达顺序决定赢家。
-            const added = this.driver.db
-              .prepare("INSERT OR IGNORE INTO replica_publication_disputes(manifest) VALUES(?)")
-              .run(canonicalJson(group));
-            if (added.changes) {
-              this.#publicationReplayRequired = true;
-              const state = this.state();
-              this.driver.db
-                .prepare("UPDATE replica_state SET revision=? WHERE id='main'")
-                .run(increment(state.revision));
-              this.#eventWindow?.clear();
-            }
-          }
-        }
-        this.driver.db
-          .prepare(
-            "UPDATE replica_inbox SET event_id=?,status=CASE WHEN status IN('invalid','incompatible') THEN 'known' ELSE status END,detail=NULL WHERE encoding_id=? AND (event_id IS NOT ? OR status IN('invalid','incompatible') OR detail IS NOT NULL)"
-          )
-          .run(event.id, encoding, event.id);
-        const previous = this.driver.db
-          .prepare("SELECT payload,equivocated FROM replica_events WHERE id=?")
-          .get(event.id) as
-          | {
-              payload: Buffer;
-              equivocated: bigint;
-            }
-          | undefined;
-        const state = this.state();
-        let changed = false;
-        if (previous) {
-          if (
-            !sameBytes(readPacket(this.driver.db, previous.payload), eventPayload) &&
-            !previous.equivocated
-          ) {
-            this.driver.db
-              .prepare("UPDATE replica_events SET equivocated=1 WHERE id=?")
-              .run(event.id);
-            changed = true;
-          }
-        } else {
-          this.driver.db
-            .prepare(
-              "INSERT INTO replica_events(id,actor,sequence,lamport,payload) VALUES(?,?,?,?,?)"
-            )
-            .run(event.id, event.actor, BigInt(event.sequence), BigInt(event.clock), eventPayload);
-          changed = true;
-          appendedRevision = increment(state.revision);
-        }
-        if (changed)
-          this.driver.db
-            .prepare("UPDATE replica_inbox SET status='received' WHERE encoding_id=?")
-            .run(encoding);
-        received = changed;
-        if (changed && !previous && originalEvent)
-          this.#unknownState?.retain(originalEvent, eventPayload);
-        const ownSequence =
-          event.actor === state.actor_id ? BigInt(event.sequence) : state.next_sequence;
-        const nextSequence = ownSequence > state.next_sequence ? ownSequence : state.next_sequence;
-        if (changed || BigInt(event.clock) > state.lamport || nextSequence > state.next_sequence)
-          this.driver.db
-            .prepare(
-              "UPDATE replica_state SET next_sequence=?,lamport=?,revision=? WHERE id='main'"
-            )
-            .run(
-              nextSequence,
-              BigInt(event.clock) > state.lamport ? BigInt(event.clock) : state.lamport,
-              increment(state.revision)
-            );
+        );
         if (owned) verifiedStamp = this.driver.stamp();
+        return saved;
       })
       .immediate();
     if (verifiedStamp) {
       this.#verifiedFactsStamp = verifiedStamp;
-      if (!this.driver.db.inTransaction) this.#peers?.advanceFacts(beforeReceipt, verifiedStamp);
-      // 只登记新原件的来源，不在应用回执落库前推进已确认前缀。
+      if (!db.inTransaction) this.#peers?.advanceFacts(beforeReceipt, verifiedStamp);
+      // 只接续整批明确追加的来源。重复、分叉或无效输入混入时从库中重读水位。
       const horizon = this.#peerHorizon;
+      const appended = results.flatMap(item => (item.appended ? [item.appended] : []));
+      const last = appended.at(-1);
       if (
-        event &&
-        appendedRevision !== undefined &&
-        !this.driver.db.inTransaction &&
+        last &&
+        appended.length === results.length &&
+        !db.inTransaction &&
         horizon?.stamp === beforeReceipt &&
         !this.#publicationReplayRequired &&
-        (!group ||
-          !this.driver.db
-            .prepare("SELECT 1 FROM replica_applications WHERE status='conflict' LIMIT 1")
-            .get()) &&
-        (horizon.appendedCount ?? 0) < 128
+        (horizon.appendedCount ?? 0) + appended.length <= 128 &&
+        (!appended.some(item => item.grouped) ||
+          !db.prepare("SELECT 1 FROM replica_applications WHERE status='conflict' LIMIT 1").get())
       ) {
         horizon.checked = undefined;
-        (horizon.appendedActors ??= new Set()).add(event.actor);
-        horizon.appendedCount = (horizon.appendedCount ?? 0) + 1;
+        for (const item of appended) (horizon.appendedActors ??= new Set()).add(item.actor);
+        horizon.appendedCount = (horizon.appendedCount ?? 0) + appended.length;
         horizon.stamp = verifiedStamp;
-        horizon.revision = appendedRevision;
+        horizon.revision = last.revision;
       }
       // 新原件与 received 同事务写入。歧义标志仍需在每次规划时检查。
       if (this.#ledger?.stamp === beforeReceipt && !this.driver.db.inTransaction)
@@ -3623,18 +3674,16 @@ export class ReplicaStore {
       )
         this.#cleanMetadataStamp = verifiedStamp;
     }
-    if (received && verifiedStamp && !this.driver.db.inTransaction)
+    if (verifiedStamp && !db.inTransaction && results.some(item => item.received))
       this.#backgroundVerification?.received?.(this);
-    if (received && event)
-      this.diagnostics.emit("transport", "transaction", {
-        role: this.#diagnosticRole,
-        packageHash: encoding,
-        eventHash: replicaDiagnosticId(event.id),
-        tables: [...new Set(event.mutations.map(mutation => mutation.row.table))],
-        count: event.mutations.length,
-        durationMs: Date.now() - receivedAt,
-      });
-    return status;
+    for (const { received } of results)
+      if (received)
+        this.diagnostics.emit("transport", "transaction", {
+          role: this.#diagnosticRole,
+          ...received,
+          durationMs: Date.now() - receivedAt,
+        });
+    return results.map(item => item.status);
   }
   schemaMaterial(): Promise<Uint8Array> {
     return encodeReplicaProfileMaterial(this.profile);
