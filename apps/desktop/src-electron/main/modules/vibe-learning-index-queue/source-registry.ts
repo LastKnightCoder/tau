@@ -17,9 +17,10 @@ import { extractRemoteVideoAudio, releaseOnlineVideoMedia } from "../online-vide
 import { buildSourceStableId, downloadRemoteFile } from "./media-download";
 import { checkMediaKind } from "../../services/library-storage/attachment-inspection";
 import { isRemoteUrl } from "./utils";
+import type { PdfConversionOptions } from "../pdf-conversion";
 import type { VibeLearningIndexQueue } from "./index";
 
-export interface VLSourceConvertContext {
+export interface VLSourceConvertContext extends PdfConversionOptions {
   manager: Pick<
     VibeLearningIndexQueue,
     | "processingStatus"
@@ -33,7 +34,6 @@ export interface VLSourceConvertContext {
   resourceId: number;
   resourceName: string;
   resourceType?: string;
-  check?: () => void;
   originalPath: string;
   mainDbName: string;
   sourceType: string | null | undefined;
@@ -183,6 +183,7 @@ const fileOrRemoteSourceHandler: VLSourceHandler = {
       manager.emit("status-change", resourceId, "converting");
       const params = {
         filePath: localFilePath,
+        ...(kind === "pdf" ? { check: ctx.check, onPdfProgress: ctx.onPdfProgress } : {}),
         fileName,
         imageLlm: await manager.getImageDescriptionConfig(),
       };

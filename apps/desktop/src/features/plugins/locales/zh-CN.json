@@ -165,6 +165,7 @@
   "contribution.settings": "设置分组",
   "contribution.sync": "同步方式",
   "contribution.upload": "上传方式",
+  "contribution.ocr": "文字识别",
   "contribution.asr": "语音识别",
   "contribution.tts": "语音服务",
   "contribution.images": "图片服务",

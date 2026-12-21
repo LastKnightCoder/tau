@@ -26,6 +26,9 @@ asarUnpack:
   - "node_modules/@vscode/ripgrep/**/*"
   - "node_modules/7zip-bin/**/*"
   - "node_modules/font-list/**/*"
+extraResources:
+  - from: "build/bin/ocr/${platform}-${arch}"
+    to: bin/ocr
 afterPack: "scripts/prune-packaged-native-modules.cjs"
 artifactBuildCompleted: "scripts/record-artifact-build.cjs"
 directories:
@@ -39,9 +42,10 @@ files:
   - "!dist-electron/**/*.map"
   - "package.json"
   - "build/**/*"
+  # 原生程序只从目标架构的 extraResources 进入安装包。
+  - "!build/bin/**/*"
   - "!build/bundled-plugins/**/*"
   - "!build/publish-template.zip"
-  - "!build/bin/darwin/Tau Speech Helper.app/**/*"
   - "node_modules/**/*"
   - "!node_modules/**/*.js.map"
   - "!node_modules/**/*.mjs.map"
@@ -64,7 +68,9 @@ nsis:
   include: "build/installer.nsh"
 
 win:
-  target: ["nsis"]
+  target:
+    - target: nsis
+      arch: [x64]
   icon: "build/icon.ico"
   artifactName: "${productName}-v${version}-${platform}.${ext}"
   fileAssociations:

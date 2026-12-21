@@ -15,6 +15,7 @@ import type { PluginSettings } from "./settings";
 import type { PluginSync } from "./sync";
 import type { PluginUpload } from "./upload";
 import type { PluginTTS } from "./tts";
+import type { PluginOCR } from "./ocr";
 import type { PluginASR } from "./asr";
 import type { PluginWebSocket } from "./websocket";
 import type { PluginImages } from "./images";
@@ -96,6 +97,7 @@ export interface PluginContext {
   readonly sync: PluginSync;
   readonly upload: PluginUpload;
   readonly tts: PluginTTS;
+  readonly ocr: PluginOCR;
   readonly asr: PluginASR;
   readonly websocket: PluginWebSocket;
   readonly images: PluginImages;

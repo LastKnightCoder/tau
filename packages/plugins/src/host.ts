@@ -151,6 +151,7 @@ import type {
   TTSSynthesizeRequest,
   TTSVoice,
 } from "./tts";
+import type { OCRProviderDefinition } from "./ocr";
 import type { ASRProviderDefinition } from "./asr";
 import type { PluginWebSocket, PluginSocketOptions } from "./websocket";
 import type { ImageProviderDefinition } from "./images";
@@ -1385,6 +1386,7 @@ export type PluginContributionKind =
   | "sync"
   | "upload"
   | "tts"
+  | "ocr"
   | "asr"
   | "images"
   | "embeddings"
@@ -1654,6 +1656,7 @@ export class PluginHost {
       };
       tts?: { register(context: PluginContext, definition: TTSProviderDefinition): Disposable };
       ttsSynthesis?: TTSSynthesisAdapter;
+      ocr?: { register(context: PluginContext, definition: OCRProviderDefinition): Disposable };
       asr?: { register(context: PluginContext, definition: ASRProviderDefinition): Disposable };
       websocket?:
         | PluginWebSocket
@@ -2291,6 +2294,21 @@ export class PluginHost {
     context.embeddings = this.buildEmbeddingsContext(deps);
     context.video = this.buildVideoContext(deps);
     context.audio = this.buildAudioContext(deps);
+    context.ocr = Object.freeze({
+      register: this.makeProviderRegister<OCRProviderDefinition>(deps, {
+        kind: "ocr",
+        ownerError: "文字识别提供方必须属于当前插件",
+        unavailableError: "当前宿主不支持文字识别",
+        notActiveError: "文字识别插件尚未激活",
+        adapter: this.options.ocr,
+        validate: d => {
+          if (d.processing !== "local" && d.processing !== "remote")
+            throw new Error("请声明文字识别处理位置");
+        },
+        extraFields: d => ({ processing: d.processing }),
+        invoke: create => create(),
+      }),
+    });
     context.asr = this.buildASRContext(deps);
     context.websocket = this.buildWebSocketContext(deps);
     context.tts = this.buildTTSContext(deps);

@@ -47,7 +47,7 @@ export const VL_PRODUCT_CITATION_RULES = `## 原文溯源引用规范（:vlref�
 为了让读者点击产物中的关键论断即可回到原始资料定位，请在正文中适度附上原文引用角标：
 
 - 语法格式：\`:vlref[短标签｜20-50字原文摘要]{databaseName=工具返回的库身份 projectId=当前项目ID resourceId=12 startLine=42 endLine=58}\`
-- **直接复用** \`vibe_learning_query\` 返回体中的 \`citation\` 字段，保留其中的 \`resourceId\`、\`startLine\`/\`endLine\`（或 \`timeMs\`）、\`databaseName\`、\`projectId\`
+- **直接复用** \`vibe_learning_query\` 返回体中的 \`citation\` 字段，保留其中的 \`resourceId\`、\`startLine\`/\`endLine\`、PDF 页码 \`page\`（若有）或音视频时间 \`timeMs\`、\`databaseName\`、\`projectId\`
 - **克制密度**：每条关键结论、定义、核心数据或重要要点后附 1–2 个引用即可；过渡句、总结句、纯标题行不要堆砌引用
 - **严禁伪造**：只引用实际调用工具查阅过的 \`resourceId\` 与坐标；\`[...]\` 内禁止出现半角 \`[\` \`]\` \`{\` \`}\`
 - **不影响可读性**：引用指令将渲染为紧凑的行内来源角标，不要在正文中写“根据某份资料/原文提到”这类元叙述`;

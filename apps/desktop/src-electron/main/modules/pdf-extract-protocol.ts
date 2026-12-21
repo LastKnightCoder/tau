@@ -10,6 +10,7 @@ export interface PdfPageExtraction {
   pageNumber: number;
   content: string;
   charCount: number;
+  recognized?: boolean;
 }
 
 export interface ExtractPdfResult {
@@ -27,6 +28,12 @@ export interface PdfExtractWorkerRequest {
   id: number;
   resolvedPath: string;
   password?: string;
+  ocr?: {
+    port: import("node:worker_threads").MessagePort;
+    pages: number[];
+    structured: boolean;
+    batchSize: number;
+  };
 }
 
 export type PdfExtractWorkerMessage =
@@ -118,4 +125,10 @@ export function buildOutlineTreeFromEngine(
   };
 
   return buildLevel(null, "outline");
+}
+
+export function suspectPdfText(text: string) {
+  const compact = text.replace(/\s/g, "");
+  const invalid = compact.match(/[\uFFFD\p{Co}\p{Cc}]/gu)?.length ?? 0;
+  return invalid > 0 && invalid >= compact.length * 0.03;
 }

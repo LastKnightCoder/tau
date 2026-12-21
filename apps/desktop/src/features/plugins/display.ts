@@ -31,6 +31,9 @@ export const CONTRIBUTION_LABELS: Record<PluginContributionKind, string> = {
   get upload() {
     return t("contribution.upload");
   },
+  get ocr() {
+    return t("contribution.ocr");
+  },
   get asr() {
     return t("contribution.asr");
   },

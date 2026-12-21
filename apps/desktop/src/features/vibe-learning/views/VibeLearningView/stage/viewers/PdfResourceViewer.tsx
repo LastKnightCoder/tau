@@ -331,7 +331,7 @@ function LinkedPdfSession({
         setPdfJump({ seq: jumpTarget.seq, target: resolved.target });
         return;
       }
-      if (resolved.kind === "search") {
+      if (resolved.kind === "search" && !jumpTarget.startLine) {
         searchFor(resolved.snippet);
         return;
       }
@@ -347,7 +347,16 @@ function LinkedPdfSession({
         endLine: jumpTarget.endLine ?? jumpTarget.startLine + 3,
       });
       if (!isActive()) return;
-      const snippet = extractPdfSearchSnippet(result.content);
+      if (result.pdfPage) {
+        handledJumpSeqRef.current = jumpTarget.seq;
+        setPdfJump({
+          seq: jumpTarget.seq,
+          target: { pdfId: pdf.id, pageNumber: result.pdfPage, label: jumpTarget.label },
+        });
+        return;
+      }
+      const snippet =
+        resolved.kind === "search" ? resolved.snippet : extractPdfSearchSnippet(result.content);
       if (snippet.length >= 6) searchFor(snippet);
       else triggerFallback();
     };

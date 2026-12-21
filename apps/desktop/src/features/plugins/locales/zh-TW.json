@@ -165,6 +165,7 @@
   "contribution.settings": "設定群組",
   "contribution.sync": "同步方式",
   "contribution.upload": "上傳方式",
+  "contribution.ocr": "文字辨識",
   "contribution.asr": "語音辨識",
   "contribution.tts": "語音服務",
   "contribution.images": "圖片服務",

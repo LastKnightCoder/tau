@@ -244,6 +244,11 @@ const DEVELOPER_GROUPS: DocGroup[] = [
         summary: "用你接入的服务把语音转成文字。",
       },
       {
+        slug: "providers/ocr",
+        title: "文字识别",
+        summary: "为 Notebook 的扫描版 PDF 接入文字识别服务。",
+      },
+      {
         slug: "providers/images",
         title: "图片生成",
         summary: "用你接入的模型生成或编辑图片。",

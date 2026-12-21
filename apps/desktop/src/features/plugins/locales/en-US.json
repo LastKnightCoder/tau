@@ -165,6 +165,7 @@
   "contribution.settings": "Settings sections",
   "contribution.sync": "Sync providers",
   "contribution.upload": "Upload providers",
+  "contribution.ocr": "Text recognition",
   "contribution.asr": "Speech recognition",
   "contribution.tts": "Speech services",
   "contribution.images": "Image services",

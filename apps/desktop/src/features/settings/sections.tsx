@@ -18,6 +18,7 @@ import {
   Layers,
   ImageIcon,
   AudioLines,
+  ScanText,
   Archive,
   ArrowLeftRight,
   Info,
@@ -36,6 +37,8 @@ import { EmbeddingSection } from "./sections/EmbeddingSection";
 import { CacheSection } from "./sections/CacheSection";
 import { TransferSection } from "./sections/TransferSection";
 import { ImageGenerationSection } from "./sections/ImageGenerationSection";
+import { isElectron } from "@/electron";
+import { OCRSection } from "./sections/OCRSection";
 import { VoiceSection } from "./sections/VoiceSection";
 import { AboutSection } from "./sections/AboutSection";
 import { BrowserExtensionSection } from "./sections/BrowserExtensionSection";
@@ -54,6 +57,7 @@ export type SettingsSectionKey =
   | "embedding"
   | "imageGeneration"
   | "voice"
+  | "ocr"
   | "app";
 
 export interface SettingsSectionDef {
@@ -229,6 +233,21 @@ export const SETTINGS_GROUPS: SettingsSectionGroup[] = [
         icon: AudioLines,
         component: VoiceSection,
       },
+      ...(isElectron
+        ? [
+            {
+              key: "ocr" as const,
+              get label() {
+                return appTranslator.t("settings.ocr.label");
+              },
+              get description() {
+                return appTranslator.t("settings.ocr.description");
+              },
+              icon: ScanText,
+              component: OCRSection,
+            },
+          ]
+        : []),
     ],
   },
   {

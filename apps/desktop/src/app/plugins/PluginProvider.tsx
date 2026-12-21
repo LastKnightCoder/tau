@@ -1,3 +1,4 @@
+import { connectOCRRenderer, paddlePlugin } from "./ocr";
 import { PomodoroPromptHost } from "./pomodoro-prompts";
 import { createDesktopPomodoro } from "./pomodoro";
 import { useEffect, useLayoutEffect, useState, type ReactNode } from "react";
@@ -107,6 +108,7 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
   useEffect(connectTTSRenderer, []);
   useEffect(connectImagesRenderer, []);
   useEffect(connectEmbeddingsRenderer, []);
+  useEffect(connectOCRRenderer, []);
   useEffect(connectVideoRenderer, []);
   useEffect(connectAudioRenderer, []);
   useEffect(connectPublishRenderer, []);
@@ -158,7 +160,7 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
             ? createDatabaseStorage(workspaceId)
             : createBrowserStorage(window.localStorage),
           secrets: isElectron ? desktopPluginSecrets : undefined,
-          plugins: [],
+          plugins: isElectron ? [paddlePlugin] : [],
           fetch: desktopFetch,
           services: desktopPluginServices,
           mcp: {
@@ -220,6 +222,8 @@ export function DesktopPluginProvider({ children }: { children: ReactNode }) {
             await current.host.enable(definition.id);
           }
         }
+        if (isElectron) await current.host.enable(paddlePlugin.id);
+        if (cancelled) return;
         const local = isElectron ? current.attachLocal(window.localStorage) : undefined;
         setSession({ workspaceId, runtime: current });
         const ready = () => {

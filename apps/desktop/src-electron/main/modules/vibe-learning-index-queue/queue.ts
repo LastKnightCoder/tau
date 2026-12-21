@@ -408,7 +408,8 @@ export async function processTask(
     | "createIndex"
     | "createEmbeddingOnly"
     | "isTaskStale"
-  >,
+  > &
+    Partial<Pick<VibeLearningIndexQueue, "sendStatusWithProgress">>,
   task: IndexTask
 ): Promise<void> {
   const { resourceId, projectId, mainDbName, resourceName, type } = task;
@@ -439,6 +440,15 @@ export async function processTask(
     if (type === "full" || type === "convert_only") {
       const originalSource = JSON.stringify(sourceState());
       markdownContent = await convertResourceToMarkdown({
+        onPdfProgress: ({ progressCurrent: completed = 0, progressTotal: total = 0 }) => {
+          if (!manager.isTaskStale(task))
+            manager.sendStatusWithProgress?.(resourceId, "converting", {
+              total,
+              completed,
+              failed: 0,
+              inProgress: total - completed,
+            });
+        },
         manager,
         resourceId,
         resourceName,

@@ -11,6 +11,7 @@ export interface MarkdownLineReadOptions {
 }
 
 export interface MarkdownLineReadResult {
+  pdfPage?: number;
   content: string;
   startLine: number;
   endLine: number;
@@ -115,7 +116,17 @@ export async function readMarkdownLines(
   }
   if (pending || totalLines > 0) consumeLine(pending);
 
+  const map = /^<!--tau-pdf-pages:([0-9=,]+)-->$/.exec(pending.trim());
+  let pdfPage: number | undefined;
+  if (map && requestedStartLine < totalLines - 1) {
+    for (const entry of map[1].split(",")) {
+      const [line, page] = entry.split("=").map(Number);
+      if (line > requestedStartLine) break;
+      if (Number.isSafeInteger(page) && page > 0) pdfPage = page;
+    }
+  }
   return {
+    ...(pdfPage ? { pdfPage } : {}),
     content: selected.join(""),
     startLine: requestedStartLine,
     endLine: actualEndLine,

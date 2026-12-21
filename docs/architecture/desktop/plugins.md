@@ -65,6 +65,14 @@ Pi 包的安装和来源选择由普通插件提供，核心不识别生态包�
 
 唯一注册表在 `@tau/chat-ui/renderers`。作者在 activate 中 `await ctx.chat.registerToolRenderer({ mcpId, toolName, component })`，只引用本插件 MCP 的原始工具名；PluginHost 激活前校验、成功后发布；调用名与稳定内部 ID 分离，渲染器同时绑定二者，历史消息仍按原 SHA-256 标识命中。展示不受 MCP 执行开关/连接状态影响；signal 失效立即卸载，切库先清理旧运行时。本地工具返回 `{ content, render?: { version, data } }`（有限 JSON + 正整数版本），经 pi details 保存，实时与历史投影都保留 details；失败/取消回通用工具行，未知数据版本由插件 renderDefault 回退。渲染选择再校验绑定：只按实际 execution.toolName 命中，插件不能改选他人绑定；插件接收 execution 独立快照，不能改写宿主消息。不新增聊天 schema、内置工具覆盖或 MCP Apps 运行器。
 
+## PDF 文字识别
+
+桌面内置 PaddleOCR 和外部插件通过 `context.ocr.register` 登记提供方。主窗口持有注册表和本机偏好，主进程在转换时固定提供方和并发预算。PDFium 工作线程按需渲染页面、分批等待结果。插件仅获得本批 PNG，按输入页序返回文字块。停用、切库或断连后，迟到结果不得写入新任务。
+
+内置提供方经请求 ID 调用宿主管理的 Rust 辅助进程，主进程只接受当前主窗口在途批次，程序和模型路径由应用确定。该程序不属于第三方插件后台，第三方接入自有本机工具仍走独立后台的授权与生命周期。一个转换任务复用同一组模型，结束后关闭进程。
+
+转换正文附带页首行号与 PDF 物理页号的映射，随 Markdown 一同存储。按行读取时解析映射，Notebook 的引用携带页码；无映射时保留原文搜索和文本视图回退。
+
 ## 文件转录与 ASR
 
 本机媒体进度使用原stage/fraction/percent/bytes与可选opaque code/params。队列、Whisper/Qwen及下载producer在原事件时点提供显示语义，ASRTask、IPC和commands完整传递，renderer以已知code投影、未知message保真。fraction-only事件同样交付，不合成新时钟；MarkItDown与资料索引仅取原fraction数值事实，不把显示code用于队列判断。

@@ -1,3 +1,4 @@
+import { rendererOCRRegistry } from "./ocr";
 import { DesktopTextDecorations } from "./text-decorations";
 import { AgentExtensionDirectory } from "@tau/plugins/agent-providers";
 import { preparePluginAgentRuntime } from "@/commands/plugin-agent";
@@ -288,6 +289,7 @@ export class DesktopPluginRuntime {
       tts: rendererTTSRegistry,
       ttsSynthesis: desktopTTSSynthesis,
       asr: rendererASRRegistry,
+      ocr: rendererOCRRegistry,
       websocket: desktopWebSocket,
       images: rendererImagesRegistry,
       embeddings: rendererEmbeddingsRegistry,

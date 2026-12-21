@@ -6,7 +6,7 @@
  */
 
 import path from "node:path";
-import { Worker } from "node:worker_threads";
+import { MessageChannel, Worker } from "node:worker_threads";
 import type {
   ExtractPdfResult,
   PdfExtractProgress,
@@ -20,6 +20,13 @@ interface PendingRequest {
   resolve: (result: ExtractPdfResult) => void;
   reject: (error: Error) => void;
   onProgress?: (progress: PdfExtractProgress) => void;
+}
+
+interface Conversion {
+  pages: number[];
+  check?: () => void;
+  structured: boolean;
+  onRecognitionStart: () => void;
 }
 
 class PdfExtractClient {
@@ -97,7 +104,8 @@ class PdfExtractClient {
   extract(
     resolvedPath: string,
     onProgress?: (progress: PdfExtractProgress) => void,
-    password?: string
+    password?: string,
+    ocr?: PdfExtractWorkerRequest["ocr"]
   ): Promise<ExtractPdfResult> {
     this.clearIdleTimer();
     const worker = this.ensureWorker();
@@ -105,7 +113,8 @@ class PdfExtractClient {
     return new Promise<ExtractPdfResult>((resolve, reject) => {
       this.pending.set(id, { resolve, reject, onProgress });
       const request: PdfExtractWorkerRequest = { id, resolvedPath, password };
-      worker.postMessage(request);
+      if (ocr) worker.postMessage({ ...request, ocr }, [ocr.port]);
+      else worker.postMessage(request);
     });
   }
 
@@ -125,9 +134,41 @@ const pdfExtractClient = new PdfExtractClient();
 export function extractPdfInWorker(
   resolvedPath: string,
   onProgress?: (progress: PdfExtractProgress) => void,
-  password?: string
+  password?: string,
+  conversion?: Conversion
 ): Promise<ExtractPdfResult> {
-  return pdfExtractClient.extract(resolvedPath, onProgress, password);
+  if (!conversion) return pdfExtractClient.extract(resolvedPath, onProgress, password);
+  return convertPages(resolvedPath, onProgress, password, conversion);
+}
+
+async function convertPages(
+  resolvedPath: string,
+  onProgress: ((progress: PdfExtractProgress) => void) | undefined,
+  password: string | undefined,
+  conversion: Conversion
+) {
+  const { openOCRJob } = await import("../services/ocr");
+  const job = openOCRJob(conversion.check);
+  const { port1, port2 } = new MessageChannel();
+  port1.on("message", async images => {
+    conversion.onRecognitionStart();
+    try {
+      port1.postMessage({ texts: await job.recognize(images) });
+    } catch (error) {
+      port1.postMessage({ error: error instanceof Error ? error.message : "文字识别失败" });
+    }
+  });
+  try {
+    return await pdfExtractClient.extract(resolvedPath, onProgress, password, {
+      port: port2,
+      pages: conversion.pages,
+      structured: conversion.structured,
+      batchSize: job.pages,
+    });
+  } finally {
+    port1.close();
+    job.close();
+  }
 }
 
 export function disposePdfExtractWorker(): Promise<void> {

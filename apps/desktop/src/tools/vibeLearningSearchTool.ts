@@ -389,6 +389,7 @@ export const createUnifiedVibeLearningTool = (
             resourceId: result.resourceId,
             resourceName: result.resourceName,
             startLine: result.startLine,
+            pdfPage: result.pdfPage,
             endLine: result.endLine,
             totalLines: result.totalLines,
             truncated: result.truncated || false,
