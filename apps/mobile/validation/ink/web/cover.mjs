@@ -111,6 +111,8 @@ export async function latency(context) {
     }
     const result = await round(run);
     const { work, previewMs, platform, pageFrames, start, clock, gaps } = result;
+    if (request.returnToDraft && platform.thermal >= (context.platform === "ios" ? 2 : 3))
+      throw Error("设备温控达到停止条件");
     const writes = queue.measurements.slice(-7);
     if (
       platform.interruptions ||
@@ -255,7 +257,9 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     }
   }
   const beforeWatch = performance.now();
-  const start = summarize(await surface("watch", { observe: request.observe === true }));
+  const start = summarize(
+    await surface("watch", { observe: request.observe === true, catchUp: request.catchUp === true })
+  );
   const afterWatch = performance.now();
   const gaps = native.timing ? [] : undefined;
   const pressure =
@@ -273,7 +277,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     for (const y of [...rows, rows.at(-1)]) {
       const points = diagonal ? slantedLine(y, y === rows[0]) : trace(61, i => [180 + i * 10, y]);
       const before = native.stats.previewBatches ?? 0;
-      await native.submit(points, { phase: "paced" });
+      const stroke = await native.submit(points, { phase: "paced" });
+      if (feed && native.timing) feed.finishStroke(stroke.start, points);
       const actual = editor.strokes.at(-1).rows;
       if (points.length !== actual.length || !points.every((v, i) => v === actual[i]))
         throw Error("长笔原始采样丢失");
@@ -315,6 +320,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
           arrivalMs: distribution(feed.arrivals.map(v => v + offset)),
           startedMs: distribution(feed.started.map(v => v + offset)),
           completedMs: distribution(feed.completed.map(v => v + offset)),
+          dueToSendMs: distribution(feed.dueToSend),
+          dueToDrawMs: distribution(feed.dueToDraw.map(v => v + offset)),
           queueMs: distribution(feed.started.map((v, i) => v - feed.arrivals[i])),
           afterReleaseMs: distribution(feed.afterRelease),
           pressureMs: pressure ? distribution(pressure.activeMs) : null,

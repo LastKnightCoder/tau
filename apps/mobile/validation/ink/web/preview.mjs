@@ -80,6 +80,9 @@ export class PreviewFeed {
     this.started = [];
     this.completed = [];
     this.afterRelease = [];
+    this.delivered = [];
+    this.dueToSend = [];
+    this.dueToDraw = [];
     this.packets = 0;
     this.draws = 0;
     this.frameMs = 1000 / maxHz;
@@ -99,8 +102,30 @@ export class PreviewFeed {
         this.started.push(start - item.sent);
         this.completed.push(now - item.sent);
         this.afterRelease.push(now - item.released);
+        if (this.native.timing) {
+          item.done = now;
+          this.delivered.push(item);
+        }
       }
     }
+  }
+
+  // 用原始点的计划时刻对账，合并绘制的各包共享完成时间，发包前的等待不能漏算。
+  finishStroke(start, rows) {
+    if (!Number.isFinite(start)) throw Error("缺少回放起始时刻");
+    let offset = 0;
+    for (const { end, sent, done } of this.delivered) {
+      if (end <= offset || end > rows.length || end % 4) throw Error("预览采样范围异常");
+      for (; offset < end; offset += 4) {
+        const due = start + rows[offset + 3];
+        if (!Number.isFinite(sent - due) || !Number.isFinite(done - due))
+          throw Error("采样时序无效");
+        this.dueToSend.push(sent - due);
+        this.dueToDraw.push(done - due);
+      }
+    }
+    if (offset !== rows.length) throw Error("预览时序缺少采样点");
+    this.delivered.length = 0;
   }
 
   release() {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { PreviewQueue } from "./preview.mjs";
+import { PreviewFeed, PreviewQueue } from "./preview.mjs";
 
 function setup(t) {
   const frames = new Set();
@@ -23,6 +23,41 @@ function setup(t) {
   };
   return { log, queue, send, tick };
 }
+
+test("积压合并后仍按每个原始点的到期时刻计算等待，丢失末包时拒绝结算", t => {
+  setup(t);
+  const drawn = [];
+  const native = {
+    timing: true,
+    epoch: 3,
+    applied: new Map(),
+    accept(event) {
+      if (event.kind === "preview") drawn.push(...event.cooked);
+    },
+  };
+  const feed = new PreviewFeed(native, 60, 0, { schedule: true });
+  const rows = [1, 2, 1, 0, 2, 2, 1, 5, 3, 2, 1, 10, 4, 2, 1, 15];
+  for (const [offset, end, sentMs] of [
+    [0, 4, 1],
+    [4, 12, 12],
+    [12, 16, 20],
+  ]) {
+    feed.receive({
+      kind: "preview",
+      epoch: 3,
+      id: 2,
+      offset,
+      cooked: rows.slice(offset, end),
+      sentMs,
+    });
+  }
+  feed.receive({ kind: "stroke", epoch: 3, id: 2 });
+  feed.finishStroke(0, rows);
+  assert.deepEqual(drawn, rows);
+  assert.deepEqual(feed.dueToSend, [1, 7, 2, 5]);
+  assert.deepEqual(feed.dueToDraw, [50, 45, 40, 35]);
+  assert.throws(() => feed.finishStroke(60, rows));
+});
 
 test("首点立即出现，抬笔前排空迟到的连续点，下一帧不能再画一次", t => {
   const { queue, log, send, tick } = setup(t);

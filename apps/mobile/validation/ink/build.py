@@ -3,6 +3,7 @@
 import argparse
 from datetime import datetime
 from fnmatch import fnmatchcase
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,22 @@ from devices import APP, HERE, ID, BUILD_TARGETS, OUT, ROOT, artifact, wired_ipa
 TAURI = HERE / "src-tauri"
 GEN = TAURI / "gen"
 CLI = ROOT / "apps/mobile/node_modules/@tauri-apps/cli/tauri.js"
+
+
+def build_id():
+    # 两端原生产物不同。用共同的源码、夹具和实际 Wasm 标识同一批构建。
+    sources = sp.check_output([
+        "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+        "web", "fixtures", "web-build.mjs", "package.json", "src-tauri",
+        ROOT / "packages/ink",
+    ], cwd=HERE).split(b"\0")
+    wasm = OUT / "wasm/wasm32-unknown-unknown/release/tau_ink_wasm.wasm"
+    digest = sha256(wasm.read_bytes())
+    for name in sorted(set(sources) - {b""}):
+        path = HERE / os.fsdecode(name)
+        if path.is_file():
+            digest.update(name + b"\0" + sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def profile():
@@ -113,6 +130,7 @@ def main():
         os.environ.pop(key, None)
     command("cargo", "build", "--locked", "--manifest-path", ROOT / "packages/ink/wasm/Cargo.toml",
             "--release", "--target", "wasm32-unknown-unknown", "--target-dir", OUT / "wasm")
+    os.environ["INK_LAB_BUILD"] = build_id()
     command("node", "web-build.mjs")
     for target in args.targets:
         platform = "android" if target == "android" else "ios"
@@ -130,6 +148,7 @@ def main():
             shutil.copy2(GEN / "android/app/build/outputs/apk/universal/debug/app-universal-debug.apk", dest)
         else:
             build_ios(target)
+        (dest.parent / "build-id.txt").write_text(os.environ["INK_LAB_BUILD"])
         marker.unlink()
         print(f"已构建 {target}  {dest.relative_to(ROOT)}", flush=True)
 

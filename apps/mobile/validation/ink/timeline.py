@@ -48,12 +48,62 @@ def frame_summary(rounds):
             "over49": sum(row["over49"] for row in rows),
             "max": max(row["max"] for row in rows),
         }
-    return {
+    result = {
         "count": sum(w["count"] for w in windows),
         "dropped": sum(w["dropped"] for w in windows),
         "worst": max((w["worst"] for w in windows), key=lambda w: w.get("total", 0)),
         "stages": stages,
     }
+    if all("beforeGaps" in w for w in windows):
+        matched = []
+        missing = 0
+        previous = []
+        recorded = 0
+        for cycle, window in zip(rounds, windows):
+            platform = cycle["platform"]
+            if len(platform["gaps"]) != len(window["beforeGaps"]):
+                raise ValueError("长间隔和窗口帧明细不完整")
+            for (start, _), frame in zip(platform["gaps"], window["beforeGaps"]):
+                if frame:
+                    if frame["vsync"] != start:
+                        raise ValueError("窗口帧与长间隔不是同一刷新时间")
+                    matched.append(frame)
+                else:
+                    missing += 1
+            if "priorFrames" in window:
+                prior = window["priorFrames"]
+                if len(prior) != len(platform["gaps"]):
+                    raise ValueError("上一窗口帧明细不完整")
+                for (start, _), frame in zip(platform["gaps"], prior):
+                    if not frame:
+                        continue
+                    if frame["vsync"] >= start:
+                        raise ValueError("上一窗口帧的时间不早于长间隔起点")
+                    if "intended" in frame and "total" in frame:
+                        recorded += 1
+                        if frame["intended"] + frame["total"] > start:
+                            previous.append(frame)
+        result["beforeGaps"] = {
+            "matched": len(matched),
+            "unmatched": missing,
+            "omitted": sum(w["omitted"] for w in windows),
+            "unrecordedGaps": sum(
+                r["platform"]["frames"]["over49"] - len(r["platform"]["gaps"]) for r in rounds
+            ),
+            "over49": {
+                key: sum(row.get(key, -1) >= 49.9 for row in matched) for key in stages
+            },
+            "ms": {key: quantiles([r[key] for r in matched if key in r]) for key in stages},
+        }
+        if all("priorFrames" in w for w in windows):
+            result["priorFrames"] = {
+                "recorded": recorded,
+                "overlap": len(previous),
+                "over49DuringOverlap": {
+                    key: sum(row.get(key, -1) >= 49.9 for row in previous) for key in stages
+                },
+            }
+    return result
 
 
 def pulse_summary(rounds):
@@ -199,12 +249,13 @@ def summarize(path):
     ):
         raise ValueError("回放明细缺失、重复或乱序，不能汇总阶段结果")
     key = (
-        ("sim" if report["platform"] == "ios" else "android")
+        report.get("target", "sim" if report["platform"] == "ios" else "android")
         + "-"
         + report["nonce"][:8]
     )
     result = {
         "run": key,
+        "buildId": report.get("buildId"),
         "activeMs": data["activeMs"],
         "rounds": len(rounds),
         "points": report["metrics"]["points"],
@@ -256,6 +307,17 @@ def summarize(path):
             "worstMs": max(d["completedMs"]["max"] for d in delivery),
             "clockErrorMs": quantiles([c["transit"]["uncertainty"] for c in rounds]),
         }
+        if any("dueToSendMs" in d or "dueToDrawMs" in d for d in delivery):
+            for field in ("dueToSendMs", "dueToDrawMs"):
+                if any(
+                    d.get(field, {}).get("n") != c["work"]["verified"]
+                    for d, c in zip(delivery, rounds)
+                ):
+                    raise ValueError("采样时序与已核对的预览点数不一致")
+                result["delivery"][field] = {
+                    "p95ByRound": quantiles([d[field]["p95"] for d in delivery]),
+                    "worst": max(d[field]["max"] for d in delivery),
+                }
         result["pendingBytesPeak"] = report["metrics"]["counters"]["pendingBytesPeak"]
         result["cacheBytesPeak"] = max(s["cacheBytes"] for s in records)
     result["matchedDisplayGaps"] = 0

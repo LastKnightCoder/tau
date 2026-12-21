@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.view.Choreographer
 import android.view.FrameMetrics
 import android.view.Window
+import java.util.TreeMap
 import kotlin.math.roundToInt
 
 // 只在调度对照中记录到期后仍未执行的区间。与显示时间分开，不依赖 Choreographer。
@@ -68,6 +69,10 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
     }
     private val costs = fields.mapValues { LongArray(4) }
     private var worst = emptyMap<String,Double>()
+    // 后台仅保留一轮，回传长间隔起点及其上一张窗口帧，区分跨帧等待。
+    private class Sample(val intended: Long, val stages: LongArray)
+    private val byVsync = TreeMap<Long, Sample>()
+    private var omitted = 0
 
     @Synchronized
     override fun onFrameMetricsAvailable(window: Window, frame: FrameMetrics, missed: Int) {
@@ -75,8 +80,19 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
         dropped += missed
         val peak = frame.getMetric(FrameMetrics.TOTAL_DURATION) > costs.getValue("total")[3]
         val sample = if (peak) mutableMapOf<String,Double>() else null
+        val vsync = if (Build.VERSION.SDK_INT >= 26) frame.getMetric(FrameMetrics.VSYNC_TIMESTAMP) else -1L
+        val values = if (Build.VERSION.SDK_INT >= 26 && vsync > 0 &&
+                         byVsync.size < 2048 && !byVsync.containsKey(vsync)) {
+            val intended = frame.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP)
+            LongArray(fields.size).also { byVsync[vsync] = Sample(intended, it) }
+        } else {
+            omitted++
+            null
+        }
+        var index = 0
         for ((key,metric) in fields) {
             val ns = frame.getMetric(metric)
+            if (values != null) values[index++] = ns
             if (ns < 0) continue
             val row = costs.getValue(key)
             row[0]++
@@ -94,9 +110,22 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
         }
     }
 
+    private fun details(time: Long?): Map<String, Double> {
+        val row = byVsync[time ?: return emptyMap()] ?: return emptyMap()
+        val sample = mutableMapOf("vsync" to time/1000000.0)
+        if (row.intended > 0) sample["intended"] = row.intended/1000000.0
+        fields.keys.forEachIndexed { i, key ->
+            if (row.stages[i] >= 0) sample[key] = row.stages[i]/1000000.0
+        }
+        return sample
+    }
+
     @Synchronized
-    fun snapshot() = mapOf(
+    fun snapshot(gapStarts: List<Long>) = mapOf(
         "count" to count, "dropped" to dropped, "worst" to worst,
+        "omitted" to omitted,
+        "beforeGaps" to gapStarts.map { details(it) },
+        "priorFrames" to gapStarts.map { details(byVsync.lowerKey(it)) },
         "stages" to costs.mapValues { (_, row) ->
             mapOf("n" to row[0], "over16" to row[1], "over49" to row[2], "max" to row[3]/1000000.0)
         }
@@ -105,7 +134,9 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
 
 class FrameMeter(private val ink: InkView, private val window: Window) : Choreographer.FrameCallback {
     private var active = false
+    private var catchUp = false
     private val gaps = mutableListOf<List<Double>>()
+    private val gapStarts = mutableListOf<Long>()
     private var previous = 0L
     private var entered = 0L
     private var threadCpu = 0L
@@ -123,8 +154,9 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
     private var main: Pulse? = null
     private var windowFrames: WindowFrames? = null
 
-    fun start(observe: Boolean) {
+    fun start(observe: Boolean, catchUp: Boolean) {
         stop()
+        this.catchUp = catchUp
         if (observe) {
             val thread = HandlerThread("InkFrameProbe")
             thread.start()
@@ -137,6 +169,7 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
             main = Pulse(Handler(Looper.getMainLooper()))
         }
         gaps.clear()
+        gapStarts.clear()
         callbacks.clear()
         finishMs.clear()
         maxWork = 0L
@@ -184,6 +217,7 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
                 longest = maxOf(dt,longest)
                 val bucket = minOf(600000,(dt*10).roundToInt())
                 if (bucket >= 499 && gaps.size < 64) {
+                    gapStarts.add(previous)
                     gaps.add(listOf(previous/1000000.0,dt))
                     // 帧时间戳可能早于回调，线程 CPU 时间也不包括被挂起的时间。
                     callbacks.add(mapOf(
@@ -199,7 +233,8 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
             previous = frameTimeNanos
             entered = now
             threadCpu = cpu
-            val finished = ink.advance(frameTimeNanos)
+            // 刷新间隔仍按系统原始帧时间记录。回放可补上回调等待期间已到期的点。
+            val finished = ink.advance(if (catchUp) now else frameTimeNanos)
             work = System.nanoTime()-now
             if (finished && finishMs.size < 64) finishMs.add(work/1000000.0)
             maxWork = maxOf(maxWork,work)
@@ -215,13 +250,13 @@ class FrameMeter(private val ink: InkView, private val window: Window) : Choreog
                      "callbacks" to callbacks, "maxWorkMs" to maxWork/1000000.0, "finishMs" to finishMs,
                      "heapKiB" to Debug.getNativeHeapAllocatedSize()/1024, "reservedKiB" to Debug.getNativeHeapSize()/1024,
                      "managedKiB" to (Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())/1024,
-                     "enabled" to active, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
+                     "enabled" to active, "catchUp" to catchUp, "memoryKiB" to Debug.getPss(), "measurement" to "pss",
                      "thermal" to thermal, "maxHz" to (ink.display?.refreshRate ?: 0f),
                      "interruptions" to interruptions, "histogram" to buckets.map { listOf(it.key,it.value) },
                      "longest" to longest)
         main?.let { result["mainPulse"] = it.snapshot() }
         background?.let { result["workerPulse"] = it.snapshot() }
-        windowFrames?.let { result["windowFrames"] = it.snapshot() }
+        windowFrames?.let { result["windowFrames"] = it.snapshot(gapStarts) }
         return result
     }
 }

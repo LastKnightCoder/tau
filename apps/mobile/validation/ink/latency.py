@@ -1,4 +1,4 @@
-"""在专用模拟器上对照长笔的保存与确认。只写受控合成稿。"""
+"""对照长笔的保存与确认。只写受控合成稿，真机必须显式选择单组。"""
 
 import argparse
 import json
@@ -10,11 +10,13 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event, Thread
 
-from devices import ID, OUT, SIM, Device
+from devices import ANDROID_TARGETS, BUILD_TARGETS, ID, OUT, SIM, Device
 from trial import run
 
 
 def processes(device):
+    if device.target == "ipad":
+        return (), {"unavailable": "iPad 独立网页进程不可归属"}
     if device.target == "sim":
         table = sp.check_output(
             [*SIM, "spawn", device.uid, "launchctl", "list"], text=True
@@ -54,7 +56,7 @@ def processes(device):
     blocks = shell("dumpsys", "activity", "services", ID).split("* ServiceRecord{")
     children = [
         re.search(
-            r"app=ProcessRecord\{\S+ (\d+):com.android.webview:sandboxed_process", block
+            r"app=ProcessRecord\{\S+ (\d+):[\w.]+:sandboxed_process", block
         )
         for block in blocks
         if ID + "/org.chromium.content.app.Sandboxed" in block
@@ -132,7 +134,10 @@ def measure(
     sliced=False,
     prefer_clone=False,
     observe=False,
+    catch_up=False,
 ):
+    device.check_performance_target()
+    build = device.performance_build()
     incremental = variant != "full"
     direct = variant in ("direct", "ready", "frozen", "aligned")
     seed = variant in ("ready", "frozen", "aligned")
@@ -167,6 +172,7 @@ def measure(
             sliced=sliced,
             preferClone=prefer_clone,
             observe=observe,
+            catchUp=catch_up,
             duration=seconds,
             timeout=seconds + 110,
             snapshot=False,
@@ -177,6 +183,8 @@ def measure(
         if worker:
             worker.join()
     m = r["metrics"]
+    if r.get("buildId") != build["id"]:
+        raise RuntimeError("回放的构建标识与候选包不一致")
     result = r["result"]
     cycles = []
     for packet in [*windows, result]:
@@ -231,6 +239,8 @@ def measure(
             delivery = cycle["delivery"]
             if (
                 not delivery["packets"]
+                or delivery["dueToSendMs"]["n"] != 1927
+                or delivery["dueToDrawMs"]["n"] != 1927
                 or any(
                     delivery["packets"] != delivery[k]["n"]
                     for k in (
@@ -275,10 +285,11 @@ def measure(
         ):
             if len(gaps) != min(stats["over49"], 64):
                 raise RuntimeError("长帧明细与汇总不符")
-        if device.target == "android":
+        if device.target in ANDROID_TARGETS:
             platform = cycle["platform"]
             if (
                 len(platform["callbacks"]) != len(platform["gaps"])
+                or platform["catchUp"] != catch_up
                 or len(platform["finishMs"]) != len(cycle["strokes"])
                 or any(not stroke.get("ack") for stroke in cycle["strokes"])
             ):
@@ -287,6 +298,11 @@ def measure(
                 window = platform["windowFrames"]
                 if not window["count"] or window["count"] != window["stages"]["total"]["n"]:
                     raise RuntimeError("窗口绘制测量不完整")
+                if len(window["beforeGaps"]) != len(platform["gaps"]) or any(
+                    frame and frame["vsync"] != start
+                    for frame, (start, _) in zip(window["beforeGaps"], platform["gaps"])
+                ):
+                    raise RuntimeError("长间隔起点和窗口绘制帧不一致")
                 for pulse in (
                     platform["workerPulse"],
                     platform["mainPulse"],
@@ -321,6 +337,7 @@ def measure(
     if seconds:
         (base / "report.json").write_text(json.dumps(r, ensure_ascii=False, indent=2))
     stats = summarize(r)
+    stats["build"] = build
     stats["hostLoad"] = load
     stats["direct"] = direct
     stats["variant"] = variant
@@ -334,6 +351,7 @@ def measure(
         pendingBytes=m["counters"]["pendingBytesPeak"],
         cacheBytes=max(s["cacheBytes"] for c in cycles for s in c["strokes"]),
         observe=observe,
+        catchUp=catch_up,
         cloned=sum(s["fileCosts"]["cloned"] for c in cycles for s in c["strokes"]),
     )
     stats["draws"] = m["counters"].get("draw", 0)
@@ -353,7 +371,10 @@ def measure(
 
 
 def reopen(device, sample, *, strokes=807):
+    device.check_performance_target()
     resume, _ = run(device, "resume", snapshot=False, timeout=60)
+    if resume.get("buildId") != device.performance_build()["id"]:
+        raise RuntimeError("冷重开前后构建标识不同")
     if resume["strokes"] != strokes or device.file("fixture.json") != sample:
         raise RuntimeError("重开后发生变化")
     print(device.target, "重开一致", len(sample))
@@ -367,7 +388,7 @@ def quick(device):
         schedule=True,
         lean=True,
         view_preview=True,
-        prefer_clone=device.target == "sim",
+        prefer_clone=device.target in ("sim", "ipad"),
     )
     reopen(device, sample)
     return sample
@@ -375,7 +396,7 @@ def quick(device):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("targets", nargs="+", choices=("sim", "android"))
+    parser.add_argument("targets", nargs="+", choices=(*BUILD_TARGETS, "handset"))
     parser.add_argument("--install", action="store_true")
     parser.add_argument(
         "--seconds", type=int, default=0, help="在同一进程反复回放增量组并采样内存"
@@ -410,7 +431,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--prefer-clone",
         action="store_true",
-        help="iPad 模拟器的增量基线优先使用文件克隆",
+        help="iPad 和模拟器的增量基线优先使用文件克隆",
     )
     parser.add_argument(
         "--quick", action="store_true", help="并行跑一次受控积压并重开合成稿"
@@ -420,13 +441,19 @@ if __name__ == "__main__":
         action="store_true",
         help="在 Android 单组回放时对照主线程、后台与页面计时器",
     )
+    parser.add_argument("--catch-up", action="store_true", help="Android 按回调入口补齐已到期的合成点")
+    parser.add_argument("--sliced", action="store_true", help="将另一张密集页的重绘分摊到多帧")
     args = parser.parse_args()
-    if args.observe and (args.targets != ["android"] or not args.variant or args.quick):
-        parser.error("独立计时对照需要 android 和 --variant")
+    if args.sliced and (args.pressure != "render" or not args.variant):
+        parser.error("分帧重绘需要指定 --variant 和 --pressure render")
+    if args.catch_up and (not args.variant or not set(args.targets) <= set(ANDROID_TARGETS)):
+        parser.error("补齐到期点需要 Android 单组回放")
+    if args.observe and (len(args.targets) != 1 or args.targets[0] not in ANDROID_TARGETS or not args.variant or args.quick):
+        parser.error("独立计时对照需要一个 Android 目标和 --variant")
     if args.prefer_clone and (
-        not args.lean or args.targets != ["sim"] or not args.variant
+        not args.lean or len(args.targets) != 1 or args.targets[0] not in ("sim", "ipad") or not args.variant
     ):
-        parser.error("文件克隆对照需要 sim、--variant 和 --lean")
+        parser.error("文件克隆对照需要 sim 或 ipad、--variant 和 --lean")
     if args.quick and (
         args.pipeline
         or args.variant
@@ -461,10 +488,15 @@ if __name__ == "__main__":
         parser.error("不能同时指定单组和多组")
     if not 0 <= args.seconds <= 3600:
         parser.error("时长应在 0 到 3600 秒之间")
+    if set(args.targets) & {"handset", "ipad"} and not (args.quick or (args.variant and not args.compare_schedule)):
+        parser.error("真机请指定 --quick 或单组 --variant，避免默认启动多轮对照")
     devices = [Device(t) for t in args.targets]
     if args.install:
         for device in devices:
+            device.check_performance_target()
             device.install()
+    if len(devices) > 1 and len({d.performance_build()["id"] for d in devices}) != 1:
+        raise RuntimeError("目标构建不同，不能合并对照")
     if args.quick:
         with ThreadPoolExecutor(max_workers=len(devices)) as pool:
             pages = list(pool.map(quick, devices))
@@ -506,6 +538,8 @@ if __name__ == "__main__":
                 view_preview=args.view_preview,
                 prefer_clone=args.prefer_clone,
                 observe=args.observe,
+                catch_up=args.catch_up,
+                sliced=args.sliced,
             )
             if sample is not None and current != sample:
                 raise RuntimeError("整页与增量传输保存的内容不同")

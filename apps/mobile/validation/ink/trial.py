@@ -26,7 +26,6 @@ def run(
         "continuation",
         "handoff",
         "viewport",
-        "latency",
         "saveCosts",
         "fileHeap",
         "allocations",
@@ -52,6 +51,7 @@ def run(
     if on_launch:
         on_launch(device, nonce)
     result = device.report(nonce, timeout)
+    result["target"] = device.target
     if device.target in ("ipad", "handset"):
         result["manualDraftsUnchanged"] = before == device.manual_drafts()
         if not result["manualDraftsUnchanged"]:

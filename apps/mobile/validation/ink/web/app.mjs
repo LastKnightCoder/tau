@@ -13,7 +13,7 @@ import { palette } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
 import { Editor } from "./editor.mjs";
 import { probes, reconnectRequest } from "./probes.mjs";
-import { NativeInk, surface, painted } from "./native.mjs";
+import { NativeInk, painted } from "./native.mjs";
 import { attachPointer } from "./pointer.mjs";
 
 const get = id => document.getElementById(id);
@@ -394,7 +394,7 @@ async function start() {
   const stable = await native.settled();
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
-  document.body.inert = false;
+  document.body.inert = trial && scenario === "latency";
   window.addEventListener("resize", () => native.update().catch(failed));
   // 诊断文件只含最后一次快照。连续抬笔只标脏，不给每一笔增加一次排队刷盘。
   let diagnosticTimer, collecting;
@@ -551,6 +551,7 @@ async function start() {
   }
   await send({
     status: "ready",
+    buildId: __INK_BUILD__,
     nonce,
     case: scenario,
     platform,
@@ -581,15 +582,18 @@ async function start() {
       })
     ),
   });
+  if (trial && scenario === "latency" && !request.returnToDraft) document.body.inert = false;
   if (trial && request.returnToDraft) {
     native.backend = "web";
     await native.update();
+    document.body.inert = false;
     const done = button("sheet", "开始试写", () => location.reload());
     done.id = "return";
     done.textContent = "回放已完成 · 轻点返回手写稿";
   }
 }
 start().catch(error => {
+  document.body.inert = false;
   failed(error);
   void send({
     status: "error",

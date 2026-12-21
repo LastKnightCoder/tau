@@ -13,6 +13,7 @@ await build({
   root: "web",
   base: "./",
   define: {
+    __INK_BUILD__: JSON.stringify(process.env.INK_LAB_BUILD ?? null),
     __INK_WASM__: JSON.stringify(wasm.toString("base64")),
     __PRACTICE__: JSON.stringify(readFileSync("fixtures/practice.pdf", "base64")),
     __WORKSHEET__: JSON.stringify(readFileSync("fixtures/worksheet.pdf", "base64")),

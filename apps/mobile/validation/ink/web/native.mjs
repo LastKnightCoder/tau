@@ -23,12 +23,20 @@ export function encodeSamples(rows) {
 }
 
 function strokeSamples(value) {
-  const bytes = Uint8Array.from(atob(value), c => c.charCodeAt(0));
-  if (!bytes.length || bytes.length % 32) throw Error("合成笔迹数据不完整");
+  const binary = atob(value);
+  if (!binary.length || binary.length % 32 || binary.length > 200000 * 32)
+    throw Error("笔迹数据长度异常");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
   const view = new DataView(bytes.buffer);
-  const values = new Float32Array(bytes.length / 4);
-  for (let i = 0; i < values.length; i++) values[i] = view.getFloat32(i * 4, true);
-  return [values.subarray(0, values.length / 2), values.subarray(values.length / 2)];
+  // 原始点会进入撤销历史，不能连带保留只用于本次对账的滤波点。
+  const raw = new Float32Array(bytes.length / 8);
+  const cooked = new Float32Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    raw[i] = view.getFloat32(i * 4, true);
+    cooked[i] = view.getFloat32(raw.byteLength + i * 4, true);
+  }
+  return [raw, cooked];
 }
 
 export class NativeInk {
@@ -108,7 +116,8 @@ export class NativeInk {
   }
 
   async connect() {
-    const { epoch, retired } = await invoke("connect", { onEvent: this.channel });
+    const { epoch, retired, packedStroke } = await invoke("connect", { onEvent: this.channel });
+    this.packedStroke = packedStroke === true;
     // 返回试写稿会重新加载页面，原生视图仍保留上一次的布局序号。
     this.retired = retired;
     this.epoch = Math.max(this.epoch, epoch);
@@ -191,7 +200,7 @@ export class NativeInk {
       target: this.editor.target,
     });
     if (this.layouts.size > 32) this.layouts.delete(this.layouts.keys().next().value);
-    this.setup = this.setup.catch(() => {}).then(() => surface("layout", { layout }));
+    this.setup = this.setup.catch(() => undefined).then(() => surface("layout", { layout }));
     return this.setup;
   }
 
@@ -315,10 +324,11 @@ export class NativeInk {
         throw Error("页面已切换，拒绝旧预览");
       const { layout, tool, color } = sourceLayout;
       const source = { touch: "触摸", pen: "笔", synthetic: "合成" }[event.source];
-      if (event.samples !== undefined) {
-        if (!this.viewPreview || event.source !== "synthetic") throw Error("非合成稿的预览数据");
+      if (this.packedStroke) {
+        if (typeof event.samples !== "string" || raw !== undefined || cooked !== undefined)
+          throw Error("原生笔迹编码与连接约定不符");
         [raw, cooked] = strokeSamples(event.samples);
-      }
+      } else if (event.samples !== undefined) throw Error("非预期的紧凑笔迹");
       if (!source || !raw?.length || !cooked?.length || raw.length !== cooked.length)
         throw Error("批次长度或来源异常");
       const input = raw instanceof Float32Array ? raw : new Float32Array(raw);

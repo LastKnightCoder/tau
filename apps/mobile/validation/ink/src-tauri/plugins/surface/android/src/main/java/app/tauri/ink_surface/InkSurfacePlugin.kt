@@ -22,6 +22,7 @@ class Action {
     var id = 0
     var accepted = false
     var observe = false
+    var catchUp = false
     var rows = floatArrayOf()
     var batch = 16
     var phase = "complete"
@@ -73,7 +74,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                     }
                     "snapshot" -> return@runOnUiThread capturePage(host,page,invoke)
                     "watch" -> {
-                        meter.start(args.observe)
+                        meter.start(args.observe, args.catchUp)
                         return@runOnUiThread invoke.resolveObject(meter.metrics())
                     }
                     "frames" -> return@runOnUiThread invoke.resolveObject(meter.metrics())

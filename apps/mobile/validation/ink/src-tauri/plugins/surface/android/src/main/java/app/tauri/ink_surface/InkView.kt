@@ -240,7 +240,7 @@ class InkView(context: Context) : View(context) {
     )
 
     // 旧页面的临时预览不能混入重载后的稿件，撤下它们也不代表保存成功。
-    fun connect(next: Channel): Map<String, Int> {
+    fun connect(next: Channel): Map<String, Any> {
         val retired = pending.size
         channel = null
         cancel("reloaded")
@@ -251,7 +251,7 @@ class InkView(context: Context) : View(context) {
         webPen.reset()
         visibility = INVISIBLE
         channel = next
-        return mapOf("epoch" to lastEpoch, "retired" to retired)
+        return mapOf("epoch" to lastEpoch, "retired" to retired, "packedStroke" to true)
     }
 
     fun configure(layout: InkLayout, web: WebView) {
@@ -374,17 +374,12 @@ class InkView(context: Context) : View(context) {
             "filterUs" to trace.filterUs,
             "previewEncodeUs" to trace.previewEncodeUs
         )
-        if (trace.source == "synthetic" && trace.spec.viewPreview && trace.spec.tiledPreview) {
-            // 合成回放保留两份完整的 Float32，避免在显示回调逐点转十进制。
-            val bytes = ByteArray(trace.size * 8)
-            val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
-            floats.put(trace.raw, 0, trace.size)
-            floats.put(trace.cooked, 0, trace.size)
-            fields["samples"] = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        } else {
-            fields["raw"] = trace.raw.copyOf(trace.size)
-            fields["cooked"] = trace.cooked.copyOf(trace.size)
-        }
+        // 原始点和滤波点各保留一份完整 Float32，避免在主线程逐点转十进制。
+        val bytes = ByteArray(trace.size * 8)
+        val floats = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+        floats.put(trace.raw, 0, trace.size)
+        floats.put(trace.cooked, 0, trace.size)
+        fields["samples"] = Base64.encodeToString(bytes, Base64.NO_WRAP)
         channel?.sendObject(fields)
     }
 
@@ -488,7 +483,7 @@ class InkView(context: Context) : View(context) {
         val elapsed = (time-trace.start) / 1000000.0
         val start = trace.size
         var end = start
-        while (end < rows.size && rows[end+3] <= elapsed+0.05) end += 4
+        while (end < rows.size && rows[end+3] <= elapsed) end += 4
         if (end <= start || !append(rows.copyOfRange(start,end)) || end != rows.size) return false
         playback = null
         finish()

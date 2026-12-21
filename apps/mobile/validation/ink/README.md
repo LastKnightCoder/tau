@@ -24,6 +24,25 @@ python3 trial.py sim android --install --case input
 - `handset` 为明确选定的 Android ARM64 手机。按 [Android 调试桥指引](https://developer.android.com/tools/adb#wireless)配对后，以手机无线调试主页当前连接端口连接。已配对仍无设备时先检查同一局域网与连接端口。不要重启正在跑别的任务的 ADB 服务。可用独立本机端口 `adb -P "$INK_ADB_PORT" start-server`，再用同一端口执行 `adb -P "$INK_ADB_PORT" connect "$INK_ANDROID_PHONE"`。端口、目标仅保留在本机环境变量中，勿写入脚本或共享日志。
 - 运行 `python3 build.py android`，确认终端内 `INK_ANDROID_PHONE` 为准确的已授权设备选择器，`INK_ADB_PORT` 默认为 5037。执行 `python3 trial.py handset --install --case input`。外部脚本只操作该包自己的沙箱。应用画面由自身 Window 的 PixelCopy 提供，Android 8 以下加 `--no-snapshot`。测试结束执行 `python3 devices.py handset launch` 进入普通试写，确认后释放本次专用 ADB 服务。不要在他人试写时重装或重启。真机不接收模拟器的系统手势注入。
 
+### 同版本真机短测
+
+先按上节选定闲置的测试机。Android 也可用 USB 连接，`INK_ANDROID_PHONE` 取已授权的准确选择器。先确认没有人在写，解锁后停在系统桌面。驱动在覆盖安装、计时和冷重开前检查手机锁屏和前台，遇到其他应用即停止。不要通过切走其他应用或改变锁屏、亮度、刷新率来完成测试。iPad 需要有线、已配对且解锁。只运行独立 Lab，记录供电、温控和实际刷新率，试写文件只比对大小和修改时间。
+
+```sh
+python3 build.py android
+python3 latency.py handset --install --quick
+python3 latency.py handset --variant aligned --lean --view-preview --schedule
+python3 latency.py handset --variant aligned --lean --view-preview --schedule --observe
+python3 latency.py handset --variant aligned --lean --view-preview --schedule --pressure render
+python3 latency.py handset --variant aligned --lean --view-preview --schedule --pressure render --sliced
+```
+
+最后两组只比较重绘另一页的调度。`--sliced` 在相同压力下把每次重绘分到多个刷新周期，核对 16 次各 800 笔、最终像素和落盘内容。对照前台等待和后台完成时间，必要时按反向顺序复核。
+
+有 iPad 时从同份源码执行 `python3 build.py ipad`，先跑 `python3 latency.py ipad --install --quick`，再用 `python3 latency.py ipad --variant aligned --lean --view-preview --schedule --prefer-clone`。两台设备都空闲并已装好时可用 `python3 latency.py handset ipad --quick` 逐字节比较。试验覆盖合成稿，重开后按画面提示回到试写。真机只允许显式快测或指定单组。iPad 无法归属的独立网页进程记作不可用。
+
+`summary.json` 的 `build.id` 对应共同源码、夹具及实际 Wasm，回放和重开须与本机构建记录相符。Android 模拟器和手机共用一个 APK，另核对设备安装文件与本地包的 SHA-256。没有标识的旧包先重建。相同标识不代表平台、编译选项、时钟和负载一致。两端计时结果分开报告。
+
 ## 日常快测
 
 在专用模拟器启动、构建成功后运行 `python3 latency.py sim android --install --quick`，已安装本次构建时省去 `--install`。只改一端时可以只列该端。两端同时跑一个受控积压样本，检查每笔预览完整性、合并、取消、原生与 Wasm、待确认内存、保存与重开，双端运行还逐字节比较结果。iPad 模拟器快测优先克隆已确认的文件前缀，`cloned` 是实际命中次数。失败先复现这一个样本。合成稿会被覆盖。
@@ -152,7 +171,9 @@ python3 latency.py android --variant aligned --lean --view-preview --schedule --
 python3 latency.py android --variant aligned --lean --view-preview --schedule --observe --pressure render
 ```
 
-- `--observe` 仅用于 Android 专用模拟器。默认关闭。它在页面、原生主线程和一个独立后台线程各设一个 16 ms 计时器。逾期至少 16 ms 才记录从到期至实际执行的区间。后台线程也收集窗口帧统计。额外调度会影响测量，不与关闭计时的组混算。
+- `--observe` 适用于 Android 模拟器和已选手机。默认关闭。它在页面、原生主线程和一个独立后台线程各设一个 16 ms 计时器。逾期至少 16 ms 才记录从到期至实际执行的区间。后台线程也收集窗口帧统计。额外调度会影响测量，不与关闭计时的组混算。
+- `windowFrames.beforeGaps` 只匹配与原生长间隔起点具有相同 VSYNC 时间戳的窗口帧。`priorFrames` 另看时间戳更早的最近一张已收窗口帧，计划起点加总耗时仍晚于间隔起点才算重叠。每轮最多索引 2,048 帧、保留前 64 个长间隔。核对未索引、系统丢通知、未匹配和超出明细上限各项。重叠帧的慢阶段不保证发生在重叠区间内。
+- Android 单组另加 `--catch-up`，以显示回调到达时刻为合成回放的截止点。默认按帧时间投递。分别看 `delivery.dueToSendMs`（每点到期到发包）、`dueToDrawMs`（到页面绘制返回）和 `completedMs`（按包从发出计时）。合批仍按原始输入的每个点核算。跨时钟看 `clockErrorMs`，这些数字均不代表物理笔尖到屏幕的延迟。
 - `costs.pulses.longFrameOverlap` 按计时器组合统计与页面长间隔相交的次数。`slowReturns` 记录扣除校准误差仍超过 16 ms 的 Rust 返回至页面区间。`none` 仅表示未匹配到逾期区间。查看 `windowFrames.dropped` 和各阶段有效样本数 `n`，再比较 `over16`（至少 16.667 ms）及 `over49`（至少 49.9 ms）。各窗口阶段可能重叠。
 - `resumeWorker` 为写入结束到 Rust 异步任务重新运行，`dispatchReturn` 为此后直到页面处理结果。Android 笔迹确认另拆分为 `ackToRust`、`rustToPlugin`、`toMain`、`apply`、`pluginToRust` 和 `rustToPage`。跨两个原生时钟的估计需要合计两次校准误差。
 
@@ -175,7 +196,7 @@ python3 handoff.py android --schedule
 
 - `--compare-schedule` 分别复现六包一起抵达、另一页密集绘制、平稳输入，每组轮换三对。单跑可用 `--variant aligned --pressure burst`、`--pressure render` 或 `--pressure none`，加 `--schedule` 开启迟到预览合并。`delivery` 按原始包统计到达、开始处理、发完绘制调用的估计间隔。`queueMs` 是进入页面到实际消费的时间，`afterReleaseMs` 从解除受控积压或绘制竞争算到绘制调用返回，两者均使用页面时钟。`transit` 按实际绘制统计，每次合并只取最新一包。时间对齐误差和显示回调间隔单独保留。
 - `--lean` 直接交付后仅保留待确认编号，合成稿按版本读取已提交的文件前缀。`--case recovery --lean` 覆盖提交前中断、重试、拒绝旧版本和撤销分叉。`timeline.py` 的 5 分钟窗口保留末尾不足 5 分钟的采样，比较时分开列出。
-- `--case allocations` 在同一进程分别测空调用、合成文件读写和不同分批的预览。`--view-preview` 只对模拟器合成几何开启 WebView 直送。`latency.py` 的预置背景组与 `handoff.py --schedule` 可以加上同一选项，完整笔画、取消和确认保持原通道。
+- `--case allocations` 在同一进程分别测空调用、合成文件读写和不同分批的预览。`--view-preview` 只对隔离回放的合成几何开启 WebView 直送。`latency.py` 的预置背景组与 `handoff.py --schedule` 可以加上同一选项，完整笔画、取消和确认保持原通道。Android 在连接时声明紧凑提交，将等长的原始点与滤波点依次按小端 Float32 编码，页面分开解码并以 Wasm 核对后接纳。
 - `handoff.py --schedule` 仅用于录制交接。核对同目录的 `colors.json`、帧数和异常位置，保留判读依据后删除临时录像。
 
 阶段验收只在专项快测通过后启动。使用同一份合成稿和已安装的候选构建，两个终端各跑一端。等待重开后，分别对两端回执执行 `timeline.py`。iPad 模拟器加 `--prefer-clone`，从汇总的 `cloned` 核对实际命中。

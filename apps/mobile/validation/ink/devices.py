@@ -1,6 +1,7 @@
 """独立验证应用的设备入口。所有写操作均需明确目标，不枚举并选择首台设备。"""
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -105,6 +106,7 @@ def handset():
 class Device:
     def __init__(self, target):
         self.target = target
+        self._performance_build = None
         if target in IOS_SIMS:
             self.uid = simulator(target)
         elif target in ANDROID_TARGETS:
@@ -121,6 +123,58 @@ class Device:
         lock = dev("device", "info", "lockState", "--device", self.uid)
         if lock.get("passcodeRequired", True):
             raise RuntimeError("iPad 已锁定，停止设备写入和启动")
+
+    def performance_build(self):
+        path = artifact(self.target)
+        marker = path.parent / "build-id.txt"
+        if (path.parent / ".incomplete").exists() or not path.exists() or not marker.is_file():
+            raise RuntimeError("请先完成对应平台的 Ink Lab 构建")
+        identity = marker.read_text().strip()
+        if not re.fullmatch("[0-9a-f]{64}", identity):
+            raise RuntimeError("缺少本次构建标识")
+        build = {"id": identity}
+        if self.target in ANDROID_TARGETS:
+            packages = sp.check_output(
+                [*self.adb, "shell", "pm", "path", ID], text=True, timeout=10
+            ).splitlines()
+            if len(packages) != 1 or not re.fullmatch(r"package:/[\w./=+~-]+/base\.apk", packages[0]):
+                raise RuntimeError("找不到单一的 Ink Lab 安装包")
+            installed = sp.check_output(
+                [*self.adb, "shell", "sha256sum", packages[0].removeprefix("package:")],
+                text=True, timeout=30,
+            ).split()[0]
+            if installed != hashlib.sha256(path.read_bytes()).hexdigest():
+                raise RuntimeError("设备上的 APK 与候选构建不一致")
+            build["apkSha256"] = installed
+        if self._performance_build is not None and self._performance_build != build:
+            raise RuntimeError("本次验证期间候选构建发生变化")
+        self._performance_build = build
+        return build
+
+    def check_performance_target(self):
+        if self.target == "ipad":
+            self.check_pad()
+        if self.target != "handset":
+            return
+
+        def shell(command):
+            return sp.check_output([*self.adb, "shell", command], timeout=10, text=True)
+
+        # 仅检查已选手机。其他调试应用可能也包含 launcher 字样。
+        lock = shell("dumpsys window policy | grep 'showing='")
+        if "showing=false" not in lock or "showing=true" in lock:
+            raise RuntimeError("手机还在锁屏，停止性能验证")
+        home = shell(
+            "cmd package resolve-activity --brief -a android.intent.action.MAIN "
+            "-c android.intent.category.HOME"
+        ).splitlines()
+        package = home[-1].split("/")[0] if home else ""
+        focus = shell("dumpsys window | grep 'mCurrentFocus='")
+        if not any(
+            "." in name and re.search(r"\s" + re.escape(name) + "/", focus)
+            for name in (ID, package)
+        ):
+            raise RuntimeError("手机前台不是系统桌面或 Ink Lab，暂停以免打断其他应用")
 
     def manual_drafts(self):
         """外部验证只看试写文件元数据，不回收私人内容。"""
