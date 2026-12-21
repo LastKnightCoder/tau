@@ -263,7 +263,9 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
   const afterWatch = performance.now();
   const gaps = native.timing ? [] : undefined;
   const pressure =
-    request.pressure === "render" ? renderingPressure(editor, request.sliced === true) : null;
+    request.pressure === "render"
+      ? renderingPressure(editor, request.sliced === true, request.readOften === true)
+      : null;
   const lowerOffset =
     Math.max(start.clockMs - afterWatch, ...calibrations.map(([, t, b]) => t - b)) - 1;
   const feed =
@@ -327,7 +329,9 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
           pressureMs: pressure ? distribution(pressure.activeMs) : null,
           redraw: pressure
             ? {
-                ...pressure.verify(),
+                ...pressure.verify(gaps),
+                submitMs: distribution(pressure.slices.map(row => row.read - row.start)),
+                readMs: distribution(pressure.slices.map(row => row.end - row.read)),
                 activeMs: distribution(pressure.jobs.map(job => job.cost)),
                 elapsedMs: distribution(pressure.jobs.map(job => job.elapsed)),
               }

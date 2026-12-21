@@ -132,6 +132,7 @@ def measure(
     lean=False,
     view_preview=False,
     sliced=False,
+    read_often=False,
     prefer_clone=False,
     observe=False,
     catch_up=False,
@@ -170,6 +171,7 @@ def measure(
             schedule=schedule,
             pressure=pressure,
             sliced=sliced,
+            readOften=read_often,
             preferClone=prefer_clone,
             observe=observe,
             catchUp=catch_up,
@@ -263,9 +265,15 @@ def measure(
                 raise RuntimeError("成批交付时绘制次数未减半")
             if pressure == "render":
                 redraw = delivery["redraw"]
+                # 部分 WebView 以字符串枚举返回 willReadFrequently。
+                hint = redraw["frequent"]
+                if read_often and hint is not True and hint != "true":
+                    raise RuntimeError("频繁读取提示未生效")
                 if (
                     not delivery["pressureMs"]
                     or redraw["sliced"] != sliced
+                    or redraw["submitMs"]["n"] != delivery["pressureMs"]["n"]
+                    or redraw["readMs"]["n"] != delivery["pressureMs"]["n"]
                     or redraw["strokes"] != 16 * 800
                     or redraw["activeMs"]["n"] != 16
                 ):
@@ -450,7 +458,10 @@ if __name__ == "__main__":
     )
     parser.add_argument("--catch-up", action="store_true", help="Android 按回调入口补齐已到期的合成点")
     parser.add_argument("--sliced", action="store_true", help="将另一张密集页的重绘分摊到多帧")
+    parser.add_argument("--read-often", action="store_true", help="对照另一张密集页的频繁像素读取提示")
     args = parser.parse_args()
+    if args.read_often and not args.sliced:
+        parser.error("读回对照需要 --sliced 和 --pressure render")
     if args.sliced and (args.pressure != "render" or not args.variant):
         parser.error("分帧重绘需要指定 --variant 和 --pressure render")
     if args.catch_up and (not args.variant or not set(args.targets) <= set(ANDROID_TARGETS)):
@@ -547,6 +558,7 @@ if __name__ == "__main__":
                 observe=args.observe,
                 catch_up=args.catch_up,
                 sliced=args.sliced,
+                read_often=args.read_often,
             )
             if sample is not None and current != sample:
                 raise RuntimeError("整页与增量传输保存的内容不同")

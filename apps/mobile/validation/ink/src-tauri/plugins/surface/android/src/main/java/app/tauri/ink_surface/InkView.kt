@@ -229,6 +229,7 @@ class InkView(context: Context) : View(context) {
     private var webView: WeakReference<WebView>? = null
     private var current: Trace? = null
     private var playback: FloatArray? = null
+    private var interruptedPlayback = false
     internal var firstInk: FirstInk? = null
     private class Pending(val id: Int, val overlay: Trace?)
     private val pending = mutableListOf<Pending>()
@@ -250,6 +251,7 @@ class InkView(context: Context) : View(context) {
         heldBytes = 0
         spec = null
         webPen.reset()
+        interruptedPlayback = false
         visibility = INVISIBLE
         channel = next
         return mapOf("epoch" to lastEpoch, "retired" to retired, "packedStroke" to true)
@@ -452,6 +454,12 @@ class InkView(context: Context) : View(context) {
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (spec?.enabled != true) return false
         if (event.actionMasked == MotionEvent.ACTION_DOWN && cover()?.contains(event.x,event.y)==true) return false
+        // 终止自动回放的接触及其后续触点不能成为合成稿里的新笔。
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && playback != null) {
+            interruptedPlayback = true
+            cancel("interrupted")
+        }
+        if (interruptedPlayback) return true
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {

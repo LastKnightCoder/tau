@@ -39,6 +39,10 @@ python3 latency.py handset --variant aligned --lean --view-preview --schedule --
 
 最后两组只比较重绘另一页的调度。`--sliced` 在相同压力下把每次重绘分到多个刷新周期，按含像素读回的分片耗时调节下一片笔数，核对 16 次各 800 笔、最终像素和落盘内容。对照前台等待和后台完成时间，必要时按反向顺序复核。
 
+定位分片停顿时，最后一条命令可另加 `--read-often`，只给另一页的画布设置频繁读取提示。看 `redraw.frequent` 的实际属性及 `submitMs`、`readMs` 两项分布。`slowest` 保留最慢分片的起止、任务序号、笔数及开始读取时刻。`drawOverlap`、`readOverlap` 按已记录的页面长间隔分别计算交集，可能重复计数。读取区间包含等待栅格化的时间。不能用该对照推断前台画布也应更改设置。
+
+手机试验中有人接手时停止本轮，不再安装或重启。Android 在按时间回放期间触碰画板会打断回放，终止这次回放的接触不写入隔离稿。回放成功或失败后都可轻点返回手写区。用专用模拟器运行 `python3 lifecycle.py android --touch-stop` 检查中断时已确认的合成稿不变，能回到正常启动。该命令会在模拟器内注入系统触摸，不接收真机目标。
+
 有 iPad 时从同份源码执行 `python3 build.py ipad`，先跑 `python3 latency.py ipad --install --quick`，再用 `python3 latency.py ipad --variant aligned --lean --view-preview --schedule --prefer-clone`。两台设备都空闲并已装好时可用 `python3 latency.py handset ipad --quick` 逐字节比较。试验覆盖合成稿，重开后按画面提示回到试写。真机只允许显式快测或指定单组。iPad 无法归属的独立网页进程记作不可用。
 
 `summary.json` 的 `build.id` 对应共同源码、夹具及实际 Wasm，回放和重开须与本机构建记录相符。Android 模拟器和手机共用一个 APK，另核对设备安装文件与本地包的 SHA-256。没有标识的旧包先重建。相同标识不代表平台、编译选项、时钟和负载一致。两端计时结果分开报告。

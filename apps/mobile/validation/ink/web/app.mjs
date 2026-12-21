@@ -46,6 +46,7 @@ let book,
   scenario = "boot";
 let slot = "board";
 let trial = false,
+  returnToDraft = false,
   nonce,
   editor,
   pointer,
@@ -88,6 +89,19 @@ function failed(error) {
   get("join").hidden = true;
   get("hint").textContent = String(error).slice(0, 120);
   if (!queue?.failed) get("store").textContent = "操作未完成";
+}
+
+async function offerReturn(message) {
+  if (!returnToDraft || get("return")) return;
+  document.body.inert = true;
+  if (native) {
+    native.suspended = true;
+    await native.update().catch(failed);
+  }
+  const done = button("sheet", "返回手写稿", () => location.reload());
+  done.id = "return";
+  done.textContent = message + " · 轻点返回手写稿";
+  document.body.inert = false;
 }
 
 function refresh() {
@@ -266,6 +280,7 @@ async function start() {
   nonce = request.nonce;
   scenario = request.case ?? "boot";
   trial = Boolean(nonce);
+  returnToDraft = trial && request.returnToDraft === true;
   queue = new WriteQueue(record, trial, (state, error) => {
     get("retry").hidden = state !== "error";
     get("store").textContent =
@@ -394,7 +409,7 @@ async function start() {
   const stable = await native.settled();
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
-  document.body.inert = trial && scenario === "latency";
+  document.body.inert = trial && (scenario === "latency" || (returnToDraft && scenario === "soak"));
   window.addEventListener("resize", () => native.update().catch(failed));
   // 诊断文件只含最后一次快照。连续抬笔只标脏，不给每一笔增加一次排队刷盘。
   let diagnosticTimer, collecting;
@@ -582,25 +597,19 @@ async function start() {
       })
     ),
   });
-  if (trial && scenario === "latency" && !request.returnToDraft) document.body.inert = false;
-  if (trial && request.returnToDraft) {
-    native.backend = "web";
-    await native.update();
-    document.body.inert = false;
-    const done = button("sheet", "开始试写", () => location.reload());
-    done.id = "return";
-    done.textContent = "回放已完成 · 轻点返回手写稿";
-  }
+  if (returnToDraft) await offerReturn("回放已完成");
+  else document.body.inert = false;
 }
-start().catch(error => {
-  document.body.inert = false;
+start().catch(async error => {
+  document.body.inert = returnToDraft;
   failed(error);
-  void send({
+  await send({
     status: "error",
     nonce,
     case: scenario,
     platform,
     message: String(error).slice(0, 150),
     stats: native?.stats,
-  });
+  }).catch(failed);
+  await offerReturn("回放已中断");
 });

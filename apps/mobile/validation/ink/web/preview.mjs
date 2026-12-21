@@ -162,11 +162,15 @@ export class PreviewFeed {
 }
 
 // 另一张密集页固定在合成输入的 200、700 ms 等时刻刷新，避免用空转或延时冒充渲染。
-export function renderingPressure(editor, sliced) {
+export function renderingPressure(editor, sliced, readOften) {
   const canvas = document.createElement("canvas");
   canvas.style.cssText =
     "position:fixed;left:-2000px;top:0;width:960px;height:500px;visibility:hidden";
   document.body.append(canvas);
+  const ctx = readOften
+    ? canvas.getContext("2d", { willReadFrequently: true })
+    : canvas.getContext("2d");
+  const frequent = ctx.getContextAttributes?.().willReadFrequently ?? null;
   const buffer = document.createElement("canvas");
   const strokes = editor.strokes.slice(0, 800);
   const display = { time: Infinity, colors: editor.colors, selected: new Set() };
@@ -176,6 +180,7 @@ export function renderingPressure(editor, sliced) {
     failure;
   const pending = [],
     activeMs = [],
+    slices = [],
     jobs = [];
   let work = 0,
     backlog = 0,
@@ -195,8 +200,10 @@ export function renderingPressure(editor, sliced) {
       offset = end;
     } while (offset < limit && performance.now() - start < 4);
     // 触发实际栅格化，不能把未完成的绘制排除在阻塞时间之外。
-    canvas.getContext("2d").getImageData(0, 0, 1, 1);
+    const read = performance.now();
+    ctx.getImageData(0, 0, 1, 1);
     const end = performance.now();
+    slices.push({ start, read, end, job: jobs.length, first, strokes: offset - first });
     const duration = end - start;
     activeMs.push(duration);
     work += duration;
@@ -225,6 +232,7 @@ export function renderingPressure(editor, sliced) {
 
   return {
     activeMs,
+    slices,
     jobs,
     render(event) {
       if (!event.offset) next = 200;
@@ -243,9 +251,8 @@ export function renderingPressure(editor, sliced) {
         await new Promise(resolve => requestAnimationFrame(resolve));
       }
     },
-    verify() {
+    verify(gaps) {
       if (pending.length || offset || !jobs.length) throw Error("密集页未全部绘制");
-      const ctx = canvas.getContext("2d");
       const pixels = () =>
         new Uint32Array(ctx.getImageData(0, 0, canvas.width, canvas.height).data.buffer);
       const actual = pixels();
@@ -253,7 +260,20 @@ export function renderingPressure(editor, sliced) {
       const expected = pixels();
       if (!expected.some(Boolean) || actual.some((pixel, i) => pixel !== expected[i]))
         throw Error("密集页最终像素与整画不同");
-      return { sliced, backlog, strokes: jobs.length * strokes.length };
+      const slowest = slices.reduce((a, b) => (a.end - a.start >= b.end - b.start ? a : b));
+      // 只对齐页面同一时钟内的重叠，不能把异步绘制全部计为读回开销。
+      const overlaps = (a, b) =>
+        (gaps ?? []).filter(([time, dt]) => slices.some(row => row[a] < time + dt && row[b] > time))
+          .length;
+      return {
+        sliced,
+        backlog,
+        frequent,
+        slowest,
+        strokes: slices.reduce((sum, row) => sum + row.strokes, 0),
+        drawOverlap: overlaps("start", "read"),
+        readOverlap: overlaps("read", "end"),
+      };
     },
     remove() {
       if (frame !== undefined) cancelAnimationFrame(frame);
