@@ -11,7 +11,12 @@ import type {
   SelectOption,
 } from "../../types";
 import { isFormulaCell } from "../../core/formula";
-import { RELATION_TYPE, isLookupCell, relationTitlesOf } from "../../core/relations";
+import {
+  RELATION_TYPE,
+  isLookupCell,
+  primaryColumnOf,
+  relationTitlesOf,
+} from "../../core/relations";
 import type { DateValue } from "../../plugins/DatePlugin";
 
 export const CHART_VIEW_KINDS: readonly ChartViewKind[] = [
@@ -317,6 +322,22 @@ function finiteMetric(value: number): number {
 }
 
 type DimensionLabels = { empty: string; yes: string; no: string };
+
+export function chartRowLabelReader(
+  columns: readonly ColumnDef[],
+  plugins: PluginManager,
+  empty: string
+): (row: RowData) => string {
+  const primary = primaryColumnOf(columns);
+  if (!primary) return () => empty;
+  if (primary.type === RELATION_TYPE) {
+    return row => relationTitlesOf(row, primary.id).filter(Boolean).join("、").trim() || empty;
+  }
+  return row => {
+    const value = row[primary.id];
+    return value == null ? empty : plugins.getCellText(value, primary).trim() || empty;
+  };
+}
 
 /** 空串仅表示缺失；本地化显示名不参与身份判定。 */
 function dimensionReader(
@@ -635,14 +656,13 @@ export function buildScatterChartData(
   const groupCol = config.splitColumnId
     ? columns.find(c => c.id === config.splitColumnId)
     : undefined;
-  const primaryCol = columns.find(c => c.isPrimary) ?? columns[0];
-
   if (!xCol || !yCol) {
     return { points: [], xLabel: "", yLabel: "", meanX: null, meanY: null, limitExceeded: false };
   }
 
   const points: ScatterChartDataResult["points"] = [];
   const groups = new Set<string>();
+  const readLabel = chartRowLabelReader(columns, plugins, labels.empty);
   const readGroup = groupCol && dimensionReader(groupCol, plugins, config.dateBucket, labels);
   for (const row of rows) {
     const x = extractNumericValue(row, xCol, plugins);
@@ -651,8 +671,7 @@ export function buildScatterChartData(
     const size = sizeCol ? (extractNumericValue(row, sizeCol, plugins) ?? undefined) : undefined;
     const group = readGroup ? readGroup(row)[0] || labels.empty : undefined;
     if (group !== undefined) groups.add(group);
-    const label = primaryCol ? String(row[primaryCol.id] ?? row.id) : row.id;
-    points.push({ id: row.id, label, x, y, size, group, row });
+    points.push({ id: row.id, label: readLabel(row), x, y, size, group, row });
   }
 
   const meanX = points.length
