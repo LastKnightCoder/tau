@@ -14,8 +14,9 @@ import { join } from "node:path";
 import { openTail, rebuild } from "./tail.mjs";
 import { rollover, resources, witness } from "./rollover.mjs";
 import { material, upgrade } from "./anchor.mjs";
+import { initPool } from "./pool.mjs";
 
-function line(i, n = 25, prefix = "s-") {
+export function line(i, n = 25, prefix = "s-") {
   if (i === 0 && n === 25) return stroke(prefix + i);
   const x = 12 + (i % 20) * 40,
     y = 25 + (Math.floor(i / 20) % 20) * 22;
@@ -155,16 +156,16 @@ function disk(dir, source) {
   return total;
 }
 
-async function blocks(data, kib, compressed) {
+export async function blocks(data, kib, compressed) {
   const commands = group(data, kib * 1024);
   const contracts = {};
   let sealed = 0;
   const start = performance.now();
   if (compressed) {
-    const contract = await sealedContract();
+    const contract = await sealedContract(compressed);
     contracts[contract.id] = contract.contract;
     for (const command of commands) {
-      const next = seal(command.data.paths);
+      const next = seal(command.data.paths, compressed);
       if (bytes(next) >= bytes(command.data)) continue;
       assert.deepEqual(unseal(next), command.data.paths);
       command.contractId = contract.id;
@@ -183,8 +184,9 @@ async function blocks(data, kib, compressed) {
   };
 }
 
-async function saves(dir, data, kib, compressed, n) {
+export async function saves(dir, data, kib, compressed, n, pool = false) {
   const setup = await blocks(data, kib, compressed);
+  if (pool) Object.assign(setup.options, { pool: true, familyLimit: 4608 * 1024 });
   return fixture(
     dir,
     data.length,
@@ -200,6 +202,7 @@ async function saves(dir, data, kib, compressed, n) {
       );
       checkExpanded(board, base);
       upgrade(tail, base, resources, witness(tail, base));
+      if (pool) initPool(tail, 512);
       const peer = await copy("remote");
       const remote = read(peer);
       const operations = [];

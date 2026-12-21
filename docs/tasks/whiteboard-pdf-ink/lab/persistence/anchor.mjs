@@ -3,7 +3,7 @@ import { model, close, snapshot } from "./board.mjs";
 import { decode } from "./facts.mjs";
 
 const version = db => db.pragma("user_version", { simple: true });
-const pin = (owner, seq, state, resources) =>
+export const pin = (owner, seq, state, resources) =>
   stateHash(Buffer.from(JSON.stringify([owner, seq, stateHash(state), resources])));
 const readHead = db => db.prepare("SELECT * FROM head").get();
 export const aliases = store =>
@@ -51,6 +51,7 @@ export function upgrade(tail, state, resources, expected, interrupt = false) {
 }
 
 export function anchor(tail, backup) {
+  tail.guard();
   const { db } = tail;
   if (version(db) !== 1) throw Error("恢复版本未知");
   const point = db.prepare("SELECT * FROM rescue").get();
@@ -89,11 +90,14 @@ export function material(tail, includePending, backup) {
 
 export function stageSwitch(tail, prior, candidate) {
   const { db } = tail;
+  tail.space();
   return db
     .transaction(() => {
       const { last, done } = readHead(db);
       if (done !== last || prior.seq !== done) throw Error("尚有待投影更新");
-      anchor(tail);
+      const point = anchor(tail);
+      if (point.owner !== prior.owner || prior.resources !== point.resources)
+        throw Error("换代来源不匹配");
       db.prepare("INSERT INTO rollover VALUES(?,?,?)").run(
         prior.state,
         candidate,

@@ -11,8 +11,12 @@ const { build } = require("esbuild");
 const output = join(desktop, "output");
 mkdirSync(output, { recursive: true });
 const dir = mkdtempSync(join(output, "ink-m2-"));
-const dense = process.argv[2] === "--dense";
-const trial = process.argv[2] === "--lifetime" ? "lifetime" : dense ? "dense" : "replay";
+const trial =
+  new Map([
+    ["--dense", "dense"],
+    ["--lifetime", "lifetime"],
+    ["--retention", "retention"],
+  ]).get(process.argv[2]) ?? "replay";
 try {
   const entry = join(dir, "replay.mjs");
   await build({

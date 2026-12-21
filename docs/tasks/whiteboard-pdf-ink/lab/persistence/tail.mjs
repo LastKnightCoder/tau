@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
+import { statSync } from "node:fs";
 import Database from "better-sqlite3";
 import * as Y from "yjs";
 import { stateHash } from "../../../../../apps/desktop/src-electron/main/modules/whiteboard-documents/journal";
@@ -10,7 +11,10 @@ import { material, aliases } from "./anchor.mjs";
 // 实验日志按文档代次隔离。旧实验只保留未投影更新，保护模式另保留恢复点之后的增量。
 export function openTail(dir, scope, initialize = false) {
   const generation = scope.generation ?? 0;
-  const file = join(dir, scope.source + (generation ? "." + generation : "") + ".tail");
+  const file = join(
+    dir,
+    scope.source + (generation && !scope.pool ? "." + generation : "") + ".tail"
+  );
   const db = new Database(file, { fileMustExist: !initialize });
   const owner = JSON.stringify([scope.source, scope.epoch, "sheet", generation, scope.creation]);
   try {
@@ -25,7 +29,53 @@ export function openTail(dir, scope, initialize = false) {
     db.pragma("synchronous=FULL");
     const version = () => db.pragma("user_version", { simple: true });
     if (version() > 1) throw Error("不支持的日志版本");
-    if (db.prepare("SELECT owner FROM head").pluck().get() !== owner) throw Error("日志归属已变");
+    const identity = db.prepare("SELECT owner FROM head").pluck();
+    const guard = () => {
+      if (identity.get() !== owner) throw Error("日志归属已变");
+    };
+    guard();
+    const space = () => {
+      if (!scope.pool || db.inTransaction) return;
+      guard();
+      const wal = statSync(file + "-wal", { throwIfNoEntry: false })?.size ?? 0;
+      if (scope.meter) {
+        const total =
+          wal +
+          statSync(file).size +
+          (statSync(file + "-shm", { throwIfNoEntry: false })?.size ?? 0);
+        scope.meter.wal = Math.max(scope.meter.wal ?? 0, wal);
+        scope.meter.total = Math.max(scope.meter.total ?? 0, total);
+      }
+      // 主文件和 WAL 使用不同额度，额外为下一次脏页写入保留整库大小的空间。
+      const pages = db.pragma("max_page_count", { simple: true });
+      const size = db.pragma("page_size", { simple: true });
+      const reserved =
+        pages * size +
+        32 +
+        pages * (size + 24) +
+        Math.max(65536, statSync(file + "-shm", { throwIfNoEntry: false })?.size ?? 0);
+      const budget = scope.familyLimit ?? 16 * 1024 * 1024;
+      if (reserved > budget) throw Error("恢复库总空间预留不足");
+      if (wal <= (scope.walLimit ?? 256 * 1024) && reserved + wal <= budget) return;
+      const timeout = db.pragma("busy_timeout", { simple: true });
+      try {
+        db.pragma("busy_timeout=0");
+        const [{ busy }] = db.pragma("wal_checkpoint(TRUNCATE)");
+        if (busy) throw Error("读者持有旧 WAL，暂缓写入");
+      } finally {
+        db.pragma("busy_timeout=" + timeout);
+      }
+    };
+    if (scope.pool) db.pragma("cache_spill=OFF");
+    if (scope.pool && !initialize) {
+      const cap = db.prepare("SELECT pages FROM budget").pluck().get();
+      if (
+        !Number.isSafeInteger(cap) ||
+        cap < 1 ||
+        db.pragma("max_page_count=" + cap, { simple: true }) !== cap
+      )
+        throw Error("恢复库页上限无效");
+    }
     const receipt = db.prepare("SELECT seq,digest FROM edits WHERE op=?");
     const last = db.prepare("SELECT last FROM head").pluck();
     const bump = db.prepare("UPDATE head SET last=last+1");
@@ -38,6 +88,7 @@ export function openTail(dir, scope, initialize = false) {
     const advance = db.prepare("UPDATE head SET done=? WHERE done=? AND owner=?");
     const clear = db.prepare("UPDATE edits SET patch=NULL WHERE seq>? AND seq<=?");
     const append = db.transaction((prior, op, patch) => {
+      if (scope.pool) guard();
       if (version() > 1) throw Error("不支持的日志版本");
       const hash = stateHash(patch);
       const known = receipt.get(op);
@@ -52,6 +103,7 @@ export function openTail(dir, scope, initialize = false) {
       return seq;
     }).immediate;
     const read = db.transaction((limit = 256) => {
+      if (scope.pool) guard();
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 256) throw Error("合并窗口无效");
       const from = done.get(),
         lengths = sizes.all(from, limit);
@@ -87,7 +139,21 @@ export function openTail(dir, scope, initialize = false) {
       if (version() > 1) throw Error("不支持的日志版本");
       if (version() === 0) clear.run(from, through);
     }).immediate;
-    return { db, append, read, acknowledge, last: () => last.get() };
+    return {
+      db,
+      read,
+      guard,
+      space,
+      last: () => last.get(),
+      append(prior, op, patch) {
+        if (scope.pool && !receipt.get(op)) space();
+        return append(prior, op, patch);
+      },
+      acknowledge(batch) {
+        space();
+        return acknowledge(batch);
+      },
+    };
   } catch (error) {
     db.close();
     throw error;
@@ -136,6 +202,7 @@ export async function prepare(store, tail, scope, limit, previous) {
       const incoming = Y.diffUpdate(base, Y.encodeStateVectorFromUpdate(confirmed));
       const check = await rebuild(confirmed, { entries: [{ patch: incoming }] }, true);
       if (!check.equals(base)) throw Error("已确认历史缺失或远端更新无法重建");
+      tail.space();
       tail.db
         .prepare("INSERT OR IGNORE INTO inbound VALUES(?,?)")
         .run(stateHash(incoming), Buffer.from(incoming));

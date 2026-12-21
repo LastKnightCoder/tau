@@ -33,7 +33,7 @@ function crash(scope, phase, code, expected) {
   assert.equal(job.status, code, job.stderr || String(job.error));
 }
 
-function swap(store, before, after, phase) {
+export function swap(store, before, after, phase) {
   const digest = stateHash(after);
   store.write(db => {
     const row = db
@@ -77,21 +77,21 @@ if (process.argv[2] === "--roll") {
   );
 }
 
-async function rescue(tail, backup) {
+export async function rescue(tail, backup) {
   const saved = material(tail, true, backup);
   const state = await rebuild(saved.base, saved, true);
   await verify(state);
   return state;
 }
 
-async function persist(store, tail, scope) {
+export async function persist(store, tail, scope) {
   const task = await prepare(store, tail, scope);
   const result = project(store, scope, task);
   assert.equal(result.status, "saved");
   tail.acknowledge(task);
 }
 
-function mutate(board, tail, op, action) {
+export function mutate(board, tail, op, action) {
   const { update } = record(board, action);
   const prior = tail.last();
   assert.equal(tail.append(prior, op, update), prior + 1);
