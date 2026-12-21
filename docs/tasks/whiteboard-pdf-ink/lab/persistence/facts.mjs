@@ -76,14 +76,14 @@ export function decode(fact, dx = 0, dy = 0, cuts = []) {
   return decoded.strokes[0];
 }
 
-export function geometry(root) {
+export function engines(root, native = true) {
   const cwd = join(root, "docs/tasks/whiteboard-pdf-ink/lab");
   const target = join(root, "output/ink-exploration/target");
   const cargo = (...args) =>
     execFileSync("cargo", ["build", "--locked", "--release", "--target-dir", target, ...args], {
       cwd,
     });
-  cargo("--bin", "reference");
+  if (native) cargo("--bin", "reference");
   cargo(
     "--manifest-path",
     join(root, "packages/ink/wasm/Cargo.toml"),
@@ -96,6 +96,11 @@ export function geometry(root) {
     "release",
     process.platform === "win32" ? "reference.exe" : "reference"
   );
+  return { wasm, reference };
+}
+
+export function geometry(root) {
+  const { wasm, reference } = engines(root);
   const filter = createFilter(wasm);
   const examples = [
     stroke("line"),

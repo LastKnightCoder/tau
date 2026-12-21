@@ -11,10 +11,11 @@ const { build } = require("esbuild");
 const output = join(desktop, "output");
 mkdirSync(output, { recursive: true });
 const dir = mkdtempSync(join(output, "ink-m2-"));
+const dense = process.argv[2] === "--dense";
 try {
   const entry = join(dir, "replay.mjs");
   await build({
-    entryPoints: [fileURLToPath(new URL("./replay.mjs", import.meta.url))],
+    entryPoints: [fileURLToPath(new URL(dense ? "./dense.mjs" : "./replay.mjs", import.meta.url))],
     outfile: entry,
     platform: "node",
     format: "esm",
@@ -36,10 +37,15 @@ try {
     const result = await replay(dir, root);
     const reports = join(root, "output/ink-exploration");
     mkdirSync(reports, { recursive: true });
-    const summary = join(dir, "m2.json");
+    const report = dense
+      ? process.argv.includes("--reverse")
+        ? "m2-dense-reverse.json"
+        : "m2-dense.json"
+      : "m2.json";
+    const summary = join(dir, report);
     writeFileSync(summary, JSON.stringify(result, null, 2) + "\n");
-    renameSync(summary, join(reports, "m2.json"));
-    console.log("M2 隔离实验已通过，摘要在 output/ink-exploration/m2.json");
+    renameSync(summary, join(reports, report));
+    console.log("M2 隔离实验已通过，摘要在 output/ink-exploration/" + report);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });

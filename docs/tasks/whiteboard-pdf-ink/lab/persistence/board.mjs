@@ -52,9 +52,6 @@ const create = paths => ({
   data: { paths },
 });
 async function seed(count, unit) {
-  const board = model();
-  await board.installContracts({ [contract.id]: contract.contract });
-  board.submit([{ type: "create_page", title: "合成", id: page }], "base");
   const groups = [];
   for (let i = 0; i < count; i += unit) {
     const paths = Array.from({ length: Math.min(unit, count - i) }, (_, j) =>
@@ -62,6 +59,12 @@ async function seed(count, unit) {
     );
     groups.push(create(paths));
   }
+  return seedGroups(groups);
+}
+export async function seedGroups(groups) {
+  const board = model();
+  await board.installContracts({ [contract.id]: contract.contract });
+  board.submit([{ type: "create_page", title: "合成", id: page }], "base");
   for (let i = 0; i < groups.length;) {
     // 以序列化后的实际命令为准，不能因记录较少就默认装得下一批。
     let end = i + 1;
@@ -77,23 +80,35 @@ async function seed(count, unit) {
   }
   return board;
 }
+export function pathsIn(data) {
+  return [
+    ...data.paths,
+    ...Object.keys(data)
+      .filter(key => key.startsWith("slot-"))
+      .sort()
+      .map(key => JSON.parse(data[key])),
+  ];
+}
+export function visible(data) {
+  const unpack = value => (typeof value === "string" ? JSON.parse(value) : value);
+  return pathsIn(data)
+    .filter(fact => !data["hidden-" + fact.id])
+    .map(fact => {
+      const [x, y] = unpack(data["move-" + fact.id]) ?? [0, 0];
+      const cuts = Object.keys(data)
+        .filter(k => k.startsWith("cut-" + fact.id + "/"))
+        .sort()
+        .map(key => unpack(data[key]));
+      return { ...fact, x, y, cuts };
+    });
+}
 function snapshot(board) {
-  const rows = board.read().pages[0].children.flatMap(({ data }) =>
-    data.paths
-      .filter(fact => !data["hidden-" + fact.id])
-      .map(fact => {
-        const [x, y] = data["move-" + fact.id] ?? [0, 0];
-        const cuts = Object.keys(data)
-          .filter(k => k.startsWith("cut-" + fact.id + "/"))
-          .sort()
-          .map(key => data[key]);
-        return { ...fact, x, y, cuts };
-      })
-  );
+  const rows = board.read().pages[0].children.flatMap(({ data }) => visible(data));
   assert.equal(new Set(rows.map(r => r.id)).size, rows.length);
   return rows;
 }
 const edit = (id, patch, unset = []) => ({ type: "set_data", id, patch, unset });
+export { model, close, encode, read, save, create, snapshot, edit };
 
 export async function boardCase(dir, count, unit) {
   return withCopies(dir, async open => {
