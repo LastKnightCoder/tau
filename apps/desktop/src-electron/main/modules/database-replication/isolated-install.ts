@@ -120,7 +120,7 @@ export async function installDesktopPlan(
           through = last.seq;
         }
       }
-      await confirm({ phase: "committed", notice, events: result.events });
+      await confirm({ phase: "committed", notice, events: result.events, mode: result.mode });
       current();
       if (db.pragma("data_version", { simple: true }) !== version)
         throw new Error("REPLICA_PLAN_STALE");

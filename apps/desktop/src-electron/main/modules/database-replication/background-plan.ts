@@ -2,6 +2,7 @@ import type {
   ReplicaStore,
   ReplicaStoreOptions,
   ReplicaCommitted,
+  ReplicaBackgroundPlan,
 } from "@tau/database-replication/store";
 import type { TablePolicy } from "@tau/db-schema/replication";
 import Database from "better-sqlite3";
@@ -152,6 +153,7 @@ export function desktopBackgroundPlan(
   return async (source, verified, progress, request) => {
     const started = Date.now();
     const { db } = source.driver;
+    const appendStamp = request?.appendRevision === undefined ? undefined : source.driver.stamp();
     const eventSchema =
       request?.beforeInstall && request.workerMirror && !request.maintenance
         ? replicaEventSchema(db)
@@ -165,7 +167,14 @@ export function desktopBackgroundPlan(
       identity && eventSchema !== undefined
         ? { file, device: identity.dev, inode: identity.ino, eventSchema }
         : undefined;
-    let receipt: { installed: ReplicaCommitted; stamp: string; events: number } | undefined;
+    let receipt:
+      | {
+          installed: ReplicaCommitted;
+          stamp: string;
+          events: number;
+          mode: ReplicaBackgroundPlan["mode"];
+        }
+      | undefined;
     const snapshot = await backupDesktopRollup(source, check);
     const mirrorFile = request?.workerMirror ? undefined : snapshot.file + ".facts";
     const workerStart = Date.now();
@@ -176,9 +185,12 @@ export function desktopBackgroundPlan(
       durationMs: workerStart - started,
     });
     try {
+      if (appendStamp !== undefined && source.driver.stamp() !== appendStamp)
+        throw new Error("REPLICA_PLAN_STALE");
       const result = await runActivationWorker(
         {
           kind: "plan",
+          appendRevision: request?.appendRevision,
           file: snapshot.file,
           mirrorFile,
           verified,
@@ -206,6 +218,7 @@ export function desktopBackgroundPlan(
                 installed: step.notice,
                 stamp: source.driver.stamp(),
                 events: step.events,
+                mode: step.mode,
               };
           },
         }
@@ -226,7 +239,7 @@ export function desktopBackgroundPlan(
       check();
       source.diagnostics.emit("plan", "summary", {
         role: "candidate",
-        mode: "full",
+        mode: result.mode,
         count: result.events,
         durationMs: Date.now() - started,
       });

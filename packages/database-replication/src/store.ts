@@ -449,12 +449,18 @@ export interface ReplicaStoreOptions {
     request?: {
       readonly maintenance?: unknown;
       readonly workerMirror: boolean;
+      readonly appendRevision?: bigint;
       readonly beforeInstall?: () => void;
       readonly committed?: (notice: ReplicaCommitted) => void;
     }
   ) => Promise<
     | { result: ReplicaBackgroundPlan; mirror?: ReplicaDriver }
-    | { installed: ReplicaCommitted; stamp: string; events: number }
+    | {
+        installed: ReplicaCommitted;
+        stamp: string;
+        events: number;
+        mode: ReplicaBackgroundPlan["mode"];
+      }
   >;
   readonly beforeCheckpointInstall?: () => Promise<void>;
   readonly checkBootstrap?: () => void;
@@ -503,6 +509,7 @@ interface PreparedData {
 }
 /** 仅在受信任的宿主规划线程与所属连接之间传递，不能用作外部导入格式。 */
 export interface ReplicaBackgroundPlan {
+  readonly mode: "full" | "append";
   readonly privateCandidates?: PrivateCandidates;
   readonly recovery?: readonly string[];
   readonly profile: string;
@@ -541,6 +548,10 @@ export class ReplicaPlanningInputStale extends Error {
     super("REPLICA_PLAN_STALE");
   }
 }
+/** 只读线程已确认严格追加，但变更集需要在隔离连接重算和安装。 */
+export interface ReplicaIsolatedAppend {
+  readonly appendRevision: bigint;
+}
 export interface ReplicaIncrementalPlan {
   readonly prepared: ReplicaBackgroundPlan["prepared"];
   readonly window?: WindowSnapshot;
@@ -578,7 +589,7 @@ export interface ReplicaIncrementalPlanner {
     source: ReplicaStore,
     mirror: object,
     input: ReplicaPlanningInput
-  ): Promise<ReplicaIncrementalPlan | undefined>;
+  ): Promise<ReplicaIncrementalPlan | ReplicaIsolatedAppend | undefined>;
   advance(mirror: object, bytes: Uint8Array, projections: readonly CapturedRow[]): void;
   reset(): void;
 }
@@ -4849,11 +4860,25 @@ export class ReplicaStore {
     check: () => void,
     saveMirror: (mirror: ReplicaDriver) => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
-    maintenance?: unknown
+    maintenance?: unknown,
+    appendRevision?: bigint
   ): Promise<ReplicaBackgroundPlan> {
     if (verified) {
       this.restoreVerifiedMirror(this.driver.stamp());
+      // 事实核验本身不足以复用旧发布组，只有同一修订的追加规划才允许重新走增量判定。
       this.#publicationReplayRequired = true;
+      if (appendRevision !== undefined && maintenance === undefined) {
+        const state = this.state();
+        if (
+          state.revision !== appendRevision ||
+          state.profile_hash !== this.profile.hash ||
+          state.actor_id !== this.configuration.actor ||
+          state.source_id !== this.configuration.source ||
+          state.epoch !== this.configuration.epoch
+        )
+          throw new Error("REPLICA_PLAN_STALE");
+        this.#publicationReplayRequired = false;
+      }
     } else await this.auditOpening(async () => check(), progress, true);
     check();
     const admissionStart = performance.now();
@@ -4929,6 +4954,7 @@ export class ReplicaStore {
       recovery,
       privateCandidates: verifiedAdmissions ? this.#privateCandidates : undefined,
       window: window?.snapshot(),
+      mode: this.#replay.mode === "append" ? "append" : "full",
       projectionsCurrent,
       admissions: verifiedAdmissions ? undefined : admissions,
       verifiedAdmissions,
@@ -4939,7 +4965,8 @@ export class ReplicaStore {
   private async installBackgroundPlan(
     yieldToHost: () => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
-    verifiedOpening?: VerifiedOpening
+    verifiedOpening?: VerifiedOpening,
+    append?: ReplicaIsolatedAppend & { stamp: string }
   ) {
     if (
       !this.#backgroundPlan ||
@@ -4953,6 +4980,14 @@ export class ReplicaStore {
     const stamp = this.driver.stamp();
     const scope = this.#verificationScope?.();
     const zone = new Date().getTimezoneOffset();
+    if (
+      append &&
+      (append.stamp !== stamp ||
+        this.#verifiedFactsStamp !== stamp ||
+        this.#publicationReplayRequired ||
+        this.state().revision !== append.appendRevision)
+    )
+      throw new Error("REPLICA_PLAN_STALE");
     const opening = verifiedOpening?.(this.driver);
     const upgrade = typeof opening === "object" ? opening : undefined;
     const current =
@@ -4993,6 +5028,7 @@ export class ReplicaStore {
     let handoff: Awaited<ReturnType<NonNullable<ReplicaStoreOptions["backgroundPlan"]>>>;
     try {
       handoff = await this.#backgroundPlan(this, verified, progress, {
+        appendRevision: append?.appendRevision,
         workerMirror: !!this.#backgroundVerification,
         committed: change => {
           notice = change;
@@ -5030,7 +5066,7 @@ export class ReplicaStore {
         this.#failedReplay = undefined;
         this.acceptVerifiedFacts(committed);
         this.#projectionScope = scope && scope + ":" + zone;
-        this.#replay = { ...this.#replay, mode: "full", events: handoff.events };
+        this.#replay = { ...this.#replay, mode: handoff.mode, events: handoff.events };
         return;
       }
     } finally {
@@ -5124,7 +5160,7 @@ export class ReplicaStore {
     if (result.verifiedAdmissions)
       this.#admissions.restoreVerifiedImage(result.verifiedAdmissions.reads);
     else this.#admissions.restore(result.admissions);
-    this.#replay = { ...this.#replay, mode: "full", events: result.events };
+    this.#replay = { ...this.#replay, mode: result.mode, events: result.events };
     const token = Object.freeze({ prepared: true } as const);
     this.#prepared.set(token, {
       ...result.prepared,
@@ -5261,6 +5297,7 @@ export class ReplicaStore {
       throw new Error("REPLICA_PLAN_STALE: 规划期间资料库发生变化，保留输入并重试");
     }
     if (!result) return false;
+    if ("appendRevision" in result) return { ...result, stamp };
     const token = Object.freeze({ prepared: true } as const);
     this.#prepared.set(token, {
       ...result.prepared,
@@ -5414,8 +5451,14 @@ export class ReplicaStore {
   private async runRemotePlan(): Promise<void> {
     if (this.#verifiedFactsStamp === this.driver.stamp() && this.planningBase) {
       if (this.#incrementalPlanner) {
-        if (await this.planIncremental(this.#incrementalPlanner, this.planningBase)) return;
-        return this.installBackgroundPlan(async () => undefined);
+        const planned = await this.planIncremental(this.#incrementalPlanner, this.planningBase);
+        if (planned === true) return;
+        return this.installBackgroundPlan(
+          async () => undefined,
+          undefined,
+          undefined,
+          planned || undefined
+        );
       }
       try {
         const plan = this.prepare(() => {

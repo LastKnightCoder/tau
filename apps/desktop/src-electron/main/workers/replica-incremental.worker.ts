@@ -85,7 +85,17 @@ async function run() {
       } else {
         const result = store.planReadOnly(input, changes);
         sample(input.warm ? "warm" : "reconcile");
-        send({ result: result && requiresIsolatedInstall(result) ? undefined : result });
+        if (result && requiresIsolatedInstall(result)) {
+          const { prepared } = result;
+          const append =
+            !input.replayRequired &&
+            prepared.ledger === "extend" &&
+            !prepared.windowed &&
+            !prepared.adoption &&
+            !prepared.reordered &&
+            result.events > 0;
+          send({ result: append ? { appendRevision: prepared.revision } : undefined });
+        } else send({ result });
       }
     } catch (error) {
       if (!("batch" in input) && error instanceof ReplicaPlanningInputStale)

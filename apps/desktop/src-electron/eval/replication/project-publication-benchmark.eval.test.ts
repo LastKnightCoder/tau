@@ -16,6 +16,8 @@ import { replicaAccessOnly } from "../../main/modules/replica-derived-events";
 import { managedReplicaDatabase } from "../../main/modules/database-replication/managed";
 import {
   canonicalJson,
+  encodeReplicaEvent,
+  wrapReplicaPublicationFrame,
   referenceKey,
   sqlValue,
   replicaMetadataPolicies,
@@ -619,6 +621,83 @@ function receiptConnection(
     };
   };
 }
+
+// 大批收件移交隔离连接时曾丢失增量判定，即使待收件回执命中也会重放已结算的发布组。
+it("待收件回执重开后，大批顺序追加只处理新事件且与原基线重放一致", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "pending-batch.db");
+  const db = new Database(file);
+  initializeReplicaMainSchema(db, "bench");
+  db.prepare("INSERT INTO library_identity VALUES(1,?,'base',NULL,1)").run(configuration.source);
+  db.exec("INSERT INTO todo_group(id,title,create_time,update_time) VALUES(1,'first',1,1)");
+  const seed = await open(db);
+  const ref = seed.logicalRows().find(row => row.ref.table === "todo_group")?.ref;
+  if (!ref) throw new Error("缺少基线行");
+  const frame = (n: number) =>
+    encodeReplicaEvent({
+      ...configuration,
+      protocol: 1,
+      profile: seed.profile.hash,
+      actor: "phone",
+      id: "phone#" + n,
+      sequence: String(n),
+      clock: String(n),
+      dependencies: n === 1 ? [] : ["phone#1"],
+      mutations: [
+        {
+          kind: "update",
+          row: ref,
+          fields: { title: { kind: "values", values: [sqlValue("item" + n)] } },
+        },
+      ],
+    });
+  try {
+    await seed.receive(
+      wrapReplicaPublicationFrame(frame(1), canonicalJson({ id: "old", events: ["phone#1"] })),
+      1
+    );
+    seed.reconcile();
+  } finally {
+    seed.close();
+  }
+  const trace: ReplicaDiagnosticEvent[] = [];
+  const connect = receiptConnection(file, workers, () => ({
+    diagnostics: new ReplicaDiagnostics(configuration, e => trace.push(e)),
+    onReconcileNeeded: () => undefined,
+  }));
+  const source = await connect();
+  const incoming = 257;
+  try {
+    await source.store.prepareOpening(yieldTask);
+    for (let n = 2; n <= incoming + 1; n++)
+      expect(await source.store.receive(frame(n), 1)).toBe("known");
+  } finally {
+    await source.close();
+  }
+  trace.length = 0;
+  const cold = await connect();
+  try {
+    await cold.store.prepareOpening(yieldTask);
+    expect(trace.some(e => e.step === "receipt-read" && e.reason === "receipt-facts")).toBe(true);
+    await cold.store.reconcileRemote();
+    expect(cold.store.replayDiagnostics).toMatchObject({ mode: "append", events: incoming });
+    expect(trace.some(e => e.step === "replay" && e.mode === "full")).toBe(false);
+    expect(
+      cold.store.driver.db.prepare("SELECT title FROM todo_group WHERE id=1").pluck().get()
+    ).toBe("item" + (incoming + 1));
+    expect(cold.store.backlog().waiting).toBe(false);
+  } finally {
+    await cold.close(false);
+  }
+  const full = await open(new Database(file), { initialization: "resume" });
+  try {
+    full.assertOriginalReplay();
+    expect(full.replayDiagnostics.events).toBe(incoming + 1);
+    expect(full.driver.db.pragma("foreign_key_check")).toEqual([]);
+  } finally {
+    full.close();
+  }
+}, 30000);
 
 // 关库前的同步推送已入收件箱，后台合并被退出取消，曾导致下次开库阻塞在整库核验和回放。
 it("收件后退出可先打开并编辑本机数据，未合并的收件由后台继续安装", async ({ onTestFinished }) => {
