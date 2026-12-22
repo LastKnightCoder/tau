@@ -1,12 +1,13 @@
 import { StrokeIds } from "../../../../packages/ink/validation/document.mjs";
-import { unpackSheet } from "../../../../packages/ink/validation/transfer.mjs";
+import { packSheet, unpackSheet } from "../../../../packages/ink/validation/transfer.mjs";
 
 const ids = new StrokeIds();
 const prefix = "ib1:";
 // 短键及 patch 外壳的余量。只接纳本实验写出的分片长度和连续编号。
 const partSize = kib => kib * 1024 - 64;
 
-export function packOriginal(filter, stroke) {
+export function packOriginal(filter, stroke, legacy = false) {
+  if (legacy) return packSheet(filter, ids, [stroke], stroke.brush, "board", null);
   return prefix + filter.board(JSON.stringify(ids.encode(stroke)), true);
 }
 

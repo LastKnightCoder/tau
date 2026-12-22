@@ -116,8 +116,8 @@ export function ink(rows, source, tool, color, width) {
   return shape(stroke);
 }
 
-export function packet(stroke) {
-  return packOriginal(filter, stroke);
+export function packet(stroke, legacy = false) {
+  return packOriginal(filter, stroke, legacy);
 }
 
 // 校验只解码采样，绘制或命中时才生成几何。按总样本数限制长期驻留的轮廓。

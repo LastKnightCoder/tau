@@ -23,13 +23,18 @@ export interface Gesture extends Settings {
 type Draft = { gesture: Gesture; targets?: string[] };
 type Pending = { draft: Draft; message: string; volatile: boolean };
 
-function matching(api: WhiteboardAPI, gesture: Gesture) {
+type Observed = ReturnType<WhiteboardAPI["getSnapshot"]>;
+function signature(node: Observed["children"][number]) {
+  const { x, y, width, height, rotation } = node.geometry;
+  return JSON.stringify([node.id, x, y, width, height, rotation, Object.keys(node.data).sort()]);
+}
+function matching(snapshot: Observed, gesture: Gesture) {
   const { mode, zoom, points } = gesture;
   const radius = mode === "lasso" ? 0 : 12 / zoom;
   const [left, top, right, bottom] = eraseBounds(points, radius);
   const result = [];
   let payload = 0;
-  for (const node of api.children) {
+  for (const node of snapshot.children) {
     if (node.type !== strokeType || whiteboardEditingFields(node.style ?? {}).locked) continue;
     const { x, y, width, height } = node.geometry;
     if (x > right || y > bottom || x + width < left || y + height < top) continue;
@@ -52,7 +57,8 @@ export function createWriter(
   binding: Binding,
   getApi: () => WhiteboardAPI,
   scope: string,
-  kib: 32 | 48
+  kib: 32 | 48,
+  legacy = false
 ) {
   const pageId = binding.page;
   const key = "ink-board:rejected:" + scope;
@@ -79,7 +85,7 @@ export function createWriter(
     }
     change(null);
   }
-  function submit(draft: Draft, retry: boolean) {
+  function submit(draft: Draft, retry: boolean, observed?: Observed) {
     const api = getApi();
     const { gesture } = draft;
     const { id, mode, color, width, source, origin, rows } = gesture;
@@ -100,7 +106,8 @@ export function createWriter(
       if (binding.model.readElementIdentity(id, { includeRemoved: true }))
         throw Error("此笔已处理，请勿重复提交");
       const shape = ink(rows, source, mode, mode === "high" ? 5 : color, width);
-      const [first, ...rest] = splitOriginal(packet(shape.stroke), kib);
+      const body = packet(shape.stroke, legacy);
+      const [first, ...rest] = legacy ? [body] : splitOriginal(body, kib);
       const commands: WhiteboardModelCommand[] = [
         {
           type: "create",
@@ -123,7 +130,27 @@ export function createWriter(
       binding.submit(commands, id);
       return;
     }
-    const hits = matching(api, gesture);
+    const current = api.getSnapshot();
+    const hits = matching(observed ?? current, gesture);
+    // 落笔后到达的笔不能被旧手势圈选或擦除。目标消失、移动或锁定时整次作废。
+    const targets = hits.map(({ node }) => signature(node)).sort();
+    if (observed && current !== observed) {
+      draft.targets = targets;
+      const latest = new Map(current.children.map(node => [node.id, node]));
+      if (
+        current.pageId !== observed.pageId ||
+        hits.some(({ node }) => {
+          const next = latest.get(node.id);
+          return (
+            !next ||
+            whiteboardEditingFields(next.style ?? {}).locked ||
+            signature(next) !== signature(node) ||
+            Object.keys(node.data).some(key => node.data[key] !== next.data[key])
+          );
+        })
+      )
+        throw Error("编辑期间目标已变化，请保留原手势");
+    }
     const ids = hits.map(({ node }) => node.id);
     if (mode === "lasso") {
       const tool = api.activeTool;
@@ -139,20 +166,6 @@ export function createWriter(
       return;
     }
     if (mode !== "cut" && mode !== "remove") throw Error("未知的编辑手势");
-    const targets = hits
-      .map(({ node }) => {
-        const { x, y, width, height, rotation } = node.geometry;
-        return JSON.stringify([
-          node.id,
-          x,
-          y,
-          width,
-          height,
-          rotation,
-          Object.keys(node.data).sort(),
-        ]);
-      })
-      .sort();
     if (
       retry &&
       (!draft.targets ||
@@ -162,7 +175,19 @@ export function createWriter(
       throw Error("编辑目标已变化，已阻止重放");
     draft.targets = targets;
     if (!ids.length) return;
-    if (ids.some(target => binding.model.readElementIdentity(target)?.contractId !== entry.id))
+    if (
+      ids.some(target => {
+        const identity = binding.model.readElementIdentity(target);
+        const current = identity && catalog.get(identity.contractId);
+        return (
+          !current ||
+          current.contract.type !== strokeType ||
+          current.access !== "edit" ||
+          !catalog.owns("lab.ink", current) ||
+          binding.options.canEditContract?.(current) === false
+        );
+      })
+    )
       throw Error("目标笔迹契约已变化");
     if (mode === "remove") {
       api.submit([{ type: "remove_nodes", ids }], { historyGroup: id });
@@ -176,9 +201,9 @@ export function createWriter(
     binding.submit(commands, id);
   }
 
-  function apply(draft: Draft, retry: boolean) {
+  function apply(draft: Draft, retry: boolean, observed?: Observed) {
     try {
-      submit(draft, retry);
+      submit(draft, retry, observed);
       if (retry) clear();
     } catch (error) {
       if (draft.gesture.mode === "lasso") throw error;
@@ -200,9 +225,9 @@ export function createWriter(
       };
     },
     getSnapshot: () => pending,
-    commit(gesture: Gesture) {
+    commit(gesture: Gesture, observed?: Observed) {
       if (pending) throw Error("请先处理尚未写入的输入");
-      apply({ gesture }, false);
+      apply({ gesture }, false, observed);
     },
     retry() {
       if (pending) apply(pending.draft, true);

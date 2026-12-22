@@ -1,7 +1,10 @@
+import { seedHistory, missing } from "./generation";
+import { checkHead } from "./checkpoint";
 import { join } from "node:path";
 import { CollaborationStore } from "../../../collaboration-server/src/store";
 import { loadConfig } from "../../../collaboration-server/src/config";
 import {
+  WhiteboardModel,
   createWhiteboardDocument,
   DocumentSyncSession,
   type DocumentSyncTransport,
@@ -9,10 +12,7 @@ import {
 import { WhiteboardRemoteJournal } from "../../src-electron/main/modules/whiteboard-documents/remote";
 import type { WhiteboardDocumentSessions } from "../../src-electron/main/modules/whiteboard-documents/sessions";
 import type { WhiteboardRemoteStatus } from "../../src/types/whiteboard-document";
-import {
-  stateHash,
-  type WhiteboardJournal,
-} from "../../src-electron/main/modules/whiteboard-documents/journal";
+import type { WhiteboardJournal } from "../../src-electron/main/modules/whiteboard-documents/journal";
 import * as Y from "yjs";
 
 // Only the transport is local. Publication, membership, admission and receipts belong to the room.
@@ -62,21 +62,30 @@ export async function room(directory: string, initial: Uint8Array) {
     };
     return DocumentSyncSession.open(id, new WhiteboardRemoteJournal(journal, id), transport);
   }
-  return { id, state, connect, close: () => server.close() };
-}
-
-// A Yjs state vector alone misses deletion-only changes. Compare the merged state before appending.
-function missing(current: Uint8Array, incoming: Uint8Array) {
-  const doc = new Y.Doc({ gc: false });
-  try {
-    Y.applyUpdate(doc, current);
-    const before = stateHash(Y.encodeStateAsUpdate(doc));
-    const delta = Y.diffUpdate(incoming, Y.encodeStateVector(doc));
-    Y.applyUpdate(doc, delta);
-    return before === stateHash(Y.encodeStateAsUpdate(doc)) ? null : delta;
-  } finally {
-    doc.destroy();
+  // 只在明确发起演练时添加可回收的位置历史，代次与基线由已有服务决定。
+  async function rollover() {
+    const doc = server.loadDocument(id);
+    const base = server.loadDocument(id);
+    const model = new WhiteboardModel(doc);
+    try {
+      const vector = Y.encodeStateVector(doc);
+      seedHistory(model);
+      await server.appendUpdate(
+        id,
+        owner.id,
+        Y.encodeStateAsUpdate(doc, vector),
+        base,
+        server.protocols.state(id)
+      );
+    } finally {
+      model.dispose();
+      doc.destroy();
+      base.destroy();
+    }
+    if (!(await server.reclaimWhiteboard(id, () => true))) throw Error("房间暂不能换代");
+    return server.protocols.state(id).epoch;
   }
+  return { id, state, connect, rollover, close: () => server.close() };
 }
 
 export async function reconcileRoom(
@@ -85,26 +94,12 @@ export async function reconcileRoom(
   key: string,
   owner: number
 ): Promise<WhiteboardRemoteStatus> {
+  const rebind = await checkHead(remote, sessions.snapshot(key, owner).state);
+  if (rebind) return rebind;
   await remote.flush();
-  await remote.synchronize();
   const { confirmed, blocked, rejected } = remote.snapshot();
+  if (blocked || rejected.length) return { requiresRebind: true, reason: "rejected", pending: 0 };
   const local = sessions.snapshot(key, owner);
-  if (blocked || rejected.length) throw Error("房间分支已保留，停止写入");
-  const { id, epoch, baselineId } = confirmed.protocol;
-  // The SQLite identity belongs to the library. The room baseline lives in the document.
-  const doc = new Y.Doc({ gc: false });
-  try {
-    Y.applyUpdate(doc, local.state);
-    const meta = doc.getMap("meta");
-    if (
-      meta.get("documentId") !== id ||
-      meta.get("epoch") !== epoch ||
-      meta.get("baselineId") !== baselineId
-    )
-      throw Error("房间基线已变化，停止写入");
-  } finally {
-    doc.destroy();
-  }
   // Renderer batch ids (including merged:...) are local. The room assigns its own operation id.
   const update = missing(confirmed.state, local.state);
   if (update) {
@@ -112,7 +107,8 @@ export async function reconcileRoom(
     await remote.flush();
   }
   const next = remote.snapshot();
-  if (next.blocked || next.rejected.length) throw Error("房间未接受本次修改");
+  if (next.blocked || next.rejected.length)
+    return { requiresRebind: true, reason: "rejected", pending: next.pending.length };
   const current = sessions.snapshot(key, owner);
   const delta = missing(current.state, next.confirmed.state);
   const { sequence, revision } = next.confirmed.protocol;

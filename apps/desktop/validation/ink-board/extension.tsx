@@ -7,14 +7,8 @@ import {
   type WhiteboardData,
 } from "@tau/whiteboard/author";
 import { hostWhiteboardExtensions, WhiteboardContractCatalog } from "@tau/whiteboard/collaboration";
-import {
-  svgScale,
-  previewPath,
-  hit,
-  readInk,
-  validateInk,
-  type as strokeType,
-} from "./geometry.mjs";
+import { svgScale, previewPath, hit, readInk, type as strokeType } from "./geometry.mjs";
+import { inspectInk, type Reader } from "./compatibility";
 import type { InkWriter } from "./writer";
 
 export const toolId = "lab.ink.draw";
@@ -29,6 +23,8 @@ type Point = [number, number];
 
 export async function inkExtension(
   settings: Settings,
+  reader: Reader,
+  unavailable: (id: string) => boolean,
   attach: (api: WhiteboardAPI) => void,
   getWriter: () => InkWriter,
   report: (error: unknown) => void
@@ -50,27 +46,30 @@ export async function inkExtension(
     times = events.map(e => e.timeStamp);
     times.push(event.timeStamp);
   };
-  const definition = defineElement<WhiteboardData>({
-    type: strokeType,
-    dataVersion: 1,
-    presentation: { label: "手写笔迹" },
-    containment: { canBeContained: false },
-    schema: {
+  const schema = (version: number) =>
+    ({
       "~standard": {
         vendor: owner,
         version: 1,
-        validate(value) {
+        validate(value: unknown) {
           try {
             const data = value as WhiteboardData;
-            validateInk(data);
+            inspectInk(data, reader, version);
             return { value: data };
           } catch {
             return { issues: [{ message: "无效的白板笔迹" }] };
           }
         },
       },
-    },
-    isHit: (element, x, y) => hit(element.data, x - element.x, y - element.y),
+    }) as const;
+  const legacy = defineElement<WhiteboardData>({
+    type: strokeType,
+    dataVersion: 1,
+    presentation: { label: "手写笔迹" },
+    containment: { canBeContained: false },
+    schema: schema(1),
+    isHit: (element, x, y) =>
+      !unavailable(element.id) && hit(element.data, x - element.x, y - element.y),
     getBounds: ({ x, y, width, height }) => ({
       minX: x,
       minY: y,
@@ -80,6 +79,19 @@ export async function inkExtension(
     move: (element, dx, dy) => ({ ...element, x: element.x + dx, y: element.y + dy }),
     render: function Ink({ element }) {
       const mask = "ink-" + useId().replace(/:/g, "");
+      if (unavailable(element.id))
+        return (
+          <rect
+            data-ink-unavailable={element.id}
+            x={element.x}
+            y={element.y}
+            width={Math.max(4, element.width)}
+            height={Math.max(4, element.height)}
+            fill="none"
+            stroke="#a84424"
+            strokeDasharray="4 3"
+          />
+        );
       const active = preview?.id === element.id ? preview : undefined;
       if (active?.points) {
         const points = active.points;
@@ -167,6 +179,7 @@ export async function inkExtension(
             rows: number[] = [];
           const radius = mode === "lasso" ? 0 : 12 / start.zoom;
           const drawing = mode === "pen" || mode === "mono" || mode === "high";
+          const observed = drawing ? undefined : api.getSnapshot();
           const began = times[0] ?? performance.now();
           const add = ({ point, pressure }: Pick<typeof start, "point" | "pressure">) => {
             const time = times.shift() ?? performance.now();
@@ -222,17 +235,20 @@ export async function inkExtension(
               cancelAnimationFrame(frame);
               try {
                 add(value);
-                getWriter().commit({
-                  id,
-                  mode,
-                  source,
-                  color,
-                  width,
-                  zoom: start.zoom,
-                  origin: [start.point.x, start.point.y],
-                  rows: drawing ? rows : [],
-                  points: drawing ? [] : points,
-                });
+                getWriter().commit(
+                  {
+                    id,
+                    mode,
+                    source,
+                    color,
+                    width,
+                    zoom: start.zoom,
+                    origin: [start.point.x, start.point.y],
+                    rows: drawing ? rows : [],
+                    points: drawing ? [] : points,
+                  },
+                  observed
+                );
               } catch (error) {
                 report(error);
               } finally {
@@ -245,6 +261,15 @@ export async function inkExtension(
       },
     },
   });
+  const definition =
+    reader === "current"
+      ? defineElement<WhiteboardData>({
+          ...legacy,
+          dataVersion: 2,
+          schema: schema(2),
+          previousVersions: [{ element: legacy, access: "edit" }],
+        })
+      : legacy;
   const extension = defineWhiteboardExtension({
     id: owner,
     elements: [definition],
@@ -274,5 +299,5 @@ export async function inkExtension(
   const catalog = await WhiteboardContractCatalog.prepare(
     extensions.map(ext => ({ owner, elements: ext.elements ?? [] }))
   );
-  return { extensions, catalog };
+  return { extensions, catalog, active: () => !!preview };
 }

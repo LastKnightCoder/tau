@@ -334,3 +334,255 @@ export async function verifyRecovery([left, right], sync, wasm, rejectAppend) {
   assert.deepEqual(await snapshot(left), changed, "对端删除后，重试不得只擦剩余的目标");
   console.log("通过跨批拒绝、刷新后保留原始手势与冲突重试");
 }
+
+async function ready(page) {
+  await page.locator("[data-ready]").waitFor({ timeout: 6000 });
+}
+async function reader(page, value) {
+  await page.getByLabel("笔迹读取器").selectOption(value);
+  await page.waitForURL(url => url.searchParams.get("reader") === value, { timeout: 6000 });
+  await ready(page);
+}
+async function readOnly(page, expected) {
+  await page.locator('[data-readonly="true"]').waitFor({ timeout: 3000 });
+  const before = await page.evaluate(() => window.lab.client.getSnapshot().revision);
+  await drag(page, [380, 455], [650, 455]);
+  await page.keyboard.press("Delete");
+  assert.equal(await page.evaluate(() => window.lab.getApi().readonly), true);
+  assert.deepEqual(await snapshot(page), expected);
+  assert.equal(await page.evaluate(() => window.lab.client.getSnapshot().revision), before);
+}
+export async function verifyReaders([a, b], sync) {
+  await reader(b, "a");
+  await pen(b);
+  await sync();
+  const original = (await snapshot(a))[1];
+  assert.ok(original.data.ink.startsWith("tauink1."));
+  await click(a, "局部擦除");
+  await drag(a, [450, 245], [450, 355]);
+  await sync();
+  const [, edited] = await snapshot(b);
+  assert.equal(edited.data.ink, original.data.ink);
+  assert.equal(cuts(edited).length, 1);
+  await reader(a, "b");
+  await drag(a, [370, 350], [670, 350]);
+  await sync();
+  const oldBoard = await snapshot(a);
+  assert.equal(oldBoard.length, 3);
+  await readOnly(b, oldBoard);
+  await reader(b, "b");
+  assert.deepEqual(await snapshot(b), oldBoard);
+  await reader(a, "current");
+  await drag(a, [375, 395], [660, 395]);
+  await sync();
+  const mixed = await snapshot(a);
+  assert.equal(mixed.length, 4);
+  await readOnly(b, mixed);
+  await reader(b, "current");
+  await drag(b, [360, 490], [650, 490]);
+  await sync();
+  const added = await snapshot(a);
+  assert.deepEqual(added.slice(0, -1), mixed);
+  assert.deepEqual(await snapshot(b), added);
+  console.log("通过旧笔原字节保留、旧读取器在线停写与重新编辑");
+  // 模拟由其他写入者提交符合通用白板契约、但应用层读不出的损坏载荷。
+  await a.evaluate(id => {
+    const { client, binding } = window.lab;
+    client.model.submit(
+      [{ type: "set_data", id, patch: { ink: "ib1:truncated" } }],
+      binding.origin
+    );
+  }, added.at(-1).id);
+  await sync();
+  const damaged = await snapshot(a);
+  assert.equal(damaged.at(-1).data.ink, "ib1:truncated");
+  await readOnly(b, damaged);
+  await b.reload();
+  await ready(b);
+  await readOnly(b, damaged);
+  console.log("通过损坏原笔同步、重开只读与原字节保全");
+}
+
+async function switchBoard(page, id) {
+  await page.getByLabel("白板副本").selectOption(id);
+  await page.waitForURL(url => (url.searchParams.get("copy") ?? "") === id, { timeout: 5000 });
+  await ready(page);
+}
+export async function verifyHandoff([a, b], sync, [first, second]) {
+  await pen(a);
+  await sync();
+  await click(b, "局部擦除");
+  await drag(b, [475, 265], [475, 330]);
+  await click(b, "等宽笔");
+  await drag(b, [320, 420], [680, 430]);
+  // 离线输入超过工作线程阈值，验证重建时原笔与切口同时保留。
+  await b.evaluate(() => window.lab.seedTargets(window.lab));
+  const old = await snapshot(b);
+  const lease = await b.evaluate(() => window.lab.client.leaseId);
+  await drag(a, [360, 510], [650, 490]);
+  const next = await snapshot(a);
+  const rotate = await a.evaluate(() => window.lab.access.sync(true));
+  assert.equal(rotate.reason, "epoch");
+  const finish = page => page.evaluate(() => window.lab.access.install());
+  assert.equal(await finish(a), undefined, "已同步的原稿无需重复另存");
+  await a.reload();
+  await ready(a);
+  assert.deepEqual(await snapshot(a), next);
+  const result = await b.evaluate(() => window.lab.access.sync());
+  assert.equal(result.reason, "epoch");
+  await readOnly(b, old);
+  const db = second.local.db;
+  db.exec(
+    "CREATE TEMP TRIGGER lab_fail_install BEFORE UPDATE OF epoch ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'LAB_CHECKPOINT_ABORT'); END"
+  );
+  try {
+    await assert.rejects(finish(b), /LAB_CHECKPOINT_ABORT/);
+    assert.deepEqual(await snapshot(b), old);
+    assert.ok(second.boards().every(board => board.primary));
+  } finally {
+    db.exec("DROP TRIGGER lab_fail_install");
+  }
+  await b.reload();
+  await ready(b);
+  await readOnly(b, old);
+  const copyId = await finish(b);
+  assert.equal(typeof copyId, "string");
+  await assert.rejects(second.append(lease, crypto.randomUUID(), new Uint8Array([0, 0])));
+  await b.reload();
+  await ready(b);
+  assert.deepEqual(await snapshot(b), next);
+  await switchBoard(b, copyId);
+  assert.deepEqual(await snapshot(b), old);
+  await drag(b, [300, 540], [630, 570]);
+  const copyEdited = await snapshot(b);
+  assert.equal(copyEdited.length, old.length + 1);
+  await b.reload();
+  await ready(b);
+  assert.deepEqual(await snapshot(b), copyEdited);
+  await switchBoard(b, "");
+  assert.deepEqual(await snapshot(b), next);
+  await drag(b, [365, 550], [580, 550]);
+  await sync();
+  const edited = await snapshot(a);
+  assert.deepEqual(edited.slice(0, -1), next);
+  await click(b, "撤销");
+  await sync();
+  assert.deepEqual(await snapshot(a), next);
+  first.verifyCheckpoint();
+  console.log("通过离线副本另存、中断回滚、旧租约失效与新代编辑撤销");
+}
+
+// 离线期间两侧都编辑，重开、重复同步后仍各出现一次。整笔删除保留另一端切口供撤销。
+export async function verifyOffline([left, right], sync) {
+  await drag(left, [350, 300], [670, 300]);
+  await sync();
+  await drag(left, [350, 390], [670, 390]);
+  await drag(right, [350, 470], [670, 470]);
+  const a = (await snapshot(left)).at(-1),
+    b = (await snapshot(right)).at(-1);
+  await right.reload();
+  await ready(right);
+  await sync();
+  const both = await snapshot(left);
+  assert.equal(both.filter(item => item.id === a.id || item.id === b.id).length, 2);
+  await sync();
+  assert.deepEqual(await snapshot(right), both);
+  await click(left, "整笔擦除");
+  await drag(left, [490, 300]);
+  await click(right, "局部擦除");
+  await drag(right, [540, 270], [540, 340]);
+  const cut = (await snapshot(right))[1];
+  assert.equal(cuts(cut).length, 1);
+  await sync();
+  assert.deepEqual(
+    await snapshot(right),
+    both.filter(n => n.id !== cut.id)
+  );
+  await click(left, "撤销");
+  await sync();
+  assert.deepEqual((await snapshot(right))[1], cut);
+  console.log("通过离线双写、重开去重与删除撤销后恢复异端切口");
+
+  const start = await left.evaluate(() => {
+    window.observed = window.lab.getApi().getSnapshot();
+    return window.observed.children.map(n => n.id);
+  });
+  await click(right, "等宽笔");
+  await drag(right, [340, 540], [650, 540]);
+  await sync();
+  const arrived = (await snapshot(right)).at(-1);
+  assert.ok(!start.includes(arrived.id));
+  await left.evaluate(() => {
+    const api = window.lab.getApi();
+    const points = [350, 580].map(y => {
+      const p = api.screenToCanvas({ x: 445, y });
+      return [p.x, p.y];
+    });
+    window.lab.writer.commit(
+      {
+        id: crypto.randomUUID(),
+        mode: "remove",
+        width: 5,
+        color: 1,
+        source: "笔",
+        origin: points[0],
+        rows: [],
+        zoom: 1,
+        points,
+      },
+      window.observed
+    );
+  });
+  const remaining = await snapshot(left);
+  assert.equal(remaining.at(-1).id, arrived.id);
+  assert.ok(!remaining.some(node => node.id === a.id || node.id === b.id));
+  await sync();
+  assert.deepEqual(await snapshot(right), remaining);
+  console.log("通过跨端迟到笔迹保护");
+}
+
+export async function verifyLibraryHandoff([a, b], sync, rotate, [first, second]) {
+  await drag(a, [320, 300], [650, 300]);
+  await sync();
+  await drag(a, [320, 415], [675, 420]);
+  await drag(b, [360, 515], [655, 540]);
+  const source = await snapshot(a),
+    offline = await snapshot(b);
+  const stale = await b.evaluate(() => window.lab.client.leaseId);
+  // 如果乙端的另存事务失败，甲端不能先发布基线。
+  second.local.db.exec(
+    "CREATE TEMP TRIGGER lab_fail_copy BEFORE INSERT ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'LAB_PRESERVE_ABORT'); END"
+  );
+  try {
+    await assert.rejects(rotate(), /LAB_PRESERVE_ABORT/);
+    assert.deepEqual(await snapshot(a), source);
+    assert.deepEqual(await snapshot(b), offline);
+    assert.equal(first.primaryEpoch, second.primaryEpoch);
+  } finally {
+    second.local.db.exec("DROP TRIGGER lab_fail_copy");
+  }
+  await rotate();
+  assert.equal(first.primaryEpoch, 1);
+  assert.equal(second.primaryEpoch, first.primaryEpoch);
+  assert.deepEqual(await snapshot(b), source);
+  const copy = second.boards().find(board => !board.primary);
+  assert.ok(copy);
+  await assert.rejects(second.append(stale, crypto.randomUUID(), new Uint8Array([0, 0])));
+  await switchBoard(b, copy.documentId);
+  assert.deepEqual(await snapshot(b), offline);
+  await switchBoard(b, "");
+  await drag(b, [360, 600], [650, 590]);
+  await sync();
+  assert.equal((await snapshot(a)).length, source.length + 1);
+  assert.deepEqual(await snapshot(a), await snapshot(b));
+  const count = second.boards().length;
+  await drag(a, [315, 405], [610, 408]);
+  const latest = await snapshot(a);
+  await rotate();
+  assert.deepEqual(await snapshot(b), latest);
+  assert.equal(second.boards().length, count, "已包含乙端全部内容，不应重复另存");
+  await switchBoard(b, copy.documentId);
+  assert.deepEqual(await snapshot(b), offline);
+  await switchBoard(b, "");
+  console.log("通过个人库连续换代、旧稿独立恢复与新代反向编辑");
+}

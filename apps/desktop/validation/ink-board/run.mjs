@@ -12,9 +12,21 @@ const dense = process.argv.find(arg => arg.startsWith("--dense="))?.slice(8);
 if (dense !== undefined && !["0", "240", "800"].includes(dense))
   throw Error("--dense 支持 0、240、800");
 const capacity = process.argv.includes("--capacity");
+const offline = process.argv.includes("--offline");
+const libraryHandoff = process.argv.includes("--library-handoff");
+const handoff = process.argv.includes("--handoff");
+const compatibility = process.argv.includes("--compat");
 const recovery = process.argv.includes("--recovery");
-const check = process.argv.includes("--check") || capacity || recovery || dense !== undefined;
-const shared = process.argv.includes("--room");
+const check =
+  libraryHandoff ||
+  offline ||
+  handoff ||
+  compatibility ||
+  process.argv.includes("--check") ||
+  capacity ||
+  recovery ||
+  dense !== undefined;
+const shared = handoff || process.argv.includes("--room");
 const output = resolve(root, "../../output");
 mkdirSync(output, { recursive: true });
 const dir = mkdtempSync(join(output, "ink-board-"));
@@ -80,7 +92,40 @@ try {
     errors = [];
   let syncing;
   let rejectAppend = false;
+  const rotateLibrary = async () => {
+    if (shared || syncing) throw Error("白板正在传输，稍后重试");
+    const task = (async () => {
+      try {
+        for (const page of pages) await page.evaluate(() => window.lab.pauseLibrary());
+      } catch (error) {
+        await Promise.allSettled(
+          pages.map(page => page.evaluate(() => window.lab.access.resume()))
+        );
+        throw error;
+      }
+      let failure;
+      try {
+        await host.rotateLibrary();
+      } catch (error) {
+        failure = error;
+      }
+      await Promise.all(
+        pages.map(async page => {
+          await page.reload();
+          await page.locator("[data-ready]").waitFor({ timeout: 10000 });
+          if (failure) await page.evaluate(message => window.lab.report(message), String(failure));
+        })
+      );
+      if (failure) throw failure;
+      return pages.map((_, i) => host.devices[i].snapshot().revision);
+    })();
+    syncing = task.finally(() => {
+      syncing = null;
+    });
+    return syncing;
+  };
   const synchronize = async () => {
+    if (!syncing && host.differentEpochs) return rotateLibrary();
     if (!syncing)
       syncing = (async () => {
         for (const page of pages) await page.evaluate(() => window.lab.flush());
@@ -113,7 +158,18 @@ try {
         throw Error("验证页已关闭");
       switch (method) {
         case "open":
-          return encode(await device.open(args[0]));
+          return encode(await device.open(args[0], args[1]));
+        case "boards":
+          return device.boards();
+        case "checkpoint":
+          return device.checkpoint(args[0]);
+        case "advanceLibrary":
+          if (i !== 0 || shared || !(libraryHandoff || process.argv.includes("--manual")))
+            throw Error("换代演练未启用");
+          await rotateLibrary();
+          return;
+        case "rollover":
+          return device.rollover(args[0]);
         case "append":
           if (rejectAppend && !i) throw Error("M3B_APPEND_STOPPED");
           return device.append(args[0], args[1], Uint8Array.from(args[2]));
@@ -146,12 +202,12 @@ try {
     });
     const params = new URLSearchParams({
       side: String(i),
-      content: String(device.contentId),
       mode: shared ? "room" : "library",
     });
     if (process.argv.includes("--32k")) params.set("kib", "32");
-    if (dense !== undefined || recovery || capacity) params.set("dense", dense ?? "0");
-    if (check && shared) params.set("manual", "1");
+    if (dense !== undefined || recovery || capacity || handoff) params.set("dense", dense ?? "0");
+    if ((check && shared) || libraryHandoff || process.argv.includes("--manual"))
+      params.set("manual", "1");
     await page.goto(url + "/?" + params);
     await page.locator("[data-ready]").waitFor({ timeout: 20000 });
   }
@@ -159,7 +215,19 @@ try {
   console.log("已打开两份隔离白板", shared ? "共享房间" : "个人库");
   if (check) {
     const { verify, verifyDense, verifyRecovery } = await import("./verify.mjs");
-    if (capacity)
+    if (libraryHandoff) {
+      const { verifyLibraryHandoff } = await import("./verify.mjs");
+      await verifyLibraryHandoff(pages, synchronize, rotateLibrary, host.devices);
+    } else if (offline) {
+      const { verifyOffline } = await import("./verify.mjs");
+      await verifyOffline(pages, synchronize);
+    } else if (handoff) {
+      const { verifyHandoff } = await import("./verify.mjs");
+      await verifyHandoff(pages, synchronize, host.devices);
+    } else if (compatibility) {
+      const { verifyReaders } = await import("./verify.mjs");
+      await verifyReaders(pages, synchronize);
+    } else if (capacity)
       console.log(
         "容量对照",
         JSON.stringify(await pages[0].evaluate(() => window.lab.capacity(window.lab)))

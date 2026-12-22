@@ -10,7 +10,8 @@ import {
   prepareBuiltinWhiteboardTypes,
 } from "@tau/whiteboard/collaboration";
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
-import { session, connectRoom } from "./session";
+import { watchCompatibility, readers, type Reader } from "./compatibility";
+import { session, roomAccess } from "./session";
 import { createWriter, type InkWriter } from "./writer";
 import { inkExtension, toolId, type Mode, type Settings } from "./extension";
 import "@tau/ui/styles.css";
@@ -18,9 +19,20 @@ import "../../../../examples/whiteboard/src/style.css";
 import "./style.css";
 
 const params = new URLSearchParams(location.search);
-const view = session(Number(params.get("content")));
+const requested = params.get("reader");
+const reader: Reader = requested === "a" || requested === "b" ? requested : "current";
+const boards = await window.hostInk("boards");
+const target = boards.find(item =>
+  params.has("copy") ? item.documentId === params.get("copy") : item.primary
+);
+if (!target) throw Error("没有找到该白板，未切换到其他文档");
+const primary = target.primary;
+const view = session(target.contentId);
 const { client } = view;
-const room = params.get("mode") === "room";
+const shared = params.get("mode") === "room";
+const room = primary && shared;
+let canInstall = () => false;
+const access = roomAccess(client, () => canInstall());
 const side = params.get("side") === "0" ? "甲" : "乙";
 const settings: Settings = { mode: "pen", color: 3, width: 6 };
 const tools: readonly [Mode, string][] = [
@@ -39,7 +51,7 @@ const errors = new EventTarget();
 function report(error: unknown) {
   errors.dispatchEvent(new CustomEvent("problem", { detail: String(error) }));
 }
-function RoomStatus({ remote }: { remote: ReturnType<typeof connectRoom> }) {
+function RoomStatus({ remote }: { remote: ReturnType<typeof access.connect> }) {
   const state = useSyncExternalStore(remote.subscribe, remote.getSnapshot);
   const confirmed = state.phase === "synced" && !state.unsynced;
   return (
@@ -51,9 +63,12 @@ function RoomStatus({ remote }: { remote: ReturnType<typeof connectRoom> }) {
 async function prepare() {
   Object.assign(window, { lab: view });
   await client.ready;
+  if (room && target?.blocked) await access.check();
   const types = await prepareBuiltinWhiteboardTypes();
   const ink = await inkExtension(
     settings,
+    reader,
+    id => compatibility.unavailable(id),
     value => {
       api = value;
     },
@@ -61,12 +76,21 @@ async function prepare() {
     report
   );
   if (!client.pageId) throw Error("缺少验证白板页");
+  const compatibility: ReturnType<typeof watchCompatibility> = watchCompatibility(
+    client.model,
+    ink.catalog,
+    reader
+  );
   const binding = createWhiteboardBinding(client.model, {
     pageId: client.pageId,
     types: types.types,
     preparedContracts: types.prepared,
     catalog: ink.catalog,
-    canWrite: () => !client.getSnapshot().frozen && !client.isDisposed,
+    canWrite: () =>
+      access.getSnapshot() === "ready" &&
+      !compatibility.getSnapshot() &&
+      !client.getSnapshot().frozen &&
+      !client.isDisposed,
     coalesceLocalGesture: () => true,
   });
   const scope = JSON.stringify([client.identity, client.pageId, side]);
@@ -74,18 +98,41 @@ async function prepare() {
     binding,
     () => api,
     scope,
-    params.get("kib") === "32" ? 32 : 48
+    params.get("kib") === "32" ? 32 : 48,
+    reader === "a"
   );
+  canInstall = () => !ink.active() && !writer.getSnapshot() && !compatibility.getSnapshot();
   const extensions = [...createStandardWhiteboardExtensions(), ...ink.extensions];
-  const remote = room && !params.has("manual") ? connectRoom(client) : null;
+  const remote = room && !params.has("manual") ? access.connect() : null;
   if (remote) window.addEventListener("pagehide", () => remote.dispose(), { once: true });
-  Object.assign(view, { binding, writer, getApi: () => api });
+  Object.assign(view, {
+    binding,
+    writer,
+    compatibility,
+    access,
+    report,
+    getApi: () => api,
+    async pauseLibrary() {
+      if (!primary || !canInstall()) throw Error("请先在两端打开可编辑原板并处理未完成手势");
+      access.pause();
+      await client.flush();
+    },
+  });
   if (params.has("dense")) Object.assign(view, await import("./dense.mjs"));
-  return { binding, extensions, remote, writer };
+  return { binding, extensions, remote, writer, compatibility };
 }
-export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<typeof prepare>>) {
+export function Lab({
+  binding,
+  extensions,
+  remote,
+  writer,
+  compatibility,
+}: Awaited<ReturnType<typeof prepare>>) {
   const pending = useSyncExternalStore(writer.subscribe, writer.getSnapshot);
   const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  const warning = useSyncExternalStore(compatibility.subscribe, compatibility.getSnapshot);
+  const phase = useSyncExternalStore(access.subscribe, access.getSnapshot);
+  const readonly = status.frozen || Boolean(warning) || phase !== "ready";
   const [problem, setProblem] = useState("");
   const [working, setWorking] = useState(false);
   const [active, setActive] = useState("");
@@ -107,7 +154,7 @@ export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<
     const off = api.onActiveToolChange(tool =>
       setActive(tool === toolId ? settings.mode : tool.slice(4))
     );
-    select("pen");
+    select(api.readonly ? "select" : "pen");
     return () => {
       off();
       errors.removeEventListener("problem", failed);
@@ -122,29 +169,87 @@ export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [pending?.volatile]);
-  async function sync() {
+  async function action(run: () => Promise<void>) {
     setWorking(true);
     setProblem("");
+    setReceipt("");
     try {
-      const revisions = await window.hostInk("sync");
-      setReceipt("已对账 · " + revisions.join(" / "));
+      await run();
     } catch (error) {
       setProblem(String(error));
     } finally {
       setWorking(false);
     }
   }
+  function navigate(key: string, value: string) {
+    return action(async () => {
+      if (pending?.volatile) throw Error("请先导出未写入的手势");
+      if (phase === "installing") throw Error("白板正在换代，请稍后切换");
+      await client.flush();
+      if (value) params.set(key, value);
+      else params.delete(key);
+      location.search = params.toString();
+    });
+  }
+  function sync(rollover = false) {
+    return action(async () => {
+      if (room) {
+        const result = await access.sync(rollover);
+        if (!result.requiresRebind) setReceipt(result.requiresSync ? "已接收更新" : "本端已同步");
+      } else {
+        const revisions = await window.hostInk("sync");
+        setReceipt("已对账 · " + revisions.join(" / "));
+      }
+    });
+  }
+  function install() {
+    return action(async () => {
+      if (!canInstall()) throw Error("请先处理未写入的手势或升级读取器");
+      remote?.dispose();
+      await access.install();
+      location.reload();
+    });
+  }
   return (
-    <div className="lab" data-ready={active || undefined}>
+    <div
+      className="lab"
+      data-ready={active || undefined}
+      data-readonly={readonly}
+      data-phase={phase}
+    >
       <header className="lab-bar">
         <strong>Ink Lab · {side}</strong>
-        <span>{room ? "共享房间" : "个人库"}</span>
+        {boards.length > 1 ? (
+          <select
+            aria-label="白板副本"
+            value={params.get("copy") ?? ""}
+            disabled={working || pending?.volatile}
+            onChange={e => navigate("copy", e.currentTarget.value)}
+          >
+            {boards.map((item, index) => (
+              <option key={item.documentId} value={item.primary ? "" : item.documentId}>
+                {item.primary
+                  ? shared
+                    ? "共享房间"
+                    : "个人库"
+                  : (shared ? "离线副本 " : "保全副本 ") + index}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <span>{room ? "共享房间" : "个人库"}</span>
+        )}
         <div className="lab-group">
           <button aria-pressed={active === "select"} onClick={() => select("select")}>
             选择
           </button>
           {tools.map(([id, label]) => (
-            <button aria-pressed={active === id} key={id} onClick={() => select(id)}>
+            <button
+              disabled={readonly}
+              aria-pressed={active === id}
+              key={id}
+              onClick={() => select(id)}
+            >
               {label}
             </button>
           ))}
@@ -178,13 +283,43 @@ export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<
           />{" "}
           {width}
         </label>
-        <button disabled={!binding.canUndo()} onClick={() => binding.undo()}>
+        <button disabled={readonly || !binding.canUndo()} onClick={() => binding.undo()}>
           撤销
         </button>
-        <button disabled={!binding.canRedo()} onClick={() => binding.redo()}>
+        <button disabled={readonly || !binding.canRedo()} onClick={() => binding.redo()}>
           重做
         </button>
       </header>
+      {room && phase !== "ready" && (
+        <aside className="lab-bar" role="alert">
+          <strong>{phase === "rejected" ? "房间拒绝了分支" : "房间已换代"}</strong>
+          <span>
+            {phase === "rejected"
+              ? "已停写，保留本地原稿"
+              : "旧视图已停写，未同步的修改将另存为离线副本"}
+          </span>
+          {phase !== "rejected" && (
+            <button
+              className="lab-sync"
+              disabled={working || !!pending || !!warning}
+              onClick={install}
+            >
+              接入新代
+            </button>
+          )}
+        </aside>
+      )}
+      {warning && (
+        <aside className="lab-bar" role="alert">
+          <strong>只读</strong>
+          <span>{warning}，原始数据已保留。</span>
+          {reader !== "current" && (
+            <button className="lab-sync" onClick={() => navigate("reader", "current")}>
+              用当前版打开
+            </button>
+          )}
+        </aside>
+      )}
       {pending && (
         <aside className="lab-bar" role="alert">
           <strong>手势未写入</strong>
@@ -192,7 +327,7 @@ export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<
           <output>{pending.message}</output>
           <button onClick={writer.download}>导出原始输入</button>
           <button onClick={writer.discard}>放弃</button>
-          <button className="lab-sync" onClick={writer.retry}>
+          <button className="lab-sync" disabled={readonly} onClick={writer.retry}>
             重试写入
           </button>
         </aside>
@@ -202,7 +337,7 @@ export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<
           document={binding}
           extensions={extensions}
           initData={[]}
-          readonly={status.frozen}
+          readonly={readonly}
           showToolbar={false}
           showSidebar={false}
           showAttributeSetter={false}
@@ -222,15 +357,50 @@ export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<
         {status.phase === "error" && (
           <button onClick={() => void client.flush().catch(report)}>重试保存</button>
         )}
-        <span>中键拖动平移 · 退出后清理试写数据</span>
+        <select
+          aria-label="笔迹读取器"
+          value={reader}
+          disabled={working || pending?.volatile}
+          onChange={e => navigate("reader", e.currentTarget.value)}
+        >
+          {Object.entries(readers).map(([id, title]) => (
+            <option value={id} key={id}>
+              {title}
+            </option>
+          ))}
+        </select>
+        <span>中键平移 · 退出清理试写</span>
         <output>{problem || status.error || receipt}</output>
-        {remote ? (
-          <RoomStatus remote={remote} />
-        ) : (
-          <button className="lab-sync" disabled={working} onClick={sync}>
-            {working ? "同步中" : "同步两端"}
+        {room && phase === "ready" && (
+          <button
+            disabled={working || pending?.volatile}
+            onClick={() => navigate("manual", remote ? "1" : "")}
+          >
+            {remote ? "转为离线" : "自动收发"}
           </button>
         )}
+        {!shared && primary && params.has("manual") && side === "甲" && (
+          <button
+            disabled={working || readonly || !!pending}
+            onClick={() => action(() => window.hostInk("advanceLibrary"))}
+          >
+            演练换代
+          </button>
+        )}
+        {room && !remote && side === "甲" && phase === "ready" && (
+          <button disabled={working || readonly || !!pending} onClick={() => sync(true)}>
+            演练换代
+          </button>
+        )}
+        {primary &&
+          phase === "ready" &&
+          (remote ? (
+            <RoomStatus remote={remote} />
+          ) : (
+            <button className="lab-sync" disabled={working} onClick={() => sync()}>
+              {working ? "同步中" : room ? "同步此端" : "同步两端"}
+            </button>
+          ))}
       </footer>
     </div>
   );
