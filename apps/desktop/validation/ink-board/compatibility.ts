@@ -1,4 +1,5 @@
-import type { WhiteboardModel } from "@tau/collaboration";
+import * as Y from "yjs";
+import { WhiteboardModel } from "@tau/collaboration";
 import type { WhiteboardContractCatalog } from "@tau/whiteboard/collaboration";
 import type { WhiteboardData } from "@tau/whiteboard/author";
 import { type as strokeType, validateInk } from "./geometry.mjs";
@@ -7,6 +8,7 @@ export const readers = { current: "当前版", a: "M3-A 兼容", b: "M3-B 兼容
 export type Reader = keyof typeof readers;
 
 export function inspectInk(data: WhiteboardData, reader: Reader, version: number) {
+  if (reader !== "current" && version !== 1) throw Error("旧端不支持该笔迹版本");
   const packet = data.ink;
   if (typeof packet !== "string") throw Error("原笔缺失");
   // A/B 曾共用 v1 契约，单凭契约号无法判断旧读取器是否看得懂。
@@ -82,4 +84,20 @@ export function watchCompatibility(
     },
     unavailable: (id: string) => unsupported.has(id),
   };
+}
+
+// 先在当代读取器检查完整副本，避免把未知载荷交给没有只读保护的旧视图。
+export function acceptsHistory(
+  catalog: WhiteboardContractCatalog,
+  reader: Reader,
+  state: number[]
+) {
+  const model = new WhiteboardModel(new Y.Doc({ gc: false }));
+  try {
+    Y.applyUpdate(model.doc, Uint8Array.from(state));
+    return !watchCompatibility(model, catalog, reader).getSnapshot();
+  } finally {
+    model.dispose();
+    model.doc.destroy();
+  }
 }

@@ -10,7 +10,7 @@ import {
   prepareBuiltinWhiteboardTypes,
 } from "@tau/whiteboard/collaboration";
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
-import { watchCompatibility, readers, type Reader } from "./compatibility";
+import { acceptsHistory, watchCompatibility, readers, type Reader } from "./compatibility";
 import { session, roomAccess } from "./session";
 import { createWriter, type InkWriter } from "./writer";
 import { inkExtension, toolId, type Mode, type Settings } from "./extension";
@@ -33,7 +33,10 @@ const shared = params.get("mode") === "room";
 const room = primary && shared;
 let canInstall = () => false;
 const access = roomAccess(client, () => canInstall());
-const side = params.get("side") === "0" ? "甲" : "乙";
+const side = ["甲", "乙", "丙"][Number(params.get("side"))];
+const multi = params.has("multi");
+const canDisconnect = multi && !shared && side === "丙";
+const initiallyOnline = !canDisconnect || (await window.hostInk("online"));
 const settings: Settings = { mode: "pen", color: 3, width: 6 };
 const tools: readonly [Mode, string][] = [
   ["pen", "压感笔"],
@@ -103,17 +106,19 @@ async function prepare() {
   );
   canInstall = () => !ink.active() && !writer.getSnapshot() && !compatibility.getSnapshot();
   const extensions = [...createStandardWhiteboardExtensions(), ...ink.extensions];
-  const remote = room && !params.has("manual") ? access.connect() : null;
+  const remote =
+    room && access.getSnapshot() === "ready" && !params.has("manual") ? access.connect() : null;
   if (remote) window.addEventListener("pagehide", () => remote.dispose(), { once: true });
   Object.assign(view, {
     binding,
     writer,
     compatibility,
+    acceptsHistory: (reader: Reader, state: number[]) => acceptsHistory(ink.catalog, reader, state),
     access,
     report,
     getApi: () => api,
     async pauseLibrary() {
-      if (!primary || !canInstall()) throw Error("请先在两端打开可编辑原板并处理未完成手势");
+      if (!primary || !canInstall()) throw Error("请先在各在线端打开可编辑原板并处理未完成手势");
       access.pause();
       await client.flush();
     },
@@ -138,6 +143,7 @@ export function Lab({
   const [active, setActive] = useState("");
   const [width, setWidth] = useState(settings.width);
   const [color, setColor] = useState(settings.color);
+  const [online, setOnline] = useState(initiallyOnline);
   const [receipt, setReceipt] = useState("");
   function select(kind: Mode | "select") {
     if (kind === "select") api.setActiveTool("tau.select");
@@ -294,11 +300,27 @@ export function Lab({
         <aside className="lab-bar" role="alert">
           <strong>{phase === "rejected" ? "房间拒绝了分支" : "房间已换代"}</strong>
           <span>
-            {phase === "rejected"
-              ? "已停写，保留本地原稿"
-              : "旧视图已停写，未同步的修改将另存为离线副本"}
+            {phase === "revoked"
+              ? "访问权限已撤销，原稿只读，未发送的笔迹留在本机"
+              : phase === "rejected"
+                ? "已停写，保留本地原稿"
+                : "旧视图已停写，未同步的修改将另存为离线副本"}
           </span>
-          {phase !== "rejected" && (
+          {phase === "revoked" && (
+            <button
+              disabled={working || !!pending || !!warning}
+              onClick={() =>
+                action(async () => {
+                  const id = await access.detach();
+                  params.set("copy", id);
+                  location.search = params.toString();
+                })
+              }
+            >
+              另存本机稿
+            </button>
+          )}
+          {phase === "epoch" && (
             <button
               className="lab-sync"
               disabled={working || !!pending || !!warning}
@@ -371,6 +393,19 @@ export function Lab({
         </select>
         <span>中键平移 · 退出清理试写</span>
         <output>{problem || status.error || receipt}</output>
+        {canDisconnect && primary && (
+          <button
+            disabled={working}
+            aria-pressed={!online}
+            onClick={() =>
+              action(async () => {
+                setOnline(await window.hostInk("online", !online));
+              })
+            }
+          >
+            {online ? "转为离线" : "重新联网"}
+          </button>
+        )}
         {room && phase === "ready" && (
           <button
             disabled={working || pending?.volatile}
@@ -388,17 +423,31 @@ export function Lab({
           </button>
         )}
         {room && !remote && side === "甲" && phase === "ready" && (
+          <button
+            disabled={working}
+            onClick={() =>
+              action(async () => {
+                await access.remove(1);
+                setReceipt("已移除乙端");
+              })
+            }
+          >
+            移除乙端
+          </button>
+        )}
+        {room && !remote && side === "甲" && phase === "ready" && (
           <button disabled={working || readonly || !!pending} onClick={() => sync(true)}>
             演练换代
           </button>
         )}
         {primary &&
+          online &&
           phase === "ready" &&
           (remote ? (
             <RoomStatus remote={remote} />
           ) : (
             <button className="lab-sync" disabled={working} onClick={() => sync()}>
-              {working ? "同步中" : room ? "同步此端" : "同步两端"}
+              {working ? "同步中" : room ? "同步此端" : multi ? "同步在线端" : "同步两端"}
             </button>
           ))}
       </footer>

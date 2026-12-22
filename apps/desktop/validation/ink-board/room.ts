@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { CollaborationStore } from "../../../collaboration-server/src/store";
 import { loadConfig } from "../../../collaboration-server/src/config";
 import {
+  CollaborationError,
   WhiteboardModel,
   createWhiteboardDocument,
   DocumentSyncSession,
@@ -16,23 +17,50 @@ import type { WhiteboardJournal } from "../../src-electron/main/modules/whiteboa
 import * as Y from "yjs";
 
 // Only the transport is local. Publication, membership, admission and receipts belong to the room.
-export async function room(directory: string, initial: Uint8Array) {
+export type RoomIdentity = { id: string; actors: string[] };
+export type RoomBoundary = "advanced" | "staged" | "submitted" | "committed" | "installed";
+export type OnBoundary = (phase: RoomBoundary, side: number, operationId?: string) => void;
+
+export async function room(
+  directory: string,
+  initial: Uint8Array,
+  count: number,
+  saved?: RoomIdentity,
+  boundary?: OnBoundary
+) {
   const server = new CollaborationStore(loadConfig({ dataDir: join(directory, "room") }));
-  const owner = server.register("甲"),
-    guest = server.register("乙");
-  const { id } = server.create(owner.id, "whiteboard");
-  const doc = await createWhiteboardDocument(
-    { documentId: id, epoch: 0, baselineId: "lab" },
-    initial
-  );
+  const actors =
+    saved?.actors ?? ["甲", "乙", "丙"].slice(0, count).map(name => server.register(name).id);
+  if (actors.length !== count) throw Error("房间成员与临时副本不匹配");
+  const owner = actors[0];
+  const id = saved?.id ?? server.create(owner, "whiteboard").id;
+  const doc = saved
+    ? server.loadDocument(id)
+    : await createWhiteboardDocument({ documentId: id, epoch: 0, baselineId: "lab" }, initial);
   const state = Y.encodeStateAsUpdate(doc);
   doc.destroy();
-  await server.publish(id, owner.id, state);
-  const request = server.requestJoin(server.rotateCode(id, owner.id).code, guest.id);
-  if (request.status === "pending") server.decide(request.id, owner.id, true);
-
+  if (!saved) {
+    await server.publish(id, owner, state);
+    for (const guest of actors.slice(1)) {
+      const request = server.requestJoin(server.rotateCode(id, owner).code, guest);
+      if (request.status === "pending") server.decide(request.id, owner, true);
+    }
+  }
+  function revoked(side: number) {
+    try {
+      server.authorize(id, actors[side]);
+      return false;
+    } catch (error) {
+      if (error instanceof CollaborationError && error.code === "FORBIDDEN") return true;
+      throw error;
+    }
+  }
+  function remove(side: number, target: number) {
+    if (side !== 0 || !actors[target] || !target) throw Error("只有房主可以移除其他成员");
+    server.removeMember(id, actors[side], actors[target]);
+  }
   function connect(journal: WhiteboardJournal, side: number) {
-    const actor = side === 0 ? owner.id : guest.id;
+    const actor = actors[side];
     const transport: DocumentSyncTransport = {
       async read() {
         server.authorize(id, actor);
@@ -47,11 +75,17 @@ export async function room(directory: string, initial: Uint8Array) {
         }
       },
       async submit(operation, update) {
-        const result = await server.submitOperation(id, actor, operation, update);
+        boundary?.("staged", side, operation.operationId);
+        const pending = server.submitOperation(id, actor, operation, update);
+        boundary?.("submitted", side);
+        const result = await pending;
+        if (result?.state === "COMMITTED") boundary?.("committed", side, operation.operationId);
+        server.authorize(id, actor);
         if (!result) throw Error("房间未确认本次提交");
         return result;
       },
       async receipt(key) {
+        server.authorize(id, actor);
         return server.operations.get(id, key, actor);
       },
       async cancel(operation) {
@@ -72,7 +106,7 @@ export async function room(directory: string, initial: Uint8Array) {
       seedHistory(model);
       await server.appendUpdate(
         id,
-        owner.id,
+        owner,
         Y.encodeStateAsUpdate(doc, vector),
         base,
         server.protocols.state(id)
@@ -85,7 +119,7 @@ export async function room(directory: string, initial: Uint8Array) {
     if (!(await server.reclaimWhiteboard(id, () => true))) throw Error("房间暂不能换代");
     return server.protocols.state(id).epoch;
   }
-  return { id, state, connect, rollover, close: () => server.close() };
+  return { id, actors, state, connect, rollover, revoked, remove, close: () => server.close() };
 }
 
 export async function reconcileRoom(

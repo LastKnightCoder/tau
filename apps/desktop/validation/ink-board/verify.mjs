@@ -586,3 +586,171 @@ export async function verifyLibraryHandoff([a, b], sync, rotate, [first, second]
   await switchBoard(b, "");
   console.log("通过个人库连续换代、旧稿独立恢复与新代反向编辑");
 }
+
+export async function verifyHistory([current, a, b], sync) {
+  await pen(a);
+  await sync();
+  const v1 = await snapshot(current);
+  assert.ok(v1[1].data.ink.startsWith("tauink1."));
+  assert.deepEqual(await snapshot(b), v1);
+  await click(current, "局部擦除");
+  await drag(current, [430, 245], [430, 355]);
+  await sync();
+  const edited = await snapshot(a);
+  assert.equal(cuts(edited[1]).length, 1);
+  assert.equal(edited[1].data.ink, v1[1].data.ink);
+  await drag(b, [355, 415], [625, 421]);
+  await sync();
+  const compact = await snapshot(current);
+  assert.ok(compact.at(-1).data.ink.startsWith("ib1:"));
+  await readOnly(a, compact);
+  await click(current, "等宽笔");
+  await drag(current, [350, 510], [620, 512]);
+  await sync();
+  const latest = await snapshot(current);
+  assert.deepEqual(latest.slice(0, -1), compact);
+  await readOnly(b, latest);
+  await reader(a, "current");
+  await reader(b, "current");
+  assert.deepEqual(await snapshot(a), latest);
+  assert.deepEqual(await snapshot(b), latest);
+  console.log("通过历史 M3-A/B 构建互编、旧端拦截与升级");
+}
+
+async function reopen(page) {
+  await page.reload();
+  await ready(page);
+}
+const roomSync = (page, advance = false) =>
+  page.evaluate(rotate => window.lab.access.sync(rotate), advance);
+async function joinHead(page, advance = false) {
+  const status = await roomSync(page, advance);
+  assert.equal(status.reason, "epoch");
+  const copy = await page.evaluate(() => window.lab.access.install());
+  await reopen(page);
+  return copy;
+}
+
+export async function verifyMultiple(pages, sync, rotate, devices, shared) {
+  const [a, b, c] = pages;
+  const [first, second, third] = devices;
+  await pen(a);
+  await sync();
+  const original = await snapshot(c);
+  const key = third.snapshot().leaseId;
+  if (!shared) {
+    await click(c, "转为离线");
+    await c
+      .locator('button[aria-pressed="true"]')
+      .filter({ hasText: "重新联网" })
+      .waitFor({ timeout: 3000 });
+  }
+  await click(c, "局部擦除");
+  await drag(c, [435, 250], [435, 350]);
+  for (const y of [390, 460]) {
+    await drag(a, [325, y], [625, y + 4]);
+    if (shared) {
+      assert.equal(await joinHead(a, true), undefined);
+      assert.equal(await joinHead(b), undefined);
+    } else await rotate();
+    assert.deepEqual(await snapshot(a), await snapshot(b));
+    assert.equal(third.primaryEpoch, 0);
+    if (y === 390) await click(c, "等宽笔");
+    await drag(c, [340, y + 50], [625, y + 60]);
+  }
+  const offline = await snapshot(c),
+    latest = await snapshot(a);
+  assert.equal(offline.length, original.length + 2);
+  assert.equal(cuts(offline[1]).length, 1);
+  assert.equal(first.primaryEpoch, 2);
+  assert.equal(second.primaryEpoch, 2);
+  if (shared) assert.ok(await joinHead(c));
+  else {
+    await click(c, "重新联网");
+    await c.getByRole("button", { name: "同步在线端" }).waitFor({ timeout: 3000 });
+    await sync();
+  }
+  assert.deepEqual(
+    devices.map(d => d.primaryEpoch),
+    [2, 2, 2]
+  );
+  await assert.rejects(third.append(key, crypto.randomUUID(), new Uint8Array([0, 0])));
+  assert.deepEqual(await snapshot(c), latest);
+  const copy = third.boards().find(item => !item.primary);
+  assert.ok(copy);
+  await switchBoard(c, copy.documentId);
+  assert.deepEqual(await snapshot(c), offline);
+  await switchBoard(c, "");
+  await drag(c, [355, 580], [560, 581]);
+  await sync();
+  const edited = await snapshot(c);
+  assert.equal(edited.length, latest.length + 1);
+  assert.deepEqual(edited.slice(0, -1), latest);
+  assert.deepEqual(await snapshot(a), edited);
+  assert.deepEqual(await snapshot(b), edited);
+  await click(c, "撤销");
+  await sync();
+  for (const page of pages) assert.deepEqual(await snapshot(page), latest);
+  for (const device of devices)
+    assert.equal(
+      device.boards().filter(row => !row.primary).length,
+      shared && device !== third ? 0 : 1
+    );
+  console.log("通过三端连续两代追平、离线切口与原笔另存、反向编辑及撤销");
+}
+
+export async function verifyRemoval([a, b, c], sync, [first, second, third], missing) {
+  const before = await snapshot(a);
+  const key = second.snapshot().leaseId;
+  const original = third.snapshot().state;
+  assert.throws(() => third.removeMember(third.snapshot().leaseId, 1));
+  await drag(b, [295, 655], [620, 655]);
+  const local = await snapshot(b);
+  assert.equal(local.length, before.length + 1);
+  // 服务已登记提案，排队写入时房主撤销乙的权限。
+  assert.equal((await roomSync(b)).revoked, true);
+  await readOnly(b, local);
+  await sync([0, 2]);
+  assert.deepEqual(await snapshot(a), before);
+  await drag(c, [300, 540], [612, 542]);
+  await sync([0, 2]);
+  const later = await snapshot(a);
+  assert.deepEqual(later.slice(0, -1), before);
+  assert.equal(later.length, before.length + 1);
+  const update = missing(original, third.snapshot().state);
+  assert.ok(update);
+  await assert.rejects(second.append(key, crypto.randomUUID(), update));
+  assert.equal((await second.syncRoom(key)).revoked, true);
+  await reopen(b);
+  await readOnly(b, local);
+  const id = await b.evaluate(() => window.lab.access.detach());
+  assert.equal(await b.evaluate(() => window.lab.access.detach()), id);
+  await reopen(b);
+  await switchBoard(b, id);
+  assert.deepEqual(await snapshot(b), local);
+  await drag(b, [295, 600], [645, 601]);
+  const edited = await snapshot(b);
+  assert.equal(edited.length, local.length + 1);
+  await assert.rejects(second.syncRoom());
+  await reopen(b);
+  assert.deepEqual(await snapshot(b), edited);
+  await switchBoard(b, "");
+  await readOnly(b, local);
+  await sync([0, 2]);
+  assert.deepEqual(await snapshot(a), later);
+  assert.ok(!first.boards().some(board => board.documentId === id));
+  console.log("通过提交中撤权、重开停写、本机原稿保全及其他成员继续协作");
+}
+
+export async function captureEdits(page, device) {
+  const seed = device.snapshot().state;
+  await pen(page);
+  const original = await snapshot(page);
+  assert.equal(original[1].type, "lab.ink.stroke");
+  const written = device.snapshot().state;
+  await click(page, "局部擦除");
+  await drag(page, [450, 245], [450, 355]);
+  const edited = await snapshot(page);
+  assert.equal(cuts(edited[1]).length, 1);
+  return { seed, written, edited: device.snapshot().state };
+}

@@ -1,7 +1,8 @@
 import { advanceLibrary, missing } from "./generation";
 import * as Y from "yjs";
 import { join } from "node:path";
-import { checkHead, installCheckpoint } from "./checkpoint";
+import { readFileSync, writeFileSync, statSync } from "node:fs";
+import { checkHead, installCheckpoint, preserveRevoked, roomIdentity } from "./checkpoint";
 import { WhiteboardModel, DocumentWriteQueue } from "@tau/collaboration";
 import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import { WhiteboardDocumentRepository } from "@tau/database-replication/main/whiteboard-repository";
@@ -15,27 +16,61 @@ import {
   closeWhiteboardHosts,
 } from "../../src-electron/eval/replication/whiteboard-host-fixture";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
-import { exchange } from "../../src-electron/eval/replication/fixture";
+import { exchange, namespace } from "../../src-electron/eval/replication/fixture";
 import {
   LoopbackReplicaProvider,
   startLocalReplicaRelay,
 } from "../../src-electron/main/modules/database-replication/local-relay";
 import { seedInk } from "../../e2e/whiteboard-ink/fixture";
-import { room, reconcileRoom } from "./room";
-import type { WhiteboardDocumentEvent } from "../../src/types/whiteboard-document";
+import { room, reconcileRoom, type OnBoundary, type RoomIdentity } from "./room";
+import type {
+  WhiteboardRemoteStatus,
+  WhiteboardDocumentEvent,
+} from "../../src/types/whiteboard-document";
+
+export { missing };
+export { inspectBoard, readReleaseBoard } from "./legacy";
+
+interface HostOptions {
+  count?: number;
+  withhold?: (path: string) => boolean;
+  boundary?: OnBoundary;
+  seed?: Uint8Array;
+  restart?: boolean;
+}
+
+function defaultSeed(schema: Awaited<ReturnType<typeof prepareBuiltinWhiteboardTypes>>) {
+  const doc = new Y.Doc({ gc: false });
+  const model = new WhiteboardModel(doc);
+  try {
+    seedInk(model, schema, 1);
+    return Y.encodeStateAsUpdate(doc);
+  } finally {
+    model.dispose();
+    doc.destroy();
+  }
+}
 
 export async function createHost(
   dir: string,
   shared: boolean,
-  withhold?: (path: string) => boolean
+  { count = 2, withhold, boundary, seed, restart }: HostOptions = {}
 ) {
-  const doc = new Y.Doc({ gc: false });
-  const model = new WhiteboardModel(doc);
-  seedInk(model, await prepareBuiltinWhiteboardTypes(), 1);
-  const seed = Y.encodeStateAsUpdate(doc);
-  model.dispose();
-  doc.destroy();
-  const channel = shared ? await room(dir, seed) : undefined;
+  const manifest = join(dir, "fixture.json");
+  let saved: RoomIdentity | undefined;
+  if (restart) {
+    const previous = JSON.parse(readFileSync(manifest, "utf8"));
+    if (previous.count !== count || !!previous.room !== shared)
+      throw Error("副本拓扑已变化，拒绝重建临时库");
+    for (let i = 0; i < count; i++)
+      for (const suffix of [".db", ".journal"])
+        if (!statSync(join(dir, i + suffix)).size) throw Error("恢复材料缺失");
+    // 进程重启后复用夹具首次分配的复制身份，业务数据仍只从主库和日志读取。
+    Object.assign(namespace, previous.namespace);
+    saved = previous.room;
+  }
+  const initial = seed ?? defaultSeed(await prepareBuiltinWhiteboardTypes());
+  const channel = shared ? await room(dir, initial, count, saved, boundary) : undefined;
   const id = channel?.id ?? "ink-board";
   const library = "lab";
   const operations = new DocumentWriteQueue(0);
@@ -59,7 +94,7 @@ export async function createHost(
     );
     let notify: ((event: WhiteboardDocumentEvent) => void) | undefined;
     let remote = await channel?.connect(journal, side);
-    if (!source) await sessions.create(library, id, channel?.state ?? seed, "board");
+    if (!source && !restart) await sessions.create(library, id, channel?.state ?? initial, "board");
     function boards() {
       const rows = local.db
         .prepare(
@@ -70,7 +105,8 @@ export async function createHost(
         documentId: row.document_id,
         contentId: Number(row.content_id),
         primary: row.document_id === id,
-        blocked: row.document_id === id && Boolean(remote?.snapshot().blocked),
+        blocked:
+          row.document_id === id && Boolean(remote?.snapshot().blocked || channel?.revoked(side)),
       }));
     }
     const primary = boards().find(row => row.primary);
@@ -82,6 +118,25 @@ export async function createHost(
     function active() {
       if (!lease) throw Error("白板会话未打开");
       return lease;
+    }
+    function contact(key: string, send: boolean) {
+      return serial(async (): Promise<WhiteboardRemoteStatus & { revoked?: boolean }> => {
+        if (!remote || !channel || openedId !== id || key !== active())
+          throw Error("共享白板已关闭");
+        try {
+          if (send) return await reconcileRoom(remote, sessions, key, owner);
+          const status = await checkHead(remote, sessions.snapshot(key, owner).state);
+          return status ?? { requiresRebind: false, pending: remote.snapshot().pending.length };
+        } catch (error) {
+          if (!channel.revoked(side)) throw error;
+          return {
+            requiresRebind: true,
+            reason: "rejected",
+            revoked: true,
+            pending: remote.snapshot().pending.length,
+          };
+        }
+      });
     }
     return {
       local,
@@ -142,7 +197,9 @@ export async function createHost(
           const opened = await sessions.open(library, contentId, owner, view);
           if (opened.identity.documentId !== board.documentId) throw Error("文档身份变化");
           openedId = board.documentId;
-          epoch = opened.identity.epoch;
+          // 房间跨过多代时，本机耐久日志只安装一次。两种代次不能互换。
+          epoch =
+            channel && board.primary ? roomIdentity(opened.state).epoch : opened.identity.epoch;
           lease = opened.leaseId;
           return opened;
         });
@@ -162,23 +219,32 @@ export async function createHost(
         const results = await sessions.refreshReplica(library);
         if (results.some(r => r.status === "failed")) throw Error("增量安装失败");
       },
-      openRoom(key: string) {
-        return serial(async () => {
-          if (!remote || openedId !== id || key !== active()) throw Error("共享白板已关闭");
-          const status = await checkHead(remote, sessions.snapshot(key, owner).state);
-          return status ?? { requiresRebind: false, pending: remote.snapshot().pending.length };
-        });
+      openRoom: (key: string) => contact(key, false),
+      syncRoom: (key = active()) => contact(key, true),
+      removeMember(key: string, target: number) {
+        if (!channel || openedId !== id || key !== active()) throw Error("共享白板已关闭");
+        channel.remove(side, target);
       },
-      syncRoom(key = active()) {
+      sealRoom(key: string) {
+        if (!channel || openedId !== id || key !== active() || !channel.revoked(side))
+          throw Error("共享身份已变化");
+        sessions.seal(key, owner, "revoked", true);
+      },
+      detachRoom(key: string) {
         return serial(async () => {
-          if (!remote || openedId !== id || key !== active()) throw Error("请先打开共享白板");
-          return reconcileRoom(remote, sessions, key, owner);
+          if (!channel || openedId !== id || key !== active() || !channel.revoked(side))
+            throw Error("仅能保全已撤权的本机稿");
+          return preserveRevoked(sessions, key, owner, copy =>
+            boards().some(item => item.documentId === copy)
+          );
         });
       },
       checkpoint(key: string) {
         return serial(async () => {
           if (!remote || openedId !== id || key !== active()) throw Error("共享白板已关闭");
-          const restored = await installCheckpoint(remote, sessions, key, owner);
+          const restored = await installCheckpoint(remote, sessions, key, owner, () =>
+            boundary?.("installed", side)
+          );
           lease = undefined;
           return restored;
         });
@@ -198,11 +264,22 @@ export async function createHost(
   }
 
   const first = await device(0);
-  const second = await device(1, shared ? undefined : first.local);
-  const devices = [first, second];
+  const devices = [first];
+  for (let i = 1; i < count; i++)
+    devices.push(await device(i, shared || restart ? undefined : first.local));
   const relay = shared
     ? undefined
     : await startLocalReplicaRelay({ database: join(dir, "relay.db") });
+  if (restart === false)
+    writeFileSync(
+      manifest,
+      JSON.stringify({
+        count,
+        namespace,
+        room: channel && { id: channel.id, actors: channel.actors },
+      }),
+      { flag: "wx", mode: 0o600 }
+    );
   const channels =
     relay &&
     devices.map((device, i) => {
@@ -213,11 +290,12 @@ export async function createHost(
       }
       return new AutomaticReplicaSync(device.local.store, provider);
     });
-  async function transfer() {
+  async function transfer(members: number[]) {
     if (!channels) throw Error("个人库传输不可用");
 
     // 密集页的帧只含大字段引用。按现有传输协议交付依赖，断开后可继续模拟离线编辑。
-    for (const channel of [channels[0], channels[1], channels[0]]) {
+    for (const index of [...members, ...members.slice(0, -1)]) {
+      const channel = channels[index];
       try {
         await channel.syncNow();
         if (channel.status.phase !== "idle") throw Error("副本仍有待接收的更新，请重试");
@@ -226,55 +304,66 @@ export async function createHost(
       }
     }
   }
-  // 只在双副本演练的显式换代期间封住输入。复制规则、合并与安装仍由受管主库执行。
-  function rotateLibrary() {
+  const everyone = devices.map((_, i) => i);
+  function differentEpochs(members = everyone) {
+    return !shared && members.some(i => devices[i].primaryEpoch !== first.primaryEpoch);
+  }
+  function rotateLibrary(members = everyone) {
     return serial(async () => {
-      if (shared) throw Error("房间不能替换个人库基线");
+      if (shared || members[0] !== 0 || new Set(members).size !== members.length)
+        throw Error("只能由个人库甲端发起换代");
       const request = crypto.randomUUID();
       const held = [];
       try {
-        for (const device of devices) held.push(device.freezeLibrary(request));
-        const [a, b] = held;
-        if (a.current.epoch < b.current.epoch) throw Error("甲端代次落后，不能从此端换代");
-        const same =
-          a.current.epoch === b.current.epoch && a.current.creationHash === b.current.creationHash;
-        if (
-          a.current.sourceId !== b.current.sourceId ||
-          a.current.baselineId !== b.current.baselineId
-        )
-          throw Error("资料库身份不一致，停止换代");
-        // 只在同一基线上比较增量。甲端独有的新增不需要给乙端另存空分支。
-        if (
-          !same ||
-          (a.current.hash !== b.current.hash && missing(a.current.state, b.current.state))
-        )
-          await b.preserve();
-        if (a.current.epoch === b.current.epoch) await a.advance();
-        await transfer();
+        for (const index of members) held.push(devices[index].freezeLibrary(request));
+        const [a, ...others] = held;
+        let behind = false;
+        for (const b of others) {
+          if (a.current.epoch < b.current.epoch) throw Error("甲端代次落后，不能从此端换代");
+          if (
+            a.current.sourceId !== b.current.sourceId ||
+            a.current.baselineId !== b.current.baselineId
+          )
+            throw Error("资料库身份不一致，停止换代");
+          const sameEpoch = a.current.epoch === b.current.epoch;
+          if (sameEpoch && a.current.creationHash !== b.current.creationHash)
+            throw Error("同代基线不同，停止换代");
+          // 追平只接收已有基线。不能借落后端重连再生成一代。
+          behind ||= !sameEpoch;
+          if (
+            !sameEpoch ||
+            (a.current.hash !== b.current.hash && missing(a.current.state, b.current.state))
+          )
+            await b.preserve();
+        }
+        if (!behind) {
+          await a.advance();
+          boundary?.("advanced", 0);
+        }
+        await transfer(members);
       } finally {
         for (const item of held) item.detach();
       }
     });
   }
-  async function sync() {
-    await Promise.all(devices.map(d => d.flush()));
+  async function sync(members = everyone) {
+    const participants = members.map(i => devices[i]);
+    await Promise.all(participants.map(d => d.flush()));
     if (shared) {
       // A deterministic barrier for the offline check. Interactive rooms use WhiteboardRemoteSync.
-      for (const d of [first, second, first]) {
+      for (const d of [...participants, ...participants.slice(0, -1)]) {
         const result = await d.syncRoom();
         if (result.requiresRebind) throw Error("房间已变化，请在原端检查本地分支");
       }
     } else {
-      await transfer();
-      for (const d of devices) await d.receive();
+      await transfer(members);
+      for (const d of participants) await d.receive();
     }
-    return Promise.all(devices.map(d => d.flush()));
+    return Promise.all(participants.map(d => d.flush()));
   }
   return {
     devices,
-    get differentEpochs() {
-      return !shared && first.primaryEpoch !== second.primaryEpoch;
-    },
+    differentEpochs,
     rotateLibrary,
     sync,
     async close() {

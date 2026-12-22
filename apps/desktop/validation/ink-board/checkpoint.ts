@@ -6,6 +6,8 @@ import {
   type DocumentSyncSession,
   type DocumentProtocol,
 } from "@tau/collaboration";
+import { prepareOfflineCopy } from "@tau/collaboration/whiteboard-checkpoint";
+import { stateHash } from "../../src-electron/main/modules/whiteboard-documents/journal";
 import {
   readPredecessor,
   recoverOfflineBoard,
@@ -13,7 +15,7 @@ import {
 import type { WhiteboardDocumentSessions } from "../../src-electron/main/modules/whiteboard-documents/sessions";
 import type { WhiteboardRemoteStatus } from "../../src/types/whiteboard-document";
 
-function identity(state: Uint8Array) {
+export function roomIdentity(state: Uint8Array) {
   const doc = new Y.Doc({ gc: false });
   try {
     Y.applyUpdate(doc, state);
@@ -32,9 +34,7 @@ export async function checkHead(
   } catch (error) {
     if (
       error instanceof CollaborationError &&
-      ["BASELINE_CONFLICT", "CLIENT_UPGRADE_REQUIRED", "FORBIDDEN", "DOCUMENT_CLOSED"].includes(
-        error.code
-      )
+      ["BASELINE_CONFLICT", "CLIENT_UPGRADE_REQUIRED", "DOCUMENT_CLOSED"].includes(error.code)
     ) {
       return {
         requiresRebind: true,
@@ -46,7 +46,7 @@ export async function checkHead(
   }
   const { confirmed, pending, blocked, rejected } = remote.snapshot();
   const head = confirmed.protocol,
-    local = identity(state);
+    local = roomIdentity(state);
   if (
     head.id !== local.documentId ||
     head.version !== local.version ||
@@ -73,7 +73,8 @@ export async function installCheckpoint(
   remote: DocumentSyncSession,
   sessions: WhiteboardDocumentSessions,
   key: string,
-  owner: number
+  owner: number,
+  afterInstall?: () => void
 ) {
   const request = crypto.randomUUID();
   sessions.seal(key, owner, request, true);
@@ -97,6 +98,7 @@ export async function installCheckpoint(
       const restored = sessions.installSharedCheckpoint(key, owner, saved, next, copy, false);
       committed = true;
       sessions.detach(key, owner);
+      afterInstall?.();
       // 合并回执可在新租约重开后补齐，不能再恢复旧租约写入。
       await remote.acknowledgeWhiteboardCheckpoint(latest.protocol).catch(() => undefined);
       return restored;
@@ -108,5 +110,33 @@ export async function installCheckpoint(
     }
   } finally {
     if (!committed) sessions.seal(key, owner, request, false);
+  }
+}
+
+// 撤权后不能再下载房间确认快照。用本机已保存内容重建无共享身份的白板，保留原网络日志。
+export async function preserveRevoked(
+  sessions: WhiteboardDocumentSessions,
+  key: string,
+  owner: number,
+  exists: (id: string) => boolean
+) {
+  const request = crypto.randomUUID();
+  sessions.seal(key, owner, request, true);
+  try {
+    await sessions.flush(key, owner);
+    const saved = sessions.snapshot(key, owner);
+    const source = roomIdentity(saved.state);
+    if (source.documentId !== saved.identity.documentId || source.version !== 3)
+      throw Error("共享身份已变化，保留原稿");
+    const id = "detached-" + stateHash(saved.state);
+    if (!exists(id)) {
+      const copy = await prepareOfflineCopy({ kind: "offline", state: saved.state, source });
+      if (!copy) throw Error("本机稿重建失败");
+      await sessions.create(saved.identity.databaseName, id, copy, "board");
+    }
+    if (!exists(id)) throw Error("本机副本尚未完成保存");
+    return id;
+  } finally {
+    sessions.seal(key, owner, request, false);
   }
 }

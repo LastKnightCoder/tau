@@ -20,6 +20,9 @@ declare global {
     hostInk(
       method: "boards"
     ): Promise<{ primary: boolean; documentId: string; contentId: number; blocked: boolean }[]>;
+    hostInk(method: "removeMember", key: string, side: number): Promise<void>;
+    hostInk(method: "sealRoom", key: string): Promise<void>;
+    hostInk(method: "detachRoom", key: string): Promise<string>;
     hostInk(method: "checkpoint", key: string): Promise<string | undefined>;
     hostInk(method: "rollover", key: string): Promise<number>;
     hostInk(method: "open", key: string, contentId: number): Promise<Wire<WhiteboardDocumentOpen>>;
@@ -33,15 +36,16 @@ declare global {
     hostInk(method: "flush", key: string): ReturnType<WhiteboardDocumentBackend["flush"]>;
     hostInk(method: "release", key: string, drained?: boolean): Promise<void>;
     hostInk(method: "advanceLibrary"): Promise<void>;
+    hostInk(method: "online", connected?: boolean): Promise<boolean>;
     hostInk(method: "sync"): Promise<number[]>;
     hostInk(
       method: "openRoom" | "syncRoom",
       key: string
-    ): ReturnType<WhiteboardRemoteBackend["sync"]>;
+    ): Promise<Awaited<ReturnType<WhiteboardRemoteBackend["sync"]>> & { revoked?: boolean }>;
   }
 }
 export function roomAccess(client: WhiteboardDocumentClient, canInstall: () => boolean) {
-  type Phase = "ready" | "epoch" | "rejected" | "installing";
+  type Phase = "ready" | "epoch" | "rejected" | "revoked" | "installing";
   let phase: Phase = "ready";
   const listeners = new Set<() => void>();
   function set(value: Phase) {
@@ -55,7 +59,12 @@ export function roomAccess(client: WhiteboardDocumentClient, canInstall: () => b
   }
   async function request(method: "openRoom" | "syncRoom", key: string) {
     const result = await window.hostInk(method, key);
-    if (result.requiresRebind) set(result.reason ?? "rejected");
+    if (result.revoked) {
+      set("revoked");
+      // 先停接新手势，排空撤权通知送达前已接纳的本地输入，再封住旧租约。
+      await client.flush();
+      await window.hostInk("sealRoom", key);
+    } else if (result.requiresRebind) set(result.reason ?? "rejected");
     if (result.localRevision !== undefined) await client.observeRevision(result.localRevision);
     return result;
   }
@@ -101,6 +110,12 @@ export function roomAccess(client: WhiteboardDocumentClient, canInstall: () => b
       await window.hostInk("rollover", key);
       return request("openRoom", key);
     },
+    remove: (side: number) => window.hostInk("removeMember", lease(), side),
+    async detach() {
+      if (phase !== "revoked" || !canInstall()) throw Error("请先保全未写入的手势");
+      await client.flush();
+      return window.hostInk("detachRoom", lease());
+    },
     async install() {
       if (phase !== "epoch") throw Error("没有待安装的代次");
       if (!canInstall()) throw Error("请先处理未写入的手势或升级读取器");
@@ -113,6 +128,7 @@ export function roomAccess(client: WhiteboardDocumentClient, canInstall: () => b
         return await window.hostInk("checkpoint", lease());
       } catch (error) {
         set("epoch");
+        await request("openRoom", lease()).catch(() => undefined);
         throw error;
       }
     },
