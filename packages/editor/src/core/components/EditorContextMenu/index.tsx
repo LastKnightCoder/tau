@@ -1,5 +1,5 @@
 import { useEditorI18n } from "../../../i18n";
-import { Fragment, memo, useEffect, useRef, useState } from "react";
+import { Fragment, memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ChevronRight } from "lucide-react";
 import { cn, usePortalContainer } from "@tau/ui";
@@ -10,10 +10,48 @@ import {
   menuGlassClass,
   menuItemArrowClass,
   menuItemClass,
-  menuItemWrapperClass,
   menuListClass,
   menuPanelClass,
 } from "./menuClasses";
+
+const GAP = 8;
+const panelLayoutClass = "flex max-h-[calc(100vh-16px)] flex-col";
+
+interface OpenMenuItem {
+  key: string;
+  anchor: HTMLElement;
+}
+
+function clampToViewport(start: number, size: number, viewport: number) {
+  return Math.max(GAP, Math.min(start, viewport - size - GAP));
+}
+
+function positionMenus(
+  menu: HTMLElement,
+  position: EditorContextMenuProps["position"],
+  openPath: OpenMenuItem[]
+) {
+  const { innerWidth, innerHeight } = window;
+  menu.style.left = `${clampToViewport(position.x, menu.offsetWidth, innerWidth)}px`;
+  menu.style.top = `${clampToViewport(position.y, menu.offsetHeight, innerHeight)}px`;
+
+  // 从外向内定位，子面板的坐标相对父面板，触发行则随列表滚动。
+  menu.querySelectorAll<HTMLElement>("[data-submenu]").forEach((panel, level) => {
+    const parent = panel.parentElement;
+    const anchor = openPath[level]?.anchor;
+    if (!parent || !anchor) return;
+
+    const bounds = parent.getBoundingClientRect();
+    const right = bounds.right - parent.clientLeft;
+    const left = bounds.left + parent.clientLeft - panel.offsetWidth;
+    const flip =
+      right + panel.offsetWidth > innerWidth - GAP && bounds.left > innerWidth - bounds.right;
+    const x = clampToViewport(flip ? left : right, panel.offsetWidth, innerWidth);
+    const y = clampToViewport(anchor.getBoundingClientRect().top, panel.offsetHeight, innerHeight);
+    panel.style.left = `${x - bounds.left - parent.clientLeft}px`;
+    panel.style.top = `${y - bounds.top - parent.clientTop}px`;
+  });
+}
 
 const EditorContextMenu = memo(
   ({ visible, position, items, onClose, readonly }: EditorContextMenuProps) => {
@@ -29,129 +67,21 @@ const EditorContextMenu = memo(
           previous.focus({ preventScroll: true });
       };
     }, [visible, readonly]);
-    const [openKeys, setOpenKeys] = useState<string[]>([]);
-    const [calculatedPosition, setCalculatedPosition] = useState(position);
-    const subMenuPositionsRef = useRef<Map<string, { left: boolean; top: string }>>(new Map());
-    const isCalculatingRef = useRef(false);
+    const [openPath, setOpenPath] = useState<OpenMenuItem[]>([]);
 
-    // 边界检测和位置计算
-    useEffect(() => {
-      if (!visible || !menuRef.current || isCalculatingRef.current) return;
-
+    useLayoutEffect(() => {
       const menu = menuRef.current;
-      const menuRect = menu.getBoundingClientRect();
-      const viewportWidth = window.innerWidth;
-      const viewportHeight = window.innerHeight;
-      const gap = 8;
+      if (!visible || readonly || !menu) return;
 
-      let { x, y } = position;
-
-      // 右侧空间不足，向左偏移
-      if (x + menuRect.width > viewportWidth - gap) {
-        x = viewportWidth - menuRect.width - gap;
-      }
-
-      // 底部空间不足，向上偏移
-      if (y + menuRect.height > viewportHeight - gap) {
-        y = viewportHeight - menuRect.height - gap;
-      }
-
-      x = Math.max(gap, x);
-      y = Math.max(gap, y);
-
-      setCalculatedPosition({ x, y });
-    }, [visible, position]);
-
-    // 单独处理子菜单位置计算，使用 requestAnimationFrame 防止抖动
-    useEffect(() => {
-      if (!visible || !menuRef.current || openKeys.length === 0) return;
-
-      const calculateSubMenuPositions = () => {
-        if (isCalculatingRef.current) return;
-        isCalculatingRef.current = true;
-
-        const menu = menuRef.current;
-        if (!menu) {
-          isCalculatingRef.current = false;
-          return;
-        }
-
-        const viewportWidth = window.innerWidth;
-        const viewportHeight = window.innerHeight;
-        const gap = 8;
-
-        // 只处理当前打开的子菜单
-        const subMenus = menu.querySelectorAll("[data-submenu]");
-        const newPositions = new Map<string, { left: boolean; top: string }>();
-
-        subMenus.forEach(subMenu => {
-          const subMenuElement = subMenu as HTMLElement;
-          const subMenuKey = subMenuElement.dataset.submenuKey;
-          if (!subMenuKey || !openKeys.includes(subMenuKey)) return;
-
-          const parentWrapper = subMenuElement.parentElement as HTMLElement | null;
-          if (!parentWrapper) return;
-
-          const triggerElement = parentWrapper.querySelector("button");
-          const anchorRect =
-            triggerElement?.getBoundingClientRect() ?? parentWrapper.getBoundingClientRect();
-          const subMenuRect = subMenuElement.getBoundingClientRect();
-
-          const prevPosition = subMenuPositionsRef.current.get(subMenuKey);
-
-          // 基于默认（向右、top 为 0）的布局来判断是否会溢出，从而避免因为位置被调整后反复抖动
-          const defaultRightEdge = anchorRect.right + gap + subMenuRect.width;
-          const shouldBeLeft = defaultRightEdge > viewportWidth - gap;
-
-          let topOffset = "0";
-          const defaultBottomEdge = anchorRect.top + subMenuRect.height;
-          if (defaultBottomEdge > viewportHeight - gap) {
-            const overflowBottom = defaultBottomEdge - (viewportHeight - gap);
-            const availableUpwardSpace = Math.max(0, anchorRect.top - gap);
-            const maxUpwardShift = Math.min(overflowBottom, availableUpwardSpace);
-            if (maxUpwardShift > 0) {
-              topOffset = `-${maxUpwardShift}px`;
-            }
-          }
-
-          // 只在位置真正变化时才更新 DOM
-          if (
-            !prevPosition ||
-            prevPosition.left !== shouldBeLeft ||
-            prevPosition.top !== topOffset
-          ) {
-            // 右侧空间不足时子菜单翻到左侧，外观由 data-[placement=left] 变体承接
-            if (shouldBeLeft) {
-              subMenuElement.dataset.placement = "left";
-            } else {
-              delete subMenuElement.dataset.placement;
-            }
-            subMenuElement.style.top = topOffset;
-
-            newPositions.set(subMenuKey, {
-              left: shouldBeLeft,
-              top: topOffset,
-            });
-          } else {
-            newPositions.set(subMenuKey, prevPosition);
-          }
-        });
-
-        subMenuPositionsRef.current = newPositions;
-        isCalculatingRef.current = false;
-      };
-
-      const rafId = requestAnimationFrame(calculateSubMenuPositions);
-
-      return () => {
-        if (rafId) cancelAnimationFrame(rafId);
-        isCalculatingRef.current = false;
-      };
-    }, [visible, openKeys]);
+      const updatePosition = () => positionMenus(menu, position, openPath);
+      updatePosition();
+      window.addEventListener("resize", updatePosition);
+      return () => window.removeEventListener("resize", updatePosition);
+    }, [visible, readonly, position, items, openPath]);
 
     // 点击外部关闭
     useEffect(() => {
-      if (!visible) return;
+      if (!visible || readonly) return;
 
       const handleClickOutside = (e: MouseEvent) => {
         if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
@@ -163,17 +93,13 @@ const EditorContextMenu = memo(
       return () => {
         document.removeEventListener("mousedown", handleClickOutside);
       };
-    }, [visible, onClose]);
+    }, [visible, readonly, onClose]);
 
-    // 重置子菜单状态
     useEffect(() => {
-      if (!visible) {
-        setOpenKeys([]);
-        subMenuPositionsRef.current.clear();
-      }
-    }, [visible]);
+      if (!visible || readonly) setOpenPath(prev => (prev.length ? [] : prev));
+    }, [visible, readonly]);
 
-    if (!visible) return null;
+    if (!visible || readonly) return null;
 
     const handleItemSelect = (item: ContextMenuItem, hasChildren: boolean) => {
       if (item.disabled || hasChildren) return;
@@ -181,103 +107,93 @@ const EditorContextMenu = memo(
       onClose();
     };
 
-    const handleItemWrapperEnter = (key: string, hasChildren: boolean, level: number) => {
-      setOpenKeys(prev => {
-        const nextPath = prev.slice(0, level);
-        if (hasChildren) {
-          nextPath[level] = key;
-        }
-        return nextPath;
-      });
+    const closeFrom = (level: number) => {
+      setOpenPath(prev => (prev.length > level ? prev.slice(0, level) : prev));
     };
 
-    const handleItemWrapperLeave = (key: string, hasChildren: boolean, level: number) => {
-      if (!hasChildren || openKeys[level] !== key) {
-        return;
-      }
-      setOpenKeys(prev => prev.slice(0, level));
-    };
+    const renderMenu = (items: ContextMenuItem[], level = 0) => {
+      const active = openPath[level];
+      const submenu = active && items.find(item => item.key === active.key);
 
-    const renderMenu = (items: ContextMenuItem[], level = 0) => (
-      <div className={menuListClass}>
-        {items.map(item => {
-          if (!item) return null;
-
-          const hasChildren = Array.isArray(item.children) && item.children.length > 0;
-          const children = hasChildren ? item.children : null;
-          const isOpen = openKeys[level] === item.key;
-
-          const itemClass = cn(
-            menuItemClass,
-            item.danger && "text-[var(--ed-danger)] enabled:hover:bg-[var(--ed-danger-soft)]",
-            item.disabled && "cursor-not-allowed opacity-50"
-          );
-
-          return (
-            <Fragment key={item.key}>
-              {item.separator && (
-                <div className="mx-[12px] my-[5px] h-px bg-[var(--ed-border-soft)]" />
-              )}
-              <div
-                className={menuItemWrapperClass}
-                onMouseEnter={() => handleItemWrapperEnter(item.key, hasChildren, level)}
-                onMouseLeave={() => handleItemWrapperLeave(item.key, hasChildren, level)}
-              >
-                <button
-                  type="button"
-                  className={itemClass}
-                  onClick={() => handleItemSelect(item, hasChildren)}
-                  disabled={item.disabled}
-                >
-                  {item.icon && (
-                    <span className="flex items-center justify-center text-[16px]">
-                      {item.icon}
-                    </span>
-                  )}
-                  <span className="flex-1">{item.label}</span>
-                  {hasChildren && (
-                    <span className={menuItemArrowClass}>
-                      <ChevronRight size="1em" />
-                    </span>
-                  )}
-                </button>
-
-                {/* 子菜单：支持多级嵌套 */}
-                {hasChildren && level < 3 && (
-                  <>
-                    {/* 缓冲区跟随相邻子菜单的实际展开方向，避免跨越间隙时关闭。 */}
+      return (
+        <>
+          <div
+            className={cn(
+              "min-h-0 overflow-y-auto overscroll-contain",
+              level > 0 && "max-h-[24rem]"
+            )}
+            onScroll={() => closeFrom(level)}
+          >
+            <div className={menuListClass}>
+              {items.map(item => {
+                const hasChildren = Boolean(item.children?.length);
+                const isOpen = active?.key === item.key;
+                return (
+                  <Fragment key={item.key}>
+                    {item.separator && (
+                      <div className="mx-[12px] my-[5px] h-px bg-[var(--ed-border-soft)]" />
+                    )}
                     <div
-                      className={cn(
-                        "absolute right-[-8px] top-0 hidden h-full w-[16px]",
-                        "has-[+[data-placement=left]]:right-auto has-[+[data-placement=left]]:left-[-8px]",
-                        isOpen && "block"
-                      )}
-                    />
-                    {/* 子菜单：6px 透明边框是鼠标从父条目移入的缓冲区，描边画在 ::before
-                        并外扩到最外缘，与一级菜单的贴边描边对齐（不留无框玻璃圈） */}
-                    <div
-                      className={cn(
-                        "absolute left-[calc(100%+8px)] top-0 z-[1] box-border hidden min-w-[160px] max-w-[240px] overflow-visible rounded-[18px] border-[6px] border-solid border-transparent p-[8px]",
-                        menuGlassClass,
-                        "before:pointer-events-none before:absolute before:-inset-[6px] before:rounded-[inherit] before:border before:border-solid before:border-[var(--ed-border-soft)] before:content-['']",
-                        "data-[placement=left]:left-auto data-[placement=left]:right-[calc(100%+8px)]",
-                        isOpen && "block"
-                      )}
-                      data-submenu
-                      data-submenu-key={item.key}
+                      onMouseEnter={event => {
+                        if (!hasChildren || level >= 3) {
+                          closeFrom(level);
+                          return;
+                        }
+                        const anchor = event.currentTarget;
+                        setOpenPath(prev => [...prev.slice(0, level), { key: item.key, anchor }]);
+                      }}
                     >
-                      <div className="flex max-h-[min(24rem,calc(100vh-8rem))] flex-col">
-                        {children && renderMenu(children, level + 1)}
-                      </div>
+                      <button
+                        type="button"
+                        className={cn(
+                          menuItemClass,
+                          isOpen && "bg-[var(--ed-bg-hover)]",
+                          item.danger &&
+                            "text-[var(--ed-danger)] enabled:hover:bg-[var(--ed-danger-soft)]",
+                          item.disabled && "cursor-not-allowed opacity-50"
+                        )}
+                        aria-haspopup={hasChildren ? "menu" : undefined}
+                        aria-expanded={hasChildren ? isOpen : undefined}
+                        onClick={() => handleItemSelect(item, hasChildren)}
+                        disabled={item.disabled}
+                      >
+                        {item.icon && (
+                          <span className="flex items-center justify-center text-[16px]">
+                            {item.icon}
+                          </span>
+                        )}
+                        <span className="flex-1">{item.label}</span>
+                        {hasChildren && (
+                          <span className={menuItemArrowClass}>
+                            <ChevronRight size="1em" />
+                          </span>
+                        )}
+                      </button>
                     </div>
-                  </>
-                )}
-              </div>
-            </Fragment>
-          );
-        })}
-      </div>
-    );
+                  </Fragment>
+                );
+              })}
+            </div>
+          </div>
+          {/* 与滚动区同级，避免侧向展开的面板被裁掉。 */}
+          {submenu?.children?.length ? (
+            <div
+              key={submenu.key}
+              role="menu"
+              data-submenu
+              className={cn(
+                "absolute top-0 left-0 z-[1] box-border w-max min-w-[160px] max-w-[240px] rounded-[18px] border-[6px] border-solid border-transparent p-[8px]",
+                panelLayoutClass,
+                menuGlassClass,
+                "before:pointer-events-none before:absolute before:-inset-[6px] before:rounded-[inherit] before:border before:border-solid before:border-[var(--ed-border-soft)] before:content-['']"
+              )}
+            >
+              {renderMenu(submenu.children, level + 1)}
+            </div>
+          ) : null}
+        </>
+      );
+    };
 
     const stopAll = (event: React.SyntheticEvent) => {
       event.stopPropagation();
@@ -287,10 +203,6 @@ const EditorContextMenu = memo(
     const stopPropagationOnly = (event: React.SyntheticEvent) => {
       event.stopPropagation();
     };
-
-    if (readonly) {
-      return null;
-    }
 
     return createPortal(
       <div
@@ -303,11 +215,8 @@ const EditorContextMenu = memo(
           event.stopPropagation();
           onClose();
         }}
-        className={menuPanelClass}
-        style={{
-          left: `${calculatedPosition.x}px`,
-          top: `${calculatedPosition.y}px`,
-        }}
+        className={cn(menuPanelClass, panelLayoutClass)}
+        onMouseLeave={() => closeFrom(0)}
         onPointerDown={stopAll}
         onPointerUp={stopAll}
         onClick={stopAll}
