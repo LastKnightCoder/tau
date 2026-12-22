@@ -6,8 +6,17 @@ import {
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
 import { eraseBounds } from "../../../../packages/ink/validation/paper.mjs";
-import { ink, intersects, packet, type as strokeType } from "./geometry.mjs";
+import {
+  eraserRadius,
+  hit,
+  ink,
+  intersects,
+  packet,
+  type previewPath,
+  type as strokeType,
+} from "./geometry.mjs";
 import { splitOriginal } from "./original.mjs";
+import type { Reader } from "./compatibility";
 import type { Settings } from "./extension";
 
 type Binding = ReturnType<typeof createWhiteboardBinding>;
@@ -23,15 +32,20 @@ export interface Gesture extends Settings {
 type Draft = { gesture: Gesture; targets?: string[] };
 type Pending = { draft: Draft; message: string; volatile: boolean };
 
+type Preview = ReturnType<ReturnType<typeof previewPath>>;
 type Observed = ReturnType<WhiteboardAPI["getSnapshot"]>;
 function signature(node: Observed["children"][number]) {
   const { x, y, width, height, rotation } = node.geometry;
-  return JSON.stringify([node.id, x, y, width, height, rotation, Object.keys(node.data).sort()]);
+  const fields = Object.keys(node.data)
+    .sort()
+    .map(key => (key === "tint" || key === "tipWidth" ? [key, node.data[key]] : key));
+  return JSON.stringify([node.id, x, y, width, height, rotation, fields]);
 }
 function matching(snapshot: Observed, gesture: Gesture) {
   const { mode, zoom, points } = gesture;
-  const radius = mode === "lasso" ? 0 : 12 / zoom;
+  const radius = eraserRadius(mode, zoom, gesture.eraserSize);
   const [left, top, right, bottom] = eraseBounds(points, radius);
+  const tap = mode === "lasso" && Math.max(right - left, bottom - top) * zoom <= 3;
   const result = [];
   let payload = 0;
   for (const node of snapshot.children) {
@@ -39,7 +53,9 @@ function matching(snapshot: Observed, gesture: Gesture) {
     const { x, y, width, height } = node.geometry;
     if (x > right || y > bottom || x + width < left || y + height < top) continue;
     const local = points.map(([u, v]) => [u - x, v - y]);
-    const contact = intersects(node.data, local, radius, zoom, mode === "cut");
+    const contact = tap
+      ? hit(node.data, local[0][0], local[0][1])
+      : intersects(node.data, local, radius, zoom, mode === "cut");
     if (!contact) continue;
     // JSON 切口只含 ASCII。密集重叠时不要先给每笔复制一份可能超过整板预算的路径。
     if (typeof contact === "string") {
@@ -49,7 +65,7 @@ function matching(snapshot: Observed, gesture: Gesture) {
     }
     result.push({ node, contact });
   }
-  return result;
+  return tap ? result.slice(-1) : result;
 }
 
 // 只保留模型尚未接纳的输入。接纳后的落盘、重试和回放都由原文档客户端负责。
@@ -58,7 +74,7 @@ export function createWriter(
   getApi: () => WhiteboardAPI,
   scope: string,
   kib: 32 | 48,
-  legacy = false
+  reader: Reader
 ) {
   const pageId = binding.page;
   const key = "ink-board:rejected:" + scope;
@@ -85,7 +101,7 @@ export function createWriter(
     }
     change(null);
   }
-  function submit(draft: Draft, retry: boolean, observed?: Observed) {
+  function submit(draft: Draft, retry: boolean, observed?: Observed, live?: Preview) {
     const api = getApi();
     const { gesture } = draft;
     const { id, mode, color, width, source, origin, rows } = gesture;
@@ -105,8 +121,9 @@ export function createWriter(
     if (mode === "pen" || mode === "mono" || mode === "high") {
       if (binding.model.readElementIdentity(id, { includeRemoved: true }))
         throw Error("此笔已处理，请勿重复提交");
-      const shape = ink(rows, source, mode, mode === "high" ? 5 : color, width);
-      const body = packet(shape.stroke, legacy);
+      const legacy = reader === "a";
+      const shape = ink(rows, source, mode, mode === "high" ? 5 : color, width, reader, live);
+      const body = packet(shape.stroke, legacy, shape);
       const [first, ...rest] = legacy ? [body] : splitOriginal(body, kib);
       const commands: WhiteboardModelCommand[] = [
         {
@@ -201,9 +218,9 @@ export function createWriter(
     binding.submit(commands, id);
   }
 
-  function apply(draft: Draft, retry: boolean, observed?: Observed) {
+  function apply(draft: Draft, retry: boolean, observed?: Observed, live?: Preview) {
     try {
-      submit(draft, retry, observed);
+      submit(draft, retry, observed, live);
       if (retry) clear();
     } catch (error) {
       if (draft.gesture.mode === "lasso") throw error;
@@ -225,9 +242,9 @@ export function createWriter(
       };
     },
     getSnapshot: () => pending,
-    commit(gesture: Gesture, observed?: Observed) {
+    commit(gesture: Gesture, observed?: Observed, live?: Preview) {
       if (pending) throw Error("请先处理尚未写入的输入");
-      apply({ gesture }, false, observed);
+      apply({ gesture }, false, observed, live);
     },
     retry() {
       if (pending) apply(pending.draft, true);

@@ -7,7 +7,14 @@ import {
   type WhiteboardData,
 } from "@tau/whiteboard/author";
 import { hostWhiteboardExtensions, WhiteboardContractCatalog } from "@tau/whiteboard/collaboration";
-import { svgScale, previewPath, hit, readInk, type as strokeType } from "./geometry.mjs";
+import {
+  eraserRadius,
+  svgScale,
+  previewPath,
+  hit,
+  readInk,
+  type as strokeType,
+} from "./geometry.mjs";
 import { inspectInk, type Reader } from "./compatibility";
 import type { InkWriter } from "./writer";
 
@@ -18,6 +25,7 @@ export interface Settings {
   mode: Mode;
   color: number;
   width: number;
+  eraserSize: number;
 }
 type Point = [number, number];
 
@@ -38,11 +46,13 @@ export async function inkExtension(
       }
     | undefined;
   let input = "鼠标",
-    times: number[] = [];
+    times: number[] = [],
+    timeIndex = 0;
   const sample = (event: PointerEvent) => {
     if (event.type === "pointerdown")
       input = event.pointerType === "pen" ? "笔" : event.pointerType === "touch" ? "触摸" : "鼠标";
     const events = event.getCoalescedEvents?.() ?? [];
+    timeIndex = 0;
     times = events.map(e => e.timeStamp);
     times.push(event.timeStamp);
   };
@@ -172,28 +182,42 @@ export async function inkExtension(
         begin(start) {
           const { api } = start;
           if (api.readonly || input === "触摸" || getWriter().getSnapshot()) return null;
-          const { mode, color, width } = settings;
+          const { mode, color, width, eraserSize } = settings;
           const source = input,
             id = crypto.randomUUID(),
             points: Point[] = [],
             rows: number[] = [];
-          const radius = mode === "lasso" ? 0 : 12 / start.zoom;
+          const radius = eraserRadius(mode, start.zoom, eraserSize);
           const drawing = mode === "pen" || mode === "mono" || mode === "high";
           const observed = drawing ? undefined : api.getSnapshot();
           const began = times[0] ?? performance.now();
-          const add = ({ point, pressure }: Pick<typeof start, "point" | "pressure">) => {
-            const time = times.shift() ?? performance.now();
-            if (point.x === points.at(-1)?.[0] && point.y === points.at(-1)?.[1]) return;
-            points.push([point.x, point.y]);
-            rows.push(
-              point.x - start.point.x,
-              point.y - start.point.y,
-              source === "笔" ? pressure : -1,
-              Math.max(time - began, rows.at(-1) ?? 0)
-            );
+          let lastX: number, lastY: number;
+          const add = (
+            { point, pressure }: Pick<typeof start, "point" | "pressure">,
+            end = false
+          ) => {
+            const time = times[timeIndex++] ?? performance.now();
+            const force = source === "笔" ? pressure : -1;
+            // 原地加压是真实输入，抬笔附带的同坐标零压力不用再追加。
+            if (
+              point.x === lastX &&
+              point.y === lastY &&
+              (end || mode !== "pen" || force === rows.at(-2))
+            )
+              return;
+            lastX = point.x;
+            lastY = point.y;
+            if (drawing)
+              rows.push(
+                point.x - start.point.x,
+                point.y - start.point.y,
+                force,
+                Math.max(time - began, rows.at(-1) ?? 0)
+              );
+            else points.push([point.x, point.y]);
           };
           add(start);
-          const previewStroke = drawing ? previewPath(mode, color, width) : null;
+          const previewStroke = drawing ? previewPath(mode, color, width, reader) : null;
           function show() {
             preview = previewStroke ? { id, path: previewStroke(rows) } : { id, points, radius };
             start.preview(
@@ -234,7 +258,16 @@ export async function inkExtension(
             end(value) {
               cancelAnimationFrame(frame);
               try {
-                add(value);
+                add(value, true);
+                // 只补最后一批。预览失败时仍按原始样本提交或保留未接纳的手势。
+                let live;
+                if (previewStroke && !failed) {
+                  try {
+                    live = previewStroke(rows);
+                  } catch (error) {
+                    report(error);
+                  }
+                }
                 getWriter().commit(
                   {
                     id,
@@ -243,11 +276,13 @@ export async function inkExtension(
                     color,
                     width,
                     zoom: start.zoom,
+                    eraserSize,
                     origin: [start.point.x, start.point.y],
-                    rows: drawing ? rows : [],
-                    points: drawing ? [] : points,
+                    rows,
+                    points,
                   },
-                  observed
+                  observed,
+                  live
                 );
               } catch (error) {
                 report(error);

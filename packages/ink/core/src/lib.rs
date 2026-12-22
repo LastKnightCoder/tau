@@ -7,6 +7,7 @@ const NATURAL_MOTION: u32 = 8;
 // 实验模式 9 复用同一滤波结果。描线层单独调用 envelope。
 const SMOOTH_OUTLINE: u32 = 9;
 const BOUNDED_OUTLINE: u32 = 10;
+const PRECISE_OUTLINE: u32 = 11;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
 pub const MAX_SHORT_LINE_POINTS: usize = 32;
@@ -81,13 +82,23 @@ struct Force {
 }
 
 impl Force {
-    fn update(&mut self, pressure: f32, dt: f32, step: [f32; 2], width: f32) {
+    fn update(&mut self, pressure: f32, dt: f32, step: [f32; 2], width: f32, precise: bool) {
         let slow = dt / (dt + 0.012);
         // 持续减压后优先跟随提笔，避免把峰值压力拖到笔尾。
         let descending = ((self.peak - self.value) / 0.2).clamp(0.0, 1.0);
         let light = ((0.45 - pressure) / 0.3).clamp(0.0, 1.0);
         let change = ((self.value - pressure - 0.06) / 0.08).clamp(0.0, 1.0);
         let release = descending * light * change * (width - 2.0).clamp(0.0, 1.0);
+        // 轻写时用相对峰值判断持续减压，单个掉压点没有前一段减压证据。
+        let release = if precise && self.distance >= width && width > 2.0 {
+            let fall =
+                ((self.peak - self.value - 0.018) / (0.3 * self.peak).max(0.06)).clamp(0.0, 1.0);
+            let lift = ((0.14 - pressure) / 0.12).clamp(0.0, 1.0);
+            let gap = ((self.value - pressure) / 0.065).clamp(0.0, 1.0);
+            release.max(fall * lift * gap)
+        } else {
+            release
+        };
         let weight = slow + (1.0 - slow) * release;
         // 单次报零或突增不应让整个笔身骤然变细或变粗。
         let delta = weight * (pressure - self.value);
@@ -98,11 +109,18 @@ impl Force {
         self.distance = (self.distance + (step[0] * step[0] + step[1] * step[1]).sqrt()).min(width);
     }
 
-    fn diameter(&self, width: f32, response: f32) -> f32 {
+    fn diameter(&self, width: f32, response: f32, precise: bool) -> f32 {
         let base = width * (1.0 + response * (1.5 * self.value - 0.75));
         // 需要真实的减压和移动。点、等宽笔和细线保留可见的圆头。
         let light = (1.0 - self.value / 0.3).max(0.0);
         let release = ((self.peak - self.value) / 0.3).min(1.0);
+        let release = if precise {
+            let lift = ((0.14 - self.value) / 0.12).clamp(0.0, 1.0);
+            let fall = ((self.peak - self.value - 0.04) / 0.14).clamp(0.0, 1.0);
+            release.max(lift * fall)
+        } else {
+            release
+        };
         let room = ((width - 2.0) / 2.0).clamp(0.0, 1.0);
         base - (base - 1.0).max(0.0)
             * 0.8
@@ -136,6 +154,25 @@ fn smooth_step(last: [f32; 2], step: [f32; 2], last_dt: f32, dt: f32) -> [f32; 2
         weight * (before * a - now * x),
         weight * (before * b - now * y),
     ]
+}
+
+// 只压低相邻短段的法向摆动，沿书写方向不外推。停顿、反向和尖角保留原轨迹。
+fn steady_normal(last: [f32; 2], step: [f32; 2], elapsed: f32) -> [f32; 2] {
+    let [x, y] = step;
+    let [u, v] = last;
+    let dot = x * u + y * v;
+    let cross = u * y - v * x;
+    if dot <= cross.abs() || elapsed > 0.035 {
+        return [0.0; 2];
+    }
+    let (a, b) = (u + x, v + y);
+    let span = a * a + b * b;
+    if !(f32::EPSILON..6.25).contains(&span) {
+        return [0.0; 2];
+    }
+    let gain = (1.0 - cross.abs() / dot) * (1.0 - span / 6.25);
+    let amount = 0.4 * gain * cross / span;
+    [amount * b, -amount * a]
 }
 
 fn alpha(cutoff_hz: f32, dt: f32) -> f32 {
@@ -239,7 +276,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1..=3)
-            || mode > BOUNDED_OUTLINE
+            || mode > PRECISE_OUTLINE
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -261,7 +298,8 @@ impl Filter {
             last = row[3];
         }
 
-        let limit_correction = mode == BOUNDED_OUTLINE;
+        let precise = mode == PRECISE_OUTLINE;
+        let limit_correction = mode >= BOUNDED_OUTLINE;
         let mode = mode.min(SMOOTH_OUTLINE);
         for row in rows.chunks_exact_mut(4) {
             let input = [row[0], row[1], row[3]];
@@ -333,6 +371,11 @@ impl Filter {
                             gain *= step_sq / advance_sq;
                         }
                     }
+                    if precise {
+                        let [x, y] = steady_normal(self.last_step, step, last_dt + dt);
+                        output[0] += x;
+                        output[1] += y;
+                    }
                     self.last_step = step;
                     output[0] += gain * correction[0];
                     output[1] += gain * correction[1];
@@ -354,9 +397,10 @@ impl Filter {
                         (input[2] - t) * 0.001,
                         [input[0] - x, input[1] - y],
                         width,
+                        precise,
                     );
                 }
-                row[2] = force.diameter(width, response);
+                row[2] = force.diameter(width, response, precise);
             } else if row[2] >= 0.0 {
                 let p = row[2];
                 let pressure = if curve == 2 {

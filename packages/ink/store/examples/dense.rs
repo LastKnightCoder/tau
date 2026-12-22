@@ -65,6 +65,8 @@ fn main() {
             id: "pen-0".into(),
             dx: i as f64,
             dy: 2.,
+            color: None,
+            width: None,
             cuts: None,
         });
         let t = Instant::now();

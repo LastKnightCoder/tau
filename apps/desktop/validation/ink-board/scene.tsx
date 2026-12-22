@@ -12,6 +12,7 @@ import {
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import { acceptsHistory, watchCompatibility, readers, type Reader } from "./compatibility";
 import { session, roomAccess } from "./session";
+import { applySelection, type InkEdit } from "./selection";
 import { createWriter, type InkWriter } from "./writer";
 import { inkExtension, toolId, type Mode, type Settings } from "./extension";
 import "@tau/ui/styles.css";
@@ -37,7 +38,7 @@ const side = ["甲", "乙", "丙"][Number(params.get("side"))];
 const multi = params.has("multi");
 const canDisconnect = multi && !shared && side === "丙";
 const initiallyOnline = !canDisconnect || (await window.hostInk("online"));
-const settings: Settings = { mode: "pen", color: 3, width: 6 };
+const settings: Settings = { mode: "pen", color: 3, width: 6, eraserSize: 24 };
 const tools: readonly [Mode, string][] = [
   ["pen", "压感笔"],
   ["mono", "等宽笔"],
@@ -102,7 +103,7 @@ async function prepare() {
     () => api,
     scope,
     params.get("kib") === "32" ? 32 : 48,
-    reader === "a"
+    reader
   );
   canInstall = () => !ink.active() && !writer.getSnapshot() && !compatibility.getSnapshot();
   const extensions = [...createStandardWhiteboardExtensions(), ...ink.extensions];
@@ -142,6 +143,18 @@ export function Lab({
   const [working, setWorking] = useState(false);
   const [active, setActive] = useState("");
   const [width, setWidth] = useState(settings.width);
+  const [eraserSize, setEraserSize] = useState(settings.eraserSize);
+  const erasing = active === "cut" || active === "remove";
+  const [selected, setSelected] = useState(0);
+  function editSelection(edit: InkEdit) {
+    if (pending || readonly || active !== "select") return;
+    try {
+      applySelection(binding, api, edit);
+      setProblem("");
+    } catch (error) {
+      report(error);
+    }
+  }
   const [color, setColor] = useState(settings.color);
   const [online, setOnline] = useState(initiallyOnline);
   const [receipt, setReceipt] = useState("");
@@ -157,12 +170,16 @@ export function Lab({
     const failed = (event: Event) => setProblem((event as CustomEvent<string>).detail);
     errors.addEventListener("problem", failed);
     if (!api) throw Error("未注册白板画笔");
+    const selection = () => setSelected(api.selection.selectedElements.length);
+    api.on("selection:change", selection);
+    selection();
     const off = api.onActiveToolChange(tool =>
       setActive(tool === toolId ? settings.mode : tool.slice(4))
     );
     select(api.readonly ? "select" : "pen");
     return () => {
       off();
+      api.off("selection:change", selection);
       errors.removeEventListener("problem", failed);
     };
   }, []);
@@ -275,19 +292,24 @@ export function Lab({
           ))}
         </select>
         <label>
-          笔宽{" "}
+          {erasing ? "橡皮直径" : "笔宽"}{" "}
           <input
             type="range"
-            aria-label="笔宽"
-            min="1"
-            max="16"
-            value={width}
+            aria-label={erasing ? "橡皮直径" : "笔宽"}
+            min={erasing ? 4 : 1}
+            max={erasing ? 64 : 16}
+            value={erasing ? eraserSize : width}
             onChange={e => {
+              if (erasing) {
+                settings.eraserSize = Number(e.currentTarget.value);
+                setEraserSize(settings.eraserSize);
+                return;
+              }
               settings.width = Number(e.currentTarget.value);
               setWidth(settings.width);
             }}
           />{" "}
-          {width}
+          {erasing ? eraserSize : width}
         </label>
         <button disabled={readonly || !binding.canUndo()} onClick={() => binding.undo()}>
           撤销
@@ -366,6 +388,14 @@ export function Lab({
           initViewPort={{ minX: 0, minY: 0, width: 1000, height: 700, zoom: 1 }}
           onExtensionError={event => console.error("扩展装配失败", event)}
         />
+        {active === "select" && selected > 0 && !readonly && !pending && (
+          <div className="lab-bar lab-selection" role="group" aria-label="编辑选中笔迹">
+            <span>已选 {selected} 项</span>
+            <button onClick={() => editSelection({ color })}>应用墨色</button>
+            <button onClick={() => editSelection({ width })}>应用笔宽</button>
+            <button onClick={() => editSelection("restore")}>恢复切口</button>
+          </div>
+        )}
       </main>
       <footer className="lab-bar">
         <span role="status">

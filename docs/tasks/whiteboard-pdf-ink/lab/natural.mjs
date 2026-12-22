@@ -6,6 +6,7 @@ import {
   naturalPen,
   smoothOutline,
   boundedOutline,
+  preciseOutline,
   restore,
   serialize,
 } from "../../../../packages/ink/validation/session.mjs";
@@ -137,7 +138,7 @@ function releaseStudy(filter, compare, profile) {
 }
 
 // 单向快划后停顿，不应因速度变化产生可见的反向笔段。
-export function checkStop(filter, compare) {
+export function checkStop(filter, compare, candidate = boundedOutline) {
   let oldPeak = 0,
     peak = 0,
     count = 0;
@@ -162,7 +163,7 @@ export function checkStop(filter, compare) {
       const reverse = brush => {
         const profile = { ...defaults, ...brush, width: 5 };
         const rows = filter.envelope(filter(raw, profile));
-        if (brush === boundedOutline) compare(raw, profile, 1);
+        if (brush === candidate) compare(raw, profile, 1);
         let loss = 0;
         for (let i = 4; i < rows.length; i += 4) {
           const step = (rows[i] - rows[i - 4]) * x + (rows[i + 1] - rows[i - 3]) * y;
@@ -175,7 +176,7 @@ export function checkStop(filter, compare) {
         return loss;
       };
       oldPeak = Math.max(oldPeak, reverse(smoothOutline));
-      peak = Math.max(peak, reverse(boundedOutline));
+      peak = Math.max(peak, reverse(candidate));
       count++;
     }
   }
@@ -283,4 +284,36 @@ export function checkNatural(filter, compare, pen = naturalPen) {
     transitions: pressureTransitions(filter, compare, profile),
     doubleLoops: releaseStudy(filter, compare, profile),
   };
+}
+
+// 区分沿笔方向的滞后和垂直方向的抖动。末尾 80 ms 从轻压连续减到零。
+export function checkPrecision(filter, compare) {
+  const result = [];
+  for (const hz of [60, 120, 240])
+    for (const speed of [45, 100, 180]) {
+      const samples = trace(
+        hz + 1,
+        i => [
+          (speed * i) / hz,
+          10 + 0.22 * Math.sin(i * 2.34) + 0.13 * Math.sin(i * 1.84),
+          0.28 * Math.min(1, (hz - i) / (hz * 0.08)),
+        ],
+        hz
+      );
+      const measure = profile => {
+        const brush = { ...defaults, ...profile, width: 6 };
+        compare(samples, brush, 7);
+        const rows = filter(samples, brush);
+        const noise = [];
+        for (let i = 12; i < rows.length; i += 4)
+          noise.push(rows[i + 1] - 2 * rows[i - 3] + rows[i - 7]);
+        return { roughness: rms(noise), tip: rows.at(-2) };
+      };
+      const before = measure(boundedOutline),
+        after = measure(preciseOutline);
+      assert.ok(after.tip > 0 && after.tip < before.tip, "轻压收笔消失或拖粗");
+      if (speed === 45) assert.ok(after.roughness < before.roughness, "低速横向抖动未减弱");
+      result.push({ hz, speed, before, after });
+    }
+  return result;
 }

@@ -10,6 +10,7 @@ import {
   view,
   line,
   selectedBy,
+  hitPoint,
   strokeGeometry,
   touchesStroke,
 } from "../../../../../packages/ink/validation/paper.mjs";
@@ -19,7 +20,7 @@ import {
   directionalMotion,
   restore,
   serialize,
-  boundedOutline,
+  preciseOutline,
   validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -86,6 +87,7 @@ export class Editor {
     this.encoded = new WeakMap();
     this.selected = new Set();
     this.tool = "pen";
+    this.radii = { erase: eraseRadius("erase"), remove: eraseRadius("remove") };
     this.natural = false;
     this.penOnly = false;
     this.color = 0;
@@ -96,7 +98,7 @@ export class Editor {
     // 等宽短横和折钩在旧滤波下明显缩短。只为新笔选取参数，旧笔按原参数重放。
     if (tool === "mono" && this.config.mode === defaults.mode)
       return { ...this.config, ...directionalMotion };
-    return this.natural && tool === "pen" ? { ...this.config, ...boundedOutline } : this.config;
+    return this.natural && tool === "pen" ? { ...this.config, ...preciseOutline } : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
@@ -276,8 +278,30 @@ export class Editor {
     );
   }
 
-  previewErase(points, tool) {
-    const radius = eraseRadius(tool);
+  editSelection(change) {
+    const selected = new Set();
+    let changed = false;
+    const strokes = this.strokes.map(stroke => {
+      if (!this.selected.has(stroke)) return stroke;
+      let next = stroke;
+      if (change === "restore") {
+        if (stroke.cuts.length) next = { ...stroke, cuts: [] };
+      } else if (change.color !== undefined && change.color !== stroke.color) {
+        next = { ...stroke, color: change.color };
+      } else if (change.width !== undefined && change.width !== stroke.brush.width) {
+        next = { ...stroke, brush: { ...stroke.brush, width: change.width } };
+      }
+      selected.add(next);
+      changed ||= next !== stroke;
+      return next;
+    });
+    if (!changed) return false;
+    this.replace(strokes);
+    this.selected = selected;
+    return true;
+  }
+
+  previewErase(points, tool, radius = this.radii[tool]) {
     const mask = cutMask(points, radius);
     const region = eraseBounds(points, radius);
     const hit = stroke =>
@@ -316,6 +340,7 @@ export class Editor {
       brush = this.brushFor(tool),
       contact,
       frame = contact?.frame,
+      radius = contact?.radius ?? this.radii[tool],
     } = {}
   ) {
     if (!preview) validateSamples(rows);
@@ -349,6 +374,15 @@ export class Editor {
     for (let i = 0; i < rows.length; i += 4) points.push([rows[i], rows[i + 1]]);
     if (tool === "lasso") {
       if (preview) return this.paint(Infinity, { lasso: points });
+      const [x, y] = points[0];
+      const slack = 3 * (frame?.unit ?? 1);
+      if (points.every(([u, v]) => Math.hypot(u - x, v - y) <= slack)) {
+        const top = this.strokes.findLast(stroke =>
+          hitPoint(stroke, x, y, this.filter, this.config, this.hit)
+        );
+        this.selected = new Set(top ? [top] : []);
+        return false;
+      }
       const shape = line(points);
       this.hit.resetTransform();
       this.selected = new Set(
@@ -360,17 +394,16 @@ export class Editor {
     // 采样与裁切使用同一视口，抬笔后发生的缩放不能把板外两段重新接起来。
     const segments = eraseSegments(frame ?? projection(this), points);
     if (preview) {
-      for (const segment of segments) this.previewErase(segment, tool);
+      for (const segment of segments) this.previewErase(segment, tool, radius);
       return;
     }
     this.hidden = null;
     let next = this.strokes;
-    for (const segment of segments) next = this.erase(next, segment, tool);
+    for (const segment of segments) next = this.erase(next, segment, tool, radius);
     return next !== this.strokes && this.replace(next);
   }
 
-  erase(strokes, points, tool) {
-    const radius = eraseRadius(tool);
+  erase(strokes, points, tool, radius = this.radii[tool]) {
     const region = eraseBounds(points, radius);
     const mask = cutMask(points, radius);
     let changed = false;

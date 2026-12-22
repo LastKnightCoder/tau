@@ -19,6 +19,7 @@ import {
   directionalMotion,
   naturalMotion,
   boundedOutline,
+  preciseOutline,
   smoothOutline,
   restore,
   serialize,
@@ -89,6 +90,36 @@ function compare(rows, config, batch) {
     throw Error("原生与 Wasm 第 " + index + " 项不同 " + expected[index] + " / " + actual[index]);
   }
   return { nativeMs: native.ms, wasmMs };
+}
+
+if (process.argv.includes("--precision")) {
+  const { checkStop, checkNatural, checkPrecision } = await import("./natural.mjs");
+  const previous =
+    process.env.INK_PREVIOUS_WASM && createFilter(readFileSync(process.env.INK_PREVIOUS_WASM));
+  const check = (input, style, batch) => {
+    compare(input, style, batch);
+    const native = reference(input, style, batch, true);
+    assert.ok(
+      native.buffer.equals(Buffer.from(filter.envelope(filter(input, style)).buffer)),
+      "轮廓分批结果不同"
+    );
+    if (previous) {
+      const old = { ...style, mode: boundedOutline.mode };
+      assert.deepEqual(filter(input, old), previous(input, old), "既有自然笔重放发生变化");
+    }
+  };
+  const writing = checkNatural(filter, check, preciseOutline);
+  console.table(
+    checkPrecision(filter, check).map(({ hz, speed, before, after }) => ({
+      hz,
+      speed,
+      roughnessReduction: 1 - after.roughness / before.roughness,
+      oldTip: before.tip,
+      tip: after.tip,
+    }))
+  );
+  console.log("自然书写", writing.marks.length, "急停", checkStop(filter, check, preciseOutline));
+  process.exit(0);
 }
 
 const fixtures = signals();

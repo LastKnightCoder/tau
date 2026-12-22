@@ -168,6 +168,14 @@ export function comparePreview(rows) {
       durations.push(performance.now() - start);
       if (i < 28 || end === batch.length) {
         const full = ink(raw, "笔", tool, 3, 5);
+        const [left, top, right, bottom] = preview.bounds;
+        if (
+          left !== full.left ||
+          top !== full.top ||
+          right - left !== full.width ||
+          bottom - top !== full.height
+        )
+          throw Error("增量预览与落笔的边界不一致 " + tool + " " + end / 4);
         if (preview.parts.join("") !== full.path)
           throw Error("分批预览与整笔轮廓不一致 " + tool + " " + end / 4);
       }

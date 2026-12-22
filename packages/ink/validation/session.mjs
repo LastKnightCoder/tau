@@ -1,4 +1,4 @@
-import { boundedMode, contourMode } from "./shared.mjs";
+import { boundedMode, contourMode, preciseMode } from "./shared.mjs";
 import { eraser } from "./paper.mjs";
 import { makeStroke, palette } from "./fixtures.mjs";
 
@@ -12,6 +12,7 @@ export const naturalMotion = { mode: 8, beta: 0.2 };
 export const naturalPen = { ...naturalMotion, curve: 3 };
 export const smoothOutline = { ...naturalPen, mode: contourMode };
 export const boundedOutline = { ...naturalPen, mode: boundedMode };
+export const preciseOutline = { ...naturalPen, mode: preciseMode };
 
 export function cutMask(points, radius) {
   // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
@@ -97,9 +98,9 @@ export function validateSamples(rows) {
 
 function validateStyle(config, versioned) {
   if (
-    !(versioned ? [0, 1, 2, 3, 4, 5, 6, 7, 8, contourMode, boundedMode] : [0, 1, 2]).includes(
-      config?.mode
-    ) ||
+    !(
+      versioned ? [0, 1, 2, 3, 4, 5, 6, 7, 8, contourMode, boundedMode, preciseMode] : [0, 1, 2]
+    ).includes(config?.mode) ||
     !between(config.width, 1, 22) ||
     !between(config.beta, 0, 0.25) ||
     !between(config.response, 0, 1) ||

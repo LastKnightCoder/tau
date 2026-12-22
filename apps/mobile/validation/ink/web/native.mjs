@@ -1,7 +1,6 @@
 import { checkShortLine, usesContour } from "../../../../../packages/ink/validation/shared.mjs";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { projection, occlusion } from "./viewport.mjs";
-import { eraseRadius } from "./editor.mjs";
 import { contactTransition } from "./continuation.mjs";
 
 export const surface = (action, options = {}) =>
@@ -161,7 +160,7 @@ export class NativeInk {
         this.tiledPreview === true &&
         this.directPreview === true,
       tiledPreview: tool === "high" && this.pagePreview === true && this.tiledPreview === true,
-      size: erasing ? eraseRadius(tool) * 2 : config.width * (tool === "high" ? 3.5 : 1),
+      size: erasing ? this.editor.radii[tool] * 2 : config.width * (tool === "high" ? 3.5 : 1),
       response: tool === "pen" ? config.response : 0,
       beta: config.beta,
       alpha: tool === "high" ? 0.43 : 1,
@@ -295,6 +294,7 @@ export class NativeInk {
           this.editor.gesture(raw, "合成", this.editor.tool, {
             preview: true,
             frame: this.layouts.get(epoch).frame,
+            radius: this.layout.size / 2,
           });
         } catch (error) {
           this.editor.hidden = null;
@@ -367,6 +367,7 @@ export class NativeInk {
       changed = this.receive(input, source, tool, color, brush, {
         channel: "native",
         frame: sourceLayout.frame,
+        radius: layout.erasing ? layout.size / 2 : undefined,
         epoch,
         id,
         startMs: event.startMs,

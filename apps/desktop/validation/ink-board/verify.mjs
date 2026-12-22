@@ -172,6 +172,7 @@ export async function verify(pages, sync, wasm) {
   else await sync();
   assert.deepEqual(await snapshot(left), burst, "重开后的连续写入应完整传递");
   console.log("通过缩放、平移、取消、整笔擦除、重开与反向编辑");
+  if (!shared) await verifySelection(left, right, sync);
 }
 
 export async function verifyDense([left, right], sync, count, incomplete) {
@@ -753,4 +754,47 @@ export async function captureEdits(page, device) {
   const edited = await snapshot(page);
   assert.equal(cuts(edited[1]).length, 1);
   return { seed, written, edited: device.snapshot().state };
+}
+
+async function verifySelection(page, peer, sync) {
+  await click(page, "等宽笔");
+  await drag(page, [340, 565], [690, 565]);
+  await click(page, "局部擦除");
+  const eraser = page.getByLabel("橡皮直径");
+  await eraser.press("Home");
+  await drag(page, [525, 540], [525, 590]);
+  const original = (await snapshot(page)).at(-1);
+  const [cut] = cuts(original);
+  const zoom = await page.evaluate(() => window.lab.getApi().viewPort.zoom);
+  assert.ok(
+    Math.abs(JSON.parse(original.data[cut]).radius * 2 * zoom - Number(await eraser.inputValue())) <
+      0.001
+  );
+  await click(page, "套索");
+  await drag(page, [605, 565]);
+  await page.getByLabel("墨色").selectOption("2");
+  await click(page, "应用墨色");
+  const colored = (await snapshot(page)).at(-1);
+  assert.deepEqual(colored.data, { ...original.data, tint: 2 });
+  await page.getByLabel("笔宽").press("End");
+  await click(page, "应用笔宽");
+  const resized = (await snapshot(page)).at(-1);
+  assert.ok(resized.geometry.height > colored.geometry.height);
+  assert.equal(resized.data.ink, original.data.ink);
+  assert.equal(resized.data[cut], original.data[cut]);
+  await click(page, "恢复切口");
+  assert.deepEqual(cuts((await snapshot(page)).at(-1)), []);
+  await click(page, "撤销");
+  assert.deepEqual((await snapshot(page)).at(-1), resized);
+  await click(page, "撤销");
+  assert.deepEqual((await snapshot(page)).at(-1), colored);
+  await click(page, "重做");
+  await sync();
+  await reopen(peer);
+  assert.deepEqual((await snapshot(peer)).at(-1), resized);
+  await click(peer, "整笔擦除");
+  await peer.getByLabel("橡皮直径").press("Home");
+  await drag(peer, [525, 565]);
+  assert.deepEqual((await snapshot(peer)).at(-1), resized, "改宽不应把切口移离原位");
+  console.log("通过可调橡皮、套索点选、改色改宽、恢复切口、单步撤销与重开");
 }

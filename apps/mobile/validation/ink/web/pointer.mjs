@@ -84,6 +84,7 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     count("down");
     add(e);
     draft.tool = editor.operation(draft.rows[0], draft.rows[1]);
+    draft.radius = editor.radii?.[draft.tool];
     if (draft.tool !== "move") editor.selected.clear();
     queuePreview();
   };
@@ -95,7 +96,11 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
       try {
         const incremental = draft.tool === "erase" || draft.tool === "remove";
         const rows = incremental ? draft.rows.slice(draft.previewOffset ?? 0) : draft.rows;
-        editor.gesture(rows, draft.source, draft.tool, { preview: true, frame: draft.view });
+        editor.gesture(rows, draft.source, draft.tool, {
+          preview: true,
+          frame: draft.view,
+          radius: draft.radius,
+        });
         if (incremental) draft.previewOffset = draft.rows.length - 4;
       } catch (error) {
         cancel("previewError");
@@ -132,13 +137,13 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
       return;
     }
     add(e);
-    const { rows, source, tool, start, sequence: id, view: frame } = draft;
+    const { rows, source, tool, start, sequence: id, view: frame, radius } = draft;
     cancelAnimationFrame(raf);
     raf = 0;
     draft = null;
     count(source === "笔" ? "penUp" : "otherUp");
     count("up");
-    done(rows, source, tool, { channel: "web", id, startMs: start, frame });
+    done(rows, source, tool, { channel: "web", id, startMs: start, frame, radius });
   }
   // WebKit 在捕获失败或被系统转移时可能把抬笔发到同一页面的其他元素。
   canvas.ownerDocument.addEventListener("pointerup", release, true);

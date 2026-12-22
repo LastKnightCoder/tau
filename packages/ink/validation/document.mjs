@@ -80,14 +80,31 @@ export class StrokeIds {
       const samples = old?.rows ?? unpack(rows);
       if (old) {
         const prior = this.encode(old);
-        const returned = { ...prior, ...style, rows, source, dx: prior.dx, dy: prior.dy };
+        // 互编可以改宽、改色和移动，原始点、笔型与压力算法仍属于同一笔的身份。
+        const returned = {
+          ...prior,
+          ...style,
+          rows,
+          source,
+          dx: prior.dx,
+          dy: prior.dy,
+          color: prior.color,
+          brush: { ...style.brush, width: prior.brush.width },
+        };
         if (!equivalent(returned, prior)) throw Error("返回稿修改了已有原笔，请保留两份稿件");
-        if (old.dx === style.dx && old.dy === style.dy && equivalent(prior.cuts, cuts)) return old;
+        if (
+          old.dx === style.dx &&
+          old.dy === style.dy &&
+          old.color === style.color &&
+          old.brush.width === style.brush.width &&
+          equivalent(prior.cuts, cuts)
+        )
+          return old;
       }
       this.ids.set(samples, id);
       return {
         ...style,
-        brush: old?.brush ?? style.brush,
+        brush: old && old.brush.width === style.brush.width ? old.brush : style.brush,
         rows: samples,
         source: labels[source],
         cuts: cuts.map(c => {

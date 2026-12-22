@@ -133,6 +133,10 @@ function refresh() {
     pressed(get("pencil"), editor.penOnly);
   }
   const { strokes, tool, selected } = editor;
+  const editing = tool === "lasso" && selected.size > 0;
+  const erasing = tool === "erase" || tool === "remove";
+  const active = editing ? selected.values().next().value : null;
+  get("uncut").hidden = !editing || !Array.from(selected).some(stroke => stroke.cuts.length);
   const offer = editor.joinOffer;
   get("join").hidden = !offer || editor.suspended || tool !== "pen";
   if (offer)
@@ -140,7 +144,7 @@ function refresh() {
   const count = strokes.reduce((n, s) => n + s.rows.length / 4, 0);
   get("counts").textContent = strokes.length + " 笔  ·  " + count.toLocaleString() + " 点";
   get("hint").textContent = selected.size
-    ? "已选 " + selected.size + " 笔，拖动选框平移"
+    ? "已选 " + selected.size + " 笔 · 可拖动、改色或调宽"
     : tools[tool][0] +
       "  ·  " +
       ({ lasso: "圈选后拖动", erase: "擦去经过的部分", remove: "碰到即整笔删除" }[tool] ??
@@ -152,13 +156,22 @@ function refresh() {
   for (const child of get("tools").children) pressed(child, child.dataset.tool === tool);
   for (const child of get("colors").children) {
     const index = Number(child.dataset.color);
-    pressed(child, index === editor.color);
+    pressed(
+      child,
+      editing
+        ? Array.from(selected).every(stroke => stroke.color === index)
+        : index === editor.color
+    );
     child.style.setProperty("--swatch", editor.colors[index]);
   }
   for (const child of get("samples").children) pressed(child, child.dataset.id === book?.example());
   get("curve").value = editor.natural ? "natural" : String(editor.config.curve ?? 1);
   get("curve").hidden = tool !== "pen";
-  input.value = editor.config.width;
+  input.min = erasing ? 4 : 1;
+  input.max = erasing ? 80 : 22;
+  input.step = erasing ? 2 : 0.5;
+  input.setAttribute("aria-label", erasing ? "橡皮直径" : editing ? "选中笔迹线宽" : "新笔迹线宽");
+  input.value = erasing ? editor.radii[tool] * 2 : (active?.brush?.width ?? editor.config.width);
   document.querySelector("output").textContent = input.value;
   if (editor.page?.pan) get("hint").textContent = "拖动页面，轻点平移退出";
 }
@@ -220,6 +233,8 @@ function controls() {
   palette.forEach(([name], index) => {
     const swatch = button("colors", name, () =>
       edit(() => {
+        if (editor.tool === "lasso" && editor.selected.size)
+          return editor.editSelection({ color: index });
         editor.color = index;
       })
     );
@@ -227,14 +242,25 @@ function controls() {
     swatch.style.setProperty("--swatch", editor.colors[index]);
     swatch.append(document.createElement("i"));
   });
+  get("uncut").onclick = () => edit(() => editor.editSelection("restore"));
   input.oninput = () => {
     if (editor.suspended) return;
     stop();
-    editor.config.width = Number(input.value);
+    if (editor.tool === "lasso" && editor.selected.size) {
+      document.querySelector("output").textContent = input.value;
+      return;
+    }
+    if (editor.tool === "erase" || editor.tool === "remove")
+      editor.radii[editor.tool] = Number(input.value) / 2;
+    else editor.config.width = Number(input.value);
     refresh();
   };
   input.onchange = () => {
-    if (!editor.suspended) save();
+    if (editor.suspended || editor.tool === "erase" || editor.tool === "remove") return;
+    if (editor.tool === "lasso" && editor.selected.size) {
+      const width = Number(input.value);
+      edit(() => editor.editSelection({ width }));
+    } else save();
   };
   get("curve").onchange = () => {
     if (editor.suspended) return;

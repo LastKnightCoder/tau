@@ -70,8 +70,8 @@ export class Draft extends StrokeIds {
         old.delete(rows);
         if (prior.s === stroke) continue;
         if (
-          prior.s.brush !== stroke.brush ||
-          prior.s.color !== color ||
+          (prior.s.brush !== stroke.brush &&
+            !equivalent(prior.s.brush, { ...stroke.brush, width: prior.s.brush.width })) ||
           prior.s.scale !== scale ||
           prior.s.source !== source ||
           prior.s.tool !== tool
@@ -81,6 +81,8 @@ export class Draft extends StrokeIds {
           id: this.id(rows),
           dx,
           dy,
+          ...(prior.s.color === color ? {} : { color }),
+          ...(prior.s.brush.width === stroke.brush.width ? {} : { width: stroke.brush.width }),
           cuts: prior.s.cuts === cuts ? null : this.cuts(cuts),
         });
       } else {

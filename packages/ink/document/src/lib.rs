@@ -37,7 +37,7 @@ pub struct Brush {
 
 impl Brush {
     fn validate(&self) -> Result<(), Error> {
-        if self.mode > 10
+        if self.mode > 11
             || !(1..=3).contains(&self.curve)
             || !(1.0..=22.0).contains(&self.width)
             || !(0.0..=1.0).contains(&self.response)
@@ -140,6 +140,11 @@ pub struct Edit {
     pub id: String,
     pub dx: f64,
     pub dy: f64,
+    // 外观修改只记录变化的标量，旧帧缺少字段时沿用原笔。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f64>,
     // A translation does not rewrite the stroke's masks or samples.
     pub cuts: Option<Arc<[Cut]>>,
 }
@@ -215,6 +220,12 @@ impl Document {
             let next = Arc::make_mut(prior);
             next.dx = edit.dx;
             next.dy = edit.dy;
+            if let Some(color) = edit.color {
+                next.color = color;
+            }
+            if let Some(width) = edit.width {
+                next.brush.width = width;
+            }
             if let Some(cuts) = &edit.cuts {
                 next.cuts = cuts.clone();
             }

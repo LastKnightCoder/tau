@@ -58,9 +58,13 @@ export function filtersFor(stroke, mode, settings, compare = false) {
   };
 }
 
-export function strokeBounds(rows) {
-  const bounds = [Infinity, Infinity, -Infinity, -Infinity];
-  for (let i = 0; i < rows.length; i += 4) {
+export function strokeBounds(
+  rows,
+  bounds = [Infinity, Infinity, -Infinity, -Infinity],
+  start = 0,
+  end = rows.length
+) {
+  for (let i = start; i < end; i += 4) {
     const r = rows[i + 2] / 2;
     bounds[0] = Math.min(bounds[0], rows[i] - r);
     bounds[1] = Math.min(bounds[1], rows[i + 1] - r);

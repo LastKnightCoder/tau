@@ -204,8 +204,14 @@ canvas {
   position: absolute;
   inset: -6px 0;
 }
-#join:not([hidden]) + #hint {
+#join:not([hidden]) ~ #hint {
   visibility: hidden;
+}
+#uncut {
+  height: 2em;
+  color: var(--accent);
+  background: var(--light);
+  white-space: nowrap;
 }
 .toolbar {
   margin: auto;

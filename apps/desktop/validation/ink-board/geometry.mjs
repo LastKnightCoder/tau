@@ -1,17 +1,24 @@
 import { createFilter, usesContour } from "../../../../packages/ink/validation/shared.mjs";
 import { makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
-import { defaults, boundedOutline, cutMask } from "../../../../packages/ink/validation/session.mjs";
+import {
+  defaults,
+  boundedOutline,
+  preciseOutline,
+  cutMask,
+} from "../../../../packages/ink/validation/session.mjs";
 import {
   filtersFor,
   hitPoint,
   outline,
   strokeGeometry,
+  strokeBounds,
   selectedBy,
   line,
   touchesStroke,
   eraseBounds,
 } from "../../../../packages/ink/validation/paper.mjs";
 import { packOriginal, openOriginal, joinOriginal } from "./original.mjs";
+import { ContourReducer } from "./contour.mjs";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
 const wasm = new WebAssembly.Module(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
 const filter = createFilter(wasm);
@@ -21,6 +28,10 @@ const ctx = document.createElement("canvas").getContext("2d", { willReadFrequent
 
 const palette = ["#332e2b", "#bb502d", "#247864", "#3564a2", "#b04162", "#f2b022"];
 export const type = "lab.ink.stroke";
+// 旧的未提交手势没有大小字段，按当时的直径恢复。
+export function eraserRadius(mode, zoom, size = 24) {
+  return mode === "cut" || mode === "remove" ? Math.min(200, size / (2 * zoom)) : 0;
+}
 
 // 仅压缩 SVG 显示坐标，命中、文档与轮廓仍用原始浮点。
 const units = 1024;
@@ -52,18 +63,24 @@ function pathData(rows, start = 0, end = rows.length) {
   return d;
 }
 
-export function previewPath(tool, color, width) {
-  const config = filtersFor({ tool, scale: 1 }, boundedOutline.mode, {
-    ...defaults,
-    ...boundedOutline,
-    width,
-  });
+function brushFor(tool, width, reader) {
+  const profile = tool === "pen" && reader === "current" ? preciseOutline : boundedOutline;
+  return { ...defaults, ...profile, width };
+}
+
+export function previewPath(tool, color, width, reader = "current") {
+  const brush = brushFor(tool, width, reader);
+  const config = filtersFor({ tool, scale: 1 }, brush.mode, brush);
   const contour = usesContour(config.mode, tool);
   let consumed = 0,
     previous = new Float32Array(),
     tail = "",
     building = "";
   const frozen = [];
+  const fixedBounds = strokeBounds([]);
+  let bounds = fixedBounds;
+  const stablePath = new ContourReducer();
+  const transient = new ContourReducer();
   return raw => {
     if (raw.length > consumed) {
       const filtered = liveFilter(raw.slice(consumed), config, consumed === 0);
@@ -73,16 +90,21 @@ export function previewPath(tool, color, width) {
       const { rows, stable } = contour
         ? liveFilter.envelopeTail(buffer, previous.length / 4)
         : { rows: buffer, stable: buffer.length };
-      building += pathData(rows, consumed ? 4 : 0, stable);
-      if (building.length >= 16384) {
+      const offset = consumed ? 4 : 0;
+      strokeBounds(rows, fixedBounds, offset, stable);
+      bounds = strokeBounds(rows, fixedBounds.slice(), stable);
+      building += pathData(stablePath.append(rows, offset, stable, false), offset);
+      if (building.length >= 4096) {
         frozen.push(building);
         building = "";
       }
-      tail = pathData(rows, stable);
+      Object.assign(transient, stablePath);
+      tail = pathData(transient.append(rows, stable), 4);
       previous = buffer.slice(contour ? -16 : -4);
       consumed = raw.length;
     }
     return {
+      bounds,
       parts: [...frozen, building + tail],
       fill: palette[tool === "high" ? 5 : color],
       opacity: tool === "high" ? 0.43 : 1,
@@ -90,11 +112,9 @@ export function previewPath(tool, color, width) {
   };
 }
 
-function shape(stroke) {
-  const {
-    rows,
-    bounds: [left, top, right, bottom],
-  } = strokeGeometry(stroke, filter, stroke.brush);
+function shape(stroke, live) {
+  const geometry = live ?? strokeGeometry(stroke, filter, stroke.brush);
+  const [left, top, right, bottom] = geometry.bounds;
   let path;
   return {
     stroke,
@@ -103,36 +123,54 @@ function shape(stroke) {
     width: right - left,
     height: bottom - top,
     get path() {
-      return (path ??= pathData(rows));
+      return (path ??= live
+        ? live.parts.join("")
+        : pathData(new ContourReducer().append(geometry.rows)));
     },
     fill: palette[stroke.color],
     opacity: stroke.tool === "high" ? 0.43 : 1,
   };
 }
 
-export function ink(rows, source, tool, color, width) {
+export function ink(rows, source, tool, color, width, reader = "current", live) {
   const stroke = makeStroke(rows, tool, color, 1, source);
-  stroke.brush = { ...defaults, ...boundedOutline, width };
-  return shape(stroke);
+  stroke.brush = brushFor(tool, width, reader);
+  // 与移动端共用短划判定，保护轻压负号。判断只发生在首次写入时。
+  if (
+    reader === "current" &&
+    tool !== "high" &&
+    source === "笔" &&
+    rows.at(-2) === 0 &&
+    filter.shortenedLine(
+      stroke.rows,
+      undefined,
+      filtersFor(stroke, stroke.brush.mode, stroke.brush)
+    )
+  )
+    stroke.brush = { ...stroke.brush, mode: 0 };
+  return shape(stroke, stroke.brush.mode === 0 ? undefined : live);
 }
 
-export function packet(stroke, legacy = false) {
-  return packOriginal(filter, stroke, legacy);
+export function packet(stroke, legacy = false, geometry) {
+  const body = packOriginal(filter, stroke, legacy);
+  // 紧凑编码已由核心校验且无损。把刚落下的轮廓交给同一个有界缓存。
+  if (!legacy && geometry) original(body, geometry);
+  return body;
 }
 
 // 校验只解码采样，绘制或命中时才生成几何。按总样本数限制长期驻留的轮廓。
 const originals = new Map();
 let samples = 0;
 const maxSamples = 80000;
-function original(body) {
+function original(body, geometry) {
   const known = originals.get(body);
   if (known) {
     originals.delete(body);
     originals.set(body, known);
     return known;
   }
-  const stroke = openOriginal(filter, body);
-  const value = { stroke, length: stroke.rows.length / 4 };
+  const stroke = geometry?.stroke ?? openOriginal(filter, body);
+  const value = { stroke, geometry, length: stroke.rows.length / 4 };
   if (value.length > maxSamples) return value;
   while (originals.size >= 1500 || samples + value.length > maxSamples) {
     const oldest = originals.keys().next().value;
@@ -149,6 +187,8 @@ export function validateInk(data) {
   const cuts = [];
   for (const [key, raw] of Object.entries(data)) {
     if (key === "ink" || key.startsWith("part-")) continue;
+    if (key === "tint" && Number.isInteger(raw) && raw >= 0 && raw < palette.length) continue;
+    if (key === "tipWidth" && Number.isFinite(raw) && raw >= 1 && raw <= 22) continue;
     if (
       !/^cut-[0-9a-f-]{36}$/.test(key) ||
       typeof raw !== "string" ||
@@ -170,20 +210,29 @@ export function validateInk(data) {
 
 export function readInk(data) {
   const { base, cuts } = validateInk(data);
-  const geometry = (base.geometry ??= shape(base.stroke));
-  if (!cuts.length) return geometry;
-  const { left, top, width, height, fill, opacity } = geometry;
+  let geometry = (base.geometry ??= shape(base.stroke));
+  if (data.tipWidth !== undefined && data.tipWidth !== base.stroke.brush.width) {
+    if (base.resized?.stroke.brush.width !== data.tipWidth)
+      base.resized = shape({
+        ...base.stroke,
+        brush: { ...base.stroke.brush, width: data.tipWidth },
+      });
+    geometry = base.resized;
+  }
+  if (!cuts.length && data.tint === undefined) return geometry;
+  const { left, top, width, height, opacity, stroke } = geometry;
+  const color = data.tint ?? stroke.color;
   return {
     left,
     top,
     width,
     height,
-    fill,
+    fill: palette[color],
     opacity,
     get path() {
       return geometry.path;
     },
-    stroke: { ...base.stroke, cuts },
+    stroke: { ...stroke, color, cuts },
   };
 }
 

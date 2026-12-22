@@ -9,6 +9,8 @@ export type Reader = keyof typeof readers;
 
 export function inspectInk(data: WhiteboardData, reader: Reader, version: number) {
   if (reader !== "current" && version !== 1) throw Error("旧端不支持该笔迹版本");
+  if (version === 1 && (data.tint !== undefined || data.tipWidth !== undefined))
+    throw Error("旧笔迹不支持外观字段");
   const packet = data.ink;
   if (typeof packet !== "string") throw Error("原笔缺失");
   // A/B 曾共用 v1 契约，单凭契约号无法判断旧读取器是否看得懂。

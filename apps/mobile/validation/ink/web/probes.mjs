@@ -8,7 +8,11 @@ import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs"
 import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
-import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
+import {
+  preciseOutline,
+  restore,
+  serialize,
+} from "../../../../../packages/ink/validation/session.mjs";
 import { surface, painted } from "./native.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { exportSheet, prepareImport } from "./exchange.mjs";
@@ -670,6 +674,10 @@ async function erase(context) {
   editor.replace(each);
   editor.tool = "erase";
   refresh();
+  const width = document.querySelector("#width input");
+  const prior = width.value;
+  width.value = "36";
+  width.dispatchEvent(new Event("input"));
   await native.update();
   const hits = x =>
     each.reduce(
@@ -688,6 +696,13 @@ async function erase(context) {
     partial.strokes.length === 63 && partial.strokes.every(s => s.cuts.length === 1),
     "未保存切口"
   );
+  requireResult(
+    partial.strokes.every(s => s.cuts[0].radius * 2 === Number(width.value)) &&
+      Number(width.value) === native.layout.size,
+    "实际切口和原生橡皮直径不一致"
+  );
+  width.value = prior;
+  width.dispatchEvent(new Event("input"));
   editor.tool = "remove";
   refresh();
   await native.submit([420, 10, -1, 0, 420, 490, -1, 120]);
@@ -1228,6 +1243,7 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
   };
   if (writing) {
     editor.tool = "pen";
+    editor.natural = true;
     refresh();
     await native.submit([110, 150, -1, 0, 310, 150, 0, 20, 510, 150, 0.8, 40]);
     await native.submit([100, 250, 0.5, 0]);
@@ -1237,6 +1253,19 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
       "切口未命中"
     );
     const cut = save();
+    const original = editor.strokes[0];
+    editor.selected.add(original);
+    editor.editSelection({ color: 2 });
+    const recolor = save();
+    editor.editSelection({ width: 7 });
+    const resize = save();
+    requireResult(
+      editor.strokes[0].rows === original.rows && editor.strokes[0].cuts === original.cuts,
+      "外观修改替换了样本或切口"
+    );
+    editor.editSelection("restore");
+    requireResult(!editor.strokes[0].cuts.length, "恢复切口没有生效");
+    editor.history(false);
     editor.selected.add(editor.strokes[0]);
     editor.gesture([0, 0, -1, 0, 12, 8, -1, 12], "合成", "move");
     const move = save();
@@ -1244,7 +1273,7 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
     const undo = save();
     editor.history(true);
     const redo = save();
-    const edits = await Promise.all([cut, move, undo, redo]);
+    const edits = await Promise.all([cut, recolor, resize, move, undo, redo]);
     requireResult(
       edits.some(r => !r.checkpoint && r.bytes > 0),
       "未产生增量"
@@ -1254,6 +1283,9 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
   const first = editor.strokes[0];
   requireResult(
     editor.strokes.length === 2 &&
+      first.brush.mode === preciseOutline.mode &&
+      first.color === 2 &&
+      first.brush.width === 7 &&
       first.dx === 12 &&
       first.dy === 8 &&
       first.cuts.length === 1 &&
