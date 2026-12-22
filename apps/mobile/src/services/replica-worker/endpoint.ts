@@ -1,3 +1,4 @@
+import { needsOriginalVerification } from "./protocol";
 import { recordReplicaStage } from "../replica-work";
 import { observeMobileLifecycle, isMobileForeground } from "../mobile-lifecycle";
 import { reportUpgradeStep, reportUpgradeProgress } from "../replica-upgrade-progress";
@@ -676,20 +677,34 @@ async function createWorkerClient(
           (uploadScope ? { ...incoming, scope: uploadScope } : undefined) ??
           snapshotPayload ??
           (data.command === "replica_upgrade"
-            ? Reflect.get(incoming, "command") === "addColumn"
-              ? { command: "addColumn", scope: frozen, plan: Reflect.get(incoming, "plan") }
-              : Reflect.get(incoming, "command") === "preview"
-                ? { command: "preview", scope: frozen }
-                : Reflect.get(incoming, "command") === "commit" &&
-                    Reflect.get(incoming, "request") &&
-                    typeof Reflect.get(incoming, "request") === "object"
-                  ? {
-                      command: "commit",
-                      request: { ...Reflect.get(incoming, "request"), scope: frozen },
-                    }
-                  : (() => {
-                      throw new Error("REPLICA_REQUEST_INVALID: 升级请求无效");
-                    })()
+            ? Reflect.get(incoming, "command") === "replay" &&
+              snapshotScopes.has(Reflect.get(incoming, "id"))
+              ? {
+                  command: "replay",
+                  scope: frozen,
+                  id: Reflect.get(incoming, "id"),
+                  step: Reflect.get(incoming, "step"),
+                }
+              : Reflect.get(incoming, "command") === "materials"
+                ? {
+                    command: "materials",
+                    scope: frozen,
+                    profiles: [frozen.configuration.profileHash],
+                  }
+                : Reflect.get(incoming, "command") === "addColumn"
+                  ? { command: "addColumn", scope: frozen, plan: Reflect.get(incoming, "plan") }
+                  : Reflect.get(incoming, "command") === "preview"
+                    ? { command: "preview", scope: frozen }
+                    : Reflect.get(incoming, "command") === "commit" &&
+                        Reflect.get(incoming, "request") &&
+                        typeof Reflect.get(incoming, "request") === "object"
+                      ? {
+                          command: "commit",
+                          request: { ...Reflect.get(incoming, "request"), scope: frozen },
+                        }
+                      : (() => {
+                          throw new Error("REPLICA_REQUEST_INVALID: 升级请求无效");
+                        })()
             : data.command === "replica_capture_registration"
               ? { ...frozen, ...(frozenOptions.profile ? { profile: frozenOptions.profile } : {}) }
               : data.command === "replica_bootstrap_observe"
@@ -1102,6 +1117,15 @@ export async function prepareOfflineCaptures(
   transport: ReplicaInvoke = invoke
 ) {
   check();
+  if (!needsOriginalVerification(scope, options)) {
+    if (signal.aborted) throw new Error("REPLICA_CLOSED: 本机整理已暂停");
+    const pending = await trackLibraryRequest(
+      transport<{ pending: boolean }>("replica_capture_observe", { payload: scope }),
+      "replica_capture_observe"
+    );
+    check();
+    if (pending?.pending === false) return;
+  }
   const client = await createWorkerClient(
     "open",
     scope,
@@ -1124,14 +1148,26 @@ export async function upgradeMobileReplicaWorker(
   anchor: NonNullable<WorkerReplicaOptions["profileAnchor"]>,
   check: () => void,
   transport: ReplicaInvoke = invoke,
-  policies?: WorkerReplicaCalls["upgrade"]["input"]["policies"]
+  policies?: WorkerReplicaCalls["upgrade"]["input"]["policies"],
+  boundary?: WorkerReplicaCalls["upgrade"]["input"]["boundary"],
+  signal?: AbortSignal,
+  catalog?: WorkerReplicaCalls["upgrade"]["input"]["catalog"]
 ): Promise<void> {
-  const client = await createWorkerClient("upgrade", scope, { policies: {} }, check, transport);
+  const client = await createWorkerClient(
+    "upgrade",
+    scope,
+    { policies: {} },
+    check,
+    transport,
+    signal
+  );
   try {
     await client.request("upgrade", {
       scope: client.scope,
       anchor: structuredClone(anchor),
       policies,
+      boundary,
+      catalog,
     });
   } finally {
     await client.close();

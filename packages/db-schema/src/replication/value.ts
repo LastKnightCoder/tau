@@ -48,7 +48,10 @@ const hexDigits = new Int16Array(128).fill(-1);
 for (let index = 0; index < 10; index++) hexDigits[index + 48] = index;
 for (let index = 0; index < 6; index++) hexDigits[index + 97] = index + 10;
 
+const typedHex = (Uint8Array.prototype as { toHex?: (this: Uint8Array) => string }).toHex;
+const bytesFromHex = (Uint8Array as { fromHex?: (text: string) => Uint8Array }).fromHex;
 function hex(value: Uint8Array): string {
+  if (typedHex && value.length >= 1024) return typedHex.call(value);
   if (nativeBuffer && value.byteLength >= 1024) return nativeBuffer.from(value).toString("hex");
   const encoded = new Uint8Array(value.byteLength * 2);
   for (let index = 0; index < value.byteLength; index++) {
@@ -104,6 +107,43 @@ export function canonicalJson(value: unknown): string {
   throw new Error("复制值不可规范编码");
 }
 
+// 字符串按 UTF-16 边界分段转义，输出字节和 canonicalJson 相同，不能切开代理对。
+export function* quotedTextParts(text: string): Generator<string> {
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(text.length, offset + 65536);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+    yield JSON.stringify(text.slice(offset, end)).slice(1, -1);
+    offset = end;
+  }
+}
+
+export function* canonicalParts(value: unknown): Generator<string> {
+  if (typeof value === "string" && value.length > 65536) {
+    yield '"';
+    yield* quotedTextParts(value);
+    yield '"';
+  } else if (Array.isArray(value)) {
+    yield "[";
+    for (let i = 0; i < value.length; i++) {
+      if (i) yield ",";
+      yield* canonicalParts(value[i]);
+    }
+    yield "]";
+  } else if (value && typeof value === "object") {
+    const fields = value as Record<string, unknown>;
+    yield "{";
+    let first = true;
+    for (const key of Object.keys(value).sort(compareText)) {
+      if (!first) yield ",";
+      first = false;
+      yield JSON.stringify(key) + ":";
+      yield* canonicalParts(fields[key]);
+    }
+    yield "}";
+  } else yield canonicalJson(value);
+}
+
 // 只记住本机编码器生成或已完整核对的大列。对象若被复用，仍逐字比对不可变字符串。
 const knownBlobs = new WeakMap<object, string>();
 function blob(value: string): SqlValue {
@@ -140,6 +180,10 @@ export function nativeValue(value: SqlValue): null | bigint | number | string | 
       // 大字段可能按需从文件读回，校验与解码必须使用同一次读取的内容。
       const text = value.value;
       if (text.length % 2) throw new Error("SQLite 二进制编码无效");
+      if (bytesFromHex && text.length >= 2048) {
+        if (invalidHex.test(text)) throw new Error("SQLite 二进制编码无效");
+        return bytesFromHex(text);
+      }
       if (nativeBuffer && text.length >= 2048) {
         // Buffer 接受大写并会静默截断非法输入，必须先验证协议的规范小写表示。
         if (invalidHex.test(text)) throw new Error("SQLite 二进制编码无效");

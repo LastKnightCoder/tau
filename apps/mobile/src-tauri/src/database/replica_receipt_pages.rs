@@ -112,7 +112,7 @@ impl VerifiedPages {
     }
 }
 
-// 普通提交只生成持久候选。加列提交另有刚通过整库核验的前值及全部变化页，限原连接交接一次。
+// 普通提交只生成持久候选。升级必须已有完整页摘要，尚未核实的提交页逐页复核，限原连接交接一次。
 struct CommitIndex {
     stamp: String,
     context: String,

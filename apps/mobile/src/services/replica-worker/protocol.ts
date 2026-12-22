@@ -1,3 +1,4 @@
+import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type {
   ReplicaLocalSettlement,
   ReplicaTransferReceipt,
@@ -43,6 +44,19 @@ import type {
 } from "@tau/db-schema/replication";
 import type { MobileCaptureScope } from "../replica-capture";
 import type { createMobileReplicaEndpoint } from "../replica-endpoint";
+// 只有还停留在旧登记规则的候选需要预检。升级后安全登记仍指向最初规则，必须同时比较活动配置。
+export function needsOriginalVerification(
+  scope: MobileCaptureScope,
+  options: WorkerReplicaOptions
+) {
+  const anchor = options.profileAnchor;
+  return (
+    !!anchor &&
+    anchor.schemaRevision < SCHEMA_REVISION &&
+    anchor.profileHash === scope.configuration.profileHash
+  );
+}
+
 export interface UpgradeVisibility {
   readonly type: "upgradeVisibility";
   readonly foreground: boolean;
@@ -103,6 +117,8 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
     input: {
       scope: MobileCaptureScope;
       anchor: ProfileAnchor;
+      catalog?: readonly import("@tau/database-replication/catalog").ReplicationCatalogTable[];
+      boundary?: { id: string; original: MobileCaptureScope["configuration"]; through: number };
       policies?: Readonly<Record<string, import("@tau/db-schema/replication").TablePolicy>>;
     };
     output: void;

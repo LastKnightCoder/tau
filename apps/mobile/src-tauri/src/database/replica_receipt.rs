@@ -16,7 +16,7 @@ mod install;
 #[path = "replica_receipt_upgrade.rs"]
 mod upgrade;
 pub(crate) use install::Install;
-pub(crate) use upgrade::upgrade_columns;
+pub(crate) use upgrade::{upgrade_columns, UpgradeProof};
 #[path = "replica_receipt_history.rs"]
 mod history;
 #[path = "replica_receipt_tail.rs"]
@@ -170,14 +170,7 @@ struct AuditPrefix {
     prefix: String,
 }
 
-pub(super) fn hex(value: digest::Digest) -> String {
-    use std::fmt::Write;
-    let mut result = String::with_capacity(64);
-    for byte in value.as_ref() {
-        write!(result, "{byte:02x}").unwrap();
-    }
-    result
-}
+pub(super) use crate::database::common::digest_hex as hex;
 
 pub(crate) fn directory(app: &AppHandle) -> Result<PathBuf, String> {
     let directory = app
@@ -219,7 +212,7 @@ fn load(path: &Path) -> Option<Receipt> {
 }
 
 // Android 的 std::fs::File::try_lock 返回 Unsupported，写入和回收须共用同一种排他锁。
-fn lock_temporary(file: &fs::File) -> bool {
+pub(crate) fn lock_temporary(file: &fs::File) -> bool {
     #[cfg(target_os = "android")]
     {
         rustix::fs::flock(file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_ok()
@@ -399,6 +392,7 @@ enum ReceiptMode {
     Background,
     ReceiveCommit,
     CaptureCommit,
+    UpgradeCommit,
 }
 
 // 小提交只同步完成有界的取证。缺少大库页索引时由宿主合并到已有的空闲补签队列。
@@ -414,9 +408,14 @@ fn run_once<D: Deref<Target = MainConnection>>(
     mode: ReceiptMode,
     recovered: Option<Receipt>,
 ) -> Result<Value, String> {
-    let capture_commit = matches!(mode, ReceiptMode::CaptureCommit);
+    let upgraded = matches!(mode, ReceiptMode::UpgradeCommit);
+    let capture_commit = upgraded || matches!(mode, ReceiptMode::CaptureCommit);
     let saving = request.save.is_some();
     let check = || {
+        // 升级回执只从原生已提交的变化流生成。独立读连接与首尾水位替代 WebView 页租约。
+        if upgraded {
+            return Ok(true);
+        }
         pages::check_receipt(
             owner,
             &request.scope,
@@ -623,14 +622,14 @@ fn run_once<D: Deref<Target = MainConnection>>(
                 current.extend(&tx, count, frames?)
             }
         })
-    } else if !capture && !request.partial && !request.blocked {
+    } else if !rewind_queue && !request.partial && !request.blocked {
         cache
             .as_mut()
             .and_then(|current| current.take_upgrade(&tx, count))
     } else {
         None
     };
-    if !matches!(mode, ReceiptMode::Background)
+    if !matches!(mode, ReceiptMode::Background | ReceiptMode::UpgradeCommit)
         && extended.is_none()
         && !inline_scan_allowed(size, count)
     {
@@ -712,7 +711,18 @@ fn run_once<D: Deref<Target = MainConnection>>(
         }
         save(path, &receipt)?;
         if let Some(current) = cache {
-            current.publish(Some((&request.id, &stamp)));
+            if upgraded {
+                // 根来自实际提交后的完整映像。只允许同一连接、同一水位交接一次，新增捕获或重开即失效。
+                verified::remember_install(
+                    &stamp,
+                    &receipt.context,
+                    size,
+                    std::sync::Arc::unwrap_or_clone(current.hashes),
+                    Some(Vec::new()),
+                );
+            } else {
+                current.publish(Some((&request.id, &stamp)));
+            }
         }
         if !request.blocked {
             tail::activate(&reader, &anchor, revision);

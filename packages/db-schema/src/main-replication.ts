@@ -105,6 +105,16 @@ export function auditMainReplicationCatalog(
   };
 }
 
+/** 迁移前旧目录尚无新增表，本机捕获须从第一次业务写开始覆盖目标声明。 */
+export function declaredMainReplicationPolicies(): Readonly<Record<string, TablePolicy>> {
+  const declarations: readonly MainReplicationSource[] = mainReplicationSources;
+  return Object.fromEntries(
+    declarations.flatMap(source =>
+      Object.entries(source.tables).map(([name, table]) => [name, table.policy ?? {}])
+    )
+  );
+}
+
 export function requireMainReplicationPolicies(
   catalog: readonly TableDefinition[]
 ): Readonly<Record<string, TablePolicy>> {

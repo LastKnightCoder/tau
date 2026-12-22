@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
@@ -1014,11 +1015,21 @@ fn native_capture_ports() {
                     }))
                     .map_err(|e| e.to_string())?;
                 }
+                let proof = super::super::replica_changeset_transfer::upgrade_proof(&request);
                 let result = super::super::replica_changeset_transfer::execute(
                     &db,
                     request,
                     &path.with_extension("planning-changes"),
                 );
+                if let (Some((scope, proof)), Ok(serde_json::Value::String(token))) =
+                    (proof, &result)
+                {
+                    let dir = path
+                        .parent()
+                        .ok_or("fixture root missing")?
+                        .join("replica-verification");
+                    let _ = proof.persist(scope, token, &dir, || Ok(&db));
+                }
                 if reject || crash_before {
                     db.commit_hook(None::<fn() -> bool>)
                         .map_err(|e| e.to_string())?;
@@ -1166,6 +1177,25 @@ fn native_capture_ports() {
                 let request: UpgradeRequest =
                     serde_json::from_value(input["payload"].clone()).map_err(|e| e.to_string())?;
                 match request {
+                    UpgradeRequest::Replay { scope, id, step } => {
+                        let directory = path
+                            .parent()
+                            .ok_or("fixture root missing")?
+                            .join("replica-verification");
+                        replica_upgrade::disk::run(&scope, &id, *step, &directory, || Ok(&db))
+                    }
+                    UpgradeRequest::Pending => Ok(
+                        json!({"database":"library","pending":replica_upgrade::pending::read(&db)?.is_some()}),
+                    ),
+                    UpgradeRequest::Begin { scope, tables } => {
+                        if scope.database != "library" {
+                            return Err("DATABASE_REPLACED".into());
+                        }
+                        replica_upgrade::pending::begin(&db, &scope, tables)?;
+                        super::super::migrator::ensure_main_schema(&db)?;
+                        super::super::migrator::finish_main_schema_data_migrations(&db)?;
+                        Ok(json!({"prepared":true}))
+                    }
                     UpgradeRequest::Resume { scope } => {
                         if scope.database != "library" {
                             return Err("DATABASE_REPLACED".into());
@@ -1200,7 +1230,7 @@ fn native_capture_ports() {
                     UpgradeRequest::Observe => {
                         let generation = super::super::schema::database_generation(&db)?;
                         Ok(
-                            json!({"database":"library","required":replica_upgrade::required(&db)?,"observation":super::super::replica_registration::observe(&db,&generation)?}),
+                            json!({"database":"library","boundary":replica_upgrade::pending::read(&db)?,"required":replica_upgrade::required(&db)?,"observation":super::super::replica_registration::observe(&db,&generation)?}),
                         )
                     }
                     UpgradeRequest::Preview { scope } => replica_upgrade::preview(&db, &scope),

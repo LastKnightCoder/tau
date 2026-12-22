@@ -312,7 +312,7 @@ async function runBootstrap(): Promise<BootstrapResponse> {
     const finishUpgrade = beginStartupUpgrade(database);
     try {
       const { prepareActiveMobileReplicaUpgrade } = await import("./replica-upgrade");
-      await prepareActiveMobileReplicaUpgrade();
+      await prepareActiveMobileReplicaUpgrade({ localOnly: true });
       return await load();
     } catch (cause) {
       throw new LibraryUpgradeFailure(String(cause).replace(/^Error:\s*/, ""), { cause });
@@ -399,7 +399,7 @@ export function setActiveDatabase(name: string, adopt: (result: ActiveDatabaseRe
       const previous = failedOnThisBuild(result.activeDatabase);
       if (previous) throw new LibraryUpgradeFailure(previous);
       const { prepareActiveMobileReplicaUpgrade } = await import("./replica-upgrade");
-      await prepareActiveMobileReplicaUpgrade();
+      await prepareActiveMobileReplicaUpgrade({ localOnly: true });
       const ready = await trackedInvoke<BootstrapResponse>("bootstrap_app", undefined, true);
       if (ready.activeDatabase !== result.activeDatabase)
         throw new Error("DATABASE_REPLACED: 升级期间活动资料库已变化");

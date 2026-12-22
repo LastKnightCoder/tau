@@ -5,6 +5,7 @@ import {
 } from "@tau/collaboration/replication";
 import type { ReplicaFieldKind } from "@tau/database-replication/large-field";
 import { persistBindings, standaloneImage } from "@tau/database-replication/physical";
+import { createFactMirror } from "@tau/database-replication/fact-mirror";
 import { ReplicaPhysicalRows } from "@tau/database-replication/physical-rows";
 import {
   ReplicaProjections,
@@ -1688,6 +1689,35 @@ it("删除阻止迟到更新复活且不会复用已删除的本机编号", asyn
   expect(visible(right)).toEqual([]);
   left.write(db => db.prepare("INSERT INTO notes(title,body) VALUES('二','新')").run());
   expect(left.driver.db.prepare("SELECT id FROM notes").pluck().get()).toBe(2n);
+});
+
+it("WASM 核验副本保留零长二进制、内嵌空字符、宽整数和实数", async () => {
+  const runtime = await WasmReplicaRuntime.create();
+  const store = await peer(undefined, ":memory:", "phone", {
+    driver: runtime.open(),
+    initialize(db) {
+      db.exec(
+        "INSERT INTO opaque(bits,wide,real_value,nullable) VALUES(x'',9223372036854775806,2.0,'a'||char(0)||'b'),(x'00FF',-9223372036854775807,0.25,NULL)"
+      );
+    },
+  });
+  owned.push(store);
+  const mirror = createFactMirror(store.driver, store.profile);
+  try {
+    expect(
+      mirror.db
+        .prepare(
+          "SELECT typeof(bits),hex(bits),wide,typeof(real_value),real_value,hex(nullable),nullable IS NULL FROM opaque ORDER BY id"
+        )
+        .raw()
+        .all()
+    ).toEqual([
+      ["blob", "", 9223372036854775806n, "real", 2, "610062", 0n],
+      ["blob", "00FF", -9223372036854775807n, "real", 0.25, "", 1n],
+    ]);
+  } finally {
+    mirror.close();
+  }
 });
 
 it("原始 BLOB 与大整数跨设备保真，失败的写入不留下发件记录", async () => {

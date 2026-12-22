@@ -460,6 +460,7 @@ export async function openMobileReplicaFileSnapshot(
     const initial = read(1, length / pageSize);
     const driver = runtime.openPages(
       {
+        compactCache: purpose === "capture",
         pageSize,
         pages,
         read(first, count) {
@@ -582,6 +583,7 @@ export async function observeMobileReplicaFileSnapshot(
   | {
       status: "snapshot";
       stamp: string;
+      sha256: string;
       driver: ReplicaDriver;
       retention?: {
         mainStamp: string;
@@ -715,6 +717,7 @@ export async function observeMobileReplicaFileSnapshot(
     return {
       status: "snapshot",
       stamp: result.stamp,
+      sha256: result.sha256,
       driver,
       ...(purpose === "retention"
         ? {

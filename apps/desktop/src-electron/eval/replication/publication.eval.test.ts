@@ -602,6 +602,43 @@ it("整组发布在重复和所有到达顺序下收敛，字段保留原事件�
   ).toBe(true);
 });
 
+it("中断后仅接续已核验的完整发布组，拆组或水位越界时拒绝复用", async () => {
+  const f = await setup();
+  const head = f.plan([f.first, f.last]);
+  const complete = f.plan(f.events);
+  const applied: string[] = [];
+  const restore = (units: string[][], events = f.events) =>
+    reconcileReplicaEvents(
+      f.store.profile,
+      f.checkpoint,
+      events,
+      {
+        baseline: validate,
+        changes: validate,
+        replay: {
+          resume: { rows: head.rows, units },
+          record(group) {
+            applied.push(...group.map(event => event.id));
+          },
+        },
+      },
+      [],
+      {},
+      new Set(),
+      undefined,
+      [f.group]
+    );
+  const unit = [f.first.id, f.last.id];
+  const result = restore([unit]);
+  expect(applied).toEqual([f.independent.id, f.dependent.id]);
+  expect(result.rows).toEqual(complete.rows);
+  expect(result.outcomes).toEqual(complete.outcomes);
+  expect(() => restore([[f.first.id]])).toThrow("REPLICA_REPLAY_PREFIX_INVALID");
+  expect(() => restore([unit, [f.independent.id]], [f.first, f.last])).toThrow(
+    "REPLICA_REPLAY_PREFIX_INVALID"
+  );
+});
+
 it("组内最终约束失败时整组回退，依赖者等待且独立事务不受影响", async () => {
   const f = await setup(true);
   const result = f.plan(f.events);

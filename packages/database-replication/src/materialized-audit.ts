@@ -307,7 +307,7 @@ export function* auditStoredReplicaFacts(
       rows.scanCurrentPages(
         driver.pages ? 32 : 64,
         bindings,
-        driver.pages ? 512 * 1024 : undefined,
+        driver.pages || audit ? 512 * 1024 : undefined,
         audit?.cursor
       )) {
       const physical = new PhysicalRows(profile, page, bindings, driver.db, codecs, {

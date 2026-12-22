@@ -3,7 +3,10 @@ import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
 import type { ReplicaBootstrapObservation } from "@tau/database-replication/bootstrap";
 import { prepareReplicaBootstrap } from "@tau/database-replication/bootstrap";
 import { Buffer } from "@tau/database-replication/bytes";
-import { prepareCaptureRegistration } from "@tau/database-replication/capture-registration";
+import {
+  drainCapturedChanges,
+  prepareCaptureRegistration,
+} from "@tau/database-replication/capture-registration";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { ReplicaHistoryGcEndpoint } from "@tau/database-replication/main/history-gc-endpoint";
 import { mainReplicaBootstrapPreparation } from "@tau/database-replication/main/preparation";
@@ -39,6 +42,7 @@ import type {
   WorkerReplicaCall,
   WorkerReplicaReply,
 } from "./protocol";
+import { needsOriginalVerification } from "./protocol";
 import { openPlanningStorage, type MobilePlanningStorage } from "./storage";
 import { previewMobileFactRepair, upgradeMobileReplica } from "./upgrade";
 
@@ -188,6 +192,26 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
     if (request.method === "prepareCaptured") {
       // 只用当前登记的本地页租约。没有可安装的收件，也不启动提供方。
       try {
+        // 当前规则下只消费本机原件，不能为整理队列另开接收快照或重放已发布的历史。
+        if (!needsOriginalVerification(scope, options)) {
+          const capture = await createMobileCapturePlanner(
+            scope,
+            {
+              ...capturedOptions,
+              storeOptions: { ...capturedOptions.storeOptions, initialization: "resume" },
+            },
+            () => undefined,
+            transport,
+            storage
+          );
+          try {
+            await drainCapturedChanges(capture.planner, () => undefined);
+            await capture.storeOptions.pageSession?.receipts.flush(true);
+          } finally {
+            await capture.planner.close();
+          }
+          return;
+        }
         const idle = await createMobileReplicaEndpoint(
           scope,
           {
@@ -476,7 +500,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
     case "verifyLocal":
       activeVerification = generation;
       try {
-        await value.verifyLocal();
+        await value.prepareLocal();
         checkVerification();
         await endpoint.flushPageReceipt?.(true);
         return;

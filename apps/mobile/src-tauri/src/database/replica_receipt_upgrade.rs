@@ -24,6 +24,60 @@ fn context(scope: &CaptureScope, zone: i32) -> Result<String, String> {
     .map_err(|_| INVALID.into())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct UpgradeProof {
+    revision: String,
+    zone: i32,
+    excluded: Vec<String>,
+}
+
+impl UpgradeProof {
+    pub(crate) fn complete(revision: i64, zone: i32) -> Self {
+        Self {
+            revision: revision.to_string(),
+            zone,
+            excluded: Vec::new(),
+        }
+    }
+    // 只签发原规则历史与业务事实的证明。投影、待处理输入必须独立判断。
+    pub(crate) fn persist<D: std::ops::Deref<Target = MainConnection>>(
+        self,
+        scope: CaptureScope,
+        expected: &str,
+        directory: &Path,
+        acquire: impl Fn() -> Result<D, String>,
+    ) -> Result<Value, String> {
+        let current = acquire()?;
+        if replica_commit::token(&current)? != expected {
+            return Err(STALE.into());
+        }
+        let revision:i64=current.query_row("SELECT revision FROM replica_state WHERE id='main' AND materialized=CAST('replica-rows-v3' AS BLOB)",[],|r|r.get(0)).map_err(|_|STALE)?;
+        if revision.to_string() != self.revision || !(-840..=840).contains(&self.zone) {
+            return Err(INVALID.into());
+        }
+        drop(current);
+        let context = context(&scope, self.zone)?;
+        let material=json!({"factRevision":self.revision,"replayRequired":false,"excluded":self.excluded,"admissions":false}).to_string();
+        super::run_once(
+            Request {
+                scope,
+                id: String::new(),
+                expected: expected.into(),
+                context,
+                save: Some(material),
+                partial: false,
+                blocked: false,
+            },
+            "",
+            directory,
+            acquire,
+            super::ReceiptMode::UpgradeCommit,
+            None,
+        )
+    }
+}
+
 // 回执只由原生沿已核验的旧映像续算，线程不能提供新回执的内容或覆盖范围。
 pub(crate) fn upgrade_columns(
     db: &MainConnection,

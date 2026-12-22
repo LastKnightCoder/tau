@@ -1,4 +1,5 @@
 import { drainCapturedChanges } from "@tau/database-replication/capture-registration";
+import { ReplayFields } from "./replica-worker/upgrade-storage";
 import type { MobileCaptureStorage } from "./replica-worker/storage";
 import {
   rewindIsolatedCapture,
@@ -41,6 +42,9 @@ export async function createMobileReplicaEndpoint(
     check();
   };
   const capture = await createMobileCapturePlanner(frozen, options, active, transport, storage);
+  // 旧版登记预检可能需要读取发布历史，只在这次快照存活期间保留文件引用。
+  let file: Awaited<ReturnType<NonNullable<typeof overlay>>> | undefined;
+  let fields: ReplayFields | undefined;
   const endpoint = new PlannedReplicaEndpoint(
     {
       check: active,
@@ -80,6 +84,10 @@ export async function createMobileReplicaEndpoint(
       ...(overlay
         ? {
             async openSnapshot() {
+              if (verifyOnly && !fields) {
+                file = await overlay("capture");
+                fields = new ReplayFields(file);
+              }
               const opened = await openMobileReplicaFileSnapshot(
                 frozen,
                 "receive",
@@ -119,15 +127,36 @@ export async function createMobileReplicaEndpoint(
     },
     options.policies,
     options.codecs,
-    capture.storeOptions
+    verifyOnly && overlay
+      ? {
+          ...capture.storeOptions,
+          eventWindow: false,
+          stageReplayFields(input) {
+            if (!fields) throw new Error("REPLICA_PLANNING_REQUIRED");
+            fields.stage(input);
+          },
+        }
+      : capture.storeOptions
   );
-  try {
-    if (verifyOnly) await endpoint.verifyLocal();
-    else await endpoint.initialize();
-  } catch (error) {
+  const close = async () => {
     closed = true;
-    await endpoint.close();
-    await capture.planner.close();
+    try {
+      await endpoint.close();
+    } finally {
+      try {
+        await capture.planner.close();
+      } finally {
+        file?.close();
+      }
+    }
+  };
+  try {
+    if (verifyOnly) {
+      await endpoint.verifyLocal();
+      fields?.check();
+    } else await endpoint.initialize();
+  } catch (error) {
+    await close();
     throw error;
   }
   return {
@@ -136,10 +165,6 @@ export async function createMobileReplicaEndpoint(
     get diagnostics() {
       return { receive: endpoint.diagnostics, capture: capture.planner.diagnostics };
     },
-    async close() {
-      closed = true;
-      await endpoint.close();
-      await capture.planner.close();
-    },
+    close,
   };
 }

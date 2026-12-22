@@ -1571,6 +1571,7 @@ window.runReplicationBrowser = runReplicationBrowser;
 window.runReplicationUpgrade = runReplicationUpgrade;
 
 export async function runReplicationUpgrade(input: {
+  localFirst?: boolean;
   registration: ReplicaRegistration;
   prepareOffline?: "once" | "pause";
   policies?: Record<string, TablePolicy>;
@@ -1702,11 +1703,21 @@ export async function runReplicationUpgrade(input: {
     version: databaseReplacementState("library").version,
   };
   const old = records.get(key);
-  const before = await transport<{ required: boolean }>("replica_upgrade", {
+  const before = await transport<{ required: boolean; boundary?: unknown }>("replica_upgrade", {
     payload: { command: "observe" },
   });
-  assert(before.required || input.resumeCurrent, "old ordinary schema did not request an upgrade");
-  if (before.required)
+  assert(
+    before.required || input.resumeCurrent || (input.localFirst && before.boundary),
+    "old ordinary schema did not request an upgrade"
+  );
+  if (input.localFirst && before.required)
+    await prepareActiveMobileReplicaUpgrade({
+      transport,
+      registrations,
+      localOnly: true,
+      ...(input.policies ? { policies: () => input.policies as Record<string, TablePolicy> } : {}),
+    });
+  if (before.required || (input.localFirst && before.boundary))
     await prepareActiveMobileReplicaUpgrade({
       transport,
       registrations,
@@ -1715,9 +1726,10 @@ export async function runReplicationUpgrade(input: {
   assert(records.get(key) === old, "upgrade replaced the original secure registration");
   const after = await transport<{
     required: boolean;
+    boundary?: unknown;
     observation: { capture: CapturedSourceConfiguration };
   }>("replica_upgrade", { payload: { command: "observe" } });
-  assert(!after.required, "upgrade left the ordinary schema incomplete");
+  assert(!after.required && !after.boundary, "upgrade left the ordinary schema incomplete");
   assert(
     input.expectedProfileHash
       ? after.observation.capture.profileHash === input.expectedProfileHash

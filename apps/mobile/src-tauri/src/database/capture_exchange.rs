@@ -86,6 +86,14 @@ fn verify_batch(
 ) -> Result<(), String> {
     let id = batch_id(&receipt.id)?;
     let (transaction,raw,length,count,digest):(String,String,usize,usize,String)=db.query_row("SELECT transaction_id,configuration,byte_length,part_count,payload_hash FROM replica_capture_batches WHERE id=?1",[id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).map_err(|_|"REPLICA_CAPTURE_CONFLICT: 原批次已变化")?;
+    let boundary = super::replica_upgrade::pending::read(db)?;
+    let configuration = match &boundary {
+        Some(pending) if id <= pending.through => {
+            pending.check(configuration)?;
+            &pending.original
+        }
+        _ => configuration,
+    };
     if transaction != receipt.transaction_id
         || digest != receipt.payload_hash
         || serde_json::from_str::<CaptureConfiguration>(&raw).map_err(|e| e.to_string())?
@@ -178,6 +186,17 @@ pub(crate) fn commit(
 ) -> Result<Option<String>, String> {
     commit_with_witness(db, scope, expected, bytes, receipts, None, None)
 }
+// 旧布局规划只能确认迁移前的队首，迁移后的受管保存与这段前缀互不重叠。
+fn prefix_stamp(db: &Connection, expected: &str) -> Result<Option<String>, String> {
+    let Some(boundary) = super::replica_upgrade::pending::read(db)? else {
+        return Ok(None);
+    };
+    if !boundary.has_originals(db)? {
+        return Ok(None);
+    }
+    super::replica_upgrade::pending::check_stamp(db, expected, true).map(Some)
+}
+
 pub(crate) fn commit_with_witness(
     db: &Connection,
     scope: &CaptureScope,
@@ -194,7 +213,12 @@ pub(crate) fn commit_with_witness(
     let mut prepared =
         replica_commit::Changes::Flat(bytes).prepare(|row| capture_row(row, &mut fields))?;
     let proof = fields.preflight(db, &mut prepared)?;
-    replica_commit::commit_transaction(db, expected, install, || {
+    let prefix = if install.is_none() {
+        prefix_stamp(db, expected)?
+    } else {
+        None
+    };
+    replica_commit::commit_transaction(db, prefix.as_deref().unwrap_or(expected), install, || {
         fields.prepare(db, &scope.configuration)?;
         let timing = prepared.apply_in_transaction(db, &BTreeMap::new(), &[])?;
         proof.verify(db)?;
@@ -230,9 +254,10 @@ pub(super) fn commit_stream(
     let mut prepared =
         replica_commit::Changes::Stream(changes).prepare(|row| capture_row(row, &mut fields))?;
     let proof = fields.preflight(db, &mut prepared)?;
+    let prefix = prefix_stamp(db, expected)?;
     prepared.commit(
         db,
-        expected,
+        prefix.as_deref().unwrap_or(expected),
         &BTreeMap::new(),
         &[],
         || fields.prepare(db, &scope.configuration),
@@ -292,6 +317,15 @@ pub(super) fn confirm_except(
     {
         return Err("REPLICA_CAPTURE_CONFLICT: 捕获确认不是准确队首".into());
     }
+    if let Some(boundary) = super::replica_upgrade::pending::read(db)? {
+        boundary.check(&scope.configuration)?;
+        if receipts
+            .iter()
+            .any(|r| r.id.parse::<i64>().map_or(true, |id| id > boundary.through))
+        {
+            return Err("REPLICA_CAPTURE_CONFLICT: 新编辑须等待同步升级后转换".into());
+        }
+    }
     for receipt in receipts {
         if !originals_verified {
             verify_batch(db, receipt, &scope.configuration, None)?;
@@ -349,10 +383,11 @@ pub(crate) fn observe(
     verify_configuration(&tx, configuration)?;
     // 积压较多时只报告已完成量，避免每次观察都遍历整个队列。
     const PROGRESS_LIMIT: usize = 256;
+    let through = super::replica_upgrade::pending::read(&tx)?.map_or(i64::MAX, |p| p.through);
     let observed: usize = tx
         .query_row(
-            "SELECT count(*) FROM (SELECT 1 FROM replica_capture_batches LIMIT ?1)",
-            [PROGRESS_LIMIT + 1],
+            "SELECT count(*) FROM (SELECT 1 FROM replica_capture_batches WHERE id<=?2 LIMIT ?1)",
+            params![PROGRESS_LIMIT + 1, through],
             |row| row.get(0),
         )
         .map_err(|e| e.to_string())?;

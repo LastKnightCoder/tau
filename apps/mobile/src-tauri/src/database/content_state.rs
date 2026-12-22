@@ -1,7 +1,9 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
+use ring::digest::{self, SHA256};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
 
 const MAX_STATE_BYTES: usize = 8 * 1024 * 1024;
@@ -193,7 +195,7 @@ pub(super) fn read(
     }
     row.map(|(projection_revision, hash, bytes)| {
         let bytes=super::local_compaction::document(bytes)?;
-        if bytes.len() > MAX_STATE_BYTES || format!("{:x}", Sha256::digest(&bytes)) != hash {
+        if bytes.len() > MAX_STATE_BYTES || super::common::digest_hex(digest::digest(&SHA256,&bytes)) != hash {
             return Err(fail("正文检查点摘要或容量不一致"));
         }
         Ok(ContentDocumentStateResponse {
@@ -260,7 +262,7 @@ pub(super) fn prepare(
         .map_err(|_| fail("正文检查点编码无效"))?;
     if bytes.is_empty()
         || bytes.len() > MAX_STATE_BYTES
-        || format!("{:x}", Sha256::digest(&bytes)) != value.hash
+        || super::common::digest_hex(digest::digest(&SHA256, &bytes)) != value.hash
     {
         return Err(fail("正文检查点摘要或容量不一致"));
     }
@@ -285,7 +287,7 @@ pub(super) fn prepare(
             .map_err(|_| fail("首次状态编码无效"))?;
         if original.is_empty()
             || original.len() > MAX_STATE_BYTES
-            || format!("{:x}", Sha256::digest(&original)) != seed.hash
+            || super::common::digest_hex(digest::digest(&SHA256, &original)) != seed.hash
         {
             return Err(fail("首次状态摘要或容量不一致"));
         }

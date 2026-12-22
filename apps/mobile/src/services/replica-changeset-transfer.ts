@@ -6,6 +6,7 @@ import type {
   ReplicaDeltaSpool,
 } from "@tau/database-replication/changeset";
 import { createHash, randomUUID } from "@tau/database-replication/crypto";
+import type { ReplicaUpgradeFacts } from "@tau/database-replication/store";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { replicaPlanningDirectory } from "./replica-file-snapshot";
 
@@ -214,6 +215,7 @@ export type MobileChangesetTarget =
     >)
   | {
       kind: "upgrade";
+      proof?: ReplicaUpgradeFacts;
       plan: {
         next: MobileCaptureScope["configuration"];
         profile: import("@tau/db-schema/replication").ReplicationProfile;

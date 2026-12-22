@@ -14,6 +14,7 @@ import { replicationTable, isEmptyReplicationReference, selectSqlReferenceTarget
 import {
   assertCounter,
   canonicalJson,
+  canonicalParts,
   compareText,
   readFieldValue,
   readObject,
@@ -275,13 +276,22 @@ export function decodeReplicaCheckpoint(
 
 export function decodeReplicaEvent(
   bytes: Uint8Array,
-  profile: ReplicationProfile,
+  profile: ReplicationProfile | ((input: Record<string, unknown>) => ReplicationProfile),
   limits: ReplicaDecodeLimits
 ): ReplicaEvent {
   if (bytes.length > limits.maxBytes) throw new Error("复制包超出接纳预算");
   const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  const event = readEvent(JSON.parse(text), profile, limits);
-  if (text !== canonicalJson(event)) throw new Error("复制包不是规范编码");
+  const value = readObject(JSON.parse(text));
+  const event = readEvent(value, typeof profile === "function" ? profile(value) : profile, limits);
+  // 逐段对照原文，避免为每层对象拷贝整份正文。仍拒绝额外字段、重复键和尾部字节。
+  if (text.length >= 32768) {
+    let offset = 0;
+    for (const part of canonicalParts(event)) {
+      if (!text.startsWith(part, offset)) throw new Error("复制包不是规范编码");
+      offset += part.length;
+    }
+    if (offset !== text.length) throw new Error("复制包不是规范编码");
+  } else if (text !== canonicalJson(event)) throw new Error("复制包不是规范编码");
   return event;
 }
 

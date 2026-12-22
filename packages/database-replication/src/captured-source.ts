@@ -1016,6 +1016,8 @@ export class CapturedSourcePlanner {
       const receipts: CapturedSourceReceipt[] = prepared ? [...prepared.receipts] : [];
       const touched = new Set<string>(prepared?.touched);
       const raw: Uint8Array[] = [...(observed.continuation?.confirmedLocal ?? [])];
+      // 无续接分支的冷观察只需为小投影保留原件。超过投影预算后仍逐笔确认，不再堆积整批二进制。
+      const projectionOnly = !observed.continuation && !observed.sequences;
       let localOnly = !prepared;
       let total = 0;
       let slice = Date.now();
@@ -1116,7 +1118,9 @@ export class CapturedSourcePlanner {
           this.check();
           store.applyCaptured(bytes);
         }
-        raw.push(bytes);
+        if (projectionOnly && total + bytes.length > ReplicaStore.captureProjectionBudget)
+          raw.length = 0;
+        else raw.push(bytes);
         receipts.push({
           id: batch.id,
           transactionId: batch.transactionId,
@@ -1129,6 +1133,7 @@ export class CapturedSourcePlanner {
       const capturedAt = Date.now();
       const proof =
         !prepared &&
+        !projectionOnly &&
         raw.length <= 256 &&
         raw.reduce((size, batch) => size + batch.length, 0) <= 16 * 1024 * 1024
           ? observed.continuation

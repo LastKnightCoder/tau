@@ -1,7 +1,7 @@
 import type Database from "better-sqlite3";
 import {
   canonicalJson,
-  compareText,
+  canonicalParts,
   encodeReplicaEvent,
   type ReplicaEvent,
 } from "@tau/db-schema/replication";
@@ -93,42 +93,6 @@ export function readReplicaFieldPage(bytes: Uint8Array, expected: string) {
     if (!Array.isArray(item) || item.length !== 2) return invalid();
     return { size: count(item[0], replicaFieldChunkBytes), hash: digest(item[1]) };
   });
-}
-
-// 字符串按 UTF-16 边界分段转义，输出字节和 canonicalJson 相同，不能切开代理对。
-export function* quotedTextParts(text: string): Generator<string> {
-  for (let offset = 0; offset < text.length;) {
-    let end = Math.min(text.length, offset + 65536);
-    const last = text.charCodeAt(end - 1);
-    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
-    yield JSON.stringify(text.slice(offset, end)).slice(1, -1);
-    offset = end;
-  }
-}
-
-function* canonicalParts(value: unknown): Generator<string> {
-  if (typeof value === "string" && value.length > 65536) {
-    yield '"';
-    yield* quotedTextParts(value);
-    yield '"';
-  } else if (Array.isArray(value)) {
-    yield "[";
-    for (let i = 0; i < value.length; i++) {
-      if (i) yield ",";
-      yield* canonicalParts(value[i]);
-    }
-    yield "]";
-  } else if (object(value)) {
-    yield "{";
-    let first = true;
-    for (const key of Object.keys(value).sort(compareText)) {
-      if (!first) yield ",";
-      first = false;
-      yield JSON.stringify(key) + ":";
-      yield* canonicalParts(value[key]);
-    }
-    yield "}";
-  } else yield canonicalJson(value);
 }
 
 function putValue(input: Iterable<Uint8Array>, put: ObjectPut) {

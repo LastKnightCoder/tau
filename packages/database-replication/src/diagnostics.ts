@@ -656,6 +656,7 @@ const reasons = new Set([
   "receipt-checkpoint",
   "receipt-prefix",
   "receipt-resumed",
+  "replay-resumed",
   "receipt-hit",
   "receipt-facts",
   "receipt-miss",

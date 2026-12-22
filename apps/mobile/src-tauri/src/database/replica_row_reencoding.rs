@@ -254,6 +254,17 @@ pub(super) fn decode_upgrade_row(
     stored::decode_limited(bytes, reference, dictionary, limit)
 }
 
+pub(super) fn validate_witness(bytes: &[u8], row: &Value, origin: i64) -> Result<(), String> {
+    let witness = stored::witness(bytes)?.ok_or(DAMAGED)?;
+    if witness.origin != origin
+        || witness.bytes != json_bytes(row)?
+        || witness.sha != super::replica_json::canonical_hash(row)?
+    {
+        return Err(DAMAGED.into());
+    }
+    Ok(())
+}
+
 pub(super) fn decode_sql_key(bytes: &[u8]) -> Result<Value, String> {
     stored::key(bytes)
 }

@@ -99,9 +99,12 @@ function update(value: FieldValue): Uint8Array {
   return bytes;
 }
 function document(value?: FieldValue): Y.Doc {
+  return readUpdate(value && update(value));
+}
+function readUpdate(bytes?: Uint8Array): Y.Doc {
   const doc = new Y.Doc({ gc: false });
   try {
-    if (value) Y.applyUpdate(doc, update(value));
+    if (bytes) Y.applyUpdate(doc, bytes);
     if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("Yjs 状态缺少前置结构");
     return doc;
   } catch (error) {
@@ -283,6 +286,23 @@ function documentValues(values: readonly SqlValue[]) {
   const bytes = nativeValue(first) as Uint8Array;
   const raw = readDocumentState(bytes);
   return raw === bytes ? values : [sqlValue(raw)];
+}
+
+// 原生已核对存储封装和事件字节；直接复核同一份更新，避免在 Worker 生成两份十六进制正文。
+export function verifyUnreferencedDocumentState(bytes: Uint8Array): boolean {
+  const raw = readDocumentState(bytes);
+  const doc = readUpdate(raw);
+  try {
+    readNodeDocument(doc);
+    const canonical = Y.encodeStateAsUpdate(doc);
+    return (
+      raw.length === canonical.length &&
+      raw.every((v, i) => canonical[i] === v) &&
+      documentReferences(doc).length === 0
+    );
+  } finally {
+    doc.destroy();
+  }
 }
 
 export const nodeDocumentResourceReplicaCodec: ReplicaValueCodec = {

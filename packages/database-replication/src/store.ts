@@ -1,3 +1,4 @@
+import { replayJournal, type ReplayCheckpoint } from "./replay-checkpoint";
 import { readPacket, packetLengthSql } from "./packet-storage";
 import type {
   EventOutcome,
@@ -423,6 +424,11 @@ export interface ReplicaStreamedInstall {
   readonly byteLength: number;
   apply(driver: ReplicaDriver, tables: readonly string[]): void;
 }
+export interface ReplicaUpgradeFacts {
+  revision: string;
+  zone: number;
+  excluded: string[];
+}
 export interface ReplicaStoreOptions {
   readonly stageInstall?: (driver: ReplicaDriver) => Buffer | ReplicaStreamedInstall;
   readonly stageReplayFields?: (input: ReplicaEvent | LogicalRow) => void;
@@ -434,6 +440,8 @@ export interface ReplicaStoreOptions {
   readonly upgradeOnly?: boolean;
   /** 结构已就绪，旧同步状态由宿主在隔离副本中升级。此连接须先绑定耐久捕获。 */
   readonly deferUpgradeFrom?: string;
+  readonly replayCheckpoint?: ReplayCheckpoint;
+  readonly onUpgradeVerified?: (proof: ReplicaUpgradeFacts) => void;
   readonly upgradeCheckpoint?: { prefix?: string; save(prefix: string): void };
   /** 仅用于独占的升级副本，分段核验时让宿主处理暂停和恢复。 */
   readonly yieldUpgrade?: () => Promise<void>;
@@ -569,6 +577,7 @@ class LocalAdoptionRequired extends Error {
 class PublicationConflict extends Error {}
 interface PreparedData {
   readonly upgradeSettled?: boolean;
+  readonly upgradeRowsVerified?: boolean;
   readonly upgradeRows?: ReadonlyMap<string, RowReference>;
   readonly unchangedAdmissions?: ReturnType<CodecRowAdmissions["snapshot"]>;
   readonly stamp: string;
@@ -728,6 +737,7 @@ interface PeerHorizon {
   appendedCount?: number;
 }
 export class ReplicaStore {
+  static readonly captureProjectionBudget = 256 * 1024;
   readonly receiveBatch?: ReplicaEndpoint["receiveBatch"];
   readonly #onReconcileNeeded: ReplicaStoreOptions["onReconcileNeeded"];
   readonly #incrementalPlanner?: ReplicaIncrementalPlanner;
@@ -824,6 +834,7 @@ export class ReplicaStore {
   #privateCandidates?: PrivateCandidates;
   #pageLocalTables?: ReadonlySet<string>;
   readonly #lateEventPolicy: LateEventPolicy | undefined;
+  #replayCheckpoint?: ReplayCheckpoint;
   readonly #stageInstall: ReplicaStoreOptions["stageInstall"];
   readonly #stageReplayFields: ReplicaStoreOptions["stageReplayFields"];
   readonly #replayByRow: ReplicaStoreOptions["replayByRow"];
@@ -1205,11 +1216,13 @@ export class ReplicaStore {
         try {
           store.#upgradeProgress = options.onUpgradeProgress;
           if (options.upgradeOnly) {
+            store.#replayCheckpoint = options.replayCheckpoint;
             await store.commitUpgrade(
               options.upgradeSession,
               options.yieldUpgrade,
               true,
-              options.upgradeCheckpoint
+              options.upgradeCheckpoint,
+              options.onUpgradeVerified
             );
             // 交接证明只供原连接首次开库使用，升级连接不能代替普通接收。
             store.#reconciledStamp = undefined;
@@ -1222,6 +1235,7 @@ export class ReplicaStore {
           store.close({ keepDatabase: true });
           throw error;
         } finally {
+          store.#replayCheckpoint = undefined;
           store.#upgradeSession = undefined;
           store.#upgradeAudit = undefined;
           store.#upgradeProgress = undefined;
@@ -1699,11 +1713,24 @@ export class ReplicaStore {
     work.decodedEventBytes += size;
     return frame;
   }
-  readStoredEvent(bytes: Uint8Array, profile = this.frameProfile(bytes)) {
+  readStoredEvent(bytes: Uint8Array, profile?: ReplicationProfile) {
+    if (
+      !profile &&
+      (!isReplicaBytes(bytes) || !bytes.length || bytes.length > this.limits.maxBytes)
+    )
+      throw new Error("REPLICA_ADMISSION_INVALID: 原帧超出读取预算");
     const frame = this.logicalFrame(bytes);
     return isReplicaBytes(frame)
-      ? decodeReplicaEvent(frame, profile, this.limits)
-      : validateCapturedEvent(frame, profile, this.limits);
+      ? decodeReplicaEvent(
+          frame,
+          profile ?? (value => this.#history.decodedProfile(value)),
+          this.limits
+        )
+      : validateCapturedEvent(
+          frame,
+          profile ?? this.#history.decodedProfile(readObject(frame)),
+          this.limits
+        );
   }
   /** 载荷校验使用展开逻辑值；事件身份和发布分叉比较只使用所属轨道实际发送的原件。 */
   readStoredFrame(
@@ -5284,7 +5311,8 @@ export class ReplicaStore {
       this.#verifiedFactsStamp !== this.driver.stamp() ||
       !batches.length ||
       batches.length > 64 ||
-      batches.reduce((total, batch) => total + batch.length, 0) > 256 * 1024
+      batches.reduce((total, batch) => total + batch.length, 0) >
+        ReplicaStore.captureProjectionBudget
     )
       return;
     const fork = this.driver.pages.fork();
@@ -5476,6 +5504,13 @@ export class ReplicaStore {
     };
     return { session, proof, settled, encode };
   }
+  get verifiedPublicationHistory() {
+    return (
+      !!this.#factMirror &&
+      this.#verifiedFactsStamp === this.driver.stamp() &&
+      !this.#publicationReplayRequired
+    );
+  }
   async preparePageFacts(progress?: ReplicaStoreOptions["onBootstrapProgress"]): Promise<void> {
     const session = this.#pageSession;
     if (!session || (this.#factMirror && this.#verifiedFactsStamp === this.driver.stamp())) return;
@@ -5609,7 +5644,8 @@ export class ReplicaStore {
     session?: UpgradeSession,
     yieldToHost?: () => Promise<void>,
     recheckContext = true,
-    checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"]
+    checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"],
+    verified?: ReplicaStoreOptions["onUpgradeVerified"]
   ): Promise<void> {
     const saved = session && upgradePlans.get(session);
     if (session) upgradePlans.delete(session);
@@ -5640,7 +5676,19 @@ export class ReplicaStore {
       }
       const audit = this.#upgradeAudit;
       this.#upgradeAudit = undefined;
-      token = this.prepare();
+      try {
+        token = this.prepare();
+      } catch (error) {
+        if (
+          !this.#replayCheckpoint?.prefix ||
+          !(error instanceof Error) ||
+          error.message !== "REPLICA_REPLAY_PREFIX_INVALID"
+        )
+          throw error;
+        this.#replayCheckpoint.invalidate();
+        this.#replayCheckpoint = undefined;
+        token = this.prepare();
+      }
       const plan = this.#prepared.get(token);
       if (
         audit &&
@@ -5667,7 +5715,8 @@ export class ReplicaStore {
     ) {
       this.#prepared.delete(token);
       this.#verifiedFactsStamp = undefined;
-      return this.commitUpgrade(undefined, yieldToHost, false);
+      this.#replayCheckpoint = undefined;
+      return this.commitUpgrade(undefined, yieldToHost, false, undefined, verified);
     }
     if (
       ((session || yieldToHost) && (this.driver.stamp() !== stamp || contextChanged)) ||
@@ -5688,6 +5737,28 @@ export class ReplicaStore {
       !data.window
     )
       upgradePlans.set(session, { key, data });
+
+    // 升级副本不运行本机投影。只交付已完整重放且未重排的历史，不能标记为已协调。
+    if (
+      verified &&
+      data?.upgradeSettled &&
+      !this.#history.hasFutureSchema &&
+      !hasPhysicalChanges(data) &&
+      !data.adoption &&
+      !data.windowed &&
+      !this.#publicationReplayRequired &&
+      this.#privateCandidates &&
+      this.#verifiedFactsStamp === this.driver.stamp() &&
+      !this.driver.db
+        .prepare(
+          "SELECT 1 FROM replica_inbox WHERE status IN ('received','incompatible') UNION ALL SELECT 1 FROM replica_unknown_state LIMIT 1"
+        )
+        .get()
+    ) {
+      const excluded = Array.from(this.#privateCandidates.rows.keys());
+      if (encodeUtf8(JSON.stringify(excluded)).length < 256 * 1024)
+        verified({ revision: String(this.state().revision), zone, excluded });
+    }
 
     // 只有完整回放、投影及准入均已提交，且没有为升级延后任何输入，才可免去开库重放。
     if (
@@ -6951,7 +7022,30 @@ export class ReplicaStore {
             : relevant.baseline,
       };
       const progress = this.#upgradeProgress ?? this.#openingProgress;
-      let replayed = 0;
+      const journal =
+        this.#replayCheckpoint &&
+        this.#stageReplayFields &&
+        data.deferredCurrent &&
+        allowWindow &&
+        state.profile_hash !== this.profile.hash &&
+        !adoption &&
+        !quarantined.length &&
+        !deferredEvents.size
+          ? replayJournal(
+              this.#replayCheckpoint,
+              this.profile,
+              bindings,
+              ref => this.rowStorage.current(ref),
+              this.#stageReplayFields,
+              count =>
+                this.diagnostics.emit("plan", "summary", {
+                  reason: "replay-resumed",
+                  count,
+                  role: this.#diagnosticRole,
+                })
+            )
+          : undefined;
+      let replayed = journal?.count ?? 0;
       if (window?.previousEvents?.length) {
         // 用旧组单独还原，证明回退依据与当前所有字段、来源和生命期一致。
         const previous = window.previousEvents;
@@ -6977,7 +7071,7 @@ export class ReplicaStore {
         )
           throw new EventWindowFallback("受影响记录的重放依据不完整");
       }
-      progress?.({ stage: "applying", completed: 0, total: decoded.length });
+      progress?.({ stage: "applying", completed: replayed, total: decoded.length });
       const replayWork = replicaWork(this.driver.db);
       let validateMs = 0;
       const validate = (rows: readonly LogicalRow[], delta = false) => {
@@ -6995,6 +7089,7 @@ export class ReplicaStore {
         decoded,
         {
           baseline: validate,
+          replay: journal,
           changes: rows => validate(rows, true),
           accepted:
             progress ||
@@ -7045,6 +7140,7 @@ export class ReplicaStore {
       if (progress && replayed < plan.outcomes.length)
         progress({ stage: "applying", completed: plan.outcomes.length, total: decoded.length });
       if (plan.reordered) nextWindow?.clear();
+      journal?.flush();
       if (plan.outcomes.some(outcome => outcome.status !== "applied")) {
         // 单纯缺少网络前序不会改变同批已安装单元的前值。重试时还须核对完整等待集和尾段。
         if (
@@ -7205,7 +7301,23 @@ export class ReplicaStore {
       }
       // 逻辑与裁决均相等时 commit 只处理待更新投影，候选的规范化编码不会写回。
       const noInstall = compact && !rowsChanged && !outcomesChanged;
+      // 文件副本上的完整重放已逐行比对内容、版本和物理摘要。新增绑定仍必须按原范围核验。
+      let upgradeRowsVerified = false;
+      if (
+        upgrading &&
+        originalFacts &&
+        !rowsChanged &&
+        !outcomesChanged &&
+        !plan.reordered &&
+        !this.#history.hasFutureSchema &&
+        result.bindings.length === bindings.length
+      ) {
+        const known = new Set(bindings);
+        upgradeRowsVerified =
+          result.bindings.every(binding => known.delete(binding)) && !known.size;
+      }
       this.#prepared.set(token, {
+        upgradeRowsVerified,
         upgradeSettled:
           upgrading &&
           !incremental &&
@@ -7442,12 +7554,22 @@ export class ReplicaStore {
         if (prepared.streamed) prepared.streamed.apply(this.driver, tables);
         else this.driver.applyVerified(prepared.changeset, tables, factChanges);
         timings.applyMs = elapsed();
-        this.assertMaterialized(
-          this.driver,
-          prepared.plan.rows,
-          prepared.bindings,
-          prepared.ancestors
-        );
+        const unchanged =
+          upgrading &&
+          prepared.upgradeSettled &&
+          prepared.upgradeRowsVerified &&
+          prepared.upgradeRows?.size === 0 &&
+          !hasPhysicalChanges(prepared) &&
+          !prepared.adoption &&
+          !prepared.windowed;
+        if (unchanged) assertMaterializedScope(this.driver, this.profile);
+        else
+          this.assertMaterialized(
+            this.driver,
+            prepared.plan.rows,
+            prepared.bindings,
+            prepared.ancestors
+          );
         timings.verifyMs = elapsed();
         persistBindings(this.driver.db, prepared.bindings, this.profile);
         if (upgrading) {
@@ -7462,7 +7584,9 @@ export class ReplicaStore {
           }
           this.#upgradeProgress = undefined;
         }
-        const logicalTables = this.rowStorage.replace(prepared.plan.rows, prepared.scope);
+        const logicalTables = unchanged
+          ? new Set<string>()
+          : this.rowStorage.replace(prepared.plan.rows, prepared.scope);
         const apply = this.driver.db.prepare(
           "INSERT INTO replica_applications(event_id,status,detail) VALUES(?,?,?) ON CONFLICT(event_id) DO UPDATE SET status=excluded.status,detail=excluded.detail WHERE replica_applications.status IS NOT excluded.status OR replica_applications.detail IS NOT excluded.detail"
         );
@@ -7489,7 +7613,7 @@ export class ReplicaStore {
             () => this.rowStorage.currentPages(500),
             this.#history.hasFutureSchema
           );
-        this.#referenceIndex?.update(prepared.plan.rows, prepared.scope);
+        if (!unchanged) this.#referenceIndex?.update(prepared.plan.rows, prepared.scope);
         timings.persistMs = elapsed();
         projected = this.#projections.apply(
           factChanges,

@@ -75,9 +75,11 @@ struct SnapshotFile {
     stamp: String,
     bytes: u64,
     sha256: String,
+    replay: Option<super::replica_upgrade::disk::Session>,
 }
 impl Drop for SnapshotFile {
     fn drop(&mut self) {
+        drop(self.replay.take());
         drop(self.file.take());
         let _ = fs::remove_file(&self.path);
         for suffix in ["-wal", "-shm", "-journal"] {
@@ -112,6 +114,7 @@ impl SnapshotFile {
             stamp,
             bytes: 0,
             sha256: String::new(),
+            replay: None,
         };
         {
             let destination =
@@ -274,6 +277,40 @@ fn read_owned(input: &ReadRequest) -> Result<Value, String> {
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
     let bytes = snapshot.read(input.offset, input.length)?;
     Ok(json!({"offset":input.offset,"bytes":STANDARD.encode(bytes)}))
+}
+
+pub(crate) fn replay_snapshot<T>(
+    scope: &CaptureScope,
+    id: &str,
+    apply: impl FnOnce(
+        &Path,
+        &str,
+        &mut Option<super::replica_upgrade::disk::Session>,
+    ) -> Result<T, String>,
+) -> Result<T, String> {
+    let (file, cancelled) = {
+        let state = snapshots()?;
+        let item = state.files.get(id).ok_or(FAILURE)?;
+        if !owns(&item.scope, scope) || !matches!(item.purpose, SnapshotPurpose::Upgrade) {
+            return Err(FAILURE.into());
+        }
+        (item.snapshot.clone(), item.cancelled.clone())
+    };
+    let mut snapshot = file.lock().map_err(|_| FAILURE)?;
+    if snapshot.sha256.len() != 64 || cancelled.load(Ordering::Relaxed) {
+        return Err(FAILURE.into());
+    }
+    let SnapshotFile {
+        path,
+        stamp,
+        replay,
+        ..
+    } = &mut *snapshot;
+    let result = apply(path, stamp, replay)?;
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(FAILURE.into());
+    }
+    Ok(result)
 }
 
 pub(crate) fn validate_active_scope(app: &AppHandle, scope: &CaptureScope) -> Result<(), String> {
@@ -494,7 +531,25 @@ fn open_pinned(
             release_cache();
             SnapshotFile::freeze(&cache_tx, directory, &cancelled)
         } else {
-            let mut snapshot = SnapshotFile::freeze(tx, directory, &cancelled)?;
+            let boundary = if matches!(input.purpose, SnapshotPurpose::UpgradeCapture) {
+                super::replica_upgrade::pending::read(tx)?
+            } else {
+                None
+            };
+            let mut snapshot = if let Some(boundary) = boundary {
+                boundary.check(&input.scope.configuration)?;
+                let original = boundary.original_file(tx)?;
+                let archive =
+                    Connection::open_with_flags(original, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                        .map_err(|_| FAILURE)?;
+                let old = archive.unchecked_transaction().map_err(|_| FAILURE)?;
+                let mut image = SnapshotFile::freeze(&old, directory, &cancelled)?;
+                boundary.refresh_queue(tx, &image.path)?;
+                image.bytes = fs::metadata(&image.path).map_err(|_| FAILURE)?.len();
+                image
+            } else {
+                SnapshotFile::freeze(tx, directory, &cancelled)?
+            };
             snapshot.stamp = main_stamp.clone();
             Ok(snapshot)
         }
@@ -558,7 +613,9 @@ pub(crate) fn seal(mut result: Value) -> Result<Value, String> {
                     "PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-8192",
                 )
                 .map_err(|_| FAILURE)?;
-            super::replica_upgrade::prepare_file(&candidate)?;
+            if super::replica_upgrade::pending::read(&candidate)?.is_none() {
+                super::replica_upgrade::prepare_file(&candidate)?;
+            }
             let busy: i64 = candidate
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
                 .map_err(|_| FAILURE)?;

@@ -254,7 +254,7 @@ impl Frame {
         &self,
         source: Source<'_>,
         sizes: &mut BTreeMap<String, usize>,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let mut total = self.bytes;
         for (key, occurrences) in &self.occurrences {
             let size = match sizes.get(key) {
@@ -274,8 +274,15 @@ impl Frame {
                 return Err("REPLICA_FIELD_CAPACITY".into());
             }
         }
-        Ok(())
+        Ok(total)
     }
+}
+pub(super) fn expanded_size(
+    db: &Connection,
+    event: &mut Value,
+    bytes: usize,
+) -> Result<usize, String> {
+    Frame::read(event, bytes)?.budget(Source::existing(db), &mut BTreeMap::new())
 }
 pub(super) fn inflate(db: &Connection, event: &mut Value, bytes: usize) -> Result<(), String> {
     Frame::read(event, bytes)?.budget(Source::existing(db), &mut BTreeMap::new())?;

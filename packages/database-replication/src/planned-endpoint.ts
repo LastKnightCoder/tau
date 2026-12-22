@@ -1151,6 +1151,7 @@ export class PlannedReplicaEndpoint {
       async store => {
         this.access.check();
         if (this.#cache?.isolated || !store.driver.pages) return;
+        if (store.verifiedPublicationHistory) return;
         // 只核对已经应用的本机历史。新收件、待决事件和隔离输入由同步流程接管。
         if (
           store.driver.db

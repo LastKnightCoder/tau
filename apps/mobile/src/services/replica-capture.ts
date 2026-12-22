@@ -47,6 +47,7 @@ export async function createMobileCapturePlanner(
   transport: ReplicaInvoke = invoke,
   storage?: MobileCaptureStorage,
   upgrade?: {
+    original?: CapturedSourceConfiguration;
     waitForForeground(): Promise<void>;
     openSnapshot(backlog: boolean): ReturnType<typeof openMobileReplicaFileSnapshot>;
   }
@@ -190,7 +191,7 @@ export async function createMobileCapturePlanner(
     ...options,
     storeOptions,
     recovery: inlineCaptureRecovery,
-    configuration: frozen.configuration,
+    configuration: upgrade?.original ?? frozen.configuration,
     createDriver: image => runtime.open(image),
   });
   return { runtime, storeOptions, planner };

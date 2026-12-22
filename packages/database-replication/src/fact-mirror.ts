@@ -117,10 +117,14 @@ export function createFactMirror(
         const write = mirror.db.prepare(
           `INSERT INTO ${quoteIdentifier(table.name)}(${columns}) VALUES(${table.columns.map(() => "?").join(",")})`
         );
-        const rows = source.db
+        const read = source.db
           .prepare(`SELECT ${columns} FROM ${quoteIdentifier(table.name)}`)
-          .raw()
-          .iterate() as Iterable<NativeScalar[]>;
+          .raw() as Database.Statement & { copyRowsTo?(write: Database.Statement): void };
+        if (!local && read.copyRowsTo) {
+          read.copyRowsTo(write);
+          continue;
+        }
+        const rows = read.iterate() as Iterable<NativeScalar[]>;
         for (const values of rows) {
           if (local?.(values)) continue;
           write.run(...values.map(value => (isReplicaBytes(value) ? Buffer.from(value) : value)));

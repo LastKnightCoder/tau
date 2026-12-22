@@ -9,7 +9,7 @@ import {
   mobileReplicaBackgroundStatus,
 } from "../replica-background";
 import { subscribeReplicaNotices } from "../replica-notices";
-import { setActiveDatabase } from "../database-runtime";
+import { activeDatabase, setActiveDatabase } from "../database-runtime";
 
 const events = vi.hoisted(() => ({ handlers: new Set<(event: { payload: unknown }) => void>() }));
 vi.mock("@tauri-apps/api/event", () => ({
@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: async (command: string, input: { name: string }) => {
+    if (command === "replica_upgrade") return { database: activeDatabase(), pending: false };
     if (command !== "database_generation")
       throw new Error(`unexpected native boundary: ${command}`);
     return `generation-${input.name}`;

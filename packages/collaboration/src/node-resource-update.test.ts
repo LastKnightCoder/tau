@@ -5,7 +5,10 @@ import { readDocumentIdentity } from "./document-version";
 import { NodeTree } from "./node-tree";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { prepareNodeResourceUpdate, prepareNodeMetadataUpdate } from "./node-resource-update";
-import { nodeDocumentResourceReplicaCodec } from "./replica-codecs";
+import {
+  nodeDocumentResourceReplicaCodec,
+  verifyUnreferencedDocumentState,
+} from "./replica-codecs";
 import { sqlValue } from "@tau/db-schema/replication";
 
 it("资源改写保留原节点和基线、普通属性及删除节点，失败不会改变输入文档", async () => {
@@ -82,7 +85,10 @@ it("资源改写保留原节点和基线、普通属性及删除节点，失败�
     expect(tree.properties("deleted").get("url")).toBe(
       values.get("~/.editor/resources/deleted.png")
     );
-    const state = { kind: "values" as const, values: [sqlValue(Y.encodeStateAsUpdate(doc))] };
+    const encoded = Y.encodeStateAsUpdate(doc);
+    // 回放不能把可恢复节点中的资源误判成无引用正文。
+    expect(verifyUnreferencedDocumentState(encoded)).toBe(false);
+    const state = { kind: "values" as const, values: [sqlValue(encoded)] };
     const refs = nodeDocumentResourceReplicaCodec.references?.(state);
     expect(refs?.filter(ref => ref.target.table === "resource_blobs")).toHaveLength(3);
     // 安装与单独提取必须保留相同的删除节点资源，供后续撤销与回收核验。

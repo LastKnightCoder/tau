@@ -2,6 +2,7 @@
 import { mountStorage, restrictWorker } from "./native-storage-validation";
 import { expect, it } from "vitest";
 import Database from "better-sqlite3";
+import { ContentDocumentTable } from "../../main/modules/tables/content-document";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -83,7 +84,18 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         true
       );
     }
-    const addTransaction = !coldOnly && !resumedUpgrade;
+    const localFirst = process.env.TAU_MOBILE_UPGRADE_EDITS === "1";
+    const damagedReplay = localFirst && process.env.TAU_MOBILE_BREAK_REPLAY === "damaged";
+    const restartReplay =
+      damagedReplay || (localFirst && process.env.TAU_MOBILE_BREAK_REPLAY === "1");
+    let attemptStart = 0;
+    let restarting = restartReplay && process.env.TAU_MOBILE_BREAK_WITH_EDITS !== "1";
+    if (
+      localFirst &&
+      (coldOnly || resumedUpgrade || fullNetwork || process.env.TAU_MOBILE_FULL_UPGRADE_IDLE)
+    )
+      throw new Error("local editing requires an isolated upgrade");
+    const addTransaction = !coldOnly && !resumedUpgrade && !localFirst;
     const idle = process.env.TAU_MOBILE_FULL_UPGRADE_IDLE;
     const currentSchema = idle === "current";
     const extraEdits = currentSchema ? 330 : Number(addTransaction);
@@ -218,9 +230,13 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
     }
     const immutable = (database: Database.Database) => ({
       checkpoint: database.prepare("SELECT hex(checkpoint) FROM replica_state").pluck().get(),
-      events: database
-        .prepare("SELECT id,hex(payload) payload FROM replica_events ORDER BY id")
-        .all() as { id: string; payload: string }[],
+      // 大库逐笔对账，避免测试宿主保留两份全库十六进制正文。
+      events: Array.from(
+        database
+          .prepare("SELECT id,payload FROM replica_events ORDER BY id")
+          .iterate() as Iterable<{ id: string; payload: Buffer }>,
+        row => ({ id: row.id, payload: createHash("sha256").update(row.payload).digest("hex") })
+      ),
       outbox: database.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").all() as {
         event_id: string;
       }[],
@@ -232,7 +248,11 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
     }
     expect(old.outbox.length).toBeGreaterThan(0);
     const rows = Number(db.prepare("SELECT count(*) FROM replica_rows").pluck().get());
-    expect(rows).toBeGreaterThan(600000);
+    if (localFirst) {
+      expect(statSync(source).size).toBeGreaterThan(1024 ** 3);
+      expect(rows).toBeGreaterThan(18000);
+      expect(old.events.length).toBeGreaterThan(5600);
+    } else expect(rows).toBeGreaterThan(600000);
     const audit = auditMainReplicationCatalog(readReplicationCatalog(db));
     const inspector = new ReplicaDriver();
     let originalBatchesPrivate = true;
@@ -313,7 +333,10 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       nativeResourcePort(root, join(root, "native.log"), {
         executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
         test: "database::capture::tests::native_capture_ports",
-        environment: { TAU_NATIVE_CAPTURE_DB: file },
+        environment: {
+          TAU_NATIVE_CAPTURE_DB: file,
+          ...(localFirst ? { TAU_FACT_PAGE_BENCH: "1" } : {}),
+        },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
     let native = startNative();
@@ -348,10 +371,57 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       queueProvenance: "isolated source retains original events and capture batches",
       platform: "production Chrome dedicated Worker/WASM and real Rust SQLite; not a phone process",
     };
+    let started = 0;
+    const edited = new Map<number, string>();
+    const reads: number[] = [],
+      saves: number[] = [];
+    const saveParagraphs = async () => {
+      const documents = db
+        .prepare("SELECT id FROM contents ORDER BY id LIMIT 25")
+        .pluck()
+        .all() as number[];
+      expect(documents).toHaveLength(25);
+      const save = async (id: number) => {
+        const at = performance.now();
+        await native.request({ action: "readContent", id });
+        reads.push(performance.now() - at);
+        const row = ContentDocumentTable.read(db, id);
+        if (!row) throw new Error("document missing");
+        const content = structuredClone(row.content),
+          leaf = content[0]?.children?.[0];
+        if (typeof leaf?.text !== "string") throw new Error("fixture paragraph missing");
+        leaf.text = "[正文编辑]" + leaf.text;
+        edited.set(id, leaf.text);
+        const payload = {
+          contentId: id,
+          content,
+          contracts: row.contracts,
+          expectedRevision: row.revision,
+          expectedDocumentId: row.documentId,
+          expectedSourceId: state.source_id,
+          expectedDatabaseName: "library",
+          expectedGeneration: generation,
+          count: 0,
+        };
+        const write = performance.now();
+        await native.request({ action: "updateContent", payload });
+        saves.push(performance.now() - write);
+        expect(ContentDocumentTable.read(db, id)?.content[0]?.children?.[0]?.text).toBe(leaf.text);
+      };
+      const concurrency = process.env.TAU_MOBILE_CONCURRENT_EDITS === "1" ? 3 : 1;
+      report.concurrentEditors = concurrency;
+      for (let i = 0; i < documents.length; i += concurrency)
+        await Promise.all(documents.slice(i, i + concurrency).map(save));
+    };
+    let editing: Promise<void> | undefined;
     let processPeak = 0,
       aggregatePeak = 0;
     const peakRssByProcessType: Record<string, number> = {};
     const samplingStarted = Date.now();
+    console.info("[upgrade-root]", root);
+    let phase: "baseline" | "upgrade" | "offline" | "done" = "baseline";
+    const memory = { baseline: 0, upgrade: 0, offline: 0 };
+    if (localFirst) report.processRss = memory;
     let recordedAt = 0;
     const sample = () => {
       const rows = execFileSync("ps", ["-axo", "pid=,ppid=,rss=,comm="], { encoding: "utf8" })
@@ -372,13 +442,29 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         before = owned.size;
         for (const { pid, parent } of rows) if (owned.has(parent)) owned.add(pid);
       }
-      let total = 0;
+      let total = 0,
+        mobile = 0;
       for (const { pid, rss, kind } of rows)
         if (owned.has(pid)) {
           processPeak = Math.max(processPeak, rss);
           peakRssByProcessType[kind] = Math.max(peakRssByProcessType[kind] ?? 0, rss);
           total += rss;
+          if (
+            kind.includes("Renderer") ||
+            kind === basename(process.env.TAU_NATIVE_RESOURCE_EXECUTABLE ?? "") ||
+            kind.startsWith("mobile_lib-")
+          )
+            mobile += rss;
         }
+      if (phase !== "done" && mobile > 0) {
+        if (phase === "baseline") memory.baseline = mobile;
+        else memory[phase] = Math.max(memory[phase], mobile);
+        if (localFirst)
+          appendFileSync(
+            join(root, "memory.jsonl"),
+            JSON.stringify([Date.now(), phase, mobile]) + "\n"
+          );
+      }
       aggregatePeak = Math.max(aggregatePeak, total);
       if (Date.now() - recordedAt >= 10000) {
         recordedAt = Date.now();
@@ -483,6 +569,37 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
                         : {}),
                     });
                     const result = await native.request(input);
+                    if (
+                      input.action === "upgrade" &&
+                      input.payload?.command === "replay" &&
+                      result &&
+                      typeof result === "object"
+                    ) {
+                      const status = Reflect.get(result, "status");
+                      if (status === "started")
+                        report.diskResumed = Reflect.get(result, "completed");
+                      if (status === "installed") report.diskInstalled = true;
+                    }
+                    if (
+                      localFirst &&
+                      input.action === "upgrade" &&
+                      input.payload?.command === "begin"
+                    ) {
+                      report.readyMs ??= performance.now() - started;
+                    }
+                    if (
+                      localFirst &&
+                      !restarting &&
+                      !editing &&
+                      (input.action === "snapshotRelease" ||
+                        (input.action === "upgrade" &&
+                          input.payload?.command === "replay" &&
+                          Reflect.get(result as object, "status") === "started")) &&
+                      commands.slice(attemptStart).some(c => c.purpose === "upgrade")
+                    ) {
+                      editing = saveParagraphs();
+                      void editing.catch(() => undefined);
+                    }
                     response.setHeader("content-type", "application/json");
                     response.end(JSON.stringify({ result }));
                   } catch (error) {
@@ -509,20 +626,24 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       await server.listen();
       const address = server.httpServer?.address();
       if (!address || typeof address === "string") throw new Error("upgrade server absent");
-      browser = await chromium.launchPersistentContext(join(root, "browser-profile"), {
-        headless: true,
-        channel: process.env.TAU_BROWSER_CHANNEL ?? "chrome",
-      });
-      const page = browser.pages()[0] ?? (await browser.newPage());
-      await restrictWorker(page, site);
       const errors: string[] = [];
-      page.on("pageerror", error => errors.push(error.message));
-      page.on("console", message => {
-        const line = message.text();
-        if (line.startsWith("[replica:"))
-          appendFileSync(join(root, "worker-diagnostics.log"), line + "\n");
-      });
-      await page.goto(`http://127.0.0.1:${address.port}/validation/replication/index.html`);
+      const openBrowser = async () => {
+        browser = await chromium.launchPersistentContext(join(root, "browser-profile"), {
+          headless: true,
+          channel: process.env.TAU_BROWSER_CHANNEL ?? "chrome",
+        });
+        const page = browser.pages()[0] ?? (await browser.newPage());
+        await restrictWorker(page, site);
+        page.on("pageerror", error => errors.push(error.message));
+        page.on("console", message => {
+          const line = message.text();
+          if (line.startsWith("[replica:"))
+            appendFileSync(join(root, "worker-diagnostics.log"), line + "\n");
+        });
+        await page.goto(`http://127.0.0.1:${address.port}/validation/replication/index.html`);
+        return page;
+      };
+      let page = await openBrowser();
       report.browserStorage = {
         context: "isolated persistent disk profile; default browser quota",
         before: await page.evaluate(() => navigator.storage.estimate()),
@@ -623,11 +744,96 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         native = startNative();
         report.beforeUpgradeCommands = commands.splice(0);
       }
-      const started = performance.now();
+      sample();
+      phase = "upgrade";
+      started = performance.now();
       expect(report.validationTimedOut).not.toBe(true);
+      if (restartReplay) {
+        const counter = await page.evaluateHandle(() => {
+          const state = { done: 0, total: 0 };
+          window.Worker = class extends Worker {
+            constructor(...args: ConstructorParameters<typeof Worker>) {
+              super(...args);
+              this.addEventListener("message", ({ data }: MessageEvent<WorkerReplicaReply>) => {
+                if (
+                  data.type === "progress" &&
+                  data.progress.stage === "applying" &&
+                  data.progress.total
+                ) {
+                  state.done = data.progress.completed ?? 0;
+                  state.total = data.progress.total;
+                }
+              });
+            }
+          };
+          return state;
+        });
+        const work = page.evaluate(input => window.runReplicationUpgrade(input), {
+          registration,
+          localFirst: true,
+          upgradeOnly: true as const,
+          relayToken: "unused-upgrade-only",
+        });
+        await Promise.race([
+          page.waitForFunction(
+            state => state.total > 0 && state.done > state.total / 3 && state.done < state.total,
+            counter,
+            { timeout: validationBudget }
+          ),
+          work.then(() => {
+            throw new Error("no intermediate replay checkpoint");
+          }),
+        ]);
+        report.interruptedReplay = await counter.jsonValue();
+        console.log("interrupted", report.interruptedReplay);
+        const interrupted = work.catch(() => undefined);
+        await browser?.close();
+        await interrupted;
+        await native.close();
+        if (damagedReplay && report.diskResumed !== undefined) {
+          const directory = join(root, "replica-verification");
+          const files = readdirSync(directory).filter(name =>
+            /^replay-[0-9a-f-]{36}\.db$/.test(name)
+          );
+          expect(files).toHaveLength(1);
+          const [fileName] = files;
+          if (!fileName) throw new Error("missing replay workspace");
+          const workspace = new Database(join(directory, fileName), { fileMustExist: true });
+          try {
+            expect(
+              workspace.prepare("UPDATE cursor SET digest=zeroblob(32) WHERE through>0").run()
+                .changes
+            ).toBe(1);
+            report.damagedReplay = true;
+          } finally {
+            workspace.close();
+          }
+        }
+        native = startNative();
+        attemptStart = commands.length;
+        page = await openBrowser();
+        if (damagedReplay && report.diskResumed === undefined) {
+          // 已通过的事实核验仍可复用，损坏的回放前缀不能作为已完成的事务。
+          report.damagedReplay = await page.evaluate(async () => {
+            const directory = await navigator.storage.getDirectory();
+            for await (const key of directory.keys()) {
+              if (!key.startsWith("tau-upgrade-replay-")) continue;
+              const file = await directory.getFileHandle(key);
+              const writable = await file.createWritable();
+              await writable.write("{");
+              await writable.close();
+              return true;
+            }
+            return false;
+          });
+          expect(report.damagedReplay).toBe(true);
+        }
+        restarting = false;
+        await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
+      }
       report.upgrade = await page.evaluate(input => window.runReplicationUpgrade(input), {
         registration,
-        policies: audit.policies,
+        ...(localFirst ? { localFirst: true } : { policies: audit.policies }),
         relayToken: relay?.token ?? "unused-upgrade-only",
         ...(fullNetwork
           ? { drainResources: true as const, resumeCurrent: true as const }
@@ -638,6 +844,59 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
           : {}),
       });
       report.upgradeElapsedMs = performance.now() - started;
+      if (restartReplay) {
+        const resumed = readFileSync(join(root, "worker-diagnostics.log"), "utf8")
+          .split("\n")
+          .find(line => line.includes('"reason":"replay-resumed"'));
+        report.resumedReplay = resumed ? JSON.parse(resumed.slice(resumed.indexOf("{"))).count : 0;
+        if (damagedReplay) expect(report.resumedReplay).toBe(0);
+        else
+          expect(report.resumedReplay).toBeGreaterThanOrEqual(
+            (report.interruptedReplay as { done: number }).done
+          );
+      }
+      if (localFirst) {
+        await editing;
+        expect(report.readyMs).toBeTypeOf("number");
+        expect(saves).toHaveLength(25);
+        Object.assign(report, { reads, saves });
+        expect(
+          db.prepare("SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade'").get()
+        ).toBeUndefined();
+        expect(
+          db
+            .prepare(
+              "SELECT 1 FROM replica_capture_batches WHERE configuration<>(SELECT configuration FROM replica_capture_state WHERE id='main')"
+            )
+            .get()
+        ).toBeUndefined();
+        expect(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get()).toBe(
+          edited.size
+        );
+        report.upgradePeakRss = { ...peakRssByProcessType };
+        sample();
+        phase = "offline";
+        const drainAt = performance.now();
+        const historyOffset = statSync(join(root, "worker-diagnostics.log")).size;
+        await page.evaluate(input => window.runReplicationUpgrade(input), {
+          registration,
+          policies: auditMainReplicationCatalog(readReplicationCatalog(db)).policies,
+          prepareOffline: "once" as const,
+          relayToken: "unused-upgrade-only",
+        });
+        report.drainMs = performance.now() - drainAt;
+        const idleLog = readFileSync(join(root, "worker-diagnostics.log"))
+          .subarray(historyOffset)
+          .toString();
+        report.reusedUpgradeFacts = idleLog.includes('"reason":"receipt-facts"');
+        report.repeatedAudit = idleLog.includes('"step":"fact-audit"');
+        report.repeatedReplay = idleLog.includes('"mode":"full"');
+        expect(report.repeatedReplay).toBe(false);
+        sample();
+        phase = "done";
+        for (const [id, text] of edited)
+          expect(ContentDocumentTable.read(db, id)?.content[0]?.children?.[0]?.text).toBe(text);
+      }
       if (pause) {
         const audit = await pause.jsonValue();
         report.auditPause = audit;
@@ -651,7 +910,8 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       expect(auditMainReplicationCatalog(readReplicationCatalog(db)).issues).toEqual([]);
       const current = immutable(db);
       expect(current.checkpoint).toEqual(old.checkpoint);
-      for (const event of old.events) expect(current.events).toContainEqual(event);
+      const byId = new Map(current.events.map(event => [event.id, event.payload]));
+      for (const event of old.events) expect(byId.get(event.id)).toBe(event.payload);
       if (fullNetwork) {
         // 来源索引随原事件保留，发布确认以提供方原字节和冷重开零PUT核验。
         const previousEvents = new Set(old.events.map(event => event.id));
@@ -683,9 +943,14 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         );
         report.remoteObjects = relay?.objects();
       } else {
-        for (const event of old.outbox) expect(current.outbox).toContainEqual(event);
-        expect(current.events.length).toBe(old.events.length + originalFactBatches + extraEdits);
-        expect(current.outbox.length).toBe(old.outbox.length + originalFactBatches + extraEdits);
+        const outbox = new Set(current.outbox.map(event => event.event_id));
+        for (const event of old.outbox) expect(outbox.has(event.event_id)).toBe(true);
+        expect(current.events.length).toBe(
+          old.events.length + originalFactBatches + extraEdits + edited.size
+        );
+        expect(current.outbox.length).toBe(
+          old.outbox.length + originalFactBatches + extraEdits + edited.size
+        );
       }
       expect(Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())).toBe(
         0
@@ -700,7 +965,8 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         commands.some(item => item.command === "snapshotOpen" && item.purpose === "upgrade")
       ).toBe(upgradeRequired && (!idle || idle === "stale"));
       expect(
-        commands.some(item => item.command === "bootstrapStream" && item.part === "commit")
+        report.diskInstalled === true ||
+          commands.some(item => item.command === "bootstrapStream" && item.part === "commit")
       ).toBe(upgradeRequired && (!idle || idle === "stale"));
       if (idle)
         expect(commands.some(item => item.command === "upgrade" && item.part === "addColumn")).toBe(
@@ -721,6 +987,13 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       clearTimeout(deadline);
       clearInterval(sampling);
       sample();
+      if (localFirst && memory.baseline) {
+        report.additionalRssBytes = Math.max(
+          0,
+          Math.max(memory.upgrade, memory.offline) - memory.baseline
+        );
+        report.memoryBudgetMet = Number(report.additionalRssBytes) <= 200 * 1024 * 1024;
+      }
       report.peakSingleProcessRssBytes = processPeak;
       report.peakAggregateRssBytes = aggregatePeak;
       report.peakRssByProcessType = peakRssByProcessType;

@@ -1,3 +1,6 @@
+import { replayOnDisk } from "./disk-replay";
+import { rewindUpgradeTail } from "@tau/database-replication/captured-source";
+import { auditCheckpoint, ReplayFields, tailSpool } from "./upgrade-storage";
 import {
   planNullableUpgrade,
   supportsNullableUpgrade,
@@ -23,7 +26,7 @@ import {
   replicaMetadataPayloadCounts,
 } from "@tau/database-replication/metadata-maintenance";
 import { retainNativeUpgradeUnknownRows } from "@tau/database-replication/row-witness";
-import { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaUpgradeFacts } from "@tau/database-replication/store";
 import { bytesHash } from "@tau/database-replication/transport";
 import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import {
@@ -82,7 +85,7 @@ export function originalCaptureOptions(
   };
 }
 
-/** 旧队列仍按旧布局确认；新布局只在原生与复制元数据一起提交。 */
+/** 旧队列仍按旧布局确认；迁移后的编辑只在私有副本逆放。 */
 export async function upgradeMobileReplica(
   input: WorkerReplicaCalls["upgrade"]["input"],
   transport: ReplicaInvoke,
@@ -121,6 +124,14 @@ export async function upgradeMobileReplica(
       throw error;
     }
   };
+  if (
+    input.boundary &&
+    input.catalog &&
+    !input.policies &&
+    !input.boundary.through &&
+    (await replayOnDisk(input, transport, diagnostics, waitForForeground, progress))
+  )
+    return;
   const storage = await openPlanningStorage(scope, transport, diagnostics);
   const runtime = storage.runtime;
   const openPages = () =>
@@ -188,7 +199,7 @@ export async function upgradeMobileReplica(
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
-    let useFile = false;
+    let useFile = !!input.boundary;
     const capture = await createMobileCapturePlanner(
       scope,
       {
@@ -201,6 +212,7 @@ export async function upgradeMobileReplica(
       transport,
       storage,
       {
+        original: input.boundary?.original,
         waitForForeground,
         async openSnapshot(backlog) {
           useFile ||= backlog;
@@ -241,7 +253,7 @@ export async function upgradeMobileReplica(
     } finally {
       await capture.planner.close();
     }
-    if (supportsNullableUpgrade(previous.hash)) {
+    if (!input.boundary && supportsNullableUpgrade(previous.hash)) {
       // 确认旧队列后重新固定水位。试算只写私有覆盖页，不进入文件快照和跨进程封存。
       const plan = await readPages(async ({ driver, stamp }) => {
         const patch = await planNullableUpgrade(
@@ -276,6 +288,11 @@ export async function upgradeMobileReplica(
       throw new Error("REPLICA_REPLY_INVALID: 升级文件预检未打开");
     const driver = prepared.driver;
     let store: ReplicaStore | undefined;
+    let scratch: Awaited<ReturnType<typeof storage.overlay>> | undefined;
+    let checkpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
+    let replayCheckpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
+    let completed = false;
+    let proof: ReplicaUpgradeFacts | undefined;
     const summarizeRows = () => {
       const { payloads: count, witnesses: applied } = replicaMetadataPayloadCounts(driver.db);
       diagnostics.emit("lifecycle", "upgrade", {
@@ -287,6 +304,28 @@ export async function upgradeMobileReplica(
       });
     };
     try {
+      scratch = await storage.overlay("capture");
+      const file = scratch;
+      if (input.boundary) {
+        if (!Number.isSafeInteger(input.boundary.through) || input.boundary.through < 0)
+          throw new Error("REPLICA_UPGRADE_STALE");
+        rewindUpgradeTail(
+          driver,
+          scope.configuration,
+          BigInt(input.boundary.through),
+          () => tailSpool(file),
+          () => undefined
+        );
+        if (
+          driver.db
+            .prepare(
+              "SELECT 1 FROM replica_capture_batches UNION ALL SELECT 1 FROM replica_capture_parts LIMIT 1"
+            )
+            .get()
+        )
+          throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
+      }
+      const fields = new ReplayFields(file);
       const catalog = readReplicationCatalog(driver.db);
       const policies = input.policies ?? requireMainReplicationPolicies(catalog);
       let witness = "";
@@ -298,6 +337,11 @@ export async function upgradeMobileReplica(
           return bytesHash(bytes);
         }
       );
+      if (input.boundary) {
+        const { id } = input.boundary;
+        checkpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "facts");
+        replayCheckpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "replay");
+      }
       const previousProfiles =
         profile.hash === previous.hash
           ? history.previousProfiles
@@ -328,6 +372,13 @@ export async function upgradeMobileReplica(
           {
             initialization: "resume",
             upgradeOnly: true,
+            eventWindow: false,
+            stageReplayFields: input => fields.stage(input),
+            upgradeCheckpoint: checkpoint,
+            replayCheckpoint,
+            onUpgradeVerified: value => {
+              if (input.boundary && !materializingUnknown) proof = value;
+            },
             yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
             onUpgradeProgress: progress,
             previousProfiles,
@@ -337,6 +388,7 @@ export async function upgradeMobileReplica(
           }
         )
       );
+      fields.check();
       summarizeRows();
       await step("complete-storage", () =>
         driver.db.transaction(() => completeReplicaMetadataStorage(driver.db)).immediate()
@@ -369,6 +421,7 @@ export async function upgradeMobileReplica(
             changes,
             target: {
               kind: "upgrade",
+              proof,
               plan: {
                 next,
                 profile,
@@ -383,7 +436,11 @@ export async function upgradeMobileReplica(
       );
       if (typeof token !== "string" || !token)
         throw new Error("REPLICA_REPLY_INVALID: 升级回执无效，原材料保留");
+      completed = true;
     } finally {
+      scratch?.close();
+      await checkpoint?.close(completed);
+      await replayCheckpoint?.close(completed);
       if (driver.db.open) driver.stopDelta();
       if (store) store.close();
       else if (driver.db.open) driver.close();

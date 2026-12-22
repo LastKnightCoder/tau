@@ -12,11 +12,24 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 #[path = "replica_nullable_upgrade.rs"]
 pub(crate) mod nullable;
 
+#[path = "replica_replay.rs"]
+pub(crate) mod disk;
+
+#[path = "replica_pending_upgrade.rs"]
+pub(crate) mod pending;
+
 const MAX_IMAGE: i64 = 256 * 1024 * 1024;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 pub(crate) fn required(db: &Connection) -> Result<bool, String> {
     let needs_schema = migrator::needs_main_initialization(db)?;
+    if !needs_schema {
+        if let Some(boundary) = pending::read(db)? {
+            // 重开只能使用与迁移同一事务发布的捕获范围，严禁无捕获写入。
+            capture::verify_configuration(db, &boundary.configuration())?;
+            return Ok(false);
+        }
+    }
     // 基线前的登记与孤立收件不改变普通迁移；已安装状态和捕获配置须按原布局接续。
     for table in ["replica_state", "replica_capture_state"] {
         let exists: bool = db
@@ -51,7 +64,13 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
 
 pub(crate) fn ready(db: &Connection, scope: &CaptureScope) -> Result<(), String> {
     let current = capture_registration::inspect(db, &scope.configuration)?;
-    if current.configuration != scope.configuration || current.pending {
+    let blocked = if let Some(boundary) = pending::read(db)? {
+        boundary.check(&scope.configuration)?;
+        boundary.has_originals(db)?
+    } else {
+        current.pending
+    };
+    if current.configuration != scope.configuration || blocked {
         return Err("REPLICA_CAPTURE_PENDING: 先按原规则确认旧捕获队列，未执行结构升级".into());
     }
     Ok(())
@@ -576,59 +595,70 @@ fn commit_changes(
     } else {
         None
     };
-    migrator::upgrade_main_schema(
-        db,
-        |tx| {
-            ready(tx, &request.scope)?;
-            if replica_commit::token(tx)? != request.expected {
-                return Err("REPLICA_UPGRADE_STALE: 原库在规划后变化，原材料保留，可重试".into());
-            }
-            Ok(())
-        },
-        |tx| {
-            upgrade_timing(timing, "schema-ready", previous);
-            upgrade_timing(timing, "references-ready", previous);
-            let (origins, original_profile, replay, mut prepared) = match validation.take() {
-                Some(validation) => validation,
-                None => validate_metadata_changes(
-                    db,
-                    request,
-                    &tables,
-                    unknown,
-                    changes
-                        .take()
-                        .ok_or("REPLICA_UPGRADE_INVALID: 变化流已使用")?,
-                )?,
-            };
-            upgrade_timing(timing, "metadata-validated", previous);
-            prepared.apply_in_transaction(tx, &BTreeMap::new(), &next.tables)?;
-            if let Some(replay) = replay {
-                replay.verify(
-                    tx,
-                    previous,
-                    &serde_json::from_str(&request.witness)
-                        .map_err(|_| "REPLICA_UPGRADE_INVALID: 规则见证损坏")?,
-                )?;
-            }
-            upgrade_timing(timing, "changes-applied", previous);
-            if let Some(profile) = &original_profile {
-                origins.verify(tx, profile)?;
-            }
-            upgrade_timing(timing, "origins-verified", previous);
-            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)", params![next.source_id,next.epoch,next.actor,next.profile_hash], |row|row.get(0)).map_err(|e|e.to_string())?;
-            if !valid {
-                return Err("REPLICA_UPGRADE_INVALID: 升级后的复制身份不符".into());
-            }
-            capture::validate(tx, next).map_err(|e| e.to_string())?;
-            let cookie: i64 = tx
-                .pragma_query_value(None, "schema_version", |row| row.get(0))
-                .map_err(|e| e.to_string())?;
-            tx.execute("UPDATE replica_capture_state SET configuration=?1,schema_cookie=?2 WHERE id='main'", params![serde_json::to_string(next).map_err(|e|e.to_string())?,cookie]).map_err(|e|e.to_string())?;
-            capture_registration::remember_profile(tx, next, &request.profile)?;
-
-            Ok(())
-        },
-    )?;
+    let boundary = pending::read(db)?;
+    let before = |tx: &Connection| {
+        ready(tx, &request.scope)?;
+        pending::check_stamp(tx, &request.expected, !materializing_unknown).map(|_| ())
+    };
+    let install = |tx: &Connection| {
+        upgrade_timing(timing, "schema-ready", previous);
+        upgrade_timing(timing, "references-ready", previous);
+        let (origins, original_profile, replay, mut prepared) = match validation.take() {
+            Some(validation) => validation,
+            None => validate_metadata_changes(
+                db,
+                request,
+                &tables,
+                unknown,
+                changes
+                    .take()
+                    .ok_or("REPLICA_UPGRADE_INVALID: 变化流已使用")?,
+            )?,
+        };
+        upgrade_timing(timing, "metadata-validated", previous);
+        prepared.apply_in_transaction(tx, &BTreeMap::new(), &next.tables)?;
+        if let Some(replay) = replay {
+            replay.verify(
+                tx,
+                previous,
+                &serde_json::from_str(&request.witness)
+                    .map_err(|_| "REPLICA_UPGRADE_INVALID: 规则见证损坏")?,
+            )?;
+        }
+        upgrade_timing(timing, "changes-applied", previous);
+        if let Some(profile) = &original_profile {
+            origins.verify(tx, profile)?;
+        }
+        upgrade_timing(timing, "origins-verified", previous);
+        let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)", params![next.source_id,next.epoch,next.actor,next.profile_hash], |row|row.get(0)).map_err(|e|e.to_string())?;
+        if !valid {
+            return Err("REPLICA_UPGRADE_INVALID: 升级后的复制身份不符".into());
+        }
+        capture::validate(tx, next).map_err(|e| e.to_string())?;
+        let cookie: i64 = tx
+            .pragma_query_value(None, "schema_version", |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        tx.execute(
+            "UPDATE replica_capture_state SET configuration=?1,schema_cookie=?2 WHERE id='main'",
+            params![
+                serde_json::to_string(next).map_err(|e| e.to_string())?,
+                cookie
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        capture_registration::remember_profile(tx, next, &request.profile)?;
+        pending::finish(tx, previous, next)
+    };
+    if let Some(boundary) = boundary {
+        let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        before(&tx)?;
+        install(&tx)?;
+        tx.commit().map_err(|e| e.to_string())?;
+        boundary.cleanup(db);
+    } else {
+        migrator::upgrade_main_schema(db, before, install)?;
+    }
     upgrade_timing(timing, "committed", previous);
     replica_commit::token(db)
 }
@@ -652,6 +682,16 @@ fn upgrade_timing(
 #[serde(tag = "command", rename_all = "camelCase", deny_unknown_fields)]
 pub enum UpgradeRequest {
     Observe,
+    Pending,
+    Begin {
+        scope: CaptureScope,
+        tables: Vec<String>,
+    },
+    Replay {
+        scope: CaptureScope,
+        id: String,
+        step: Box<disk::Step>,
+    },
     AddColumn {
         scope: CaptureScope,
         plan: Box<nullable::Plan>,
@@ -679,8 +719,23 @@ pub async fn replica_upgrade(
 ) -> Result<Value, String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        if let UpgradeRequest::Replay{scope,id,step}=payload{
+            let directory=super::replica_snapshot::receipt::directory(&app)?;
+            return disk::run(&scope,&id,*step,&directory,||{
+                let db=super::schema::open_active_replica_database(&app)?;
+                if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
+                Ok(db)
+            });
+        }
         let db = super::schema::open_active_replica_database(&app)?;
         match payload {
+            UpgradeRequest::Replay{..}=>unreachable!(),
+            UpgradeRequest::Pending => Ok(json!({"database":db.database_name(),"pending":pending::read(&db)?.is_some()})),
+            UpgradeRequest::Begin {scope,tables}=>{
+                if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
+                pending::begin(&db,&scope,tables)?;
+                Ok(json!({"prepared":true}))
+            }
             UpgradeRequest::Resume { scope } => {
                 if db.database_name() != scope.database { return Err("DATABASE_REPLACED: 升级资料库已切换".into()); }
                 let directory = app.path().app_cache_dir().map_err(|e|e.to_string())?.join("replica-changes");
@@ -694,7 +749,7 @@ pub async fn replica_upgrade(
             }
             UpgradeRequest::Observe => {
                 let generation: String = db.query_row("SELECT value FROM schema_meta WHERE key='local_generation'",[],|row|row.get(0)).map_err(|_|"REPLICA_UPGRADE_INVALID: 原资料库代次缺失".to_string())?;
-                Ok(json!({"database":db.database_name(),"observation":super::replica_registration::observe(&db,&generation)?}))
+                Ok(json!({"database":db.database_name(),"boundary":pending::read(&db)?,"observation":super::replica_registration::observe(&db,&generation)?}))
             }
             UpgradeRequest::Preview { scope } => {
                 if db.database_name() != scope.database { return Err("DATABASE_REPLACED: 升级资料库已切换".into()); }
@@ -1335,6 +1390,148 @@ mod tests {
         assert_eq!(material(&db), original);
         assert!(!has_new_column(&db));
     }
+    #[test]
+    fn local_upgrade_does_not_lose_edits_when_installing_or_retrying_after_reopen() {
+        let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("main.db");
+        let (original, scope) = fixture(true);
+        std::fs::write(&file, replica_commit::snapshot(&original).unwrap().1).unwrap();
+        let open = || {
+            let db = Connection::open(&file).unwrap();
+            db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON")
+                .unwrap();
+            db
+        };
+        let edit = |db: &Connection| {
+            let tx = capture::transaction(db).unwrap();
+            tx.execute(
+                "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='original'",
+                [],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        };
+        let db = open();
+        pending::begin(&db, &scope, vec![]).unwrap();
+        assert!(has_new_column(&db));
+        assert!(!required(&db).unwrap());
+        let broken = db.unchecked_transaction().unwrap();
+        broken
+            .execute("DELETE FROM replica_capture_state", [])
+            .unwrap();
+        assert!(required(&broken)
+            .unwrap_err()
+            .contains("REPLICA_CAPTURE_STOPPED"));
+        broken.rollback().unwrap();
+        assert!(super::super::replica_exchange::validate_state(&db, &scope)
+            .unwrap_err()
+            .contains("REPLICA_UPGRADE_PENDING"));
+        edit(&db);
+        let stale = request(&db, scope.clone());
+        drop(db);
+        let mut db = open();
+        assert!(commit(&db, &stale)
+            .unwrap_err()
+            .contains("REPLICA_UPGRADE_STALE"));
+        assert!(pending::read(&db).unwrap().is_some());
+        let failed = request(&db, scope.clone());
+        db.commit_hook(Some(|| true)).unwrap();
+        assert!(commit(&db, &failed).is_err());
+        db.commit_hook(None::<fn() -> bool>).unwrap();
+        assert!(pending::read(&db).unwrap().is_some());
+        let input = request(&db, scope.clone());
+        edit(&db);
+        let queue = || {
+            db.prepare(
+                "SELECT transaction_id,payload_hash FROM replica_capture_batches ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+        };
+        let before = queue();
+        assert_eq!(before.len(), 2);
+        commit(&db, &input).unwrap();
+        assert!(pending::read(&db).unwrap().is_none());
+        assert_eq!(queue(), before);
+        assert_eq!(
+            db.query_row(
+                "SELECT sort FROM home_panel_layout WHERE panel_id='original'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            9007199254740995
+        );
+        for receipt in super::super::capture_exchange::capture_heads(&db, 10).unwrap() {
+            super::super::capture_exchange::read_batch(&db, &receipt, &input.next).unwrap();
+        }
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn old_queue_uses_original_layout_and_rejects_damaged_copy_before_acknowledgement() {
+        let directory = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&directory).unwrap();
+        let file = directory.join("main.db");
+        let (original, scope) = fixture(true);
+        std::fs::write(&file, replica_commit::snapshot(&original).unwrap().1).unwrap();
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON")
+            .unwrap();
+        let edit = || {
+            let tx = capture::transaction(&db).unwrap();
+            tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            tx.commit().unwrap();
+        };
+        edit();
+        edit();
+        pending::begin(&db, &scope, vec![]).unwrap();
+        edit();
+        let saved = pending::read(&db).unwrap().unwrap();
+        let file = saved.original_file(&db).unwrap();
+        let old = Connection::open(&file).unwrap();
+        assert!(!has_new_column(&old));
+        assert_eq!(capture::pending_for_test(&old), 2);
+        let heads = super::super::capture_exchange::capture_heads(&db, 3).unwrap();
+        let tx = db.unchecked_transaction().unwrap();
+        super::super::capture_exchange::confirm(&tx, &scope, &heads[..1], false).unwrap();
+        tx.execute("UPDATE replica_state SET revision=revision+1", [])
+            .unwrap();
+        tx.commit().unwrap();
+        let plan = directory.join("old-queue.db");
+        std::fs::copy(&file, &plan).unwrap();
+        saved.refresh_queue(&db, &plan).unwrap();
+        let refreshed = Connection::open(&plan).unwrap();
+        assert_eq!(capture::pending_for_test(&refreshed), 1);
+        let remaining = super::super::capture_exchange::capture_heads(&refreshed, 2).unwrap();
+        assert_eq!(remaining[0].transaction_id, heads[1].transaction_id);
+        let revision = |db: &Connection| {
+            db.query_row("SELECT revision FROM replica_state", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(revision(&refreshed), revision(&db));
+        assert_ne!(revision(&old), revision(&db));
+        drop(refreshed);
+        assert!(ready(&db, &scope)
+            .unwrap_err()
+            .contains("REPLICA_CAPTURE_PENDING"));
+        drop(old);
+        std::fs::write(&file, b"truncated").unwrap();
+        assert!(saved.original_file(&db).is_err());
+        assert_eq!(capture::pending_for_test(&db), 2);
+        assert!(has_new_column(&db));
+        drop(db);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
     unsafe extern "C" fn deny_commit(
         _: *mut c_void,
         action: c_int,

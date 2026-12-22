@@ -372,6 +372,11 @@ function effectiveDependencies(
 
 type ValidateRows = (rows: readonly LogicalRow[]) => ValidationIssue | undefined;
 interface UnitValidation {
+  /** 只接续同一份冻结输入上完整校验过的连续发布单元。 */
+  replay?: {
+    resume?: { rows: readonly LogicalRow[]; units: readonly (readonly string[])[] };
+    record(events: readonly ReplicaEvent[], rows: readonly LogicalRow[]): void;
+  };
   baseline: ValidateRows;
   changes: ValidateRows;
   /** 只交付本组涉及行的前值，新建行在前值中不存在。 */
@@ -417,6 +422,8 @@ function incrementalUnits(
   validation: UnitValidation
 ) {
   const state = new Map(baseline);
+  const journal = validation.replay;
+  let recording = true;
   return (events: readonly ReplicaEvent[]) => {
     const before = new Map<string, LogicalRow>();
     const touched = new Set<string>();
@@ -430,7 +437,9 @@ function incrementalUnits(
       }
       const issue = validation.changes(changes);
       if (issue) throw new MergeConflict(issue.code);
+      if (recording) journal?.record(events, changes);
     } catch (error) {
+      recording = false;
       for (const key of touched) {
         const row = before.get(key);
         if (row) state.set(key, row);
@@ -465,8 +474,13 @@ export function reconcileReplicaEvents(
   if (baseline.size !== checkpoint.rows.length) throw new Error("复制检查点身份重复");
   if (typeof validate !== "function" && (onApplied || onAppliedUnit))
     throw new Error("增量校验不提供整组快照");
+  const resumed = typeof validate !== "function" && validate.replay?.resume;
+  const initial = resumed ? new Map(baseline) : baseline;
+  if (resumed) for (const row of resumed.rows) initial.set(referenceKey(row.ref), row);
   const initialIssue =
-    typeof validate === "function" ? validate(checkpoint.rows) : validate.baseline(checkpoint.rows);
+    typeof validate === "function"
+      ? validate(checkpoint.rows)
+      : validate.baseline(resumed ? sortedRows(initial) : checkpoint.rows);
   if (initialIssue) throw new Error(`复制检查点约束无效: ${initialIssue.code}`);
   const events = new Map<string, ReplicaEvent>();
   const invalid = new Map(quarantined.map(id => [id, "equivocation"]));
@@ -499,7 +513,7 @@ export function reconcileReplicaEvents(
     );
   }
   const births = new BirthIndex();
-  const applyUnit =
+  const apply =
     typeof validate === "function"
       ? snapshotUnits(
           profile,
@@ -511,19 +525,37 @@ export function reconcileReplicaEvents(
           onApplied,
           onAppliedUnit
         )
-      : incrementalUnits(profile, baseline, codecs, decisions, births, validate);
+      : incrementalUnits(profile, initial, codecs, decisions, births, validate);
+  let consumed = 0;
+  const applyUnit = resumed
+    ? (unit: readonly ReplicaEvent[]) => {
+        const saved = resumed.units[consumed];
+        if (!saved) return apply(unit);
+        if (saved.length !== unit.length || unit.some((event, i) => saved[i] !== event.id))
+          throw new Error("REPLICA_REPLAY_PREFIX_INVALID");
+        consumed++;
+        return initial;
+      }
+    : apply;
+  const complete = (plan: MergePlan) => {
+    if (resumed && consumed !== resumed.units.length)
+      throw new Error("REPLICA_REPLAY_PREFIX_INVALID");
+    return plan;
+  };
   if (hasPublications || publicationGroups.length)
-    return reconcilePublications(
-      profile,
-      baseline,
-      events,
-      invalid,
-      publicationGroups,
-      applyUnit,
-      knownApplied,
-      deferredEvents,
-      decisions,
-      references
+    return complete(
+      reconcilePublications(
+        profile,
+        baseline,
+        events,
+        invalid,
+        publicationGroups,
+        applyUnit,
+        knownApplied,
+        deferredEvents,
+        decisions,
+        references
+      )
     );
   const ordered = [...events.values()].filter(event => !invalid.has(event.id)).sort(compareStamp);
   const outcomes = new Map<string, EventOutcome>();
@@ -581,11 +613,11 @@ export function reconcileReplicaEvents(
       });
     }
   }
-  return {
+  return complete({
     decisions,
     rows: sortedRows(state),
     outcomes: [...outcomes.values()].sort((a, b) => compareText(a.event, b.event)),
-  };
+  });
 }
 
 interface PublicationUnit {

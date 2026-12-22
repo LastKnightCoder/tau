@@ -101,7 +101,8 @@ export function decodeStoredPayload(
     if (!shared || compressed.length < 10 || view.getUint32(2) !== adler32(shared))
       throw damagedReplicaStorage();
   }
-  if (expected <= 65536) {
+  // WebView 分段解压每次都会重建历史窗口，常规正文使用有上界的单次输出缓冲。
+  if (expected <= (typeof zlib?.inflateSync === "function" ? 65536 : 1024 * 1024)) {
     // 多留一字节识别超额展开；小行不为每次解码创建流式历史缓冲。
     const restored = unzlibSync(compressed, {
       out: new Uint8Array(expected + 1),
