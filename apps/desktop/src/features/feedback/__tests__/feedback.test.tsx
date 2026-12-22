@@ -1,7 +1,7 @@
 import { errorStateTranslator, useErrorStateI18n } from "@/components/ErrorState/i18n";
 import { desktopLocaleSource } from "@/app/i18n/runtime";
 import { feedbackTranslator } from "../i18n";
-import { FeedbackForm } from "../FeedbackForm";
+import { FeedbackForm, Logs } from "../FeedbackForm";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // @vitest-environment jsdom
 import { act, type ReactNode } from "react";
@@ -307,4 +307,37 @@ it("切换语言保留真实反馈输入、截图字节与请求ID，不重压�
     URL.createObjectURL = oldCreate;
     URL.revokeObjectURL = oldRevoke;
   }
+});
+
+it("崩溃报告只随已勾选的反馈或回复提交，取消后重取元数据不重新勾选", async () => {
+  const client = new QueryClient();
+  const crash = { id: "report", size: 2048, crashedAt: "2026-12-22T08:07:38Z" };
+  const key = ["feedback", "log-info"];
+  client.setQueryData(key, { appLogBytes: 0, crash });
+  client.setQueryDefaults(key, { staleTime: Infinity });
+  let draft!: ReturnType<typeof useFeedbackDraft>;
+  function Probe() {
+    draft = useFeedbackDraft();
+    return (
+      <QueryClientProvider client={client}>
+        <Logs draft={draft} crashOnly />
+      </QueryClientProvider>
+    );
+  }
+  const host = await mount(<Probe />);
+  const option = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+  if (!option) throw new Error("缺少崩溃报告选项");
+  expect(option.checked).toBe(true);
+  expect(draft.dirty).toBe(false);
+  const first = draft.toInput(null);
+  expect(first.crashId).toBe(crash.id);
+  expect(draft.toReply("a").crashId).toBe(crash.id);
+  await act(async () => option.click());
+  await act(async () => {
+    client.setQueryData(key, { appLogBytes: 1, crash: { ...crash } });
+  });
+  expect(option.checked).toBe(false);
+  expect(draft.toInput(null).crashId).toBeUndefined();
+  expect(draft.toReply("a").crashId).toBeUndefined();
+  expect(draft.replyReady).toBe(false);
 });

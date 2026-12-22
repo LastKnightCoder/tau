@@ -6,9 +6,9 @@ import {
   feedbackDisplayContext,
   type FeedbackMessageKey,
 } from "./i18n";
-import { formatFeedbackSize } from "./format";
+import { formatFeedbackSize, formatFeedbackTime } from "./format";
 import type { FeedbackIssue } from "./errors";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
   AppWindow,
@@ -278,14 +278,38 @@ function Environment({ draft }: { draft: FeedbackDraft }) {
   );
 }
 
-export function Logs({ draft }: { draft: FeedbackDraft }) {
-  useFeedbackI18n();
+export function Logs({ draft, crashOnly = false }: { draft: FeedbackDraft; crashOnly?: boolean }) {
+  const { locale } = useFeedbackI18n();
   const info = useQuery({
     queryKey: ["feedback", "log-info"],
     queryFn: getFeedbackLogInfo,
+    gcTime: 0,
     refetchOnWindowFocus: "always",
   });
-  const { logs } = draft.fields;
+  const { logs, crashId } = draft.fields;
+  const { update } = draft;
+  const crash = info.data?.crash;
+  useEffect(() => {
+    if (!info.isSuccess) return;
+    if (crashId === undefined && crash) update({ crashId: crash.id });
+    if (crashId && crashId !== crash?.id) update({ crashId: null });
+  }, [crashId, crash, update, info.isSuccess]);
+  const crashChoice = crash && (
+    <Checkbox
+      label={
+        <span className="text-tau-sm text-ink-1">
+          {feedbackTranslator.t("logs.crash")} · {formatFeedbackTime(crash.crashedAt, locale)} ·{" "}
+          {formatFeedbackSize(crash.size, locale)}
+          <span className="text-tau-micro text-ink-3 block">
+            {feedbackTranslator.t("logs.crashHint")}
+          </span>
+        </span>
+      }
+      checked={crashId === crash.id}
+      onChange={event => update({ crashId: event.target.checked ? crash.id : null })}
+    />
+  );
+  if (crashOnly) return crashChoice ?? null;
   return (
     <div className="border-line-1 rounded-tau-sm flex flex-col gap-1.5 border px-3 py-2">
       <p className="text-tau-sm text-ink-2 flex items-center gap-2">
@@ -331,6 +355,7 @@ export function Logs({ draft }: { draft: FeedbackDraft }) {
         checked={logs.perf}
         onChange={event => draft.update({ logs: { ...logs, perf: event.target.checked } })}
       />
+      {crashChoice}
       {(logs.app || logs.perf) && (
         <p className="text-tau-micro text-ink-3">{feedbackTranslator.t("logs.privacy")}</p>
       )}

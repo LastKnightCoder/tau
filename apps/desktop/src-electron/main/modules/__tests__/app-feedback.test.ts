@@ -156,3 +156,25 @@ it("回复已成功时保存失败不改报发送失败，原缓存仍是完整�
   );
   expect(saved.seen.a).toBe("2026-11-20T00:00:00.000Z");
 });
+
+it("反馈窗口以外的调用者不能凭报告标识上传进程内存", async () => {
+  const input = {
+    kind: "bug",
+    message: "异常退出",
+    clientRequestId: "request-identifier",
+    logs: { app: false, perf: false },
+    images: [],
+    crashId: "pending",
+  };
+  expect(await invoke("app-feedback:submit", input)).toMatchObject({
+    feedbackCommandError: true,
+    code: "FEEDBACK_CRASH_UNAVAILABLE",
+  });
+  expect(await invoke("app-feedback:reply", { ...input, feedbackId: "a", body: "" })).toMatchObject(
+    {
+      feedbackCommandError: true,
+      code: "FEEDBACK_CRASH_UNAVAILABLE",
+    }
+  );
+  expect(state.fetch).not.toHaveBeenCalled();
+});

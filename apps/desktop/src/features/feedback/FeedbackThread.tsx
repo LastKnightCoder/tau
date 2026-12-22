@@ -16,6 +16,7 @@ import {
   Send,
   type LucideIcon,
 } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Button, IconButton, Textarea, cn } from "@tau/ui";
 import { APP_FEEDBACK_LIMITS } from "@/types/app-feedback";
 import type {
@@ -42,6 +43,7 @@ const ATTACHMENT: Record<AppFeedbackAttachmentKind, [LucideIcon, FeedbackMessage
   image: [Image, "attachment.image"],
   log: [ScrollText, "logs.app"],
   perf: [Activity, "logs.perf"],
+  crash: [ScrollText, "logs.crash"],
 };
 
 /** 回复之后发生的状态变化：带 requests 的开发者回复即「请求补充」，紧随其后的用户补充让反馈
@@ -148,6 +150,7 @@ export function FeedbackThread({
   issue: FeedbackIssue | null;
 }) {
   const { locale } = useFeedbackI18n();
+  const queryClient = useQueryClient();
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -175,8 +178,11 @@ export function FeedbackThread({
       const result = await replyFeedback(input);
       if (current !== submission.current) return;
       // 主进程已并入这条回复并广播，这里只清空草稿
-      if (result.ok) draft.resetSubmitted(input.clientRequestId);
-      else setError(feedbackIssueText({ kind: "response", response: result }));
+      if (result.ok) {
+        draft.resetSubmitted(input.clientRequestId);
+        if (input.crashId)
+          void queryClient.invalidateQueries({ queryKey: ["feedback", "log-info"] });
+      } else setError(feedbackIssueText({ kind: "response", response: result }));
     } catch (cause) {
       if (current === submission.current)
         setError(feedbackIssueText({ kind: "cause", cause, fallback: "error.reply" }));
@@ -250,16 +256,14 @@ export function FeedbackThread({
           onChange={event => draft.update({ message: event.target.value })}
         />
         {attachOpen && (
-          <>
-            <Screenshots
-              draft={draft}
-              onCapture={onCapture}
-              onAnnotate={onAnnotate}
-              onError={onError}
-            />
-            <Logs draft={draft} />
-          </>
+          <Screenshots
+            draft={draft}
+            onCapture={onCapture}
+            onAnnotate={onAnnotate}
+            onError={onError}
+          />
         )}
+        <Logs draft={draft} crashOnly={!attachOpen} />
         <div className="flex items-center gap-1">
           {!attachOpen && (
             <>

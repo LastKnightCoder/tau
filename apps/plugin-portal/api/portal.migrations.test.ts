@@ -97,6 +97,9 @@ describe("数据库迁移对账", () => {
           ('c','v','c3','other','m3','done','',2,'2026-01-04','2026-01-06');
         INSERT INTO app_feedback_attachments VALUES('x','a','image','k','image/png',1,0);`);
       run("0016_app_feedback_replies.sql");
+      db.exec(`INSERT INTO app_feedback_replies VALUES('r','a','user','','[]','req','now');
+        INSERT INTO app_feedback_attachments VALUES('y','a','r','perf','p','application/gzip',7,0);`);
+      run("0020_app_feedback_crash.sql");
       expect(
         db
           .prepare(
@@ -130,8 +133,15 @@ describe("数据库迁移对账", () => {
         },
       ]);
       expect(
-        db.prepare("SELECT id,feedback_id,reply_id,object_key FROM app_feedback_attachments").all()
-      ).toEqual([{ id: "x", feedback_id: "a", reply_id: null, object_key: "k" }]);
+        db
+          .prepare(
+            "SELECT id,feedback_id,reply_id,object_key FROM app_feedback_attachments ORDER BY id"
+          )
+          .all()
+      ).toEqual([
+        { id: "x", feedback_id: "a", reply_id: null, object_key: "k" },
+        { id: "y", feedback_id: "a", reply_id: "r", object_key: "p" },
+      ]);
       expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     } finally {
       db.close();

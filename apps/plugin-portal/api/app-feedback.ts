@@ -3,6 +3,7 @@ import {
   type AppFeedbackAttachment,
   type AppFeedbackAttachmentKind,
   type AppFeedbackContext,
+  type AppFeedbackCrash,
   type AppFeedbackDetail,
   type AppFeedbackInbox,
   type AppFeedbackKind,
@@ -77,6 +78,7 @@ interface AttachmentRow {
   size: number;
 }
 interface Upload {
+  crash?: AppFeedbackCrash;
   kind: AppFeedbackAttachmentKind;
   mime: string;
   bytes: Uint8Array;
@@ -147,6 +149,69 @@ function readContext(value: unknown): AppFeedbackContext | null {
   return context;
 }
 
+function readCrash(value: unknown, bytes: Uint8Array): AppFeedbackCrash {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  if (bytes.length < 32 || view.getUint32(0, true) !== 0x504d444d)
+    fail(400, "INVALID_INPUT", "崩溃报告格式无效");
+  const count = view.getUint32(8, true);
+  const start = view.getUint32(12, true);
+  if (!count || count > 256 || start < 32 || start + count * 12 > bytes.length)
+    fail(400, "INVALID_INPUT", "崩溃报告目录无效");
+  let exception = false;
+  for (let index = 0; index < count; index++) {
+    const pos = start + index * 12;
+    const length = view.getUint32(pos + 4, true);
+    const offset = view.getUint32(pos + 8, true);
+    if (offset + length > bytes.length) fail(400, "INVALID_INPUT", "崩溃报告不完整");
+    if (view.getUint32(pos, true) === 6 && length >= 168) exception = true;
+  }
+  if (
+    !exception ||
+    !isObject(value) ||
+    typeof value.pid !== "number" ||
+    !Number.isSafeInteger(value.pid) ||
+    value.pid <= 0
+  )
+    return fail(400, "INVALID_INPUT", "崩溃报告缺少异常或进程信息");
+  const field = (key: string, valid = /^[\w.+-]{1,100}$/) => {
+    const text = value[key];
+    if (typeof text !== "string" || !valid.test(text))
+      return fail(400, "INVALID_INPUT", "崩溃摘要字段无效");
+    return text;
+  };
+  const hex = /^0x[\da-f]{1,16}$/i;
+  const crashedAt = field("crashedAt", /^[0-9T:.Z-]{20,24}$/);
+  if (!Number.isFinite(Date.parse(crashedAt))) fail(400, "INVALID_INPUT", "崩溃时间无效");
+  return {
+    pid: value.pid,
+    crashedAt,
+    sessionId: field("sessionId"),
+    buildId: field("buildId"),
+    appVersion: field("appVersion"),
+    platform: field("platform"),
+    arch: field("arch"),
+    osVersion: field("osVersion"),
+    code: field("code", hex),
+    ...(value.module === undefined
+      ? {}
+      : { module: field("module", /^[^/\\\p{Cc}]{1,160}$/u), offset: field("offset", hex) }),
+  };
+}
+
+function attachmentDto(
+  row: AppFeedbackAttachment & { crash_json: string | null },
+  forStaff: boolean
+): AppFeedbackAttachment {
+  const { id, kind, mime, size } = row;
+  return {
+    id,
+    kind,
+    mime,
+    size,
+    ...(forStaff && row.crash_json ? { crash: JSON.parse(row.crash_json) } : {}),
+  };
+}
+
 /** 提交与用户回复共用：解析 multipart，返回 meta 对象与通过校验的附件。 */
 async function readForm(request: Request) {
   const type = request.headers.get("Content-Type") ?? "";
@@ -196,6 +261,20 @@ async function readForm(request: Request) {
     if (!isGzip(bytes)) fail(400, "INVALID_INPUT", "日志需要 gzip 压缩");
     uploads.push({ kind, mime: "application/gzip", bytes });
   }
+  const crashes = form.getAll("crash");
+  if (crashes.length || meta.crash !== undefined) {
+    const file = crashes[0];
+    if (crashes.length !== 1 || !file || typeof file === "string")
+      return fail(400, "INVALID_INPUT", "只能附带一份崩溃报告");
+    if (file.size > LIMITS.crashBytes) fail(413, "UPLOAD_TOO_LARGE", "崩溃报告超过大小限制");
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    uploads.push({
+      kind: "crash",
+      mime: "application/octet-stream",
+      bytes,
+      crash: readCrash(meta.crash, bytes),
+    });
+  }
   return { meta, clientRequestId: meta.clientRequestId as string, uploads };
 }
 
@@ -225,7 +304,12 @@ const uploadsTotal = (uploads: Upload[]) =>
 async function putUploads(env: Env, prefix: string, uploads: Upload[], keys: string[]) {
   return Promise.all(
     uploads.map(async (upload, position) => {
-      const ext = upload.kind === "image" ? upload.mime.slice(6) : `${upload.kind}.gz`;
+      const ext =
+        upload.kind === "crash"
+          ? "dmp"
+          : upload.kind === "image"
+            ? upload.mime.slice(6)
+            : `${upload.kind}.gz`;
       const key = `${prefix}${position}.${ext}`;
       keys.push(key);
       await env.FEEDBACK.put(key, upload.bytes, {
@@ -327,8 +411,8 @@ async function submit(request: Request, env: Env) {
       ),
       ...attachments.map(attachment =>
         env.DB.prepare(
-          `INSERT INTO app_feedback_attachments(id,feedback_id,kind,object_key,mime,size,position)
-          SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_feedback WHERE id=?)`
+          `INSERT INTO app_feedback_attachments(id,feedback_id,kind,object_key,mime,size,position,crash_json)
+          SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_feedback WHERE id=?)`
         ).bind(
           crypto.randomUUID(),
           id,
@@ -337,6 +421,7 @@ async function submit(request: Request, env: Env) {
           attachment.mime,
           attachment.bytes.length,
           attachment.position,
+          attachment.crash ? JSON.stringify(attachment.crash) : null,
           id
         )
       ),
@@ -378,10 +463,10 @@ async function repliesOf(env: Env, feedbackIds: string[], forStaff = false) {
       .bind(ids)
       .all<ReplyRow>(),
     env.DB.prepare(
-      "SELECT id,reply_id,kind,mime,size FROM app_feedback_attachments WHERE reply_id IS NOT NULL AND feedback_id IN (SELECT value FROM json_each(?)) ORDER BY position"
+      "SELECT id,reply_id,kind,mime,size,crash_json FROM app_feedback_attachments WHERE reply_id IS NOT NULL AND feedback_id IN (SELECT value FROM json_each(?)) ORDER BY position"
     )
       .bind(ids)
-      .all<AppFeedbackAttachment & { reply_id: string }>(),
+      .all<AppFeedbackAttachment & { reply_id: string; crash_json: string | null }>(),
   ]);
   for (const row of replies.results)
     grouped.get(row.feedback_id)?.push({
@@ -391,7 +476,7 @@ async function repliesOf(env: Env, feedbackIds: string[], forStaff = false) {
       requests: parseRequests(row.requests_json),
       attachments: attachments.results
         .filter(item => item.reply_id === row.id)
-        .map(({ id, kind, mime, size }) => ({ id, kind, mime, size })),
+        .map(item => attachmentDto(item, forStaff)),
       ...(forStaff ? { staffLogin: row.staff_login } : {}),
       createdAt: row.created_at,
     });
@@ -528,8 +613,8 @@ async function userReply(request: Request, env: Env, feedbackId: string) {
       ),
       ...attachments.map(attachment =>
         env.DB.prepare(
-          `INSERT INTO app_feedback_attachments(id,feedback_id,reply_id,kind,object_key,mime,size,position)
-          SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_feedback_replies WHERE id=?)`
+          `INSERT INTO app_feedback_attachments(id,feedback_id,reply_id,kind,object_key,mime,size,position,crash_json)
+          SELECT ?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM app_feedback_replies WHERE id=?)`
         ).bind(
           crypto.randomUUID(),
           feedbackId,
@@ -539,6 +624,7 @@ async function userReply(request: Request, env: Env, feedbackId: string) {
           attachment.mime,
           attachment.bytes.length,
           attachment.position,
+          attachment.crash ? JSON.stringify(attachment.crash) : null,
           replyId
         )
       ),
@@ -629,10 +715,10 @@ async function detail(env: Env, id: string): Promise<AppFeedbackDetail> {
   if (!row) fail(404, "NOT_FOUND", "反馈不存在或已过期删除");
   const [attachments, replies] = await Promise.all([
     env.DB.prepare(
-      "SELECT id,kind,mime,size FROM app_feedback_attachments WHERE feedback_id=? AND reply_id IS NULL ORDER BY position"
+      "SELECT id,kind,mime,size,crash_json FROM app_feedback_attachments WHERE feedback_id=? AND reply_id IS NULL ORDER BY position"
     )
       .bind(id)
-      .all<AppFeedbackAttachment>(),
+      .all<AppFeedbackAttachment & { crash_json: string | null }>(),
     repliesOf(env, [id], true),
   ]);
   return {
@@ -641,7 +727,7 @@ async function detail(env: Env, id: string): Promise<AppFeedbackDetail> {
     context: parseContext(row.context_json),
     note: row.note,
     revision: row.revision,
-    attachments: attachments.results,
+    attachments: attachments.results.map(item => attachmentDto(item, true)),
     publicStatus: row.public_status,
     publicUpdatedAt: row.public_updated_at,
     replies: replies.get(id) ?? [],
@@ -774,9 +860,11 @@ async function attachment(
     size: row.size,
     inline: row.kind === "image",
     filename:
-      row.kind === "image"
-        ? `${name}.${row.mime.slice(6)}`
-        : `${name}.${row.kind === "perf" ? "json" : "log"}.gz`,
+      row.kind === "crash"
+        ? `${name}.dmp`
+        : row.kind === "image"
+          ? `${name}.${row.mime.slice(6)}`
+          : `${name}.${row.kind === "perf" ? "json" : "log"}.gz`,
   };
 }
 

@@ -6,6 +6,7 @@ import { gzip as gzipCallback } from "node:zlib";
 import {
   APP_FEEDBACK_LIMITS,
   type AppFeedbackFailure,
+  type AppFeedbackCrash,
   type AppFeedbackResult,
   type FeedbackCommandFailure,
   type AppFeedbackSubmitInput,
@@ -157,6 +158,7 @@ export interface FeedbackRequestParts {
   images: Uint8Array[];
   log: Uint8Array | null;
   perf: Uint8Array | null;
+  crash?: { bytes: Uint8Array; summary: AppFeedbackCrash };
 }
 
 export class FeedbackCommandError extends Error {
@@ -194,7 +196,13 @@ export function validateInput(input: AppFeedbackSubmitInput) {
 /** 用标准 Request 序列化 multipart，得到可交给 net.fetch 的字节与带 boundary 的类型 */
 export async function encodeFeedback(parts: FeedbackRequestParts) {
   const form = new FormData();
-  form.set("meta", JSON.stringify(parts.meta));
+  form.set("meta", JSON.stringify({ ...parts.meta, crash: parts.crash?.summary }));
+  if (parts.crash)
+    form.set(
+      "crash",
+      new Blob([new Uint8Array(parts.crash.bytes)], { type: "application/octet-stream" }),
+      "main.dmp"
+    );
   for (const image of parts.images)
     form.append(
       "image",
@@ -252,7 +260,7 @@ export function validateReply(input: AppFeedbackReplyInput) {
       `回复需要不超过 ${APP_FEEDBACK_LIMITS.reply} 字`,
       { max: APP_FEEDBACK_LIMITS.reply }
     );
-  if (!body && !input.images.length && !input.logs.app && !input.logs.perf)
+  if (!body && !input.images.length && !input.logs.app && !input.logs.perf && !input.crashId)
     throw new FeedbackCommandError("FEEDBACK_REPLY_EMPTY", "回复需要文字或附件");
   validateInput({
     ...input,

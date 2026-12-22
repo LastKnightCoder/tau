@@ -27,6 +27,7 @@ export interface FeedbackFields {
   message: string;
   includeContext: boolean;
   logs: { app: boolean; perf: boolean };
+  crashId?: string | null;
 }
 
 const EMPTY_FIELDS: FeedbackFields = {
@@ -154,7 +155,11 @@ export function useFeedbackDraft() {
   const replyReady =
     fields.message.trim().length <= APP_FEEDBACK_LIMITS.reply &&
     attachmentsReady &&
-    (!!fields.message.trim() || screenshots.length > 0 || fields.logs.app || fields.logs.perf);
+    (!!fields.message.trim() ||
+      screenshots.length > 0 ||
+      fields.logs.app ||
+      fields.logs.perf ||
+      !!fields.crashId);
 
   const images = screenshots.flatMap(shot => (shot.webp ? [shot.webp] : []));
   const signatureOf = (theme: string | null) =>
@@ -179,6 +184,7 @@ export function useFeedbackDraft() {
     theme: fields.includeContext ? theme : null,
     images,
     logs: fields.logs,
+    ...(fields.crashId ? { crashId: fields.crashId } : {}),
   });
 
   const toReply = (feedbackId: string): AppFeedbackReplyInput => ({
@@ -187,6 +193,7 @@ export function useFeedbackDraft() {
     clientRequestId: requestId(null),
     images,
     logs: fields.logs,
+    ...(fields.crashId ? { crashId: fields.crashId } : {}),
   });
 
   const resetSubmitted = (clientRequestId: string) => {

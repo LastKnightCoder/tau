@@ -7,6 +7,7 @@ export const APP_FEEDBACK_LIMITS = {
   contact: 200,
   images: 3,
   imageBytes: 1536 * 1024,
+  crashBytes: 8 * 1024 * 1024,
   logBytes: 3 * 1024 * 1024,
   reply: 2000,
   inboxItems: 50,
@@ -25,6 +26,7 @@ export interface AppFeedbackSubmitInput {
   /** 已在渲染端打码、压缩好的 WebP */
   images: Uint8Array[];
   logs: { app: boolean; perf: boolean };
+  crashId?: string;
 }
 
 export type AppFeedbackFailure = "network" | "limit" | "invalid" | "forbidden" | "server";
@@ -48,7 +50,22 @@ export interface AppFeedbackEnvironment {
   locale: string;
 }
 
+export interface AppFeedbackCrash {
+  sessionId: string;
+  buildId: string;
+  appVersion: string;
+  platform: string;
+  arch: string;
+  osVersion: string;
+  pid: number;
+  crashedAt: string;
+  code: string;
+  module?: string;
+  offset?: string;
+}
+
 export interface AppFeedbackLogInfo {
+  crash?: { id: string; crashedAt: string; size: number };
   /** 将附带的普通日志原始字节数（本次运行 + 上次运行的尾部） */
   appLogBytes: number;
 }
@@ -74,7 +91,7 @@ export interface AppFeedbackOpenOptions {
 }
 
 export type AppFeedbackPublicStatus = "received" | "doing" | "waiting_user" | "done";
-export type AppFeedbackAttachmentKind = "image" | "log" | "perf";
+export type AppFeedbackAttachmentKind = "image" | "log" | "perf" | "crash";
 
 export interface AppFeedbackReply {
   id: string;
@@ -119,6 +136,7 @@ export interface AppFeedbackReplyInput {
   clientRequestId: string;
   images: Uint8Array[];
   logs: { app: boolean; perf: boolean };
+  crashId?: string;
 }
 
 export type AppFeedbackReplyResult =
