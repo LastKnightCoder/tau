@@ -765,7 +765,7 @@ export class AutomaticReplicaSync {
     if (
       this.#retryAt !== undefined &&
       Date.now() < this.#retryAt &&
-      pendingCapture(this.#failureError)
+      (this.#deferredLocal || pendingCapture(this.#failureError))
     )
       return;
     if (
@@ -1468,8 +1468,21 @@ export class AutomaticReplicaSync {
         await this.#checkingIdle;
         do {
           const lifecycle = this.#lifecycleGeneration;
-          await this.pump();
+          const result = await this.pump();
           if (!this.#running || lifecycle !== this.#lifecycleGeneration) return;
+          if (result === "capture-busy") {
+            this.#retryAt = Math.max(
+              Date.now() + replicaSyncRetryMilliseconds(0, this.pollMilliseconds),
+              this.#serverRetryAt ?? 0
+            );
+            this.#failureError = undefined;
+            this.statusChanged({
+              phase: "waiting",
+              backlog: this.#backlog,
+              resources: this.#resources,
+            });
+            return;
+          }
           if (this.#status.phase === "error") {
             if (this.#status.error?.includes("REPLICA_DEVICE_RETIRED")) {
               this.halt();
@@ -1533,7 +1546,29 @@ export class AutomaticReplicaSync {
       });
     await this.#task;
   }
-  private async pump(): Promise<void> {
+  private async tryPrepareTransfer(trigger: Trigger): Promise<boolean> {
+    const wake = this.#localWake;
+    try {
+      await this.observe("capture-queue", () => this.endpoint.prepareTransfer?.());
+      return true;
+    } catch (error) {
+      // 只延后准备期间被本机提交打断的自动轮次。缺少原件、手动检查和退出收尾仍需报告失败。
+      if (
+        this.#running &&
+        this.#configuration.autoSyncEnabled &&
+        trigger !== "manual" &&
+        trigger !== "flush" &&
+        this.#trigger !== "manual" &&
+        this.#trigger !== "flush" &&
+        wake !== this.#localWake &&
+        error instanceof Error &&
+        (pendingCapture(error) || error.message.startsWith("REPLICA_ROLLUP_SOURCE_CHANGED:"))
+      )
+        return false;
+      throw error;
+    }
+  }
+  private async pump(): Promise<"capture-busy" | void> {
     let rebound = false;
     let retriedCapture = false;
     let outstanding = false;
@@ -1569,7 +1604,7 @@ export class AutomaticReplicaSync {
         this.#roundAttachmentChunks = 0;
         this.#transfers.clear();
         let roundError: Error | undefined;
-        let willRebind = false;
+        let willRetry = false;
         const round = `${this.#session}-${++this.#round}`;
         this.#lastStage = "preparing";
         this.#roundStages = new Set(["preparing"]);
@@ -1603,8 +1638,19 @@ export class AutomaticReplicaSync {
           );
           if (local !== undefined) this.prepareLocalCapture();
           await setup;
-          if (this.endpoint.prepareTransfer)
-            await this.observe("capture-queue", () => this.endpoint.prepareTransfer?.());
+          if (this.endpoint.prepareTransfer && !(await this.tryPrepareTransfer(trigger))) {
+            this.#pendingLocal = true;
+            this.#localQueuedAt ??= Date.now();
+            if (!retriedCapture) {
+              retriedCapture = true;
+              willRetry = true;
+              this.#dirty = true;
+              continue;
+            }
+            this.#dirty = false;
+            this.#deferredLocal = true;
+            return "capture-busy";
+          }
           const publishedThrough = await this.once(local !== undefined);
           if (this.#running && !this.#dirty && !this.#deferredLocal && this.endpoint.settleLocal) {
             // 发件分页完成后仍可能发生原生写入，收尾以耐久水位为准，不依赖通知到达。
@@ -1636,7 +1682,7 @@ export class AutomaticReplicaSync {
             this.resetBinding();
             if (!rebound) {
               rebound = true;
-              willRebind = true;
+              willRetry = true;
               if (this.#trigger === "follow-up") this.#trigger = trigger;
               this.#dirty = true;
               continue;
@@ -1692,7 +1738,7 @@ export class AutomaticReplicaSync {
           if (
             this.#running &&
             trigger !== "flush" &&
-            !willRebind &&
+            !willRetry &&
             (!this.#deferredLocal || roundError !== undefined)
           ) {
             const hasActivity =

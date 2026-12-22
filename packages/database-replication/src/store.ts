@@ -6921,9 +6921,16 @@ export class ReplicaStore {
         mirror.db.exec("SAVEPOINT tau_replica_local_adoption");
         stageLocalOriginals(mirror, this.profile, adoption.rows);
       }
+      // 同版本发布组完整回放可直接暂存安装差异，避免发现物理变化后再重放一遍。
+      const capturePublication =
+        this.#stageInstall &&
+        state.profile_hash === this.profile.hash &&
+        data.hasPublications &&
+        this.#publicationReplayRequired;
       const originalFacts =
         allowWindow &&
         data.deferredCurrent &&
+        !capturePublication &&
         !this.#applyingMaintenance &&
         !mirror.pages &&
         !this.driver.db.prepare("SELECT 1 FROM replica_inbox WHERE status='received' LIMIT 1").get()

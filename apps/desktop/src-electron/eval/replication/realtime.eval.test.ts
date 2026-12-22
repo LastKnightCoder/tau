@@ -1531,6 +1531,52 @@ it("本机提交早于订阅能力确认时，确认支持推送后无需等到�
   expect(saved && Buffer.from(saved)).toEqual(Buffer.from(frame));
 });
 
+it("自动同步准备期间连续提交使快照失效时等待重试，停写后发布全部修改", async () => {
+  const f = await setup();
+  const failures: string[] = [];
+  f.sync.onStatus(status => {
+    if (status.phase === "error") failures.push(status.error ?? "");
+  });
+  let editing = true;
+  let attempts = 0;
+  f.target.prepareTransfer = async () => {
+    if (!editing) return;
+    if (++attempts > 2) throw new Error("未让出本轮同步");
+    f.target.write(db => db.prepare("INSERT INTO folders(title) VALUES(?)").run(String(attempts)));
+    throw new Error(
+      attempts === 1
+        ? "REPLICA_CAPTURE_PENDING: 编辑待处理"
+        : "REPLICA_ROLLUP_SOURCE_CHANGED: 快照已变化"
+    );
+  };
+  f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('initial')"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.sync.status).toMatchObject({ phase: "waiting", pendingLocal: true });
+  expect(f.sync.status.retryAt).toBeGreaterThan(Date.now());
+  expect(f.visible()).toEqual(["1", "2", "initial"]);
+  expect(failures).toEqual([]);
+  expect(f.sync.status.recentRounds?.some(round => round.outcome === "error")).not.toBe(true);
+  editing = false;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(f.sync.status.phase).toBe("idle");
+  expect(f.sync.status.retryAt).toBeUndefined();
+  for (const frame of f.target.frames()) {
+    const uploaded = f.objects.get(f.sync.eventsRoot + bytesHash(frame) + ".bin");
+    expect(uploaded && Buffer.from(uploaded)).toEqual(Buffer.from(frame));
+  }
+});
+
+it("快照失效但准备期间没有本机提交时仍报告异常", async () => {
+  const f = await setup();
+  f.target.prepareTransfer = async () => {
+    throw new Error("REPLICA_ROLLUP_SOURCE_CHANGED: 原库变化");
+  };
+  f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('pending')"));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.sync.status.phase).toBe("error");
+  expect(f.sync.status.error).toContain("REPLICA_ROLLUP_SOURCE_CHANGED");
+});
+
 it("在途读取遇到刚提交的本机捕获时，重新读取耐久输入且不等待网络退避", async () => {
   const f = await setup();
   await f.sync.syncNow();
