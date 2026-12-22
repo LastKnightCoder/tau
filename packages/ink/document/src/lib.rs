@@ -37,7 +37,7 @@ pub struct Brush {
 
 impl Brush {
     fn validate(&self) -> Result<(), Error> {
-        if self.mode > 11
+        if self.mode > 12
             || !(1..=3).contains(&self.curve)
             || !(1.0..=22.0).contains(&self.width)
             || !(0.0..=1.0).contains(&self.response)

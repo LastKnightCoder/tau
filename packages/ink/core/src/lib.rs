@@ -8,6 +8,7 @@ const NATURAL_MOTION: u32 = 8;
 const SMOOTH_OUTLINE: u32 = 9;
 const BOUNDED_OUTLINE: u32 = 10;
 const PRECISE_OUTLINE: u32 = 11;
+const DETAILED_OUTLINE: u32 = 12;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
 pub const MAX_SHORT_LINE_POINTS: usize = 32;
@@ -79,11 +80,24 @@ struct Force {
     value: f32,
     peak: f32,
     distance: f32,
+    last_error: f32,
 }
 
 impl Force {
-    fn update(&mut self, pressure: f32, dt: f32, step: [f32; 2], width: f32, precise: bool) {
-        let slow = dt / (dt + 0.012);
+    fn update(&mut self, pressure: f32, dt: f32, step: [f32; 2], width: f32, mode: u32) {
+        let precise = mode >= PRECISE_OUTLINE;
+        let mut slow = dt / (dt + 0.012);
+        // 仅压低围绕当前压力来回摆动的微小偏差。持续提按、短点与断续采样沿用原响应。
+        let error = pressure - self.value;
+        if mode == DETAILED_OUTLINE
+            && error * self.last_error < 0.0
+            && dt < 0.035
+            && self.distance >= width
+        {
+            let jitter = (1.0 - error.abs().max(self.last_error.abs()) / 0.18).max(0.0);
+            slow *= 1.0 - 0.8 * jitter;
+        }
+        self.last_error = error;
         // 持续减压后优先跟随提笔，避免把峰值压力拖到笔尾。
         let descending = ((self.peak - self.value) / 0.2).clamp(0.0, 1.0);
         let light = ((0.45 - pressure) / 0.3).clamp(0.0, 1.0);
@@ -276,7 +290,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1..=3)
-            || mode > PRECISE_OUTLINE
+            || mode > DETAILED_OUTLINE
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -298,8 +312,9 @@ impl Filter {
             last = row[3];
         }
 
-        let precise = mode == PRECISE_OUTLINE;
+        let precise = mode >= PRECISE_OUTLINE;
         let limit_correction = mode >= BOUNDED_OUTLINE;
+        let brush_mode = mode;
         let mode = mode.min(SMOOTH_OUTLINE);
         for row in rows.chunks_exact_mut(4) {
             let input = [row[0], row[1], row[3]];
@@ -390,6 +405,7 @@ impl Filter {
                     value: row[2],
                     peak: row[2],
                     distance: 0.0,
+                    last_error: 0.0,
                 });
                 if let Some([x, y, t]) = prior {
                     force.update(
@@ -397,7 +413,7 @@ impl Filter {
                         (input[2] - t) * 0.001,
                         [input[0] - x, input[1] - y],
                         width,
-                        precise,
+                        brush_mode,
                     );
                 }
                 row[2] = force.diameter(width, response, precise);

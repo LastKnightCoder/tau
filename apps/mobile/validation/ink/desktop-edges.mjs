@@ -3,9 +3,9 @@ export default async page =>
     const { naturalWriting, makeStroke } = await import("/packages/ink/validation/fixtures.mjs");
     const { Editor } = await import("/apps/mobile/validation/ink/web/editor.mjs");
     const { createFilter, usesContour } = await import("/packages/ink/validation/shared.mjs");
-    const { naturalPen, smoothOutline, boundedOutline, cutMask } =
+    const { naturalPen, smoothOutline, boundedOutline, preciseOutline, detailedOutline, cutMask } =
       await import("/packages/ink/validation/session.mjs");
-    const { outline, strokeBounds, paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
+    const { paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
       await import("/packages/ink/validation/paper.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
@@ -55,26 +55,39 @@ export default async page =>
       ["pressure", straight, 0.95],
       ["line", diagonal, 0],
     ]) {
-      for (const scale of [1, 2, 4, 8]) {
+      for (const scale of [1, 2, 4, 8, 16]) {
         canvas.width = 300 * scale;
         canvas.height = 90 * scale;
         let before;
-        for (const profile of [naturalPen, smoothOutline, boundedOutline]) {
-          const center = filter(input, { ...profile, width: 9, response });
+        for (const profile of [
+          naturalPen,
+          smoothOutline,
+          boundedOutline,
+          preciseOutline,
+          detailedOutline,
+        ]) {
           const refine = usesContour(profile.mode, "pen");
-          const rows = refine ? filter.envelope(center) : center;
+          const geometry = renderRows(filter, makeStroke(input, "pen", 0), {
+            ...profile,
+            width: 9,
+            response,
+          });
           ctx.resetTransform();
           ctx.clearRect(0, 0, canvas.width, canvas.height);
           ctx.setTransform(scale, 0, 0, scale, -615 * scale, 45 * scale);
-          paintStroke(ctx, layer, outline(rows), strokeBounds(rows), { color: "#000", refine });
-          const after = { ...read(scale), points: rows.length / 4 };
+          paintStroke(ctx, layer, geometry.outline, geometry.bounds, {
+            color: "#000",
+            refine,
+            detailed: geometry.detailed,
+          });
+          const after = { ...read(scale), points: geometry.rows.length / 4 };
           if (profile === naturalPen) before = after;
           else
             result.push({
               name,
               scale,
               mode: profile.mode,
-              candidate: profile === boundedOutline,
+              candidate: profile === detailedOutline,
               before,
               after,
               reduction: 1 - after.rms / before.rms,
@@ -83,7 +96,7 @@ export default async page =>
       }
     }
     // 同一笔切掉中段并平移，切口在重画和命中检查中都应为空。
-    for (const profile of [smoothOutline, boundedOutline]) {
+    for (const profile of [smoothOutline, boundedOutline, preciseOutline, detailedOutline]) {
       const mark = makeStroke(straight, "pen", 2);
       mark.brush = { ...profile, width: 9, response: 0.95 };
       mark.cuts = [
@@ -103,6 +116,7 @@ export default async page =>
       paintStroke(ctx, layer, geometry.outline, geometry.bounds, {
         color: "#000",
         refine: true,
+        detailed: geometry.detailed,
         cuts: mark.cuts,
       });
       for (const [x, expected] of [

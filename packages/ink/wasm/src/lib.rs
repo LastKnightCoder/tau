@@ -13,12 +13,19 @@ mod web {
     }
 
     #[no_mangle]
-    pub extern "C" fn prepare(points: usize) -> *mut f32 {
-        if points == 0 || points > MAX_SAMPLES {
+    pub extern "C" fn prepare(points: usize, previous: usize) -> *mut f32 {
+        if points == 0 || previous > 4 || points > MAX_SAMPLES - previous {
             return std::ptr::null_mut();
         }
         BATCH.with_borrow_mut(|rows| {
-            rows.resize(points * 4, 0.0);
+            let keep = previous * 4;
+            let Some(offset) = rows.len().checked_sub(keep) else {
+                return std::ptr::null_mut();
+            };
+            if keep > 0 {
+                rows.copy_within(offset.., 0);
+            }
+            rows.resize(keep + points * 4, 0.0);
             rows.as_mut_ptr()
         })
     }
@@ -29,17 +36,19 @@ mod web {
     }
 
     #[no_mangle]
-    pub extern "C" fn envelope() -> usize {
-        if envelope_tail(0) == 0 {
+    pub extern "C" fn envelope(mode: u32) -> usize {
+        if envelope_tail(0, mode) == 0 {
             return 0;
         }
         edge_len()
     }
 
     #[no_mangle]
-    pub extern "C" fn envelope_tail(previous: usize) -> usize {
+    pub extern "C" fn envelope_tail(previous: usize, mode: u32) -> usize {
         BATCH.with_borrow(|input| {
-            EDGE.with_borrow_mut(|out| tau_ink_core::envelope(input, previous, out).unwrap_or(0))
+            EDGE.with_borrow_mut(|out| {
+                tau_ink_core::envelope(input, previous, out, mode).unwrap_or(0)
+            })
         })
     }
 
@@ -61,12 +70,21 @@ mod web {
         beta: f32,
         reset: bool,
         curve: u32,
+        previous: usize,
     ) -> bool {
+        if previous > 4 || (reset && previous != 0) {
+            return false;
+        }
         FILTER.with_borrow_mut(|filter| {
             if reset {
                 *filter = Filter::default();
             }
-            BATCH.with_borrow_mut(|rows| filter.process(rows, mode, width, response, beta, curve))
+            BATCH.with_borrow_mut(|rows| {
+                let Some(batch) = rows.get_mut(previous * 4..) else {
+                    return false;
+                };
+                filter.process(batch, mode, width, response, beta, curve)
+            })
         })
     }
 }

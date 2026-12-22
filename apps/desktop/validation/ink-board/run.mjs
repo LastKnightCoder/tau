@@ -325,6 +325,7 @@ try {
         pages,
         synchronize,
         Number(dense),
+        bytes,
         !shared && dense === "800"
           ? async () => {
               holdChunk = true;

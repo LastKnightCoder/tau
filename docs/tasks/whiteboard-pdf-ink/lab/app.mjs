@@ -4,7 +4,6 @@ import {
   drawPage,
   view,
   selectedBy,
-  line,
   eraser,
   touchesStroke,
 } from "../../../../packages/ink/validation/paper.mjs";
@@ -25,6 +24,8 @@ import {
   packSheet,
   unpackSheet,
 } from "../../../../packages/ink/validation/transfer.mjs";
+
+import { createLasso } from "../../../../packages/ink/validation/lasso.mjs";
 
 const get = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
@@ -321,7 +322,7 @@ function commitGesture() {
       return;
     }
     if (kind === "lasso") {
-      const shape = line(path);
+      const shape = createLasso(path);
       display.selected = new Set(strokes.filter(s => selectedBy(s, shape, filter, config, hit)));
     }
     if (kind === "rub") {

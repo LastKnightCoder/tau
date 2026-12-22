@@ -11,6 +11,8 @@ export default async page =>
       naturalMotion,
       smoothOutline,
       boundedOutline,
+      preciseOutline,
+      detailedOutline,
     } = await import("/packages/ink/validation/session.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
@@ -38,6 +40,8 @@ export default async page =>
           naturalMotion,
           smoothOutline,
           boundedOutline,
+          preciseOutline,
+          detailedOutline,
         ]) {
           const refine = usesContour(brush.mode, "pen");
           if (refine && curve !== 1) continue;
@@ -53,7 +57,7 @@ export default async page =>
                 scale,
                 mode: brush.mode,
                 refine,
-                candidate: brush === boundedOutline,
+                candidate: brush === detailedOutline,
                 response,
                 open: 0,
                 closed: 0,
@@ -63,7 +67,7 @@ export default async page =>
               };
               for (const { samples, closed, hz, duration, phase, shape, direction } of inputs()) {
                 const center = filter(samples, { ...brush, width: 2, response, curve: mapping });
-                const points = refine ? filter.envelope(center) : center;
+                const points = refine ? filter.envelope(center, brush.mode) : center;
                 for (const offset of [0, 0.5]) {
                   summary[closed ? "closed" : "open"]++;
                   if (

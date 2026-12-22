@@ -58,7 +58,7 @@ class InkLayout {
 
 private object InkNative {
     external fun shortenedLine(input: FloatArray, len: Int, x: Float, y: Float, diameter: Float): Boolean
-    external fun envelope(input: FloatArray, offset: Int, len: Int, previous: Int,
+    external fun envelope(input: FloatArray, offset: Int, len: Int, previous: Int, mode: Int,
                           out: FloatArray, stable: IntArray): Int
     external fun filter(rows: FloatArray, start: Boolean, mode: Int,
                         width: Float, response: Float, beta: Float, curve:Int): Boolean
@@ -74,7 +74,9 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     var size = 0
     var raw = FloatArray(256)
     var cooked = FloatArray(256)
-    val capacityBytes get() = (raw.size + cooked.size)*Float.SIZE_BYTES
+    private var points = FloatArray(0)
+    private val stable = IntArray(1)
+    val capacityBytes get() = (raw.size + cooked.size + points.size)*Float.SIZE_BYTES
     var previewOffset = 0
     var batches = 0
     var filterUs = 0.0
@@ -107,9 +109,9 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
             val previous = minOf(4, size / 4)
             val begin = size - previous * 4
             val count = size + input.size - begin
-            val points = FloatArray(count * 4)
-            val stable = IntArray(1)
-            val end = InkNative.envelope(cooked,begin,count,previous,points,stable)
+            // 与核心每段最多八个绘制点的上限一致，接触期间复用。
+            if (points.size < count * 8) points = FloatArray(maxOf(256, count * 8))
+            val end = InkNative.envelope(cooked,begin,count,previous,spec.mode,points,stable)
             if (end <= 0 || stable[0] !in 4..end) return false
             appendPath(points, if (previous == 0) 0 else 4, stable[0], path)
             tail.rewind()

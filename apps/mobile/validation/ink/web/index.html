@@ -58,7 +58,11 @@
       </section>
       <div class="status">
         <button id="join" hidden title="新增一段连接，撤销可移除"></button>
-        <button id="uncut" hidden>恢复切口</button>
+        <div id="selection" hidden>
+          <button id="add" aria-pressed="false">加选</button>
+          <button id="subtract" aria-pressed="false">减选</button>
+          <button id="uncut" hidden>恢复切口</button>
+        </div>
         <span id="hint" role="status">准备画布…</span><span id="counts"></span>
       </div>
     </main>

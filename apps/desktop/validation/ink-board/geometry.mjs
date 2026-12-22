@@ -3,7 +3,7 @@ import { makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
 import {
   defaults,
   boundedOutline,
-  preciseOutline,
+  detailedOutline,
   cutMask,
 } from "../../../../packages/ink/validation/session.mjs";
 import {
@@ -13,7 +13,6 @@ import {
   strokeGeometry,
   strokeBounds,
   selectedBy,
-  line,
   touchesStroke,
   eraseBounds,
 } from "../../../../packages/ink/validation/paper.mjs";
@@ -64,46 +63,41 @@ function pathData(rows, start = 0, end = rows.length) {
 }
 
 function brushFor(tool, width, reader) {
-  const profile = tool === "pen" && reader === "current" ? preciseOutline : boundedOutline;
+  const profile = tool === "pen" && reader === "current" ? detailedOutline : boundedOutline;
   return { ...defaults, ...profile, width };
 }
 
-export function previewPath(tool, color, width, reader = "current") {
+export function previewPath(tool, color, width, reader = "current", level = 1) {
   const brush = brushFor(tool, width, reader);
   const config = filtersFor({ tool, scale: 1 }, brush.mode, brush);
   const contour = usesContour(config.mode, tool);
   let consumed = 0,
-    previous = new Float32Array(),
+    scratch = new Float32Array(256),
     tail = "",
     building = "";
   const frozen = [];
   const fixedBounds = strokeBounds([]);
   let bounds = fixedBounds;
-  const stablePath = new ContourReducer();
-  const transient = new ContourReducer();
+  const stablePath = new ContourReducer(level);
+  const transient = new ContourReducer(level);
   return raw => {
     if (raw.length > consumed) {
-      const filtered = liveFilter(raw.slice(consumed), config, consumed === 0);
-      const buffer = new Float32Array(previous.length + filtered.length);
-      buffer.set(previous);
-      buffer.set(filtered, previous.length);
-      const { rows, stable } = contour
-        ? liveFilter.envelopeTail(buffer, previous.length / 4)
-        : { rows: buffer, stable: buffer.length };
+      const { rows, stable } = liveFilter.preview(raw, consumed, config, contour);
+      if (scratch.length < rows.length + 8) scratch = new Float32Array(rows.length + 8);
       const offset = consumed ? 4 : 0;
       strokeBounds(rows, fixedBounds, offset, stable);
       bounds = strokeBounds(rows, fixedBounds.slice(), stable);
-      building += pathData(stablePath.append(rows, offset, stable, false), offset);
+      building += pathData(stablePath.append(rows, offset, stable, false, scratch), offset);
       if (building.length >= 4096) {
         frozen.push(building);
         building = "";
       }
       Object.assign(transient, stablePath);
-      tail = pathData(transient.append(rows, stable), 4);
-      previous = buffer.slice(contour ? -16 : -4);
+      tail = pathData(transient.append(rows, stable, rows.length, true, scratch), 4);
       consumed = raw.length;
     }
     return {
+      level,
       bounds,
       parts: [...frozen, building + tail],
       fill: palette[tool === "high" ? 5 : color],
@@ -113,19 +107,27 @@ export function previewPath(tool, color, width, reader = "current") {
 }
 
 function shape(stroke, live) {
-  const geometry = live ?? strokeGeometry(stroke, filter, stroke.brush);
-  const [left, top, right, bottom] = geometry.bounds;
-  let path;
+  const [left, top, right, bottom] = (live ?? strokeGeometry(stroke, filter, stroke.brush)).bounds;
+  let level = live?.level;
+  let path = live?.parts.join("");
+  // 每笔只缓存当前显示精度。跨档重建从完整几何开始，不在上次简化结果上继续减点。
+  function pathAt(next) {
+    if (level !== next) {
+      const { rows } = strokeGeometry(stroke, filter, stroke.brush);
+      path = pathData(new ContourReducer(next).append(rows));
+      level = next;
+    }
+    return path;
+  }
   return {
     stroke,
     left,
     top,
     width: right - left,
     height: bottom - top,
+    pathAt,
     get path() {
-      return (path ??= live
-        ? live.parts.join("")
-        : pathData(new ContourReducer().append(geometry.rows)));
+      return pathAt(1);
     },
     fill: palette[stroke.color],
     opacity: stroke.tool === "high" ? 0.43 : 1,
@@ -208,8 +210,13 @@ export function validateInk(data) {
   return { base, cuts };
 }
 
-export function readInk(data) {
-  const { base, cuts } = validateInk(data);
+export function appearance(data) {
+  const source = original(joinOriginal(data)).stroke;
+  return { color: data.tint ?? source.color, width: data.tipWidth ?? source.brush.width };
+}
+
+// 改色不必构造轮廓，改宽也不必解析全部切口。
+export function geometryFor(data, base = original(joinOriginal(data))) {
   let geometry = (base.geometry ??= shape(base.stroke));
   if (data.tipWidth !== undefined && data.tipWidth !== base.stroke.brush.width) {
     if (base.resized?.stroke.brush.width !== data.tipWidth)
@@ -219,6 +226,12 @@ export function readInk(data) {
       });
     geometry = base.resized;
   }
+  return geometry;
+}
+
+export function readInk(data) {
+  const { base, cuts } = validateInk(data);
+  const geometry = geometryFor(data, base);
   if (!cuts.length && data.tint === undefined) return geometry;
   const { left, top, width, height, opacity, stroke } = geometry;
   const color = data.tint ?? stroke.color;
@@ -229,6 +242,7 @@ export function readInk(data) {
     height,
     fill: palette[color],
     opacity,
+    pathAt: geometry.pathAt,
     get path() {
       return geometry.path;
     },
@@ -255,13 +269,18 @@ function relevant(points, radius, width, height) {
   return points.slice(start, end + 1);
 }
 
+export function inLasso(data, lasso, x, y, width, height) {
+  const covered = lasso.covers(x, y, x + width, y + height);
+  if (covered === false || (covered && !Object.keys(data).some(key => key.startsWith("cut-"))))
+    return covered;
+  const { stroke, left, top } = readInk(data);
+  ctx.resetTransform();
+  return selectedBy(stroke, lasso, filter, stroke.brush, ctx, x - left, y - top);
+}
+
 export function intersects(data, points, radius, zoom, cut) {
   const { stroke, left, top, width, height } = readInk(data);
-  const local = (radius ? relevant(points, radius, width, height) : points).map(([x, y]) => [
-    x + left,
-    y + top,
-  ]);
-  if (!radius) return selectedBy(stroke, line(local), filter, stroke.brush, ctx);
+  const local = relevant(points, radius, width, height).map(([x, y]) => [x + left, y + top]);
   const mask = cutMask(local, radius);
   const viewport = { x: 1 - left * zoom, y: 1 - top * zoom, scale: zoom, ratio: 1 };
   const area = { width: Math.ceil(width * zoom) + 2, height: Math.ceil(height * zoom) + 2 };

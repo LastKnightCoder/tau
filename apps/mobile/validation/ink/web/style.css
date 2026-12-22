@@ -207,6 +207,22 @@ canvas {
 #join:not([hidden]) ~ #hint {
   visibility: hidden;
 }
+#selection {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+#selection button {
+  padding-inline: 8px;
+  height: 2em;
+  white-space: nowrap;
+}
+#selection + #hint {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 #uncut {
   height: 2em;
   color: var(--accent);

@@ -9,7 +9,7 @@ import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/vali
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import {
-  preciseOutline,
+  detailedOutline,
   restore,
   serialize,
 } from "../../../../../packages/ink/validation/session.mjs";
@@ -1254,7 +1254,25 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
     );
     const cut = save();
     const original = editor.strokes[0];
-    editor.selected.add(original);
+    editor.tool = "lasso";
+    const select = (x, y) => editor.gesture([x, y, -1, 0], "合成", "lasso");
+    select(160, 150);
+    refresh();
+    document.getElementById("add").click();
+    select(300, 150);
+    requireResult(
+      editor.selected.size === 1 && editor.selected.has(original),
+      "切口内点按不应加选"
+    );
+    document.getElementById("add").click();
+    select(100, 250);
+    requireResult(editor.selected.size === 2, "未能添加另一笔");
+    document.getElementById("subtract").click();
+    select(100, 250);
+    requireResult(
+      editor.selected.size === 1 && editor.selected.has(original),
+      "减选移除了错误的笔"
+    );
     editor.editSelection({ color: 2 });
     const recolor = save();
     editor.editSelection({ width: 7 });
@@ -1283,7 +1301,7 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
   const first = editor.strokes[0];
   requireResult(
     editor.strokes.length === 2 &&
-      first.brush.mode === preciseOutline.mode &&
+      first.brush.mode === detailedOutline.mode &&
       first.color === 2 &&
       first.brush.width === 7 &&
       first.dx === 12 &&

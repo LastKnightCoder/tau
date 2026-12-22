@@ -1,4 +1,4 @@
-import { usesContour } from "./shared.mjs";
+import { usesContour, detailedMode } from "./shared.mjs";
 
 // 只接收核心已经算好的直径。一次填充一个笔画，避免同笔叠色。
 export function outline(rows, limit = rows.length, path = new Path2D(), start = 0) {
@@ -79,6 +79,38 @@ export function strokeGeometry(stroke, filter, config) {
   return renderRows(filter, stroke, filtersFor(stroke, config.mode, config));
 }
 
+// 超采样优先给宽度变化的笔身。等宽斜线提高采样倍数反而会使边界发虚。
+function fineCoverage(rows, mode) {
+  if (mode !== detailedMode) return false;
+  for (let i = 6; i < rows.length; i += 4) if (rows[i] !== rows[2]) return true;
+  return false;
+}
+
+// 同宽直线的中间圆会在大倍率下留下重复栅格化的小台阶。只合并按顺序共线的段。
+function straightSweep(rows) {
+  if (rows.length < 12) return rows;
+  const last = rows.length - 4;
+  const x = rows[0],
+    y = rows[1],
+    dx = rows[last] - x,
+    dy = rows[last + 1] - y;
+  const length = dx * dx + dy * dy;
+  if (!length) return rows;
+  const tolerance = Math.sqrt(length) / 4096;
+  let prior = 0;
+  for (let i = 4; i < last; i += 4) {
+    const u = rows[i] - x,
+      v = rows[i + 1] - y;
+    const along = u * dx + v * dy;
+    if (along < prior || along > length || Math.abs(u * dy - v * dx) > tolerance) return rows;
+    prior = along;
+  }
+  const ends = new Float32Array(8);
+  ends.set(rows.subarray(0, 4));
+  ends.set(rows.subarray(last), 4);
+  return ends;
+}
+
 export function renderRows(filter, stroke, config) {
   const cacheKey = [
     config.mode,
@@ -92,14 +124,20 @@ export function renderRows(filter, stroke, config) {
   if (!stroke.cache.has(cacheKey)) {
     if (stroke.cache.size >= 3) stroke.cache.clear();
     const samples = filter(stroke.rows, config);
-    const rows = usesContour(config.mode, stroke.tool) ? filter.envelope(samples) : samples;
+    const rows = usesContour(config.mode, stroke.tool)
+      ? filter.envelope(samples, config.mode)
+      : samples;
     const bounds = strokeBounds(rows);
+    const detailed = fineCoverage(rows, config.mode);
     let path;
     stroke.cache.set(cacheKey, {
       samples,
       rows,
+      detailed,
       get outline() {
-        return (path ??= outline(rows));
+        return (path ??= outline(
+          config.mode === detailedMode && !detailed ? straightSweep(rows) : rows
+        ));
       },
       bounds,
     });
@@ -116,8 +154,8 @@ function fit(value, current, maximum) {
 const maxCoverage = 1024 * 1024;
 const halfLayers = new WeakMap();
 
-function samplingFactor(scale, w, h) {
-  let factor = scale <= 1.5 ? 4 : scale <= 3 ? 2 : 1;
+function samplingFactor(scale, w, h, detailed) {
+  let factor = scale <= 1.5 ? 4 : scale <= 3 || detailed ? 2 : 1;
   while (factor > 1 && (w * h * factor * factor > maxCoverage || Math.max(w, h) * factor > 4096))
     factor /= 2;
   return factor;
@@ -153,10 +191,10 @@ export function paintStroke(
   layer,
   shape,
   inkBounds,
-  { color, cuts = [], high = false, refine = false, beforeComposite }
+  { color, cuts = [], high = false, refine = false, detailed = false, beforeComposite }
 ) {
   const canvas = ctx.canvas;
-  let isolate = cuts.length > 0 || high;
+  let isolate = cuts.length > 0 || high || !!beforeComposite;
   let transform;
   let factor = 1;
   let area;
@@ -171,53 +209,69 @@ export function paintStroke(
     if (right <= left || bottom <= top) return false;
     area = [left, top, right - left, bottom - top];
     if (refine) {
-      factor = samplingFactor(transform.a, area[2], area[3]);
+      factor = samplingFactor(transform.a, area[2], area[3], detailed);
       if (factor > 1) isolate = true;
     }
   }
-  const target = isolate ? layer.getContext("2d") : ctx;
-  if (isolate) {
+  // 预览复原需要整笔的底图，分片前只备份一次。
+  beforeComposite?.(area);
+  // 大倍率下沿长边最多分两片。以整像素为界，各片复用同一临时画布，避免叠色。
+  if (detailed && refine && !high && factor === 1 && transform.a > 3) {
     const [left, top, w, h] = area;
-    let width = fit(w * factor, layer.width, canvas.width * factor);
-    let height = fit(h * factor, layer.height, canvas.height * factor);
-    if (factor > 1 && (width * height > maxCoverage || Math.max(width, height) > 4096)) {
-      width = w * factor;
-      height = h * factor;
+    const across = w >= h;
+    const half = Math.ceil(Math.max(w, h) / 2);
+    if (samplingFactor(transform.a, half, Math.min(w, h), true) === 2) {
+      isolate = true;
+      factor = 2;
+      paint(across ? [left, top, half, h] : [left, top, w, half]);
+      paint(across ? [left + half, top, w - half, h] : [left, top + half, w, h - half]);
+      return true;
     }
-    if (layer.width !== width) layer.width = width;
-    if (layer.height !== height) layer.height = height;
-    target.save();
-    target.setTransform(1, 0, 0, 1, 0, 0);
-    target.clearRect(0, 0, width, height);
-    target.setTransform(
-      transform.a * factor,
-      0,
-      0,
-      transform.d * factor,
-      (transform.e - left) * factor,
-      (transform.f - top) * factor
-    );
-  } else target.save();
-  target.fillStyle = color;
-  target.fill(shape);
-  if (cuts.length) {
-    target.globalCompositeOperation = "destination-out";
-    for (const cut of cuts) target.fill(cut.shape);
   }
-  target.restore();
-  ctx.save();
-  if (high) {
-    ctx.globalAlpha = 0.43;
-    ctx.globalCompositeOperation = "multiply";
-  }
-  if (isolate) {
-    beforeComposite?.(area);
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    composite(ctx, layer, area, factor);
-  }
-  ctx.restore();
-
+  paint(area);
   return true;
+  function paint(area) {
+    const target = isolate ? layer.getContext("2d") : ctx;
+    if (isolate) {
+      const [left, top, w, h] = area;
+      let width = fit(w * factor, layer.width, canvas.width * factor);
+      let height = fit(h * factor, layer.height, canvas.height * factor);
+      if (factor > 1 && (width * height > maxCoverage || Math.max(width, height) > 4096)) {
+        width = w * factor;
+        height = h * factor;
+      }
+      if (layer.width !== width) layer.width = width;
+      if (layer.height !== height) layer.height = height;
+      target.save();
+      target.setTransform(1, 0, 0, 1, 0, 0);
+      target.clearRect(0, 0, width, height);
+      target.setTransform(
+        transform.a * factor,
+        0,
+        0,
+        transform.d * factor,
+        (transform.e - left) * factor,
+        (transform.f - top) * factor
+      );
+    } else target.save();
+    target.fillStyle = color;
+    target.fill(shape);
+    if (cuts.length) {
+      target.globalCompositeOperation = "destination-out";
+      for (const cut of cuts) target.fill(cut.shape);
+    }
+    target.restore();
+    ctx.save();
+    if (high) {
+      ctx.globalAlpha = 0.43;
+      ctx.globalCompositeOperation = "multiply";
+    }
+    if (isolate) {
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      composite(ctx, layer, area, factor);
+    }
+    ctx.restore();
+  }
 }
 
 export function drawPage(canvas, layer, filter, config, strokes, display) {
@@ -238,12 +292,14 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
     for (const stroke of strokes) {
       const time = display.time - elapsed;
       if (time < 0) break;
+      const style = filtersFor(stroke, mode, config, display.compare);
       const {
         samples,
         rows: fullRows,
+        detailed,
         outline: full,
         bounds: inkBounds,
-      } = renderRows(filter, stroke, filtersFor(stroke, mode, config, display.compare));
+      } = renderRows(filter, stroke, style);
       let limit = samples.length;
       while (limit && samples[limit - 1] > time) limit -= 4;
       elapsed += samples.at(-1) + 100;
@@ -254,7 +310,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
       let rows = fullRows;
       if (limit < samples.length) {
         rows = samples.subarray(0, limit);
-        if (fullRows !== samples) rows = filter.envelope(rows);
+        if (fullRows !== samples) rows = filter.envelope(rows, style.mode);
       }
       const shape = rows === fullRows ? full : outline(rows);
       if (
@@ -263,6 +319,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
           cuts: stroke.cuts,
           high: stroke.tool === "high",
           refine: fullRows !== samples,
+          detailed,
           beforeComposite: display.beforeComposite,
         })
       ) {
@@ -288,20 +345,21 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
         }
       }
       if (display.selected.has(stroke)) {
-        for (let i = 0; i < rows.length; i += 4) {
-          const r = rows[i + 2] * 0.5;
-          bounds[0] = Math.min(bounds[0], stroke.dx + rows[i] - r);
-          bounds[1] = Math.min(bounds[1], stroke.dy + rows[i + 1] - r);
-          bounds[2] = Math.max(bounds[2], stroke.dx + rows[i] + r);
-          bounds[3] = Math.max(bounds[3], stroke.dy + rows[i + 1] + r);
-        }
+        const [left, top, right, bottom] = rows === fullRows ? inkBounds : strokeBounds(rows);
+        bounds[0] = Math.min(bounds[0], stroke.dx + left);
+        bounds[1] = Math.min(bounds[1], stroke.dy + top);
+        bounds[2] = Math.max(bounds[2], stroke.dx + right);
+        bounds[3] = Math.max(bounds[3], stroke.dy + bottom);
       }
       ctx.restore();
     }
     ctx.lineWidth = 1.4 / scale;
     ctx.strokeStyle = "#a74926";
     ctx.setLineDash([5 / scale, 4 / scale]);
-    if (display.lasso) ctx.stroke(line(display.lasso));
+    if (display.lasso) {
+      ctx.lineDashOffset = display.lassoOffset ?? 0;
+      ctx.stroke(line(display.lasso));
+    }
     if (bounds[0] < Infinity)
       ctx.strokeRect(
         bounds[0] - 8,
@@ -322,7 +380,7 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
   return bounds;
 }
 
-// 实验室的套索按可见中心线命中，每段按内容单位加密；细小外缘的相交留给正式轮廓算法。
+// 点选按真实轮廓命中。套索圈选按未擦除的中心线命中。
 export function hitPoint(stroke, x, y, filter, config, ctx) {
   const { outline } = strokeGeometry(stroke, filter, config);
   const px = x - stroke.dx;
@@ -334,21 +392,40 @@ export function hitPoint(stroke, x, y, filter, config, ctx) {
   );
 }
 
-export function selectedBy(stroke, path, filter, config, ctx) {
-  const { rows } = strokeGeometry(stroke, filter, config);
+export function selectedBy(
+  stroke,
+  lasso,
+  filter,
+  config,
+  ctx,
+  offsetX = stroke.dx,
+  offsetY = stroke.dy
+) {
+  const { rows, bounds } = strokeGeometry(stroke, filter, config);
+  const covered = lasso.covers(
+    bounds[0] + offsetX,
+    bounds[1] + offsetY,
+    bounds[2] + offsetX,
+    bounds[3] + offsetY
+  );
+  if (covered === false || (covered && !stroke.cuts.length)) return covered;
+  const visible = (x, y) =>
+    !stroke.cuts.some(cut => ctx.isPointInPath(cut.shape, x - offsetX, y - offsetY));
   for (let i = 0; i < rows.length; i += 4) {
-    const previous = Math.max(0, i - 4);
-    const dx = rows[i] - rows[previous],
-      dy = rows[i + 1] - rows[previous + 1];
-    const steps = Math.min(1024, Math.max(1, Math.ceil(Math.hypot(dx, dy) / 2)));
-    for (let j = 1; j <= steps; j++) {
-      const x = rows[previous] + (dx * j) / steps,
-        y = rows[previous + 1] + (dy * j) / steps;
-      if (
-        ctx.isPointInPath(path, x + stroke.dx, y + stroke.dy) &&
-        !stroke.cuts.some(cut => ctx.isPointInPath(cut.shape, x, y))
-      )
-        return true;
+    const x = rows[i] + offsetX,
+      y = rows[i + 1] + offsetY;
+    if ((covered || lasso.contains(x, y)) && visible(x, y)) return true;
+    if (!i) continue;
+    const u = rows[i - 4] + offsetX,
+      v = rows[i - 3] + offsetY;
+    if (!covered && lasso.crosses(u, v, x, y, visible)) return true;
+    // 两个采样点都被切掉时，中间仍可能留有墨迹。
+    if (!stroke.cuts.length) continue;
+    const steps = Math.min(1024, Math.ceil(Math.hypot(x - u, y - v) / 2));
+    for (let j = 1; j < steps; j++) {
+      const px = u + ((x - u) * j) / steps,
+        py = v + ((y - v) * j) / steps;
+      if ((covered || lasso.contains(px, py)) && visible(px, py)) return true;
     }
   }
   return false;

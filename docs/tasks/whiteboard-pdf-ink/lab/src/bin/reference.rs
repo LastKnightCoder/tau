@@ -34,7 +34,7 @@ fn main() -> io::Result<()> {
         for offset in (0..rows.len()).step_by(batch * 4) {
             let rejoin = offset.min(16);
             let end = (offset + batch * 4).min(rows.len());
-            let split = tau_ink_core::envelope(&rows[offset-rejoin..end], rejoin/4, &mut piece).unwrap();
+            let split = tau_ink_core::envelope(&rows[offset-rejoin..end], rejoin/4, &mut piece, mode).unwrap();
             visible.truncate(stable);
             let first = if offset == 0 { 0 } else { 4 };
             if first > 0 {

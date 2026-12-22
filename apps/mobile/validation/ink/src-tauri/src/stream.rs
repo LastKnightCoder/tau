@@ -3,6 +3,9 @@ use std::cell::RefCell;
 use tau_ink_core::Filter;
 
 thread_local! {
+    static OUTLINE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    #[cfg(target_os = "android")]
+    static SAMPLES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static STREAM: RefCell<Option<Filter>> = const { RefCell::new(None) };
 }
 
@@ -75,20 +78,22 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_filter(
     if len <= 0 || len as usize > MAX_FLOATS {
         return 0;
     }
-    let mut samples = vec![0.; len as usize];
-    u8::from(
-        env.get_float_array_region(&rows, 0, &mut samples).is_ok()
-            && filter(
-                &mut samples,
-                start != 0,
-                mode as u32,
-                width,
-                response,
-                beta,
-                curve as u32,
-            )
-            && env.set_float_array_region(&rows, 0, &samples).is_ok(),
-    )
+    SAMPLES.with_borrow_mut(|samples| {
+        samples.resize(len as usize, 0.0);
+        u8::from(
+            env.get_float_array_region(&rows, 0, samples).is_ok()
+                && filter(
+                    samples,
+                    start != 0,
+                    mode as u32,
+                    width,
+                    response,
+                    beta,
+                    curve as u32,
+                )
+                && env.set_float_array_region(&rows, 0, samples).is_ok(),
+        )
+    })
 }
 
 #[cfg(target_os = "ios")]
@@ -134,10 +139,22 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_shortenedLine(
 }
 
 // 描线只借用最近四个已滤波点。返回长度和稳定段长度均按 Float 元素计。
-fn outline(input: &[f32], previous: usize) -> Option<(Vec<f32>, usize)> {
-    let mut out = Vec::with_capacity(input.len() * 2);
-    let stable = tau_ink_core::envelope(input, previous, &mut out)?;
-    Some((out, stable))
+fn outline(
+    input: &[f32],
+    previous: usize,
+    mode: u32,
+    emit: impl FnOnce(&[f32], usize) -> bool,
+) -> usize {
+    OUTLINE.with_borrow_mut(|out| {
+        let Some(split) = tau_ink_core::envelope(input, previous, out, mode) else {
+            return 0;
+        };
+        if emit(out, split) {
+            out.len()
+        } else {
+            0
+        }
+    })
 }
 
 #[cfg(target_os = "ios")]
@@ -148,6 +165,7 @@ pub unsafe extern "C" fn tau_ink_envelope(
     input: *const f32,
     len: u32,
     previous: u32,
+    mode: u32,
     out: *mut f32,
     capacity: u32,
     stable: *mut u32,
@@ -163,17 +181,16 @@ pub unsafe extern "C" fn tau_ink_envelope(
         return 0;
     }
     let rows = unsafe { std::slice::from_raw_parts(input, len as usize) };
-    let Some((points, split)) = outline(rows, previous as usize) else {
-        return 0;
-    };
-    if points.len() > capacity as usize {
-        return 0;
-    }
-    unsafe {
-        out.copy_from_nonoverlapping(points.as_ptr(), points.len());
-        stable.write(split as u32);
-    }
-    points.len() as u32
+    outline(rows, previous as usize, mode, |points, split| {
+        if points.len() > capacity as usize {
+            return false;
+        }
+        unsafe {
+            out.copy_from_nonoverlapping(points.as_ptr(), points.len());
+            stable.write(split as u32);
+        }
+        true
+    }) as u32
 }
 
 #[cfg(target_os = "android")]
@@ -185,28 +202,23 @@ pub extern "system" fn Java_app_tauri_ink_1surface_InkNative_envelope(
     offset: i32,
     len: i32,
     previous: i32,
+    mode: i32,
     output: jni::objects::JFloatArray<'_>,
     stable: jni::objects::JIntArray<'_>,
 ) -> i32 {
     if offset < 0 || len <= 0 || len as usize > MAX_FLOATS + 16 {
         return 0;
     }
-    let mut rows = vec![0.0; len as usize];
-    if env
-        .get_float_array_region(&input, offset, &mut rows)
-        .is_err()
-    {
-        return 0;
-    }
-    let Some((points, split)) = outline(&rows, previous as usize) else {
-        return 0;
-    };
-    if env.set_float_array_region(&output, 0, &points).is_err()
-        || env
-            .set_int_array_region(&stable, 0, &[split as i32])
-            .is_err()
-    {
-        return 0;
-    }
-    points.len() as i32
+    SAMPLES.with_borrow_mut(|rows| {
+        rows.resize(len as usize, 0.);
+        if env.get_float_array_region(&input, offset, rows).is_err() {
+            return 0;
+        }
+        outline(rows, previous as usize, mode as u32, |points, split| {
+            env.set_float_array_region(&output, 0, points).is_ok()
+                && env
+                    .set_int_array_region(&stable, 0, &[split as i32])
+                    .is_ok()
+        }) as i32
+    })
 }

@@ -1,7 +1,7 @@
 import { whiteboardEditingFields, type WhiteboardModelCommand } from "@tau/collaboration";
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
-import { readInk, type as strokeType } from "./geometry.mjs";
+import { appearance, geometryFor, type as strokeType } from "./geometry.mjs";
 
 export type InkEdit = { color: number } | { width: number } | "restore";
 
@@ -43,16 +43,17 @@ export function applySelection(
       continue;
     }
     if (entry.contract.dataVersion !== 2) throw Error("旧版原笔暂不支持外观修改");
-    const before = readInk(data);
+    const current = appearance(data);
     if ("color" in edit) {
-      if (edit.color !== before.stroke.color)
+      if (edit.color !== current.color)
         commands.push({ type: "set_data", id, patch: { tint: edit.color } });
       continue;
     }
-    if (edit.width === before.stroke.brush.width) continue;
+    if (edit.width === current.width) continue;
     if (geometry.rotation) throw Error("旋转笔迹暂不支持改宽");
     const patch = { tipWidth: edit.width };
-    const next = readInk({ ...data, ...patch });
+    const before = geometryFor(data);
+    const next = geometryFor({ ...data, ...patch });
     commands.push(
       { type: "set_data", id, patch },
       {

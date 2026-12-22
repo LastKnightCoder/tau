@@ -85,7 +85,7 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     add(e);
     draft.tool = editor.operation(draft.rows[0], draft.rows[1]);
     draft.radius = editor.radii?.[draft.tool];
-    if (draft.tool !== "move") editor.selected.clear();
+    if (draft.tool !== "move" && draft.tool !== "lasso") editor.selected.clear();
     queuePreview();
   };
   function queuePreview() {
@@ -94,10 +94,12 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
       raf = 0;
       if (!draft) return;
       try {
-        const incremental = draft.tool === "erase" || draft.tool === "remove";
+        const incremental =
+          draft.tool === "erase" || draft.tool === "remove" || draft.tool === "lasso";
         const rows = incremental ? draft.rows.slice(draft.previewOffset ?? 0) : draft.rows;
         editor.gesture(rows, draft.source, draft.tool, {
           preview: true,
+          continuous: draft.previewOffset !== undefined,
           frame: draft.view,
           radius: draft.radius,
         });

@@ -175,7 +175,7 @@ export async function verify(pages, sync, wasm) {
   if (!shared) await verifySelection(left, right, sync);
 }
 
-export async function verifyDense([left, right], sync, count, incomplete) {
+export async function verifyDense([left, right], sync, count, wasm, incomplete) {
   await left.evaluate(async n => {
     window.finish = await window.lab.prepareDense(window.lab, n);
   }, count);
@@ -199,6 +199,72 @@ export async function verifyDense([left, right], sync, count, incomplete) {
   assert.equal(board.length, count + 6);
   assert.deepEqual(await snapshot(right), board);
   console.log("通过密集页同步");
+  if (count === 240) await verifyDenseSelection(left, board, wasm);
+}
+
+// 同一个选区连续增减三次后，属性命令只能覆盖最终选中的笔，且整组只占一步撤销。
+async function verifyDenseSelection(page, board, wasm) {
+  const selected = () =>
+    page.evaluate(() =>
+      window.lab
+        .getApi()
+        .selection.selectedElements.map(s => s.id)
+        .sort()
+    );
+  const expected = predicate =>
+    board
+      .slice(1, -5)
+      .filter((_, index) => predicate(index % 32))
+      .map(s => s.id)
+      .sort();
+  async function circle(tool, right) {
+    await click(page, tool);
+    const points = await page.evaluate(r => {
+      const api = window.lab.getApi();
+      return [
+        [90, 90],
+        [r, 90],
+        [r, 260],
+        [90, 260],
+        [90, 90],
+      ].map(([x, y]) => {
+        const p = api.canvasToScreen({ x, y });
+        return [p.x, p.y];
+      });
+    }, right);
+    await drag(page, ...points);
+  }
+  await circle("套索", 606);
+  assert.deepEqual(
+    await selected(),
+    expected(col => col < 16)
+  );
+  await circle("减选", 350);
+  assert.deepEqual(
+    await selected(),
+    expected(col => col >= 8 && col < 16)
+  );
+  await circle("加选", 222);
+  const ids = expected(col => col < 4 || (col >= 8 && col < 16));
+  assert.deepEqual(await selected(), ids);
+  await page.getByLabel("墨色").selectOption("1");
+  await click(page, "应用墨色");
+  const edited = await snapshot(page);
+  const filter = createFilter(wasm);
+  const targets = new Set(ids);
+  for (const [i, before] of board.entries()) {
+    if (!targets.has(before.id)) {
+      assert.deepEqual(edited[i], before, "选区外的笔迹被修改");
+      continue;
+    }
+    const { tint, ...data } = edited[i].data;
+    assert.deepEqual(data, before.data);
+    const base = openOriginal(filter, joinOriginal(data));
+    assert.equal(tint ?? base.color, 1, "已选笔的实际颜色不符");
+  }
+  await click(page, "撤销");
+  assert.deepEqual(await snapshot(page), board);
+  console.log("通过密集圈选、减选、加选、批量改色与一次撤销", ids.length);
 }
 
 export async function verifyRecovery([left, right], sync, wasm, rejectAppend) {

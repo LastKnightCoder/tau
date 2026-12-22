@@ -20,6 +20,7 @@ import {
   naturalMotion,
   boundedOutline,
   preciseOutline,
+  detailedOutline,
   smoothOutline,
   restore,
   serialize,
@@ -93,24 +94,42 @@ function compare(rows, config, batch) {
 }
 
 if (process.argv.includes("--precision")) {
-  const { checkStop, checkNatural, checkPrecision } = await import("./natural.mjs");
+  const { checkStop, checkNatural, checkPrecision, motionStudy } = await import("./natural.mjs");
   const previous =
     process.env.INK_PREVIOUS_WASM && createFilter(readFileSync(process.env.INK_PREVIOUS_WASM));
   const check = (input, style, batch) => {
     compare(input, style, batch);
     const native = reference(input, style, batch, true);
     assert.ok(
-      native.buffer.equals(Buffer.from(filter.envelope(filter(input, style)).buffer)),
+      native.buffer.equals(Buffer.from(filter.envelope(filter(input, style), style.mode).buffer)),
       "轮廓分批结果不同"
     );
     if (previous) {
-      const old = { ...style, mode: boundedOutline.mode };
-      assert.deepEqual(filter(input, old), previous(input, old), "既有自然笔重放发生变化");
+      for (const { mode } of [boundedOutline, preciseOutline]) {
+        const old = { ...style, mode };
+        assert.deepEqual(
+          filter.envelope(filter(input, old), mode),
+          previous.envelope(previous(input, old), mode),
+          "既有自然笔轮廓发生变化"
+        );
+      }
     }
   };
-  const writing = checkNatural(filter, check, preciseOutline);
+  const writing = checkNatural(filter, check, detailedOutline);
   console.table(
-    checkPrecision(filter, check).map(({ hz, speed, before, after }) => ({
+    writing.waves.map(({ hz, after }) => {
+      const prior = motionStudy(filter, preciseOutline, hz).after;
+      return {
+        hz,
+        previousNoise: prior.widthNoise,
+        widthNoise: after.widthNoise,
+        peak: after.peak,
+        tip: after.tip,
+      };
+    })
+  );
+  console.table(
+    checkPrecision(filter, check, detailedOutline).map(({ hz, speed, before, after }) => ({
       hz,
       speed,
       roughnessReduction: 1 - after.roughness / before.roughness,
@@ -118,7 +137,7 @@ if (process.argv.includes("--precision")) {
       tip: after.tip,
     }))
   );
-  console.log("自然书写", writing.marks.length, "急停", checkStop(filter, check, preciseOutline));
+  console.log("自然书写", writing.marks.length, "急停", checkStop(filter, check, detailedOutline));
   process.exit(0);
 }
 

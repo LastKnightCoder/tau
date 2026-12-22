@@ -162,7 +162,7 @@ export function checkStop(filter, compare, candidate = boundedOutline) {
       );
       const reverse = brush => {
         const profile = { ...defaults, ...brush, width: 5 };
-        const rows = filter.envelope(filter(raw, profile));
+        const rows = filter.envelope(filter(raw, profile), profile.mode);
         if (brush === candidate) compare(raw, profile, 1);
         let loss = 0;
         for (let i = 4; i < rows.length; i += 4) {
@@ -287,7 +287,7 @@ export function checkNatural(filter, compare, pen = naturalPen) {
 }
 
 // 区分沿笔方向的滞后和垂直方向的抖动。末尾 80 ms 从轻压连续减到零。
-export function checkPrecision(filter, compare) {
+export function checkPrecision(filter, compare, candidate = preciseOutline) {
   const result = [];
   for (const hz of [60, 120, 240])
     for (const speed of [45, 100, 180]) {
@@ -310,7 +310,7 @@ export function checkPrecision(filter, compare) {
         return { roughness: rms(noise), tip: rows.at(-2) };
       };
       const before = measure(boundedOutline),
-        after = measure(preciseOutline);
+        after = measure(candidate);
       assert.ok(after.tip > 0 && after.tip < before.tip, "轻压收笔消失或拖粗");
       if (speed === 45) assert.ok(after.roughness < before.roughness, "低速横向抖动未减弱");
       result.push({ hz, speed, before, after });

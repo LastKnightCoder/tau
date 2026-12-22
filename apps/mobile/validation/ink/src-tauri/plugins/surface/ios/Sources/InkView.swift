@@ -25,9 +25,10 @@ private final class Trace {
   let start: TimeInterval
   private var path = CGMutablePath()
   private var tail: CGMutablePath?
+  private var points: [Float] = []
   var raw: [Float] = []
   var cooked: [Float] = []
-  var capacityBytes: Int { (raw.capacity + cooked.capacity) * MemoryLayout<Float>.stride }
+  var capacityBytes: Int { (raw.capacity + cooked.capacity + points.capacity) * MemoryLayout<Float>.stride }
   var previewOffset = 0
   var batches = 0
   var filterUs = 0.0
@@ -81,12 +82,15 @@ private final class Trace {
     let previous = min(4, offset / 4)
     let begin = offset - previous * 4
     let count = cooked.count - begin
-    var points = [Float](repeating: 0, count: count * 4)
+    // 与核心每段最多八个绘制点的上限一致，接触期间复用。
+    if points.count < count * 8 {
+      points = [Float](repeating: 0, count: max(256, count * 8))
+    }
     var stable: UInt32 = 0
     let end = cooked.withUnsafeBufferPointer { source in
       points.withUnsafeMutableBufferPointer { dest in
         tau_ink_envelope(
-          source.baseAddress?.advanced(by: begin), UInt32(count), UInt32(previous),
+          source.baseAddress?.advanced(by: begin), UInt32(count), UInt32(previous), spec.mode,
           dest.baseAddress, UInt32(dest.count), &stable)
       }
     }

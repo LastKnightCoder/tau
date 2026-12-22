@@ -136,6 +136,9 @@ function refresh() {
   const editing = tool === "lasso" && selected.size > 0;
   const erasing = tool === "erase" || tool === "remove";
   const active = editing ? selected.values().next().value : null;
+  get("selection").hidden = !editing;
+  get("counts").hidden = editing;
+  for (const name of ["add", "subtract"]) pressed(get(name), editor.selectionAction === name);
   get("uncut").hidden = !editing || !Array.from(selected).some(stroke => stroke.cuts.length);
   const offer = editor.joinOffer;
   get("join").hidden = !offer || editor.suspended || tool !== "pen";
@@ -144,7 +147,10 @@ function refresh() {
   const count = strokes.reduce((n, s) => n + s.rows.length / 4, 0);
   get("counts").textContent = strokes.length + " 笔  ·  " + count.toLocaleString() + " 点";
   get("hint").textContent = selected.size
-    ? "已选 " + selected.size + " 笔 · 可拖动、改色或调宽"
+    ? "已选 " +
+      selected.size +
+      " 笔 · " +
+      (editor.selectionAction === "replace" ? "可拖动、改色或调宽" : "点按或圈画")
     : tools[tool][0] +
       "  ·  " +
       ({ lasso: "圈选后拖动", erase: "擦去经过的部分", remove: "碰到即整笔删除" }[tool] ??
@@ -222,6 +228,7 @@ function controls() {
     const node = button("tools", name, () =>
       edit(() => {
         editor.tool = tool;
+        editor.selectionAction = "replace";
         editor.selected.clear();
         if (tool === "high") editor.color = 5;
         else if (editor.color === 5) editor.color = 0;
@@ -242,6 +249,11 @@ function controls() {
     swatch.style.setProperty("--swatch", editor.colors[index]);
     swatch.append(document.createElement("i"));
   });
+  for (const action of ["add", "subtract"])
+    get(action).onclick = () =>
+      edit(() => {
+        editor.selectionAction = editor.selectionAction === action ? "replace" : action;
+      });
   get("uncut").onclick = () => edit(() => editor.editSelection("restore"));
   input.oninput = () => {
     if (editor.suspended) return;

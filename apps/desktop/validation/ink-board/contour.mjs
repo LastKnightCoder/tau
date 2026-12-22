@@ -1,7 +1,13 @@
-// 在位移较大的轴上单调前进。其余坐标与半径的线性插值各最多偏离 1/128 个画板单位。
+// 在位移较大的轴上单调前进。其余坐标与半径的线性插值的误差按显示像素约束。
 // 保存可行斜率区间，方向或压力超出区间时保留上一点。换批只需两个端点和四个界限。
-const tolerance = 1 / 128;
+export function detailLevel(zoom, ratio = window.devicePixelRatio) {
+  return 2 ** Math.ceil(Math.log2(Math.max(1, zoom * ratio)));
+}
+
 export class ContourReducer {
+  constructor(level) {
+    this.tolerance = 1 / (32 * level);
+  }
   x = 0;
   y = 0;
   diameter = 0;
@@ -17,8 +23,14 @@ export class ContourReducer {
   thick = 0;
   started = false;
 
-  append(rows, start = 0, limit = rows.length, finish = true) {
-    const out = new Float32Array(limit - start + 8);
+  append(
+    rows,
+    start = 0,
+    limit = rows.length,
+    finish = true,
+    out = new Float32Array(limit - start + 8)
+  ) {
+    const tolerance = this.tolerance;
     let used = 0;
     if (!this.started) {
       this.started = true;

@@ -1,4 +1,5 @@
-import { useId } from "react";
+import { useId, useSyncExternalStore } from "react";
+import { detailLevel } from "./contour.mjs";
 import { PenLine } from "lucide-react";
 import {
   defineElement,
@@ -26,6 +27,7 @@ export interface Settings {
   color: number;
   width: number;
   eraserSize: number;
+  selection?: { action: "add" | "subtract"; ids: string[] };
 }
 type Point = [number, number];
 
@@ -37,6 +39,15 @@ export async function inkExtension(
   getWriter: () => InkWriter,
   report: (error: unknown) => void
 ) {
+  const listeners = new Set<() => void>();
+  let level = 1;
+  const getLevel = () => level;
+  function subscribe(listener: () => void) {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  }
   let preview:
     | {
         id: string;
@@ -88,6 +99,7 @@ export async function inkExtension(
     }),
     move: (element, dx, dy) => ({ ...element, x: element.x + dx, y: element.y + dy }),
     render: function Ink({ element }) {
+      const detail = useSyncExternalStore(subscribe, getLevel);
       const mask = "ink-" + useId().replace(/:/g, "");
       if (unavailable(element.id))
         return (
@@ -136,7 +148,7 @@ export async function inkExtension(
           </g>
         );
       if (!element.data.ink) return null;
-      const { stroke, left, top, width, height, path, fill, opacity } = readInk(element.data);
+      const { stroke, left, top, width, height, pathAt, fill, opacity } = readInk(element.data);
       return (
         <g data-ink-id={element.id} transform={`translate(${element.x - left} ${element.y - top})`}>
           {stroke.cuts.length > 0 && (
@@ -168,7 +180,12 @@ export async function inkExtension(
             </mask>
           )}
           <g mask={stroke.cuts.length ? `url(#${mask})` : undefined}>
-            <path transform={`scale(${svgScale})`} d={path} fill={fill} fillOpacity={opacity} />
+            <path
+              transform={`scale(${svgScale})`}
+              d={pathAt(detail)}
+              fill={fill}
+              fillOpacity={opacity}
+            />
           </g>
         </g>
       );
@@ -182,7 +199,7 @@ export async function inkExtension(
         begin(start) {
           const { api } = start;
           if (api.readonly || input === "触摸" || getWriter().getSnapshot()) return null;
-          const { mode, color, width, eraserSize } = settings;
+          const { mode, color, width, eraserSize, selection } = settings;
           const source = input,
             id = crypto.randomUUID(),
             points: Point[] = [],
@@ -217,7 +234,9 @@ export async function inkExtension(
             else points.push([point.x, point.y]);
           };
           add(start);
-          const previewStroke = drawing ? previewPath(mode, color, width, reader) : null;
+          const previewStroke = drawing
+            ? previewPath(mode, color, width, reader, detailLevel(start.zoom))
+            : null;
           function show() {
             preview = previewStroke ? { id, path: previewStroke(rows) } : { id, points, radius };
             start.preview(
@@ -277,6 +296,7 @@ export async function inkExtension(
                     width,
                     zoom: start.zoom,
                     eraserSize,
+                    selection,
                     origin: [start.point.x, start.point.y],
                     rows,
                     points,
@@ -323,9 +343,21 @@ export async function inkExtension(
         ],
         activate() {
           const controller = new AbortController();
+          const refresh = () => {
+            const next = detailLevel(api.viewPort.zoom);
+            if (next === level) return;
+            level = next;
+            for (const listener of listeners) listener();
+          };
+          api.on("viewport:change", refresh);
+          window.addEventListener("resize", refresh, { signal: controller.signal });
+          refresh();
           for (const name of ["pointerdown", "pointermove", "pointerup"] as const)
             window.addEventListener(name, sample, { capture: true, signal: controller.signal });
-          return () => controller.abort();
+          return () => {
+            api.off("viewport:change", refresh);
+            controller.abort();
+          };
         },
       };
     },

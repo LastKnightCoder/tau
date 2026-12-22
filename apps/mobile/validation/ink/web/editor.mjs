@@ -1,4 +1,5 @@
 import { eraseSegments, projection } from "./viewport.mjs";
+import { createLasso, adjustSelection } from "../../../../../packages/ink/validation/lasso.mjs";
 import { proposeJoin } from "./continuation.mjs";
 import { MarkerTiles } from "./marker.mjs";
 import { checkShortLine } from "../../../../../packages/ink/validation/shared.mjs";
@@ -8,7 +9,6 @@ import {
   eraseBounds,
   outsideInk,
   view,
-  line,
   selectedBy,
   hitPoint,
   strokeGeometry,
@@ -20,7 +20,7 @@ import {
   directionalMotion,
   restore,
   serialize,
-  preciseOutline,
+  detailedOutline,
   validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -98,7 +98,7 @@ export class Editor {
     // 等宽短横和折钩在旧滤波下明显缩短。只为新笔选取参数，旧笔按原参数重放。
     if (tool === "mono" && this.config.mode === defaults.mode)
       return { ...this.config, ...directionalMotion };
-    return this.natural && tool === "pen" ? { ...this.config, ...preciseOutline } : this.config;
+    return this.natural && tool === "pen" ? { ...this.config, ...detailedOutline } : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
@@ -126,6 +126,7 @@ export class Editor {
     this.hidden = null;
     this.clearJoin();
     this.selected.clear();
+    this.selectionAction = "replace";
   }
 
   clearJoin() {
@@ -171,8 +172,12 @@ export class Editor {
 
   // 荧光笔的暂画和落定在同一画布合成。每帧先恢复上一段覆盖的原图。
   previewMarker(rows) {
+    this.previewStroke(makeStroke(rows, "high", this.color));
+  }
+
+  // 只复原前一帧的活动笔区域。底稿与既有笔迹不随新采样整页重画。
+  previewStroke(stroke) {
     this.restoreMarker();
-    const stroke = makeStroke(rows, "high", this.color);
     drawPage(this.canvas, this.layer, this.filter, this.config, [stroke], {
       append: true,
       colors: this.colors,
@@ -247,6 +252,7 @@ export class Editor {
     for (const stroke of strokes) stroke.brush ??= { ...this.config };
     this.strokes = strokes;
     this.selected.clear();
+    this.selectionAction = "replace";
     return true;
   }
 
@@ -257,12 +263,14 @@ export class Editor {
     (redo ? this.past : this.future).push(this.strokes);
     this.strokes = from.pop();
     this.selected.clear();
+    this.selectionAction = "replace";
     return true;
   }
 
   operation(x, y) {
     const [left, top, right, bottom] = this.bounds;
     return this.tool === "lasso" &&
+      this.selectionAction === "replace" &&
       this.selected.size &&
       x >= left - 15 &&
       x <= right + 15 &&
@@ -341,6 +349,7 @@ export class Editor {
       contact,
       frame = contact?.frame,
       radius = contact?.radius ?? this.radii[tool],
+      continuous = false,
     } = {}
   ) {
     if (!preview) validateSamples(rows);
@@ -351,13 +360,16 @@ export class Editor {
       if (!this.selected.size || (!dx && !dy)) return false;
       const moved = this.move(dx, dy);
       if (preview) return this.paint(Infinity, { strokes: moved });
-      return this.replace(moved);
+      const selected = moved.filter((_, i) => this.selected.has(this.strokes[i]));
+      this.replace(moved);
+      this.selected = new Set(selected);
+      return true;
     }
     if (["pen", "high", "mono"].includes(tool)) {
       const stroke = makeStroke(rows, tool, color, 1, source);
       stroke.brush = { ...brush };
+      if (preview) return this.previewStroke(stroke);
       const next = this.strokes.concat(stroke);
-      if (preview) return this.paint(Infinity, { strokes: next });
       if (!contact || source !== "笔" || tool !== "pen") return this.replace(next);
       const previous = this.previousContact;
       const current = { ...contact, stroke };
@@ -373,21 +385,36 @@ export class Editor {
     const points = [];
     for (let i = 0; i < rows.length; i += 4) points.push([rows[i], rows[i + 1]]);
     if (tool === "lasso") {
-      if (preview) return this.paint(Infinity, { lasso: points });
+      if (preview) {
+        if (!continuous) this.lassoLength = 0;
+        this.presented = null;
+        drawPage(this.canvas, this.layer, this.filter, this.config, [], {
+          append: true,
+          lasso: points,
+          lassoOffset: this.lassoLength,
+        });
+        for (let i = 1; i < points.length; i++)
+          this.lassoLength += Math.hypot(
+            points[i][0] - points[i - 1][0],
+            points[i][1] - points[i - 1][1]
+          );
+        return;
+      }
       const [x, y] = points[0];
       const slack = 3 * (frame?.unit ?? 1);
+      let hits;
       if (points.every(([u, v]) => Math.hypot(u - x, v - y) <= slack)) {
         const top = this.strokes.findLast(stroke =>
           hitPoint(stroke, x, y, this.filter, this.config, this.hit)
         );
-        this.selected = new Set(top ? [top] : []);
-        return false;
+        hits = top ? [top] : [];
+      } else {
+        const shape = createLasso(points);
+        this.hit.resetTransform();
+        hits = this.strokes.filter(s => selectedBy(s, shape, this.filter, this.config, this.hit));
       }
-      const shape = line(points);
-      this.hit.resetTransform();
-      this.selected = new Set(
-        this.strokes.filter(s => selectedBy(s, shape, this.filter, this.config, this.hit))
-      );
+      this.selected = adjustSelection(this.selected, hits, this.selectionAction);
+      this.selectionAction = "replace";
       return false;
     }
     if (tool !== "erase" && tool !== "remove") throw Error("未知工具");

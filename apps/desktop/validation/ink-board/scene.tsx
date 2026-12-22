@@ -158,7 +158,11 @@ export function Lab({
   const [color, setColor] = useState(settings.color);
   const [online, setOnline] = useState(initiallyOnline);
   const [receipt, setReceipt] = useState("");
-  function select(kind: Mode | "select") {
+  function select(kind: Mode | "select", action?: "add" | "subtract") {
+    settings.selection =
+      kind === "lasso" && action
+        ? { action, ids: api.selection.selectedElements.map(node => node.id) }
+        : undefined;
     if (kind === "select") api.setActiveTool("tau.select");
     else {
       settings.mode = kind;
@@ -377,6 +381,23 @@ export function Lab({
         </aside>
       )}
       <main className="lab-board">
+        {active === "lasso" && settings.selection && (
+          <div className="lab-bar lab-selection" role="status">
+            <span>
+              已选 {settings.selection.ids.length} 笔 · 点按或圈画
+              {settings.selection.action === "add" ? "加选" : "减选"}
+            </span>
+            <button
+              onClick={() => {
+                const prior = settings.selection;
+                select("select");
+                if (prior) api.select(prior.ids.filter(id => api.getElement(id)));
+              }}
+            >
+              返回选区
+            </button>
+          </div>
+        )}
         <Whiteboard
           document={binding}
           extensions={extensions}
@@ -391,6 +412,8 @@ export function Lab({
         {active === "select" && selected > 0 && !readonly && !pending && (
           <div className="lab-bar lab-selection" role="group" aria-label="编辑选中笔迹">
             <span>已选 {selected} 项</span>
+            <button onClick={() => select("lasso", "add")}>加选</button>
+            <button onClick={() => select("lasso", "subtract")}>减选</button>
             <button onClick={() => editSelection({ color })}>应用墨色</button>
             <button onClick={() => editSelection({ width })}>应用笔宽</button>
             <button onClick={() => editSelection("restore")}>恢复切口</button>

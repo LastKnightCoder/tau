@@ -5,10 +5,12 @@ import {
 } from "@tau/collaboration";
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
+import { createLasso, adjustSelection } from "../../../../packages/ink/validation/lasso.mjs";
 import { eraseBounds } from "../../../../packages/ink/validation/paper.mjs";
 import {
   eraserRadius,
   hit,
+  inLasso,
   ink,
   intersects,
   packet,
@@ -46,16 +48,27 @@ function matching(snapshot: Observed, gesture: Gesture) {
   const radius = eraserRadius(mode, zoom, gesture.eraserSize);
   const [left, top, right, bottom] = eraseBounds(points, radius);
   const tap = mode === "lasso" && Math.max(right - left, bottom - top) * zoom <= 3;
+  const lasso = mode === "lasso" && !tap ? createLasso(points) : null;
   const result = [];
   let payload = 0;
-  for (const node of snapshot.children) {
+  for (let i = 0; i < snapshot.children.length; i++) {
+    const node = snapshot.children[tap ? snapshot.children.length - 1 - i : i];
     if (node.type !== strokeType || whiteboardEditingFields(node.style ?? {}).locked) continue;
     const { x, y, width, height } = node.geometry;
     if (x > right || y > bottom || x + width < left || y + height < top) continue;
-    const local = points.map(([u, v]) => [u - x, v - y]);
-    const contact = tap
-      ? hit(node.data, local[0][0], local[0][1])
-      : intersects(node.data, local, radius, zoom, mode === "cut");
+    if (tap) {
+      if (hit(node.data, points[0][0] - x, points[0][1] - y)) return [{ node, contact: true }];
+      continue;
+    }
+    const contact = lasso
+      ? inLasso(node.data, lasso, x, y, width, height)
+      : intersects(
+          node.data,
+          points.map(([u, v]) => [u - x, v - y]),
+          radius,
+          zoom,
+          mode === "cut"
+        );
     if (!contact) continue;
     // JSON 切口只含 ASCII。密集重叠时不要先给每笔复制一份可能超过整板预算的路径。
     if (typeof contact === "string") {
@@ -65,7 +78,7 @@ function matching(snapshot: Observed, gesture: Gesture) {
     }
     result.push({ node, contact });
   }
-  return tap ? result.slice(-1) : result;
+  return result;
 }
 
 // 只保留模型尚未接纳的输入。接纳后的落盘、重试和回放都由原文档客户端负责。
@@ -150,7 +163,7 @@ export function createWriter(
     const current = api.getSnapshot();
     const hits = matching(observed ?? current, gesture);
     // 落笔后到达的笔不能被旧手势圈选或擦除。目标消失、移动或锁定时整次作废。
-    const targets = hits.map(({ node }) => signature(node)).sort();
+    const targets = mode === "lasso" ? [] : hits.map(({ node }) => signature(node)).sort();
     if (observed && current !== observed) {
       draft.targets = targets;
       const latest = new Map(current.children.map(node => [node.id, node]));
@@ -171,6 +184,26 @@ export function createWriter(
     const ids = hits.map(({ node }) => node.id);
     if (mode === "lasso") {
       const tool = api.activeTool;
+      const prior = gesture.selection;
+      const existing = prior
+        ? new Set(
+            current.children
+              .filter(
+                node =>
+                  node.type === strokeType && !whiteboardEditingFields(node.style ?? {}).locked
+              )
+              .map(node => node.id)
+          )
+        : null;
+      const next = prior
+        ? Array.from(
+            adjustSelection(
+              prior.ids.filter(id => existing?.has(id)),
+              ids,
+              prior.action
+            )
+          )
+        : ids;
       queueMicrotask(() => {
         if (
           api.activeTool === tool &&
@@ -178,7 +211,7 @@ export function createWriter(
           binding.page === pageId &&
           api.setActiveTool("tau.select")
         )
-          api.select(ids);
+          api.select(next);
       });
       return;
     }
