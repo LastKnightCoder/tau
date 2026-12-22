@@ -418,6 +418,7 @@ Board 的私有监听容器按事件保存有序注册集合，并按回调建�
 
 - `initData`：`BoardElement[]`，可带 `presentationSequences`。
 - `initViewPort` / `initSelection` / `initPresentationSequences`：初始视口与选区/帧。
+- `viewportMemory`：可选的按页视角存储，宿主在同一页保持对象稳定。首次获得有效画布尺寸或切换存储实例时，按中心坐标和缩放比例恢复，无记录时从原点开始。若页面有内容但视野为空，自动全览一次。未提供时沿用 `initViewPort`。
 - `readonly`：只读模式（禁止写操作）。
 - `version`：文档版本（当前为 `WHITEBOARD_DOCUMENT_VERSION = 2`）；高于当前支持时画布强制只读且不回调 onChange（`readonlyReason = "document-too-new"`），保存快照永远写当前版本。
 - `initSketch`：页级画风，缺省普通。

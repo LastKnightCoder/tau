@@ -1,5 +1,6 @@
 import type { BackgroundBoard } from "@/services/whiteboard-documents/background";
 import { useWhiteboardChromeI18n } from "../i18n-chrome";
+import { createViewportMemory } from "../viewportMemory";
 import {
   createWhiteboardHostExecutors,
   registerActiveWhiteboardHost,
@@ -207,6 +208,11 @@ function BoundDocumentCanvas({
   useInsertionEffect(() => client.retainModel(), [client]);
   const registerLeaveGuard = usePageOptional()?.registerLeaveGuard;
   const initialPage = useRef(pageId);
+  const viewportMemory = useMemo(
+    () =>
+      background ? undefined : createViewportMemory(client.target.databaseName, documentId, pageId),
+    [background, client, documentId, pageId]
+  );
   const binding = useMemo(() => {
     const identity = client.identity;
     if (!identity) throw new Error("白板文档会话尚未打开");
@@ -365,6 +371,7 @@ function BoundDocumentCanvas({
           key={client.viewId}
           captureRef={captureRef}
           document={binding}
+          viewportMemory={viewportMemory}
           {...(background
             ? { showToolbar: false, showAttributeSetter: false, showStatusBar: false }
             : {})}
