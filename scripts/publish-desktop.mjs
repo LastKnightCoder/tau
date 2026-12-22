@@ -250,6 +250,7 @@ async function main() {
   if (!beta) assertReleaseNote(releaseNotesDir, version);
 
   // 本机数据与性能验收在版本回写、构建和上传之前运行，复用安装包时同样检查当前工作区。
+  runPnpm(["db:schema:prepare"], { cwd: root, stdio: "inherit" });
   runPnpm(["check:sync-performance"], { cwd: root, stdio: "inherit" });
 
   if (options.version && !options.dryRun) {

@@ -50,6 +50,22 @@ it("旧库补充预设删除标记后保留原身份和归档状态，重开不�
   }
 });
 
+it("旧 Windows 库保留 CRLF 建表语句时可升级并保留预设删除标记", () => {
+  const db = new Database(":memory:");
+  try {
+    db.exec(currentSchema.replaceAll("\n", "\r\n"));
+    db.exec(`INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time,deletion_key)
+      VALUES(42,'阅读','countup',1,1,'deleted')`);
+    ensureMainSchema(db);
+    assertCurrentMainSchema(db);
+    expect(db.prepare("SELECT deletion_key FROM pomodoro_presets WHERE id=42").pluck().get()).toBe(
+      "deleted"
+    );
+  } finally {
+    db.close();
+  }
+});
+
 it("同名列带有额外约束时拒绝升级并保留旧库和版本标记", () => {
   const db = new Database(":memory:");
   try {

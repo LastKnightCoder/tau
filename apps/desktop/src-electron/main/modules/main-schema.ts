@@ -185,7 +185,12 @@ function assertNullableColumns(db: Database.Database) {
     .pluck();
   for (const [table, accepted] of Object.entries(nullable.definitions)) {
     const actual = definition.get(table);
-    if (typeof actual !== "string" || !accepted.includes(actual))
+    // 旧 Windows 库保留了建表时的 CRLF，仅对不含引号和注释的简单定义统一换行。
+    const sql =
+      typeof actual === "string" && /^[\w\s(),]+$/.test(actual)
+        ? actual.replaceAll("\r\n", "\n")
+        : actual;
+    if (typeof sql !== "string" || !accepted.includes(sql))
       throw new Error(`主库表 ${table} 的加列结果不符合声明，保留原资料`);
   }
 }
