@@ -68,7 +68,7 @@ export function PdfTagPicker({
           value={query}
           onChange={e => setQuery(e.target.value)}
           onKeyDown={e => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing && canCreate) {
+            if (e.key === "Enter" && canCreate) {
               e.preventDefault();
               onToggle(needle!, true);
               setQuery("");

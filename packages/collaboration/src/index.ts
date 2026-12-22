@@ -25,6 +25,11 @@ export * from "./document-protocol";
 export { leaveDocument } from "./document-membership";
 export * from "./document-installation";
 export * from "./document-write-queue";
+export {
+  applyRemoteDocumentUpdate,
+  holdRemoteDocumentUpdates,
+  waitForDocumentInput,
+} from "./remote-updates";
 export * from "./whiteboard-types";
 export * from "./whiteboard-editing";
 export * from "./whiteboard-model";

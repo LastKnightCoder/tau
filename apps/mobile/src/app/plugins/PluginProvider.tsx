@@ -1,3 +1,4 @@
+import { PomodoroPromptHost } from "./pomodoro-prompts";
 import { pluginTranslator } from "../../features/plugins/i18n";
 import { bundledPlugins } from "@/config/bundledPlugins";
 import type { PluginRestartReasons } from "@tau/plugins/host";
@@ -65,6 +66,7 @@ function MobilePluginAppHost({ app }: { app: MobileAppAdapter }) {
   return (
     <>
       <PluginEntityPicker request={request} />
+      <PomodoroPromptHost />
       {app.actions && <PluginAppActionHost actions={app.actions} />}
     </>
   );

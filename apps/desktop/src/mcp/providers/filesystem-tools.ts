@@ -124,14 +124,15 @@ export const filesystemToolsProvider: MCPProviderDefinition = {
               isParameterError: true,
             };
           }
+          const source = path.startsWith("data:") ? "data:image" : path;
           const summary = {
             success: true,
-            path,
+            path: source,
             mimeType: image.mimeType,
             byteLength: image.byteLength,
             dataUrlLength: image.dataUrl.length,
           };
-          const text = `已读取图片 ${path}，格式 ${image.mimeType}，大小 ${image.byteLength} bytes。`;
+          const text = `已读取图片 ${source}，格式 ${image.mimeType}，大小 ${image.byteLength} bytes。`;
 
           return {
             content: JSON.stringify(summary, null, 2),
@@ -145,7 +146,7 @@ export const filesystemToolsProvider: MCPProviderDefinition = {
             content: JSON.stringify(
               {
                 success: false,
-                path: rawPath,
+                path: path.startsWith("data:") ? "data:image" : rawPath,
                 error: `读取图片失败: ${(error as Error).message}`,
               },
               null,

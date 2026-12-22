@@ -14,17 +14,40 @@ export interface VideoStream {
   headers?: Record<string, string>;
 }
 
-/** 播放源描述：插件只说明流在哪里，下载、合并、缓存与流式播放由宿主完成。 */
-export type VideoPlaybackSource =
+export interface VideoPlaybackOptions {
+  /** 设备支持的 DASH 编码前缀。空数组表示不支持双轨播放。 */
+  dashCodecs: readonly string[];
+  failed?: readonly string[];
+  /** 续签时只刷新当前候选，下载时优先沿用当前候选。 */
+  refresh?: string;
+  purpose?: "play" | "audio" | "download";
+}
+
+export interface VideoDashTrack extends VideoStream {
+  codecs: string;
+  bandwidth: number;
+  initialization: string;
+  indexRange: string;
+}
+
+export type VideoDownloadSource =
   | { kind: "file"; stream: VideoStream }
   | { kind: "split"; video: VideoStream; audio: VideoStream }
+  | { kind: "extract"; url: string; videoFormat?: string; audioFormat?: string; proxy?: string };
+
+/** 播放源描述：插件只说明流在哪里，下载、合并、缓存与流式播放由宿主完成。 */
+export type VideoPlaybackSource = {
+  /** 同一引用下的候选标识，不含临时地址。 */
+  candidate?: string;
+  canDownload?: boolean;
+} & (
+  | VideoDownloadSource
   | {
-      kind: "extract";
-      /** 交给宿主视频解析服务的页面地址。 */
-      url: string;
-      videoFormat?: string;
-      audioFormat?: string;
-      proxy?: string;
+      kind: "dash";
+      video: VideoDashTrack;
+      audio: VideoDashTrack;
+      duration: number;
+      expiresAt?: number;
     }
   /** 渐进式 HTTP Range 流：宿主经本机流式代理透传 Range 与请求头，直接在线播放不落盘。 */
   | {
@@ -41,7 +64,8 @@ export type VideoPlaybackSource =
       stream: VideoStream;
       /** 可选签名过期时间戳（Unix 毫秒）；到期或上游鉴权失败时宿主静默刷新。 */
       expiresAt?: number;
-    };
+    }
+);
 
 export interface VideoCaptionSegment {
   text: string;
@@ -100,11 +124,34 @@ export interface VideoPickerProps {
   onCancel(): void;
 }
 
+/** 同一视频的一个可播放档位。ref 只用于本次取源和匹配缓存，不改写原视频。 */
+export interface VideoQuality {
+  label: string;
+  ref: VideoRef;
+  current?: boolean;
+}
+
 /** 播放与字幕实例（纯数据，跨窗口共享）。 */
 export interface VideoInstance {
   /** 稳定的缓存身份（应包含清晰度）；已缓存时宿主不再调用 getPlayback。 */
   cacheKey(ref: VideoRef): string;
-  getPlayback(ref: VideoRef, signal: AbortSignal): Promise<VideoPlaybackSource>;
+  getPlayback(
+    ref: VideoRef,
+    signal: AbortSignal,
+    options?: VideoPlaybackOptions
+  ): Promise<VideoPlaybackSource>;
+  /** 仅返回当前账号与设备可用的画质，不在列表中传临时地址。 */
+  getQualities?(
+    ref: VideoRef,
+    signal: AbortSignal,
+    options: Pick<VideoPlaybackOptions, "dashCodecs">
+  ): Promise<readonly VideoQuality[]>;
+  /** 按指定画质重新核验下载权限。不能下载时返回 null。 */
+  getDownload?(
+    ref: VideoRef,
+    signal: AbortSignal,
+    options?: VideoPlaybackOptions
+  ): Promise<VideoDownloadSource | null>;
   /** 读取平台字幕；无字幕返回 null。不提供此能力时可省略，用户仍可手动转录。 */
   getCaptions?(ref: VideoRef, signal: AbortSignal): Promise<VideoCaptions | null>;
   /** 可选：供浏览器扩展等无界面场景同步识别网页链接是否属于本提供方，不发网络请求。 */

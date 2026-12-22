@@ -327,10 +327,17 @@ it("播放器已离开目标时刻后，再点相同时间戳仍把真实媒体�
   Object.defineProperty(video, "readyState", { value: 1 });
   await act(async () => video.dispatchEvent(new Event("loadedmetadata")));
   expect(video.currentTime).toBe(12);
+  wire.preview.src = "other-quality.mp4";
+  await act(async () => root?.render(<Harness />));
+  const switched = host.querySelector("video");
+  if (!switched) throw new Error("换源后缺少媒体元素");
+  switched.currentTime = 67.25;
+  await act(async () => switched.dispatchEvent(new Event("loadedmetadata")));
+  expect(switched.currentTime).toBe(67.25);
   for (const away of [40, 80]) {
-    video.currentTime = away;
+    switched.currentTime = away;
     await act(async () => locateVideo(source, 12));
-    expect(video.currentTime).toBe(12);
+    expect(switched.currentTime).toBe(12);
   }
 });
 

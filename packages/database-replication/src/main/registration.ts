@@ -328,7 +328,8 @@ export async function inspectMainReplicaRegistrationObservation(
   ) => Promise<{
     previousProfiles?: readonly ReplicationProfile[];
     dataScope: ReplicaDataScope;
-  }>
+  }>,
+  materializedProfile?: string
 ): Promise<MainReplicaRegistration | undefined> {
   const { sourceId, generation, hasReplicaMaterial, catalog } = observation;
   const registration = sourceId
@@ -355,9 +356,15 @@ export async function inspectMainReplicaRegistrationObservation(
     throw migration();
   if (sourceId === undefined && !profile.tables.some(table => table.name === "library_identity"))
     throw migration();
+  if (
+    materializedProfile &&
+    materializedProfile !== profile.hash &&
+    !history?.previousProfiles?.some(previous => previous.hash === materializedProfile)
+  )
+    throw migration();
   const initialized = assertObservedMainReplicaRegistration(observation, {
     ...registration,
-    profileHash: profile.hash,
+    profileHash: materializedProfile ?? profile.hash,
   });
   return {
     registration,
@@ -382,7 +389,8 @@ export async function inspectMainReplicaRegistration(
   registrations: Pick<ReplicaRegistrations, "read" | "readGeneration">,
   selectPolicies: (
     catalog: readonly TableDefinition[]
-  ) => Readonly<Record<string, TablePolicy>> = requireMainReplicationPolicies
+  ) => Readonly<Record<string, TablePolicy>> = requireMainReplicationPolicies,
+  materializedProfile?: string
 ): Promise<MainReplicaRegistration | undefined> {
   const cookie = database.pragma("schema_version", { simple: true });
   const inspected = await inspectMainReplicaRegistrationObservation(
@@ -402,10 +410,15 @@ export async function inspectMainReplicaRegistration(
           },
         };
       return recoverMainReplicaProfilePath(database, registration, profile, SCHEMA_REVISION);
-    }
+    },
+    materializedProfile
   );
   if (cookie !== database.pragma("schema_version", { simple: true })) throw migration();
   if (inspected)
-    assertMainReplicaRegistration(database, inspected.registration, inspected.profile.hash);
+    assertMainReplicaRegistration(
+      database,
+      inspected.registration,
+      materializedProfile ?? inspected.profile.hash
+    );
   return inspected;
 }

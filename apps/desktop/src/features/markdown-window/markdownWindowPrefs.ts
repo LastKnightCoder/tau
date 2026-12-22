@@ -6,7 +6,7 @@ interface MarkdownWindowPrefs {
   sidebarOpen: boolean;
   /** 左栏宽度（拖拽调宽，双击手柄回默认） */
   sidebarWidth: number;
-  /** 大纲开关：右侧留白足够宽时贴正文右缘常驻，不够时由标题栏按钮弹层 */
+  /** 标题栏开关控制大纲整体显隐，收起偏好由各正文页面共用 */
   outlineOpen: boolean;
   /** 显示点开头的文件、node_modules 与不支持的文件类型 */
   showAllFiles: boolean;

@@ -1,7 +1,7 @@
 {
   "name": "mobile",
   "private": true,
-  "version": "0.12.18",
+  "version": "0.13.1",
   "type": "module",
   "scripts": {
     "predev": "pnpm -w db:schema:prepare && pnpm -w docs:skill:build",
@@ -51,7 +51,13 @@
     "@tau/editor": "workspace:*",
     "@tau/editor-collab": "workspace:*",
     "@tau/editor-source-view": "workspace:*",
+    "@tau/epub-engine": "workspace:*",
     "@tau/markdown": "workspace:*",
+    "@embedpdf/engine": "^3.5.0",
+    "@embedpdf/plugin-interaction": "^3.5.0",
+    "@embedpdf/plugin-selection": "^3.5.0",
+    "@embedpdf/react": "^3.5.0",
+    "@zip.js/zip.js": "^2.8.11",
     "@tau/plugins": "workspace:*",
     "@tau/shared": "workspace:*",
     "@tau/themes": "workspace:*",

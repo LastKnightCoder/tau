@@ -1,3 +1,4 @@
+import { buildOcr } from "./build-ocr.mjs";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -153,6 +154,7 @@ const restoreHostNativeModules = () => {
   }
 };
 
+targetArchs.forEach(buildOcr);
 const builderArgs = process.argv.slice(2);
 if (macArmBuild) {
   // 本机验证只生成临时签名目录包，省去发行压缩和公证。

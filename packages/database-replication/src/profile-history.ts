@@ -152,7 +152,9 @@ export class ReplicaProfileHistory {
   }
   frameProfile(bytes: Uint8Array): ReplicationProfile {
     if (!this.upgrades.length && !this.future.size && !this.prior.size) return this.current;
-    const value = readObject(JSON.parse(decodeUtf8(bytes)));
+    return this.decodedProfile(readObject(JSON.parse(decodeUtf8(bytes))));
+  }
+  decodedProfile(value: Record<string, unknown>): ReplicationProfile {
     const event = value.kind === "publication" ? readObject(value.event) : value;
     if (
       typeof event.profile === "string" &&

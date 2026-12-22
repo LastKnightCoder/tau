@@ -17,6 +17,9 @@ import type { WhiteboardAuthorBridge } from "../extensions/authorTypes";
 import { resolveBoardAccess } from "../extensions/access";
 import type Board from "../Board";
 import { BoardUtil } from "../utils/BoardUtil";
+import BoardOperations from "../utils/BoardOperations";
+import { PathUtil } from "../utils/PathUtil";
+import { matchesCanvasContract } from "./types";
 import type { BoardElement } from "../types/element";
 import type { Operation } from "../types/operation";
 import type { WhiteboardDocumentBinding } from "../document";
@@ -65,7 +68,7 @@ import {
 } from "./transfer";
 import { beginConditional, receiveDocument, finishConditional } from "./conditional";
 import { createAuthorBridge } from "./author-bridge";
-import { pageTitle, textField, textDocument, flushInputs } from "./text-fields";
+import { pageTitle, textField, textDocument, flushInputs, formatText } from "./text-fields";
 
 import type { WhiteboardCanvasType } from "./types";
 import type { TransferResourceReader, TransferResourceFile } from "./transfer-file";
@@ -271,13 +274,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   }
   private cancelGeometryWarmup?: () => void;
   prepareGeometryWhenIdle(): void {
-    if (
-      this.closed ||
-      this.gesture ||
-      this.cancelGeometryWarmup ||
-      !this.options.coalesceLocalGesture
-    )
-      return;
+    if (this.closed || this.gesture || !this.options.coalesceLocalGesture) return;
+    this.cancelGeometryWarmup?.();
     const prepare = () => {
       this.cancelGeometryWarmup = undefined;
       if (!this.closed && !this.gesture && this.board?.captureSubmission()()) {
@@ -287,13 +285,13 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
         BoardUtil.prepareHitQueries(this.board);
       }
     };
-    if (typeof requestIdleCallback === "function") {
+    // 输入间隙也会触发 idle，连续编辑时等停笔后再重建整板结构索引。
+    const timer = setTimeout(() => {
+      if (typeof requestIdleCallback !== "function") return prepare();
       const handle = requestIdleCallback(prepare);
       this.cancelGeometryWarmup = () => cancelIdleCallback(handle);
-    } else {
-      const handle = setTimeout(prepare, 0);
-      this.cancelGeometryWarmup = () => clearTimeout(handle);
-    }
+    }, 180);
+    this.cancelGeometryWarmup = () => clearTimeout(timer);
   }
 
   private readonly disconnect = () => {
@@ -385,8 +383,32 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   publishBody(before: ReturnType<WhiteboardModel["read"]>, id: string) {
     const board = this.board;
     const page = before.pages.find(entry => entry.id === this.page);
-    const at = page?.children.findIndex(node => node.id === id) ?? -1;
-    if (!board || !page || at < 0 || board.children[at]?.id !== id) return false;
+    if (!board || !page) return false;
+    const at = page.children.findIndex(node => node.id === id);
+    if (at < 0 || page.children[at].type === "mind-node") {
+      const snapshot = this.model.readIncrementalSnapshot();
+      const current = snapshot && BoardUtil.getElementById(board, id);
+      const codec = this.options.types["mind-node"];
+      if (
+        !current ||
+        current.type !== "mind-node" ||
+        codec?.bodyProperty !== "text" ||
+        !matchesCanvasContract(codec, current.contractId) ||
+        current.entity?.kind === "content"
+      )
+        return false;
+      const path = PathUtil.getPathByElement(board, current);
+      if (!path) return false;
+      // 文字变化先沿祖先路径替换正文，尺寸确实变化时由测量回调重排。
+      const body = this.model.richText(id).snapshot();
+      const rendered = BoardOperations.applyToChildren(board.children, [
+        { type: "set_node", path, properties: {}, newProperties: { body, text: body } },
+      ]);
+      this.snapshot = snapshot;
+      board.publishDocument(rendered);
+      return true;
+    }
+    if (board.children[at]?.id !== id) return false;
     const previous = page.children[at];
     if (previous.type !== "richtext" || previous.children.length) return false;
     const node = Object.freeze({ ...previous, body: this.model.richText(id).snapshot() });
@@ -654,6 +676,9 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
     return textField(this, id, field);
   }
 
+  formatText(ids: readonly string[], format: import("../utils/textFormat").BoardTextFormat) {
+    formatText(this, ids, format);
+  }
   textDocument(id: string): EditorDocument | undefined {
     return textDocument(this, id);
   }

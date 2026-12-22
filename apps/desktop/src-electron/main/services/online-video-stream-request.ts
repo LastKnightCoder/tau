@@ -1,8 +1,11 @@
 import type { VideoStream } from "@tau/plugins";
+import { createSocket } from "node:dgram";
 import { lookup } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { BlockList, isIP } from "node:net";
+import { connect as connectTls } from "node:tls";
+import { createMediaTunnel } from "./media-tunnel";
 import { Readable } from "node:stream";
 import { createBrotliDecompress, createUnzip } from "node:zlib";
 
@@ -59,7 +62,7 @@ export function videoStreamUrl(value: string, base?: string): URL {
     (isIP(hostname)
       ? !isPublicVideoAddress(hostname)
       : !hostname.includes(".") ||
-        /(?:^|\.)(localhost|local|internal|home|lan)\.?$/i.test(hostname))
+        /(?:^|\.)(localhost|local|internal|home|home\.arpa|lan)\.?$/i.test(hostname))
   )
     throw new VideoStreamRequestError("destination");
   url.hash = "";
@@ -68,6 +71,7 @@ export function videoStreamUrl(value: string, base?: string): URL {
 
 export type VideoStreamResponse = Pick<Response, "status" | "ok" | "headers" | "body" | "url">;
 export interface VideoStreamRequestOptions {
+  proxy?: string;
   method: "GET" | "HEAD";
   headers: Record<string, string>;
   signal: AbortSignal;
@@ -104,15 +108,73 @@ function responseBody(source: Readable): ReadableStream<Uint8Array<ArrayBuffer>>
   });
 }
 
+// 虚拟地址只在媒体连接中识别，不改变公网地址的定义。保留隧道自身和网关所在的前四个地址。
+const tunnelPool = new BlockList();
+tunnelPool.addRange("198.18.0.4", "198.19.255.254");
+tunnelPool.addRange("fdfe:dcba:9876::4", "fdfe:dcba:9876::1:fffe", "ipv6");
+
+function tunnelAddress(address: string) {
+  return isIP(address) === 4
+    ? tunnelPool.check(address, "ipv4")
+    : address.toLowerCase().startsWith("fdfe:") && tunnelPool.check(address, "ipv6");
+}
+
+/** 让系统选择到目标的出接口，不发送数据。后续 HTTPS 连接绑定同一源地址。 */
+async function tunnelSource(address: string, port: number): Promise<string> {
+  const ipv4 = isIP(address) === 4;
+  const socket = createSocket(ipv4 ? "udp4" : "udp6");
+  try {
+    await new Promise<void>((resolve, reject) => {
+      socket.once("error", reject);
+      socket.connect(port, address, resolve);
+    });
+    const local = socket.address().address;
+    if (ipv4 ? /^198\.18\.0\.[12]$/.test(local) : /^fdfe:dcba:9876::[12]$/i.test(local))
+      return local;
+  } catch {
+    // 路由不可用时保持拒绝。
+  } finally {
+    socket.close();
+  }
+  throw new VideoStreamRequestError("destination");
+}
+
 /** 每次连接使用刚校验过的地址，重定向由调用方逐跳校验。 */
 export const requestVideoStream: VideoStreamFetch = async (value, options) => {
   const url = videoStreamUrl(value);
   options.signal.throwIfAborted();
   const addresses = await lookup(url.hostname.replace(/^\[|\]$/g, ""), { all: true });
   options.signal.throwIfAborted();
-  if (!addresses.length || addresses.some(item => !isPublicVideoAddress(item.address)))
-    throw new VideoStreamRequestError("destination");
-  const address = addresses[0];
+  if (!addresses.length) throw new VideoStreamRequestError("destination");
+  let address = addresses[0];
+  let localAddress: string | undefined;
+  if (!addresses.every(item => isPublicVideoAddress(item.address))) {
+    if (url.protocol !== "https:" || !addresses.every(item => tunnelAddress(item.address)))
+      throw new VideoStreamRequestError("destination");
+    address = addresses.find(item => item.family === 4) ?? address;
+    localAddress = await tunnelSource(address.address, Number(url.port || 443));
+    options.signal.throwIfAborted();
+  }
+  let createConnection: (() => ReturnType<typeof connectTls>) | undefined;
+  if (options.proxy) {
+    if (url.protocol !== "https:" || url.port) throw new VideoStreamRequestError("destination");
+    const proxy = new URL(options.proxy);
+    // 虚拟地址只在当前设备的路由表中有效。
+    if (localAddress && !["127.0.0.1", "[::1]", "localhost"].includes(proxy.hostname))
+      throw new VideoStreamRequestError("destination");
+    const tunnel = createMediaTunnel(proxy);
+    const socket = await tunnel(address.address, options.signal).catch(() => {
+      options.signal.throwIfAborted();
+      throw new VideoStreamRequestError("network");
+    });
+    if (options.signal.aborted) {
+      socket.destroy();
+      options.signal.throwIfAborted();
+    }
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    createConnection = () =>
+      connectTls({ socket, host, servername: isIP(host) ? undefined : host });
+  }
   return new Promise((resolve, reject) => {
     const outgoing = (url.protocol === "https:" ? httpsRequest : httpRequest)(
       url,
@@ -120,8 +182,9 @@ export const requestVideoStream: VideoStreamFetch = async (value, options) => {
         method: options.method,
         headers: options.headers,
         signal: options.signal,
-        agent: false,
+        ...(createConnection ? { createConnection } : { agent: false as const }),
         family: address.family,
+        localAddress,
         lookup: (_hostname, _options, callback) => callback(null, address.address, address.family),
       },
       incoming => {
@@ -194,6 +257,7 @@ export async function fetchMediaStream(
     ifRange?: string;
     signal: AbortSignal;
     fetchImpl?: VideoStreamFetch;
+    proxy?: string;
   }
 ): Promise<VideoStreamResponse> {
   const origin = videoStreamUrl(stream.url).origin;
@@ -212,6 +276,7 @@ export async function fetchMediaStream(
     headers["accept-encoding"] = "identity";
     const response = await fetchImpl(url.href, {
       method: options.method ?? "GET",
+      ...(options.proxy ? { proxy: options.proxy } : {}),
       headers,
       redirect: "manual",
       signal: options.signal,

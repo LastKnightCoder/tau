@@ -673,10 +673,11 @@ pub(super) fn write(
     }
     let content_json = serialized(content)?;
     let contracts_json = serialized(contracts)?;
-    let revision = format!(
-        "{:x}",
-        Sha256::digest(format!("{content_json}\n{contracts_json}").as_bytes())
-    );
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    hash.update(content_json.as_bytes());
+    hash.update(b"\n");
+    hash.update(contracts_json.as_bytes());
+    let revision = super::common::digest_hex(hash.finish());
     tx.execute("INSERT INTO content_documents(content_id,document_id,format_version,contract_ids,revision) VALUES (?1,?2,4,?3,?4) ON CONFLICT(content_id) DO UPDATE SET format_version=excluded.format_version,contract_ids=excluded.contract_ids,revision=excluded.revision", params![content_id, document_id, super::contract_storage::store(tx, contracts)?, revision]).map_err(|e| fail(&e.to_string()))?;
     tx.execute(
         "DELETE FROM content_entity_relations WHERE document_id=?1",

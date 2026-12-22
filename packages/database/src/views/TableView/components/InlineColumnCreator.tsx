@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
-import { Popover, cn } from "@tau/ui";
+import { Input, Popover, cn } from "@tau/ui";
 import type PluginManager from "../../../PluginManager";
 import type { CellPlugin, ColumnDef } from "../../../types";
 import { RelationContext } from "../../../RelationHostContext";
@@ -110,14 +110,15 @@ const InlineColumnCreator: React.FC<InlineColumnCreatorProps> = ({
     >
       <div onMouseDown={event => event.stopPropagation()}>
         <div className="bg-surface ring-accent mb-2.5 flex h-[34px] items-center rounded-lg px-2.5 ring-[1.5px] ring-inset">
-          <input
+          <Input
+            data-unstyled
             ref={inputRef}
             data-autofocus
             type="text"
             value={title}
             onChange={event => setTitle(event.target.value)}
             onKeyDown={event => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter") {
                 event.preventDefault();
                 handleEnter();
               }

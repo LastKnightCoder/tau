@@ -14,7 +14,17 @@ export const FRAME_DEFAULT_BORDER_STYLE: FrameBorderStyle = "solid";
 
 export const FRAME_INLINE_TITLE_HEIGHT = 32;
 
+export type DiagramLayout = {
+  root: boolean;
+  layout: "row" | "column" | "grid";
+  align: "start" | "center" | "end";
+  gap: number;
+  columns: number;
+  reverse: boolean;
+};
+
 export interface FrameElement extends CommonElement {
+  diagramLayout?: DiagramLayout;
   type: "frame";
   title: string;
   titlePosition?: FrameTitlePosition;
@@ -41,6 +51,7 @@ export interface FrameStyle {
   borderRadius: number;
 }
 
+export const frameHues = ["blue", "green", "yellow", "orange", "red", "purple", "gray"] as const;
 export const FRAME_DEFAULT_STYLES: FrameStyle[] = [
   {
     backgroundColor: "rgba(59, 130, 246, 0.1)",

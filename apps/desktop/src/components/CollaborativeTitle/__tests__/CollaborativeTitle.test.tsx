@@ -113,6 +113,17 @@ it("输入法选词期间 DOM 变化不提交拼音，确认后只插入一次",
       expect(title.toString()).toBe("新【第七章 动机旧版注】");
       expect(input.innerText).toBe(title.toString());
       expect(selection.anchorOffset).toBe("新【第七章 动机旧版注".length);
+
+      // 有的输入法取消组词后只发失焦。远端更新不能一直等到下一次选词。
+      other.getText("title").insert(0, "再");
+      await act(async () => {
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        input.innerText += "xiao";
+        applyRemoteDocumentUpdate(doc, Y.encodeStateAsUpdate(other), "ipc");
+        input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      });
+      expect(title.toString()).toBe("再新【第七章 动机旧版注】");
+      expect(input.innerText).toBe(title.toString());
     } finally {
       other.destroy();
     }

@@ -38,7 +38,6 @@ interface BoardContentProps extends SVGProps<SVGSVGElement> {
   isolateStaticSelection?: boolean;
   showAssistLayers?: boolean;
   backgroundColor?: string | null;
-  renderElementsOverride?: BoardElement[];
   connectPointOverlayRef?: RefObject<SVGGElement | null>;
 }
 
@@ -153,7 +152,6 @@ const BoardContent = memo(
       isolateStaticSelection = false,
       showAssistLayers = true,
       backgroundColor = null,
-      renderElementsOverride,
       connectPointOverlayRef,
       peers = EMPTY_PEERS,
       cameraRef,
@@ -172,7 +170,7 @@ const BoardContent = memo(
             version => board.document?.hasPresenceVersion?.(version) ?? true
           )
         : items;
-    const mainElements = preview(renderElementsOverride ?? noneCenterConnectArrows);
+    const mainElements = preview(noneCenterConnectArrows);
     const behind = preview(centerConnectArrows);
     const inFront = preview(centerConnectAndSelectedArrows);
     const alignedPeers =
@@ -191,7 +189,7 @@ const BoardContent = memo(
           : { minX: left, minY: top, width: width + cell, height: height + cell, zoom },
       [disableViewportFilter, left, top, width, height, cell, zoom]
     );
-    const liveText = Boolean(cameraRef && !renderElementsOverride);
+    const liveText = Boolean(cameraRef);
     const visibleCenterConnectArrows = useVisibleLayer(board, behind, cullViewport, liveText);
     const visibleNoneCenterConnectArrows = useVisibleLayer(
       board,

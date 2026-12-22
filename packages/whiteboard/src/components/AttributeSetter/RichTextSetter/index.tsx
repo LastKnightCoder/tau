@@ -127,7 +127,9 @@ const RichTextSetter = (props: RichTextSetterProps) => {
         getTextBoxPadding(current),
         element.contentId,
         textClassName,
-        element.fontScale
+        element.fontScale,
+        undefined,
+        element.fontFamily
       )
     );
     const newElement = produce(element, draft => {
@@ -147,7 +149,8 @@ const RichTextSetter = (props: RichTextSetterProps) => {
       padding,
       element.contentId,
       textClassName,
-      element.fontScale
+      element.fontScale,
+      element.fontFamily
     );
     // 测量端已 Math.ceil，仅 +2 防亚像素/fit-content 收缩抖动，不设 300 下限以真正收缩
     const targetWidth = naturalWidth + 2;
@@ -160,7 +163,9 @@ const RichTextSetter = (props: RichTextSetterProps) => {
         padding,
         element.contentId,
         textClassName,
-        element.fontScale
+        element.fontScale,
+        undefined,
+        element.fontFamily
       )
     );
 

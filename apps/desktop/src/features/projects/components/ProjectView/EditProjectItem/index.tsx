@@ -1,6 +1,6 @@
 import { formatRecentDateTime } from "@/features/shared/list/format";
 import { useProjectsI18n } from "@/features/projects/i18n";
-import { useCallback, useEffect, useLayoutEffect, useRef, useMemo, useState } from "react";
+import { useCallback, useEffect, useRef, useMemo, useState } from "react";
 import { Descendant, Range, Transforms } from "slate";
 import { ReactEditor } from "slate-react";
 import { useCreation, useMemoizedFn, useRafInterval } from "ahooks";
@@ -22,8 +22,6 @@ import { EditTextHandle } from "@tau/ui";
 import EditText from "@/components/CollaborativeTitle";
 import { ErrorBoundary } from "@tau/ui";
 import {
-  ContentOutline,
-  ContentOutlineRail,
   extractContentHeaders,
   resolveEditorHeaderAnchor,
   type OutlineHeader,
@@ -47,9 +45,9 @@ import { getEditorText } from "@/utils/editor";
 import { usePage, usePageParams } from "@/page/PageProvider";
 import { PluginEntityPanels } from "@/app/plugins/entity-panels";
 import { projectItemActionTarget } from "../ProjectList/ProjectItem/projectItemMoreMenuItems";
-import { usePageMarginOutlineFits } from "@/hooks/usePageMargin";
 import { useContentViewport } from "@/hooks/useContentViewport";
-import { SYMMETRIC_PAGE_GRID_STYLE } from "@/utils/pageMargin";
+import { usePageOutline } from "@/components/ContentOutline/usePageOutline";
+import { PAGE_GRID_CLASS } from "@/utils/pageMargin";
 import {
   PublicShareMark,
   usePublicShareDialog,
@@ -84,18 +82,6 @@ const EditProjectItem = (props: { projectItemId: number }) => {
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const viewport = useContentViewport(scrollEl, `project-item:${projectItemId}`);
   useEdgeFade(scrollEl);
-  const outlineFits = usePageMarginOutlineFits(scrollEl);
-  const [outlineScrollEl, setOutlineScrollEl] = useState<HTMLDivElement | null>(null);
-  useEdgeFade(outlineScrollEl);
-  const [outlineMaxHeight, setOutlineMaxHeight] = useState<number>();
-  useLayoutEffect(() => {
-    if (!scrollEl) return;
-    const updateHeight = () => setOutlineMaxHeight(Math.max(0, scrollEl.clientHeight - 40));
-    updateHeight();
-    const observer = new ResizeObserver(updateHeight);
-    observer.observe(scrollEl);
-    return () => observer.disconnect();
-  }, [scrollEl]);
   const immersiveEntrySelectionRef = useRef<Range | null>(null);
   const pendingSelectionRef = useRef<Range | null>(null);
   const titleRef = useRef<EditTextHandle>(null);
@@ -209,6 +195,14 @@ const EditProjectItem = (props: { projectItemId: number }) => {
     return resolveEditorHeaderAnchor(editorRef.current?.getEditor(), index);
   }, []);
 
+  const { gridStyle, outline } = usePageOutline({
+    enabled: !composing,
+    headers,
+    scrollEl,
+    resolveAnchor,
+    top: 20,
+  });
+
   const onPressEnter = useMemoizedFn(async () => {
     titleRef.current?.blur();
     editorRef.current?.focus();
@@ -229,9 +223,6 @@ const EditProjectItem = (props: { projectItemId: number }) => {
 
   if (loadError) throw loadError;
   if (!projectItem) return null;
-
-  const showInlineOutline = !composing && headers.length > 0 && outlineFits;
-  const showOutlineRail = !composing && headers.length > 0 && !outlineFits;
 
   const setComposing = (next: boolean) =>
     navigator.push("project-detail", {
@@ -264,15 +255,7 @@ const EditProjectItem = (props: { projectItemId: number }) => {
               ref={setScrollEl}
               className="edge-fade-scroll tau-sheet-scroll @container/editor min-h-0 flex-1 overflow-y-auto [--edge-fade-bottom-size:24px] [--edge-fade-top-size:24px]"
             >
-              {showOutlineRail && (
-                <ContentOutlineRail
-                  headers={headers}
-                  scrollEl={scrollEl}
-                  resolveAnchor={resolveAnchor}
-                  top={20}
-                />
-              )}
-              <div className="grid items-start pt-5" style={SYMMETRIC_PAGE_GRID_STYLE}>
+              <div className={cn(PAGE_GRID_CLASS, "items-start pt-5")} style={gridStyle}>
                 <article className="col-start-2 min-w-0">
                   <header className="min-w-0">
                     <div className={`mb-5 border-b ${borderClass} pb-2.5 text-[2.2em] font-bold`}>
@@ -454,20 +437,7 @@ const EditProjectItem = (props: { projectItemId: number }) => {
                   />
                   <EditorBottomSpace editorRef={editorRef} />
                 </article>
-                {showInlineOutline && (
-                  <div
-                    ref={setOutlineScrollEl}
-                    className="edge-fade-scroll sticky top-5 col-start-3 min-w-0 overflow-y-auto overscroll-y-contain pr-4 pl-6"
-                    style={{ maxHeight: outlineMaxHeight }}
-                  >
-                    <ContentOutline
-                      headers={headers}
-                      scrollEl={scrollEl}
-                      resolveAnchor={resolveAnchor}
-                      className="w-full max-w-[240px]"
-                    />
-                  </div>
-                )}
+                {outline}
               </div>
             </div>
           </ComposeLayout>

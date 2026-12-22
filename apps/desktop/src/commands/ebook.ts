@@ -68,6 +68,7 @@ export const recordEbookOpen = async (id: number): Promise<EbookReadingStatus | 
 export const recordEbookProgress = async (request: {
   id: number;
   sourceUpdateTime?: number;
+  sourceParseOptions?: string | null;
   cfi?: string | null;
   chapterTitle?: string | null;
   progress: number;

@@ -19,7 +19,18 @@ import { MoreHorizontal, Plus, Trash2 } from "lucide-react";
 import { useLocalStorageState, useMemoizedFn, useThrottleFn } from "ahooks";
 import type { Descendant } from "slate";
 import type { EditorRef } from "@tau/editor";
-import { Button, ConfirmDialog, IconButton, Loading, Menu, Tooltip, cn, toast } from "@tau/ui";
+import {
+  Input,
+  Button,
+  ConfirmDialog,
+  IconButton,
+  Loading,
+  Menu,
+  Tooltip,
+  cn,
+  toast,
+  useDraftValue,
+} from "@tau/ui";
 import Editor from "@/components/ContentEditor";
 import { EditorBottomSpace } from "@/components/EditorBottomSpace";
 import { prepareContentContracts } from "@/services/editorKit";
@@ -124,7 +135,6 @@ function MediaNotesStageInner<Item extends MediaNoteItem>(
     defaultValue: null,
   });
   const [initValue, setInitValue] = useState<Descendant[] | null>(null);
-  const [titleDraft, setTitleDraft] = useState("");
   const [pendingDelete, setPendingDelete] = useState<Item | null>(null);
 
   const activeIndex = items.findIndex(item => item.id === activeId);
@@ -175,14 +185,7 @@ function MediaNotesStageInner<Item extends MediaNoteItem>(
     };
   }, [activeContentId]);
 
-  const displayedTitle = useRef({ id: active?.id, title: active?.title });
-  useEffect(() => {
-    const previous = displayedTitle.current;
-    displayedTitle.current = { id: active?.id, title: active?.title };
-    setTitleDraft(draft =>
-      previous.id !== active?.id || draft === previous.title ? (active?.title ?? "") : draft
-    );
-  }, [active?.id, active?.title]);
+  const [titleDraft, setTitleDraft] = useDraftValue(active?.title ?? "", active?.id);
 
   // 全部笔记的正文快照（当前笔记随编辑更新，其余取加载时内容），用于汇报时间点
   const contentsRef = useRef(new Map<number, Descendant[]>());
@@ -253,8 +256,8 @@ function MediaNotesStageInner<Item extends MediaNoteItem>(
   const saveTitle = useMemoizedFn(async (next?: string) => {
     if (!active) return;
     const title = (next ?? titleDraft).trim();
+    setTitleDraft(title);
     if (title === active.title) return;
-    if (next !== undefined) setTitleDraft(title);
     try {
       const updated = await api.rename(active.id, title);
       setItems(prev => prev.map(item => (item.id === updated.id ? updated : item)));
@@ -384,10 +387,12 @@ function MediaNotesStageInner<Item extends MediaNoteItem>(
 
       <div className="@container min-h-0 flex-1 overflow-auto">
         <div className="flex min-h-full w-full flex-col pt-2" style={PAGE_MARGIN_INLINE_STYLE}>
-          <input
+          <Input
+            data-unstyled
             type="text"
+            key={active?.id}
             value={titleDraft}
-            onChange={e => setTitleDraft(e.target.value)}
+            onChange={event => setTitleDraft(event.currentTarget.value)}
             onBlur={() => void saveTitle().catch(() => undefined)}
             onKeyDown={e => {
               if (e.key === "Enter") {

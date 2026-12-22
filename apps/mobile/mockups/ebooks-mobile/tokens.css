@@ -1,0 +1,396 @@
+/* 移动端电子书 · 交互设计稿 · Token 与演示页壳层样式
+ * 颜色全部取自 @tau/themes/tokens.css（6 套主题族 × 明暗），
+ * 下方仅提供暖纸兜底变量（支持直接双击打开 HTML）与移动端字号尺度（对齐 apps/mobile/src/styles.css）。
+ */
+:root {
+  --font:
+    -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei",
+    sans-serif;
+  --font-serif:
+    "Songti SC", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, "Times New Roman", serif;
+  --font-kai: "Kaiti SC", "STKaiti", "BiauKai", Georgia, serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* 移动端字号档位 */
+  --tau-text-hero: 28px;
+  --tau-text-title-lg: 22px;
+  --tau-text-title: 17px;
+  --tau-text-body-lg: 17px;
+  --tau-text-body: 16px;
+  --tau-text-meta: 14px;
+  --tau-text-sm: 13px;
+  --tau-text-micro: 12px;
+  --tau-text-tiny: 11px;
+
+  --radius-card: 20px;
+  --radius-sheet: 28px;
+
+  /* 暖纸浅色兜底 */
+  --tau-bg-page: #f3eee2;
+  --tau-bg-surface: #fffdf9;
+  --tau-bg-surface-hover: #f6f3ef;
+  --tau-bg-track: #e0d6c3;
+  --tau-bg-hover: rgba(67, 57, 44, 0.05);
+  --tau-bg-press: rgba(67, 57, 44, 0.09);
+  --tau-bg-selected: rgba(217, 119, 87, 0.12);
+  --tau-ink-1: #43392c;
+  --tau-ink-2: #6a5c49;
+  --tau-ink-3: #a89a85;
+  --tau-ink-inverse: #fff8ef;
+  --tau-line-1: #e9e1d2;
+  --tau-line-2: rgba(233, 225, 210, 0.55);
+  --tau-accent: hsl(22 58% 42%);
+  --tau-accent-hover: hsl(22 58% 35%);
+  --tau-accent-soft: hsla(22, 58%, 42%, 0.12);
+  --tau-accent-text: #a05236;
+  --tau-focus-ring: 0 0 0 3px rgba(217, 119, 87, 0.28);
+  --tau-ok: #61795f;
+  --tau-ok-soft: #e5ede2;
+  --tau-warn: #a38c4d;
+  --tau-warn-soft: #f6efd6;
+  --tau-danger: #b0564d;
+  --tau-danger-soft: #f6e3e0;
+  --tau-info: #5c7d99;
+  --tau-info-soft: #e2ebf3;
+  --tau-tag-1: #61795f;
+  --tau-tag-1-soft: #e5ede2;
+  --tau-tag-2: #5c7d99;
+  --tau-tag-2-soft: #e2ebf3;
+  --tau-tag-3: #8a7aa6;
+  --tau-tag-3-soft: #ebe6f3;
+  --tau-tag-4: #a38c4d;
+  --tau-tag-4-soft: #f6efd6;
+  --tau-tag-5: #b06a5e;
+  --tau-tag-5-soft: #f6e3e0;
+  --tau-overlay: rgba(67, 57, 44, 0.35);
+  --tau-shadow-card: 0 1px 2px rgba(120, 100, 70, 0.05), 0 10px 24px -14px rgba(120, 100, 70, 0.18);
+  --tau-shadow-lift: 0 1px 2px rgba(120, 100, 70, 0.06), 0 6px 16px -10px rgba(120, 100, 70, 0.22);
+  --tau-shadow-float: 0 16px 40px -12px rgba(120, 100, 70, 0.4);
+
+  /* 划线 5 色语义（映射桌面 annotationModel.ts） */
+  --hl-yellow-bg: rgba(235, 198, 92, 0.34);
+  --hl-yellow-line: var(--tau-tag-4);
+  --hl-red-bg: rgba(217, 118, 106, 0.26);
+  --hl-red-line: var(--tau-tag-5);
+  --hl-green-bg: rgba(118, 168, 115, 0.26);
+  --hl-green-line: var(--tau-tag-1);
+  --hl-blue-bg: rgba(112, 152, 190, 0.26);
+  --hl-blue-line: var(--tau-tag-2);
+  --hl-purple-bg: rgba(154, 134, 190, 0.28);
+  --hl-purple-line: var(--tau-tag-3);
+
+  /* 外舞台底：比页面底略沉半档，衬出设备边框 */
+  --canvas-bg: color-mix(in srgb, var(--tau-bg-track) 45%, var(--tau-bg-page));
+}
+
+[data-mode="dark"] {
+  --hl-yellow-bg: rgba(196, 164, 88, 0.28);
+  --hl-red-bg: rgba(217, 126, 102, 0.28);
+  --hl-green-bg: rgba(140, 171, 135, 0.26);
+  --hl-blue-bg: rgba(131, 174, 207, 0.26);
+  --hl-purple-bg: rgba(165, 150, 200, 0.28);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  font-family: var(--font);
+  background: var(--canvas-bg);
+  color: var(--tau-ink-1);
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+svg.ic {
+  display: block;
+  flex-shrink: 0;
+}
+
+code {
+  font: 12px/1.4 var(--mono);
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+}
+
+/* ── 演示顶栏 ── */
+.doc-head {
+  position: sticky;
+  top: 0;
+  z-index: 60;
+  background: color-mix(in srgb, var(--canvas-bg) 95%, transparent);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--tau-line-1);
+  padding: 12px 24px 10px;
+}
+
+.doc-head-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.doc-title-wrap {
+  flex: 1;
+  min-width: 240px;
+}
+
+.doc-title {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--tau-ink-1);
+}
+
+.doc-sub {
+  font-size: 12px;
+  color: var(--tau-ink-2);
+  margin-top: 2px;
+}
+
+.doc-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.vp-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  gap: 2px;
+}
+
+.vp-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tau-ink-2);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease;
+}
+
+.vp-btn:hover {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-1);
+}
+
+.vp-btn.on {
+  background: var(--tau-ink-1);
+  color: var(--tau-ink-inverse);
+}
+
+.ctrl-select,
+.ctrl-btn {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  color: var(--tau-ink-1);
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition:
+    background 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.ctrl-btn:hover,
+.ctrl-select:hover {
+  background: var(--tau-bg-surface-hover);
+}
+
+.scene-bar {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.scene-pill {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--tau-ink-2);
+  background: color-mix(in srgb, var(--tau-bg-surface) 78%, transparent);
+  border: 1px solid var(--tau-line-2);
+  transition:
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.scene-pill:hover {
+  background: var(--tau-bg-surface);
+  color: var(--tau-ink-1);
+}
+
+.scene-pill.on {
+  background: var(--tau-ink-1);
+  color: var(--tau-ink-inverse);
+  border-color: var(--tau-ink-1);
+}
+
+.scene-pill .badge-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tau-accent);
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+.scene-pill.on .badge-dot {
+  background: var(--tau-ink-inverse);
+  opacity: 0.78;
+}
+
+/* ── 主舞台 ── */
+.stage-wrap {
+  padding: 18px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+}
+
+.stage-banner {
+  width: 100%;
+  max-width: 1240px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  font-size: 12.5px;
+  color: var(--tau-ink-2);
+}
+
+.stage-banner strong {
+  color: var(--tau-ink-1);
+}
+
+.stage-banner-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mini-hint-pill {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mini-hint-pill.neutral {
+  background: var(--tau-bg-hover);
+  color: var(--tau-ink-2);
+}
+
+/* ── 底部架构说明卡 ── */
+.spec-section {
+  width: 100%;
+  max-width: 1240px;
+  margin: 0 auto 48px;
+  padding: 0 24px;
+}
+
+.spec-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  gap: 14px;
+}
+
+.spec-card {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 18px;
+  padding: 16px 18px;
+  box-shadow: var(--tau-shadow-card);
+}
+
+.spec-card h3 {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+  margin-bottom: 8px;
+}
+
+.spec-card li {
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--tau-ink-2);
+}
+
+.spec-card ul {
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+/* ── 滚动条细化 ── */
+.scroll-y {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--tau-line-1) transparent;
+}
+
+.scroll-x {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+
+.scroll-x::-webkit-scrollbar {
+  display: none;
+}

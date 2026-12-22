@@ -30,10 +30,38 @@ export enum Role {
   Tool = "tool",
 }
 
+/** 发送时的阅读位置和本轮材料。跨端用原书身份核对位置，本机编号只用于导航。 */
+export interface BookChatSource {
+  kind: "ebook" | "pdf";
+  id: number;
+  bookCreatedAt: number;
+  librarySourceId?: string;
+  bookHash?: string;
+  label: string;
+  chapterIndex?: number;
+  cfi?: string;
+  page?: number;
+  context: string;
+}
+
+/** 发送时的音视频位置。只保存来源身份，转录按需读取。 */
+export interface MediaChatSource {
+  kind: "video" | "audio";
+  id: number;
+  createdAt: number;
+  title: string;
+  positionMs: number;
+  durationMs?: number;
+  transcriptEndMs?: number;
+  transcriptLength?: number;
+}
+
 export interface TextContent {
   type: "text";
   text: string;
   mentions?: MentionRef[];
+  reading?: BookChatSource;
+  media?: MediaChatSource;
   /** 本条消息用 `$` 点名的 Skill（folderName），发送时注入全文 */
   skills?: string[];
 }

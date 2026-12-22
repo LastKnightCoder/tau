@@ -44,7 +44,6 @@ export function DeviceNameEditor({ name }: { name: string }) {
           onFocus={event => event.target.select()}
           onBlur={() => void commit()}
           onKeyDown={event => {
-            if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") void commit();
             if (event.key === "Escape") {
               event.stopPropagation();

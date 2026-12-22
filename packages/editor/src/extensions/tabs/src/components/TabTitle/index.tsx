@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { useEffect, useRef, useState, useContext } from "react";
 import { X } from "lucide-react";
 import { useDrag, useDrop, type DropTargetMonitor } from "react-dnd";
@@ -138,7 +139,8 @@ const TabTitle = (props: TabTitleProps) => {
           <span className="invisible whitespace-pre" aria-hidden>
             {draft + " "}
           </span>
-          <input
+          <Input
+            data-unstyled
             ref={inputRef}
             value={draft}
             maxLength={MAX_TITLE_LENGTH}
@@ -148,7 +150,7 @@ const TabTitle = (props: TabTitleProps) => {
             onDoubleClick={event => event.stopPropagation()}
             onKeyDown={event => {
               event.stopPropagation();
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) commitRename();
+              if (event.key === "Enter") commitRename();
               if (event.key === "Escape") setEditing(false);
             }}
             className="absolute inset-y-0 left-[3px] h-full w-[calc(100%-6px)] border-0 bg-transparent p-0 caret-[var(--ed-accent)] outline-none"
@@ -186,10 +188,10 @@ const TabTitle = (props: TabTitleProps) => {
       className={containerClass}
     >
       {dropBefore && (
-        <div className="absolute -left-3 top-1/2 z-10 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--ed-accent)]" />
+        <div className="absolute top-1/2 -left-3 z-10 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--ed-accent)]" />
       )}
       {dropAfter && (
-        <div className="absolute -right-3 top-1/2 z-10 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--ed-accent)]" />
+        <div className="absolute top-1/2 -right-3 z-10 h-4 w-0.5 -translate-y-1/2 rounded-full bg-[var(--ed-accent)]" />
       )}
       <span className="max-w-[12em] truncate">{tab.title || "标签"}</span>
       {/* 删除按钮占位固定（无布局跳变），仅激活项与悬停项显形；触屏无悬停，只有激活项可点 */}

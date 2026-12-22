@@ -104,6 +104,8 @@ export const mergeSettingWithDefaults = (setting: Partial<ISetting> | ISetting):
     ? structuredClone(setting.ttsProviders)
     : null;
   merge(mergedSetting, setting);
+  // 旧开关只管远程直链，不能沿用它为插件内容启用整片下载。
+  mergedSetting.misc.video = { autoCacheOnPlay: setting.misc?.video?.autoCacheOnPlay === true };
   for (const key of ["github", "s3"])
     delete (mergedSetting.publish as unknown as Record<string, unknown>)[key];
   // 旧缓存可能带已退役的 embeddingProvider 键，残留会在回传主进程时被写入边界拒绝
@@ -244,7 +246,7 @@ export interface ISetting {
       translateToChinese: boolean;
     };
     video: {
-      autoCacheRemote: boolean;
+      autoCacheOnPlay: boolean;
     };
     image: {
       autoCacheRemote: boolean;
@@ -301,7 +303,7 @@ interface IActions {
   /** 新对话的默认工作目录（空串 = 应用数据目录） */
   setAgentDefaultCwd: (cwd: string) => void;
   setWebClipTranslateToChinese: (enabled: boolean) => void;
-  setAutoCacheRemoteVideo: (enabled: boolean) => void;
+  setAutoCacheVideo: (enabled: boolean) => void;
   setAutoCacheRemoteImage: (enabled: boolean) => void;
   setAutoCacheRemoteAudio: (enabled: boolean) => void;
   setAutoSyncEnabled: (enabled: boolean) => void;
@@ -494,7 +496,7 @@ const initialState: IState = {
         translateToChinese: false,
       },
       video: {
-        autoCacheRemote: true,
+        autoCacheOnPlay: false,
       },
       image: {
         autoCacheRemote: true,
@@ -652,11 +654,11 @@ const useSettingStore = create<IState & IActions>((set, get) => ({
       }),
     });
   },
-  setAutoCacheRemoteVideo: enabled => {
+  setAutoCacheVideo: enabled => {
     const { setting } = get();
     set({
       setting: produce(setting, draft => {
-        draft.misc.video.autoCacheRemote = enabled;
+        draft.misc.video.autoCacheOnPlay = enabled;
       }),
     });
   },

@@ -3,7 +3,7 @@ import type { Descendant } from "slate";
 import { v4 as uuid } from "uuid";
 import BoardUtil from "./BoardUtil.ts";
 import PathUtil from "./PathUtil.ts";
-import { Board, ElementBounds, MindNodeElement, MindDragTarget } from "../types";
+import { Board, BoardElement, ElementBounds, MindNodeElement, MindDragTarget } from "../types";
 import type { MindRange } from "../types/mind";
 import MindThemeUtil from "./MindThemeUtil.ts";
 import {
@@ -23,7 +23,7 @@ import {
 import { assertMindOutlineDepth, type MindOutline } from "./mind-markdown";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { resolveSummaryCollisions } from "./mind-layout/summary-collisions";
-import { adjacentMindSiblings } from "./mind-structure";
+import { adjacentMindSiblings, mindNodeIndex } from "./mind-structure";
 
 const MIND_DRAG_TARGET_RETENTION_SCALE = 1.2;
 
@@ -64,12 +64,33 @@ export class MindUtil {
   /** 按根节点上的 layout 重排整棵树；未知布局回落思维导图 */
   static layout(node: MindNodeElement): MindNodeElement {
     const draft = copyLayoutTree(node);
+    this.place(draft);
+    return freeze(shareLayoutTree(node, draft), true);
+  }
+
+  /** 协作投影没有派生布局字段，只构造一次可写的布局树。 */
+  static layoutProjection(node: BoardElement): MindNodeElement {
+    const initialize = (entry: BoardElement, level: number): MindNodeElement =>
+      ({
+        ...entry,
+        level,
+        actualHeight: entry.height,
+        childrenHeight: 0,
+        leftChildrenHeight: 0,
+        rightChildrenHeight: 0,
+        children: (entry.children ?? []).map(child => initialize(child, level + 1)),
+      }) as MindNodeElement;
+    const draft = initialize(node, 1);
+    this.place(draft);
+    return freeze(draft, true);
+  }
+
+  private static place(draft: MindNodeElement) {
     const layout = getMindLayout(draft);
     reconcileRanges(draft, layout.sides.length > 1);
     normalizeTree(draft, layout.sides.length === 1);
     layout.place(draft);
     resolveSummaryCollisions(draft, layout);
-    return freeze(shareLayoutTree(node, draft), true);
   }
 
   static visibleChildren(node: MindNodeElement) {
@@ -320,31 +341,7 @@ export class MindUtil {
   }
 
   static getRoot(board: Board, node: MindNodeElement): MindNodeElement | null {
-    const roots: MindNodeElement[] = [];
-
-    BoardUtil.dfs(board, currentNode => {
-      if (currentNode.type === "mind-node" && currentNode.level === 1) {
-        roots.push(currentNode as MindNodeElement);
-      }
-    });
-
-    if (roots.length === 0) return null;
-
-    let root: MindNodeElement | null = null;
-    for (let i = 0; i < roots.length; i++) {
-      const currentRoot = roots[i];
-      this.dfs(currentRoot, {
-        before: currentNode => {
-          if (root) return;
-          if (currentNode.id === node.id) {
-            root = currentRoot;
-          }
-        },
-      });
-      if (root) break;
-    }
-
-    return root;
+    return mindNodeIndex(board.children).get(node.id)?.root ?? null;
   }
 
   static addChild(
@@ -559,12 +556,15 @@ export class MindUtil {
   /** 删除节点；括住它们的概要与外框收缩到剩下的区间，整段删光时一并移除 */
   static deleteNodes(root: MindNodeElement, nodes: MindNodeElement[]) {
     const bothSides = getMindLayout(root).sides.length > 1;
+    const ids = new Set(nodes.map(node => node.id));
     const newRoot = produce(root, draft => {
       this.dfs(draft, {
         before: current => {
-          const removed = new Set(
-            nodes.map(node => node.id).filter(id => current.children.some(child => child.id === id))
-          );
+          if (!current.children.length) return;
+          const removed = new Set<string>();
+          for (const child of current.children) {
+            if (ids.has(child.id)) removed.add(child.id);
+          }
           if (!removed.size) return;
           shrinkRangesBeforeRemoval(current, removed, bothSides);
           current.children = current.children.filter(child => !removed.has(child.id));
@@ -925,18 +925,12 @@ export class MindUtil {
   }
 
   static findNodeInTree(root: MindNodeElement, nodeId: string): MindNodeElement | null {
-    let foundNode: MindNodeElement | null = null;
-
-    MindUtil.dfs(root, {
-      before: node => {
-        if (foundNode) return;
-        if (node.id === nodeId) {
-          foundNode = node;
-        }
-      },
-    });
-
-    return foundNode;
+    if (root.id === nodeId) return root;
+    for (const child of root.children ?? []) {
+      const match = MindUtil.findNodeInTree(child, nodeId);
+      if (match) return match;
+    }
+    return null;
   }
 
   static canMoveNode(root: MindNodeElement, node: MindNodeElement): boolean {

@@ -16,7 +16,7 @@ import type { EditorTextField } from "@tau/editor/text-field-contract";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useDrag, useDrop } from "react-dnd";
 import { Check, Copy, Files, PencilLine, Plus, Trash2 } from "lucide-react";
-import { ContextMenu, Menu, cn } from "@tau/ui";
+import { Input, ContextMenu, Menu, cn } from "@tau/ui";
 import { ChromeButton, ChromeGap } from "@tau/whiteboard";
 
 const DND_TYPE = "WHITEBOARD_PAGE_TAB";
@@ -320,7 +320,8 @@ function RenameInput({
     else onCancel();
   };
   return (
-    <input
+    <Input
+      data-unstyled
       autoFocus
       ref={input}
       aria-label={t("chrome.page.name")}
@@ -336,7 +337,6 @@ function RenameInput({
       onKeyDown={e => {
         // 不让画布快捷键（删除元素等）收到按键
         e.stopPropagation();
-        if (e.nativeEvent.isComposing) return;
         if (e.key === "Enter") finish(true);
         if (e.key === "Escape") finish(false);
       }}

@@ -69,6 +69,7 @@ struct Saved {
     path: PathBuf,
     receipt: Receipt,
     hashes: Vec<[u8; 32]>,
+    upgrade_pages: Option<Vec<u32>>,
     revision: i64,
     bytes: usize,
     size: usize,
@@ -164,11 +165,24 @@ impl<'a> Install<'a> {
                 }
             }
         }
-        let Some((size, mut hashes, scanned)) =
-            verified::before_install(db, expected, &self.context)
+        let Some((size, hashes, scanned)) = verified::before_install(db, expected, &self.context)
         else {
             return Ok(None);
         };
+        self.stage_pages(db, receipt, current, size, hashes, scanned, false)
+            .map(Some)
+    }
+
+    pub(super) fn stage_pages(
+        &self,
+        db: &Connection,
+        mut receipt: Receipt,
+        current: i64,
+        size: usize,
+        mut hashes: Vec<[u8; 32]>,
+        scanned: bool,
+        required: bool,
+    ) -> Result<wal::Evidence, String> {
         let slot = if slot(db).map_err(|_| INVALID)? == Some(0) {
             1
         } else {
@@ -178,20 +192,25 @@ impl<'a> Install<'a> {
         db.execute("INSERT INTO main.schema_meta(key,value,updated_at) VALUES(?,?,0) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=0",
             rusqlite::params![MARKER,format!("{slot}/{}",uuid::Uuid::new_v4())]).map_err(|e|e.to_string())?;
         let saved = self.saved.clone();
-        Ok(Some(wal::Evidence::new(size, move |changed, count| {
+        Ok(wal::Evidence::new(size, move |changed, count| {
             let old = hashes.len();
             if count > verified::MAX_PAGES
                 || (count as usize) < old
                 || count as usize - old > wal::MAX_FRAMES
                 || (old as u32 + 1..=count).any(|p| !changed.contains_key(&p))
             {
-                return Ok(());
+                return if required {
+                    Err(INVALID.into())
+                } else {
+                    Ok(())
+                };
             }
             let bytes = if scanned {
                 size * count as usize
             } else {
                 size * changed.len()
             };
+            let upgrade_pages = required.then(|| changed.keys().copied().collect());
             hashes.resize(count as usize, [0; 32]);
             for (page, hash) in changed {
                 hashes[page as usize - 1] = hash;
@@ -204,12 +223,13 @@ impl<'a> Install<'a> {
                 path,
                 receipt,
                 hashes,
+                upgrade_pages,
                 revision: current,
                 bytes,
                 size,
             });
             Ok(())
-        })))
+        }))
     }
 
     pub(crate) fn finish(&self, db: &Connection, token: &str) -> Option<Value> {
@@ -221,7 +241,13 @@ impl<'a> Install<'a> {
         // 即便进程在这里被终止，重开也能找到事务所选的备用证明。
         publish(&saved.path, &self.anchor, &saved.receipt);
         super::tail::activate(db, &self.anchor, saved.revision);
-        verified::remember_install(token, &self.context, saved.size, saved.hashes);
+        verified::remember_install(
+            token,
+            &self.context,
+            saved.size,
+            saved.hashes,
+            saved.upgrade_pages,
+        );
         Some(
             json!({"status":"saved","bytes":saved.bytes,"rootPages":count,"fullScan":saved.bytes==count*saved.size,"durationMs":self.started.elapsed().as_millis()}),
         )

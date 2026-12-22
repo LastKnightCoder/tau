@@ -147,16 +147,51 @@ it("目标变化时未修改的编辑器关闭不会覆盖新值", async () => {
   expect(element.querySelector("input")).toBeNull();
 });
 
+const detail = (rowId: string) => (
+  <RowDetailModal
+    rowId={rowId}
+    columns={columns}
+    pluginManager={manager}
+    theme="light"
+    onClose={noop}
+  />
+);
+
+it("行标题组词时收到远端改名，取消选词后失焦不写回旧标题", async () => {
+  await render(detail("a"));
+  const field = document.querySelector("textarea");
+  if (!field) throw new Error("未找到行标题");
+  const input = (value: string) => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+      field,
+      value
+    );
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+  };
+  await act(async () => field.focus());
+  await act(async () => {
+    field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input("Alphaxiao");
+  });
+  await act(async () => {
+    store
+      .getState()
+      .dispatch(
+        { type: "rows.apply", changes: { upsert: [{ id: "a", title: "远端" }], remove: [] } },
+        "external"
+      );
+  });
+  expect(field.value).toBe("Alphaxiao");
+  await act(async () => {
+    input("Alpha");
+    field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+  });
+  await act(async () => field.blur());
+  expect(store.getState().rows.find(row => row.id === "a")?.title).toBe("远端");
+  expect(field.value).toBe("远端");
+});
+
 it("已打开的详情消费另一行请求后切换行身份", async () => {
-  const detail = (rowId: string) => (
-    <RowDetailModal
-      rowId={rowId}
-      columns={columns}
-      pluginManager={manager}
-      theme="light"
-      onClose={noop}
-    />
-  );
   await render(detail("a"));
   await render(detail("b"));
   expect(document.querySelector("textarea")?.value).toBe("Beta");

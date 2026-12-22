@@ -191,7 +191,7 @@ export const contextToolsProvider: MCPProviderDefinition = {
       risk: "read",
       description:
         "在主窗口导航到指定页面、内容实体、白板、PDF、电子书（EPUB 等）、项目、数据表、Notebook 或设置分区。" +
-        "新建白板后可调用本工具打开白板（waitForHost 默认 true，最长等待 3 秒至画布宿主就绪），再调用 get_whiteboard_context 进行编辑。" +
+        "仅需编辑或截图时直接向 get_whiteboard_context 传 whiteboardId 和 contentId，不必打开。用户要查看时打开白板（waitForHost 默认 true，最长等 3 秒）。" +
         "打开文章或项目文档时可传 compose=true 进入创作模式。",
       parameters: {
         type: "object",

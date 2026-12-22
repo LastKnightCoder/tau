@@ -9,7 +9,10 @@ import { ReplicaStore } from "@tau/database-replication/store";
 import { mainReplicaProtocolOptions } from "@tau/database-replication/main/storage";
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import { createMobileCapturePlanner, type ReplicaInvoke } from "../../src/services/replica-capture";
-import { createMobileReplicaWorker } from "../../src/services/replica-worker/endpoint";
+import {
+  createMobileReplicaWorker,
+  prepareOfflineCaptures,
+} from "../../src/services/replica-worker/endpoint";
 import { settleLibraryRequests } from "../../src/services/ipc-requests";
 import type { MobileReplicaHost } from "../../src/services/replica-host";
 import { restoreMobileReplicaRegistration } from "../../src/services/replica-registration";
@@ -1568,7 +1571,9 @@ window.runReplicationBrowser = runReplicationBrowser;
 window.runReplicationUpgrade = runReplicationUpgrade;
 
 export async function runReplicationUpgrade(input: {
+  localFirst?: boolean;
   registration: ReplicaRegistration;
+  prepareOffline?: "once" | "pause";
   policies?: Record<string, TablePolicy>;
   relayToken: string;
   upgradeOnly?: true;
@@ -1648,17 +1653,71 @@ export async function runReplicationUpgrade(input: {
     },
   });
   setActiveDatabase("library");
+  if (input.prepareOffline && input.policies) {
+    const {
+      observation: { capture },
+    } = await transport<{
+      observation: { capture: CapturedSourceConfiguration };
+    }>("replica_upgrade", { payload: { command: "observe" } });
+    const options = { policies: input.policies, profileAnchor: input.registration };
+    const scope = { database: "library", configuration: capture };
+    const prepare = (signal: AbortSignal, port: ReplicaInvoke) =>
+      prepareOfflineCaptures(scope, options, () => undefined, signal, undefined, port);
+    if (input.prepareOffline === "pause") {
+      const controller = new AbortController();
+      const stopAfterCheckpoint: ReplicaInvoke = async <T>(
+        command: string,
+        args: { payload: unknown }
+      ) => {
+        const reply = await transport<T>(command, args);
+        if (
+          command === "replica_snapshot_receipt" &&
+          (args.payload as { partial?: boolean }).partial &&
+          (reply as { status?: string }).status === "saved"
+        )
+          controller.abort();
+        return reply;
+      };
+      try {
+        await prepare(controller.signal, stopAfterCheckpoint);
+        throw new Error("idle worker did not pause");
+      } catch (error) {
+        if (
+          !controller.signal.aborted ||
+          !(error instanceof Error) ||
+          !error.message.includes("REPLICA_CLOSED")
+        )
+          throw error;
+      }
+    } else await prepare(new AbortController().signal, transport);
+    setActiveDatabase("");
+    return {
+      puts: [] as string[],
+      profile: capture.profileHash,
+      origin: input.registration.profileHash,
+    };
+  }
   const context = {
     database: "library",
     generation: input.registration.generation,
     version: databaseReplacementState("library").version,
   };
   const old = records.get(key);
-  const before = await transport<{ required: boolean }>("replica_upgrade", {
+  const before = await transport<{ required: boolean; boundary?: unknown }>("replica_upgrade", {
     payload: { command: "observe" },
   });
-  assert(before.required || input.resumeCurrent, "old ordinary schema did not request an upgrade");
-  if (before.required)
+  assert(
+    before.required || input.resumeCurrent || (input.localFirst && before.boundary),
+    "old ordinary schema did not request an upgrade"
+  );
+  if (input.localFirst && before.required)
+    await prepareActiveMobileReplicaUpgrade({
+      transport,
+      registrations,
+      localOnly: true,
+      ...(input.policies ? { policies: () => input.policies as Record<string, TablePolicy> } : {}),
+    });
+  if (before.required || (input.localFirst && before.boundary))
     await prepareActiveMobileReplicaUpgrade({
       transport,
       registrations,
@@ -1667,9 +1726,10 @@ export async function runReplicationUpgrade(input: {
   assert(records.get(key) === old, "upgrade replaced the original secure registration");
   const after = await transport<{
     required: boolean;
+    boundary?: unknown;
     observation: { capture: CapturedSourceConfiguration };
   }>("replica_upgrade", { payload: { command: "observe" } });
-  assert(!after.required, "upgrade left the ordinary schema incomplete");
+  assert(!after.required && !after.boundary, "upgrade left the ordinary schema incomplete");
   assert(
     input.expectedProfileHash
       ? after.observation.capture.profileHash === input.expectedProfileHash

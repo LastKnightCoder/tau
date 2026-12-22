@@ -104,7 +104,7 @@ export async function drainCapturedChanges(
       }
     }
     if (++stalled >= 3)
-      throw new Error("REPLICA_CAPTURE_PENDING: 本机持续写入，未确认的更改已保留");
+      throw new Error("REPLICA_CAPTURE_PENDING: 暂时无法确认本机改动，未确认的更改已保留");
     await new Promise<void>(resolve => setTimeout(resolve, 100 * stalled));
   }
 }

@@ -4,11 +4,15 @@ import os from "os";
 import path from "path";
 
 // 难以用真实文件构造 encrypted/needsOcr 等失败场景，此处 mock anydoc
-// 只验证错误码到中文提示的映射；真实转换见 markitdown-node.test.ts
+// 真实转换见 markitdown-node.test.ts
 vi.mock("@firecrawl/anydoc", () => ({
   toMarkdown: vi.fn(),
 }));
 
+vi.mock("../pdf-extract-client", () => ({ extractPdfInWorker: vi.fn() }));
+vi.mock("../../services/ocr", () => ({ ocrRelay: { connected: true } }));
+
+import { extractPdfInWorker } from "../pdf-extract-client";
 import { toMarkdown } from "@firecrawl/anydoc";
 import { convertDocumentToMarkdown } from "../markitdown-node";
 import { must } from "../../test-support";
@@ -23,6 +27,23 @@ beforeEach(async () => {
 });
 
 describe("convertDocumentToMarkdown：anydoc 错误码映射", () => {
+  it("补页码失败仍能保留正文，但识别失败不能把不完整的 PDF 当作成功", async () => {
+    const filePath = path.join(tempDir, "text.pdf");
+    await fs.writeFile(filePath, "%PDF-1.7\n");
+    mockedToMarkdown.mockResolvedValue("可读正文");
+    vi.mocked(extractPdfInWorker)
+      .mockRejectedValueOnce(new Error("无法读取目录"))
+      .mockImplementationOnce(async (_path, _progress, _password, conversion) => {
+        must(conversion).onRecognitionStart();
+        throw new Error("扫描页识别失败");
+      });
+    const readable = await convertDocumentToMarkdown(filePath);
+    expect(readable.textContent).toBe("可读正文");
+    const incomplete = await convertDocumentToMarkdown(filePath);
+    expect(incomplete.success).toBe(false);
+    expect(incomplete.textContent).toBeNull();
+  });
+
   it.each([
     ["encrypted", "文档已加密，无法解析"],
     ["needsOcr", "PDF 为扫描版或纯图片页面，无法提取文本"],

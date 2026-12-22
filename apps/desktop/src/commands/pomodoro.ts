@@ -13,6 +13,11 @@ import type {
   PomodoroCycleSettings,
 } from "@/types/pomodoro";
 import type { PomodoroNoteRequest, PomodoroNotePage } from "@tau/db-schema/pomodoro";
+export function pluginPomodoroCommand<T>(
+  input: import("@/types/pomodoro").PluginPomodoroRequest
+): Promise<T> {
+  return invoke("plugin-data:pomodoro", input);
+}
 export function listPomodoroNotes(params: PomodoroNoteRequest): Promise<PomodoroNotePage> {
   return invoke("pomodoro:list-notes", params);
 }

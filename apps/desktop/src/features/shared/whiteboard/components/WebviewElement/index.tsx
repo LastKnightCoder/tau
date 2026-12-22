@@ -9,7 +9,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useMemoizedFn } from "ahooks";
-import { Menu, toast } from "@tau/ui";
+import { Input, Menu, toast } from "@tau/ui";
 import { MoreHorizontal, Pencil, RefreshCw, Upload } from "lucide-react";
 import { If } from "@tau/ui";
 import { ResizeCircle as ResizeCircle } from "@tau/whiteboard";
@@ -297,7 +297,8 @@ const WebviewElementComponent = memo((props: WebviewElementProps) => {
           >
             <If condition={isEditingUrl}>
               <div className={styles.toolBar}>
-                <input
+                <Input
+                  data-unstyled
                   ref={inputRef}
                   type="text"
                   className={styles.urlInput}

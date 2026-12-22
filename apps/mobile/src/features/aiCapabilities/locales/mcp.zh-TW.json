@@ -21,7 +21,7 @@
   "source.writes": " · {{count}} 個會修改",
   "source.readonly": " · 唯讀",
   "host.knowledge.name": "筆記與搜尋",
-  "host.knowledge.description": "檢索、閱讀、定位並以 Diff 審核改寫正文，以唯讀 SQL 查詢資料庫",
+  "host.knowledge.description": "檢索和閱讀筆記、PDF、電子書及影音轉錄，按 Diff 審批改寫筆記，以唯讀 SQL 查詢資料庫",
   "host.notes.name": "卡片、文章與日記",
   "host.notes.description": "讀寫卡片、文章與日記碎碎念，管理標題、置頂與標籤",
   "host.projects.name": "專案與雙鏈",

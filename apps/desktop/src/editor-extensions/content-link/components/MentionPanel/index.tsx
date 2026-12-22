@@ -8,16 +8,15 @@ import { useContentLinkI18n } from "../../i18n";
 
 import { memo, useEffect, useLayoutEffect, useState, useRef, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { useDebounceFn } from "ahooks";
+import { useMemoizedFn } from "ahooks";
 import { Editor } from "slate";
 import { ReactEditor } from "slate-react";
 import { Search } from "lucide-react";
-import { Spinner } from "@tau/ui";
+import { Spinner, usePortalContainer } from "@tau/ui";
 import { searchContent, getAllIndexResults } from "@/utils/search";
 import useEmbeddingConfig from "@/hooks/useEmbeddingConfig";
 import { COMPOSER_ANCHOR_ATTR, ComposerPanel, ComposerPanelFooter } from "@tau/shared";
 import useMentionPanelStore from "../../stores/useMentionPanelStore";
-import { cleanupMentionPanel } from "../../plugins/withMentionCommands";
 import List from "./List";
 import { isMentionableResult } from "@/services/plugin-entity-kinds";
 
@@ -41,6 +40,7 @@ const findComposerAnchor = (editor: Editor): HTMLElement | null => {
 const MentionPanel = memo((props: IMentionPanelProps) => {
   const { t } = useContentLinkI18n();
   const { editor } = props;
+  const portalContainer = usePortalContainer();
   const modelInfo = useEmbeddingConfig();
   const panelRef = useRef<HTMLDivElement>(null);
   const [panelStyle, setPanelStyle] = useState<CSSProperties>({ left: 0, top: 0 });
@@ -75,10 +75,6 @@ const MentionPanel = memo((props: IMentionPanelProps) => {
     const handleClickOutside = (event: MouseEvent) => {
       if (panelRef.current && !panelRef.current.contains(event.target as Node)) {
         reset();
-        // 卸载面板
-        setTimeout(() => {
-          cleanupMentionPanel(editor);
-        }, 0);
       }
     };
 
@@ -86,54 +82,46 @@ const MentionPanel = memo((props: IMentionPanelProps) => {
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
     };
-  }, [mentionPanelVisible, reset, editor]);
+  }, [mentionPanelVisible, reset]);
 
-  // 防抖搜索函数
-  const { run: debouncedSearch } = useDebounceFn(
-    async (query: string) => {
-      setLoading(true);
-      try {
-        const results = await searchContent({
+  const search = useMemoizedFn((query: string) =>
+    query
+      ? searchContent({
           query,
           types: ["card", "article", "project-item", "plugin-entity"],
           limit: 10,
           modelInfo,
-        });
-        setSearchResults(results.filter(isMentionableResult));
-      } catch (error) {
-        console.error("搜索失败:", error);
-        setSearchResults([]);
-      } finally {
-        setLoading(false);
-      }
-    },
-    { wait: 300 }
+        })
+      : getAllIndexResults()
   );
 
-  // 当输入值变化时触发搜索
   useEffect(() => {
     if (!mentionPanelVisible) return;
 
+    // 同一个编辑器会复用 store，关闭或换词后忽略旧请求。
+    let active = true;
     const query = inputValue.slice(trigger.length);
-    if (!query) {
-      // 只有触发词时，显示所有最近的文档
+    const load = async () => {
       setLoading(true);
-      getAllIndexResults()
-        .then(results => {
-          setSearchResults(results.filter(isMentionableResult).slice(0, 10));
-        })
-        .catch(error => {
-          console.error("获取所有文档失败:", error);
-          setSearchResults([]);
-        })
-        .finally(() => {
-          setLoading(false);
-        });
-    } else {
-      // 有关键字时进行搜索
-      debouncedSearch(query);
-    }
-  }, [inputValue, trigger, mentionPanelVisible, debouncedSearch, setSearchResults, setLoading]);
+      try {
+        const results = await search(query);
+        if (active) setSearchResults(results.filter(isMentionableResult).slice(0, 10));
+      } catch (error) {
+        if (!active) return;
+        console.error("获取引用候选失败:", error);
+        setSearchResults([]);
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+
+    const timer = query ? window.setTimeout(load, 300) : undefined;
+    if (!query) void load();
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [inputValue, trigger, mentionPanelVisible, search, setSearchResults, setLoading]);
 
   // 定位：对话输入框里贴外框上沿，否则跟随光标
   useLayoutEffect(() => {
@@ -171,7 +159,7 @@ const MentionPanel = memo((props: IMentionPanelProps) => {
     finalTop = Math.max(GAP, finalTop);
 
     setPanelStyle({ left: finalLeft, top: finalTop, width: CARET_PANEL_WIDTH });
-  }, [position, mentionPanelVisible, searchResults, loading, editor]);
+  }, [position, mentionPanelVisible, searchResults, loading, editor, portalContainer]);
 
   if (!mentionPanelVisible) return null;
 
@@ -210,7 +198,7 @@ const MentionPanel = memo((props: IMentionPanelProps) => {
         ]}
       />
     </ComposerPanel>,
-    document.body
+    portalContainer
   );
 });
 

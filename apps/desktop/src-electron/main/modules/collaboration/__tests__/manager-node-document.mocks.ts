@@ -8,6 +8,7 @@ export const host = {
   dir: "",
   serverUrl: "http://test",
   databases: new Map<string, Database.Database>(),
+  notifyExternalWrite: vi.fn<(event: string, databaseName: string) => void>(),
   replicaTables: new Set<string>(),
   resources: new Map<string, ReplicaResourceFiles>(),
   windowToDatabase: new Map([[1, "library"]]),
@@ -20,6 +21,7 @@ export async function resetAfterEach() {
   vi.unstubAllGlobals();
   for (const run of cleanup.splice(0).reverse()) await run();
   host.databases.clear();
+  host.notifyExternalWrite.mockReset();
   host.replicaTables.clear();
   host.resources.clear();
   host.serverUrl = "http://test";

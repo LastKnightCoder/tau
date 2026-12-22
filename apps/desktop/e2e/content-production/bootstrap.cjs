@@ -92,7 +92,7 @@ if (process.env.TAU_REPLICA_VALIDATION === "1") {
       event.preventDefault();
       window.setTitle("Tau 本机隔离复制验证");
     });
-    window.on("show", () => window.hide());
+    if (process.env.TAU_MIND_DESKTOP !== "1") window.on("show", () => window.hide());
   });
 }
 const transaction = Sqlite.prototype.transaction;

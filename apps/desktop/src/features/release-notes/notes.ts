@@ -19,12 +19,17 @@ const BUNDLED_NOTES: ReleaseNote[] = Object.entries(
 });
 
 export function compareVersions(a: string, b: string): number {
-  const left = a.split(".").map(Number);
-  const right = b.split(".").map(Number);
+  const [leftCore = "", leftBeta] = a.split("-beta.");
+  const [rightCore = "", rightBeta] = b.split("-beta.");
+  const left = leftCore.split(".").map(Number);
+  const right = rightCore.split(".").map(Number);
   for (let index = 0; index < 3; index++) {
     if (left[index] !== right[index]) return (left[index] ?? 0) - (right[index] ?? 0);
   }
-  return 0;
+  if (leftBeta === rightBeta) return 0;
+  if (leftBeta === undefined) return 1;
+  if (rightBeta === undefined) return -1;
+  return Number(leftBeta) - Number(rightBeta);
 }
 
 /** 截取 (from, to] 区间的公告并从新到旧排列；from 为空时只取 to 这一版 */

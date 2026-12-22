@@ -1,6 +1,7 @@
+import { serializeEbookParseOptions } from "@tau/epub-engine/txt";
 /**
  * 读取电子书字节给 foliate-js：本地直接读，远程先缓存到本地。
- * 查询按库连接与 updateTime 隔离；离开后不常驻大体积字节缓存。
+ * 查询按库连接、原件时间与分章规则隔离；离开后不常驻大体积字节缓存。
  */
 
 import { useQuery } from "@tanstack/react-query";
@@ -26,7 +27,14 @@ export function useEbookFile(book: Ebook): EbookFileSource {
   const { commands, connectionId } = useDatabaseCommands(FILE_COMMANDS, database);
   const query = useQuery({
     queryKey: databaseQueryKey(
-      ["ebooks", "file", database, book.id, book.updateTime],
+      [
+        "ebooks",
+        "file",
+        database,
+        book.id,
+        book.updateTime,
+        serializeEbookParseOptions(book.parseOptions ?? null),
+      ],
       connectionId
     ),
     queryFn: async ({ signal }) => {

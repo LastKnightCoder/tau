@@ -18,7 +18,10 @@ pub fn pomodoro_list_notes(
     list_notes(&conn, payload)
 }
 
-fn list_notes(conn: &Connection, payload: PomodoroNoteRequest) -> Result<PomodoroNotePage, String> {
+pub(super) fn list_notes(
+    conn: &Connection,
+    payload: PomodoroNoteRequest,
+) -> Result<PomodoroNotePage, String> {
     let after = payload.after.unwrap_or(0);
     let limit = payload.limit.unwrap_or(50);
     if payload.session_id < 1 || after < 0 || !(1..=100).contains(&limit) {
@@ -127,7 +130,7 @@ pub(crate) fn update_session(
     Ok(result)
 }
 
-fn update_session_in_transaction(
+pub(super) fn update_session_in_transaction(
     tx: &Transaction<'_>,
     session_id: i64,
     focus_ms: i64,
@@ -195,7 +198,7 @@ fn update_session_in_transaction(
     {
         return Err("调整后的结束时间超出范围".into());
     }
-    tx.execute("UPDATE pomodoro_sessions SET focus_ms=?1,end_time=?2,pause_total_ms=?3,pause_count=?4,pauses=?5,update_time=?6 WHERE id=?7",params![focus_ms,end,pause_total,valid_pauses.len() as i64,serde_json::to_string(&valid_pauses).map_err(|e|e.to_string())?,now_millis(),session_id]).map_err(|e|e.to_string())?;
+    tx.execute("UPDATE pomodoro_sessions SET focus_ms=?1,end_time=?2,pause_total_ms=?3,pause_count=?4,pauses=?5,update_time=MAX(update_time+1,?6) WHERE id=?7",params![focus_ms,end,pause_total,valid_pauses.len() as i64,serde_json::to_string(&valid_pauses).map_err(|e|e.to_string())?,now_millis(),session_id]).map_err(|e|e.to_string())?;
     crate::database::calendar::replan_session_calendar(
         tx,
         session_id,

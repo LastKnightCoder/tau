@@ -1,5 +1,5 @@
 import { useEffect, useRef, type KeyboardEvent, type SyntheticEvent } from "react";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 
 /**
  * 引用改名的输入框：挂载即全选，↵ / 失焦保存，Esc 取消。
@@ -35,7 +35,6 @@ export function RenameInput({
   const isolate = (event: SyntheticEvent) => event.stopPropagation();
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     event.stopPropagation();
-    if (event.nativeEvent.isComposing) return;
     if (event.key === "Enter") {
       event.preventDefault();
       finish(true);
@@ -46,7 +45,8 @@ export function RenameInput({
   };
 
   return (
-    <input
+    <Input
+      data-unstyled
       ref={ref}
       defaultValue={initial}
       aria-label={ariaLabel}

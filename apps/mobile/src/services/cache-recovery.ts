@@ -9,6 +9,7 @@ import {
   prepareNodeResourceUpdate,
   readDocumentIdentity,
   validateNodeDocument,
+  waitForDocumentInput,
   type CacheRecoveryAdoption,
   type CacheRecoveryMaterial,
   type CacheRecoveryPage,
@@ -305,6 +306,7 @@ export async function recoverNativeCache(options: {
             plan.adoption && { ...plan.adoption, recoveredInput: plan.recoveredInput },
             cached.draftRevision
           );
+          await waitForDocumentInput(doc);
           check();
           Object.assign(metadata, next);
           for (const [reference, path] of plan.paths) paths.set(reference, path);
@@ -324,6 +326,7 @@ export async function recoverNativeCache(options: {
         await validateNodeDocument(current, readDocumentIdentity(doc), doc, {
           allowLocalResources: metadata.mode === "local",
         });
+        await waitForDocumentInput(doc);
         check();
         for (const [reference, path] of Object.entries(cached.metadata.resourcePaths ?? {})) {
           if (typeof path !== "string" || (paths.has(reference) && paths.get(reference) !== path))

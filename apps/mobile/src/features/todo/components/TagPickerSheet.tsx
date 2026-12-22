@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { useEffect, useRef, useState } from "react";
 import { BottomSheet } from "../../../components/BottomSheet";
 import { useTodoI18n } from "../i18n";
@@ -83,7 +84,8 @@ export function TagPickerSheet({
   return (
     <BottomSheet open={open} title={t("tags.manage")} onClose={onClose}>
       <div className="flex gap-2">
-        <input
+        <Input
+          data-unstyled
           type="text"
           aria-label={t("tags.label")}
           value={input}

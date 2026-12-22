@@ -1,7 +1,14 @@
 import type { VideoHostResponse } from "./video-host-failure";
 import type { MediaProgressSemantic } from "./media-progress";
 import type { MediaPickerRequest } from "./media-picker";
-import type { SelectedVideoItem, VideoCaptions, VideoPlaybackSource, VideoRef } from "@tau/plugins";
+import type {
+  SelectedVideoItem,
+  VideoCaptions,
+  VideoPlaybackSource,
+  VideoPlaybackOptions,
+  VideoQuality,
+  VideoRef,
+} from "@tau/plugins";
 
 /** 在线视频提供方请求：主窗口渲染宿主按当前设置创建插件实例后执行。 */
 export type VideoRendererRequest =
@@ -10,7 +17,8 @@ export type VideoRendererRequest =
   | { kind: "match"; url: string; pluginId?: string }
   | { kind: "resolveUrl"; pluginId: string; url: string }
   | { kind: "cacheKey"; pluginId: string; ref: VideoRef }
-  | { kind: "playback"; pluginId: string; ref: VideoRef }
+  | { kind: "qualities"; pluginId: string; ref: VideoRef; dashCodecs: readonly string[] }
+  | { kind: "playback"; pluginId: string; ref: VideoRef; options?: VideoPlaybackOptions }
   | { kind: "captions"; pluginId: string; ref: VideoRef };
 
 export interface VideoRendererResults {
@@ -18,6 +26,7 @@ export interface VideoRendererResults {
   match: string | null;
   resolveUrl: SelectedVideoItem;
   cacheKey: string;
+  qualities: VideoQuality[];
   playback: VideoPlaybackSource;
   captions: VideoCaptions | null;
 }
@@ -61,15 +70,26 @@ export interface OnlineVideoCacheProgress extends MediaProgressSemantic {
 }
 
 export interface OnlineVideoCacheResult {
+  id?: string;
   localPath: string;
   fileSize: number;
   cached: boolean;
 }
 
-/** 播放取源结果：已缓存或下载型源返回本地路径，流式源返回本机代理地址与会话 ID。 */
+/** 分轨播放清单只含本机代理地址。 */
 export type OnlineVideoPlaybackResult =
   | { mode: "local"; localPath: string; fileSize: number; cached: boolean }
-  | { mode: "stream" | "hls"; url: string; sessionId: string };
+  | {
+      mode: "stream" | "hls";
+      url: string;
+      sessionId: string;
+      audioSessionId?: string;
+      manifest?: string;
+      candidate?: string;
+      canDownload?: boolean;
+      manualOnly?: boolean;
+    }
+  | { mode: "download"; canDownload: true };
 
 /** 转录/索引等需要本地媒体的结果：缓存型给视频文件，流式源按需仅提取音频文件。 */
 export type OnlineVideoMediaResult = {

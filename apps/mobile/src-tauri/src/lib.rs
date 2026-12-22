@@ -27,8 +27,10 @@ mod library_resources;
 mod logger;
 mod mcp_settings;
 mod media_cache;
+mod media_network;
 mod media_stream;
 mod models;
+mod network_address;
 mod plugin_ai;
 mod plugin_ai_skills;
 mod plugin_center;
@@ -50,6 +52,7 @@ mod resource_upload;
 mod setting;
 mod sync;
 mod tts_settings;
+mod video_fullscreen;
 mod widget_bridge;
 
 use rusqlite::ffi::sqlite3_auto_extension;
@@ -101,8 +104,11 @@ pub fn run() {
         .manage(media_stream::MediaStreamManager::default())
         .register_asynchronous_uri_scheme_protocol("taupages", |context, request, responder| {
             let owner = context.webview_label().to_owned();
+            let app = context.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(database::replica_snapshot::pages::respond(&owner, request));
+                responder.respond(database::replica_snapshot::pages::respond(&owner, request, |scope| {
+                    database::replica_snapshot::validate_active_scope(&app, scope)
+                }));
             });
         })
         .register_asynchronous_uri_scheme_protocol("tauplan", |context, request, responder| {
@@ -413,6 +419,7 @@ pub fn run() {
             database::project_item_link,
             database::project_item_remove_at,
             database::project_item_move,
+            database::plugin_pomodoro,
             database::pomodoro_list_presets,
             database::pomodoro_create_preset,
             database::pomodoro_update_preset,
@@ -549,6 +556,7 @@ pub fn run() {
             incoming_file::incoming_file_take,
             incoming_share::incoming_share_take,
             incoming_share::incoming_share_commit_attachment,
+            incoming_share::incoming_share_read_book,
             incoming_share::incoming_share_read_image_data_url,
             incoming_share::incoming_share_acknowledge,
             incoming_share::incoming_share_release,
@@ -576,6 +584,8 @@ pub fn run() {
             database::random_walk_mute,
             database::media_note_list,
             database::media_note_get,
+            database::media_note_chats,
+            database::media_note_link_chat,
             database::media_note_create,
             database::media_note_update_meta,
             database::media_note_batch_update,
@@ -587,14 +597,38 @@ pub fn run() {
             database::media_note_note_delete,
             database::media_note_delete_impact,
             database::media_note_delete_batch,
+            database::ebook_list,
+            database::ebook_get,
+            database::ebook_import,
+            database::ebook_update_meta,
+            database::ebook_batch_update,
+            database::ebook_rename_tag,
+            database::ebook_delete_tag,
+            database::ebook_record_progress,
+            database::ebook_annotations_list,
+            database::ebook_annotation_upsert,
+            database::ebook_annotation_delete,
+            database::ebook_bookmarks_list,
+            database::ebook_bookmark_upsert,
+            database::ebook_bookmark_delete,
+            database::ebook_delete_impact,
+            database::ebook_delete_batch,
+            database::ebook_related_list,
+            database::ebook_create_related_doc,
+            database::ebook_link_related,
+            database::ebook_read_file_bytes,
             media_stream::media_stream_open,
             media_stream::media_stream_close,
             media_stream::media_stream_resolve_refresh,
             media_stream::media_stream_health,
             media_cache::media_cache_status,
+            media_cache::media_cache_manage,
+            media_cache::media_cache_remove,
+            media_cache::media_cache_release,
             media_cache::media_cache_prepare,
             media_cache::media_cache_cancel,
             media_cache::media_audio_peaks,
+            video_fullscreen::set_video_fullscreen,
             request_background
         ])
         .setup(|app| {

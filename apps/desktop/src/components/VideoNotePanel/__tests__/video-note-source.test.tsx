@@ -75,13 +75,13 @@ describe("useVideoNoteSource", () => {
     expect(r.result).toMatchObject({ src: "blob:bili", useLocalVideo: false, ready: true });
   });
 
-  it("远程视频下载中：未就绪", () => {
+  it("远程视频默认只查缓存，未就绪时不下载", () => {
     online.mockReturnValue(idle);
     remote.mockReturnValue({ ...idle, loading: true });
     remoteStream.mockReturnValue(idleStream);
     const r = renderSource({ type: "remote", url: "https://x/v.mp4" } as VideoMetaInfo);
     unmount = r.unmount;
-    expect(remote).toHaveBeenCalledWith("https://x/v.mp4", {});
+    expect(remote).toHaveBeenCalledWith("https://x/v.mp4", { autoDownload: false });
     expect(r.result).toMatchObject({ loading: true, ready: false });
   });
 

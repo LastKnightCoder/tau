@@ -42,6 +42,7 @@ export type * from "./upload";
 export type * from "./tts";
 export type * from "./images";
 export type * from "./embeddings";
+export type * from "./ocr";
 export type * from "./video";
 export type * from "./audio";
 export type * from "./publish";
@@ -155,6 +156,8 @@ export type {
 } from "./query";
 export {
   PluginConflictError,
+  PluginPomodoroError,
+  type PluginPomodoroErrorCode,
   PluginSyncResetRequiredError,
   type PluginSyncResetReason,
 } from "./errors";
@@ -205,6 +208,8 @@ export type {
   PluginPermissionDenial,
 } from "./permissions";
 export type * from "./flashcards";
+export type * from "./pomodoro";
+export { usePomodoroTimer, type PluginPomodoroTimerState } from "./use-pomodoro-timer";
 export type * from "./services";
 export { usePluginServices } from "./service-access";
 export type {

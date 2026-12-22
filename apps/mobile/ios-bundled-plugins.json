@@ -7,6 +7,16 @@
       "enabledByDefault": true,
       "share": true
     },
-    { "id": "tau.sync-webdav", "source": "tau-plugin-webdav", "enabledByDefault": false }
+    { "id": "tau.sync-webdav", "source": "tau-plugin-webdav", "enabledByDefault": false },
+    { "id": "tau.sync-server", "source": "tau-plugin-sync-server", "enabledByDefault": false },
+    { "id": "tau.sync-s3", "source": "tau-plugin-s3", "enabledByDefault": false },
+    { "id": "tau.sync-oss", "source": "tau-plugin-oss", "enabledByDefault": false },
+    { "id": "tau.sync-github", "source": "tau-plugin-github", "enabledByDefault": false },
+    { "id": "tau.upload-s3", "source": "tau-plugin-upload-s3", "enabledByDefault": false },
+    { "id": "tau.upload-oss", "source": "tau-plugin-upload-oss", "enabledByDefault": false },
+    { "id": "tau.upload-github", "source": "tau-plugin-upload-github", "enabledByDefault": false },
+    { "id": "weread", "source": "tau-plugin-weread", "enabledByDefault": false },
+    { "id": "tau.expense", "source": "tau-plugin-expense", "enabledByDefault": false },
+    { "id": "tau.weight", "source": "tau-plugin-weight", "enabledByDefault": false }
   ]
 }

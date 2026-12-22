@@ -1,3 +1,5 @@
+import { geometryPaint } from "../../utils/drawingColor";
+import useTheme from "../../hooks/useTheme";
 import { flipTransform } from "../../utils/tilt";
 import { useTextExtension } from "../../extensions/text";
 import { useEditingElementCleanup } from "../../hooks/useEditingElementCleanup";
@@ -65,21 +67,9 @@ registerGeometryRenderers();
 const Geometry = memo((props: GeometryProps) => {
   const { element, onResize, onResizeStart, onResizeEnd } = props;
 
-  const {
-    id,
-    x,
-    y,
-    width,
-    height,
-    fillOpacity,
-    fill,
-    stroke,
-    strokeWidth,
-    strokeOpacity,
-    text,
-    color,
-    theme,
-  } = element;
+  const { id, x, y, width, height, fillOpacity, strokeWidth, strokeOpacity, text } = element;
+  const { isDark } = useTheme();
+  const { fill, stroke, color, theme } = geometryPaint(element, isDark);
 
   const [isEditing, setIsEditing] = useState(false);
 
@@ -289,7 +279,12 @@ const Geometry = memo((props: GeometryProps) => {
         {/* 翻转只镜像轮廓，文字在下方的 foreignObject 里保持正向 */}
         <g transform={flipTransform(element, { x: 0, y: 0, width, height })}>
           {sketch.enabled ? (
-            <SketchGeometry element={element} width={width} height={height} sketch={sketch} />
+            <SketchGeometry
+              element={{ ...element, fill, stroke }}
+              width={width}
+              height={height}
+              sketch={sketch}
+            />
           ) : (
             <GeometryRenderer
               element={element}
@@ -327,7 +322,7 @@ const Geometry = memo((props: GeometryProps) => {
               },
               handTextClass(sketch)
             )}
-            style={{ color, ...fontScaleStyle(resolveFontScale(element)) }}
+            style={{ color, ...fontScaleStyle(resolveFontScale(element), element.fontFamily) }}
           >
             {/* 图形可单独指定文字明暗（深色填充配浅色字），未指定时跟随宿主 */}
             <EditorThemeOverride mode={theme}>

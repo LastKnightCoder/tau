@@ -107,6 +107,7 @@
     "./main/activation": "./src/main/activation.ts",
     "./main/registration": "./src/main/registration.ts",
     "./main/profile-material": "./src/main/profile-material.ts",
+    "./main/nullable-upgrade": "./src/main/nullable-upgrade.ts",
     "./main/library-pairing": "./src/main/library-pairing.ts",
     "./main/content-publication": "./src/main/content-publication.ts",
     "./main/entity-identities": "./src/main/entity-identities.ts",

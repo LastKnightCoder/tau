@@ -1,4 +1,11 @@
 {
+  "module.cache": "Cache",
+  "cache.autoVideo": "Automatically cache videos",
+  "cache.videoHint": "Save eligible videos when playback starts. This may use mobile data. Existing copies are kept when disabled.",
+  "cache.clear": "Clear cached videos",
+  "cache.size": "Free up {{size}}",
+  "cache.failure": "Unable to update video cache. Try again.",
+  "cache.confirm": "Clear downloaded videos on this device across all libraries? Videos in use, notes and original files will be kept.",
   "me": "Me",
   "search": "Search all content",
   "settings": "Settings",

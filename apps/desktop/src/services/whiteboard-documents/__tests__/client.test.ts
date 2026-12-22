@@ -127,6 +127,74 @@ describe("W4 渲染会话与耐久待发送队列", () => {
     expect(f.journal.db.prepare("SELECT COUNT(*) AS n FROM updates").get()).toEqual({ n: 1 });
     expect(client.getSnapshot().phase).toBe("saved");
   });
+  it("离页与后台批次重叠时同时排空后续输入，不会因上一批成功提前释放", async () => {
+    const f = await fixture();
+    const { api } = f.backend(1);
+    let entered!: () => void, resume!: () => void;
+    const started = new Promise<void>(resolve => {
+      entered = resolve;
+    });
+    const waiting = new Promise<void>(resolve => {
+      resume = resolve;
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const client = await f.open(1, {
+        ...api,
+        open: async (...args) => ({ ...(await api.open(...args)), coalesceUpdates: true }),
+        append: async (...args) => {
+          entered();
+          await waiting;
+          return api.append(...args);
+        },
+      });
+      edit(client, f.id, "前");
+      await vi.advanceTimersToNextTimerAsync();
+      await started;
+      edit(client, f.id, "后");
+      const closing = client.release();
+      resume();
+      await closing;
+      expect(f.outbox.records.size).toBe(0);
+      const next = await f.open(2);
+      expect(next.model.text(f.id, "source").toString()).toBe("前后");
+      expect(next.getSnapshot().revision).toBe(next.getSnapshot().projectedRevision);
+    } finally {
+      resume();
+      vi.useRealTimers();
+    }
+  });
+  it("合并期间终止渲染仍可恢复，下一次离页会排空未到期的编辑", async () => {
+    const f = await fixture();
+    const open = (owner: number) => {
+      const { api } = f.backend(owner);
+      return f.open(owner, {
+        ...api,
+        open: async (...args) => ({ ...(await api.open(...args)), coalesceUpdates: true }),
+      });
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const first = await open(1);
+      edit(first, f.id, "甲");
+      edit(first, f.id, "乙");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(first.getSnapshot()).toMatchObject({ phase: "saving", revision: 0, pending: 2 });
+      first.dispose();
+      f.sessions.abandon(1);
+      const next = await open(2);
+      await next.flush();
+      expect(next.model.text(f.id, "source").toString()).toBe("甲乙");
+      edit(next, f.id, "丙");
+      await next.release();
+      expect(f.outbox.records.size).toBe(0);
+      const reopened = await f.open(3);
+      expect(reopened.model.text(f.id, "source").toString()).toBe("甲乙丙");
+      expect(reopened.getSnapshot().projectedRevision).toBe(reopened.getSnapshot().revision);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("第一批 IPC 失败时后续输入也先进入持久队列，渲染进程重建可恢复全部", async () => {
     const f = await fixture(),
       a = f.backend(1);

@@ -1,6 +1,6 @@
 import { isManagedResource } from "@tau/collaboration";
 import { addRemoteImageCacheEntry } from "@/commands/remote-image-cache";
-import { addRemoteVideoCacheEntry } from "@/commands/remote-video-cache";
+import { addRemoteVideoCacheEntry, getRemoteVideoCacheStatus } from "@/commands/remote-video-cache";
 import { addRemoteAudioCacheEntry } from "@/commands/remote-audio-cache";
 import { remoteResourceToLocal } from "@/utils";
 import { getCachedRemoteResource } from "@/utils/resouce";
@@ -105,7 +105,11 @@ async function resolveRemote(
       case "video": {
         if (isHlsVideoUrl(url)) return remote(url);
         if (!request.autoCacheRemote) {
-          const cached = await getCachedRemoteResource(url, request.library);
+          const entry = await bindDatabaseCommands(
+            { getRemoteVideoCacheStatus },
+            request.library
+          ).getRemoteVideoCacheStatus(url);
+          const cached = entry?.localPath ?? (await getCachedRemoteResource(url, request.library));
           return cached ? await fromLocalPath(cached, request.library) : remote(url);
         }
         return await fromLocalPath(

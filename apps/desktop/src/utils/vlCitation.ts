@@ -190,6 +190,7 @@ export function citationTargetFromResult(
     resourceId: item.resourceId,
     resourceName: typeof item.resourceName === "string" ? item.resourceName : undefined,
     startLine,
+    page: integer(item.pdfPage, 1),
     endLine: integer(item.chunkEndLine, 1) ?? integer(item.endLine, 1) ?? startLine,
     startOffset: integer(item.startOffset, 0),
     endOffset: integer(item.endOffset, 0),

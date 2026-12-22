@@ -255,6 +255,7 @@ export const readVLResourceLines = async (params: {
   maxChars?: number;
 }): Promise<{
   success: boolean;
+  pdfPage?: number;
   content?: string;
   resourceId?: number;
   startLine?: number;

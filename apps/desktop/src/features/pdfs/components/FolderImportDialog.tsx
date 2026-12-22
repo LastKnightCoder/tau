@@ -22,7 +22,7 @@ import type { ScannedPdf } from "../import-scan";
 import { existingPdfHashes, hashPdfFile, useDatabaseReady, type PdfImportItem } from "../queries";
 import { existingEbookHashes } from "@/features/ebooks/queries";
 import { detectEbookFormat, isMobiOrAzw3File, isTxtFile } from "@/features/ebooks/model";
-import { splitTxtInWorker } from "@/features/ebooks/txtSplitPreview";
+import { splitTxtInWorker } from "@tau/epub-engine/txt-worker";
 import { generateTxtSplitRuleWithAi } from "@/features/ebooks/txtSplitAi";
 import {
   TxtSplitDialog,

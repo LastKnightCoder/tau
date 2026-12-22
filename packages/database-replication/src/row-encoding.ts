@@ -1,5 +1,5 @@
 import {
-  canonicalJson,
+  quotedTextParts,
   readReference,
   referenceKey,
   type FieldValue,
@@ -12,6 +12,7 @@ import {
 } from "@tau/db-schema/replication";
 import * as encoding from "lib0/encoding";
 import { Buffer, encodeUtf8 } from "./bytes";
+
 import { readReplicaRowWitness, type ReplicaRowWitness } from "./row-witness";
 import { decodeStoredPayload, encodeStoredPayload } from "./stored-payload";
 import { StoredValueReader, damagedReplicaStorage, writeStoredSqlValue } from "./stored-values";
@@ -73,12 +74,31 @@ function readField(reader: StoredValueReader): FieldValue {
   return { kind: "values", values, ...(references === undefined ? {} : { references }) };
 }
 
+/** 二进制列已经由存储编解码器核对，规范十六进制每个字符固定占一字节。 */
+function logicalBytes(row: LogicalRow) {
+  let bytes = 0;
+  const json = JSON.stringify(row, (_key, value: unknown) => {
+    if (typeof value === "string" && value.length > 65536) {
+      for (const part of quotedTextParts(value)) bytes += encodeUtf8(part).length;
+      return "";
+    }
+    if (value && typeof value === "object" && Reflect.get(value, "kind") === "blob") {
+      const hex: unknown = Reflect.get(value, "value");
+      if (typeof hex === "string") {
+        bytes += hex.length;
+        return { ...value, value: "" };
+      }
+    }
+    return value;
+  });
+  return encodeUtf8(json).length + bytes;
+}
+
 export function encodeStoredRow(
   row: LogicalRow,
   dictionary?: Uint8Array,
   temporary = false
 ): Buffer {
-  const canonical = canonicalJson(row);
   const versions: { stamp: Stamp; event: string }[] = [],
     known = new Map<string, number>();
   const version = (stamp: Stamp, event: string) => {
@@ -116,9 +136,9 @@ export function encodeStoredRow(
   }
   return encodeStoredPayload(
     encoding.toUint8Array(encoder),
-    encodeUtf8(canonical).length,
+    logicalBytes(row),
     dictionary,
-    temporary ? 0 : 6
+    temporary ? 0 : encoding.length(encoder) >= 256 * 1024 ? 1 : 6
   );
 }
 
@@ -184,7 +204,6 @@ export function decodeStoredRow(
     fields: Object.fromEntries(fields),
   };
   // 解码结果只有明确的JSON值，键序不影响UTF-8长度，无需为长度核验再排序整行。
-  if (Buffer.byteLength(JSON.stringify(row), "utf8") !== bytes.logicalByteLength)
-    throw damagedReplicaStorage();
+  if (logicalBytes(row) !== bytes.logicalByteLength) throw damagedReplicaStorage();
   return row;
 }

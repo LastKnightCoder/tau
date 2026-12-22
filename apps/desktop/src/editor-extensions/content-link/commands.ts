@@ -1,13 +1,5 @@
-import type { Editor } from "slate";
 import type { EditorCommand, EditorHotkey } from "@tau/editor";
-import type { MentionPanelStoreType } from "./stores/MentionPanelContext";
-import { editorPanels, cleanupMentionPanel } from "./plugins/withMentionCommands";
-
-// 从 WeakMap 中获取 editor 对应的 store
-const getEditorStore = (editor: Editor): MentionPanelStoreType | undefined => {
-  const panelInfo = editorPanels.get(editor);
-  return panelInfo?.store;
-};
+import { mentionStores } from "./stores/createMentionPanelStore";
 
 /** 提及面板（@）打开时的键盘管理。未命中时不拦默认 */
 export const mentionCommands: EditorCommand[] = [
@@ -15,15 +7,11 @@ export const mentionCommands: EditorCommand[] = [
     id: "host.content-link.mention-dismiss",
     title: "关闭提及面板",
     run: (editor, ctx) => {
-      const store = getEditorStore(editor);
+      const store = mentionStores.get(editor);
       if (!store) return;
       const { mentionPanelVisible, reset } = store.getState();
       if (!mentionPanelVisible) return;
       reset();
-      // 卸载面板
-      setTimeout(() => {
-        cleanupMentionPanel(editor);
-      }, 0);
       ctx.event?.preventDefault();
       ctx.event?.stopPropagation();
     },
@@ -32,16 +20,13 @@ export const mentionCommands: EditorCommand[] = [
     id: "host.content-link.mention-backspace",
     title: "提及面板删除字符",
     run: editor => {
-      const store = getEditorStore(editor);
+      const store = mentionStores.get(editor);
       if (!store) return;
       const { mentionPanelVisible, inputValue, trigger, setState, reset } = store.getState();
       if (!mentionPanelVisible) return;
       if (inputValue.length <= trigger.length) {
-        // 只剩触发词时，关闭面板、让字符正常删除，并卸载面板
+        // 只剩触发词时，关闭面板、让字符正常删除
         reset();
-        setTimeout(() => {
-          cleanupMentionPanel(editor);
-        }, 0);
         return;
       }
       // 删一个字符并更新面板位置
@@ -65,7 +50,7 @@ export const mentionCommands: EditorCommand[] = [
     id: "host.content-link.mention-next",
     title: "提及面板下一项",
     run: (editor, ctx) => {
-      const store = getEditorStore(editor);
+      const store = mentionStores.get(editor);
       if (!store) return;
       const { mentionPanelVisible, setActiveIndex } = store.getState();
       if (!mentionPanelVisible) return;
@@ -77,7 +62,7 @@ export const mentionCommands: EditorCommand[] = [
     id: "host.content-link.mention-prev",
     title: "提及面板上一项",
     run: (editor, ctx) => {
-      const store = getEditorStore(editor);
+      const store = mentionStores.get(editor);
       if (!store) return;
       const { mentionPanelVisible, setActiveIndex } = store.getState();
       if (!mentionPanelVisible) return;
@@ -89,7 +74,7 @@ export const mentionCommands: EditorCommand[] = [
     id: "host.content-link.mention-confirm",
     title: "提及面板确认",
     run: (editor, ctx) => {
-      const store = getEditorStore(editor);
+      const store = mentionStores.get(editor);
       if (!store) return;
       const { mentionPanelVisible, selectItem, activeIndex } = store.getState();
       if (!mentionPanelVisible) return;

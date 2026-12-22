@@ -24,7 +24,6 @@ import {
   hasNote,
   isMarginNote,
   layoutMarginNotes,
-  noteContent,
   noteText,
   sortAnnotations,
 } from "../annotationModel";
@@ -206,7 +205,6 @@ export function MarginColumn({ page, paper }: MarginColumnProps) {
         {notes.map(record => {
           const top = topOf.get(record.id);
           const margin = isMarginNote(record);
-          const content = noteContent(record);
           return (
             <div
               key={record.id}
@@ -238,15 +236,13 @@ export function MarginColumn({ page, paper }: MarginColumnProps) {
                     : cn("w-0.5 rounded-full", COLOR_SPECS[annotationColor(record)].swatch)
                 )}
               />
-              {content && (
-                <div
-                  data-note-clip=""
-                  className="pointer-events-none max-h-[140px] overflow-hidden [--block-distance:0.65em]"
-                  style={clipped[record.id] ? CLIP_MASK : undefined}
-                >
-                  <NotePreview value={content} themeMode={paper?.mode} />
-                </div>
-              )}
+              <div
+                data-note-clip=""
+                className="pointer-events-none max-h-[140px] space-y-2 overflow-hidden [--block-distance:0.65em]"
+                style={clipped[record.id] ? CLIP_MASK : undefined}
+              >
+                <NotePreview notes={record.notes} themeMode={paper?.mode} />
+              </div>
             </div>
           );
         })}

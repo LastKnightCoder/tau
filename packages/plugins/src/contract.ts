@@ -15,6 +15,7 @@ import type { PluginSettings } from "./settings";
 import type { PluginSync } from "./sync";
 import type { PluginUpload } from "./upload";
 import type { PluginTTS } from "./tts";
+import type { PluginOCR } from "./ocr";
 import type { PluginASR } from "./asr";
 import type { PluginWebSocket } from "./websocket";
 import type { PluginImages } from "./images";
@@ -96,6 +97,7 @@ export interface PluginContext {
   readonly sync: PluginSync;
   readonly upload: PluginUpload;
   readonly tts: PluginTTS;
+  readonly ocr: PluginOCR;
   readonly asr: PluginASR;
   readonly websocket: PluginWebSocket;
   readonly images: PluginImages;
@@ -141,6 +143,7 @@ export interface PluginContext {
   readonly links: PluginLinks;
   /** 把对本插件内容、记录与关联的多条写入作为一个整体提交：全部生效或全部不生效 */
   readonly transaction: PluginTransactionRunner;
+  readonly pomodoro: import("./pomodoro").PluginPomodoro;
   readonly flashcards: PluginFlashcards;
   readonly notifications: PluginNotifications;
   /** 语音输入；需要 speech:input 权限 */

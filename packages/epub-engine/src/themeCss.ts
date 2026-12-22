@@ -134,17 +134,20 @@ img {
 export function applyRendererLayout(
   renderer: EbookRendererElement | null | undefined,
   prefs: EbookTypographyPrefs,
-  css: string
+  css: string,
+  availableWidth?: number
 ): void {
   if (!renderer) return;
   renderer.setAttribute("flow", prefs.flow);
   const maxInline = columnMaxInlineSize(prefs.columnWidth);
   const columns = prefs.flow === "paginated" && prefs.spread ? 2 : 1;
+  // Foliate uses ceil(viewport / maxInlineSize) to choose the number of columns.
+  const spreadWidth =
+    availableWidth && availableWidth > 0
+      ? Math.min(Math.round(maxInline * 0.78), Math.floor(availableWidth * 0.75))
+      : Math.round(maxInline * 0.78);
   renderer.setAttribute("max-column-count", String(columns));
-  renderer.setAttribute(
-    "max-inline-size",
-    `${columns === 2 ? Math.round(maxInline * 0.78) : maxInline}px`
-  );
+  renderer.setAttribute("max-inline-size", `${columns === 2 ? spreadWidth : maxInline}px`);
   renderer.setAttribute("gap", columns === 2 ? "6%" : "4%");
   renderer.setAttribute("margin", prefs.flow === "scrolled" ? "28px" : "40px");
   renderer.setStyles?.(css);

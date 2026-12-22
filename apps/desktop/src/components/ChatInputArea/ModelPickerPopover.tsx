@@ -11,7 +11,7 @@ import {
 } from "react";
 import { Search, X } from "lucide-react";
 import { ChipCaret, ToolbarChip } from "@tau/shared";
-import { Popover, cn } from "@tau/ui";
+import { Input, Popover, cn } from "@tau/ui";
 import { useComposerI18n } from "./i18n";
 
 /** 模型菜单：按服务商分组（组头 = 服务商，项 key = `${providerId}::${modelName}`） */
@@ -196,7 +196,6 @@ export function ModelPickerPopover({
   };
 
   const handleInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       if (flatItems.length > 0) {
@@ -257,7 +256,8 @@ export function ModelPickerPopover({
           strokeWidth={1.9}
           className="text-ink-3 group-focus-within/search:text-accent-text shrink-0 transition-colors duration-[140ms]"
         />
-        <input
+        <Input
+          data-unstyled
           ref={searchInputRef}
           data-autofocus
           type="text"

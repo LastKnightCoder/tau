@@ -14,6 +14,7 @@ import { getDescriptionKit } from "@/services/editorKit";
 import { useOverlayDismiss } from "@/page/PageProvider";
 import type { EbookAnnotation, Note } from "@/types";
 import { COLOR_SPECS } from "@/features/pdfs/reader/annotationModel";
+import { NotePreview } from "@/features/pdfs/reader/components/NotePreview";
 import { pdfText, usePdfI18n } from "@/features/pdfs/i18n";
 
 const emptyValue = (): Descendant[] => [
@@ -110,6 +111,13 @@ export function EbookNoteCard({
           placeHolder={pdfText("note.placeholder")}
           readonly={false}
         />
+        {annotation.notes.length > 1 && (
+          <NotePreview
+            notes={annotation.notes}
+            editingId={annotation.notes[0].id}
+            className="mt-2"
+          />
+        )}
       </div>
       <div className="text-tau-meta text-ink-3 flex items-center gap-2">
         <span className="max-w-[110px] truncate tabular-nums">

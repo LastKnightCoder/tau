@@ -1,3 +1,4 @@
+import { useLongPress } from "../../hooks/useLongPress";
 import { conversationT } from "./conversation.binding";
 import { useConversationI18n } from "./conversation.i18n";
 import { useWorkspaceI18n } from "./workspace.i18n";
@@ -9,18 +10,17 @@ import type { WorkspaceMessageKey } from "./workspace.messages";
 import {
   memo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
-  type PointerEvent,
   type ReactNode,
 } from "react";
 import {
   ArrowDown,
   BookmarkPlus,
+  BookOpen,
+  Play,
   Copy,
   Ellipsis,
   FileText,
@@ -33,6 +33,8 @@ import {
   Role,
   type ChatSessionMessage,
   type MentionRef,
+  type MediaChatSource,
+  type TextContent,
   type ResponseMessage,
 } from "@tau/shared/chat-core";
 import {
@@ -46,9 +48,14 @@ import { cn } from "@tau/ui";
 import { ChatToolContext, type ChatToolHost } from "./tools/context";
 import { ReasoningRow } from "./tools/ToolRow";
 import { ToolTimeline } from "./tools/ToolTimeline";
+import { formatTimestampSec } from "../../services/mediaTime";
+import remarkPdfCitation from "@tau/shared/src/book-tools/remark-pdf-citation";
+import remarkEbookCitation from "@tau/shared/src/book-tools/remark-ebook-citation";
+import { remarkMediaTime } from "./remarkMediaTime";
 import { createReferenceSpan } from "./ReferencePill";
 import { resolveChatReference } from "./references";
 import { useAppContext } from "../../app/AppContext";
+import { dispatchBookReferenceJump } from "../ebooks/editor/bookReference";
 import { toast } from "../../components/toast";
 import { ContentLinkPreviewSheet } from "../cards/editorExtensions/ContentLinkPreviewSheet";
 import type { ContentLinkTarget } from "../cards/editorExtensions/contentLinkModel";
@@ -64,8 +71,9 @@ function userText(content: ChatSessionMessage["content"]) {
 }
 
 function userParts(content: ChatSessionMessage["content"]) {
-  if (typeof content === "string") return { mentions: [], images: [] };
+  if (typeof content === "string") return { mentions: [], images: [], reading: undefined };
   return {
+    reading: content.find(item => item.type === "text")?.reading,
     mentions: content.flatMap(part => (part.type === "text" ? (part.mentions ?? []) : [])),
     images: content.flatMap(part => (part.type === "image" ? [{ url: part.image }] : [])),
   };
@@ -136,45 +144,6 @@ const MENTION_KIND_KEYS: Record<string, WorkspaceMessageKey> = {
   diary: "mention.diary",
 };
 
-const LONG_PRESS_MS = 450;
-const LONG_PRESS_SLOP_PX = 10;
-
-/** 长按：按住不动达到时长触发；移动（滚动）或松手取消。系统长按菜单一并拦掉 */
-function useLongPress(onLongPress: () => void) {
-  const timer = useRef<number | null>(null);
-  const origin = useRef<{ x: number; y: number } | null>(null);
-  const clear = () => {
-    if (timer.current != null) window.clearTimeout(timer.current);
-    timer.current = null;
-    origin.current = null;
-  };
-  useEffect(() => clear, []);
-  return {
-    onPointerDown: (event: PointerEvent) => {
-      if (event.button !== 0) return;
-      // 链接、按钮、展开行等可点元素保持原有点按
-      if ((event.target as HTMLElement).closest("a, button, input, textarea, pre")) return;
-      origin.current = { x: event.clientX, y: event.clientY };
-      timer.current = window.setTimeout(() => {
-        clear();
-        navigator.vibrate?.(10);
-        onLongPress();
-      }, LONG_PRESS_MS);
-    },
-    onPointerMove: (event: PointerEvent) => {
-      const start = origin.current;
-      if (
-        start &&
-        Math.hypot(event.clientX - start.x, event.clientY - start.y) > LONG_PRESS_SLOP_PX
-      )
-        clear();
-    },
-    onPointerUp: clear,
-    onPointerCancel: clear,
-    onContextMenu: (event: MouseEvent) => event.preventDefault(),
-  };
-}
-
 export type ChatMessageAction = "copy" | "select" | "card" | "regenerate" | "delete";
 
 const ChatMessage = memo(function ChatMessage(props: {
@@ -186,6 +155,8 @@ const ChatMessage = memo(function ChatMessage(props: {
   showActions: boolean;
   onAction?(action: ChatMessageAction, index: number, text: string): void;
   onMenu?(index: number, text: string): void;
+  source?: TextContent;
+  onMediaTime?(source: MediaChatSource, seconds: number): void;
   onReference?(id: number, type: string, text: string): void;
 }) {
   const { t } = useConversationI18n();
@@ -203,17 +174,49 @@ const ChatMessage = memo(function ChatMessage(props: {
     [isDark]
   );
   const press = useLongPress(() => props.onMenu?.(index, plainText));
-  const { onReference } = props;
+  const { onReference, source, onMediaTime } = props;
+  const media = source?.media;
   const markdownComponents = useMemo(
-    () => (onReference ? { span: createReferenceSpan(onReference) } : undefined),
-    [onReference]
+    () =>
+      onReference
+        ? {
+            span: createReferenceSpan(
+              onReference,
+              media && onMediaTime ? time => onMediaTime(media, time) : undefined,
+              source?.reading
+            ),
+          }
+        : undefined,
+    [onReference, media, onMediaTime, source?.reading]
   );
   const parts = isUser ? userParts(message.content) : null;
+  const reading = parts?.reading;
   return (
     <div
       className={cn(isUser ? "mt-6 first:mt-3" : "mt-3.5")}
       {...(props.onMenu && plainText.trim() ? press : {})}
     >
+      {isUser && media && onMediaTime && (
+        <button
+          type="button"
+          onClick={() => onMediaTime(media, media.positionMs / 1000)}
+          className="bg-accent-soft text-accent-text text-tau-sm mb-1.5 ml-auto flex max-w-[85%] items-center gap-1.5 rounded-xl px-2.5 py-1.5"
+        >
+          <Play size={14} className="shrink-0" />
+          <span className="truncate">{media.title}</span>
+          <span className="font-mono">{formatTimestampSec(media.positionMs / 1000)}</span>
+        </button>
+      )}
+      {reading && (
+        <button
+          type="button"
+          onClick={() => dispatchBookReferenceJump(reading)}
+          className="bg-accent-soft text-accent-text text-tau-sm mb-1.5 ml-auto flex max-w-[85%] items-center gap-1.5 rounded-xl px-2.5 py-1.5"
+        >
+          <BookOpen size={14} className="shrink-0" />
+          <span className="truncate">{reading.label}</span>
+        </button>
+      )}
       {parts?.mentions.length ? (
         <div className="mb-1.5 ml-auto flex max-w-[85%] flex-col items-end gap-1">
           {parts.mentions.map((mention, mentionIndex) => (
@@ -234,6 +237,11 @@ const ChatMessage = memo(function ChatMessage(props: {
             content={content}
             isDark={isDark}
             enableDocumentReference
+            remarkPlugins={
+              isUser
+                ? undefined
+                : [remarkPdfCitation, remarkEbookCitation, ...(media ? [remarkMediaTime] : [])]
+            }
             components={markdownComponents}
             className={
               isUser
@@ -317,6 +325,9 @@ const ANSWER_PILL =
 
 export function ChatMessages(props: {
   messages: ChatSessionMessage[];
+  pending?: ChatSessionMessage;
+  header?: ReactNode;
+  footer?: ReactNode;
   running: boolean;
   /** 列表为空时的内容（建议问题） */
   empty?: ReactNode;
@@ -324,6 +335,7 @@ export function ChatMessages(props: {
   onAction?(action: ChatMessageAction, index: number, text: string): void;
   onMenu?(index: number, text: string): void;
   onOpenModelPicker?(): void;
+  onMediaTime?(source: MediaChatSource, seconds: number): void;
 }) {
   const { t } = useConversationI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -347,10 +359,41 @@ export function ChatMessages(props: {
     [openReference, props.onOpenModelPicker, isDark]
   );
 
+  const pending =
+    props.pending && !props.messages.some(item => item.clientId === props.pending?.clientId)
+      ? props.pending
+      : undefined;
+  const messages = useMemo(
+    () => (pending ? [...props.messages, pending] : props.messages),
+    [pending, props.messages]
+  );
+  const messageSources = useMemo(() => {
+    let source: TextContent | undefined;
+    return messages.map(message => {
+      if (message.role === Role.User)
+        source = Array.isArray(message.content)
+          ? message.content.find(part => part.type === "text")
+          : undefined;
+      return source;
+    });
+  }, [messages]);
+  useLayoutEffect(() => {
+    if (pending) {
+      followRef.current = true;
+      setDetached(false);
+    }
+    const node = scrollRef.current;
+    if (node && followRef.current) node.scrollTop = messages.length ? node.scrollHeight : 0;
+  }, [props.messages, pending, messages.length]);
   useLayoutEffect(() => {
     const node = scrollRef.current;
-    if (node && followRef.current) node.scrollTop = node.scrollHeight;
-  }, [props.messages]);
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (followRef.current && messages.length) node.scrollTop = node.scrollHeight;
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [messages.length]);
 
   const onScroll = () => {
     const node = scrollRef.current;
@@ -376,27 +419,29 @@ export function ChatMessages(props: {
           data-allow-touchmove="true"
           className="h-full overflow-y-auto overscroll-contain px-[18px] pb-2"
         >
-          {props.messages.length === 0
+          {props.header}
+          {messages.length === 0
             ? props.empty
-            : props.messages.map((message, index) => (
+            : messages.map((message, index) => (
                 <ChatMessage
-                  key={(message as { clientId?: string }).clientId ?? index}
+                  key={message.clientId ?? index}
                   message={message}
                   index={index}
                   isDark={isDark}
-                  streaming={props.running && index === props.messages.length - 1}
+                  streaming={props.running && index === messages.length - 1}
                   showActions={
-                    !props.running &&
-                    index === props.messages.length - 1 &&
-                    message.role !== Role.User
+                    !props.running && index === messages.length - 1 && message.role !== Role.User
                   }
                   onAction={props.onAction}
-                  onMenu={props.onMenu}
+                  onMenu={message === pending ? undefined : props.onMenu}
                   onReference={openReference}
+                  source={messageSources[index]}
+                  onMediaTime={props.onMediaTime}
                 />
               ))}
+          {props.footer}
         </div>
-        {detached && props.messages.length > 0 && (
+        {detached && messages.length > 0 && (
           <button
             type="button"
             onClick={toLatest}

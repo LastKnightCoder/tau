@@ -12,7 +12,7 @@ import { useUiI18n } from "../i18n";
  *
  * 用法：app 壳层挂载 <ToastHost /> 一次；任意处调用 toast.success("已保存")、
  * toast.error("失败")、toast.loading → toast.resolve(id) 或 toast.promise(p, {...})。
- * 外观两档：default 浅色胶囊（桌面）、inverse 深色胶囊（移动端）；zoneClassName 覆盖停靠位置与层级。
+ * zoneClassName 可覆盖停靠位置与层级（如移动端避开顶栏）。
  * key：同 key 的新提示原位替换旧的一条并重新计时，用于「同一件事只留一条」（如反复轻点的说明）。
  */
 
@@ -244,14 +244,9 @@ const POSITION_ORDER: ToastPosition[] = [
   "bottom-center",
 ];
 
-export type ToastVariant = "default" | "inverse";
-
 export function ToastHost({
-  variant = "default",
   zoneClassName,
 }: {
-  /** default 浅色描边胶囊；inverse 深色胶囊（墨色底、反白字） */
-  variant?: ToastVariant;
   /** 覆盖停靠区的位置与层级（如移动端顶栏下方、低于系统层） */
   zoneClassName?: string;
 } = {}) {
@@ -271,7 +266,7 @@ export function ToastHost({
             )}
           >
             {list.map(item => (
-              <ToastPill key={item.id} item={item} variant={variant} />
+              <ToastPill key={item.id} item={item} />
             ))}
           </div>
         );
@@ -280,28 +275,7 @@ export function ToastHost({
   );
 }
 
-const VARIANT_PILL: Record<ToastVariant, string> = {
-  default:
-    "border-line-1 bg-surface text-ink-1 shadow-float text-tau-sm min-h-[36px] max-w-[min(420px,calc(100vw-32px))] gap-2.5 border px-[15px]",
-  inverse:
-    "bg-ink-1 text-ink-inverse min-h-[42px] max-w-[min(520px,calc(100vw-32px))] gap-2.5 px-[20px] text-[13px] font-[550] shadow-[0_14px_30px_rgba(0,0,0,0.22)]",
-};
-/** 深底上的图标色：语义色在墨色底上同样可读 */
-const INVERSE_COLOR: Record<ToastType, string> = {
-  success: "text-tag-1",
-  error: "text-danger",
-  warning: "text-tag-4",
-  info: "text-accent",
-  loading: "text-ink-inverse",
-};
-
-export function ToastPill({
-  item,
-  variant = "default",
-}: {
-  item: ToastItem;
-  variant?: ToastVariant;
-}) {
+export function ToastPill({ item }: { item: ToastItem }) {
   const { t } = useUiI18n();
   const message = item.getMessage
     ? item.getMessage()
@@ -397,8 +371,7 @@ export function ToastPill({
       onClick={close}
       title={t("toast.dismiss")}
       className={clsx(
-        "ease-tau-out pointer-events-auto flex min-w-0 cursor-pointer items-center rounded-full transition-[opacity,transform] duration-200",
-        VARIANT_PILL[variant],
+        "border-line-1 bg-surface text-ink-1 shadow-float text-tau-sm ease-tau-out pointer-events-auto flex min-h-[36px] min-w-0 max-w-[min(420px,calc(100vw-32px))] cursor-pointer items-center gap-2.5 rounded-full border px-[15px] transition-[opacity,transform] duration-200",
         leaving
           ? clsx("opacity-0", POSITION_LEAVE[item.position])
           : entered
@@ -411,7 +384,7 @@ export function ToastPill({
         strokeWidth={2}
         className={clsx(
           "flex-none",
-          (variant === "inverse" ? INVERSE_COLOR : TYPE_COLOR)[item.type],
+          TYPE_COLOR[item.type],
           item.type === "loading" && "animate-spin"
         )}
       />
@@ -420,12 +393,7 @@ export function ToastPill({
       {action && (
         <button
           type="button"
-          className={clsx(
-            "flex-none cursor-pointer rounded-[7px] px-[7px] py-1 font-semibold",
-            variant === "inverse"
-              ? "text-accent-soft -mr-2 text-[13px] font-[750] active:opacity-65"
-              : "text-accent-text hover:bg-accent-soft text-[12px]"
-          )}
+          className="text-accent-text hover:bg-accent-soft flex-none cursor-pointer rounded-[7px] px-[7px] py-1 text-[12px] font-semibold"
           onClick={e => {
             e.stopPropagation();
             action.onClick();

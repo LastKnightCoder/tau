@@ -216,11 +216,11 @@ async function loadBucket(bucket: Bucket): Promise<CacheItem[]> {
 export function CacheSection() {
   const { t, locale } = useCacheI18n();
   const translateToChinese = useSettingStore(s => s.setting.misc.webClip.translateToChinese);
-  const autoCacheVideo = useSettingStore(s => s.setting.misc.video.autoCacheRemote);
+  const autoCacheVideo = useSettingStore(s => s.setting.misc.video.autoCacheOnPlay);
   const autoCacheAudio = useSettingStore(s => s.setting.misc.audio.autoCacheRemote);
   const autoCacheImage = useSettingStore(s => s.setting.misc.image.autoCacheRemote);
   const setTranslateToChinese = useSettingStore(s => s.setWebClipTranslateToChinese);
-  const setAutoCacheVideo = useSettingStore(s => s.setAutoCacheRemoteVideo);
+  const setAutoCacheVideo = useSettingStore(s => s.setAutoCacheVideo);
   const setAutoCacheAudio = useSettingStore(s => s.setAutoCacheRemoteAudio);
   const setAutoCacheImage = useSettingStore(s => s.setAutoCacheRemoteImage);
 
@@ -550,7 +550,7 @@ export function CacheSection() {
         description={cacheTranslator.t("auto.description")}
       >
         <SettingRow
-          title={cacheTranslator.t("bucket.remoteVideo")}
+          title={cacheTranslator.t("media.video")}
           description={cacheTranslator.t("auto.videoHint")}
         >
           <Switch

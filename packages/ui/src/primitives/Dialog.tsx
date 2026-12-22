@@ -34,6 +34,7 @@
  */
 
 import { useUiI18n } from "../i18n";
+import { isCompositionKey } from "./input/inputKeyDown";
 import {
   createContext,
   use,
@@ -243,8 +244,9 @@ export function Dialog({
   };
 
   const onCardKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (isCompositionKey(e.nativeEvent)) return;
     onKeyDown?.(e);
-    if (e.nativeEvent.isComposing || e.defaultPrevented) return;
+    if (e.defaultPrevented) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation(); // 焦点链 LIFO：不冒泡成页面后退

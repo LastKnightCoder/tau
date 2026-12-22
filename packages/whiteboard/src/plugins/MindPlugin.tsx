@@ -52,6 +52,7 @@ import {
   BoardUtil,
   isLockedOnBoard,
 } from "../utils";
+import { mindNodeIndex } from "../utils/mind-structure";
 import { getMindLayout } from "../utils/mind-layout";
 import BoardOperations from "../utils/BoardOperations";
 import { buildCopyInsertion, getElementDropDestinations } from "../utils/ElementDropUtil";
@@ -1028,29 +1029,11 @@ export class MindPlugin implements IBoardPlugin {
     }
   }
 
-  isHit(_board: Board, element: MindNodeElement, x: number, y: number) {
-    // 若节点在折叠状态（被父级或祖先按其方向折叠而隐藏），直接不可命中
-    const root = MindUtil.getRoot(_board, element);
-    if (root) {
-      let isVisible = false;
-      MindUtil.dfs(
-        root,
-        {
-          before: current => {
-            if (current.id === element.id) {
-              isVisible = true;
-            }
-          },
-        },
-        null,
-        0,
-        true
-      );
-      if (!isVisible) return false;
-    }
-
+  isHit(board: Board, element: MindNodeElement, x: number, y: number) {
     const { x: left, y: top, width, height } = element;
-    return x >= left && x <= left + width && y >= top && y <= top + height;
+    if (x < left || x > left + width || y < top || y > top + height) return false;
+    const info = mindNodeIndex(board.children).get(element.id);
+    return !info?.root || !info.hidden;
   }
 
   moveElement(_board: Board, element: MindNodeElement, dx: number, dy: number) {

@@ -38,7 +38,7 @@
 
 ## 桌面发布前增量同步检查
 
-在仓库根目录运行 `pnpm check:sync-performance`，使用 Node 对应的本机 SQLite 绑定。脚本串行运行真实工作线程评测和一致性用例。桌面发布命令在写版本号、构建和上传之前执行同一检查。复用安装包时检查的仍是当前工作区，需另核对安装包构建来源。
+在仓库根目录先运行 `pnpm db:schema:prepare` 生成并校验数据库结构与加列计划，再运行 `pnpm check:sync-performance`。后者使用 Node 对应的本机 SQLite 绑定，串行运行真实工作线程评测和一致性用例。桌面发布命令在写版本号、构建和上传之前自动按此顺序执行。复用安装包时检查的仍是当前工作区，需另核对安装包构建来源。
 
 查看 `apps/desktop/output/replica-performance/latest.json` 的生成时间、平台和各档数据，避免误读上次成功生成的报告。时间单位为毫秒。独立浏览操作 P95 应低于 100，最多观察两行且正文检查数为零。外部提交后同水位请求须合并，不得前台全量回放，5 毫秒心跳最大间隔应低于 500。冷开和单次核验等待各低于 15000。事件原件、完整性、外键或收发一致性检查失败时停止发布。
 
@@ -137,7 +137,7 @@ node --test apps/desktop/scripts/__tests__/perf-symbolicate.test.mjs
 
 1. 复用发布桶 `tau-release`：安装包与更新清单使用 `desktop/`，源码映射使用 `desktop-symbols/<buildId>/`。归档包含源码，公开发布桶中的归档也遵循该桶的公开访问配置；目录前缀不隔离访问权限，`no-store` 只控制缓存。
 2. 在本机或 CI 的私有环境配置现有 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，Token 需要对 `tau-release` 的发布与 symbol 前缀有对象读写权限。脚本不创建桶，不在仓库或命令参数中保存凭据。
-3. 正常发布在仓库根目录运行 `pnpm publish:desktop` 即可，脚本会自动构建并先归档 map，再发布安装包和更新清单。每次独立构建生成不同 buildId，因此 Mac、Windows 同版本分别构建不会混用；一次 JS 构建用于 Mac 多架构安装包时共用映射。
+3. 正式版发布在仓库根目录运行 `pnpm publish:desktop` 即可，脚本会自动构建并先归档 map，再发布安装包和更新清单。每次独立构建生成不同 buildId，因此 Mac、Windows 同版本分别构建不会混用；一次 JS 构建用于 Mac 多架构安装包时共用映射。
 
 仅需单独校验或补传 map 时，可以继续使用下列命令。默认读取本机归档目录的 `latest.json`；历史构建用 `--build-id <ID>`，其他构建机器复制来的目录用 `--symbols <目录>`。
 

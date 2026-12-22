@@ -1,5 +1,5 @@
 import { withCollaborationTransfer } from "./collaboration-transfers";
-import { beginStartupUpgrade, startupUpgrade } from "./replica-upgrade-progress";
+import { beginStartupUpgrade } from "./replica-upgrade-progress";
 import { mediaSourceLocation } from "@tau/collaboration/replication";
 import type { TodoReminderAnchor } from "@tau/shared/reminders";
 import type { ContentContractDictionary } from "@tau/db-schema/content-contracts";
@@ -306,19 +306,18 @@ async function runBootstrap(): Promise<BootstrapResponse> {
     return await load();
   } catch (error) {
     if (!String(error).includes("REPLICA_UPGRADE_REQUIRED:")) throw error;
-    const previous = await listDatabases()
-      .then(({ activeDatabase }) => failedOnThisBuild(activeDatabase))
-      .catch(() => undefined);
+    const database = (await listDatabases().catch(() => undefined))?.activeDatabase;
+    const previous = database && failedOnThisBuild(database);
     if (previous) throw new LibraryUpgradeFailure(previous);
-    beginStartupUpgrade();
+    const finishUpgrade = beginStartupUpgrade(database);
     try {
       const { prepareActiveMobileReplicaUpgrade } = await import("./replica-upgrade");
-      await prepareActiveMobileReplicaUpgrade();
+      await prepareActiveMobileReplicaUpgrade({ localOnly: true });
       return await load();
     } catch (cause) {
       throw new LibraryUpgradeFailure(String(cause).replace(/^Error:\s*/, ""), { cause });
     } finally {
-      startupUpgrade.setState({ current: null });
+      finishUpgrade();
     }
   }
 }
@@ -400,7 +399,7 @@ export function setActiveDatabase(name: string, adopt: (result: ActiveDatabaseRe
       const previous = failedOnThisBuild(result.activeDatabase);
       if (previous) throw new LibraryUpgradeFailure(previous);
       const { prepareActiveMobileReplicaUpgrade } = await import("./replica-upgrade");
-      await prepareActiveMobileReplicaUpgrade();
+      await prepareActiveMobileReplicaUpgrade({ localOnly: true });
       const ready = await trackedInvoke<BootstrapResponse>("bootstrap_app", undefined, true);
       if (ready.activeDatabase !== result.activeDatabase)
         throw new Error("DATABASE_REPLACED: 升级期间活动资料库已变化");
@@ -1685,7 +1684,7 @@ export interface PomodoroLiveSnapshot {
   syncedAt: number;
 }
 
-/** 读取活动会话；循环会话里已经到点的阶段会先结算（到点的专注随之落库） */
+/** 读取活动会话，到点的单次专注和循环阶段都会先结算 */
 export function pomodoroGetActiveSession(context?: ContentWriteContext) {
   return trackedInvoke<PomodoroSession | null>("pomodoro_get_active_session", {
     ...pomodoroContextArgs(context),
@@ -1709,6 +1708,7 @@ export async function pomodoroStartSession(
   const scope = context ?? (await captureContentWriteContext());
   assertContentWriteContext(scope);
   return trackedInvoke<PomodoroSession>("pomodoro_start_session", {
+    timeZone: localTimeZone(),
     payload: {
       presetId,
       expectedMs: expectedMs ?? null,
@@ -1755,20 +1755,28 @@ export function pomodoroAdvancePhase(context?: ContentWriteContext, sessionId?: 
 }
 
 export function pomodoroResumeSession(context?: ContentWriteContext, sessionId?: number) {
-  return trackedInvoke<PomodoroSession | null>(
-    "pomodoro_resume_session",
-    pomodoroContextArgs(context, sessionId)
-  );
+  return trackedInvoke<PomodoroSession | null>("pomodoro_resume_session", {
+    ...pomodoroContextArgs(context, sessionId),
+    timeZone: localTimeZone(),
+  });
 }
 
 export function pomodoroStopSession(
   asComplete = true,
   context?: ContentWriteContext,
-  sessionId?: number
+  sessionId?: number,
+  snapshot?: Pick<PomodoroSession, "createTime" | "id" | "updateTime">
 ) {
   return trackedInvoke<PomodoroSession | null>("pomodoro_stop_session", {
     ...pomodoroContextArgs(context, sessionId),
-    payload: { asComplete },
+    payload: {
+      asComplete,
+      check: snapshot && {
+        run: snapshot.createTime,
+        phaseId: snapshot.id,
+        updated: snapshot.updateTime,
+      },
+    },
     timeZone: localTimeZone(),
   });
 }

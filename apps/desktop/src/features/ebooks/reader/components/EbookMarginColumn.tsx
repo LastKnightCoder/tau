@@ -5,10 +5,11 @@
 import { MessageSquare, X } from "lucide-react";
 import { FadeScroll, IconButton, cn } from "@tau/ui";
 import type { EbookAnnotation } from "@/types";
-import { COLOR_SPECS } from "@/features/pdfs/reader/annotationModel";
+import { COLOR_SPECS, notesPlainText } from "@/features/pdfs/reader/annotationModel";
+import { NotePreview } from "@/features/pdfs/reader/components/NotePreview";
 import { pdfText, usePdfI18n } from "@/features/pdfs/i18n";
 import { ebookText, useEbookI18n } from "../../i18n";
-import { ebookNotePlainText, sortEbookAnnotations } from "../../model";
+import { sortEbookAnnotations } from "../../model";
 
 interface EbookMarginColumnProps {
   spineIndex: number;
@@ -28,7 +29,7 @@ export function EbookMarginColumn({
   usePdfI18n();
   useEbookI18n();
   const chapterItems = sortEbookAnnotations(
-    annotations.filter(a => a.spineIndex === spineIndex && ebookNotePlainText(a.notes).length > 0)
+    annotations.filter(a => a.spineIndex === spineIndex && notesPlainText(a.notes).length > 0)
   );
 
   return (
@@ -62,9 +63,9 @@ export function EbookMarginColumn({
                 >
                   {ann.quoteText}
                 </div>
-                <p className="text-tau-sm text-ink-1 mt-1.5 whitespace-pre-wrap">
-                  {ebookNotePlainText(ann.notes)}
-                </p>
+                <div className="text-tau-sm text-ink-1 mt-1.5 space-y-2 overflow-x-auto [--block-distance:0.65em]">
+                  <NotePreview notes={ann.notes} />
+                </div>
                 <div className="mt-1.5 flex justify-end opacity-0 transition-opacity group-hover:opacity-100">
                   <button
                     type="button"

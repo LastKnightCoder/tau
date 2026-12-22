@@ -260,7 +260,7 @@ export function PdfInfoDialog({
               placeholder={pdfText("info.lookupPlaceholder")}
               onChange={e => setLookupInput(e.target.value)}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) void runLookup(lookupInput);
+                if (e.key === "Enter") void runLookup(lookupInput);
               }}
             />
             <div className="flex items-center justify-between gap-2 pt-0.5">

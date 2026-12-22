@@ -1,4 +1,6 @@
+import { needsOriginalVerification } from "./protocol";
 import { recordReplicaStage } from "../replica-work";
+import { observeMobileLifecycle, isMobileForeground } from "../mobile-lifecycle";
 import { reportUpgradeStep, reportUpgradeProgress } from "../replica-upgrade-progress";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { readCaptureRegistration } from "@tau/database-replication/capture-registration";
@@ -28,6 +30,8 @@ import type { MobileCaptureScope, ReplicaInvoke } from "../replica-capture";
 import { replicaChangesDirectory } from "../replica-changeset-transfer";
 import { replicaPlanningDirectory } from "../replica-file-snapshot";
 import type {
+  UpgradeVisibility,
+  InterruptVerification,
   WorkerNativeReply,
   WorkerReplicaCall,
   WorkerReplicaCalls,
@@ -112,6 +116,12 @@ async function createWorkerClient(
     throw new Error("REPLICA_JOIN_REQUIRED: 首次加入缺少检查点字节端口或结构版本");
   let captureScope = frozen;
   const worker = new Worker(new URL("./runtime.worker.ts", import.meta.url), { type: "module" });
+  const visibility = (foreground: boolean) => {
+    if (foreground) diagnostics.emit("lifecycle", "resume", { role: "candidate" });
+    worker.postMessage({ type: "upgradeVisibility", foreground } satisfies UpgradeVisibility);
+  };
+  const unsubscribe = mode === "upgrade" ? observeMobileLifecycle(visibility) : undefined;
+  if (unsubscribe && !isMobileForeground()) visibility(false);
   let closed = false,
     sequence = 0;
   let failure: Error | undefined;
@@ -126,6 +136,7 @@ async function createWorkerClient(
     }
   >();
   let converted = 0;
+  let captureTotal: number | undefined;
   const native = new Set<Promise<unknown>>();
   let storageTask: string | undefined;
   const snapshotScopes = new Map<string, MobileCaptureScope>();
@@ -167,6 +178,7 @@ async function createWorkerClient(
     if (closed) return;
     closed = true;
     failure = error;
+    unsubscribe?.();
     signal?.removeEventListener("abort", abort);
     worker.terminate();
     for (const task of pending.values()) task.reject(error);
@@ -230,7 +242,17 @@ async function createWorkerClient(
   };
   worker.onmessage = ({ data }: MessageEvent<WorkerReplicaReply>) => {
     if (closed) return;
+    if (data.type === "upgradePaused") {
+      diagnostics.emit("lifecycle", "pause", { state: "paused", role: "candidate" });
+      return;
+    }
     if (data.type === "progress") {
+      if (
+        mode === "upgrade" &&
+        data.progress.stage === "preparing-local" &&
+        data.progress.checkedTotal !== undefined
+      )
+        captureTotal = converted + data.progress.checkedTotal;
       if (data.id !== undefined) pending.get(data.id)?.progress?.(data.progress);
       else onProgress?.(data.progress);
       return;
@@ -238,9 +260,15 @@ async function createWorkerClient(
     if (data.type === "diagnostic") {
       if (mode === "upgrade" && data.event.action === "upgrade" && data.event.state === "requested")
         reportUpgradeStep(data.event.reason);
-      if (data.event.phase === "capture" && data.event.action === "converted")
+      if (data.event.phase === "capture" && data.event.action === "converted") {
         converted += data.event.count ?? 0;
-      if (data.event.phase === "capture" && data.event.action === "drained") converted = 0;
+        if (mode === "upgrade")
+          onProgress?.({ stage: "preparing-local", completed: converted, total: captureTotal });
+      }
+      if (data.event.phase === "capture" && data.event.action === "drained") {
+        converted = 0;
+        captureTotal = undefined;
+      }
       if (data.event.phase === "plan" && data.event.role === "candidate") {
         if (data.event.step === "fact-audit" && data.event.action === "start")
           recordReplicaStage("audit", data.event.syncRound);
@@ -583,12 +611,19 @@ async function createWorkerClient(
           if (data.command === "replica_snapshot_open") {
             const purpose = Reflect.get(incoming, "purpose");
             if (
-              !["bootstrap", "capture", "receive", "upgrade", "retention"].includes(purpose) ||
+              ![
+                "bootstrap",
+                "capture",
+                "receive",
+                "upgrade",
+                "upgradeCapture",
+                "retention",
+              ].includes(purpose) ||
               (purpose === "retention" && mode !== "open") ||
-              (purpose === "upgrade" && mode !== "upgrade") ||
+              ((purpose === "upgrade" || purpose === "upgradeCapture") && mode !== "upgrade") ||
               (purpose === "bootstrap" && !frozenOptions.bootstrap) ||
               (mode === "bootstrap" && purpose !== "bootstrap") ||
-              (mode === "upgrade" && purpose !== "capture" && purpose !== "upgrade")
+              (mode === "upgrade" && !["capture", "upgrade", "upgradeCapture"].includes(purpose))
             )
               throw new Error("REPLICA_REQUEST_INVALID: 快照用途越出线程范围");
             snapshotScope = purpose === "capture" ? captureScope : frozen;
@@ -597,8 +632,19 @@ async function createWorkerClient(
             if (typeof id !== "string" || !snapshotScopes.has(id))
               throw new Error("REPLICA_REQUEST_INVALID: 快照不属于当前线程");
             snapshotScope = snapshotScopes.get(id);
-            if (data.command === "replica_snapshot_receipt" && mode !== "open")
-              throw new Error("REPLICA_REQUEST_INVALID: 仅普通规划可使用核验回执");
+            // 升级只能沿原租约读取捕获前值。新规则回执由原生提交事务签发。
+            if (
+              data.command === "replica_snapshot_receipt" &&
+              mode !== "open" &&
+              !(
+                mode === "upgrade" &&
+                snapshotScope?.configuration.profileHash === frozen.configuration.profileHash &&
+                Reflect.get(incoming, "save") === undefined &&
+                !Reflect.get(incoming, "partial") &&
+                !Reflect.get(incoming, "blocked")
+              )
+            )
+              throw new Error("REPLICA_REQUEST_INVALID: 升级不能改写核验回执");
             snapshotPayload =
               data.command === "replica_snapshot_receipt"
                 ? {
@@ -631,18 +677,34 @@ async function createWorkerClient(
           (uploadScope ? { ...incoming, scope: uploadScope } : undefined) ??
           snapshotPayload ??
           (data.command === "replica_upgrade"
-            ? Reflect.get(incoming, "command") === "preview"
-              ? { command: "preview", scope: frozen }
-              : Reflect.get(incoming, "command") === "commit" &&
-                  Reflect.get(incoming, "request") &&
-                  typeof Reflect.get(incoming, "request") === "object"
+            ? Reflect.get(incoming, "command") === "replay" &&
+              snapshotScopes.has(Reflect.get(incoming, "id"))
+              ? {
+                  command: "replay",
+                  scope: frozen,
+                  id: Reflect.get(incoming, "id"),
+                  step: Reflect.get(incoming, "step"),
+                }
+              : Reflect.get(incoming, "command") === "materials"
                 ? {
-                    command: "commit",
-                    request: { ...Reflect.get(incoming, "request"), scope: frozen },
+                    command: "materials",
+                    scope: frozen,
+                    profiles: [frozen.configuration.profileHash],
                   }
-                : (() => {
-                    throw new Error("REPLICA_REQUEST_INVALID: 升级请求无效");
-                  })()
+                : Reflect.get(incoming, "command") === "addColumn"
+                  ? { command: "addColumn", scope: frozen, plan: Reflect.get(incoming, "plan") }
+                  : Reflect.get(incoming, "command") === "preview"
+                    ? { command: "preview", scope: frozen }
+                    : Reflect.get(incoming, "command") === "commit" &&
+                        Reflect.get(incoming, "request") &&
+                        typeof Reflect.get(incoming, "request") === "object"
+                      ? {
+                          command: "commit",
+                          request: { ...Reflect.get(incoming, "request"), scope: frozen },
+                        }
+                      : (() => {
+                          throw new Error("REPLICA_REQUEST_INVALID: 升级请求无效");
+                        })()
             : data.command === "replica_capture_registration"
               ? { ...frozen, ...(frozenOptions.profile ? { profile: frozenOptions.profile } : {}) }
               : data.command === "replica_bootstrap_observe"
@@ -693,7 +755,7 @@ async function createWorkerClient(
             report?.({
               stage: "preparing-local",
               completed: converted,
-              total: known ? converted + remaining : undefined,
+              total: known ? converted + remaining : captureTotal,
             });
           } else converted = 0;
         }
@@ -728,7 +790,11 @@ async function createWorkerClient(
           if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
             throw new Error("REPLICA_REPLY_INVALID: 快照身份无效");
           snapshotScopes.set(id, structuredClone(snapshotScope));
-          if (Reflect.get(value, "status") === "pages" && !Reflect.has(value, "url"))
+          if (
+            (Reflect.get(value, "status") === "pages" ||
+              (mode === "upgrade" && transport === invoke)) &&
+            !Reflect.has(value, "url")
+          )
             Reflect.set(value, "url", convertFileSrc("io", "taupages"));
         } else if (data.command === "replica_snapshot_release")
           snapshotScopes.delete(String(Reflect.get(incoming, "id")));
@@ -827,6 +893,17 @@ async function createWorkerClient(
     })());
   return {
     request,
+    async verifyLocal(signal: AbortSignal) {
+      signal.throwIfAborted();
+      const interrupt = () =>
+        worker.postMessage({ type: "interruptVerification" } satisfies InterruptVerification);
+      signal.addEventListener("abort", interrupt, { once: true });
+      try {
+        await request("verifyLocal", undefined);
+      } finally {
+        signal.removeEventListener("abort", interrupt);
+      }
+    },
     close,
     active,
     listeners,
@@ -989,6 +1066,7 @@ export async function createMobileReplicaWorker(
       },
       flushPageReceipt: (reason: WorkerReplicaCalls["flushPageReceipt"]["input"]) =>
         request("flushPageReceipt", reason),
+      verifyLocal: client.verifyLocal,
       diagnostics: () => request("diagnostics", undefined),
       close,
     };
@@ -1030,19 +1108,66 @@ export async function bootstrapMobileReplicaWorker(
     await client.close();
   }
 }
+export async function prepareOfflineCaptures(
+  scope: MobileCaptureScope,
+  options: WorkerReplicaOptions,
+  check: () => void,
+  signal: AbortSignal,
+  diagnostics?: ReplicaDiagnostics,
+  transport: ReplicaInvoke = invoke
+) {
+  check();
+  if (!needsOriginalVerification(scope, options)) {
+    if (signal.aborted) throw new Error("REPLICA_CLOSED: 本机整理已暂停");
+    const pending = await trackLibraryRequest(
+      transport<{ pending: boolean }>("replica_capture_observe", { payload: scope }),
+      "replica_capture_observe"
+    );
+    check();
+    if (pending?.pending === false) return;
+  }
+  const client = await createWorkerClient(
+    "open",
+    scope,
+    { ...options, bootstrap: undefined },
+    check,
+    transport,
+    signal,
+    undefined,
+    diagnostics
+  );
+  try {
+    await client.request("prepareCaptured", { scope: client.scope, options: client.options });
+  } finally {
+    await client.close();
+  }
+}
+
 export async function upgradeMobileReplicaWorker(
   scope: MobileCaptureScope,
   anchor: NonNullable<WorkerReplicaOptions["profileAnchor"]>,
   check: () => void,
   transport: ReplicaInvoke = invoke,
-  policies?: WorkerReplicaCalls["upgrade"]["input"]["policies"]
+  policies?: WorkerReplicaCalls["upgrade"]["input"]["policies"],
+  boundary?: WorkerReplicaCalls["upgrade"]["input"]["boundary"],
+  signal?: AbortSignal,
+  catalog?: WorkerReplicaCalls["upgrade"]["input"]["catalog"]
 ): Promise<void> {
-  const client = await createWorkerClient("upgrade", scope, { policies: {} }, check, transport);
+  const client = await createWorkerClient(
+    "upgrade",
+    scope,
+    { policies: {} },
+    check,
+    transport,
+    signal
+  );
   try {
     await client.request("upgrade", {
       scope: client.scope,
       anchor: structuredClone(anchor),
       policies,
+      boundary,
+      catalog,
     });
   } finally {
     await client.close();

@@ -5,6 +5,8 @@ import type { EChartsCanvasProps } from "@tau/ui/charts";
 import { DatabaseContext } from "../../../DatabaseContext";
 import { createDatabaseStore } from "../../../DatabaseStore";
 import PluginManager from "../../../PluginManager";
+import { buildImportedTable } from "../../../core/importPlan";
+import { emptyRelated } from "../../../core/relations";
 import { builtInPlugins } from "../../../plugins";
 import { builtInViewRegistry } from "../../builtInViewRegistry";
 import type { ChartViewConfig, ColumnDef, RowData, TableViewConfig } from "../../../types";
@@ -34,11 +36,15 @@ const columns: ColumnDef[] = [
   { id: "amount", title: "金额", type: "number", config: { format: "currency" } },
   { id: "rate", title: "比例", type: "number", config: { format: "percent" } },
 ];
-function setup(options: ChartViewConfig, rows: RowData[]) {
+function createPlugins() {
   const plugins = new PluginManager();
   plugins.registerPlugins(builtInPlugins as never);
+  return plugins;
+}
+function setup(options: ChartViewConfig, rows: RowData[], fields = columns) {
+  const plugins = createPlugins();
   const config: TableViewConfig = {
-    columnOrder: columns.map(c => c.id),
+    columnOrder: fields.map(c => c.id),
     rowOrder: rows.map(r => r.id),
     filters: null,
     sorts: [],
@@ -46,7 +52,7 @@ function setup(options: ChartViewConfig, rows: RowData[]) {
     viewOptions: { chart: { configCollapsed: true, ...options } },
   };
   const store = createDatabaseStore(
-    columns,
+    fields,
     rows,
     config,
     [{ id: 1, name: "图表", type: "chart", order: 0, config }],
@@ -74,6 +80,37 @@ function setup(options: ChartViewConfig, rows: RowData[]) {
 }
 const rowButton = (title: string) =>
   Array.from(host.querySelectorAll("button")).find(button => button.textContent?.includes(title));
+
+it("导入后环形图明细显示单选主列的名称，同名记录分别打开原行", () => {
+  const { columns, rows } = buildImportedTable(
+    { plugins: createPlugins(), related: emptyRelated },
+    {
+      headers: ["运维单位", "长度"],
+      records: [
+        ["东区", 24.21],
+        ["西区", 12.05],
+        ["东区", 10.1],
+      ],
+    }
+  );
+  const { opened } = setup(
+    {
+      kind: "donut",
+      dimensionColumnId: columns[0].id,
+      valueColumnId: columns[1].id,
+      agg: "sum",
+      sort: "desc",
+    },
+    rows,
+    columns
+  );
+  act(() => canvas.current?.onClick?.({ dataIndex: 0 }));
+  const entries = Array.from(host.querySelectorAll("button")).filter(button =>
+    button.textContent?.includes("东区")
+  );
+  for (const entry of entries) act(() => entry.click());
+  expect(opened).toEqual([rows[0].id, rows[2].id]);
+});
 
 it("点击合并扇区打开全部成员，且不会误认同名真实类别", () => {
   const rows = Array.from({ length: 9 }, (_, i) => ({
@@ -222,8 +259,7 @@ it("大桶明细逐页挂载，最后一条仍可打开", () => {
 });
 
 it("视图编辑面板把散点 Y 存入专属字段，保留柱图指标", () => {
-  const plugins = new PluginManager();
-  plugins.registerPlugins(builtInPlugins as never);
+  const plugins = createPlugins();
   let saved: ChartViewConfig = {
     kind: "scatter",
     scatterXColumnId: "amount",

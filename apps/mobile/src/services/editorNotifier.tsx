@@ -10,7 +10,7 @@ import { create } from "zustand";
 import type { EditorConfirmOptions, EditorNotifier, EditorPromptOptions } from "@tau/editor";
 import { BottomSheet } from "../components/BottomSheet";
 import { MobileConfirmDialog } from "../components/MobileConfirmDialog";
-import { toast as uiToast } from "@tau/ui";
+import { Input, toast as uiToast } from "@tau/ui";
 import { toast } from "../components/toast";
 import { getNavigator } from "../router";
 import { uploadFailureText } from "./uploadOutcome.i18n";
@@ -150,7 +150,8 @@ export function EditorPromptHost() {
 
   return (
     <BottomSheet open={!!pending} title={shown?.title} onClose={cancel}>
-      <input
+      <Input
+        data-unstyled
         autoFocus
         value={value}
         placeholder={shown?.placeholder}
@@ -165,7 +166,7 @@ export function EditorPromptHost() {
           setInvalid(false);
         }}
         onKeyDown={event => {
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+          if (event.key === "Enter") {
             event.preventDefault();
             submit();
           }

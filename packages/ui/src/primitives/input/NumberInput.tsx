@@ -9,7 +9,7 @@
  *  - 粘贴含杂质不生硬拒绝：先清洗（"¥1,200" → "1200"）再以 setRangeText 插入，
  *    实在洗不干净才放弃（静默，无红字）
  *  - 合法中间态（"5." / "-."）放行，否则没法输小数；IME 组合期间放行
- *    （insertCompositionText 不可取消），compositionend 兜底清洗
+ *    （insertCompositionText 不可取消），确认后兜底清洗
  *  - blur / Enter 归一化："5." → 5、".5" → 0.5、去多余前导零
  */
 
@@ -17,8 +17,6 @@ import { useEffect, useRef, useState, type ComponentProps } from "react";
 import { mergeRefs } from "../mergeRefs";
 import { Input } from "./Input";
 import { isValidNumberDraft, normalizeNumberDraft, sanitizePastedDigits } from "./numberGuard";
-
-type NativeInputEvent = Event & { data: string | null; inputType: string };
 
 export interface NumberInputProps extends Omit<
   ComponentProps<"input">,
@@ -43,7 +41,6 @@ export function NumberInput({
   ...props
 }: NumberInputProps) {
   const [draft, setDraft] = useState(() => (value == null ? "" : String(value)));
-  const composing = useRef(false);
   const focused = useRef(false);
   const inputEl = useRef<HTMLInputElement | null>(null);
 
@@ -58,8 +55,9 @@ export function NumberInput({
     const el = inputEl.current;
     if (!el) return;
     const onBeforeInputNative = (ev: Event) => {
-      const native = ev as NativeInputEvent;
-      if (composing.current || !native.data || native.inputType === "insertCompositionText") return;
+      const native = ev as InputEvent;
+      if (native.isComposing || !native.data || native.inputType === "insertCompositionText")
+        return;
       const s = el.selectionStart ?? 0;
       const t = el.selectionEnd ?? 0;
       const next = el.value.slice(0, s) + native.data + el.value.slice(t);
@@ -97,28 +95,15 @@ export function NumberInput({
         focused.current = true;
         props.onFocus?.(e);
       }}
-      onCompositionStart={() => {
-        composing.current = true;
-      }}
-      onCompositionEnd={e => {
-        composing.current = false;
-        const el = e.currentTarget;
-        const cleaned = sanitizePastedDigits(el.value);
-        if (cleaned !== el.value && isValidNumberDraft(cleaned)) {
-          const pos = el.selectionStart;
-          el.value = cleaned;
-          el.setSelectionRange(pos, pos);
-          el.dispatchEvent(new Event("input", { bubbles: true }));
-        }
-      }}
       onChange={e => {
-        setDraft(e.target.value);
-        const n = normalizeNumberDraft(e.target.value);
-        if (n !== null || e.target.value.trim() === "")
-          onValueChange(e.target.value.trim() === "" ? null : n);
+        const next = sanitizePastedDigits(e.currentTarget.value);
+        if (!isValidNumberDraft(next)) return;
+        setDraft(next);
+        const n = normalizeNumberDraft(next);
+        if (n !== null || next === "") onValueChange(n);
       }}
       onKeyDown={e => {
-        if (e.key === "Enter" && !e.nativeEvent.isComposing) commit();
+        if (e.key === "Enter") commit();
         onKeyDown?.(e);
       }}
       onBlur={e => {

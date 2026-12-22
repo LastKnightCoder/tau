@@ -12,6 +12,7 @@ import {
   readNodeDocument,
   contentProjectionsEqual,
   validateNodeDocument,
+  waitForDocumentInput,
   assertContentResourceUrl,
 } from "@tau/collaboration";
 import type { ContentDetailResponse } from "../types";
@@ -176,6 +177,7 @@ export class LocalContentCheckpoint {
     )
       throw new Error("CONTENT_SOURCE_CONFLICT: 正文来源已变化，原输入已保留");
     const checkpoint = base === undefined ? await this.access.read(head) : base;
+    await waitForDocumentInput(this.doc);
     this.check();
     if (checkpoint && observedContentStateHash(checkpoint) !== (head.stateHash ?? undefined))
       throw new Error("CONTENT_STATE_CONFLICT: 读取期间正文状态已变化，请重试");
@@ -201,6 +203,7 @@ export class LocalContentCheckpoint {
         await validateNodeDocument(candidate, readDocumentIdentity(this.doc), this.doc, {
           allowLocalResources: true,
         });
+        await waitForDocumentInput(this.doc);
         this.check();
         this.receiving = { bytes, encoded };
         try {
@@ -243,6 +246,7 @@ export class LocalContentCheckpoint {
         }
       );
       try {
+        await waitForDocumentInput(this.doc);
         this.check();
         Y.applyUpdate(this.doc, Y.encodeStateAsUpdate(candidate), this);
         await this.access.flush();

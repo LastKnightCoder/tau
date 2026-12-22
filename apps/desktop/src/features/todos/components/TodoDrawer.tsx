@@ -5,9 +5,9 @@ import { dayWord, monthDay } from "@/utils/date-format";
  * 内容：标题（即改即存）→ 项目 / 父任务路径 → 属性 → 打卡 → 子任务 → 关联材料 → 描述 → 时间脚注。
  */
 
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, useMemo, type ReactNode } from "react";
 import { ChevronRight, CornerUpLeft, Trash2 } from "lucide-react";
-import { Drawer, IconButton, useRetainedValue } from "@tau/ui";
+import { Textarea, Drawer, IconButton, useRetainedValue, useDraftValue } from "@tau/ui";
 import { useOverlayDismiss } from "@/page/PageProvider";
 import type { TodoGroup } from "@/types";
 import { countTags } from "@/utils/tags";
@@ -203,29 +203,24 @@ export function TodoDrawer({
 /** 标题即改即存：失焦或回车提交，清空则回退原值；按任务 id 挂 key，切换任务时重置草稿 */
 function TitleField({ entry, mutations }: { entry: TodoEntry; mutations: TodoMutations }) {
   useTodosI18n();
-  const [title, setTitle] = useState(entry.title);
-  const observedTitle = useRef(entry.title);
-  useEffect(() => {
-    const previous = observedTitle.current;
-    observedTitle.current = entry.title;
-    setTitle(current => (current === previous ? entry.title : current));
-  }, [entry.title]);
+  const [title, setTitle] = useDraftValue(entry.title);
 
   const commitTitle = () => {
     const next = title.trim();
-    if (!next) setTitle(entry.title);
-    else if (next !== entry.title) void mutations.updateItem(entry, { title: next });
+    setTitle(next || entry.title);
+    if (next && next !== entry.title) void mutations.updateItem(entry, { title: next });
   };
 
   return (
-    <textarea
+    <Textarea
+      data-unstyled
       aria-label={t("drawer.taskTitle")}
       rows={1}
       value={title}
-      onChange={e => setTitle(e.target.value)}
+      onChange={event => setTitle(event.currentTarget.value)}
       onBlur={commitTitle}
       onKeyDown={e => {
-        if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+        if (e.key === "Enter") {
           e.preventDefault();
           e.currentTarget.blur();
         }

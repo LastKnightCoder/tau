@@ -5,6 +5,34 @@ import { basename, join } from "node:path";
 const { parse } = createRequire(new URL("../apps/desktop/package.json", import.meta.url))("yaml");
 export const DESKTOP_PREFIX = "desktop";
 
+export function isBetaVersion(version) {
+  if (
+    typeof version !== "string" ||
+    !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-beta\.(?:0|[1-9]\d*))?$/.test(version)
+  ) {
+    throw new Error("桌面版本号需要形如 x.y.z 或 x.y.z-beta.N");
+  }
+  return version.includes("-beta.");
+}
+
+export function planDesktopRelease(releaseDir, version, names) {
+  const beta = isBetaVersion(version);
+  // 正式版和同号 Beta 的文件名前缀相同，按完整版本匹配。
+  const artifacts = names.filter(
+    name => /^Tau-v(\d+\.\d+\.\d+(?:-beta\.\d+)?)-/.exec(name)?.[1] === version
+  );
+  const manifests = names.filter(name => /^latest.*\.yml$/.test(name));
+  if (!artifacts.length || !manifests.length) {
+    throw new Error(`release 目录中缺少 v${version} 的产物或 latest*.yml，请重新构建`);
+  }
+  const published = assertReleaseArtifacts(releaseDir, version, artifacts, manifests);
+  if (!beta) return { versionedArtifacts: artifacts, latestFiles: manifests, published };
+
+  const installers = [...published].filter(name => /\.(exe|dmg|AppImage|deb|rpm)$/.test(name));
+  if (!installers.length) throw new Error("Beta 缺少可手动安装的产物");
+  return { versionedArtifacts: installers, latestFiles: [], published };
+}
+
 /** 发布清单必须完整引用本次上传的产物，避免半套构建覆盖更新源。 */
 export function assertReleaseArtifacts(releaseDir, version, artifacts, latestFiles) {
   const published = new Set();

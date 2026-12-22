@@ -9,23 +9,56 @@
 
 import { useState, type ComponentProps } from "react";
 import { cn } from "../../cn";
+import { useTextInput } from "./useTextInput";
 
 export interface TextareaProps extends ComponentProps<"textarea"> {
+  /** 直接渲染原生控件，样式和布局由调用方提供。 */
+  "data-unstyled"?: boolean;
   /** 传值即在右下角渲染计数器（n / maxLength，超限转 danger） */
   maxLength?: number;
 }
 
 export function Textarea({
+  "data-unstyled": unstyled,
   className,
   onChange,
   defaultValue,
   maxLength,
-  rows = 3,
+  rows,
   ...props
 }: TextareaProps) {
   const [mirror, setMirror] = useState(() => String(defaultValue ?? "").length);
-  const length = props.value !== undefined ? String(props.value).length : mirror;
+  const input = useTextInput<HTMLTextAreaElement>({
+    ...props,
+    defaultValue,
+    onChange(event) {
+      if (!unstyled && props.value === undefined) setMirror(event.currentTarget.value.length);
+      onChange?.(event);
+    },
+  });
+  const control = (
+    <textarea
+      {...props}
+      {...input}
+      rows={rows ?? (unstyled ? undefined : 3)}
+      maxLength={maxLength}
+      defaultValue={defaultValue}
+      className={
+        unstyled
+          ? className
+          : cn(
+              "text-ink-1 placeholder:text-ink-3 min-h-16 min-w-0 flex-1 resize-none bg-transparent",
+              "text-[13px] leading-[1.65] outline-none",
+              "read-only:text-ink-2 read-only:cursor-default",
+              "selection:bg-selected",
+              className
+            )
+      }
+    />
+  );
+  if (unstyled) return control;
 
+  const length = props.value !== undefined ? String(input.value).length : mirror;
   return (
     <div
       data-disabled={props.disabled || undefined}
@@ -42,23 +75,7 @@ export function Textarea({
         "p-2"
       )}
     >
-      <textarea
-        {...props}
-        maxLength={maxLength}
-        defaultValue={defaultValue}
-        rows={rows}
-        onChange={e => {
-          setMirror(e.target.value.length);
-          onChange?.(e);
-        }}
-        className={cn(
-          "text-ink-1 placeholder:text-ink-3 min-h-16 min-w-0 flex-1 resize-none bg-transparent",
-          "text-[13px] leading-[1.65] outline-none",
-          "read-only:text-ink-2 read-only:cursor-default",
-          "selection:bg-selected",
-          className
-        )}
-      />
+      {control}
       {maxLength !== undefined && (
         <span
           aria-hidden

@@ -1,6 +1,10 @@
 import type { ReplicaEvent, ReplicaPublicationGroup } from "./model";
 import type { ReplicationProfile } from "./profile";
-import { decodeReplicaEvent, type ReplicaDecodeLimits, UnsupportedReplicaProtocol } from "./codec";
+import {
+  validateCapturedEvent,
+  type ReplicaDecodeLimits,
+  UnsupportedReplicaProtocol,
+} from "./codec";
 import { assertCounter, canonicalJson, compareText, readObject, readText } from "./value";
 
 export function readReplicaPublicationGroup(
@@ -49,21 +53,29 @@ export function readReplicaPublicationFrame(
   if (bytes.length > limits.maxBytes) throw new Error("复制发布片段超过接纳预算");
   const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes),
     value = readObject(JSON.parse(text));
+  const publication = validateReplicaPublicationFrame(value, profile, limits);
+  if (publication && text !== canonicalJson(value)) throw new Error("复制发布片段不是规范编码");
+  return publication;
+}
+
+// 分片解码已逐段核过原始字节的规范编码，不必再构造包含所有大字段的字符串。
+export function validateReplicaPublicationFrame(
+  input: unknown,
+  profile: ReplicationProfile,
+  limits: ReplicaDecodeLimits
+) {
+  const value = readObject(input);
   if (value.kind === undefined) return undefined;
   if (value.kind !== "publication" || value.protocol !== 2)
     throw new UnsupportedReplicaProtocol("复制发布片段版本不兼容");
   const group = readReplicaPublicationGroup(value.group, limits.maxDependencies);
-  const event = decodeReplicaEvent(
-    new TextEncoder().encode(canonicalJson(value.event)),
-    profile,
-    limits
-  );
+  const event = validateCapturedEvent(value.event, profile, limits);
   if (
     !group.events.includes(event.id) ||
     group.events.some(id => !id.startsWith(`${event.actor}#`))
   )
     throw new Error("复制发布组与事件来源不一致");
-  if (text !== canonicalJson({ kind: "publication", protocol: 2, group, event }))
+  if (Object.keys(value).length !== 4 || canonicalJson(value.group) !== canonicalJson(group))
     throw new Error("复制发布片段不是规范编码");
   return { group, event };
 }

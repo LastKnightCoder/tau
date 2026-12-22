@@ -123,6 +123,11 @@ const DEVELOPER_GROUPS: DocGroup[] = [
         summary: "把外部服务里的划线、批注导入 Tau。",
       },
       {
+        slug: "pomodoro",
+        title: "番茄专注",
+        summary: "显示计时、控制本机专注，管理预设、统计、账本和声音。",
+      },
+      {
         slug: "flashcards",
         title: "闪卡",
         summary: "帮用户创建闪卡、打开制卡窗口。",
@@ -237,6 +242,11 @@ const DEVELOPER_GROUPS: DocGroup[] = [
         slug: "providers/asr",
         title: "语音识别",
         summary: "用你接入的服务把语音转成文字。",
+      },
+      {
+        slug: "providers/ocr",
+        title: "文字识别",
+        summary: "为 Notebook 的扫描版 PDF 接入文字识别服务。",
       },
       {
         slug: "providers/images",

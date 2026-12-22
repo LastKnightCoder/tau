@@ -1,4 +1,6 @@
 import { memo, useState, useRef, useEffect, useMemo } from "react";
+import { framePaint } from "../../utils/drawingColor";
+import useTheme from "../../hooks/useTheme";
 import { useMemoizedFn } from "ahooks";
 
 import {
@@ -119,11 +121,13 @@ const Frame = memo(
       isChildMoveIn,
     } = element;
     const defaultStyle = FRAME_DEFAULT_STYLES[0];
+    const { isDark } = useTheme();
+    const paint = framePaint(element, isDark);
     const borderColor =
-      typeof element.borderColor === "string" && element.borderColor.trim()
-        ? element.borderColor
+      typeof paint.borderColor === "string" && paint.borderColor.trim()
+        ? paint.borderColor
         : defaultStyle.borderColor;
-    const backgroundColor = element.backgroundColor ?? defaultStyle.backgroundColor;
+    const backgroundColor = paint.backgroundColor ?? defaultStyle.backgroundColor;
     const borderWidth = element.borderWidth ?? defaultStyle.borderWidth;
     const borderRadius = element.borderRadius ?? defaultStyle.borderRadius;
 
@@ -207,6 +211,11 @@ const Frame = memo(
       }
     }, [isEditingTitle]);
 
+    const diagram =
+      element.diagramLayout ??
+      (element.autoResize === false && element.titlePosition === "inline"
+        ? { root: false }
+        : undefined);
     const isInlineTitle = element.titlePosition === "inline";
     const borderInset = borderWidth / 2;
     // 内嵌标题盖住所在那段边框：手绘时还要盖住墨迹宽度与抖动
@@ -214,7 +223,7 @@ const Frame = memo(
       ? inkSize(borderWidth) / 2 + WOBBLE_AMPLITUDE.neat
       : borderInset;
     const INLINE_TITLE_HEIGHT = FrameUtil.INLINE_TITLE_HEIGHT;
-    const titleTextColor = getReadableTextColor(borderColor);
+    const titleTextColor = paint.titleColor ?? getReadableTextColor(borderColor);
     const titleHeight = isInlineTitle
       ? INLINE_TITLE_HEIGHT + borderInset + titleCover
       : FrameUtil.TITLE_HEIGHT;
@@ -252,7 +261,7 @@ const Frame = memo(
         />
 
         {/* 标题区域 - 移到选中状态之前，避免遮挡箭头连接点；低缩放下使用纯 SVG 标题块 */}
-        {useSimplifiedTitle ? (
+        {diagram && !title && !isEditingTitle ? null : useSimplifiedTitle ? (
           <g className="pointer-events-none">
             <rect
               x={titleObjectX}
@@ -315,16 +324,31 @@ const Frame = memo(
                   handTextClass(sketch)
                 )}
                 style={{
-                  background: borderColor,
-                  color: titleTextColor,
-                  borderRadius: isInlineTitle
-                    ? `${borderRadius + titleCover}px 0px 6px 0px`
-                    : undefined,
-                  paddingLeft: isInlineTitle ? 10 + borderInset + titleCover : undefined,
-                  textShadow:
-                    titleTextColor === "#ffffff"
-                      ? "0 1px 1px rgba(0,0,0,0.25)"
-                      : "0 1px 1px rgba(255,255,255,0.25)",
+                  ...(diagram
+                    ? {
+                        background: "transparent",
+                        color: "var(--tau-ink-1)",
+                        paddingLeft: diagram.root ? 0 : element.padding,
+                        width,
+                        textAlign: "left",
+                        flexShrink: 0,
+                        fontSize: diagram.root ? 22 : 15,
+                        fontWeight: 600,
+                        lineHeight: "28px",
+                        whiteSpace: "nowrap",
+                      }
+                    : {
+                        background: borderColor,
+                        color: titleTextColor,
+                        borderRadius: isInlineTitle
+                          ? `${borderRadius + titleCover}px 0px 6px 0px`
+                          : undefined,
+                        paddingLeft: isInlineTitle ? 10 + borderInset + titleCover : undefined,
+                        textShadow:
+                          titleTextColor === "#ffffff"
+                            ? "0 1px 1px rgba(0,0,0,0.25)"
+                            : "0 1px 1px rgba(255,255,255,0.25)",
+                      }),
                 }}
                 contentEditable={isEditingTitle && !element.locked && !board.readonly}
                 onBlur={handleTitleBlur}

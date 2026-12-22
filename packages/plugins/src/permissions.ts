@@ -9,7 +9,22 @@ const aiPermissions = (Object.keys(PLUGIN_AI_CAPABILITIES) as PluginAICapability
   capability => `ai:${capability}` as const
 );
 
+export const POMODORO_PERMISSIONS = [
+  "pomodoro-timer:read",
+  "pomodoro-timer:write",
+  "pomodoro-presets:read",
+  "pomodoro-presets:write",
+  "pomodoro-presets:delete",
+  "pomodoro-stats:read",
+  "pomodoro-sessions:read",
+  "pomodoro-sessions:write",
+  "pomodoro-sessions:delete",
+  "pomodoro-audio:read",
+  "pomodoro-audio:write",
+] as const;
+
 export const PLUGIN_PERMISSIONS = [
+  ...POMODORO_PERMISSIONS,
   "cards:read",
   "cards:write",
   "cards:delete",

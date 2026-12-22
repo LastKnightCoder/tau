@@ -49,7 +49,9 @@
 
 1. 在 `plugins` 数组中增删条目。例子为 `{ "id": "tau.sync-webdav", "source": "tau-plugin-webdav", "enabledByDefault": false }`。`id` 取插件 manifest 的 ID，`source` 填主仓库 `plugins/` 下登记的子模块目录名。数组顺序决定列表顺序。显式空数组表示不带插件。
 2. `enabledByDefault` 只影响没有保存过选择的设备。联网和账号类服务建议关闭。仅当正文插件允许再分发且需随公开快照提供渲染代码时，设置 `share: true`。两项布尔值省略时都为假。
-3. 核对选中插件的作者、许可证、权限与依赖。确认无需额外下载可执行代码，没有依赖 AI 或任意外部脚本的功能，升级后保留旧数据。先保存子模块本地改动，再用 `git submodule update --init plugins/tau-plugin-webdav` 等命令准备所选源码。升级时提交主仓库子模块指针，正式构建只使用 HEAD 固定的干净提交。
+3. 核对选中插件的作者、许可证、权限与依赖。确认无需额外下载可执行代码，关闭 AI 后核心功能可用、相关入口隐藏，升级后保留旧数据。先保存子模块本地改动，再用 `git submodule update --init plugins/tau-plugin-webdav` 等命令准备所选源码。升级时提交主仓库子模块指针，正式构建只使用 HEAD 固定的干净提交。
+   - 构建从 `dist/<id>-<version>.zip` 的 `<id>/` 目录读取清单、入口、样式和 `LICENSE`。请核对包内路径与清单摘要。
+   - 插件有可选 AI 功能时，检查无需 AI 的使用引导。必要时在[内置版文案](/apps/mobile/ios-bundled-locales.json)中按插件 ID 和语言覆盖 `src/locales/<语言>.json` 已有的键。仅临时构建目录使用这些文案。
 4. 运行 `pnpm --filter mobile check:ios-plugins`。逐项核对提交、插件版本、最低宿主、权限、默认状态和体积。首次冻结安装依赖可能需要网络。正式打包自动执行准备，单独编译 iOS Rust 目标时要先执行此命令。
 5. 用 `TAU_MOBILE_ENABLE_AI=0 pnpm --filter mobile build:ios:release` 生成内置版。核对 `ios-verification.json` 主应用的 `bundledPlugins`，与上次发行报告比较选包和入口摘要。测试断网启动、启停、切库、恢复和插件正文分享。切回满血版时核对原插件与用户选择仍在。
 

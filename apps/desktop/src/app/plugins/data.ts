@@ -723,6 +723,8 @@ export function createDesktopData(databaseName: string): DesktopDataAdapter {
         return;
       }
       if (restored.entity === "plugin-entity") invalidatePluginEntityAppearance();
+      else if (restored.entity === "pomodoro-session" || restored.entity === "pomodoro-preset")
+        void queryClient.invalidateQueries({ queryKey: ["pomodoro"] });
       else refreshLists(restored.entity);
     },
     async get(context, entity, id) {

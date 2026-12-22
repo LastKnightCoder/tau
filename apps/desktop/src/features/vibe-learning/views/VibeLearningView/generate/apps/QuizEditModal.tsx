@@ -22,6 +22,7 @@ import {
   Textarea,
   cn,
   toast,
+  useDraftValue,
   type TagColor,
 } from "@tau/ui";
 
@@ -94,20 +95,18 @@ const QuizEditModal = memo((props: QuizEditModalProps) => {
   const { updateQuizSet, updateItem, deleteItem } = useQuizMutations();
 
   // 本地状态
-  const [quizName, setQuizName] = useState("");
   const [isEditingName, setIsEditingName] = useState(false);
+  const quizId = open ? quizSet?.id : null;
+  const [quizName, setQuizName] = useDraftValue(quizSet?.name ?? "", isEditingName ? quizId : null);
   const [savingName, setSavingName] = useState(false);
   const [expandedItemId, setExpandedItemId] = useState<number | null>(null);
   const [editingItemId, setEditingItemId] = useState<number | null>(null);
 
   useEffect(() => {
-    if (open && quizSet) {
-      setQuizName(quizSet.name);
-      setIsEditingName(false);
-      setExpandedItemId(null);
-      setEditingItemId(null);
-    }
-  }, [open, quizSet]);
+    setIsEditingName(false);
+    setExpandedItemId(null);
+    setEditingItemId(null);
+  }, [quizId]);
 
   const handleSaveName = useMemoizedFn(async () => {
     if (!quizSet || !quizName.trim()) return;
@@ -129,9 +128,6 @@ const QuizEditModal = memo((props: QuizEditModalProps) => {
   });
 
   const handleCancelEditName = useMemoizedFn(() => {
-    if (quizSet) {
-      setQuizName(quizSet.name);
-    }
     setIsEditingName(false);
   });
 
@@ -184,7 +180,7 @@ const QuizEditModal = memo((props: QuizEditModalProps) => {
                   data-autofocus
                   autoFocus
                   value={quizName}
-                  onChange={e => setQuizName(e.target.value)}
+                  onChange={event => setQuizName(event.currentTarget.value)}
                   wrapperClassName="flex-1"
                   onKeyDown={e => {
                     if (e.key === "Enter") handleSaveName();

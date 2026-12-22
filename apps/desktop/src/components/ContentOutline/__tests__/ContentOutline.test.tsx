@@ -2,9 +2,104 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ContentOutline } from "..";
+import { usePageOutline } from "../usePageOutline";
 
 vi.mock("@/utils", () => ({ getInlineElementText: () => "" }));
 afterEach(() => vi.unstubAllGlobals());
+
+it("窄窗悬停刻度可预览完整大纲并跳转，恢复宽度或切换窗口时沿用主动收放的选择", () => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe = vi.fn();
+      disconnect = vi.fn();
+    }
+  );
+  const key = "tau-page-outline";
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const headers = [
+    { id: "opening", level: 1, title: "开篇" },
+    { id: "ending", level: 1, title: "尾声" },
+  ];
+  const anchors = headers.map((_, index) => {
+    const anchor = document.createElement("h1");
+    anchor.getBoundingClientRect = () => new DOMRect(0, index * 800, 100, 32);
+    return anchor;
+  });
+  function Page({ scrollEl, enabled }: { scrollEl: HTMLDivElement; enabled: boolean }) {
+    return usePageOutline({
+      enabled,
+      headers,
+      scrollEl,
+      resolveAnchor: (_, index) => anchors[index],
+      top: 20,
+    }).outline;
+  }
+  function show(width: number, enabled = true) {
+    const scrollEl = document.createElement("div");
+    Object.defineProperties(scrollEl, {
+      clientWidth: { value: width },
+      clientHeight: { value: 480 },
+    });
+    scrollEl.scrollTo = vi.fn();
+    act(() => root.render(<Page scrollEl={scrollEl} enabled={enabled} />));
+    return scrollEl;
+  }
+  const toggle = () => host.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  const expandState = () => toggle()?.getAttribute("aria-expanded");
+  try {
+    show(1280);
+    expect(expandState()).toBe("true");
+    act(() => toggle()?.click());
+    expect(expandState()).toBe("false");
+    const collapsed = localStorage.getItem(key);
+    if (!collapsed) throw new Error("未保存大纲偏好");
+    show(1280, false);
+    expect(host.querySelector("nav")).toBeNull();
+    const narrow = show(700);
+    expect(toggle()).toBeNull();
+    const rail = host.querySelector<HTMLElement>('nav [tabindex="0"]');
+    if (!rail) throw new Error("未找到可聚焦的刻度条");
+    const entries = () =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>("nav button")).filter(
+        button => !button.closest('[inert], [aria-hidden="true"]')
+      );
+    act(() => {
+      rail.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    });
+    expect(entries().map(button => button.textContent)).toEqual(
+      headers.map(header => header.title)
+    );
+    act(() => entries()[1].click());
+    expect(narrow.scrollTo).toHaveBeenCalledWith(expect.objectContaining({ top: 800 }));
+    expect(entries()).toEqual([]);
+    act(() => rail.focus());
+    act(() => entries()[0].click());
+    expect(narrow.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 0 }));
+    act(() => rail.querySelectorAll("button")[1].click());
+    expect(narrow.scrollTo).toHaveBeenLastCalledWith(expect.objectContaining({ top: 800 }));
+    show(1280);
+    expect(expandState()).toBe("false");
+    act(() => toggle()?.click());
+    show(700);
+    show(1280);
+    expect(expandState()).toBe("true");
+
+    // 另一个窗口写入此前保存的偏好，同一份正文应立即响应。
+    act(() => {
+      localStorage.setItem(key, collapsed);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: collapsed }));
+    });
+    expect(expandState()).toBe("false");
+    act(() => toggle()?.click());
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    localStorage.removeItem(key);
+  }
+});
 
 it("目录同步滚动高亮，触底选中短末节，上滚恢复判定且短文不误选末节", () => {
   vi.stubGlobal(

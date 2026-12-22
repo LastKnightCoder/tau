@@ -11,8 +11,12 @@ function parseVersion(value: string) {
 }
 
 export function comparePluginVersions(left: string, right: string): number {
-  const a = parseVersion(left);
-  const b = parseVersion(right);
+  return compareParsedVersions(parseVersion(left), parseVersion(right));
+}
+
+type ParsedVersion = ReturnType<typeof parseVersion>;
+
+function compareParsedVersions(a: ParsedVersion, b: ParsedVersion): number {
   const numeric = (x: string, y: string) =>
     BigInt(x) === BigInt(y) ? 0 : BigInt(x) > BigInt(y) ? 1 : -1;
   for (let index = 0; index < 3; index++) {
@@ -33,12 +37,33 @@ export function comparePluginVersions(left: string, right: string): number {
   return 0;
 }
 
+/** 仅桌面 Beta 可满足同号正式版门槛，显式预发布门槛仍按 SemVer 排序。 */
+export function meetsPluginAppMinimum(
+  platform: string,
+  appVersion: string,
+  minimum: string
+): boolean {
+  const current = parseVersion(appVersion);
+  const required = parseVersion(minimum);
+  const { pre } = current;
+  if (
+    platform === "desktop" &&
+    required.pre.length === 0 &&
+    pre.length === 2 &&
+    pre[0] === "beta" &&
+    /^\d+$/.test(pre[1])
+  ) {
+    current.pre = [];
+  }
+  return compareParsedVersions(current, required) >= 0;
+}
+
 export function assertPluginCompatibility(
   manifest: { minAppVersion?: string; targets?: { desktop?: { minAppVersion: string } } },
   clientVersion: string
 ) {
   const minimum = manifest.targets?.desktop?.minAppVersion ?? manifest.minAppVersion;
-  if (minimum && comparePluginVersions(clientVersion, minimum) < 0) {
+  if (minimum && !meetsPluginAppMinimum("desktop", clientVersion, minimum)) {
     throw new Error(`插件需要 Tau ${minimum} 或更高版本，当前为 ${clientVersion}`);
   }
 }

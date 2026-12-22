@@ -226,6 +226,49 @@ fn upgrade_create_receipts(conn: &Connection) -> Result<(), String> {
     .map_err(|e| e.to_string())
 }
 
+#[path = "main_nullable_columns.rs"]
+mod nullable_columns;
+pub(super) use nullable_columns::nullable_columns_ready;
+
+// 跳版与无回执的资料库也必须补齐已发布的可空列。已有同名异构列不能覆盖或改写。
+fn apply_nullable_columns(conn: &Connection) -> Result<(), String> {
+    let manifest = &*nullable_columns::MANIFEST;
+    if manifest.sql != compute_hash(MAIN_SCHEMA_SQL) {
+        return Err("DB_SCHEMA_MIGRATION_FAILED: 加列计划与主库定义不符".into());
+    }
+    for column in &manifest.columns {
+        let missing: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='table' AND name=?1)
+             AND NOT EXISTS(SELECT 1 FROM pragma_table_xinfo(?1) WHERE name=?2 COLLATE NOCASE)",
+                params![column.table, column.column],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if missing {
+            conn.execute(
+                &format!(
+                    "ALTER TABLE {} ADD COLUMN {} {}",
+                    column.table, column.column, column.kind
+                ),
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn verify_nullable_columns(conn: &Connection) -> Result<(), String> {
+    if let Some(conflict) =
+        nullable_columns::nullable_column_conflict(conn).map_err(|e| e.to_string())?
+    {
+        crate::logger::error(format!("[schema] {conflict}"));
+        return Err("DB_SCHEMA_MIGRATION_FAILED: 已发布可空列缺失或定义不符，保留原库".into());
+    }
+    Ok(())
+}
+
 pub(super) fn needs_main_initialization(conn: &Connection) -> Result<bool, String> {
     let exists: bool = conn
         .query_row(
@@ -247,7 +290,8 @@ pub(super) fn needs_main_initialization(conn: &Connection) -> Result<bool, Strin
     Ok(get_meta(conn, "main_schema_version")?.as_deref()
         != Some(main_schema_version().to_string().as_str())
         || get_meta(conn, "main_schema_hash")?.as_deref()
-            != Some(compute_hash(MAIN_SCHEMA_SQL).as_str()))
+            != Some(compute_hash(MAIN_SCHEMA_SQL).as_str())
+        || !nullable_columns_ready(conn).map_err(|e| e.to_string())?)
 }
 
 const PDF_META_COLUMNS: &[(&str, &str)] = &[
@@ -910,6 +954,7 @@ fn prepare_main_schema(
                 .map_err(|e| e.to_string())?;
             }
         }
+        apply_nullable_columns(&tx)?;
         tx.execute_batch("DROP VIEW IF EXISTS document_task_invalid_parts")
             .map_err(|e| e.to_string())?;
         // 已配对库的事实来自原始基线和捕获，预演及提交都不能补种已删除的默认值。
@@ -952,6 +997,7 @@ fn prepare_main_schema(
                 format!("DB_SCHEMA_MIGRATION_FAILED: Failed to seed diary tag settings: {e}")
             })?;
         }
+        verify_nullable_columns(&tx)?;
         set_meta(
             &tx,
             "main_schema_version",

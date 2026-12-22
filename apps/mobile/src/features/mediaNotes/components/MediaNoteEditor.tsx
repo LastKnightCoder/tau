@@ -1,3 +1,5 @@
+import { Input } from "@tau/ui";
+import { formatTimestampSec } from "../../../services/mediaTime";
 import { mediaT } from "../i18n";
 import {
   forwardRef,
@@ -10,18 +12,7 @@ import {
 } from "react";
 import type { Editor as SlateEditor } from "slate";
 import { Editor, type EditorRef } from "@tau/editor";
-import {
-  Bold,
-  Camera,
-  Check,
-  ChevronDown,
-  Clock,
-  Heading2,
-  Keyboard,
-  Plus,
-  Quote,
-  Trash2,
-} from "lucide-react";
+import { Bold, Camera, Check, Clock, Heading2, Keyboard, Plus, Quote, Trash2 } from "lucide-react";
 import type { ContentDetailResponse } from "../../../types";
 import type { MediaNoteKind, MediaNoteTabItem } from "../../../services/mediaNotes";
 import { useEditContent } from "../../../hooks/useEditContent";
@@ -36,7 +27,6 @@ import MobileConfirmDialog from "../../../components/MobileConfirmDialog";
 import { toast } from "../../../components/toast";
 import {
   extractNoteTimestampSeconds,
-  formatTimestampSec,
   insertMobileHeading,
   insertMobileTranscriptQuote,
   insertMobileVideoScreenshot,
@@ -48,7 +38,7 @@ import {
 export interface MediaNoteEditorHandle {
   insertTimestamp: (timeSec: number) => void;
   insertQuote: (text: string, timeSec: number) => void;
-  insertScreenshot: (url: string, timeSec: number) => void;
+  screenshotTarget(): ((url: string, timeSec: number) => boolean) | undefined;
   openNoteManager: () => void;
   createNote: () => void;
   ready: () => boolean;
@@ -71,11 +61,11 @@ interface MediaNoteEditorProps {
   getCurrentTimeSec: () => number;
   currentTimeSec: number;
   canCaptureScreenshot?: boolean;
-  onRequestScreenshot?: () => Promise<string | null>;
+  onRequestScreenshot?: () => void;
+  capturing?: boolean;
   hasTranscript?: boolean;
   onOpenTranscript?: () => void;
   isWideTwoCol?: boolean;
-  hideHeader?: boolean;
   onSavingChange?: (saving: boolean) => void;
   onTitleDraftChange?: (draft: Pick<MediaNoteTabItem, "id" | "title"> | undefined) => void;
   onNoteMarkersChange?: (markerSeconds: number[]) => void;
@@ -99,7 +89,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       hasTranscript = false,
       onOpenTranscript,
       isWideTwoCol = false,
-      hideHeader = false,
+      capturing,
       onSavingChange,
       onTitleDraftChange,
       onNoteMarkersChange,
@@ -114,8 +104,8 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
     const editorRef = useRef<EditorRef | null>(null);
     const localDocumentRef = useRef<LocalContentDocument | undefined>(undefined);
     const [detail, setDetail] = useState<ContentDetailResponse | null>(null);
-    const [capturing, setCapturing] = useState(false);
     const [creating, setCreating] = useState(false);
+    const [deleting, setDeleting] = useState(false);
     const [noteManagerOpen, setNoteManagerOpen] = useState(false);
     const [pendingDelete, setPendingDelete] = useState<{ id: number; label: string } | null>(null);
     const [titleDraft, setTitleDraft] = useState<Pick<MediaNoteTabItem, "id" | "title">>();
@@ -188,10 +178,12 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       onNoteMarkersChangeRef.current?.(extractNoteTimestampSeconds(content));
     }, [content]);
 
+    // 切换或新建笔记时，等当前正文的元数据返回后再打开文档。
+    const currentDetail = detail?.contentId === contentId ? detail : undefined;
     const localDocument = useLocalContentDocument({
-      contentId: contentId > 0 ? contentId : undefined,
+      contentId: currentDetail?.contentId,
       content,
-      metadata: detail ?? undefined,
+      metadata: currentDetail,
       version: syncVersion,
       onInitialized: acceptInitialized,
       onStateChange: handleStateChange,
@@ -243,10 +235,10 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       return false;
     }, [flushNow, saveTitle]);
 
-    const getSlate = useCallback(
-      () => editorRef.current?.getEditor() as SlateEditor | undefined,
-      []
-    );
+    const getSlate = useCallback(() => {
+      if (localDocumentRef.current?.readonly) return;
+      return editorRef.current?.getEditor() as SlateEditor | undefined;
+    }, []);
 
     const createTab = useCallback(async () => {
       if (creating || switching.current) return;
@@ -266,15 +258,18 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
 
     const deleteTab = async () => {
       const target = pendingDelete;
-      setPendingDelete(null);
-      if (!target || !(await flush())) return;
-      switching.current = true;
+      if (!target || deleting || switching.current) return;
+      setDeleting(true);
       try {
+        if (!(await flush())) return;
+        switching.current = true;
         await onDeleteTab(target.id);
       } catch {
         toast({ type: "error", text: mediaT("delete.failed") });
       } finally {
         switching.current = false;
+        setPendingDelete(null);
+        setDeleting(false);
       }
     };
 
@@ -291,10 +286,15 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
           if (!slate || !stamp) return;
           insertMobileTranscriptQuote(slate, text, timeSec, stamp);
         },
-        insertScreenshot: (url: string, timeSec: number) => {
+        screenshotTarget() {
           const slate = getSlate();
           if (!slate || !stamp) return;
-          insertMobileVideoScreenshot(slate, url, timeSec, stamp);
+          const session = localDocumentRef.current;
+          return (url, timeSec) => {
+            if (session !== localDocumentRef.current || slate !== getSlate()) return false;
+            insertMobileVideoScreenshot(slate, url, timeSec, stamp);
+            return true;
+          };
         },
         openNoteManager: () => setNoteManagerOpen(true),
         createNote: () => {
@@ -327,23 +327,6 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
       insertMobileVideoTimestamp(slate, getCurrentTimeSec(), stamp);
     };
 
-    const handleCaptureScreenshot = async () => {
-      if (!onRequestScreenshot || capturing) return;
-      const slate = getSlate();
-      if (!slate || !stamp) return;
-      const time = getCurrentTimeSec();
-      const session = localDocumentRef.current;
-      setCapturing(true);
-      try {
-        const url = await onRequestScreenshot();
-        if (url && session === localDocumentRef.current && slate === getSlate()) {
-          insertMobileVideoScreenshot(slate, url, time, stamp);
-        }
-      } finally {
-        setCapturing(false);
-      }
-    };
-
     const handleInsertHeading = () => {
       const slate = getSlate();
       if (!slate) return;
@@ -358,7 +341,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
 
     if (!activeTab) {
       return (
-        <div className="flex min-h-0 flex-1 items-center justify-center">
+        <div className="mobile-page-scroll flex min-h-0 flex-1 flex-col items-center justify-center-safe overflow-y-auto pt-4">
           <button
             type="button"
             disabled={creating}
@@ -373,57 +356,20 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
     }
 
     const title = titleDraft?.id === activeTab.id ? titleDraft.title : activeTab.title;
-    const activeIndex = Math.max(
-      0,
-      noteItems.findIndex(item => item.id === activeTab.id)
-    );
     const tabLabel = (item: MediaNoteTabItem, index: number) =>
       (item.id === activeTab.id ? title.trim() : item.title) ||
       mediaT("note.number", { number: index + 1 });
 
     return (
       <div className="bg-surface flex min-h-0 flex-1 flex-col">
-        {!hideHeader && (
-          <div className="bg-surface flex h-[42px] shrink-0 items-center justify-between gap-2 px-3.5 pt-1.5 pb-0.5">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <button
-                type="button"
-                aria-label={mediaT("note.manage")}
-                onClick={() => setNoteManagerOpen(true)}
-                className="text-ink-1 hover:bg-hover active:bg-press inline-flex h-[30px] max-w-[240px] min-w-0 items-center gap-1 rounded-lg px-1.5 font-bold transition-colors"
-              >
-                <span className="truncate text-[14px]">{tabLabel(activeTab, activeIndex)}</span>
-                {noteItems.length > 1 && (
-                  <span className="bg-hover text-ink-3 inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums">
-                    {activeIndex + 1}/{noteItems.length}
-                  </span>
-                )}
-                <ChevronDown size={14} className="shrink-0 opacity-70" />
-              </button>
-              {saving && (
-                <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
-              )}
-            </div>
-            <button
-              type="button"
-              disabled={creating}
-              onClick={() => void createTab()}
-              className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium transition-colors disabled:opacity-50"
-            >
-              <Plus size={13} />
-              <span>{mediaT("note.new")}</span>
-            </button>
-          </div>
-        )}
-
         <div
           key={activeTab.id}
-          className={`min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 ${
-            hideHeader ? "pt-2" : "pt-2.5"
-          }`}
+          className="mobile-page-scroll min-h-0 flex-1 overflow-y-auto px-4 pt-2"
+          data-page-footer
           data-allow-touchmove="true"
         >
-          <input
+          <Input
+            data-unstyled
             type="text"
             value={title}
             aria-label={mediaT("tab.name")}
@@ -438,7 +384,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
             }}
             onBlur={() => void saveTitle()}
             onKeyDown={event => {
-              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (event.key !== "Enter") return;
               event.preventDefault();
               editorRef.current?.focus();
             }}
@@ -458,13 +404,8 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
         </div>
 
         <div
-          className="border-line-2 bg-surface flex shrink-0 items-center gap-1.5 overflow-x-auto border-t px-3 py-2"
+          className="border-line-2 bg-surface flex shrink-0 items-center gap-1.5 overflow-x-auto border-t px-3 pt-2 pb-[calc(8px+var(--mobile-screen-safe-bottom))]"
           data-mobile-editor-toolbar="true"
-          style={{
-            paddingBottom: keyboard.isKeyboardVisible
-              ? "8px"
-              : "max(8px, var(--mobile-screen-safe-bottom))",
-          }}
         >
           <button
             type="button"
@@ -484,7 +425,7 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
               type="button"
               disabled={capturing || !stamp || !localDocument}
               onMouseDown={e => e.preventDefault()}
-              onClick={() => void handleCaptureScreenshot()}
+              onClick={onRequestScreenshot}
               className="bg-hover text-ink-1 active:bg-press inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-3 text-[12.5px] font-medium disabled:opacity-50"
             >
               <Camera size={13} strokeWidth={2.1} />
@@ -586,19 +527,18 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
                       </span>
                       {active && <Check size={15} className="text-accent-text shrink-0" />}
                     </button>
-                    {noteItems.length > 1 && (
-                      <button
-                        type="button"
-                        aria-label={mediaT("note.delete")}
-                        onClick={() => {
-                          setNoteManagerOpen(false);
-                          setPendingDelete({ id: item.id, label });
-                        }}
-                        className="text-ink-3 hover:text-danger active:bg-press grid h-8 w-8 shrink-0 place-items-center rounded-lg transition-colors"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      aria-label={mediaT("note.delete")}
+                      disabled={creating}
+                      onClick={() => {
+                        setNoteManagerOpen(false);
+                        setPendingDelete({ id: item.id, label });
+                      }}
+                      className="text-ink-3 hover:text-danger active:bg-press grid h-10 w-10 shrink-0 place-items-center rounded-lg transition-colors"
+                    >
+                      <Trash2 size={16} />
+                    </button>
                   </div>
                 );
               })}
@@ -622,7 +562,8 @@ export const MediaNoteEditor = forwardRef<MediaNoteEditorHandle, MediaNoteEditor
             title: pendingDelete?.label ?? "",
           })}
           danger
-          confirmText={mediaT("delete")}
+          loading={deleting}
+          confirmText={deleting ? mediaT("deleting") : mediaT("delete")}
           onConfirm={() => void deleteTab()}
           onCancel={() => setPendingDelete(null)}
         />

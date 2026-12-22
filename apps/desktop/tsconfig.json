@@ -20,6 +20,7 @@
     "noFallthroughCasesInSwitch": true,
     "paths": {
       "@/*": ["./src/*"],
+      "@/config/bundledPlugins": ["../mobile/src/config/bundledPlugins.ts"],
       "@/services/ai/hostConfiguration": ["../mobile/src/services/ai/hostConfiguration.ts"],
       "@tau/editor-collab": ["../../packages/editor-collab/src"],
       "@tau/contracts": ["../../packages/contracts/src"],

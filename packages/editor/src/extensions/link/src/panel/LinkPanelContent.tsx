@@ -1,7 +1,7 @@
 import { useEditorI18n, EditorText } from "../../../../i18n";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowUpRight, Check, Copy, Link2, Link2Off, Pencil } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import { EditorTooltip } from "@tau/editor/api";
 import { isInvalidLinkUrl, splitLinkUrl } from "../url";
 
@@ -148,7 +148,7 @@ const inputClass =
  */
 const formKeyHandler = (onSubmit: () => void, onCancel: () => void) => (e: React.KeyboardEvent) => {
   e.stopPropagation();
-  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+  if (e.key === "Enter") {
     e.preventDefault();
     onSubmit();
   } else if (e.key === "Escape") {
@@ -207,7 +207,8 @@ export const LinkEdit = ({ url, text, handleRef, onSubmit, onCancel, onUnlink }:
     <div className="flex w-[360px] flex-col gap-1.5 p-2" onKeyDown={onKeyDown}>
       {text !== undefined && (
         <Field label={t("link.text")}>
-          <input
+          <Input
+            data-unstyled
             className={inputClass}
             value={draftText}
             placeholder={t("link.textPlaceholder")}
@@ -216,7 +217,8 @@ export const LinkEdit = ({ url, text, handleRef, onSubmit, onCancel, onUnlink }:
         </Field>
       )}
       <Field label={t("link.address")}>
-        <input
+        <Input
+          data-unstyled
           ref={urlRef}
           className={inputClass}
           value={draftUrl}
@@ -273,7 +275,8 @@ export const LinkCreate = ({ handleRef, onSubmit, onCancel }: LinkCreateProps) =
     <div className="flex w-[330px] flex-col gap-1 p-1" onKeyDown={onKeyDown}>
       <label className="flex h-[34px] items-center gap-2 px-2.5 text-[var(--ed-text-tertiary)]">
         <Link2 size={14} strokeWidth={1.75} className="shrink-0" />
-        <input
+        <Input
+          data-unstyled
           autoFocus
           className={inputClass}
           value={draft}

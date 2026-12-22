@@ -1,4 +1,4 @@
-import { Point } from "../../types";
+import type { ArrowElement, Point } from "../../types";
 
 export interface LabelAnchor {
   x: number;
@@ -35,7 +35,7 @@ const toAngle = (dx: number, dy: number) => {
   return normalizeReadableAngle((Math.atan2(dy, dx) * HALF_TURN) / Math.PI);
 };
 
-export const getFallbackLabelAnchor = (points: Point[]): LabelAnchor | null => {
+export const getFallbackLabelAnchor = (points: Point[], position = 0.5): LabelAnchor | null => {
   if (points.length < 2) {
     return null;
   }
@@ -57,13 +57,13 @@ export const getFallbackLabelAnchor = (points: Point[]): LabelAnchor | null => {
     return null;
   }
 
-  const halfLength = totalLength / 2;
+  const distance = totalLength * Math.max(0, Math.min(1, position));
   let consumedLength = 0;
 
   for (const segment of segments) {
     const nextLength = consumedLength + segment.length;
-    if (halfLength <= nextLength) {
-      const ratio = (halfLength - consumedLength) / segment.length;
+    if (distance <= nextLength) {
+      const ratio = (distance - consumedLength) / segment.length;
       return {
         x: segment.start.x + segment.dx * ratio,
         y: segment.start.y + segment.dy * ratio,
@@ -83,7 +83,8 @@ export const getFallbackLabelAnchor = (points: Point[]): LabelAnchor | null => {
 
 export const getLabelAnchorByPath = (
   pathString: string,
-  fallbackPoints: Point[]
+  fallbackPoints: Point[],
+  position = 0.5
 ): LabelAnchor | null => {
   if (pathString && typeof document !== "undefined") {
     try {
@@ -92,23 +93,24 @@ export const getLabelAnchorByPath = (
       const totalLength = path.getTotalLength();
 
       if (Number.isFinite(totalLength) && totalLength > 0) {
-        const middle = totalLength / 2;
+        const distance = totalLength * Math.max(0, Math.min(1, position));
         const epsilon = Math.min(1, totalLength / 200);
-        const prev = path.getPointAtLength(Math.max(0, middle - epsilon));
-        const next = path.getPointAtLength(Math.min(totalLength, middle + epsilon));
+        const prev = path.getPointAtLength(Math.max(0, distance - epsilon));
+        const next = path.getPointAtLength(Math.min(totalLength, distance + epsilon));
 
+        const anchor = path.getPointAtLength(distance);
         return {
-          x: (prev.x + next.x) / 2,
-          y: (prev.y + next.y) / 2,
+          x: anchor.x,
+          y: anchor.y,
           angle: toAngle(next.x - prev.x, next.y - prev.y),
         };
       }
     } catch {
-      return getFallbackLabelAnchor(fallbackPoints);
+      return getFallbackLabelAnchor(fallbackPoints, position);
     }
   }
 
-  return getFallbackLabelAnchor(fallbackPoints);
+  return getFallbackLabelAnchor(fallbackPoints, position);
 };
 
 export const offsetAnchorAlongNormal = (anchor: LabelAnchor, offset: number): LabelAnchor => {
@@ -124,3 +126,78 @@ export const offsetAnchorAlongNormal = (anchor: LabelAnchor, offset: number): La
     angle: anchor.angle,
   };
 };
+
+/** 横排时按文字框在法线上的投影留出间隙，竖线的标签固定放在右侧。 */
+export function horizontalLabelAnchor(
+  anchor: LabelAnchor,
+  width: number,
+  height: number
+): LabelAnchor {
+  const tangent = Math.abs(anchor.angle) === 90 ? { ...anchor, angle: 90 } : anchor;
+  const radians = (tangent.angle * Math.PI) / HALF_TURN;
+  const gap =
+    2 + (Math.abs(Math.sin(radians)) * width) / 2 + (Math.abs(Math.cos(radians)) * height) / 2;
+  return { ...offsetAnchorAlongNormal(tangent, gap), angle: 0 };
+}
+
+/** 折线优先选择能容纳文字的水平段。 */
+export function diagramLabelAnchor(
+  points: readonly Point[],
+  width: number,
+  height: number
+): LabelAnchor | null {
+  let best: LabelAnchor | null = null;
+  let score = -Infinity;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1],
+      b = points[i];
+    const horizontal = Math.abs(a.y - b.y) < 0.5;
+    const length = Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+    if (length < 0.5) continue;
+    const extra = length - (horizontal ? width : height);
+    const value = extra + (horizontal && extra >= 0 ? 1000 : 0);
+    if (value <= score) continue;
+    score = value;
+    best = horizontalLabelAnchor(
+      {
+        x: (a.x + b.x) / 2,
+        y: (a.y + b.y) / 2,
+        angle: toAngle(b.x - a.x, b.y - a.y),
+      },
+      width,
+      height
+    );
+  }
+  return best;
+}
+
+export const ARROW_LABEL_MAX_WIDTH = 420;
+
+export function positionLabel(
+  element: Pick<
+    ArrowElement,
+    "labelOrientation" | "diagramRoute" | "labelOffset" | "labelPosition"
+  >,
+  anchor: LabelAnchor,
+  orthogonal: readonly Point[] | null,
+  width: number,
+  height: number
+) {
+  const { labelOrientation, labelOffset, labelPosition, diagramRoute } = element;
+  const horizontal = labelOrientation ? labelOrientation === "horizontal" : !!diagramRoute;
+  const automatic =
+    horizontal && labelPosition === undefined && orthogonal
+      ? diagramLabelAnchor(orthogonal, width, height)
+      : null;
+  const base =
+    automatic ??
+    (horizontal
+      ? horizontalLabelAnchor(anchor, width, height)
+      : offsetAnchorAlongNormal(anchor, height / 2 - ARROW_LABEL_EDITOR_PADDING_Y + 1));
+  return {
+    x: base.x + (labelOffset?.x ?? 0),
+    y: base.y + (labelOffset?.y ?? 0),
+    angle: base.angle,
+  };
+}
+export const ARROW_LABEL_EDITOR_PADDING_Y = 4;

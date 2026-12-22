@@ -1,10 +1,11 @@
-import { ArrowElement, BoardElement, CustomOffset, Point } from "../types";
+import type { ArrowElement, BoardElement, CustomOffset, Point } from "../types";
+import type { BBox } from "../types/resize";
 import { rotatePoint } from "./tilt";
 import {
   ARROW_CONNECT_ID,
   ARROW_CUSTOM_CONNECT_MIN_WORLD,
   ARROW_CUSTOM_CONNECT_PROXIMITY,
-} from "../constants";
+} from "../constants/arrow";
 
 export type ConnectEdgeOrientation = "vertical" | "horizontal";
 
@@ -34,7 +35,7 @@ const RECT_CONNECT_OFFSETS: Readonly<Partial<Record<string, CustomOffset>>> = {
 
 /** 矩形连接点的纯几何计算，画布绑定与离线示意图共用。 */
 export function getRectConnectPoint(
-  box: BoardElement,
+  box: BoardElement | BBox,
   connectId?: string,
   customOffset?: CustomOffset,
   rotation = 0

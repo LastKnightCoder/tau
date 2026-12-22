@@ -31,6 +31,7 @@ import {
 } from "@tau/db-schema/replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type Database from "better-sqlite3";
+import { prepareDesktopColumns } from "./nullable-upgrade";
 import { desktopReplicaCodecs } from "./codecs";
 import { ReplicaDriver, upgradeImageDigest } from "./driver";
 import { desktopMainReplicaStoreOptions } from "./main-storage";
@@ -56,6 +57,7 @@ export interface UpgradeJob {
   snapshot: string;
   registration: ReplicaRegistration;
   originalProfile: string;
+  verification?: { directory: string; eventSchema: string };
 }
 
 export async function runReplicaUpgrade(
@@ -211,19 +213,61 @@ export async function runReplicaUpgrade(
   )
     throw new Error("REPLICA_CAPTURE_MIGRATION_REQUIRED: 升级前捕获队列已变化");
   report({ stage: "backing-up", completed: 0 });
-  await database.backup(job.snapshot, {
-    progress: ({ totalPages, remainingPages }) => {
-      report({ stage: "backing-up", completed: totalPages - remainingPages, total: totalPages });
-      return 256;
-    },
-  });
+  const backup = () =>
+    database.backup(job.snapshot, {
+      progress: ({ totalPages, remainingPages }) => {
+        report({ stage: "backing-up", completed: totalPages - remainingPages, total: totalPages });
+        return 256;
+      },
+    });
   check();
-  const candidate = driver.fork(job.snapshot);
+  await backup();
+  check();
+  let candidate = driver.fork(job.snapshot);
   let profile: ReplicationProfile;
   try {
+    if (job.verification && !input.policies) {
+      const diagnostics = new ReplicaDiagnostics(configuration, input.diagnostic);
+      const started = Date.now();
+      const cookie = candidate.db.pragma("schema_version", { simple: true });
+      let install: Awaited<ReturnType<typeof prepareDesktopColumns>>;
+      let failure: unknown;
+      try {
+        install = await prepareDesktopColumns(driver, candidate, job, check, upgradedAt);
+      } catch (error) {
+        failure = error;
+      }
+      check();
+      if (install) {
+        await input.confirm("migrate");
+        await input.confirm("commit");
+        check();
+        const verified = install(input.assertSchema);
+        diagnostics.emit("plan", "in-place", {
+          step: "nullable-upgrade",
+          durationMs: Date.now() - started,
+        });
+        await input.confirm({ verified });
+        check();
+        return;
+      }
+      diagnostics.emit(
+        "plan",
+        "skip",
+        { step: "nullable-upgrade", durationMs: Date.now() - started },
+        failure
+      );
+      // 局部规划可能已经在副本加过列。完整升级只能从原始结构开始。
+      if (candidate.db.pragma("schema_version", { simple: true }) !== cookie) {
+        candidate.close();
+        await backup();
+        check();
+        candidate = driver.fork(job.snapshot);
+      }
+    }
     profile = await migrate(candidate);
   } finally {
-    candidate.close();
+    if (candidate.db.open) candidate.close();
   }
   await input.confirm("migrate");
   check();

@@ -1,3 +1,4 @@
+import { formatTimestampSec } from "../../services/mediaTime";
 import { observeMobileLifecycle } from "../../services/mobile-lifecycle";
 import { mediaT, useMediaI18n } from "./i18n";
 import {
@@ -10,16 +11,29 @@ import {
   assertContentWriteContext,
   type ContentWriteContext,
 } from "../../services/content-write-context";
-import { useSyncExternalStore, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useSyncExternalStore,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import {
   AlignLeft,
+  Sparkles,
   Captions,
   ChevronDown,
   ChevronLeft,
   FastForward,
   Loader2,
+  Maximize,
   Mic,
+  Minimize,
   Pause,
   Play,
   Plus,
@@ -31,6 +45,22 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
+import { AppContext } from "../../app/AppContext";
+import type { VideoRef } from "@tau/plugins";
+import { VideoQualityMenu } from "@tau/shared/src/components/MediaPlayer/MediaControls";
+import { useVideoPlaybackSession } from "@tau/shared/src/components/MediaPlayer/useVideoPlaybackSession";
+import { dashCodecs } from "@tau/shared/video-stream";
+import { useDashSource } from "@tau/shared/src/components/MediaPlayer/useDashSource";
+import {
+  useVideoDownload,
+  useVideoCachePresence,
+} from "@tau/shared/src/components/MediaPlayer/videoDownloads";
+import {
+  mobileVideoDownloads,
+  openMobileDash,
+  saveVideo,
+  supportsVideoCache,
+} from "../../services/videoDownloads";
 import { isHlsSource, useHlsSource } from "@tau/shared";
 import type { VideoPlaybackSource } from "@tau/plugins";
 import type { MediaNoteKind, TranscriptSegmentItem } from "../../services/mediaNotes";
@@ -38,7 +68,8 @@ import {
   getMediaAudioPeaks,
   prepareMediaSource,
   getMediaCacheStatus,
-  prepareMediaCache,
+  releaseMediaCache,
+  removeMediaCache,
   type PlaybackStream,
   openMediaStream,
   checkMediaStreamHealth,
@@ -64,8 +95,9 @@ import {
   extractPluginRef,
   formatMediaDuration,
 } from "./model";
-import { useMediaNoteDetailQuery, useMediaNoteMutations } from "./queries";
-import { formatTimestampSec, registerActiveMediaPlayer } from "./editor/videoRefExtensions";
+import { useMediaCover, useMediaNoteDetailQuery, useMediaNoteMutations } from "./queries";
+import { useVideoFullscreen } from "./useVideoFullscreen";
+import { registerActiveMediaPlayer } from "./editor/videoRefExtensions";
 import { MediaNoteEditor, type MediaNoteEditorHandle } from "./components/MediaNoteEditor";
 import { MediaTranscriptView } from "./components/MediaTranscriptView";
 import { MediaDetailMetaPill, MediaMetaSheet } from "./components/MediaMetaSheet";
@@ -74,8 +106,15 @@ import MobileConfirmDialog from "../../components/MobileConfirmDialog";
 import { useKeyboardViewport } from "../../components/KeyboardViewportProvider";
 import { useWindowClass } from "../../router/windowClass";
 import { useOptionalPageInstanceContext } from "../../router/pageLifecycle";
+import { BottomSheet } from "../../components/BottomSheet";
+import { useLinkedChatState } from "../../hooks/useLinkedChatState";
+import type { ChatInput } from "../../services/aiChat/chatController";
+import { mediaChatInput } from "./mediaChatInput";
+import { useFrameCapture } from "./useFrameCapture";
 import { toast } from "../../components/toast";
 import { RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+
+const MediaChat = __TAU_MOBILE_AI_ENABLED__ ? lazy(() => import("./components/MediaChat")) : null;
 
 interface MediaNoteDetailPageProps {
   kind: MediaNoteKind;
@@ -107,8 +146,11 @@ function asVideoStream(
 const SPEED_STEPS = [1, 1.25, 1.5, 2, 0.75] as const;
 const VIDEO_LONG_PRESS_DELAY_MS = 380;
 const VIDEO_DRAG_THRESHOLD_PX = 10;
+const VIDEO_SWIPE_MAX_SECONDS = 120;
 const VIDEO_SUPPRESS_CLICK_MS = 350;
 const VIDEO_VOLUME_HUD_HIDE_MS = 700;
+// Android WebView 会给没有 poster 的视频填入系统播放图标。
+const EMPTY_VIDEO_POSTER = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>';
 
 async function resolvePlayableLocalUrl(
   rawPath: string
@@ -146,7 +188,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   } = useMediaNoteDetailQuery(kind, id);
   const mutations = useMediaNoteMutations();
 
-  const [activeSubTab, setActiveSubTab] = useState<"notes" | "transcript">("notes");
+  const [activeSubTab, setActiveSubTab] = useState<"notes" | "transcript" | "ai">("notes");
+  const chatState = useLinkedChatState(
+    JSON.stringify([activeDatabase(), kind, id, detail?.entry.createTime])
+  );
+  const [includeNote, setIncludeNote] = useState(true);
   const [activeNoteTabId, setActiveNoteTabId] = useState<number>(0);
   const [noteSaving, setNoteSaving] = useState(false);
   const [activeNoteTitleDraft, setActiveNoteTitleDraft] = useState<
@@ -157,7 +203,8 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   // 播放状态
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const [videoEl, setVideoEl] = useState<HTMLVideoElement | null>(null);
-  const [videoRatio, setVideoRatio] = useState(16 / 9);
+  const [videoFrameReady, setVideoFrameReady] = useState(false);
+  const [videoRatio, setVideoRatio] = useState<number>();
   const editorHandleRef = useRef<MediaNoteEditorHandle | null>(null);
   const [prep, setPrep] = useState<PlaybackPrepState>({ status: "idle" });
   const [playing, setPlaying] = useState(false);
@@ -174,9 +221,17 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const [fetchingCaptions, setFetchingCaptions] = useState(false);
   const [autoCompletedBanner, setAutoCompletedBanner] = useState(false);
 
-  // 拖拽进度条状态
-  const scrubbingRef = useRef(false);
-  const [scrubTimeSec, setScrubTimeSec] = useState<number | null>(null);
+  // 画面横滑和进度条共用预览，松手后才提交播放位置。
+  const scrubPointerRef = useRef<number | null>(null);
+  const [scrub, setScrub] = useState<{ time: number; swipeStart?: number } | null>(null);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const videoScreen = useVideoFullscreen(
+    kind === "video" && !!detail?.entry && pageContext?.phase !== "paused",
+    videoRatio,
+    playing,
+    scrub !== null || qualityOpen
+  );
+  const { fullscreen, controlsHidden, rotation } = videoScreen;
 
   // 单段录音状态
   const [recordingId, setRecordingId] = useState<string | null>(null);
@@ -224,6 +279,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const resume = useRef<{ key: string; time: number; playing: boolean } | null>(null);
 
   const entry = detail?.entry;
+  const coverUrl = useMediaCover(kind === "video" ? entry?.coverPath : undefined);
   const [source, setSource] = useState<Awaited<ReturnType<typeof prepareMediaSource>>>();
   const stamp = useMemo(
     () =>
@@ -324,6 +380,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   );
   const hlsLoaderEnabled = hlsEnabled && registration?.context.environment.platform !== "ios";
   useHlsSource(videoEl, prep.status === "ready" ? prep.src : undefined, hlsLoaderEnabled);
+  const dashEnabled = useDashSource(videoEl, prep.status === "ready" ? prep.src : undefined);
   const canFetchCaptions = Boolean(registration);
   const captionRequest = useRef<AbortController | null>(null);
   useEffect(
@@ -331,9 +388,68 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     [registration, detail?.revision.sourceHash, pageContext?.phase]
   );
 
-  // 自动解析并准备播放源（插件分离流在 16:9 画面内自动下载合并；同步附件自动下载）
+  // 只有第一次起播或主动下载才会创建离线任务。
   const [prepNonce, setPrepNonce] = useState(0);
   const sourceKey = entry?.key + "|" + detail?.revision.sourceHash;
+  const automatic =
+    useContext(AppContext)?.syncSettings?.safeSetting?.misc?.video?.autoCacheOnPlay === true;
+  const libraryVideo = activeDatabase() + "|" + sourceKey;
+  const stopPlayback = useRef<(() => void) | undefined>(undefined);
+  const quality = useVideoPlaybackSession<VideoRef>(
+    kind === "video" && (!pluginProviderId || registration)
+      ? libraryVideo + "|" + (pluginProviderId ?? "")
+      : undefined,
+    async signal =>
+      runtime && pluginProviderId
+        ? runtime.video.getQualities(
+            pluginProviderId,
+            extractPluginRef("video", detail?.metaInfo),
+            signal,
+            dashCodecs()
+          )
+        : [],
+    () => toast({ type: "error", text: mediaT("quality.failed") }),
+    () => {
+      stopPlayback.current?.();
+      setPrep({ status: "error", message: mediaT("load.failed") });
+    }
+  );
+  const { target: qualityTarget, menu: qualityMenu, failed: qualityFailed } = quality;
+  const playbackRef = qualityTarget.choice?.ref;
+  const downloadKey = playbackRef ? libraryVideo + "|" + JSON.stringify(playbackRef) : libraryVideo;
+  const savedQuality = useRef({ video: libraryVideo, key: downloadKey });
+  useEffect(() => {
+    if (qualityMenu?.pending) return;
+    const previous = savedQuality.current;
+    if (previous.video === libraryVideo && previous.key !== downloadKey)
+      mobileVideoDownloads.cancelAutomatic(previous.key);
+    savedQuality.current = { video: libraryVideo, key: downloadKey };
+  }, [qualityMenu?.pending, downloadKey, libraryVideo]);
+  const task = useVideoDownload(mobileVideoDownloads, downloadKey);
+  const [save, setSave] = useState<{ key: string; start: (automatic: boolean) => void }>();
+  const [cachedItem, setCachedItem] = useState<{
+    key: string;
+    local: boolean;
+    lookup: () => Promise<boolean>;
+    clear: () => Promise<void>;
+  }>();
+  const cached = useVideoCachePresence(
+    downloadKey,
+    metaSheetOpen,
+    task,
+    cachedItem?.key === downloadKey ? cachedItem.lookup : undefined
+  );
+  const candidate = useRef<string | undefined>(undefined);
+  const previousTask = useRef(task);
+  useEffect(() => {
+    if (
+      previousTask.current?.state === "saving" &&
+      task?.state === "done" &&
+      prep.status === "error"
+    )
+      setPrepNonce(n => n + 1);
+    previousTask.current = task;
+  }, [task, prep.status]);
   const pluginPaused = entry?.sourceKind === "plugin" && pageContext?.phase === "paused";
   useEffect(() => {
     if (!entry) return;
@@ -353,6 +469,37 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     const controller = new AbortController();
     let cancelled = false;
     let sessionId: string | undefined;
+    let audioSessionId: string | undefined;
+    let lease: string | undefined;
+    setSave(undefined);
+    setCachedItem(undefined);
+    candidate.current = undefined;
+    const lookupCache = async (
+      identity: Parameters<typeof getMediaCacheStatus>[0],
+      context: ContentWriteContext
+    ) => {
+      const id = crypto.randomUUID();
+      const cached = await getMediaCacheStatus(identity, context, id);
+      if (!cancelled)
+        setCachedItem({
+          key: downloadKey,
+          local: !!cached?.localPath,
+          lookup: async () => !!(await getMediaCacheStatus(identity, context))?.localPath,
+          clear: () => removeMediaCache(identity, context, lease),
+        });
+      if (!cached?.localPath) return false;
+      if (cancelled) {
+        void releaseMediaCache(id).catch(() => undefined);
+        return true;
+      }
+      lease = id;
+      setPrep({
+        status: "ready",
+        src: convertFileSrc(cached.localPath),
+        localPath: cached.localPath,
+      });
+      return true;
+    };
     let unobserve: (() => void) | undefined;
     const remember = () => {
       const el = mediaRef.current;
@@ -365,29 +512,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       }
     };
     const abort = () => {
+      if (cancelled) return;
       cancelled = true;
       unobserve?.();
+      if (lease) void releaseMediaCache(lease).catch(() => undefined);
       controller.abort();
     };
+    stopPlayback.current = abort;
     const release = closeBeforeLibraryReplacement(activeDatabase(), async () => {
-      const closing = sessionId ? closeMediaStream(sessionId) : undefined;
+      const closing = Promise.all([
+        sessionId && closeMediaStream(sessionId),
+        audioSessionId && closeMediaStream(audioSessionId),
+      ]);
       abort();
       await closing;
       return () => setPrepNonce(n => n + 1);
     });
 
-    const playStream = async (
-      source: PlaybackStream,
-      context: ContentWriteContext,
-      refresh: (signal: AbortSignal) => Promise<PlaybackStream>
-    ) => {
-      if (!Object.keys(source.headers ?? {}).length && source.expiresAt === undefined) {
-        setPrep({ status: "ready", src: source.url, hls: source.kind === "hls" });
-        return;
-      }
-      const opened = await openMediaStream(source, context, controller.signal, refresh);
-      if (cancelled) return;
-      sessionId = opened.sessionId;
+    const monitor = (...ids: string[]) => {
       let checking = false;
       unobserve = observeMobileLifecycle(foreground => {
         if (!foreground) {
@@ -396,8 +538,11 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         }
         if (cancelled || checking) return;
         checking = true;
-        void checkMediaStreamHealth(opened.sessionId)
-          .catch(() => false)
+        void Promise.all(ids.map(checkMediaStreamHealth))
+          .then(
+            states => states.every(Boolean),
+            () => false
+          )
           .then(alive => {
             checking = false;
             if (cancelled) return;
@@ -409,6 +554,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             setPrepNonce(n => n + 1);
           });
       });
+    };
+    const playStream = async (
+      source: PlaybackStream,
+      context: ContentWriteContext,
+      refresh?: (signal: AbortSignal) => Promise<PlaybackStream>
+    ) => {
+      if (
+        kind === "audio" &&
+        !Object.keys(source.headers ?? {}).length &&
+        source.expiresAt === undefined
+      ) {
+        setPrep({ status: "ready", src: source.url, hls: source.kind === "hls" });
+        return;
+      }
+      const opened = await openMediaStream(source, context, controller.signal, refresh);
+      if (cancelled) return;
+      sessionId = opened.sessionId;
+      monitor(opened.sessionId);
       setPrep({ status: "ready", src: opened.url, hls: opened.mode === "hls", proxied: true });
     };
 
@@ -440,7 +603,28 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             setPrep({ status: "error", message: mediaT("media.noUrl") });
             return;
           }
-          setPrep({ status: "ready", src: url, hls: isHlsSource(url) });
+          if (kind === "video" && !isHlsSource(url) && supportsVideoCache(url)) {
+            const identity = { remote: true, pluginId: "remote", cacheKey: url, mediaRef: {} };
+            if ((await lookupCache(identity, context)) || cancelled) return;
+            setSave({
+              key: downloadKey,
+              start: auto =>
+                mobileVideoDownloads.start(downloadKey, auto, (signal, report) =>
+                  saveVideo(
+                    identity,
+                    context,
+                    async () => ({ kind: "file", stream: { url } }),
+                    signal,
+                    report
+                  )
+                ),
+            });
+          }
+          if (kind === "video") {
+            await playStream({ kind: isHlsSource(url) ? "hls" : "stream", url }, context);
+          } else {
+            setPrep({ status: "ready", src: url, hls: isHlsSource(url) });
+          }
           return;
         }
 
@@ -449,7 +633,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           setPrep({ status: "error", message: mediaT("plugin.disabled") });
           return;
         }
-        const ref = extractPluginRef(kind, detail?.metaInfo);
+        const ref = playbackRef ?? extractPluginRef(kind, detail?.metaInfo);
 
         if (kind === "video") {
           setPrep({ status: "loading", label: mediaT("prepare.video") });
@@ -457,74 +641,87 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           if (cancelled) return;
 
           const identity = { pluginId: pluginProviderId, mediaRef: ref, cacheKey };
-          const cached = await getMediaCacheStatus(identity, context);
-          if (cancelled) return;
-          if (cached?.localPath) {
-            setPrep({
-              status: "ready",
-              src: convertFileSrc(cached.localPath),
-              localPath: cached.localPath,
-            });
-            return;
-          }
-
+          if ((await lookupCache(identity, context)) || cancelled) return;
+          const options = { dashCodecs: dashCodecs(), failed: [...qualityTarget.failed] };
           const playback = await runtime.video.getPlayback(
             pluginProviderId,
             ref,
-            controller.signal
+            controller.signal,
+            options
           );
           if (cancelled) return;
-
           assertContentWriteContext(context);
-          if (playback.kind === "hls" || playback.kind === "stream") {
-            await playStream(asVideoStream(playback), context, async signal => {
-              const next = await runtime.video.getPlayback(pluginProviderId, ref, signal);
-              if (next.kind !== playback.kind) throw new Error("MEDIA_STREAM_KIND_CHANGED");
-              return asVideoStream(next);
+          candidate.current = playback.candidate;
+          const manualOnly =
+            playback.canDownload === undefined &&
+            (playback.kind === "file" || playback.kind === "split");
+          if (
+            (playback.canDownload || manualOnly) &&
+            playback.kind !== "extract" &&
+            playback.kind !== "hls" &&
+            (playback.kind !== "stream" ||
+              supportsVideoCache(playback.stream.url, playback.mimeType)) &&
+            (playback.kind !== "file" || supportsVideoCache(playback.stream.url))
+          ) {
+            setSave({
+              key: downloadKey,
+              start: auto => {
+                if (auto && manualOnly) return;
+                mobileVideoDownloads.start(downloadKey, auto, (signal, report) =>
+                  saveVideo(
+                    identity,
+                    context,
+                    async next => {
+                      const current = await runtime.video.getPlayback(pluginProviderId, ref, next, {
+                        ...options,
+                        refresh: playback.candidate,
+                        purpose: "download",
+                      });
+                      if ((await runtime.video.cacheKey(pluginProviderId, ref, next)) !== cacheKey)
+                        throw new Error("MEDIA_SOURCE_CHANGED");
+                      return current;
+                    },
+                    signal,
+                    report
+                  )
+                );
+              },
             });
-            return;
           }
-
-          if (playback.kind === "file" || playback.kind === "split") {
-            setPrep({ status: "loading", label: mediaT("cache.video"), percent: 0 });
-            const prepared = await prepareMediaCache(
-              playback.kind === "split"
-                ? {
-                    ...identity,
-                    kind: "split",
-                    video: playback.video,
-                    audio: playback.audio,
-                  }
-                : {
-                    ...identity,
-                    kind: playback.kind,
-                    stream: playback.stream,
-                  },
-              context,
-              controller.signal,
-              progress => {
-                if (cancelled) return;
-                if (progress.stage === "muxing") {
-                  setPrep({ status: "loading", label: mediaT("cache.finishing"), percent: 99 });
-                } else {
-                  setPrep({
-                    status: "loading",
-                    label: mediaT("cache.percent", { value: Math.round(progress.percent) }),
-                    percent: progress.percent,
-                  });
-                }
-              }
-            );
+          const refresh = (signal: AbortSignal) =>
+            runtime.video.getPlayback(pluginProviderId, ref, signal, {
+              ...options,
+              refresh: playback.candidate,
+            });
+          if (playback.kind === "dash") {
+            const opened = await openMobileDash(playback, context, controller.signal, refresh);
             if (cancelled) return;
-            setPrep({
-              status: "ready",
-              src: convertFileSrc(prepared.localPath),
-              localPath: prepared.localPath,
+            sessionId = opened.sessionId;
+            audioSessionId = opened.audioSessionId;
+            monitor(sessionId, audioSessionId);
+            setPrep({ status: "ready", src: opened.src, proxied: true });
+            return;
+          }
+          if (playback.kind === "file" || playback.kind === "hls" || playback.kind === "stream") {
+            const stream =
+              playback.kind === "file"
+                ? { ...playback.stream, kind: "stream" as const }
+                : asVideoStream(playback);
+            await playStream(stream, context, async signal => {
+              const next = await refresh(signal);
+              if (next.kind !== playback.kind || next.candidate !== playback.candidate)
+                throw new Error("MEDIA_STREAM_KIND_CHANGED");
+              return next.kind === "file"
+                ? { ...next.stream, kind: "stream" }
+                : asVideoStream(next);
             });
             return;
           }
-
-          setPrep({ status: "error", message: mediaT("source.unsupported") });
+          if (qualityFailed()) return;
+          setPrep({
+            status: "error",
+            message: mediaT(playback.kind === "split" ? "cache.required" : "source.unsupported"),
+          });
         } else {
           setPrep({ status: "loading", label: mediaT("load.audio") });
           const playback = await runtime.audio.getPlayback(
@@ -545,8 +742,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           });
         }
       } catch (error) {
-        if (cancelled || controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted || qualityFailed()) return;
         const rawMsg = String(error);
+        console.warn("[media-notes] 准备播放源失败", {
+          kind,
+          sourceKind: entry.sourceKind,
+          code: rawMsg.match(/^(?:Error: )?((?:MEDIA|RESOURCE|FETCH)_[A-Z_]+)\b/)?.[1],
+        });
         const friendly = rawMsg.includes("RESOURCE_PENDING")
           ? mediaT("original.pending")
           : /offline|NETWORK|FETCH_CONNECT/i.test(rawMsg)
@@ -564,6 +766,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     registration?.context.signal.addEventListener("abort", abort, { once: true });
     void run();
     return () => {
+      if (stopPlayback.current === abort) stopPlayback.current = undefined;
       release();
       registration?.context.signal.removeEventListener("abort", abort);
       if (sessionId && !resume.current) remember();
@@ -571,6 +774,10 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     };
   }, [
     sourceKey,
+    downloadKey,
+    playbackRef,
+    qualityTarget,
+    qualityFailed,
     pluginPaused,
     entry?.sourceKind,
     entry?.sourcePath,
@@ -644,8 +851,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     startX: number;
     startY: number;
     startVolume: number;
-    mode: "pending" | "longpress" | "volume";
-    moved: boolean;
+    startTime: number;
+    targetTime?: number;
+    mode: "pending" | "longpress" | "volume" | "seek";
   } | null>(null);
 
   const speed = SPEED_STEPS[speedIndex];
@@ -865,11 +1073,13 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     }
     const restore = resume.current;
     resume.current = null;
-    if (restore?.key === sourceKey) {
-      el.currentTime = restore.time;
-      if (restore.playing) void el.play().catch(() => setPlaying(false));
-    } else if (!initialSeekDoneRef.current && currentTimeRef.current > 0)
-      el.currentTime = currentTimeRef.current;
+    if (!(el instanceof HTMLVideoElement && quality.restore(el))) {
+      if (restore?.key === sourceKey) {
+        el.currentTime = restore.time;
+        if (restore.playing) void el.play().catch(() => setPlaying(false));
+      } else if (!initialSeekDoneRef.current && currentTimeRef.current > 0)
+        el.currentTime = currentTimeRef.current;
+    }
     initialSeekDoneRef.current = true;
     el.playbackRate = longPressActiveRef.current
       ? Math.min(4, Math.max(2, Number((baseSpeedRef.current * 2).toFixed(2))))
@@ -880,11 +1090,38 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
   const onTimeUpdate = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     const el = event.currentTarget;
-    if (!el.paused && !el.seeking && !scrubbingRef.current) notePosition(el.currentTime, true);
+    if (!el.paused && !el.seeking && scrubPointerRef.current === null)
+      notePosition(el.currentTime, true);
   };
   const onPause = () => {
     setPlaying(false);
     flushProgress(true);
+  };
+  const onMediaError = (event: React.SyntheticEvent<HTMLMediaElement>) => {
+    const el = event.currentTarget;
+    if (el !== mediaRef.current || prep.status !== "ready") return;
+    if (
+      el instanceof HTMLVideoElement &&
+      qualityFailed(el, candidate.current, { time: currentTimeRef.current, playing })
+    )
+      return;
+    console.warn("[media-notes] 播放失败", {
+      kind,
+      sourceKind: entry?.sourceKind,
+      local: Boolean(prep.localPath),
+      proxied: Boolean(prep.proxied),
+      code: el.error?.code,
+      readyState: el.readyState,
+      networkState: el.networkState,
+    });
+    stopPlayback.current?.();
+    onPause();
+    setPrep({ status: "error", message: mediaT("load.failed") });
+  };
+  const retryPlayback = () => {
+    quality.retry();
+    resume.current = { key: sourceKey, time: currentTimeRef.current, playing: false };
+    setPrepNonce(n => n + 1);
   };
   const onEnded = (event: React.SyntheticEvent<HTMLMediaElement>) => {
     setPlaying(false);
@@ -893,7 +1130,34 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const attachVideo = useCallback((node: HTMLVideoElement | null) => {
     mediaRef.current = node;
     setVideoEl(node);
+    setVideoRatio(undefined);
+    setVideoFrameReady(false);
+    if (!node || typeof node.requestVideoFrameCallback !== "function") return;
+
+    // 续播时元数据和开头的画面都可能早于目标位置的画面到达。
+    const onFrame = () => {
+      if (mediaRef.current !== node) return;
+      if (node.seeking) frame = node.requestVideoFrameCallback(onFrame);
+      else setVideoFrameReady(true);
+    };
+    let frame = node.requestVideoFrameCallback(onFrame);
+    return () => {
+      node.cancelVideoFrameCallback(frame);
+      mediaRef.current = null;
+      setVideoEl(null);
+      setVideoFrameReady(false);
+    };
   }, []);
+  const onVideoData = (event: React.SyntheticEvent<HTMLVideoElement>) => {
+    const video = event.currentTarget;
+    if (
+      typeof video.requestVideoFrameCallback !== "function" &&
+      !video.seeking &&
+      video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+    ) {
+      setVideoFrameReady(true);
+    }
+  };
 
   // 路由离开守卫：防录音中手势误滑退出，并在离开前冲洗正文与进度
   const beforeLeaveRef = useRef<() => Promise<boolean>>(async () => true);
@@ -935,34 +1199,40 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
 
   // 通用指针拖拽进度条绑定（兼容点击和移动端触摸拖拽）
   const createScrubHandlers = () => {
-    const calcSec = (el: HTMLElement, clientX: number) => {
+    const calcSec = ({ currentTarget, clientX, clientY }: React.PointerEvent<HTMLDivElement>) => {
       if (durationSec <= 0) return 0;
-      const rect = el.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      return ratio * durationSec;
+      const rect = currentTarget.getBoundingClientRect();
+      const ratio =
+        rotation === 90
+          ? (clientY - rect.top) / rect.height
+          : rotation === -90
+            ? (rect.bottom - clientY) / rect.height
+            : (clientX - rect.left) / rect.width;
+      return Math.max(0, Math.min(1, ratio)) * durationSec;
     };
     return {
       onPointerDown: (e: React.PointerEvent<HTMLDivElement>) => {
-        if (durationSec <= 0) return;
+        if (durationSec <= 0 || videoGestureRef.current || scrubPointerRef.current !== null) return;
         e.currentTarget.setPointerCapture(e.pointerId);
-        scrubbingRef.current = true;
-        setScrubTimeSec(calcSec(e.currentTarget, e.clientX));
+        scrubPointerRef.current = e.pointerId;
+        setScrub({ time: calcSec(e) });
       },
       onPointerMove: (e: React.PointerEvent<HTMLDivElement>) => {
-        if (!scrubbingRef.current || durationSec <= 0) return;
-        setScrubTimeSec(calcSec(e.currentTarget, e.clientX));
+        if (scrubPointerRef.current !== e.pointerId || durationSec <= 0) return;
+        setScrub({ time: calcSec(e) });
       },
       onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
-        if (!scrubbingRef.current) return;
-        scrubbingRef.current = false;
-        const nextSec = calcSec(e.currentTarget, e.clientX);
-        setScrubTimeSec(null);
+        if (scrubPointerRef.current !== e.pointerId) return;
+        scrubPointerRef.current = null;
+        const nextSec = calcSec(e);
+        setScrub(null);
         seekTo(nextSec, false);
         flushProgress(true);
       },
-      onPointerCancel: () => {
-        scrubbingRef.current = false;
-        setScrubTimeSec(null);
+      onPointerCancel: (e: React.PointerEvent<HTMLDivElement>) => {
+        if (scrubPointerRef.current !== e.pointerId) return;
+        scrubPointerRef.current = null;
+        setScrub(null);
       },
     };
   };
@@ -1008,21 +1278,23 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   useEffect(() => {
     if (prep.status !== "ready") {
       videoGestureRef.current = null;
+      scrubPointerRef.current = null;
+      setScrub(null);
       stopLongPressSpeed();
     }
   }, [prep.status, stopLongPressSpeed]);
 
   const handleVideoPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (prep.status !== "ready" || !event.isPrimary || event.button !== 0) return;
-    if (videoGestureRef.current) return;
+    if (videoGestureRef.current || scrubPointerRef.current !== null) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     videoGestureRef.current = {
       pointerId: event.pointerId,
       startX: event.clientX,
       startY: event.clientY,
       startVolume: volumeRef.current,
+      startTime: videoEl?.readyState ? videoEl.currentTime : currentTimeRef.current,
       mode: "pending",
-      moved: false,
     };
     window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = window.setTimeout(() => {
@@ -1045,26 +1317,36 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const handleVideoPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const gesture = videoGestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
-    const dx = event.clientX - gesture.startX;
-    const dy = event.clientY - gesture.startY;
+    const offsetX = event.clientX - gesture.startX;
+    const offsetY = event.clientY - gesture.startY;
+    const dx = rotation ? Math.sign(rotation) * offsetY : offsetX;
+    const dy = rotation ? -Math.sign(rotation) * offsetX : offsetY;
 
     if (gesture.mode === "pending") {
       if (Math.hypot(dx, dy) < VIDEO_DRAG_THRESHOLD_PX) return;
       window.clearTimeout(longPressTimerRef.current);
       longPressTimerRef.current = undefined;
-      gesture.moved = true;
       if (Math.abs(dy) >= Math.abs(dx)) {
         gesture.mode = "volume";
         window.clearTimeout(volumeHudTimerRef.current);
         setVolumeHudVisible(true);
       } else {
-        return;
+        gesture.mode = "seek";
+        setVolumeHudVisible(false);
       }
     }
 
-    if (gesture.mode === "volume") {
+    if (gesture.mode === "seek") {
       const rect = event.currentTarget.getBoundingClientRect();
-      const dragRange = Math.max(140, rect.height * 0.75);
+      const width = rotation ? rect.height : rect.width;
+      if (width <= 0 || durationSec <= 0) return;
+      const offset = (dx / width) * Math.min(durationSec, VIDEO_SWIPE_MAX_SECONDS);
+      gesture.targetTime = Math.max(0, Math.min(durationSec, gesture.startTime + offset));
+      scrubPointerRef.current = gesture.pointerId;
+      setScrub({ time: gesture.targetTime, swipeStart: gesture.startTime });
+    } else if (gesture.mode === "volume") {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const dragRange = Math.max(140, (rotation ? rect.width : rect.height) * 0.75);
       const next = gesture.startVolume + -dy / dragRange;
       applyVideoVolume(next);
     }
@@ -1073,18 +1355,19 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const finishVideoGesture = (event: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
     const gesture = videoGestureRef.current;
     if (!gesture || gesture.pointerId !== event.pointerId) return;
+    if (!cancelled && (gesture.mode === "pending" || gesture.mode === "seek"))
+      handleVideoPointerMove(event);
     videoGestureRef.current = null;
     window.clearTimeout(longPressTimerRef.current);
     longPressTimerRef.current = undefined;
+    suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
 
     if (gesture.mode === "longpress") {
       stopLongPressSpeed();
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
       return;
     }
 
     if (gesture.mode === "volume") {
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
       window.clearTimeout(volumeHudTimerRef.current);
       volumeHudTimerRef.current = window.setTimeout(() => {
         setVolumeHudVisible(false);
@@ -1092,20 +1375,24 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       return;
     }
 
-    if (gesture.moved) {
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
+    if (gesture.mode === "seek") {
+      scrubPointerRef.current = null;
+      setScrub(null);
+      if (!cancelled && gesture.targetTime !== undefined) seekTo(gesture.targetTime, false);
       return;
     }
 
-    if (!cancelled) {
-      suppressVideoClickUntilRef.current = performance.now() + VIDEO_SUPPRESS_CLICK_MS;
-      togglePlay();
-    }
+    if (!cancelled) handleVideoTap();
+  };
+
+  const handleVideoTap = () => {
+    if (fullscreen && playing) videoScreen.toggleControls();
+    else togglePlay();
   };
 
   const handleVideoClick = () => {
     if (performance.now() < suppressVideoClickUntilRef.current) return;
-    togglePlay();
+    handleVideoTap();
   };
 
   const finishRef = useRef<() => Promise<void>>(async () => {});
@@ -1292,40 +1579,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
 
   // 视频截帧
-  const captureVideoScreenshot = useCallback(async (): Promise<string | null> => {
-    const el = mediaRef.current;
-    if (!(el instanceof HTMLVideoElement) || el.videoWidth === 0 || el.videoHeight === 0) {
-      toast({ type: "warning", text: mediaT("capture.notReady") });
-      return null;
-    }
-    try {
-      const time = el.currentTime;
-      const canvas = document.createElement("canvas");
-      canvas.width = el.videoWidth;
-      canvas.height = el.videoHeight;
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
-      const [context, blob] = await Promise.all([
-        captureContentWriteContext(),
-        new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/jpeg", 0.88)),
-      ]);
-      if (!blob) return null;
-      assertContentWriteContext(context);
-      const uploaded = await tauri.uploadResource({
-        database: context.database,
-        fileName: `frame-${id}-${Math.floor(time)}.jpg`,
-        mimeType: "image/jpeg",
-        content: blob,
-      });
-      assertContentWriteContext(context);
-      return uploaded;
-    } catch {
-      toast({ type: "warning", text: mediaT("capture.blocked") });
-      return null;
-    }
-  }, [id]);
-
+  const frames = useFrameCapture(id);
   // 获取平台字幕
   const handleFetchCaptions = async () => {
     if (!pluginProviderId || !runtime || !detail) return;
@@ -1407,7 +1661,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     if (stamp && editorHandleRef.current?.ready()) onEditorReady(target.contentId);
   };
 
-  const displayTimeSec = scrubTimeSec ?? currentTimeSec;
+  const displayTimeSec = scrub?.time ?? currentTimeSec;
 
   // 当前播放时刻对应的字幕句（供画面 CC 浮层）
   const activeCaptionText = useMemo(() => {
@@ -1417,49 +1671,106 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     return hit?.text ?? "";
   }, [ccEnabled, segments, displayTimeSec]);
 
+  const showingChat = !!MediaChat && !recordingId && activeSubTab === "ai";
+  const showingNotes = !showingChat && (isWideTwoCol || activeSubTab === "notes" || !!recordingId);
   const editingSingleColumn =
-    !isWideTwoCol && activeSubTab === "notes" && !recordingId && keyboard.isKeyboardVisible;
-  const collapseToMiniPlayer = kind === "audio" && editingSingleColumn;
+    !fullscreen &&
+    !isWideTwoCol &&
+    (showingNotes || showingChat) &&
+    !recordingId &&
+    keyboard.isKeyboardVisible;
+  const collapseToMiniPlayer = (kind === "audio" || showingChat) && editingSingleColumn;
 
   const progressRatio = durationSec > 0 ? Math.min(1, displayTimeSec / durationSec) : 0;
   const gradient = useMemo(() => coverGradientForKey(`${kind}:${id}`), [kind, id]);
+  const showVideoFrame = prep.status === "ready" && videoFrameReady;
   const scrubHandlers = createScrubHandlers();
 
-  const isScrubbing = scrubTimeSec !== null;
+  const isScrubbing = scrub !== null;
 
   // 接缝进度条 + 单行轻播控，键盘弹起时进一步压缩为紧致条以留出正文写作空间。
   const renderVideoPlayer = () => (
-    <div
-      className={`bg-surface border-line-2 flex shrink-0 flex-col border-b ${
-        isWideTwoCol
-          ? "max-h-[65%]"
-          : editingSingleColumn
-            ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
-            : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
-      }`}
+    <dialog
+      ref={videoScreen.dialogRef}
+      open
+      role={fullscreen ? "dialog" : "group"}
+      aria-label={entry?.title}
+      aria-modal={fullscreen || undefined}
+      onCancel={event => {
+        event.preventDefault();
+        videoScreen.exit();
+      }}
+      data-theme={fullscreen ? "paper" : undefined}
+      data-mode={fullscreen ? "dark" : undefined}
+      style={
+        rotation
+          ? {
+              width: "100dvh",
+              height: "100dvw",
+              top: "50%",
+              left: "50%",
+              transform: `translate(-50%, -50%) rotate(${rotation}deg)`,
+            }
+          : undefined
+      }
+      className={
+        fullscreen
+          ? "fixed inset-0 m-0 flex h-full max-h-none w-full max-w-none flex-col overflow-hidden border-0 bg-black p-0 text-white backdrop:bg-black"
+          : collapseToMiniPlayer
+            ? "hidden"
+            : `bg-surface border-line-2 relative m-0 flex h-auto w-full shrink-0 flex-col border-0 border-b p-0 text-inherit ${
+                isWideTwoCol
+                  ? "max-h-[65%]"
+                  : editingSingleColumn
+                    ? "max-h-[clamp(7rem,calc(100%-12rem),70%)]"
+                    : "max-h-[clamp(9rem,calc(100%-15rem),65%)]"
+              }`
+      }
     >
       <div
-        className={`relative min-h-0 w-full overflow-hidden bg-black ${
+        className={`relative min-h-0 w-full overflow-hidden bg-black ${fullscreen ? "flex-1" : ""} ${
           prep.status === "ready" ? "touch-none select-none [-webkit-touch-callout:none]" : ""
         }`}
-        style={{ aspectRatio: prep.status === "ready" ? videoRatio : 16 / 9 }}
+        style={fullscreen ? undefined : { aspectRatio: videoRatio ?? 16 / 9 }}
+        data-no-edge-back={prep.status === "ready" || undefined}
+        data-no-tab-swipe
         onPointerDown={handleVideoPointerDown}
         onPointerMove={handleVideoPointerMove}
         onPointerUp={event => finishVideoGesture(event, false)}
         onPointerCancel={event => finishVideoGesture(event, true)}
+        onLostPointerCapture={event => finishVideoGesture(event, true)}
         onContextMenu={event => {
           if (prep.status === "ready") event.preventDefault();
         }}
       >
-        {prep.status === "ready" ? (
+        {prep.status === "ready" && (
           <video
+            key={prep.src}
             ref={attachVideo}
             crossOrigin={prep.proxied ? "anonymous" : undefined}
-            src={hlsLoaderEnabled ? undefined : prep.src}
+            poster={coverUrl || EMPTY_VIDEO_POSTER}
+            src={hlsLoaderEnabled || dashEnabled ? undefined : prep.src}
             playsInline
             preload="metadata"
             onLoadedMetadata={onMetadata}
-            onError={() => setPrep({ status: "error", message: mediaT("load.failed") })}
+            onResize={event => {
+              const { videoWidth, videoHeight } = event.currentTarget;
+              if (videoWidth && videoHeight) setVideoRatio(videoWidth / videoHeight);
+            }}
+            onLoadedData={onVideoData}
+            onSeeked={event => {
+              onVideoData(event);
+              quality.ready(event.currentTarget);
+            }}
+            onCanPlay={event => quality.ready(event.currentTarget)}
+            onPlaying={event => {
+              quality.ready(event.currentTarget);
+              onVideoData(event);
+              if (quality.firstPlay()) {
+                if (automatic && save?.key === downloadKey) save.start(true);
+              }
+            }}
+            onError={onMediaError}
             onTimeUpdate={onTimeUpdate}
             onPlay={() => setPlaying(true)}
             onPause={onPause}
@@ -1467,11 +1778,20 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             onClick={handleVideoClick}
             className="h-full w-full object-contain"
           />
-        ) : prep.status === "loading" ? (
+        )}
+        {!showVideoFrame && (
           <div
-            className="flex h-full w-full flex-col items-center justify-center gap-3 px-6 text-white"
-            style={{ background: gradient }}
-          >
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-cover bg-center"
+            style={{
+              backgroundImage: coverUrl
+                ? `url(${JSON.stringify(coverUrl)}), ${gradient}`
+                : gradient,
+            }}
+          />
+        )}
+        {prep.status === "loading" ? (
+          <div className="relative flex h-full w-full flex-col items-center justify-center gap-3 bg-black/35 px-6 text-white">
             <Loader2 size={26} className="animate-spin" />
             <div className="text-[13.5px] font-semibold">{prep.label}</div>
             {typeof prep.percent === "number" && (
@@ -1483,23 +1803,30 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
               </div>
             )}
           </div>
-        ) : (
-          <div
-            className="flex h-full w-full flex-col items-center justify-center gap-2.5 px-6 text-center text-white"
-            style={{ background: gradient }}
-          >
+        ) : prep.status === "error" || (prep.status === "idle" && !coverUrl) ? (
+          <div className="relative flex h-full w-full flex-col items-center justify-center gap-2.5 bg-black/35 px-6 text-center text-white">
             <div className="text-[13.5px] font-medium">
               {prep.status === "error" ? prep.message : mediaT("player.ready")}
             </div>
             {prep.status === "error" && (
               <button
                 type="button"
-                onClick={() => setPrepNonce(n => n + 1)}
+                onClick={retryPlayback}
                 className="rounded-full bg-white/20 px-4 py-1.5 text-[12.5px] font-semibold backdrop-blur-xs"
               >
                 {mediaT("retry")}
               </button>
             )}
+          </div>
+        ) : null}
+
+        {scrub?.swipeStart !== undefined && (
+          <div className="bg-ink-1/90 text-ink-inverse shadow-float pointer-events-none absolute top-1/2 left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl px-4 py-2 font-mono tabular-nums">
+            <span className="text-[17px] font-semibold">{formatTimestampSec(scrub.time)}</span>
+            <span className="text-[13px] opacity-80">
+              {scrub.time < scrub.swipeStart ? "−" : "+"}
+              {formatTimestampSec(Math.abs(scrub.time - scrub.swipeStart))}
+            </span>
           </div>
         )}
 
@@ -1540,145 +1867,196 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         )}
 
         {/* CC 字幕浮层 */}
-        {activeCaptionText && prep.status === "ready" && (
-          <div className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center">
-            <span className="rounded-lg bg-black/70 px-3 py-1 text-center text-[13px] leading-snug font-medium text-white">
+        {activeCaptionText && showVideoFrame && (
+          <div
+            className="pointer-events-none absolute inset-x-3 bottom-3 flex justify-center"
+            style={
+              fullscreen
+                ? {
+                    bottom: `calc(var(--mobile-safe-bottom) + ${controlsHidden ? "1rem" : "4.75rem"})`,
+                  }
+                : undefined
+            }
+          >
+            <span
+              className={`rounded-lg bg-black/70 px-3 py-1 text-center leading-snug font-medium text-white ${fullscreen ? "text-tau-body-lg max-w-[90%]" : "text-[13px]"}`}
+            >
               {activeCaptionText}
             </span>
           </div>
         )}
       </div>
 
-      {/* 接缝进度条：横贯画面与底栏接缝，不额外占行 */}
       <div
-        className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
-        {...scrubHandlers}
+        className={
+          fullscreen
+            ? `absolute inset-x-0 bottom-0 flex flex-col bg-linear-to-t from-black/95 via-black/65 to-transparent pt-10 transition-opacity ${controlsHidden ? "pointer-events-none opacity-0" : ""}`
+            : "contents"
+        }
+        style={
+          fullscreen
+            ? {
+                paddingBottom: "var(--mobile-safe-bottom)",
+                paddingInline: "max(1rem, var(--mobile-safe-left), var(--mobile-safe-right))",
+              }
+            : undefined
+        }
+        inert={controlsHidden}
+        onClickCapture={fullscreen ? videoScreen.showControls : undefined}
       >
+        {/* 接缝进度条：横贯画面与底栏接缝，不额外占行 */}
         <div
-          className={`bg-track/85 relative w-full transition-[height] duration-150 ${
-            isScrubbing ? "h-[5px]" : "h-[3px]"
-          }`}
+          data-no-edge-back
+          data-no-tab-swipe
+          className="relative z-10 -my-2.5 flex h-5 shrink-0 cursor-pointer touch-none items-center select-none"
+          {...scrubHandlers}
         >
           <div
-            className="bg-accent pointer-events-none absolute inset-y-0 left-0"
-            style={{ width: `${progressRatio * 100}%` }}
-          />
-          {durationSec > 0 &&
-            chapters.map((chap, idx) => {
-              const sec = chap.start / 1000;
-              if (sec <= 0) return null;
-              const pct = Math.max(0, Math.min(100, (sec / durationSec) * 100));
-              return (
-                <span
-                  key={`${chap.start}-${idx}`}
-                  className="bg-surface pointer-events-none absolute inset-y-0 z-10 w-[2px]"
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
-          {durationSec > 0 &&
-            noteMarkerSecs.map(sec => {
-              const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
-              return (
-                <span
-                  key={`vm-${sec}`}
-                  title={mediaT("note.at", { value: formatTimestampSec(sec) })}
-                  className="bg-info border-surface pointer-events-none absolute top-1/2 z-20 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border"
-                  style={{ left: `${pct}%` }}
-                />
-              );
-            })}
-        </div>
-        <span
-          className={`bg-accent border-surface pointer-events-none absolute top-1/2 z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform duration-150 ${
-            isScrubbing ? "scale-125" : "scale-90"
-          }`}
-          style={{ left: `${progressRatio * 100}%` }}
-        />
-        {isScrubbing && (
-          <span
-            className="bg-ink-1 text-ink-inverse pointer-events-none absolute -top-6 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
-            style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
-          >
-            {formatTimestampSec(displayTimeSec)}
-          </span>
-        )}
-      </div>
-
-      {/* 轻量暖纸播放控制条 */}
-      <div
-        className={`bg-hover/50 @container flex shrink-0 items-center justify-between gap-1.5 px-3 ${
-          editingSingleColumn ? "h-[38px]" : "h-[44px] pt-0.5"
-        }`}
-      >
-        <div className="flex min-w-0 items-center gap-0.5">
-          <button
-            type="button"
-            disabled={prep.status !== "ready"}
-            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
-            onClick={togglePlay}
-            className="bg-hover text-ink-1 active:bg-press mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
-            aria-label={playing ? mediaT("pause") : mediaT("play")}
-          >
-            {playing ? (
-              <Pause size={15} fill="currentColor" strokeWidth={0} />
-            ) : (
-              <Play size={15} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
-            )}
-          </button>
-          <button
-            type="button"
-            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
-            onClick={() => seekBy(-15)}
-            className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
-            aria-label={mediaT("back15")}
-          >
-            <RotateCcw size={15} />
-          </button>
-          {!editingSingleColumn && (
-            <button
-              type="button"
-              onClick={() => seekBy(15)}
-              className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
-              aria-label={mediaT("forward15")}
-            >
-              <RotateCw size={15} />
-            </button>
-          )}
-          <span className="text-ink-2 ml-1 truncate font-mono text-[11.5px] font-medium tabular-nums">
-            {formatTimestampSec(displayTimeSec)}
-            <span className="text-ink-3"> / {formatTimestampSec(durationSec)}</span>
-          </span>
-        </div>
-
-        <div className="flex shrink-0 items-center gap-1">
-          {!editingSingleColumn && segments.length > 0 && (
-            <button
-              type="button"
-              aria-pressed={ccEnabled}
-              onClick={() => setCcEnabled(prev => !prev)}
-              className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
-                ccEnabled ? "bg-hover text-ink-1" : "text-ink-3 hover:bg-hover active:bg-press"
-              }`}
-              aria-label={mediaT("captions.toggle")}
-            >
-              <Captions size={14} />
-              {ccEnabled && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
-            </button>
-          )}
-          <button
-            type="button"
-            onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
-            onClick={cycleSpeed}
-            className={`active:bg-press h-7 min-w-8 rounded-lg px-1.5 font-mono text-[11.5px] font-semibold tabular-nums transition-colors ${
-              speed !== 1 ? "bg-hover text-ink-1" : "text-ink-2 hover:bg-hover"
+            className={`bg-track/85 relative w-full transition-[height] duration-150 ${
+              isScrubbing ? "h-[5px]" : "h-[3px]"
             }`}
           >
-            {speed}x
-          </button>
+            <div
+              className="bg-accent pointer-events-none absolute inset-y-0 left-0"
+              style={{ width: `${progressRatio * 100}%` }}
+            />
+            {durationSec > 0 &&
+              chapters.map((chap, idx) => {
+                const sec = chap.start / 1000;
+                if (sec <= 0) return null;
+                const pct = Math.max(0, Math.min(100, (sec / durationSec) * 100));
+                return (
+                  <span
+                    key={`${chap.start}-${idx}`}
+                    className="bg-surface pointer-events-none absolute inset-y-0 z-10 w-[2px]"
+                    style={{ left: `${pct}%` }}
+                  />
+                );
+              })}
+            {durationSec > 0 &&
+              noteMarkerSecs.map(sec => {
+                const pct = Math.max(1, Math.min(99, (sec / durationSec) * 100));
+                return (
+                  <span
+                    key={`vm-${sec}`}
+                    title={mediaT("note.at", { value: formatTimestampSec(sec) })}
+                    className="bg-info border-surface pointer-events-none absolute top-1/2 z-20 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full border"
+                    style={{ left: `${pct}%` }}
+                  />
+                );
+              })}
+          </div>
+          <span
+            className={`bg-accent border-surface pointer-events-none absolute top-1/2 z-30 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 shadow-xs transition-transform duration-150 ${
+              isScrubbing ? "scale-125" : "scale-90"
+            }`}
+            style={{ left: `${progressRatio * 100}%` }}
+          />
+          {isScrubbing && scrub.swipeStart === undefined && (
+            <span
+              className="bg-ink-1 text-ink-inverse pointer-events-none absolute -top-6 z-40 -translate-x-1/2 rounded-md px-1.5 py-0.5 font-mono text-[10.5px] font-semibold whitespace-nowrap tabular-nums shadow-xs"
+              style={{ left: `${Math.max(8, Math.min(92, progressRatio * 100))}%` }}
+            >
+              {formatTimestampSec(displayTimeSec)}
+            </span>
+          )}
+        </div>
+
+        {/* 轻量暖纸播放控制条 */}
+        <div
+          className={`@container flex shrink-0 items-center justify-between gap-1 ${
+            fullscreen
+              ? "h-14 text-white [&_button]:min-h-10 [&_button]:min-w-10 [&_svg]:size-5"
+              : `bg-hover/50 px-2 ${editingSingleColumn ? "h-[38px]" : "h-[44px] pt-0.5"}`
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-0.5">
+            <button
+              type="button"
+              disabled={prep.status !== "ready"}
+              onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+              onClick={togglePlay}
+              className="bg-hover text-ink-1 active:bg-press mr-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full transition-colors disabled:opacity-45"
+              aria-label={playing ? mediaT("pause") : mediaT("play")}
+            >
+              {playing ? (
+                <Pause size={15} fill="currentColor" strokeWidth={0} />
+              ) : (
+                <Play size={15} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+              onClick={() => seekBy(-15)}
+              className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
+              aria-label={mediaT("back15")}
+            >
+              <RotateCcw size={15} />
+            </button>
+            {!editingSingleColumn && (
+              <button
+                type="button"
+                onClick={() => seekBy(15)}
+                className="text-ink-2 active:bg-press grid h-7 w-7 shrink-0 place-items-center rounded-lg transition-colors"
+                aria-label={mediaT("forward15")}
+              >
+                <RotateCw size={15} />
+              </button>
+            )}
+            <span className="text-ink-2 ml-1 truncate font-mono text-[11.5px] font-medium tabular-nums">
+              {formatTimestampSec(displayTimeSec)}
+              <span className="text-ink-3"> / {formatTimestampSec(durationSec)}</span>
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
+            {!editingSingleColumn && segments.length > 0 && (
+              <button
+                type="button"
+                aria-pressed={ccEnabled}
+                onClick={() => setCcEnabled(prev => !prev)}
+                className={`inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11.5px] font-semibold transition-colors ${
+                  ccEnabled ? "bg-hover text-ink-1" : "text-ink-3 hover:bg-hover active:bg-press"
+                }`}
+                aria-label={mediaT("captions.toggle")}
+              >
+                <Captions size={14} />
+                {ccEnabled && <span className="bg-accent h-1.5 w-1.5 rounded-full" />}
+              </button>
+            )}
+            <VideoQualityMenu
+              mobile
+              tone={fullscreen ? "float" : "surface"}
+              control={qualityMenu}
+              recovery={prep.status === "error"}
+              video={prep.status === "ready" ? videoEl : null}
+              onOpenChange={setQualityOpen}
+            />
+            <button
+              type="button"
+              onMouseDown={editingSingleColumn ? e => e.preventDefault() : undefined}
+              onClick={cycleSpeed}
+              className={`active:bg-press h-7 min-w-8 rounded-lg px-1.5 font-mono text-[11.5px] font-semibold tabular-nums transition-colors ${
+                speed !== 1 ? "bg-hover text-ink-1" : "text-ink-2 hover:bg-hover"
+              }`}
+            >
+              {speed}x
+            </button>
+            <button
+              type="button"
+              aria-label={mediaT(fullscreen ? "fullscreen.exit" : "fullscreen")}
+              aria-expanded={fullscreen}
+              disabled={!fullscreen && prep.status !== "ready"}
+              onClick={videoScreen.toggle}
+              className="text-ink-1 active:bg-press grid size-8 shrink-0 place-items-center rounded-lg disabled:opacity-45"
+            >
+              {fullscreen ? <Minimize size={18} /> : <Maximize size={18} />}
+            </button>
+          </div>
         </div>
       </div>
-    </div>
+    </dialog>
   );
 
   const renderAudioPlayer = () => {
@@ -1703,7 +2081,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             src={prep.src}
             preload="metadata"
             onLoadedMetadata={onMetadata}
-            onError={() => setPrep({ status: "error", message: mediaT("load.failed") })}
+            onError={onMediaError}
             onTimeUpdate={onTimeUpdate}
             onPlay={() => setPlaying(true)}
             onPause={onPause}
@@ -1778,7 +2156,9 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
               )}
               <button
                 type="button"
-                disabled={recordingStage === "starting" || recordingStage === "saving"}
+                disabled={
+                  !noteItems.length || recordingStage === "starting" || recordingStage === "saving"
+                }
                 onClick={() =>
                   recordingStage === "recover"
                     ? void handleStopRecording()
@@ -1804,7 +2184,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
             <span className="text-ink-2 text-[13px]">{prep.message}</span>
             <button
               type="button"
-              onClick={() => setPrepNonce(n => n + 1)}
+              onClick={retryPlayback}
               className="bg-accent-soft text-accent-text shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold"
             >
               {mediaT("retry")}
@@ -1988,7 +2368,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   };
 
   const renderMiniPlayerBar = () => {
-    if (!collapseToMiniPlayer) return null;
+    if (!collapseToMiniPlayer || (showingChat && keyboard.viewportHeight < 240)) return null;
     return (
       <div className="bg-hover/50 border-line-2 relative flex h-[48px] shrink-0 items-center gap-2 border-b px-3">
         <button
@@ -2055,7 +2435,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
     );
   }
 
-  if (!entry) {
+  if (!entry || !detail) {
     return (
       <div className="bg-page flex h-full flex-col">
         <PageHeader title={mediaT("library.title")} onBack={onBack} />
@@ -2085,6 +2465,20 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
   const openTranscript = async () => {
     if ((await editorHandleRef.current?.flush()) !== false) setActiveSubTab("transcript");
   };
+  const openChat = async (input?: ChatInput, timeSec?: number) => {
+    if (!MediaChat || recordingId) return;
+    if (showingNotes && (await editorHandleRef.current?.flush()) === false) return;
+    if (input && timeSec != null)
+      chatState.promote(
+        mediaChatInput(input, detail, timeSec, includeNote ? activeNoteItem : undefined)
+      );
+    setActiveSubTab("ai");
+  };
+  const getCurrentTime = () => mediaRef.current?.currentTime ?? currentTimeRef.current;
+  const captureVideoScreenshot = () => {
+    const target = editorHandleRef.current?.screenshotTarget();
+    frames.capture(mediaRef.current, target);
+  };
   const editorNode = (
     <MediaNoteEditor
       ref={editorHandleRef}
@@ -2097,6 +2491,7 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       onCreateTab={async () => {
         const created = await mutations.createNoteTab.mutateAsync({ kind, id });
         setActiveNoteTabId(created.id);
+        setActiveSubTab("notes");
       }}
       onRenameTab={async (itemId, title) => {
         await mutations.renameNoteTab.mutateAsync({ kind, id, itemId, title });
@@ -2106,18 +2501,21 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
           toast({ type: "warning", text: mediaT("record.busy") });
           return;
         }
-        await mutations.deleteNoteTab.mutateAsync({ kind, id, itemId });
-        if (itemId === activeNoteTabId)
+        const deleted = await mutations.deleteNoteTab.mutateAsync({ kind, id, itemId });
+        if (!deleted) throw new Error("MEDIA_NOTE_DELETE_FAILED");
+        if (itemId === activeNoteTabId) {
+          setPinnedTab(undefined);
           setActiveNoteTabId(noteItems.find(tab => tab.id !== itemId)?.id ?? 0);
+        }
       }}
-      getCurrentTimeSec={() => mediaRef.current?.currentTime ?? currentTimeRef.current}
+      getCurrentTimeSec={getCurrentTime}
       currentTimeSec={displayTimeSec}
-      canCaptureScreenshot={kind === "video" && prep.status === "ready"}
+      canCaptureScreenshot={kind === "video" && showVideoFrame}
       onRequestScreenshot={captureVideoScreenshot}
       hasTranscript={entry.transcriptStatus === "ready"}
       onOpenTranscript={openTranscript}
       isWideTwoCol={isWideTwoCol}
-      hideHeader={!isWideTwoCol}
+      capturing={frames.saving}
       onSavingChange={setNoteSaving}
       onTitleDraftChange={setActiveNoteTitleDraft}
       onNoteMarkersChange={setNoteMarkerSecs}
@@ -2137,8 +2535,109 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
       onFetchCaptions={handleFetchCaptions}
       onImportTranscript={handleImportTranscript}
       onSeek={sec => seekTo(sec, true)}
-      onQuote={handleQuoteFromTranscript}
+      onQuote={noteItems.length ? handleQuoteFromTranscript : undefined}
+      onAsk={
+        MediaChat
+          ? (text, timeSec) => void openChat({ text: mediaT("ai.askQuote", { text }) }, timeSec)
+          : undefined
+      }
     />
+  );
+
+  const subTabBar = (
+    <div className="bg-surface flex h-[42px] shrink-0 items-center justify-between gap-2 px-3.5 pt-1.5 pb-0.5">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {activeNoteItem ? (
+          <button
+            type="button"
+            aria-label={mediaT("note.manage")}
+            onClick={() => {
+              if (!showingNotes) {
+                setActiveSubTab("notes");
+              } else {
+                editorHandleRef.current?.openNoteManager();
+              }
+            }}
+            className={`active:bg-press hover:bg-hover inline-flex h-[30px] max-w-[220px] min-w-0 items-center gap-1 rounded-lg px-1.5 transition-colors ${
+              showingNotes ? "text-ink-1 font-bold" : "text-ink-3 font-semibold"
+            }`}
+          >
+            <span className="truncate text-[14px]">{activeNoteLabel}</span>
+            {displayedNoteItems.length > 1 && (
+              <span className="bg-hover text-ink-3 inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums">
+                {activeNoteIndex + 1}/{displayedNoteItems.length}
+              </span>
+            )}
+            <ChevronDown size={14} className="shrink-0 opacity-70" />
+          </button>
+        ) : !showingNotes ? (
+          <button
+            type="button"
+            onClick={() => editorHandleRef.current?.createNote()}
+            className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-[13px] font-semibold transition-colors"
+          >
+            <Plus size={14} />
+            <span>{mediaT("note.new")}</span>
+          </button>
+        ) : (
+          <span className="text-ink-1 px-1.5 text-[14px] font-bold">{mediaT("notes")}</span>
+        )}
+        {noteSaving && showingNotes && (
+          <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-1.5">
+        {isWideTwoCol && showingNotes && activeNoteItem && (
+          <button
+            type="button"
+            onClick={() => editorHandleRef.current?.createNote()}
+            disabled={mutations.createNoteTab.isPending}
+            className="text-ink-2 active:bg-press inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[12px] font-medium disabled:opacity-50"
+          >
+            <Plus size={13} />
+            {mediaT("note.new")}
+          </button>
+        )}
+        {!isWideTwoCol && !recordingId && (
+          <button
+            type="button"
+            aria-pressed={activeSubTab === "transcript"}
+            onClick={() => {
+              if (activeSubTab === "transcript") {
+                setActiveSubTab("notes");
+              } else {
+                void openTranscript();
+              }
+            }}
+            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
+              activeSubTab === "transcript"
+                ? "bg-ink-1 text-ink-inverse"
+                : "bg-hover text-ink-2 active:bg-press"
+            }`}
+          >
+            <AlignLeft size={13} />
+            <span>{mediaT("transcript")}</span>
+            {segments.length > 0 && (
+              <span className="font-mono text-[11px] tabular-nums opacity-75">
+                {segments.length}
+              </span>
+            )}
+          </button>
+        )}
+        {MediaChat && !recordingId && (
+          <button
+            type="button"
+            aria-pressed={showingChat}
+            onClick={() => (showingChat ? setActiveSubTab("notes") : void openChat())}
+            className="bg-hover text-ink-2 active:bg-press aria-pressed:bg-ink-1 aria-pressed:text-ink-inverse inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors"
+          >
+            <Sparkles size={13} />
+            AI
+          </button>
+        )}
+      </div>
+    </div>
   );
 
   const handleBackClick = () => {
@@ -2227,90 +2726,116 @@ export function MediaNoteDetailPage(props: MediaNoteDetailPageProps) {
         >
           {kind === "video" ? renderVideoPlayer() : renderAudioPlayer()}
           {renderMiniPlayerBar()}
-          {!isWideTwoCol && !editingSingleColumn && (
-            <div className="bg-surface flex h-[42px] shrink-0 items-center justify-between gap-2 px-3.5 pt-1.5 pb-0.5">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {activeNoteItem ? (
-                  <button
-                    type="button"
-                    aria-label={mediaT("note.manage")}
-                    onClick={() => {
-                      if (activeSubTab === "transcript") {
-                        setActiveSubTab("notes");
-                      } else {
-                        editorHandleRef.current?.openNoteManager();
-                      }
-                    }}
-                    className={`active:bg-press hover:bg-hover inline-flex h-[30px] max-w-[220px] min-w-0 items-center gap-1 rounded-lg px-1.5 transition-colors ${
-                      activeSubTab === "notes" ? "text-ink-1 font-bold" : "text-ink-3 font-semibold"
-                    }`}
-                  >
-                    <span className="truncate text-[14px]">{activeNoteLabel}</span>
-                    {displayedNoteItems.length > 1 && (
-                      <span className="bg-hover text-ink-3 inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 font-mono text-[11px] font-semibold tabular-nums">
-                        {activeNoteIndex + 1}/{displayedNoteItems.length}
-                      </span>
-                    )}
-                    <ChevronDown size={14} className="shrink-0 opacity-70" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => editorHandleRef.current?.createNote()}
-                    className="text-ink-2 hover:bg-hover active:bg-press inline-flex h-[30px] items-center gap-1 rounded-lg px-2 text-[13px] font-semibold transition-colors"
-                  >
-                    <Plus size={14} />
-                    <span>{mediaT("note.new")}</span>
-                  </button>
-                )}
-                {noteSaving && activeSubTab === "notes" && (
-                  <span className="text-ink-3 shrink-0 text-[11px]">{mediaT("meta.saving")}</span>
-                )}
-              </div>
-
-              {!recordingId && (
-                <button
-                  type="button"
-                  aria-pressed={activeSubTab === "transcript"}
-                  onClick={() => {
-                    if (activeSubTab === "transcript") {
-                      setActiveSubTab("notes");
-                    } else {
-                      void openTranscript();
-                    }
-                  }}
-                  className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-[12px] font-semibold transition-colors ${
-                    activeSubTab === "transcript"
-                      ? "bg-ink-1 text-ink-inverse"
-                      : "bg-hover text-ink-2 active:bg-press"
-                  }`}
-                >
-                  <AlignLeft size={13} />
-                  <span>{mediaT("transcript")}</span>
-                  {segments.length > 0 && (
-                    <span className="font-mono text-[11px] tabular-nums opacity-75">
-                      {segments.length}
-                    </span>
-                  )}
-                </button>
-              )}
-            </div>
-          )}
-
+          {!isWideTwoCol && !editingSingleColumn && subTabBar}
           {!recordingId && (isWideTwoCol || activeSubTab === "transcript") && transcriptNode}
         </div>
         <div
           className={
-            isWideTwoCol || activeSubTab === "notes" || recordingId
+            isWideTwoCol || showingNotes || showingChat
               ? "flex min-h-0 min-w-0 flex-1 flex-col"
               : "hidden"
           }
         >
-          {editorNode}
+          {isWideTwoCol && subTabBar}
+          <div className={showingNotes ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
+            {editorNode}
+          </div>
+          {showingChat && MediaChat && (
+            <div className="bg-surface flex min-h-0 flex-1 flex-col overflow-hidden pb-[var(--mobile-screen-safe-bottom)]">
+              <Suspense fallback={null}>
+                <MediaChat
+                  state={chatState}
+                  detail={detail}
+                  note={activeNoteItem}
+                  includeNote={includeNote}
+                  onToggleNote={() => setIncludeNote(value => !value)}
+                  currentTime={displayTimeSec}
+                  getCurrentTime={getCurrentTime}
+                  onSeek={seekTo}
+                  onCapture={
+                    kind === "video" && showVideoFrame ? captureVideoScreenshot : undefined
+                  }
+                />
+              </Suspense>
+            </div>
+          )}
         </div>
       </div>
 
+      {frames.frame && (
+        <BottomSheet
+          open
+          title={mediaT("capture") + " · " + formatTimestampSec(frames.frame.time)}
+          onClose={frames.close}
+        >
+          <img
+            className="max-h-[40dvh] w-full rounded-xl object-contain"
+            src={frames.frame.preview}
+            alt={mediaT("capture")}
+          />
+          <div className="flex gap-2 py-3">
+            {frames.frame.insert && (
+              <button
+                type="button"
+                disabled={frames.saving}
+                className="bg-hover text-ink-1 h-11 flex-1 rounded-xl font-semibold"
+                onClick={() =>
+                  void frames.save().then(saved => {
+                    if (saved) setActiveSubTab("notes");
+                  })
+                }
+              >
+                {mediaT("ai.insert")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={frames.saving}
+              className="bg-accent text-ink-inverse h-11 flex-1 rounded-xl font-semibold"
+              onClick={() => {
+                const frame = frames.frame;
+                if (!frame) return;
+                frames.close();
+                void openChat({ text: mediaT("ai.askFrame"), images: [frame.preview] }, frame.time);
+              }}
+            >
+              {mediaT("ai.ask")}
+            </button>
+          </div>
+        </BottomSheet>
+      )}
+
       <MediaMetaSheet
+        download={
+          cachedItem?.key === downloadKey && (cached ?? cachedItem.local)
+            ? {
+                label: mediaT("cache.remove"),
+                onClick: () =>
+                  void cachedItem
+                    .clear()
+                    .then(() => {
+                      mobileVideoDownloads.cancel(downloadKey);
+                      if (cachedItem.local) {
+                        quality.firstPlay();
+                        setPrepNonce(n => n + 1);
+                      }
+                    })
+                    .catch(() => toast({ type: "error", text: mediaT("cache.clearFailed") })),
+              }
+            : save?.key === downloadKey
+              ? {
+                  label:
+                    task?.state === "saving"
+                      ? `${mediaT("cache.cancel")} · ${task.percent}%`
+                      : mediaT(task?.state === "failed" ? "cache.retry" : "cache.action"),
+                  disabled: task?.state === "done" && cached === undefined,
+                  onClick: () =>
+                    task?.state === "saving"
+                      ? mobileVideoDownloads.cancel(downloadKey)
+                      : save.start(false),
+                }
+              : undefined
+        }
         open={metaSheetOpen}
         entry={entry}
         onClose={() => setMetaSheetOpen(false)}

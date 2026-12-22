@@ -53,8 +53,6 @@ import {
 } from "@/commands";
 import { on, off } from "@/electron";
 import { copyWechatHtmlToClipboard, downloadMarkdown } from "@/utils";
-import { usePageMargin } from "@/hooks/usePageMargin";
-import { outlineFitsInPageMargin } from "@/utils/pageMargin";
 import "@/app/base.css";
 import { getFileCategory } from "./fileTypes";
 import { baseName, dirName, isWithin, rebasePath, splitExtension } from "./paths";
@@ -111,16 +109,6 @@ export default function MarkdownWindowPage() {
   const { t: transferT } = useContentTransferI18n();
   const [exporting, setExporting] = useState<ExportState>(null);
   const treeApiRef = useRef<{ reveal(path: string): void } | null>(null);
-
-  /* 大纲是否贴正文右缘常驻：按 sheet 实测宽度判定（侧栏拖宽、窗口缩放都会影响它） */
-  const [sheetEl, setSheetEl] = useState<HTMLElement | null>(null);
-  const [sheetWidth, setSheetWidth] = useState(0);
-  useEffect(() => {
-    if (!sheetEl) return;
-    const observer = new ResizeObserver(() => setSheetWidth(sheetEl.clientWidth));
-    observer.observe(sheetEl);
-    return () => observer.disconnect();
-  }, [sheetEl]);
 
   const category = activePath ? getFileCategory(activePath) : null;
   const fileTitle = activePath ? splitExtension(baseName(activePath)).stem : "";
@@ -286,12 +274,7 @@ export default function MarkdownWindowPage() {
     }
     if (content) setExporting({ kind, content, title: fileTitle || "未命名文档" });
   };
-  const pageMargin = usePageMargin();
   const isMarkdown = category === "markdown";
-  const outline = isMarkdown ? status.outline : undefined;
-  const outlineFits = outlineFitsInPageMargin(sheetWidth, pageMargin);
-  const outlineAsColumn = Boolean(prefs.outlineOpen && outlineFits && outline);
-  const outlineAsRail = Boolean(prefs.outlineOpen && !outlineFits && outline);
 
   const outlineButton = (
     <IconButton
@@ -463,8 +446,7 @@ export default function MarkdownWindowPage() {
           key={activePath}
           ref={setViewHandle}
           path={activePath}
-          outlineColumn={outlineAsColumn}
-          outlineRail={outlineAsRail}
+          outlineOpen={prefs.outlineOpen}
           onStatus={setStatus}
           onOpenMarkdown={path => void openFile(path)}
           onSaveAs={text => void saveAs(text)}
@@ -489,8 +471,7 @@ export default function MarkdownWindowPage() {
     rootPath,
     activePath,
     category,
-    outlineAsColumn,
-    outlineAsRail,
+    prefs.outlineOpen,
     openFolder,
     openFileDialog,
     newFile,
@@ -551,7 +532,7 @@ export default function MarkdownWindowPage() {
         }
         actions={
           <>
-            {outline && outlineButton}
+            {isMarkdown && outlineButton}
             <ThemeToggle />
             {moreMenu}
           </>
@@ -572,7 +553,6 @@ export default function MarkdownWindowPage() {
           />
         )}
         <main
-          ref={setSheetEl}
           className={cn(
             "tau-sheet bg-surface shadow-card rounded-tau-md relative mb-2 mr-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
             !(rootPath && sidebarOpen) && "ml-2"

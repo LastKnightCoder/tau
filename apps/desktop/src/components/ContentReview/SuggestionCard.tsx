@@ -86,11 +86,7 @@ function ReplyBox({
         rows={2}
         className="[field-sizing:content] min-h-12 resize-none border-0 p-0 shadow-none focus:ring-0"
         onKeyDown={event => {
-          if (
-            !event.nativeEvent.isComposing &&
-            event.key === "Enter" &&
-            (event.metaKey || event.ctrlKey)
-          ) {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             submit();
           }

@@ -10,6 +10,7 @@ import {
   type LlmComplete,
 } from "../markitdown-node";
 import { must } from "../../test-support";
+import { readMarkdownLines } from "../vibe-learning-resource-read-utils";
 import { extractPdfInWorker } from "../pdf-extract-client";
 
 vi.mock("../pdf-extract-client", () => ({ extractPdfInWorker: vi.fn() }));
@@ -207,6 +208,10 @@ describe("convertDocumentToMarkdown：anydoc 支持的格式", () => {
     expect(result.success).toBe(true);
     expect(result.textContent).toMatch(/摘要\s+结论/);
     expect(result.title).toBe("摘要");
+    // 空白页没有正文，后续引用仍需定位到原件第三页。
+    const markdown = await writeFixture("converted.md", must(result.textContent, "textContent"));
+    const lines = await readMarkdownLines(markdown, { startLine: 3, endLine: 3, maxChars: 120 });
+    expect(lines).toMatchObject({ content: "结论", pdfPage: 3 });
   });
 
   it("PDF 回退后仍无正文时不生成空索引内容", async () => {

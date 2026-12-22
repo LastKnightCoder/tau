@@ -6,7 +6,7 @@ import { produce } from "immer";
 
 import { CellValue, ColumnDef, SelectOption } from "../../../types";
 import { SELECT_COLORS } from "../../../constants";
-import { cn, Popover } from "@tau/ui";
+import { Input, cn, Popover } from "@tau/ui";
 import { useDatabaseI18n } from "../../../i18n";
 import { TABLE_CELL_EDITOR_CLASS, TABLE_CELL_WRAP_CLASS } from "../cellLayout";
 import SelectList from "./SelectList";
@@ -274,7 +274,8 @@ const SelectEditor: React.FC<SelectEditorProps> = ({
               />
             </div>
           )}
-          <input
+          <Input
+            data-unstyled
             ref={inputRef}
             type="text"
             className="border-line-2 placeholder:text-ink-3 text-tau-body border-b bg-transparent px-3 py-2 outline-none"

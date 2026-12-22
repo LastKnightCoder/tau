@@ -33,16 +33,31 @@ export interface ChatState {
 
 interface ChatStore {
   chats: Record<string, ChatState>;
+  /** 首发建会话前就要显示，不能写进持久消息投影。 */
+  pending: Record<string, { databaseName: string; message: ChatSessionMessage }>;
+  embeddedSessionId?: string;
   patch(sessionId: string, next: Partial<ChatState>): void;
 }
 
 export const useChatStore = create<ChatStore>(set => ({
   chats: {},
+  pending: {},
   patch: (sessionId, next) =>
     set(state => {
       const current = state.chats[sessionId];
       if (!current) return state;
-      return { chats: { ...state.chats, [sessionId]: { ...current, ...next } } };
+      const chats = { ...state.chats, [sessionId]: { ...current, ...next } };
+      // 运行接纳和首个快照可以分开到达，收到正式投影时再原子替换待发气泡。
+      if (
+        current.runId &&
+        next.messages &&
+        state.pending[sessionId]?.message.clientId === current.runId
+      ) {
+        const pending = { ...state.pending };
+        delete pending[sessionId];
+        return { chats, pending };
+      }
+      return { chats };
     }),
 }));
 
@@ -72,13 +87,14 @@ function activityKindOf(chat: ChatState): ChatActivityKind | null {
 /** 从当前库中挑选优先级最高的活跃会话：待确认审批 > AI 提问 > 后台生成中 */
 export function selectActiveChatActivity(
   chats: Record<string, ChatState>,
-  databaseName: string
+  databaseName: string,
+  embeddedSessionId?: string
 ): ChatActivitySummary | null {
   if (!databaseName) return null;
   let picked: { chat: ChatState; kind: ChatActivityKind } | null = null;
   let activeCount = 0;
   for (const chat of Object.values(chats)) {
-    if (chat.databaseName !== databaseName) continue;
+    if (chat.databaseName !== databaseName || chat.sessionId === embeddedSessionId) continue;
     const kind = activityKindOf(chat);
     if (!kind) continue;
     activeCount += 1;

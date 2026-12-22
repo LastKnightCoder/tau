@@ -15,7 +15,7 @@ import {
   ScrollText,
   type LucideIcon,
 } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Textarea, cn } from "@tau/ui";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MobileConfirmDialog } from "../../../components/MobileConfirmDialog";
 import { PageHeader } from "../../../components/PageHeader";
@@ -241,6 +241,12 @@ function EventLine({ messageKey }: { messageKey: FeedbackMessageKey }) {
   );
 }
 
+// 回复框随内容增高，最高三行左右
+function fitReplyHeight(node: HTMLTextAreaElement) {
+  node.style.height = "auto";
+  node.style.height = `${Math.min(node.scrollHeight, 92)}px`;
+}
+
 export function FeedbackThreadPage({ feedbackId }: { feedbackId: string }) {
   useFeedbackI18n();
   const navigator = useNavigator();
@@ -287,12 +293,8 @@ export function FeedbackThreadPage({ feedbackId }: { feedbackId: string }) {
     if (node) node.scrollTop = node.scrollHeight;
   }, [replyCount]);
 
-  // 回复框随内容增高，最高三行左右
   useEffect(() => {
-    const node = composeRef.current;
-    if (!node) return;
-    node.style.height = "auto";
-    node.style.height = `${Math.min(node.scrollHeight, 92)}px`;
+    if (composeRef.current) fitReplyHeight(composeRef.current);
   }, [draft.body]);
 
   const send = async () => {
@@ -381,7 +383,8 @@ export function FeedbackThreadPage({ feedbackId }: { feedbackId: string }) {
               ))}
             </div>
           )}
-          <textarea
+          <Textarea
+            data-unstyled
             ref={composeRef}
             aria-label={feedbackTranslator.t("reply.label")}
             rows={1}
@@ -390,9 +393,9 @@ export function FeedbackThreadPage({ feedbackId }: { feedbackId: string }) {
               item?.status === "done" ? "reply.placeholderDone" : "reply.placeholder"
             )}
             value={draft.body}
+            onInput={event => fitReplyHeight(event.currentTarget)}
             onChange={event => draft.setBody(event.target.value)}
             onKeyDown={event => {
-              // 连同回车一起交给输入法与换行；桌面类键盘用 ⌘/Ctrl+回车发送
               if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
                 event.preventDefault();
                 void send();

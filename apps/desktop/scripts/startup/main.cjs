@@ -73,6 +73,16 @@ ipcMain.handle("create-or-connect-database", (_event, databaseName) => {
   if (process.env.TAU_STARTUP_FAIL_DATABASE) throw new Error("启动检查注入的数据库连接失败");
   return { databaseName, connectionId: "startup-fixture" };
 });
+ipcMain.handle("database-space:inspect", () => ({
+  token: "startup-fixture",
+  currentBytes: 0,
+  lastOptimizedAt: null,
+  interrupted: false,
+  busy: false,
+  requiredTempBytes: 0,
+  availableDiskBytes: 0,
+  reclaimableBytes: 0,
+}));
 ipcMain.handle("collaboration:state", () => ({ shares: [], invitations: [] }));
 ipcMain.handle("plugin-local:workspace", () => "startup-fixture");
 ipcMain.handle("plugin-local:scan", () => ({ directory: profile, entries: [], updates: [] }));
@@ -145,7 +155,10 @@ for (const channel of [
   "plugin-local:upload-connect",
   "plugin-local:tts-connect",
   "plugin-local:images-connect",
+  "plugin-local:images-changed",
+  "plugin-local:ocr-connect",
   "plugin-local:embeddings-connect",
+  "plugin-local:embeddings-changed",
   "plugin-local:video-connect",
   "collaboration:owner-image-connect",
   "plugin-local:video-publish",
@@ -156,6 +169,7 @@ for (const channel of [
   "plugin-local:upload-release",
   "plugin-local:tts-release",
   "plugin-local:images-release",
+  "plugin-local:ocr-release",
   "plugin-local:embeddings-release",
   "plugin-local:video-release",
   "plugin-local:audio-release",

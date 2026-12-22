@@ -16,6 +16,8 @@ import {
   openMediaStream,
   type PlaybackStream,
 } from "../../services/mediaNotes";
+import { MediaTranscriptView } from "./components/MediaTranscriptView";
+import { mediaT } from "./i18n";
 import { MediaNoteDetailPage } from "./MediaNoteDetailPage";
 
 const ipc = vi.hoisted(() =>
@@ -47,6 +49,66 @@ afterEach(() => {
   vi.unstubAllGlobals();
   setActiveDatabase("");
   ipc.mockReset();
+});
+
+it("转录普通滚动不进入选段，长按后反向扩选提问取首句时间且不跳播", async () => {
+  vi.useFakeTimers();
+  const rootNode = document.createElement("div");
+  const root = createRoot(rootNode);
+  const seek = vi.fn(),
+    ask = vi.fn();
+  const segments = [
+    { start: 1500, end: 4000, text: "第一句" },
+    { start: 4000, end: 7000, text: "第二句" },
+    { start: 7000, end: 8000, text: "第三句" },
+  ];
+  const pointer = (element: HTMLElement, type: string, y = 10) =>
+    element.dispatchEvent(new MouseEvent(type, { bubbles: true, clientY: y }));
+  try {
+    await act(async () =>
+      root.render(
+        <MediaTranscriptView
+          transcript=""
+          hasTranscript
+          segments={segments}
+          speakers={{}}
+          currentTimeMs={0}
+          canFetchCaptions={false}
+          onImportTranscript={async () => undefined}
+          onSeek={seek}
+          onAsk={ask}
+        />
+      )
+    );
+    const [first, , last] = Array.from(rootNode.querySelectorAll("p"));
+    act(() => {
+      pointer(first, "pointerdown");
+      pointer(first, "pointermove", 60);
+      vi.runOnlyPendingTimers();
+      pointer(first, "pointercancel");
+      last.click();
+    });
+    expect(seek).toHaveBeenCalledWith(7);
+    seek.mockClear();
+    act(() => {
+      pointer(last, "pointerdown");
+      vi.runOnlyPendingTimers();
+    });
+    act(() => {
+      pointer(last, "pointerup");
+      last.click();
+    });
+    act(() => first.click());
+    const action = Array.from(rootNode.querySelectorAll("button")).find(
+      button => button.textContent === mediaT("ai.ask")
+    );
+    if (!action) throw new Error("选段未出现提问操作");
+    act(() => action.click());
+    expect(ask).toHaveBeenCalledWith("第一句\n第二句\n第三句", 1.5);
+    expect(seek).not.toHaveBeenCalled();
+  } finally {
+    act(() => root.unmount());
+  }
 });
 
 it("空闲挂载和详情刷新不写进度，暂停只提交实际播放的位置", async () => {
@@ -153,7 +215,7 @@ it.each([
   ["audio", "stream", true],
   ["video", "hls", false],
 ] as const)(
-  "%s 的 %s 按鉴权要求使用代理并响应续签与前台恢复 (代理=%s)",
+  "%s 的 %s 经本机代理逐跳校验，支持续签与前台恢复 (附带鉴权或有效期=%s)",
   async (kind, mode, protectedStream) => {
     const controller = transferableAbortController();
     vi.stubGlobal("AbortController", controller.constructor);
@@ -191,8 +253,16 @@ it.each([
               name: "Video",
               picker: () => null,
               create: () => ({
-                cacheKey: () => "video",
-                async getPlayback() {
+                cacheKey: ref => String(ref.level ?? 1),
+                async getQualities(ref) {
+                  return [
+                    { label: "HD", current: true, ref: { ...ref, level: 1 } },
+                    { label: "SD", ref: { ...ref, level: 2 } },
+                  ];
+                },
+                async getPlayback(ref) {
+                  if (ref.level === 2)
+                    return { kind: "stream", stream: { url: "https://example.org/alternate.mp4" } };
                   const stream = {
                     url: url(),
                     headers: protectedStream ? { Referer: "https://example.org/" } : undefined,
@@ -277,12 +347,6 @@ it.each([
         await vi.advanceTimersByTimeAsync(0);
       });
       const player = container.querySelector<HTMLMediaElement>(kind)!;
-      if (!protectedStream) {
-        expect(player.src).toBe(upstream + "?v=1");
-        expect(opened).toEqual([]);
-        expect(events.size).toBe(0);
-        return;
-      }
       expect(player.src).toBe(proxy("s1"));
       expect(opened[0]).toMatchObject({
         kind: mode,
@@ -290,7 +354,7 @@ it.each([
         refreshable: true,
         ...(kind === "audio"
           ? { expiresAt: 123456789 }
-          : { headers: { Referer: "https://example.org/" } }),
+          : { headers: protectedStream ? { Referer: "https://example.org/" } : undefined }),
       });
       await act(async () => {
         for (const deliver of events) deliver({ payload: { sessionId: "s1", requestId: "r" } });
@@ -314,12 +378,37 @@ it.each([
       expect(resumed.src).toBe(proxy("s2"));
       await act(async () => resumed.dispatchEvent(new Event("loadedmetadata")));
       expect(resumed.currentTime).toBe(18.25);
+      if (kind === "video" && mode === "stream") {
+        const trigger = container.querySelector<HTMLButtonElement>(
+          'button[aria-haspopup="listbox"]'
+        );
+        if (!trigger) throw Error("missing quality selector");
+        vi.spyOn(resumed, "pause").mockImplementation(() => undefined);
+        const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+        try {
+          await act(async () => trigger.click());
+          const options = container.querySelectorAll<HTMLButtonElement>('button[role="option"]');
+          await act(async () => options[1].click());
+          expect(opened[2]).toMatchObject({ url: "https://example.org/alternate.mp4" });
+          const alternate = container.querySelector("video");
+          if (!alternate) throw Error("missing switched player");
+          await act(async () => {
+            alternate.dispatchEvent(new Event("loadedmetadata"));
+          });
+          expect(alternate.currentTime).toBe(18.25);
+          expect(play).not.toHaveBeenCalled();
+        } finally {
+          play.mockRestore();
+        }
+      }
     } finally {
       await act(async () => root.unmount());
       client.clear();
       await runtime.dispose();
     }
-    expect(closed).toEqual(["s1", "s2"]);
+    expect(closed).toEqual(
+      kind === "video" && mode === "stream" ? ["s1", "s2", "s3"] : ["s1", "s2"]
+    );
     expect(events.size).toBe(0);
   }
 );
@@ -378,7 +467,7 @@ it("并行会话共用监听，取消时立即拒绝续签且迟到结果不覆�
   expect(events.size).toBe(0);
 });
 
-it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上下滑动调节音量", async () => {
+it("视频手势区分长按、调音量和横滑定位，只有轻点切换播放", async () => {
   setActiveDatabase("library");
   vi.useFakeTimers();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -404,8 +493,16 @@ it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上�
         noteItems: [{ id: 1, contentId: 2, title: "课堂笔记" }],
       };
     }
+    if (cmd === "media_stream_open")
+      return {
+        sessionId: "direct",
+        mode: "stream",
+        url: "http://127.0.0.1:3000/video-stream/direct/media",
+      };
     if (cmd === "prepare_content_entity_reference")
       return { sourceId: "library", kind: "video-note", entityId: "fractal" };
+    if (cmd === "media_note_record_progress")
+      return { watchStatus: "watching", autoCompleted: false };
   });
 
   try {
@@ -492,6 +589,93 @@ it("视频画面长按倍速播放、松手恢复原速且不触发暂停，上�
     });
     expect(pauseSpy).toHaveBeenCalledTimes(1);
     expect(playSpy).not.toHaveBeenCalled();
+
+    // 横滑锁定方向后，即使手指偏离水平方向也不能切到音量或触发播放。
+    Object.defineProperty(video, "readyState", { value: HTMLMediaElement.HAVE_CURRENT_DATA });
+    video.currentTime = 10;
+    const volume = video.volume;
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 150 });
+      firePointer("pointermove", { clientX: 200 });
+      firePointer("pointermove", { clientX: 200, clientY: 175 });
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(video.currentTime).toBe(10);
+    expect(video.volume).toBe(volume);
+    await act(async () => {
+      firePointer("pointerup", { clientX: 200, clientY: 175 });
+      video.click();
+    });
+    const advanced = video.currentTime;
+    expect(advanced).toBeGreaterThan(10);
+    expect(advanced).toBeLessThan(20);
+    expect(video.paused).toBe(true);
+
+    // 进出全屏不能重建视频，否则会丢失横滑刚定位的帧和播放状态。
+    const fullscreenButton = container.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+    await act(async () => fullscreenButton.click());
+    expect(fullscreenButton.getAttribute("aria-expanded")).toBe("true");
+    expect(container.querySelector("video")?.currentTime).toBe(advanced);
+    expect(video.paused).toBe(true);
+
+    paused = false;
+    await act(async () => video.dispatchEvent(new Event("play")));
+    await act(async () => vi.advanceTimersByTimeAsync(4000));
+    expect(fullscreenButton.closest("[inert]")).not.toBeNull();
+    await act(async () => {
+      firePointer("pointerdown", {});
+      firePointer("pointerup", {});
+    });
+    expect(fullscreenButton.closest("[inert]")).toBeNull();
+    expect(video.paused).toBe(false);
+    await act(async () => fullscreenButton.click());
+    expect(fullscreenButton.getAttribute("aria-expanded")).toBe("false");
+    expect(container.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(advanced);
+
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 350 });
+      firePointer("pointermove", { clientX: 30 });
+      firePointer("pointercancel", { clientX: 30 });
+    });
+    expect(video.currentTime).toBe(advanced);
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 350 });
+      firePointer("pointermove", { clientX: 30 });
+      firePointer("pointerup", { clientX: 30 });
+      video.click();
+    });
+    expect(video.currentTime).toBe(0);
+    expect(video.paused).toBe(false);
+
+    // 系统还没转向时，全屏首帧就要按横版画面的坐标处理手势。
+    vi.stubGlobal("innerWidth", 375);
+    vi.stubGlobal("innerHeight", 800);
+    vi.stubGlobal("screen", { width: 375, height: 800 });
+    Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 } });
+    await act(async () => video.dispatchEvent(new Event("loadedmetadata")));
+    await act(async () => fullscreenButton.click());
+    await act(async () => {
+      firePointer("pointerdown", { clientY: 40 });
+      firePointer("pointermove", { clientY: 130 });
+      firePointer("pointerup", { clientY: 130 });
+    });
+    expect(video.currentTime).toBeGreaterThan(0);
+    expect(video.volume).toBe(volume);
+
+    // 系统接管横屏后，同一快进手势恢复沿窗口的横轴。
+    const beforeResize = video.currentTime;
+    vi.stubGlobal("innerWidth", 800);
+    vi.stubGlobal("innerHeight", 375);
+    vi.stubGlobal("screen", { width: 800, height: 375 });
+    await act(async () => window.dispatchEvent(new Event("resize")));
+    await act(async () => {
+      firePointer("pointerdown", { clientX: 40 });
+      firePointer("pointermove", { clientX: 130 });
+      firePointer("pointerup", { clientX: 130 });
+    });
+    expect(video.currentTime).toBeGreaterThan(beforeResize);
+    expect(video.volume).toBe(volume);
   } finally {
     await act(async () => root.unmount());
     client.clear();

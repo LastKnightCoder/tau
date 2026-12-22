@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 fn database() -> Connection {
     let db = Connection::open_in_memory().unwrap();
@@ -483,12 +484,13 @@ fn scoped_writes_recheck_live_source_and_structure_after_cached_ddl_rollback() {
 }
 
 // 大库评测走生产的二进制读页处理器，避免每页经标准输入输出做 JSON 和 Base64 转换。
-fn page_benchmark_bridge() -> String {
+fn page_benchmark_bridge(path: &std::path::Path) -> String {
     use http_body_util::Full;
     use hyper::{server::conn::http1, service::service_fn, Request};
     use hyper_util::rt::TokioIo;
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let url = format!("http://{}/io", listener.local_addr().unwrap());
+    let path = path.to_owned();
     listener.set_nonblocking(true).unwrap();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -499,22 +501,36 @@ fn page_benchmark_bridge() -> String {
             let listener = tokio::net::TcpListener::from_std(listener).unwrap();
             while let Ok((socket, _)) = listener.accept().await {
                 let _ = socket.set_nodelay(true);
+                let path = path.clone();
                 tokio::spawn(async move {
-                    let service =
-                        service_fn(|request: Request<hyper::body::Incoming>| async move {
-                            if let Ok(delay) = std::env::var("TAU_PAGE_LATENCY_MS") {
-                                std::thread::sleep(std::time::Duration::from_millis(
-                                    delay.parse().unwrap(),
-                                ));
-                            }
-                            let reply = super::super::replica_snapshot::pages::respond(
-                                "main",
-                                request.map(|_| Vec::new()),
-                            );
-                            Ok::<_, std::convert::Infallible>(
-                                reply.map(|bytes| Full::new(bytes::Bytes::from(bytes))),
-                            )
-                        });
+                    let reader = std::cell::OnceCell::new();
+                    let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+                        if let Ok(delay) = std::env::var("TAU_PAGE_LATENCY_MS") {
+                            std::thread::sleep(std::time::Duration::from_millis(
+                                delay.parse().unwrap(),
+                            ));
+                        }
+                        let reply = super::super::replica_snapshot::pages::respond(
+                            "main",
+                            request.map(|_| Vec::new()),
+                            |scope| {
+                                if scope.database != "library" {
+                                    return Err("DATABASE_REPLACED".into());
+                                }
+                                let db = reader.get_or_init(|| {
+                                    Connection::open_with_flags(
+                                        &path,
+                                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                                    )
+                                    .unwrap()
+                                });
+                                super::super::replica_snapshot::validate_generation(db, scope)
+                            },
+                        );
+                        std::future::ready(Ok::<_, std::convert::Infallible>(
+                            reply.map(|bytes| Full::new(bytes::Bytes::from(bytes))),
+                        ))
+                    });
                     let _ = http1::Builder::new()
                         .serve_connection(TokioIo::new(socket), service)
                         .await;
@@ -532,10 +548,15 @@ fn native_capture_ports() {
     use serde_json::json;
     use std::io::BufRead;
     let path = std::path::PathBuf::from(std::env::var("TAU_NATIVE_CAPTURE_DB").unwrap());
-    let mut db = super::super::main_connection::MainConnection::open(&path).unwrap();
+    // 旧库升级连接和正式宿主一样，成功加列后才安装依赖新字段的临时插件触发器。
+    let mut db = if std::env::var("TAU_NATIVE_UPGRADE_SOURCE").as_deref() == Ok("1") {
+        super::super::main_connection::MainConnection::new(Connection::open(&path).unwrap())
+    } else {
+        super::super::main_connection::MainConnection::open(&path).unwrap()
+    };
     db.execute_batch("PRAGMA foreign_keys=ON").unwrap();
-    let page_url =
-        (std::env::var("TAU_FACT_PAGE_BENCH").as_deref() == Ok("1")).then(page_benchmark_bridge);
+    let page_url = (std::env::var("TAU_FACT_PAGE_BENCH").as_deref() == Ok("1"))
+        .then(|| page_benchmark_bridge(&path));
     if page_url.is_some() {
         super::super::replica_snapshot::receipt::tail::observe_open(&db, "library", || {
             Some(path.parent()?.join("replica-verification"))
@@ -994,11 +1015,21 @@ fn native_capture_ports() {
                     }))
                     .map_err(|e| e.to_string())?;
                 }
+                let proof = super::super::replica_changeset_transfer::upgrade_proof(&request);
                 let result = super::super::replica_changeset_transfer::execute(
                     &db,
                     request,
                     &path.with_extension("planning-changes"),
                 );
+                if let (Some((scope, proof)), Ok(serde_json::Value::String(token))) =
+                    (proof, &result)
+                {
+                    let dir = path
+                        .parent()
+                        .ok_or("fixture root missing")?
+                        .join("replica-verification");
+                    let _ = proof.persist(scope, token, &dir, || Ok(&db));
+                }
                 if reject || crash_before {
                     db.commit_hook(None::<fn() -> bool>)
                         .map_err(|e| e.to_string())?;
@@ -1073,7 +1104,16 @@ fn native_capture_ports() {
                         &path.with_extension("planning-snapshots"),
                     )?
                 };
-                super::super::replica_snapshot::seal(value)
+                let mut opened = super::super::replica_snapshot::seal(value)?;
+                if matches!(
+                    input["payload"]["purpose"].as_str(),
+                    Some("upgrade" | "upgradeCapture")
+                ) {
+                    if let Some(url) = &page_url {
+                        opened["url"] = json!(url);
+                    }
+                }
+                Ok(opened)
             }
             "snapshotCheck" => {
                 let request =
@@ -1137,6 +1177,25 @@ fn native_capture_ports() {
                 let request: UpgradeRequest =
                     serde_json::from_value(input["payload"].clone()).map_err(|e| e.to_string())?;
                 match request {
+                    UpgradeRequest::Replay { scope, id, step } => {
+                        let directory = path
+                            .parent()
+                            .ok_or("fixture root missing")?
+                            .join("replica-verification");
+                        replica_upgrade::disk::run(&scope, &id, *step, &directory, || Ok(&db))
+                    }
+                    UpgradeRequest::Pending => Ok(
+                        json!({"database":"library","pending":replica_upgrade::pending::read(&db)?.is_some()}),
+                    ),
+                    UpgradeRequest::Begin { scope, tables } => {
+                        if scope.database != "library" {
+                            return Err("DATABASE_REPLACED".into());
+                        }
+                        replica_upgrade::pending::begin(&db, &scope, tables)?;
+                        super::super::migrator::ensure_main_schema(&db)?;
+                        super::super::migrator::finish_main_schema_data_migrations(&db)?;
+                        Ok(json!({"prepared":true}))
+                    }
                     UpgradeRequest::Resume { scope } => {
                         if scope.database != "library" {
                             return Err("DATABASE_REPLACED".into());
@@ -1148,10 +1207,30 @@ fn native_capture_ports() {
                         )?;
                         Ok(json!({"resumed":token.is_some()}))
                     }
+                    UpgradeRequest::AddColumn { scope, plan } => {
+                        if scope.database != "library" {
+                            return Err("DATABASE_REPLACED".into());
+                        }
+                        let directory = path
+                            .parent()
+                            .ok_or("fixture root missing")?
+                            .join("replica-verification");
+                        let reject = input["rejectCommit"] == true;
+                        if reject {
+                            db.commit_hook(Some(|| true)).map_err(|e| e.to_string())?;
+                        }
+                        let result =
+                            replica_upgrade::nullable::apply(&db, &directory, &scope, &plan);
+                        if reject {
+                            db.commit_hook(None::<fn() -> bool>)
+                                .map_err(|e| e.to_string())?;
+                        }
+                        result
+                    }
                     UpgradeRequest::Observe => {
                         let generation = super::super::schema::database_generation(&db)?;
                         Ok(
-                            json!({"database":"library","required":replica_upgrade::required(&db)?,"observation":super::super::replica_registration::observe(&db,&generation)?}),
+                            json!({"database":"library","boundary":replica_upgrade::pending::read(&db)?,"required":replica_upgrade::required(&db)?,"observation":super::super::replica_registration::observe(&db,&generation)?}),
                         )
                     }
                     UpgradeRequest::Preview { scope } => replica_upgrade::preview(&db, &scope),
@@ -1222,9 +1301,31 @@ fn native_capture_ports() {
                         input["witness"].as_str(),serde_json::from_value::<Option<super::super::capture_isolation::Isolation>>(input["isolation"].clone()).map_err(|e|e.to_string())?.as_ref(),
                     )?
                 } else {
-                    super::super::capture_exchange::commit(
-                        &db, &scope, expected, &bytes, &receipts,
-                    )?
+                    let proof: Option<super::super::replica_snapshot::receipt::CommitReceipt> =
+                        serde_json::from_value(input["receipt"].clone())
+                            .map_err(|e| e.to_string())?;
+                    let directory = path
+                        .parent()
+                        .ok_or("fixture root missing")?
+                        .join("replica-verification");
+                    let install = proof.as_ref().and_then(|proof| {
+                        super::super::replica_snapshot::receipt::Install::new(
+                            proof, &scope, "main", &directory, true,
+                        )
+                    });
+                    let result = super::super::capture_exchange::commit_with_witness(
+                        &db,
+                        &scope,
+                        expected,
+                        &bytes,
+                        &receipts,
+                        input["witness"].as_str(),
+                        install.as_ref(),
+                    )?;
+                    if let (Some(install), Some(stamp)) = (install.as_ref(), result.as_deref()) {
+                        install.finish(&db, stamp);
+                    }
+                    result
                 };
                 if input["crashAfter"] == true && result.is_some() {
                     std::process::exit(94);

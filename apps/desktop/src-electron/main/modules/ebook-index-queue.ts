@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { serializeEbookParseOptions } from "@tau/epub-engine/txt";
 /**
  * 电子书章节索引队列与 IPC 入口：
  * - 按需解析本地 EPUB 的 XHTML 章节并写入独立 FTS5 + 可选语义向量（sqlite-vec）索引库；
@@ -370,7 +372,7 @@ class EbookIndexQueue implements Module {
       };
     const status = ebookIndexDBManager.getIndexStatus(mainDbName, bookId);
     return status.state === "ready" &&
-      ebookIndexDBManager.getSourceVersion(mainDbName, bookId) !== book.updateTime
+      ebookIndexDBManager.getSourceVersion(mainDbName, bookId) !== indexSourceVersion(book)
       ? { ...status, state: "pending" }
       : status;
   }
@@ -394,9 +396,10 @@ class EbookIndexQueue implements Module {
       if (
         currentDb !== sourceDb ||
         !current ||
-        current.updateTime !== source?.updateTime ||
+        !source ||
+        indexSourceVersion(current) !== indexSourceVersion(source) ||
         ebookIndexDBManager.getSourceVersion(params.mainDbName, params.bookId) !==
-          current.updateTime ||
+          indexSourceVersion(current) ||
         connectionId !== databaseModule.commandConnection(params.mainDbName).connectionId
       )
         throw new Error("电子书索引来源已变更，请重新检索");
@@ -558,11 +561,12 @@ class EbookIndexQueue implements Module {
 
     const {
       absPath: resolvedFromDb,
-      updateTime,
+      updateTime: originalTime,
       isLocal,
       format,
       parseOptions,
     } = this.resolveLocalBookPath(mainDbName, bookId);
+    const updateTime = indexSourceVersion({ updateTime: originalTime, parseOptions });
     let absPath = isLocal
       ? resolvedFromDb
       : params.resolvedPath && existsSync(params.resolvedPath)
@@ -666,3 +670,16 @@ class EbookIndexQueue implements Module {
 }
 
 export default new EbookIndexQueue();
+
+// 索引表使用 SQLite INTEGER。取 52 位，使带分章规则的版本能无损往返 JS。
+function indexSourceVersion(book: { updateTime: number; parseOptions?: EbookParseOptions | null }) {
+  const rules = serializeEbookParseOptions(book.parseOptions ?? null);
+  if (!rules) return book.updateTime;
+  return Number.parseInt(
+    createHash("sha256")
+      .update(JSON.stringify([book.updateTime, rules]))
+      .digest("hex")
+      .slice(0, 13),
+    16
+  );
+}

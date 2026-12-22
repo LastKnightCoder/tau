@@ -6,6 +6,7 @@ import type { MobileMessageKey } from "../../services/i18n";
 import type { ReactNode } from "react";
 import {
   Article,
+  BookOpen,
   Cards,
   FilmSlate,
   FolderOpen,
@@ -57,6 +58,14 @@ const BUILTINS: readonly BuiltinSpec[] = [
     labelKey: "feature.article",
     icon: Article,
     tone: "var(--tau-accent)",
+    soft: "var(--tau-accent-soft)",
+  },
+  {
+    key: "ebooks",
+    page: "ebooks",
+    labelKey: "feature.ebooks",
+    icon: BookOpen,
+    tone: "var(--tau-accent-text)",
     soft: "var(--tau-accent-soft)",
   },
   {
@@ -123,7 +132,9 @@ export function useFeatureEntries(): FeatureEntry[] {
       ),
       glyph: <Glyph size={22} weight="regular" aria-hidden="true" />,
       owns: entry =>
-        entry.key === spec.page || (spec.key === "mediaNotes" && entry.key === "mediaNoteDetail"),
+        entry.key === spec.page ||
+        (spec.key === "mediaNotes" && entry.key === "mediaNoteDetail") ||
+        (spec.key === "ebooks" && entry.key === "ebookDetail"),
       open: () => {
         if (spec.key === "todo") {
           const databaseName =

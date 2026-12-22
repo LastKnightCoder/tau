@@ -8,6 +8,7 @@ import { useDiaryI18n } from "../i18n";
 import { useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Check, ChevronLeft, Eraser, Hash, MoreHorizontal, Plus } from "lucide-react";
 import {
+  Input,
   ConfirmDialog,
   IconButton,
   Popover,
@@ -132,7 +133,8 @@ function TagPickerPanel({
     <div className="p-1.5">
       <label className="bg-hover rounded-tau-sm mb-1.5 flex h-8 items-center gap-2 px-2.5">
         <Hash className="text-ink-3 size-[14px] shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           ref={searchInputRef}
           data-autofocus
           value={query}
@@ -142,7 +144,6 @@ function TagPickerPanel({
             setHighlight(0);
           }}
           onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
               e.preventDefault();
               const step = e.key === "ArrowDown" ? 1 : -1;
@@ -311,7 +312,8 @@ export function TagManagePanel({
         )}
       >
         <TagDot color={tag.color} />
-        <input
+        <Input
+          data-unstyled
           ref={inputRef}
           data-autofocus
           value={draft}
@@ -320,7 +322,6 @@ export function TagManagePanel({
           placeholder={t("tag.namePlaceholder")}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
             if (e.key === "Enter") {
               e.preventDefault();
               void submit();

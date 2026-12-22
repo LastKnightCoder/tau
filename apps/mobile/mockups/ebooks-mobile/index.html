@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端电子书迁移 · 交互设计稿（手机 + iPad）</title>
+  <link rel="stylesheet" href="../../../../packages/themes/src/tokens.css" />
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./frames.css" />
+  <link rel="stylesheet" href="./library.css" />
+  <link rel="stylesheet" href="./reader.css" />
+</head>
+<body>
+  <header class="doc-head">
+    <div class="doc-head-row">
+      <div class="doc-title-wrap">
+        <h1 class="doc-title">移动端电子书 · 交互设计稿（手机 + iPad）</h1>
+        <p class="doc-sub">
+          统一聚合 EPUB / PDF / MOBI / TXT · 复用 <code>@tau/epub-engine</code> 与 <code>@tau/editor</code> · 暖纸设计语言 · 手机抽屉与 iPad 停靠分屏自适应
+        </p>
+      </div>
+      <div class="doc-controls">
+        <div class="vp-switch" role="group" aria-label="设备视口切换">
+          <button class="vp-btn on" data-vp="compare" type="button">手机 + iPad 对比</button>
+          <button class="vp-btn" data-vp="phone" type="button">手机 375</button>
+          <button class="vp-btn" data-vp="tablet-port" type="button">iPad 竖屏 820</button>
+          <button class="vp-btn" data-vp="tablet-land" type="button">iPad 横屏 1180</button>
+        </div>
+        <select id="theme-family" class="ctrl-select" aria-label="主题族">
+          <option value="paper">暖纸</option>
+          <option value="ocean">海盐</option>
+          <option value="mint">薄荷</option>
+          <option value="wisteria">紫藤</option>
+          <option value="sakura">樱花</option>
+          <option value="ink">水墨</option>
+        </select>
+        <button id="theme-mode" class="ctrl-btn" type="button">浅色</button>
+        <button id="btn-reset" class="ctrl-btn" type="button">重置演示</button>
+      </div>
+    </div>
+
+    <nav class="scene-bar" aria-label="交互场景切换">
+      <button class="scene-pill" data-scene="entry" type="button">1. 入口定位</button>
+      <button class="scene-pill" data-scene="library" type="button">2. 统一电子书库</button>
+      <button class="scene-pill on" data-scene="reader" type="button">3. EPUB 沉浸阅读与划线<span class="badge-dot"></span></button>
+      <button class="scene-pill" data-scene="typography" type="button">4. 排版 Aa · 脚注 · 检索</button>
+      <button class="scene-pill" data-scene="companion" type="button">5. 关联笔记 &amp; AI 伴读<span class="badge-dot"></span></button>
+      <button class="scene-pill" data-scene="pdf" type="button">6. PDF 固定版式与框选</button>
+      <button class="scene-pill" data-scene="sync-txt" type="button">7. TXT AI 分章 &amp; 按需拉取</button>
+      <button class="scene-pill" data-scene="batch" type="button">8. 批量整理</button>
+    </nav>
+  </header>
+
+  <main class="stage-wrap">
+    <div class="stage-banner">
+      <div id="stage-banner-text"></div>
+      <div id="stage-banner-pills" class="stage-banner-pills"></div>
+    </div>
+
+    <div id="frames-row" class="frames-row"></div>
+  </main>
+
+  <section class="spec-section" aria-label="移动端电子书交互与架构设计说明">
+    <div class="spec-grid">
+      <article class="spec-card">
+        <h3>手机 vs iPad 布局自适应（按窗口宽度分三档）</h3>
+        <ul>
+          <li><b>紧凑（&lt;600 手机）：</b>入口在「我的」功能宫格；书库 3 列封面墙 / 单列列表；阅读器全屏沉浸，目录、排版 <code>Aa</code>、批注、关联笔记与 AI 均以底部不透明 <code>BottomSheet / SnapSheet</code> 承接。</li>
+          <li><b>中等（600–839 iPad 竖屏）：</b>左 80px <code>AppRail</code> 常驻直达书库；进入阅读器后可隐藏导航条获得完整单页阅读井；弹层升格为居中卡片（500px / 680px），支持页边批注栏。</li>
+          <li><b>宽（&ge;840 iPad 横屏）：</b>书库支持「左栏层级标签树 + 右多列封面墙」；阅读器支持 <b>双栏对页（Spread）</b> 及 <b>停靠式辅助栏</b>（左目录 300px / 右关联笔记或 AI 对话 360px），停靠优先于遮挡。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>全格式统一书库，底层分表零侵入复用</h3>
+        <ul>
+          <li>延续桌面范式：底层 <code>pdfs*</code> 与 <code>ebooks*</code>（<code>format: epub | mobi | azw3 | txt</code>）分表同步，界面在同一张纸上聚合展示，动态呈现库中已有格式分段。</li>
+          <li>封面墙严格零贴纸、零角标、常态零勾选占位；单行轻信息呈现作者、格式、进度与标注数；状态/标签/进度写入绝不触碰 <code>update_time</code>。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>五色四样式划线与三层记笔记体系</h3>
+        <ul>
+          <li><b>选区浮条与连续划线：</b>5 色（映射主题 <code>--tau-tag-1..5</code>）× 4 样式（高亮 / 下划线 / 波浪线 / 删除线），开启「连续划线」后手指拖选即落标，适合移动端精读。</li>
+          <li><b>三层笔记：</b>① 页边轻量批注（手机同色迷你圆点 → 底部富文本卡；iPad 单栏可展开 220px 虚线页边栏）② 关联文档（复用移动端 <code>@tau/editor</code>，一键摘入带 CFI 回跳出处芯片）③ AI 伴读（选区「问 AI」+ 带入全部标注深聊）。</li>
+        </ul>
+      </article>
+      <article class="spec-card">
+        <h3>移动端专属场景：按需拉取与 TXT AI 分章</h3>
+        <ul>
+          <li><b>同步原文件按需拉取：</b>桌面同步过来的大体积 EPUB/PDF，在原文件尚未下载到本地前，封面、目录缓存、<b>全部划线批注与关联笔记立即可读可搜索</b>，正文区展示干净的按需拉取卡片。</li>
+          <li><b>本地导入与共享接入：</b>支持系统文件导入与 iOS/Android「共享到 Tau」；导入 <code>.txt</code> 时弹出移动端分章预览 Sheet（自动识码 + AI 智能分章），确认后固化 <code>parse_options</code> 同步两端。</li>
+        </ul>
+      </article>
+    </div>
+  </section>
+
+  <script src="./icons.js"></script>
+  <script src="./data.js"></script>
+  <script src="./render-library.js"></script>
+  <script src="./render-reader.js"></script>
+  <script src="./render-overlays.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

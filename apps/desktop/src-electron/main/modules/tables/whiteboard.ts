@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 import type { ContentEntityTarget } from "@tau/db-schema/content-identities";
 import { Whiteboard, WhiteboardContent, type WhiteboardDirectoryEntry } from "@/types";
 import Operation from "./operation";
+import { parseStoredTags } from "./stored-tags";
 import Project from "./project";
 import WhiteboardContentTable from "./white-board-content";
 import { asynchronousDatabaseCommand, snapshotQueryCommand } from "../database-command";
@@ -86,7 +87,7 @@ export default class WhiteboardTable {
     return {
       id: whiteboard.id as number,
       ...(typeof whiteboard.document_id === "string" && { documentId: whiteboard.document_id }),
-      tags: JSON.parse((whiteboard.tags as string) || "[]"),
+      tags: parseStoredTags(whiteboard.tags),
       whiteboardContentIds,
       whiteboardContentList: whiteboard.white_board_content_list as WhiteboardContent[],
       activeWhiteboardContentId:
@@ -571,7 +572,7 @@ export default class WhiteboardTable {
   static getDirectory(db: Database.Database, id?: number): WhiteboardDirectoryEntry[] {
     const entries = db
       .prepare(`
-      SELECT b.id,b.title,b.description,b.tags,b.white_board_content_ids,
+      SELECT b.id,b.title,b.description,b.tags,b.update_time,b.white_board_content_ids,
              b.active_white_board_content_id,d.document_id
       FROM white_boards b LEFT JOIN whiteboard_documents d ON d.board_id=b.id
       ${id === undefined ? "" : "WHERE b.id=?"}
@@ -587,6 +588,7 @@ export default class WhiteboardTable {
       return {
         id: board.id,
         documentId: board.documentId,
+        updateTime: board.updateTime,
         title: board.title,
         description: board.description,
         tags: board.tags,

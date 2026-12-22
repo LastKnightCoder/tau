@@ -2,6 +2,7 @@ import type { Sqlite3Result, Sqlite3Static } from "@sqlite.org/sqlite-wasm";
 
 export interface ReplicaPageSource {
   readonly pageSize: number;
+  readonly compactCache?: boolean;
   readonly pages: number;
   read(first: number, count: number): Uint8Array;
   /** 提示只能选择同一来源内的页号，首块仍经过 SQLite 文件头核验。 */
@@ -82,7 +83,7 @@ class Arena {
     return this.recentPages.has(index) || this.cache.has(index - (index % width));
   };
   private loadOriginal(index: number) {
-    // 保持原页总预算 16 MiB。稀疏索引按页保留，避免每个热页长期占用整块预读空间。
+    // 稀疏索引按页保留，避免每个热页长期占用整块预读空间。
     const hit = this.recentPages.get(index);
     if (hit) {
       this.recentPages.delete(index);
@@ -118,12 +119,19 @@ class Arena {
     return this.remember(index, this.blockPage(index));
   }
   private remember(index: number, bytes: Uint8Array) {
-    const page = new Uint8Array(bytes);
-    this.recentPages.set(index, page);
-    if (this.recentPages.size * page.length > 12 * 1024 * 1024) {
-      const oldest = this.recentPages.keys().next();
-      if (!oldest.done) this.recentPages.delete(oldest.value);
+    // SQLite 在本次读取中拷走数据，回收的原页可直接作为下一次读页的目标。
+    const budget = (this.source.compactCache ? 2 : 12) * 1024 * 1024;
+    let page: Uint8Array | undefined;
+    if ((this.recentPages.size + 1) * bytes.length > budget) {
+      const oldest = this.recentPages.entries().next();
+      if (!oldest.done) {
+        this.recentPages.delete(oldest.value[0]);
+        page = oldest.value[1];
+      }
     }
+    page ??= new Uint8Array(bytes.length);
+    page.set(bytes);
+    this.recentPages.set(index, page);
     return page;
   }
   private fail(error: unknown): never {
@@ -184,7 +192,7 @@ class Arena {
       const bytes =
         count > width ? block.slice(start * pageSize, (start + width) * pageSize) : block;
       this.cache.set(first + start, bytes);
-      if (this.cache.size * width * pageSize > 4 * 1024 * 1024) {
+      if (this.cache.size * width * pageSize > (this.source.compactCache ? 1 : 4) * 1024 * 1024) {
         const oldest = this.cache.keys().next();
         if (!oldest.done) this.cache.delete(oldest.value);
       }

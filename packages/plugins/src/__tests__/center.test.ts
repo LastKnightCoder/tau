@@ -49,6 +49,17 @@ describe("平台感知分发契约", () => {
       ).status
     ).toBe("incompatible");
   });
+  it("桌面 Beta 选中同号正式版可用的插件，跳过要求更高客户端的新版", () => {
+    const host = { ...centerHost, platform: "desktop" as const, appVersion: "1.0.0-beta.1" };
+    const current = centerRelease();
+    current.targets = { desktop: { minAppVersion: "1.0.0" } };
+    const next = centerRelease("2.0.0", "release-2");
+    next.targets = { desktop: { minAppVersion: "1.0.1" } };
+    expect(resolveCenterRelease([next, current], { host }).release?.releaseId).toBe(
+      current.releaseId
+    );
+  });
+
   it("安装只按平台与版本选版，不另比较能力标签", () => {
     const release = centerRelease();
     expect(resolveCenterRelease([release], { host: centerHost })).toMatchObject({

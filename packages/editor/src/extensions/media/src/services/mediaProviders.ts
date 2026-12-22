@@ -1,3 +1,4 @@
+import type { VideoPlayerProps } from "@tau/shared";
 import type { ComponentType, ReactNode } from "react";
 
 import { type CustomElement } from "@tau/editor/api";
@@ -74,7 +75,12 @@ export interface VideoContentProvider {
   Content: ComponentType<{
     element: VideoElement;
     readOnly: boolean;
-    renderPlayback: (url: string, useLocalVideo?: boolean, persistKey?: string) => ReactNode;
+    renderPlayback: (
+      url: string,
+      useLocalVideo?: boolean,
+      persistKey?: string,
+      videoQuality?: VideoPlayerProps["videoQuality"]
+    ) => ReactNode;
   }>;
 }
 

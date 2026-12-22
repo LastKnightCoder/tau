@@ -8,6 +8,12 @@ import type { PluginPermission } from "./permissions";
  * （context.entities）与记录（context.records）的变化，只发给拥有它的插件。
  */
 export const PLUGIN_EVENT_TYPES = [
+  "pomodoro-preset.created",
+  "pomodoro-preset.updated",
+  "pomodoro-preset.deleted",
+  "pomodoro-session.created",
+  "pomodoro-session.updated",
+  "pomodoro-session.deleted",
   "card.created",
   "card.updated",
   "card.deleted",
@@ -78,6 +84,12 @@ export type PluginDomainEvent = PluginEvent;
 
 /** 接收事件需要对应数据的读取权限；未获准时事件不送达，也不会弹窗询问 */
 export const PLUGIN_EVENT_PERMISSIONS: Record<PluginEventType, PluginPermission | null> = {
+  "pomodoro-preset.created": "pomodoro-presets:read",
+  "pomodoro-preset.updated": "pomodoro-presets:read",
+  "pomodoro-preset.deleted": "pomodoro-presets:read",
+  "pomodoro-session.created": "pomodoro-sessions:read",
+  "pomodoro-session.updated": "pomodoro-sessions:read",
+  "pomodoro-session.deleted": "pomodoro-sessions:read",
   "card.created": "cards:read",
   "card.updated": "cards:read",
   "card.deleted": "cards:read",

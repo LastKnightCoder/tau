@@ -59,6 +59,8 @@ export type LocalContentDocument = EditorDocument & {
 export const contentLineage = (contentId?: number) => `content:${contentId ?? 0}`;
 
 export default function useLocalContentDocument(options: {
+  onLoadError?: (failure: unknown) => void;
+  retryKey?: number;
   contentId?: number;
   content: Descendant[];
   metadata?: ContentDetailResponse;
@@ -103,7 +105,12 @@ export default function useLocalContentDocument(options: {
   };
   const writable = canWrite();
   const identity = (value: typeof options) =>
-    JSON.stringify([value.contentId, value.metadata?.librarySourceId, value.metadata?.documentId]);
+    JSON.stringify([
+      value.contentId,
+      value.metadata?.librarySourceId,
+      value.metadata?.documentId,
+      value.retryKey,
+    ]);
   const key = identity(options);
   const revision = useSyncExternalStore(
     mobileContentPlugins.subscribe,
@@ -564,6 +571,7 @@ export default function useLocalContentDocument(options: {
       }
     })().catch(failure => {
       if (!cancelled) {
+        latest.current.onLoadError?.(failure);
         const message =
           failure instanceof Error ? failure.message : "正文契约无法读取，已保留原数据";
         setStorageError(message);
@@ -710,8 +718,10 @@ export default function useLocalContentDocument(options: {
         setPrepared({ key, tree: loaded.tree, document, revision });
       })
       .catch(failure => {
-        if (!cancelled)
+        if (!cancelled) {
+          latest.current.onLoadError?.(failure);
           toast.error(failure instanceof Error ? failure.message : "节点声明无法装配");
+        }
       });
     return () => {
       cancelled = true;

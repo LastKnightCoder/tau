@@ -288,7 +288,7 @@ describe("电子书主进程数据契约（状态机 / 去重 / update_time / �
     });
   });
 
-  it("TXT 电子书持久化 parse_options，事后调整分章规则会更新 parse_options 并推进 update_time 触发重载", () => {
+  it("TXT 电子书持久化 parse_options，事后调整分章规则会更新 parse_options 且保留原件时间，旧规则的进度不得覆盖", () => {
     const book = EbookTable.createEbook(db, {
       format: "txt",
       isLocal: true,
@@ -330,7 +330,18 @@ describe("电子书主进程数据契约（状态机 / 去重 / update_time / �
       },
       chapterCount: 15,
     });
-    expect(updated.updateTime).toBeGreaterThan(10);
+    expect(updated.updateTime).toBe(10);
+    expect(() =>
+      EbookTable.recordProgress(db, {
+        id: book.id,
+        sourceUpdateTime: 10,
+        sourceParseOptions: null,
+        cfi: "stale",
+        chapterCount: 2,
+        progress: 0.6,
+      })
+    ).toThrow("旧阅读进度");
+    expect(EbookTable.getEbookById(db, book.id)?.chapterCount).toBe(15);
     expect(updated.chapterCount).toBe(15);
     expect(updated.parseOptions?.txt?.encoding).toBe("gb18030");
     expect(updated.parseOptions?.txt?.chapterPattern).toBe("");
@@ -398,6 +409,7 @@ describe("电子书主进程数据契约（状态机 / 去重 / update_time / �
       EbookTable.recordProgress(db, {
         id,
         sourceUpdateTime: 1,
+        sourceParseOptions: "previous-rules",
         cfi: "old",
         progress: 0.8,
         chapterCount: 12,

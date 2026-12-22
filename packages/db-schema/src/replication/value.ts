@@ -48,7 +48,10 @@ const hexDigits = new Int16Array(128).fill(-1);
 for (let index = 0; index < 10; index++) hexDigits[index + 48] = index;
 for (let index = 0; index < 6; index++) hexDigits[index + 97] = index + 10;
 
+const typedHex = (Uint8Array.prototype as { toHex?: (this: Uint8Array) => string }).toHex;
+const bytesFromHex = (Uint8Array as { fromHex?: (text: string) => Uint8Array }).fromHex;
 function hex(value: Uint8Array): string {
+  if (typedHex && value.length >= 1024) return typedHex.call(value);
   if (nativeBuffer && value.byteLength >= 1024) return nativeBuffer.from(value).toString("hex");
   const encoded = new Uint8Array(value.byteLength * 2);
   for (let index = 0; index < value.byteLength; index++) {
@@ -104,6 +107,51 @@ export function canonicalJson(value: unknown): string {
   throw new Error("复制值不可规范编码");
 }
 
+// 字符串按 UTF-16 边界分段转义，输出字节和 canonicalJson 相同，不能切开代理对。
+export function* quotedTextParts(text: string): Generator<string> {
+  for (let offset = 0; offset < text.length;) {
+    let end = Math.min(text.length, offset + 65536);
+    const last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xd800 && last <= 0xdbff) end--;
+    yield JSON.stringify(text.slice(offset, end)).slice(1, -1);
+    offset = end;
+  }
+}
+
+export function* canonicalParts(value: unknown): Generator<string> {
+  if (typeof value === "string" && value.length > 65536) {
+    yield '"';
+    yield* quotedTextParts(value);
+    yield '"';
+  } else if (Array.isArray(value)) {
+    yield "[";
+    for (let i = 0; i < value.length; i++) {
+      if (i) yield ",";
+      yield* canonicalParts(value[i]);
+    }
+    yield "]";
+  } else if (value && typeof value === "object") {
+    const fields = value as Record<string, unknown>;
+    yield "{";
+    let first = true;
+    for (const key of Object.keys(value).sort(compareText)) {
+      if (!first) yield ",";
+      first = false;
+      yield JSON.stringify(key) + ":";
+      yield* canonicalParts(fields[key]);
+    }
+    yield "}";
+  } else yield canonicalJson(value);
+}
+
+// 只记住本机编码器生成或已完整核对的大列。对象若被复用，仍逐字比对不可变字符串。
+const knownBlobs = new WeakMap<object, string>();
+function blob(value: string): SqlValue {
+  const result = { kind: "blob" as const, value };
+  if (value.length >= 65536) knownBlobs.set(result, value);
+  return result;
+}
+
 export function sqlValue(value: null | bigint | number | string | Uint8Array): SqlValue {
   if (value === null) return { kind: "null" };
   if (typeof value === "bigint") {
@@ -115,10 +163,7 @@ export function sqlValue(value: null | bigint | number | string | Uint8Array): S
     return { kind: "real", value };
   }
   if (typeof value === "string") return { kind: "text", value: unicodeText(value) };
-  return {
-    kind: "blob",
-    value: hex(value),
-  };
+  return blob(hex(value));
 }
 
 export function nativeValue(value: SqlValue): null | bigint | number | string | Uint8Array {
@@ -132,16 +177,22 @@ export function nativeValue(value: SqlValue): null | bigint | number | string | 
     case "text":
       return unicodeText(value.value);
     case "blob": {
-      if (value.value.length % 2) throw new Error("SQLite 二进制编码无效");
-      if (nativeBuffer && value.value.length >= 2048) {
-        // Buffer 接受大写并会静默截断非法输入，必须先验证协议的规范小写表示。
-        if (invalidHex.test(value.value)) throw new Error("SQLite 二进制编码无效");
-        return new Uint8Array(nativeBuffer.from(value.value, "hex"));
+      // 大字段可能按需从文件读回，校验与解码必须使用同一次读取的内容。
+      const text = value.value;
+      if (text.length % 2) throw new Error("SQLite 二进制编码无效");
+      if (bytesFromHex && text.length >= 2048) {
+        if (invalidHex.test(text)) throw new Error("SQLite 二进制编码无效");
+        return bytesFromHex(text);
       }
-      const bytes = new Uint8Array(value.value.length / 2);
+      if (nativeBuffer && text.length >= 2048) {
+        // Buffer 接受大写并会静默截断非法输入，必须先验证协议的规范小写表示。
+        if (invalidHex.test(text)) throw new Error("SQLite 二进制编码无效");
+        return new Uint8Array(nativeBuffer.from(text, "hex"));
+      }
+      const bytes = new Uint8Array(text.length / 2);
       for (let index = 0; index < bytes.length; index++) {
-        const high = hexDigits[value.value.charCodeAt(index * 2)] ?? -1,
-          low = hexDigits[value.value.charCodeAt(index * 2 + 1)] ?? -1;
+        const high = hexDigits[text.charCodeAt(index * 2)] ?? -1,
+          low = hexDigits[text.charCodeAt(index * 2 + 1)] ?? -1;
         if (high < 0 || low < 0) throw new Error("SQLite 二进制编码无效");
         bytes[index] = (high << 4) | low;
       }
@@ -184,10 +235,16 @@ export function readSqlValue(input: unknown): SqlValue {
     case "text":
       if (typeof value.value !== "string") throw new Error("SQLite 文本无效");
       return { kind: "text", value: unicodeText(value.value) };
-    case "blob":
-      if (typeof value.value !== "string" || value.value.length % 2 || invalidHex.test(value.value))
+    case "blob": {
+      const text = value.value;
+      if (
+        typeof text !== "string" ||
+        text.length % 2 ||
+        (knownBlobs.get(value) !== text && invalidHex.test(text))
+      )
         throw new Error("SQLite 二进制编码无效");
-      return { kind: "blob", value: value.value };
+      return blob(text);
+    }
     default:
       throw new Error("未知 SQLite 值类型");
   }

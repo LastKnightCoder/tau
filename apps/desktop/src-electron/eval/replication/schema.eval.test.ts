@@ -212,6 +212,7 @@ it.each(["node", "wasm"] as const)(
           .prepare("SELECT id AS row_key,materialized FROM replica_rows ORDER BY row_key")
           .all();
       const originalCache = cache();
+      const isolated = runtime ? { upgradeOnly: true, yieldUpgrade: async () => undefined } : {};
       driver.db.exec(
         "CREATE TEMP TRIGGER reject_paged_upgrade BEFORE UPDATE OF profile_hash ON replica_state BEGIN SELECT RAISE(ABORT,'paged-upgrade-fault');END"
       );
@@ -226,6 +227,7 @@ it.each(["node", "wasm"] as const)(
           {
             initialization: "resume",
             previousProfiles: [previous],
+            ...isolated,
           }
         )
       ).rejects.toThrow("paged-upgrade-fault");
@@ -239,6 +241,7 @@ it.each(["node", "wasm"] as const)(
       driver.db.exec("DROP TRIGGER reject_paged_upgrade");
       // 手机上曾在整个大库核验期间只显示同一个阶段，进度须能对账原始行数和事件数。
       const progress: import("@tau/database-replication/progress").ReplicaSyncProgress[] = [];
+      let day = "2026-12-21";
       store = await ReplicaStore.open(
         driver,
         configuration,
@@ -249,6 +252,13 @@ it.each(["node", "wasm"] as const)(
         {
           initialization: "resume",
           previousProfiles: [previous],
+          ...isolated,
+          verificationScope: () => day,
+          yieldUpgrade: runtime
+            ? async () => {
+                day = "2026-12-22";
+              }
+            : undefined,
           onUpgradeProgress: value => progress.push(value),
         }
       );
@@ -281,6 +291,11 @@ it.each(["node", "wasm"] as const)(
       for (const row of store.logicalRows())
         expect(row.fields[rank.id].value).toEqual({ kind: "values", values: [sqlValue(7n)] });
       expect(store.frames()).toEqual(originalFrames);
+      if (runtime) {
+        // 暂停跨日时旧核验结果不能直接写回，新范围要从头核对。
+        const verified = progress.filter(item => item.stage === "verifying-facts");
+        expect(verified.some((item, i) => i > 0 && item.completed === 0)).toBe(true);
+      }
       const current = store.profile.hash;
       store.close({ keepDatabase: true });
       store = await ReplicaStore.open(
@@ -309,6 +324,52 @@ it.each(["node", "wasm"] as const)(
     }
   }
 );
+
+it("升级让出线程时已核验数据发生变化，拒绝旧结果并保留原登记和待发事件", async () => {
+  const driver = new ReplicaDriver();
+  const configuration = { source: "resume-upgrade", epoch: "epoch", actor: "original" };
+  try {
+    driver.db.exec(
+      "CREATE TABLE facts(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT);INSERT INTO facts VALUES(1,'first')"
+    );
+    const store = await ReplicaStore.open(driver, configuration);
+    store.write(db => db.exec("UPDATE facts SET label='pending' WHERE id=1"));
+    const previous = store.profile;
+    store.close({ keepDatabase: true });
+    const saved = () => ({
+      state: driver.db.prepare("SELECT profile_hash,checkpoint,revision FROM replica_state").get(),
+      pending: driver.db
+        .prepare("SELECT id,payload FROM replica_events JOIN replica_outbox ON id=event_id")
+        .all(),
+      rows: driver.db.prepare("SELECT baseline,materialized FROM replica_rows ORDER BY id").all(),
+    });
+    const original = saved();
+    expect(original.pending.length).toBeGreaterThan(0);
+    driver.db.exec("ALTER TABLE facts ADD COLUMN rank INTEGER");
+    await expect(
+      ReplicaStore.open(
+        driver,
+        configuration,
+        {},
+        undefined,
+        undefined,
+        {},
+        {
+          initialization: "resume",
+          upgradeOnly: true,
+          previousProfiles: [previous],
+          async yieldUpgrade() {
+            driver.db.exec("UPDATE facts SET label='newer' WHERE id=1");
+          },
+        }
+      )
+    ).rejects.toThrow("REPLICA_UPGRADE_STALE");
+    expect(saved()).toEqual(original);
+    expect(driver.db.prepare("SELECT label FROM facts WHERE id=1").pluck().get()).toBe("newer");
+  } finally {
+    if (driver.db.open) driver.close();
+  }
+});
 
 it("只有类型明确声明网络值兼容时才升级旧编码，原检查点与未发事件值不变且原子组变化仍拒绝", async () => {
   const db = new Database(":memory:");

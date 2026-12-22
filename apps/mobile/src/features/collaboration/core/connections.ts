@@ -3,12 +3,43 @@ import {
   HocuspocusProviderWebsocket,
   WebSocketStatus,
 } from "@hocuspocus/provider";
-import { NODE_DOCUMENT_VERSION, type CollaborationEvent } from "@tau/collaboration";
+import {
+  NODE_DOCUMENT_VERSION,
+  waitForDocumentInput,
+  type CollaborationEvent,
+} from "@tau/collaboration";
 import * as rest from "./rest";
 import type { RuntimeSession } from "./types";
 import type { CollaborationManager } from "./manager";
 
 const EVENT_RECONNECT_MS = 5_000;
+
+/** 房间直接更新活跃文档。组词中按收包顺序交付，断开后由新握手补齐旧连接的增量。 */
+class DocumentProvider extends HocuspocusProvider {
+  private connection = 0;
+
+  override onMessage(event: MessageEvent) {
+    const ready = waitForDocumentInput(this.document);
+    if (!ready) return super.onMessage(event);
+    const connection = this.connection;
+    void ready
+      .then(() => {
+        if (connection !== this.connection || !this.isAttached || this.document.isDestroyed) return;
+        super.onMessage(event);
+      })
+      .catch(error => reportError(error));
+  }
+
+  override onClose() {
+    this.connection++;
+    super.onClose();
+  }
+
+  override detach() {
+    this.connection++;
+    super.detach();
+  }
+}
 
 class CollaborationSocket extends HocuspocusProviderWebsocket {
   constructor(
@@ -130,7 +161,7 @@ export function attach(manager: CollaborationManager, session: RuntimeSession, c
           // 持久化失败已冻结会话并保留未写入内容。
         });
     };
-    session.provider = new HocuspocusProvider({
+    session.provider = new DocumentProvider({
       name: id,
       document: session.doc,
       awareness: session.awareness,

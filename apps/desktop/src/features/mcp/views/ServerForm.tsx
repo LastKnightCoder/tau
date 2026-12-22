@@ -78,7 +78,8 @@ function ArgsEditor({ args, onChange }: { args: string[]; onChange: (args: strin
           </IconButton>
         </span>
       ))}
-      <input
+      <Input
+        data-unstyled
         value={input}
         onChange={e => setInput(e.target.value)}
         onBlur={commit}

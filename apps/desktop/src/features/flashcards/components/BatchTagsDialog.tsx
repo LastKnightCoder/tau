@@ -69,7 +69,7 @@ export function BatchTagsDialog({
             onChange={e => setDraftTag(e.target.value)}
             placeholder={flashcardsTranslator.t("ui.addNewTag")}
             onKeyDown={e => {
-              if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter") {
                 e.preventDefault();
                 void commitNewTag();
               }

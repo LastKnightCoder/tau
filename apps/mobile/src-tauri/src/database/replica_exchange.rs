@@ -160,6 +160,9 @@ pub(crate) fn validate_identity(db: &Connection, scope: &CaptureScope) -> Result
 }
 
 pub(crate) fn validate_state(db: &Connection, scope: &CaptureScope) -> Result<(), String> {
+    if super::replica_upgrade::pending::read(db)?.is_some() {
+        return Err("REPLICA_UPGRADE_PENDING: 同步升级完成后再接收".into());
+    }
     validate_identity(db, scope)?;
     let pending: bool = db
         .query_row(

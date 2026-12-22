@@ -44,6 +44,7 @@ pub enum Target {
         preparation: Option<String>,
     },
     Upgrade {
+        proof: Option<super::replica_snapshot::receipt::UpgradeProof>,
         plan: Box<super::replica_upgrade::UpgradePlan>,
     },
 }
@@ -107,7 +108,11 @@ impl Upload {
         {
             return Err("REPLICA_CHANGESET_DAMAGED: 变化流不完整或摘要不符".into());
         }
-        if matches!(self.target, Target::Upgrade { .. }) && self.sealed.is_none() {
+        // 本机已迁移时，整库见证会在业务连接锁内复制全库，且下笔编辑立即让它失效。
+        if matches!(self.target, Target::Upgrade { .. })
+            && self.sealed.is_none()
+            && super::replica_upgrade::pending::read(db)?.is_none()
+        {
             self.sealed = Some(material::save(db, scope, self, directory)?);
         }
         Ok(())
@@ -162,6 +167,26 @@ fn owned(scope: &CaptureScope, id: &str) -> Result<Arc<Mutex<Upload>>, String> {
         .filter(|file| owns(&file.scope, scope))
         .ok_or(FAILURE)?;
     Ok(Arc::clone(&file.upload))
+}
+
+pub(crate) fn upgrade_proof(
+    request: &Request,
+) -> Option<(CaptureScope, super::replica_snapshot::receipt::UpgradeProof)> {
+    let Request::Commit { scope, id } = request else {
+        return None;
+    };
+    let file = owned(scope, id).ok()?;
+    let mut upload = file.lock().ok()?;
+    let Target::Upgrade { plan, proof } = &mut upload.target else {
+        return None;
+    };
+    Some((
+        CaptureScope {
+            database: scope.database.clone(),
+            configuration: plan.next.clone(),
+        },
+        proof.take()?,
+    ))
 }
 
 pub(crate) fn execute(
@@ -408,7 +433,7 @@ fn execute_scoped(
                     join.as_ref(),
                     preparation.as_deref(),
                 ),
-                Target::Upgrade { plan } => {
+                Target::Upgrade { plan, .. } => {
                     super::replica_upgrade::commit_stream(db, &scope, expected, plan, &mut changes)
                         .map(Some)
                 }
@@ -475,9 +500,19 @@ pub async fn replica_changeset_transfer(
         if db.database_name()!=scope.database { return Err("DATABASE_REPLACED: 变化流资料库已切换".into()); }
         let mut index = super::reconcile::IndexScope::default();
         let mut received_tables = None;
+        let proof=upgrade_proof(&payload);
         let result=execute_scoped(&db,payload,&directory,|| crate::setting::resolve_app_dir(&app),&mut index,&mut received_tables)?;
         let tables = received_tables.as_ref().unwrap_or(&scope.configuration.tables);
         drop(db);
+        if let (Some((next,proof)),Some(token))=(proof,result.as_str()){
+            if let Ok(directory)=super::replica_snapshot::receipt::directory(&app){
+                let _=proof.persist(next,token,&directory,||{
+                    let active=super::schema::open_active_replica_database(&app)?;
+                    if active.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
+                    Ok(active)
+                });
+            }
+        }
         if commit && result.is_string() && !tables.is_empty() {
             let _=app.emit("database:replica-committed",json!({"database":scope.database,"generation":scope.configuration.generation,"tables":tables}));
             super::reconcile::enqueue(&app,&scope.database,index);

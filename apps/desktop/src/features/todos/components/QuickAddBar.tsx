@@ -6,7 +6,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type Ref } from "react";
 import { Calendar, Clock, Flag, Folder, Inbox, List, Repeat, Sparkles, Tag, X } from "lucide-react";
-import { DatePickerPanel, Menu, Popover, cn, mergeRefs, type DatePickerPreset } from "@tau/ui";
+import {
+  Input,
+  DatePickerPanel,
+  Menu,
+  Popover,
+  cn,
+  mergeRefs,
+  type DatePickerPreset,
+} from "@tau/ui";
 import { TagPickerPanel } from "@/components/AddTag/TagPickerPanel";
 import type { TodoGroup, TodoPriority } from "@/types";
 import type { TagCount } from "@/utils/tags";
@@ -212,7 +220,8 @@ export function QuickAddBar({
     >
       <div className="flex h-11 items-center gap-2 pr-2 pl-3.5">
         <Sparkles className="text-accent size-4 shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           ref={mergeRefs(inputRef, localInputRef)}
           value={text}
           disabled={disabled}
@@ -229,7 +238,6 @@ export function QuickAddBar({
             ac.syncCaret(e.currentTarget);
           }}
           onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
             if (ac.handleKeyDown(e)) return;
             if (e.key === "Enter") {
               e.preventDefault();

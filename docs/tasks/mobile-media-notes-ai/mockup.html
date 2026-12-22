@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="paper" data-mode="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>移动端音视频笔记 AI 能力 — 交互设计稿</title>
+  <link rel="stylesheet" href="./mockup/base.css" />
+  <link rel="stylesheet" href="./mockup/media.css" />
+  <link rel="stylesheet" href="./mockup/ai.css" />
+</head>
+<body>
+  <header class="review-header">
+    <div class="review-header-inner">
+      <div class="review-top">
+        <div>
+          <h1 class="review-title">移动端音视频笔记 · AI 能力交互设计稿</h1>
+          <p class="review-sub">
+            参考移动端电子书伴读体系（伴读对话 + 轻问 AI 浮卡 + 场景化微 AI），针对音视频时间轴、画面帧与转录稿特性做减法适配。所有播放器、转录行、时间戳跳播、轻问浮卡与 AI 对话均可真实点击体验。
+          </p>
+        </div>
+        <div class="review-controls">
+          <div class="ctrl-group" id="device-ctrl">
+            <span class="ctrl-group-label">形态</span>
+            <button class="seg-btn on" data-device="phone-video" type="button">手机 · 视频</button>
+            <button class="seg-btn" data-device="phone-audio" type="button">手机 · 音频</button>
+            <button class="seg-btn" data-device="tablet-wide" type="button">平板横屏</button>
+          </div>
+          <div class="ctrl-group" id="carrier-ctrl">
+            <span class="ctrl-group-label">手机 AI 承载</span>
+            <button class="seg-btn on" data-carrier="inline" type="button">下方原位（推荐）</button>
+            <button class="seg-btn" data-carrier="sheet" type="button">BottomSheet 对照</button>
+          </div>
+          <div class="ctrl-group" id="tr-ctrl">
+            <span class="ctrl-group-label">转录</span>
+            <button class="seg-btn on" data-tr="ready" type="button">有转录</button>
+            <button class="seg-btn" data-tr="empty" type="button">无转录</button>
+          </div>
+          <div class="ctrl-group" id="kb-ctrl">
+            <span class="ctrl-group-label">键盘</span>
+            <button class="seg-btn on" data-kb="off" type="button">收起</button>
+            <button class="seg-btn" data-kb="on" type="button">弹起</button>
+          </div>
+          <div class="ctrl-group" id="mode-ctrl">
+            <button class="seg-btn on" data-mode="light" type="button">浅色</button>
+            <button class="seg-btn" data-mode="dark" type="button">深色</button>
+          </div>
+        </div>
+      </div>
+
+      <nav class="scene-bar" id="scene-bar" aria-label="快捷场景">
+        <span class="scene-bar-label">快捷场景</span>
+        <button class="scene-pill on" data-scene="overview" type="button">① 常规态与入口</button>
+        <button class="scene-pill" data-scene="chat-active" type="button">② AI 伴看/伴听对话</button>
+        <button class="scene-pill" data-scene="chat-empty" type="button">③ AI 空态引导</button>
+        <button class="scene-pill" data-scene="quick-transcript" type="button">④ 转录轻问浮卡</button>
+        <button class="scene-pill" data-scene="quick-frame" type="button">⑤ 视频 AI 看帧</button>
+        <button class="scene-pill" data-scene="chapters" type="button">⑥ AI 划分章节</button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="main-wrap">
+    <section class="stage-area" id="stage-area"></section>
+    <section class="spec-section" id="spec-section"></section>
+  </main>
+
+  <script src="./mockup/icons.js"></script>
+  <script src="./mockup/data.js"></script>
+  <script src="./mockup/render-media.js"></script>
+  <script src="./mockup/render-ai.js"></script>
+  <script src="./mockup/main.js"></script>
+</body>
+</html>

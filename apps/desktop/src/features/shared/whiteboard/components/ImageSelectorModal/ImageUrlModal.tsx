@@ -68,7 +68,7 @@ const ImageUrlModal: React.FC<ImageUrlModalProps> = ({ open, onCancel, onConfirm
   });
 
   const handleKeyDown = useMemoizedFn((e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter") {
       e.preventDefault();
       handleSubmit();
     }

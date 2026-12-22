@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useDebounce, useMemoizedFn } from "ahooks";
 import { Check, Search } from "lucide-react";
-import { cn, Loading, useEdgeFade } from "@tau/ui";
+import { Input, cn, Loading, useEdgeFade } from "@tau/ui";
 import {
   CANVAS_OVERLAY_ATTR,
   DOCUMENT_INSERT_EVENT,
@@ -164,7 +164,6 @@ function Panel({ request, onClose }: { request: DocumentInsertRequest; onClose()
     });
 
   const onKeyDown = (event: React.KeyboardEvent) => {
-    if (event.nativeEvent.isComposing) return;
     const current = flat[active];
     switch (event.key) {
       case "ArrowDown":
@@ -207,7 +206,8 @@ function Panel({ request, onClose }: { request: DocumentInsertRequest; onClose()
       <DesktopEditorOverlayDismiss open onDismiss={onClose} />
       <div className="border-line-1 flex h-[42px] shrink-0 items-center gap-2 border-b px-3">
         <Search className="text-ink-3 size-[15px] shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           ref={inputRef}
           value={keyword}
           onChange={event => setKeyword(event.target.value)}

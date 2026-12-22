@@ -27,7 +27,7 @@ import {
 } from "lucide-react";
 import type { ToolCallExecutionState } from "@tau/shared/chat-renderers";
 import { MarkdownRenderer } from "@tau/chat-ui/conversation";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import { BottomSheet } from "../../../components/BottomSheet";
 import { MobileConfirmDialog } from "../../../components/MobileConfirmDialog";
 import { normalizeTagName, tagToneVars } from "../../../components/tagTone";
@@ -701,7 +701,8 @@ function NoteWriteResultCard(props: {
         }}
       >
         <div className="mb-3 flex items-center gap-2">
-          <input
+          <Input
+            data-unstyled
             disabled={!!note.busy}
             value={tagInput}
             onChange={event => setTagInput(event.target.value)}

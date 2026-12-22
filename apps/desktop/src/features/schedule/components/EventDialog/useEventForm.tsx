@@ -115,6 +115,50 @@ function formSnapshot(value: FormValues) {
   ]);
 }
 
+function latestEvent(incoming: CalendarEvent, saved: CalendarEvent | null) {
+  return saved?.id === incoming.id && saved.updateTime > incoming.updateTime ? saved : incoming;
+}
+
+/** 保存只改动本机编辑过的字段，其他字段沿用最新同步结果。 */
+function eventUpdate(
+  event: CalendarEvent,
+  values: FormValues,
+  baseline: FormValues,
+  detailEdited: boolean
+): UpdateCalendarEvent {
+  const changedFields: CalendarEventEditField[] = [];
+  const update: UpdateCalendarEvent = { ...event, changedFields };
+  for (const field of ["title", "calendarId", "color", "location"] as const) {
+    if (values[field] === baseline[field]) continue;
+    changedFields.push(field);
+    if (field === "title") update.title = values.title.trim();
+    else if (field === "location") update.location = values.location.trim() || null;
+    else if (field === "calendarId") update.calendarId = values.calendarId;
+    else update.color = values.color;
+  }
+  if (
+    values.startDate !== baseline.startDate ||
+    values.endDate !== baseline.endDate ||
+    values.startTime !== baseline.startTime ||
+    values.endTime !== baseline.endTime ||
+    values.allDay !== baseline.allDay
+  ) {
+    changedFields.push("time");
+    update.startDate = dayjs(values.startDate).startOf("day").valueOf();
+    update.endDate = values.endDate ? dayjs(values.endDate).startOf("day").valueOf() : null;
+    update.startTime = values.allDay ? null : toMinutes(values.startTime);
+    update.endTime = values.allDay ? null : toMinutes(values.endTime);
+    update.allDay = values.allDay;
+  }
+  if (JSON.stringify(values.recurrence) !== JSON.stringify(baseline.recurrence))
+    update.recurrence = values.recurrence;
+  if (detailEdited) {
+    changedFields.push("detail");
+    update.detailContentPatch = values.description;
+  }
+  return update;
+}
+
 const DEFAULT_CONTENT: Descendant[] = [
   {
     type: "paragraph",
@@ -190,7 +234,7 @@ export function useEventForm(
       ? groupId
       : (todoGroups.find(g => g.id === lastGroupId)?.id ?? todoGroups[0]?.id ?? null);
   // 未保存修改：载入完成后记下基线快照，当前值与之不同即 dirty。
-  const snapshot = formSnapshot({
+  const formValues = {
     title,
     calendarId,
     startDate,
@@ -206,7 +250,8 @@ export function useEventForm(
     kind,
     groupId,
     priority,
-  });
+  };
+  const snapshot = formSnapshot(formValues);
   const [baseline, setBaseline] = useState<string | null>(null);
   const baselineRef = useRef<string | null>(null);
   const saveBaseline = useCallback((value: string) => {
@@ -427,7 +472,8 @@ export function useEventForm(
   ]);
 
   const performSave = async (scope?: CalendarRecurrenceScope) => {
-    if (!canSave || !startDate) return;
+    const initial = initialForm.current;
+    if (!canSave || !startDate || !initial) return;
     if (asTodo) return saveTodo();
 
     const startDateTs = dayjs(startDate).startOf("day").valueOf();
@@ -488,38 +534,6 @@ export function useEventForm(
         location: location.trim() || null,
         recurrence,
       };
-      let changes: Partial<CalendarEvent> = fields;
-      const initial = initialForm.current;
-      if (editingEvent && editingEvent.id !== 0 && initial) {
-        const baseline = initial.values;
-        changes = {};
-        if (title !== baseline.title) changes.title = fields.title;
-        if (calendarId !== baseline.calendarId) changes.calendarId = calendarId;
-        if (color !== baseline.color) changes.color = color;
-        if (location !== baseline.location) changes.location = fields.location;
-        if (descriptionEdited.current) changes.detailContentId = detailContentId;
-        if (JSON.stringify(recurrence) !== JSON.stringify(baseline.recurrence))
-          changes.recurrence = recurrence;
-        if (
-          startDate !== baseline.startDate ||
-          endDate !== baseline.endDate ||
-          startTime !== baseline.startTime ||
-          endTime !== baseline.endTime ||
-          allDay !== baseline.allDay
-        )
-          Object.assign(changes, {
-            startDate: startDateTs,
-            endDate: endDateTs,
-            startTime: startTimeMinutes,
-            endTime: endTimeMinutes,
-            allDay,
-          });
-      }
-      const changedFields: CalendarEventEditField[] = [];
-      for (const name of ["title", "calendarId", "color", "location"] as const)
-        if (Object.hasOwn(changes, name)) changedFields.push(name);
-      if (Object.hasOwn(changes, "startDate")) changedFields.push("time");
-      if (Object.hasOwn(changes, "detailContentId")) changedFields.push("detail");
       if (isExistingRecurringSeries && editingEvent && scope) {
         await updateRecurringEvent({
           masterId: currentEvent?.recurringMasterId ?? editingEvent.id,
@@ -536,12 +550,14 @@ export function useEventForm(
       } else {
         const saved =
           editingEvent && editingEvent.id !== 0
-            ? await updateEvent({
-                ...(currentEvent ?? editingEvent),
-                ...changes,
-                changedFields,
-                ...(descriptionEdited.current ? { detailContentPatch: description } : {}),
-              } satisfies UpdateCalendarEvent)
+            ? await updateEvent(
+                eventUpdate(
+                  latestEvent(editingEvent, savedEvent),
+                  formValues,
+                  initial.values,
+                  descriptionEdited.current
+                )
+              )
             : await createEvent(fields satisfies CreateCalendarEvent);
         if (remindable && saved && (isNew || remindersEdited.current))
           await setEventReminders(saved.id, reminders);
@@ -637,41 +653,9 @@ export function useEventForm(
     []
   );
 
-  const latestStateRef = useRef({
+  const latestState = {
+    ...formValues,
     editingEvent,
-    title,
-    calendarId,
-    startDate,
-    endDate,
-    startTime,
-    endTime,
-    allDay,
-    recurrence,
-    location,
-    color,
-    description,
-    reminders,
-    snapshot,
-    canSave,
-    remindable,
-    singleDayOnly,
-    autoSaveEnabled,
-    dirty,
-  });
-  latestStateRef.current = {
-    editingEvent,
-    title,
-    calendarId,
-    startDate,
-    endDate,
-    startTime,
-    endTime,
-    allDay,
-    recurrence,
-    location,
-    color,
-    description,
-    reminders,
     snapshot,
     canSave,
     remindable,
@@ -679,6 +663,8 @@ export function useEventForm(
     autoSaveEnabled,
     dirty,
   };
+  const latestStateRef = useRef(latestState);
+  latestStateRef.current = latestState;
 
   const executeAutoSave = useCallback(async (): Promise<boolean> => {
     const s = latestStateRef.current;
@@ -692,8 +678,9 @@ export function useEventForm(
     }
     if (s.snapshot === baselineRef.current) return true;
     if (!s.autoSaveEnabled || !s.canSave || !isTimeRangeValidFor(s)) return false;
-    const baseEvent =
-      latestSavedRef.current?.id === targetId ? latestSavedRef.current : s.editingEvent;
+    const initial = initialForm.current;
+    if (!initial || initial.event.id !== targetId) return false;
+    const baseEvent = latestEvent(s.editingEvent, latestSavedRef.current);
     // 初次保存重复规则后，尚未提交的后续编辑必须走作用域确认。
     if (baseEvent.recurrence && !baseEvent.isRecurringOverride) return false;
     const savingSnapshot = s.snapshot;
@@ -703,21 +690,9 @@ export function useEventForm(
     const operation = (async () => {
       try {
         assertCurrentDatabase();
-        const saved = await updateEvent({
-          ...baseEvent,
-          title: s.title.trim(),
-          calendarId: s.calendarId,
-          detailContentId: baseEvent.detailContentId || 0,
-          startDate: dayjs(s.startDate).startOf("day").valueOf(),
-          endDate: s.endDate ? dayjs(s.endDate).startOf("day").valueOf() : null,
-          startTime: s.allDay ? null : toMinutes(s.startTime),
-          endTime: s.allDay ? null : toMinutes(s.endTime),
-          allDay: s.allDay,
-          color: s.color,
-          location: s.location.trim() || null,
-          recurrence: s.recurrence,
-          ...(shouldSaveDescription ? { detailContentPatch: s.description } : {}),
-        } satisfies UpdateCalendarEvent);
+        const saved = await updateEvent(
+          eventUpdate(baseEvent, s, initial.values, shouldSaveDescription)
+        );
         if (!saved) throw new Error("日程保存未返回结果");
         if (activeEventIdRef.current === targetId) {
           latestSavedRef.current = saved;
@@ -737,6 +712,7 @@ export function useEventForm(
           ) {
             descriptionEdited.current = false;
           }
+          initial.values = s;
           saveBaseline(savingSnapshot);
           setAutoSaveStatus("saved");
         }
@@ -986,9 +962,10 @@ export function useEventForm(
       <div className="mb-2">
         <Input
           data-autofocus={autoFocusTitle || undefined}
+          key={editingEvent?.id}
           value={title}
+          onChange={event => setTitle(event.currentTarget.value)}
           aria-invalid={(autoSaveEnabled && dirty && !title.trim()) || undefined}
-          onChange={e => setTitle(e.target.value)}
           onBlur={() => {
             if (autoSaveEnabled && dirty) void flushAutoSave();
           }}
@@ -1079,7 +1056,7 @@ export function useEventForm(
             }}
           >
             <div className="min-w-0 flex-1">
-              <LocationInput value={location} onChange={setLocation} />
+              <LocationInput key={editingEvent?.id} value={location} onChange={setLocation} />
             </div>
             <LocationActions location={location} />
           </div>

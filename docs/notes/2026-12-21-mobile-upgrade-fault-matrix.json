@@ -1,0 +1,430 @@
+{
+  "date": "2026-12-21",
+  "targetSchema": 59,
+  "androidTargetDebugSHA256": "77b00b9c568e592536b82f98c231bfa6c99edec37b621347edc22a98e1dd89e8",
+  "totalPassed": 205,
+  "suites": {
+    "matrixHost": 16,
+    "matrixSmall": 13,
+    "matrixSchema": 28,
+    "matrixMore": 10,
+    "matrix57": 1,
+    "matrixResume": 1,
+    "matrixStale": 1,
+    "matrixCurrent": 1,
+    "matrixRust": 128,
+    "matrixTagHook": 1,
+    "matrixSnapshot": 1,
+    "nullableRules": 4
+  },
+  "tagSQL": [
+    {
+      "release": "0.11.0",
+      "source": 29,
+      "target": 59,
+      "sqlSHA256": "d5fcdb117559d752e989d078c29d93a370c60164bd585ceaee2fe909412e9a14",
+      "rollback": true
+    },
+    {
+      "release": "0.12.0",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.1",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.2",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.3",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.4",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.5",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.6",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.7",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "943a55f3dd0db6636882d08b04d3d8af0bf2db794063d8d333bb34229a03bf48",
+      "rollback": true
+    },
+    {
+      "release": "0.12.8",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "91d39b0e4ae10e422dd7a80469ab592bf880a2e8610e88d4f3a75fce9a6f9c41",
+      "rollback": true
+    },
+    {
+      "release": "0.12.9",
+      "source": 56,
+      "target": 59,
+      "sqlSHA256": "91d39b0e4ae10e422dd7a80469ab592bf880a2e8610e88d4f3a75fce9a6f9c41",
+      "rollback": true
+    },
+    {
+      "release": "0.12.10",
+      "source": 57,
+      "target": 59,
+      "sqlSHA256": "e519be9a4b46289ed1b04f83e8fe604f8d80a0bf9912c2163346604fc960a65c",
+      "rollback": true
+    },
+    {
+      "release": "0.12.11",
+      "source": 57,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.12",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.13",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.14",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.15",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.16",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.17",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.18",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.12.19",
+      "source": 58,
+      "target": 59,
+      "sqlSHA256": "169c5c6e90fa90eb73afb50f65da9e9e9256123110620bfd2c1789dfa1533d36",
+      "rollback": true
+    },
+    {
+      "release": "0.13.0",
+      "source": 59,
+      "target": 59,
+      "sqlSHA256": "dff820ff0c157824df2447ea6360abc635d8f4d09998feff4ae3c0dd8d31d4bd",
+      "rollback": false
+    }
+  ],
+  "androidAPI": 35,
+  "androidWebView": "124.0.6367.219",
+  "android": [
+    {
+      "version": "0.12.9",
+      "apk": "Tau-0.12.9-android-5d5257976.apk",
+      "apkSHA256": "6fe3822b2e88d43e9d9009f218b1360f6dfb1b6bb6dfb57fc18a300e76b88fb1",
+      "source": 57,
+      "target": 59,
+      "taskFieldsEqual": true,
+      "generationEqual": true,
+      "backgroundReturn": true,
+      "coldLaunch": true,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "identityRows": 0,
+      "contentSourceWarningsInOldSession": 5,
+      "contentSourceWarningsAfterInstall": 4
+    },
+    {
+      "version": "0.12.11",
+      "apk": "Tau-0.12.11-android-arm64-pairing-fix.apk",
+      "apkSHA256": "81d6d5c3013ead77e07f8025ddd53d89850bccb01a7c8ad8f60ba1fe82b5c7b7",
+      "source": 58,
+      "target": 59,
+      "taskFieldsEqual": true,
+      "generationEqual": true,
+      "backgroundReturn": true,
+      "coldLaunch": true,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "identityRows": 0,
+      "contentSourceWarningsInOldSession": 4,
+      "contentSourceWarningsAfterInstall": 5
+    },
+    {
+      "version": "0.12.17",
+      "apk": "Tau-0.12.17-arm64.apk",
+      "apkSHA256": "a12825dc3f9e32ac3b245c5a293485878a0aad5ba079c00ab213185a6bb6a81d",
+      "source": 58,
+      "target": 59,
+      "taskFieldsEqual": true,
+      "generationEqual": true,
+      "backgroundReturn": true,
+      "coldLaunch": true,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "identityRows": 0,
+      "contentSourceWarningsInOldSession": 4,
+      "contentSourceWarningsAfterInstall": 5
+    },
+    {
+      "version": "0.12.19",
+      "apk": "Tau-v0.12.19-android-arm64.apk",
+      "apkSHA256": "832262403bb06a53c1306d841340ce3645395514b0288c06bd059b87a8826f91",
+      "source": 59,
+      "target": 59,
+      "taskFieldsEqual": true,
+      "generationEqual": true,
+      "backgroundReturn": true,
+      "coldLaunch": true,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "identityRows": 0,
+      "contentSourceWarningsInOldSession": 5,
+      "contentSourceWarningsAfterInstall": 7
+    },
+    {
+      "version": "0.13.0",
+      "apk": "app-arm64-release.apk",
+      "apkSHA256": "fb6def0e1372d9b6fdce1dc7347a1dacb7a532cd7923aa107be379719da848f3",
+      "source": 59,
+      "target": 59,
+      "taskFieldsEqual": true,
+      "generationEqual": true,
+      "backgroundReturn": true,
+      "coldLaunch": true,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "identityRows": 0,
+      "contentSourceWarningsInOldSession": 4,
+      "contentSourceWarningsAfterInstall": 5
+    }
+  ],
+  "large": {
+    "skip57": {
+      "sourceSHA256": "88a45dae1972e0626d3f4fd551e8ecb018bd46a38c8b6709f514efd554d6f280",
+      "sourceVerified": true,
+      "schema": [57, 59],
+      "idleMs": 0,
+      "upgradeOrObserveMs": 89146.28,
+      "resumedRows": null,
+      "pause": {
+        "paused": 302144,
+        "resumed": 302144,
+        "completed": 600866,
+        "total": 600866,
+        "restarted": false
+      },
+      "businessTables": 143,
+      "equalRows": 601292,
+      "unchangedColumnsDigest": "38c39e27b470806e0a41d014097e5ec61a9d7edf830e6b9a110c3b7018be9377",
+      "pluginRows": 600001,
+      "baselineAndOrderKept": 600865,
+      "newNonBaselineRows": 1,
+      "identityAndCheckpointPreserved": true,
+      "originalEventsAndOutboxPreserved": true,
+      "eventAndOutboxCounts": [1, 3],
+      "convertedBatches": [2],
+      "pendingFinal": 0,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "replicaDigests": {
+        "replica_events": [3, "dc25e0e78c34b017a288fdd4dba0f97657f20d8fbfc70ffc11715860df934ac3"],
+        "replica_outbox": [3, "7cc6c2959c465946c7c7512295e2044d3d3dc2bc1c254648f5f5a448da996865"],
+        "replica_rows": [600866, "985c36f460a68bf7b183b75cb5a5bd88a0d05253e552501477f50a07a4ab7c1a"]
+      },
+      "run": "71b1216d-5e30-4a85-93fc-4becf28ccf1b"
+    },
+    "resume58": {
+      "sourceSHA256": "dcfb4f9b10835090e361522fa7f685dd2239c3924a929f4f54f757205de17b84",
+      "sourceVerified": true,
+      "schema": [58, 59],
+      "idleMs": 45449.97,
+      "upgradeOrObserveMs": 1959.54,
+      "resumedRows": 41408,
+      "pause": null,
+      "businessTables": 143,
+      "equalRows": 601292,
+      "unchangedColumnsDigest": "927b278c4b0dd8058b6466a1ed212f51f97036da26ab1ced7cde0bf85862ffd9",
+      "pluginRows": 600001,
+      "baselineAndOrderKept": 600865,
+      "newNonBaselineRows": 1,
+      "identityAndCheckpointPreserved": true,
+      "originalEventsAndOutboxPreserved": true,
+      "eventAndOutboxCounts": [2, 4],
+      "convertedBatches": [64, 64, 64, 64, 64, 11],
+      "pendingFinal": 0,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "replicaDigests": {
+        "replica_events": [4, "4120537de6b797c1ad82db9e35acead63c2c303b06fb94538df80f6485c01f3b"],
+        "replica_outbox": [4, "16a81fa2f9e83e7dabf9a7b8e90a9db521108f88df7654a51474620dbb6b2f0f"],
+        "replica_rows": [600866, "9962547a5f96ddd7db110a217fd030119704478af7cb7dc9f70e310915c41dc2"]
+      },
+      "run": "51ba6997-c8a3-49de-8c78-ed4c733128c0"
+    },
+    "stale58": {
+      "sourceSHA256": "dcfb4f9b10835090e361522fa7f685dd2239c3924a929f4f54f757205de17b84",
+      "sourceVerified": true,
+      "schema": [58, 59],
+      "idleMs": 46761.19,
+      "upgradeOrObserveMs": 1546.84,
+      "resumedRows": 0,
+      "pause": null,
+      "businessTables": 143,
+      "equalRows": 601292,
+      "unchangedColumnsDigest": "927b278c4b0dd8058b6466a1ed212f51f97036da26ab1ced7cde0bf85862ffd9",
+      "pluginRows": 600001,
+      "baselineAndOrderKept": 600865,
+      "newNonBaselineRows": 1,
+      "identityAndCheckpointPreserved": true,
+      "originalEventsAndOutboxPreserved": true,
+      "eventAndOutboxCounts": [2, 4],
+      "convertedBatches": [64, 64, 64, 64, 64, 11],
+      "pendingFinal": 0,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "replicaDigests": {
+        "replica_events": [4, "4120537de6b797c1ad82db9e35acead63c2c303b06fb94538df80f6485c01f3b"],
+        "replica_outbox": [4, "16a81fa2f9e83e7dabf9a7b8e90a9db521108f88df7654a51474620dbb6b2f0f"],
+        "replica_rows": [600866, "9962547a5f96ddd7db110a217fd030119704478af7cb7dc9f70e310915c41dc2"]
+      },
+      "run": "47a90c06-2e57-4dd4-8a45-3aeaf4d78dba"
+    },
+    "current59": {
+      "sourceSHA256": "c3ac90f8cac7a8ba5df30c6c097fb67bef8514f5b6b55f2f8deb5986032b9241",
+      "sourceVerified": true,
+      "schema": [59, 59],
+      "idleMs": 38459.06,
+      "upgradeOrObserveMs": 147.35,
+      "resumedRows": null,
+      "pause": null,
+      "businessTables": 143,
+      "equalRows": 601292,
+      "unchangedColumnsDigest": "e6673b3d13326479b6d1c4158de8adcaf8df45f3c6bbc2ef5c31ab1622b93203",
+      "pluginRows": 600001,
+      "baselineAndOrderKept": 600866,
+      "newNonBaselineRows": 0,
+      "identityAndCheckpointPreserved": true,
+      "originalEventsAndOutboxPreserved": true,
+      "eventAndOutboxCounts": [3, 333],
+      "convertedBatches": [64, 64, 64, 64, 64, 10],
+      "pendingFinal": 0,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "replicaDigests": {
+        "replica_events": [333, "ebde92b7020693f5c8753d79aef549d89dd12b7bbf01eb21670b79afe0963d67"],
+        "replica_outbox": [333, "c190ef942b04fed815f10dec0e07eff27c9cf35b5bd12f5c01aaf2dd777d56c3"],
+        "replica_rows": [600866, "601eea5fae940b433bfd04fc417b0276ffb4e0f81f06f0c452d5041bd2ae41f0"]
+      },
+      "run": "274c2d69-69db-4766-91c4-faf99ed74e7f"
+    },
+    "control58": {
+      "sourceSHA256": "dcfb4f9b10835090e361522fa7f685dd2239c3924a929f4f54f757205de17b84",
+      "sourceVerified": true,
+      "schema": [58, 59],
+      "idleMs": 0,
+      "upgradeOrObserveMs": 114039.94,
+      "resumedRows": null,
+      "pause": null,
+      "businessTables": 143,
+      "equalRows": 601292,
+      "unchangedColumnsDigest": "927b278c4b0dd8058b6466a1ed212f51f97036da26ab1ced7cde0bf85862ffd9",
+      "pluginRows": 600001,
+      "baselineAndOrderKept": 600865,
+      "newNonBaselineRows": 1,
+      "identityAndCheckpointPreserved": true,
+      "originalEventsAndOutboxPreserved": true,
+      "eventAndOutboxCounts": [2, 4],
+      "convertedBatches": [64, 64, 64, 64, 64, 11],
+      "pendingFinal": 0,
+      "integrity": "ok",
+      "foreignKeyErrors": 0,
+      "replicaDigests": {
+        "replica_events": [4, "4120537de6b797c1ad82db9e35acead63c2c303b06fb94538df80f6485c01f3b"],
+        "replica_outbox": [4, "16a81fa2f9e83e7dabf9a7b8e90a9db521108f88df7654a51474620dbb6b2f0f"],
+        "replica_rows": [600866, "9962547a5f96ddd7db110a217fd030119704478af7cb7dc9f70e310915c41dc2"]
+      },
+      "run": "42b71a72-c0bb-4d0a-9639-fea7d5667b19"
+    }
+  },
+  "interruptedAfterCommit": 51,
+  "interruptedBeforeCommit": 49,
+  "androidFailure": {
+    "checkedAbort": true,
+    "launchError": true,
+    "survivedForceStop": true,
+    "retryPreservedTask": true
+  },
+  "androidCard": {
+    "version": "0.12.17",
+    "source": 58,
+    "target": 59,
+    "homeContentPresent": true,
+    "identicalTablesBeforeAfterAndCold": [
+      "contents",
+      "cards",
+      "content_documents",
+      "content_document_states",
+      "library_identity"
+    ],
+    "contentSourceWarningsAfterInstall": 0
+  }
+}

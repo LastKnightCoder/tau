@@ -197,14 +197,18 @@ export function annotationRect(record: PdfAnnotation): PageRect | null {
   return { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height };
 }
 
-export function noteContent(record: PdfAnnotation): Descendant[] | null {
-  const first = record.notes?.[0]?.note;
-  return first && first.length > 0 ? first : null;
+export function noteContent({ notes }: Pick<PdfAnnotation, "notes">): Descendant[] | null {
+  if (!notes?.length) return null;
+  const content = notes.length === 1 ? notes[0].note : notes.flatMap(entry => entry.note);
+  return content.length ? content : null;
 }
 
 export function notesPlainText(notes: Note[] | undefined): string {
-  const first = notes?.[0]?.note;
-  return first ? richTextPlainText(first).trim() : "";
+  if (!notes?.length) return "";
+  return notes
+    .map(entry => richTextPlainText(entry.note).trim())
+    .filter(Boolean)
+    .join("\n\n");
 }
 
 export function noteText(record: PdfAnnotation): string {

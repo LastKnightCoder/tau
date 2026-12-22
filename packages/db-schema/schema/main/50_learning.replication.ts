@@ -499,6 +499,7 @@ export default {
     },
   },
   calendar_event: { policy: { scope: "projection" } },
+  // deletion_key 独立同步，远端改名或归档不会复活已删除的预设。
   pomodoro_presets: {
     policy: {
       atomicGroups: [

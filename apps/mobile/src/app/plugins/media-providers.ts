@@ -1,3 +1,4 @@
+import { validDash } from "@tau/shared/video-stream";
 import type {
   AudioInstance,
   AudioPlayback,
@@ -11,10 +12,11 @@ import type {
   VideoCaptions,
   VideoInstance,
   VideoPlaybackSource,
+  VideoPlaybackOptions,
   VideoProviderDefinition,
   VideoRef,
 } from "@tau/plugins";
-import { copyJson } from "@tau/plugins/host";
+import { copyJson, readVideoQualities } from "@tau/plugins/host";
 import { getMobileSettingSnapshot } from "../../services/mobileSettingsBridge";
 import { savePluginProviderConfig } from "../../services/tauri";
 import { enqueueProviderConfigWrite, mergeProviderSettings } from "../../services/provider-config";
@@ -73,10 +75,17 @@ function validateMediaPlayback<T extends AudioPlayback | VideoPlaybackSource>(
     throw new Error("MEDIA_INVALID_AUDIO");
   if (
     kind === "video" &&
-    (!value.kind || (value.kind !== "split" && value.kind !== "extract" && !("stream" in value)))
+    (!value.kind ||
+      (value.kind !== "split" &&
+        value.kind !== "dash" &&
+        value.kind !== "extract" &&
+        !("stream" in value)))
   )
     throw new Error("MEDIA_INVALID_VIDEO");
-  if (!value || ![undefined, "stream", "file", "split", "hls", "extract"].includes(value.kind))
+  if (
+    !value ||
+    ![undefined, "stream", "file", "split", "dash", "hls", "extract"].includes(value.kind)
+  )
     throw new Error("MEDIA_INVALID_PLAYBACK");
   if (
     "expiresAt" in value &&
@@ -84,8 +93,21 @@ function validateMediaPlayback<T extends AudioPlayback | VideoPlaybackSource>(
     (!Number.isFinite(value.expiresAt) || value.expiresAt <= 0)
   )
     throw new Error("MEDIA_INVALID_EXPIRY");
+  if (
+    "canDownload" in value &&
+    value.canDownload !== undefined &&
+    typeof value.canDownload !== "boolean"
+  )
+    throw new Error("MEDIA_INVALID_PLAYBACK");
+  if (
+    "candidate" in value &&
+    value.candidate !== undefined &&
+    (typeof value.candidate !== "string" || !value.candidate || value.candidate.length > 128)
+  )
+    throw new Error("MEDIA_INVALID_PLAYBACK");
+  if (value.kind === "dash" && !validDash(value)) throw new Error("MEDIA_INVALID_DASH");
   const streams =
-    value.kind === "split"
+    value.kind === "split" || value.kind === "dash"
       ? [value.video, value.audio]
       : "stream" in value
         ? [value.stream]
@@ -218,6 +240,17 @@ export class MobileVideoRegistry extends MobileMediaProviderRegistry<
     super((pluginId, definition) => definition.create(copyJson(readConfig(pluginId) ?? {})));
   }
 
+  async getQualities(
+    pluginId: string,
+    ref: VideoRef,
+    signal: AbortSignal,
+    dashCodecs: readonly string[]
+  ) {
+    return this.run(pluginId, signal, (instance, scoped) =>
+      readVideoQualities(instance, ref, scoped, dashCodecs)
+    );
+  }
+
   async cacheKey(pluginId: string, ref: VideoRef, signal?: AbortSignal): Promise<string> {
     const key = await this.run(pluginId, signal, instance =>
       instance.cacheKey(copyJson(ref as JsonValue) as VideoRef)
@@ -229,13 +262,20 @@ export class MobileVideoRegistry extends MobileMediaProviderRegistry<
   async getPlayback(
     pluginId: string,
     ref: VideoRef,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    options?: VideoPlaybackOptions
   ): Promise<VideoPlaybackSource> {
     return validateMediaPlayback(
       "video",
-      await this.run(pluginId, signal, (instance, scoped) =>
-        instance.getPlayback(copyJson(ref as JsonValue) as VideoRef, scoped)
-      )
+      await this.run(pluginId, signal, async (instance, scoped) => {
+        const input = copyJson(ref as JsonValue) as VideoRef;
+        if (options?.purpose === "download" && instance.getDownload) {
+          const download = await instance.getDownload(input, scoped, options);
+          if (!download) throw new Error("MEDIA_DOWNLOAD_UNAVAILABLE");
+          return { ...download, canDownload: true };
+        }
+        return instance.getPlayback(input, scoped, options);
+      })
     );
   }
 

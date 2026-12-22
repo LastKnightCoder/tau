@@ -3,6 +3,7 @@ import {
   type PluginManifest,
   type LegacyPluginManifest,
 } from "./package.ts";
+import { meetsPluginAppMinimum } from "./version.ts";
 import { validateUnifiedPluginManifest, type UnifiedWebPluginManifest } from "./unified.ts";
 import { readPluginMetadata, readPluginFilePath, readPluginFiles } from "./package-fields.ts";
 import type { PluginEnvironmentInput } from "./environment";
@@ -19,6 +20,10 @@ import {
   type PackageTarget,
 } from "./package-targets.ts";
 
+import { POMODORO_PERMISSIONS } from "./permissions.ts";
+
+export const DESKTOP_POMODORO_MIN_VERSION = "0.78.0";
+export const MOBILE_POMODORO_MIN_VERSION = "0.13.0";
 export const MOBILE_DATA_MIN_VERSION = "0.2.13";
 export const MOBILE_AI_MIN_VERSION = "0.2.13";
 export const MOBILE_AI_PERMISSIONS = Object.freeze(
@@ -52,16 +57,34 @@ export const MOBILE_DATA_PERMISSIONS = [
 export const MOBILE_SPEECH_MIN_VERSION = "0.2.16";
 export const MOBILE_SPEECH_PERMISSIONS = ["speech:input"] as const;
 
+export function assertPomodoroTargets(targets: PortablePluginManifest["targets"]) {
+  const desktop = targets.desktop;
+  if (desktop && comparePluginVersions(desktop.minAppVersion, DESKTOP_POMODORO_MIN_VERSION) < 0)
+    throw new Error(`桌面端番茄专注要求最低客户端版本 ${DESKTOP_POMODORO_MIN_VERSION}`);
+  for (const platform of ["android", "ios"] as const) {
+    const target = targets[platform];
+    if (target && comparePluginVersions(target.minAppVersion, MOBILE_POMODORO_MIN_VERSION) < 0)
+      throw new Error(`移动端番茄专注要求最低客户端版本 ${MOBILE_POMODORO_MIN_VERSION}`);
+  }
+}
+
 export function assertMobilePermissions(
   manifest: Pick<PortablePluginManifest, "permissions" | "targets">
 ) {
   if (!manifest.permissions?.length) return;
+  if (
+    manifest.permissions.some(permission =>
+      (POMODORO_PERMISSIONS as readonly string[]).includes(permission)
+    )
+  )
+    assertPomodoroTargets(manifest.targets);
   for (const platform of ["android", "ios"] as const) {
     const target = manifest.targets[platform];
     if (!target) continue;
     if (
       manifest.permissions.some(
         permission =>
+          !(POMODORO_PERMISSIONS as readonly string[]).includes(permission) &&
           !(MOBILE_DATA_PERMISSIONS as readonly string[]).includes(permission) &&
           !(MOBILE_AI_PERMISSIONS as readonly string[]).includes(permission) &&
           !(MOBILE_SPEECH_PERMISSIONS as readonly string[]).includes(permission)
@@ -247,7 +270,7 @@ export function assertPortablePluginCompatibility(
   if (!target) throw new Error("插件不支持当前平台");
   if (platform === "android" || platform === "ios") assertMobilePermissions(manifest);
   assertHostCapabilities(requiredHostCapabilities(manifest), host.capabilities);
-  if (comparePluginVersions(host.appVersion, target.minAppVersion) < 0)
+  if (!meetsPluginAppMinimum(platform, host.appVersion, target.minAppVersion))
     throw new Error("客户端版本低于插件要求");
   return target;
 }

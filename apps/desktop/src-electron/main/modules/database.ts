@@ -15,7 +15,7 @@ import { ReplicaActivations } from "@tau/database-replication/main/activation";
 import { assertDatabaseNotSyncing } from "@tau/db-schema/sync";
 import { setCommandBroadcastSink, type CommandContext } from "@tau/rpc";
 import Database from "better-sqlite3";
-import { BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from "electron";
 import log from "electron-log";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
@@ -38,6 +38,7 @@ import { DATA_TABLE_REPLICA_CHANGED_EVENT } from "./data-table-events";
 import {
   executeDatabaseCommand,
   executeDatabaseCommandWithReads,
+  asynchronousDatabaseCommand,
   prepareDatabaseCommand,
   runDatabaseCommand,
 } from "./database-command";
@@ -853,6 +854,19 @@ class DatabaseModule implements Module {
       VibeLearningResourceTable,
       VLNoteTable,
       VLQuizTable,
+      {
+        getListenEvents: () => ({
+          "plugin-data:pomodoro": asynchronousDatabaseCommand(
+            async (
+              db: Database.Database,
+              input: import("@/types/pomodoro").PluginPomodoroRequest
+            ) => {
+              const { default: pomodoro } = await import("./pomodoro");
+              return pomodoro.pluginCommand(db, input);
+            }
+          ),
+        }),
+      },
       PluginDataTable,
       PluginEntityTable,
       PluginKvTable,
@@ -964,8 +978,9 @@ class DatabaseModule implements Module {
           }
         }
       };
-      const migrateSchema = (db: Database.Database) =>
+      const migrateSchema: typeof ensureMainSchema = (db, options) =>
         ensureMainSchema(db, {
+          ...options,
           onUpgradeStart: () => {
             upgrading = true;
             reportPhase("upgrading");
@@ -985,6 +1000,11 @@ class DatabaseModule implements Module {
           resourceDirectory: libraryRegistry.paths(name).resources,
           assertCurrentSchema: () => assertCurrentMainSchema(database),
           migrateSchema,
+          backgroundUpgradeDirectory: app.getPath("userData"),
+          upgradeVerification: async () => ({
+            directory: app.getPath("userData"),
+            eventSchema: (await import("./domain-events")).domainEventSchema(database),
+          }),
           signal,
           checkCurrent: () => {
             const current = statSync(dbPath, { bigint: true });

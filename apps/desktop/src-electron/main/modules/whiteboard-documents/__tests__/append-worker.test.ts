@@ -236,6 +236,7 @@ it("正文连续追加和未落盘候选回退后，检查点、恢复快照及�
         const { projection } = await worker.prepare({
           ...request,
           state,
+          validatedHash: createHash("sha256").update(state).digest("hex"),
           update: Y.encodeStateAsUpdate(local.doc, before),
         });
         const expected = local.read();
@@ -269,12 +270,39 @@ it("正文连续追加和未落盘候选回退后，检查点、恢复快照及�
       const { projection } = await worker.prepare({
         ...request,
         state,
+        validatedHash: createHash("sha256").update(state).digest("hex"),
         update: Y.encodeStateAsUpdate(doc, before),
       });
       expect(projection.state).toEqual(Y.encodeStateAsUpdate(doc));
       expect(JSON.parse(new TextDecoder().decode(projection.snapshot))).toEqual(model.read());
       state = projection.state;
     }
+    // 上屏替换和移动可以合进同一批。检查点和页面必须同时反映删除、插字及新位置。
+    const previous = Y.encodeStateVector(doc);
+    tree.deleteText(pid, 1, 2, null);
+    tree.insertText(pid, 1, "替换", null);
+    model.submit(
+      [
+        {
+          type: "set_node",
+          id: "text",
+          patch: { geometry: { x: 71, y: 8, width: 120, height: 32, rotation: 0 } },
+        },
+      ],
+      null
+    );
+    const { projection } = await worker.prepare({
+      ...request,
+      state,
+      validatedHash: createHash("sha256").update(state).digest("hex"),
+      update: Y.encodeStateAsUpdate(doc, previous),
+    });
+    expect(projection.state).toEqual(Y.encodeStateAsUpdate(doc));
+    expect(JSON.parse(new TextDecoder().decode(projection.snapshot))).toEqual(model.read());
+    expect(JSON.parse(new TextDecoder().decode(projection.pages[0].data)).children[0].body).toEqual(
+      tree.read()
+    );
+    state = projection.state;
     const before = Y.encodeStateVector(doc);
     tree.insertText(pid, 0, "失败候选", null);
     const page = model.pages.get("page");
@@ -284,10 +312,83 @@ it("正文连续追加和未落盘候选回退后，检查点、恢复快照及�
       worker.prepare({
         ...request,
         state,
+        validatedHash: createHash("sha256").update(state).digest("hex"),
         update: Y.encodeStateAsUpdate(doc, before),
       })
     ).rejects.toThrow("重建稳定记录");
     await append(state, "恢复");
+  } finally {
+    doc.destroy();
+    await worker.dispose();
+  }
+});
+
+it("多段粘贴拒绝重建段落身份，跨正文批次保留另一根的删除和原格式", async () => {
+  const worker = new WhiteboardAppendWorker(fixture.workerPath);
+  const request = input();
+  const doc = new Y.Doc({ gc: false });
+  const model = new WhiteboardModel(doc);
+  try {
+    Y.applyUpdate(doc, request.state);
+    const rich = await prepareWhiteboardContract("host.whiteboard", {
+      type: "richtext",
+      dataVersion: 1,
+      structure: { text: "richtext" },
+    });
+    const paragraph = await prepareContentContract("tau.paragraph", {
+      type: "paragraph",
+      dataVersion: 1,
+      kind: "block",
+    });
+    const block = (text: string) => ({
+      type: "paragraph",
+      tauContract: paragraph.id,
+      children: [{ text, bold: true }],
+    });
+    model.submit(
+      ["left", "right"].map(id => ({
+        type: "create" as const,
+        id,
+        contractId: rich.id,
+        parent: { kind: "page" as const, id: "page" },
+        geometry: { x: 0, y: 0, width: 120, height: 32, rotation: 0 },
+        data: {},
+        body: [block("原文")],
+      })),
+      null,
+      [rich, paragraph]
+    );
+    let state = Y.encodeStateAsUpdate(doc);
+    const send = (update: Uint8Array) =>
+      worker.prepare({
+        ...request,
+        state,
+        validatedHash: createHash("sha256").update(state).digest("hex"),
+        update,
+      });
+    const left = model.richText("left"),
+      right = model.richText("right");
+    const invalid = new Y.Doc({ gc: false });
+    try {
+      Y.applyUpdate(invalid, state);
+      const other = new WhiteboardModel(invalid).richText("left");
+      const prior = Y.encodeStateVector(invalid);
+      other.insertNode(block("坏批次"), null, 1, null);
+      other.record(String(other.read()[0].collabId)).set("content", new Y.XmlText());
+      await expect(send(Y.encodeStateAsUpdate(invalid, prior))).rejects.toThrow();
+    } finally {
+      invalid.destroy();
+    }
+    for (const text of ["甲", "乙"]) {
+      const before = Y.encodeStateVector(doc);
+      left.insertNode(block(text), null, left.read().length, null);
+      if (text === "乙") right.deleteText(String(right.read()[0].collabId), 0, 1, null);
+      const { projection } = await send(Y.encodeStateAsUpdate(doc, before));
+      expect(projection.state).toEqual(Y.encodeStateAsUpdate(doc));
+      expect(JSON.parse(new TextDecoder().decode(projection.snapshot))).toEqual(model.read());
+      state = projection.state;
+    }
+    expect(right.read()[0].children).toMatchObject([{ text: "文", bold: true }]);
   } finally {
     doc.destroy();
     await worker.dispose();

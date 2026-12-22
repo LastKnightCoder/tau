@@ -12,6 +12,20 @@ import { requestContentPreparation } from "../features/cards/contentSyncBus";
 export type MediaNoteKind = "video" | "audio";
 export type MediaWatchStatus = "unwatched" | "watching" | "done" | "archived";
 
+// 快速连续进出全屏时，退出必须在上一次转向完成后送达。
+let fullscreenChange = Promise.resolve();
+export function setVideoFullscreen(direction: "landscape" | "portrait" | null) {
+  if (!import.meta.env.TAURI_ENV_PLATFORM) return;
+  fullscreenChange = fullscreenChange
+    .then(() =>
+      invoke<void>("set_video_fullscreen", {
+        enabled: direction !== null,
+        landscape: direction === "landscape",
+      })
+    )
+    .catch(error => console.warn("[media-notes] 无法切换全屏方向", error));
+}
+
 export interface MediaNoteRef {
   kind: MediaNoteKind;
   id: number;
@@ -174,6 +188,7 @@ export interface MediaStreamInput {
 }
 
 export interface MediaCacheIdentity {
+  remote?: boolean;
   cacheKey: string;
   pluginId: string;
   mediaRef: Record<string, unknown>;
@@ -229,6 +244,24 @@ export function listMediaNotes(): Promise<MediaNoteListResponse> {
 
 export function getMediaNoteDetail(ref: MediaNoteRef): Promise<MediaNoteDetailResponse> {
   return invokeMedia("media_note_get", { payload: ref });
+}
+
+export function mediaNoteChats(ref: MediaNoteRef) {
+  return invokeMedia<{ id: string; title: string; updateTime: number }[]>("media_note_chats", {
+    payload: ref,
+  });
+}
+
+export function linkMediaChat(
+  { kind, id, createTime }: MediaNoteEntry,
+  sessionId: string,
+  context: ContentWriteContext
+) {
+  return invokeMedia<void>(
+    "media_note_link_chat",
+    { payload: { kind, id }, createdAt: createTime, sessionId },
+    context
+  );
 }
 
 export async function createMediaNote(
@@ -364,7 +397,7 @@ interface StreamBinding {
   context: ContentWriteContext;
   signal: AbortSignal;
   mode: PlaybackStream["kind"];
-  refresh: RefreshStream;
+  refresh?: RefreshStream;
   onAbort: () => void;
   refreshing?: AbortController;
 }
@@ -406,7 +439,7 @@ async function refreshRequested(request: RefreshRequest) {
         );
     });
   };
-  if (!binding) {
+  if (!binding?.refresh) {
     reply();
     return;
   }
@@ -451,7 +484,7 @@ export async function openMediaStream(
   source: PlaybackStream,
   context: ContentWriteContext,
   signal: AbortSignal,
-  refresh: RefreshStream
+  refresh?: RefreshStream
 ): Promise<OpenedMediaStream> {
   signal.throwIfAborted();
   assertContentWriteContext(context);
@@ -472,7 +505,7 @@ export async function openMediaStream(
           headers: source.headers,
           mimeType: source.mimeType,
           expiresAt: source.expiresAt,
-          refreshable: true,
+          refreshable: !!refresh,
         },
         context: { database, generation },
       });
@@ -516,10 +549,19 @@ export async function checkMediaStreamHealth(sessionId: string): Promise<boolean
 
 export function getMediaCacheStatus(
   identity: MediaCacheIdentity,
-  context: ContentWriteContext
+  context: ContentWriteContext,
+  lease?: string
 ): Promise<MediaCacheResult | null> {
-  return invokeMedia("media_cache_status", { payload: identity }, context);
+  return invokeMedia("media_cache_status", { payload: identity, lease }, context);
 }
+
+export const removeMediaCache = (
+  identity: MediaCacheIdentity,
+  context: ContentWriteContext,
+  lease?: string
+) => invokeMedia<void>("media_cache_remove", { payload: identity, lease }, context);
+export const releaseMediaCache = (lease: string) => invoke<void>("media_cache_release", { lease });
+export const manageMediaCache = (clear = false) => invoke<number>("media_cache_manage", { clear });
 
 export async function prepareMediaCache(
   payload: MediaCachePreparePayload,

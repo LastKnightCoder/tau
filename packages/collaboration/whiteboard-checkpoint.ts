@@ -18,12 +18,102 @@ import {
   type WhiteboardSnapshot,
   type WhiteboardElementSnapshot,
   validateWhiteboardDocument,
+  validateNodeTreeWithContracts,
   type NodeDocumentIdentity,
 } from "./src/index";
+import { validateContentContracts } from "@tau/db-schema/content-contracts";
 import { whiteboardParentKey } from "./src/whiteboard-projection";
 
 /** 仅供后台从已接纳基线构造私有候选。未命中或失败后销毁候选，不能将其发布给会话。 */
 export class IsolatedWhiteboardCandidate extends WhiteboardModel {
+  /** rootId 仅用于选择旧正文副本。实际新增和删除的每个结构都要重新证明归属。 */
+  async tryBodyUpdate(
+    rootId: string,
+    update: Uint8Array,
+    snapshot: WhiteboardSnapshot,
+    encode: (doc: Y.Doc) => Uint8Array
+  ) {
+    const { doc } = this;
+    if (
+      doc.gc ||
+      doc.share.has("meta") ||
+      doc._transaction ||
+      doc._transactionCleanups.length ||
+      doc.store.pendingStructs ||
+      doc.store.pendingDs
+    )
+      return;
+    const unchanged = new Map<string, WhiteboardElementSnapshot>();
+    let target: string | undefined;
+    const visit = (nodes: readonly WhiteboardElementSnapshot[]) => {
+      for (const node of nodes) {
+        const body = node.fieldBindings.body;
+        if (body?.mode === "richtext" && body.rootId === rootId) target = node.id;
+        else unchanged.set(node.id, node);
+        visit(node.children);
+      }
+    };
+    for (const page of snapshot.pages) visit(page.children);
+    if (!target || !doc.share.has(`node-tree:roots:${rootId}:nodes`)) return;
+
+    const tree = this.richText(target);
+    const roots = new Set<unknown>([tree.nodes, tree.creations, tree.segments.records, tree.root]);
+    const previous = new Y.Doc({ gc: false });
+    try {
+      Y.applyUpdateV2(previous, tree.encodeBodyDraft());
+      if (previous.store.pendingDs || previous.store.pendingStructs) return;
+      const count = doc.share.size;
+      let transaction: Y.Transaction | undefined;
+      doc.once("afterTransaction", tx => {
+        transaction = tx;
+      });
+      Y.applyUpdate(doc, update);
+      if (
+        !transaction ||
+        doc.share.size !== count ||
+        doc.store.pendingDs ||
+        doc.store.pendingStructs
+      )
+        return;
+      const belongs = (client: number, start: number, end: number) => {
+        for (let clock = start; clock < end;) {
+          const item = Y.getItem(doc.store, Y.createID(client, clock));
+          if (!(item instanceof Y.Item) || !(item.parent instanceof Y.AbstractType)) return false;
+          let root = item.parent;
+          while (root.parent) root = root.parent;
+          if (!roots.has(root) && !Object.is(root, tree.contracts)) return false;
+          clock = item.id.clock + item.length;
+        }
+        return true;
+      };
+      for (const [client, end] of transaction.afterState)
+        if (!belongs(client, transaction.beforeState.get(client) ?? 0, end)) return;
+      for (const [client, ranges] of transaction.deleteSet.clients)
+        for (const range of ranges)
+          if (!belongs(client, range.clock, range.clock + range.len)) return;
+      for (const [type, keys] of transaction.changed) {
+        if (Object.is(type, tree.contracts)) {
+          for (const key of keys)
+            if (!key || this.contracts.get(key)?.domain !== "editor-node") return;
+        } else {
+          let root = type;
+          while (root.parent) root = root.parent;
+          if (!roots.has(root)) return;
+        }
+      }
+      const dictionary = await validateContentContracts(this.contracts.toJSON());
+      validateNodeTreeWithContracts(doc, dictionary, rootId, previous, {
+        allowLocalResources: true,
+      });
+      const state = encode(doc);
+      this.assertBudget(state.byteLength);
+      this.buildSnapshot(true, unchanged);
+      return state;
+    } finally {
+      previous.destroy();
+    }
+  }
+
   tryElementUpdate(update: Uint8Array, encode: (doc: Y.Doc) => Uint8Array) {
     const { doc, elements, orders, creations } = this;
     if (

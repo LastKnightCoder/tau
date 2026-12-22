@@ -391,24 +391,38 @@ export async function validateNodeTree(
 export function validateNodeTreeWithContracts(
   doc: Y.Doc,
   dictionary: ContentContractDictionary,
-  rootId = "content",
+  rootId: string | readonly string[] = "content",
   previous?: Y.Doc,
   options: NodeDocumentOptions = {}
+): void {
+  // 同一份白板中的全部正文共享契约字典，按文档核对一次即可。
+  const contracts = doc.getMap("node-tree:contracts");
+  if (contracts._start !== null) fail("INVALID_DOCUMENT", "文档映射不能混入序列内容");
+  for (const contract of contracts.values())
+    if (contract instanceof Y.AbstractType) fail("INVALID_DOCUMENT", "契约必须是不可变 JSON");
+  if (!sharedValueEquals(contracts.toJSON(), dictionary))
+    fail("IMMUTABLE_CONTRACT", "已核验契约与正文不一致");
+  if (previous)
+    for (const [id, value] of previous.getMap("node-tree:contracts")) {
+      if (!sharedValueEquals(value, dictionary[id]))
+        fail("IMMUTABLE_CONTRACT", "已有契约不能删除或修改");
+    }
+  for (const root of typeof rootId === "string" ? [rootId] : rootId)
+    validateTreeRoot(doc, dictionary, root, previous, options);
+}
+
+function validateTreeRoot(
+  doc: Y.Doc,
+  dictionary: ContentContractDictionary,
+  rootId: string,
+  previous: Y.Doc | undefined,
+  options: NodeDocumentOptions
 ): void {
   const tree = new NodeTree(doc, { rootId }),
     old = previous && new NodeTree(previous, { rootId });
   try {
-    for (const map of [tree.nodes, tree.contracts, tree.creations, tree.segments.records])
+    for (const map of [tree.nodes, tree.creations, tree.segments.records])
       if (map._start !== null) fail("INVALID_DOCUMENT", "文档映射不能混入序列内容");
-    for (const contract of tree.contracts.values())
-      if (contract instanceof Y.AbstractType) fail("INVALID_DOCUMENT", "契约必须是不可变 JSON");
-    if (!sharedValueEquals(tree.contracts.toJSON(), dictionary))
-      fail("IMMUTABLE_CONTRACT", "已核验契约与正文不一致");
-    if (old)
-      for (const [id, value] of old.contracts) {
-        if (!sharedValueEquals(value, dictionary[id]))
-          fail("IMMUTABLE_CONTRACT", "已有契约不能删除或修改");
-      }
     if (
       tree.nodes.size > NODE_TREE_LIMITS.nodes ||
       tree.segments.records.size > NODE_TREE_LIMITS.nodes * 4

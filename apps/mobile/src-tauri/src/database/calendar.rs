@@ -23,6 +23,5 @@ pub use calendar_recurrence::*;
 pub(crate) use calendar_pomodoro::{
     create_calendar_events_for_session, delete_calendar_events_for_session,
 };
-#[cfg(test)]
 pub(crate) use calendar_pomodoro_plan::materialize_session_plan;
 pub(crate) use calendar_pomodoro_plan::replan_session_calendar;

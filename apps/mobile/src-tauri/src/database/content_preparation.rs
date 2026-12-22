@@ -54,16 +54,53 @@ pub struct ContentCacheConfirmation {
     pub cache_revision: String,
 }
 
-pub(super) fn scope(conn: &Connection, generation: &str) -> Result<String, String> {
-    if super::schema::database_generation(conn)? != generation {
+fn source(conn: &Connection, generation: &str) -> Result<Option<String>, String> {
+    if generation.is_empty()
+        || super::migrator::get_meta(conn, "local_generation")?.as_deref() != Some(generation)
+    {
         return Err("DATABASE_REPLACED: 正文准备上下文已失效".into());
     }
-    conn.query_row(
-        "SELECT source_id FROM library_identity WHERE id=1",
-        [],
-        |row| row.get(0),
-    )
-    .map_err(|e| format!("CONTENT_SOURCE_CONFLICT: {e}"))
+    let id = conn
+        .query_row(
+            "SELECT source_id FROM library_identity WHERE id=1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| format!("CONTENT_SOURCE_CONFLICT: {e}"))?;
+    if id.as_deref().is_some_and(|value| value.trim().is_empty()) {
+        return Err("CONTENT_SOURCE_CONFLICT: 资料库来源无效".into());
+    }
+    Ok(id)
+}
+
+pub(super) fn scope(conn: &Connection, generation: &str) -> Result<String, String> {
+    source(conn, generation)?.ok_or_else(|| "CONTENT_SOURCE_CONFLICT: 资料库来源缺失".into())
+}
+
+pub(super) fn scan_scope(conn: &Connection, generation: &str) -> Result<Option<String>, String> {
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    if let Some(id) = source(&tx, generation)? {
+        return Ok(Some(id));
+    }
+    // 纯本地库可以先有待办、后有正文。扫描不能创建来源，也不能把已丢失的来源视为空库。
+    let established: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM contents)
+                 OR EXISTS(SELECT 1 FROM content_documents)
+                 OR EXISTS(SELECT 1 FROM entity_identities)
+                 OR EXISTS(SELECT 1 FROM content_history_versions)
+                 OR EXISTS(SELECT 1 FROM content_document_intents)
+                 OR EXISTS(SELECT 1 FROM schema_meta WHERE key='replica_registration_generation'
+                                                          OR key GLOB 'replica:*')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if established || super::replica_registration::has_replica_material(&tx)? {
+        return Err("CONTENT_SOURCE_CONFLICT: 已有资料缺少来源身份，原输入已保留".into());
+    }
+    Ok(None)
 }
 
 pub(super) fn receipt_matches(
@@ -369,6 +406,56 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    #[test]
+    fn scanning_before_first_registration_does_not_create_or_cache_a_source() {
+        let db = Connection::open_in_memory().unwrap();
+        super::super::migrator::ensure_main_schema(&db).unwrap();
+        let generation = payload(&db).expected_generation;
+        // 旧版仅建待办的本地库没有正文身份，缓存扫描不能反复报来源冲突。
+        db.execute_batch(
+            "INSERT INTO todo_group(id,title,create_time,update_time) VALUES(91,'group',1,1);
+             INSERT INTO todo_item(group_id,title,create_time,update_time) VALUES(91,'kept',1,1);",
+        )
+        .unwrap();
+        assert!(scan_scope(&db, "other")
+            .unwrap_err()
+            .starts_with("DATABASE_REPLACED"));
+        assert_eq!(scan_scope(&db, &generation).unwrap(), None);
+        assert!(scope(&db, &generation)
+            .unwrap_err()
+            .starts_with("CONTENT_SOURCE_CONFLICT"));
+
+        super::super::replica_registration::prepare_registration(&db, &generation).unwrap();
+        let registered = scope(&db, &generation).unwrap();
+        assert_eq!(scan_scope(&db, &generation).unwrap(), Some(registered));
+    }
+
+    #[test]
+    fn missing_source_cannot_hide_existing_documents_or_unconfirmed_input() {
+        let db = database();
+        let generation = payload(&db).expected_generation;
+        db.execute("DELETE FROM library_identity", []).unwrap();
+        assert!(scan_scope(&db, &generation)
+            .unwrap_err()
+            .starts_with("CONTENT_SOURCE_CONFLICT"));
+
+        let pending = Connection::open_in_memory().unwrap();
+        super::super::migrator::ensure_main_schema(&pending).unwrap();
+        let generation = payload(&pending).expected_generation;
+        pending.execute("INSERT INTO replica_inbox(encoding_id,payload,status) VALUES('original',X'CAFE','received')", []).unwrap();
+        assert!(scan_scope(&pending, &generation)
+            .unwrap_err()
+            .starts_with("CONTENT_SOURCE_CONFLICT"));
+        let bytes: Vec<u8> = pending
+            .query_row(
+                "SELECT payload FROM replica_inbox WHERE encoding_id='original'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(bytes, [0xca, 0xfe]);
     }
 
     #[test]

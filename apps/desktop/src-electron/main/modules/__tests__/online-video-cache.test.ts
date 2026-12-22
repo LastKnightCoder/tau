@@ -22,6 +22,13 @@ const state = vi.hoisted(() => ({
   sender: null as unknown,
   readRoot: (): string => "",
 }));
+vi.mock("../../services/online-video-stream-request", async importOriginal => ({
+  ...(await importOriginal<typeof import("../../services/online-video-stream-request")>()),
+  fetchMediaStream: (
+    stream: { url: string; headers?: Record<string, string> },
+    options: { signal: AbortSignal }
+  ) => fetch(stream.url, { headers: stream.headers, signal: options.signal }),
+}));
 vi.mock("electron", () => ({
   ipcMain: {
     handle: (name: string, handler: (...args: unknown[]) => unknown) =>
@@ -127,7 +134,14 @@ it("下载时携带插件给出的请求头，缓存命中后不再向插件取�
   const fetcher = vi.fn(async () => new Response(bytes, { headers: { "content-length": "4" } }));
   vi.stubGlobal("fetch", fetcher);
   const progress = vi.fn();
-  const first = await cache.ensureOnlineVideo(target, { onProgress: progress });
+  const playback = { dashCodecs: ["avc1"], failed: ["primary"], refresh: "backup" };
+  const first = await cache.ensureOnlineVideo({ ...target, playback }, { onProgress: progress });
+  expect(
+    state.call.mock.calls.find(([request]) => request.kind === "playback")?.[0].options
+  ).toEqual({
+    ...playback,
+    purpose: "download",
+  });
   expect(first).toMatchObject({ cached: false, fileSize: 4 });
   expect(new Uint8Array(await readFile(first.localPath))).toEqual(bytes);
   expect(fetcher.mock.calls[0]).toMatchObject([
@@ -146,6 +160,7 @@ it("下载时携带插件给出的请求头，缓存命中后不再向插件取�
   });
   const index = JSON.parse(await readFile(join(state.dir, "online-video-cache.json"), "utf8"));
   expect(JSON.stringify(index)).not.toContain("Referer");
+  expect(JSON.stringify(index)).not.toContain("backup");
 
   state.call.mockClear();
   const second = await cache.ensureOnlineVideo(target);
@@ -388,7 +403,7 @@ it("整库重新定位后离线命中原有视频缓存，不重新取流", asyn
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-it("openOnlineVideoPlayback 对 stream/hls 打开本机代理且不写缓存，对 file 仅取源一次并入库", async () => {
+it("openOnlineVideoPlayback 对 stream/hls 打开本机代理且不写缓存，对 file 仅在主动下载后入库", async () => {
   const { onlineVideoStreamService } = await import("../../services/online-video-stream");
   state.call.mockImplementation((request: { kind: string }) => {
     if (request.kind === "cacheKey") return Promise.resolve("stream-1");
@@ -406,15 +421,20 @@ it("openOnlineVideoPlayback 对 stream/hls 打开本机代理且不写缓存，�
   expect(await cache.getOnlineVideoCacheStatus(target)).toBeNull();
   onlineVideoStreamService.close(opened.sessionId);
 
-  // file 播放源：openOnlineVideoPlayback 只调用一次 playback，不重复取源；再次打开直接命中本地缓存
+  // 旧插件的 file 地址也能直接播放，离线副本只由下载请求创建。
   state.call.mockReset();
   state.call.mockImplementation(respond);
   const fetcher = vi.fn(async () => new Response(bytes, { headers: { "content-length": "4" } }));
   vi.stubGlobal("fetch", fetcher);
-  const localFirst = await cache.openOnlineVideoPlayback(state.sender as never, target);
-  expect(localFirst).toMatchObject({ mode: "local", cached: false, fileSize: 4 });
+  const online = await cache.openOnlineVideoPlayback(state.sender as never, target);
+  if (online.mode !== "stream") throw new Error("expected stream");
+  expect(await cache.getOnlineVideoCacheStatus(target)).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+  onlineVideoStreamService.close(online.sessionId);
   expect(state.call.mock.calls.filter(([req]) => req.kind === "playback")).toHaveLength(1);
 
+  const downloaded = await cache.ensureOnlineVideo(target);
+  expect(downloaded.fileSize).toBe(4);
   state.call.mockClear();
   const localSecond = await cache.openOnlineVideoPlayback(state.sender as never, target);
   expect(localSecond).toMatchObject({ mode: "local", cached: true, fileSize: 4 });
@@ -495,4 +515,82 @@ it("窗口销毁会释放尚未交还的临时音频句柄", async () => {
   expect(existsSync(media.localPath)).toBe(true);
   owner.emit("destroyed");
   await vi.waitFor(() => expect(existsSync(media.localPath)).toBe(false));
+});
+
+it("双轨保存有一轨失败时停止另一轨，未完成的文件不能命中", async () => {
+  state.call.mockImplementation(async request =>
+    request.kind === "cacheKey"
+      ? "unfinished"
+      : {
+          kind: "split",
+          video: { url: "https://cdn.test/v" },
+          audio: { url: "https://cdn.test/a" },
+        }
+  );
+  let stopped = false;
+  vi.stubGlobal("fetch", (url: string, { signal }: { signal: AbortSignal }) =>
+    url.endsWith("/a")
+      ? Promise.resolve(new Response(null, { status: 503 }))
+      : new Promise<Response>((_, reject) =>
+          signal.addEventListener(
+            "abort",
+            () => {
+              stopped = true;
+              reject(signal.reason);
+            },
+            { once: true }
+          )
+        )
+  );
+  await expect(cache.ensureOnlineVideo(target)).rejects.toThrow();
+  expect(stopped).toBe(true);
+  expect(await cache.getOnlineVideoCacheStatus(target)).toBeNull();
+});
+
+it("双轨会话只暴露本机地址，下载在途时仍能起播且不等待合并", async () => {
+  const { onlineVideoStreamService } = await import("../../services/online-video-stream");
+  let finish!: (response: Response) => void;
+  const pending = new Promise<Response>(resolve => {
+    finish = resolve;
+  });
+  const fetcher = vi.fn(() => pending);
+  vi.stubGlobal("fetch", fetcher);
+  const track = {
+    headers: { Referer: "https://private.invalid" },
+    initialization: "0-199",
+    indexRange: "200-255",
+    bandwidth: 32000,
+  };
+  state.call.mockImplementation(async request => {
+    if (request.kind === "cacheKey") return "paired";
+    if (request.options?.purpose === "download")
+      return { kind: "file", stream: { url: "https://cdn.test/offline.mp4" } };
+    return {
+      kind: "dash",
+      duration: 24,
+      canDownload: true,
+      video: { ...track, url: "https://cdn.test/v", codecs: "avc1.4d401f" },
+      audio: { ...track, url: "https://cdn.test/a", codecs: "mp4a.40.2" },
+    };
+  });
+  const saving = cache.ensureOnlineVideo(target);
+  await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+  try {
+    const playback = await cache.openOnlineVideoPlayback(state.sender as never, target);
+    if (!("manifest" in playback) || !playback.manifest || !playback.audioSessionId)
+      throw Error("missing local DASH");
+    expect(playback.manifest).not.toMatch(/cdn\.test|private\.invalid/);
+    expect(playback.manifest).toContain(playback.sessionId);
+    expect(playback.manifest).toContain(playback.audioSessionId);
+    expect(await cache.getOnlineVideoCacheStatus(target)).toBeNull();
+    onlineVideoStreamService.close(playback.sessionId);
+    onlineVideoStreamService.close(playback.audioSessionId);
+  } finally {
+    finish(new Response(bytes));
+    await saving;
+  }
+  expect(await cache.openOnlineVideoPlayback(state.sender as never, target)).toMatchObject({
+    mode: "local",
+    fileSize: 4,
+  });
 });

@@ -45,6 +45,26 @@ const packagePaths = packages?.[0];
 
 const checks = [
   {
+    name: "native-helper-layout",
+    code: `
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const assert = require("node:assert/strict");
+      const asar = path.resolve(${JSON.stringify(packagePaths?.appAsar ?? "")});
+      const resources = path.dirname(asar);
+      const files = fs.readdirSync(path.join(resources, "bin/ocr"));
+      const native = process.platform === "win32"
+        ? ["tau-ocr.exe", "onnxruntime.dll", "onnxruntime_providers_shared.dll"]
+        : ["tau-ocr", "libonnxruntime.dylib"];
+      assert.deepEqual(files.sort(), [...native, "det.onnx", "rec.onnx", "dict.json", "LICENSE", "ThirdPartyNotices.txt"].sort());
+      for (const base of [asar, asar + ".unpacked"]) {
+        assert.ok(!fs.existsSync(path.join(base, "build/bin/ocr")), "OCR 重复打包 " + base);
+        assert.ok(!fs.existsSync(path.join(base, "build/bin/darwin/whisper-cli")), "多余的 macOS 转录程序 " + base);
+      }
+      console.log("native helper layout ok");
+    `,
+  },
+  {
     name: "better-sqlite3",
     code: `
       const Database = require(${JSON.stringify(packagePaths?.appAsar ?? "")} + "/node_modules/better-sqlite3");
@@ -351,6 +371,8 @@ const verifyMacBinaryArchitectures = packagePaths => {
   const binaries = [
     packagePaths.appExe,
     path.join(resourcesDir, "bin", "whisper-cli"),
+    path.join(resourcesDir, "bin/ocr/tau-ocr"),
+    path.join(resourcesDir, "bin/ocr/libonnxruntime.dylib"),
     path.join(nodeModulesDir, "@vscode", `ripgrep-darwin-${packagePaths.arch}`, "bin", "rg"),
     path.join(nodeModulesDir, "7zip-bin", "mac", packagePaths.arch, "7za"),
   ];
@@ -405,6 +427,13 @@ for (const packagePaths of packages) {
     continue;
   }
 
+  const ocrDir = path.join(
+    packagePaths.unpackedDir,
+    process.platform === "win32" ? "resources" : "Resources",
+    "bin/ocr"
+  );
+  const helper = path.join(ocrDir, process.platform === "win32" ? "tau-ocr.exe" : "tau-ocr");
+  execFileSync(helper, ["1", "1", "960"], { cwd: ocrDir, stdio: "ignore", timeout: 30000 });
   const [file, prefixArgs] = command;
   for (const check of checks) {
     try {

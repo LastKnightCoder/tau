@@ -1,12 +1,13 @@
 import { Unzlib, unzlibSync, zlibSync } from "fflate";
 import * as encoding from "lib0/encoding";
-import { Buffer, decodeUtf8, encodeUtf8 } from "./bytes";
+import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import { StoredValueReader, damagedReplicaStorage } from "./stored-values";
 import { REPLICA_ROW_WITNESS_PREFIX } from "./row-witness";
 
 const prefix = Buffer.from([0x54, 0x52, 1, 0]);
 const lengthBytes = 11;
-const nativeDeflate = globalThis.process?.getBuiltinModule?.("node:zlib")?.deflateSync;
+const zlib = globalThis.process?.getBuiltinModule?.("node:zlib");
+const nativeDeflate = zlib?.deflateSync;
 
 export function storedPayloadSizeSql(projection: string): string {
   const header = `hex(substr(${projection},${prefix.length + 1},${lengthBytes}))`;
@@ -31,11 +32,15 @@ function adler32(bytes: Uint8Array, initial = 1): number {
   return ((second << 16) | first) >>> 0;
 }
 
+function byteView(bytes: Uint8Array) {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
 export function encodeStoredPayload(
   bytes: Uint8Array,
   logicalByteLength: number,
   dictionary?: Uint8Array,
-  level: 0 | 6 = 6
+  level: 0 | 1 | 6 = 6
 ): Buffer {
   if (
     !bytes.length ||
@@ -54,15 +59,12 @@ export function encodeStoredPayload(
   encoding.writeUint8Array(header, prefix);
   encoding.writeUint8Array(header, encodeUtf8(String(logicalByteLength) + "|"));
   encoding.writeVarUint(header, bytes.length);
-  const result = Buffer.concat([
-    Buffer.from(encoding.toUint8Array(header)),
-    Buffer.from(compressed),
-  ]);
+  const result = Buffer.concat([Buffer.from(encoding.toUint8Array(header)), byteView(compressed)]);
   if (dictionary) {
     // 当前压缩库的字典模式在不可压缩块可能带出历史前缀，写前核对并退回普通zlib。
     try {
       const restored = decodeStoredPayload(result, () => dictionary);
-      if (restored && Buffer.from(restored.bytes).equals(Buffer.from(bytes))) return result;
+      if (restored && byteView(restored.bytes).equals(byteView(bytes))) return result;
     } catch {
       // 普通zlib仍保存同一完整原文，不接受损坏的字典结果。
     }
@@ -99,7 +101,8 @@ export function decodeStoredPayload(
     if (!shared || compressed.length < 10 || view.getUint32(2) !== adler32(shared))
       throw damagedReplicaStorage();
   }
-  if (expected <= 65536) {
+  // WebView 分段解压每次都会重建历史窗口，常规正文使用有上界的单次输出缓冲。
+  if (expected <= (typeof zlib?.inflateSync === "function" ? 65536 : 1024 * 1024)) {
     // 多留一字节识别超额展开；小行不为每次解码创建流式历史缓冲。
     const restored = unzlibSync(compressed, {
       out: new Uint8Array(expected + 1),
@@ -108,6 +111,31 @@ export function decodeStoredPayload(
     if (restored.length !== expected || adler32(restored) !== view.getUint32(compressed.length - 4))
       throw damagedReplicaStorage();
     return { bytes: restored, logicalByteLength };
+  }
+  // 原生流按实际输出扩容，同时限制展开长度并要求消耗完整输入（包括 zlib 校验尾）。
+  if (zlib?.inflateSync) {
+    try {
+      const inflated: unknown = zlib.inflateSync(compressed, {
+        info: true,
+        maxOutputLength: expected,
+        ...(shared ? { dictionary: shared } : {}),
+      });
+      if (
+        inflated &&
+        typeof inflated === "object" &&
+        "buffer" in inflated &&
+        "engine" in inflated &&
+        inflated.engine &&
+        typeof inflated.engine === "object" &&
+        Reflect.get(inflated.engine, "bytesWritten") === compressed.byteLength &&
+        isReplicaBytes(inflated.buffer) &&
+        inflated.buffer.byteLength === expected
+      )
+        return { bytes: inflated.buffer, logicalByteLength };
+    } catch {
+      throw damagedReplicaStorage();
+    }
+    throw damagedReplicaStorage();
   }
   const parts: Uint8Array[] = [];
   let count = 0,

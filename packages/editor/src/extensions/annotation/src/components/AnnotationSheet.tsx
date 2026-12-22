@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { motion, useReducedMotion } from "motion/react";
 import { PenLine, Trash2 } from "lucide-react";
-import { cn, lockBodyScroll, usePortalContainer } from "@tau/ui";
+import { Textarea, cn, lockBodyScroll, usePortalContainer } from "@tau/ui";
 import { OverlayBackDismiss } from "@tau/editor/api";
 import { AnnotationNumber, CopyButton } from "./parts.tsx";
 import { dangerButtonClass, iconButtonClass } from "./classes.ts";
@@ -104,14 +104,15 @@ export default function AnnotationSheet({
 
         {editing ? (
           <>
-            <textarea
+            <Textarea
+              data-unstyled
               ref={textareaRef}
               aria-label={t("editorCommon.annotationAria", { number })}
               value={content}
+              onChange={event => onChange(event.currentTarget.value)}
               placeholder={t("editorCommon.annotationPlaceholder")}
               rows={3}
               className="mt-3 block [field-sizing:content] max-h-[40dvh] min-h-[84px] w-full resize-none rounded-[12px] border border-solid border-[var(--ed-accent)] bg-[var(--ed-bg-surface)] px-3 py-2.5 text-[16px] leading-[1.7] text-[var(--ed-text)] shadow-[var(--ed-focus-ring)] outline-none placeholder:text-[var(--ed-text-tertiary)]"
-              onChange={event => onChange(event.target.value)}
             />
             <div className="mt-2.5 flex items-center text-[12.5px] text-[var(--ed-text-tertiary)]">
               <span className="flex-1">{t("editorCommon.autosave")}</span>
@@ -137,7 +138,9 @@ export default function AnnotationSheet({
             )}
             <div className="mt-3 max-h-[45dvh] overflow-y-auto text-[15.5px] leading-[1.75] break-words whitespace-pre-wrap">
               {content || (
-                <span className="text-[var(--ed-text-tertiary)]">{t("editorCommon.emptyAnnotation")}</span>
+                <span className="text-[var(--ed-text-tertiary)]">
+                  {t("editorCommon.emptyAnnotation")}
+                </span>
               )}
             </div>
             {!readOnly && (

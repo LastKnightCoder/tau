@@ -179,7 +179,7 @@ export function AddPdfDialog({
                       value={url}
                       onChange={e => setUrl(e.target.value)}
                       onKeyDown={e => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) submitRemote();
+                        if (e.key === "Enter") submitRemote();
                       }}
                       placeholder="https://example.com/book.epub"
                     />
@@ -196,7 +196,7 @@ export function AddPdfDialog({
                         setName(e.target.value);
                       }}
                       onKeyDown={e => {
-                        if (e.key === "Enter" && !e.nativeEvent.isComposing) submitRemote();
+                        if (e.key === "Enter") submitRemote();
                       }}
                       placeholder={ebookText("library.namePlaceholder")}
                     />

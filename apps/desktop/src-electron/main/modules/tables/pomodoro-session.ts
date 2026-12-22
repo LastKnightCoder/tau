@@ -48,7 +48,7 @@ export interface PomodoroBinding {
   boundTitle?: string;
 }
 
-const parse = (row: PomodoroSessionRow): PomodoroSession => ({
+export const parsePomodoroSession = (row: PomodoroSessionRow): PomodoroSession => ({
   id: row.id,
   presetId: row.preset_id,
   startTime: row.start_time,
@@ -245,7 +245,7 @@ class PomodoroSessionTable {
     const row = db.prepare(`SELECT * FROM pomodoro_sessions WHERE id = ?`).get(id) as
       | PomodoroSessionRow
       | undefined;
-    return row ? parse(row) : null;
+    return row ? parsePomodoroSession(row) : null;
   }
 
   static listNotes(db: Database.Database, params: PomodoroNoteRequest): PomodoroNotePage {
@@ -330,7 +330,7 @@ class PomodoroSessionTable {
         `SELECT * FROM pomodoro_sessions ${where} ORDER BY start_time DESC${limitClause}${offsetClause}`
       )
       .all(...values) as PomodoroSessionRow[];
-    return rows.map(parse);
+    return rows.map(parsePomodoroSession);
   }
 
   /** 系统分组下的「番茄钟」日历；只读，不创建 */
@@ -649,7 +649,7 @@ class PomodoroSessionTable {
            pause_total_ms = ?, 
            pause_count = ?, 
            pauses = ?, 
-           update_time = ?, calendar_plan = ?
+           update_time = MAX(update_time+1,?), calendar_plan = ?
        WHERE id = ?`
     ).run(
       focusMs,

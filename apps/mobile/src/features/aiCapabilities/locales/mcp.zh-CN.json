@@ -21,7 +21,7 @@
   "source.writes": " · {{count}} 个会修改",
   "source.readonly": " · 只读",
   "host.knowledge.name": "笔记与搜索",
-  "host.knowledge.description": "检索、阅读、定位并按 Diff 审批改写正文，按只读 SQL 查询数据库",
+  "host.knowledge.description": "检索和阅读笔记、PDF、电子书及音视频转录，按 Diff 审批改写笔记，按只读 SQL 查询数据库",
   "host.notes.name": "卡片、文章与日记",
   "host.notes.description": "读写卡片、文章与日记碎碎念，管理标题、置顶与标签",
   "host.projects.name": "项目与双链",

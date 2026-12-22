@@ -99,7 +99,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("等待发送回执时继续编辑的草稿不被成功回执清除，也不重复发起发送", async () => {
+it("发送立即腾出输入框，等待期间的新草稿不被成功回执清除，也不重复发起发送", async () => {
   let finish!: (accepted: boolean) => void;
   onSend.mockImplementationOnce(
     () =>
@@ -110,7 +110,7 @@ it("等待发送回执时继续编辑的草稿不被成功回执清除，也不�
   mount();
   writeDraft("先提交的问题");
   act(() => byLabel(workspaceT("composer.send"))!.click());
-  expect(textarea().value).toBe("先提交的问题");
+  expect(textarea().value).toBe("");
   writeDraft("等待期间继续写下的草稿");
   const input = textarea();
   act(() => {
@@ -123,6 +123,31 @@ it("等待发送回执时继续编辑的草稿不被成功回执清除，也不�
   expect(textarea().value).toBe("等待期间继续写下的草稿");
   expect(document.activeElement).toBe(input);
   expect([input.selectionStart, input.selectionEnd]).toEqual([1, 3]);
+});
+
+it("失败回执到达时用户已另写草稿，原消息可单独重试且不会清掉新草稿", async () => {
+  let reject!: (accepted: boolean) => void;
+  onSend.mockImplementationOnce(
+    () =>
+      new Promise<boolean>(resolve => {
+        reject = resolve;
+      })
+  );
+  mount();
+  writeDraft("第一条");
+  const submit = byLabel(workspaceT("composer.send"));
+  if (!submit) throw new Error("缺少发送按钮");
+  act(() => submit.click());
+  writeDraft("第二条");
+  await act(async () => reject(false));
+  expect(textarea().value).toBe("第二条");
+  const retry = [...host.querySelectorAll("button")].find(button =>
+    button.textContent?.includes("第一条")
+  );
+  if (!retry) throw new Error("找不到未发送的原消息");
+  await act(async () => retry.click());
+  expect(onSend.mock.calls.at(-1)?.[0].text).toBe("第一条");
+  expect(textarea().value).toBe("第二条");
 });
 
 it("输入区已离开后，迟到的发送回执不再清除外部持有的引用", async () => {

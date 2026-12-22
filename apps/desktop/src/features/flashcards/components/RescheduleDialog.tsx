@@ -122,7 +122,7 @@ export function RescheduleDialog({
               value={String(days)}
               onChange={e => setDays(Math.max(0, Number(e.target.value) || 0))}
               onKeyDown={e => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                if (e.key === "Enter") {
                   e.preventDefault();
                   void apply();
                 }

@@ -5,7 +5,6 @@
 
 import { useMemo, type ReactElement } from "react";
 import { useRemoteVideoWithContext } from "@tau/shared";
-import useSettingStore from "@/stores/useSettingStore";
 import OnlineVideoLoader from "@/components/OnlineVideoLoader";
 import RemoteVideoLoader from "@/components/RemoteVideoLoader";
 import { useOnlineVideo } from "@/hooks/useOnlineVideo";
@@ -18,7 +17,6 @@ export function useVideoNoteSource(
   metaInfo: VideoMetaInfo | null | undefined,
   options: { autoDownload?: boolean } = {}
 ) {
-  const autoCacheRemoteVideo = useSettingStore(state => state.setting.misc.video.autoCacheRemote);
   const local = metaInfo && isLocalVideoMeta(metaInfo) ? metaInfo : undefined;
   const remoteMeta = metaInfo && isRemoteVideoMeta(metaInfo) ? metaInfo : undefined;
   const onlineMeta =
@@ -28,19 +26,17 @@ export function useVideoNoteSource(
   const explicitAutoDownload = options.autoDownload;
   const remoteCacheOptions = useMemo(() => {
     if (explicitAutoDownload !== undefined) return { autoDownload: explicitAutoDownload };
-    return autoCacheRemoteVideo ? {} : { autoDownload: false };
-  }, [explicitAutoDownload, autoCacheRemoteVideo]);
+    return remoteMeta && !remoteIsHls ? { autoDownload: false } : {};
+  }, [explicitAutoDownload, remoteMeta, remoteIsHls]);
 
   const online = useOnlineVideo(onlineMeta);
   const remote = useRemoteVideoWithContext(
     remoteMeta && !remoteIsHls ? remoteMeta.url : undefined,
     remoteCacheOptions
   );
-  // HLS 远程链接始终流式播；关闭自动缓存且未命中缓存的普通远程链接自动改走流式代理
+  // 除右栏明确要求先选择的场景，未缓存的远程视频一律流式起播。
   const autoStreamRemote =
-    !!remoteMeta &&
-    (remoteIsHls ||
-      (explicitAutoDownload === undefined && !autoCacheRemoteVideo && remote.needsDownload));
+    !!remoteMeta && (remoteIsHls || (explicitAutoDownload === undefined && remote.needsDownload));
   const remoteStream = useRemoteVideoStream(autoStreamRemote ? remoteMeta?.url : undefined);
 
   const src = useMemo(() => {
@@ -67,10 +63,10 @@ export function useVideoNoteSource(
     if (local) return true;
     if (remoteMeta) {
       if (autoStreamRemote) return false;
-      return remote.cached || shouldUseLocalVideoCache(remoteMeta.url, autoCacheRemoteVideo);
+      return remote.cached || shouldUseLocalVideoCache(remoteMeta.url, false);
     }
     return false;
-  }, [local, remoteMeta, autoStreamRemote, autoCacheRemoteVideo, remote.cached]);
+  }, [local, remoteMeta, autoStreamRemote, remote.cached]);
 
   const loading = !metaInfo
     ? true
@@ -91,6 +87,7 @@ export function useVideoNoteSource(
 
   const loader = onlineMeta ? (
     <OnlineVideoLoader
+      videoQuality={online.videoQuality}
       providerId={onlineMeta.type}
       cover={onlineMeta.thumbnail}
       coverKey={onlineMeta.title ?? onlineMeta.type}
@@ -119,6 +116,10 @@ export function useVideoNoteSource(
     loader: ReactElement | null;
     retry?: () => void;
     cached: boolean;
+    canDownload?: boolean;
+    videoQuality?: typeof online.videoQuality;
+    playbackRef?: typeof online.playbackRef;
+    playback?: typeof online.playback;
     needsDownload: boolean;
     checking: boolean;
   } = {
@@ -142,6 +143,10 @@ export function useVideoNoteSource(
     cached:
       !!local ||
       (remoteMeta ? !autoStreamRemote && remote.cached : !!onlineMeta && online.mode === "local"),
+    videoQuality: online.videoQuality,
+    playbackRef: online.playbackRef,
+    playback: online.playback,
+    canDownload: !!((onlineMeta && online.canDownload) || (remoteMeta && !remoteIsHls)),
     needsDownload: !!remoteMeta && !autoStreamRemote && remote.needsDownload,
     checking: !!metaInfo && loading && (!remoteMeta || autoStreamRemote || !remote.streamProgress),
   };

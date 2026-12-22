@@ -30,11 +30,9 @@ export function LocationInput({
   useScheduleI18n();
   const listId = useId();
   const anchorRef = useRef<HTMLDivElement | null>(null);
-  const composing = useRef(false);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const recent = useRecentEventLocations(open && !disabled);
-
   const typed = value.trim();
   const options = useMemo(() => {
     const keyword = typed.toLowerCase();
@@ -59,6 +57,11 @@ export function LocationInput({
       <Input
         size="sm"
         value={value}
+        onChange={event => {
+          onChange(truncateEventLocation(event.currentTarget.value));
+          setOpen(true);
+          setActive(0);
+        }}
         disabled={disabled}
         placeholder={scheduleText("location.placeholder")}
         role="combobox"
@@ -72,20 +75,8 @@ export function LocationInput({
           setActive(0);
         }}
         onBlur={() => setOpen(false)}
-        onCompositionStart={() => {
-          composing.current = true;
-        }}
-        onCompositionEnd={e => {
-          composing.current = false;
-          onChange(truncateEventLocation(e.currentTarget.value));
-        }}
-        onChange={e => {
-          onChange(composing.current ? e.target.value : truncateEventLocation(e.target.value));
-          setOpen(true);
-          setActive(0);
-        }}
         onKeyDown={e => {
-          if (!visible || composing.current || e.nativeEvent.isComposing) return;
+          if (!visible) return;
           if (e.key === "ArrowDown" || e.key === "ArrowUp") {
             e.preventDefault();
             const step = e.key === "ArrowDown" ? 1 : -1;

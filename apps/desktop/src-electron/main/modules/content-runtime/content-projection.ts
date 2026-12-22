@@ -346,6 +346,9 @@ export async function projectSession(
         if (version && changedAt <= version.content) pendingNodes.delete(id);
     runtime.store.metadata(session.info);
     stage = "notify";
+    // 会话改名绕过文章写命令，提交后仍需唤醒检索和脉络订阅。
+    if (titles.some(entry => entry.channel === "article:updated"))
+      databaseModule.notifyExternalWrite("update-article", source.databaseName);
     for (const entry of titles)
       runtime.broadcast(entry.channel, {
         databaseName: basename(database.name),

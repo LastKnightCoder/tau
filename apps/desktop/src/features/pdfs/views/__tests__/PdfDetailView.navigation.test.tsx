@@ -83,6 +83,11 @@ vi.mock("../../reader/PdfReader", () => ({
     return null;
   },
 }));
+vi.mock("@/commands/pdf", async importOriginal => ({
+  ...(await importOriginal<object>()),
+  getPdfLibrary: async () => [fixture.pdfs.get(1)],
+  getPdfAnnotations: async () => [],
+}));
 vi.mock("@/commands", () => ({
   getPdfById: async (id: number) => fixture.pdfs.get(id) ?? null,
   recordPdfOpen: fixture.recordOpen,
@@ -176,7 +181,14 @@ it("来源标注已删除时回到摘录保存的页码，重复点击仍能重�
       </QueryClientProvider>
     )
   );
-  const source = { pdfId: 1, annotationId: 99, pageNumber: 6 };
+  rememberDatabaseConnection({ databaseName: fixture.database, connectionId: "source" });
+  const source = {
+    pdfId: 1,
+    bookCreatedAt: 1,
+    annotationCreatedAt: 99,
+    annotationId: 99,
+    pageNumber: 6,
+  };
   await act(async () => navigatePdfReference(source));
   const first = fixture.readers.get(1)?.jumpTarget;
   expect(first).toMatchObject({ pdfId: 1, pageNumber: 6 });

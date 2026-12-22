@@ -21,7 +21,7 @@
   "source.writes": " · Can modify data: {{count}}",
   "source.readonly": " · Read only",
   "host.knowledge.name": "Notes and search",
-  "host.knowledge.description": "Search, read, locate, and edit note content with diff approval, and query databases with read-only SQL",
+  "host.knowledge.description": "Search and read notes, PDFs, e-books and media transcripts, edit notes with diff approval, and query databases with read-only SQL",
   "host.notes.name": "Cards, articles & diary",
   "host.notes.description": "Create and organize cards, articles, and diary entries including titles, pins, and tags",
   "host.projects.name": "Projects & links",

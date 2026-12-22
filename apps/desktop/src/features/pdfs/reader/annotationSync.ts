@@ -1,3 +1,4 @@
+import { pageSelectionRange } from "@tau/shared/pdf-selection";
 /** 标注写入串行完成引擎变更与持久化；失败通过原生 journal 撤回原操作。 */
 
 import type { Annotation, AnnotationBundle, AnnotationRef } from "@embedpdf/engine";
@@ -208,7 +209,13 @@ export function createAnnotationSync({
           if (!snapshot.range || selectedPages.length === 0) return [];
           const range = snapshot.range;
           return history.run(async () => {
-            const text = joinSelectedLines((await selection.readTextInRange(range)).split(/\r?\n/));
+            const byPage = new Map<number, string>();
+            for (const { page } of selectedPages) {
+              const part = pageSelectionRange(range, page, pages());
+              const text = await selection.readTextInRange(part);
+              byPage.set(page.objectNumber, joinSelectedLines(text.split(/\r?\n/)));
+              options?.signal.throwIfAborted();
+            }
             options?.signal.throwIfAborted();
             const { value, changes } = await history.capture(() =>
               Promise.all(
@@ -243,7 +250,12 @@ export function createAnnotationSync({
                 refs.set(nm, ann.ref);
                 known.add(nm);
                 let record = await store.upsertObject(
-                  mergeEngineAnnotation(null, ann, pageIndex, text),
+                  mergeEngineAnnotation(
+                    null,
+                    ann,
+                    pageIndex,
+                    byPage.get(ann.page.objectNumber) ?? ""
+                  ),
                   color,
                   saved.length === 0 ? options?.notes : undefined
                 );

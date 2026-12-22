@@ -124,6 +124,8 @@ export const PLUGIN_EXPORT_FORMATS: readonly PluginExportFormat[] = [
  * 插件内容的正文。
  */
 export interface PluginAppActions {
+  "pomodoro.start": { target?: import("./pomodoro").PluginPomodoroTarget };
+  "pomodoro.open": { view: import("./pomodoro").PluginPomodoroView };
   /** Markdown 直接保存文件；图片、PDF、EPUB 打开导出窗口 */
   "content.export": { ref: PluginContentRef; format: PluginExportFormat };
   /** 全屏演示 */
@@ -183,6 +185,8 @@ export const PLUGIN_NOTEBOOK_FROM_KINDS: readonly PluginEntityKind[] = [
 
 /** 各动作的结果：新建类返回新内容的引用，用户取消时为 null */
 export interface PluginAppActionResults {
+  "pomodoro.start": void;
+  "pomodoro.open": void;
   "content.export": void;
   "content.present": void;
   "content.share": void;
@@ -195,6 +199,8 @@ export interface PluginAppActionResults {
 
 export type PluginAppAction = keyof PluginAppActions;
 export const PLUGIN_APP_ACTIONS: readonly PluginAppAction[] = [
+  "pomodoro.start",
+  "pomodoro.open",
   "content.export",
   "content.present",
   "content.share",

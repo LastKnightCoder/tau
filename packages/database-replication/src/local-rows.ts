@@ -97,6 +97,8 @@ export class LocalRows {
       local: ReadonlyMap<string, ScopeAddress>;
     }
   >();
+  // 一次捕获的前、后像各自固定。仅在小批量中共享已读宽行，避免按引用、归属重复读 BLOB。
+  private readonly capturedRows = new Map<string, SqlRow>();
   readonly #owned: ReadonlySet<string>;
   #addresses: PhysicalRows | undefined;
   readonly #rows: ReplicaRows | undefined;
@@ -137,6 +139,8 @@ export class LocalRows {
   read(table: ReplicationTable, key: readonly NativeScalar[]): SqlRow | undefined {
     const id = localKey(table.name, key.map(sqlValue));
     if (this.before?.has(id)) return this.before.get(id);
+    const cached = this.capturedRows.get(id);
+    if (cached) return cached;
     let query = this.#reads.get(table.name);
     if (!query) {
       query = this.db
@@ -146,7 +150,15 @@ export class LocalRows {
         .safeIntegers(true);
       this.#reads.set(table.name, query);
     }
-    return query.get(...key) as SqlRow | undefined;
+    const row = query.get(...key) as SqlRow | undefined;
+    if (
+      row &&
+      this.options.observed &&
+      this.options.observed.size <= 8 &&
+      this.options.observed.has(id)
+    )
+      this.capturedRows.set(id, row);
+    return row;
   }
   hasKnownLocal(table: string): boolean {
     return this.#localTables.has(table);

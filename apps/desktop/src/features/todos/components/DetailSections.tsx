@@ -25,7 +25,7 @@ import {
   Check,
   type LucideIcon,
 } from "lucide-react";
-import { Button, IconButton, Menu, cn, toast, useRetainedValue } from "@tau/ui";
+import { Input, Button, IconButton, Menu, cn, toast, useRetainedValue } from "@tau/ui";
 import ContentEditor from "@/components/ContentEditor";
 import { ContentEditDialog } from "@/components/ContentEditDialog";
 import { EntityPicker } from "@/components/EntityPicker";
@@ -235,11 +235,12 @@ export function SubtaskSection({
       ))}
       <label className="text-ink-3 hover:bg-hover hover:text-ink-2 -mx-1.5 flex min-h-[30px] items-center gap-2.5 rounded-[8px] px-1.5">
         <Plus className="size-3.5 shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           value={draft}
           onChange={e => setDraft(e.target.value)}
           onKeyDown={e => {
-            if (e.key !== "Enter" || e.nativeEvent.isComposing || !draft.trim()) return;
+            if (e.key !== "Enter" || !draft.trim()) return;
             const title = draft.trim();
             setDraft("");
             mutations.addSubtask(entry, title).catch(() => toast.error(t("subtasks.failed")));

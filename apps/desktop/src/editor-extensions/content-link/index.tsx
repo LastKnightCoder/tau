@@ -2,6 +2,7 @@ import { defineElement, defineExtension, type ElementRenderProps } from "@tau/ed
 import { contentLinkElementDefinition } from "../element-definitions";
 
 import type { ContentLinkElement } from "./types";
+import { MentionPanelLayer } from "./components/MentionPanelLayer";
 import ContentLink from "./components/ContentLink";
 
 import { contentLinkBehaviors, contentLinkForParagraph } from "./behaviors";
@@ -22,6 +23,7 @@ const contentLinkExtension = defineExtension({
       behaviors: contentLinkBehaviors,
     }),
   ],
+  layers: [MentionPanelLayer],
   toolbar: hoveringBarConfigs,
   commands: mentionCommands,
   hotkeys: mentionHotkeys,

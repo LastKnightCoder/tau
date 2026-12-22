@@ -14,6 +14,7 @@ import { useSpeechInputService, useSpeechUnavailableReason } from "../speechInpu
 const HINT_ID = "chat-voice-hint";
 
 export function HoldToTalkBar(props: {
+  embedded?: boolean;
   disabled?: boolean;
   onSend(text: string): void;
   portalContainer?: HTMLElement | null;
@@ -66,11 +67,11 @@ export function HoldToTalkBar(props: {
         disabled={props.disabled}
         className={cn(
           "h-12 min-w-0 flex-1 rounded-[18px] text-[15.5px] font-semibold transition-colors select-none disabled:opacity-50",
-          holding
-            ? gesture.cancelArmed
-              ? "bg-danger-soft text-danger"
-              : "bg-accent-soft text-accent-text"
-            : "bg-page text-ink-1"
+          holding && gesture.cancelArmed
+            ? "bg-danger-soft text-danger"
+            : props.embedded
+              ? "bg-accent text-ink-inverse aria-pressed:bg-accent-hover"
+              : "bg-page text-ink-1 aria-pressed:bg-accent-soft aria-pressed:text-accent-text"
         )}
         {...gesture.bind}
       >

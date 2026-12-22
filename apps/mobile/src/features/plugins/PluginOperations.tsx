@@ -1,3 +1,4 @@
+import { pluginTranslator } from "./i18n";
 import { pluginControlsTranslator, usePluginControlsI18n } from "./controls.i18n";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MobileDataAdapter } from "../../app/plugins/data";
@@ -57,6 +58,11 @@ export function PluginOperations({
             return (
               <div key={operation.id} className="flex items-center justify-between gap-3 py-3">
                 <span className="text-ink-1 min-w-0 truncate text-[14px] font-medium">
+                  {operation.entity === "pomodoro-session"
+                    ? pluginTranslator.t("pomodoro.session") + " · "
+                    : operation.entity === "pomodoro-preset"
+                      ? pluginTranslator.t("pomodoro.preset") + " · "
+                      : ""}
                   {operation.title || t("common.noTitleContent")}
                 </span>
                 <button

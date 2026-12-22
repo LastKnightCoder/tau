@@ -135,7 +135,7 @@ const InputUrlModal = ({
   });
 
   const submitOnEnter = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+    if (e.key === "Enter") {
       e.preventDefault();
       handleOk();
     }

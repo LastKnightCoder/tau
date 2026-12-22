@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 import { getTheme } from "@tau/themes";
 import { useThemeStore } from "@tau/themes/react";
-import { cn } from "@tau/ui";
+import { Textarea, cn } from "@tau/ui";
 import { PageHeader, PageHeaderButton } from "../../../components/PageHeader";
 import { useEdgeFade } from "../../../hooks/useScrollState";
 import { useMobileI18n } from "../../../services/i18n-react";
@@ -200,7 +200,8 @@ export function FeedbackSection() {
 
               <div className="bg-surface shadow-card focus-within:ring-accent/25 overflow-hidden rounded-[18px] transition-shadow focus-within:ring-2">
                 <div className="px-4 pt-3.5 pb-2">
-                  <textarea
+                  <Textarea
+                    data-unstyled
                     aria-label={feedbackTranslator.t("message.label")}
                     maxLength={APP_FEEDBACK_LIMITS.message}
                     placeholder={

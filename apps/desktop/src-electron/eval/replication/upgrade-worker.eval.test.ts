@@ -2,22 +2,20 @@
 import { it, expect } from "vitest";
 import { upgradeWorkers } from "./activation-worker-fixture";
 import { join } from "node:path";
+import { seedOldUpgrade as seed } from "./upgrade-seed";
 import { statSync, copyFileSync } from "node:fs";
 import Database from "better-sqlite3";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
   readMainReplicaProfilePath,
+  recoverMainReplicaProfile,
   recoverMainReplicaProfilePath,
-  rememberMainReplicaProfile,
 } from "@tau/database-replication/main/profile-material";
 import { ReplicaStore } from "@tau/database-replication/store";
 import type { ReplicaDiagnosticEvent } from "@tau/database-replication/diagnostics";
 import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
-import initCounts from "@tau/db-schema/src/operation-counts/initialize.sql?raw";
-import { bootstrapCalendarRecords } from "../../main/modules/main-calendar-records";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { desktopIncrementalPlanner } from "../../main/modules/database-replication/incremental-plan";
-import main from "@tau/db-schema/schema/main.sql?raw";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
 import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
@@ -28,82 +26,6 @@ import {
   verifiedUpgradeOpening,
 } from "../../main/modules/database-replication/upgrade";
 import { assertCurrentMainSchema, ensureMainSchema } from "../../main/modules/main-schema";
-
-async function seed(file: string, rows: number, events: number, pending = false) {
-  const driver = new ReplicaDriver({}, file);
-  const db = driver.db;
-  db.exec(main);
-  db.exec(
-    "DROP INDEX idx_vlr_pending_clip; ALTER TABLE vibe_learning_resources DROP COLUMN markdown_images"
-  );
-  db.exec(
-    "INSERT INTO library_identity VALUES(1,'upgrade-source','base',NULL,1);INSERT INTO schema_meta VALUES('main_schema_version','56',1)"
-  );
-  db.exec(initCounts);
-  db.transaction(() => bootstrapCalendarRecords(db, true))();
-  const insert = db.prepare("INSERT INTO home_panel_layout VALUES(?,?,0,1)");
-  db.transaction(() => {
-    for (let i = 0; i < rows; i++) insert.run(String(i), i);
-  })();
-  const policies = { ...requireMainReplicationPolicies(readReplicationCatalog(db)) };
-  const learning = policies.vibe_learning_resources;
-  const refs = { ...learning.jsonReferences };
-  delete refs.markdown_images;
-  policies.vibe_learning_resources = { ...learning, jsonReferences: refs };
-  const configuration = { source: "upgrade-source", epoch: "old-epoch", actor: "original-actor" };
-  const store = await ReplicaStore.open(
-    driver,
-    configuration,
-    policies,
-    undefined,
-    undefined,
-    desktopReplicaCodecs,
-    desktopMainReplicaStoreOptions(policies)
-  );
-  rememberMainReplicaProfile(db, store.profile);
-  for (let i = 0; i < events; i++)
-    store.write(db =>
-      db.prepare("UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id=?").run(String(i % rows))
-    );
-  if (pending) {
-    await db.backup(file + ".sender");
-    const sender = await ReplicaStore.open(
-      new ReplicaDriver({}, file + ".sender"),
-      configuration,
-      policies,
-      undefined,
-      undefined,
-      desktopReplicaCodecs,
-      desktopMainReplicaStoreOptions(policies)
-    );
-    try {
-      sender.write(db => db.exec("INSERT INTO home_panel_layout VALUES('incoming',7,0,1)"));
-      for (const frame of sender.frames()) expect(await store.receive(frame)).toBe("known");
-    } finally {
-      sender.close();
-    }
-  }
-  db.exec(
-    "INSERT OR REPLACE INTO replica_capture_state VALUES('main','{}',(SELECT schema_version FROM pragma_schema_version))"
-  );
-  const profileHash = store.profile.hash;
-  store.close();
-  return {
-    format: "tau-replica-registration",
-    version: 1,
-    sourceId: configuration.source,
-    epoch: configuration.epoch,
-    actor: configuration.actor,
-    generation: "upgrade-generation",
-    profileHash,
-    schemaRevision: 56,
-    providerId: "test",
-    initialization: "create",
-    phase: "active",
-    enabled: true,
-    intentId: "upgrade",
-  } as const;
-}
 
 it("旧库手改字段可按旧规则预演修复和升级，正式升级保留离线事件", async ({ onTestFinished }) => {
   const { directory, runActivationWorker } = await upgradeWorkers(onTestFinished);
@@ -493,3 +415,320 @@ it.runIf(process.env.TAU_UPGRADE_BENCH)(
   },
   300000
 );
+
+it("升级前按旧规则接续待转换的本机编辑，规则切换后保留原事件和修改", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "pending-local-upgrade.db");
+  const registration = await seed(file, 4, 1);
+  const driver = new ReplicaDriver({}, file);
+  const { db } = driver;
+  try {
+    const profile = await recoverMainReplicaProfile(db, registration.profileHash);
+    const policies = profile.definition?.policies;
+    if (!policies) throw new Error("缺少升级前规则");
+    const { signal } = new AbortController();
+    const store = await ReplicaStore.open(
+      driver,
+      { source: registration.sourceId, epoch: registration.epoch, actor: registration.actor },
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(policies),
+        initialization: "resume",
+        backgroundPlan: workers.desktopBackgroundPlan(policies, () => undefined, signal),
+      }
+    );
+    const read = () =>
+      db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get();
+    const events = () =>
+      db.prepare("SELECT id,payload FROM replica_events ORDER BY sequence").all();
+    const old = events();
+    try {
+      const queue = workers.desktopLocalCapture(store, registration.generation, policies, signal);
+      store.write(db => db.exec("UPDATE home_panel_layout SET sort=81 WHERE panel_id='0'"));
+      expect(queue.pending()).toBe(true);
+      expect(events()).toEqual(old);
+    } finally {
+      store.close({ keepDatabase: true });
+    }
+    await workers.drainBeforeUpgrade(driver, registration, registration.profileHash, signal);
+    const converted = events();
+    expect(converted.length).toBe(old.length + 1);
+    expect(converted.slice(0, old.length)).toEqual(old);
+    await workers.runActivationWorker(
+      {
+        kind: "upgrade",
+        file,
+        snapshot: file + ".snapshot",
+        registration,
+        originalProfile: registration.profileHash,
+      },
+      signal,
+      undefined,
+      undefined,
+      async () => undefined
+    );
+    assertCurrentMainSchema(db);
+    expect(read()).toBe(81n);
+    expect(events()).toEqual(converted);
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+  } finally {
+    driver.close();
+  }
+}, 60000);
+
+it("业务升级后立即编辑，旧队列与新写入跨中断按顺序接续，升级不能覆盖并发修改", async ({
+  onTestFinished,
+}) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "deferred.db");
+  const registration = await seed(file, 12, 3);
+  const configuration = {
+    source: registration.sourceId,
+    actor: registration.actor,
+    epoch: registration.epoch,
+  };
+  const driver = new ReplicaDriver({}, file);
+  const profile = await recoverMainReplicaProfile(driver.db, registration.profileHash);
+  if (!profile.definition) throw new Error("缺少原规则");
+  const oldPolicies = profile.definition.policies;
+  const original = await ReplicaStore.open(
+    driver,
+    configuration,
+    oldPolicies,
+    undefined,
+    undefined,
+    desktopReplicaCodecs,
+    {
+      ...desktopMainReplicaStoreOptions(oldPolicies),
+      initialization: "resume",
+      backgroundPlan: workers.desktopBackgroundPlan(
+        oldPolicies,
+        () => undefined,
+        new AbortController().signal
+      ),
+    }
+  );
+  const events = () =>
+    driver.db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all();
+  const before = events();
+  try {
+    workers.desktopLocalCapture(
+      original,
+      registration.generation,
+      oldPolicies,
+      new AbortController().signal
+    );
+    original.write(db => db.exec("UPDATE home_panel_layout SET sort=41 WHERE panel_id='0'"));
+    expect(events()).toEqual(before);
+  } finally {
+    original.close();
+  }
+  const { prepareLocalSchema } =
+    await import("../../main/modules/database-replication/pending-upgrade");
+  const connect = async (interrupt: boolean) => {
+    const driver = new ReplicaDriver({}, file);
+    const { db } = driver;
+    const pending = await prepareLocalSchema(
+      db,
+      registration,
+      registration.profileHash,
+      workers.directory,
+      ensureMainSchema,
+      () => undefined
+    );
+    assertCurrentMainSchema(db);
+    const policies = requireMainReplicationPolicies(readReplicationCatalog(db));
+    const activation = new AbortController();
+    const store = await ReplicaStore.open(
+      driver,
+      configuration,
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(policies),
+        initialization: "resume",
+        deferUpgradeFrom: pending.boundary.from,
+        resolvePreviousProfiles: async (db, profile) =>
+          (await recoverMainReplicaProfilePath(db, registration, profile, SCHEMA_REVISION))
+            .previousProfiles,
+        backgroundPlan: workers.desktopBackgroundPlan(policies, () => undefined, activation.signal),
+      }
+    );
+    const write = (n: number) =>
+      store.write(db =>
+        db.prepare("UPDATE home_panel_layout SET sort=? WHERE panel_id='0'").run(n)
+      );
+    let calls = 0;
+    const queue = workers.desktopLocalCapture(
+      store,
+      registration.generation,
+      policies,
+      activation.signal,
+      undefined,
+      {
+        ...pending,
+        async current() {
+          if (++calls === 2) {
+            write(interrupt ? 43 : 44);
+            if (interrupt) throw new Error("registration changed");
+          }
+        },
+      }
+    );
+    const read = () =>
+      db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get();
+    const ids = () => db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all();
+    return {
+      store,
+      db,
+      queue,
+      write,
+      read,
+      ids,
+      close: () => {
+        activation.abort();
+        store.close();
+      },
+    };
+  };
+  const first = await connect(true);
+  try {
+    expect(first.read()).toBe(41n);
+    expect(first.queue.pending()).toBe(true);
+    first.write(42);
+    expect(() => first.store.framesPage()).toThrow(/REPLICA_CAPTURE_PENDING/);
+    await expect(first.store.reconcileRemote()).rejects.toThrow("registration changed");
+    expect(first.read()).toBe(43n);
+    expect(first.ids()).toEqual(before);
+    expect(first.queue.pending()).toBe(true);
+  } finally {
+    first.close();
+  }
+  const next = await connect(false);
+  try {
+    expect(next.read()).toBe(43n);
+    await next.store.reconcileRemote();
+    expect(next.queue.pending()).toBe(false);
+    expect(next.read()).toBe(44n);
+    const after = next.ids();
+    expect(after.slice(0, before.length)).toEqual(before);
+    expect(after.length).toBeGreaterThan(before.length);
+    await next.store.reconcileRemote();
+    expect(next.ids()).toEqual(after);
+    expect(next.db.pragma("foreign_key_check")).toEqual([]);
+    expect(next.db.pragma("integrity_check", { simple: true })).toBe("ok");
+    next.store.assertOriginalReplay();
+  } finally {
+    next.close();
+  }
+}, 60000);
+
+it("关库中断后仅在原核验输入未变时沿用已完成的分页", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "resume-facts.db");
+  const registration = await seed(file, 130, 2);
+  const { prepareLocalSchema } =
+    await import("../../main/modules/database-replication/pending-upgrade");
+  let verified = 0;
+  const run = async (stage: "facts" | "install" | "resume" | "changed") => {
+    const path = stage === "changed" ? file + ".changed" : file;
+    if (stage === "changed") copyFileSync(file, path);
+    const driver = new ReplicaDriver({}, path);
+    if (stage === "changed")
+      driver.db.exec("UPDATE home_panel_layout SET sort=900 WHERE panel_id='0'");
+    const { db } = driver;
+    const pending = await prepareLocalSchema(
+      db,
+      registration,
+      registration.profileHash,
+      workers.directory,
+      ensureMainSchema,
+      () => undefined
+    );
+    const policies = requireMainReplicationPolicies(readReplicationCatalog(db));
+    const activation = new AbortController();
+    const store = await ReplicaStore.open(
+      driver,
+      { source: registration.sourceId, epoch: registration.epoch, actor: registration.actor },
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(policies),
+        initialization: "resume",
+        deferUpgradeFrom: pending.boundary.from,
+        resolvePreviousProfiles: async (db, profile) =>
+          (await recoverMainReplicaProfilePath(db, registration, profile, SCHEMA_REVISION))
+            .previousProfiles,
+        backgroundPlan: workers.desktopBackgroundPlan(policies, () => undefined, activation.signal),
+      }
+    );
+    let first: number | undefined;
+    let confirms = 0;
+    let reused = false;
+    const queue = workers.desktopLocalCapture(
+      store,
+      registration.generation,
+      policies,
+      activation.signal,
+      undefined,
+      {
+        ...pending,
+        current: async () => {
+          if (++confirms === 2 && stage === "install") throw new Error("install interrupted");
+        },
+        progress(p) {
+          if (p.stage === "registering" && p.upgrade === "install") reused = true;
+          if (p.stage !== "verifying-facts") return;
+          first ??= p.completed;
+          if (stage === "facts" && p.completed && p.completed === p.total) {
+            verified = p.completed;
+            activation.abort();
+          }
+        },
+      }
+    );
+    try {
+      if (stage === "facts") {
+        await expect(store.reconcileRemote()).rejects.toThrow(/CANCELLED|CLOSED|abort/i);
+        expect(verified).toBeGreaterThan(0);
+        expect(queue.pending()).toBe(true);
+        expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(
+          registration.profileHash
+        );
+      } else if (stage === "install") {
+        await expect(store.reconcileRemote()).rejects.toThrow("install interrupted");
+        expect(first).toBe(verified);
+        expect(queue.pending()).toBe(true);
+      } else if (stage === "changed") {
+        await expect(store.reconcileRemote()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+        expect(
+          db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
+        ).toBe(900n);
+        expect(queue.pending()).toBe(true);
+        expect(reused).toBe(false);
+      } else {
+        await store.reconcileRemote();
+        expect(reused).toBe(true);
+        expect(queue.pending()).toBe(false);
+        expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(
+          pending.target
+        );
+        store.assertOriginalReplay();
+      }
+    } finally {
+      activation.abort();
+      store.close();
+    }
+  };
+  await run("facts");
+  await run("install");
+  await run("changed");
+  await run("resume");
+}, 60000);

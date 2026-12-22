@@ -1,7 +1,7 @@
 import {
   createWhiteboard,
   deleteWhiteboard,
-  getAllWhiteboards,
+  getWhiteboardDirectory,
   getWhiteboardById,
   updateWhiteboardMeta,
 } from "@/commands/white-board";
@@ -15,12 +15,13 @@ import type {
   ToolExecutionContext,
   ToolParameterSchema,
   Whiteboard,
+  WhiteboardDirectoryEntry,
 } from "@/types";
 import { WHITEBOARD_DOCUMENT_VERSION } from "@tau/whiteboard";
 import type { MCPProviderDefinition } from "./types";
 
 const wbCommands = {
-  getAllWhiteboards,
+  getWhiteboardDirectory,
   getWhiteboardById,
   createWhiteboard,
   updateWhiteboardMeta,
@@ -62,7 +63,7 @@ const emptyPage = (name: string) => ({
   },
 });
 
-const summarizeBoard = (board: Whiteboard) => ({
+const summarizeBoard = (board: Whiteboard | WhiteboardDirectoryEntry) => ({
   whiteboardId: board.id,
   documentId: board.documentId ?? null,
   title: board.title,
@@ -86,7 +87,11 @@ const containerTools = (): ToolDefinition[] => [
     parameters: {
       type: "object",
       properties: {
-        keyword: { type: "string", description: "可选，按白板标题或简介子串筛选。" },
+        keyword: {
+          type: "string",
+          description:
+            "按白板标题、简介、页名子串或白板 ID 查询。结果的 whiteboardId 与 pages[].id 可传给 get_whiteboard_context，无需打开白板。",
+        },
         tag: { type: "string", description: "可选，按标签精确筛选。" },
         limit: {
           type: "integer",
@@ -106,12 +111,14 @@ const containerTools = (): ToolDefinition[] => [
         Math.max(typeof args.limit === "number" ? Math.floor(args.limit) : 50, 1),
         100
       );
-      const boards = await bindDatabaseCommands(wbCommands, context).getAllWhiteboards();
+      const boards = await bindDatabaseCommands(wbCommands, context).getWhiteboardDirectory();
       const filtered = boards
         .filter(board => {
           if (tag && !(board.tags ?? []).includes(tag)) return false;
           if (
             keyword &&
+            String(board.id) !== keyword &&
+            !board.whiteboardContentList.some(page => page.name.toLowerCase().includes(keyword)) &&
             !board.title.toLowerCase().includes(keyword) &&
             !(board.description ?? "").toLowerCase().includes(keyword)
           ) {
@@ -134,7 +141,7 @@ const containerTools = (): ToolDefinition[] => [
     displayName: "管理白板实体",
     risk: "write",
     description:
-      "新建白板（可指定初始多页名称、简介与标签）、修改白板简介/标签或删除白板。新建后可调用 open_app_target(targetType='whiteboard', id=whiteboardId) 打开白板再编辑画布或思维导图。已有新版白板的改标题和增删页需在画布内操作。",
+      "新建白板（可指定初始多页名称、简介与标签）、修改白板简介/标签或删除白板。新建后调用 get_whiteboard_context 传 whiteboardId 和 contentId 即可后台编辑。已有新版白板的改标题和增删页需在画布内操作。",
     parameters: {
       type: "object",
       properties: {
@@ -324,7 +331,7 @@ export const whiteboardToolsProvider: MCPProviderDefinition = {
   id: "whiteboard-tools",
   name: "白板与思维导图工具",
   description:
-    "列出、新建、修改元信息与删除白板，并读取编辑当前打开的白板元素与原生思维导图；操作画布前先调用 get_whiteboard_context 获取目标句柄。",
+    "列出、新建、修改元信息与删除白板，并按名称查询并后台读写白板元素与原生思维导图；操作画布前先调用 get_whiteboard_context 获取目标句柄。",
   defaultEnabled: true,
   tools: () => [
     ...containerTools(),

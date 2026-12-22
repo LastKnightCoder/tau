@@ -1,7 +1,4 @@
-import { execFile } from "node:child_process";
-import { freemem } from "node:os";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { utilityProcess } from "electron";
 import { libraryObjectRoot } from "@tau/database-replication/transport";
 import type { TablePolicy } from "@tau/db-schema/replication";
@@ -16,27 +13,10 @@ import type {
   ReplicaObjectProvider,
 } from "@tau/database-replication/transport";
 import type { RollupCommand, RollupJob, RollupMessage } from "./rollup-protocol";
-import { replicaPlanningBusy } from "./planning-load";
+import { replicaMemoryAvailable, replicaPlanningBusy } from "./planning-load";
 import { backupDesktopRollup } from "./rollup-snapshot";
 
 let reserved = false;
-const readSystem = promisify(execFile);
-async function memoryAvailable() {
-  // macOS 会用空闲页缓存文件，按系统压力判断，不能仅看 free 页数。
-  if (process.platform === "darwin") {
-    try {
-      const { stdout } = await readSystem(
-        "/usr/sbin/sysctl",
-        ["-n", "kern.memorystatus_vm_pressure_level"],
-        { timeout: 2000 }
-      );
-      return stdout.trim() === "1";
-    } catch {
-      // 不支持该指标时使用下方的可用内存检查。
-    }
-  }
-  return freemem() >= 1024 * 1024 * 1024;
-}
 
 async function execute(
   job: RollupJob,
@@ -96,7 +76,7 @@ async function execute(
       });
       const monitor = async () => {
         context.check();
-        if (!(await memoryAvailable())) throw new Error("REPLICA_ROLLUP_MEMORY_PRESSURE");
+        if (!(await replicaMemoryAvailable())) throw new Error("REPLICA_ROLLUP_MEMORY_PRESSURE");
       };
       timer = setInterval(() => void monitor().catch(reject), 3000);
       // 子进程重放期间可能很久没有消息。开始写入后，自己的上传也会触发推送。
@@ -205,7 +185,7 @@ export async function reserveDesktopRollup(
   policies: Readonly<Record<string, TablePolicy>>,
   schemaRevision: number,
   check: () => void,
-  hasMemory = memoryAvailable
+  hasMemory = replicaMemoryAvailable
 ): Promise<ReplicaRollupProcess | undefined> {
   if (reserved || replicaPlanningBusy()) return;
   reserved = true;

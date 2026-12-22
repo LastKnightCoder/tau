@@ -1,6 +1,7 @@
 // 批量标签选择浮层（对齐 ContentTagTreeSheet.tsx 暖纸分组列表规范）：
 // 单搜索/新建框 + 单组暖纸圆角列表（每标签仅一行，支持全选 / 半选 / 将移除三态循环），零深底凹槽。
 
+import { Input } from "@tau/ui";
 import { useEffect, useMemo, useState } from "react";
 import { Check, Loader2, Minus, Plus, Search, X } from "lucide-react";
 import { BottomSheet } from "../BottomSheet";
@@ -138,18 +139,14 @@ export function BatchTagSheet({
         {/* 单搜索/新建框：与纸同底 + 细描边，禁止深色凹槽 */}
         <div className="bg-surface border-line-1 focus-within:border-accent/50 flex h-10 items-center gap-2 rounded-[13px] border px-3 transition-colors">
           <Search size={15} className="text-ink-3 shrink-0" aria-hidden />
-          <input
+          <Input
+            data-unstyled
             disabled={busy}
             type="text"
             value={keyword}
             onChange={e => setKeyword(e.target.value)}
             onKeyDown={e => {
-              if (
-                !e.nativeEvent.isComposing &&
-                e.key === "Enter" &&
-                cleanKeyword &&
-                !hasExactMatch
-              ) {
+              if (e.key === "Enter" && cleanKeyword && !hasExactMatch) {
                 e.preventDefault();
                 handleCreateTag();
               }

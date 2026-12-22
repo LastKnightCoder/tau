@@ -144,6 +144,12 @@ export async function subscribeReplicaNotices(
                   predicate: query => query.queryKey[2] === context.database,
                 })
               : [];
+          // 首次查询还没有 data，invalidateQueries 本身不会取消它。
+          await client.cancelQueries({
+            queryKey: ["ebooks", context.database],
+            fetchStatus: "fetching",
+          });
+          if (!active()) return;
           await client.invalidateQueries(
             {
               refetchType: "active",

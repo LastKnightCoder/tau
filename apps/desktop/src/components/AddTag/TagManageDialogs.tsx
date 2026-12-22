@@ -92,7 +92,7 @@ export function RenameTagDialog({
           aria-label={t("rename.input")}
           onChange={event => setValue(event.target.value)}
           onKeyDown={event => {
-            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+            if (event.key === "Enter") {
               event.preventDefault();
               void submit();
             }

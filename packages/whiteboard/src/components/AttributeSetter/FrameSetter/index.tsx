@@ -1,4 +1,6 @@
 import { useAttributeI18n, type AttributeTranslate } from "../../../attributes-i18n";
+import { framePaint } from "../../../utils/drawingColor";
+import useTheme from "../../../hooks/useTheme";
 import { memo } from "react";
 import { useMemoizedFn } from "ahooks";
 import { BoxSelect, PanelTop, Scan, Ungroup } from "lucide-react";
@@ -28,10 +30,7 @@ const STYLE_NAMES = (t: AttributeTranslate) => [
   t("attributes.color.orange"),
   t("attributes.color.red"),
   t("attributes.color.purple"),
-  t("attributes.color.pink"),
   t("attributes.color.gray"),
-  t("attributes.color.cyan"),
-  t("attributes.color.indigo"),
 ];
 
 const BORDER_STYLES = (
@@ -45,6 +44,8 @@ const BORDER_STYLES = (
 const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
   const { t } = useAttributeI18n();
   const board = useBoard();
+  const { isDark } = useTheme();
+  const paint = framePaint(element, isDark);
   const currentStyleIndex = FRAME_DEFAULT_STYLES.findIndex(
     s => s.backgroundColor === element.backgroundColor && s.borderColor === element.borderColor
   );
@@ -91,16 +92,19 @@ const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
     <>
       <AttrPopover
         label={t("attributes.frame.style")}
-        swatch={{ fill: element.backgroundColor, stroke: element.borderColor }}
+        swatch={{ fill: paint.backgroundColor, stroke: paint.borderColor }}
         width={264}
       >
         <SwatchRow
-          options={FRAME_DEFAULT_STYLES.map((s, i) => ({
-            key: String(i),
-            label: STYLE_NAMES(t)[i] ?? t("attributes.styleNumber", { number: i + 1 }),
-            fill: s.backgroundColor,
-            stroke: s.borderColor,
-          }))}
+          options={FRAME_DEFAULT_STYLES.map((style, i) => {
+            const s = framePaint(style, isDark);
+            return {
+              key: String(i),
+              label: STYLE_NAMES(t)[i] ?? t("attributes.styleNumber", { number: i + 1 }),
+              fill: s.backgroundColor,
+              stroke: s.borderColor,
+            };
+          })}
           value={currentStyleIndex >= 0 ? String(currentStyleIndex) : null}
           onChange={k => handleStyleChange(Number(k))}
         />

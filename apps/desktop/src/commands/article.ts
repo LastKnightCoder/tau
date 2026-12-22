@@ -5,7 +5,6 @@ import type { ArticleContentResult } from "@/commands/contracts/article";
 import {
   IArticle,
   ICreateArticle,
-  IUpdateArticle,
   ArticlePageItem,
   ArticlePageSort,
   ArticleTagCount,
@@ -30,10 +29,6 @@ export async function createArticle(article: ICreateArticle): Promise<IArticle> 
       await import("@/services/editorKit")
     ).prepareNewContent(article.content, article.contracts)),
   });
-}
-
-export async function updateArticle(article: IUpdateArticle): Promise<IArticle> {
-  return articleCommands.update.call(article);
 }
 
 export async function deleteArticle(id: number): Promise<number> {

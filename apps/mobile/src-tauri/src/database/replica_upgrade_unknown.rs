@@ -18,7 +18,7 @@ fn reference(value: &Value) -> Result<Reference, String> {
     ])
 }
 
-fn read_event_raw(
+pub(super) fn read_event_raw(
     db: &Connection,
     id: &str,
     scope: &capture::CaptureConfiguration,
@@ -53,7 +53,7 @@ fn read_event(
     Ok(event)
 }
 
-fn bind_sql(value: &Value) -> Result<rusqlite::types::Value, String> {
+pub(super) fn bind_sql(value: &Value) -> Result<rusqlite::types::Value, String> {
     use rusqlite::types::Value as Sql;
     let text = || value["value"].as_str().ok_or(INVALID);
     Ok(match value["kind"].as_str() {

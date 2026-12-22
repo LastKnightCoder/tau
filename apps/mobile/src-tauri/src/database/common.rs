@@ -400,3 +400,12 @@ where
         untagged_count,
     }
 }
+
+pub(super) fn digest_hex(value: ring::digest::Digest) -> String {
+    use std::fmt::Write;
+    let mut result = String::with_capacity(64);
+    for byte in value.as_ref() {
+        write!(result, "{byte:02x}").unwrap();
+    }
+    result
+}

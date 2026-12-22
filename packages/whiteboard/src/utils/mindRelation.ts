@@ -8,7 +8,7 @@ import BoardUtil from "./BoardUtil.ts";
 import BoardOperations from "./BoardOperations";
 import MindUtil from "./MindUtil.ts";
 import { createLinkArrow } from "./placeElements";
-import { isHiddenChild } from "./mind-layout/tree-shape";
+import { mindNodeIndex } from "./mind-structure";
 
 /** 联系线模式：已选起点，等待点选终点 */
 export interface MindRelationState {
@@ -59,40 +59,13 @@ export function createMindRelation(from: MindNodeElement, to: MindNodeElement): 
   };
 }
 
-type RelationEnd = { node: MindNodeElement; visible: MindNodeElement; hidden: boolean };
-const indexes = new WeakMap<readonly BoardElement[], Map<string, RelationEnd>>();
-
-/** 画布树不可变；一次快照共用索引，折叠、结构或坐标变更后的新树重新计算。 */
-function relationIndex(children: readonly BoardElement[]) {
-  const index = indexes.get(children);
-  if (index) return index;
-  const created = new Map<string, RelationEnd>();
-  const walk = (
-    nodes: readonly BoardElement[],
-    parent?: MindNodeElement,
-    hidden?: MindNodeElement
-  ) => {
-    for (const node of nodes) {
-      if (node.type === "mind-node") {
-        const mind = node as MindNodeElement;
-        const visible = hidden ?? (parent && isHiddenChild(parent, mind) ? parent : mind);
-        created.set(mind.id, { node: mind, visible, hidden: visible !== mind });
-        walk(mind.children ?? [], mind, visible === mind ? undefined : visible);
-      } else if (node.children) walk(node.children);
-    }
-  };
-  walk(children);
-  indexes.set(children, created);
-  return created;
-}
-
 /** 两端都绑在思维导图节点上的箭头 */
 export const isMindRelation = (board: Board, arrow: ArrowElement) =>
   Boolean(
     arrow.source.bindId &&
     arrow.target.bindId &&
-    relationIndex(board.children).has(arrow.source.bindId) &&
-    relationIndex(board.children).has(arrow.target.bindId)
+    mindNodeIndex(board.children).has(arrow.source.bindId) &&
+    mindNodeIndex(board.children).has(arrow.target.bindId)
   );
 
 /** 节点被收起时联系线改接到最近的可见祖先；返回实际显示的节点和是否被收起 */
@@ -101,7 +74,7 @@ export function visibleRelationEnd(
   node: MindNodeElement,
   children = board.children
 ) {
-  const end = relationIndex(children).get(node.id);
+  const end = mindNodeIndex(children).get(node.id);
   if (!end?.hidden) return { node, hidden: false };
   const dx = node.x - end.node.x,
     dy = node.y - end.node.y;
@@ -145,7 +118,7 @@ export function removedNodeIds(oldRoot: MindNodeElement, newRoot: MindNodeElemen
 /** 导图联系线的透明度：任一端被收起时变淡，其余箭头不受影响 */
 export function mindRelationOpacity(board: Board, arrow: ArrowElement) {
   if (!isMindRelation(board, arrow)) return undefined;
-  const index = relationIndex(board.children);
+  const index = mindNodeIndex(board.children);
   const hidden = [arrow.source.bindId, arrow.target.bindId].some(id => id && index.get(id)?.hidden);
   return hidden ? 0.4 : 0.85;
 }

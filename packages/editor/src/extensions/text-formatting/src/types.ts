@@ -1,6 +1,6 @@
 import type { TextGradientPresetId } from "./text-gradient.ts";
 
-export type HighlightColor = "gray" | "red" | "orange" | "yellow" | "green" | "blue" | "purple";
+export type HighlightColor = import("@tau/shared/color-utils").InlinePaletteColor;
 /** 背景高亮的笔触：宿主级外观，不写进文档 */
 export type HighlightStyle = "flat" | "chisel" | "swipe" | "grain";
 

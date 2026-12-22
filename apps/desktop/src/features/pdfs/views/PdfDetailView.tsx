@@ -26,7 +26,7 @@ import {
   type PdfFollowUpContext,
 } from "@/services/active-page-chat-context";
 import type { Pdf, PdfReadingStatus } from "@/types";
-import type { PdfCitationTarget } from "@/utils/pdfCitation";
+import type { PdfCitationTarget } from "@tau/shared/src/book-tools/pdfCitation";
 
 import {
   detailKey,

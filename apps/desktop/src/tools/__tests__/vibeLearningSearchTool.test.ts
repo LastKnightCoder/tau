@@ -1,3 +1,4 @@
+import { parseVLCitationDirective } from "@/utils/vlCitation";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const electronMocks = vi.hoisted(() => ({
@@ -118,6 +119,7 @@ describe("vibeLearningSearchTool", () => {
       startLine: 21,
       endLine: 44,
       totalLines: 120,
+      pdfPage: 7,
       content: "局部正文",
     });
 
@@ -141,6 +143,12 @@ describe("vibeLearningSearchTool", () => {
       endLine: 44,
     });
     expect(payload.content).toBe("局部正文");
+    expect(parseVLCitationDirective(String(payload.citation))).toMatchObject({
+      page: 7,
+      resourceId: 1,
+      startLine: 21,
+      endLine: 44,
+    });
   });
 
   it("read_range 应按字符范围读取资源内容", async () => {

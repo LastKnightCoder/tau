@@ -36,6 +36,8 @@ export interface VideoFormat {
   /** 只含视频或只含音频的流；两者都为 false 时是音视频合一的流。 */
   videoOnly: boolean;
   audioOnly: boolean;
+  /** 可直接请求的 HTTPS 媒体，仅交付编码信息。 */
+  stream?: { videoCodec?: string; audioCodec?: string };
   ext?: string;
   width?: number;
   height?: number;

@@ -1,6 +1,9 @@
 # 部署脚本经 scp 上传到 Linux 执行，CRLF 会导致 bash "set: pipefail: invalid option name"
 *.sh text eol=lf
 
+# 主库和加列计划按 SQL 原文计算摘要，各平台检出时统一使用 LF。
+*.sql text eol=lf
+
 # 固定插件包与源码补丁按摘要核验，检出时必须保留原始字节。
 tests/fixtures/plugins/releases/** -text
 tests/fixtures/plugins/sources/** -text

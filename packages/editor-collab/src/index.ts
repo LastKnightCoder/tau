@@ -8,6 +8,6 @@ export { replayContentDocumentIntents } from "./replayContentDocumentIntents";
 export type { NodeTreeDocumentOptions } from "./nodeTreeDocument";
 
 export { createSharedTextField } from "./textFieldBinding";
-export { applyRemoteDocumentUpdate, holdRemoteDocumentUpdates } from "./remoteUpdates";
+export { applyRemoteDocumentUpdate, holdRemoteDocumentUpdates } from "@tau/collaboration";
 
 export { useTransientContentDocument } from "./useTransientContentDocument";

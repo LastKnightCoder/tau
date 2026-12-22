@@ -253,3 +253,39 @@ BEGIN
   INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'document',CAST(e.id AS TEXT),'updated',NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END FROM project_item e WHERE e.content_id=NEW.id AND (e.ref_type IS NULL OR e.ref_type IN ('','content'));
   INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'entity',CAST(e.id AS TEXT),'updated',e.plugin_id,e.kind,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END FROM plugin_entities e WHERE e.content_id=NEW.id AND e.orphaned_time IS NULL;
 END;
+
+CREATE TEMP TRIGGER IF NOT EXISTS pe_pomodoro_presets_ins AFTER INSERT ON main.pomodoro_presets
+WHEN NEW.deletion_key IS NULL
+BEGIN
+  INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'pomodoro-preset',CAST(NEW.id AS TEXT),'created',NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END WHERE 1;
+END;
+
+CREATE TEMP TRIGGER IF NOT EXISTS pe_pomodoro_presets_upd AFTER UPDATE ON main.pomodoro_presets
+WHEN OLD.deletion_key IS NULL OR NEW.deletion_key IS NULL
+BEGIN
+  INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'pomodoro-preset',CAST(NEW.id AS TEXT),CASE WHEN NEW.deletion_key IS NOT NULL THEN 'deleted' WHEN OLD.deletion_key IS NOT NULL THEN 'created' ELSE 'updated' END,NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END WHERE 1 OR (1);
+END;
+
+CREATE TEMP TRIGGER IF NOT EXISTS pe_pomodoro_presets_del AFTER DELETE ON main.pomodoro_presets
+WHEN OLD.deletion_key IS NULL
+BEGIN
+  INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'pomodoro-preset',CAST(OLD.id AS TEXT),'deleted',NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END WHERE 1;
+END;
+
+CREATE TEMP TRIGGER IF NOT EXISTS pe_pomodoro_sessions_ins AFTER INSERT ON main.pomodoro_sessions
+WHEN 1
+BEGIN
+  INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'pomodoro-session',CAST(NEW.id AS TEXT),'created',NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END WHERE 1;
+END;
+
+CREATE TEMP TRIGGER IF NOT EXISTS pe_pomodoro_sessions_upd AFTER UPDATE ON main.pomodoro_sessions
+WHEN (1)
+BEGIN
+  INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'pomodoro-session',CAST(NEW.id AS TEXT),'updated',NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END WHERE 1 OR (1);
+END;
+
+CREATE TEMP TRIGGER IF NOT EXISTS pe_pomodoro_sessions_del AFTER DELETE ON main.pomodoro_sessions
+WHEN 1
+BEGIN
+  INSERT INTO plugin_event_log(domain,entity_id,action,owner,subtype,origin,plugin_id) SELECT 'pomodoro-session',CAST(OLD.id AS TEXT),'deleted',NULL,NULL,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=1 THEN 'sync' ELSE 'app' END,CASE WHEN COALESCE((SELECT active FROM replica_install_context WHERE id='main'),0)=0 THEN (SELECT plugin_id FROM tau_plugin_event_context WHERE id=1) END WHERE 1;
+END;

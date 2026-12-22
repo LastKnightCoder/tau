@@ -74,7 +74,7 @@ pub(super) fn save(
     upload: &Upload,
     directory: &Path,
 ) -> Result<PathBuf, String> {
-    let Target::Upgrade { plan } = &upload.target else {
+    let Target::Upgrade { plan, .. } = &upload.target else {
         return Err(FAILURE.into());
     };
     if replica_commit::token(db)? != upload.expected {

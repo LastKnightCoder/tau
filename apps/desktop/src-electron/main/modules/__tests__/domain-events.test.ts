@@ -51,8 +51,9 @@ import { ContentDocumentTable } from "../tables/content-document";
 import { ContentDocumentBlocks } from "../tables/content-document-blocks";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { broadcastDatabaseChange } from "../database-notifications";
-import domainEvents from "../domain-events";
-import { ReplicaDriver } from "../database-replication/driver";
+import domainEvents, { domainEventSchema } from "../domain-events";
+import { installEventSchema } from "../database-replication/verified-image";
+import { domainEventQueue, ReplicaDriver } from "../database-replication/driver";
 import { replicaDatabaseConnection } from "../database-replication/managed";
 import { markContentOrigin, writeAsPlugin } from "../domain-event-origin";
 import PluginEntityTable from "../tables/plugin-entity";
@@ -138,6 +139,16 @@ describe("业务数据变更事件", () => {
       } finally {
         initial.close();
       }
+      const reader = new ReplicaDriver(
+        { verificationHost: { getPath: () => directory } },
+        join(directory, "events.db")
+      );
+      try {
+        installEventSchema(reader.db, domainEventSchema(reader.db));
+        expect(reader.verifiedImage?.("library", "day", "read")).toBe(true);
+      } finally {
+        reader.close();
+      }
       const next = open("1.0.1");
       try {
         expect(next.verifiedImage?.("library", "day", "read")).toBe(true);
@@ -155,6 +166,24 @@ describe("业务数据变更事件", () => {
       }
     } finally {
       rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("旧库核验声明不安装依赖预设删除标记的触发器，其他业务事件仍可写入", () => {
+    const old = new Database(":memory:");
+    try {
+      old.exec(MAIN_SCHEMA_SQL);
+      old.exec("ALTER TABLE pomodoro_presets DROP COLUMN deletion_key");
+      old.function("tau_domain_change", { varargs: true }, (_active, entity) => entity);
+      installEventSchema(old, domainEventSchema(old));
+      old.exec(`INSERT INTO pomodoro_presets(id,name,mode,create_time,update_time) VALUES(1,'old','countup',1,1);
+        INSERT INTO contents(id,create_time,update_time,content) VALUES(1,1,1,'[]');
+        INSERT INTO cards(create_time,update_time,tags,content_id) VALUES(1,1,'[]',1)`);
+      expect(old.prepare(`SELECT payload FROM ${domainEventQueue}`).pluck().all()).toEqual([
+        "card",
+      ]);
+    } finally {
+      old.close();
     }
   });
 

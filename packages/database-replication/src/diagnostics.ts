@@ -150,6 +150,7 @@ const steps = [
   "install-plan",
   "plan-snapshot",
   "plan-worker",
+  "nullable-upgrade",
   "after-write",
   "history-input",
   "history-generation",
@@ -253,6 +254,9 @@ export interface ReplicaDiagnosticDetail {
   readonly resourceStateReplays?: number;
   readonly sessionCaptureBytes?: number;
   readonly replayReloads?: number;
+  readonly replayDeltaUnits?: number;
+  readonly replayValidationRows?: number;
+  readonly replayValidations?: number;
   readonly decodedEvents?: number;
   readonly reusedEvents?: number;
   readonly reusedPages?: number;
@@ -652,6 +656,7 @@ const reasons = new Set([
   "receipt-checkpoint",
   "receipt-prefix",
   "receipt-resumed",
+  "replay-resumed",
   "receipt-hit",
   "receipt-facts",
   "receipt-miss",
@@ -659,6 +664,7 @@ const reasons = new Set([
   "receipt-unavailable",
   "receipt-saved",
   "receipt-skipped",
+  "receipt-busy",
   "receipt-stale",
   "receipt-error",
   "receipt-unchanged",
@@ -868,6 +874,9 @@ const emptyWork = {
   resourceStateReplays: 0,
   sessionCaptureBytes: 0,
   replayReloads: 0,
+  replayDeltaUnits: 0,
+  replayValidationRows: 0,
+  replayValidations: 0,
   decodedEvents: 0,
   decodedEventBytes: 0,
   admissionRows: 0,
@@ -952,6 +961,9 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     "resourceStateReplays",
     "sessionCaptureBytes",
     "replayReloads",
+    "replayDeltaUnits",
+    "replayValidationRows",
+    "replayValidations",
     "decodedEvents",
     "reusedEvents",
     "reusedPages",

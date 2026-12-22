@@ -1,4 +1,6 @@
 {
+  "quality": "画质",
+  "quality.value": "画质 {{quality}}",
   "seek.back": "快退 {{count}} 秒",
   "seek.forward": "快进 {{count}} 秒",
   "play": "播放",

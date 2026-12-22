@@ -1,3 +1,5 @@
+import { registerVideoSession } from "@tau/shared/src/components/MediaPlayer/videoSession";
+import { downloadVideo } from "@/services/video-downloads";
 import { useCallback, useEffect, useState } from "react";
 import { closeOnlineVideoStream, openRemoteVideoStream } from "@/commands/online-video-cache";
 import { videoSourceFailureText } from "@/services/video-surface.binding";
@@ -12,7 +14,10 @@ export interface UseRemoteVideoStreamResult {
 }
 
 /** 为远程公开视频直链（含 .m3u8）打开本机流式代理会话，卸载或换源时自动释放。 */
-export function useRemoteVideoStream(url: string | undefined): UseRemoteVideoStreamResult {
+export function useRemoteVideoStream(
+  url: string | undefined,
+  allowAuto = true
+): UseRemoteVideoStreamResult {
   useVideoSurfaceI18n();
   const [state, setState] = useState<{
     source: string | undefined;
@@ -36,6 +41,7 @@ export function useRemoteVideoStream(url: string | undefined): UseRemoteVideoStr
       return;
     }
     let cancelled = false;
+    let unregister: (() => void) | undefined;
     let activeSessionId: string | null = null;
     setState({ source: url, streamUrl: null, mode: null, loading: true, error: null });
 
@@ -46,6 +52,10 @@ export function useRemoteVideoStream(url: string | undefined): UseRemoteVideoStr
           return;
         }
         activeSessionId = result.sessionId;
+        if (allowAuto && result.mode === "stream")
+          unregister = registerVideoSession(result.url, {
+            playing: () => downloadVideo(url, true),
+          });
         setState({
           source: url,
           streamUrl: result.url,
@@ -62,12 +72,13 @@ export function useRemoteVideoStream(url: string | undefined): UseRemoteVideoStr
 
     return () => {
       cancelled = true;
+      unregister?.();
       if (activeSessionId) {
         void closeOnlineVideoStream(activeSessionId);
         activeSessionId = null;
       }
     };
-  }, [url, attempt]);
+  }, [url, attempt, allowAuto]);
 
   const current =
     state.source === url ? state : { streamUrl: null, mode: null, loading: !!url, error: null };

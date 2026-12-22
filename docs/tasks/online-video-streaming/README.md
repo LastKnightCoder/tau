@@ -1,5 +1,7 @@
 # 在线视频流式播放与目录选片
 
+> 本页记录前期桌面端方案，其中的「现状」指流式播放接入前。桌面与移动端后续方案见[在线视频播放与离线缓存](./playback-and-cache.md)，包括两端当前行为、各来源能力和全局开关。
+
 目标：将桌面端视频来源协议从“仅粘贴链接 + 先整片下载落盘再播放”扩展为“支持目录浏览选片 + 在线流式秒开（HTTP Range / HLS）”，作为与具体平台解耦的宿主通用能力；以夸克网盘与 OpenList 作为首批验证插件，打通在 Tau 中浏览、收藏并观看网盘/NAS 电影与长视频的完整闭环。
 
 设计稿：
@@ -309,8 +311,6 @@ async function proxyUpstream(session, upstreamUrl, req, res) {
    - 继续仅在添加时选清晰度，还是在 `VideoPlayer` 底栏加清晰度切换（通过可选 `getVariants`）？
 3. **音视频库与“随手看片”的关系**：
    - 统一“先从目录选片加入音视频库/项目/正文再播放”，还是在选片弹窗提供「直接观看（暂不入库）」或独立侧栏目录页？
-4. **流式视频的「手动离线缓存整片」入口**：
-   - 是否在后续阶段为流式视频补手动离线缓存整片入口？
 
 ## 进度
 
@@ -320,5 +320,5 @@ async function proxyUpstream(session, upstreamUrl, req, res) {
 - [x] 第一期范围与 UX 裁决确认（方案 B：插件 + 远程直链流式播放、后台静默刷新、界面零工程自述）
 - [x] 第一期实现与验证：SDK `stream`/`hls` + 主进程 `/video-stream` 代理 + `hls.js` + 桌面全视频载体接线 + 流式按需抽音频转录/索引
 - [x] 第二期宿主与官方插件升级：依赖倒置 `VideoProviderDefinition.picker` / `AudioProviderDefinition.picker` 槽位协议 + `onlineAudio` 配置与带请求头流式代理 + 桌面音视频全入口统一重构 + 清理宿主旧 `VideoList`/URL 解析实现 + Bilibili / YouTube / 小宇宙官方插件升级
-- [ ] 第三期：夸克网盘 / OpenList 等网盘直连插件实现与真实账号联调
+- [ ] 第三期：夸克网盘和 OpenList 已接入，待真实账号联调
 - [ ] 任务收尾与目录退役

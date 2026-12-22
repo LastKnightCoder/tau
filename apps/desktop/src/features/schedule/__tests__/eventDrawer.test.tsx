@@ -4,7 +4,10 @@ import { QueryClient, QueryClientProvider, notifyManager } from "@tanstack/react
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CalendarEvent, TodoItem } from "@/types";
 
-const transport = vi.hoisted(() => {
+import { connectTestDatabase } from "@/test-fixtures/database-reads";
+
+const transport = await vi.hoisted(async () => {
+  const { withReadReceipt } = await import("@/test-fixtures/database-reads");
   const state = {
     invoke: vi.fn(),
     confirmOpen: false,
@@ -14,9 +17,18 @@ const transport = vi.hoisted(() => {
   };
   Object.defineProperty(window, "electron", {
     configurable: true,
-    value: { platform: "win32", invoke: state.invoke, on: () => undefined, off: () => undefined },
+    value: {
+      platform: "win32",
+      invoke: withReadReceipt(state.invoke),
+      on: () => undefined,
+      off: () => undefined,
+    },
   });
   return state;
+});
+vi.mock("@/stores/useSettingStore", async () => {
+  const { create } = await import("zustand");
+  return { default: create(() => ({ setting: { database: { active: "schedule" } } })) };
 });
 vi.mock("@/hooks/useDatabaseConnected", () => ({ default: () => true }));
 vi.mock("@/page/PageProvider", () => ({
@@ -184,15 +196,7 @@ beforeEach(() => {
   transport.invoke.mockReset();
   transport.confirmOpen = false;
   transport.reminders = [];
-  Object.defineProperty(window, "electron", {
-    configurable: true,
-    value: {
-      platform: "win32",
-      invoke: transport.invoke,
-      on: () => undefined,
-      off: () => undefined,
-    },
-  });
+  connectTestDatabase("schedule");
   transport.invoke.mockImplementation(async (channel: string, input?: unknown) => {
     if (channel === "calendar:get-all")
       return [{ id: 1, title: "工作", color: "blue", archived: false, isInSystemGroup: false }];
@@ -297,7 +301,7 @@ it("撤销恢复备注和可编辑标题后编辑失焦自动保存，仍提交�
     changeInput(titleInput(), "A（已编辑）");
   });
   await act(async () => {
-    titleInput().dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    flushTitle();
   });
   await vi.waitFor(() => {
     const saved = transport.invoke.mock.calls.find(
@@ -328,7 +332,7 @@ it("提醒异步载入不误触自动保存或未保存守卫，载入前不提�
   await mount({ ...original, todoItemId: null });
   await act(async () => {
     changeInput(titleInput(), "提醒加载前改标题");
-    titleInput().dispatchEvent(new FocusEvent("blur", { bubbles: true }));
+    flushTitle();
   });
   expect(transport.invoke.mock.calls.some(([channel]) => channel === "calendar-event:update")).toBe(
     false

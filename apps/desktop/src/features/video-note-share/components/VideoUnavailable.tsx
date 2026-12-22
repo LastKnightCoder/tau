@@ -15,12 +15,14 @@ export function VideoUnavailable({
   description,
   actions = [],
   spinning,
+  recovery,
 }: {
   icon: LucideIcon;
   title: string;
   description?: string;
   actions?: UnavailableAction[];
   spinning?: boolean;
+  recovery?: React.ReactNode;
 }) {
   return (
     <div
@@ -49,6 +51,7 @@ export function VideoUnavailable({
               {action.label}
             </Button>
           ))}
+          {recovery}
         </div>
       )}
     </div>

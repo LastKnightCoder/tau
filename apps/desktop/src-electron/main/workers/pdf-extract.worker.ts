@@ -15,6 +15,7 @@ import {
   buildOutlineTreeFromEngine,
   extractInlineWasmBase64,
   normalizeExtractedPageText,
+  suspectPdfText,
   type ExtractPdfResult,
   type PdfExtractWorkerMessage,
   type PdfExtractWorkerRequest,
@@ -61,6 +62,26 @@ function post(message: PdfExtractWorkerMessage) {
   parentPort.postMessage(message);
 }
 
+function inkRows(raster: { data: ArrayBuffer; stride: number; width: number; height: number }) {
+  const pixels = new Uint8Array(raster.data);
+  let count = 0;
+  for (let y = 0; y < raster.height; y++) {
+    let dark = 0;
+    for (let x = 0; x < raster.width; x += 2) {
+      const i = y * raster.stride + x * 4;
+      if (
+        pixels[i + 3] > 64 &&
+        Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) < 225 &&
+        ++dark >= 3
+      ) {
+        count++;
+        break;
+      }
+    }
+  }
+  return count;
+}
+
 async function handleRequest(request: PdfExtractWorkerRequest): Promise<ExtractPdfResult> {
   const buffer = await fs.promises.readFile(request.resolvedPath);
   const engine = getWorkerEngine();
@@ -84,19 +105,74 @@ async function handleRequest(request: PdfExtractWorkerRequest): Promise<ExtractP
       },
     });
 
+    const ocr = request.ocr;
+    const required = new Set(ocr?.pages);
+    const batch: { page: PdfPageExtraction; image: import("@tau/plugins").OCRImage }[] = [];
+    const flush = async () => {
+      if (!ocr || !batch.length) return;
+      const reply = await new Promise<{ texts: string[]; error?: string }>(resolve => {
+        ocr.port.once("message", resolve);
+        ocr.port.postMessage(batch.map(item => item.image));
+      });
+      if (reply.error)
+        throw new Error(
+          "PDF 第 " + batch.map(item => item.page.pageNumber).join("、") + " 页：" + reply.error
+        );
+      batch.forEach(({ page }, i) => {
+        const text = reply.texts[i].trim();
+        if (!text && page.content) throw new Error("第 " + page.pageNumber + " 页未识别到文字");
+        page.content = text;
+        page.charCount = text.length;
+        page.recognized = true;
+      });
+      batch.length = 0;
+    };
     for (let index = 0; index < pageList.length; index += 1) {
       const pageInfo = pageList[index];
       const pageNumber = index + 1;
       pageIndexByObjNum.set(pageInfo.ref.objectNumber, index);
 
-      const snapshot = await doc.page(pageInfo.ref).text.get();
-      const content = normalizeExtractedPageText(snapshot.text);
+      const page = doc.page(pageInfo.ref);
+      const content = normalizeExtractedPageText((await page.text.get()).text);
       pages.push({
         pageNumber,
         content,
         charCount: content.length,
       });
 
+      const suspect = suspectPdfText(content);
+      if (
+        ocr &&
+        ((required.has(pageNumber) && content.length < 128) ||
+          (!content && !ocr.structured) ||
+          suspect)
+      ) {
+        const { width, height } = pageInfo.size;
+        const raster = await page.render.raw({
+          viewport: { kind: "scale", scale: 2048 / Math.max(width, height) },
+          rotation: pageInfo.rotation,
+          includeAnnotations: false,
+          includeFormFields: false,
+        });
+        // 共享同一图片资源的文字页也可能被 anydoc 标为扫描页，按实际绘制内容复核。
+        const ink = inkRows(raster);
+        if (ink > 0 && (!content || suspect || ink > raster.height * 0.1)) {
+          const sharp = (await import("sharp")).default;
+          const data = await sharp(Buffer.from(raster.data), {
+            raw: { width: raster.width, height: raster.height, channels: 4 },
+          })
+            .flatten({ background: "#fff" })
+            .png({ compressionLevel: 2 })
+            .toBuffer();
+          batch.push({
+            page: pages[pages.length - 1],
+            image: { width: raster.width, height: raster.height, mimeType: "image/png", data },
+          });
+          if (batch.length >= ocr.batchSize) await flush();
+        }
+      }
+      if (pageNumber === pageCount) await flush();
+      if (batch.length) continue;
       post({
         id: request.id,
         kind: "progress",
@@ -123,6 +199,7 @@ async function handleRequest(request: PdfExtractWorkerRequest): Promise<ExtractP
       outline: buildOutlineTreeFromEngine(outlineItems, pageIndexByObjNum),
     };
   } finally {
+    request.ocr?.port.close();
     await doc.close().catch(() => undefined);
   }
 }

@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMemoizedFn } from "ahooks";
 import { Check, Plus } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 import type { ColumnDef } from "@tau/database";
 import type { EntityCandidate } from "@/types";
 import { useContentLinkHost } from "../../ContentLinkHostContext";
@@ -185,10 +185,6 @@ export const ContentLinkPicker: React.FC<ContentLinkPickerProps> = ({
   });
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) {
-      event.stopPropagation();
-      return;
-    }
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
@@ -249,7 +245,8 @@ export const ContentLinkPicker: React.FC<ContentLinkPickerProps> = ({
             />
           );
         })}
-        <input
+        <Input
+          data-unstyled
           ref={inputRef}
           data-autofocus
           type="text"

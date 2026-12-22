@@ -86,7 +86,7 @@ import type { RegisteredPluginAction } from "@/app/plugins/runtime";
 import { useTransferStore } from "@/app/transferStore";
 import { useShellStore } from "@/app/shellStore";
 import { useThemeStore } from "@tau/themes/react";
-import { FADE_SCROLL_CLASS, Popover, Spinner, toast, useEdgeFade } from "@tau/ui";
+import { Input, FADE_SCROLL_CLASS, Popover, Spinner, toast, useEdgeFade } from "@tau/ui";
 import { openMarkdownInNewWindow } from "@/commands/file";
 import { exportPerfSnapshot } from "@/commands/perf";
 import { openFeedbackWindow } from "@/commands/feedback";
@@ -879,7 +879,6 @@ export function SearchPalette() {
   };
 
   const onInputKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing) return; // 输入法组合期间让位（确认候选等）
     if (e.key === "ArrowDown") {
       e.preventDefault();
       selectionSource.current = "keyboard";
@@ -996,7 +995,8 @@ export function SearchPalette() {
                 <X size={12} strokeWidth={2} />
               </button>
             ))}
-            <input
+            <Input
+              data-unstyled
               ref={inputRef}
               role="combobox"
               aria-label={t("title")}
@@ -1014,10 +1014,7 @@ export function SearchPalette() {
               }
               autoComplete="off"
               spellCheck={false}
-              onInput={e => {
-                if (!(e.nativeEvent as InputEvent).isComposing) processInputValue();
-              }}
-              onCompositionEnd={processInputValue}
+              onChange={processInputValue}
               onKeyDown={onInputKeyDown}
             />
             {(query || scopes.size > 0 || capture) && (

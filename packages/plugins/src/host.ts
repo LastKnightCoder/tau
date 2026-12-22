@@ -17,7 +17,7 @@ import {
   snapshotContributionText,
 } from "./contribution-i18n";
 import type { PluginHomePanelInput } from "./home";
-import type { ImporterDefinition } from "@tau/content-import";
+import type { ImporterDefinition } from "@tau/content-import/author";
 import type { PluginWindowDefinition } from "./windows";
 import {
   createI18nRuntime,
@@ -151,6 +151,7 @@ import type {
   TTSSynthesizeRequest,
   TTSVoice,
 } from "./tts";
+import type { OCRProviderDefinition } from "./ocr";
 import type { ASRProviderDefinition } from "./asr";
 import type { PluginWebSocket, PluginSocketOptions } from "./websocket";
 import type { ImageProviderDefinition } from "./images";
@@ -158,6 +159,7 @@ import type { EmbeddingProviderDefinition } from "./embeddings";
 import type { VideoProviderDefinition } from "./video";
 import type { AudioProviderDefinition } from "./audio";
 import type { PublishProviderDefinition } from "./publish";
+export { readVideoQualities } from "./video-qualities";
 export { assertLocalId, copyJson } from "./values";
 import {
   unavailableAI,
@@ -274,6 +276,17 @@ import {
   type PluginLocalPathOptions,
   type PluginEntityDescription,
 } from "./app";
+import { createPomodoroContext, runPomodoroAction, type PomodoroAdapter } from "./pomodoro-host";
+export { createPomodoroPrompts } from "./pomodoro-host";
+export type {
+  PomodoroAdapter,
+  PomodoroPort,
+  PomodoroWrite,
+  PomodoroTimerCommand,
+  PomodoroHistoryQuery,
+  PomodoroPresetRow,
+  PomodoroSessionRow,
+} from "./pomodoro-host";
 import type { PluginFlashcards } from "./flashcards";
 
 export type FlashcardsAdapter = {
@@ -1373,6 +1386,7 @@ export type PluginContributionKind =
   | "sync"
   | "upload"
   | "tts"
+  | "ocr"
   | "asr"
   | "images"
   | "embeddings"
@@ -1642,6 +1656,7 @@ export class PluginHost {
       };
       tts?: { register(context: PluginContext, definition: TTSProviderDefinition): Disposable };
       ttsSynthesis?: TTSSynthesisAdapter;
+      ocr?: { register(context: PluginContext, definition: OCRProviderDefinition): Disposable };
       asr?: { register(context: PluginContext, definition: ASRProviderDefinition): Disposable };
       websocket?:
         | PluginWebSocket
@@ -1676,6 +1691,7 @@ export class PluginHost {
       excerpts?: ExcerptsAdapter;
       materials?: MaterialsAdapter;
       materialActionFeedback?: { success(label: string): void; error(message: string): void };
+      pomodoro?: PomodoroAdapter;
       flashcards?: FlashcardsAdapter;
       mcp?: MCPAdapter;
       chat?: ChatAdapter;
@@ -2278,6 +2294,21 @@ export class PluginHost {
     context.embeddings = this.buildEmbeddingsContext(deps);
     context.video = this.buildVideoContext(deps);
     context.audio = this.buildAudioContext(deps);
+    context.ocr = Object.freeze({
+      register: this.makeProviderRegister<OCRProviderDefinition>(deps, {
+        kind: "ocr",
+        ownerError: "文字识别提供方必须属于当前插件",
+        unavailableError: "当前宿主不支持文字识别",
+        notActiveError: "文字识别插件尚未激活",
+        adapter: this.options.ocr,
+        validate: d => {
+          if (d.processing !== "local" && d.processing !== "remote")
+            throw new Error("请声明文字识别处理位置");
+        },
+        extraFields: d => ({ processing: d.processing }),
+        invoke: create => create(),
+      }),
+    });
     context.asr = this.buildASRContext(deps);
     context.websocket = this.buildWebSocketContext(deps);
     context.tts = this.buildTTSContext(deps);
@@ -2326,6 +2357,19 @@ export class PluginHost {
     context.flashcards = this.buildFlashcardsContext(deps);
     context.materials = this.buildMaterialsContext(deps);
     context.permissions = this.buildPermissionsContext(deps);
+    context.pomodoro = createPomodoroContext(this.options.pomodoro, {
+      context,
+      register,
+      declared: assertDeclared,
+      watchPermissions: notify => permissionsAdapter().subscribe?.(notify),
+      ensure: async keys => {
+        assertDeclared(keys);
+        await permissionsAdapter().ensure(context, owner, keys);
+        this.assertActive(entry, activation);
+      },
+      granted: async key =>
+        declared.has(key) && (await permissionsAdapter().query(context, key)) === "granted",
+    });
     context.data = Object.freeze({
       ...this.buildDataContext(deps),
       todos: this.buildTodosContext(deps),
@@ -4384,6 +4428,27 @@ export class PluginHost {
         });
       },
       run: async (action: PluginAppAction, options: unknown) => {
+        if (action === "pomodoro.open" || action === "pomodoro.start") {
+          this.assertActive(entry, activation);
+          const input = structuredClone(options ?? {}) as {
+            target?: import("./pomodoro").PluginPomodoroTarget;
+            view?: import("./pomodoro").PluginPomodoroView;
+          };
+          if (
+            action === "pomodoro.open" &&
+            (!input.view || !["focus", "history", "mini", "immersive"].includes(input.view))
+          )
+            throw new Error("未知番茄视图");
+          await runPomodoroAction(
+            this.options.pomodoro,
+            context,
+            action === "pomodoro.start"
+              ? { action, target: input.target }
+              : { action, view: input.view ?? "focus" }
+          );
+          this.assertActive(entry, activation);
+          return undefined as never;
+        }
         const request = readRunRequest(action, options);
         this.assertActive(entry, activation);
         if (!this.options.app) throw new Error("当前宿主不支持该动作");

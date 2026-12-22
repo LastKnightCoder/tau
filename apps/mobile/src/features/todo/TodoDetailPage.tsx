@@ -1,4 +1,5 @@
 import type { TodoReminderAnchor } from "@tau/shared/reminders";
+import { Textarea, useDraftValue } from "@tau/ui";
 import { useTodoI18n, todoTranslator } from "./i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMobileContentKit } from "../../services/editorKit";
@@ -115,6 +116,11 @@ function recurrenceTypeLabel(type: RecurrenceType): string {
   return todoTranslator.t("recurrence.custom");
 }
 
+function growTitle(el: HTMLTextAreaElement) {
+  el.style.height = "auto";
+  el.style.height = `${el.scrollHeight}px`;
+}
+
 export function TodoDetailPage({
   todoId,
   onBack,
@@ -156,7 +162,7 @@ export function TodoDetailPage({
     day => day.completedAt != null || day.skipped
   );
 
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useDraftValue(current?.title ?? "", todoId);
   const [descriptionContentId, setDescriptionContentId] = useState<number | null>(null);
 
   // Sheets
@@ -221,13 +227,11 @@ export function TodoDetailPage({
 
   // 字段级依赖：invalidate 后 current 引用变化但值未变时，不回灌覆盖用户正在输入的内容
   const currentId = current?.id;
-  const currentTitle = current?.title;
   const currentDescriptionContentId = current?.descriptionContentId;
   useEffect(() => {
     if (currentId == null) return;
-    setTitle(currentTitle ?? "");
     setDescriptionContentId(currentDescriptionContentId ?? null);
-  }, [currentId, currentTitle, currentDescriptionContentId]);
+  }, [currentId, currentDescriptionContentId]);
 
   useEffect(() => {
     if (current || !itemQuery.error) return;
@@ -237,10 +241,7 @@ export function TodoDetailPage({
 
   // 标题 textarea 自增高（rows=1 起点，换行自动撑高）
   useEffect(() => {
-    const el = titleTextareaRef.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${el.scrollHeight}px`;
+    if (titleTextareaRef.current) growTitle(titleTextareaRef.current);
   }, [title]);
 
   useEffect(() => {
@@ -258,10 +259,8 @@ export function TodoDetailPage({
   const handleSaveTitle = async () => {
     if (!current) return;
     const trimmed = title.trim();
-    if (!trimmed || trimmed === current.title) {
-      setTitle(current.title);
-      return;
-    }
+    setTitle(trimmed || current.title);
+    if (!trimmed || trimmed === current.title) return;
     try {
       await store.updateItem({ id: current.id, title: trimmed });
     } catch (error) {
@@ -595,11 +594,14 @@ export function TodoDetailPage({
                 onToggle={handleToggleMain}
               />
             </div>
-            <textarea
+            <Textarea
+              data-unstyled
               ref={titleTextareaRef}
+              key={todoId}
               value={title}
+              onChange={event => setTitle(event.currentTarget.value)}
               rows={1}
-              onChange={event => setTitle(event.target.value)}
+              onInput={event => growTitle(event.currentTarget)}
               onBlur={() => {
                 void handleSaveTitle();
               }}

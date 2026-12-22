@@ -9,6 +9,7 @@
  */
 
 import { ipcMain, BrowserWindow } from "electron";
+import type { PdfConversionOptions } from "./pdf-conversion";
 import { Module } from "../types/module";
 import { promises as fs } from "fs";
 import path from "path";
@@ -38,7 +39,7 @@ const DEFAULT_IMAGE_PROMPT = `请详细描述这张图片的内容，包括：
 
 请用中文回答，输出格式为 Markdown。`;
 
-interface ConvertFileParams {
+interface ConvertFileParams extends PdfConversionOptions {
   /** 文件内容 (base64 编码) - 与 filePath 二选一 */
   fileContent?: string;
   /** 原始文件名 */
@@ -169,7 +170,7 @@ class MarkItDownModule implements Module {
       }
 
       // 2. Node 原生转换
-      const result = await convertDocumentToMarkdown(targetFilePath, fileName);
+      const result = await convertDocumentToMarkdown(targetFilePath, fileName, params);
 
       console.log("[MarkItDown] Conversion result:", {
         success: result.success,

@@ -73,8 +73,8 @@ let host: HTMLDivElement;
 let client: QueryClient;
 let form: ReturnType<typeof useEventForm>;
 
-function Probe() {
-  form = useEventForm(activeEvent, done);
+function Probe({ autoSave = false }: { autoSave?: boolean }) {
+  form = useEventForm(activeEvent, done, { autoSave });
   return form.fields;
 }
 beforeEach(() => {
@@ -128,14 +128,14 @@ afterEach(() => {
   host?.remove();
   client.clear();
 });
-async function mount() {
+async function mount(autoSave = false) {
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
   await act(async () =>
     root?.render(
       <QueryClientProvider client={client}>
-        <Probe />
+        <Probe autoSave={autoSave} />
       </QueryClientProvider>
     )
   );
@@ -147,6 +147,61 @@ function changeTitle(value: string) {
   setter.call(input, value);
   input.dispatchEvent(new Event("input", { bubbles: true }));
 }
+
+it.each(["title", "location"] as const)(
+  "%s 组词期间停顿和同步刷新都保留输入，选词后才自动保存",
+  async field => {
+    // 组词超过自动保存间隔时曾把拼音当成日程内容发出，随后回执覆盖输入。
+    vi.useFakeTimers();
+    try {
+      activeEvent = { ...event, detailContent: description };
+      updateEvent.mockImplementation(async next => next);
+      await mount(true);
+      const input = host.querySelector<HTMLInputElement>(
+        field === "location"
+          ? 'input[aria-autocomplete="list"]'
+          : `input[placeholder="${scheduleText("event.titlePlaceholder")}"]`
+      );
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      if (!input || !setter) throw new Error("日程输入框未挂载");
+      await act(async () => {
+        input.focus();
+        input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        setter.call(input, "xiao he");
+        input.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(updateEvent).not.toHaveBeenCalled();
+      activeEvent = { ...activeEvent, title: "远端标题", location: "远端地点", updateTime: 5 };
+      await act(async () =>
+        root?.render(
+          <QueryClientProvider client={client}>
+            <Probe autoSave />
+          </QueryClientProvider>
+        )
+      );
+      expect(document.activeElement).toBe(input);
+      expect(input.value).toBe("xiao he");
+      await act(async () => {
+        setter.call(input, "小鹤");
+        input.dispatchEvent(
+          new CompositionEvent("compositionend", { bubbles: true, data: "小鹤" })
+        );
+        input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      await act(async () => vi.advanceTimersByTimeAsync(1000));
+      expect(updateEvent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          title: field === "title" ? "小鹤" : "远端标题",
+          location: field === "location" ? "小鹤" : "远端地点",
+          changedFields: [field],
+        })
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+);
 
 describe("日程表单数据接线", () => {
   it.each([true, false])("新建待办拒绝跨天输入而不是截断日期，全天=%s", async allDay => {

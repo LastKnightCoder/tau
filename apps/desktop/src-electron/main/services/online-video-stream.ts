@@ -36,6 +36,7 @@ export type StreamRefreshFn = (signal: AbortSignal) => Promise<RefreshedStream |
 export interface OpenVideoStreamOptions {
   owner?: WebContents | null;
   providerId?: string;
+  proxy?: string;
   kind: "stream" | "hls";
   stream: VideoStream;
   mimeType?: string;
@@ -63,6 +64,7 @@ interface StreamSession {
   token: string;
   ownerId: number;
   providerId?: string;
+  proxy?: string;
   kind: "stream" | "hls";
   stream: VideoStream;
   mimeType?: string;
@@ -157,6 +159,7 @@ export class OnlineVideoStreamService {
       token,
       ownerId,
       providerId: options.providerId,
+      proxy: options.proxy,
       kind: options.kind,
       stream: {
         url: options.stream.url,
@@ -370,6 +373,7 @@ export class OnlineVideoStreamService {
         : {}),
       signal: controller.signal,
       fetchImpl: this.fetchImpl,
+      proxy: session.proxy,
     });
   }
 

@@ -1,8 +1,9 @@
+use super::common::digest_hex;
+use ring::digest::{self, SHA256};
 use rusqlite::{
     params, session::Session, Connection, OptionalExtension, Transaction, TransactionBehavior,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::ops::{Deref, DerefMut};
@@ -346,11 +347,46 @@ struct Capture<'a> {
     configuration: String,
     schema_cookie: i64,
 }
+// 后台核验只读取这个信号，业务事务不等待核验线程或共享数据库锁。
+static WRITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static LAST_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn monotonic_ms() -> u64 {
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis() as u64
+        + 1
+}
+pub(super) fn writing() -> bool {
+    use std::sync::atomic::Ordering;
+    let last = LAST_WRITE.load(Ordering::Relaxed);
+    WRITERS.load(Ordering::Relaxed) > 0 || (last != 0 && monotonic_ms().saturating_sub(last) < 120)
+}
+pub(super) fn note_interaction() {
+    LAST_WRITE.store(monotonic_ms(), std::sync::atomic::Ordering::Relaxed);
+}
+struct WriteActivity;
+impl WriteActivity {
+    fn enter() -> Self {
+        WRITERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+}
+impl Drop for WriteActivity {
+    fn drop(&mut self) {
+        use std::sync::atomic::Ordering;
+        note_interaction();
+        WRITERS.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 pub(crate) struct CapturedTransaction<'a> {
     database: &'a Connection,
     transaction: Transaction<'a>,
     capture: Option<Capture<'a>>,
     diagnostic: Option<super::replica_diagnostics::CaptureDiagnostic>,
+    activity: WriteActivity,
 }
 impl<'a> Deref for CapturedTransaction<'a> {
     type Target = Transaction<'a>;
@@ -371,6 +407,7 @@ pub(crate) fn transaction_with_behavior(
     db: &Connection,
     behavior: TransactionBehavior,
 ) -> rusqlite::Result<CapturedTransaction<'_>> {
+    let activity = WriteActivity::enter();
     let transaction = Transaction::new_unchecked(db, behavior)?;
     let exists:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='replica_capture_state' AND type='table')",[],|row|row.get(0))?;
     let configuration: Option<(String, i64)> = if exists {
@@ -420,6 +457,7 @@ pub(crate) fn transaction_with_behavior(
     };
     Ok(CapturedTransaction {
         database: db,
+        activity,
         transaction,
         capture,
         diagnostic,
@@ -432,7 +470,7 @@ struct Parts<'a> {
     buffer: Vec<u8>,
     count: usize,
     total: usize,
-    digest: Sha256,
+    digest: digest::Context,
     error: Option<rusqlite::Error>,
 }
 impl Parts<'_> {
@@ -443,9 +481,9 @@ impl Parts<'_> {
         self.digest.update(&self.buffer);
         // 第一片也是整批的前缀，单片事务无需重复扫描载荷。
         let part_hash = if self.count == 0 {
-            self.digest.clone().finalize()
+            self.digest.clone().finish()
         } else {
-            Sha256::digest(&self.buffer)
+            digest::digest(&SHA256, &self.buffer)
         };
         self.db.execute(
             "INSERT INTO replica_capture_parts(batch_id,part,bytes,sha256)VALUES(?1,?2,?3,?4)",
@@ -453,7 +491,7 @@ impl Parts<'_> {
                 self.batch,
                 self.count as i64,
                 self.buffer,
-                format!("{part_hash:x}")
+                digest_hex(part_hash)
             ],
         )?;
         self.count += 1;
@@ -522,6 +560,7 @@ impl CapturedTransaction<'_> {
             transaction,
             capture,
             mut diagnostic,
+            activity: _activity,
         } = self;
         if let Some(diagnostic) = diagnostic.as_mut() {
             diagnostic.start_capture();
@@ -567,7 +606,7 @@ impl CapturedTransaction<'_> {
                         buffer: Vec::new(),
                         count: 0,
                         total: 0,
-                        digest: Sha256::new(),
+                        digest: digest::Context::new(&SHA256),
                         error: None,
                     };
                     let result = capture.session.changeset_strm(&mut sink);
@@ -580,7 +619,7 @@ impl CapturedTransaction<'_> {
                         transaction
                             .execute("DELETE FROM replica_capture_batches WHERE id=?1", [batch])?;
                     } else {
-                        let hash = format!("{:x}", sink.digest.finalize());
+                        let hash = digest_hex(sink.digest.finish());
                         transaction.execute("UPDATE replica_capture_batches SET byte_length=?1,part_count=?2,payload_hash=?3 WHERE id=?4",params![sink.total as i64,sink.count as i64,hash,batch])?;
                         if let Some(diagnostic) = diagnostic.as_mut() {
                             diagnostic.captured(sink.total, hash);
@@ -642,6 +681,7 @@ impl CapturedTransaction<'_> {
             transaction,
             capture,
             mut diagnostic,
+            activity: _activity,
         } = self;
         let rollback = capture.as_ref().map(|capture| capture.observation.clone());
         drop(capture);

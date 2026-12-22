@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { RemoteVideoFailure } from "../../../../shared/remote-video-failure";
 // @vitest-environment node
 import { Readable } from "node:stream";
@@ -22,14 +23,21 @@ vi.mock("@/electron", () => ({
   invoke: async (name: string, ...args: unknown[]) => {
     const handler = state.handlers.get(name);
     if (!handler) throw new Error("missing handler " + name);
-    return structuredClone(await handler({ sender: state.sender }, ...args));
+    return structuredClone(
+      await handler({ sender: Object.assign(new EventEmitter(), state.sender) }, ...args)
+    );
   },
   on: (_name: string, listener: (event: unknown, data: unknown) => void) =>
     state.listeners.add(listener),
   off: (_name: string, listener: (event: unknown, data: unknown) => void) =>
     state.listeners.delete(listener),
 }));
-vi.mock("node-fetch", () => ({ default: state.fetch }));
+vi.mock("../../services/online-video-stream-request", () => ({
+  fetchMediaStream: async (...args: unknown[]) => {
+    const result = await state.fetch(...args);
+    return { ...result, body: result.body ? Readable.toWeb(result.body) : null };
+  },
+}));
 vi.mock("../../utils/PathUtil", () => ({
   default: { getAppDir: () => state.root, getHomeDir: () => state.root },
 }));
@@ -55,6 +63,7 @@ it("实际下载时点携带语义和原message，缓存与用户文件名不受
   state.root = await mkdtemp(path.join(os.tmpdir(), "tau-remote-progress-"));
   state.fetch.mockResolvedValue({
     ok: true,
+    status: 200,
     headers: { get: () => "4" },
     body: Readable.from([Buffer.from([1, 2, 3, 4])]),
   });
@@ -174,6 +183,7 @@ it("网页响应和伪装成视频的HTML不会落入缓存，可换成视频直
   for (const contentType of ["text/html; charset=utf-8", "application/octet-stream"]) {
     state.fetch.mockResolvedValueOnce({
       ok: true,
+      status: 200,
       headers: new Headers({ "content-type": contentType }),
       body: Readable.from([
         Buffer.from("\uFEFF \n<!DOCTYPE HTML><html><body>播放器</body></html>"),
@@ -188,6 +198,7 @@ it("网页响应和伪装成视频的HTML不会落入缓存，可换成视频直
   }
   state.fetch.mockResolvedValueOnce({
     ok: true,
+    status: 200,
     headers: new Headers({ "content-type": "video/mp4" }),
     body: Readable.from([Buffer.from([0, 0, 0, 24, 102, 116, 121, 112])]),
   });
@@ -205,6 +216,7 @@ it("下载流中断时删除半成品，不留下可播放缓存", async () => {
   const error = new Error("connection interrupted");
   state.fetch.mockResolvedValueOnce({
     ok: true,
+    status: 200,
     headers: new Headers({ "content-type": "video/mp4" }),
     body: Readable.from(
       (async function* () {

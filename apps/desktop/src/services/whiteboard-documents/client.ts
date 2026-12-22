@@ -118,6 +118,9 @@ export class WhiteboardDocumentClient {
   private receiveTail = Promise.resolve();
   private observedRevision = -1;
   private flushing?: Promise<void>;
+  private checkpointTimer?: ReturnType<typeof setTimeout>;
+  private coalesceUpdates = false;
+  private checkpointStarted = 0;
   private persisted = new Map<string, Promise<void>>();
   private sequence = 0;
   private closed = false;
@@ -221,6 +224,7 @@ export class WhiteboardDocumentClient {
     try {
       const opened = await this.backend.open(this.target, this.viewId);
       const { leaseId, pageId, identity } = opened;
+      this.coalesceUpdates = opened.coalesceUpdates === true;
       this.opened = { leaseId, pageId, identity };
       if ((await this.model.receive(opened.state)).status !== "applied")
         throw new Error("白板基线不完整");
@@ -275,8 +279,25 @@ export class WhiteboardDocumentClient {
   ) => {
     if (!transaction.local || this.closed || !this.opened) return;
     this.stage(update);
-    void this.flush().catch(() => undefined);
+    if (this.coalesceUpdates) this.scheduleCheckpoint();
+    else void this.flush().catch(() => undefined);
   };
+  finishComposition(): void {
+    // 上屏后尽早保存已积累的输入。短词连续上屏时仍合并，等待最后的 input 事件进入同一批。
+    if (!this.checkpointTimer || performance.now() - this.checkpointStarted < 250) return;
+    clearTimeout(this.checkpointTimer);
+    this.checkpointTimer = undefined;
+    this.scheduleCheckpoint(0);
+  }
+  private scheduleCheckpoint(delay = 1000) {
+    // 上一次提交期间到达的新输入归入下一批，避免后台追着每个按键提交整板。
+    if (this.flushing || this.checkpointTimer || this.closed || this.stale) return;
+    this.checkpointStarted = performance.now();
+    this.checkpointTimer = setTimeout(() => {
+      this.checkpointTimer = undefined;
+      if (!this.closed && !this.stale) void this.save(true).catch(() => undefined);
+    }, delay);
+  }
   private stage(update: Uint8Array): PendingWhiteboardUpdate {
     const opened = this.opened;
     if (!opened || this.closed || this.stale) throw new Error("白板视图已失效");
@@ -421,13 +442,22 @@ export class WhiteboardDocumentClient {
     this.receiveTail = task.catch(error => this.fail(error));
     await task;
   }
-  async flush(): Promise<void> {
+  flush(): Promise<void> {
+    return this.save(false);
+  }
+  private async save(background: boolean): Promise<void> {
     await this.ready;
     if (this.closed) throw new Error("白板会话已关闭");
     const opened = this.opened;
     if (!opened) throw new Error("白板会话未打开");
     if (!this.state.frozen) this.flushInputs();
-    if (this.flushing) return this.flushing;
+    clearTimeout(this.checkpointTimer);
+    this.checkpointTimer = undefined;
+    if (this.flushing) {
+      await this.flushing;
+      if (!background && this.pending.length) await this.flush();
+      return;
+    }
     const run = async () => {
       let repaired = false;
       try {
@@ -481,6 +511,7 @@ export class WhiteboardDocumentClient {
             this.pending.splice(0, records.length);
             this.set(receipt);
             if (receipt.error) throw new Error(receipt.error);
+            if (background && this.pending.length) return;
           }
           await this.receiveTail;
           const receipt = await this.backend.flush(opened.leaseId);
@@ -491,7 +522,7 @@ export class WhiteboardDocumentClient {
             phase: this.pending.length ? "saving" : "saved",
             error: undefined,
           });
-          if (!this.pending.length) break;
+          if (background || !this.pending.length) break;
         }
       } catch (error) {
         console.error("[whiteboard-sync] 本机保存未完成", {
@@ -512,7 +543,10 @@ export class WhiteboardDocumentClient {
     } finally {
       this.flushing = undefined;
     }
-    if (this.pending.length) await this.flush();
+    if (this.pending.length) {
+      if (background) this.scheduleCheckpoint();
+      else await this.flush();
+    }
   }
   private async drain(event: WhiteboardDocumentFlushRequest): Promise<void> {
     if (this.closed || this.stale) return;
@@ -598,6 +632,7 @@ export class WhiteboardDocumentClient {
   /** 只用于进程终止模拟或已经完成持久化的释放，不把它当作保存。 */
   dispose(): void {
     if (this.closed) return;
+    clearTimeout(this.checkpointTimer);
     this.closed = true;
     this.cleanup.splice(0).forEach(fn => fn());
     this.doc.off("update", this.local);

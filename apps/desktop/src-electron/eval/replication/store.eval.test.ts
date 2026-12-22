@@ -5,12 +5,13 @@ import {
 } from "@tau/collaboration/replication";
 import type { ReplicaFieldKind } from "@tau/database-replication/large-field";
 import { persistBindings, standaloneImage } from "@tau/database-replication/physical";
+import { createFactMirror } from "@tau/database-replication/fact-mirror";
 import { ReplicaPhysicalRows } from "@tau/database-replication/physical-rows";
 import {
   ReplicaProjections,
   type ReplicaProjectionScope,
 } from "@tau/database-replication/projections";
-import { encodeStoredRow } from "@tau/database-replication/row-encoding";
+import { decodeStoredRow, encodeStoredRow } from "@tau/database-replication/row-encoding";
 import { readReplicaRowWitness } from "@tau/database-replication/row-witness";
 import { ReplicaRows } from "@tau/database-replication/rows";
 import { replicaReferenceStorageCompleted } from "@tau/database-replication/reference-storage";
@@ -42,10 +43,48 @@ import {
 } from "../../main/modules/database-replication/fact-repair";
 import { upgradeImageDigest, ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { managedReplicaDatabase } from "../../main/modules/database-replication/managed";
+import { ReplayFields } from "../../main/modules/database-replication/replay-fields";
 import { binding, exchange, namespace, peer, policies, schema, visible } from "./fixture";
 
 const owned: ReplicaStore[] = [];
 const directories: string[] = [];
+
+it("二进制物化行保留规范逻辑长度，错误字典、尾部损坏或超限都不能被采纳", () => {
+  const stamp = { clock: "1", actor: "设备", sequence: "1" };
+  const ref = { table: "notes", key: "abc", birth: "keyed" };
+  const row = {
+    ref,
+    deleted: false,
+    lifecycle: stamp,
+    lifecycleEvent: "a#1",
+    fields: {
+      body: {
+        stamp,
+        event: "a#1",
+        value: {
+          kind: "values" as const,
+          values: [sqlValue(new Uint8Array(70000).fill(42)), sqlValue('中"文')],
+        },
+      },
+    },
+  };
+  const dictionary = Buffer.from("local-baseline");
+  const payload = encodeStoredRow(row, dictionary);
+  const record = {
+    row_key: JSON.stringify([ref.table, ref.key, ref.birth]),
+    table_name: ref.table,
+    global_key: ref.key,
+    birth: ref.birth,
+    payload,
+  };
+  const limit = Buffer.byteLength(canonicalJson(row));
+  expect(decodeStoredRow(record, () => dictionary, limit)).toEqual(row);
+  expect(() => decodeStoredRow(record, () => dictionary, limit - 1)).toThrow();
+  expect(() => decodeStoredRow(record, () => Buffer.from("another-baseline"))).toThrow();
+  const damaged = Buffer.from(payload);
+  damaged[damaged.length - 1] ^= 1;
+  expect(() => decodeStoredRow({ ...record, payload: damaged }, () => dictionary)).toThrow();
+});
 
 it("手改已同步字段后只预览可重放的更新，保留待发修改并拒绝猜测缺失行", async () => {
   const store = await peer();
@@ -1581,6 +1620,43 @@ it("唯一约束冲突的结果与到达顺序无关且不阻塞同设备的独�
   ]);
 });
 
+it("没有新收件时重开仍能安装上轮等待的二进制原件，重复回放不重复写入", async () => {
+  const home = mkdtempSync(join(tmpdir(), "tau-replay-"));
+  directories.push(home);
+  const file = join(home, "receiver.db");
+  const source = await peer();
+  owned.push(source);
+  const target = await peer(source.checkpoint(), file, "receiver", {
+    storeOptions: { deferApply: () => ["local-preparation:document"] },
+  });
+  owned.push(target);
+  const bytes = Buffer.alloc(48000, 0xab);
+  source.write(db => db.prepare("INSERT INTO opaque(bits) VALUES(?)").run(bytes));
+  await exchange(source, target);
+  expect(target.outcomes().map(row => row.status)).toEqual(["waiting"]);
+  expect(target.driver.db.prepare("SELECT bits FROM opaque").get()).toBeUndefined();
+  target.close();
+
+  const fields = new ReplayFields(join(home, "values"));
+  try {
+    const resumed = await peer(undefined, file, "receiver", {
+      storeOptions: {
+        eventWindow: false,
+        stageReplayFields: input => fields.stage(input),
+        stageInstall: driver => fields.install(driver, file),
+      },
+    });
+    owned.push(resumed);
+    resumed.reconcile();
+    resumed.reconcile();
+    fields.check();
+    expect(resumed.outcomes().map(row => row.status)).toEqual(["applied"]);
+    expect(resumed.driver.db.prepare("SELECT bits FROM opaque").pluck().all()).toEqual([bytes]);
+  } finally {
+    fields.close();
+  }
+});
+
 it("乱序与重复收件等待前置创建并且只物化一次", async () => {
   const [left, right] = await pair();
   left.write(db => db.prepare("INSERT INTO notes(title,body) VALUES('一','原文')").run());
@@ -1613,6 +1689,35 @@ it("删除阻止迟到更新复活且不会复用已删除的本机编号", asyn
   expect(visible(right)).toEqual([]);
   left.write(db => db.prepare("INSERT INTO notes(title,body) VALUES('二','新')").run());
   expect(left.driver.db.prepare("SELECT id FROM notes").pluck().get()).toBe(2n);
+});
+
+it("WASM 核验副本保留零长二进制、内嵌空字符、宽整数和实数", async () => {
+  const runtime = await WasmReplicaRuntime.create();
+  const store = await peer(undefined, ":memory:", "phone", {
+    driver: runtime.open(),
+    initialize(db) {
+      db.exec(
+        "INSERT INTO opaque(bits,wide,real_value,nullable) VALUES(x'',9223372036854775806,2.0,'a'||char(0)||'b'),(x'00FF',-9223372036854775807,0.25,NULL)"
+      );
+    },
+  });
+  owned.push(store);
+  const mirror = createFactMirror(store.driver, store.profile);
+  try {
+    expect(
+      mirror.db
+        .prepare(
+          "SELECT typeof(bits),hex(bits),wide,typeof(real_value),real_value,hex(nullable),nullable IS NULL FROM opaque ORDER BY id"
+        )
+        .raw()
+        .all()
+    ).toEqual([
+      ["blob", "", 9223372036854775806n, "real", 2, "610062", 0n],
+      ["blob", "00FF", -9223372036854775807n, "real", 0.25, "", 1n],
+    ]);
+  } finally {
+    mirror.close();
+  }
 });
 
 it("原始 BLOB 与大整数跨设备保真，失败的写入不留下发件记录", async () => {

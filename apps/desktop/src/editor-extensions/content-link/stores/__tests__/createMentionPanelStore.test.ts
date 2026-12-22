@@ -8,10 +8,6 @@ vi.mock("../../components/utils", () => ({
   wrapContentLink: (...args: unknown[]) => wrapContentLink(...args),
 }));
 
-vi.mock("../../plugins/withMentionCommands", () => ({
-  cleanupMentionPanel: vi.fn(),
-}));
-
 describe("createMentionPanelStore", () => {
   it("选择 mention 时应使用内容标题作为内联显示文本", () => {
     const editor = createEditor();

@@ -5,12 +5,16 @@ import { readResourceAliases, type ResourceAlias } from "@tau/collaboration/repl
 import { canonicalJson, sqlValue } from "@tau/db-schema/replication";
 import { collectWhiteboardDocumentResources } from "@tau/collaboration";
 
+export function collectBoardResources(documentId: string, doc: Y.Doc) {
+  const owner = doc.share.has("meta") ? String(doc.getMap("meta").get("documentId")) : documentId;
+  return { owner, references: collectWhiteboardDocumentResources(doc) };
+}
+
 export function whiteboardResourceReferences(documentId: string, state: Uint8Array) {
   const doc = new Y.Doc({ gc: false });
   try {
     Y.applyUpdate(doc, state);
-    const owner = doc.share.has("meta") ? String(doc.getMap("meta").get("documentId")) : documentId;
-    return { owner, references: collectWhiteboardDocumentResources(doc) };
+    return collectBoardResources(documentId, doc);
   } finally {
     doc.destroy();
   }

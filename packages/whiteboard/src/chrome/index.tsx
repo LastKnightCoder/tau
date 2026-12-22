@@ -324,7 +324,7 @@ export function Field({
 }: {
   label?: ReactNode;
   value?: ReactNode;
-  children: ReactNode;
+  children?: ReactNode;
   className?: string;
 }) {
   return (
@@ -356,7 +356,7 @@ function swatchStyle(look: SwatchLook): CSSProperties {
     };
   if (look.kind === "default")
     return { background: "var(--tau-bg-surface)", boxShadow: "inset 0 0 0 2px var(--tau-ink-1)" };
-  const stroke = look.stroke ?? `color-mix(in srgb, ${look.fill}, #000 12%)`;
+  const stroke = look.stroke ?? `color-mix(in srgb, ${look.fill}, var(--tau-ink-1) 12%)`;
   return {
     background: look.fill,
     boxShadow: `inset 0 0 0 2px ${stroke}, 0 0 0 1px var(--tau-line-2)`,
@@ -372,27 +372,16 @@ export interface SwatchOption extends SwatchLook {
   label: string;
 }
 
-/** 无当前自定义色时取色器的初始色：显式写死为 input[type=color] 的原生默认，避免被当成设计色维护 */
-const NATIVE_COLOR_DEFAULT = "#000000";
-
-/** 自定义色入口的彩虹环：取色器控件的通用功能视觉，色相环与主题无关 */
-const RAINBOW_RING =
-  "conic-gradient(#f87171, #fbbf24, #34d399, #60a5fa, #a78bfa, #f472b6, #f87171)";
-
 /** 色板：22px 圆色块，选中 = surface 间隙 + accent 外环 */
 export function SwatchRow({
   options,
   value,
   onChange,
-  custom,
 }: {
   options: SwatchOption[];
   value: string | null | undefined;
   onChange: (key: string) => void;
-  /** 末尾「自定义颜色」 */
-  custom?: { value?: string; onChange: (hex: string) => void };
 }) {
-  const { t } = useAttributeI18n();
   return (
     <div className="flex flex-wrap gap-1.5">
       {/* 现状色板里有同色值的条目（如「粉」「红」共用描边色），key 带序号 */}
@@ -408,26 +397,6 @@ export function SwatchRow({
           />
         </Tooltip>
       ))}
-      {custom && (
-        <Tooltip content={t("attributes.customColor")} placement="top" arrow={false}>
-          <label
-            className="ring-line-2 relative size-[22px] cursor-pointer overflow-hidden rounded-full ring-1"
-            style={{ background: RAINBOW_RING }}
-          >
-            <input
-              type="color"
-              aria-label={t("attributes.customColor")}
-              value={
-                custom.value && /^#[0-9a-f]{6}$/i.test(custom.value)
-                  ? custom.value
-                  : NATIVE_COLOR_DEFAULT
-              }
-              onChange={e => custom.onChange(e.target.value)}
-              className="absolute inset-0 cursor-pointer opacity-0"
-            />
-          </label>
-        </Tooltip>
-      )}
     </div>
   );
 }

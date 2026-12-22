@@ -14,8 +14,14 @@ import { isValidElement, useMemo, type MouseEvent, type ReactNode } from "react"
 import { Tooltip, toast } from "@tau/ui";
 import { openWebInDock } from "@/features/web/openInDock";
 import { getActivePageChatContext } from "@/services/active-page-chat-context";
-import { buildPdfCitationMarkerLabel, type PdfCitationTarget } from "@/utils/pdfCitation";
-import { buildEbookCitationMarkerLabel, type EbookCitationTarget } from "@/utils/ebookCitation";
+import {
+  buildPdfCitationMarkerLabel,
+  type PdfCitationTarget,
+} from "@tau/shared/src/book-tools/pdfCitation";
+import {
+  buildEbookCitationMarkerLabel,
+  type EbookCitationTarget,
+} from "@tau/shared/src/book-tools/ebookCitation";
 import BlockCard from "@/components/BlockCard";
 import { RecoverableBoundary } from "@/components/ErrorState";
 import { blockRegistry } from "@/utils/blockRegistry";

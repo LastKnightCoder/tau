@@ -31,7 +31,7 @@ import {
 } from "@tau/shared/reminders";
 import type { TaskReminder } from "@tau/shared/task-assistant";
 import type { Editor as SlateEditor } from "slate";
-import { cn } from "@tau/ui";
+import { Textarea, cn, useDraftValue } from "@tau/ui";
 import { mobileI18n } from "../../services/i18n";
 import { TaskRemindersSheet } from "../reminders/TaskRemindersSheet";
 import {
@@ -513,28 +513,14 @@ export function ContentDetailPage(props: ContentDetailPageProps) {
   const [pageRootEl, setPageRootEl] = useState<HTMLDivElement | null>(null);
   const [voiceSheetOpen, setVoiceSheetOpen] = useState(false);
 
-  const [titleDraft, setTitleDraft] = useState(() =>
-    resolveTitle({
-      contentTitle: props.contentTitle,
-      contentId: props.contentId,
-    })
-  );
-  useEffect(() => {
-    setTitleDraft(
-      resolveTitle({
-        contentTitle: props.contentTitle,
-        contentId: props.contentId,
-      })
-    );
-  }, [props.contentId, props.contentTitle]);
+  const [titleDraft, setTitleDraft] = useDraftValue(resolveTitle(props), props.contentId);
   const titleAreaRef = useRef<HTMLTextAreaElement | null>(null);
   // 标题由各业务表管理（协作投影只回写正文），始终走本地重命名路径
   const commitTitle = () => {
     const next = titleDraft.trim();
-    if (!next || next === (props.contentTitle ?? "").trim()) {
-      return;
-    }
-    props.onTitleCommit?.(next);
+    const saved = resolveTitle(props);
+    setTitleDraft(next || saved);
+    if (next && next !== saved) props.onTitleCommit?.(next);
   };
   // 系统返回手势/物理返回键直接卸载组件时不触发 onBlur，用 ref 兜底提交最新草稿
   const commitTitleRef = useRef(commitTitle);
@@ -743,18 +729,18 @@ export function ContentDetailPage(props: ContentDetailPageProps) {
 
         {props.titleEditable ? (
           <div className="pt-2">
-            <textarea
+            <Textarea
+              data-unstyled
               ref={node => {
                 titleAreaRef.current = node;
                 autoGrowTitle(node);
               }}
+              key={props.contentId}
               value={titleDraft}
+              onChange={event => setTitleDraft(event.currentTarget.value)}
               rows={1}
               placeholder={readingT("detail.titlePlaceholder")}
-              onChange={event => {
-                setTitleDraft(event.target.value);
-                autoGrowTitle(event.target);
-              }}
+              onInput={event => autoGrowTitle(event.currentTarget)}
               onBlur={commitTitle}
               className="text-ink-1 caret-accent placeholder:text-ink-3 mobile-reading-font mt-2 w-full resize-none border-none bg-transparent text-[31px] leading-tight font-extrabold tracking-[-0.02em] outline-none"
             />

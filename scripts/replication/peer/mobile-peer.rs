@@ -90,6 +90,8 @@ mod common {
             .unwrap_or(0)
     }
 }
+#[path = "../../../apps/mobile/src-tauri/src/database/main_nullable_columns.rs"]
+mod migrator;
 #[path = "../../../apps/mobile/src-tauri/src/database/plugin_events.rs"]
 pub(crate) mod plugin_events;
 mod database {

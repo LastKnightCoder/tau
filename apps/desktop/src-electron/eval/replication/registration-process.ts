@@ -8,6 +8,9 @@ import {
 } from "@tau/database-replication/registration";
 import { LocalSecrets } from "../../main/services/local-secrets";
 
+// 标准输出只承载登记结果，诊断日志不能混入父进程读取的 JSON。
+console.info = console.error;
+
 // 独立进程故障夹具只替换系统密钥边界，登记状态机和SQLite事务均用生产实现。
 const [directory, operation] = process.argv.slice(2);
 if (!directory || !operation) throw new Error("missing registration fixture scope");

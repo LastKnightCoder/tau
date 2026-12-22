@@ -572,6 +572,7 @@ pub(crate) fn release_window(owner: &str) {
 pub(crate) fn respond(
     owner: &str,
     request: tauri::http::Request<Vec<u8>>,
+    validate_upgrade: impl FnOnce(&CaptureScope) -> Result<(), String>,
 ) -> tauri::http::Response<Vec<u8>> {
     use tauri::http::{Method, Response};
     let response = Response::builder()
@@ -595,6 +596,10 @@ pub(crate) fn respond(
             .as_bytes();
         if header.len() > 2048 {
             return Err(INVALID.into());
+        }
+        if header.first() == Some(&b'{') {
+            let chunk = serde_json::from_slice(header).map_err(|_| INVALID)?;
+            return super::read_upgrade_chunk(chunk, validate_upgrade).map_err(|_| STALE.into());
         }
         read_request(owner, serde_json::from_slice(header).map_err(|_| INVALID)?)
     })();

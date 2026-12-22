@@ -27,6 +27,7 @@ import {
 import { WHITEBOARD_LIMITS, assertWhiteboardBudget } from "./model-limits";
 import { assertWhiteboardDataPatch, assertWhiteboardJson } from "./whiteboard-contract";
 import { sharedValueEquals } from "./shared-values";
+import { waitForDocumentInput } from "./remote-updates";
 import {
   hasWhiteboardRecords,
   patchWhiteboardRecords,
@@ -54,6 +55,22 @@ import type {
   WhiteboardTextEdit,
 } from "./whiteboard-types";
 
+function installContracts(
+  transaction: Y.Transaction,
+  additions: ReadonlyMap<string, DataContract>,
+  contracts: Y.Map<DataContract>
+) {
+  const doc = transaction.doc;
+  const client = doc.clientID,
+    clock = Y.getState(doc.store, client);
+  for (const [id, contract] of additions) contracts.set(id, contract);
+  preserveNodeInitialization(transaction, {
+    client,
+    clock,
+    len: Y.getState(doc.store, client) - clock,
+  });
+}
+
 const PROFILE = "whiteboard-w1-v1";
 const remoteOrigin = Object.freeze({ kind: "whiteboard-remote" });
 const identifier = (value: unknown): value is string =>
@@ -75,7 +92,7 @@ function keys(value: unknown, allowed: readonly string[]): void {
 function id(value: unknown): asserts value is string {
   if (!identifier(value)) throw new Error("白板身份无效");
 }
-function geometry(value: WhiteboardGeometry): void {
+export function assertWhiteboardGeometry(value: WhiteboardGeometry): void {
   keys(value, ["x", "y", "width", "height", "rotation"]);
   if (
     [value.x, value.y, value.width, value.height, value.rotation].some(
@@ -482,17 +499,103 @@ export class WhiteboardModel {
       write(candidate);
     });
     this.doc.transact(transaction => {
-      const client = this.doc.clientID,
-        clock = Y.getState(this.doc.store, client);
-      for (const [id, contract] of additions) this.contracts.set(id, contract);
-      preserveNodeInitialization(transaction, {
-        client,
-        clock,
-        len: Y.getState(this.doc.store, client) - clock,
-      });
+      installContracts(transaction, additions, this.contracts);
       write(this);
     }, origin);
   }
+  /** 同次粘贴的多个 Slate 操作共用正文候选；已有契约和未变的白板结构沿用基线校验。 */
+  tryLocalBodyStructure(
+    target: string,
+    prepared: readonly (PreparedWhiteboardContract | PreparedContentContract)[],
+    write: (tree: NodeTree) => void,
+    origin: object
+  ): { isolated: boolean } | undefined {
+    this.active();
+    const proof = this.translationBudget;
+    if (
+      !proof ||
+      this.doc.gc ||
+      this.doc._transaction ||
+      this.doc._transactionCleanups.length ||
+      this.doc.store.pendingStructs ||
+      this.doc.store.pendingDs ||
+      proof.revision !== this.revision ||
+      proof.rootCount !== this.doc.share.size ||
+      this.structure?.revision !== this.revision ||
+      !this.structure.nodes.has(target)
+    )
+      return;
+
+    const tree = this.richText(target);
+    let upperBytes = 0;
+    const additions = this.preparedAdditions(prepared);
+    for (const contract of additions.values()) if (contract.domain !== "editor-node") return;
+    const edit = (candidate: NodeTree) => {
+      if (additions.size)
+        candidate.doc.transact(tx => installContracts(tx, additions, candidate.contracts));
+      write(candidate);
+    };
+    tree.commitCheckedStructure(edit, origin, (candidate, tx, update) => {
+      const roots = new Set<unknown>([
+        candidate.nodes,
+        candidate.root,
+        candidate.creations,
+        candidate.segments.records,
+      ]);
+      for (const [changed, keys] of tx.changed) {
+        if (Object.is(changed, candidate.contracts)) {
+          for (const key of keys)
+            if (
+              !key ||
+              !additions.has(key) ||
+              !sharedValueEquals(candidate.contracts.get(key), additions.get(key))
+            )
+              throw new Error("正文编辑不能修改未授权的契约");
+          continue;
+        }
+        let root = changed;
+        while (root.parent) root = root.parent;
+        if (!roots.has(root)) throw new Error("正文编辑超出当前节点范围");
+      }
+      candidate.snapshot();
+      // 节点池数量不变，保留其他正文（包括墓碑）的节点用量。
+      let richTextNodes = candidate.nodes.size - tree.nodes.size;
+      for (const name of this.doc.share.keys())
+        if (nodePool(name)) richTextNodes += this.doc.getMap(name).size;
+      // V1 按客户端独立编码。保留原整板上界，再计入完整局部记录（含拆分）与本次增量的删除区间。
+      upperBytes =
+        Y.encodeStateAsUpdate(candidate.doc).byteLength + proof.upperBytes + update.byteLength;
+      if (
+        upperBytes > WHITEBOARD_LIMITS.documentBytes ||
+        richTextNodes > WHITEBOARD_LIMITS.richTextNodes
+      ) {
+        // 接近额度时只回放本次已检查的增量，不能提交候选中的时钟占位。
+        const trial = this.clone(false);
+        try {
+          Y.applyUpdate(trial.doc, update);
+          if (trial.doc.store.pendingStructs || trial.doc.store.pendingDs)
+            throw new Error("正文候选缺少先行结构");
+          upperBytes = Y.encodeStateAsUpdate(trial.doc).byteLength;
+          trial.assertBudget(upperBytes);
+        } finally {
+          trial.dispose();
+          trial.doc.destroy();
+        }
+      }
+      if (this.revision !== proof.revision || this.doc.share.size !== proof.rootCount)
+        throw new Error("正文提交期间白板状态已变化，请重试");
+    });
+    const isolated =
+      upperBytes > 0 &&
+      this.revision === proof.revision + 1 &&
+      this.doc.share.size === proof.rootCount;
+    if (isolated) {
+      this.translationBudget = { ...proof, revision: this.revision, upperBytes };
+      this.publishBodyStructure(target, proof.revision);
+    }
+    return { isolated };
+  }
+
   /** 普通文本只修改已有段落的字符；结构变更、复杂标记与容量临界由完整候选处理。 */
   tryLocalBodyEdit(
     target: string,
@@ -586,8 +689,20 @@ export class WhiteboardModel {
         upperBytes: merged ? proof.upperBytes + 4 * edit.text.length + 10 : upperBytes,
         revision: this.revision,
       };
+      // 页根的独立文本框由画布直接替换，避免每次键入扫描同页其余元素。
+      const base = this.structure;
+      if (base?.parents.get(target)?.kind !== "page" || base.nodes.get(target)?.children.length)
+        this.publishBodyStructure(target, proof.revision);
     }
     return { isolated };
+  }
+
+  private publishBodyStructure(target: string, previousRevision: number) {
+    const base = this.structure;
+    if (base?.revision !== previousRevision || !base.nodes.has(target)) return;
+    const draft = new WhiteboardStructureDraft(base);
+    draft.patch(target, { body: this.richText(target).snapshot() });
+    draft.finish(this.revision).commit();
   }
 
   /** 大操作在隔离候选内按预算分批，最终以一个增量进入当前视图历史。 */
@@ -985,7 +1100,7 @@ export class WhiteboardModel {
           if (newRemoved.length) trial.erase(newRemoved, plan.token);
         } else if (command.type === "set_node" && command.patch.geometry) {
           keys(command, ["type", "id", "patch"]);
-          geometry(command.patch.geometry);
+          assertWhiteboardGeometry(command.patch.geometry);
           draft.patch(command.id, { geometry: Object.freeze({ ...command.patch.geometry }) });
         } else if (command.type === "set_node" || command.type === "set_data") {
           if (!scalarBatch) return;
@@ -1201,7 +1316,7 @@ export class WhiteboardModel {
     const record = this.live(this.elements, target);
     const before = record.get("geometry") as WhiteboardGeometry;
     assertWhiteboardJson(value);
-    geometry(value);
+    assertWhiteboardGeometry(value);
     const next = structuredClone(value);
     if (
       before.width !== next.width ||
@@ -1321,7 +1436,7 @@ export class WhiteboardModel {
       const prepared = this.geometryValues.has(value.geometry);
       if (!prepared) {
         assertWhiteboardJson(value.geometry);
-        geometry(value.geometry);
+        assertWhiteboardGeometry(value.geometry);
       }
       const item = record._map.get("geometry");
       if (!item || item.deleted || item.length !== 1) throw new Error("几何记录无效");
@@ -1949,7 +2064,7 @@ export class WhiteboardModel {
           (contract.structure.reference !== "entity" || !isContentEntityReference(command.entity))
         )
           throw new Error("白板实体槽无效");
-        geometry(command.geometry);
+        assertWhiteboardGeometry(command.geometry);
         keys(command.data, Object.keys(command.data));
         assertWhiteboardJson(command.data);
         const ordinary = { ...command.data };
@@ -2054,7 +2169,7 @@ export class WhiteboardModel {
           record.set("name", command.patch.name);
         }
         if (command.patch.geometry !== undefined) {
-          geometry(command.patch.geometry);
+          assertWhiteboardGeometry(command.patch.geometry);
           record.set("geometry", structuredClone(command.patch.geometry));
         }
         if (command.patch.style !== undefined) {
@@ -2121,7 +2236,7 @@ export class WhiteboardModel {
       )
     );
   }
-  private assertBudget(knownEncodedBytes?: number): void {
+  protected assertBudget(knownEncodedBytes?: number): void {
     const pools = [...this.doc.share.keys()].filter(nodePool);
     const materializedRoots = new Set<string>();
     for (const pool of pools)
@@ -2248,7 +2363,7 @@ export class WhiteboardModel {
         throw new Error("白板名称无效");
       this.visible(record);
       placements.set(elementId, this.placement(record));
-      geometry(record.get("geometry") as WhiteboardGeometry);
+      assertWhiteboardGeometry(record.get("geometry") as WhiteboardGeometry);
       const contract = this.contract(record),
         bindings = this.bindings(record);
       if (
@@ -2532,13 +2647,15 @@ export class WhiteboardModel {
       throw new Error("已核验契约与白板不一致");
     const state = Y.encodeStateAsUpdate(this.doc);
     this.validateState(state.byteLength);
+    const roots: string[] = [];
     for (const record of this.elements.values()) {
       const body = this.bindings(record).body;
-      if (body?.mode === "richtext")
-        validateNodeTreeWithContracts(this.doc, dictionary, body.rootId, previous?.doc, {
-          allowLocalResources: true,
-        });
+      if (body?.mode === "richtext") roots.push(body.rootId);
     }
+    if (roots.length)
+      validateNodeTreeWithContracts(this.doc, dictionary, roots, previous?.doc, {
+        allowLocalResources: true,
+      });
     if (previous) {
       for (const [key, value] of previous.contracts)
         if (!sharedValueEquals(value, this.contracts.get(key)))
@@ -2596,6 +2713,7 @@ export class WhiteboardModel {
   }
 
   private async receiveNow(update: Uint8Array): Promise<{ status: "applied" | "pending" }> {
+    await waitForDocumentInput(this.doc);
     this.active();
     const merged = this.pending ? Y.mergeUpdates([this.pending, update]) : update;
     assertWhiteboardBudget({ documentBytes: merged.byteLength });
@@ -2621,6 +2739,7 @@ export class WhiteboardModel {
           return { status: "pending" };
         }
         await validateContentContracts(trial.contracts.toJSON());
+        await waitForDocumentInput(this.doc);
         this.active();
         if (revision !== this.revision) continue;
         // 候选在契约校验期间保持私有，复用刚核算的精确编码长度。

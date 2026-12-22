@@ -13,6 +13,7 @@ import { useDatepickerI18n } from "./i18n";
 import { useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { ChevronDown, Clock } from "lucide-react";
 import { cn } from "../../cn";
+import { Input } from "../input/Input";
 import { nearestStep, normalizeTimeInput, timeGridValues } from "./calendarEngine";
 
 export interface TimeFieldProps {
@@ -71,7 +72,7 @@ export function TimeField({
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
-    if (e.nativeEvent.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
@@ -112,7 +113,8 @@ export function TimeField({
         data-open={gridOpen || undefined}
       >
         <Clock className="text-ink-3 size-[13px] shrink-0" />
-        <input
+        <Input
+          data-unstyled
           id={inputId}
           type="text"
           inputMode="numeric"

@@ -10,7 +10,13 @@ export {
   type SessionLog,
   type SessionLogRecord,
 } from "./src/replica-session-log";
-export { whiteboardReplicaCodec, whiteboardDocumentReplicaCodec } from "./src/replica-whiteboard";
+export {
+  whiteboardReplicaCodec,
+  whiteboardDocumentReplicaCodec,
+  createWhiteboardWriteCodec,
+  checkReplicaEnvelope,
+  type WhiteboardWriteDelta,
+} from "./src/replica-whiteboard";
 export { tableReferenceReplicaCodec, tableModelReplicaCodec } from "./src/replica-table";
 export { createHistoryResourceAdmission } from "./src/replica-history-resources";
 

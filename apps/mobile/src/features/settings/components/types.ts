@@ -13,6 +13,7 @@ import type {
 /** 设置二级模块键：单一事实来源，同时驱动 SettingModule 类型与 settingsModule 页参数校验 */
 export const SETTINGS_MODULE_KEYS = [
   "about",
+  "cache",
   "database",
   "databases",
   "sync-overwrite",

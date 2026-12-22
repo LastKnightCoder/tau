@@ -40,8 +40,11 @@ export function usePlaybackResume(
   {
     prefix = VIDEO_POSITION_PREFIX,
     minDuration = 0,
-  }: { prefix?: string; minDuration?: number } = {}
+    restoring = false,
+  }: { prefix?: string; minDuration?: number; restoring?: boolean } = {}
 ) {
+  const hostRestoring = useRef(restoring);
+  hostRestoring.current = restoring;
   const [resumedAt, setResumedAt] = useState<number | null>(null);
   const noticeTimerRef = useRef<number | undefined>(undefined);
 
@@ -61,7 +64,7 @@ export function usePlaybackResume(
 
     const handleLoadedMetadata = () => {
       // 宿主已自行恢复过进度（如换源回退）时不再覆盖
-      if (media.currentTime > 0.5) {
+      if (hostRestoring.current || media.currentTime > 0.5) {
         return;
       }
       const position = resolveResumePosition(

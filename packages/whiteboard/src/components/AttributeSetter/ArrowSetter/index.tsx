@@ -9,7 +9,7 @@ import { ArrowMarkerSvg } from "../../ArrowMarkers";
 import { ArrowElement, EArrowLineType, EMarkerType } from "../../../types";
 import { getArrowDisplayColor } from "../../../utils/color";
 import { saveArrowStylePresetFromElement } from "../../../utils";
-import { THEME_COLORS, getDefaultThemeColorId } from "../../../constants/theme-colors";
+import { THEME_COLORS, DEFAULT_ARROW_COLOR_ID } from "../../../constants/theme-colors";
 import {
   AttrAction,
   AttrPopover,
@@ -19,6 +19,7 @@ import {
   LineWeightGlyph,
   OptionGrid,
   Stepper,
+  Seg,
   SwatchRow,
   type OptionItem,
 } from "../../../chrome";
@@ -159,6 +160,8 @@ const ArrowSetter = ({ element, onChange }: ArrowSetterProps) => {
 
   const color = getArrowDisplayColor(element, isDark);
   const lineWidth = element.lineWidth || 2;
+  const orientation = element.labelOrientation ?? (element.diagramRoute ? "horizontal" : "along");
+  const labelOffset = element.labelOffset ?? { x: 0, y: 0 };
   const animationSpeed = element.animationSpeed || 3;
   const dashKey = (element.dashArray ?? [5, 5]).join(",");
 
@@ -186,6 +189,63 @@ const ArrowSetter = ({ element, onChange }: ArrowSetterProps) => {
             })
           }
         />
+        <Field label={t("attributes.arrow.labelOrientation")} className="mt-3">
+          <Seg<"horizontal" | "along">
+            label={t("attributes.arrow.labelOrientation")}
+            options={[
+              { value: "horizontal", label: t("attributes.arrow.horizontal") },
+              { value: "along", label: t("attributes.arrow.along") },
+            ]}
+            value={orientation}
+            onChange={value => set(d => void (d.labelOrientation = value))}
+          />
+        </Field>
+        <Field
+          label={t("attributes.arrow.labelPosition")}
+          value={
+            <Stepper
+              label={t("attributes.arrow.labelPosition")}
+              value={Math.round((element.labelPosition ?? 0.5) * 100)}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              onChange={value => set(d => void (d.labelPosition = value / 100))}
+            />
+          }
+        />
+        {(["x", "y"] as const).map(axis => {
+          const label = t(axis === "x" ? "attributes.arrow.offsetX" : "attributes.arrow.offsetY");
+          return (
+            <Field
+              key={axis}
+              label={label}
+              value={
+                <Stepper
+                  label={label}
+                  value={labelOffset[axis]}
+                  min={-512}
+                  max={512}
+                  onChange={value =>
+                    set(d => void (d.labelOffset = { ...labelOffset, [axis]: value }))
+                  }
+                />
+              }
+            />
+          );
+        })}
+        <button
+          type="button"
+          className="text-ink-2 hover:bg-hover mt-2 w-full cursor-pointer rounded-md py-1 text-xs"
+          onClick={() =>
+            set(d => {
+              delete d.labelPosition;
+              delete d.labelOffset;
+            })
+          }
+        >
+          {t("attributes.arrow.resetLabel")}
+        </button>
       </AttrPopover>
       {element.lineType === EArrowLineType.ORTHOGONAL &&
         Array.isArray(element.waypoints) &&
@@ -234,8 +294,13 @@ const ArrowSetter = ({ element, onChange }: ArrowSetterProps) => {
               fill: isDark ? c.dark : c.light,
               stroke: isDark ? c.dark : c.light,
             }))}
-            value={element.themeColorId || getDefaultThemeColorId()}
-            onChange={id => set(d => void (d.themeColorId = id))}
+            value={element.themeColorId || DEFAULT_ARROW_COLOR_ID}
+            onChange={id =>
+              set(d => {
+                d.themeColorId = id;
+                delete d.stroke;
+              })
+            }
           />
           <div className="text-ink-3 mt-2.5 text-[11px]">{t("attributes.themeColorHint")}</div>
         </Field>

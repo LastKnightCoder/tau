@@ -2,7 +2,8 @@
 // 流式回答、写入审批走宿主作答、工具时间线与回答操作、未配置引导与对话记录。
 
 import { act } from "react";
-import { mobileLocaleSource } from "../../../services/i18n";
+import * as tauriCore from "@tauri-apps/api/core";
+import { mobileLocaleSource, mobileTranslator } from "../../../services/i18n";
 import { workspaceT } from "../workspace.binding";
 import { conversationT } from "../conversation.binding";
 import { createRoot, type Root } from "react-dom/client";
@@ -12,7 +13,14 @@ import { QueryClient } from "@tanstack/react-query";
 import { PageHost, RouterProvider, getNavigator } from "../../../router";
 import { getQueryClient, PageQueryProvider } from "../../../router/query/PageQueryProvider";
 import { AppContext, type AppContextValue } from "../../../app/AppContext";
+import { ChatActivityBar } from "../../../components/ChatActivityBar";
 import { useChatStore, type ChatState } from "../../../services/aiChat/chatController";
+import type { BookAnnotationRecord, UnifiedBookEntry } from "../../../services/ebooks";
+import MediaChat from "../../mediaNotes/components/MediaChat";
+import type { MediaNoteDetailResponse } from "../../../services/mediaNotes";
+import { registerActiveBookReader, type BookJumpTarget } from "../../ebooks/editor/bookReference";
+import { BookChat } from "../../ebooks/components/BookChat";
+import { useLinkedChatState } from "../../../hooks/useLinkedChatState";
 import type { SettingCompat } from "../../../types";
 import { subscribeReplicaNotices } from "../../../services/replica-notices";
 import { setActiveDatabase } from "../../../services/database-runtime";
@@ -29,6 +37,7 @@ type Listener = (notification: unknown) => void;
 const replica = vi.hoisted(() => ({
   deliver: undefined as ((event: { payload: unknown }) => void) | undefined,
 }));
+vi.mock("@tauri-apps/api/core", { spy: true });
 vi.mock("@tauri-apps/api/event", async importOriginal => ({
   ...(await importOriginal<object>()),
   listen: async (name: string, listener: (event: { payload: unknown }) => void) => {
@@ -122,7 +131,7 @@ function makeSetting(assigned: boolean, { reasoning = false } = {}): SettingComp
   } as unknown as SettingCompat;
 }
 
-function mount() {
+function mount(rootContent = <div />) {
   const app = {
     syncSettings: {
       get safeSetting() {
@@ -135,7 +144,7 @@ function mount() {
       <PageQueryProvider>
         <RouterProvider rootKey="home">
           <AppContext.Provider value={app}>
-            <PageHost rootContent={<div />} />
+            <PageHost rootContent={rootContent} />
           </AppContext.Provider>
         </RouterProvider>
       </PageQueryProvider>
@@ -225,7 +234,7 @@ beforeEach(() => {
   service.skills.list.mockResolvedValue([]);
   service.sessions.list.mockResolvedValue({ items: [], nextOffset: 0, hasMore: false });
   service.listeners.clear();
-  useChatStore.setState({ chats: {} });
+  useChatStore.setState({ chats: {}, pending: {} });
   window.history.replaceState(null, "");
   host = document.createElement("div");
   document.body.append(host);
@@ -497,6 +506,343 @@ it("PDF拥有者删除导致启动拒绝时，原页面保留草稿与输入选�
   expect(document.activeElement).toBe(input);
   expect(useChatStore.getState().chats["deleted-owner"].status).toBe("idle");
   expect(service.runs.start).toHaveBeenCalledTimes(1);
+});
+
+it("首发还在建会话时立即显示提问，收到正式快照后只保留一条并保留下一条草稿", async () => {
+  setting = makeSetting(true);
+  let finish!: () => void;
+  const wait = new Promise<void>(resolve => {
+    finish = resolve;
+  });
+  service.sessions.create.mockImplementationOnce(async () => {
+    await wait;
+    return session("optimistic");
+  });
+  service.sessions.patch.mockResolvedValue(session("optimistic", [], "临时会话"));
+  service.runs.start.mockResolvedValue({});
+  mount();
+  await open("aiChat", { sessionId: "optimistic", isNew: "1" });
+  await vi.waitFor(() => expect(activePage().querySelector("textarea")).not.toBeNull());
+  type("即时提问");
+  const submit = pressable(workspaceT("composer.send"));
+  const input = activePage().querySelector("textarea");
+  if (!input || !submit) throw new Error("缺少聊天输入区");
+  act(() => submit.click());
+  expect(input.value).toBe("");
+  expect(text()).toContain("即时提问");
+  expect(service.runs.start).not.toHaveBeenCalled();
+  type("下一条草稿");
+  await act(async () => finish());
+  await vi.waitFor(() => expect(service.runs.start).toHaveBeenCalledOnce());
+  const { runId, message } = service.runs.start.mock.calls[0][0];
+  expect(text()).toContain("即时提问");
+  emit(runId, {
+    type: "snapshot",
+    snapshot: {
+      status: "running",
+      revision: "r2",
+      approvals: [],
+      questions: [],
+      messages: [{ role: Role.User, content: message, clientId: runId }],
+    },
+  });
+  expect(activePage().querySelector("textarea")?.value).toBe("下一条草稿");
+  expect(text().match(/即时提问/g)).toHaveLength(1);
+});
+
+it("首发失败时原页面已被两层路由盖住，返回后仍能续写原稿", async () => {
+  setting = makeSetting(true);
+  let rejectCreate!: (error: Error) => void;
+  service.sessions.create.mockImplementationOnce(
+    () =>
+      new Promise((_, reject) => {
+        rejectCreate = reject;
+      })
+  );
+  mount();
+  const entry = { sessionId: "hidden-draft", isNew: "1" };
+  await open("aiChat", entry);
+  await vi.waitFor(() => expect(activePage().querySelector("textarea")).not.toBeNull());
+  const page = activePage();
+  type("保活期间发送失败的问题");
+  await click(pressable(workspaceT("composer.send")));
+  await open("aiChatHistory", {});
+  await open("aiChat", { sessionId: "another-chat", isNew: "1" });
+  await act(async () => rejectCreate(new Error("无法建会话")));
+  await act(async () => {
+    const returned = new Promise<void>(resolve =>
+      window.addEventListener("popstate", () => resolve(), { once: true })
+    );
+    expect(getNavigator().popTo("aiChat", entry)).toBe(true);
+    await returned;
+  });
+  expect(getNavigator().getActiveScreen()?.params).toMatchObject(entry);
+  expect(page.querySelector("textarea")?.value).toBe("保活期间发送失败的问题");
+});
+
+it("音视频关联会话按消息跳时，普通回答和代码中的时间保持原样，发送取实时位置与所选笔记", async () => {
+  setting = makeSetting(true);
+  setActiveDatabase("data.db");
+  const media = { kind: "audio", id: 42, createdAt: 12, title: "播客", positionMs: 1500 };
+  const detail = {
+    entry: { kind: "audio", id: 42, createTime: 12, title: "播客" },
+    transcriptSegments: [{ start: 1000, end: 45000, text: "转录原文" }],
+    noteItems: [{ id: 4, contentId: 17, title: "提纲" }],
+  } as MediaNoteDetailResponse;
+  const seek = vi.fn();
+  function Panel() {
+    const state = useLinkedChatState("audio-42");
+    return (
+      <MediaChat
+        state={state}
+        detail={detail}
+        note={detail.noteItems[0]}
+        includeNote
+        onToggleNote={() => undefined}
+        currentTime={2}
+        getCurrentTime={() => 12.75}
+        onSeek={seek}
+      />
+    );
+  }
+  const ipc = vi.mocked(tauriCore.invoke).mockImplementation(async (command: string) => {
+    if (command === "database_generation") return "generation";
+    if (command === "media_note_chats") return [{ id: "podcast", title: "听讲", updateTime: 3 }];
+    throw new Error(command);
+  });
+  service.sessions.get.mockResolvedValue(
+    session("podcast", [
+      { role: Role.User, content: [{ type: "text", text: "开场", media }] },
+      assistantText("参见 [00:23] 与 `[00:29]`"),
+      { role: Role.User, content: "普通问题" },
+      assistantText("时间 [00:34]"),
+    ])
+  );
+  service.runs.start.mockResolvedValue({});
+  try {
+    vi.useFakeTimers();
+    await act(async () => mount(<Panel />));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(useChatStore.getState().chats.podcast?.revision).toBe("r1");
+    await click(pressable("[00:23]"));
+    expect(seek).toHaveBeenLastCalledWith(23);
+    expect(pressable("[00:29]")).toBeUndefined();
+    expect(pressable("[00:34]")).toBeUndefined();
+    type("刚才说了什么");
+    await click(pressable(workspaceT("composer.send")));
+    await vi.waitFor(() => expect(service.runs.start).toHaveBeenCalledOnce());
+    expect(service.runs.start.mock.calls[0][0]).toMatchObject({
+      session: { sessionId: "podcast" },
+      message: [
+        {
+          text: "刚才说了什么",
+          media: { kind: "audio", id: 42, positionMs: 12750 },
+          mentions: [{ contentId: 17 }],
+        },
+      ],
+    });
+  } finally {
+    vi.useRealTimers();
+    ipc.mockReset();
+  }
+});
+
+const bookSessions = [
+  { id: "reading-a", title: "原会话", updateTime: 2 },
+  { id: "reading-b", title: "另一会话", updateTime: 1 },
+];
+
+function ReadingPanel({ page = 1, includeAnnotations = false, showActivity = false } = {}) {
+  const state = useLinkedChatState("pdf-7");
+  return (
+    <>
+      <button type="button" onClick={() => state.promote({ text: "所选段落" })}>
+        转交选文
+      </button>
+      <BookChat
+        book={{ kind: "pdf", id: 7, title: "随笔", createTime: 1 } as UnifiedBookEntry}
+        position={{ page, progress: 5, chapter: "", chapterIndex: 0 }}
+        annotations={[
+          {
+            kind: "pdf",
+            pageNum: 0,
+            quoteText: "后来打开的标注",
+            notes: "[]",
+          } as BookAnnotationRecord,
+        ]}
+        includeAnnotations={includeAnnotations}
+        toggleAnnotations={vi.fn()}
+        chats={bookSessions}
+        failed={false}
+        reload={vi.fn()}
+        state={state}
+      />
+      {showActivity && <ChatActivityBar />}
+    </>
+  );
+}
+
+async function openReadingPanel() {
+  setting = makeSetting(true);
+  service.sessions.get.mockImplementation(async ({ sessionId }) =>
+    session(sessionId, [{ role: Role.User, content: "旧问题" }], sessionId)
+  );
+  service.runs.start.mockResolvedValue({});
+  await act(async () => mount(<ReadingPanel />));
+  await vi.waitFor(() => expect(useChatStore.getState().chats["reading-a"]?.revision).toBe("r1"));
+}
+
+async function selectBookChat(title: string) {
+  await click(pressable(workspaceT("chat.history")));
+  await vi.waitFor(() => expect(pressable(title, document)).not.toBeUndefined());
+  await click(pressable(title, document));
+}
+
+it("伴读回答中的引用沿用各轮原书身份，跨端同号冲突时仍定位到正确的页或章节", async () => {
+  setting = makeSetting(true);
+  setActiveDatabase("data.db");
+  const source = (kind: string, bookCreatedAt: number) => ({
+    role: Role.User,
+    content: [
+      {
+        type: "text",
+        text: "举例",
+        reading: { kind, id: 7, bookCreatedAt, label: "原书", context: "" },
+      },
+    ],
+  });
+  service.sessions.get.mockResolvedValue(
+    session("book-references", [
+      source("pdf", 101),
+      assistantText(":pdfref[第4页｜引言]{pdfId=7 page=4}"),
+      source("ebook", 102),
+      assistantText(":ebookref[开篇｜摘录]{bookId=7 chapterIndex=0}"),
+    ])
+  );
+  const ipc = vi.mocked(tauriCore.invoke).mockImplementation(async name => {
+    if (name === "database_generation") return "gen";
+    if (name === "ebook_list")
+      return {
+        items: [
+          { kind: "pdf", id: 7, createTime: 99 },
+          { kind: "pdf", id: 8, createTime: 101 },
+          { kind: "ebook", id: 9, createTime: 102 },
+        ],
+      };
+    throw new Error(name);
+  });
+  const jumps: BookJumpTarget[] = [];
+  const unregister = registerActiveBookReader(target => {
+    jumps.push(target);
+    return true;
+  });
+  try {
+    mount();
+    await open("aiChat", { sessionId: "book-references" });
+    await vi.waitFor(() =>
+      expect(useChatStore.getState().chats["book-references"]?.revision).toBe("r1")
+    );
+    await click(pressable("第4页｜引言"));
+    await click(pressable("开篇｜摘录"));
+    await vi.waitFor(() =>
+      expect(jumps).toMatchObject([
+        { kind: "pdf", id: 8, page: 4 },
+        { kind: "ebook", id: 9, chapterIndex: 0 },
+      ])
+    );
+  } finally {
+    unregister();
+    ipc.mockReset();
+  }
+});
+
+it("伴读等待生成时转入深聊，只在原会话空闲后接收选文", async () => {
+  await openReadingPanel();
+  act(() => useChatStore.getState().patch("reading-a", { runId: "busy" }));
+  await click(pressable("转交选文"));
+  await selectBookChat("另一会话");
+  expect(service.runs.start).not.toHaveBeenCalled();
+  act(() => useChatStore.getState().patch("reading-a", { runId: null }));
+  await selectBookChat("原会话");
+  expect(service.runs.start).toHaveBeenCalledOnce();
+  expect(service.runs.start.mock.calls[0][0]).toMatchObject({
+    session: { sessionId: "reading-a" },
+    message: [{ text: "所选段落" }],
+  });
+});
+
+it.each([false, true])(
+  "伴读失败后翻页并打开标注，重试保留原页且不追加标注（有新稿 %s）",
+  async newDraft => {
+    await openReadingPanel();
+    let rejectStart!: (error: Error) => void;
+    service.runs.start.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectStart = reject;
+        })
+    );
+    type("关于这一页");
+    await click(pressable(workspaceT("composer.send")));
+    await vi.waitFor(() => expect(service.runs.start).toHaveBeenCalledOnce());
+    if (newDraft) type("下一条");
+    await act(async () => rejectStart(new Error("启动失败")));
+    await act(async () => mount(<ReadingPanel page={8} includeAnnotations />));
+    await click(pressable(workspaceT(newDraft ? "action.retry" : "composer.send")));
+    const original = service.runs.start.mock.calls[0][0].message;
+    expect(original[0].reading.page).toBe(1);
+    expect(original[0].reading.context).not.toContain("后来打开的标注");
+    expect(service.runs.start.mock.calls[1][0].message).toEqual(original);
+    expect(activePage().querySelector("textarea")?.value).toBe(newDraft ? "下一条" : "");
+  }
+);
+
+it("主动改写恢复的伴读问题后，按新的阅读位置发送", async () => {
+  await openReadingPanel();
+  service.runs.start.mockRejectedValueOnce(new Error("启动失败"));
+  type("第一次提问");
+  await click(pressable(workspaceT("composer.send")));
+  expect(activePage().querySelector("textarea")?.value).toBe("第一次提问");
+  await act(async () => mount(<ReadingPanel page={8} includeAnnotations />));
+  type("改问这一页");
+  await click(pressable(workspaceT("composer.send")));
+  expect(service.runs.start.mock.calls[1][0].message).toMatchObject([
+    {
+      text: "改问这一页",
+      reading: { page: 8, context: expect.stringContaining("后来打开的标注") },
+    },
+  ]);
+});
+
+it("未发送的伴读新对话在查阅历史后可以继续写", async () => {
+  await openReadingPanel();
+  await click(pressable(workspaceT("chat.new")));
+  type("先写半句");
+  await selectBookChat("另一会话");
+  expect(activePage().querySelector("textarea")?.value).toBe("");
+  await click(pressable(workspaceT("chat.new")));
+  expect(activePage().querySelector("textarea")?.value).toBe("先写半句");
+  expect(service.sessions.create).not.toHaveBeenCalled();
+});
+
+it("正在查看的伴读会话不遮蔽另一条后台会话的返回入口", async () => {
+  await openReadingPanel();
+  const current = useChatStore.getState().chats["reading-a"];
+  act(() =>
+    useChatStore.setState({
+      chats: {
+        "reading-a": { ...current, runId: "a" },
+        "reading-b": { ...current, sessionId: "reading-b", title: "后台问题", runId: "b" },
+      },
+    })
+  );
+  await act(async () => mount(<ReadingPanel showActivity />));
+  const background = pressable(mobileTranslator.t("chatBar.running"), document);
+  expect(background?.textContent).toContain("后台问题");
+  await click(background);
+  expect(getNavigator().getActiveScreen()?.params).toMatchObject({ sessionId: "reading-b" });
 });
 
 it("首次建会话暂时失败，原输入仍可直接重发", async () => {

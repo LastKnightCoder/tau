@@ -47,6 +47,8 @@ mod context_tests {
             database: "first.db".into(),
             generation: "first".into(),
             session_id: None,
+            check: None,
+            plugin_id: None,
         };
         validate_pomodoro_context(&conn, "first.db", &context).unwrap();
         assert!(validate_pomodoro_context(&conn, "other.db", &context).is_err());
@@ -65,6 +67,7 @@ pub(super) fn validate_active_context(
         return Ok(());
     };
     let _conn = open_pomodoro_database(app, Some(context))?;
+    super::pomodoro_plugin::check_timer(slot, context.check.as_ref())?;
     if let Some(expected) = context.session_id {
         if slot.as_ref().map(|active| active.session.id) != Some(expected) {
             return Err("POMODORO_SESSION_CHANGED: 专注会话已变化，请重新读取状态".into());
@@ -234,7 +237,9 @@ pub(crate) fn query_preset_by_id(
     id: i64,
 ) -> Result<Option<PomodoroPreset>, String> {
     conn.query_row(
-        &format!("SELECT {PRESET_COLUMNS} FROM pomodoro_presets WHERE id = ?1"),
+        &format!(
+            "SELECT {PRESET_COLUMNS} FROM pomodoro_presets WHERE id = ?1 AND deletion_key IS NULL"
+        ),
         params![id],
         parse_preset_row,
     )

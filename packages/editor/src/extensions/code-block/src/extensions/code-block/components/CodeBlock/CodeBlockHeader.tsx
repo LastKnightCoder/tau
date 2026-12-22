@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 
 import { ToolbarIconButton } from "@tau/editor/api";
-import { cn } from "@tau/ui";
+import { Input, cn } from "@tau/ui";
 
 import SelectLanguage from "../SelectLanguage";
 
@@ -67,7 +67,8 @@ const InlineInput = ({
   };
 
   return (
-    <input
+    <Input
+      data-unstyled
       ref={inputRef}
       value={value}
       placeholder={placeholder}
@@ -83,7 +84,7 @@ const InlineInput = ({
       }}
       onBlur={commit}
       onKeyDown={event => {
-        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+        if (event.key === "Enter") {
           event.preventDefault();
           commit();
           event.currentTarget.blur();

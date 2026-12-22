@@ -22,6 +22,7 @@ import { VideoPlayer, type VideoMarker } from "@tau/shared";
 import { Button, IconButton, cn, toast } from "@tau/ui";
 import type { AssistViewProps } from "@/app/assistViews";
 import { useShellStore } from "@/app/shellStore";
+import { VideoQualityMenu } from "@tau/shared/src/components/MediaPlayer/MediaControls";
 import LocalVideo from "@/components/LocalVideo";
 import { selectFile } from "@/commands/file";
 import { relinkLocalVideoSource } from "@/commands/video-source";
@@ -93,6 +94,7 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
     setVideoElement(element);
   }, []);
   const [seek, setSeek] = useState({ time, revision: 0 });
+  const appliedSeek = useRef<typeof seek | undefined>(undefined);
   const activeTime = seek.time;
   const seekTo = useCallback(
     (time: number) => setSeek(current => ({ time, revision: current.revision + 1 })),
@@ -101,8 +103,9 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
   useEffect(() => seekTo(time), [time, source, entry.revision, seekTo]);
   useEffect(() => {
     const video = videoElement;
-    if (!video) return;
+    if (!video || appliedSeek.current === seek) return;
     const applySeek = () => {
+      appliedSeek.current = seek;
       video.currentTime = seek.time;
     };
     if (video.readyState >= 1) applySeek();
@@ -209,6 +212,7 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
       description={description}
       actions={actions}
       spinning={spinning}
+      recovery={preview.error && <VideoQualityMenu recovery control={preview.videoQuality} />}
     />
   );
   if (resolved.error)
@@ -285,9 +289,10 @@ export function VideoDock({ open, onClose, back, entry, update }: AssistViewProp
     const Player = preview.useLocalVideo ? LocalVideo : VideoPlayer;
     stage = (
       <Player
-        key={`${mediaKey}:${reload}`}
+        key={`${videoSourceKey(source)}:${reload}`}
         ref={setVideo}
         src={preview.src}
+        videoQuality={preview.videoQuality}
         crossOrigin="anonymous"
         className="w-full"
         markers={markers}

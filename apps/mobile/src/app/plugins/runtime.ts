@@ -74,6 +74,7 @@ export class MobilePluginRuntime {
     string,
     { context: PluginContext; definition: PluginOwnEntityKind }
   >();
+  pomodoro?: import("@tau/plugins/host").PomodoroAdapter;
   own?: import("./own-data").MobileOwnData;
   excerpts?: import("./excerpts").MobileExcerpts;
   app?: import("./app").MobileAppAdapter;
@@ -180,6 +181,13 @@ export class MobilePluginRuntime {
       materials: {
         actions: (...args) => this.excerptAdapter().materials.actions(...args),
       },
+      pomodoro: {
+        capabilities: { mini: false, immersive: false, backgroundAudio: false },
+        bind: context => {
+          if (!this.pomodoro) throw new Error("插件番茄专注尚未就绪");
+          return this.pomodoro.bind(context);
+        },
+      },
       flashcards: {
         listDecks: (...args) => this.flashcardAdapter().listDecks(...args),
         createDeck: (...args) => this.flashcardAdapter().createDeck(...args),
@@ -257,6 +265,7 @@ export class MobilePluginRuntime {
         moveDocument: (...args) => this.dataAdapter().moveDocument(...args),
       },
       permissions: {
+        subscribe: notify => this.permissionBroker().subscribe(notify),
         query: (context, permission) => this.permissionBroker().query(context, permission),
         ensure: (context, plugin, permissions) =>
           this.permissionBroker().ensure(context, plugin, permissions),

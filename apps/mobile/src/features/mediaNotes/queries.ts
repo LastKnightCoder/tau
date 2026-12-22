@@ -1,4 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { resolveLocalMediaSource } from "../../components/editor/localMedia";
 import { activeDatabase, databaseReplacementState } from "../../services/database-runtime";
 import {
   batchUpdateMediaNotes,
@@ -8,6 +9,7 @@ import {
   deleteMediaNoteTab,
   getMediaNoteDetail,
   listMediaNotes,
+  mediaNoteChats,
   recordMediaNoteProgress,
   renameMediaNoteTab,
   saveMediaNoteTranscript,
@@ -37,11 +39,28 @@ function useMediaScope() {
   const version = databaseReplacementState(database).version;
   return {
     database,
+    version,
     check() {
       if (database !== activeDatabase() || version !== databaseReplacementState(database).version)
         throw new Error("DATABASE_REPLACED");
     },
   };
+}
+
+export function useMediaCover(coverPath = ""): string {
+  const { database, version, check } = useMediaScope();
+  const direct = /^(data:|blob:)/i.test(coverPath);
+  const path = direct ? "" : coverPath;
+  const { data } = useQuery({
+    queryKey: ["mobile", "media-cover", database, version, path],
+    enabled: Boolean(path),
+    retry: false,
+    queryFn: () => {
+      check();
+      return resolveLocalMediaSource(path, { thumbnail: true });
+    },
+  });
+  return direct ? coverPath : (data ?? "");
 }
 
 export function useMediaNotesQuery() {
@@ -70,6 +89,21 @@ export function useMediaNoteDetailQuery(kind: MediaNoteKind, id: number) {
     enabled: id > 0,
     staleTime: 5_000,
   });
+}
+
+export function useMediaNoteChats({ kind, id, createTime }: MediaNoteEntry) {
+  const client = useQueryClient();
+  const { database, version, check } = useMediaScope();
+  const queryKey = ["aiChat", "media", database, version, kind, id, createTime];
+  const query = useQuery({
+    queryKey,
+    queryFn: () => {
+      check();
+      return mediaNoteChats({ kind, id });
+    },
+    meta: { replicaTables: ["entity_lineage", "chat_session"] },
+  });
+  return { query, refresh: () => client.invalidateQueries({ queryKey }) };
 }
 
 export function useMediaNoteMutations() {
@@ -166,7 +200,8 @@ export function useMediaNoteMutations() {
         mediaNoteDetailKey(db, ref.kind, ref.id),
         old => {
           if (!old || old.noteItems.some(item => item.id === created.id)) return old;
-          return { ...old, noteItems: [...old.noteItems, created] };
+          const noteItems = [...old.noteItems, created];
+          return { ...old, entry: { ...old.entry, noteCount: noteItems.length }, noteItems };
         }
       );
       invalidateAll();
@@ -196,7 +231,19 @@ export function useMediaNoteMutations() {
       check();
       return deleteMediaNoteTab(payload);
     },
-    onSuccess: invalidateAll,
+    onSuccess: (deleted, ref) => {
+      if (deleted) {
+        queryClient.setQueryData<MediaNoteDetailResponse>(
+          mediaNoteDetailKey(db, ref.kind, ref.id),
+          old => {
+            if (!old) return old;
+            const noteItems = old.noteItems.filter(item => item.id !== ref.itemId);
+            return { ...old, entry: { ...old.entry, noteCount: noteItems.length }, noteItems };
+          }
+        );
+      }
+      invalidateAll();
+    },
   });
 
   const deleteBatch = useMutation({

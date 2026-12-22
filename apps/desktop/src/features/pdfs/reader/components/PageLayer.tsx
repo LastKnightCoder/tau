@@ -19,7 +19,6 @@ import {
   isEngineAnnotation,
   isTextMarkup,
   layoutPins,
-  noteContent,
 } from "../annotationModel";
 import { isValidOriginRect, quadToRect } from "../engineAdapter";
 import { overlayProps, useReader } from "../readerContext";
@@ -437,7 +436,6 @@ function PinCard({
 
   const reader = useReader();
   const spec = COLOR_SPECS[annotationColor(record)];
-  const content = noteContent(record);
   return (
     <div
       {...overlayProps}
@@ -453,9 +451,9 @@ function PinCard({
       style={{ top: top - 4, right: 40, width: PIN_CARD_WIDTH, maxWidth: "calc(100% - 48px)" }}
     >
       <div className="text-tau-meta text-ink-3 truncate">{pdfFormat.annotationSnippet(record)}</div>
-      {content && (
-        <div className="text-tau-body max-h-[240px] overflow-y-auto overscroll-contain">
-          <NotePreview value={content} />
+      {record.notes.length > 0 && (
+        <div className="text-tau-body max-h-[240px] space-y-2 overflow-y-auto overscroll-contain">
+          <NotePreview notes={record.notes} />
         </div>
       )}
       <div className="text-tau-meta text-ink-3 flex items-center gap-2">

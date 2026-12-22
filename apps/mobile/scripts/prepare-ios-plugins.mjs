@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import AdmZip from "adm-zip";
 import { build } from "esbuild";
 import { validateMobilePackageManifest, isSkillPackageManifest } from "@tau/plugins/template";
 import { assertPortablePluginCompatibility, PORTABLE_SHARED_MODULES } from "@tau/plugins/portable";
@@ -62,33 +63,74 @@ function checkout(source, directory) {
   return match[1];
 }
 
-function childFile(base, relative) {
-  if (!relative || relative.split(/[\\/]/).some(part => !part || part === "." || part === ".."))
-    throw new Error("无效的插件文件路径");
-  const file = path.resolve(base, relative);
-  if (!file.startsWith(base + path.sep) || file !== fs.realpathSync(file))
-    throw new Error("插件路径越界：" + relative);
-  return file;
+// 只在临时源码中调整无 AI 版的引导和提示，让发行包自身的完整性清单覆盖改动。
+function applyBundledLocales(cwd, overrides) {
+  for (const [locale, messages] of Object.entries(overrides ?? {})) {
+    if (!/^[a-z]{2}-[A-Z]{2}$/.test(locale)) throw new Error("无效的语言：" + locale);
+    const file = path.join(cwd, "src/locales", locale + ".json");
+    if (fs.realpathSync(file) !== file) throw new Error("插件语言文件路径越界");
+    const original = json(file);
+    for (const [key, value] of Object.entries(messages)) {
+      if (!Object.hasOwn(original, key) || typeof value !== "string" || !value.trim())
+        throw new Error("请检查内置版文案：" + locale + "/" + key);
+      original[key] = value;
+    }
+    fs.writeFileSync(file, JSON.stringify(original));
+  }
 }
 
-async function compilePlugin(item, temp, destination, appVersion) {
+// 各子模块的临时构建目录和指针格式不同，发行 ZIP 统一包含清单、入口与许可。
+function readDistribution(dir, id, version) {
+  const filename = path.join(dir, id + "-" + version + ".zip");
+  if (path.dirname(filename) !== dir || fs.realpathSync(filename) !== filename)
+    throw new Error("插件发行包路径越界");
+  if (fs.statSync(filename).size > 16 * 1024 * 1024) throw new Error("插件发行包超过 16 MiB");
+  const entries = new Map();
+  let total = 0;
+  for (const entry of new AdmZip(filename).getEntries()) {
+    const name = entry.entryName.replace(/\/$/, "");
+    if (
+      !(name.startsWith(id + "/") || (entry.isDirectory && name === id)) ||
+      name.includes("\\") ||
+      name.split("/").some(part => !part || part === "." || part === "..") ||
+      entries.has(name) ||
+      ((entry.attr >>> 16) & 0xf000) === 0xa000 ||
+      entry.header.flags & 1
+    )
+      throw new Error("无效的插件发行包条目：" + name);
+    total += entry.header.size;
+    if (total > 32 * 1024 * 1024) throw new Error("插件展开超过 32 MiB");
+    entries.set(name, entry);
+  }
+  return name => {
+    const entry = entries.get(id + "/" + name);
+    if (!entry || entry.isDirectory) throw new Error("插件发行包缺少文件：" + name);
+    const bytes = entry.getData();
+    if (bytes.length !== entry.header.size) throw new Error("插件文件长度不匹配：" + name);
+    return bytes;
+  };
+}
+
+async function compilePlugin(item, temp, destination, appVersion, locales) {
   const { id, source, enabledByDefault = false, share = false } = item;
   const cwd = path.join(temp, source);
   const commit = checkout(source, cwd);
   const meta = json(path.join(cwd, "manifest.json"));
   if (meta.id !== id) throw new Error("源码的 manifest.id 为 " + meta.id);
+  applyBundledLocales(cwd, locales);
   const run = args => execFileSync("pnpm", args, { cwd, stdio: "inherit" });
   run(["install", "--frozen-lockfile", "--prefer-offline", "--reporter=silent"]);
   run(["run", "build"]);
   const dist = path.join(cwd, "dist");
-  const pointer = json(path.join(dist, "tau-build-" + id + ".json"));
-  if (pointer.id !== id) throw new Error("构建指针与插件身份不匹配");
-  const dir = childFile(dist, pointer.directory);
-  const manifest = validateMobilePackageManifest(json(childFile(dir, "manifest.json")), {
-    platform: "ios",
-    appVersion,
-    capabilities: [],
-  });
+  const file = readDistribution(dist, id, meta.version);
+  const manifest = validateMobilePackageManifest(
+    JSON.parse(file("manifest.json").toString("utf8")),
+    {
+      platform: "ios",
+      appVersion,
+      capabilities: [],
+    }
+  );
   if (
     isSkillPackageManifest(manifest) ||
     manifest.profile !== "web-v1" ||
@@ -102,36 +144,42 @@ async function compilePlugin(item, temp, destination, appVersion) {
     profiles: ["web-v1"],
     capabilities: [],
   });
+  const verified = new Map();
   let bytes = 0;
   for (const [name, hash] of Object.entries(manifest.integrity)) {
-    const file = childFile(dir, name);
-    bytes += fs.statSync(file).size;
-    if (bytes > 32 * 1024 * 1024) throw new Error("插件展开超过 32 MiB");
-    if (digest(fs.readFileSync(file)) !== hash) throw new Error("摘要不匹配：" + name);
+    const content = file(name);
+    if (digest(content) !== hash) throw new Error("摘要不匹配：" + name);
+    bytes += content.length;
+    verified.set(name, content);
   }
-  const code = read(childFile(dir, manifest.main));
-  const css = manifest.styles ? read(childFile(dir, manifest.styles)) : undefined;
-  const license = read(childFile(dir, "LICENSE"));
-  // 只分析依赖，不在构建机执行插件入口。外部模块必须由移动宿主注入。
-  const result = await build({
-    stdin: { contents: code, resolveDir: dir, sourcefile: id + ".js" },
+  const code = verified.get(manifest.main).toString("utf8");
+  const css = manifest.styles ? verified.get(manifest.styles).toString("utf8") : undefined;
+  const license = file("LICENSE").toString("utf8");
+  if (!license.trim()) throw new Error("插件许可文件为空");
+  // 在解析源码依赖时检查，避免把 esbuild 生成的 <runtime> 助手当成宿主模块。
+  await build({
+    stdin: { contents: code, resolveDir: dist, sourcefile: id + ".js" },
     bundle: true,
     write: false,
-    metafile: true,
-    packages: "external",
     platform: "browser",
     logOverride: { "unsupported-require-call": "error", "unsupported-dynamic-import": "error" },
+    plugins: [
+      {
+        name: "mobile-shared-modules",
+        setup(builder) {
+          builder.onResolve({ filter: /.*/ }, dep => {
+            if (
+              dep.kind !== "require-call" ||
+              !PORTABLE_SHARED_MODULES.includes(dep.path) ||
+              dep.path === "@tau/plugins/whiteboard"
+            )
+              throw new Error("移动端不支持依赖 " + dep.path);
+            return { path: dep.path, external: true };
+          });
+        },
+      },
+    ],
   });
-  for (const input of Object.values(result.metafile.inputs)) {
-    for (const dep of input.imports) {
-      if (
-        dep.kind !== "require-call" ||
-        !PORTABLE_SHARED_MODULES.includes(dep.path) ||
-        dep.path === "@tau/plugins/whiteboard"
-      )
-        throw new Error("移动端不支持依赖 " + dep.path);
-    }
-  }
   const factory = [
     "export const css = " + JSON.stringify(css ?? "") + ";",
     "export function instantiate(shared) {",
@@ -150,7 +198,10 @@ async function compilePlugin(item, temp, destination, appVersion) {
     commit,
     enabledByDefault,
     share,
-    manifest,
+    manifest: {
+      ...manifest,
+      permissions: manifest.permissions?.filter(permission => !permission.startsWith("ai:")),
+    },
     bytes,
     licenseHash: digest(license),
     factoryHash: digest(factory),
@@ -161,6 +212,7 @@ async function compilePlugin(item, temp, destination, appVersion) {
 export async function prepare() {
   const config = read(path.join(mobile, "ios-bundled-plugins.json"));
   const selection = readSelection(config);
+  const locales = json(path.join(mobile, "ios-bundled-locales.json"));
   const appVersion = json(path.join(mobile, "src-tauri/tauri.conf.json")).version;
   fs.mkdirSync(output, { recursive: true });
   const temp = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "tau-ios-plugins-"));
@@ -169,7 +221,7 @@ export async function prepare() {
     const plugins = [];
     for (const item of selection) {
       try {
-        plugins.push(await compilePlugin(item, temp, stage, appVersion));
+        plugins.push(await compilePlugin(item, temp, stage, appVersion, locales[item.id]));
       } catch (error) {
         throw new Error(item.id + " 内置插件构建失败：" + error.message, { cause: error });
       }

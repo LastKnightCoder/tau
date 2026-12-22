@@ -1,5 +1,6 @@
 import { createContext, useContext, type ReactNode } from "react";
 import type { PluginContext } from "@tau/plugins";
+import { PluginPomodoroProvider } from "@tau/plugins/environment-host";
 
 const ScopeContext = createContext<PluginContext | null>(null);
 
@@ -11,7 +12,11 @@ export function PluginComponentScope({
   context: PluginContext;
   children: ReactNode;
 }) {
-  return <ScopeContext.Provider value={context}>{children}</ScopeContext.Provider>;
+  return (
+    <ScopeContext.Provider value={context}>
+      <PluginPomodoroProvider value={context}>{children}</PluginPomodoroProvider>
+    </ScopeContext.Provider>
+  );
 }
 
 export function usePluginComponentScope(): PluginContext | null {

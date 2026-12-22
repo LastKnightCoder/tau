@@ -15,7 +15,7 @@ import type { MobileReplicaHost } from "./replica-host";
 type Stop = () => Promise<void>;
 export interface ReplicaBackgroundSource {
   subscribe(check: () => void): Promise<() => void>;
-  connect(check: () => void): Promise<Stop | undefined>;
+  connect(check: () => void, signal: AbortSignal): Promise<Stop | undefined>;
 }
 export interface ReplicaBackgroundLease {
   readonly ready: Promise<void>;
@@ -29,6 +29,7 @@ export class MobileReplicaBackground {
   open(source: ReplicaBackgroundSource): ReplicaBackgroundLease {
     const before = this.current?.close() ?? Promise.resolve();
     let disposed = false;
+    const controller = new AbortController();
     let unsubscribe: (() => void) | undefined;
     let disconnect: Stop | undefined;
     let disconnecting: Promise<void> | undefined;
@@ -63,7 +64,7 @@ export class MobileReplicaBackground {
       check();
       unsubscribe = await source.subscribe(check);
       check();
-      disconnect = await source.connect(check);
+      disconnect = await source.connect(check, controller.signal);
       check();
     })();
     void ready.catch(() => undefined);
@@ -74,6 +75,7 @@ export class MobileReplicaBackground {
       },
       close: () => {
         disposed = true;
+        controller.abort();
         stopNotices();
         void stopConnection().catch(() => undefined);
         closing ??= (async () => {
@@ -297,7 +299,17 @@ export function startMobileReplicaBackground(
       assertContentWriteContext(context);
       return subscribeReplicaNotices(context);
     },
-    async connect(check) {
+    async connect(check, signal) {
+      if (!context) throw new Error("DATABASE_REPLACED: 同步后台尚未取得资料库上下文");
+      const current = context;
+      const active = () => {
+        check();
+        assertContentWriteContext(current);
+      };
+      const { resumeMobileReplicaUpgrade } = await import("./replica-upgrade");
+      active();
+      await resumeMobileReplicaUpgrade(current, active, signal);
+      active();
       if (!registry) {
         // 插件启动期间预载同步代码，登记与网络仍等待当前资料库的提供方就绪。
         void loadReplicaModules().catch(() =>
@@ -305,12 +317,6 @@ export function startMobileReplicaBackground(
         );
         return;
       }
-      if (!context) throw new Error("DATABASE_REPLACED: 同步后台尚未取得资料库上下文");
-      const current = context;
-      const active = () => {
-        check();
-        assertContentWriteContext(current);
-      };
       const [
         { restoreMobileReplicaRegistration },
         { mobileReplicaRegistrations },

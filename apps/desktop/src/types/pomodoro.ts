@@ -1,3 +1,5 @@
+import type { PomodoroHistoryQuery, PomodoroTimerCommand, PomodoroWrite } from "@tau/plugins/host";
+import type { PluginPomodoroCue } from "@tau/plugins";
 export type PomodoroMode = "countdown" | "countup";
 
 export type BackgroundSoundType =
@@ -127,4 +129,24 @@ export interface PomodoroAudioPlayback extends PomodoroAudioState {
   positionMs: number;
   /** 最近一次提示音；播放端只响 seq 比上次大的 */
   cue: PomodoroCuePlayback | null;
+}
+
+export type PomodoroDataRequest =
+  | { action: "presets" }
+  | { action: "write"; write: PomodoroWrite }
+  | { action: "history"; query: PomodoroHistoryQuery }
+  | { action: "target"; todoId?: number; eventId?: number }
+  | { action: "totals"; ranges: { from?: number; to?: number }[] }
+  | { action: "notes"; sessionId: number; limit: number; after: number }
+  | { action: "note"; sessionId: number; noteId: number };
+
+export interface PluginPomodoroRequest {
+  databaseName: string;
+  connectionId: string;
+  pluginId: string;
+  request:
+    | PomodoroTimerCommand
+    | PomodoroDataRequest
+    | { action: "active" }
+    | { action: "preview"; cue: PluginPomodoroCue };
 }

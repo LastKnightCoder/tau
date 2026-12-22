@@ -2,7 +2,7 @@ import { unified } from "unified";
 import remarkParse from "remark-parse";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import remarkPdfCitation from "@/utils/remark-pdf-citation";
+import remarkPdfCitation from "@tau/shared/src/book-tools/remark-pdf-citation";
 import { describe, expect, it } from "vitest";
 import { Node } from "slate";
 import { parseMindMapList } from "@/components/ChatSidebar/MindMapRenderer/parseMindMapList";

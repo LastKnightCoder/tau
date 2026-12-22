@@ -1,7 +1,10 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { VideoPlaybackSession } from "../useVideoPlaybackSession";
 import VideoPlayer from "../VideoPlayer";
+import { registerVideoSession } from "../videoSession";
+import { VideoDownloads, useVideoCachePresence } from "../videoDownloads";
 import { VIDEO_POSITION_PREFIX } from "../usePlaybackResume";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -46,6 +49,132 @@ const press = async (target: HTMLElement, key: string) => {
 };
 
 describe("VideoPlayer", () => {
+  it("切换新档失败时恢复上一个成功的画质和位置，忽略迟到的就绪事件", async () => {
+    const session = new VideoPlaybackSession<number>();
+    session.list([
+      { label: "A", ref: 1, current: true },
+      { label: "B", ref: 2 },
+      { label: "C", ref: 3 },
+    ]);
+    const video = document.createElement("video");
+    const play = vi.spyOn(video, "play").mockResolvedValue();
+    vi.spyOn(video, "pause").mockImplementation(() => undefined);
+    Object.defineProperties(video, {
+      paused: { value: false, configurable: true },
+      readyState: { value: 4 },
+    });
+    video.currentTime = 41.75;
+    video.playbackRate = 1.5;
+    session.select(1, video);
+    const first = session.actions(session.get().target, vi.fn());
+    video.currentTime = 0;
+    video.playbackRate = 1;
+    first.restore(video);
+    expect([video.currentTime, video.playbackRate]).toEqual([41.75, 1.5]);
+    expect(play).toHaveBeenCalledTimes(1);
+    first.ready(video);
+    expect(session.get().pending).toBe(true);
+    await Promise.resolve();
+    Object.defineProperty(video, "paused", { value: true });
+    video.currentTime = 88.5;
+    session.select(2, video);
+    const failed = session.actions(session.get().target, vi.fn());
+    expect(failed.failed()).toBe(true);
+    const restore = session.actions(session.get().target, vi.fn());
+    video.currentTime = 0;
+    expect(failed.restore(video)).toBe(false);
+    failed.ready(video);
+    expect(session.get().pending).toBe(true);
+    restore.restore(video);
+    restore.ready(video);
+    expect(session.get().target.choice?.ref).toBe(2);
+    expect(video.currentTime).toBe(88.5);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(session.get().pending).toBe(false);
+  });
+  it("先重试同档候选，恢复播放被拒绝时只回退一次并保留原播放点", async () => {
+    const session = new VideoPlaybackSession<number>();
+    session.list([
+      { label: "HD", ref: 1, current: true },
+      { label: "SD", ref: 2 },
+    ]);
+    const video = document.createElement("video");
+    Object.defineProperties(video, { paused: { value: false }, readyState: { value: 4 } });
+    video.pause = vi.fn();
+    video.play = vi.fn().mockRejectedValue(new Error("denied"));
+    video.currentTime = 67.25;
+    session.select(1, video);
+    const notify = vi.fn();
+    const first = session.actions(session.get().target, notify);
+    video.currentTime = 0;
+    first.failed(video, "line1");
+    first.failed();
+    expect(session.get().target.failed).toEqual(["line1"]);
+    expect(session.get().target.choice?.ref).toBe(2);
+    const second = session.actions(session.get().target, notify);
+    second.restore(video);
+    second.ready(video);
+    await Promise.resolve();
+    expect(session.get().target.choice).toBeUndefined();
+    expect(session.get().target.point?.time).toBe(67.25);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(session.actions(session.get().target, notify).failed()).toBe(false);
+    expect(session.get().pending).toBe(false);
+  });
+  it("加载元数据不触发整片缓存，首次起播后同一会话只启动一次", async () => {
+    const src = "http://127.0.0.1:24678/video-stream/test/media";
+    const save = vi.fn();
+    const unregister = registerVideoSession(src, { playing: save });
+    try {
+      const el = await mount(<VideoPlayer src={src} />);
+      const video = el.querySelector("video");
+      if (!video) throw Error("missing media");
+      await loadMetadata(video, 120);
+      expect(save).not.toHaveBeenCalled();
+      await act(async () => {
+        video.dispatchEvent(new Event("playing"));
+        video.dispatchEvent(new Event("waiting"));
+        video.dispatchEvent(new Event("playing"));
+      });
+      expect(save).toHaveBeenCalledTimes(1);
+    } finally {
+      unregister();
+    }
+  });
+  it("关闭开关只中止自动任务，手动加入的任务继续且不会重复下载", async () => {
+    const tasks = new VideoDownloads();
+    const unwatch = tasks.subscribe("two", vi.fn());
+    const pending = Promise.withResolvers<void>();
+    const signals: AbortSignal[] = [];
+    const start = async (signal: AbortSignal) => {
+      signals.push(signal);
+      await pending.promise;
+    };
+    tasks.start("one", true, start);
+    tasks.start("two", true, start);
+    tasks.start("two", false, start);
+    tasks.stop(true);
+    expect(signals.map(s => s.aborted)).toEqual([true, false]);
+    pending.resolve();
+    await vi.waitFor(() => expect(tasks.get("two")?.state).toBe("done"));
+    expect(tasks.get("one")).toBeUndefined();
+    unwatch();
+    expect(tasks.get("two")).toBeUndefined();
+  });
+  it("下载完成后在其他窗口清除缓存，再次打开菜单以磁盘状态为准", async () => {
+    let present = true;
+    const task = { state: "done" as const };
+    function Check({ open }: { open: boolean }) {
+      const cached = useVideoCachePresence("same", open, task, async () => present);
+      return <output>{String(cached)}</output>;
+    }
+    const el = await mount(<Check open />);
+    expect(el.textContent).toBe("true");
+    await act(async () => root?.render(<Check open={false} />));
+    present = false;
+    await act(async () => root?.render(<Check open />));
+    expect(el.textContent).toBe("false");
+  });
   it("聚焦后方向键快进 5 秒并弹出 OSD", async () => {
     const el = await mount(<VideoPlayer src="a.mp4" />);
     const video = el.querySelector("video")!;

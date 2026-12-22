@@ -122,8 +122,10 @@ export function usePomodoroController(
     async (asComplete = true) => {
       setBusy(true);
       try {
-        const cycle = activeQuery.data?.cycle;
-        const saved = await tauri.pomodoroStopSession(asComplete);
+        const snapshot = activeQuery.data;
+        if (!snapshot) return null;
+        const cycle = snapshot.cycle;
+        const saved = await tauri.pomodoroStopSession(asComplete, undefined, undefined, snapshot);
         await activeQuery.refetch();
         invalidatePomodoroQueries();
         if (cycle) {

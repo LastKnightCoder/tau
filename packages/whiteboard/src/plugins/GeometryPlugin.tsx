@@ -29,7 +29,7 @@ export interface GeometryElement extends CommonElement {
   fillStyle?: SketchFillStyle;
   paths: string[];
   /** 渲染器按图形类型读取附加参数（如矩形圆角）；未知键原样保留 */
-  extraInfo?: { cornerRadius?: number } & Record<string, unknown>;
+  extraInfo?: { cornerRadius?: number; capRadius?: number } & Record<string, unknown>;
   /** 相对全局正文字号的倍率（缺省为 1） */
   fontScale?: number;
   text: {

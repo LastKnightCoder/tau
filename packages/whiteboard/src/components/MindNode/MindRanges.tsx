@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { useNodeI18n } from "../../nodes-i18n";
 import { useEffect, useRef, useState } from "react";
 
@@ -116,7 +117,8 @@ export function MindRanges({
                 width={Math.max(120, box.width - 16)}
                 height={22}
               >
-                <input
+                <Input
+                  data-unstyled
                   readOnly={BoardUtil.getElementById(board, rootId)?.locked === true}
                   autoFocus
                   defaultValue={title ?? ""}

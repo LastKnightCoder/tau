@@ -123,6 +123,7 @@ export interface AreaAnnotationData {
 export type PdfAnnotationType = "text-markup" | "area" | "margin";
 
 export interface Pdf {
+  sourceId?: string | null;
   id: number;
   createTime: number;
   updateTime: number;

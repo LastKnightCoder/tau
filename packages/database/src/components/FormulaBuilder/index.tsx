@@ -9,7 +9,7 @@ import React, {
   type ReactNode,
 } from "react";
 import { FunctionSquare, Search, Sparkles } from "lucide-react";
-import { cn } from "@tau/ui";
+import { Input, Textarea, cn } from "@tau/ui";
 import type PluginManager from "../../PluginManager";
 import type { ColumnDef, RowData } from "../../types";
 import {
@@ -405,8 +405,6 @@ const FormulaBuilder: React.FC<FormulaBuilderProps> = memo(
     const outputLabel = check?.ok && check.output ? t(VALUE_TYPE_LABEL_KEYS[check.output]) : null;
 
     const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      if (event.nativeEvent.isComposing) return;
-
       if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && onSubmit) {
         event.preventDefault();
         onSubmit();
@@ -546,7 +544,8 @@ const FormulaBuilder: React.FC<FormulaBuilderProps> = memo(
                   </span>
                 )}
               </div>
-              <textarea
+              <Textarea
+                data-unstyled
                 ref={textareaRef}
                 aria-label={t("formula.editor.ariaLabel")}
                 value={source}
@@ -657,7 +656,8 @@ const FormulaBuilder: React.FC<FormulaBuilderProps> = memo(
           <div className="border-line-1 flex min-h-0 flex-col border-r">
             <div className="border-line-2 flex h-8 shrink-0 items-center gap-1.5 border-b px-2.5">
               <Search className="text-ink-3 size-3.5 shrink-0" strokeWidth={1.75} />
-              <input
+              <Input
+                data-unstyled
                 type="text"
                 value={refSearch}
                 onChange={event => setRefSearch(event.target.value)}
@@ -883,13 +883,14 @@ const AssistBar: React.FC<{
     <div className="flex flex-col gap-1.5">
       <div className="border-line-1 bg-surface focus-within:border-accent rounded-tau-md flex h-9 items-center gap-2 border pr-1 pl-3">
         <Sparkles className="text-accent-text size-3.5 shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           aria-label={t("formula.assist.label")}
           value={prompt}
           disabled={loading}
           onChange={e => setPrompt(e.target.value)}
           onKeyDown={e => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter") {
               e.preventDefault();
               void run();
             }

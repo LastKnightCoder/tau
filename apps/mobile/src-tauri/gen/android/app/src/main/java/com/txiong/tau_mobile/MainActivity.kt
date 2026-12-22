@@ -2,15 +2,27 @@ package com.txiong.tau_mobile
 
 import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.view.WindowManager
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.enableEdgeToEdge
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import java.io.File
+import java.io.FilterInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.lang.ref.WeakReference
@@ -27,13 +39,110 @@ private const val INCOMING_MAX_BYTES = 5L * 1024 * 1024
 private const val SHARE_MAX_FILE_BYTES = 50L * 1024 * 1024
 private const val SHARE_MAX_STREAMS = 14
 
+private class AssetRangeWebViewClient(private val delegate: RustWebViewClient) : WebViewClient() {
+  override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+    val response = delegate.shouldInterceptRequest(view, request) ?: return null
+    if (request.url.host != "asset.localhost" || response.statusCode != 206) return response
+    val range = response.responseHeaders?.entries
+      ?.firstOrNull { it.key.equals("Content-Range", ignoreCase = true) }?.value ?: return response
+    val start = range.removePrefix("bytes ").substringBefore('-').toLongOrNull() ?: return response
+    val data = response.data ?: return response
+    if (start > 0) {
+      // WebView 先用 available 校验起点，再执行 skip。Tauri 的 206 流已从 start 开始。
+      response.data = object : FilterInputStream(data) {
+        private var prefix = start
+
+        override fun available(): Int =
+          (prefix + super.available()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+        override fun skip(count: Long): Long {
+          if (prefix == 0L || count <= 0) return super.skip(count)
+          val skipped = minOf(prefix, count)
+          prefix -= skipped
+          return skipped
+        }
+      }
+    }
+    return response
+  }
+
+  override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) =
+    delegate.shouldOverrideUrlLoading(view, request)
+
+  override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) =
+    delegate.onPageStarted(view, url, favicon)
+
+  override fun onPageFinished(view: WebView, url: String) = delegate.onPageFinished(view, url)
+
+  override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) =
+    delegate.onReceivedError(view, request, error)
+}
+
 class MainActivity : TauriActivity() {
+  private var appWebView: WebView? = null
+  private data class VideoWindowState(val policy: Int, val barsBehavior: Int)
+  private var beforeVideoFullscreen: VideoWindowState? = null
+
+  fun setVideoFullscreen(enabled: Boolean, landscape: Boolean) {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    if (enabled) {
+      if (beforeVideoFullscreen == null) {
+        beforeVideoFullscreen = VideoWindowState(requestedOrientation, controller.systemBarsBehavior)
+      }
+      controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+      // 强制竖屏会让部分系统重置用户锁定的横屏方向，锁定时仅在播放器内转向。
+      val rotationLocked = Settings.System.getInt(contentResolver, Settings.System.ACCELEROMETER_ROTATION, 1) == 0
+      if (!rotationLocked && !isInMultiWindowMode) {
+        requestedOrientation = if (landscape) {
+          ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+          ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+      }
+    } else {
+      val previous = beforeVideoFullscreen ?: return
+      beforeVideoFullscreen = null
+      controller.systemBarsBehavior = previous.barsBehavior
+      controller.show(WindowInsetsCompat.Type.systemBars())
+      requestedOrientation = previous.policy
+    }
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     super.onWebViewCreate(webView)
+    appWebView = webView
+    // Wry 在 onWebViewCreate 返回后才安装负责导航与 IPC 的客户端。
+    webView.post {
+      if (WebViewFeature.isFeatureSupported(WebViewFeature.GET_WEB_VIEW_CLIENT)) {
+        val client = WebViewCompat.getWebViewClient(webView)
+        if (client is RustWebViewClient) webView.webViewClient = AssetRangeWebViewClient(client)
+      }
+    }
     // 页面内滚动由前端容器承担，禁止 IME 再平移整个 WebView，避免固定层与触点错位。
     webView.setOnScrollChangeListener { view, scrollX, scrollY, _, _ ->
       if (scrollX != 0 || scrollY != 0) view.scrollTo(0, 0)
     }
+  }
+
+  override fun onResume() {
+    super.onResume()
+    appWebView?.postInvalidateOnAnimation()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (!hasFocus) return
+    if (beforeVideoFullscreen != null) {
+      WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+    }
+    val webView = appWebView ?: return
+    // 解锁时窗口恢复可能早于网页首帧就绪，等 WebView 可绘制后再补一帧。
+    webView.postVisualStateCallback(0L, object : WebView.VisualStateCallback() {
+      override fun onComplete(requestId: Long) {
+        if (webView.isAttachedToWindow && webView.hasWindowFocus()) webView.postInvalidateOnAnimation()
+      }
+    })
   }
 
   fun exportRecovery(path: String, name: String): String {
@@ -75,18 +184,8 @@ class MainActivity : TauriActivity() {
     private var shareReceiver = WeakReference<MainActivity>(null)
   }
 
-  private fun resolveWebView(): WebView? {
-    return try {
-      val field = WryActivity::class.java.getDeclaredField("mWebView")
-      field.isAccessible = true
-      field.get(this) as? WebView
-    } catch (_: Throwable) {
-      null
-    }
-  }
-
   private fun publishKeyboardHeight(height: Int) {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       val location = IntArray(2)
       webView.getLocationInWindow(location)
@@ -126,7 +225,7 @@ class MainActivity : TauriActivity() {
         } catch (_) {}
       })();
     """.trimIndent()
-    val webView = resolveWebView()
+    val webView = appWebView
     webView?.post {
       webView.evaluateJavascript(js, null)
     }
@@ -188,7 +287,7 @@ class MainActivity : TauriActivity() {
 
   // 冷启动时 WebView 尚未加载，事件会丢失，由前端启动时主动 take 兜底
   private fun notifyIncomingFile() {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       webView.evaluateJavascript("window.dispatchEvent(new Event('tau:incoming-file'))", null)
     }
@@ -326,7 +425,7 @@ class MainActivity : TauriActivity() {
         batchDir?.deleteRecursively()
         android.util.Log.w("TauShare", "分享接收失败: ${failure.javaClass.simpleName}")
         runOnUiThread {
-          shareReceiver.get()?.resolveWebView()?.evaluateJavascript(
+          shareReceiver.get()?.appWebView?.evaluateJavascript(
             "window.dispatchEvent(new Event('tau:incoming-share-error'))", null
           )
         }
@@ -335,7 +434,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun notifyIncomingShare() {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       webView.evaluateJavascript("window.dispatchEvent(new Event('tau:incoming-share'))", null)
     }
@@ -368,7 +467,7 @@ class MainActivity : TauriActivity() {
   }
 
   private fun notifyQuickAction() {
-    val webView = resolveWebView() ?: return
+    val webView = appWebView ?: return
     webView.post {
       webView.evaluateJavascript("window.dispatchEvent(new Event('tau:quick-action'))", null)
     }

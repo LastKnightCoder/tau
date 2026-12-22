@@ -1,3 +1,4 @@
+import type { BookReferenceIdentity } from "@tau/epub-engine/reference";
 /**
  * 右侧辅助栏活跃编辑目标注册表（ContentDock / WhiteboardDock）：
  * - ContentDock 挂载且可见时登记当前伴写文档及「摘入右侧」插入器；
@@ -12,7 +13,7 @@ import type { Pdf, PdfAnnotation } from "@/types";
 import { captureMaterialActionScope, isMaterialActionActive } from "./material-action-scope";
 import useSettingStore from "@/stores/useSettingStore";
 
-export interface PdfDockExcerptPayload {
+export interface PdfDockExcerptPayload extends BookReferenceIdentity {
   pdfId: number;
   sourceTitle: string;
   pageNumber: number;
@@ -22,7 +23,7 @@ export interface PdfDockExcerptPayload {
   annotationId?: number;
 }
 
-export interface EbookDockExcerptPayload {
+export interface EbookDockExcerptPayload extends BookReferenceIdentity {
   bookId: number;
   sourceTitle: string;
   chapterIndex: number;

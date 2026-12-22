@@ -2,6 +2,8 @@ import type {
   ReplicaStore,
   ReplicaStoreOptions,
   ReplicaCommitted,
+  ReplicaBackgroundPlan,
+  ReplicaOpeningProof,
 } from "@tau/database-replication/store";
 import type { TablePolicy } from "@tau/db-schema/replication";
 import Database from "better-sqlite3";
@@ -12,9 +14,12 @@ import {
   type ImageContinuation,
   type VerificationHost,
 } from "./verified-image";
+import { OpeningPages } from "./commit-pages";
+import { nativeCommand } from "./native-connection";
 import { ReplicaDriver, appendReplicaEvents, pendingReplicaPages } from "./driver";
 import { backupDesktopRollup } from "./rollup-snapshot";
-import { runActivationWorker } from "./activation-worker";
+import { hasWideReplicaField, runActivationWorker } from "./activation-worker";
+import { replicaMemoryAvailable, replicaPlanningBusy } from "./planning-load";
 
 // 只接管工作线程生成的私有事实镜像，避免把整份资料库从线程消息复制回主进程。
 export class PlanningMirror extends ReplicaDriver {
@@ -33,7 +38,7 @@ export class PlanningMirror extends ReplicaDriver {
   }
 }
 
-const renewImage = new WeakMap<ReplicaStore, () => void>();
+const requestImage = new WeakMap<ReplicaStore, (reason: "received" | "renew") => void>();
 
 // 合并连续写入。传输和空间维护期间不启动读库，关库先等已开始的核验结束。
 export function desktopImageCheckpoints(
@@ -43,47 +48,97 @@ export function desktopImageCheckpoints(
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let saving: Promise<void> | undefined;
+  let warming: Promise<void> | undefined;
+  let inbox = false;
   let urgent = false;
-  function schedule() {
-    if (signal.aborted || (urgent && timer)) return;
+  let queued = false;
+  const idleMs = 2500;
+  function schedule(immediate = false) {
+    if (signal.aborted) return;
+    urgent ||= immediate;
+    if (saving) {
+      queued = true;
+      return;
+    }
+    if (timer && urgent && !immediate) return;
     clearTimeout(timer);
-    timer = setTimeout(
-      () => {
-        timer = undefined;
-        if (signal.aborted) return;
-        if (busy() || saving) {
-          urgent = false;
-          return schedule();
-        }
-        urgent = false;
-        saving = store.saveVerifiedImage().finally(() => {
-          saving = undefined;
-        });
-      },
-      urgent ? 0 : 2500
-    );
+    timer = setTimeout(run, urgent ? 0 : idleMs);
     timer.unref?.();
   }
-  const release = store.onCommitted(schedule);
-  // 纯元数据提交不广播业务变化，也要在页差预算耗尽前唤醒一次签发。
-  renewImage.set(store, () => {
-    if (urgent) return;
-    clearTimeout(timer);
+  function warmWhenIdle() {
     timer = undefined;
-    urgent = true;
+    if (signal.aborted || !store.driver.db.open) return;
+    if (busy() || warming || replicaPlanningBusy()) return deferWarmup();
+    warming = store
+      .warmAdmissionReads()
+      .catch(error => {
+        if (!signal.aborted)
+          store.diagnostics.changed("plan", "skip", { step: "admission", role: "source" }, error);
+      })
+      .finally(() => {
+        warming = undefined;
+      });
+  }
+  function deferWarmup() {
+    timer = setTimeout(warmWhenIdle, idleMs);
+    timer.unref?.();
+  }
+  function run() {
+    timer = undefined;
+    const immediate = urgent;
+    urgent = false;
+    if (signal.aborted || !store.driver.db.open) return;
+    if (busy()) {
+      store.diagnostics.changed("plan", "skip", {
+        step: "receipt-save",
+        role: "source",
+        reason: "receipt-busy",
+      });
+      return schedule();
+    }
+    const stamp = store.driver.stamp();
+    inbox = false;
+    saving = store.saveVerifiedImage().finally(() => {
+      saving = undefined;
+      if (signal.aborted || !store.driver.db.open) return;
+      // 页摘要在独立连接读取，期间到达的收件或水位变化只补签一次。
+      if (queued || store.driver.stamp() !== stamp) {
+        queued = false;
+        return schedule();
+      }
+      // 收件可立即补签，但依赖索引要等连续写入结束后再读库。
+      if (immediate) deferWarmup();
+      else warmWhenIdle();
+    });
+  }
+  const release = store.onCommitted(change => {
+    if (change.origin === "remote") inbox = true;
+    schedule(change.origin === "remote" && !busy());
+  });
+  requestImage.set(store, reason => {
+    if (reason === "renew") return schedule(true);
+    // 收件还没产生业务变更，等待一轮结束，离线时也能由空闲定时器补签。
+    if (inbox) return;
+    inbox = true;
     schedule();
   });
   signal.addEventListener(
     "abort",
     () => {
       clearTimeout(timer);
-      renewImage.delete(store);
+      requestImage.delete(store);
       release();
     },
     { once: true }
   );
   schedule();
-  return { schedule, drain: () => saving };
+  return {
+    syncFinished: () => schedule(inbox),
+    async drain() {
+      await saving;
+      await warming;
+    },
+  };
 }
 
 /** 离线或暂停时合并本机唤醒，规划碰撞后即使没有新写入也能重试。 */
@@ -99,7 +154,12 @@ export function desktopReconcileScheduler(
   const schedule = () => {
     if (signal.aborted) return;
     queuedAt ??= Date.now();
-    if (running || timer) return;
+    if (running) return;
+    if (timer) {
+      // 让连续输入合并成一轮，同时限制持续编辑时的最长延后。
+      if (collisions || !current()?.store.prepareTransfer || Date.now() - queuedAt >= 15000) return;
+      clearTimeout(timer);
+    }
     timer = setTimeout(run, delay());
     timer.unref?.();
   };
@@ -113,11 +173,21 @@ export function desktopReconcileScheduler(
     queuedAt = undefined;
     running = true;
     try {
+      if (session.store.prepareTransfer && !(await replicaMemoryAvailable())) {
+        collisions++;
+        queuedAt = first;
+        return;
+      }
+      if (signal.aborted) return;
       await session.store.reconcileRemote({ retryStale: true });
       collisions = 0;
     } catch (error) {
       if (signal.aborted) return;
-      const stale = error instanceof Error && error.message.startsWith("REPLICA_PLAN_STALE");
+      const stale =
+        error instanceof Error &&
+        /^(REPLICA_PLAN_STALE|REPLICA_CAPTURE_PENDING|REPLICA_ROLLUP_SOURCE_CHANGED)/.test(
+          error.message
+        );
       if (stale) {
         collisions++;
         queuedAt = first;
@@ -152,6 +222,7 @@ export function desktopBackgroundPlan(
   return async (source, verified, progress, request) => {
     const started = Date.now();
     const { db } = source.driver;
+    const appendStamp = request?.appendRevision === undefined ? undefined : source.driver.stamp();
     const eventSchema =
       request?.beforeInstall && request.workerMirror && !request.maintenance
         ? replicaEventSchema(db)
@@ -165,7 +236,14 @@ export function desktopBackgroundPlan(
       identity && eventSchema !== undefined
         ? { file, device: identity.dev, inode: identity.ino, eventSchema }
         : undefined;
-    let receipt: { installed: ReplicaCommitted; stamp: string; events: number } | undefined;
+    let receipt:
+      | {
+          installed: ReplicaCommitted;
+          stamp: string;
+          events: number;
+          mode: ReplicaBackgroundPlan["mode"];
+        }
+      | undefined;
     const snapshot = await backupDesktopRollup(source, check);
     const mirrorFile = request?.workerMirror ? undefined : snapshot.file + ".facts";
     const workerStart = Date.now();
@@ -176,9 +254,14 @@ export function desktopBackgroundPlan(
       durationMs: workerStart - started,
     });
     try {
+      if (appendStamp !== undefined && source.driver.stamp() !== appendStamp)
+        throw new Error("REPLICA_PLAN_STALE");
       const result = await runActivationWorker(
         {
           kind: "plan",
+          localFirst: !!source.prepareTransfer,
+          wide: !!source.prepareTransfer && hasWideReplicaField(db),
+          appendRevision: request?.appendRevision,
           file: snapshot.file,
           mirrorFile,
           verified,
@@ -206,6 +289,7 @@ export function desktopBackgroundPlan(
                 installed: step.notice,
                 stamp: source.driver.stamp(),
                 events: step.events,
+                mode: step.mode,
               };
           },
         }
@@ -226,7 +310,7 @@ export function desktopBackgroundPlan(
       check();
       source.diagnostics.emit("plan", "summary", {
         role: "candidate",
-        mode: "full",
+        mode: result.mode,
         count: result.events,
         durationMs: Date.now() - started,
       });
@@ -247,7 +331,8 @@ export function desktopBackgroundVerification(
   host: VerificationHost,
   policies: Readonly<Record<string, TablePolicy>>,
   signal: AbortSignal,
-  check = () => signal.throwIfAborted()
+  check = () => signal.throwIfAborted(),
+  hasMemory = replicaMemoryAvailable
 ): NonNullable<ReplicaStoreOptions["backgroundVerification"]> {
   let tracking:
     | {
@@ -296,8 +381,50 @@ export function desktopBackgroundVerification(
     if (!digest) throw new Error("REPLICA_PLAN_INVALID: 缺少映像摘要");
     return digest;
   }
+  function opening(
+    source: ReplicaStore,
+    scope: string,
+    context: string,
+    prior?: OpeningPages
+  ): ReplicaOpeningProof | undefined {
+    const db = source.driver.db;
+    if (!db.inTransaction || !db.name || db.memory || nativeCommand(db, "sameFile") !== true)
+      return;
+    const reader = new Database(db.name, { readonly: true, fileMustExist: true, timeout: 0 });
+    try {
+      const pages = reader.transaction(() =>
+        OpeningPages.stage(
+          db,
+          reader,
+          (buffer, size) => pendingReplicaPages(db, buffer, size),
+          (buffer, page) => nativeCommand(reader, "imagePages", buffer, page),
+          prior
+        )
+      )();
+      if (
+        !pages ||
+        nativeCommand(db, "sameFile") !== true ||
+        nativeCommand(reader, "sameFile") !== true
+      )
+        return;
+      return {
+        extend: () => opening(source, scope, context, pages),
+        async verify() {
+          const plan = prepareReplicaImage(host, db, scope, context, "read");
+          if (!plan?.hashes) return false;
+          const stamp = source.driver.stamp();
+          await readImage(source, plan, true);
+          check();
+          return source.driver.stamp() === stamp && plan.matchesOpening(pages);
+        },
+      };
+    } finally {
+      reader.close();
+    }
+  }
   return {
     check,
+    opening,
     async verifyPages(source, stamp, context, previous) {
       const db = source.driver.db;
       if (policies.schema_meta?.scope !== "local" || db.inTransaction) return false;
@@ -331,6 +458,9 @@ export function desktopBackgroundVerification(
       tracking = { source, stamp, context, chain };
       return true;
     },
+    received(source) {
+      requestImage.get(source)?.("received");
+    },
     rolledBack(source, previous, stamp) {
       if (tracking?.source === source && tracking.stamp === previous) tracking.stamp = stamp;
     },
@@ -354,18 +484,41 @@ export function desktopBackgroundVerification(
         durable: staged.durable,
         confirm(stamp) {
           staged.confirm();
-          if (staged.renew) renewImage.get(source)?.();
+          if (staged.renew) requestImage.get(source)?.("renew");
           tracking = { ...prior, stamp };
         },
       };
     },
-    async image(source, scope, context, operation, evidence) {
+    async image(source, scope, context, operation, evidence, pendingScope) {
       const db = source.driver.db;
       const plan = prepareReplicaImage(host, db, scope, context, operation, evidence);
       if (!plan) return;
       const digest = await readImage(source, plan, operation === "read");
       return () => {
         const accepted = plan.finish(digest);
+        if (operation === "save" && accepted === true && pendingScope && plan.hashes) {
+          // 仅分页格式按作用域重算根摘要；不复制尾段、准入提示或正在推进的提交链。
+          try {
+            const pending = prepareReplicaImage(host, db, pendingScope, context, "save");
+            if (
+              pending?.hashes &&
+              pending.pages === plan.pages &&
+              pending.pageSize === plan.pageSize &&
+              pending.identity.device === plan.identity.device &&
+              pending.identity.inode === plan.identity.inode
+            ) {
+              pending.hashes.set(plan.hashes);
+              pending.finish(digest);
+            }
+          } catch (error) {
+            source.diagnostics.changed(
+              "plan",
+              "skip",
+              { step: "receipt-save", role: "source", reason: "receipt-error" },
+              error
+            );
+          }
+        }
         tracking = undefined;
         if (accepted === true && !signal.aborted) {
           try {
@@ -402,34 +555,44 @@ export function desktopBackgroundVerification(
       signal.throwIfAborted();
     },
     async admissions(source, owners) {
-      const file = source.driver.db.name;
-      const info = await stat(file, { bigint: true });
-      let result: ReturnType<ReplicaStore["collectAdmissionRanges"]> | undefined;
-      await runActivationWorker(
-        {
-          kind: "admissions",
-          owners,
-          file,
-          device: info.dev,
-          inode: info.ino,
-          configuration: source.configuration,
-          profileHash: source.profile.hash,
-          policies,
-          previousProfiles: source.previousProfiles,
-        },
-        signal,
-        undefined,
-        source.diagnostics,
-        undefined,
-        {
-          admissions(ranges) {
-            result = ranges;
+      const changed = new AbortController();
+      const active = AbortSignal.any([signal, changed.signal]);
+      const release = source.onCommitted(() => changed.abort());
+      try {
+        // 让出本轮，缺少的覆盖在下次空闲时仍可补建。
+        if (!(await hasMemory())) return new Map();
+        const file = source.driver.db.name;
+        const info = await stat(file, { bigint: true });
+        active.throwIfAborted();
+        let result: ReturnType<ReplicaStore["collectAdmissionRanges"]> | undefined;
+        await runActivationWorker(
+          {
+            kind: "admissions",
+            owners,
+            file,
+            device: info.dev,
+            inode: info.ino,
+            configuration: source.configuration,
+            profileHash: source.profile.hash,
+            policies,
+            previousProfiles: source.previousProfiles,
           },
-        }
-      );
-      signal.throwIfAborted();
-      if (!result) throw new Error("REPLICA_PLAN_INVALID");
-      return result;
+          active,
+          undefined,
+          source.diagnostics,
+          undefined,
+          {
+            admissions(ranges) {
+              result = ranges;
+            },
+          }
+        );
+        active.throwIfAborted();
+        if (!result) throw new Error("REPLICA_PLAN_INVALID");
+        return result;
+      } finally {
+        release();
+      }
     },
     async audit(source) {
       await runActivationWorker(

@@ -45,6 +45,7 @@ mod operation_counts;
 mod pdf_preparation;
 pub(crate) mod pdf_session_preparation;
 pub(crate) mod recovery_rows;
+mod related_chats;
 pub(crate) mod replica_bootstrap;
 pub(crate) mod replica_changeset_transfer;
 mod replica_field_capture;
@@ -75,6 +76,7 @@ pub use content_state::{
 mod contract_storage;
 mod diary;
 mod document_task_header;
+mod ebooks;
 mod entity_context;
 mod entity_refs_index;
 mod flashcard;
@@ -144,6 +146,7 @@ pub use calendar::*;
 pub use calendar_holidays::*;
 pub use collaboration::*;
 pub use diary::*;
+pub use ebooks::*;
 pub use entity_context::*;
 pub use entity_refs_index::*;
 pub use flashcard::*;
@@ -951,12 +954,12 @@ pub(crate) fn content_preparation_scope(
     app: &AppHandle,
     database: &str,
     generation: &str,
-) -> Result<String, String> {
+) -> Result<Option<String>, String> {
     let conn = schema::open_active_database(app)?;
     if conn.database_name() != database {
         return Err("DATABASE_REPLACED: 资料库已切换".into());
     }
-    content_preparation::scope(&conn, generation)
+    content_preparation::scan_scope(&conn, generation)
 }
 
 pub(crate) fn history_generation(conn: &rusqlite::Connection) -> Result<String, String> {

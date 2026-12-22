@@ -1,5 +1,27 @@
 # 更新记录
 
+## 0.81.0
+
+- 新增 `context.ocr.register`，插件可以提供本地或远程文字识别引擎，按页处理 Notebook 的 PDF。根入口导出 `OCRImage`、`OCRBlock`、`OCRResult`、`OCRInstance`、`OCRProviderDefinition` 和 `PluginOCR`。
+- 文字识别提供方仅支持 Tau 桌面端 0.78.1 及以上版本。未使用这一接口的插件沿用原有最低版本，配套的 `@tau/ui` 仍为 0.10.0。
+
+## 0.80.0
+
+最低支持 Tau 桌面端 0.78.0、Android 和 iOS 0.13.0。配套的 `@tau/ui` 仍为 0.10.0。
+
+- 视频提供方可用 `getQualities` 返回同一内容的多个可播放档位，客户端按选择临时更换播放引用，管理进度恢复、失败回退和分画质缓存。
+- 视频提供方可以用 `getPlayback(ref, signal, options)` 按宿主的 DASH 编码能力选择单流或带分段索引的双轨，使用 `candidate` 标识候选，按 `failed` 换源、按 `refresh` 续签。转录可按 `purpose: "audio"` 单独返回音轨。
+- 对允许下载的点播返回 `canDownload: true`。可用 `getDownload(ref, signal, options?)` 复核权限并单独返回文件、分离轨或桌面提取描述。可选参数包含当前候选、已失败的线路和设备支持的编码。自动缓存由宿主在用户开启后按实际起播触发。
+- 桌面视频解析服务在可直接请求的 HTTPS 格式上返回可选的 `stream.videoCodec` 和 `stream.audioCodec`，便于插件筛选画质。
+
+## 0.79.0
+
+最低支持 Tau 桌面端 0.78.0、Android 和 iOS 0.13.0。配套的 `@tau/ui` 仍为 0.10.0。
+
+- 新增 `context.pomodoro`，可按需申请计时、预设、统计、专注记录和声音权限。通过 `context.app.run` 调用 `pomodoro.start` 或 `pomodoro.open` 由用户在 Tau 中操作，无需申请番茄权限。
+- 插件页面可用 `usePomodoroTimer()` 读取实时计时、权限变化和错误。控制计时直接传入快照或上次操作返回的身份。版本冲突时重新读取，写入已生效但无法返回最新身份时错误码为 `committed`，不要重复提交。
+- 新增专注预设与专注记录的创建、修改、删除事件。自动化操作应跳过同步回放。
+
 ## 0.78.0
 
 最低支持 Tau 桌面端 0.77.0、Android 和 iOS 0.12.0。配套的 `@tau/ui` 0.10.0 新增 `Slider`。插件清单只声明实际支持的平台。

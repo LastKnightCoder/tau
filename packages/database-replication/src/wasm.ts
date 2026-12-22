@@ -27,6 +27,20 @@ type RawColumns = {
   sqlite3_column_bytes(statement: number, column: number): number;
   sqlite3_column_text(statement: number, column: number): number;
   sqlite3_value_text(value: number): number;
+  sqlite3_bind_text(
+    statement: number,
+    index: number,
+    data: number,
+    bytes: number,
+    destructor: number
+  ): number;
+  sqlite3_bind_blob(
+    statement: number,
+    index: number,
+    data: number,
+    bytes: number,
+    destructor: number
+  ): number;
 };
 
 export interface ReplicaPlanningFiles {
@@ -46,9 +60,9 @@ export class WasmReplicaRuntime {
     const path = this.fileName();
     this.pages ??= installPageVfs(this.sqlite);
     this.pages.mount(path, source, file);
-    return this.openPagedDatabase(path);
+    return this.openPagedDatabase(path, { cacheKiB: source.compactCache ? 1024 : 4096 });
   }
-  private openPagedDatabase(path: string, lease: object = {}) {
+  private openPagedDatabase(path: string, lease: { cacheKiB: number }) {
     try {
       return this.openDatabase(undefined, path, lease);
     } catch (error) {
@@ -244,8 +258,12 @@ export class WasmReplicaRuntime {
   open(image?: Uint8Array): ReplicaDriver {
     return this.openDatabase(image, this.storage && !image ? this.fileName() : undefined);
   }
-  private openDatabase(image?: Uint8Array, name?: string, lease?: object): ReplicaDriver {
-    const database = new WasmDatabase(this, image, name, lease ? 4096 : 8192);
+  private openDatabase(
+    image?: Uint8Array,
+    name?: string,
+    lease?: { cacheKiB: number }
+  ): ReplicaDriver {
+    const database = new WasmDatabase(this, image, name, lease?.cacheKiB ?? 8192);
     if (name) this.files.add(name);
     return new ReplicaDriver({
       // 窄适配面遵循SQL引擎现有同步连接契约，额外宿主API不在WASM开放。
@@ -263,7 +281,7 @@ export class WasmReplicaRuntime {
         return driver;
       },
       scratch: () => this.open(),
-      ...(name && this.pages?.has(name)
+      ...(lease && name && this.pages?.has(name)
         ? {
             pages: {
               lease,
@@ -740,7 +758,7 @@ class WasmDatabase {
       this.wasm.uninstallFunction(output);
     }
   }
-  private applyStream(read: ReplicaChangesetRead): { status: number } {
+  private applyStream(read: ReplicaChangesetRead, inverse = false): { status: number } {
     if (!this.inTransaction) throw new Error("WASM应用变化要求外层事务");
     this.streaming = true;
     try {
@@ -754,14 +772,18 @@ class WasmDatabase {
           0,
           0,
           0,
-          0x0008
+          0x0008 | (inverse ? 0x0002 : 0)
         ),
       }));
     } finally {
       this.streaming = false;
     }
   }
-  private apply(bytes: Uint8Array, captured: boolean, inverse = false): { status: number } {
+  private apply(
+    bytes: Uint8Array | ReplicaChangesetRead,
+    captured: boolean,
+    inverse = false
+  ): { status: number } {
     if (!this.inTransaction) throw new Error("WASM应用变化要求外层事务");
     const state = this.wasm.alloc(4);
     try {
@@ -779,6 +801,7 @@ class WasmDatabase {
           this.capi.sqlite3_db_config(this.pointer, this.capi.SQLITE_DBCONFIG_ENABLE_TRIGGER, 0)
         );
       try {
+        if (typeof bytes === "function") return this.applyStream(bytes, inverse);
         return this.input(bytes, pointer => ({
           status: this.capi.sqlite3changeset_apply_v2(
             this.pointer,
@@ -886,6 +909,8 @@ class WasmDatabase {
       case "apply":
       case "applyCaptured":
       case "applyInverseCaptured":
+        if (typeof input === "function")
+          return this.apply(input as ReplicaChangesetRead, true, name === "applyInverseCaptured");
         if (isReplicaBytes(input))
           return this.apply(input, name !== "apply", name === "applyInverseCaptured");
         break;
@@ -919,6 +944,46 @@ class WasmDatabase {
     this.handle.close();
     if (!this.memory) this.runtime.releaseFile(this.name);
     return this;
+  }
+  // 同一 WASM 实例内直接复制大字段。SQLITE_TRANSIENT 让目标在来源游标前进前取得独立副本。
+  copyColumns(read: PreparedStatement, write: PreparedStatement) {
+    const source = read.pointer,
+      target = write.pointer;
+    if (!source || !target || read.columnCount !== write.parameterCount)
+      throw new Error("WASM 镜像列不匹配");
+    const raw = this.wasm.exports as RawColumns;
+    for (let i = 0; i < read.columnCount; i++) {
+      const type = raw.sqlite3_column_type(source, i);
+      if (type === this.capi.SQLITE_TEXT || type === this.capi.SQLITE_BLOB) {
+        const text = type === this.capi.SQLITE_TEXT;
+        const pointer = text
+          ? raw.sqlite3_column_text(source, i)
+          : raw.sqlite3_column_blob(source, i);
+        const length = raw.sqlite3_column_bytes(source, i);
+        if (!pointer) {
+          if (text || length || this.capi.sqlite3_errcode(this.pointer) === this.capi.SQLITE_NOMEM)
+            throw new Error("WASM 镜像字段读取失败");
+          this.bindBytes(write, i + 1, new Uint8Array(0));
+        } else
+          this.check(
+            (text ? raw.sqlite3_bind_text : raw.sqlite3_bind_blob)(
+              target,
+              i + 1,
+              pointer,
+              length,
+              -1
+            )
+          );
+      } else if (type === this.capi.SQLITE_FLOAT)
+        this.bindReal(write, i + 1, raw.sqlite3_column_double(source, i));
+      else if (type === this.capi.SQLITE_INTEGER)
+        write.bind(i + 1, raw.sqlite3_column_int64(source, i));
+      else if (type === this.capi.SQLITE_NULL) write.bind(i + 1, null);
+      else throw new Error("WASM列类型无效");
+    }
+  }
+  sharesMemory(other: WasmDatabase) {
+    return this.runtime === other.runtime;
   }
   column(statement: PreparedStatement, index: number, safe: boolean): NativeScalar {
     const pointer = statement.pointer;
@@ -1071,6 +1136,25 @@ class WasmStatement {
     } catch (error) {
       statement.finalize();
       throw this.database.statementError(error);
+    }
+  }
+  copyRowsTo(target: WasmStatement) {
+    if (!(target instanceof WasmStatement) || !this.database.sharesMemory(target.database))
+      throw new Error("WASM 镜像必须属于同一规划实例");
+    const read = this.database.handle.prepare(this.sql);
+    try {
+      const write = target.database.handle.prepare(target.sql);
+      try {
+        while (read.step()) {
+          this.database.copyColumns(read, write);
+          if (write.step()) throw new Error("WASM 镜像写入异常");
+          write.reset();
+        }
+      } finally {
+        write.finalize();
+      }
+    } finally {
+      read.finalize();
     }
   }
   *iterate(...args: unknown[]): Generator<unknown> {

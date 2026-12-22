@@ -27,6 +27,7 @@
  */
 
 import { useUiI18n } from "../i18n";
+import { Input } from "./input/Input";
 import {
   useEffect,
   useId,
@@ -374,7 +375,8 @@ export function Select<V = string>({
         <div className="border-line-1 bg-surface flex-none border-b pb-2">
           <div className="border-line-1 bg-surface focus-within:border-accent rounded-tau-sm relative flex items-center border transition-colors">
             <Search className="text-ink-3 pointer-events-none absolute left-2.5 size-[13px]" />
-            <input
+            <Input
+              data-unstyled
               ref={searchRef}
               type="text"
               role="combobox"

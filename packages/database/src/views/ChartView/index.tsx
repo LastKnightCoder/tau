@@ -54,6 +54,7 @@ import {
   buildKpiChartData,
   buildRadarChartData,
   buildScatterChartData,
+  chartRowLabelReader,
   dateColumnsOf,
   dimensionColumnsOf,
   extractNumericValue,
@@ -214,7 +215,10 @@ const ChartView: React.FC<DatabaseViewComponentProps> = memo(
       () => dateColumnsOf(columns, pluginManager),
       [columns, pluginManager]
     );
-    const primaryCol = useMemo(() => columns.find(col => col.isPrimary) ?? columns[0], [columns]);
+    const readRowLabel = useMemo(
+      () => chartRowLabelReader(columns, pluginManager, labels.empty),
+      [columns, pluginManager, labels.empty]
+    );
     const activeDimCol = columns.find(c => c.id === resolved.dimensionColumnId);
     const activeValCol = columns.find(c => c.id === resolved.valueColumnId);
     const showDateBucket = Boolean(
@@ -790,7 +794,6 @@ const ChartView: React.FC<DatabaseViewComponentProps> = memo(
                 {drill.rows
                   .slice(drillPage * DRILL_PAGE_SIZE, (drillPage + 1) * DRILL_PAGE_SIZE)
                   .map(row => {
-                    const titleText = primaryCol ? String(row[primaryCol.id] ?? "").trim() : "";
                     const valNum =
                       activeValCol && resolved.agg !== "count"
                         ? extractNumericValue(row, activeValCol, pluginManager)
@@ -803,7 +806,7 @@ const ChartView: React.FC<DatabaseViewComponentProps> = memo(
                         className="hover:bg-hover flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5 text-left text-[12.5px] transition-colors"
                       >
                         <span className="text-ink-1 min-w-0 flex-1 truncate">
-                          {titleText || t("chart.emptyBucket")}
+                          {readRowLabel(row)}
                         </span>
                         {valNum !== null && (
                           <span className="text-ink-3 shrink-0 text-[12px] tabular-nums">

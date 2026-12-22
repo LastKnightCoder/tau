@@ -93,7 +93,7 @@ export default function PromptHost() {
             setInvalid(false);
           }}
           onKeyDown={e => {
-            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+            if (e.key === "Enter") {
               e.preventDefault();
               submit();
             }

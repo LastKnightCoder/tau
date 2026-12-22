@@ -1,5 +1,7 @@
 import type {
   AgentToolResult,
+  ExtensionAPI,
+  SettingsManager,
   ToolCallEvent,
   ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -38,8 +40,30 @@ export function parseHostToolResult(value: JsonValue): AgentToolResult {
 
 export function bindRuntimeHostTools(
   bindings: readonly AgentHostToolBinding[],
-  getPeer: () => AgentBoundPeer
+  getPeer: () => AgentBoundPeer,
+  pi: ExtensionAPI,
+  settings: Pick<SettingsManager, "getBlockImages">
 ): ToolDefinition[] {
+  // Pi 会原样保存工具结果。仅在下一次模型请求的上下文副本中补回图片。
+  const images = new Map<string, AgentToolResult["content"]>();
+  pi.on("context", ({ messages }) => {
+    if (!images.size) return;
+    const next = messages.slice();
+    for (let i = next.length - 1; i >= 0 && images.size; i--) {
+      const message = next[i];
+      if (message.role === "assistant") break;
+      if (message.role !== "toolResult" || message.isError) continue;
+      const blocks = images.get(message.toolCallId);
+      if (blocks) next[i] = { ...message, content: [...message.content, ...blocks] };
+    }
+    return { messages: next };
+  });
+  pi.on("message_end", ({ message }) => {
+    if (message.role === "assistant") images.clear();
+  });
+  pi.on("agent_end", () => images.clear());
+  pi.on("session_shutdown", () => images.clear());
+  pi.on("session_tree", () => images.clear());
   return bindings.map(binding => {
     const definition = runtimeRecord(binding.definition, "宿主工具定义");
     return {
@@ -51,8 +75,8 @@ export function bindRuntimeHostTools(
         definition.parameters,
         "工具参数 schema"
       ) as ToolDefinition["parameters"],
-      execute: async (toolCallId, args, signal, onUpdate) =>
-        parseHostToolResult(
+      execute: async (toolCallId, args, signal, onUpdate, context) => {
+        const result = parseHostToolResult(
           await getPeer().request(
             {
               domain: "host.tools",
@@ -77,7 +101,15 @@ export function bindRuntimeHostTools(
               },
             }
           )
-        ),
+        );
+        signal?.throwIfAborted();
+        const pictures = result.content.filter(block => block.type === "image");
+        if (!pictures.length) return result;
+        if (settings.getBlockImages() || !context.model?.input.includes("image"))
+          throw new Error("当前模型不支持图片或已禁用图片输入，请启用视觉模型后重试");
+        images.set(toolCallId, pictures);
+        return { ...result, content: result.content.filter(block => block.type === "text") };
+      },
     };
   });
 }

@@ -1,3 +1,4 @@
+import { Input } from "@tau/ui";
 import { useTodoI18n, todoTranslator } from "./i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1170,7 +1171,8 @@ export function TodoPage({
         title={translate("group.add")}
         onClose={() => setGroupSheetOpen(false)}
       >
-        <input
+        <Input
+          data-unstyled
           ref={groupInputRef}
           type="text"
           value={newGroupTitle}
@@ -1322,7 +1324,8 @@ export function TodoPage({
         }
         onClose={() => setSubSheetOpen(false)}
       >
-        <input
+        <Input
+          data-unstyled
           ref={subInputRef}
           type="text"
           value={subSheetTitle}
@@ -1349,7 +1352,8 @@ export function TodoPage({
         title={translate("action.create")}
         onClose={() => setCreateItemSheetOpen(false)}
       >
-        <input
+        <Input
+          data-unstyled
           ref={createItemInputRef}
           type="text"
           value={newTitle}

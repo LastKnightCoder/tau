@@ -75,7 +75,6 @@ const useHandleResize = ({
       minWidth: !resized && isEmpty ? Math.min(EMPTY_MIN_WIDTH, maxWidth) : undefined,
       width: resized ? maxWidth : "fit-content",
       height: resized ? maxHeight : "auto",
-      overflow: "auto",
       boxSizing: "border-box",
       padding: toCssPadding(padding),
       maxWidth,

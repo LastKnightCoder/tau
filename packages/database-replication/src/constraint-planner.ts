@@ -1,6 +1,7 @@
 import type { ReplicaLocalScope } from "@tau/db-schema/replication";
 import { isReplicaBytes, Buffer } from "./bytes";
 import {
+  compareText,
   referenceKey,
   replicationTable,
   valueReferences,
@@ -22,8 +23,10 @@ import {
   type ReplicaRowAddress,
   type ReplicaAdmissionRead,
 } from "./codec-admissions";
+import { physicalStatement } from "./physical-statement";
 import { LocalRows } from "./local-rows";
 import { ConstraintValidation } from "./constraint-validation";
+import { boundedSize } from "./event-window";
 import { preparePageForeignKeys } from "./page-foreign-keys";
 import {
   bindValue,
@@ -45,7 +48,8 @@ export class ReplicaConstraintPlanner {
   readonly codecs: ReplicaCodecs;
   #physical: PhysicalRows | undefined;
   readonly #bindingIndex: ReadonlyMap<string, IdentityBinding>;
-  readonly #dependentColumns = new WeakMap<LogicalRow, readonly string[]>();
+  readonly #owners = new Map<string, Set<string>>();
+  readonly #dependencies = new Map<string, readonly string[]>();
   readonly #admissions: CodecRowAdmissions;
   readonly #validation: ConstraintValidation;
   readonly #globalAddresses = new Set<string>();
@@ -98,6 +102,8 @@ export class ReplicaConstraintPlanner {
       this.#bindings.map(binding => [referenceKey(binding.ref), binding])
     );
     this.#original = new Set(bindings.map(binding => referenceKey(binding.ref)));
+    // 合并结果会持有字段到提交结束，弱键不足以限制解码后正文的总驻留量。
+    let remaining = 1024 * 1024;
     this.codecs = Object.fromEntries(
       Object.entries(codecs).map(([id, codec]) => {
         const decoded = new WeakMap<FieldValue, readonly SqlValue[]>();
@@ -109,7 +115,11 @@ export class ReplicaConstraintPlanner {
               let sql = decoded.get(value);
               if (!sql) {
                 sql = codec.toSql(value);
-                decoded.set(value, sql);
+                const size = boundedSize(sql, Math.min(remaining, 32768));
+                if (size <= remaining) {
+                  decoded.set(value, sql);
+                  remaining -= size;
+                }
               }
               return sql;
             },
@@ -118,7 +128,40 @@ export class ReplicaConstraintPlanner {
       })
     );
   }
-  validate(rows: readonly LogicalRow[]): ValidationIssue | undefined {
+  private dependencies(row: LogicalRow) {
+    const table = replicationTable(this.profile, row.ref.table);
+    return Object.entries(row.fields).flatMap(([id, field]) => {
+      if (table.fields.find(definition => definition.id === id)?.codecReferences)
+        return valueReferences(field.value)
+          .filter(reference => reference.required)
+          .map(reference => referenceKey(reference.target));
+      if (field.value.kind !== "reference") return [];
+      const reference = table.fields.find(field => field.id === id)?.reference;
+      const target = replicationTable(this.profile, field.value.target.table);
+      return reference?.columns.some(column => !target.primaryKey.includes(column))
+        ? [referenceKey(field.value.target)]
+        : [];
+    });
+  }
+
+  private indexRow(key: string, targets: readonly string[]) {
+    for (const target of this.#dependencies.get(key) ?? []) {
+      const owners = this.#owners.get(target);
+      owners?.delete(key);
+      if (!owners?.size) this.#owners.delete(target);
+    }
+    if (!targets.length) this.#dependencies.delete(key);
+    else this.#dependencies.set(key, targets);
+    for (const target of targets) {
+      const owners = this.#owners.get(target) ?? new Set<string>();
+      owners.add(key);
+      this.#owners.set(target, owners);
+    }
+  }
+
+  validate(rows: readonly LogicalRow[], delta = false): ValidationIssue | undefined {
+    const addedAddresses: string[] = [];
+    if (delta && !this.#initialized) throw new Error("约束规划必须先核验一次完整基线");
     let activeRow: LogicalRow["ref"] | undefined;
     let activeTable: string | undefined;
     let diagnosticReason: string | undefined;
@@ -135,66 +178,55 @@ export class ReplicaConstraintPlanner {
           undefined,
           this.localDatabase
         );
-      if (this.#physical) physical.updateRows(rows);
+      if (this.#physical) physical.updateRows(rows, delta ? this.#accepted : undefined);
       else this.#physical = physical;
       this.#bindings = physical.bindings;
       const next = new Map<string, LogicalRow>();
-      for (const row of rows) next.set(referenceKey(row.ref), row);
-      if (this.#localScopeTables.size) {
-        this.#globalAddresses.clear();
-        for (const binding of this.#bindings)
-          if (this.#localScopeTables.has(binding.ref.table) && next.has(referenceKey(binding.ref)))
-            this.#globalAddresses.add(localKey(binding.ref.table, binding.local));
-      }
+      const dependencies = new Map<string, readonly string[]>();
       const dirty = new Set<string>();
-      for (const [key, previous] of this.#accepted) if (previous !== next.get(key)) dirty.add(key);
-      for (const key of next.keys()) if (!this.#accepted.has(key)) dirty.add(key);
+      if (!delta) this.#globalAddresses.clear();
+      for (const row of rows) {
+        const key = referenceKey(row.ref);
+        next.set(key, row);
+        dependencies.set(key, this.dependencies(row));
+        if (this.#accepted.get(key) !== row) dirty.add(key);
+        if (this.#localScopeTables.has(row.ref.table)) {
+          const address = localKey(row.ref.table, physical.binding(row.ref).local);
+          if (!this.#globalAddresses.has(address)) {
+            addedAddresses.push(address);
+            this.#globalAddresses.add(address);
+          }
+        }
+      }
+      if (!delta) for (const key of this.#accepted.keys()) if (!next.has(key)) dirty.add(key);
       const current = this.#validation.current();
       if (!current || !this.#initialized)
         for (const binding of this.#bindings) {
           const key = referenceKey(binding.ref);
           if (this.#original.has(key) || this.#accepted.has(key) || next.has(key)) dirty.add(key);
         }
-      // 每条读取边只访问一次，逆序长链也无需按深度反复扫描候选。
-      if (dirty.size) {
-        const owners = new Map<string, string[]>();
-        for (const [key, row] of next) {
-          if (dirty.has(key)) continue;
-          let dependencies = this.#dependentColumns.get(row);
-          if (!dependencies) {
-            const table = replicationTable(this.profile, row.ref.table);
-            dependencies = Object.entries(row.fields).flatMap(([id, field]) => {
-              if (table.fields.find(definition => definition.id === id)?.codecReferences)
-                return valueReferences(field.value)
-                  .filter(reference => reference.required)
-                  .map(reference => referenceKey(reference.target));
-              if (field.value.kind !== "reference") return [];
-              const reference = table.fields.find(field => field.id === id)?.reference;
-              const target = replicationTable(this.profile, field.value.target.table);
-              return reference?.columns.some(column => !target.primaryKey.includes(column))
-                ? [referenceKey(field.value.target)]
-                : [];
-            });
-            this.#dependentColumns.set(row, dependencies);
-          }
-          for (const target of dependencies) {
-            const sources = owners.get(target);
-            if (sources) sources.push(key);
-            else owners.set(target, [key]);
-          }
-        }
-        for (const key of dirty) for (const owner of owners.get(key) ?? []) dirty.add(owner);
-      }
+      // 新增或改写的引用方已在本组；其余引用方沿上次通过校验的反向边扩展。
+      for (const key of dirty) for (const owner of this.#owners.get(key) ?? []) dirty.add(owner);
+      const candidates = delta
+        ? [...dirty].sort(compareText).flatMap(key => {
+            const row = next.get(key) ?? this.#accepted.get(key);
+            return row ? [row] : [];
+          })
+        : rows;
       // 增量起点包含只读的祖先。逐列核对当前私有镜像，避免把相同原件当成删除再插入。
       const compareBaseline =
         rows === this.appendBaseline && !this.#initialized && current && this.#validation.scope([]);
-      const replacements = rows
+      const replacements = candidates
         .filter(row => !row.deleted && dirty.has(referenceKey(row.ref)))
         .flatMap(row => {
           activeRow = row.ref;
           activeTable = row.ref.table;
-          const values = physical.values(row);
-          if (compareBaseline) {
+          // 隔离规划从稳定的来源连接读取原值，插入时再逐行解码。
+          const values =
+            compareBaseline || this.localDatabase === this.driver.db
+              ? physical.values(row)
+              : undefined;
+          if (compareBaseline && values) {
             const key = referenceKey(row.ref);
             const binding = this.#bindingIndex.get(key);
             if (binding && this.#original.has(key) && this.matchesStoredRow(binding, values)) {
@@ -236,21 +268,22 @@ export class ReplicaConstraintPlanner {
           const table = replicationTable(this.profile, binding.ref.table);
           const ownerColumn = blobs.ownerColumn(table.name);
           if (ownerColumn) {
-            const owner = database
-              .prepare(
-                `SELECT ${quoteIdentifier(ownerColumn)} AS value FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-              )
+            const owner = physicalStatement(
+              database,
+              `SELECT ${quoteIdentifier(ownerColumn)} AS value FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
+            )
               .safeIntegers(true)
               .get(...binding.local.map(bindValue)) as { value: NativeScalar } | undefined;
             if (owner) changedBlobs.push({ table: table.name, key: owner.value });
           }
-          database
-            .prepare(
-              `DELETE FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-            )
-            .run(...binding.local.map(bindValue));
+          physicalStatement(
+            database,
+            `DELETE FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
+          ).run(...binding.local.map(bindValue));
         }
-        for (const { row, values } of replacements) {
+        for (const replacement of replacements) {
+          const { row } = replacement;
+          const values = replacement.values ?? physical.values(row);
           activeRow = row.ref;
           activeTable = row.ref.table;
           const table = replicationTable(this.profile, row.ref.table);
@@ -259,11 +292,10 @@ export class ReplicaConstraintPlanner {
             const value = values[table.columns.findIndex(column => column.name === ownerColumn)];
             if (value !== undefined) changedBlobs.push({ table: table.name, key: value });
           }
-          database
-            .prepare(
-              `INSERT INTO ${quoteIdentifier(table.name)}(${table.columns.map(column => quoteIdentifier(column.name)).join(",")}) VALUES(${table.columns.map(() => "?").join(",")})`
-            )
-            .run(...values.map(value => (isReplicaBytes(value) ? Buffer.from(value) : value)));
+          physicalStatement(
+            database,
+            `INSERT INTO ${quoteIdentifier(table.name)}(${table.columns.map(column => quoteIdentifier(column.name)).join(",")}) VALUES(${table.columns.map(() => "?").join(",")})`
+          ).run(...values.map(value => (isReplicaBytes(value) ? Buffer.from(value) : value)));
         }
         const foreignKeys = (
           checkForeignKeys?.()
@@ -271,12 +303,12 @@ export class ReplicaConstraintPlanner {
             : tables
               ? [...tables].flatMap(
                   table =>
-                    database.pragma(`foreign_key_check(${quoteIdentifier(table)})`) as Record<
-                      string,
-                      unknown
-                    >[]
+                    physicalStatement(
+                      database,
+                      `PRAGMA foreign_key_check(${quoteIdentifier(table)})`
+                    ).all() as Record<string, unknown>[]
                 )
-              : database.pragma("foreign_key_check")
+              : physicalStatement(database, "PRAGMA foreign_key_check").all()
         ) as Record<string, unknown>[];
         if (foreignKeys.length) {
           diagnosticReason = "SQLITE_CONSTRAINT_FOREIGNKEY";
@@ -301,10 +333,20 @@ export class ReplicaConstraintPlanner {
       })();
       confirmAdmission?.();
       confirmValidation?.();
-      this.#accepted = next;
+      if (!delta) {
+        this.#accepted.clear();
+        this.#dependencies.clear();
+        this.#owners.clear();
+      }
+      for (const [key, row] of next) {
+        this.#accepted.set(key, row);
+        this.indexRow(key, dependencies.get(key) ?? []);
+      }
       this.#initialized = true;
       return undefined;
     } catch (error) {
+      for (const address of addedAddresses) this.#globalAddresses.delete(address);
+      if (delta) this.#physical?.rollbackRows(rows, this.#accepted);
       const issue = validationIssue(error);
       const declaredTable =
         error && typeof error === "object" ? Reflect.get(error, "table") : undefined;
@@ -329,14 +371,12 @@ export class ReplicaConstraintPlanner {
   }
   private matchesStoredRow(binding: IdentityBinding, values: readonly NativeScalar[]) {
     const table = replicationTable(this.profile, binding.ref.table);
-    const current = this.driver.db
-      .prepare(
-        `SELECT ${table.columns.map(column => quoteIdentifier(column.name)).join(",")} FROM ${quoteIdentifier(table.name)}
-       WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`
-      )
-      .safeIntegers(true)
-      .raw()
-      .get(...binding.local.map(bindValue)) as NativeScalar[] | undefined;
+    const current = physicalStatement(
+      this.driver.db,
+      `SELECT ${table.columns.map(column => quoteIdentifier(column.name)).join(",")} FROM ${quoteIdentifier(table.name)}
+       WHERE ${table.primaryKey.map(column => `${quoteIdentifier(column)} IS ?`).join(" AND ")}`,
+      "array"
+    ).get(...binding.local.map(bindValue)) as NativeScalar[] | undefined;
     return (
       current?.length === values.length &&
       values.every((value, index) => {

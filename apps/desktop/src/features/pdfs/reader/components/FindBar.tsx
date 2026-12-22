@@ -6,7 +6,15 @@
 import { pdfText, pdfValue, usePdfI18n } from "../../i18n";
 import { useState } from "react";
 import { ChevronDown, ChevronUp, Search, Sparkles, X } from "lucide-react";
-import { FADE_SCROLL_CLASS, FilterPill, IconButton, Spinner, cn, useEdgeFade } from "@tau/ui";
+import {
+  Input,
+  FADE_SCROLL_CLASS,
+  FilterPill,
+  IconButton,
+  Spinner,
+  cn,
+  useEdgeFade,
+} from "@tau/ui";
 import { useOverlayDismiss } from "@/page/PageProvider";
 
 export type FindMode = "keyword" | "semantic";
@@ -56,7 +64,8 @@ export function FindBar(props: FindBarProps) {
       <div className="flex items-center gap-1">
         <label className="border-line-1 bg-surface focus-within:border-accent rounded-tau-sm flex h-8 min-w-0 flex-1 items-center gap-1.5 border px-2 focus-within:shadow-[var(--tau-focus-ring)]">
           <Search size={14} strokeWidth={1.75} className="text-ink-3 shrink-0" />
-          <input
+          <Input
+            data-unstyled
             autoFocus
             value={query}
             placeholder={
@@ -64,7 +73,7 @@ export function FindBar(props: FindBarProps) {
             }
             onChange={e => props.onQueryChange(e.target.value)}
             onKeyDown={e => {
-              if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+              if (e.key !== "Enter") return;
               e.preventDefault();
               if (!keyword) props.onSubmit();
               else if (e.shiftKey) props.onPrev();

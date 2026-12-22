@@ -43,10 +43,9 @@ import {
   type MediaTagNode,
   type MediaViewMode,
 } from "./model";
-import { useMediaNoteMutations, useMediaNotesQuery } from "./queries";
+import { useMediaCover, useMediaNoteMutations, useMediaNotesQuery } from "./queries";
 import { MediaAddSheet } from "./components/MediaAddSheet";
 import { AdaptiveDrawerSheet } from "./components/AdaptiveDrawerSheet";
-import { resolveLocalMediaSource } from "../../components/editor/localMedia";
 import { PageHeader, PageHeaderButton, PageHeaderTextButton } from "../../components/PageHeader";
 import BottomSheet from "../../components/BottomSheet";
 import MobileConfirmDialog from "../../components/MobileConfirmDialog";
@@ -61,32 +60,6 @@ interface MediaNotesPageProps {
     options?: { startRecording?: boolean }
   ) => void;
   onOpenPluginSettings: (pluginId: string) => void;
-}
-
-function useResolvedCover(coverPath: string): string {
-  const [url, setUrl] = useState("");
-  useEffect(() => {
-    let active = true;
-    if (!coverPath) {
-      setUrl("");
-      return;
-    }
-    if (/^(data:|blob:)/i.test(coverPath)) {
-      setUrl(coverPath);
-      return;
-    }
-    void resolveLocalMediaSource(coverPath, { thumbnail: true })
-      .then(resolved => {
-        if (active) setUrl(resolved || "");
-      })
-      .catch(() => {
-        if (active) setUrl("");
-      });
-    return () => {
-      active = false;
-    };
-  }, [coverPath]);
-  return url;
 }
 
 function sourceLabel(entry: MediaNoteEntry) {
@@ -138,7 +111,7 @@ function MediaBrowseCard(props: {
   onPress: () => void;
 }) {
   const { entry, viewMode, selecting, selected, onPress } = props;
-  const coverUrl = useResolvedCover(entry.coverPath);
+  const coverUrl = useMediaCover(entry.coverPath);
   const ratio = mediaProgressRatio(entry);
   const statusText = watchStatusLabel(entry.watchStatus, entry.kind);
   const gradient = useMemo(() => coverGradientForKey(entry.key), [entry.key]);
@@ -347,7 +320,7 @@ function MediaBrowseCard(props: {
 
 function ContinueCard(props: { entry: MediaNoteEntry; onPress: () => void }) {
   const { entry, onPress } = props;
-  const coverUrl = useResolvedCover(entry.coverPath);
+  const coverUrl = useMediaCover(entry.coverPath);
   const ratio = mediaProgressRatio(entry);
   const gradient = useMemo(() => coverGradientForKey(entry.key), [entry.key]);
 
@@ -633,7 +606,7 @@ export function MediaNotesPage(props: MediaNotesPageProps) {
   ];
 
   return (
-    <div className="bg-page flex h-full flex-col overflow-hidden">
+    <div className="mobile-kb-screen bg-page flex flex-col overflow-hidden">
       {selecting ? (
         <PageHeader
           title={mediaT("batch.selected", { value: selectedKeys.size })}
@@ -701,10 +674,7 @@ export function MediaNotesPage(props: MediaNotesPageProps) {
 
       <div
         ref={scrollRef}
-        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pt-2"
-        style={{
-          paddingBottom: "calc(28px + var(--mobile-screen-safe-bottom))",
-        }}
+        className="mobile-page-scroll min-h-0 flex-1 overflow-y-auto px-4 pt-2"
         data-allow-touchmove="true"
       >
         <div className="mx-auto max-w-[1160px] space-y-4">

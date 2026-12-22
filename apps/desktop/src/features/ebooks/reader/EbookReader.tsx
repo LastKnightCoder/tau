@@ -1,3 +1,4 @@
+import { serializeEbookParseOptions } from "@tau/epub-engine/txt";
 /**
  * EPUB 核心阅读器：
  * - 挂载 @tau/epub-engine 的 foliate-view，注入暖纸/护眼绿/纯白/深夜排版 CSS 与流式/翻页/双栏布局
@@ -41,8 +42,8 @@ import { createScopedCard } from "@/commands/card";
 import { recordLineage } from "@/commands/lineage";
 import { useDatabaseCommands } from "@/hooks/useDatabaseCommands";
 import { initializeEbookLocation } from "./readerLocation";
-import { splitTxtInWorker } from "../txtSplitPreview";
-import { prepareTxtResplit } from "./resplitTxt";
+import { splitTxtInWorker } from "@tau/epub-engine/txt-worker";
+import { prepareTxtResplit } from "@tau/epub-engine/resplit";
 import { getDatabaseConnection, bindDatabaseCommands } from "@/services/command-context";
 import {
   captureMaterialActionScope,
@@ -62,19 +63,23 @@ import { importFromMarkdown } from "@/utils/markdown";
 import { copyFileToLocal } from "@/utils/resouce";
 import { captureLibraryFiles } from "@/services/library-files";
 import { materialQuoteMarkdown } from "@/entity/material-markdown";
-import type { EbookCitationTarget } from "@/utils/ebookCitation";
+import type { EbookCitationTarget } from "@tau/shared/src/book-tools/ebookCitation";
 import useTheme from "@/hooks/useTheme";
 import useSettingStore from "@/stores/useSettingStore";
 import { useFindOwner } from "@/components/GlobalFindBar/findOwner";
 import { useOverlayDismiss } from "@/page/PageProvider";
 import { usePageKeydown } from "@/page/usePageKeydown";
 import { PageViewportContext } from "@/page/viewport";
-import { COLOR_SPECS, PICKABLE_COLORS } from "@/features/pdfs/reader/annotationModel";
+import {
+  COLOR_SPECS,
+  PICKABLE_COLORS,
+  notesPlainText,
+} from "@/features/pdfs/reader/annotationModel";
+import { NotePreview } from "@/features/pdfs/reader/components/NotePreview";
 import type { QuickAiAction, QuickAiTextAction } from "@/features/pdfs/reader/pdfQuickAi";
 import { pdfText, usePdfI18n } from "@/features/pdfs/i18n";
 import { EHighlightColor, type Ebook, type EbookAnnotation, type Note } from "@/types";
 import { ebookDisplayTitle, ebookText, useEbookI18n } from "../i18n";
-import { ebookNotePlainText } from "../model";
 import { useEbookActions, useEbookAnnotations, useEbookBookmarks, useEbookIndex } from "../queries";
 import { TxtSplitDialog } from "../components/TxtSplitDialog";
 import { useEbookReaderPrefs } from "./readerPrefs";
@@ -301,12 +306,13 @@ export function EbookReader({
   const ebookActions = useEbookActions();
   const [exportOpen, setExportOpen] = useState(false);
   const [resplitOpen, setResplitOpen] = useState(false);
+  const parseKey = serializeEbookParseOptions(book.parseOptions ?? null);
   const resplitAbortRef = useRef<AbortController | null>(null);
   useEffect(
     () => () => {
       resplitAbortRef.current?.abort();
     },
-    [book.id, book.updateTime, connectionId]
+    [book.id, book.updateTime, parseKey, connectionId]
   );
   const resplitSources = useMemo(
     () =>
@@ -425,7 +431,7 @@ export function EbookReader({
       const frameRect = frameEl?.getBoundingClientRect();
       if (!frameRect) continue;
       const chapterAnns = annotationsRef.current.filter(
-        a => a.spineIndex === item.index && ebookNotePlainText(a.notes).length > 0
+        a => a.spineIndex === item.index && notesPlainText(a.notes).length > 0
       );
       for (const ann of chapterAnns) {
         let range: Range | null = null;
@@ -1003,7 +1009,7 @@ export function EbookReader({
     };
     // 仅在文件字节或书籍版本变化时重开电子书
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [file.bytes, book.id, book.updateTime]);
+  }, [file.bytes, book.id, book.updateTime, parseKey]);
 
   // 排版设置或应用明暗主题切换时即时生效，不重载整书
   useEffect(() => {
@@ -1210,7 +1216,7 @@ export function EbookReader({
     if (!ann) {
       ann = await createAnnotationNow(source, lastColor, lastStyle);
     }
-    const note = ebookNotePlainText(ann.notes);
+    const note = notesPlainText(ann.notes);
     const md = materialQuoteMarkdown({
       quote: ann.quoteText,
       note,
@@ -1253,13 +1259,17 @@ export function EbookReader({
     if (dockTarget.kind === "content" && dockTarget.insertEbookExcerpt) {
       const ok = await dockTarget.insertEbookExcerpt({
         bookId: book.id,
+        librarySourceId: book.sourceId ?? undefined,
+        bookCreatedAt: book.createTime,
+        bookHash: book.contentHash ?? undefined,
         sourceTitle: bookTitle,
         chapterIndex: ann.spineIndex,
         chapterTitle: ann.chapterTitle || `Ch.${ann.spineIndex + 1}`,
         cfi: ann.cfi,
         quote: ann.quoteText,
-        note: ebookNotePlainText(ann.notes) || undefined,
+        note: notesPlainText(ann.notes) || undefined,
         annotationId: ann.id,
+        annotationCreatedAt: ann.createTime,
       });
       if (ok) {
         toast.success(pdfText("dock.insertedTo", { title: dockTarget.title }));
@@ -1275,7 +1285,7 @@ export function EbookReader({
         chapterTitle: ann.chapterTitle || `Ch.${ann.spineIndex + 1}`,
         cfi: ann.cfi,
         quote: ann.quoteText,
-        note: ebookNotePlainText(ann.notes) || undefined,
+        note: notesPlainText(ann.notes) || undefined,
         color: ann.color,
         annotationId: ann.id,
       });
@@ -1600,9 +1610,9 @@ export function EbookReader({
                       >
                         {ann.quoteText}
                       </div>
-                      <p className="text-tau-sm text-ink-1 mt-1.5 line-clamp-4 whitespace-pre-wrap">
-                        {ebookNotePlainText(ann.notes)}
-                      </p>
+                      <div className="text-tau-sm text-ink-1 mt-1.5 max-h-[180px] space-y-2 overflow-hidden [--block-distance:0.65em]">
+                        <NotePreview notes={ann.notes} />
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1857,6 +1867,9 @@ export function EbookReader({
                     action.assertActive();
                     const ok = await dockTarget.insertEbookExcerpt?.({
                       bookId: book.id,
+                      librarySourceId: book.sourceId ?? undefined,
+                      bookCreatedAt: book.createTime,
+                      bookHash: book.contentHash ?? undefined,
                       sourceTitle: bookTitle,
                       chapterIndex: action.location.spineIndex,
                       chapterTitle:
@@ -1969,6 +1982,7 @@ export function EbookReader({
             await ebookActions.updateParseOptions({
               id: book.id,
               expectedUpdateTime: book.updateTime,
+              expectedParseOptions: parseKey,
               parseOptions: { txt: nextTxt },
               chapterCount: nextCount,
               anchors,

@@ -2,12 +2,19 @@
 import {
   defineEditorElement,
   usePluginEnvironment,
+  usePomodoroTimer,
   type AudioInstance,
   type AudioPlayback,
   type EditorDragPreviewData,
+  type OCRImage,
+  type OCRResult,
   type PluginContext,
   type PluginPageProps,
   type PluginStorageDefinition,
+  type VideoDashTrack,
+  type VideoFormat,
+  type VideoInstance,
+  type VideoPlaybackOptions,
 } from "@tau/plugins";
 import type { SyncProvider, SyncWatchCallbacks, SyncChangeBatch } from "@tau/plugins/sync";
 import {
@@ -26,6 +33,21 @@ import {
   validatePortableDistributionManifest,
   type PortablePluginManifest,
 } from "@tau/plugins/portable";
+
+export function ocrContract(
+  context: PluginContext,
+  recognizePage: (image: OCRImage, signal: AbortSignal) => Promise<OCRResult>
+) {
+  return context.ocr.register({
+    id: context.pluginId,
+    name: "文字识别",
+    processing: "local",
+    create: () => ({
+      recognize: (images, { signal }) =>
+        Promise.all(images.map(image => recognizePage(image, signal))),
+    }),
+  });
+}
 
 export function notificationContract(context: PluginContext, isOnSurface: () => boolean) {
   const options = {
@@ -82,10 +104,12 @@ export async function dockOpenContract(context: PluginContext) {
 
 export function Page({ context }: PluginPageProps) {
   const environment = usePluginEnvironment();
+  const { permission, current } = usePomodoroTimer();
   return (
     <div>
       {String(environment.input.coarsePointer)}
       {context.environment.platform}
+      {permission === "granted" && current?.remainingMs}
     </div>
   );
 }
@@ -149,6 +173,39 @@ export function objectEventContract(context: import("@tau/plugins").PluginContex
   // @ts-expect-error 对象级通知不保留旧集合事件。
   const retired: import("@tau/plugins").PluginEventType = "todos.changed";
   return { handle, retired };
+}
+
+export function videoPlaybackContract(
+  video: VideoDashTrack,
+  audio: VideoDashTrack,
+  format: VideoFormat
+) {
+  const legacy: VideoInstance = {
+    cacheKey: ref => String(ref.id),
+    getPlayback: async () => ({ kind: "file", stream: video }),
+  };
+  const adaptive: VideoInstance = {
+    ...legacy,
+    async getQualities(ref, _signal, { dashCodecs }) {
+      const codec = format.stream?.videoCodec?.split(".")[0];
+      return codec && dashCodecs.includes(codec) ? [{ label: "HD", ref, current: true }] : [];
+    },
+    async getPlayback(_ref, _signal, options?: VideoPlaybackOptions) {
+      return {
+        kind: "dash",
+        duration: 60,
+        video,
+        audio,
+        candidate: options?.refresh,
+        canDownload: true,
+      };
+    },
+    async getDownload(_ref, _signal, options) {
+      if (options?.failed?.includes("primary")) return null;
+      return { kind: "split", video, audio };
+    },
+  };
+  return { legacy, adaptive };
 }
 
 interface AuthorAudioPlayback extends AudioPlayback {

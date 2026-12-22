@@ -333,6 +333,7 @@ export async function readResourceLines(params: {
   maxChars?: number;
 }): Promise<{
   success: boolean;
+  pdfPage?: number;
   content?: string;
   resourceId?: number;
   resourceName?: string;

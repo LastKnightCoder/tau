@@ -152,11 +152,11 @@ beforeEach(() => {
     data: [{ name: "faster-whisper-base", downloaded: true }],
   });
   wire.cacheStatus.mockResolvedValue({ cached: false });
-  wire.download.mockResolvedValue({
-    localPath: "/raw/video.mp4",
-    fileSize: 12,
-    cached: false,
-    requestId: 11,
+  wire.extractRemoteAudio.mockResolvedValue({
+    temporary: true,
+    mediaKind: "audio",
+    localPath: "/raw/audio.wav",
+    temporaryId: "remote-audio",
   });
   wire.extract.mockResolvedValue({ success: true, audioPath: "/raw/audio.wav" });
   wire.segment.mockResolvedValue({ success: true, shouldSegment: false });
@@ -263,8 +263,8 @@ it("转录失败通知在离开原笔记后仍可查看并复制本次诊断", a
 it("下载与分段识别中换语保持同一任务和原语言参数，原服务进度不被猜译", async () => {
   let finishDownload!: (value: object) => void;
   let progress!: (value: { progress: number; message: string }) => void;
-  wire.download.mockImplementation((_payload, report) => {
-    progress = report;
+  wire.extractRemoteAudio.mockImplementationOnce((_payload, options) => {
+    progress = options.onProgress;
     return new Promise(resolve => {
       finishDownload = resolve;
     });
@@ -289,7 +289,8 @@ it("下载与分段识别中换语保持同一任务和原语言参数，原服�
     expect(workflow.progress).not.toBe(initial);
     expect(workflow.isTranscribing).toBe(true);
     expect(wire.models).toHaveBeenCalledTimes(1);
-    expect(wire.download).toHaveBeenCalledTimes(1);
+    expect(wire.extractRemoteAudio).toHaveBeenCalledTimes(1);
+    expect(wire.download).not.toHaveBeenCalled();
     expect(wire.extract).not.toHaveBeenCalled();
     expect(wire.save).not.toHaveBeenCalled();
   }
@@ -304,12 +305,21 @@ it("下载与分段识别中换语保持同一任务和原语言参数，原服�
   const translated = workflow.progress;
   await act(async () => desktopLocaleSource.setLocale("en-US"));
   expect(workflow.progress).not.toBe(translated);
-  expect(wire.download).toHaveBeenCalledTimes(1);
+  expect(wire.extractRemoteAudio).toHaveBeenCalledTimes(1);
+  expect(wire.download).not.toHaveBeenCalled();
   await act(async () => progress({ progress: 31, message: "服务原进度：31%" }));
   await act(async () => desktopLocaleSource.setLocale("en-US"));
   expect(workflow.progress).toBe("服务原进度：31%");
-  await act(async () => finishDownload({ localPath: "/raw/video.mp4" }));
-  expect(wire.extract).toHaveBeenCalledWith("/raw/video.mp4");
+  await act(async () =>
+    finishDownload({
+      temporary: true,
+      mediaKind: "audio",
+      localPath: "/raw/audio.wav",
+      temporaryId: "remote-audio",
+    })
+  );
+  expect(wire.extract).not.toHaveBeenCalled();
+  expect(wire.segmented.mock.calls[0][0]).toBe("/raw/audio.wav");
   const options = wire.segmented.mock.calls[0][1];
   expect(options).toMatchObject({ language: "auto", engine: "whisper", wordTimestamps: true });
   await act(async () => reportTranscription({ message: "识别提供方原进度" }));
@@ -321,9 +331,9 @@ it("下载与分段识别中换语保持同一任务和原语言参数，原服�
     finishTranscription(result);
     await pending;
   });
-  expect(wire.download).toHaveBeenCalledWith(
-    { url: note.metaInfo.type === "remote" ? note.metaInfo.url : "" },
-    expect.any(Function)
+  expect(wire.extractRemoteAudio).toHaveBeenCalledWith(
+    note.metaInfo.type === "remote" ? note.metaInfo.url : "",
+    expect.objectContaining({ onProgress: expect.any(Function) })
   );
   expect(wire.save).toHaveBeenCalledWith(
     note.id,
@@ -894,8 +904,8 @@ it.each(["视频", "数据库", "连接"])("读取期间切换%s后丢弃旧文�
 it("中止下载阶段转录后旧下载进度不再更新状态", async () => {
   const download = deferred<{ localPath: string }>();
   let report!: (value: { progress: number; message: string }) => void;
-  wire.download.mockImplementationOnce((_payload, onProgress) => {
-    report = onProgress;
+  wire.extractRemoteAudio.mockImplementationOnce((_payload, options) => {
+    report = options.onProgress;
     return download.promise;
   });
   await render();

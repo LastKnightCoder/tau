@@ -6,6 +6,7 @@ import {
   valueReferences,
   type LogicalRow,
   type ReplicationProfile,
+  type RowReference,
   type SqlValue,
 } from "@tau/db-schema/replication";
 import type { CapturedRow } from "./driver";
@@ -39,17 +40,27 @@ function sameValue(left: unknown, right: unknown): boolean {
 /** 只裁剪已核验候选交给原连接的安装数据，完整重放与事件窗口仍使用原集合。 */
 export function installationScope(
   profile: ReplicationProfile,
-  current: readonly LogicalRow[],
+  current:
+    | readonly LogicalRow[]
+    | {
+        keys: ReadonlySet<string>;
+        read(ref: RowReference): LogicalRow | undefined;
+      },
   rows: readonly LogicalRow[],
   previous: readonly IdentityBinding[],
   bindings: readonly IdentityBinding[],
   physicalChanges?: () => readonly CapturedRow[]
 ) {
-  const prior = new Map(current.map(row => [referenceKey(row.ref), row]));
+  const prior = new Map<string, LogicalRow | undefined>();
+  if ("read" in current) {
+    for (const key of current.keys) prior.set(key, undefined);
+  } else {
+    for (const row of current) prior.set(referenceKey(row.ref), row);
+  }
   const changes = new Set<string>();
   for (const row of rows) {
     const key = referenceKey(row.ref);
-    const old = prior.get(key);
+    const old = "read" in current && prior.has(key) ? current.read(row.ref) : prior.get(key);
     if (!old || !sameLogicalRow(old, row)) changes.add(key);
     prior.delete(key);
   }
@@ -59,7 +70,7 @@ export function installationScope(
     rows,
     bindings,
     rowsChanged,
-    scope: new Set([...current, ...rows].map(row => referenceKey(row.ref))),
+    scope: new Set([...prior.keys(), ...rows.map(row => referenceKey(row.ref))]),
   });
   if (!physicalChanges || changes.size >= rows.length) return full();
 
@@ -104,8 +115,8 @@ export function installationScope(
     for (const field of Object.values(row.fields))
       for (const ref of valueReferences(field.value)) changes.add(referenceKey(ref.target));
   }
-  const scope = new Set<string>();
-  for (const row of [...current, ...rows]) {
+  const scope = new Set(prior.keys());
+  for (const row of rows) {
     const key = referenceKey(row.ref);
     if (changes.has(key)) scope.add(key);
   }

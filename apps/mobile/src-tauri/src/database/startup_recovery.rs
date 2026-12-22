@@ -144,12 +144,41 @@ fn restore(source: &Path, target: &Path, detach: bool) -> Result<(), String> {
 
 fn read_cards(db: &Connection, query: &str, offset: u32) -> Result<Value, String> {
     let needle = query.trim().to_lowercase();
-    let mut statement=db.prepare("SELECT c.id,t.content FROM cards c JOIN contents t ON t.id=c.content_id ORDER BY c.update_time DESC,c.id DESC").map_err(|_|UNAVAILABLE)?;
-    let mut rows = statement.query([]).map_err(|_| UNAVAILABLE)?;
+    let snapshots = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='view' AND name='content_snapshots')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )
+        .map_err(|_| UNAVAILABLE)?;
+    // 先按编号排好序，避免首页为排序展开所有分块正文。
+    let mut statement = db
+        .prepare(
+            "SELECT c.id,c.content_id FROM cards c JOIN contents t ON t.id=c.content_id
+         ORDER BY c.update_time DESC,c.id DESC LIMIT ?1 OFFSET ?2",
+        )
+        .map_err(|_| UNAVAILABLE)?;
+    let mut content = db
+        .prepare(if snapshots {
+            "SELECT content FROM content_snapshots WHERE id=?1"
+        } else {
+            "SELECT content FROM contents WHERE id=?1"
+        })
+        .map_err(|_| UNAVAILABLE)?;
+    let window = if needle.is_empty() {
+        (21, offset)
+    } else {
+        (-1, 0)
+    };
+    let mut rows = statement.query(window).map_err(|_| UNAVAILABLE)?;
     let mut items = Vec::new();
-    let mut skip = offset;
+    let mut skip = offset - window.1;
     while let Some(row) = rows.next().map_err(|_| UNAVAILABLE)? {
-        let text = common::json_content_plain_text(row.get(1).map_err(|_| UNAVAILABLE)?);
+        let content_id: i64 = row.get(1).map_err(|_| UNAVAILABLE)?;
+        let raw = content
+            .query_row([content_id], |row| row.get(0))
+            .map_err(|_| UNAVAILABLE)?;
+        let text = common::json_content_plain_text(raw);
         if !needle.is_empty() && !text.to_lowercase().contains(&needle) {
             continue;
         }
@@ -337,8 +366,9 @@ mod tests {
         let file = root.join("failed.db");
         let db = Connection::open(&file).unwrap();
         migrator::ensure_main_schema(&db).unwrap();
-        db.execute_batch(r#"INSERT INTO contents(id,create_time,update_time,content)VALUES(1,1,1,'[{"text":"verify gg"}]');
-            INSERT INTO cards(id,create_time,update_time,content_id)VALUES(1,1,1,1);
+        db.execute_batch(r#"INSERT INTO contents(id,create_time,update_time,content)VALUES(1,1,1,'[{"text":"verify gg"}]'),(2,2,2,NULL);
+            INSERT INTO content_document_blocks VALUES(2,'a',1,'{"text":"second"}',6),(2,'z',0,'{"text":"first"}',5);
+            INSERT INTO cards(id,create_time,update_time,content_id)VALUES(1,1,1,1),(2,2,2,2);
             INSERT INTO replica_events VALUES('pending','native',1,1,x'CAFE',0);
             INSERT INTO replica_outbox VALUES('pending');"#).unwrap();
         drop(db);
@@ -346,6 +376,11 @@ mod tests {
         assert!(local_target(&root, "missing.db").is_err());
         assert!(!root.join("missing.db").exists());
         let db = readonly(&file).unwrap();
+        // 分块后整篇字段为空，升级期间仍要能按原顺序搜索和阅读。
+        assert_eq!(
+            read_cards(&db, "SECOND", 0).unwrap()["items"][0]["text"],
+            "first second"
+        );
         assert_eq!(
             read_cards(&db, "GG", 0).unwrap()["items"][0]["text"],
             "verify gg"

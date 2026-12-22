@@ -1,4 +1,11 @@
 {
+  "module.cache": "快取",
+  "cache.autoVideo": "自動快取影片",
+  "cache.videoHint": "開始播放後自動儲存可下載的影片，可能使用行動數據。關閉後保留已有快取。",
+  "cache.clear": "清除影片快取",
+  "cache.size": "可釋出 {{size}}",
+  "cache.failure": "快取操作失敗，請重試",
+  "cache.confirm": "清除此裝置上所有資料庫的影片快取？正在使用的快取、筆記和原件會保留。",
   "me": "我的",
   "search": "搜尋所有內容",
   "settings": "設定",

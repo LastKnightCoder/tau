@@ -1,11 +1,16 @@
-import type { ReplicaChangesetRead, ReplicaDriver, StreamedCapturedRow } from "./driver";
+import type {
+  CapturedRow,
+  ReplicaChangesetRead,
+  ReplicaDriver,
+  StreamedCapturedRow,
+} from "./driver";
 import { isReplicaBytes, Buffer } from "./bytes";
 import { createHash, randomUUID } from "./crypto";
 
 export interface ReplicaChangesetSource {
   readonly byteLength: number;
   readonly sha256: string;
-  read(offset: number, capacity: number): Uint8Array;
+  read(offset: number, capacity: number, scratch?: Uint8Array): Uint8Array;
 }
 
 export interface ReplicaChangesetSpool {
@@ -49,6 +54,23 @@ export async function readReplicaDelta(
   }
 }
 
+/** SQLite 同步消费切片后才能复用缓冲区。每一轮都从文件重新读取与验证。 */
+export function captureReader(source: ReplicaChangesetSource) {
+  const scratch = Buffer.allocUnsafe(Math.min(source.byteLength, 512 * 1024));
+  let bytes: Uint8Array = new Uint8Array();
+  let start = -1;
+  return (offset: number, capacity: number) => {
+    if (offset < start || offset >= start + bytes.length) {
+      start = offset;
+      const count = Math.min(source.byteLength - offset, scratch.length);
+      bytes = source.read(offset, count, scratch);
+      if (!isReplicaBytes(bytes) || !bytes.length || bytes.length > count)
+        throw new Error("REPLICA_CHANGESET_DAMAGED");
+    }
+    return bytes.subarray(offset - start, offset - start + capacity);
+  };
+}
+
 /** 每次遍历都核对全部字节；有效前缀或遍历之间被替换的材料不能提交。 */
 export function readVerifiedChanges<T>(
   source: ReplicaChangesetSource,
@@ -62,10 +84,11 @@ export function readVerifiedChanges<T>(
     throw new Error("REPLICA_CHANGESET_INVALID: 变化流缺少完整字节见证");
   let offset = 0;
   const hash = createHash("sha256");
+  const read = captureReader(source);
   const value = body(capacity => {
     const limit = Math.min(capacity, source.byteLength - offset);
     if (limit === 0) return new Uint8Array();
-    const bytes = source.read(offset, limit);
+    const bytes = read(offset, limit);
     if (!isReplicaBytes(bytes) || bytes.length <= 0 || bytes.length > limit)
       throw new Error("REPLICA_CHANGESET_INVALID: 变化流缺失或超出读取范围");
     offset += bytes.length;
@@ -75,6 +98,126 @@ export function readVerifiedChanges<T>(
   if (offset !== source.byteLength || hash.digest("hex") !== source.sha256)
     throw new Error("REPLICA_CHANGESET_DAMAGED: 变化流未完整读取或摘要不符");
   return value;
+}
+
+const idleCaptureBuffers = new WeakMap<ReplicaDriver, Buffer>();
+const inlineBytes = 2 * 1024 * 1024;
+
+/** 输入只在同步回调内有效。超出工作集的事务从文件分片读取。 */
+export function withCapturedChanges<T>(
+  driver: ReplicaDriver,
+  create: () => ReplicaChangesetSpool,
+  body: (input: Buffer | ReplicaChangesetSource) => T,
+  delta = false
+): T {
+  let file: ReplicaChangesetSpool | undefined;
+  let borrowed: Buffer | undefined;
+  try {
+    const input = collectChanges(
+      driver,
+      () => (file = create()),
+      delta,
+      size => {
+        // 派生写入可能在回调内再次捕获，外层使用中的字节不能交给内层覆盖。
+        borrowed = idleCaptureBuffers.get(driver);
+        idleCaptureBuffers.delete(driver);
+        if (!borrowed || borrowed.length < size)
+          borrowed = Buffer.allocUnsafe(2 ** Math.ceil(Math.log2(size)));
+        return borrowed.subarray(0, size);
+      }
+    );
+    return body(input);
+  } finally {
+    if (borrowed) idleCaptureBuffers.set(driver, borrowed);
+    file?.close();
+  }
+}
+
+/** 由调用方持有暂存文件，直至同一隔离任务完成安装或撤销。 */
+export function readCapturedChanges(
+  driver: ReplicaDriver,
+  create: () => ReplicaChangesetSpool,
+  delta = false
+): Buffer | ReplicaChangesetSource {
+  return collectChanges(driver, create, delta);
+}
+
+function collectChanges(
+  driver: ReplicaDriver,
+  create: () => ReplicaChangesetSpool,
+  delta: boolean,
+  borrow?: (size: number) => Buffer
+): Buffer | ReplicaChangesetSource {
+  const parts: Uint8Array[] = [];
+  let spool: ReplicaChangesetSpool | undefined;
+  let length = 0;
+  const write = (bytes: Uint8Array) => {
+    length += bytes.length;
+    if (!Number.isSafeInteger(length)) throw new Error("REPLICA_CHANGESET_INVALID");
+    if (length <= inlineBytes) {
+      parts.push(bytes);
+      return;
+    }
+    if (!spool) {
+      spool = create();
+      for (const chunk of parts) spool.write(chunk);
+      parts.length = 0;
+    }
+    spool.write(bytes);
+  };
+  if (delta) driver.writeDelta(write);
+  else driver.writeChanges(write);
+  if (!spool) {
+    if (borrow && parts.length === 1 && Buffer.isBuffer(parts[0])) return parts[0];
+    if (!borrow || length < 64 * 1024) return Buffer.concat(parts, length);
+    const buffer = borrow(length);
+    let at = 0;
+    for (const chunk of parts) {
+      buffer.set(chunk, at);
+      at += chunk.length;
+    }
+    return buffer;
+  }
+  const source = spool.seal();
+  if (source.byteLength !== length) throw new Error("REPLICA_CHANGESET_DAMAGED");
+  return source;
+}
+
+export function captureRowBytes(row: CapturedRow) {
+  let bytes = 128;
+  for (const side of [row.newValues, row.oldValues])
+    for (const value of side)
+      bytes +=
+        typeof value === "string"
+          ? value.length * 3
+          : isReplicaBytes(value)
+            ? value.byteLength * 2
+            : 16;
+  return bytes;
+}
+
+/** 不拆单行；两侧的旧值、新值及原始文本都计入这一页的预算。 */
+export function visitCapturePages(
+  driver: ReplicaDriver,
+  source: ReplicaChangesetSource,
+  visit: (rows: readonly CapturedRow[]) => void
+) {
+  let rows: CapturedRow[] = [];
+  let size = 0;
+  const flush = () => {
+    if (rows.length) visit(rows);
+    rows = [];
+    size = 0;
+  };
+  readVerifiedChanges(source, read =>
+    driver.visitChanges(read, row => {
+      const bytes = captureRowBytes(row);
+      if (rows.length >= 1024 || size + bytes > 3 * 1024 * 1024) flush();
+      size += bytes;
+      rows.push(row);
+    })
+  );
+  flush();
 }
 
 function rowDigest(row: StreamedCapturedRow): Buffer {

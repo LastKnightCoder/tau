@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   getCachedRemoteResource: vi.fn(),
   addRemoteImageCacheEntry: vi.fn(),
   addRemoteVideoCacheEntry: vi.fn(),
+  getRemoteVideoCacheStatus: vi.fn(async () => null as { localPath: string } | null),
   addRemoteAudioCacheEntry: vi.fn(),
   resolveLocalMediaPath: vi.fn(async (value: string) =>
     value.startsWith("~/") ? `/home/me/${value.slice(2)}` : value
@@ -24,6 +25,7 @@ vi.mock("@/commands/remote-image-cache", () => ({
 }));
 vi.mock("@/commands/remote-video-cache", () => ({
   addRemoteVideoCacheEntry: mocks.addRemoteVideoCacheEntry,
+  getRemoteVideoCacheStatus: mocks.getRemoteVideoCacheStatus,
 }));
 vi.mock("@/commands/remote-audio-cache", () => ({
   addRemoteAudioCacheEntry: mocks.addRemoteAudioCacheEntry,
@@ -169,6 +171,16 @@ it("远程音频命中缓存走本地，未命中先播远程、后台缓存", a
   mocks.remoteResourceToLocal.mockRejectedValueOnce(new Error("离线"));
   const failed = await resolveMediaSource(url, { kind: "audio", autoCacheRemote: true });
   expect(await failed?.pendingLocalPath).toBeUndefined();
+});
+
+it("在视频笔记下载的副本也可在正文和白板离线播放", async () => {
+  mocks.getRemoteVideoCacheStatus.mockResolvedValueOnce({ localPath: "/cache/note.mp4" });
+  const result = await resolveMediaSource("https://cdn.test/v.mp4", {
+    kind: "video",
+    autoCacheRemote: false,
+  });
+  expect(result?.url).toBe("preview:/cache/note.mp4");
+  expect(mocks.remoteResourceToLocal).not.toHaveBeenCalled();
 });
 
 it("关闭自动缓存后仍复用已有远程视频，不重新下载", async () => {

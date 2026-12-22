@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useMemoizedFn } from "ahooks";
 import { useDrag, useDrop } from "react-dnd";
-import { cn, Menu, Popover, Tooltip } from "@tau/ui";
+import { Input, cn, Menu, Popover, Tooltip } from "@tau/ui";
 import { EditText, EditTextHandle } from "@tau/ui";
 import { DatabaseView, type DatabaseToolbarOptions, type TableViewOptions } from "./types";
 import { useDatabaseStore } from "./hooks";
@@ -114,14 +114,8 @@ const ViewTabItem: React.FC<ViewTabItemProps> = memo(
     const ViewIcon = viewRegistry.get(view.type)?.icon ?? Table2;
 
     useEffect(() => {
-      if (isEditing) {
-        editRef.current?.setContentEditable(true);
-        editRef.current?.focusEnd();
-      } else {
-        editRef.current?.setContentEditable(false);
-        editRef.current?.setValue(view.name);
-      }
-    }, [isEditing, view.name]);
+      if (isEditing) editRef.current?.focusEnd();
+    }, [isEditing]);
 
     const [{ isDragging }, drag] = useDrag(
       () => ({
@@ -192,15 +186,13 @@ const ViewTabItem: React.FC<ViewTabItemProps> = memo(
         <ViewIcon className="size-[14px] shrink-0 opacity-80" strokeWidth={1.75} />
         <EditText
           ref={editRef}
-          key={`${view.id}-${view.name}`}
-          defaultValue={view.name}
+          value={view.name}
           contentEditable={isEditing}
           className={cn(
             "text-tau-body flex h-7 max-w-[140px] cursor-pointer items-center truncate px-0 outline-none",
             { "cursor-default select-none": !isEditing }
           )}
           onBlur={commitChange}
-          onPressEnter={commitChange}
           isSlateEditor={true}
         />
         {canEditView && (
@@ -346,7 +338,8 @@ const CollapsibleSearch = ({
   return (
     <div className="border-line-1 bg-page flex h-7 w-52 items-center gap-1.5 rounded-full border px-2.5">
       <Search className="text-ink-3 size-[15px] shrink-0" strokeWidth={1.75} />
-      <input
+      <Input
+        data-unstyled
         ref={inputRef}
         value={value}
         placeholder={t("view.searchPlaceholder")}
@@ -355,7 +348,7 @@ const CollapsibleSearch = ({
           if (value === "") setExpanded(false);
         }}
         onKeyDown={e => {
-          if (e.key === "Escape" && !e.nativeEvent.isComposing) {
+          if (e.key === "Escape") {
             if (value !== "") onChange("");
             else setExpanded(false);
             e.stopPropagation();

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUp, X } from "lucide-react";
+import { ArrowUp, X, HardDrive } from "lucide-react";
 import { getTheme } from "@tau/themes";
 import { useThemeStore } from "@tau/themes/react";
 import { useAppContext } from "../../../app/AppContext";
@@ -147,6 +147,11 @@ export function OverviewSection(props: OverviewSectionProps) {
           label={t("module.resource")}
           value={uploadTargetName}
           onClick={() => props.onOpenModule("resource")}
+        />
+        <ListItem
+          icon={<HardDrive size={18} />}
+          label={t("module.cache")}
+          onClick={() => props.onOpenModule("cache")}
         />
         <ListItem
           icon={<IconUsers />}

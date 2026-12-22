@@ -82,6 +82,8 @@ export interface PiHostToolCallResult {
   content: string;
   /** 发给模型的文本（缺省用 content） */
   modelContent?: string;
+  /** 仅用于本轮模型请求的内联图片，不解析路径和外部 URL。 */
+  modelImages?: string[];
   metadata?: Record<string, unknown>;
   isError?: boolean;
 }

@@ -51,24 +51,25 @@ const indexSegments = [
   "index/95_data_table_rows_fts.sql",
 ];
 
-function readSegment(relativePath, userDefaults = true) {
+function readSql(relativePath) {
   const absolutePath = path.join(schemaDir, relativePath);
   if (!fs.existsSync(absolutePath)) {
     throw new Error(`缺少 SQL 分片文件: ${absolutePath}`);
   }
-  const content = fs.readFileSync(absolutePath, "utf8").trim();
+  const content = fs.readFileSync(absolutePath, "utf8").replace(/\r\n?/g, "\n").trim();
   if (!content) {
     throw new Error(`SQL 分片文件为空: ${absolutePath}`);
   }
-  const expanded = content.replace(
-    /^-- @user-defaults (defaults\/[a-z0-9_-]+\.sql)(\r?)$/gm,
-    (_, defaults, carriageReturn) => {
-      const sql = fs.readFileSync(path.join(schemaDir, defaults), "utf8").trim();
-      if (!sql || sql.includes("@user-defaults"))
-        throw new Error(`用户默认资料 SQL 无效: ${defaults}`);
-      return userDefaults
-        ? sql.replace(/\r?\n/g, carriageReturn + "\n") + carriageReturn
-        : carriageReturn;
+  return content;
+}
+
+function readSegment(relativePath, userDefaults = true) {
+  const expanded = readSql(relativePath).replace(
+    /^-- @user-defaults (defaults\/[a-z0-9_-]+\.sql)$/gm,
+    (_, defaults) => {
+      const sql = readSql(defaults);
+      if (sql.includes("@user-defaults")) throw new Error(`用户默认资料 SQL 无效: ${defaults}`);
+      return userDefaults ? sql : "";
     }
   );
   if (expanded.includes("@user-defaults")) throw new Error(`用户默认资料声明无效: ${relativePath}`);

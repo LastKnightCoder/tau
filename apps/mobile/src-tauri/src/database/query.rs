@@ -517,6 +517,7 @@ pub fn query_content_detail(
     conn: &Connection,
     content_id: i64,
 ) -> Result<ContentDetailResponse, String> {
+    super::capture::note_interaction();
     let mut stmt = conn
         .prepare(
             "

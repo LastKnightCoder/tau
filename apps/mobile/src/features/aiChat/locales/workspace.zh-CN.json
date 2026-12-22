@@ -95,6 +95,7 @@
   "history.generatingText": "正在生成…",
   "history.questions": "{{number}} 次提问",
   "history.fromNote": "来自笔记 · {{number}} 次提问",
+  "action.cancel": "取消",
   "action.rename": "重命名",
   "action.delete": "删除",
   "history.deleteTitle": "删除「{{title}}」？",

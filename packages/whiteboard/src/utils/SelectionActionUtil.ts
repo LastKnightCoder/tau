@@ -2,6 +2,7 @@ import { Board, BoardElement, MindNodeElement, Operation } from "../types";
 import { MindUtil } from "./MindUtil";
 import { PathUtil } from "./PathUtil";
 import { BoardUtil } from "./BoardUtil";
+import { dropSelectedDescendants } from "./ElementEditUtil";
 import { isValid } from "./common";
 import { relationRemovals, removedNodeIds } from "./mindRelation";
 import { ColumnUtil } from "./ColumnUtil";
@@ -48,7 +49,8 @@ export const deleteBoardElements = (board: Board, elements: BoardElement[]): boo
   return deleteElements(board, elements);
 };
 
-const deleteElements = (board: Board, elements: BoardElement[]): boolean => {
+const deleteElements = (board: Board, targets: BoardElement[]): boolean => {
+  const elements = targets.length > 1 ? dropSelectedDescendants(board, targets) : targets;
   if (!elements.length) return false;
 
   const selectedIds = new Set(elements.map(element => element.id));

@@ -1,0 +1,251 @@
+import { perfBuildId } from "../../../../shared/perf-build";
+import Database from "better-sqlite3";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, mkdir, rename, rm } from "node:fs/promises";
+import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { rewindUpgradeTail } from "@tau/database-replication/captured-source";
+import {
+  recoverMainReplicaProfile,
+  recoverMainReplicaProfilePath,
+} from "@tau/database-replication/main/profile-material";
+import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
+import { completeReplicaMetadataStorage } from "@tau/database-replication/metadata-maintenance";
+import { ReplicaStore } from "@tau/database-replication/store";
+import type { ReplicaProgressListener } from "@tau/database-replication/progress";
+import { REPLICA_METADATA, canonicalJson } from "@tau/db-schema/replication";
+import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
+import { ReplicaDriver, upgradeImageDigest } from "./driver";
+import { desktopReplicaCodecs } from "./codecs";
+import { desktopMainReplicaStoreOptions } from "./main-storage";
+import { createReplicaChangesetFile } from "./changeset-file";
+import { convertCaptureSnapshot } from "./convert-capture";
+import { installCapture, type DesktopCaptureCommit, type DesktopCaptureJob } from "./local-capture";
+import { checkUpgrade, fileDigest, type PendingUpgrade } from "./pending-upgrade";
+import { ReplayFields } from "./replay-fields";
+
+export interface SyncUpgradeJob
+  extends PendingUpgrade, Pick<DesktopCaptureJob, "capture" | "policies" | "wide" | "file"> {
+  kind: "sync-upgrade";
+  foreground: Int32Array;
+}
+export interface SyncUpgradeResult {
+  stream?: DesktopCaptureCommit["stream"];
+  acknowledged: number;
+}
+
+// 前缀只能在同一规则、时间环境和逐页相同的冻结输入上使用。损坏或缺失时完整重验。
+function upgradeCheckpoint(job: SyncUpgradeJob, db: Database.Database, check: () => void) {
+  const image = upgradeImageDigest(db, check);
+  const stamp = canonicalJson([
+    perfBuildId,
+    image,
+    job.boundary,
+    job.target,
+    Intl.DateTimeFormat().resolvedOptions().timeZone,
+    new Date().toDateString(),
+  ]);
+  const digest = (value: string) => createHash("sha256").update(stamp).update(value).digest("hex");
+  const read = (name: string): string | undefined => {
+    const path = join(job.directory, name);
+    try {
+      if (statSync(path).size <= 128 * 1024) {
+        const saved = JSON.parse(readFileSync(path, "utf8"));
+        if (typeof saved.value === "string" && digest(saved.value) === saved.digest)
+          return saved.value;
+      }
+    } catch {
+      /* 缓存缺失或损坏，按原件重新计算。 */
+    }
+  };
+  const save = (name: string, value: string) => {
+    check();
+    const path = join(job.directory, name);
+    const next = path + "." + randomUUID();
+    try {
+      writeFileSync(next, JSON.stringify({ value, digest: digest(value) }), {
+        mode: 0o600,
+        flag: "wx",
+      });
+      renameSync(next, path);
+    } catch {
+      /* 未能保存进度不能代替最终提交。 */
+    }
+  };
+  const sealed = join(job.directory, "ready.changes");
+  const budget = 32 * 1024 * 1024;
+  return {
+    facts: { prefix: read("facts.json"), save: (value: string) => save("facts.json", value) },
+    async reuse() {
+      if (job.boundary.archive) return;
+      const sha256 = read("ready.json");
+      if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256)) return;
+      const file = job.file + ".changes";
+      try {
+        const byteLength = statSync(sealed).size;
+        if (!byteLength || byteLength > budget) return;
+        await copyFile(sealed, file);
+        if ((await fileDigest(file, check)) === sha256) return { byteLength, sha256 };
+      } catch {
+        check();
+      }
+      await rm(file, { force: true });
+    },
+    async seal(byteLength: number, sha256: string) {
+      // 转换旧队列时生成的事件必须与该次前缀确认一同提交，不复用跨轮生成的编号。
+      if (job.boundary.archive || !byteLength || byteLength > budget) return;
+      const temp = sealed + "." + randomUUID();
+      try {
+        await copyFile(job.file + ".changes", temp);
+        await rename(temp, sealed);
+        save("ready.json", sha256);
+      } catch {
+        check();
+      }
+    },
+  };
+}
+
+async function upgradeOldQueue(driver: ReplicaDriver, job: SyncUpgradeJob, check: () => void) {
+  const { boundary, directory, registration } = job;
+  if (!boundary.archive) return 0;
+  const file = job.file + ".original";
+  await copyFile(join(directory, "original.db"), file);
+  if ((await fileDigest(file, check)) !== boundary.archive)
+    throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件副本不完整");
+  const original = new Database(file, { fileMustExist: true });
+  let acknowledged = 0;
+  try {
+    const profile = await recoverMainReplicaProfile(original, boundary.from);
+    if (!profile.definition || profile.hash !== boundary.from)
+      throw new Error("REPLICA_PROFILE_CHANGED");
+    const policies = profile.definition.policies;
+    const capture = {
+      ...job.capture,
+      profileHash: profile.hash,
+      tables: mainReplicaCaptureTables(policies),
+    };
+    const { previousProfiles } = await recoverMainReplicaProfilePath(
+      original,
+      registration,
+      profile,
+      SCHEMA_REVISION
+    );
+    await convertCaptureSnapshot(
+      original,
+      { file, capture, policies, previousProfiles, wide: job.wide, kind: "capture" },
+      check,
+      async input => {
+        check();
+        installCapture({ driver }, capture, input, file, check);
+        acknowledged += input.receipts.length;
+      }
+    );
+    return acknowledged;
+  } finally {
+    if (original.open) original.close();
+  }
+}
+
+export async function planSyncUpgrade(
+  db: Database.Database,
+  job: SyncUpgradeJob,
+  check: () => void,
+  progress: ReplicaProgressListener,
+  confirm: (result: SyncUpgradeResult) => Promise<void>
+) {
+  const driver = new ReplicaDriver({}, db);
+  const { capture, boundary, policies } = job;
+  const yieldToWriter = () => {
+    // 只在隔离工作线程等待。长批次写入时仍允许后台继续推进并响应取消。
+    if (Atomics.load(job.foreground, 0)) Atomics.wait(job.foreground, 0, 1, 32);
+    check();
+  };
+  checkUpgrade(db, boundary);
+  db.pragma("cache_size=-8192");
+  db.pragma("temp_store=FILE");
+  await mkdir(job.directory, { recursive: true, mode: 0o700 });
+  const create = () => createReplicaChangesetFile(dirname(job.file));
+  rewindUpgradeTail(driver, capture, BigInt(boundary.through), create, check);
+  const facts = Object.keys(policies).filter(name => (policies[name].scope ?? "fact") === "fact");
+  const metadata = REPLICA_METADATA.filter(
+    table => !table.startsWith("replica_capture_") && table !== "replica_install_context"
+  );
+  const fields = new ReplayFields(job.file + ".fields");
+  driver.startDelta([...new Set([...metadata, ...facts])]);
+  try {
+    const acknowledged = await upgradeOldQueue(driver, job, check);
+    if (
+      db
+        .prepare(
+          "SELECT 1 FROM replica_capture_batches UNION ALL SELECT 1 FROM replica_capture_parts LIMIT 1"
+        )
+        .get()
+    )
+      throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
+    check();
+    const checkpoint = upgradeCheckpoint(job, db, check);
+    const staged = await checkpoint.reuse();
+    if (staged) {
+      check();
+      progress({ stage: "registering", upgrade: "install" });
+      await confirm({ acknowledged, stream: staged });
+      return;
+    }
+    const store = await ReplicaStore.open(
+      driver,
+      { source: capture.sourceId, actor: capture.actor, epoch: capture.epoch },
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(policies),
+        initialization: "resume",
+        upgradeOnly: true,
+        eventWindow: false,
+        diagnosticRole: "candidate",
+        yieldUpgrade: async () => yieldToWriter(),
+        upgradeCheckpoint: checkpoint.facts,
+        stageReplayFields: input => fields.stage(input),
+        stageInstall: driver => fields.install(driver, job.file),
+        onUpgradeProgress: p => {
+          yieldToWriter();
+          progress({ ...p, upgrade: "preflight" });
+        },
+        resolvePreviousProfiles: async (_, profile) => {
+          if (profile.hash !== job.target) throw new Error("REPLICA_PROFILE_CHANGED");
+          return (
+            await recoverMainReplicaProfilePath(db, job.registration, profile, SCHEMA_REVISION)
+          ).previousProfiles;
+        },
+      }
+    );
+    try {
+      check();
+      db.transaction(() => completeReplicaMetadataStorage(db)).immediate();
+      fields.check();
+      if (db.prepare("PRAGMA foreign_key_check").get())
+        throw new Error("REPLICA_UPGRADE_STALE: 外键核验失败");
+      const output = createReplicaChangesetFile(dirname(job.file), job.file + ".changes");
+      try {
+        driver.writeDelta(part => {
+          check();
+          output.write(part);
+        });
+        const { byteLength, sha256 } = output.seal();
+        check();
+        await checkpoint.seal(byteLength, sha256);
+        check();
+        await confirm({ acknowledged, stream: byteLength ? { byteLength, sha256 } : undefined });
+      } finally {
+        output.close();
+      }
+    } finally {
+      store.close({ keepDatabase: true });
+    }
+  } finally {
+    driver.stopDelta();
+    fields.close();
+  }
+}

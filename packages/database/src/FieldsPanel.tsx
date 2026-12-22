@@ -1,6 +1,6 @@
 import React, { memo, useMemo, useRef, useState } from "react";
 import { Eye, EyeOff, GripVertical, Pencil, Plus, Search, X } from "lucide-react";
-import { cn, Tooltip } from "@tau/ui";
+import { Input, cn, Tooltip } from "@tau/ui";
 import type { ColumnDef, FilterGroup, TableViewConfig } from "./types";
 import type PluginManager from "./PluginManager";
 import ColumnIcon from "./ColumnIcon";
@@ -162,13 +162,14 @@ const FieldsPanel: React.FC<FieldsPanelProps> = memo(
         <div className="px-2.5 pt-2.5 pb-1.5">
           <div className="bg-surface ring-line-1 focus-within:ring-accent flex h-8 items-center gap-1.5 rounded-[8px] px-2.5 ring-1 ring-inset focus-within:ring-[1.5px]">
             <Search className="text-ink-3 size-[13.5px] shrink-0" strokeWidth={1.75} />
-            <input
+            <Input
+              data-unstyled
               ref={searchInputRef}
               type="text"
               value={search}
               onChange={event => setSearch(event.target.value)}
               onKeyDown={event => {
-                if (event.key === "Escape" && !event.nativeEvent.isComposing && search) {
+                if (event.key === "Escape" && search) {
                   event.stopPropagation();
                   setSearch("");
                 }

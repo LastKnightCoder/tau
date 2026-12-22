@@ -20,3 +20,21 @@ export class PluginSyncResetRequiredError extends Error {
     super(`业务变更游标已失效（${reason}），请重新全量读取`);
   }
 }
+
+export type PluginPomodoroErrorCode =
+  | "alreadyRunning"
+  | "invalidPhase"
+  | "userActionRequired"
+  | "unsupported"
+  | "saveFailed"
+  | "committed"
+  | "cancelled";
+
+export class PluginPomodoroError extends Error {
+  override readonly name = "PluginPomodoroError";
+  readonly code: PluginPomodoroErrorCode;
+  constructor(code: PluginPomodoroErrorCode, message: string) {
+    super(message);
+    this.code = code;
+  }
+}

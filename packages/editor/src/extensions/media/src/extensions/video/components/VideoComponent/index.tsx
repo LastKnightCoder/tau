@@ -11,7 +11,7 @@ import { AddParagraph } from "@tau/editor/api";
 import { useImageResize, ResizeDirection } from "../../../../hooks/useImageResize";
 import { useIsLastElement, useTouchVoidSelection } from "@tau/editor/api";
 
-import { If, VideoPlayer } from "@tau/shared";
+import { If, VideoPlayer, type VideoPlayerProps } from "@tau/shared";
 
 import { IVideoContentProviders } from "../../../../services/tokens";
 import { useEditorSlots } from "../../../../services/hooks";
@@ -210,7 +210,8 @@ const VideoComponent = (props: IExtensionBaseProps<VideoElement>) => {
   const renderPlayback = (
     videoUrl: string,
     useLocalVideo = true,
-    persistKey = src || element.uuid
+    persistKey = src || element.uuid,
+    videoQuality?: VideoPlayerProps["videoQuality"]
   ) => {
     const currentWidth = resize.size.width ?? width;
     const activePreset =
@@ -221,6 +222,7 @@ const VideoComponent = (props: IExtensionBaseProps<VideoElement>) => {
       ref: videoRef,
       className: "w-full cursor-default",
       src: videoUrl,
+      videoQuality,
       persistKey,
       playbackRate,
       onPlaybackRateChange: handlePlaybackRateChange,

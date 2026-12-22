@@ -156,6 +156,7 @@ function VideoSlot({
           </LocalVideo>
         ) : (
           <VideoPlayer
+            videoQuality={source.videoQuality}
             ref={setVideoRef}
             src={source.src}
             crossOrigin="anonymous"

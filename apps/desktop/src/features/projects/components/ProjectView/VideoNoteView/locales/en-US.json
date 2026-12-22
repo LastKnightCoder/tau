@@ -1,4 +1,9 @@
 {
+  "menu.download": "Download to device",
+  "menu.cancelDownload": "Cancel download",
+  "menu.clearFailed": "Unable to update video cache. Try again.",
+  "menu.retryDownload": "Download failed. Retry",
+  "menu.clearVideo": "Clear local copy",
   "video.missing": "Video note not found",
   "video.missingHint": "This note may have been deleted or could not be loaded",
   "video.untitled": "Untitled video",

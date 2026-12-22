@@ -36,7 +36,7 @@ import {
   Rows2,
   Search,
 } from "lucide-react";
-import { IconButton, Menu, cn } from "@tau/ui";
+import { Input, IconButton, Menu, cn } from "@tau/ui";
 import type { EHighlightColor, PdfRelatedItems } from "@/types";
 import { COLOR_SPECS, PICKABLE_COLORS, type MarkupStyle } from "../annotationModel";
 import { overlayProps } from "../readerContext";
@@ -321,7 +321,8 @@ export function Hud(props: HudProps) {
           </HudButton>
           {editingPage ? (
             <span className="text-tau-sm text-ink-3 inline-flex items-center gap-1 px-1 tabular-nums">
-              <input
+              <Input
+                data-unstyled
                 ref={pageInputRef}
                 type="text"
                 inputMode="numeric"

@@ -28,7 +28,8 @@ class ReplayBodies {
   private readonly payload: Database.Statement;
   constructor(
     private readonly db: Database.Database,
-    private readonly decode: (bytes: Uint8Array) => ReplicaEvent
+    private readonly decode: (bytes: Uint8Array) => ReplicaEvent,
+    private readonly staged: boolean
   ) {
     this.payload = db.prepare("SELECT payload FROM replica_events WHERE id=?").pluck();
   }
@@ -39,7 +40,8 @@ class ReplayBodies {
     references: Map<ReplicaEvent, ReplicaReferenceInput>
   ): ReplicaEvent {
     const available = this.remaining - this.reserved;
-    const size = boundedSize(event, available);
+    // 文件化回放只缓存依赖摘要。小包直接回读，不让大量小对象占满工作线程。
+    const size = this.staged ? Infinity : boundedSize(event, available);
     // 避免历史开头的整篇快照耗尽后续小事务的驻留预算。
     if (size <= available && (size <= 64 * 1024 || this.remaining - size >= 4 * 1024 * 1024)) {
       this.remaining -= size;
@@ -49,6 +51,7 @@ class ReplayBodies {
       return event;
     }
     const deferred = this.deferred(event, bytesHash(bytes));
+    if (this.staged && bytes.byteLength < 8192) return deferred;
     if (this.remaining > 0 || this.bodies.length) {
       const input = this.summary(event);
       const retained = boundedSize(input, Math.max(this.remaining, this.reserved));
@@ -329,17 +332,19 @@ export function readReplicaInputs(
   selectWindow?: (pending: readonly ReplicaEvent[]) => EventWindowSelection | undefined,
   forceFull = false,
   retainWaiting?: (event: string, recheckDeferred?: boolean) => boolean,
-  decode: (bytes: Uint8Array) => ReplicaEvent = bytes => decodeReplicaEvent(bytes, profile, limits),
+  decode: (bytes: Uint8Array, summaryOnly?: boolean) => ReplicaEvent = bytes =>
+    decodeReplicaEvent(bytes, profile, limits),
   beforeFull?: (reason: string) => void,
   late?: TailReader & { tail: PublicationTail },
   ledger?: InputLedger,
   stableScopes = false,
-  reload = decode
+  reload = decode,
+  staged = false
 ) {
   // 已决定完整重放时只读取一次全部原件，避免同时保有待接纳输入的第二份解码结果。
   const allEvents = (reason: string) => {
     beforeFull?.(reason);
-    const bodies = new ReplayBodies(db, reload);
+    const bodies = new ReplayBodies(db, reload, staged);
     const references = new Map<ReplicaEvent, ReplicaReferenceInput>();
     const decoded: ReplicaEvent[] = [],
       quarantined: string[] = [];
@@ -347,7 +352,7 @@ export function readReplicaInputs(
       .prepare("SELECT payload,equivocated FROM replica_events")
       .iterate() as Iterable<StoredEvent>) {
       const bytes = readPacket(db, row.payload);
-      const event = bodies.retain(decode(bytes), bytes, decoded, references);
+      const event = bodies.retain(decode(bytes, staged), bytes, decoded, references);
       decoded.push(event);
       if (row.equivocated) quarantined.push(event.id);
     }

@@ -6,7 +6,7 @@
 
 import { useCallback, useMemo, useRef, useState, type Ref } from "react";
 import { ChevronDown, Clock, MapPin, Repeat, Sparkles, Sun, TriangleAlert } from "lucide-react";
-import { Menu, cn, mergeRefs, toast } from "@tau/ui";
+import { Input, Menu, cn, mergeRefs, toast } from "@tau/ui";
 import { useQuickAddI18n } from "@/features/shared/quick-add/i18n";
 import { describeEventQuickAdd, describeRecurrenceRule } from "@/features/shared/quick-add/format";
 import {
@@ -162,7 +162,8 @@ export function ScheduleQuickAdd({ inputRef }: { inputRef?: Ref<HTMLInputElement
     >
       <div className="flex h-[42px] items-center gap-2 pr-2 pl-3.5">
         <Sparkles className="text-accent size-4 shrink-0" strokeWidth={1.75} />
-        <input
+        <Input
+          data-unstyled
           ref={mergeRefs(inputRef, localInputRef)}
           value={text}
           disabled={disabled || busy}
@@ -179,7 +180,6 @@ export function ScheduleQuickAdd({ inputRef }: { inputRef?: Ref<HTMLInputElement
             ac.syncCaret(e.currentTarget);
           }}
           onKeyDown={e => {
-            if (e.nativeEvent.isComposing) return;
             if (ac.handleKeyDown(e)) return;
             if (e.key === "Enter") {
               e.preventDefault();

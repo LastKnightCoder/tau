@@ -1,6 +1,6 @@
 import React, { memo, useEffect, useState } from "react";
 import { CalendarDays, ChevronDown, History, SlidersHorizontal } from "lucide-react";
-import { Menu, cn } from "@tau/ui";
+import { Input, Menu, cn } from "@tau/ui";
 import type { CellFilterValueEditorProps } from "../../../types";
 import {
   QUICK_ROLLING_DATE_OPTIONS,
@@ -283,7 +283,8 @@ const DateFilterValueEditor: React.FC<CellFilterValueEditorProps<unknown>> = mem
             <option value="next">{t("filter.date.dir.next")}</option>
           </select>
           <span className="bg-line-1 h-3.5 w-px shrink-0" aria-hidden="true" />
-          <input
+          <Input
+            data-unstyled
             aria-label={t("filter.date.amountAria")}
             type="number"
             min={1}
@@ -292,7 +293,7 @@ const DateFilterValueEditor: React.FC<CellFilterValueEditorProps<unknown>> = mem
             onChange={event => setAmountDraft(event.target.value)}
             onBlur={commitAmount}
             onKeyDown={event => {
-              if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+              if (event.key === "Enter") {
                 event.preventDefault();
                 event.stopPropagation();
                 commitAmount();

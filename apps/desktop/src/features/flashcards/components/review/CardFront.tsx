@@ -153,7 +153,7 @@ export function CardFront({
             onKeyDown={e => {
               // 作答按键留在输入框，Esc 继续交给页面浮层仲裁。
               if (e.key !== "Escape") e.stopPropagation();
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                 e.preventDefault();
                 onSubmit();
               }

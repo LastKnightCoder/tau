@@ -15,10 +15,13 @@ export function publishReminderChange() {
 }
 
 export function notifyReminderSourceChanged(command: string) {
-  if (WRITE.test(command)) publishReminderChange();
-  if (POMODORO_LIVE_WRITE.test(command)) {
-    for (const listener of pomodoroLiveListeners) listener();
-  }
+  if (POMODORO_LIVE_WRITE.test(command)) publishPomodoroChange();
+  else if (WRITE.test(command)) publishReminderChange();
+}
+
+export function publishPomodoroChange() {
+  publishReminderChange();
+  for (const listener of pomodoroLiveListeners) listener();
 }
 
 export function onReminderSourceChanged(listener: () => void) {

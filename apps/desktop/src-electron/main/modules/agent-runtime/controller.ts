@@ -628,7 +628,7 @@ export class AgentRuntimeController {
               additionalPromptTemplatePaths: configuration.resources.prompts,
               additionalThemePaths: configuration.resources.themes,
               extensionFactories: [
-                this.prelude(configuration.hostTools.bindings),
+                this.prelude(configuration.hostTools.bindings, settings),
                 ...(configuration.desktop?.dumpRequestDir
                   ? [createRequestDumpExtension(configuration.desktop.dumpRequestDir)]
                   : []),
@@ -765,13 +765,17 @@ export class AgentRuntimeController {
     }
   }
 
-  private prelude(tools: readonly AgentHostToolBinding[]): InlineExtension {
+  private prelude(
+    tools: readonly AgentHostToolBinding[],
+    settings: SettingsManager
+  ): InlineExtension {
     return {
       name: preludeName,
       hidden: true,
       factory: (pi: ExtensionAPI) => {
         let owner = this.peer.forSession();
-        for (const tool of bindRuntimeHostTools(tools, () => owner)) pi.registerTool(tool);
+        for (const tool of bindRuntimeHostTools(tools, () => owner, pi, settings))
+          pi.registerTool(tool);
         const promptOwner = Symbol();
         let promptDepth = 0;
         pi.on("session_start", async (_event, context) => {

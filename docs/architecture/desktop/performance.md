@@ -118,7 +118,7 @@ buildId 由 `crypto.randomUUID()` 在每次 Vite 构建创建，独立 Mac/Windo
 
 `run-electron-builder.mjs` 先核对三个 JS 目标的哈希、映射与客户端 buildId，再将该 ID 和版本固定给打包子进程。`artifactBuildCompleted` 钩子为生成的安装包及 blockmap 在产物目录的 `.build-receipts/<文件名>.json` 保存版本、buildId、平台/架构、字节数与 SHA-512；写入采用临时文件和原子替换，记录不进入公开发布文件集合。
 
-`publish:desktop` 自动完成构建与源码映射上传。发布从每份实际安装产物的绑定记录获取 buildId，核对实际文件哈希并按 ID 去重；随后先完成全部 map 归档，再上传安装包，最后更新 latest 清单。任何绑定或映射失败均中断后续上传。`--skip-build` 不生成新 ID，也不按本机 `latest.json` 猜测旧安装包；旧产物缺少绑定时要求重新构建。其他机器的安装产物需要同时保留绑定记录，缺失本地 map 可从同一 R2 桶的 symbol 前缀自动取回。dry-run 只验证本地绑定、map 并打包，不读取或写入 R2。
+`publish:desktop` 自动完成构建与源码映射上传。发布从每份实际安装产物的绑定记录获取 buildId，核对实际文件哈希并按 ID 去重；随后先完成全部 map 归档，再上传安装包。只有正式版更新 latest 清单，Beta 仅分发手动安装包，客户端仍检查正式版清单。任何绑定或映射失败均中断后续上传。`--skip-build` 不生成新 ID，也不按本机 `latest.json` 猜测旧安装包；旧产物缺少绑定时要求重新构建。其他机器的安装产物需要同时保留绑定记录，缺失本地 map 可从同一 R2 桶的 symbol 前缀自动取回。dry-run 只验证本地绑定、map 并打包，不读取或写入 R2。
 
 `scripts/perf-symbolicate.mjs` 离线读取性能快照或异常 gzip、可选普通日志以及对应归档，映射 CPU 热点、完整调用图及 JS/React 栈位置。CPU 行列按零基，普通日志行列按一基转换；完整 profile 导出仍保持节点/样本图结构。映射缺失、构建不同、哈希不符或位置不可得均报告 unmapped 原因，不降级使用邻近版本。工具不执行日志内容、不根据日志 URL 下载 map；一次最多缓存 4 份解码映射。
 

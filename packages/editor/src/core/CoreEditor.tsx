@@ -757,6 +757,8 @@ const Index = memo(
                   }}
                   onFocus={onFocus}
                   onBlur={() => {
+                    // 部分输入法取消组词后直接失焦，不再派发 compositionend。
+                    queueMicrotask(() => binding?.setComposing?.(editor, false));
                     suggestion?.clear();
                     onBlur?.();
                   }}

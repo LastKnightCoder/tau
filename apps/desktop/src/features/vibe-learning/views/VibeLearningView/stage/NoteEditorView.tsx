@@ -14,7 +14,16 @@ import {
   Trash2,
 } from "lucide-react";
 import { useMemoizedFn, useUnmount } from "ahooks";
-import { Button, ConfirmDialog, ErrorBoundary, IconButton, Menu, Spinner, toast } from "@tau/ui";
+import {
+  Input,
+  Button,
+  ConfirmDialog,
+  ErrorBoundary,
+  IconButton,
+  Menu,
+  Spinner,
+  toast,
+} from "@tau/ui";
 import InsertNoteToTreeModal from "@/components/InsertNoteToTreeModal";
 import { StageHeader } from "@/components/StageHeader";
 import { createContent, getContentById } from "@/commands";
@@ -338,12 +347,6 @@ const NoteEditorView = memo((props: NoteEditorViewProps) => {
     }
   });
 
-  const handleTitleChange = useMemoizedFn((e: React.ChangeEvent<HTMLInputElement>) => {
-    latestTitleRef.current = e.target.value;
-    setTitle(e.target.value);
-    titleChangedRef.current = true;
-  });
-
   const handleTitleBlur = useMemoizedFn(() => {
     setIsEditingTitle(false);
     if (titleChangedRef.current) void saveNote();
@@ -604,12 +607,20 @@ const NoteEditorView = memo((props: NoteEditorViewProps) => {
         icon={<NoteIcon className="size-4" strokeWidth={1.75} />}
         title={
           isEditingTitle ? (
-            <input
+            <Input
+              data-unstyled
               type="text"
+              key={note?.id}
               value={title}
-              onChange={handleTitleChange}
+              onChange={event => {
+                latestTitleRef.current = event.currentTarget.value;
+                setTitle(event.currentTarget.value);
+                titleChangedRef.current = true;
+              }}
               onBlur={handleTitleBlur}
-              onKeyDown={e => e.key === "Enter" && handleTitleBlur()}
+              onKeyDown={e => {
+                if (e.key === "Enter") handleTitleBlur();
+              }}
               placeholder={t("common.untitledNote")}
               autoFocus
               className="text-ink-1 placeholder:text-ink-3 w-[min(420px,40vw)] border-none bg-transparent p-0 font-semibold outline-none"
