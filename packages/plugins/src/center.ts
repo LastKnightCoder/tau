@@ -3,7 +3,7 @@ import type { PortablePlatform } from "./portable.ts";
 import { PORTABLE_PLATFORMS } from "./portable.ts";
 import type { PluginCategory } from "./categories.ts";
 import { isPluginCategory } from "./categories.ts";
-import { comparePluginVersions } from "./version.ts";
+import { comparePluginVersions, meetsPluginAppMinimum } from "./version.ts";
 import { PLUGIN_AI_CAPABILITIES, isPluginAICapability } from "./ai.ts";
 import { packageTargets } from "./unified.ts";
 import {
@@ -12,6 +12,7 @@ import {
   type HostCapability,
 } from "./host-capabilities.ts";
 import type { PluginManifestI18n } from "./catalog-i18n.ts";
+export { meetsPluginAppMinimum } from "./version.ts";
 export {
   parseLocalizedReadmeFilename,
   resolvePluginMetadata,
@@ -225,7 +226,7 @@ export function evaluateCenterCompatibility(
     (version.formatVersion === 1 && version.packageKind === "skills" && version.profile === null);
   if (!target || (current.platform !== "desktop" && !mobileFormat))
     reasons.push({ code: "PLATFORM_UNSUPPORTED", platform: current.platform });
-  if (target && comparePluginVersions(current.appVersion, target.minAppVersion) < 0)
+  if (target && !meetsPluginAppMinimum(current.platform, current.appVersion, target.minAppVersion))
     reasons.push({ code: "APP_VERSION_TOO_LOW", minAppVersion: target.minAppVersion });
   if (current.capabilities !== undefined) {
     for (const capability of requiredHostCapabilities(version)) {

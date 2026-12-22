@@ -1,4 +1,4 @@
-import { comparePluginVersions } from "./version.ts";
+import { comparePluginVersions, meetsPluginAppMinimum } from "./version.ts";
 
 export const PACKAGE_PLATFORMS = ["desktop", "android", "ios"] as const;
 export type PackagePlatform = (typeof PACKAGE_PLATFORMS)[number];
@@ -36,7 +36,7 @@ export function assertPackageTargetCompatibility(
   comparePluginVersions(host.appVersion, host.appVersion);
   const target = targets[host.platform];
   if (!target) throw new Error("包不支持当前平台");
-  if (comparePluginVersions(host.appVersion, target.minAppVersion) < 0)
+  if (!meetsPluginAppMinimum(host.platform, host.appVersion, target.minAppVersion))
     throw new Error("客户端版本低于包要求");
   return target;
 }

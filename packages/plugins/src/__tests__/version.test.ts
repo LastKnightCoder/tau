@@ -22,7 +22,15 @@ it("比较正式、预发布和构建元数据，拒绝非法版本", () => {
   for (const version of ["", "1", "v1.0.0", "01.0.0", "1.0.0-01", ">=1.0.0"])
     expect(() => comparePluginVersions(version, "1.0.0")).toThrow();
 });
-it("兼容旧包，最低正式版本不能被同号预发布绕过", () => {
+it("桌面 Beta 满足同号正式版门槛，但不能提前使用要求后续版本的插件", () => {
+  const check = (minAppVersion: string) =>
+    assertPluginCompatibility({ minAppVersion }, "0.78.1-beta.1+test");
+  expect(() => check("0.78.1")).not.toThrow();
+  expect(() => check("0.78.2")).toThrow("需要 Tau");
+  expect(() => check("0.78.1-beta.2")).toThrow("需要 Tau");
+});
+
+it("兼容旧包，同号 RC 仍低于最低正式版本", () => {
   expect(() => assertPluginCompatibility({}, "0.57.2")).not.toThrow();
   expect(() => assertPluginCompatibility({ minAppVersion: "0.58.0" }, "0.58.0")).not.toThrow();
   expect(() => assertPluginCompatibility({ minAppVersion: "0.58.0" }, "0.58.0-rc.1")).toThrow(

@@ -28,6 +28,8 @@
 2. 再次测试时递增序号，例如 `0.79.0-beta.2`。测试者手动下载安装。Beta 不更新远端 `latest*.yml`，不触发历史清理，官网和客户端继续使用正式版清单。
 3. 准备 [正式版升级公告](/apps/desktop/release-notes/README.md)，运行 `pnpm publish:desktop --version 0.79.0` 重新构建并发布。正式版和 Beta 都检查同一个更新源，同号正式版高于所有该版本的 Beta。不要用 `--skip-build` 复用 Beta 安装包。
 
+测试同号正式版插件时，先确认插件中心已部署与客户端一致的[最低版本规则](/docs/architecture/plugin-portability.md#校验边界)。保留插件原有的 `minAppVersion`，在 Beta 中从插件中心安装并启用，重启后确认能加载。若本地可加载但中心不提供该版本，按[门户运维手册](/apps/plugin-portal/infra/运维手册.md)核对服务端版本及插件发布状态。
+
 发布后检查 `https://dl.taunote.app/desktop/` 下的 `latest.yml`（Windows）和 `latest-mac.yml`（macOS）。以远端清单为准，构建 Beta 时本地也会生成同名文件。
 
 - 发布 Beta 后，远端清单应仍指向原正式版。用原正式版检查更新，应收不到 Beta。

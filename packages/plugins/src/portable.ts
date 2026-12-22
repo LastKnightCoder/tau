@@ -3,6 +3,7 @@ import {
   type PluginManifest,
   type LegacyPluginManifest,
 } from "./package.ts";
+import { meetsPluginAppMinimum } from "./version.ts";
 import { validateUnifiedPluginManifest, type UnifiedWebPluginManifest } from "./unified.ts";
 import { readPluginMetadata, readPluginFilePath, readPluginFiles } from "./package-fields.ts";
 import type { PluginEnvironmentInput } from "./environment";
@@ -269,7 +270,7 @@ export function assertPortablePluginCompatibility(
   if (!target) throw new Error("插件不支持当前平台");
   if (platform === "android" || platform === "ios") assertMobilePermissions(manifest);
   assertHostCapabilities(requiredHostCapabilities(manifest), host.capabilities);
-  if (comparePluginVersions(host.appVersion, target.minAppVersion) < 0)
+  if (!meetsPluginAppMinimum(platform, host.appVersion, target.minAppVersion))
     throw new Error("客户端版本低于插件要求");
   return target;
 }

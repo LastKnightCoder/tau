@@ -1,6 +1,10 @@
 import { assertPortablePublication } from "./portable-review";
 import { comparePluginVersions, isPluginCategory } from "@tau/plugins/package";
-import { pluginSearchTerms, type PluginManifestI18n } from "@tau/plugins/center";
+import {
+  meetsPluginAppMinimum,
+  pluginSearchTerms,
+  type PluginManifestI18n,
+} from "@tau/plugins/center";
 import type {
   Catalog,
   CatalogEntry,
@@ -334,8 +338,8 @@ async function catalog(env: Env, params: URLSearchParams): Promise<Catalog> {
     if (query && !searchText(latest).includes(query)) continue;
     const categories = releaseCategories(latest, appVersion);
     if (category && !categories.includes(category as PluginCategory)) continue;
-    const compatible = list.find(
-      row => comparePluginVersions(appVersion, row.min_app_version) >= 0
+    const compatible = list.find(row =>
+      meetsPluginAppMinimum("desktop", appVersion, row.min_app_version)
     );
     const i18n = parseI18n(latest.i18n_json);
     const locales = latest.locales_json ? parseList(latest.locales_json) : [];

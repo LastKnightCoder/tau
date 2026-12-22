@@ -48,6 +48,15 @@ it("作者与发行清单只声明平台最低版本，三端直接使用宿主�
   expect(() => validatePluginManifest(manifest)).toThrow("不兼容");
 });
 
+it("同一跨端包只在桌面允许同号 Beta 激活", () => {
+  const manifest = raw();
+  const activate = (platform: "desktop" | "android" | "ios") =>
+    assertPortablePluginCompatibility(manifest, { ...host(platform), appVersion: "1.0.0-beta.1" });
+  expect(() => activate("desktop")).not.toThrow();
+  for (const platform of ["android", "ios"] as const)
+    expect(() => activate(platform)).toThrow("客户端版本低于插件要求");
+});
+
 it("构建与读取只提取协议数据，多余元信息不影响实际功能", () => {
   const manifest = buildPortablePluginManifest(
     {
