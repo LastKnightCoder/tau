@@ -3,8 +3,15 @@ export default async page =>
     const { naturalWriting, makeStroke } = await import("/packages/ink/validation/fixtures.mjs");
     const { Editor } = await import("/apps/mobile/validation/ink/web/editor.mjs");
     const { createFilter, usesContour } = await import("/packages/ink/validation/shared.mjs");
-    const { naturalPen, smoothOutline, boundedOutline, preciseOutline, detailedOutline, cutMask } =
-      await import("/packages/ink/validation/session.mjs");
+    const {
+      naturalPen,
+      smoothOutline,
+      boundedOutline,
+      preciseOutline,
+      detailedOutline,
+      fineWriting,
+      cutMask,
+    } = await import("/packages/ink/validation/session.mjs");
     const { paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
       await import("/packages/ink/validation/paper.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
@@ -65,6 +72,7 @@ export default async page =>
           boundedOutline,
           preciseOutline,
           detailedOutline,
+          fineWriting,
         ]) {
           const refine = usesContour(profile.mode, "pen");
           const geometry = renderRows(filter, makeStroke(input, "pen", 0), {
@@ -87,7 +95,7 @@ export default async page =>
               name,
               scale,
               mode: profile.mode,
-              candidate: profile === detailedOutline,
+              candidate: profile === fineWriting,
               before,
               after,
               reduction: 1 - after.rms / before.rms,
@@ -96,7 +104,13 @@ export default async page =>
       }
     }
     // 同一笔切掉中段并平移，切口在重画和命中检查中都应为空。
-    for (const profile of [smoothOutline, boundedOutline, preciseOutline, detailedOutline]) {
+    for (const profile of [
+      smoothOutline,
+      boundedOutline,
+      preciseOutline,
+      detailedOutline,
+      fineWriting,
+    ]) {
       const mark = makeStroke(straight, "pen", 2);
       mark.brush = { ...profile, width: 9, response: 0.95 };
       mark.cuts = [

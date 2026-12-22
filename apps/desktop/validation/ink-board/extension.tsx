@@ -1,4 +1,4 @@
-import { useId, useSyncExternalStore } from "react";
+import { memo, useId, useLayoutEffect, useMemo, useState } from "react";
 import { detailLevel } from "./contour.mjs";
 import { PenLine } from "lucide-react";
 import {
@@ -39,15 +39,82 @@ export async function inkExtension(
   getWriter: () => InkWriter,
   report: (error: unknown) => void
 ) {
-  const listeners = new Set<() => void>();
+  const listeners = new Set<(level: number) => void>();
   let level = 1;
-  const getLevel = () => level;
-  function subscribe(listener: () => void) {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
+
+  // 拖动只变更外层位置。不可变的笔迹数据和切口可沿用同一棵 SVG 子树。
+  function PlacedInk({
+    id,
+    x,
+    y,
+    data,
+  }: {
+    id: string;
+    x: number;
+    y: number;
+    data: WhiteboardData;
+  }) {
+    const shape = useMemo(() => readInk(data), [data]);
+    return (
+      <g data-ink-id={id} transform={`translate(${x - shape.left} ${y - shape.top})`}>
+        <InkBody shape={shape} />
+      </g>
+    );
   }
+
+  const InkBody = memo(function InkBody({ shape }: { shape: ReturnType<typeof readInk> }) {
+    const [detail, setDetail] = useState(level);
+    const mask = "ink-" + useId().replace(/:/g, "");
+    useLayoutEffect(() => {
+      listeners.add(setDetail);
+      setDetail(level);
+      return () => {
+        listeners.delete(setDetail);
+      };
+    }, []);
+    const { stroke, left, top, width, height, pathAt, fill, opacity } = shape;
+    return (
+      <>
+        {stroke.cuts.length > 0 && (
+          <mask
+            id={mask}
+            maskUnits="userSpaceOnUse"
+            x={left - 1}
+            y={top - 1}
+            width={width + 2}
+            height={height + 2}
+          >
+            <rect x={left - 1} y={top - 1} width={width + 2} height={height + 2} fill="white" />
+            {stroke.cuts.map(
+              ({ points, radius }: { points: Point[]; radius: number }, i: number) =>
+                points.length === 1 ? (
+                  <circle key={i} cx={points[0][0]} cy={points[0][1]} r={radius} fill="black" />
+                ) : (
+                  <polyline
+                    key={i}
+                    points={points.join(" ")}
+                    stroke="black"
+                    strokeWidth={radius * 2}
+                    fill="none"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )
+            )}
+          </mask>
+        )}
+        <g mask={stroke.cuts.length ? `url(#${mask})` : undefined}>
+          <path
+            transform={`scale(${svgScale})`}
+            d={pathAt(detail)}
+            fill={fill}
+            fillOpacity={opacity}
+          />
+        </g>
+      </>
+    );
+  });
+
   let preview:
     | {
         id: string;
@@ -99,8 +166,6 @@ export async function inkExtension(
     }),
     move: (element, dx, dy) => ({ ...element, x: element.x + dx, y: element.y + dy }),
     render: function Ink({ element }) {
-      const detail = useSyncExternalStore(subscribe, getLevel);
-      const mask = "ink-" + useId().replace(/:/g, "");
       if (unavailable(element.id))
         return (
           <rect
@@ -148,47 +213,7 @@ export async function inkExtension(
           </g>
         );
       if (!element.data.ink) return null;
-      const { stroke, left, top, width, height, pathAt, fill, opacity } = readInk(element.data);
-      return (
-        <g data-ink-id={element.id} transform={`translate(${element.x - left} ${element.y - top})`}>
-          {stroke.cuts.length > 0 && (
-            <mask
-              id={mask}
-              maskUnits="userSpaceOnUse"
-              x={left - 1}
-              y={top - 1}
-              width={width + 2}
-              height={height + 2}
-            >
-              <rect x={left - 1} y={top - 1} width={width + 2} height={height + 2} fill="white" />
-              {stroke.cuts.map(
-                ({ points, radius }: { points: Point[]; radius: number }, i: number) =>
-                  points.length === 1 ? (
-                    <circle key={i} cx={points[0][0]} cy={points[0][1]} r={radius} fill="black" />
-                  ) : (
-                    <polyline
-                      key={i}
-                      points={points.join(" ")}
-                      stroke="black"
-                      strokeWidth={radius * 2}
-                      fill="none"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  )
-              )}
-            </mask>
-          )}
-          <g mask={stroke.cuts.length ? `url(#${mask})` : undefined}>
-            <path
-              transform={`scale(${svgScale})`}
-              d={pathAt(detail)}
-              fill={fill}
-              fillOpacity={opacity}
-            />
-          </g>
-        </g>
-      );
+      return <PlacedInk id={element.id} x={element.x} y={element.y} data={element.data} />;
     },
     create: {
       stay: true,
@@ -343,11 +368,35 @@ export async function inkExtension(
         ],
         activate() {
           const controller = new AbortController();
+          let scale = 0;
+          let frame = 0;
+          let settled = 0;
+          // 白板本身已对 SVG 做实时缩放。连续缩放停下后才分帧替换精细轮廓。
           const refresh = () => {
-            const next = detailLevel(api.viewPort.zoom);
-            if (next === level) return;
-            level = next;
-            for (const listener of listeners) listener();
+            const next = api.viewPort.zoom * window.devicePixelRatio;
+            if (next === scale) return;
+            scale = next;
+            cancelAnimationFrame(frame);
+            const target = detailLevel(scale, 1);
+            if (target === settled) return;
+            frame = requestAnimationFrame(() => {
+              let pending: Array<(detail: number) => void> | undefined;
+              let index = 0;
+              const refine = () => {
+                // 切档与订阅快照在同一帧取得，避免漏掉等待期间刚落下的笔。
+                level = target;
+                pending ??= Array.from(listeners);
+                const end = Math.min(index + 96, pending.length);
+                for (; index < end; index++) {
+                  const update = pending[index];
+                  if (listeners.has(update)) update(level);
+                }
+                // 中途再次缩放时，已更新的部分也要跟随最终档位。
+                settled = index === pending.length ? level : 0;
+                if (!settled) frame = requestAnimationFrame(refine);
+              };
+              frame = requestAnimationFrame(refine);
+            });
           };
           api.on("viewport:change", refresh);
           window.addEventListener("resize", refresh, { signal: controller.signal });
@@ -355,6 +404,7 @@ export async function inkExtension(
           for (const name of ["pointerdown", "pointermove", "pointerup"] as const)
             window.addEventListener(name, sample, { capture: true, signal: controller.signal });
           return () => {
+            cancelAnimationFrame(frame);
             api.off("viewport:change", refresh);
             controller.abort();
           };

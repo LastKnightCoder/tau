@@ -85,7 +85,7 @@ fn bend(a: Point, p: Point, b: Point, out: &mut Vec<f32>, detailed: bool) {
 /// 输入为最近至多四个旧点和本批新点。返回本批已稳定前缀的浮点数长度。
 /// 续批开头重发一个衔接点，供描线计算切线；上批未稳定的尾段由本批替换。
 pub fn envelope(input: &[f32], previous: usize, out: &mut Vec<f32>, mode: u32) -> Option<usize> {
-    let detailed = mode == super::DETAILED_OUTLINE;
+    let detailed = mode >= super::DETAILED_OUTLINE;
     out.clear();
     let (rows, rest) = input.as_chunks::<4>();
     if !rest.is_empty() || rows.len() > MAX_SAMPLES || previous > 4 || rows.len() <= previous {

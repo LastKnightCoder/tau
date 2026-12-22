@@ -3,7 +3,7 @@ import { makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
 import {
   defaults,
   boundedOutline,
-  detailedOutline,
+  fineWriting,
   cutMask,
 } from "../../../../packages/ink/validation/session.mjs";
 import {
@@ -63,7 +63,7 @@ function pathData(rows, start = 0, end = rows.length) {
 }
 
 function brushFor(tool, width, reader) {
-  const profile = tool === "pen" && reader === "current" ? detailedOutline : boundedOutline;
+  const profile = tool === "pen" && reader === "current" ? fineWriting : boundedOutline;
   return { ...defaults, ...profile, width };
 }
 

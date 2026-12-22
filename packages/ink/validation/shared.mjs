@@ -2,9 +2,9 @@ export const contourMode = 9;
 export const boundedMode = 10;
 export const preciseMode = 11;
 export const detailedMode = 12;
+export const fineWritingMode = 13;
 export const usesContour = (mode, tool) =>
-  (mode === contourMode || mode === boundedMode || mode === preciseMode || mode === detailedMode) &&
-  tool === "pen";
+  tool === "pen" && mode >= contourMode && mode <= fineWritingMode;
 export const checkShortLine = (mode, tool) =>
   tool === "mono" || (tool === "pen" && (mode === 2 || usesContour(mode, tool)));
 

@@ -286,6 +286,58 @@ export function checkNatural(filter, compare, pen = naturalPen) {
   };
 }
 
+// 小竖钩的上挑只有 1.6 个单位，平滑过强会把整段吞成圆头。
+export function checkFineWriting(filter, compare, prior, candidate) {
+  return [60, 120, 240].map(hz => {
+    const raw = [];
+    const knots = [
+      [0, 0, 0.14, 0],
+      [0, 4.8, 0.18, 104],
+      [0, 5.6, 0.12, 130],
+      [-0.8, 4.8, 0.065, 155],
+      [-1.64, 4, 0.012, 180],
+    ];
+    for (let i = 1; i < knots.length; i++) {
+      const a = knots[i - 1],
+        b = knots[i];
+      const steps = Math.max(1, Math.round(((b[3] - a[3]) * hz) / 1000));
+      for (let j = i === 1 ? 0 : 1; j <= steps; j++)
+        raw.push(...a.map((v, k) => v + (b[k] - v) * (j / steps)));
+    }
+    const hook = Float32Array.from(raw);
+    const sweep = trace(
+      hz + 1,
+      i => [(155 * i) / hz, 0, 0.5 + 0.32 * Math.sin((8 * Math.PI * i) / hz)],
+      hz
+    );
+    function measure(profile) {
+      const brush = { ...defaults, ...profile, width: 2.5 };
+      compare(hook, brush, 1);
+      const edge = filter.envelope(filter(hook, brush), profile.mode);
+      const lift = Math.max(...edge.filter((_, i) => i % 4 === 1)) - edge.at(-3);
+      const pen = { ...brush, width: 6 };
+      compare(sweep, pen, 3);
+      const target = filter(sweep, { ...pen, curve: 1 });
+      const actual = filter(sweep, pen);
+      const errors = [];
+      for (let i = Math.round(0.16 * hz) * 4 + 2; i < actual.length; i += 4)
+        errors.push(actual[i] - target[i]);
+      return { lift, error: rms(errors) };
+    }
+    const before = measure(prior),
+      after = measure(candidate);
+    assert.ok(after.lift > 0.8 && after.lift <= 1.6, "小钩失去上挑或超出行程");
+    assert.ok(after.error < before.error, "连续提按的笔宽跟随误差回退");
+    return {
+      hz,
+      oldLift: before.lift,
+      lift: after.lift,
+      oldError: before.error,
+      error: after.error,
+    };
+  });
+}
+
 // 区分沿笔方向的滞后和垂直方向的抖动。末尾 80 ms 从轻压连续减到零。
 export function checkPrecision(filter, compare, candidate = preciseOutline) {
   const result = [];

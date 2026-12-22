@@ -151,7 +151,10 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
   canvas.ownerDocument.addEventListener("pointerup", release, true);
   canvas.ownerDocument.addEventListener("pointercancel", release, true);
   canvas.ownerDocument.addEventListener("visibilitychange", () => {
-    if (canvas.ownerDocument.hidden) cancel("background");
+    if (canvas.ownerDocument.hidden) {
+      cancel("background");
+      editor.endDrag?.();
+    }
   });
   return {
     cancel,

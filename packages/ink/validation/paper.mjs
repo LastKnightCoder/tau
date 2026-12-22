@@ -81,7 +81,7 @@ export function strokeGeometry(stroke, filter, config) {
 
 // 超采样优先给宽度变化的笔身。等宽斜线提高采样倍数反而会使边界发虚。
 function fineCoverage(rows, mode) {
-  if (mode !== detailedMode) return false;
+  if (mode < detailedMode) return false;
   for (let i = 6; i < rows.length; i += 4) if (rows[i] !== rows[2]) return true;
   return false;
 }
@@ -136,7 +136,7 @@ export function renderRows(filter, stroke, config) {
       detailed,
       get outline() {
         return (path ??= outline(
-          config.mode === detailedMode && !detailed ? straightSweep(rows) : rows
+          config.mode >= detailedMode && !detailed ? straightSweep(rows) : rows
         ));
       },
       bounds,
@@ -274,6 +274,24 @@ export function paintStroke(
   }
 }
 
+export function drawSelection(ctx, scale, bounds, lasso, offset) {
+  ctx.lineWidth = 1.4 / scale;
+  ctx.strokeStyle = "#a74926";
+  ctx.setLineDash([5 / scale, 4 / scale]);
+  if (lasso) {
+    ctx.lineDashOffset = offset ?? 0;
+    ctx.stroke(line(lasso));
+  }
+  if (bounds[0] < Infinity)
+    ctx.strokeRect(
+      bounds[0] - 8,
+      bounds[1] - 8,
+      bounds[2] - bounds[0] + 16,
+      bounds[3] - bounds[1] + 16
+    );
+  ctx.setLineDash([]);
+}
+
 export function drawPage(canvas, layer, filter, config, strokes, display) {
   const { ratio, scale, x, y, w, h, height } = view(canvas, display.compare);
   const ctx = canvas.getContext("2d");
@@ -312,6 +330,14 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
         rows = samples.subarray(0, limit);
         if (fullRows !== samples) rows = filter.envelope(rows, style.mode);
       }
+      // 选框跟随整组笔迹。部分越界时不能只按留在画布内的笔重新收缩。
+      if (display.selected.has(stroke)) {
+        const [left, top, right, bottom] = rows === fullRows ? inkBounds : strokeBounds(rows);
+        bounds[0] = Math.min(bounds[0], stroke.dx + left);
+        bounds[1] = Math.min(bounds[1], stroke.dy + top);
+        bounds[2] = Math.max(bounds[2], stroke.dx + right);
+        bounds[3] = Math.max(bounds[3], stroke.dy + bottom);
+      }
       const shape = rows === fullRows ? full : outline(rows);
       if (
         !paintStroke(ctx, layer, shape, inkBounds, {
@@ -344,30 +370,9 @@ export function drawPage(canvas, layer, filter, config, strokes, display) {
           ctx.stroke();
         }
       }
-      if (display.selected.has(stroke)) {
-        const [left, top, right, bottom] = rows === fullRows ? inkBounds : strokeBounds(rows);
-        bounds[0] = Math.min(bounds[0], stroke.dx + left);
-        bounds[1] = Math.min(bounds[1], stroke.dy + top);
-        bounds[2] = Math.max(bounds[2], stroke.dx + right);
-        bounds[3] = Math.max(bounds[3], stroke.dy + bottom);
-      }
       ctx.restore();
     }
-    ctx.lineWidth = 1.4 / scale;
-    ctx.strokeStyle = "#a74926";
-    ctx.setLineDash([5 / scale, 4 / scale]);
-    if (display.lasso) {
-      ctx.lineDashOffset = display.lassoOffset ?? 0;
-      ctx.stroke(line(display.lasso));
-    }
-    if (bounds[0] < Infinity)
-      ctx.strokeRect(
-        bounds[0] - 8,
-        bounds[1] - 8,
-        bounds[2] - bounds[0] + 16,
-        bounds[3] - bounds[1] + 16
-      );
-    ctx.setLineDash([]);
+    drawSelection(ctx, scale, bounds, display.lasso, display.lassoOffset);
     if (display.rubber) {
       ctx.strokeStyle = "#7c6050";
       ctx.lineWidth = 1 / scale;

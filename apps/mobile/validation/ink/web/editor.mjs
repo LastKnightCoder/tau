@@ -1,6 +1,7 @@
 import { eraseSegments, projection } from "./viewport.mjs";
 import { createLasso, adjustSelection } from "../../../../../packages/ink/validation/lasso.mjs";
 import { proposeJoin } from "./continuation.mjs";
+import { DragPreview } from "./drag.mjs";
 import { MarkerTiles } from "./marker.mjs";
 import { checkShortLine } from "../../../../../packages/ink/validation/shared.mjs";
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
@@ -20,7 +21,7 @@ import {
   directionalMotion,
   restore,
   serialize,
-  detailedOutline,
+  fineWriting,
   validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -73,6 +74,7 @@ export class Editor {
     this.presented = null;
     canvas.addEventListener("contextlost", () => {
       this.markerArea = null;
+      this.endDrag();
       this.tiles?.clear(false);
       this.tiles = null;
       this.presented = null;
@@ -98,7 +100,7 @@ export class Editor {
     // 等宽短横和折钩在旧滤波下明显缩短。只为新笔选取参数，旧笔按原参数重放。
     if (tool === "mono" && this.config.mode === defaults.mode)
       return { ...this.config, ...directionalMotion };
-    return this.natural && tool === "pen" ? { ...this.config, ...detailedOutline } : this.config;
+    return this.natural && tool === "pen" ? { ...this.config, ...fineWriting } : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
@@ -117,6 +119,7 @@ export class Editor {
   }
 
   load(data) {
+    this.endDrag();
     this.target = (this.target ?? 0) + 1;
     this.config = { ...data.config, curve: data.config.curve ?? 1 };
     this.strokes = data.strokes;
@@ -196,10 +199,22 @@ export class Editor {
     });
   }
 
+  endDrag() {
+    this.drag?.dispose();
+    this.drag = null;
+  }
+
   paint(time = Infinity, extra = {}) {
     const { strokes = this.strokes, ...display } = extra;
+    const resting = time === Infinity && !Object.keys(extra).length;
+    const showingSelection = this.tool === "lasso" && this.selected.size && resting;
+    if (showingSelection && this.drag?.matches(this)) {
+      this.drag.draw(this, 0, 0);
+      return;
+    }
+    this.endDrag();
     // 只在已呈现的不可变前缀后追加。手势草稿、缩放、选择框与剪切都需完整重画。
-    const stable = time === Infinity && !this.selected.size && !Object.keys(extra).length;
+    const stable = resting && !this.selected.size;
     const { clientWidth, clientHeight } = this.canvas;
     const size = [clientWidth, clientHeight, devicePixelRatio].join("/");
     const prior = this.presented;
@@ -217,6 +232,12 @@ export class Editor {
       strokes.length === prior.strokes.length + 1 &&
       prior.strokes.every((s, i) => s === strokes[i]);
     this.presented = null;
+    if (showingSelection) {
+      this.drag = new DragPreview(this);
+      this.drag.draw(this, 0, 0, true);
+      this.bounds = this.drag.bounds;
+      return;
+    }
     this.bounds = drawPage(
       this.canvas,
       this.layer,
@@ -245,6 +266,7 @@ export class Editor {
       throw Error("超过实验容量，未修改原稿");
     if (strokes.some(s => Math.abs(s.dx) > 10000 || Math.abs(s.dy) > 10000))
       throw Error("移动超出范围");
+    this.endDrag();
     this.past.push(this.strokes);
     this.clearJoin();
     if (this.past.length > 30) this.past.shift();
@@ -259,6 +281,7 @@ export class Editor {
   history(redo) {
     const from = redo ? this.future : this.past;
     if (!from.length) return false;
+    this.endDrag();
     this.clearJoin();
     (redo ? this.past : this.future).push(this.strokes);
     this.strokes = from.pop();
@@ -357,9 +380,17 @@ export class Editor {
     if (tool === "move") {
       const dx = rows.at(-4) - rows[0],
         dy = rows.at(-3) - rows[1];
-      if (!this.selected.size || (!dx && !dy)) return false;
+      if (!this.selected.size) return false;
+      if (preview) {
+        if (this.drag && !this.drag.matches(this)) this.paint();
+        this.presented = null;
+        this.drag ??= new DragPreview(this);
+        this.drag.draw(this, dx, dy);
+        return;
+      }
+      this.endDrag();
+      if (!dx && !dy) return false;
       const moved = this.move(dx, dy);
-      if (preview) return this.paint(Infinity, { strokes: moved });
       const selected = moved.filter((_, i) => this.selected.has(this.strokes[i]));
       this.replace(moved);
       this.selected = new Set(selected);
@@ -386,7 +417,10 @@ export class Editor {
     for (let i = 0; i < rows.length; i += 4) points.push([rows[i], rows[i + 1]]);
     if (tool === "lasso") {
       if (preview) {
-        if (!continuous) this.lassoLength = 0;
+        if (!continuous) {
+          this.endDrag();
+          this.lassoLength = 0;
+        }
         this.presented = null;
         drawPage(this.canvas, this.layer, this.filter, this.config, [], {
           append: true,

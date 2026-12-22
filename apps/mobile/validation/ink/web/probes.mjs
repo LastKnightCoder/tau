@@ -9,7 +9,7 @@ import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/vali
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import {
-  detailedOutline,
+  fineWriting,
   restore,
   serialize,
 } from "../../../../../packages/ink/validation/session.mjs";
@@ -1273,6 +1273,16 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
       editor.selected.size === 1 && editor.selected.has(original),
       "减选移除了错误的笔"
     );
+    refresh();
+    const initial = editor.save();
+    const delta = [160, 150, -1, 0, 177.625, 165.25, -1, 10];
+    editor.gesture(delta, "合成", "move", { preview: true });
+    requireResult(editor.save() === initial, "拖动预览改写了原稿");
+    editor.paint();
+    requireResult(
+      editor.operation(160, 150) === "move" && editor.selected.has(original),
+      "取消拖动丢失原选区"
+    );
     editor.editSelection({ color: 2 });
     const recolor = save();
     editor.editSelection({ width: 7 });
@@ -1301,7 +1311,7 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
   const first = editor.strokes[0];
   requireResult(
     editor.strokes.length === 2 &&
-      first.brush.mode === detailedOutline.mode &&
+      first.brush.mode === fineWriting.mode &&
       first.color === 2 &&
       first.brush.width === 7 &&
       first.dx === 12 &&

@@ -15,7 +15,7 @@ def run(caps=False, tiles=False, edges=False):
     site.mkdir(parents=True)
     modules = ["marker"]
     if edges:
-        modules.extend(["editor", "continuation", "viewport"])
+        modules.extend(["editor", "continuation", "viewport", "drag"])
     for source in [
         *(HERE / f"web/{name}.mjs" for name in modules),
         *(ROOT / "packages/ink/validation").glob("*.mjs"),

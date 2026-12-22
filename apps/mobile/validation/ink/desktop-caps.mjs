@@ -13,6 +13,7 @@ export default async page =>
       boundedOutline,
       preciseOutline,
       detailedOutline,
+      fineWriting,
     } = await import("/packages/ink/validation/session.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
@@ -42,6 +43,7 @@ export default async page =>
           boundedOutline,
           preciseOutline,
           detailedOutline,
+          fineWriting,
         ]) {
           const refine = usesContour(brush.mode, "pen");
           if (refine && curve !== 1) continue;
@@ -57,7 +59,7 @@ export default async page =>
                 scale,
                 mode: brush.mode,
                 refine,
-                candidate: brush === detailedOutline,
+                candidate: brush === fineWriting,
                 response,
                 open: 0,
                 closed: 0,

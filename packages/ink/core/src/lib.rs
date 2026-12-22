@@ -9,6 +9,7 @@ const SMOOTH_OUTLINE: u32 = 9;
 const BOUNDED_OUTLINE: u32 = 10;
 const PRECISE_OUTLINE: u32 = 11;
 const DETAILED_OUTLINE: u32 = 12;
+const FINE_WRITING: u32 = 13;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
 pub const MAX_SHORT_LINE_POINTS: usize = 32;
@@ -72,6 +73,7 @@ pub struct Filter {
     previous_projection: f32,
     previous_dt: f32,
     turn: f32,
+    wobble: f32,
     last_step: [f32; 2],
     force: Option<Force>,
 }
@@ -81,21 +83,46 @@ struct Force {
     peak: f32,
     distance: f32,
     last_error: f32,
+    previous_pressure: f32,
+    pressure_run: f32,
 }
 
 impl Force {
     fn update(&mut self, pressure: f32, dt: f32, step: [f32; 2], width: f32, mode: u32) {
         let precise = mode >= PRECISE_OUTLINE;
         let mut slow = dt / (dt + 0.012);
-        // 仅压低围绕当前压力来回摆动的微小偏差。持续提按、短点与断续采样沿用原响应。
+        // 仅压低围绕当前压力来回摆动的微小偏差。短点与断续采样不做额外降噪。
         let error = pressure - self.value;
-        if mode == DETAILED_OUTLINE
+        if mode >= DETAILED_OUTLINE
             && error * self.last_error < 0.0
             && dt < 0.035
             && self.distance >= width
         {
             let jitter = (1.0 - error.abs().max(self.last_error.abs()) / 0.18).max(0.0);
             slow *= 1.0 - 0.8 * jitter;
+        }
+        if mode == FINE_WRITING {
+            // 只有原始压力和滞后量都继续向同一侧变化时才加快跟随。
+            let change = pressure - self.previous_pressure;
+            let continuing = self.pressure_run * change > 0.0;
+            self.pressure_run = if dt >= 0.035 || dt <= 0.0 {
+                0.0
+            } else if continuing {
+                self.pressure_run + change
+            } else {
+                change
+            };
+            if continuing
+                && change * self.last_error > 0.0
+                && change * error > 0.0
+                && self.pressure_run != 0.0
+                && self.distance >= width
+            {
+                let travel = ((self.pressure_run.abs() - 0.16) / 0.08).clamp(0.0, 1.0);
+                let trend = travel * (self.last_error.abs().min(error.abs()) / 0.06).min(1.0);
+                slow += (dt / (dt + 0.004) - slow) * trend;
+            }
+            self.previous_pressure = pressure;
         }
         self.last_error = error;
         // 持续减压后优先跟随提笔，避免把峰值压力拖到笔尾。
@@ -123,12 +150,17 @@ impl Force {
         self.distance = (self.distance + (step[0] * step[0] + step[1] * step[1]).sqrt()).min(width);
     }
 
-    fn diameter(&self, width: f32, response: f32, precise: bool) -> f32 {
+    fn diameter(&self, width: f32, response: f32, mode: u32) -> f32 {
         let base = width * (1.0 + response * (1.5 * self.value - 0.75));
         // 需要真实的减压和移动。点、等宽笔和细线保留可见的圆头。
-        let light = (1.0 - self.value / 0.3).max(0.0);
+        // 连笔中途的谷值仍保留笔身，接近离纸时才施加额外收锋。
+        let light = if mode == FINE_WRITING {
+            ((0.21 - self.value) / 0.19).clamp(0.0, 1.0)
+        } else {
+            (1.0 - self.value / 0.3).max(0.0)
+        };
         let release = ((self.peak - self.value) / 0.3).min(1.0);
-        let release = if precise {
+        let release = if mode >= PRECISE_OUTLINE {
             let lift = ((0.14 - self.value) / 0.12).clamp(0.0, 1.0);
             let fall = ((self.peak - self.value - 0.04) / 0.14).clamp(0.0, 1.0);
             release.max(lift * fall)
@@ -204,6 +236,35 @@ fn common_speed([x, y]: [f32; 2], [u, v]: [f32; 2]) -> f32 {
 }
 
 impl Filter {
+    // 慢写只补连续两段共同方向上的滞后。反复横摆需要一段稳定行程才能重新加速。
+    fn fine_axis(&mut self, [x, y]: [f32; 2], dt: f32) -> Option<([f32; 2], f32)> {
+        let [a, b] = self.last_speed;
+        let dot = a * x + b * y;
+        self.wobble *= 0.045 / (dt + 0.045);
+        if dot <= 0.0 || self.previous_dt.max(dt) >= 0.035 {
+            return None;
+        }
+        let before = a * a + b * b;
+        let now = x * x + y * y;
+        let turn = (a * y - b * x) / (before * now).sqrt().max(f32::EPSILON);
+        if turn * self.turn <= 0.0 {
+            self.wobble = self.wobble.max(turn.abs());
+        }
+        let alignment = ((0.18 - self.wobble) / 0.13).clamp(0.0, 1.0);
+        let peak = before.max(now).sqrt();
+        let shared = dot / peak;
+        // 微颤和孤立大跳点均不补偿。
+        let strength = alignment
+            * ((shared - 15.0) / 35.0).clamp(0.0, 1.0)
+            * ((185.0 - peak) / 55.0).clamp(0.0, 1.0);
+        if strength <= 0.0 {
+            return None;
+        }
+        let axis = [a + x, b + y];
+        let norm = axis[0] * axis[0] + axis[1] * axis[1];
+        Some((axis, strength * alpha(32.0, dt) / norm))
+    }
+
     fn follow_direction(&mut self, [x, y]: [f32; 2], beta: f32) -> Option<([f32; 2], f32)> {
         let [a, b] = self.last_speed;
         let shared = common_speed([x, y], [a, b]);
@@ -290,7 +351,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1..=3)
-            || mode > DETAILED_OUTLINE
+            || mode > FINE_WRITING
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -329,6 +390,11 @@ impl Filter {
                     1 => alpha(8.0, dt),
                     _ => {
                         let speed = [(input[0] - previous[0]) / dt, (input[1] - previous[1]) / dt];
+                        let fine_axis = if brush_mode == FINE_WRITING {
+                            self.fine_axis(speed, dt)
+                        } else {
+                            None
+                        };
                         let follow = if mode >= 7 {
                             self.follow_direction(speed, beta)
                         } else {
@@ -352,6 +418,13 @@ impl Filter {
                             let fast = alpha(3.0 + gain + gain * amount, dt);
                             let step = (fast - weight) * projected;
                             advance = [step * a, step * b];
+                            if let Some(([x, y], gain)) = fine_axis {
+                                let residual = ((1.0 - weight) * dx - advance[0]) * x
+                                    + ((1.0 - weight) * dy - advance[1]) * y;
+                                let step = gain * residual.max(0.0);
+                                advance[0] += x * step;
+                                advance[1] += y * step;
+                            }
                         }
                         weight
                     }
@@ -406,6 +479,8 @@ impl Filter {
                     peak: row[2],
                     distance: 0.0,
                     last_error: 0.0,
+                    previous_pressure: row[2],
+                    pressure_run: 0.0,
                 });
                 if let Some([x, y, t]) = prior {
                     force.update(
@@ -416,7 +491,7 @@ impl Filter {
                         brush_mode,
                     );
                 }
-                row[2] = force.diameter(width, response, precise);
+                row[2] = force.diameter(width, response, brush_mode);
             } else if row[2] >= 0.0 {
                 let p = row[2];
                 let pressure = if curve == 2 {

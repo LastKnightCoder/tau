@@ -131,6 +131,8 @@ def collect():
                     description = "从上到下是原始输入、上一版自然笔和当前自然笔。比较慢写时的起伏、转折和轻压收笔。三组使用同一份合成输入。"
                 elif result["lanes"][-1]["mode"] == 12:
                     description = "从上到下是原始输入、上一版自然笔和按行笔距离调整轮廓的新自然笔。三行的输入一致，可对照笔身起伏和收锋。"
+                elif result["lanes"][-1]["mode"] == 13:
+                    description = "从上到下是原始输入、上一版自然笔和改善小字及连续提按的自然笔。三组使用同一份合成输入。"
             if name == "legibility":
                 measured = result["measured"]
                 spans = "、".join(f"{entry['minusSpan']:.2f}" for entry in measured)
