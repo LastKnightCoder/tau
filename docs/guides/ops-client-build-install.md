@@ -22,6 +22,17 @@
 6. 需要核验当前工作区的普通应用入口时，确认本机 24678 端口空闲，再执行 `node apps/desktop/scripts/verify-renderer-startup.mjs --application`。它先执行上述渲染检查，再启动实际主进程与 preload，使用独立 Tau 目录、Electron 配置及新建 SQLite 核验主窗口、普通数据库连接和工作区保存；不读取现有用户资料或模型凭据。不能与 `--app-root` 同用。
 7. 分别记录生产渲染检查、真实主进程与原生运行时、用户工作区及视觉验收的结果。隔离新库入口检查不能代替用户工作区与多端同步验收；ASAR 渲染检查不能代替实际主进程验证。目录包检查不上传更新源、不覆盖安装。
 
+## 桌面 Beta 与正式版发布
+
+1. 在各平台构建机运行 `pnpm publish:desktop --version 0.79.0-beta.1`。Beta 无需升级公告。脚本回写根目录与桌面端包版本，校验本地清单和构建绑定，归档源码映射，只分发手动安装包。将输出的公开下载链接发给测试者。
+2. 再次测试时递增序号，例如 `0.79.0-beta.2`。测试者手动下载安装。Beta 不更新远端 `latest*.yml`，不触发历史清理，官网和客户端继续使用正式版清单。
+3. 准备 [正式版升级公告](/apps/desktop/release-notes/README.md)，运行 `pnpm publish:desktop --version 0.79.0` 重新构建并发布。正式版和 Beta 都检查同一个更新源，同号正式版高于所有该版本的 Beta。不要用 `--skip-build` 复用 Beta 安装包。
+
+发布后检查 `https://dl.taunote.app/desktop/` 下的 `latest.yml`（Windows）和 `latest-mac.yml`（macOS）。以远端清单为准，构建 Beta 时本地也会生成同名文件。
+
+- 发布 Beta 后，远端清单应仍指向原正式版。用原正式版检查更新，应收不到 Beta。
+- 发布正式版后，对应平台的清单应指向新正式版。分别从原正式版和 Beta 检查更新，两者都应能升级到新正式版。
+
 ## 桌面文字识别运行时
 
 在仓库根目录运行 `pnpm build` 会先编译目标架构的 Rust OCR 程序，再由 Electron Builder 打包。Windows x64 构建机需安装 Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。构建机需能调用 `curl` 和 `tar`，首次构建需联网获取 Rust 依赖、ONNX Runtime 和 PaddleOCR 模型。无需安装 Python。

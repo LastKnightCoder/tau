@@ -3,7 +3,7 @@ import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertReleaseNote, injectReleaseNotes, releaseNotesUpTo } from "./release-notes.mjs";
-import { DESKTOP_PREFIX, assertReleaseArtifacts } from "./release-artifacts.mjs";
+import { DESKTOP_PREFIX, planDesktopRelease, isBetaVersion } from "./release-artifacts.mjs";
 import { cleanReleaseHistory } from "./release-retention.mjs";
 import { runPnpm } from "./run-pnpm.mjs";
 import { publishReleaseSymbols } from "./desktop-publish-symbols.mjs";
@@ -32,9 +32,9 @@ const symbolsRoot = join(desktopDir, "output", "diagnostics-symbols");
 function printHelp() {
   console.log(`用法: pnpm publish:desktop [选项]
 
-构建桌面端并将当前版本的安装包发布到 Cloudflare R2，更新 electron-updater 拉取的 latest*.yml。
+正式版上传安装包并更新 latest*.yml。Beta 只分发手动安装包，不更新清单、不清理历史。
 版本号默认取 apps/desktop/package.json 当前值（只上传该版本的产物）。
-发布前必须准备好 apps/desktop/release-notes/<版本>.md 升级公告，缺失即拒绝发布；
+正式版发布前必须准备好 apps/desktop/release-notes/<版本>.md 升级公告，缺失即拒绝发布；
 公告会写进 latest*.yml，供旧版本在升级前展示。
 指定 --version 时会先回写根目录与 apps/desktop 两处 package.json 再构建；
 若后续构建或上传失败，版本号不回滚，修复后可用 --skip-build 重试。
@@ -42,10 +42,10 @@ function printHelp() {
 共用 ${R2_BUCKET} 桶：源码映射放在 desktop-symbols/<buildId>/，安装包和更新清单放在 ${DESKTOP_PREFIX}/。
 --skip-build 按安装包绑定保留原 buildId；缺少绑定或哈希不符时拒绝发布，需要重新构建。
 上传全部成功后自动创建 vX.Y.Z 版本 tag（已存在则跳过，不自动推送）。
-清单全部上传成功后，R2 按本次发布的平台、架构和包类型保留当前版与上一版，清理更早的同类产物。
+正式版清单全部上传成功后，R2 按本次发布的平台、架构和包类型保留当前版与上一版，清理更早的同类产物。
 
 选项:
-  --version x.y.z  指定发布版本并回写两处 package.json
+  --version 版本号  支持 x.y.z 或 x.y.z-beta.N，回写两处 package.json
   --skip-build     跳过构建，使用现有 apps/desktop/release 产物
   --dry-run        只执行本地流程（构建、收集、校验），不上传
   --force          远端已是同版本时仍强制覆盖
@@ -62,8 +62,8 @@ function parseArgs(argv) {
     const arg = argv[index];
     if (arg === "--version") {
       options.version = argv[index + 1];
-      if (!options.version || !/^\d+\.\d+\.\d+$/.test(options.version)) {
-        throw new Error("--version 需要形如 x.y.z 的版本号");
+      if (!options.version) {
+        throw new Error("--version 缺少版本号");
       }
       index++;
     } else if (arg === "--dry-run") {
@@ -102,24 +102,7 @@ function collectArtifacts(version) {
     .filter(entry => entry.isFile())
     .map(entry => entry.name);
 
-  const versionedArtifacts = names.filter(name => name.includes(`-v${version}-`));
-  if (versionedArtifacts.length === 0) {
-    throw new Error(`release 目录中没有 v${version} 的产物，请先构建或去掉 --skip-build`);
-  }
-
-  const latestFiles = names.filter(name => /^latest.*\.yml$/.test(name));
-  if (latestFiles.length === 0) {
-    throw new Error(`release 目录中没有 latest*.yml，请先构建或去掉 --skip-build`);
-  }
-  for (const name of latestFiles) {
-    const ymlVersion = parseLatestYmlVersion(readFileSync(join(releaseDir, name), "utf8"));
-    if (ymlVersion !== version) {
-      throw new Error(`${name} 中的版本是 ${ymlVersion}，与发布版本 ${version} 不一致`);
-    }
-  }
-
-  const published = assertReleaseArtifacts(releaseDir, version, versionedArtifacts, latestFiles);
-  return { versionedArtifacts, latestFiles, published };
+  return planDesktopRelease(releaseDir, version, names);
 }
 
 function writeReleaseNotesToLatestFiles(version, latestFiles) {
@@ -251,16 +234,20 @@ function createUploadProgress(files) {
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const target = UPLOAD_TARGET;
+  const desktopPkg = readJson(desktopPackageFile);
+  const version = options.version ?? desktopPkg.version;
+  const beta = isBetaVersion(version);
+  if (options.dryRun && !options.skipBuild && version !== desktopPkg.version) {
+    throw new Error("--dry-run 不回写版本号，请先调整本地版本号或用 --skip-build 校验已有产物");
+  }
   // 提前校验凭据，避免构建完成后才发现无法上传
   if (!options.dryRun) {
     for (const key of target.envKeys) requiredEnv(key);
   }
 
-  const desktopPkg = readJson(desktopPackageFile);
-  const version = options.version ?? desktopPkg.version;
   console.log(`▶ 发布版本: ${version}（${target.label}）`);
   // 先于回写版本号与构建校验，避免构建完成后才发现没写公告
-  assertReleaseNote(releaseNotesDir, version);
+  if (!beta) assertReleaseNote(releaseNotesDir, version);
 
   // 本机数据与性能验收在版本回写、构建和上传之前运行，复用安装包时同样检查当前工作区。
   runPnpm(["check:sync-performance"], { cwd: root, stdio: "inherit" });
@@ -289,7 +276,7 @@ async function main() {
   }
 
   const { versionedArtifacts, latestFiles, published } = collectArtifacts(version);
-  writeReleaseNotesToLatestFiles(version, latestFiles);
+  if (!beta) writeReleaseNotesToLatestFiles(version, latestFiles);
 
   const totalSize = [...versionedArtifacts, ...latestFiles].reduce((sum, name) => {
     return sum + statSync(join(releaseDir, name)).size;
@@ -315,8 +302,12 @@ async function main() {
 
   const client = createR2Client();
 
-  const remoteVersion = await fetchRemoteVersion(client, latestFiles);
-  if (remoteVersion === version && !options.force) {
+  if (beta && !options.force) {
+    const existing = await client.listKeys(`${DESKTOP_PREFIX}/Tau-v${version}-`);
+    if (versionedArtifacts.some(name => existing.includes(`${DESKTOP_PREFIX}/${name}`))) {
+      throw new Error(`远端已有 ${version} 的安装包，请递增 Beta 序号或使用 --force 覆盖`);
+    }
+  } else if (!options.force && (await fetchRemoteVersion(client, latestFiles)) === version) {
     throw new Error(
       `远端已是版本 ${version}，electron-updater 不会重发同版本；请升版本或使用 --force 覆盖`
     );
@@ -380,6 +371,12 @@ async function main() {
 
   createVersionTag(version);
 
+  if (beta) {
+    console.log("✔ Beta 发布完成，正式版更新清单保持不变。手动下载地址：");
+    for (const name of versionedArtifacts)
+      console.log(`  ${target.baseUrl}/${DESKTOP_PREFIX}/${name}`);
+    return;
+  }
   await cleanReleaseHistory(client, DESKTOP_PREFIX, version, published);
 
   console.log(`✔ 发布完成`);

@@ -127,6 +127,8 @@ linux:
   icon: "build/icon.png"
   artifactName: "${productName}-v${version}-${platform}.${ext}"
 
+# Beta 手动分发，安装后仍从正式版清单接收更新。
+detectUpdateChannel: false
 publish:
   # electron-updater 从该地址拉取 latest*.yml 与更新包。
   - provider: "generic"

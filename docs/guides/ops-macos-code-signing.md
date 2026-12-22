@@ -62,7 +62,7 @@ xcrun stapler validate "apps/desktop/release/mac-arm64/Tau.app"
    pnpm publish:desktop --skip-build
    ```
 
-   需要先改版本再重新构建时使用 `pnpm publish:desktop --version x.y.z`。发布会自动先归档各安装包对应 buildId 的 map，再上传安装包，最后更新 latest 清单；映射失败即中止。`--skip-build` 保留原 buildId，`--force` 不能绕过构建绑定检查。脚本上传成功后尝试创建版本 tag，不自动推送；核对日志与 tag 结果，不能把上传成功当作 Git 已推送。不要用 `--force` 覆盖已发布版本来修复客户端。
+   [Beta 发布](/docs/guides/ops-client-build-install.md#桌面-beta-与正式版发布)使用独立下载链接。正式版需要先改版本再重新构建时使用 `pnpm publish:desktop --version x.y.z`。发布会自动先归档各安装包对应 buildId 的 map，再上传安装包，最后更新 latest 清单；映射失败即中止。`--skip-build` 保留原 buildId，`--force` 不能绕过构建绑定检查。脚本上传成功后尝试创建版本 tag，不自动推送；核对日志与 tag 结果，不能把上传成功当作 Git 已推送。不要用 `--force` 覆盖已发布版本来修复客户端。
 
 5. 核对历史产物清理日志。所有更新清单上传成功后，脚本自动清理 R2 的 `desktop/` 目录，凭据需能列出和删除该目录下的对象。按本次清单中的平台、架构和包类型分别保留当前版及远端已有的最近一个旧版，跳号时按实际版本排序。例如连续发布到 0.77.2 时，保留 0.77.2 和 0.77.1，删除 0.77.0 及更早版本。本次上传了对应的 `.blockmap` 才一并清理旧版差分文件。清理不涉及本地文件和源码映射。若出现清理告警，发布仍然有效，修复权限或网络问题后，下次发布同类产物时会重新清理。
 

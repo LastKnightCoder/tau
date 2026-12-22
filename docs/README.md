@@ -57,7 +57,7 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 | 质量与验证 | [子 Agent 压测](./guides/dev-subagent-stress.md)               |
 | 质量与验证 | [模型出站验证](./guides/ops-model-request-validation.md)       |
 | 质量与验证 | [本地模型目录验证](./guides/dev-model-storage-verification.md) |
-| 运维与发行 | [客户端构建与安装](./guides/ops-client-build-install.md)       |
+| 运维与发行 | [客户端构建、安装与发布](./guides/ops-client-build-install.md) |
 | 运维与发行 | [构建体积与产物一致性](./guides/ops-build-size.md)             |
 | 运维与发行 | [macOS 签名与公证](./guides/ops-macos-code-signing.md)         |
 | 运维与发行 | [iOS 签名与分发](./guides/ops-ios-signing.md)                  |

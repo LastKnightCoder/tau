@@ -14,6 +14,11 @@ describe("升级公告区间", () => {
     expect(compareVersions("1.0.0", "1.0.0")).toBe(0);
   });
 
+  it("从 Beta 升到同号正式版时只展示该正式版公告", () => {
+    expect(notesBetween(notes, "0.54.0-beta.2", "0.54.0").map(n => n.version)).toEqual(["0.54.0"]);
+    expect(notesBetween(notes, "0.53.0", "0.54.0-beta.2")).toEqual([]);
+  });
+
   it("跨版本升级合并中间版本，从新到旧，不含起点与终点之后", () => {
     expect(notesBetween(notes, "0.52.0", "0.54.0").map(n => n.version)).toEqual([
       "0.54.0",

@@ -137,7 +137,7 @@ node --test apps/desktop/scripts/__tests__/perf-symbolicate.test.mjs
 
 1. 复用发布桶 `tau-release`：安装包与更新清单使用 `desktop/`，源码映射使用 `desktop-symbols/<buildId>/`。归档包含源码，公开发布桶中的归档也遵循该桶的公开访问配置；目录前缀不隔离访问权限，`no-store` 只控制缓存。
 2. 在本机或 CI 的私有环境配置现有 `R2_ACCOUNT_ID`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`，Token 需要对 `tau-release` 的发布与 symbol 前缀有对象读写权限。脚本不创建桶，不在仓库或命令参数中保存凭据。
-3. 正常发布在仓库根目录运行 `pnpm publish:desktop` 即可，脚本会自动构建并先归档 map，再发布安装包和更新清单。每次独立构建生成不同 buildId，因此 Mac、Windows 同版本分别构建不会混用；一次 JS 构建用于 Mac 多架构安装包时共用映射。
+3. 正式版发布在仓库根目录运行 `pnpm publish:desktop` 即可，脚本会自动构建并先归档 map，再发布安装包和更新清单。每次独立构建生成不同 buildId，因此 Mac、Windows 同版本分别构建不会混用；一次 JS 构建用于 Mac 多架构安装包时共用映射。
 
 仅需单独校验或补传 map 时，可以继续使用下列命令。默认读取本机归档目录的 `latest.json`；历史构建用 `--build-id <ID>`，其他构建机器复制来的目录用 `--symbols <目录>`。
 

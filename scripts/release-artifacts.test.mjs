@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assertReleaseArtifacts, DESKTOP_PREFIX } from "./release-artifacts.mjs";
+import {
+  assertReleaseArtifacts,
+  DESKTOP_PREFIX,
+  planDesktopRelease,
+} from "./release-artifacts.mjs";
 import { obsoleteReleaseKeys } from "./release-retention.mjs";
 
 function withRelease(run) {
@@ -110,5 +114,44 @@ test("跳号发布按架构和包类型各保留上一版，孤立差分文件�
       "desktop/Tau-v0.58.9-darwin-arm64.zip",
       "desktop/Tau-v0.58.9-darwin-arm64.zip.blockmap",
     ]);
+  });
+});
+
+test("同目录先发 Beta 再发正式版，Beta 只分发安装包且不混入正式版", () => {
+  withRelease(({ dir, feed, validate }) => {
+    const beta = "0.59.0-beta.1";
+    const files = feed.files.map(file => ({
+      ...file,
+      url: file.url.replace(feed.version, beta),
+    }));
+    for (const file of files) writeFileSync(join(dir, file.url), "data");
+    const names = [
+      "latest-mac.yml",
+      ...files.map(file => file.url),
+      ...feed.files.map(file => file.url),
+    ];
+    writeFileSync(
+      join(dir, "latest-mac.yml"),
+      JSON.stringify({
+        ...feed,
+        version: beta,
+        files,
+        path: files[0].url,
+      })
+    );
+    const preview = planDesktopRelease(dir, beta, names);
+    assert.deepEqual(preview.latestFiles, []);
+    assert.deepEqual(preview.versionedArtifacts.sort(), [
+      "Tau-v0.59.0-beta.1-darwin-arm64.dmg",
+      "Tau-v0.59.0-beta.1-darwin-x64.dmg",
+    ]);
+    assert.throws(() => planDesktopRelease(dir, feed.version, names), /版本/);
+    validate();
+    const stable = planDesktopRelease(dir, feed.version, names);
+    assert.deepEqual(stable.latestFiles, ["latest-mac.yml"]);
+    assert.deepEqual(
+      stable.versionedArtifacts,
+      feed.files.map(file => file.url)
+    );
   });
 });
