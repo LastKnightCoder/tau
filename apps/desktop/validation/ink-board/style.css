@@ -1,0 +1,70 @@
+.lab {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #f8f6f2;
+  color: #382f2b;
+  font:
+    14px/1.35 system-ui,
+    sans-serif;
+}
+.lab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px 16px;
+  border-block: 1px solid #e5ded4;
+}
+.lab-bar strong {
+  font:
+    bold 21px Georgia,
+    serif;
+}
+.lab-bar span,
+.lab-bar label {
+  color: #77685d;
+}
+.lab-bar label,
+.lab-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.lab-bar input {
+  width: 80px;
+  accent-color: #ad4525;
+}
+.lab-group {
+  margin-inline: auto;
+}
+.lab-bar button,
+.lab-bar select {
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  background: transparent;
+}
+.lab-bar button:hover,
+.lab-bar button[aria-pressed="true"] {
+  color: #983a1a;
+  background: #f6e5d7;
+}
+.lab-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lab-bar output {
+  margin-right: auto;
+  color: #983a1a;
+}
+.lab-bar .lab-sync {
+  background: #a84424;
+  color: white;
+}
+.lab-board {
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  background: white;
+}

@@ -1,0 +1,167 @@
+// A disposable Chromium host. Only transport between this isolated view and Node is substituted.
+import { chromium } from "@playwright/test";
+import { build, preview } from "vite";
+import react from "@vitejs/plugin-react-swc";
+import tailwind from "@tailwindcss/vite";
+import { resolve, join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { root, loadHost } from "./native.mjs";
+
+const check = process.argv.includes("--check");
+const shared = process.argv.includes("--room");
+const output = resolve(root, "../../output");
+mkdirSync(output, { recursive: true });
+const dir = mkdtempSync(join(output, "ink-board-"));
+const wasm = resolve(root, "../../../../output/ink-exploration/target");
+let browser, server, host;
+try {
+  execFileSync(
+    "cargo",
+    [
+      "build",
+      "--locked",
+      "--manifest-path",
+      resolve(root, "../../../../packages/ink/wasm/Cargo.toml"),
+      "--release",
+      "--target",
+      "wasm32-unknown-unknown",
+      "--target-dir",
+      wasm,
+    ],
+    { stdio: "inherit" }
+  );
+  const bytes = readFileSync(join(wasm, "wasm32-unknown-unknown/release/tau_ink_wasm.wasm"));
+  const config = {
+    root,
+    configFile: false,
+    logLevel: "error",
+    plugins: [react(), tailwind({ optimize: false })],
+    define: { __INK_WASM__: JSON.stringify(bytes.toString("base64")) },
+    build: { outDir: join(dir, "web"), target: "esnext", minify: false },
+    preview: { host: "127.0.0.1", port: 0 },
+    resolve: {
+      alias: { "@": resolve(root, "../../src") },
+      dedupe: ["react", "react-dom", "react-dnd", "slate", "slate-react", "yjs"],
+    },
+  };
+  const { createHost } = await loadHost(join(dir, "node"));
+  host = await createHost(dir, shared);
+  await build(config);
+  server = await preview(config);
+  const url = "http://127.0.0.1:" + server.httpServer.address().port;
+  browser = await chromium.launch({
+    channel: "chrome",
+    headless: check,
+    handleSIGINT: false,
+    handleSIGTERM: false,
+  });
+  const stop = () => void browser.close();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  const pages = [],
+    errors = [];
+  let syncing;
+  const synchronize = async () => {
+    if (!syncing)
+      syncing = (async () => {
+        for (const page of pages) await page.evaluate(() => window.lab.flush());
+        const versions = await host.sync();
+        if (check) for (const device of host.devices) device.verifyCheckpoint();
+        for (const [i, page] of pages.entries())
+          await page.evaluate(revision => window.lab.observe(revision), versions[i].revision);
+        return versions.map(v => v.revision);
+      })().finally(() => {
+        syncing = null;
+      });
+    return syncing;
+  };
+  for (const [i, device] of host.devices.entries()) {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 850 } });
+    pages.push(page);
+    page.on("pageerror", e => {
+      errors.push(e);
+      console.error(e.message, e.stack?.slice(0, 600));
+    });
+    page.on("console", msg => {
+      if (["error", "warning"].includes(msg.type())) console.error(msg.text().slice(0, 500));
+    });
+    await page.route("**/*", route =>
+      new URL(route.request().url()).origin === url ? route.continue() : route.abort()
+    );
+    const encode = value => ({ ...value, state: Array.from(value.state) });
+    await page.exposeBinding("hostInk", async ({ frame }, method, ...args) => {
+      if (frame !== page.mainFrame() || new URL(frame.url()).origin !== url)
+        throw Error("验证页已关闭");
+      switch (method) {
+        case "open":
+          return encode(await device.open(args[0]));
+        case "append":
+          return device.append(args[0], args[1], Uint8Array.from(args[2]));
+        case "flush":
+          return device.flush(args[0]);
+        case "snapshot":
+          return encode(device.snapshot(args[0]));
+        case "release":
+          return device.release(args[0], args[1]);
+        case "openRoom":
+          return device.openRoom(args[0]);
+        case "syncRoom":
+          return device.syncRoom(args[0]);
+        case "sync":
+          return synchronize();
+        default:
+          throw Error("未知文档操作");
+      }
+    });
+    device.subscribe(event => {
+      if (page.isClosed()) return;
+      void page
+        .evaluate(e => window.lab?.receive(e), {
+          ...event,
+          update: event.update && Array.from(event.update),
+        })
+        .catch(error => {
+          if (!page.isClosed() && !error.message.includes("destroyed")) errors.push(error);
+        });
+    });
+    const params = new URLSearchParams({
+      side: String(i),
+      content: String(device.contentId),
+      mode: shared ? "room" : "library",
+    });
+    if (check && shared) params.set("manual", "1");
+    await page.goto(url + "/?" + params);
+    await page.locator("[data-ready]").waitFor({ timeout: 20000 });
+  }
+  await pages[0].bringToFront();
+  console.log("已打开两份隔离白板", shared ? "共享房间" : "个人库");
+  if (check) {
+    const { verify } = await import("./verify.mjs");
+    await verify(pages, synchronize, bytes);
+    for (const device of host.devices) {
+      await device.flush();
+      device.verifyCheckpoint();
+    }
+    console.log("通过双端主库检查点对账");
+    if (errors.length) throw errors[0];
+  } else {
+    console.log("关闭两个窗口后销毁本次试写数据。");
+    await Promise.all(
+      pages.map(page =>
+        page.isClosed() ? undefined : new Promise(resolve => page.once("close", resolve))
+      )
+    );
+  }
+} finally {
+  try {
+    await browser?.close();
+    await server?.close();
+  } finally {
+    try {
+      host?.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}

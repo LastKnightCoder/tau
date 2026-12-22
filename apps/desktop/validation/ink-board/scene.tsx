@@ -1,0 +1,217 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { createRoot } from "react-dom/client";
+import { DndProvider } from "react-dnd";
+import { HTML5Backend } from "react-dnd-html5-backend";
+import { UiProvider } from "@tau/ui";
+import Whiteboard from "@tau/whiteboard";
+import { createStandardWhiteboardExtensions } from "@tau/whiteboard/extensions";
+import {
+  createWhiteboardBinding,
+  prepareBuiltinWhiteboardTypes,
+} from "@tau/whiteboard/collaboration";
+import type { WhiteboardAPI } from "@tau/whiteboard/author";
+import { session, connectRoom } from "./session";
+import { inkExtension, toolId, type Mode, type Settings } from "./extension";
+import "@tau/ui/styles.css";
+import "../../../../examples/whiteboard/src/style.css";
+import "./style.css";
+
+const params = new URLSearchParams(location.search);
+const view = session(Number(params.get("content")));
+const { client } = view;
+const room = params.get("mode") === "room";
+const side = params.get("side") === "0" ? "甲" : "乙";
+const settings: Settings = { mode: "pen", color: 3, width: 6 };
+const tools: readonly [Mode, string][] = [
+  ["pen", "压感笔"],
+  ["mono", "等宽笔"],
+  ["high", "荧光笔"],
+  ["cut", "局部擦除"],
+  ["remove", "整笔擦除"],
+  ["lasso", "套索"],
+];
+const container = document.getElementById("root");
+if (!container) throw Error("缺少验证容器");
+const root = createRoot(container);
+let api: WhiteboardAPI;
+const errors = new EventTarget();
+function report(error: unknown) {
+  errors.dispatchEvent(new CustomEvent("problem", { detail: String(error) }));
+}
+function RoomStatus({ remote }: { remote: ReturnType<typeof connectRoom> }) {
+  const state = useSyncExternalStore(remote.subscribe, remote.getSnapshot);
+  const confirmed = state.phase === "synced" && !state.unsynced;
+  return (
+    <button className="lab-sync" title="立即同步房间" onClick={() => remote.retry()}>
+      {state.message || (confirmed ? "房间已确认" : "房间同步中")}
+    </button>
+  );
+}
+async function prepare() {
+  Object.assign(window, { lab: view });
+  await client.ready;
+  const types = await prepareBuiltinWhiteboardTypes();
+  const ink = await inkExtension(
+    settings,
+    value => {
+      api = value;
+    },
+    report
+  );
+  if (!client.pageId) throw Error("缺少验证白板页");
+  const binding = createWhiteboardBinding(client.model, {
+    pageId: client.pageId,
+    types: types.types,
+    preparedContracts: types.prepared,
+    catalog: ink.catalog,
+    canWrite: () => !client.getSnapshot().frozen && !client.isDisposed,
+    coalesceLocalGesture: () => true,
+  });
+  const extensions = [...createStandardWhiteboardExtensions(), ...ink.extensions];
+  const remote = room && !params.has("manual") ? connectRoom(client) : null;
+  if (remote) window.addEventListener("pagehide", () => remote.dispose(), { once: true });
+  Object.assign(view, { binding, getApi: () => api });
+  return { binding, extensions, remote };
+}
+export function Lab({ binding, extensions, remote }: Awaited<ReturnType<typeof prepare>>) {
+  const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
+  const [problem, setProblem] = useState("");
+  const [working, setWorking] = useState(false);
+  const [active, setActive] = useState("");
+  const [width, setWidth] = useState(settings.width);
+  const [color, setColor] = useState(settings.color);
+  const [receipt, setReceipt] = useState("");
+  function select(kind: Mode | "select") {
+    if (kind === "select") api.setActiveTool("tau.select");
+    else {
+      settings.mode = kind;
+      api.setActiveTool(toolId, { kind });
+    }
+    setActive(kind);
+  }
+  useEffect(() => {
+    const failed = (event: Event) => setProblem((event as CustomEvent<string>).detail);
+    errors.addEventListener("problem", failed);
+    if (!api) throw Error("未注册白板画笔");
+    const off = api.onActiveToolChange(tool =>
+      setActive(tool === toolId ? settings.mode : tool.slice(4))
+    );
+    select("pen");
+    return () => {
+      off();
+      errors.removeEventListener("problem", failed);
+    };
+  }, []);
+  async function sync() {
+    setWorking(true);
+    setProblem("");
+    try {
+      const revisions = await window.hostInk("sync");
+      setReceipt("已对账 · " + revisions.join(" / "));
+    } catch (error) {
+      setProblem(String(error));
+    } finally {
+      setWorking(false);
+    }
+  }
+  return (
+    <div className="lab" data-ready={active || undefined}>
+      <header className="lab-bar">
+        <strong>Ink Lab · {side}</strong>
+        <span>{room ? "共享房间" : "个人库"}</span>
+        <div className="lab-group">
+          <button aria-pressed={active === "select"} onClick={() => select("select")}>
+            选择
+          </button>
+          {tools.map(([id, label]) => (
+            <button aria-pressed={active === id} key={id} onClick={() => select(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <select
+          aria-label="墨色"
+          value={color}
+          onChange={e => {
+            settings.color = Number(e.currentTarget.value);
+            setColor(settings.color);
+          }}
+        >
+          {["墨黑", "陶土", "松绿", "雾蓝", "玫红"].map((name, i) => (
+            <option value={i} key={i}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <label>
+          笔宽{" "}
+          <input
+            type="range"
+            aria-label="笔宽"
+            min="1"
+            max="16"
+            value={width}
+            onChange={e => {
+              settings.width = Number(e.currentTarget.value);
+              setWidth(settings.width);
+            }}
+          />{" "}
+          {width}
+        </label>
+        <button disabled={!binding.canUndo()} onClick={() => binding.undo()}>
+          撤销
+        </button>
+        <button disabled={!binding.canRedo()} onClick={() => binding.redo()}>
+          重做
+        </button>
+      </header>
+      <main className="lab-board">
+        <Whiteboard
+          document={binding}
+          extensions={extensions}
+          initData={[]}
+          readonly={status.frozen}
+          showToolbar={false}
+          showSidebar={false}
+          showAttributeSetter={false}
+          initViewPort={{ minX: 0, minY: 0, width: 1000, height: 700, zoom: 1 }}
+          onExtensionError={event => console.error("扩展装配失败", event)}
+        />
+      </main>
+      <footer className="lab-bar">
+        <span role="status">
+          {status.phase === "saved"
+            ? "临时库已保存"
+            : status.phase === "error"
+              ? "保存失败"
+              : "保存中"}{" "}
+          · 修订 {status.revision}
+        </span>
+        <span>中键拖动平移 · 退出后清理试写数据</span>
+        <output>{problem || status.error || receipt}</output>
+        {remote ? (
+          <RoomStatus remote={remote} />
+        ) : (
+          <button className="lab-sync" disabled={working} onClick={sync}>
+            {working ? "同步中" : "同步两端"}
+          </button>
+        )}
+      </footer>
+    </div>
+  );
+}
+async function mount() {
+  const props = await prepare();
+  document.title = "Ink Lab · " + (room ? "共享" : "个人") + " · " + side;
+  root.render(
+    <DndProvider backend={HTML5Backend}>
+      <UiProvider className="h-full">
+        <Lab {...props} />
+      </UiProvider>
+    </DndProvider>
+  );
+}
+void mount().catch(error => {
+  console.error(String(error));
+  root.render(<p role="alert">{String(error)}</p>);
+});

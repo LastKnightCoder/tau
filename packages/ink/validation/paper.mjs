@@ -1,8 +1,7 @@
 import { usesContour } from "./shared.mjs";
 
 // 只接收核心已经算好的直径。一次填充一个笔画，避免同笔叠色。
-export function outline(rows, limit = rows.length) {
-  const path = new Path2D();
+export function outline(rows, limit = rows.length, path = new Path2D()) {
   for (let i = 0; i < limit; i += 4) {
     const x = rows[i],
       y = rows[i + 1],
@@ -445,8 +444,17 @@ function alreadyCut(stroke, { points, radius }, bounds) {
 }
 
 // 只在笔和橡皮的交集取样。空白区擦过一笔不应把整张平板画布逐笔读回。
-export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region) {
-  const { ratio, scale, x, y } = view(canvas);
+export function touchesStroke(
+  stroke,
+  mask,
+  filter,
+  config,
+  canvas,
+  ctx,
+  region,
+  viewport = view(canvas)
+) {
+  const { ratio, scale, x, y } = viewport;
   const { rows, outline, bounds } = strokeGeometry(stroke, filter, config);
   // 单个圆或直线切口可直接判定整笔是否被覆盖，抗锯齿既可能留下虚边，也可能吃掉细小余量。
   if (!mask && stroke.cuts.length === 1 && stroke.cuts[0].points.length <= 2) {

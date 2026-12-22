@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "types": ["node", "vite/client", "loadable__component"]
+  },
+  "include": [
+    "*.ts",
+    "*.tsx",
+    "../../src/*.d.ts",
+    "../../src/rpc/electron-bridge.d.ts",
+    "../../src-electron/*.d.ts"
+  ]
+}
