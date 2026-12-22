@@ -178,6 +178,7 @@ export class NativeInk {
         ["pen", "mono", "high", "erase", "remove"].includes(tool),
       penOnly: this.editor.penOnly,
     };
+    if (layout.webInput && tool === "high") this.editor.markerFilter ??= this.editor.filter.fork();
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
     this.editor.clearJoin();
@@ -215,6 +216,8 @@ export class NativeInk {
     if (layout.tiledPreview) {
       const color = editor.colors[this.layouts.get(layout.epoch).color];
       const prior = offset ? editor.tiles : null;
+      const idle = editor.idleTiles.length;
+      const reused = prior?.reused ?? 0;
       const processed = prior?.outlinePoints ?? 0;
       const filled = prior?.fillPoints ?? 0;
       const flattened = prior?.flattened ?? 0;
@@ -228,6 +231,8 @@ export class NativeInk {
         work.joins += Number(offset > 0);
         work.pixels += area;
         work.peakPixels = Math.max(work.peakPixels, editor.tiles.pixels);
+        work.peakIdle = Math.max(work.peakIdle, idle);
+        work.reused += editor.tiles.reused - reused;
       }
       return;
     }
@@ -246,6 +251,11 @@ export class NativeInk {
     }
   }
 
+  remember(id, result) {
+    this.applied.set(id, result);
+    if (this.applied.size > 128) this.applied.delete(this.applied.keys().next().value);
+  }
+
   async accept(event) {
     const begin = performance.now();
     const { id, epoch } = event;
@@ -256,7 +266,7 @@ export class NativeInk {
         if (this.editor.tiles) this.editor.restoreMarker();
         else this.editor.paint();
       }
-      this.applied.set(id, { accepted: false, error: event.reason });
+      this.remember(id, { accepted: false, error: event.reason });
       return;
     }
     const preview = this.preview?.id === id ? this.preview : null;
@@ -315,8 +325,7 @@ export class NativeInk {
       this.stats.duplicates++;
       return;
     }
-    this.applied.set(id, null);
-    if (this.applied.size > 128) this.applied.delete(this.applied.keys().next().value);
+    this.remember(id, null);
     let accepted = false,
       changed,
       transition,
@@ -416,7 +425,7 @@ export class NativeInk {
       pageMs,
       ackMs: performance.now() - begin,
     };
-    this.applied.set(id, sample);
+    this.remember(id, sample);
     this.trace.push(sample);
     if (this.trace.length > 256) this.trace.shift();
     this.onDiagnosticChange?.();

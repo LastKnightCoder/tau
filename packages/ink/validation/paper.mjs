@@ -29,6 +29,39 @@ export function outline(rows, limit = rows.length, path = new Path2D(), start = 
   return path;
 }
 
+// 相邻圆外公切线的两个法向角。沿一侧前进、沿另一侧返回，内外弯按相反方向走弧。
+// 中间圆本来由相邻两段同时覆盖，少绕一次仍保留非零填充，包括自交和折返。
+export function sweptOutline(rows) {
+  if (rows.length < 12) return outline(rows);
+  const angles = new Float64Array(rows.length / 2);
+  const last = rows.length - 4;
+  let prior = 0;
+  for (let i = 4; i <= last; i += 4) {
+    const dx = rows[i] - rows[i - 4],
+      dy = rows[i + 1] - rows[i - 3];
+    const length = Math.hypot(dx, dy);
+    const delta = (rows[i - 2] - rows[i + 2]) / 2;
+    // 包含或同心的两圆没有外公切线。
+    if (length <= Math.abs(delta)) return outline(rows);
+    const half = Math.acos(delta / length);
+    const angle = Math.atan2(dy, dx);
+    const direction = angle + Math.round((prior - angle) / (2 * Math.PI)) * 2 * Math.PI;
+    prior = direction;
+    angles[i / 2] = direction - half;
+    angles[i / 2 + 1] = direction + half;
+  }
+  const path = new Path2D();
+  function arc(i, from, to) {
+    if (from !== to) path.arc(rows[i], rows[i + 1], rows[i + 2] / 2, from, to, to < from);
+  }
+  arc(0, angles[3], angles[2] + 2 * Math.PI);
+  for (let i = 4; i < last; i += 4) arc(i, angles[i / 2], angles[i / 2 + 2]);
+  arc(last, angles[last / 2], angles[last / 2 + 1]);
+  for (let i = last - 4; i > 0; i -= 4) arc(i, angles[i / 2 + 3], angles[i / 2 + 1]);
+  path.closePath();
+  return path;
+}
+
 export function line(points) {
   const path = new Path2D();
   for (const [x, y] of points) path.lineTo(x, y);
@@ -171,6 +204,15 @@ export function composite(ctx, layer, area, factor) {
   ctx.imageSmoothingQuality = "low";
   const src = sampleLayer(layer, w, h, factor);
   ctx.drawImage(src, 0, 0, 2 * w, 2 * h, ...area);
+}
+
+export function releaseLayer(layer) {
+  const half = halfLayers.get(layer);
+  if (half) {
+    half.width = half.height = 0;
+    halfLayers.delete(layer);
+  }
+  layer.width = layer.height = 0;
 }
 
 export function sampleLayer(layer, w, h, factor) {

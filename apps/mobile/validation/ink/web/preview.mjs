@@ -81,6 +81,7 @@ export class PreviewFeed {
     this.completed = [];
     this.afterRelease = [];
     this.delivered = [];
+    this.onsets = [];
     this.dueToSend = [];
     this.dueToDraw = [];
     this.packets = 0;
@@ -104,6 +105,7 @@ export class PreviewFeed {
         this.afterRelease.push(now - item.released);
         if (this.native.timing) {
           item.done = now;
+          if (!event.offset) requestAnimationFrame(() => (item.frame = performance.now()));
           this.delivered.push(item);
         }
       }
@@ -125,6 +127,7 @@ export class PreviewFeed {
       }
     }
     if (offset !== rows.length) throw Error("预览时序缺少采样点");
+    this.onsets.push({ first: this.delivered[0], due: start + rows[3] });
     this.delivered.length = 0;
   }
 

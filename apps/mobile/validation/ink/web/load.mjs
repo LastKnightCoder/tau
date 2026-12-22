@@ -64,7 +64,21 @@ export async function selection({ editor, refresh, native }) {
     const last = await nextFrame();
     return { call, gap: Math.max(first - start, last - first) };
   };
-  const open = await frame(refresh);
+  const start = await nextFrame();
+  const before = performance.now();
+  refresh();
+  const open = { call: performance.now() - before, frames: 0, gap: 0 };
+  let previous = start;
+  do {
+    const time = await nextFrame();
+    open.frames++;
+    open.first ??= time - start;
+    open.gap = Math.max(open.gap, time - previous);
+    previous = time;
+  } while (editor.drag?.opening != null);
+  const presented = await nextFrame();
+  open.gap = Math.max(open.gap, presented - previous);
+  open.total = presented - start;
   await native.update();
   await painted();
   const height = editor.canvas.height;

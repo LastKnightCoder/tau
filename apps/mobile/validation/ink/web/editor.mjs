@@ -7,6 +7,8 @@ import { checkShortLine, usesContour } from "../../../../../packages/ink/validat
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
   drawPage,
+  filtersFor,
+  releaseLayer,
   eraseBounds,
   outsideInk,
   view,
@@ -73,10 +75,7 @@ export class Editor {
     this.canvas = canvas;
     this.presented = null;
     canvas.addEventListener("contextlost", () => {
-      this.markerArea = null;
-      this.endDrag();
-      this.tiles?.clear(false);
-      this.tiles = null;
+      this.releaseCaches(false);
       this.presented = null;
     });
     canvas.addEventListener("contextrestored", () => {
@@ -85,6 +84,7 @@ export class Editor {
     });
     this.filter = filter;
     this.layer = document.createElement("canvas");
+    this.idleTiles = [];
     this.hit = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     this.encoded = new WeakMap();
     this.selected = new Set();
@@ -119,7 +119,8 @@ export class Editor {
   }
 
   load(data) {
-    this.endDrag();
+    if (this.strokes) this.releaseCaches(false);
+    this.presented = null;
     this.target = (this.target ?? 0) + 1;
     this.config = { ...data.config, curve: data.config.curve ?? 1 };
     this.strokes = data.strokes;
@@ -148,10 +149,48 @@ export class Editor {
     return serialize(this.strokes, this.config, this.encoded);
   }
 
+  releaseMarker() {
+    for (const tile of this.idleTiles) tile.width = 0;
+    this.idleTiles.length = 0;
+    this.markerFilter = null;
+    if (this.markerBase) {
+      this.markerBase.width = 0;
+      this.markerBase = null;
+    }
+  }
+
+  releaseCaches(restore = true) {
+    this.endDrag();
+    if (restore) this.restoreMarker();
+    else {
+      this.tiles?.clear(false);
+      this.tiles = null;
+      this.markerArea = null;
+    }
+    this.releaseMarker();
+    releaseLayer(this.layer);
+    for (const stroke of this.strokes) stroke.cache?.clear();
+  }
+
+  // 手写预览独占滤波状态。后台重画和落笔校验可以继续使用编辑器的常规实例。
+  previewHighlighter(rows, offset) {
+    const brush = filtersFor({ tool: "high", scale: 1 }, this.config.mode, this.config);
+    const filter = (this.markerFilter ??= this.filter.fork());
+    const { rows: batch } = filter.preview(rows, offset, brush, false);
+    this.extendMarker(offset, offset ? batch.subarray(4) : batch, this.colors[this.color], 0.43);
+  }
+
   extendMarker(offset, rows, color, alpha) {
+    if (this.backdrop === "frozen") this.finishPage();
     if (offset === 0) {
       this.restoreMarker();
-      this.tiles = new MarkerTiles(this.canvas, color, alpha, this.backdrop);
+      this.tiles = new MarkerTiles(
+        this.canvas,
+        color,
+        alpha,
+        this.backdrop ?? "aligned",
+        this.idleTiles
+      );
     }
     if (!this.tiles) throw Error("没有对应的暂画批次");
     return this.tiles.append(offset, rows);
@@ -180,6 +219,7 @@ export class Editor {
 
   // 只复原前一帧的活动笔区域。底稿与既有笔迹不随新采样整页重画。
   previewStroke(stroke) {
+    this.finishPage();
     this.restoreMarker();
     drawPage(this.canvas, this.layer, this.filter, this.config, [stroke], {
       append: true,
@@ -199,8 +239,17 @@ export class Editor {
     });
   }
 
+  finishPage() {
+    if (this.drag && this.drag.opening !== null && this.drag.matches(this))
+      this.drag.finishPage(this);
+  }
+
   endDrag() {
-    if (this.drag && (this.drag.dx || this.drag.dy || this.drag.refining)) this.presented = null;
+    if (
+      this.drag &&
+      (this.drag.opening !== null || this.drag.dx || this.drag.dy || this.drag.refining)
+    )
+      this.presented = null;
     this.drag?.dispose();
     this.drag = null;
     this.guide?.root.remove();
@@ -221,8 +270,9 @@ export class Editor {
       prior.target === this.target &&
       prior.size === size &&
       prior.palette === this.colors;
-    if (this.tiles && compatible && strokes === prior.strokes) return;
+    if (this.tiles && this.tool === "high" && compatible && strokes === prior.strokes) return;
     this.restoreMarker();
+    if (this.tool !== "high" && (this.markerFilter || this.idleTiles.length)) this.releaseMarker();
     if (this.drag && (!stable || !this.drag.matches(this))) this.endDrag();
     if (!lasso && this.guide) {
       this.drag?.draw(this, 0, 0);
@@ -244,8 +294,10 @@ export class Editor {
         strokes.length >= 128 &&
         strokes.some(s => usesContour(s.brush?.mode, s.tool));
       if (dense) {
-        this.drag ??= new DragPreview(this);
-        this.drag.draw(this, 0, 0, "page");
+        const opening = !lasso && (!prior?.strokes.length || prior.target !== this.target);
+        this.drag ??= new DragPreview(this, opening);
+        this.drag.open(this);
+        this.bounds = this.drag.bounds;
       } else {
         this.bounds = drawPage(
           this.canvas,
@@ -265,6 +317,7 @@ export class Editor {
       if (stable) this.presented = { size, strokes, palette: this.colors, target: this.target };
     }
     if (lasso) {
+      this.finishPage();
       this.guide ??= new SelectionGuide(this.canvas);
       this.guide.resize(this.canvas);
       if (!this.drag) {
@@ -276,6 +329,16 @@ export class Editor {
       this.drag.select(this.selected);
       this.bounds = this.drag.bounds;
       this.guide.show(this.bounds);
+    }
+  }
+
+  // 历史只需要原样本。移动和切口编辑会与当前笔共享几何，不能误清仍在用的缓存。
+  retireGeometry(next) {
+    if (next.length === this.strokes.length + 1 && this.strokes.every((s, i) => s === next[i]))
+      return;
+    const active = new Set(next.map(stroke => stroke.cache));
+    for (const stroke of this.strokes) {
+      if (stroke.cache && !active.has(stroke.cache)) stroke.cache.clear();
     }
   }
 
@@ -295,7 +358,10 @@ export class Editor {
       this.drag?.matches(this) &&
       this.drag.selected === this.selected &&
       this.presented?.strokes === this.strokes;
-    if (!reuse) this.endDrag();
+    if (!reuse) {
+      this.endDrag();
+      this.retireGeometry(strokes);
+    }
     this.past.push(this.strokes);
     this.clearJoin();
     if (this.past.length > 30) this.past.shift();
@@ -323,6 +389,7 @@ export class Editor {
     this.endDrag();
     this.clearJoin();
     (redo ? this.past : this.future).push(this.strokes);
+    this.retireGeometry(from.at(-1));
     this.strokes = from.pop();
     this.selected.clear();
     this.selectionAction = "replace";
@@ -414,6 +481,7 @@ export class Editor {
       continuous = false,
     } = {}
   ) {
+    this.finishPage();
     if (!preview) validateSamples(rows);
     else if (!rows.length || rows.length % 4) throw Error("空笔或采样批次不完整");
     if (tool === "move") {

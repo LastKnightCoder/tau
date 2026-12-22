@@ -2,10 +2,14 @@ import { outline, strokeBounds, view } from "../../../../../packages/ink/validat
 
 const tileSize = 128;
 const maxPathPoints = 192;
+// 只留整块，每块含底图和蒙版，空闲时每个编辑器至多保留 1 MiB RGBA。
+const maxIdle = 8;
 
 // 每个分块的左半保存落笔前画面，右半是不透明的本笔蒙版。每次只合成一次透明度。
 export class MarkerTiles {
-  constructor(canvas, color, alpha, backdrop = "grid") {
+  constructor(canvas, color, alpha, backdrop = "grid", idle) {
+    this.idle = idle;
+    this.reused = 0;
     this.canvas = canvas;
     this.color = color;
     this.alpha = alpha;
@@ -42,7 +46,9 @@ export class MarkerTiles {
       const mid = x + tileSize / 2;
       const center = this.y + rows[1] * this.k + slope * (mid - this.x - rows[0] * this.k);
       origin =
-        Math.abs(dy) >= Math.abs(dx) || center < tileSize / 2 || center > this.height - tileSize / 2
+        (dy !== 0 && Math.abs(dy) >= Math.abs(dx)) ||
+        center < tileSize / 2 ||
+        center > this.height - tileSize / 2
           ? 0
           : Math.round(center) - tileSize / 2;
       this.origins.set(x, origin);
@@ -55,20 +61,56 @@ export class MarkerTiles {
     let entry = this.tiles.get(key);
     if (entry) return entry;
     const w = Math.min(tileSize, this.width - x);
-    const buffer = document.createElement("canvas");
-    buffer.width = w * 2;
-    buffer.height = h;
+    const pooled = w === tileSize && h === tileSize && this.idle?.pop();
+    const buffer = pooled || document.createElement("canvas");
+    if (!pooled) {
+      buffer.width = w * 2;
+      buffer.height = h;
+    } else this.reused++;
     const ctx = buffer.getContext("2d");
+    this.capture(ctx, x, y, w, h);
+    entry = { ctx, x, y, w, h, shape: new Path2D(), points: 0 };
+    this.tiles.set(key, entry);
+    this.pixels += w * h;
+    return entry;
+  }
+
+  capture(ctx, x, y, w, h) {
+    ctx.save();
     ctx.drawImage(this.frozen ?? this.canvas, x, y, w, h, 0, 0, w, h);
     ctx.beginPath();
     ctx.rect(w, 0, w, h);
     ctx.clip();
     ctx.setTransform(this.k, 0, 0, this.k, this.x - x + w, this.y - y);
     ctx.fillStyle = this.color;
-    entry = { ctx, x, y, w, h, shape: new Path2D(), points: 0 };
-    this.tiles.set(key, entry);
-    this.pixels += w * h;
-    return entry;
+  }
+
+  restoreBase(output) {
+    for (const { ctx, x, y, w, h } of this.tiles.values()) {
+      output.clearRect(x, y, w, h);
+      output.drawImage(ctx.canvas, 0, 0, w, h, x, y, w, h);
+    }
+  }
+
+  // 开页期间已有荧光暂画时，只更换左半底图。右半蒙版继续接收同一笔的增量。
+  underlay(draw) {
+    const output = this.canvas.getContext("2d");
+    output.save();
+    output.resetTransform();
+    try {
+      this.restoreBase(output);
+      draw();
+      output.globalAlpha = this.alpha;
+      output.globalCompositeOperation = "multiply";
+      for (const { ctx, x, y, w, h } of this.tiles.values()) {
+        ctx.restore();
+        ctx.clearRect(0, 0, w, h);
+        this.capture(ctx, x, y, w, h);
+        output.drawImage(ctx.canvas, w, 0, w, h, x, y, w, h);
+      }
+    } finally {
+      output.restore();
+    }
   }
 
   fill(tile, shape, count) {
@@ -98,18 +140,22 @@ export class MarkerTiles {
   // 长斜线合批后，整批的外接矩形会跨过未着墨的行。用与本列相交的线段两端限定纵向范围。
   columnBounds(x, rows) {
     let top = this.height,
-      bottom = 0;
+      bottom = 0,
+      first = rows.length,
+      last = 0;
     for (let i = 4; i < rows.length; i += 4) {
       const ax = this.x + rows[i - 4] * this.k,
         bx = this.x + rows[i] * this.k;
       const pad = (Math.max(rows[i - 2], rows[i + 2]) * this.k) / 2 + 2;
       if (Math.max(ax, bx) + pad <= x || Math.min(ax, bx) - pad >= x + tileSize) continue;
+      first = Math.min(first, i - 4);
+      last = i + 4;
       const ay = this.y + rows[i - 3] * this.k,
         by = this.y + rows[i + 1] * this.k;
       top = Math.min(top, Math.floor(Math.min(ay, by) - pad));
       bottom = Math.max(bottom, Math.ceil(Math.max(ay, by) + pad));
     }
-    return [top, bottom];
+    return [top, bottom, first, last];
   }
 
   append(offset, batch) {
@@ -129,22 +175,25 @@ export class MarkerTiles {
     const bottom = Math.min(this.height, Math.ceil(y1 * this.k + this.y) + 2);
     if (right <= left || bottom <= top) return 0;
     this.outlinePoints += rows.length / 4;
-    const shape = outline(rows);
+    let full;
     const output = this.canvas.getContext("2d");
     let pixels = 0;
     output.save();
     output.resetTransform();
     try {
       for (let x = left - (left % tileSize); x < right; x += tileSize) {
-        const [start, end] =
+        const [start, end, first = 0, last = rows.length] =
           this.origins && rows.length > 8 ? this.columnBounds(x, rows) : [top, bottom];
         const from = Math.max(top, start),
           to = Math.min(bottom, end);
         if (from >= to) continue;
+        // 两端各留完整的相交线段。折返时保留中间路径，不把相隔的两段接成一笔。
+        const whole = first === 0 && last === rows.length;
+        const shape = whole ? (full ??= outline(rows)) : outline(rows.subarray(first, last));
         for (let row = this.rowStart(x, from, rows); row < to; row += tileSize) {
           const y = Math.max(0, row);
           const tile = this.tile(x, y, Math.min(row + tileSize, this.height) - y);
-          this.fill(tile, shape, rows.length / 4);
+          this.fill(tile, shape, (last - first) / 4);
           const { ctx, w, h } = tile;
           const l = Math.max(left, x),
             t = Math.max(from, y);
@@ -170,12 +219,20 @@ export class MarkerTiles {
     const output = this.canvas.getContext("2d");
     output.save();
     output.resetTransform();
-    for (const { ctx, x, y, w, h } of this.tiles.values()) {
-      if (restore && this.width === this.canvas.width && this.height === this.canvas.height) {
-        output.clearRect(x, y, w, h);
-        output.drawImage(ctx.canvas, 0, 0, w, h, x, y, w, h);
-      }
-      ctx.canvas.width = 0;
+    if (restore && this.width === this.canvas.width && this.height === this.canvas.height)
+      this.restoreBase(output);
+    for (const { ctx, w, h } of this.tiles.values()) {
+      ctx.restore();
+      if (
+        restore &&
+        w === tileSize &&
+        h === tileSize &&
+        this.idle?.length < maxIdle &&
+        !ctx.isContextLost?.()
+      ) {
+        ctx.clearRect(0, 0, 2 * w, h);
+        this.idle.push(ctx.canvas);
+      } else ctx.canvas.width = 0;
     }
     output.restore();
     this.tiles.clear();

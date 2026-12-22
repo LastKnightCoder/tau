@@ -26,6 +26,7 @@ export function createFilter(bytes) {
     if (!process(mode, width, response, beta, reset, curve, 0)) throw Error("非法笔迹输入");
     return new Float32Array(memory.buffer, addr, samples.length).slice();
   };
+  filter.fork = () => createFilter(module);
   filter.shortenedLine = (samples, filtered, brush) => {
     if (samples.length < 8 || samples.length > 128 || samples.at(-2) !== 0) return false;
     filtered ??= filter(samples, brush);

@@ -244,6 +244,10 @@ def measure(
                 or delivery["dueToSendMs"]["n"] != 1927
                 or delivery["dueToDrawMs"]["n"] != 1927
                 or any(
+                    not delivery.get(key) or delivery[key]["n"] != len(cycle["strokes"])
+                    for key in ("firstSendMs", "firstDrawMs", "firstFrameMs")
+                )
+                or any(
                     delivery["packets"] != delivery[k]["n"]
                     for k in (
                         "arrivalMs",

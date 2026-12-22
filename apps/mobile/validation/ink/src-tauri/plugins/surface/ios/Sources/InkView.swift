@@ -179,6 +179,21 @@ private final class Trace {
     }
   }
 
+  // 荧光笔宽度固定，新增区域包括与前一批衔接的线段。旋转与 PDF 裁切沿用绘制变换。
+  func markerBounds(from offset: Int, width: CGFloat) -> CGRect {
+    let scale = width / spec.units
+    var area = CGRect.null
+    for i in stride(from: max(0, offset - 4), to: cooked.count, by: 4) {
+      let x = CGFloat(cooked[i]) - spec.originX
+      let y = CGFloat(cooked[i + 1]) - spec.originY
+      let r = CGFloat(cooked[i + 2]) * scale / 2 + 2
+      area = area.union(CGRect(
+        x: (x * spec.cos - y * spec.sin) * scale - r,
+        y: (x * spec.sin + y * spec.cos) * scale - r, width: 2 * r, height: 2 * r))
+    }
+    return area.integral
+  }
+
   func draw(_ ctx: CGContext, width: CGFloat, channel: Channel? = nil) {
     if spec.pagePreview {
       if !spec.directPreview { preview(channel) }
@@ -389,12 +404,19 @@ final class InkView: UIView {
 
   private func append(_ rows: [Float]) -> Bool {
     guard let trace = current else { return false }
+    let offset = trace.cooked.count
     guard trace.append(rows) else {
       cancel("invalid")
       channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
       return false
     }
-    if trace.spec.directPreview { trace.preview(channel, in: webView) } else { setNeedsDisplay() }
+    if trace.spec.directPreview {
+      trace.preview(channel, in: webView)
+    } else if trace.spec.alpha < 1 && !trace.spec.pagePreview && trace.cooked.count > offset {
+      setNeedsDisplay(trace.markerBounds(from: offset, width: bounds.width))
+    } else {
+      setNeedsDisplay()
+    }
     return true
   }
 
@@ -436,7 +458,7 @@ final class InkView: UIView {
     heldBytes -= acknowledged.overlay?.capacityBytes ?? 0
     count(accepted ? "ack" : "rejected")
     if spec?.enabled == false && pending.isEmpty { isHidden = true }
-    setNeedsDisplay()
+    if let overlay = acknowledged.overlay, !overlay.spec.pagePreview { setNeedsDisplay() }
   }
 
   private func sample(_ touch: UITouch, event: UIEvent?) {
@@ -550,6 +572,8 @@ final class InkView: UIView {
         return nil
       }
       playback = rows
+      // 直送预览与触笔一样立即接收已到期的点，后续批次仍由显示回调驱动。
+      if trace.spec.directPreview { advance(trace.start) }
       return trace.id
     }
     for i in stride(from: 0, to: rows.count, by: batch * 4) {

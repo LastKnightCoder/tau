@@ -11,6 +11,7 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     raf = 0;
     if (!draft) return;
     count(draft.pen ? "penInterrupted" : "otherInterrupted");
+    if (draft.tool === "high") editor.restoreMarker();
     draft = null;
     editor.hidden = null;
     count(reason);
@@ -86,29 +87,36 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     draft.tool = editor.operation(draft.rows[0], draft.rows[1]);
     draft.radius = editor.radii?.[draft.tool];
     if (draft.tool !== "move" && draft.tool !== "lasso") editor.selected.clear();
-    queuePreview();
+    if (draft.tool === "high") preview();
+    else queuePreview();
   };
   function queuePreview() {
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      if (!draft) return;
-      try {
-        const incremental =
-          draft.tool === "erase" || draft.tool === "remove" || draft.tool === "lasso";
-        const rows = incremental ? draft.rows.slice(draft.previewOffset ?? 0) : draft.rows;
-        editor.gesture(rows, draft.source, draft.tool, {
-          preview: true,
-          continuous: draft.previewOffset !== undefined,
-          frame: draft.view,
-          radius: draft.radius,
-        });
-        if (incremental) draft.previewOffset = draft.rows.length - 4;
-      } catch (error) {
-        cancel("previewError");
-        failed(error);
+    if (!raf) raf = requestAnimationFrame(preview);
+  }
+  function preview() {
+    raf = 0;
+    if (!draft) return;
+    try {
+      if (draft.tool === "high") {
+        const offset = draft.previewOffset ?? 0;
+        if (draft.rows.length > offset) editor.previewHighlighter(draft.rows, offset);
+        draft.previewOffset = draft.rows.length;
+        return;
       }
-    });
+      const incremental =
+        draft.tool === "erase" || draft.tool === "remove" || draft.tool === "lasso";
+      const rows = incremental ? draft.rows.slice(draft.previewOffset ?? 0) : draft.rows;
+      editor.gesture(rows, draft.source, draft.tool, {
+        preview: true,
+        continuous: draft.previewOffset !== undefined,
+        frame: draft.view,
+        radius: draft.radius,
+      });
+      if (incremental) draft.previewOffset = draft.rows.length - 4;
+    } catch (error) {
+      cancel("previewError");
+      failed(error);
+    }
   }
   // WebKit 在快速连写时可能将第二次接触交给双击或滚动手势。
   canvas.ontouchstart = e => {
@@ -145,6 +153,7 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     draft = null;
     count(source === "笔" ? "penUp" : "otherUp");
     count("up");
+    if (tool === "high") editor.restoreMarker();
     done(rows, source, tool, { channel: "web", id, startMs: start, frame, radius });
   }
   // WebKit 在捕获失败或被系统转移时可能把抬笔发到同一页面的其他元素。
@@ -153,8 +162,8 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
   canvas.ownerDocument.addEventListener("visibilitychange", () => {
     if (canvas.ownerDocument.hidden) {
       cancel("background");
-      editor.endDrag?.();
-    }
+      editor.releaseCaches?.();
+    } else if (!editor.presented || editor.selected.size) editor.paint();
   });
   return {
     cancel,

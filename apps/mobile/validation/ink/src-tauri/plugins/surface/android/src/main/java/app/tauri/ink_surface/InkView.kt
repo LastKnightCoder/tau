@@ -523,6 +523,8 @@ class InkView(context: Context) : View(context) {
         if (phase == "paced") {
             if (rows.isEmpty() || rows.size > 16384) { cancel("invalid"); return null }
             playback = rows
+            // 直送预览的首点与 ACTION_DOWN 一样在本次回调内交付。
+            if (trace.spec.directPreview) advance(trace.start)
             return trace.id
         }
         for (i in rows.indices step batch * 4) {

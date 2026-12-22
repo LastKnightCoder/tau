@@ -210,6 +210,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
     flattened: 0,
     pixels: 0,
     peakPixels: 0,
+    peakIdle: 0,
+    reused: 0,
   };
   const size = request.dense ? 800 : 0;
   if (size) {
@@ -315,6 +317,8 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
           feed.queue?.pending
         )
           throw Error("交付队列未排空");
+        if (feed.onsets.some(({ first }) => !Number.isFinite(first.frame)))
+          throw Error("缺少起笔后的显示回调");
         delivery = {
           packets: feed.packets,
           draws: feed.draws,
@@ -323,6 +327,11 @@ async function round({ editor, native, request, refresh, flush, record, save }) 
           startedMs: distribution(feed.started.map(v => v + offset)),
           completedMs: distribution(feed.completed.map(v => v + offset)),
           dueToSendMs: distribution(feed.dueToSend),
+          firstSendMs: distribution(feed.onsets.map(({ first, due }) => first.sent - due)),
+          firstDrawMs: distribution(feed.onsets.map(({ first, due }) => first.done - due + offset)),
+          firstFrameMs: distribution(
+            feed.onsets.map(({ first, due }) => first.frame - due + offset)
+          ),
           dueToDrawMs: distribution(feed.dueToDraw.map(v => v + offset)),
           queueMs: distribution(feed.started.map((v, i) => v - feed.arrivals[i])),
           afterReleaseMs: distribution(feed.afterRelease),
