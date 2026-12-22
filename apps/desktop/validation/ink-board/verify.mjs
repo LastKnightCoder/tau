@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createFilter } from "../../../../packages/ink/validation/shared.mjs";
-import { unpackSheet } from "../../../../packages/ink/validation/transfer.mjs";
 import { StrokeIds } from "../../../../packages/ink/validation/document.mjs";
+import { packSheet } from "../../../../packages/ink/validation/transfer.mjs";
+import { openOriginal, joinOriginal } from "./original.mjs";
 
 const click = (page, name) =>
   page.getByRole("button", { name, exact: true }).click({ timeout: 3000 });
@@ -50,8 +51,7 @@ export async function verify(pages, sync, wasm) {
   const [, original] = await snapshot(left);
   assert.equal(original?.type, "lab.ink.stroke");
   const filter = createFilter(wasm);
-  const decode = stroke =>
-    new StrokeIds().restore(unpackSheet(filter, stroke.data.ink).document).strokes[0];
+  const decode = stroke => openOriginal(filter, joinOriginal(stroke.data));
   const { source, rows } = decode(original);
   assert.equal(source, "笔");
   assert.ok(rows[2] > 0 && rows.at(-2) > rows[2] && rows.at(-1) > 0, "压感与时序必须通过文档往返");
@@ -172,4 +172,165 @@ export async function verify(pages, sync, wasm) {
   else await sync();
   assert.deepEqual(await snapshot(left), burst, "重开后的连续写入应完整传递");
   console.log("通过缩放、平移、取消、整笔擦除、重开与反向编辑");
+}
+
+export async function verifyDense([left, right], sync, count, incomplete) {
+  await left.evaluate(async n => {
+    window.finish = await window.lab.prepareDense(window.lab, n);
+  }, count);
+  for (let i = 0; i < 5; i++) await drag(left, [260 + i * 120, 702], [345 + i * 120, 685]);
+  const result = await left.evaluate(() => window.finish());
+  console.log(
+    "DENSE",
+    JSON.stringify(result, (_, v) => (typeof v === "number" ? Math.round(v * 100) / 100 : v))
+  );
+  assert.equal(result.updates.length, 5);
+  assert.equal(result.visible, count);
+  if (incomplete) {
+    await assert.rejects(incomplete(), /待接收|REPLICA_FIELD_PENDING/);
+    await right.reload();
+    await right.locator("[data-ready]").waitFor();
+    assert.equal((await snapshot(right)).length, 1, "缺片时不能安装部分白板");
+    console.log("通过大字段缺片中止");
+  }
+  await sync();
+  const board = await snapshot(left);
+  assert.equal(board.length, count + 6);
+  assert.deepEqual(await snapshot(right), board);
+  console.log("通过密集页同步");
+}
+
+export async function verifyRecovery([left, right], sync, wasm, rejectAppend) {
+  const filter = createFilter(wasm);
+  const rows = [];
+  for (let i = 0; i < 16384; i++)
+    rows.push(
+      i * 0.028 + 0.01 * Math.sin(i * 0.3),
+      16 * Math.sin(i * 0.013),
+      (Math.sin(i * 0.083) + 1) / 2,
+      i * 2.7 + Math.sin(i)
+    );
+  console.log("通过预览对账", await left.evaluate(rows => window.lab.comparePreview(rows), rows));
+  const pending = p => p.evaluate(() => window.lab.writer.getSnapshot()?.message);
+  const long = {
+    mode: "pen",
+    source: "笔",
+    color: 3,
+    width: 5,
+    origin: [230, 320],
+    zoom: 1,
+    points: [],
+    rows,
+  };
+  await left.evaluate(
+    input => window.lab.writer.commit({ ...input, id: crypto.randomUUID() }),
+    long
+  );
+  assert.equal(await pending(left), undefined);
+  const [, line] = await snapshot(left);
+  const body = joinOriginal(line.data);
+  assert.ok(body.length > 64 * 1024);
+  const read = data => openOriginal(filter, joinOriginal(data)).rows;
+  assert.deepEqual(read(line.data), Float32Array.from(rows));
+  const pen = openOriginal(filter, body);
+  const legacy = packSheet(filter, new StrokeIds(), [pen], pen.brush, "board", null);
+  assert.deepEqual(openOriginal(filter, legacy).rows, pen.rows);
+  const broken = { ...line.data };
+  delete broken["part-0"];
+  assert.throws(() => read(broken));
+  assert.throws(() => openOriginal(filter, body.slice(0, -4)));
+  await click(left, "撤销");
+  assert.equal((await snapshot(left)).length, 1);
+  await click(left, "重做");
+  await sync();
+  assert.deepEqual(read((await snapshot(right))[1].data), Float32Array.from(rows));
+  console.log("通过长笔逐点对账", rows.length / 4, body.length, Object.keys(line.data).length);
+
+  // 模型已接纳、本机日志尚未确认。让真实 IndexedDB 待发队列跨页面生命周期恢复。
+  rejectAppend(true);
+  await left.evaluate(
+    input => window.lab.writer.commit({ ...input, id: crypto.randomUUID(), origin: [230, 390] }),
+    long
+  );
+  await assert.rejects(
+    left.evaluate(() => window.lab.flush()),
+    /M3B_APPEND_STOPPED/
+  );
+  rejectAppend(false);
+  await left.reload();
+  await left.locator("[data-ready]").waitFor();
+  await sync();
+  const reopened = await snapshot(left);
+  assert.equal(reopened.length, 3);
+  assert.deepEqual(read(reopened[2].data), Float32Array.from(rows));
+  assert.deepEqual(await snapshot(right), reopened);
+  console.log("通过长笔日志拒写后刷新、待发队列恢复与去重");
+  await left.evaluate(() => window.lab.seedTargets(window.lab));
+  const before = await snapshot(left);
+  await click(left, "局部擦除");
+  const sweep = () => drag(left, [190, 572], [810, 572]);
+  await sweep();
+  assert.equal(await pending(left), undefined);
+  const after = await snapshot(left);
+  assert.ok(
+    after.slice(3).length > 256 && after.slice(3).every(node => cuts(node).length === 1),
+    "跨批手势应命中所有目标"
+  );
+  await click(left, "撤销");
+  assert.deepEqual(await snapshot(left), before);
+  await click(left, "重做");
+  await sync();
+  assert.deepEqual(await snapshot(right), after);
+  console.log("通过大手势单次撤销、重做与对端对账", after.length - 3);
+
+  // 只有末尾几笔的切口超出单字段预算；前 256 次修改也不能提前生效。
+  const old = await left.evaluate(() => window.lab.binding.history.undoStack.length);
+  const failed = await left.evaluate(() => {
+    const points = [
+      [190, 496],
+      [776, 496],
+    ];
+    for (let i = 0; i < 3000; i++) points.push([776 + Math.sin(i), 496 + Math.cos(i)]);
+    window.lab.writer.commit({
+      mode: "cut",
+      id: crypto.randomUUID(),
+      source: "笔",
+      points,
+      rows: [],
+      origin: points[0],
+      zoom: 1,
+      width: 5,
+      color: 3,
+    });
+    const saved = window.lab.writer.getSnapshot();
+    return {
+      message: saved?.message,
+      count: saved?.draft.targets?.length,
+      undo: window.lab.binding.history.undoStack.length,
+    };
+  });
+  console.log("大手势拒绝", failed);
+  assert.equal(failed.count, 280);
+  assert.equal(failed.undo, old);
+  assert.deepEqual(await snapshot(left), after);
+  await left.reload();
+  await left.locator("[data-ready]").waitFor();
+  assert.equal(
+    await left.evaluate(() => window.lab.writer.getSnapshot()?.draft.gesture.points.length),
+    3002
+  );
+  await click(left, "重试写入");
+  assert.ok(await pending(left));
+  assert.deepEqual(await snapshot(left), after);
+  await sync();
+  assert.deepEqual(await snapshot(right), after);
+  await click(right, "整笔擦除");
+  await drag(right, [778, 554]);
+  await sync();
+  const changed = await snapshot(right);
+  assert.ok(changed.length < after.length);
+  await click(left, "重试写入");
+  assert.ok(await pending(left));
+  assert.deepEqual(await snapshot(left), changed, "对端删除后，重试不得只擦剩余的目标");
+  console.log("通过跨批拒绝、刷新后保留原始手势与冲突重试");
 }

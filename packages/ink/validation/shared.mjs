@@ -7,10 +7,9 @@ export const checkShortLine = (mode, tool) =>
 
 // 实验室与批量验证使用同一批量接口。prepare 后再取视图，避免内存增长使旧地址失效。
 export function createFilter(bytes) {
-  const module = new WebAssembly.Module(bytes);
-  const { memory, prepare, process, envelope, edge_ptr, shortened_line } = new WebAssembly.Instance(
-    module
-  ).exports;
+  const module = bytes instanceof WebAssembly.Module ? bytes : new WebAssembly.Module(bytes);
+  const engine = new WebAssembly.Instance(module).exports;
+  const { memory, prepare, process, envelope, edge_ptr, shortened_line } = engine;
   const filter = (
     samples,
     { mode = 2, width = 6, response = 0.8, beta = 0.075, curve = 1 } = {},
@@ -31,28 +30,39 @@ export function createFilter(bytes) {
     new Float32Array(memory.buffer, addr, samples.length).set(samples);
     return Boolean(shortened_line(filtered.at(-4), filtered.at(-3), filtered.at(-2)));
   };
-  filter.envelope = rows => {
+  function loadEdge(rows) {
     const addr = prepare(rows.length / 4);
     if (!addr || rows.length % 4) throw Error("无效的轮廓数据");
     new Float32Array(memory.buffer, addr, rows.length).set(rows);
+  }
+  filter.envelope = rows => {
+    loadEdge(rows);
     const length = envelope();
     if (!length) throw Error("无法生成笔迹轮廓");
     return new Float32Array(memory.buffer, edge_ptr(), length).slice();
   };
-  // Transfer buffers can dwarf the drawing buffers. Give each conversion its own memory.
-  filter.transfer = (text, packing) => {
-    const { memory, packet_input, packet_convert, packet_output } = new WebAssembly.Instance(module)
-      .exports;
+  filter.envelopeTail = (rows, previous) => {
+    loadEdge(rows);
+    const stable = engine.envelope_tail(previous);
+    if (!stable) throw Error("无法生成增量轮廓");
+    return { stable, rows: new Float32Array(memory.buffer, edge_ptr(), engine.edge_len()).slice() };
+  };
+  function convert(text, packing, instance, method) {
+    const { memory, packet_input, packet_output } = instance;
     const data = new TextEncoder().encode(text);
     const address = packet_input(data.length);
     if (!address) throw Error("互编稿超出容量");
     new Uint8Array(memory.buffer, address, data.length).set(data);
-    const size = packet_convert(packing);
+    const size = instance[method](packing);
     if (!size) throw Error("互编稿损坏或版本不支持");
     return new TextDecoder("utf-8", { fatal: true }).decode(
       new Uint8Array(memory.buffer, packet_output(), size)
     );
-  };
+  }
+  // 单笔沿用热实例。整页交换独占实例，避免将偶发大稿的缓冲区长期留在笔尖路径。
+  filter.board = (text, packing) => convert(text, packing, engine, "board_convert");
+  filter.transfer = (text, packing) =>
+    convert(text, packing, new WebAssembly.Instance(module).exports, "packet_convert");
   return filter;
 }
 

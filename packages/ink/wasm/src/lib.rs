@@ -30,14 +30,22 @@ mod web {
 
     #[no_mangle]
     pub extern "C" fn envelope() -> usize {
+        if envelope_tail(0) == 0 {
+            return 0;
+        }
+        edge_len()
+    }
+
+    #[no_mangle]
+    pub extern "C" fn envelope_tail(previous: usize) -> usize {
         BATCH.with_borrow(|input| {
-            EDGE.with_borrow_mut(|out| {
-                if tau_ink_core::envelope(input, 0, out).is_none() {
-                    return 0;
-                }
-                out.len()
-            })
+            EDGE.with_borrow_mut(|out| tau_ink_core::envelope(input, previous, out).unwrap_or(0))
         })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn edge_len() -> usize {
+        EDGE.with_borrow(Vec::len)
     }
 
     #[no_mangle]

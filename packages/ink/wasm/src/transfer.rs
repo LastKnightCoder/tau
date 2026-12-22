@@ -93,3 +93,24 @@ pub extern "C" fn packet_convert(packing: bool) -> usize {
 pub extern "C" fn packet_output() -> *const u8 {
     BUFFER.with_borrow(|bytes| bytes.as_ptr())
 }
+
+#[no_mangle]
+pub extern "C" fn board_convert(packing: bool) -> usize {
+    use tau_ink_document::{decode_board_stroke, encode_board_stroke};
+    BUFFER.with_borrow_mut(|bytes| {
+        let result = if packing {
+            serde_json::from_slice(bytes)
+                .ok()
+                .and_then(|stroke| encode_board_stroke(&stroke).ok())
+                .map(|body| STANDARD.encode(body).into_bytes())
+        } else {
+            STANDARD
+                .decode(&*bytes)
+                .ok()
+                .and_then(|body| decode_board_stroke(&body).ok())
+                .and_then(|stroke| serde_json::to_vec(&stroke).ok())
+        };
+        *bytes = result.unwrap_or_default();
+        bytes.len()
+    })
+}

@@ -1,10 +1,12 @@
 //! Portable ink facts. No display state, page routing, or storage handles.
+mod board;
 mod codec;
 mod samples;
 
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::Arc};
 
+pub use board::{decode_board_stroke, encode_board_stroke};
 pub use codec::{decode, encode, Frame, MAX_FRAME_BYTES};
 pub use samples::Samples;
 

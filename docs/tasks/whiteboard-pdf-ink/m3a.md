@@ -2,6 +2,8 @@
 
 让同一笔在两份真实白板上可写、可擦、可移动，关掉视图再打开还可以改。这里验证手写引擎与现有白板的分工。入口只装配在临时宿主，产品白板、主库结构、复制协议和房间服务的发布配置保持原样。
 
+当前入口的紧凑编码、单笔分片、失败后的操作和密集页复跑见 [M3-B](m3b.md)。以下快测结果保留 M3-A 当时的口径。
+
 ## 运行
 
 工作树安装仓库依赖，使用 Node 24、与 Node ABI 匹配的 `better-sqlite3`、本机 Chrome、Rust 及 `wasm32-unknown-unknown` 目标。缺目标时执行 `rustup target add wasm32-unknown-unknown`。从仓库根目录选一条命令启动。
@@ -23,14 +25,14 @@ node apps/desktop/validation/ink-board/run.mjs --room
 | 责任             | 复用路径与本次适配                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 输入、绘制与命中 | [场景](/apps/desktop/validation/ink-board/scene.tsx)挂载真实 `Whiteboard`、标准扩展和[实验扩展](/apps/desktop/validation/ink-board/extension.tsx)。白板创建手势负责坐标换算、合并采样、捕获与取消，扩展补来源和时间。预览每帧至多重算一次，抬笔用完整样本提交。共享 [Rust/Wasm](/packages/ink/wasm/) 滤波和轮廓。[几何适配](/apps/desktop/validation/ink-board/geometry.mjs)把 [Lab 的轮廓](/packages/ink/validation/paper.mjs)输出到 SVG，同一笔一次填色。命中按笔迹局部坐标计算。 |
-| 文档与历史       | 唯一权威为 `WhiteboardModel`。通过 `createWhiteboardBinding`、扩展契约和白板命令写入。预览不进文档，套索交还白板选择工具，位移与撤销重做沿用绑定历史。一次橡皮手势的所有命令同批提交。                                                                                                                                                                                                                                                                                              |
+| 文档与历史       | 唯一权威为 `WhiteboardModel`。通过 `createWhiteboardBinding`、扩展契约和白板命令写入。预览不进文档，套索交还白板选择工具，位移与撤销重做沿用绑定历史。一次橡皮手势原子提交，共用一条历史。                                                                                                                                                                                                                                                                                          |
 | 本机保存         | [客户端适配](/apps/desktop/validation/ink-board/session.ts)使用 `WhiteboardDocumentClient` 与 `IndexedWhiteboardOutbox`。[宿主](/apps/desktop/validation/ink-board/host.ts)以受限的本机调用替代 Electron IPC，使用 `WhiteboardDocumentSessions`、`WhiteboardJournal` 和受管主库。主库检查点经 `WhiteboardDocumentRepository` 读回。M2 移动 Lab 的本地保存库不参与这条路径。                                                                                                         |
-| 个人库           | [构建入口](/apps/desktop/validation/ink-board/native.mjs)启用[已有白板夹具](/apps/desktop/src-electron/eval/replication/whiteboard-host-fixture.ts)的完整主库模式。从同一基线创建两份 `ReplicaStore`，使用已有 `exchange` 正向、逆序和重复投递，再经 `refreshReplica` 通知打开的视图。按钮只决定交换时机。                                                                                                                                                                          |
+| 个人库           | [构建入口](/apps/desktop/validation/ink-board/native.mjs)启用[已有白板夹具](/apps/desktop/src-electron/eval/replication/whiteboard-host-fixture.ts)的完整主库模式。从同一基线创建两份 `ReplicaStore`，初始化固定样例后经[完整回环传输](m3b.md#写入与显示)交换增量，再由 `refreshReplica` 通知视图。                                                                                                                                                                                 |
 | 共享房间         | [房间适配](/apps/desktop/validation/ink-board/room.ts)在临时目录启动进程内 `CollaborationStore`，走发布、邀请、批准与操作确认。两端分别用 `WhiteboardRemoteSync`、`WhiteboardRemoteJournal`、`DocumentSyncSession`。本地传输直接调用存储服务。按房间确认状态计算 Yjs 差量，远端缺失内容经同一白板会话追加。房间两侧不互换个人库帧。                                                                                                                                                 |
 
 ### 可丢弃的元素表示
 
-- 只在此入口注册 `lab.ink.stroke`。一笔一个白板元素，`data.ink` 是用 M2 交换编解码生成的单笔载荷，保存局部采样、时间、压力、笔型和参数。几何位置由白板持有。旧笔不改写，不引入新的 Y.Doc 根、文件引用或同步表。
+- 只在此入口注册 `lab.ink.stroke`。一笔一个白板元素，M3-A 的 `data.ink` 使用 M2 交换编解码生成单笔载荷，保存局部采样、时间、压力、笔型和参数。几何位置由白板持有。旧笔不改写，不引入新的 Y.Doc 根、文件引用或同步表。
 - 局部擦除按手势分配 `cut-<uuid>` 字段，值为原笔局部路径和半径。每次只提交自己的字段，保留原笔。切口按并集遮罩并参与命中，整笔擦除走白板删除。局部完全覆盖仍持有原笔及切口，长期空间需另测。
 - 此表示用于验证接入，未选定持久格式。原笔有单笔大小保护，白板原有元素、命令和文档预算仍生效。单笔载荷、每次切口重复存路径和 SVG 轮廓都有成本。不要用这一页推算密集板容量，保留 [32 KiB 和 48 KiB 两档](growth.md#复核优先级)。
 
@@ -61,4 +63,4 @@ node apps/desktop/validation/ink-board/run.mjs --room --check
 
 M3-A 只补 W1、D1、R1、C1 的部分证据。两个浏览器上下文共用一台主机，未覆盖真机手感与画面、真实网络与推送、断电或进程崩溃、正式切库、权限撤销和房间换代。没有接入生产入口、线上服务或用户库。
 
-下一批优先验证同一表示在密集白板下的预算、长笔和大范围擦除的原子拒绝，再做旧端未知契约、离线改动与换代恢复。组合、旋转、跨页复制、缩略图和导出仍待补齐。保留 [M1 未放行项](acceptance.md)与 [M2 后续顺序](journal.md#后续顺序)。完整退出条件见[阶段表](README.md#阶段和放行依据)。
+密集页、长笔与大手势进展见 [M3-B](m3b.md#本轮结果)。旧端未知契约、离线改动和换代恢复仍待复核。组合、旋转、跨页复制、缩略图和导出仍待补齐。保留 [M1 未放行项](acceptance.md)与 [M2 后续顺序](journal.md#后续顺序)。完整退出条件见[阶段表](README.md#阶段和放行依据)。

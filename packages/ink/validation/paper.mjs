@@ -1,8 +1,8 @@
 import { usesContour } from "./shared.mjs";
 
 // 只接收核心已经算好的直径。一次填充一个笔画，避免同笔叠色。
-export function outline(rows, limit = rows.length, path = new Path2D()) {
-  for (let i = 0; i < limit; i += 4) {
+export function outline(rows, limit = rows.length, path = new Path2D(), start = 0) {
+  for (let i = start; i < limit; i += 4) {
     const x = rows[i],
       y = rows[i + 1],
       radius = rows[i + 2] * 0.5;
@@ -48,7 +48,7 @@ export function view(canvas, comparison = false) {
   return { ratio, scale, x: (w - 960 * scale) / 2, y: (height - 500 * scale) / 2, w, h, height };
 }
 
-function filtersFor(stroke, mode, settings, compare = false) {
+export function filtersFor(stroke, mode, settings, compare = false) {
   settings = stroke.brush ?? settings;
   return {
     ...settings,
@@ -90,7 +90,15 @@ export function renderRows(filter, stroke, config) {
     const samples = filter(stroke.rows, config);
     const rows = usesContour(config.mode, stroke.tool) ? filter.envelope(samples) : samples;
     const bounds = strokeBounds(rows);
-    stroke.cache.set(cacheKey, { samples, rows, outline: outline(rows), bounds });
+    let path;
+    stroke.cache.set(cacheKey, {
+      samples,
+      rows,
+      get outline() {
+        return (path ??= outline(rows));
+      },
+      bounds,
+    });
   }
   return stroke.cache.get(cacheKey);
 }

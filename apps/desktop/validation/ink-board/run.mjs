@@ -8,7 +8,12 @@ import { mkdirSync, mkdtempSync, rmSync, readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { root, loadHost } from "./native.mjs";
 
-const check = process.argv.includes("--check");
+const dense = process.argv.find(arg => arg.startsWith("--dense="))?.slice(8);
+if (dense !== undefined && !["0", "240", "800"].includes(dense))
+  throw Error("--dense 支持 0、240、800");
+const capacity = process.argv.includes("--capacity");
+const recovery = process.argv.includes("--recovery");
+const check = process.argv.includes("--check") || capacity || recovery || dense !== undefined;
 const shared = process.argv.includes("--room");
 const output = resolve(root, "../../output");
 mkdirSync(output, { recursive: true });
@@ -46,7 +51,19 @@ try {
     },
   };
   const { createHost } = await loadHost(join(dir, "node"));
-  host = await createHost(dir, shared);
+  let holdChunk = false;
+  let withheld = 0;
+  host = await createHost(
+    dir,
+    shared,
+    dense && !shared
+      ? name => {
+          if (!holdChunk || !name.includes("/fields/chunks/")) return false;
+          withheld++;
+          return true;
+        }
+      : undefined
+  );
   await build(config);
   server = await preview(config);
   const url = "http://127.0.0.1:" + server.httpServer.address().port;
@@ -62,6 +79,7 @@ try {
   const pages = [],
     errors = [];
   let syncing;
+  let rejectAppend = false;
   const synchronize = async () => {
     if (!syncing)
       syncing = (async () => {
@@ -97,6 +115,7 @@ try {
         case "open":
           return encode(await device.open(args[0]));
         case "append":
+          if (rejectAppend && !i) throw Error("M3B_APPEND_STOPPED");
           return device.append(args[0], args[1], Uint8Array.from(args[2]));
         case "flush":
           return device.flush(args[0]);
@@ -130,6 +149,8 @@ try {
       content: String(device.contentId),
       mode: shared ? "room" : "library",
     });
+    if (process.argv.includes("--32k")) params.set("kib", "32");
+    if (dense !== undefined || recovery || capacity) params.set("dense", dense ?? "0");
     if (check && shared) params.set("manual", "1");
     await page.goto(url + "/?" + params);
     await page.locator("[data-ready]").waitFor({ timeout: 20000 });
@@ -137,8 +158,36 @@ try {
   await pages[0].bringToFront();
   console.log("已打开两份隔离白板", shared ? "共享房间" : "个人库");
   if (check) {
-    const { verify } = await import("./verify.mjs");
-    await verify(pages, synchronize, bytes);
+    const { verify, verifyDense, verifyRecovery } = await import("./verify.mjs");
+    if (capacity)
+      console.log(
+        "容量对照",
+        JSON.stringify(await pages[0].evaluate(() => window.lab.capacity(window.lab)))
+      );
+    else if (recovery)
+      await verifyRecovery(pages, synchronize, bytes, stop => {
+        rejectAppend = stop;
+      });
+    else if (dense !== undefined)
+      await verifyDense(
+        pages,
+        synchronize,
+        Number(dense),
+        !shared && dense === "800"
+          ? async () => {
+              holdChunk = true;
+              try {
+                await synchronize();
+              } catch (error) {
+                if (!withheld) throw Error("没有触发大字段缺片场景", { cause: error });
+                throw error;
+              } finally {
+                holdChunk = false;
+              }
+            }
+          : undefined
+      );
+    else await verify(pages, synchronize, bytes);
     for (const device of host.devices) {
       await device.flush();
       device.verifyCheckpoint();
@@ -159,7 +208,7 @@ try {
     await server?.close();
   } finally {
     try {
-      host?.close();
+      await host?.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

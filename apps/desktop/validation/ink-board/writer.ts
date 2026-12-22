@@ -1,0 +1,224 @@
+import {
+  WHITEBOARD_LIMITS,
+  whiteboardEditingFields,
+  type WhiteboardModelCommand,
+} from "@tau/collaboration";
+import type { WhiteboardAPI } from "@tau/whiteboard/author";
+import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
+import { eraseBounds } from "../../../../packages/ink/validation/paper.mjs";
+import { ink, intersects, packet, type as strokeType } from "./geometry.mjs";
+import { splitOriginal } from "./original.mjs";
+import type { Settings } from "./extension";
+
+type Binding = ReturnType<typeof createWhiteboardBinding>;
+type Point = [number, number];
+export interface Gesture extends Settings {
+  id: string;
+  source: string;
+  origin: Point;
+  rows: number[];
+  points: Point[];
+  zoom: number;
+}
+type Draft = { gesture: Gesture; targets?: string[] };
+type Pending = { draft: Draft; message: string; volatile: boolean };
+
+function matching(api: WhiteboardAPI, gesture: Gesture) {
+  const { mode, zoom, points } = gesture;
+  const radius = mode === "lasso" ? 0 : 12 / zoom;
+  const [left, top, right, bottom] = eraseBounds(points, radius);
+  const result = [];
+  let payload = 0;
+  for (const node of api.children) {
+    if (node.type !== strokeType || whiteboardEditingFields(node.style ?? {}).locked) continue;
+    const { x, y, width, height } = node.geometry;
+    if (x > right || y > bottom || x + width < left || y + height < top) continue;
+    const local = points.map(([u, v]) => [u - x, v - y]);
+    const contact = intersects(node.data, local, radius, zoom, mode === "cut");
+    if (!contact) continue;
+    // JSON 切口只含 ASCII。密集重叠时不要先给每笔复制一份可能超过整板预算的路径。
+    if (typeof contact === "string") {
+      payload += contact.length;
+      if (payload > WHITEBOARD_LIMITS.documentBytes)
+        throw Error("切口总量超过白板预算，请先导出手势");
+    }
+    result.push({ node, contact });
+  }
+  return result;
+}
+
+// 只保留模型尚未接纳的输入。接纳后的落盘、重试和回放都由原文档客户端负责。
+export function createWriter(
+  binding: Binding,
+  getApi: () => WhiteboardAPI,
+  scope: string,
+  kib: 32 | 48
+) {
+  const pageId = binding.page;
+  const key = "ink-board:rejected:" + scope;
+  const listeners = new Set<() => void>();
+  let pending: Pending | null = null;
+  try {
+    const stored = sessionStorage.getItem(key);
+    if (stored) {
+      const draft = JSON.parse(stored);
+      if (draft?.gesture?.id) pending = { draft, message: "上次输入尚未写入", volatile: false };
+    }
+  } catch {
+    /* 存储受限时仍允许在内存中试写。 */
+  }
+  function change(value: Pending | null) {
+    pending = value;
+    for (const listener of listeners) listener();
+  }
+  function clear() {
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      /* 原始输入可能只在内存中。 */
+    }
+    change(null);
+  }
+  function submit(draft: Draft, retry: boolean) {
+    const api = getApi();
+    const { gesture } = draft;
+    const { id, mode, color, width, source, origin, rows } = gesture;
+    const catalog = binding.options.catalog;
+    const entry = catalog?.current(strokeType);
+    if (
+      !entry ||
+      entry.access !== "edit" ||
+      !catalog?.owns("lab.ink", entry) ||
+      binding.board?.extensions?.authorOfType(strokeType) !== "lab.ink" ||
+      binding.options.canEditContract?.(entry) === false ||
+      binding.page !== pageId ||
+      api.readonly ||
+      !api.captureSubmission()()
+    )
+      throw Error("白板不可编辑或页面已变化");
+    if (mode === "pen" || mode === "mono" || mode === "high") {
+      if (binding.model.readElementIdentity(id, { includeRemoved: true }))
+        throw Error("此笔已处理，请勿重复提交");
+      const shape = ink(rows, source, mode, mode === "high" ? 5 : color, width);
+      const [first, ...rest] = splitOriginal(packet(shape.stroke), kib);
+      const commands: WhiteboardModelCommand[] = [
+        {
+          type: "create",
+          id,
+          contractId: entry.id,
+          parent: { kind: "page", id: pageId },
+          geometry: {
+            x: origin[0] + shape.left,
+            y: origin[1] + shape.top,
+            width: shape.width,
+            height: shape.height,
+            rotation: 0,
+          },
+          data: { ink: first },
+        },
+      ];
+      rest.forEach((part, i) =>
+        commands.push({ type: "set_data", id, patch: { ["part-" + i]: part } })
+      );
+      binding.submit(commands, id);
+      return;
+    }
+    const hits = matching(api, gesture);
+    const ids = hits.map(({ node }) => node.id);
+    if (mode === "lasso") {
+      const tool = api.activeTool;
+      queueMicrotask(() => {
+        if (
+          api.activeTool === tool &&
+          !api.readonly &&
+          binding.page === pageId &&
+          api.setActiveTool("tau.select")
+        )
+          api.select(ids);
+      });
+      return;
+    }
+    if (mode !== "cut" && mode !== "remove") throw Error("未知的编辑手势");
+    const targets = hits
+      .map(({ node }) => {
+        const { x, y, width, height, rotation } = node.geometry;
+        return JSON.stringify([
+          node.id,
+          x,
+          y,
+          width,
+          height,
+          rotation,
+          Object.keys(node.data).sort(),
+        ]);
+      })
+      .sort();
+    if (
+      retry &&
+      (!draft.targets ||
+        targets.length !== draft.targets.length ||
+        targets.some((key, index) => key !== draft.targets?.[index]))
+    )
+      throw Error("编辑目标已变化，已阻止重放");
+    draft.targets = targets;
+    if (!ids.length) return;
+    if (ids.some(target => binding.model.readElementIdentity(target)?.contractId !== entry.id))
+      throw Error("目标笔迹契约已变化");
+    if (mode === "remove") {
+      api.submit([{ type: "remove_nodes", ids }], { historyGroup: id });
+      return;
+    }
+    const commands: WhiteboardModelCommand[] = hits.map(({ node, contact }) => ({
+      type: "set_data",
+      id: node.id,
+      patch: { ["cut-" + id]: contact },
+    }));
+    binding.submit(commands, id);
+  }
+
+  function apply(draft: Draft, retry: boolean) {
+    try {
+      submit(draft, retry);
+      if (retry) clear();
+    } catch (error) {
+      if (draft.gesture.mode === "lasso") throw error;
+      let volatile = false;
+      try {
+        sessionStorage.setItem(key, JSON.stringify(draft));
+      } catch {
+        volatile = true;
+      }
+      change({ draft, message: String(error), volatile });
+    }
+  }
+
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    getSnapshot: () => pending,
+    commit(gesture: Gesture) {
+      if (pending) throw Error("请先处理尚未写入的输入");
+      apply({ gesture }, false);
+    },
+    retry() {
+      if (pending) apply(pending.draft, true);
+    },
+    discard() {
+      if (pending && window.confirm("确定放弃尚未写入的手势？")) clear();
+    },
+    download() {
+      if (!pending) return;
+      const file = new Blob([JSON.stringify(pending.draft)], { type: "application/json" });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(file);
+      link.download = "ink-gesture-" + pending.draft.gesture.id + ".json";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    },
+  };
+}
+export type InkWriter = ReturnType<typeof createWriter>;

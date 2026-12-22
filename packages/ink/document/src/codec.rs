@@ -29,13 +29,17 @@ impl<'de> Deserialize<'de> for Document {
 // Experimental envelope shared by snapshots and single-gesture deltas.
 pub fn encode(frame: &Frame) -> Result<Vec<u8>, Error> {
     let json = serde_json::to_vec(frame).map_err(|_| Error::Invalid)?;
-    if json.len() > MAX_FRAME_BYTES {
+    compress(MAGIC, &json)
+}
+
+pub(crate) fn compress(magic: &[u8; 4], payload: &[u8]) -> Result<Vec<u8>, Error> {
+    if payload.len() > MAX_FRAME_BYTES {
         return Err(Error::Limit);
     }
-    let mut out = MAGIC.to_vec();
-    out.extend((json.len() as u32).to_le_bytes());
+    let mut out = magic.to_vec();
+    out.extend((payload.len() as u32).to_le_bytes());
     let mut compressor = ZlibEncoder::new(out, Compression::fast());
-    compressor.write_all(&json).map_err(|_| Error::Corrupt)?;
+    compressor.write_all(payload).map_err(|_| Error::Corrupt)?;
     let encoded = compressor.finish().map_err(|_| Error::Corrupt)?;
     if encoded.len() > MAX_FRAME_BYTES {
         return Err(Error::Limit);
@@ -44,15 +48,19 @@ pub fn encode(frame: &Frame) -> Result<Vec<u8>, Error> {
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Frame, Error> {
+    serde_json::from_slice(&decompress(MAGIC, bytes, MAX_FRAME_BYTES)?).map_err(|_| Error::Corrupt)
+}
+
+pub(crate) fn decompress(magic: &[u8; 4], bytes: &[u8], limit: usize) -> Result<Vec<u8>, Error> {
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(Error::Limit);
     }
     let (header, payload) = bytes.split_at_checked(8).ok_or(Error::Corrupt)?;
-    if &header[..4] != MAGIC {
+    if &header[..4] != magic {
         return Err(Error::Version);
     }
     let size = u32::from_le_bytes(header[4..].try_into().map_err(|_| Error::Corrupt)?) as usize;
-    if size > MAX_FRAME_BYTES {
+    if size > limit {
         return Err(Error::Limit);
     }
     let mut plain = vec![0; size + 1];
@@ -66,5 +74,6 @@ pub fn decode(bytes: &[u8]) -> Result<Frame, Error> {
     {
         return Err(Error::Corrupt);
     }
-    serde_json::from_slice(&plain[..size]).map_err(|_| Error::Corrupt)
+    plain.truncate(size);
+    Ok(plain)
 }

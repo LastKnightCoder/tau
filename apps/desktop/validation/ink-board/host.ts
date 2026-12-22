@@ -12,12 +12,21 @@ import {
   peer,
   closeWhiteboardHosts,
 } from "../../src-electron/eval/replication/whiteboard-host-fixture";
+import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import { exchange } from "../../src-electron/eval/replication/fixture";
+import {
+  LoopbackReplicaProvider,
+  startLocalReplicaRelay,
+} from "../../src-electron/main/modules/database-replication/local-relay";
 import { seedInk } from "../../e2e/whiteboard-ink/fixture";
 import { room, reconcileRoom } from "./room";
 import type { WhiteboardDocumentEvent } from "../../src/types/whiteboard-document";
 
-export async function createHost(dir: string, shared: boolean) {
+export async function createHost(
+  dir: string,
+  shared: boolean,
+  withhold?: (path: string) => boolean
+) {
   const doc = new Y.Doc({ gc: false });
   const model = new WhiteboardModel(doc);
   seedInk(model, await prepareBuiltinWhiteboardTypes(), 1);
@@ -30,6 +39,7 @@ export async function createHost(dir: string, shared: boolean) {
 
   async function device(side: number, source?: Awaited<ReturnType<typeof peer>>) {
     const local = await peer("device-" + side, source?.store.checkpoint(), join(dir, side + ".db"));
+    // 仅首屏固定的一笔旧版样例，无外置字段。用户编辑全部经自动复制传输。
     if (source) await exchange(source.store, local.store);
     const journal = new WhiteboardJournal(join(dir, side + ".journal"));
     const sessions = new WhiteboardDocumentSessions(
@@ -117,14 +127,34 @@ export async function createHost(dir: string, shared: boolean) {
   const first = await device(0);
   const second = await device(1, shared ? undefined : first.local);
   const devices = [first, second];
+  const relay = shared
+    ? undefined
+    : await startLocalReplicaRelay({ database: join(dir, "relay.db") });
+  const channels =
+    relay &&
+    devices.map((device, i) => {
+      const provider = new LoopbackReplicaProvider(relay.url, relay.token);
+      if (i === 1 && withhold) {
+        const get = provider.get.bind(provider);
+        provider.get = async name => (withhold(name) ? undefined : get(name));
+      }
+      return new AutomaticReplicaSync(device.local.store, provider);
+    });
   async function sync() {
     await Promise.all(devices.map(d => d.flush()));
     if (shared) {
       // A deterministic barrier for the offline check. Interactive rooms use WhiteboardRemoteSync.
       for (const d of [first, second, first]) await d.syncRoom();
-    } else {
-      await exchange(first.local.store, second.local.store);
-      await exchange(second.local.store, first.local.store, true);
+    } else if (channels) {
+      // 密集页的帧只含大字段引用。按现有传输协议交付依赖，断开后可继续模拟离线编辑。
+      for (const channel of [channels[0], channels[1], channels[0]]) {
+        try {
+          await channel.syncNow();
+          if (channel.status.phase !== "idle") throw Error("副本仍有待接收的更新，请重试");
+        } finally {
+          await channel.stop();
+        }
+      }
       for (const d of devices) await d.receive();
     }
     return Promise.all(devices.map(d => d.flush()));
@@ -132,7 +162,8 @@ export async function createHost(dir: string, shared: boolean) {
   return {
     devices,
     sync,
-    close() {
+    async close() {
+      await relay?.close();
       for (const d of devices) d.close();
       channel?.close();
       closeWhiteboardHosts();

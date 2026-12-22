@@ -11,6 +11,7 @@ import {
 } from "@tau/whiteboard/collaboration";
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import { session, connectRoom } from "./session";
+import { createWriter, type InkWriter } from "./writer";
 import { inkExtension, toolId, type Mode, type Settings } from "./extension";
 import "@tau/ui/styles.css";
 import "../../../../examples/whiteboard/src/style.css";
@@ -56,6 +57,7 @@ async function prepare() {
     value => {
       api = value;
     },
+    () => writer,
     report
   );
   if (!client.pageId) throw Error("缺少验证白板页");
@@ -67,13 +69,22 @@ async function prepare() {
     canWrite: () => !client.getSnapshot().frozen && !client.isDisposed,
     coalesceLocalGesture: () => true,
   });
+  const scope = JSON.stringify([client.identity, client.pageId, side]);
+  const writer: InkWriter = createWriter(
+    binding,
+    () => api,
+    scope,
+    params.get("kib") === "32" ? 32 : 48
+  );
   const extensions = [...createStandardWhiteboardExtensions(), ...ink.extensions];
   const remote = room && !params.has("manual") ? connectRoom(client) : null;
   if (remote) window.addEventListener("pagehide", () => remote.dispose(), { once: true });
-  Object.assign(view, { binding, getApi: () => api });
-  return { binding, extensions, remote };
+  Object.assign(view, { binding, writer, getApi: () => api });
+  if (params.has("dense")) Object.assign(view, await import("./dense.mjs"));
+  return { binding, extensions, remote, writer };
 }
-export function Lab({ binding, extensions, remote }: Awaited<ReturnType<typeof prepare>>) {
+export function Lab({ binding, extensions, remote, writer }: Awaited<ReturnType<typeof prepare>>) {
+  const pending = useSyncExternalStore(writer.subscribe, writer.getSnapshot);
   const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const [problem, setProblem] = useState("");
   const [working, setWorking] = useState(false);
@@ -102,6 +113,15 @@ export function Lab({ binding, extensions, remote }: Awaited<ReturnType<typeof p
       errors.removeEventListener("problem", failed);
     };
   }, []);
+  useEffect(() => {
+    if (!pending?.volatile) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [pending?.volatile]);
   async function sync() {
     setWorking(true);
     setProblem("");
@@ -165,6 +185,18 @@ export function Lab({ binding, extensions, remote }: Awaited<ReturnType<typeof p
           重做
         </button>
       </header>
+      {pending && (
+        <aside className="lab-bar" role="alert">
+          <strong>手势未写入</strong>
+          <span>{pending.volatile ? "仅保留在内存，请立即导出" : "本标签页已暂存"}</span>
+          <output>{pending.message}</output>
+          <button onClick={writer.download}>导出原始输入</button>
+          <button onClick={writer.discard}>放弃</button>
+          <button className="lab-sync" onClick={writer.retry}>
+            重试写入
+          </button>
+        </aside>
+      )}
       <main className="lab-board">
         <Whiteboard
           document={binding}
@@ -187,6 +219,9 @@ export function Lab({ binding, extensions, remote }: Awaited<ReturnType<typeof p
               : "保存中"}{" "}
           · 修订 {status.revision}
         </span>
+        {status.phase === "error" && (
+          <button onClick={() => void client.flush().catch(report)}>重试保存</button>
+        )}
         <span>中键拖动平移 · 退出后清理试写数据</span>
         <output>{problem || status.error || receipt}</output>
         {remote ? (

@@ -5,12 +5,17 @@ import {
   defineWhiteboardExtension,
   type WhiteboardAPI,
   type WhiteboardData,
-  type WhiteboardIdCommand,
 } from "@tau/whiteboard/author";
 import { hostWhiteboardExtensions, WhiteboardContractCatalog } from "@tau/whiteboard/collaboration";
-import { whiteboardEditingFields } from "@tau/collaboration";
-import { eraseBounds } from "../../../../packages/ink/validation/paper.mjs";
-import { ink, hit, packet, readInk, intersects, type as strokeType } from "./geometry.mjs";
+import {
+  svgScale,
+  previewPath,
+  hit,
+  readInk,
+  validateInk,
+  type as strokeType,
+} from "./geometry.mjs";
+import type { InkWriter } from "./writer";
 
 export const toolId = "lab.ink.draw";
 const owner = "lab.ink";
@@ -25,10 +30,16 @@ type Point = [number, number];
 export async function inkExtension(
   settings: Settings,
   attach: (api: WhiteboardAPI) => void,
+  getWriter: () => InkWriter,
   report: (error: unknown) => void
 ) {
   let preview:
-    | { id: string; shape?: ReturnType<typeof ink>; points?: Point[]; radius?: number }
+    | {
+        id: string;
+        path?: ReturnType<ReturnType<typeof previewPath>>;
+        points?: Point[];
+        radius?: number;
+      }
     | undefined;
   let input = "鼠标",
     times: number[] = [];
@@ -51,7 +62,7 @@ export async function inkExtension(
         validate(value) {
           try {
             const data = value as WhiteboardData;
-            readInk(data);
+            validateInk(data);
             return { value: data };
           } catch {
             return { issues: [{ message: "无效的白板笔迹" }] };
@@ -91,9 +102,19 @@ export async function inkExtension(
           </g>
         );
       }
-      if (!active?.shape && !element.data.ink) return null;
-      const { stroke, left, top, width, height, path, fill, opacity } =
-        active?.shape ?? readInk(element.data);
+      if (active?.path)
+        return (
+          <g
+            pointerEvents="none"
+            transform={`translate(${element.x} ${element.y}) scale(${svgScale})`}
+            fill={active.path.fill}
+            opacity={active.path.opacity}
+          >
+            {active.path.parts.map((d, i) => d && <path key={i} d={d} />)}
+          </g>
+        );
+      if (!element.data.ink) return null;
+      const { stroke, left, top, width, height, path, fill, opacity } = readInk(element.data);
       return (
         <g data-ink-id={element.id} transform={`translate(${element.x - left} ${element.y - top})`}>
           {stroke.cuts.length > 0 && (
@@ -124,12 +145,9 @@ export async function inkExtension(
               )}
             </mask>
           )}
-          <path
-            d={path}
-            fill={fill}
-            fillOpacity={opacity}
-            mask={stroke.cuts.length ? `url(#${mask})` : undefined}
-          />
+          <g mask={stroke.cuts.length ? `url(#${mask})` : undefined}>
+            <path transform={`scale(${svgScale})`} d={path} fill={fill} fillOpacity={opacity} />
+          </g>
         </g>
       );
     },
@@ -141,7 +159,7 @@ export async function inkExtension(
       gesture: {
         begin(start) {
           const { api } = start;
-          if (api.readonly || input === "触摸") return null;
+          if (api.readonly || input === "触摸" || getWriter().getSnapshot()) return null;
           const { mode, color, width } = settings;
           const source = input,
             id = crypto.randomUUID(),
@@ -162,37 +180,21 @@ export async function inkExtension(
             );
           };
           add(start);
-          function element(final: boolean) {
-            const shape = ink(rows, source, mode, mode === "high" ? 5 : color, width);
-            if (!final) preview = { id, shape };
-            const data: WhiteboardData = final ? { ink: packet(shape.stroke) } : {};
-            return {
-              id,
-              type: strokeType,
-              x: start.point.x + shape.left,
-              y: start.point.y + shape.top,
-              width: shape.width,
-              height: shape.height,
-              data,
-            };
-          }
+          const previewStroke = drawing ? previewPath(mode, color, width) : null;
           function show() {
-            if (drawing) start.preview(element(false), { bounds: false });
-            else {
-              preview = { id, points, radius };
-              start.preview(
-                {
-                  id,
-                  type: strokeType,
-                  x: start.point.x,
-                  y: start.point.y,
-                  width: 1,
-                  height: 1,
-                  data: {},
-                },
-                { bounds: false }
-              );
-            }
+            preview = previewStroke ? { id, path: previewStroke(rows) } : { id, points, radius };
+            start.preview(
+              {
+                id,
+                type: strokeType,
+                x: start.point.x,
+                y: start.point.y,
+                width: 1,
+                height: 1,
+                data: {},
+              },
+              { bounds: false }
+            );
           }
           let frame = 0;
           let failed = false;
@@ -208,8 +210,8 @@ export async function inkExtension(
           refresh();
           return {
             move(value) {
-              if (failed) return;
               add(value);
+              if (failed) return;
               if (!frame) frame = requestAnimationFrame(refresh);
             },
             cancel() {
@@ -219,44 +221,18 @@ export async function inkExtension(
             end(value) {
               cancelAnimationFrame(frame);
               try {
-                if (failed) return null;
                 add(value);
-                if (drawing) return element(true);
-                const commands: WhiteboardIdCommand[] = [],
-                  selected: string[] = [];
-                const [left, top, right, bottom] = eraseBounds(points, radius);
-                for (const node of api.children) {
-                  if (node.type !== strokeType || whiteboardEditingFields(node.style ?? {}).locked)
-                    continue;
-                  const { x, y, width, height } = node.geometry;
-                  if (x > right || y > bottom || x + width < left || y + height < top) continue;
-                  const local = points.map(([u, v]) => [u - x, v - y]);
-                  const contact = intersects(node.data, local, radius, start.zoom);
-                  if (!contact) continue;
-                  if (mode === "cut")
-                    commands.push({
-                      type: "set_data",
-                      id: node.id,
-                      patch: { ["cut-" + id]: contact },
-                    });
-                  else selected.push(node.id);
-                }
-                if (mode === "remove" && selected.length)
-                  commands.push({ type: "remove_nodes", ids: selected });
-                if (commands.length) api.submit(commands, { historyGroup: id });
-                if (mode === "lasso") {
-                  const { pageId } = api.getSnapshot();
-                  // 先让创建手势结束，再由白板接管选区移动。
-                  queueMicrotask(() => {
-                    if (
-                      api.activeTool === toolId &&
-                      !api.readonly &&
-                      api.getSnapshot().pageId === pageId &&
-                      api.setActiveTool("tau.select")
-                    )
-                      api.select(selected);
-                  });
-                }
+                getWriter().commit({
+                  id,
+                  mode,
+                  source,
+                  color,
+                  width,
+                  zoom: start.zoom,
+                  origin: [start.point.x, start.point.y],
+                  rows: drawing ? rows : [],
+                  points: drawing ? [] : points,
+                });
               } catch (error) {
                 report(error);
               } finally {

@@ -13,7 +13,7 @@ export async function loadHost(outdir) {
     platform: "node",
     target: "node24",
     alias: { "@": join(desktop, "src") },
-    external: ["better-sqlite3", "electron"],
+    external: ["better-sqlite3", "electron", "ws"],
     plugins: [
       {
         name: "schema",
@@ -39,6 +39,8 @@ export async function loadHost(outdir) {
   await build({
     ...common,
     format: "cjs",
+    define: { ...common.define, "import.meta.url": "workerUrl" },
+    banner: { js: 'const workerUrl = require("node:url").pathToFileURL(__filename).href;' },
     outdir,
     entryPoints: Object.fromEntries(
       ["append", "compact"].map(type => [
