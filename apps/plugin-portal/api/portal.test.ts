@@ -1167,7 +1167,8 @@ describe("包资料与站内反馈", () => {
       latest: { version: "1.1.0", targets: { desktop: { minAppVersion: "0.60.0" } } },
       compatible: { version: "1.0.0", targets: { desktop: { minAppVersion: "0.58.0" } } },
     });
-    expect((await list("0.60.0-beta.1")).items[0].compatible.version).toBe("1.0.0");
+    expect((await list("0.59.9-beta.1")).items[0].compatible.version).toBe("1.0.0");
+    expect((await list("0.60.0-beta.1")).items[0].compatible.version).toBe("1.1.0");
     expect((await list("0.57.0")).items[0].compatible).toBeNull();
     expect((await list("0.60.0", { q: "阅读" })).items[0].compatible.version).toBe("1.1.0");
     expect((await list("0.60.0", { q: "日历" })).items).toHaveLength(0);
