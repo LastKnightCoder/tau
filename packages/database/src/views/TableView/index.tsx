@@ -85,6 +85,7 @@ const TableView: React.FC<TableViewProps> = memo(
     aggregateRegistry,
     commands,
     startResize = emptyStartResize,
+    resizePreview,
     theme,
     readonly,
     onRowDetailOpen,
@@ -101,7 +102,7 @@ const TableView: React.FC<TableViewProps> = memo(
       editingCell,
       columns: storeColumns,
       rows: storeRows,
-      columnWidths,
+      columnWidths: savedColumnWidths,
       selectCell,
       startEditing,
       stopEditing,
@@ -174,6 +175,14 @@ const TableView: React.FC<TableViewProps> = memo(
       clearColumnActionRequest: state.clearColumnActionRequest,
     }));
 
+    const columnWidths = useMemo(
+      () =>
+        resizePreview
+          ? { ...savedColumnWidths, [resizePreview.columnId]: resizePreview.width }
+          : savedColumnWidths,
+      [savedColumnWidths, resizePreview]
+    );
+    const dismissFeedback = useMemoizedFn(() => setBatchFeedback(null));
     const [confirmDeleteRowIds, setConfirmDeleteRowIds] = useState<string[] | null>(null);
     const [duplicating, setDuplicating] = useState(false);
     const duplicateBusy = useRef(false);
@@ -1589,7 +1598,7 @@ const TableView: React.FC<TableViewProps> = memo(
               clearCheckedRows();
             }}
             onUndo={undo}
-            onDismissFeedback={() => setBatchFeedback(null)}
+            onDismissFeedback={dismissFeedback}
           />
         )}
 

@@ -109,13 +109,14 @@ const SelectEditor: React.FC<SelectEditorProps> = ({
     return null;
   };
 
+  const commitSelection = (next: SelectOption[]) => {
+    setSelectedOptions(next);
+    onCellValueChange(isMultiSelect ? next.map(option => option.id) : (next[0]?.id ?? null));
+  };
+
   const removeSelectedOption = useMemoizedFn((optionId: string) => {
-    onCellValueChange(
-      isMultiSelect
-        ? selectedOptions.filter(item => item.id !== optionId).map(o => o.id)
-        : selectedOptions.filter(item => item.id !== optionId)[0].id
-    );
-    setSelectedOptions(selectedOptions.filter(item => item.id !== optionId));
+    const next = selectedOptions.filter(item => item.id !== optionId);
+    if (next.length !== selectedOptions.length) commitSelection(next);
   });
 
   const deleteOption = useMemoizedFn((option: SelectOption) => {
@@ -130,10 +131,7 @@ const SelectEditor: React.FC<SelectEditorProps> = ({
     }) as ColumnDef<{ options: SelectOption[] }>;
     onColumnChange?.(newColumn);
 
-    // 如果该选项被选中，则从选中项中移除
-    const newSelectedOptions = selectedOptions.filter(selected => selected.id !== option.id);
-    setSelectedOptions(newSelectedOptions);
-    onCellValueChange(isMultiSelect ? newSelectedOptions.map(o => o.id) : newSelectedOptions[0].id);
+    removeSelectedOption(option.id);
   });
 
   const changeOptionColor = useMemoizedFn(
@@ -152,9 +150,6 @@ const SelectEditor: React.FC<SelectEditorProps> = ({
         selected.id === option.id ? { ...selected, color: newColor } : selected
       );
       setSelectedOptions(newSelectedOptions);
-      onCellValueChange(
-        isMultiSelect ? newSelectedOptions.map(o => o.id) : newSelectedOptions[0].id
-      );
     }
   );
 
@@ -185,16 +180,15 @@ const SelectEditor: React.FC<SelectEditorProps> = ({
     let newSelectedOptions: SelectOption[];
 
     if (isMultiSelect) {
-      if (selectedOptions.includes(option)) {
-        newSelectedOptions = selectedOptions.filter(item => item !== option);
+      if (selectedOptions.some(item => item.id === option.id)) {
+        newSelectedOptions = selectedOptions.filter(item => item.id !== option.id);
       } else {
         newSelectedOptions = [...selectedOptions, option];
       }
     } else {
       newSelectedOptions = [option];
     }
-    setSelectedOptions(newSelectedOptions);
-    onCellValueChange(isMultiSelect ? newSelectedOptions.map(o => o.id) : newSelectedOptions[0].id);
+    commitSelection(newSelectedOptions);
   });
 
   const handleKeyDown = useMemoizedFn((e: React.KeyboardEvent) => {
@@ -215,7 +209,6 @@ const SelectEditor: React.FC<SelectEditorProps> = ({
       setSearchTerm("");
     } else if (e.key === "Escape") {
       setIsOpen(false);
-      onCellValueChange(isMultiSelect ? selectedOptions.map(o => o.id) : selectedOptions[0].id);
       onFinishEdit();
     }
   });

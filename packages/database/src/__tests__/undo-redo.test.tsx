@@ -4,13 +4,14 @@ import { DndProvider } from "react-dnd";
 import { HTML5Backend } from "react-dnd-html5-backend";
 import { afterEach, expect, it, vi } from "vitest";
 import Database, { type DatabaseRef } from "../Database";
+import type { DatabaseViewComponentProps } from "../views/types";
 import type { DatabaseProps, TableViewConfig } from "../types";
 
 const mocks = vi.hoisted(() => ({ state: null as Record<string, unknown> | null }));
 vi.mock("../views/TableView", async () => {
   const { default: useStore } = await import("../hooks/useDatabaseStore");
   return {
-    default: function Table() {
+    default: function Table({ startResize }: DatabaseViewComponentProps) {
       const state = useStore(s => s);
       mocks.state = state as unknown as Record<string, unknown>;
       return (
@@ -25,6 +26,7 @@ vi.mock("../views/TableView", async () => {
               state.setFilters({ id: "f1", type: "group", logic: "and", children: [] })
             }
           />
+          <button data-drag-width onMouseDown={e => startResize?.("value", e.clientX, 200)} />
           <button data-resize onClick={() => state.resizeColumn("value", 333)} />
           <button data-move-column onClick={() => state.moveColumn("extra", "value")} />
           <input data-inside-input />
@@ -158,6 +160,42 @@ it("删除列后撤销：列与该列单元格值回来", async () => {
   const change = save.mock.calls[1][1];
   expect(change.columnsChanged).toBe(true);
   expect(change.rows.upsert).toContainEqual(expect.objectContaining({ id: "r1", extra: "备注一" }));
+});
+
+it("拖动列宽只在结束时提交最终宽度，拖回原宽不写入", async () => {
+  const { ref, save, saveView } = await mount();
+  const initialWidths = stateOf().viewConfig.columnWidths;
+  const drag = (type: string, clientX: number) => {
+    const target = type === "mousedown" ? host.querySelector("[data-drag-width]") : document;
+    if (!target) throw new Error("列宽手柄未挂载");
+    act(() => {
+      target.dispatchEvent(new MouseEvent(type, { clientX, bubbles: true }));
+    });
+  };
+  drag("mousedown", 100);
+  drag("mousemove", 170);
+  drag("mousemove", 100);
+  drag("mouseup", 100);
+  drag("mousedown", 100);
+  drag("mousemove", 180);
+  drag("mousemove", 210);
+  expect(save).not.toHaveBeenCalled();
+  expect(saveView).not.toHaveBeenCalled();
+  drag("mouseup", 210);
+  expect(saveView).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ columnWidths: { ...initialWidths, value: 310 } })
+  );
+  expect(save).toHaveBeenCalledTimes(1);
+
+  drag("mousedown", 100);
+  drag("mousemove", 140);
+  const view = { id: 2, type: "table", name: "另一视图", order: 1, config: stateOf().viewConfig };
+  await act(async () =>
+    ref.current?.dispatch({ type: "view.receive", view, activate: true }, "external")
+  );
+  drag("mouseup", 140);
+  expect(saveView).toHaveBeenCalledTimes(1);
+  expect(save).toHaveBeenCalledTimes(1);
 });
 
 it("撤销不改变视图配置：筛选、表尾与列宽保持", async () => {

@@ -28,6 +28,7 @@ export interface DatabaseViewComponentProps {
   config?: DatabaseConfig;
   /** 表格视图专用：列宽拖拽起点 */
   startResize?: (columnId: string, startX: number, startWidth: number) => void;
+  resizePreview?: { columnId: string; width: number } | null;
   /** 日历视图专用：铺在页面纸上，工具栏左右内距对齐页签条 */
   bare?: boolean;
 }

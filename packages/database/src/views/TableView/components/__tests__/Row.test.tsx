@@ -38,34 +38,56 @@ describe("表格行拖拽手柄", () => {
     moveRow?: () => void;
     readonly?: boolean;
     reorderDisabledReason?: string;
+    ids?: string[];
   }) =>
     act(() =>
       root.render(
         <DndProvider backend={HTML5Backend}>
-          <Row
-            row={{ id: "r1", title: "一" }}
-            rowIndex={1}
-            columns={[{ id: "title", title: "标题", type: "text" }]}
-            columnOrder={["title"]}
-            columnWidths={{}}
-            theme="light"
-            readonly={props.readonly ?? false}
-            pluginManager={pluginManager}
-            selectedCell={null}
-            editingCell={null}
-            onCellSelect={vi.fn()}
-            onCellDoubleClick={vi.fn()}
-            onStartEditing={vi.fn()}
-            onStopEditing={vi.fn()}
-            onCellChange={vi.fn()}
-            onColumnChange={vi.fn()}
-            moveRow={props.moveRow}
-            reorderDisabledReason={props.reorderDisabledReason}
-            deleteRow={vi.fn()}
-          />
+          {(props.ids ?? ["r1"]).map((id, index) => (
+            <Row
+              key={id}
+              row={{ id, title: "一" }}
+              rowIndex={index + 1}
+              columns={[{ id: "title", title: "标题", type: "text" }]}
+              columnOrder={["title"]}
+              columnWidths={{}}
+              theme="light"
+              readonly={props.readonly ?? false}
+              pluginManager={pluginManager}
+              selectedCell={null}
+              editingCell={null}
+              onCellSelect={vi.fn()}
+              onCellDoubleClick={vi.fn()}
+              onStartEditing={vi.fn()}
+              onStopEditing={vi.fn()}
+              onCellChange={vi.fn()}
+              onColumnChange={vi.fn()}
+              moveRow={props.moveRow}
+              reorderDisabledReason={props.reorderDisabledReason}
+              deleteRow={vi.fn()}
+            />
+          ))}
         </DndProvider>
       )
     );
+
+  it("在同一行反复悬停不换位，放下时只提交一次排序", () => {
+    const moveRow = vi.fn();
+    renderRow({ moveRow, ids: ["a", "b"] });
+    const [source, target] = container.querySelectorAll('[draggable="true"]');
+    const drag = (node: Element, type: string) => {
+      act(() => {
+        node.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }));
+      });
+    };
+    drag(source, "dragstart");
+    drag(target, "dragenter");
+    drag(target, "dragover");
+    drag(target, "dragover");
+    expect(moveRow).not.toHaveBeenCalled();
+    drag(target, "drop");
+    expect(moveRow).toHaveBeenCalledExactlyOnceWith("a", "b");
+  });
 
   it("可排序时：拖拽源只绑在手柄上，整行不再可拖", () => {
     renderRow({ moveRow: vi.fn() });

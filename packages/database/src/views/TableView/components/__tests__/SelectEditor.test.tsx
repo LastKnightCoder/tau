@@ -54,6 +54,22 @@ const optionRow = (name: string) =>
   );
 
 describe("SelectEditor multiple", () => {
+  it.each([false, true])("移除最后一个选项后按 Esc 保留空值，多选=%s", multiple => {
+    const onChange = renderEditor(multiple ? ["opt-a"] : "opt-a", multiple);
+    const cell = host.querySelector("div");
+    if (!cell) throw new Error("单元格未挂载");
+    click(cell);
+    const input = document.querySelector("input");
+    const remove = input?.previousElementSibling?.querySelector("button");
+    if (!input || !remove) throw new Error("未找到已选项的移除按钮");
+    click(remove);
+    expect(onChange).toHaveBeenCalledExactlyOnceWith(multiple ? [] : null);
+    act(() => {
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])("选词回车不新建拼音选项，确认文字后仍可选择已有项，多选=%s", multiple => {
     const onChange = renderEditor(multiple ? ["opt-a"] : "opt-a", multiple);
     const cell = host.querySelector("div");

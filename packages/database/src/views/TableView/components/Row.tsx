@@ -165,23 +165,15 @@ const Row: React.FC<RowProps> = memo(
       [row.id, moveRow, readonly]
     );
 
-    const [, drop] = useDrop(
+    const [{ isOver }, drop] = useDrop(
       () => ({
         accept: ROW_TYPE,
+        canDrop: (item: RowDragItem) => !readonly && Boolean(moveRow) && item.id !== row.id,
         collect: (monitor: DropTargetMonitor) => ({
-          isOver: monitor.isOver(),
-          canDrop: !readonly && monitor.canDrop(),
+          isOver: monitor.isOver() && monitor.canDrop(),
         }),
-        hover: (item: RowDragItem) => {
-          if (!ref.current || !moveRow || readonly) {
-            return;
-          }
-
-          if (item.id === row.id) {
-            return;
-          }
-
-          moveRow(item.id, row.id);
+        drop: (item: RowDragItem) => {
+          moveRow?.(item.id, row.id);
         },
       }),
       [row.id, moveRow, readonly]
@@ -296,6 +288,7 @@ const Row: React.FC<RowProps> = memo(
         className={classnames(
           "group/row border-line-2 flex h-full w-full min-w-max flex-row border-b",
           "ease-tau-out transition-colors duration-[160ms]",
+          isOver && "ring-accent ring-1 ring-inset",
           isChecked
             ? "bg-selected"
             : rowHighlightColor
