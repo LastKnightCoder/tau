@@ -1,7 +1,7 @@
 import type { Disposable } from "./contract";
-import type { ImporterDefinition } from "@tau/content-import";
+import type { ImporterDefinition } from "@tau/content-import/author";
 
-export { defineImporter, importDocumentUrl, importResourceUrl } from "@tau/content-import";
+export { defineImporter, importDocumentUrl, importResourceUrl } from "@tau/content-import/author";
 export type {
   ImporterDefinition,
   ImportSource,
@@ -16,7 +16,7 @@ export type {
   ImportDiagnostic,
   ImportMetadata,
   ImportDatabaseRow,
-} from "@tau/content-import";
+} from "@tau/content-import/author";
 
 /** Importers parse the selected source; the host owns preview, writes and undo. */
 export interface PluginImporters {

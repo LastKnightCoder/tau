@@ -17,7 +17,7 @@ import {
   snapshotContributionText,
 } from "./contribution-i18n";
 import type { PluginHomePanelInput } from "./home";
-import type { ImporterDefinition } from "@tau/content-import";
+import type { ImporterDefinition } from "@tau/content-import/author";
 import type { PluginWindowDefinition } from "./windows";
 import {
   createI18nRuntime,
