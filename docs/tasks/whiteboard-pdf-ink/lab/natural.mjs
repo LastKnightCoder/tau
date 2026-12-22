@@ -286,6 +286,44 @@ export function checkNatural(filter, compare, pen = naturalPen) {
   };
 }
 
+// 方向补偿曾把孤立横跳当成转弯，同时要保住带噪弯钩的真实上挑。
+export function checkTurn(filter, compare, previous, candidate) {
+  return [74, 97, 113, 137, 218].map(hz => {
+    const n = Math.round(hz * 0.2);
+    const spike = trace(2 * n, i => [(45 * i) / hz, i === n ? 180 / hz : 0, 0.15], hz);
+    const run = (rows, pen) => filter(rows, { ...defaults, ...pen, width: 2.5 });
+    const sway = pen => Math.max(...run(spike, pen).filter((_, i) => i % 4 === 1));
+    assert.ok(sway(candidate) <= sway(previous), "孤立横跳被当作折钩放大");
+    const samples = Array.from({ length: 12 }, (_, j) =>
+      trace(
+        n + 1,
+        i => {
+          const t = i / n,
+            u = Math.max(0, (t - 0.62) / 0.38);
+          const x = 0.45 * t - 4.2 * u * u;
+          const y = t <= 0.62 ? (13 * t) / 0.62 : 13 + 1.6 * u - 4.6 * u * u;
+          return [
+            x + 0.15 * Math.sin(i * 2.1 + j * 1.7),
+            y + 0.15 * Math.sin(i * 1.8 - j),
+            0.07 + 0.09 * Math.sin(Math.PI * t),
+          ];
+        },
+        hz
+      )
+    );
+    compare(samples[0], { ...defaults, ...candidate, width: 2.5 }, 3);
+    const error = pen =>
+      samples.reduce((sum, rows) => {
+        const line = run(rows, pen);
+        return sum + Math.hypot(line.at(-4) - rows.at(-4), line.at(-3) - rows.at(-3));
+      }, 0) / samples.length;
+    const before = error(previous),
+      after = error(candidate);
+    assert.ok(after < before, "强扰动下的弯钩末点偏差没有减小");
+    return { hz, before, after };
+  });
+}
+
 // 小竖钩的上挑只有 1.6 个单位，平滑过强会把整段吞成圆头。
 export function checkFineWriting(filter, compare, prior, candidate) {
   return [60, 120, 240].map(hz => {

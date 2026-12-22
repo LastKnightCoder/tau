@@ -10,6 +10,7 @@ export default async page =>
       preciseOutline,
       detailedOutline,
       fineWriting,
+      turnFollow,
       cutMask,
     } = await import("/packages/ink/validation/session.mjs");
     const { paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
@@ -73,6 +74,7 @@ export default async page =>
           preciseOutline,
           detailedOutline,
           fineWriting,
+          turnFollow,
         ]) {
           const refine = usesContour(profile.mode, "pen");
           const geometry = renderRows(filter, makeStroke(input, "pen", 0), {
@@ -95,7 +97,7 @@ export default async page =>
               name,
               scale,
               mode: profile.mode,
-              candidate: profile === fineWriting,
+              candidate: profile === turnFollow,
               before,
               after,
               reduction: 1 - after.rms / before.rms,
@@ -110,6 +112,7 @@ export default async page =>
       preciseOutline,
       detailedOutline,
       fineWriting,
+      turnFollow,
     ]) {
       const mark = makeStroke(straight, "pen", 2);
       mark.brush = { ...profile, width: 9, response: 0.95 };

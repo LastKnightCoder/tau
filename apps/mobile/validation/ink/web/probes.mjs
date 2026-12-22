@@ -1,6 +1,6 @@
 import { legibility, handwriting } from "./legibility.mjs";
 import { cover, handoff, latency, viewport } from "./cover.mjs";
-import { dense, limits, volume, allocations, fileHeap, saveCosts } from "./load.mjs";
+import { dense, selection, limits, volume, allocations, fileHeap, saveCosts } from "./load.mjs";
 import { openPacket } from "./book.mjs";
 import { eraseRadius } from "./editor.mjs";
 import { relay } from "./relay.mjs";
@@ -8,11 +8,7 @@ import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs"
 import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
-import {
-  fineWriting,
-  restore,
-  serialize,
-} from "../../../../../packages/ink/validation/session.mjs";
+import { turnFollow, restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
 import { surface, painted } from "./native.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { exportSheet, prepareImport } from "./exchange.mjs";
@@ -1311,7 +1307,7 @@ async function journal({ request, editor, native, book, save, flush, refresh, cu
   const first = editor.strokes[0];
   requireResult(
     editor.strokes.length === 2 &&
-      first.brush.mode === fineWriting.mode &&
+      first.brush.mode === turnFollow.mode &&
       first.color === 2 &&
       first.brush.width === 7 &&
       first.dx === 12 &&
@@ -1472,6 +1468,7 @@ export const probes = {
   recovery,
   sampleSwitch,
   cover,
+  selection,
   dense,
   limits,
   brushes,

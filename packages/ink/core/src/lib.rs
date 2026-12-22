@@ -10,6 +10,7 @@ const BOUNDED_OUTLINE: u32 = 10;
 const PRECISE_OUTLINE: u32 = 11;
 const DETAILED_OUTLINE: u32 = 12;
 const FINE_WRITING: u32 = 13;
+const TURN_FOLLOW: u32 = 14;
 
 pub const MAX_SAMPLES: usize = 1_000_000;
 pub const MAX_SHORT_LINE_POINTS: usize = 32;
@@ -74,6 +75,9 @@ pub struct Filter {
     previous_dt: f32,
     turn: f32,
     wobble: f32,
+    tangent: [f32; 2],
+    bearing: [f32; 2],
+    corner: f32,
     last_step: [f32; 2],
     force: Option<Force>,
 }
@@ -101,7 +105,7 @@ impl Force {
             let jitter = (1.0 - error.abs().max(self.last_error.abs()) / 0.18).max(0.0);
             slow *= 1.0 - 0.8 * jitter;
         }
-        if mode == FINE_WRITING {
+        if mode >= FINE_WRITING {
             // 只有原始压力和滞后量都继续向同一侧变化时才加快跟随。
             let change = pressure - self.previous_pressure;
             let continuing = self.pressure_run * change > 0.0;
@@ -154,7 +158,7 @@ impl Force {
         let base = width * (1.0 + response * (1.5 * self.value - 0.75));
         // 需要真实的减压和移动。点、等宽笔和细线保留可见的圆头。
         // 连笔中途的谷值仍保留笔身，接近离纸时才施加额外收锋。
-        let light = if mode == FINE_WRITING {
+        let light = if mode >= FINE_WRITING {
             ((0.21 - self.value) / 0.19).clamp(0.0, 1.0)
         } else {
             (1.0 - self.value / 0.3).max(0.0)
@@ -265,6 +269,40 @@ impl Filter {
         Some((axis, strength * alpha(32.0, dt) / norm))
     }
 
+    // 用两个时间尺度的行笔方向确认转弯。单次横跳没有持续的转向证据。
+    fn turn_axis(&mut self, [x, y]: [f32; 2], dt: f32) -> Option<([f32; 2], f32)> {
+        if dt >= 0.035 || x * x + y * y > 260.0 * 260.0 {
+            self.tangent = [0.0; 2];
+            self.bearing = [0.0; 2];
+            self.corner = 0.0;
+            return None;
+        }
+        let [a, b] = self.tangent;
+        let blend = dt / (dt + 0.011);
+        let u = a + blend * (x - a);
+        let v = b + blend * (y - b);
+        self.tangent = [u, v];
+        let [p, q] = self.bearing;
+        let slow = dt / (dt + 0.033);
+        self.bearing = [p + (u - p) * slow, q + (v - q) * slow];
+        let norm = u * u + v * v;
+        let prior = p * p + q * q;
+        self.corner *= 0.032 / (0.032 + dt);
+        if norm < 24.0 * 24.0 || (a * u + b * v) <= 0.0 || x * u + y * v <= 0.0 {
+            return None;
+        }
+        if prior > 24.0 * 24.0 {
+            let previous = (a * p + b * q) / ((a * a + b * b) * prior).sqrt().max(f32::EPSILON);
+            let current = (u * p + v * q) / (norm * prior).sqrt();
+            let alignment = current.max(previous);
+            self.corner = self.corner.max(((0.76 - alignment) / 0.35).clamp(0.0, 1.0));
+        }
+        let speed = norm.sqrt();
+        let trust =
+            ((speed - 24.0) / 28.0).clamp(0.0, 1.0) * ((180.0 - speed) / 60.0).clamp(0.0, 1.0);
+        Some(([u, v], trust * self.corner * alpha(24.0, dt) / norm))
+    }
+
     fn follow_direction(&mut self, [x, y]: [f32; 2], beta: f32) -> Option<([f32; 2], f32)> {
         let [a, b] = self.last_speed;
         let shared = common_speed([x, y], [a, b]);
@@ -351,7 +389,7 @@ impl Filter {
         curve: u32,
     ) -> bool {
         if !matches!(curve, 1..=3)
-            || mode > FINE_WRITING
+            || mode > TURN_FOLLOW
             || !(0.1..=128.0).contains(&width)
             || !(0.0..=1.0).contains(&response)
             || !(0.0..=1.0).contains(&beta)
@@ -390,8 +428,13 @@ impl Filter {
                     1 => alpha(8.0, dt),
                     _ => {
                         let speed = [(input[0] - previous[0]) / dt, (input[1] - previous[1]) / dt];
-                        let fine_axis = if brush_mode == FINE_WRITING {
+                        let fine_axis = if brush_mode >= FINE_WRITING {
                             self.fine_axis(speed, dt)
+                        } else {
+                            None
+                        };
+                        let turn_axis = if brush_mode == TURN_FOLLOW {
+                            self.turn_axis(speed, dt)
                         } else {
                             None
                         };
@@ -425,6 +468,13 @@ impl Filter {
                                 advance[0] += x * step;
                                 advance[1] += y * step;
                             }
+                        }
+                        if let Some(([x, y], gain)) = turn_axis {
+                            let dx = (1.0 - weight) * (input[0] - self.position[0]) - advance[0];
+                            let dy = (1.0 - weight) * (input[1] - self.position[1]) - advance[1];
+                            let step = gain * (dx * x + dy * y).max(0.0);
+                            advance[0] += step * x;
+                            advance[1] += step * y;
                         }
                         weight
                     }

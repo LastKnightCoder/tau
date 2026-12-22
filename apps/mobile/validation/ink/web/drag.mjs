@@ -1,48 +1,144 @@
 import {
-  drawSelection,
+  fillInk,
   paintStroke,
+  sampleLayer,
+  samplingFactor,
   strokeGeometry,
   view,
 } from "../../../../../packages/ink/validation/paper.mjs";
 
-// 选中时绘制的墨迹直接用于拖动。逐笔按原顺序合成，避免把下层的选区提到其他笔迹上方。
+// 只在画板上方绘制辅助线，结束圈选不必擦掉底下的墨迹再重画。
+export class SelectionGuide {
+  constructor(canvas) {
+    const svg = name => document.createElementNS("http://www.w3.org/2000/svg", name);
+    this.root = svg("svg");
+    this.root.style.cssText =
+      "position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
+    this.root.setAttribute("aria-hidden", "true");
+    this.root.setAttribute("viewBox", "0 0 960 500");
+    this.root.setAttribute("fill", "none");
+    this.root.setAttribute("stroke", "#a74926");
+    this.path = svg("polyline");
+    this.box = svg("rect");
+    this.root.append(this.path, this.box);
+    canvas.after(this.root);
+    this.resize(canvas);
+  }
+
+  resize(canvas) {
+    const { scale } = view(canvas);
+    this.root.setAttribute("stroke-width", 1.4 / scale);
+    this.root.setAttribute("stroke-dasharray", 5 / scale + " " + 4 / scale);
+  }
+
+  append(points, continuous) {
+    if (!continuous) this.path.points.clear();
+    for (let i = continuous && this.path.points.numberOfItems ? 1 : 0; i < points.length; i++) {
+      const point = this.root.createSVGPoint();
+      [point.x, point.y] = points[i];
+      this.path.points.appendItem(point);
+    }
+  }
+
+  show([x, y, right, bottom], dx = 0, dy = 0) {
+    this.path.points.clear();
+    if (!Number.isFinite(x)) {
+      this.box.removeAttribute("width");
+      return;
+    }
+    this.box.setAttribute("x", x - 8 + dx);
+    this.box.setAttribute("y", y - 8 + dy);
+    this.box.setAttribute("width", right - x + 16);
+    this.box.setAttribute("height", bottom - y + 16);
+  }
+}
+
+// 把同一倍率的小笔迹成批画入临时画布，再读回各自的区域。每次最多使用一百万个采样像素。
+function rasterize(layer, dest, entries, k, factor) {
+  const side = 1024 / factor;
+  const ctx = layer.getContext("2d");
+  if (layer.width !== 1024) layer.width = 1024;
+  if (layer.height !== 1024) layer.height = 1024;
+  let start = 0;
+  while (start < entries.length) {
+    let x = 0,
+      y = 0,
+      height = 0,
+      end = start;
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, layer.width, layer.height);
+    for (; end < entries.length; end++) {
+      const entry = entries[end];
+      const { w, h, u, v, left, top, geometry, style } = entry;
+      if (x + w > side) {
+        x = 0;
+        y += height;
+        height = 0;
+      }
+      if (y + h > side) break;
+      entry.sx = x;
+      entry.sy = y;
+      ctx.save();
+      ctx.setTransform(
+        k * factor,
+        0,
+        0,
+        k * factor,
+        (u - left + x) * factor,
+        (v - top + y) * factor
+      );
+      if (style.cuts.length) {
+        ctx.beginPath();
+        ctx.rect((left - u) / k, (top - v) / k, w / k, h / k);
+        ctx.clip();
+      }
+      fillInk(ctx, geometry.outline, style.color, style.cuts);
+      ctx.restore();
+      x += w;
+      height = Math.max(height, h);
+    }
+    const src = sampleLayer(layer, side, y + height, factor);
+    const scale = Math.min(2, factor);
+    for (let i = start; i < end; i++) {
+      const {
+        slot: [a, b],
+        sx,
+        sy,
+        w,
+        h,
+      } = entries[i];
+      dest.clearRect(a, b, w, h);
+      dest.drawImage(src, sx * scale, sy * scale, w * scale, h * scale, a, b, w, h);
+    }
+    start = end;
+  }
+}
+
+// 进入套索后分批准备可复用的墨迹。逐笔按原顺序合成，避免把下层的选区提到其他笔迹上方。
 export class DragPreview {
   dx = 0;
   dy = 0;
-  column = 0;
-  row = 0;
-  rowHeight = 0;
+  frame = 0;
 
   constructor(editor) {
     const { canvas, filter, config, strokes, selected, colors } = editor;
-    const { x, y, scale, ratio } = view(canvas);
+    const { x: offsetX, y: offsetY, scale, ratio } = view(canvas);
     this.strokes = strokes;
-    this.selected = selected;
     this.colors = colors;
     this.layout = [canvas.clientWidth, canvas.clientHeight, devicePixelRatio];
     this.visible = [];
-    this.x = x * ratio;
-    this.y = y * ratio;
-    this.scale = scale;
+    this.x = offsetX * ratio;
+    this.y = offsetY * ratio;
     this.k = scale * ratio;
-    this.bounds = [Infinity, Infinity, -Infinity, -Infinity];
     this.entries = strokes.map(stroke => {
       const geometry = strokeGeometry(stroke, filter, config);
       const [x0, y0, x1, y1] = geometry.bounds;
-      const moving = selected.has(stroke);
-      if (moving) {
-        const b = this.bounds;
-        b[0] = Math.min(b[0], x0 + stroke.dx);
-        b[1] = Math.min(b[1], y0 + stroke.dy);
-        b[2] = Math.max(b[2], x1 + stroke.dx);
-        b[3] = Math.max(b[3], y1 + stroke.dy);
-      }
       const u = this.x + stroke.dx * this.k;
       const v = this.y + stroke.dy * this.k;
       const left = Math.floor(u + x0 * this.k) - 2;
       const top = Math.floor(v + y0 * this.k) - 2;
-      const w = Math.ceil(u + x1 * this.k) + 2 - left;
-      const h = Math.ceil(v + y1 * this.k) + 2 - top;
+      const w = Math.ceil((x1 - x0) * this.k) + 5;
+      const h = Math.ceil((y1 - y0) * this.k) + 5;
       const style = {
         color: colors[stroke.color],
         high: stroke.tool === "high",
@@ -50,8 +146,10 @@ export class DragPreview {
         refine: geometry.rows !== geometry.samples,
         detailed: geometry.detailed,
       };
-      return { geometry, style, moving, u, v, left, top, w, h };
+      const factor = style.refine ? samplingFactor(this.k, w, h, style.detailed) : 1;
+      return { geometry, style, factor, u, v, left, top, w, h };
     });
+    this.select(selected);
     this.atlas = document.createElement("canvas");
     this.atlas.width = Math.min(2048, Math.max(512, canvas.width));
     const pixels = this.entries.reduce((sum, { w, h }) => sum + w * h, 0);
@@ -60,13 +158,47 @@ export class DragPreview {
     this.atlas.addEventListener("contextlost", () => {
       this.buffer = null;
     });
+    let x = 0,
+      y = 0,
+      row = 0;
+    for (const entry of this.entries) {
+      const { w, h, style, factor } = entry;
+      if (style.high || Math.max(w, h) * factor > 1024 || w > this.atlas.width) continue;
+      if (x + w > this.atlas.width) {
+        x = 0;
+        y += row;
+        row = 0;
+      }
+      if (y + h > this.atlas.height) continue;
+      entry.slot = [x, y];
+      entry.dirty = true;
+      x += w;
+      row = Math.max(row, h);
+    }
   }
 
-  matches({ canvas, strokes, selected, colors }) {
+  select(selected) {
+    if (this.selected === selected && this.count === selected.size) return;
+    this.selected = selected;
+    this.count = selected.size;
+    const bounds = [Infinity, Infinity, -Infinity, -Infinity];
+    this.entries.forEach((entry, i) => {
+      const stroke = this.strokes[i];
+      entry.moving = selected.has(stroke);
+      if (!entry.moving) return;
+      const [x, y, right, bottom] = entry.geometry.bounds;
+      bounds[0] = Math.min(bounds[0], x + stroke.dx);
+      bounds[1] = Math.min(bounds[1], y + stroke.dy);
+      bounds[2] = Math.max(bounds[2], right + stroke.dx);
+      bounds[3] = Math.max(bounds[3], bottom + stroke.dy);
+    });
+    this.bounds = bounds;
+  }
+
+  matches({ canvas, strokes, colors }) {
     const [w, h, ratio] = this.layout;
     return (
       this.strokes === strokes &&
-      this.selected === selected &&
       this.colors === colors &&
       canvas.clientWidth === w &&
       canvas.clientHeight === h &&
@@ -75,37 +207,84 @@ export class DragPreview {
   }
 
   dispose() {
+    cancelAnimationFrame(this.frame);
     this.atlas.width = this.atlas.height = 0;
   }
 
-  // 只在首次进入重绘区域时分配。荧光笔需要与当时的下层墨色正片叠底。
-  cache(entry, layer) {
-    const { atlas, k } = this;
-    const { w, h, style, geometry, u, v, left, top } = entry;
-    if (!this.buffer || style.high || w > atlas.width || h > atlas.height) return null;
-    if (this.column + w > atlas.width) {
-      this.column = 0;
-      this.row += this.rowHeight;
-      this.rowHeight = 0;
+  raster(layer, entries) {
+    if (!this.buffer) return;
+    const groups = new Map();
+    for (const entry of entries) {
+      if (!entry.dirty) continue;
+      if (!groups.has(entry.factor)) groups.set(entry.factor, []);
+      groups.get(entry.factor).push(entry);
     }
-    if (this.row + h > atlas.height) return null;
-    const x = this.column,
-      y = this.row;
-    this.column += w;
-    this.rowHeight = Math.max(this.rowHeight, h);
-    const ctx = this.buffer;
-    ctx.setTransform(k, 0, 0, k, u - left + x, v - top + y);
-    paintStroke(ctx, layer, geometry.outline, geometry.bounds, style);
-    return [x, y];
+    for (const [factor, group] of groups) {
+      rasterize(layer, this.buffer, group, this.k, factor);
+      for (const entry of group) entry.dirty = false;
+    }
   }
 
-  draw({ canvas, layer }, dx, dy, full = false) {
+  schedule(editor) {
+    cancelAnimationFrame(this.frame);
+    const pending = this.entries.filter(e => e.dirty);
+    if (!pending.length && !this.refining) return;
+    const work = () => {
+      if (!this.matches(editor)) return;
+      // 高倍率和长笔限制本帧采样量，短笔优先在落笔圈选期间准备完。
+      let pixels = 0,
+        count = 0;
+      for (const entry of pending) {
+        pixels += entry.w * entry.h * entry.factor ** 2;
+        if (count && (pixels > 1024 * 1024 || count === 112)) break;
+        count++;
+      }
+      this.raster(editor.layer, pending.splice(0, count));
+      if (pending.length && this.buffer) this.frame = requestAnimationFrame(work);
+      else this.finish(editor);
+    };
+    this.frame = requestAnimationFrame(work);
+  }
+
+  finish(editor) {
+    if (!this.refining) return;
+    this.draw(editor, this.dx / this.k, this.dy / this.k, "refine");
+    this.refining = false;
+  }
+
+  // 按原始浮点位移提交。整数设备像素可直接换位置，余下的亚像素差异只细化已移动的笔。
+  commit(editor, dx, dy) {
+    this.draw(editor, dx, dy);
+    const { k } = this;
+    this.strokes = editor.strokes;
+    for (const e of this.entries) {
+      if (!e.moving) continue;
+      e.u += dx * k;
+      e.v += dy * k;
+      e.left += this.dx;
+      e.top += this.dy;
+      if (dx * k !== this.dx || dy * k !== this.dy) {
+        const [x, y] = e.geometry.bounds;
+        e.left = Math.floor(e.u + x * k) - 2;
+        e.top = Math.floor(e.v + y * k) - 2;
+        if (e.slot) e.dirty = true;
+        this.refining = true;
+      }
+    }
+    this.dx = this.dy = 0;
+    this.select(editor.selected);
+    this.schedule(editor);
+  }
+
+  draw({ canvas, layer }, dx, dy, stage = "move") {
     // 暂画对齐设备像素，抬笔时按原始浮点位移重新绘制和提交。
     const { k, x, y, bounds } = this;
     const mx = Math.round(dx * k),
       my = Math.round(dy * k);
-    if (!full && mx === this.dx && my === this.dy) return;
-    const margin = 8 * k + 0.7 * (k / this.scale) + 3;
+    if (stage === "move" && mx === this.dx && my === this.dy) return;
+    // 选框已在独立图层，只需给抗锯齿边缘留白。
+    const margin = 4;
+    const full = stage === "page";
     const left = full
       ? 0
       : Math.max(0, Math.floor(x + bounds[0] * k + Math.min(mx, this.dx) - margin));
@@ -137,9 +316,9 @@ export class DragPreview {
         const u = entry.left + (moving ? mx : 0);
         const v = entry.top + (moving ? my : 0);
         if (u >= right || v >= bottom || u + w <= left || v + h <= top) continue;
-        if (entry.slot === undefined) entry.slot = this.cache(entry, layer);
         visible.push(entry);
       }
+      this.raster(layer, visible);
       for (const entry of visible) {
         const { moving, w, h, geometry, style } = entry;
         if (this.buffer && entry.slot) {
@@ -152,8 +331,6 @@ export class DragPreview {
           paintStroke(ctx, layer, geometry.outline, geometry.bounds, style);
         }
       }
-      ctx.setTransform(k, 0, 0, k, x + mx, y + my);
-      drawSelection(ctx, this.scale, bounds);
     } finally {
       ctx.restore();
     }

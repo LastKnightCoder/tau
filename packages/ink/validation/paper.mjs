@@ -154,7 +154,7 @@ function fit(value, current, maximum) {
 const maxCoverage = 1024 * 1024;
 const halfLayers = new WeakMap();
 
-function samplingFactor(scale, w, h, detailed) {
+export function samplingFactor(scale, w, h, detailed) {
   let factor = scale <= 1.5 ? 4 : scale <= 3 || detailed ? 2 : 1;
   while (factor > 1 && (w * h * factor * factor > maxCoverage || Math.max(w, h) * factor > 4096))
     factor /= 2;
@@ -169,6 +169,11 @@ export function composite(ctx, layer, area, factor) {
   }
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "low";
+  const src = sampleLayer(layer, w, h, factor);
+  ctx.drawImage(src, 0, 0, 2 * w, 2 * h, ...area);
+}
+
+export function sampleLayer(layer, w, h, factor) {
   let src = layer;
   if (factor === 4) {
     let half = halfLayers.get(layer);
@@ -183,7 +188,16 @@ export function composite(ctx, layer, area, factor) {
     temp.drawImage(layer, 0, 0, 4 * w, 4 * h, 0, 0, 2 * w, 2 * h);
     src = half;
   }
-  ctx.drawImage(src, 0, 0, 2 * w, 2 * h, ...area);
+  return src;
+}
+
+export function fillInk(ctx, shape, color, cuts) {
+  ctx.fillStyle = color;
+  ctx.fill(shape);
+  if (cuts.length) {
+    ctx.globalCompositeOperation = "destination-out";
+    for (const cut of cuts) ctx.fill(cut.shape);
+  }
 }
 
 export function paintStroke(
@@ -254,12 +268,7 @@ export function paintStroke(
         (transform.f - top) * factor
       );
     } else target.save();
-    target.fillStyle = color;
-    target.fill(shape);
-    if (cuts.length) {
-      target.globalCompositeOperation = "destination-out";
-      for (const cut of cuts) target.fill(cut.shape);
-    }
+    fillInk(target, shape, color, cuts);
     target.restore();
     ctx.save();
     if (high) {

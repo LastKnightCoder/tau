@@ -219,6 +219,8 @@ canvas {
   white-space: nowrap;
 }
 #selection + #hint {
+  /* 选区按钮出现时保持画布高度，避免触发整页重绘。 */
+  line-height: 2;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

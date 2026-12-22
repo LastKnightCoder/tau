@@ -1,9 +1,9 @@
 import { eraseSegments, projection } from "./viewport.mjs";
 import { createLasso, adjustSelection } from "../../../../../packages/ink/validation/lasso.mjs";
 import { proposeJoin } from "./continuation.mjs";
-import { DragPreview } from "./drag.mjs";
+import { DragPreview, SelectionGuide } from "./drag.mjs";
 import { MarkerTiles } from "./marker.mjs";
-import { checkShortLine } from "../../../../../packages/ink/validation/shared.mjs";
+import { checkShortLine, usesContour } from "../../../../../packages/ink/validation/shared.mjs";
 import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
   drawPage,
@@ -21,7 +21,7 @@ import {
   directionalMotion,
   restore,
   serialize,
-  fineWriting,
+  turnFollow,
   validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -100,7 +100,7 @@ export class Editor {
     // 等宽短横和折钩在旧滤波下明显缩短。只为新笔选取参数，旧笔按原参数重放。
     if (tool === "mono" && this.config.mode === defaults.mode)
       return { ...this.config, ...directionalMotion };
-    return this.natural && tool === "pen" ? { ...this.config, ...fineWriting } : this.config;
+    return this.natural && tool === "pen" ? { ...this.config, ...turnFollow } : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
@@ -200,21 +200,18 @@ export class Editor {
   }
 
   endDrag() {
+    if (this.drag && (this.drag.dx || this.drag.dy || this.drag.refining)) this.presented = null;
     this.drag?.dispose();
     this.drag = null;
+    this.guide?.root.remove();
+    this.guide = null;
   }
 
   paint(time = Infinity, extra = {}) {
     const { strokes = this.strokes, ...display } = extra;
     const resting = time === Infinity && !Object.keys(extra).length;
-    const showingSelection = this.tool === "lasso" && this.selected.size && resting;
-    if (showingSelection && this.drag?.matches(this)) {
-      this.drag.draw(this, 0, 0);
-      return;
-    }
-    this.endDrag();
-    // 只在已呈现的不可变前缀后追加。手势草稿、缩放、选择框与剪切都需完整重画。
-    const stable = resting && !this.selected.size;
+    const lasso = this.tool === "lasso" && resting;
+    const stable = resting && (lasso || !this.selected.size);
     const { clientWidth, clientHeight } = this.canvas;
     const size = [clientWidth, clientHeight, devicePixelRatio].join("/");
     const prior = this.presented;
@@ -224,38 +221,65 @@ export class Editor {
       prior.target === this.target &&
       prior.size === size &&
       prior.palette === this.colors;
-    // 相同视口的界面刷新不能清掉下一批增量依赖的底图。
     if (this.tiles && compatible && strokes === prior.strokes) return;
     this.restoreMarker();
+    if (this.drag && (!stable || !this.drag.matches(this))) this.endDrag();
+    if (!lasso && this.guide) {
+      this.drag?.draw(this, 0, 0);
+      this.drag?.finish(this);
+      this.endDrag();
+    }
+    const ready = compatible && this.presented && prior.strokes === strokes;
     const append =
       compatible &&
+      this.presented &&
       strokes.length === prior.strokes.length + 1 &&
       prior.strokes.every((s, i) => s === strokes[i]);
-    this.presented = null;
-    if (showingSelection) {
-      this.drag = new DragPreview(this);
-      this.drag.draw(this, 0, 0, true);
-      this.bounds = this.drag.bounds;
-      return;
-    }
-    this.bounds = drawPage(
-      this.canvas,
-      this.layer,
-      this.filter,
-      this.config,
-      append ? strokes.slice(-1) : strokes,
-      {
-        append,
-        colors: this.colors,
-        selected: this.selected,
-        time,
-        ...display,
+    // 需要整页绘制的密集自然笔可直接复用同一张缓存。追加新笔仍只处理最后一笔。
+    if (!ready) {
+      this.presented = null;
+      const dense =
+        stable &&
+        !append &&
+        strokes.length >= 128 &&
+        strokes.some(s => usesContour(s.brush?.mode, s.tool));
+      if (dense) {
+        this.drag ??= new DragPreview(this);
+        this.drag.draw(this, 0, 0, "page");
+      } else {
+        this.bounds = drawPage(
+          this.canvas,
+          this.layer,
+          this.filter,
+          this.config,
+          append ? strokes.slice(-1) : strokes,
+          {
+            append,
+            colors: this.colors,
+            selected: lasso ? new Set() : this.selected,
+            time,
+            ...display,
+          }
+        );
       }
-    );
-    if (stable) this.presented = { size, strokes, palette: this.colors, target: this.target };
+      if (stable) this.presented = { size, strokes, palette: this.colors, target: this.target };
+    }
+    if (lasso) {
+      this.guide ??= new SelectionGuide(this.canvas);
+      this.guide.resize(this.canvas);
+      if (!this.drag) {
+        this.drag = new DragPreview(this);
+        this.drag.schedule(this);
+      }
+      this.drag.draw(this, 0, 0);
+      if (this.drag.selected !== this.selected) this.drag.finish(this);
+      this.drag.select(this.selected);
+      this.bounds = this.drag.bounds;
+      this.guide.show(this.bounds);
+    }
   }
 
-  replace(strokes) {
+  replace(strokes, movement) {
     if (
       strokes.length > 1000 ||
       strokes.reduce(
@@ -266,15 +290,30 @@ export class Editor {
       throw Error("超过实验容量，未修改原稿");
     if (strokes.some(s => Math.abs(s.dx) > 10000 || Math.abs(s.dy) > 10000))
       throw Error("移动超出范围");
-    this.endDrag();
+    const reuse =
+      movement &&
+      this.drag?.matches(this) &&
+      this.drag.selected === this.selected &&
+      this.presented?.strokes === this.strokes;
+    if (!reuse) this.endDrag();
     this.past.push(this.strokes);
     this.clearJoin();
     if (this.past.length > 30) this.past.shift();
     this.future = [];
     for (const stroke of strokes) stroke.brush ??= { ...this.config };
     this.strokes = strokes;
-    this.selected.clear();
+    this.selected = movement?.selected ?? new Set();
     this.selectionAction = "replace";
+    if (reuse) {
+      // 原笔已进入历史。缓存失败只使下一次绘制回到完整路径，不能拦住保存。
+      try {
+        this.drag.commit(this, movement.dx, movement.dy);
+        this.presented.strokes = strokes;
+      } catch {
+        this.presented = null;
+        this.endDrag();
+      }
+    }
     return true;
   }
 
@@ -382,19 +421,16 @@ export class Editor {
         dy = rows.at(-3) - rows[1];
       if (!this.selected.size) return false;
       if (preview) {
-        if (this.drag && !this.drag.matches(this)) this.paint();
-        this.presented = null;
+        if (!this.drag?.matches(this) || this.drag.selected !== this.selected) this.paint();
         this.drag ??= new DragPreview(this);
         this.drag.draw(this, dx, dy);
+        this.guide?.show(this.drag.bounds, dx, dy);
         return;
       }
-      this.endDrag();
       if (!dx && !dy) return false;
       const moved = this.move(dx, dy);
-      const selected = moved.filter((_, i) => this.selected.has(this.strokes[i]));
-      this.replace(moved);
-      this.selected = new Set(selected);
-      return true;
+      const selected = new Set(moved.filter((_, i) => this.selected.has(this.strokes[i])));
+      return this.replace(moved, { dx, dy, selected });
     }
     if (["pen", "high", "mono"].includes(tool)) {
       const stroke = makeStroke(rows, tool, color, 1, source);
@@ -417,21 +453,8 @@ export class Editor {
     for (let i = 0; i < rows.length; i += 4) points.push([rows[i], rows[i + 1]]);
     if (tool === "lasso") {
       if (preview) {
-        if (!continuous) {
-          this.endDrag();
-          this.lassoLength = 0;
-        }
-        this.presented = null;
-        drawPage(this.canvas, this.layer, this.filter, this.config, [], {
-          append: true,
-          lasso: points,
-          lassoOffset: this.lassoLength,
-        });
-        for (let i = 1; i < points.length; i++)
-          this.lassoLength += Math.hypot(
-            points[i][0] - points[i - 1][0],
-            points[i][1] - points[i - 1][1]
-          );
+        this.guide ??= new SelectionGuide(this.canvas);
+        this.guide.append(points, continuous);
         return;
       }
       const [x, y] = points[0];

@@ -87,6 +87,10 @@ fn digest(key: &str, revision: i64, parent: &str, token: &str, payload: &[u8]) -
     format!("{:x}", hash.finalize())
 }
 
+fn edit_token(key: &str, base: Option<&str>, payload: &[u8]) -> String {
+    digest(key, 0, base.unwrap_or_default(), "", payload)
+}
+
 fn head(db: &Connection, key: &str) -> Result<Option<Head>> {
     if key.is_empty() || key.len() > 512 {
         return Err(Error::Conflict);
@@ -229,6 +233,38 @@ impl Store {
         Ok(self.active.as_ref())
     }
 
+    /// A late WebView outbox can predate the last receipt. Only a retained frame
+    /// in the verified page may acknowledge an edit without appending it again.
+    pub fn confirm_edit(
+        &mut self,
+        key: &str,
+        current: &str,
+        revision: i64,
+        base: Option<&str>,
+        change: Change,
+    ) -> Result<String> {
+        let tx = self.db.transaction()?;
+        let page = self.active.as_ref().ok_or(Error::Conflict)?;
+        if page.key != key
+            || page.token() != current
+            || Some(&page.head) != head(&tx, key)?.as_ref()
+            || revision < page.snapshot_revision()
+            || revision > page.revision()
+        {
+            return Err(Error::Conflict);
+        }
+        let token = edit_token(key, base, &encode(&Frame::Delta(change))?);
+        let retained: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM frames WHERE page=?1 AND revision=?2 AND token=?3)",
+            params![key, revision, token],
+            |row| row.get(0),
+        )?;
+        if !retained {
+            return Err(Error::Conflict);
+        }
+        Ok(token)
+    }
+
     fn rearm(&mut self) -> Result<()> {
         self.db
             .execute(
@@ -315,7 +351,7 @@ impl Store {
             &empty
         };
         let parent = base.unwrap_or_default();
-        let token = digest(key, 0, parent, "", payload);
+        let token = edit_token(key, base, payload);
         if let Some(page) = prior {
             if page.token() == token {
                 return Ok(Receipt {
@@ -459,6 +495,39 @@ mod tests {
             store.read("a").unwrap().unwrap().document().config().width,
             8.0
         );
+    }
+
+    // Android restored an old pending edit after eight later edits were durable.
+    #[test]
+    fn old_outbox_must_match_the_recorded_edit_and_revision_without_replacing_the_head() {
+        let mut store = Store::open(":memory:").unwrap();
+        let first = store.commit("a", None, settings(4.0)).unwrap();
+        let second = store
+            .commit("a", Some(&first.token), settings(8.0))
+            .unwrap();
+        let latest = store
+            .commit("a", Some(&second.token), settings(5.0))
+            .unwrap();
+        store.read("a").unwrap();
+        let mut confirm = |revision, width| {
+            store.confirm_edit(
+                "a",
+                &latest.token,
+                revision,
+                Some(&first.token),
+                settings(width),
+            )
+        };
+        assert_eq!(confirm(second.revision, 8.0).unwrap(), second.token);
+        assert!(matches!(
+            confirm(second.revision, 7.0),
+            Err(Error::Conflict)
+        ));
+        assert!(matches!(
+            confirm(latest.revision, 8.0),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(store.read("a").unwrap().unwrap().token(), latest.token);
     }
 
     #[test]

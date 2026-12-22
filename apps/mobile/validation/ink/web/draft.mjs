@@ -30,22 +30,39 @@ export class Draft extends StrokeIds {
     const raw = await this.queued();
     if (raw !== undefined) {
       const { key, base, revision, changes } = raw;
+      const ahead = (saved?.revision ?? 0) - revision;
       if (
         key !== this.key ||
         !Number.isSafeInteger(revision) ||
         revision < 0 ||
         !Array.isArray(changes) ||
         !changes.length ||
-        ![revision, revision + 1].includes(saved?.revision ?? 0) ||
-        ((saved?.revision ?? 0) === revision && (saved?.token ?? null) !== base)
+        ahead < 0 ||
+        (!ahead && (saved?.token ?? null) !== base)
       )
         throw Error("待恢复编辑与原稿不一致，已停止写入");
       this.token = base;
       this.revision = revision;
-      this.pending = changes.map(change => ({ change }));
-      while (this.pending.length) await this.send();
-      saved = await this.request(this.key, null);
-      if (saved?.token !== this.token) throw Error("恢复后的版本不符");
+      // 单次丢回执沿用幂等重送。更早的残留只能按原顺序从已经校验过的历史中逐条确认。
+      const recorded = ahead > 1 ? Math.min(ahead, changes.length) : 0;
+      for (let i = 0; i < recorded; i++) {
+        const confirm = { current: saved.token, revision: this.revision + 1 };
+        const data = JSON.stringify({ base: this.token, change: changes[i], confirm });
+        const token = await this.request(this.key, data);
+        if (typeof token !== "string" || !token) throw Error("缺少手写恢复回执");
+        this.token = token;
+        this.revision++;
+      }
+      this.pending = changes.slice(recorded).map(change => ({ change }));
+      if (recorded) {
+        if (recorded === ahead && this.token !== saved.token) throw Error("手写恢复回执不符");
+        await this.stage();
+      }
+      if (this.pending.length) {
+        while (this.pending.length) await this.send();
+        saved = await this.request(this.key, null);
+        if (saved?.token !== this.token) throw Error("恢复后的版本不符");
+      }
       this.recovered = changes.length;
     }
     if (!saved) return null;

@@ -22,6 +22,7 @@ import {
   preciseOutline,
   detailedOutline,
   fineWriting,
+  turnFollow,
   smoothOutline,
   restore,
   serialize,
@@ -95,7 +96,7 @@ function compare(rows, config, batch) {
 }
 
 if (process.argv.includes("--precision")) {
-  const { checkStop, checkNatural, checkPrecision, checkFineWriting, motionStudy } =
+  const { checkStop, checkNatural, checkPrecision, checkFineWriting, checkTurn, motionStudy } =
     await import("./natural.mjs");
   const previous =
     process.env.INK_PREVIOUS_WASM && createFilter(readFileSync(process.env.INK_PREVIOUS_WASM));
@@ -107,7 +108,7 @@ if (process.argv.includes("--precision")) {
       "轮廓分批结果不同"
     );
     if (previous) {
-      for (const { mode } of [boundedOutline, preciseOutline, detailedOutline]) {
+      for (const { mode } of [boundedOutline, preciseOutline, detailedOutline, fineWriting]) {
         const old = { ...style, mode };
         assert.deepEqual(
           filter.envelope(filter(input, old), mode),
@@ -117,8 +118,9 @@ if (process.argv.includes("--precision")) {
       }
     }
   };
-  console.table(checkFineWriting(filter, check, detailedOutline, fineWriting));
-  const writing = checkNatural(filter, check, fineWriting);
+  console.table(checkTurn(filter, check, fineWriting, turnFollow));
+  console.table(checkFineWriting(filter, check, detailedOutline, turnFollow));
+  const writing = checkNatural(filter, check, turnFollow);
   console.table(
     writing.waves.map(({ hz, after }) => {
       const prior = motionStudy(filter, detailedOutline, hz).after;
@@ -132,7 +134,7 @@ if (process.argv.includes("--precision")) {
     })
   );
   console.table(
-    checkPrecision(filter, check, fineWriting).map(({ hz, speed, before, after }) => ({
+    checkPrecision(filter, check, turnFollow).map(({ hz, speed, before, after }) => ({
       hz,
       speed,
       roughnessReduction: 1 - after.roughness / before.roughness,
@@ -140,7 +142,7 @@ if (process.argv.includes("--precision")) {
       tip: after.tip,
     }))
   );
-  console.log("自然书写", writing.marks.length, "急停", checkStop(filter, check, fineWriting));
+  console.log("自然书写", writing.marks.length, "急停", checkStop(filter, check, turnFollow));
   process.exit(0);
 }
 

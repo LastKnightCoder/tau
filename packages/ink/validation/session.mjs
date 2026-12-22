@@ -1,4 +1,11 @@
-import { boundedMode, contourMode, preciseMode, detailedMode, fineWritingMode } from "./shared.mjs";
+import {
+  boundedMode,
+  contourMode,
+  preciseMode,
+  detailedMode,
+  fineWritingMode,
+  turnFollowMode,
+} from "./shared.mjs";
 import { eraser } from "./paper.mjs";
 import { makeStroke, palette } from "./fixtures.mjs";
 
@@ -15,6 +22,7 @@ export const boundedOutline = { ...naturalPen, mode: boundedMode };
 export const preciseOutline = { ...naturalPen, mode: preciseMode };
 export const detailedOutline = { ...naturalPen, mode: detailedMode };
 export const fineWriting = { ...naturalPen, mode: fineWritingMode };
+export const turnFollow = { ...naturalPen, mode: turnFollowMode };
 
 export function cutMask(points, radius) {
   // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
@@ -117,6 +125,7 @@ function validateStyle(config, versioned) {
             preciseMode,
             detailedMode,
             fineWritingMode,
+            turnFollowMode,
           ]
         : [0, 1, 2]
     ).includes(config?.mode) ||

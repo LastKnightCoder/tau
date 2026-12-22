@@ -213,6 +213,14 @@ fn draft_key(key: &str) -> Option<&str> {
 struct Submission {
     base: Option<String>,
     change: Change,
+    confirm: Option<Confirmation>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Confirmation {
+    current: String,
+    revision: i64,
 }
 
 #[tauri::command]
@@ -241,6 +249,20 @@ pub async fn draft(
                 return Err("手写编辑超出容量".to_owned());
             }
             let input: Submission = serde_json::from_str(&data).map_err(|_| "手写编辑无效")?;
+            if let Some(check) = input.confirm {
+                let token = store
+                    .confirm_edit(
+                        key,
+                        &check.current,
+                        check.revision,
+                        input.base.as_deref(),
+                        input.change,
+                    )
+                    .map_err(|e| e.to_string())?;
+                return Ok(InvokeResponseBody::Raw(
+                    serde_json::to_vec(&token).map_err(|_| "无法读取手写回执")?,
+                ));
+            }
             let start = Instant::now();
             let result = store
                 .commit(key, input.base.as_deref(), input.change)

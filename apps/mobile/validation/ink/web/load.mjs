@@ -1,8 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
-import { restore, serialize } from "../../../../../packages/ink/validation/session.mjs";
-import { surface, painted, encodeSamples } from "./native.mjs";
+import {
+  fineWriting,
+  restore,
+  serialize,
+} from "../../../../../packages/ink/validation/session.mjs";
+import { surface, nextFrame, painted, encodeSamples } from "./native.mjs";
 import { captureFrames, distribution, summarize } from "./stress.mjs";
 
 function check(ok, reason) {
@@ -43,6 +47,74 @@ function sample(i) {
     j => [52 + i * 176 + j * 2.4, 425 + Math.sin(j / 6) * 22, 0.5 + 0.46 * Math.cos(j / 6)],
     120
   );
+}
+
+// 在同一页分别记录手势调用与后续显示回调，计时区间不读回像素。
+export async function selection({ editor, refresh, native }) {
+  const strokes = grid(800);
+  editor.config = { ...editor.config, ...fineWriting, width: 3 };
+  editor.replace(strokes);
+  const original = editor.save();
+  const frame = async action => {
+    const start = await nextFrame();
+    const now = performance.now();
+    action();
+    const call = performance.now() - now;
+    const first = await nextFrame();
+    const last = await nextFrame();
+    return { call, gap: Math.max(first - start, last - first) };
+  };
+  const open = await frame(refresh);
+  await native.update();
+  await painted();
+  const height = editor.canvas.height;
+  const enter = await frame(() => {
+    editor.tool = "lasso";
+    refresh();
+  });
+  const path = [8, 8, -1, 0, 479, 8, -1, 40, 479, 380, -1, 80, 8, 380, -1, 120, 8, 8, -1, 160];
+  editor.gesture(path, "合成", "lasso", { preview: true });
+  const pick = await frame(() => {
+    editor.gesture(path, "合成", "lasso");
+    refresh();
+  });
+  check(editor.canvas.height === height, "圈选改变了画布高度");
+  const selected = i => i % 40 < 20;
+  check(
+    strokes.every((s, i) => editor.selected.has(s) === selected(i)),
+    "密集圈选范围不符"
+  );
+  const gaps = [];
+  const move = (dx, dy, preview) =>
+    editor.gesture([60, 60, -1, 0, 60 + dx, 60 + dy, -1, 20], "合成", "move", { preview });
+  let last = await nextFrame();
+  for (let i = 1; i <= 18; i++) {
+    move(i * 3, i * 4, true);
+    const next = await nextFrame();
+    gaps.push(next - last);
+    last = next;
+  }
+  const release = await frame(() => {
+    move(54.375, 72.25, false);
+    refresh();
+  });
+  const after = [];
+  for (let i = 0, t = await nextFrame(); i < 16; i++) {
+    const next = await nextFrame();
+    after.push(next - t);
+    t = next;
+  }
+  check(
+    editor.strokes.every((s, i) =>
+      selected(i)
+        ? s.dx === 54.375 && s.dy === 72.25 && s.rows === strokes[i].rows && editor.selected.has(s)
+        : s === strokes[i]
+    ),
+    "松手后选区位移或原笔有误"
+  );
+  editor.history(false);
+  check(editor.save() === original, "一次撤销未还原整组");
+  return { open, enter, pick, drag: distribution(gaps), release, after: distribution(after) };
 }
 
 export async function dense({ editor, native, writes, flush, record, refresh }) {

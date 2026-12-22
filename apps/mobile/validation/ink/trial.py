@@ -177,6 +177,7 @@ if __name__ == "__main__":
             "pdf",
             "brushes",
             "resume",
+            "selection",
             "dense",
             "allocations",
             "fileHeap",
@@ -241,16 +242,18 @@ if __name__ == "__main__":
             args.case == "soak" and target in ANDROID_TARGETS
             and args.driver == "native" and args.seconds <= 30
         )
-        if startup:
+        selection = args.case == "selection"
+        if startup or selection:
             device.check_performance_target()
         if args.install:
             device.install()
-        if startup:
+        if startup or selection:
+            device.check_performance_target()
             build = device.performance_build()
         result, folder = run(
             device,
             args.case,
-            snapshot=not args.no_snapshot,
+            snapshot=not (args.no_snapshot or selection),
             seconds=args.seconds,
             driver=args.driver,
             observe=args.observe,
@@ -269,6 +272,10 @@ if __name__ == "__main__":
             if args.case in ("dense", "volume", "allocations", "fileHeap","journalDense")
             else 35,
         )
+        if selection:
+            if result.get("buildId") != build["id"]:
+                raise RuntimeError("选区试验与本地构建不一致")
+            print(json.dumps(result["result"], ensure_ascii=False))
         if startup:
             if result.get("buildId") != build["id"]:
                 raise RuntimeError("普通笔回放与本地构建不一致")

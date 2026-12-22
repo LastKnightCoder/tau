@@ -501,7 +501,10 @@ async function start() {
   }
   if (!stable && trial) throw Error("启动时可视区和布局高度不一致");
   await native.connect();
-  document.body.inert = trial && (scenario === "latency" || (returnToDraft && scenario === "soak"));
+  document.body.inert =
+    trial &&
+    (scenario === "latency" ||
+      (returnToDraft && (scenario === "soak" || scenario === "selection")));
   window.addEventListener("resize", () => native.update().catch(failed));
   // 诊断文件只含最后一次快照。连续抬笔只标脏，不给每一笔增加一次排队刷盘。
   let diagnosticTimer, collecting;
