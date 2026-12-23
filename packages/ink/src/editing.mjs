@@ -250,6 +250,16 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
       return false;
     return !erased(px, py);
   }
+  // 固定轮廓没有中心线。先验证橡皮中心和内圈，细边和旧切口仍走精确交集。
+  if (stroke.kind === "fixed" && mask?.points) {
+    const [mx, my] = mask.points.at(-1);
+    const px = mx - stroke.dx,
+      py = my - stroke.dy;
+    const hit = (u, v) => visible(u, v) && ctx.isPointInPath(outline, u, v);
+    const r = mask.radius * 0.8;
+    if (hit(px, py) || hit(px - r, py) || hit(px + r, py) || hit(px, py - r) || hit(px, py + r))
+      return true;
+  }
   for (let i = 0; rows && i < rows.length; i += 4) {
     if (visible(rows[i], rows[i + 1])) return true;
     if (!i || !region) continue;
@@ -288,8 +298,12 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
     for (let u = Math.max(0, x0); u < Math.min(endX, canvas.width); u += tile) {
       const width = Math.min(tile, endX - u, canvas.width - u);
       const height = Math.min(tile, endY - v, canvas.height - v);
-      ctx.clearRect(0, 0, tile, tile);
+      ctx.clearRect(0, 0, width, height);
       ctx.save();
+      // 只合成本次读取的整数像素矩形，切口仍按原路径独立抗锯齿。
+      ctx.beginPath();
+      ctx.rect(0, 0, width, height);
+      ctx.clip();
       ctx.setTransform(scale * ratio, 0, 0, scale * ratio, x * ratio - u, y * ratio - v);
       ctx.save();
       ctx.translate(stroke.dx, stroke.dy);

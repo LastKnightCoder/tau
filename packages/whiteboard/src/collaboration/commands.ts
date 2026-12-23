@@ -17,6 +17,30 @@ export function enterGroup(binding: CanvasBinding, group?: string): void {
   binding.group = group;
 }
 
+// 内置手写切口是独立标量。模型仍逐条校验契约与整板容量，只有资源或插件校验需要额外的完整候选。
+function isInkCutBatch(binding: CanvasBinding, commands: readonly WhiteboardModelCommand[]) {
+  if (!binding.ink || commands[0]?.type !== "set_data") return false;
+  const id = binding.options.types.handwrite?.contractId;
+  const contract = id && binding.model.contracts.get(id);
+  if (
+    !contract ||
+    contract.type !== "handwrite" ||
+    contract.owner !== "host.whiteboard" ||
+    contract.resources.length ||
+    binding.options.catalog?.get(id)
+  )
+    return false;
+  return commands.every(
+    command =>
+      command.type === "set_data" &&
+      !Object.hasOwn(command, "unset") &&
+      Object.entries(command.patch).every(
+        ([key, value]) => key.startsWith("cut-") && typeof value === "string"
+      ) &&
+      binding.model.readElementIdentity(command.id)?.contractId === id
+  );
+}
+
 export function submit(
   binding: CanvasBinding,
   commands: readonly WhiteboardModelCommand[],
@@ -72,9 +96,12 @@ export function submit(
         Object.keys(command.patch).length === 1 &&
         command.patch.geometry !== undefined
     );
+  const cutBatch = isInkCutBatch(binding, commands);
   const validate = commands.some(
     command =>
-      command.type === "create" || command.type === "set_data" || command.type === "patch_records"
+      command.type === "create" ||
+      (command.type === "set_data" && !cutBatch) ||
+      command.type === "patch_records"
   )
     ? (candidate: typeof binding.model, created: readonly string[]) => {
         binding.validating = true;

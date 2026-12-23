@@ -10,7 +10,7 @@ import {
   type InkPoint,
   type InkTool,
 } from "@tau/ink";
-import { cutMask } from "@tau/ink/canvas";
+import { cutMask, type InkHitContext } from "@tau/ink/canvas";
 import {
   whiteboardEditingFields,
   type WhiteboardModelCommand,
@@ -24,7 +24,7 @@ import { createHandwriteReader, toHandwriteLocal } from "../extensions/creators/
 import type { WhiteboardGeometry } from "../extensions/authorTypes";
 import { getDefaultHandwriteStyle, type HandwriteInputPoint } from "../utils/HandwriteUtil";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
-import { boxCenter, rotatePoint, unflipPoint } from "../utils/tilt";
+import { boxCenter, rotatePoint, tiltedBounds, unflipPoint } from "../utils/tilt";
 import { penTools, type Pen } from "./preferences";
 
 type Sample = HandwriteInputPoint & { time: number };
@@ -44,7 +44,7 @@ export type StrokeView = {
   canWiden: boolean;
 };
 type Node = WhiteboardElementSnapshot;
-export type InkTarget = { node: Node; view: StrokeView };
+export type InkTarget = { node: Node; view: StrokeView; bounds: ReturnType<typeof tiltedBounds> };
 export type InkInput = {
   id: string;
   page: string;
@@ -142,9 +142,13 @@ function readCuts(node: Node, frame?: Frame) {
 export class InkModel {
   readonly engine: Engine;
   private reader = createHandwriteReader();
+  private readonly fixed = new WeakMap<
+    InkPoint[],
+    { factor: number; frame: Frame; shape: ReturnType<Engine["fixedShape"]> }
+  >();
   private readonly views = new WeakMap<Node, StrokeView>();
   private readonly projected = new WeakMap<object, StrokeView>();
-  private readonly ctx: CanvasRenderingContext2D;
+  private readonly ctx: InkHitContext;
   private readonly samples = new WeakMap<Node, Sample[]>();
   private readonly projections = new WeakMap<
     Node,
@@ -156,7 +160,11 @@ export class InkModel {
     module: WebAssembly.Module
   ) {
     this.engine = createWhiteboardInk(module);
-    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    // 命中画布不参与页面绘制，避免首次擦除时同步初始化页面的 Canvas 后端。
+    const ctx =
+      (typeof OffscreenCanvas !== "undefined"
+        ? new OffscreenCanvas(256, 256).getContext("2d", { willReadFrequently: true })
+        : null) ?? document.createElement("canvas").getContext("2d", { willReadFrequently: true });
     if (!ctx) throw Error("无法创建手写画布");
     this.ctx = ctx;
   }
@@ -222,16 +230,30 @@ export class InkModel {
       });
     } else {
       const original = this.reader.read(node);
-      const fit = this.reader.fit(original, box, width / original.style.size);
-      frame = fit.frame;
+      const factor = width / original.style.size;
+      // 切口独立于原笔。只缓存同一轮廓当前尺寸的几何，撤销或远端更新时重新读取切口。
+      let fixed = this.fixed.get(original.outline);
+      if (
+        !fixed ||
+        fixed.factor !== factor ||
+        fixed.shape.width !== box.width ||
+        fixed.shape.height !== box.height
+      ) {
+        const fit = this.reader.fit(original, box, factor);
+        fixed = {
+          factor,
+          frame: fit.frame,
+          shape: this.engine.fixedShape(fit.outline, box.width, box.height, opacity, []),
+        };
+        this.fixed.set(original.outline, fixed);
+      }
+      frame = fixed.frame;
       canWiden = original.points.length >= 2;
-      shape = this.engine.fixedShape(
-        fit.outline,
-        box.width,
-        box.height,
+      shape = {
+        ...fixed.shape,
         opacity,
-        readCuts(node, frame)
-      );
+        stroke: { ...fixed.shape.stroke, cuts: readCuts(node, frame) },
+      };
     }
     const sx = box.width / shape.width,
       sy = box.height / shape.height;
@@ -252,7 +274,13 @@ export class InkModel {
       const flags = whiteboardEditingFields(node.style);
       if (node.data.locked || node.data.groupId || flags.locked || flags.groupId) return [];
       try {
-        return [{ node, view: this.view(node) }];
+        return [
+          {
+            node,
+            view: this.view(node),
+            bounds: tiltedBounds(node.geometry, node.geometry.rotation),
+          },
+        ];
       } catch {
         return [];
       }

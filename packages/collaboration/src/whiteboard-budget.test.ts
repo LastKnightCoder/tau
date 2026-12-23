@@ -345,6 +345,28 @@ describe("白板模型预算与写入边界", () => {
     expect(flat(board.read())[0].geometry.x).toBe(shapeGeometry.x);
   });
 
+  it("接近容量上限时多条标量切口可一起增量提交，超限时整批不写入", async () => {
+    const { board, doc, target } = await translationFixture();
+    const limit = WHITEBOARD_LIMITS.documentBytes;
+    board.title.insert(0, "z".repeat(limit - Y.encodeStateAsUpdate(doc).length - 3072));
+    board.prepareLocalTranslations();
+    const patches = (value: string): WhiteboardModelCommand[] =>
+      Array.from({ length: 6 }, (_, i) => ({
+        type: "set_data",
+        id: target,
+        patch: { ["cut-" + i]: value },
+      }));
+    // 密集擦除曾按每个切口重复预留整笔事务的开销，导致可容纳的小改动也复制整板。
+    expect(board.tryLocalStructure(patches("笔迹"), {})?.isolated).toBe(true);
+    const before = Y.encodeStateAsUpdate(doc);
+    expect(before.byteLength).toBeLessThanOrEqual(limit);
+    expect(flat(model(before).read())[0].data).toMatchObject({ "cut-0": "笔迹", "cut-5": "笔迹" });
+    const overflow = patches("笔".repeat(256));
+    expect(board.tryLocalStructure(overflow, {})).toBeUndefined();
+    expect(() => board.submit(overflow, {})).toThrow("预算");
+    expect(Buffer.compare(Buffer.from(Y.encodeStateAsUpdate(doc)), Buffer.from(before))).toBe(0);
+  });
+
   it("结构草稿余量不足时交回精确候选，真超限仍零写入", async () => {
     const { board, doc, target } = await translationFixture();
     const [first, second] = board.read().pages;

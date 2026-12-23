@@ -18,6 +18,7 @@ export interface InkViewport {
 }
 type Layer = HTMLCanvasElement;
 type Context = CanvasRenderingContext2D;
+export type InkHitContext = Context | OffscreenCanvasRenderingContext2D;
 type Area = [left: number, top: number, width: number, height: number];
 
 export function outline(rows: Float32Array, limit?: number, path?: Path2D, start?: number): Path2D;
@@ -31,14 +32,14 @@ export function hitPoint(
   y: number,
   filter: InkFilter,
   config: InkBrush | undefined,
-  ctx: Context
+  ctx: InkHitContext
 ): boolean;
 export function selectedBy(
   stroke: InkStroke | FixedInkStroke,
   lasso: InkLasso,
   filter: InkFilter,
   config: InkBrush | undefined,
-  ctx: Context,
+  ctx: InkHitContext,
   offsetX?: number,
   offsetY?: number
 ): boolean;
@@ -54,7 +55,7 @@ export function touchesStroke(
   filter: InkFilter,
   config: InkBrush | undefined,
   canvas: Pick<Layer, "width" | "height">,
-  ctx: Context,
+  ctx: InkHitContext,
   region: InkBounds | undefined,
   viewport: InkViewport
 ): boolean;

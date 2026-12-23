@@ -1135,14 +1135,17 @@ export class WhiteboardModel {
           Y.encodeStateAsUpdate(trial.doc).byteLength +
           64 * Y.getState(trial.doc.store, trial.doc.clientID);
       } else if (additions.size) return;
-      const upperBytes =
-        proof.upperBytes +
-        newBytes +
-        plans.reduce(
-          (sum, plan) =>
-            sum + (plan.command.type === "remove_nodes" ? plan.command.ids.length * 256 : 1024),
-          0
-        );
+      // 纯标量数据只写既有 Y.Map。draftScalarPatch 已逐键计入载荷、引用和删除区间，
+      // 整个事务只需预留一次编码头，避免密集切口重复计费后退回整板预演。
+      const dataOnly = scalarBatch && plans.every(plan => plan.command.type === "set_data");
+      const overhead = dataOnly
+        ? 1024
+        : plans.reduce(
+            (sum, plan) =>
+              sum + (plan.command.type === "remove_nodes" ? plan.command.ids.length * 256 : 1024),
+            0
+          );
+      const upperBytes = proof.upperBytes + newBytes + overhead;
       if (
         upperBytes > WHITEBOARD_LIMITS.documentBytes ||
         this.elementUsage() + created.size > WHITEBOARD_LIMITS.elements
@@ -1704,30 +1707,45 @@ export class WhiteboardModel {
         trial.doc.destroy();
       }
     }
-    this.doc.transact(transaction => {
-      if (
-        proof &&
-        (transaction.changed.size ||
-          transaction.deleteSet.clients.size ||
-          proof.revision !== this.revision ||
-          proof.rootCount !== this.doc.share.size)
-      )
-        throw new Error("笔迹提交期间文档已变化，请重试");
-      const client = this.doc.clientID,
-        clock = Y.getState(this.doc.store, client);
-      for (const [id, contract] of additions) this.contracts.set(id, contract);
-      preserveNodeInitialization(transaction, {
-        client,
-        clock,
-        len: Y.getState(this.doc.store, client) - clock,
-      });
-      this.execute(plans, origin);
-    }, origin);
+    const before = proof && this.translationBudget;
+    let deltaBytes = 0;
+    const measure = (update: Uint8Array) => {
+      deltaBytes += update.byteLength;
+    };
+    if (before) this.doc.on("update", measure);
+    try {
+      this.doc.transact(transaction => {
+        if (
+          proof &&
+          (transaction.changed.size ||
+            transaction.deleteSet.clients.size ||
+            proof.revision !== this.revision ||
+            proof.rootCount !== this.doc.share.size)
+        )
+          throw new Error("笔迹提交期间文档已变化，请重试");
+        const client = this.doc.clientID,
+          clock = Y.getState(this.doc.store, client);
+        for (const [id, contract] of additions) this.contracts.set(id, contract);
+        preserveNodeInitialization(transaction, {
+          client,
+          clock,
+          len: Y.getState(this.doc.store, client) - clock,
+        });
+        this.execute(plans, origin);
+      }, origin);
+    } finally {
+      if (before) this.doc.off("update", measure);
+    }
     const isolated =
       proof && this.revision === proof.revision + 1 && proof.rootCount === this.doc.share.size;
     if (isolated) {
       stroke?.publish?.();
-      this.translationBudget = { ...proof, revision: this.revision };
+      // 小候选每次都含有独立的页面与契约。提交后只累计本笔实际的 V1 增量和顶层计数余量。
+      const upperBytes =
+        before && deltaBytes
+          ? Math.min(proof.upperBytes, before.upperBytes + deltaBytes + 64)
+          : proof.upperBytes;
+      this.translationBudget = { ...proof, upperBytes, revision: this.revision };
     }
     return Object.freeze({
       ...(isolated ? { isolatedStroke: true as const } : {}),

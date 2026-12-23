@@ -1,32 +1,18 @@
 // 先构建桌面端，再以 TAU_MIND_DESKTOP=1 运行本基准。MIND_FIXTURE 可在不同构建间复用同一份 Yjs 状态。
 // MIND_NESTED=1 选择可见子节点。粘贴通过编辑器事件注入，避免覆盖系统剪贴板。
 // MIND_PASTE_ROUNDS 单独控制后续粘贴次数。MIND_CONCURRENT=1 在首次粘贴后安排另一块白板写入。
-import { test, expect, _electron, type Page, type ElectronApplication } from "@playwright/test";
-import { randomUUID, createHash } from "node:crypto";
-import { existsSync, realpathSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { createInterface } from "node:readline";
-import { createRequire } from "node:module";
-import { startLocalReplicaRelay } from "../src-electron/main/modules/database-replication/local-relay";
-import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
-import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import { test, expect, type Page, type ElectronApplication } from "@playwright/test";
+import { existsSync, realpathSync, readFileSync, writeFileSync } from "node:fs";
+import { bootBoard } from "./whiteboard-replica";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import * as Y from "yjs";
 import { WhiteboardModel, type WhiteboardModelCommand } from "@tau/collaboration";
-import {
-  availablePort,
-  createSandbox,
-  disposeSandbox,
-  desktop,
-  invoke,
-} from "./content-production/harness";
+import { createSandbox, disposeSandbox } from "./content-production/harness";
 import type {
   WhiteboardDocumentOpen,
   WhiteboardDocumentReceipt,
 } from "@/types/whiteboard-document";
-
-const localRequire = createRequire(join(desktop, "package.json"));
 
 const count = Number(process.env.MIND_NODES ?? 1000);
 const title = "大型导图";
@@ -83,163 +69,15 @@ async function seed() {
   }
 }
 
-async function boot(directory: string, sync: boolean, started: (app: ElectronApplication) => void) {
-  const root = join(directory, "home/.editor");
-  const dbName = "data.db";
-  const source = randomUUID(),
-    epoch = randomUUID();
-  mkdirSync(join(root, "resources"), { recursive: true });
-  writeFileSync(
-    join(root, "setting.json"),
-    JSON.stringify({
-      language: "zh-CN",
-      database: { active: dbName, databases: [{ name: dbName, version: 1 }] },
-      sync: { autoSyncEnabled: false },
-    })
-  );
-  const sqlDir = resolve(desktop, "../../packages/db-schema/schema");
-  const sql = readFileSync(join(sqlDir, "main.sql"), "utf8");
-  const db = new (localRequire("better-sqlite3"))(join(root, dbName));
-  db.exec(sql);
-  const meta = db.prepare("INSERT INTO schema_meta VALUES(?,?,1)");
-  meta.run("main_schema_hash", createHash("sha1").update(sql).digest("hex"));
-  meta.run(
-    "main_schema_version",
-    String(JSON.parse(readFileSync(join(sqlDir, "main-version.json"), "utf8")))
-  );
-  meta.run("local_generation", randomUUID());
-  db.prepare("INSERT INTO library_identity VALUES(1,?,?,NULL,1)").run(source, epoch);
-  const audit = auditMainReplicationCatalog(readReplicationCatalog(db));
-  const tables = Object.entries(audit.policies)
-    .filter(([, p]) => (p.scope ?? "fact") === "fact")
-    .map(([key]) => key)
-    .sort();
-  db.close();
-  const relay = sync
-    ? await startLocalReplicaRelay({ database: join(directory, "relay.db") })
-    : undefined;
-  if (relay)
-    writeFileSync(
-      join(root, "replica-validation.json"),
-      JSON.stringify({
-        database: dbName,
-        profile: "full-library",
-        tables,
-        source,
-        epoch,
-        actor: "mind-" + randomUUID(),
-        join: false,
-        url: relay.url,
-        token: relay.token,
-      })
-    );
-  try {
-    const home = join(directory, "home");
-    const app = await _electron.launch({
-      executablePath: localRequire("electron"),
-      cwd: desktop,
-      args: [
-        join(desktop, "e2e/content-production/bootstrap.cjs"),
-        "--user-data-dir=" + join(directory, "user-data"),
-      ],
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: home,
-        USERPROFILE: home,
-        TAU_HOME_DIR: home,
-        TMPDIR: join(directory, "temporary"),
-        TAU_TELEMETRY_DISABLED: "1",
-        TAU_CONTENT_PRODUCTION_DIRECTORY: directory,
-        TAU_CONTENT_PRODUCTION_APP: process.env.TAU_CONTENT_PRODUCTION_APP_OVERRIDE ?? desktop,
-        TAU_CONTENT_PRODUCTION_PORT: String(await availablePort()),
-        TAU_CONTENT_PRODUCTION_FOREGROUND_TIMING: "1",
-        TAU_MIND_DESKTOP: "1",
-        ...(relay ? { TAU_REPLICA_VALIDATION: "1", TAU_REPLICA_RELAY_URL: relay.url } : {}),
-      },
-      timeout: 45000,
-    });
-    started(app);
-    let uploads = 0;
-    for (const stream of [app.process().stderr, app.process().stdout])
-      if (stream)
-        createInterface({ input: stream }).on("line", line => {
-          if (line.includes("[replica:transport]") && /"uploadBytes":[1-9]/.test(line)) uploads++;
-          if (line.includes("[replica:capture]") && line.includes("businessMs")) {
-            const o = JSON.parse(line.slice(line.indexOf("{")));
-            console.log(
-              "CAPTURE",
-              JSON.stringify({
-                duration: o.durationMs,
-                normalize: o.normalizeMs,
-                persist: o.persistMs,
-                projection: o.projectionMs,
-                business: o.businessMs,
-              })
-            );
-          }
-        });
-    const page = await app.firstWindow();
-    await page.waitForFunction(() => !!window.electron?.invoke);
-    await expect
-      .poll(
-        () => app.evaluate(() => Reflect.get(globalThis, "__tauContentProductionAudit").listening),
-        { timeout: 45000 }
-      )
-      .toBe(true);
-    const status = () =>
-      invoke<{ phase: string; validationTables?: string[]; error?: string }>(
-        page,
-        "database-replica:status",
-        dbName
-      );
-    console.log("START", sync, (await status()).phase);
-    await expect
-      .poll(
-        async () => {
-          const s = await status();
-          if (s.phase === "error") console.log("REPLICA_ERROR", s.error);
-          return s.phase;
-        },
-        { timeout: 20000 }
-      )
-      .toBe(sync ? "idle" : "stopped");
-    if (sync) expect((await status()).validationTables).toEqual(tables);
-    const win = await app.browserWindow(page);
-    await win.evaluate(w => {
-      w.webContents.setBackgroundThrottling(false);
-      w.setSize(1360, 880);
-      w.show();
-      w.focus();
-      w.webContents.focus();
-    });
-    await page.bringToFront();
-    console.log(
-      "READY",
-      sync,
-      await page.evaluate(() => [
-        window.electron.windowRole,
-        document.visibilityState,
-        innerWidth,
-        innerHeight,
-      ])
-    );
-    page.on("pageerror", e => console.log("PAGE_ERROR", e.message.slice(0, 220)));
-    return { app, page, relay, status, uploads: () => uploads };
-  } catch (e) {
-    await relay?.close();
-    throw e;
-  }
-}
-
 for (const sync of [false, true])
   test("大型导图桌面交互 " + (sync ? "开启" : "关闭") + "增量同步", async () => {
     test.skip(process.env.TAU_MIND_DESKTOP !== "1");
     test.setTimeout(300000);
     const directory = realpathSync(await createSandbox("tau-mind-timing-"));
     let app: ElectronApplication | undefined,
-      relay: Awaited<ReturnType<typeof startLocalReplicaRelay>> | undefined;
+      relay: Awaited<ReturnType<typeof bootBoard>>["relay"] | undefined;
     try {
-      const session = await boot(directory, sync, a => {
+      const session = await bootBoard(directory, sync, a => {
         app = a;
       });
       relay = session.relay;

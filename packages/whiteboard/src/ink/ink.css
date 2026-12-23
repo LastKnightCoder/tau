@@ -705,7 +705,7 @@
   min-height: 44px;
   min-width: 44px;
 }
-.wb-sheet-area:has([data-ink-left]) .wb-sheet-tabs {
+.wb-sheet-area[data-ink-left] .wb-sheet-tabs {
   left: auto !important;
   right: 12px;
   bottom: 76px;

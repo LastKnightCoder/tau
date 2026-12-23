@@ -204,10 +204,15 @@ function InkControls({
     const root = BOARD_TO_CONTAINER.get(board);
     if (!root) return;
     root.dataset.inkLayout = layout;
-    if (prefs.left && tablet) root.dataset.inkLeft = "";
+    // 避免画布每次增删 SVG 节点都触发整张白板的 :has() 样式失效。
+    const sheet =
+      prefs.left && tablet
+        ? root.parentElement?.closest<HTMLElement>(".wb-sheet-area, [data-whiteboard-root]")
+        : null;
+    if (sheet?.classList.contains("wb-sheet-area")) sheet.dataset.inkLeft = "";
     return () => {
       delete root.dataset.inkLayout;
-      delete root.dataset.inkLeft;
+      if (sheet?.classList.contains("wb-sheet-area")) delete sheet.dataset.inkLeft;
     };
   }, [board, layout, prefs.left, tablet]);
   useEffect(() => {
@@ -270,10 +275,9 @@ function InkControls({
     };
   });
   const moving = !!feedback.move;
-  const hidden = moving ? selected : feedback.hidden;
   useLayoutEffect(() => {
-    if (!hidden?.length) return;
-    const ids = new Set(hidden.map(t => t.node.id));
+    if (!moving || !selected.length) return;
+    const ids = new Set(selected.map(t => t.node.id));
     const items = Array.from(
       BOARD_TO_CONTAINER.get(board)?.querySelectorAll<SVGGElement>("[data-wb-stroke]") ?? []
     ).filter(el => ids.has(el.dataset.wbStroke ?? ""));
@@ -281,7 +285,7 @@ function InkControls({
     return () => {
       for (const el of items) el.style.removeProperty("visibility");
     };
-  }, [hidden, board, children]);
+  }, [moving, selected, board, children]);
   const transform = `scale(${zoom}) translate(${-minX} ${-minY})`;
   return (
     <div

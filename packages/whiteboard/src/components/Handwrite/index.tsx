@@ -28,7 +28,9 @@ export function ProjectedInk({
   element: HandwriteElement;
 }) {
   const { isDark } = useTheme();
-  return <g transform={flipTransform(element, element)}>{surface.render(element, isDark)}</g>;
+  const flip = flipTransform(element, element);
+  const stroke = surface.render(element, isDark);
+  return flip ? <g transform={flip}>{stroke}</g> : stroke;
 }
 
 interface HandwriteProps {

@@ -3,17 +3,13 @@ import { cutMask } from "@tau/ink/canvas";
 import type Board from "../Board";
 import { MIN_ZOOM, MAX_ZOOM } from "../constants/viewport";
 import { ViewPortTransforms } from "../transforms/ViewPortTransforms";
-import { tiltedBounds } from "../utils/tilt";
 import { brushFor, detailLevel, type InkInput, type InkModel, type InkTarget } from "./model";
 import type { Mode, Preferences } from "./preferences";
 
 export type Box = { minX: number; minY: number; maxX: number; maxY: number };
 export function boundsOf(targets: InkTarget[]): Box {
   const result = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
-  for (const {
-    node: { geometry: g },
-  } of targets) {
-    const b = tiltedBounds(g, g.rotation);
+  for (const { bounds: b } of targets) {
     result.minX = Math.min(result.minX, b.minX);
     result.minY = Math.min(result.minY, b.minY);
     result.maxX = Math.max(result.maxX, b.maxX);
@@ -22,14 +18,13 @@ export function boundsOf(targets: InkTarget[]): Box {
   return result;
 }
 type Transform = { scale: number; dx: number; dy: number };
-export type CutPreview = ReadonlyMap<string, InkCut[]> | null;
+export type CutPreview = ReadonlyMap<string, InkCut[] | "whole"> | null;
 export type Feedback = {
   point?: InkPoint;
   trace?: InkPoint[];
   diameter?: number;
   erase?: boolean;
   highlight?: InkTarget[];
-  hidden?: InkTarget[];
   draft?: InkInput;
   path?: string[];
   move?: Transform;
@@ -67,7 +62,7 @@ function transform(start: InkPoint, end: InkPoint, anchor?: InkPoint): Transform
   return { scale, dx: anchor[0] * (1 - scale), dy: anchor[1] * (1 - scale) };
 }
 function near(target: InkTarget, points: InkPoint[], r: number) {
-  const b = boundsOf([target]);
+  const b = target.bounds;
   let last = points[0];
   for (const p of points) {
     if (
@@ -141,7 +136,6 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   const radius = diameter / (2 * zoom);
   const eraseHits = erase ? new Map<InkTarget, InkCut[]>() : undefined;
   const clipped: InkPoint[][] = [];
-  let hidden: InkTarget[] | undefined;
   let cutsChanged = false;
   let outside = false;
   let last = start,
@@ -152,8 +146,10 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
       if ((whole && eraseHits.has(t)) || !near(t, path, radius)) continue;
       const match = model.contact(t, path, zoom, radius);
       if (!match || typeof match !== "object") continue;
-      if (whole) eraseHits.set(t, []);
-      else {
+      if (whole) {
+        eraseHits.set(t, []);
+        cutsChanged = true;
+      } else {
         const previous = eraseHits.get(t) ?? [];
         const cuts = appendCut(previous, match);
         if (cuts !== previous) {
@@ -175,15 +171,14 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
     else if (moving) state.draw({ move: transform(start, last, anchor) });
     else if (eraseHits) {
       flushEraser();
-      if (whole && eraseHits.size !== (hidden?.length ?? 0)) hidden = [...eraseHits.keys()];
       if (cutsChanged) {
         // 画板会复用等价投影，不能依赖渲染视图和命中视图的对象身份相同。
-        state.previewCuts(
-          new Map(Array.from(eraseHits, ([target, cuts]) => [target.node.id, cuts]))
-        );
+        const preview = new Map<string, InkCut[] | "whole">();
+        for (const [target, cuts] of eraseHits) preview.set(target.node.id, whole ? "whole" : cuts);
+        state.previewCuts(preview);
         cutsChanged = false;
       }
-      state.draw({ point: outside ? undefined : last, erase, diameter, hidden });
+      state.draw({ point: outside ? undefined : last, erase, diameter });
     } else state.draw({ trace: points.slice() });
   };
   function add(p: InkPoint, event: PointerEvent, leaving = false) {
@@ -297,7 +292,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
       } catch (error) {
         state.failed(error, draft);
       } finally {
-        if (erase && !whole) state.previewCuts(null);
+        if (erase) state.previewCuts(null);
         preview?.close();
         state.draw({});
       }

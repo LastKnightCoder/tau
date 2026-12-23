@@ -22,6 +22,7 @@ export function PlacedStroke({
 }) {
   // 在原图层上追加临时切口，保留半透明笔迹和其他白板元素的叠放顺序。
   const cuts = useStore(preview, current => current?.get(id));
+  if (cuts === "whole") return null;
   return <Painted view={view} dark={dark} previewCuts={cuts} />;
 }
 
@@ -38,21 +39,21 @@ const Painted = memo(function Painted({
 }) {
   const { shape, sx, sy, color, opacity } = view;
   const { stroke, left, top, width, height } = shape;
-  return (
-    <g transform={`scale(${sx} ${sy}) translate(${-left} ${-top})`}>
-      <InkPath
-        path={shape.pathAt(1)}
-        fixed={stroke.kind === "fixed"}
-        cuts={previewCuts ? stroke.cuts.concat(previewCuts) : stroke.cuts}
-        left={left}
-        top={top}
-        width={width}
-        height={height}
-        opacity={highlight ? 0.86 : opacity}
-        fill={highlight ? "var(--tau-danger, #b0564d)" : colorOf(color, dark)}
-      />
-    </g>
+  const path = (
+    <InkPath
+      path={shape.pathAt(1)}
+      fixed={stroke.kind === "fixed"}
+      cuts={previewCuts ? stroke.cuts.concat(previewCuts) : stroke.cuts}
+      left={left}
+      top={top}
+      width={width}
+      height={height}
+      opacity={highlight ? 0.86 : opacity}
+      fill={highlight ? "var(--tau-danger, #b0564d)" : colorOf(color, dark)}
+    />
   );
+  if (sx === 1 && sy === 1 && left === 0 && top === 0) return path;
+  return <g transform={`scale(${sx} ${sy}) translate(${-left} ${-top})`}>{path}</g>;
 });
 
 function OverlayStroke({

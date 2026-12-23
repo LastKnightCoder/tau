@@ -195,7 +195,15 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   if (handwrite && binding.options.readHandwrite) {
     const source = binding.options.readHandwrite(node);
     if (source) Object.assign(next, { points: source.points, outline: source.outline });
-    if (previous && sameProjection(previous, next)) return previous;
+    // 切口已变化时无须把原始采样点与整条轮廓都序列化一遍。
+    if (
+      previous &&
+      (previous.data === node.data || equal(previous.data, node.data)) &&
+      sameProjection(previous, next)
+    ) {
+      if (leaf) leaves.set(node, { inputs, value: previous });
+      return previous;
+    }
   } else if (handwrite && node.data.segmented === true) {
     const stroke = JSON.stringify([next, node.children.map(segment => segment.data.points)]);
     if (previous && strokeInputs.get(previous) === stroke) {

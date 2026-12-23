@@ -15,7 +15,14 @@ import {
   type InkStroke,
   type InkTool,
 } from "@tau/ink";
-import { cutMask, hitPoint, selectedBy, touchesStroke, eraseBounds } from "@tau/ink/canvas";
+import {
+  cutMask,
+  hitPoint,
+  selectedBy,
+  touchesStroke,
+  eraseBounds,
+  type InkHitContext,
+} from "@tau/ink/canvas";
 
 export { detailLevel as inkDetailLevel, svgScale as inkSvgScale } from "@tau/ink";
 
@@ -131,7 +138,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
     return shape({ ...original, brush: { ...resolved } }, reuse ? input.preview : undefined);
   }
 
-  function hit(ctx: CanvasRenderingContext2D, { stroke, left, top }: Shape, x: number, y: number) {
+  function hit(ctx: InkHitContext, { stroke, left, top }: Shape, x: number, y: number) {
     return hitPoint(
       stroke,
       x + left,
@@ -143,7 +150,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
   }
 
   function selected(
-    ctx: CanvasRenderingContext2D,
+    ctx: InkHitContext,
     { stroke, left, top }: Shape,
     lasso: InkLasso,
     x: number,
@@ -162,7 +169,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
   }
 
   function eraserContact(
-    ctx: CanvasRenderingContext2D,
+    ctx: InkHitContext,
     { stroke, left, top, width, height }: Shape,
     points: InkPoint[],
     radius: number,
