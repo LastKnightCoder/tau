@@ -96,6 +96,77 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
   }
 });
 
+it("前块擦空后跨块再擦，后续切口仍落在原笔，撤销和重做保持笔序", async () => {
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const board = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const origin = {};
+  const history = board.createUndoManager({ trackedOrigins: new Set([origin]) });
+  try {
+    board.submit([{ type: "create_page", id: "p", title: "" }], null, prepared);
+    const writer = new InkBlockWriter(types);
+    const reader = new InkBlocks(types);
+    let tail: string | undefined;
+    for (const [i, y] of [0, 10, 3000, 3010, 6000, 6010, 9000].entries()) {
+      const entry = writer.append("p", tail, {
+        key: "line" + i,
+        geometry: { x: 0, y, width: 8, height: 4, rotation: 0 },
+        rows: [0, y, 0.5, 8, y + 4, 0.5],
+        style: {},
+        brush: null,
+      });
+      board.submit([entry.command], null);
+      tail = entry.id;
+    }
+    board.prepareLocalTranslations();
+    const roots = () => board.read().pages[0].children;
+    const initial = reader.read(roots());
+    const ids = initial.map(n => n.id);
+    const apply = (edits: Parameters<InkBlocks["commands"]>[0]) => {
+      const before = roots();
+      const translated = reader.commands(edits);
+      board.tryLocalStructure(translated, origin);
+      const patch = reader.patchErase(before, roots(), translated);
+      if (!patch) throw Error("本次擦除未能应用到原笔序");
+      return patch.apply(
+        patch.before.map(n => n.geometry.y),
+        (_, change) => change.node.geometry.y
+      );
+    };
+    expect(apply([{ type: "remove_nodes", ids: [ids[4], ids[1], ids[0]] }])).toEqual([
+      3000, 3010, 6010, 9000,
+    ]);
+    history.stopCapturing();
+    const cut = JSON.stringify({ points: [[2, 1]], radius: 2 });
+    expect(
+      apply([
+        { type: "set_data", id: ids[6], patch: { "cut-local": cut } },
+        { type: "remove_nodes", ids: [ids[5], ids[2]] },
+      ])
+    ).toEqual([3010, 9000]);
+    const visible = () => reader.read(roots()).map(n => [n.geometry.y, n.data["cut-local"]]);
+    expect(visible()).toEqual([
+      [3010, undefined],
+      [9000, cut],
+    ]);
+    history.undo();
+    expect(visible()).toEqual([
+      [3000, undefined],
+      [3010, undefined],
+      [6010, undefined],
+      [9000, undefined],
+    ]);
+    history.redo();
+    expect(visible()).toEqual([
+      [3010, undefined],
+      [9000, cut],
+    ]);
+  } finally {
+    history.destroy();
+    board.dispose();
+    board.doc.destroy();
+  }
+});
+
 it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只影响选中的笔", async () => {
   const { types, prepared } = await prepareBuiltinWhiteboardTypes();
   const board = new WhiteboardModel(new Y.Doc({ gc: false })),

@@ -79,7 +79,8 @@ const PROFILE = "whiteboard-w1-v1";
 const remoteOrigin = Object.freeze({ kind: "whiteboard-remote" });
 const identifier = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
-const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const encoder = new TextEncoder();
+const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const uuid = () => crypto.randomUUID();
 const nodePool = (name: string) =>
   name === "node-tree:nodes" || /^node-tree:roots:[A-Za-z0-9][A-Za-z0-9._-]*:nodes$/.test(name);
@@ -1053,13 +1054,18 @@ export class WhiteboardModel {
       tokens.set(value.id, value.token);
       return at;
     };
-    const trial = new WhiteboardModel(new Y.Doc({ gc: false }));
+    // 既有节点只需要结构草稿。第一次创建时才分配独立候选文档并安装新增契约。
+    let trial: WhiteboardModel | undefined;
     let newBytes = 0;
     try {
-      for (const [key, contract] of additions) trial.contracts.set(key, structuredClone(contract));
       for (const plan of plans) {
         const command = plan.command;
         if (command.type === "create") {
+          if (!trial) {
+            trial = new WhiteboardModel(new Y.Doc({ gc: false }));
+            for (const [key, contract] of additions)
+              trial.contracts.set(key, structuredClone(contract));
+          }
           if (this.elements.has(plan.id) || this.pages.has(plan.id) || created.has(plan.id))
             throw new Error("白板身份不能复用");
           this.live(this.pages, command.parent.id);
@@ -1123,8 +1129,10 @@ export class WhiteboardModel {
           command.ids.forEach(id => draft.node(id));
           draft.remove(command.ids);
           if (draft.hasOrphans()) return;
-          const newRemoved = command.ids.filter(id => created.has(id));
-          if (newRemoved.length) trial.erase(newRemoved, plan.token);
+          if (trial) {
+            const newRemoved = command.ids.filter(id => created.has(id));
+            if (newRemoved.length) trial.erase(newRemoved, plan.token);
+          }
         } else if (command.type === "set_node" && command.patch.geometry) {
           keys(command, ["type", "id", "patch"]);
           assertWhiteboardGeometry(command.patch.geometry);
@@ -1155,7 +1163,7 @@ export class WhiteboardModel {
           draft.patch(command.id, { contractId: command.contractId });
         }
       }
-      if (created.size) {
+      if (trial) {
         trial.validateState();
         trial.validateCandidate(validate, [...created]);
         newBytes =
@@ -1259,8 +1267,8 @@ export class WhiteboardModel {
       }
       return { createdIds: Object.freeze([...created]), isolated };
     } finally {
-      trial.dispose();
-      trial.doc.destroy();
+      trial?.dispose();
+      trial?.doc.destroy();
     }
   }
 
@@ -2254,7 +2262,11 @@ export class WhiteboardModel {
               plan.token
             );
           } else if (value === undefined) data.delete(key);
-          else data.set(key, structuredClone(value));
+          else
+            data.set(
+              key,
+              value !== null && typeof value === "object" ? structuredClone(value) : value
+            );
         };
         for (const key of command.unset ?? []) replace(key, undefined);
         for (const [key, value] of Object.entries(command.patch)) replace(key, value);

@@ -236,6 +236,46 @@ const childrenProperty = {
   },
 };
 
+function lazyStroke(
+  id: string,
+  contractId: string,
+  geometry: WhiteboardGeometry,
+  style: WhiteboardData,
+  data: WhiteboardData,
+  source: Source
+) {
+  const node = Object.defineProperty(
+    {
+      id,
+      type: "handwrite",
+      contractId,
+      geometry,
+      style,
+      name: "手写",
+      data,
+      fieldBindings: fields,
+    } satisfies Omit<Node, "children">,
+    "children",
+    childrenProperty
+  ) as Node;
+  sources.set(node, source);
+  return node;
+}
+
+// 展开节点会触发分段 getter。几何不变时让新旧投影共享同一份惰性原笔。
+function editStroke(
+  node: Node,
+  data: WhiteboardData,
+  style = node.style,
+  geometry = node.geometry
+) {
+  const source = sources.get(node);
+  if (source && geometry === node.geometry)
+    return lazyStroke(node.id, node.contractId, geometry, style, data, source);
+  const children = geometry === node.geometry ? node.children : [{ ...node.children[0], geometry }];
+  return { ...node, data, style, geometry, children };
+}
+
 function decodeSource(
   types: Types,
   id: string,
@@ -282,22 +322,14 @@ function decodeSource(
       Object.freeze(style);
     }
   }
-  const node = Object.defineProperty(
-    {
-      id,
-      type: "handwrite",
-      contractId: types.handwrite.contractId,
-      geometry,
-      style,
-      name: "手写",
-      data,
-      fieldBindings: fields,
-    } satisfies Omit<Node, "children">,
-    "children",
-    childrenProperty
-  ) as Node;
-  sources.set(node, { segmentId: types[segment].contractId, key, pack, packs, count, packed });
-
+  const node = lazyStroke(id, types.handwrite.contractId, geometry, style, data, {
+    segmentId: types[segment].contractId,
+    key,
+    pack,
+    packs,
+    count,
+    packed,
+  });
   return { order, source: node };
 }
 
@@ -319,9 +351,7 @@ function applyEdits(source: Node, edits: ReadonlyMap<string, string>) {
   if (geometry !== source.geometry) assertWhiteboardGeometry(geometry);
   if (style !== source.style) assertWhiteboardJson(style);
   if (data.tipWidth !== undefined) assertWhiteboardJson(data.tipWidth);
-  const children =
-    geometry === source.geometry ? source.children : [{ ...source.children[0], geometry }];
-  return { node: { ...source, data, style, geometry, children }, removed };
+  return { node: editStroke(source, data, style, geometry), removed };
 }
 
 function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs: InkPacks) {
@@ -395,6 +425,8 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
 export class InkBlocks {
   private roots?: readonly Node[];
   private expanded: readonly Node[] = [];
+  // 与物理根节点对齐，记录各块在已展开笔序中的起点。全被擦除的块仍有起点。
+  private offsets: number[] = [];
   private entries = new Map<string, Entry>();
   private readonly cache = new WeakMap<Node, Entry[]>();
   private keys = new Set<string>();
@@ -494,6 +526,7 @@ export class InkBlocks {
       return buffers.get(node.children[0].data)?.rows();
   }
   inline(node: Node) {
+    if (this.entries.get(node.id)?.source !== node) return;
     const source = sources.get(node);
     if (source && typeof source.packed === "string")
       return { encoded: source.packed, count: source.count };
@@ -556,32 +589,64 @@ export class InkBlocks {
         if (next.edits.has(name)) return;
         next.edits.set(name, value);
         if (name.startsWith("remove-")) next.removed = true;
-        else next.node = { ...next.node, data: { ...next.node.data, [name]: value } };
+        else next.node = editStroke(next.node, { ...next.node.data, [name]: value });
       }
     }
     if (!changes.size || changed.size !== touched.size) return;
     const prior = this.expanded;
-    const visible: Node[] = [];
-    for (const node of prior) {
-      const next = changes.get(node.id);
-      if (!next?.removed) visible.push(next?.node ?? node);
-    }
+    const replacements: { index: number; next: Entry }[] = [];
+    const updates = new Map<Node, Entry[]>();
+    const offsets = this.offsets.slice();
+    let removed = 0;
     for (let i = 0; i < roots.length; i++) {
+      offsets[i] -= removed;
       if (before[i] === roots[i]) continue;
       const previous = this.cache.get(before[i]);
       if (!previous) return;
-      this.cache.set(
-        roots[i],
-        previous.map(item => changes.get(item.node.id) ?? item)
-      );
+      let index = this.offsets[i];
+      const records = previous.map(item => {
+        const next = changes.get(item.node.id);
+        if (next) {
+          replacements.push({ index, next });
+          if (next.removed) removed++;
+        }
+        if (!item.removed) index++;
+        return next ?? item;
+      });
+      updates.set(roots[i], records);
     }
+    if (
+      replacements.length !== changes.size ||
+      replacements.some(({ index, next }) => prior[index]?.id !== next.node.id)
+    )
+      return;
+    // 切口不移动其他笔。删除时整段搬移未触及的区间，两侧复用同一份位置变化。
+    function apply<T>(source: readonly T[], replace: (index: number, next: Entry) => T) {
+      const result = source.slice();
+      let start = 0,
+        skipped = 0;
+      for (const { index, next } of replacements) {
+        if (skipped && index > start) result.copyWithin(start - skipped, start, index);
+        if (next.removed) skipped++;
+        else result[index - skipped] = replace(index, next);
+        start = index + 1;
+      }
+      if (skipped) {
+        result.copyWithin(start - skipped, start);
+        result.length -= skipped;
+      }
+      return result;
+    }
+    const visible = apply(prior, (_, next) => next.node);
     for (const [id, next] of changes) {
       this.entries.set(id, next);
       this.packed.add(next.node);
     }
+    for (const [root, records] of updates) this.cache.set(root, records);
     this.roots = roots;
+    this.offsets = offsets;
     this.expanded = visible;
-    return { before: prior, roots: visible, changes };
+    return { before: prior, roots: visible, changes, apply };
   }
   // 已核对的共享前缀不再展平或遍历。只接受末块追加，撤销、乱序合并和覆盖走完整差量核对。
   append(roots: readonly Node[], reserved: (id: string) => boolean) {
@@ -618,6 +683,7 @@ export class InkBlocks {
     this.keys.add(entry.key);
     this.packed.add(entry.node);
     this.roots = roots;
+    if (fresh) this.offsets.push(prior.length);
     this.expanded = [...prior, entry.node];
     return { prior, roots: this.expanded, node: entry.node };
   }
@@ -632,8 +698,10 @@ export class InkBlocks {
     const entries = new Map<string, Entry>(),
       keys = new Set<string>();
     const expanded: Node[] = [];
+    const offsets: number[] = [];
     if (active)
       for (const root of roots) {
+        offsets.push(expanded.length);
         if (!isBlock(root)) {
           expanded.push(root);
           continue;
@@ -653,6 +721,7 @@ export class InkBlocks {
         }
       }
     this.external = external;
+    this.offsets = offsets;
     this.inlineLength = inlineLength;
     this.hasBlocks = active;
     this.roots = roots;
@@ -696,8 +765,9 @@ export class InkBlocks {
       if (this.waiting(entry.node.id)) throw invalid();
       const key = "e/" + entry.key + "/" + field;
       // 受限的 ASCII 字段名无需逐键构造临时对象，值仍按 JSON 转义后的字节计费。
+      const text = value === "1" ? '"1"' : JSON.stringify(value);
       const size =
-        key.length + 5 + (value === "1" ? 3 : bytes.encode(JSON.stringify(value)).length);
+        key.length + 5 + (/\P{ASCII}/u.test(text) ? bytes.encode(text).length : text.length);
       let batch = pending.get(entry.block);
       if (!batch || batch.size + size > WHITEBOARD_LIMITS.patchBytes - 64) {
         batch = { patch: {}, size: 0 };

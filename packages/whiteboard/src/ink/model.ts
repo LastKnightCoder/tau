@@ -190,7 +190,7 @@ export class InkModel {
   readonly space = new InkSpace(node => this.view(node));
   private readonly deferred = new WeakMap<BoardElement, Node>();
   private readonly accessors = this.createAccessors();
-  private readonly failed = new WeakSet<Node>();
+  private failed?: WeakSet<Node>;
   private readonly resident = new Map<Node, number>();
   private residentPoints = 0;
 
@@ -259,7 +259,7 @@ export class InkModel {
       const node = this.deferred.get(element);
       if (!node || this.blocks.waiting(node.id)) return;
       const projection = this.project(node);
-      if (!projection && !this.blocks.waiting(node.id)) this.failed.add(node);
+      if (!projection && !this.blocks.waiting(node.id)) (this.failed ??= new WeakSet()).add(node);
       return projection;
     };
     return {
@@ -299,16 +299,20 @@ export class InkModel {
         } else this.reader.validateSegments(node);
       }
     } catch {
-      this.failed.add(node);
+      (this.failed ??= new WeakSet()).add(node);
       return true;
     }
     this.deferred.set(element, node);
     Object.defineProperties(element, this.accessors);
     return true;
   }
-  available(element: HandwriteElement) {
-    const node = this.deferred.get(element);
-    return node ? !this.failed.has(node) : !!this.placed(element);
+  hasUnavailable(elements: BoardElement[]) {
+    if (elements === this.plainLayer && !this.failed) return false;
+    return elements.some(element => {
+      if (element.type !== "handwrite") return false;
+      const node = this.deferred.get(element);
+      return node ? !!this.failed?.has(node) : !this.placed(element as HandwriteElement);
+    });
   }
   placed(element: HandwriteElement) {
     const node = this.deferred.get(element);
@@ -318,7 +322,7 @@ export class InkModel {
     try {
       return this.view(node);
     } catch {
-      if (!this.blocks.waiting(node.id)) this.failed.add(node);
+      if (!this.blocks.waiting(node.id)) (this.failed ??= new WeakSet()).add(node);
       return undefined;
     }
   }
@@ -346,6 +350,7 @@ export class InkModel {
     return { color, opacity, width };
   }
   close() {
+    this.publishLayer();
     this.preparation.close();
     this.blocks.packs.close();
   }
@@ -611,12 +616,29 @@ export class InkModel {
     this.trim(ids);
   }
   private layer?: BoardElement[];
+  // 只有同一数组上已核对的原笔才允许绕过箭头分层和全页顺序核验。
+  private published?: { elements: BoardElement[]; bounds: object };
+  get plainLayer() {
+    return this.published?.elements;
+  }
+  publishLayer(elements?: BoardElement[], erased = false) {
+    this.layer = undefined;
+    // 只追加切口或移除整笔时，幸存笔迹的外框与相对顺序不变。
+    const bounds = erased && this.published ? this.published.bounds : {};
+    this.published = elements && { elements, bounds };
+  }
+  layerBounds(elements: BoardElement[]) {
+    return elements === this.published?.elements ? this.published.bounds : undefined;
+  }
+  matches(element: BoardElement, node: Node) {
+    return this.deferred.get(element) === node;
+  }
   // 只有整层顺序与索引完全一致时才能按格裁剪。锁定、分组、混排和协作预览沿用画布原流程。
   candidates(elements: BoardElement[], view: ViewPort, expand: number) {
     if (!this.blocks.active || elements.length < 512) return elements;
     const index = this.index();
     if (index.size !== elements.length) return elements;
-    if (this.layer !== elements) {
+    if (this.plainLayer !== elements && this.layer !== elements) {
       const roots = this.blocks.read(
         this.binding.readSnapshot().pages.find(p => p.id === this.page)?.children ?? []
       );

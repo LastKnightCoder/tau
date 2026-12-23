@@ -533,7 +533,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       noneCenterConnectArrows,
       centerConnectAndSelectedArrows,
       isolateStaticSelection,
-    } = useElementsSorting(filteredChildren, selection);
+    } = useElementsSorting(filteredChildren, selection, filteredChildren === ink?.model.plainLayer);
 
     // 获取视口控制函数
     const { handleZoomIn, handleZoomOut, handleZoomTo, handleFitAll, handleFitSelection } =

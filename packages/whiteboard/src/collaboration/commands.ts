@@ -20,7 +20,11 @@ export function enterGroup(binding: CanvasBinding, group?: string): void {
 }
 
 // 内置手写原笔与编辑字段是独立标量。模型仍逐条校验契约与整板容量，只有资源或插件校验需要额外的完整候选。
-function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardModelCommand[]) {
+function isInkScalarBatch(
+  binding: CanvasBinding,
+  commands: readonly WhiteboardModelCommand[],
+  basis?: ReturnType<CanvasBinding["readSnapshot"]>
+) {
   if (!binding.ink || commands[0]?.type !== "set_data") return false;
   const blockId = binding.options.types[blockType]?.contractId;
   const packTypeInfo = binding.options.types[packType];
@@ -55,7 +59,13 @@ function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardM
         );
       if (!sealed(contract)) return false;
       // 已检查的唯一文件槽不参与逐笔编辑。修改原件或索引仍走完整候选校验。
-      const node = binding.model.readElementData(command.id);
+      // 跨块擦除复用同版不可变快照，避免为每个切口克隆整块原件索引。
+      const known =
+        basis && commands.length > 1 && binding.readSnapshot() === basis
+          ? authorElement(binding, command.id)
+          : undefined;
+      const node =
+        known && known.contractId === contract ? known : binding.model.readElementData(command.id);
       if (!node) return false;
       const pack = inkPack(node.data);
       const appending =
@@ -107,9 +117,6 @@ export function submit(
     binding.board?.interactions.cancel();
     binding.endGesture(false);
   }
-  const chunked =
-    commands.length > WHITEBOARD_LIMITS.commandsPerBatch ||
-    new TextEncoder().encode(JSON.stringify(commands)).length > WHITEBOARD_LIMITS.batchBytes;
   const origin = (binding.streamingGesture && binding.gestureHistory) || binding.origin;
   const bodyContracts = new Set<string>();
   const collect = (nodes: readonly import("@tau/collaboration").ContentNode[]) => {
@@ -148,8 +155,11 @@ export function submit(
         Object.keys(command.patch).length === 1 &&
         command.patch.geometry !== undefined
     );
-  const inkBatch = isInkScalarBatch(binding, commands);
-  const basis = inkBatch ? binding.model.readIncrementalSnapshot() : undefined;
+  const basis =
+    binding.ink && commands[0]?.type === "set_data"
+      ? binding.model.readIncrementalSnapshot()
+      : undefined;
+  const inkBatch = isInkScalarBatch(binding, commands, basis);
   let localErase: Parameters<typeof refresh>[1];
   const validate = commands.some(
     command =>
@@ -201,10 +211,14 @@ export function submit(
     }
     const structural = binding.model.tryLocalStructure(commands, origin, prepared, validate);
     if (structural) {
-      const before = basis?.pages.find(page => page.id === binding.page);
+      const before = inkBatch && basis?.pages.find(page => page.id === binding.page);
       if (structural.isolated && before) localErase = { roots: before.children, commands };
       return structural;
     }
+    // 增量预检已按精确字节分批，只有走完整预演时才需要在绑定层另判一次。
+    const chunked =
+      commands.length > WHITEBOARD_LIMITS.commandsPerBatch ||
+      new TextEncoder().encode(JSON.stringify(commands)).length > WHITEBOARD_LIMITS.batchBytes;
     return chunked
       ? binding.model.submitChunks(commands, origin, prepared, [], validate)
       : binding.model.submit(commands, origin, prepared, validate);
@@ -303,8 +317,13 @@ export function submitStroke(
       )
     );
     binding.writing = false;
-    if (result.isolatedStroke && (commands.length <= 3 || binding.model.readIncrementalSnapshot()))
-      projected = binding.publishStroke(before, id, result.createdIds.at(-1)!, created);
+    const segmentId = result.createdIds.at(-1);
+    if (
+      segmentId &&
+      result.isolatedStroke &&
+      (commands.length <= 3 || binding.model.readIncrementalSnapshot())
+    )
+      projected = binding.publishStroke(before, id, segmentId, created);
   } finally {
     binding.writing = false;
     if (!projected) refresh(binding);

@@ -244,7 +244,6 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   return next;
 }
 
-const plainInk = new WeakMap<CanvasBinding, BoardElement[]>();
 export function refresh(
   binding: CanvasBinding,
   edit?: {
@@ -260,39 +259,38 @@ export function refresh(
     ink &&
     page &&
     !page.recovery.length &&
-    binding.board.children === plainInk.get(binding) &&
+    binding.board.children === ink.plainLayer &&
     snapshot === binding.model.readIncrementalSnapshot()
   ) {
     if (edit) {
       const patch = ink.blocks.patchErase(edit.roots, page.children, edit.commands);
       if (patch && patch.before.length === binding.board.children.length) {
-        const rendered: BoardElement[] = [];
-        for (let i = 0; i < patch.before.length; i++) {
-          const id = patch.before[i].id;
-          const change = patch.changes.get(id);
-          if (!change) rendered.push(binding.board.children[i]);
-          else if (change.removed) binding.projections.delete(id);
-          else {
-            ink.reuseCuts(patch.before[i], change.node);
-            rendered.push(project(binding, change.node));
-          }
-        }
+        let verified = true;
+        const rendered = patch.apply(binding.board.children, (index, change) => {
+          ink.reuseCuts(patch.before[index], change.node);
+          const element = project(binding, change.node);
+          if (!ink.matches(element, change.node)) verified = false;
+          return element;
+        });
+        for (const [id, change] of patch.changes)
+          if (change.removed) binding.projections.delete(id);
         ink.space.erase(patch.before, patch.roots, patch.changes);
-        plainInk.set(binding, rendered);
+        ink.publishLayer(verified ? rendered : undefined, true);
         binding.board.publishDocument(rendered);
         return;
       }
     }
     const append = ink.blocks.append(page.children, id => binding.model.elements.has(id));
     if (append && append.prior.length === binding.board.children.length) {
-      const rendered = [...binding.board.children, project(binding, append.node)];
+      const element = project(binding, append.node);
+      const rendered = [...binding.board.children, element];
       ink.space.append(append.prior, append.roots, append.node);
-      plainInk.set(binding, rendered);
+      ink.publishLayer(ink.matches(element, append.node) ? rendered : undefined);
       binding.board.publishDocument(rendered);
       return;
     }
   }
-  plainInk.delete(binding);
+  ink?.publishLayer();
   let layouts = layoutProjections.get(binding);
   if (!layouts) {
     layouts = new WeakMap();
@@ -378,9 +376,9 @@ export function refresh(
     ink?.blocks.active &&
     !page?.recovery.length &&
     children.length === visible.length &&
-    visible.every((node, i) => ink.blocks.contains(node) && children[i].id === node.id)
+    visible.every((node, i) => ink.blocks.contains(node) && ink.matches(children[i], node))
   )
-    plainInk.set(binding, children);
+    ink.publishLayer(children);
   binding.board.publishDocument(
     children,
     page?.sketch ?? { mode: "normal", level: "natural" },

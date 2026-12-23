@@ -135,13 +135,7 @@ function InkControls({
     return selected.length === entries.length ? selected : [];
   }, [selection, model, waiting]);
   const invalid = useMemo(
-    () =>
-      waiting !== "ready" ||
-      children.some(
-        n =>
-          n.type === "handwrite" &&
-          !model.available(n as import("../plugins/HandwritePlugin").HandwriteElement)
-      ),
+    () => waiting !== "ready" || model.hasUnavailable(children),
     [children, model, waiting]
   );
   function change(patch: Partial<Preferences>) {

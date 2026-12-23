@@ -85,6 +85,7 @@ function useVisibleLayer(
     geometry: boolean;
     richtext: boolean;
     handwrite: boolean;
+    inkBounds?: object;
   } | null>(null);
   const layer = useMemo(() => {
     const current = new Set<string>();
@@ -94,6 +95,32 @@ function useVisibleLayer(
     const geometry = stable && hasCommonBounds(board.getPlugin("geometry"));
     const richtext = stable && hasCommonBounds(board.getPlugin("richtext"));
     const handwrite = stable && hasCommonBounds(board.getPlugin("handwrite"));
+    // 上次全层可见且期间只有本地擦除时，留下的笔迹也都可见。删除后仍要更新取件范围。
+    const inkBounds = inkLayer && handwrite ? ink?.layerBounds(elements) : undefined;
+    if (
+      inkBounds &&
+      previous?.inkBounds === inkBounds &&
+      previous.revision === revision &&
+      viewport &&
+      previous.viewport === viewport &&
+      elements.length >= 64
+    ) {
+      const nodes = board.document?.ink?.sheet(elements, viewport);
+      if (nodes) {
+        const retainedAll = previous.current.size === elements.length;
+        if (!retainedAll) for (const element of elements) current.add(element.id);
+        return {
+          ...previous,
+          roots: elements,
+          current: retainedAll ? previous.current : current,
+          sheet: true,
+          nodes,
+          geometry,
+          richtext,
+          handwrite,
+        };
+      }
+    }
     const candidates =
       viewport && inkLayer && handwrite
         ? (board.document?.ink?.model.candidates(elements, viewport, CULL_CELL_PX) ?? elements)
@@ -145,6 +172,7 @@ function useVisibleLayer(
       current,
       revision,
       sheet: !!sheet,
+      inkBounds: sheet && current.size === elements.length ? inkBounds : undefined,
       nodes,
       viewport,
       geometry,
@@ -152,10 +180,12 @@ function useVisibleLayer(
       handwrite,
       roots: stable ? elements : undefined,
     };
-  }, [board, elements, viewport, liveText, stableFrames, inkLayer, revision]);
+  }, [board, elements, viewport, liveText, stableFrames, inkLayer, revision, ink]);
   useLayoutEffect(() => {
+    const previous = retained.current;
     retained.current = layer;
-    ink?.prepareViewport(layer.current, layer.viewport, layer.sheet);
+    if (layer.current === previous?.current) ink?.trim(layer.current);
+    else ink?.prepareViewport(layer.current, layer.viewport, layer.sheet);
   }, [layer, ink]);
   return layer.nodes;
 }
