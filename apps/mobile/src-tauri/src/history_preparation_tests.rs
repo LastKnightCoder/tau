@@ -772,3 +772,86 @@ fn configured_replica_archive_receipt_cache_seal_and_capture_roll_back_and_retry
     assert_eq!(f.run().phase, "migration-required");
     assert_eq!(f.count(), 2);
 }
+
+#[test]
+fn recovery_binds_original_bytes_and_rolls_back_stale_or_partial_installs() {
+    use crate::history_resources::recovery::recover;
+    let mut f = Fixture::new();
+    let path = f.directory.join("cache.db");
+    let mut payload = json!({"database":"library","source":"library","generation":"generation",
+        "contentId":7,"document":"document","hash":f.request.expected_state_hash,
+        "operation":uuid::Uuid::new_v4().to_string(),"time":100});
+    let run = |db: &Connection, value: &Value| {
+        recover(db, &path, &serde_json::from_value(value.clone()).unwrap())
+    };
+    let read = run(&f.db, &payload).unwrap();
+    assert_eq!(f.count(), 0);
+    let entry = &read["chain"][0];
+    assert_eq!(entry["previous_id"], Value::Null);
+    let header = json!([
+        entry["id"],
+        "document",
+        entry["version_key"],
+        null,
+        null,
+        1,
+        entry["metadata"],
+        0
+    ]);
+    let mut raw = header.to_string().into_bytes();
+    raw.extend_from_slice(b"original body");
+    payload["proof"] = json!({"stamp":read["stamp"],"value":{"stateHash":f.request.expected_state_hash,"payloadHash":crate::chunked_sync::hash(&raw),"resources":[],"unresolved":[]}});
+    f.set_state(b"new edit");
+    assert!(run(&f.db, &payload).is_err());
+    f.set_state(b"original body");
+    f.db.execute_batch("CREATE TEMP TRIGGER fail_manifest BEFORE INSERT ON content_history_resources BEGIN SELECT RAISE(ABORT,'failed'); END").unwrap();
+    assert!(run(&f.db, &payload).is_err());
+    assert_eq!(f.count(), 0);
+    f.db.execute_batch("DROP TRIGGER fail_manifest").unwrap();
+    assert_eq!(run(&f.db, &payload).unwrap(), json!(true));
+    assert!(run(&f.db, &payload).is_err());
+    assert_eq!(f.count(), 1);
+    let bytes:Vec<u8>=f.db.query_row("SELECT v.state FROM content_history_versions v JOIN content_history_resources r ON v.id=r.version_id WHERE json_extract(r.data,'$.stateHash')=?",[&f.request.expected_state_hash],|row|row.get(0)).unwrap();
+    assert_eq!(bytes, b"original body");
+}
+
+#[test]
+fn recovery_requires_one_live_branch_and_unchanged_cache_prefix() {
+    use crate::history_resources::recovery::recover;
+    let mut f = Fixture::new();
+    f.append("edit-one", b"delta");
+    f.set_state(b"migrated body");
+    f.receipt();
+    assert!(f.run().prepared);
+    let value = json!({"payloadHash":"a".repeat(64),"stateHash":"b".repeat(64),"resources":[],"unresolved":[]});
+    f.db.execute(
+        "INSERT INTO content_history_resources SELECT id,? FROM content_history_versions",
+        [value.to_string()],
+    )
+    .unwrap();
+    let path = f.directory.join("cache.db");
+    let request = serde_json::from_value(
+        json!({"database":"library","source":"library","generation":"generation",
+        "contentId":7,"document":"document","hash":f.request.expected_state_hash,
+        "operation":uuid::Uuid::new_v4().to_string(),"time":100}),
+    )
+    .unwrap();
+    let read = || recover(&f.db, &path, &request);
+    let candidate = read().unwrap();
+    assert_eq!(
+        candidate["chain"][2]["previous_id"],
+        json!(["document", "op:edit-one"]).to_string()
+    );
+    f.cache
+        .execute(
+            "UPDATE local_content_history SET state=x'ff' WHERE sequence=0",
+            [],
+        )
+        .unwrap();
+    assert!(read().is_err());
+    f.db.execute("INSERT INTO content_history_versions(id,document_id,sequence,version_key,checkpoint,metadata,state)
+        SELECT json_array(document_id,'other'),document_id,2,'other',1,metadata,state FROM content_history_versions WHERE sequence=0",[]).unwrap();
+    let conflict = read().unwrap();
+    assert_eq!(conflict["heads"], 2);
+    assert_eq!(conflict["chain"], json!([]));
+}

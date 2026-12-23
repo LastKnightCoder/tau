@@ -1702,6 +1702,7 @@ fn native_capture_ports() {
                         ResourceAction::Prepare
                         | ResourceAction::Archive
                         | ResourceAction::ArchiveLegacy
+                        | ResourceAction::VerifyLegacy
                         | ResourceAction::RetentionPins
                         | ResourceAction::ReadSyncInput
                         | ResourceAction::ReadSyncState

@@ -42,7 +42,7 @@ import type {
   WorkerReplicaCall,
   WorkerReplicaReply,
 } from "./protocol";
-import { needsOriginalVerification } from "./protocol";
+import { historyTarget, needsOriginalVerification } from "./protocol";
 import { openPlanningStorage, type MobilePlanningStorage } from "./storage";
 import { previewMobileFactRepair, upgradeMobileReplica } from "./upgrade";
 
@@ -616,6 +616,7 @@ self.onmessage = ({
         id: data.id,
         ok: false,
         error: error instanceof Error ? error.message : String(error),
+        historyTarget: data.method === "open" ? historyTarget(error) : undefined,
       });
     }
   });

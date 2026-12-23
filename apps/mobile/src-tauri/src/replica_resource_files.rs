@@ -291,12 +291,14 @@ pub(crate) fn assemble(
 }
 
 fn read_parts(
-    root: &Path,
+    root: Option<&Path>,
     file: &mut impl Read,
     size: u64,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<Manifest, String> {
-    directory(root, check)?;
+    if let Some(root) = root {
+        directory(root, check)?;
+    }
     if size > 9_007_199_254_740_991 {
         return Err("RESOURCE_CAPACITY: 来源超过清单合法容量".into());
     }
@@ -319,7 +321,9 @@ fn read_parts(
             size: bytes.len() as u64,
             sha256: hash(&bytes),
         };
-        install_chunk(root, &chunk, &bytes, check)?;
+        if let Some(root) = root {
+            install_chunk(root, &chunk, &bytes, check)?;
+        }
         offset += chunk.size;
         manifest.chunks.push(chunk);
         if manifest.chunks.len() * 100 > protocol().manifest_bytes {
@@ -355,6 +359,14 @@ pub(crate) fn import(
     source: &Path,
     check: &impl Fn() -> Result<(), String>,
 ) -> Result<Manifest, String> {
+    finish_import(root, inspect_original(Some(root), source, check)?, check)
+}
+
+pub(crate) fn inspect_original(
+    root: Option<&Path>,
+    source: &Path,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<Manifest, String> {
     let mut file = File::open(source).map_err(|e| e.to_string())?;
     let before = file.metadata().map_err(|e| e.to_string())?;
     if !before.is_file() {
@@ -368,7 +380,7 @@ pub(crate) fn import(
     {
         return Err("RESOURCE_CHANGED: 导入期间来源变化，原件保留".into());
     }
-    finish_import(root, manifest, check)
+    Ok(manifest)
 }
 
 pub(crate) fn import_range(
@@ -389,7 +401,7 @@ pub(crate) fn import_range(
     }
     file.seek(SeekFrom::Start(offset))
         .map_err(|e| e.to_string())?;
-    let manifest = read_parts(root, &mut (&mut file).take(length), length, check)?;
+    let manifest = read_parts(Some(root), &mut (&mut file).take(length), length, check)?;
     let after = file.metadata().map_err(|e| e.to_string())?;
     if before.len() != after.len()
         || before.modified().map_err(|e| e.to_string())?

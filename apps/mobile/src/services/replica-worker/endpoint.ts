@@ -299,7 +299,12 @@ async function createWorkerClient(
       try {
         active();
         if (data.ok) task.resolve(data.value);
-        else task.reject(new Error(data.error));
+        else {
+          const error = new Error(data.error);
+          if (data.historyTarget)
+            Object.defineProperty(error, "historyTarget", { value: data.historyTarget });
+          task.reject(error);
+        }
       } catch (error) {
         task.reject(error instanceof Error ? error : new Error(String(error)));
       }
@@ -915,6 +920,23 @@ async function createWorkerClient(
   };
 }
 export async function createMobileReplicaWorker(
+  ...args: Parameters<typeof openMobileReplicaWorker>
+) {
+  const [scope, options, check, transport = invoke, signal] = args;
+  if (options.bootstrap !== "create") return openMobileReplicaWorker(...args);
+  const { openWithHistoryRecovery } = await import("../content-history-recovery");
+  return openWithHistoryRecovery(
+    () => openMobileReplicaWorker(...args),
+    scope,
+    transport,
+    () => {
+      signal?.throwIfAborted();
+      check();
+    }
+  );
+}
+
+async function openMobileReplicaWorker(
   scope: MobileCaptureScope,
   options: WorkerReplicaOptions,
   check: () => void,

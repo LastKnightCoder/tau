@@ -512,3 +512,120 @@ it("旧会话正文沿移动端归档的同步起点回放，并拒绝篡改的�
     db.close();
   }
 });
+
+it("旧正文只有资源迁移可逐字节重现时才接续历史，禁止将额外编辑作为迁移发布", async () => {
+  const { openWithHistoryRecovery } = await import("../content-history-recovery");
+  const f = await sample("local:" + "a".repeat(64));
+  const [base, edit] = f.candidate.chain;
+  if (!base || !edit) throw new Error("missing history");
+  base.version_key = "base:" + digest(f.state);
+  base.id = JSON.stringify(["doc", base.version_key]);
+  edit.previous_id = base.id;
+  const { value: manifest } = await calculateHistoryResourceCandidate(f.candidate, () => undefined);
+  const scope = {
+    database: "db",
+    configuration: {
+      generation: "gen",
+      sourceId: "library",
+      epoch: "epoch",
+      actor: "actor",
+      profileHash: "profile",
+      tables: [],
+    },
+  };
+  const doc = new Y.Doc({ gc: false });
+  Y.applyUpdate(doc, f.after);
+  const tree = new NodeTree(doc);
+  const reference = "tau-resource:" + "b".repeat(64);
+  tree.setProperties("old", { url: reference }, "resource-preparation");
+  const { WasmReplicaRuntime } = await import("@tau/database-replication/wasm");
+  const { createContentPublicationPolicy } =
+    await import("@tau/database-replication/main/content-publication");
+  const { readReplicationCatalog } = await import("@tau/database-replication/catalog");
+  const { requireMainReplicationPolicies } = await import("@tau/db-schema/main-replication");
+  const { compileReplicationProfile } = await import("@tau/db-schema/replication");
+  const { readFileSync } = await import("node:fs");
+  const driver = (await WasmReplicaRuntime.create()).open();
+  const db = driver.db;
+  db.exec(readFileSync("../../packages/db-schema/schema/main.sql", "utf8"));
+  const catalog = readReplicationCatalog(db);
+  const profile = await compileReplicationProfile(
+    catalog,
+    requireMainReplicationPolicies(catalog),
+    async bytes => digest(bytes)
+  );
+  const policy = createContentPublicationPolicy()(db, profile);
+  db.exec(`INSERT INTO contents(id,create_time,update_time,content,count,ref_count)VALUES(1,1,1,'[]',0,1);
+    INSERT INTO content_documents(content_id,document_id,format_version,contract_ids,revision)VALUES(1,'doc',4,'[]','revision');`);
+  for (const id of [f.stable, reference.slice("tau-resource:".length)])
+    db.prepare("INSERT INTO resource_blobs VALUES(?,json_object('rootHash',?))").run(id, id);
+  const insert = db.prepare(
+    "INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state) VALUES(?,'doc',?,?,?,?,?,?)"
+  );
+  const inventory = db.prepare("INSERT INTO content_history_resources VALUES(?,?)");
+  insert.run(base.id, 0, base.version_key, null, 1, base.metadata, f.state);
+  insert.run(
+    edit.id,
+    1,
+    edit.version_key,
+    base.id,
+    0,
+    edit.metadata,
+    Buffer.from(edit.state, "base64")
+  );
+  inventory.run(
+    base.id,
+    JSON.stringify(
+      (await calculateHistoryResourceCandidate({ ...f.candidate, chain: [base] }, () => undefined))
+        .value
+    )
+  );
+  inventory.run(edit.id, JSON.stringify(manifest));
+  const run = async (original: string, current = Y.encodeStateAsUpdate(doc)) => {
+    db.prepare(
+      "INSERT OR REPLACE INTO content_document_states(content_id,projection_revision,state_hash,state)VALUES(1,'revision',?,?)"
+    ).run(digest(current), current);
+    const target = {
+      ...edit,
+      checkpoint: 1,
+      previous_id: edit.id,
+      version_key: "op:resource",
+      id: '["doc","op:resource"]',
+      state: bytesToBase64(current),
+    };
+    let installed: string | undefined;
+    const transport = async <T>(command: string, { payload }: { payload: unknown }): Promise<T> => {
+      if (command === "library_resource") return original as T;
+      if (payload && typeof payload === "object" && "proof" in payload) {
+        const proof = payload.proof as { value: { stateHash: string } };
+        insert.run(target.id, 2, target.version_key, edit.id, 1, target.metadata, current);
+        inventory.run(target.id, JSON.stringify(proof.value));
+        installed = proof.value.stateHash;
+        return true as T;
+      }
+      return { chain: [base, edit, target], manifest, stamp: "read", versions: 2, heads: 1 } as T;
+    };
+    return openWithHistoryRecovery(
+      async () => {
+        db.transaction(() => policy.assertBaselineReady?.())();
+        return installed;
+      },
+      scope,
+      transport,
+      () => undefined
+    );
+  };
+  try {
+    await expect(run("tau-resource:" + "c".repeat(64))).rejects.toThrow(
+      "REPLICA_CONTENT_HISTORY_HASH_MISMATCH"
+    );
+    const migrated = Y.encodeStateAsUpdate(doc);
+    doc.getText("title").insert(0, "unarchived");
+    await expect(run(reference)).rejects.toThrow("REPLICA_CONTENT_HISTORY_HASH_MISMATCH");
+    await expect(run(reference, migrated)).resolves.toBe(digest(migrated));
+  } finally {
+    driver.close();
+    tree.dispose();
+    doc.destroy();
+  }
+});

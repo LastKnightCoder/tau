@@ -562,6 +562,9 @@ pub async fn commit_content_history_resources(
     .map_err(|_| "CONTENT_PREPARATION_FAILED: 历史准备任务中断".to_owned())?
 }
 
+#[path = "history_recovery.rs"]
+pub(crate) mod recovery;
+
 #[cfg(test)]
 #[path = "history_resources_tests.rs"]
 mod tests;

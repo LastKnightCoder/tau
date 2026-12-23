@@ -357,8 +357,19 @@ export function createContentPublicationPolicy(
               },
               new Error(issue)
             );
-            if (baseline)
-              throw new Error(`${issue}: 正文 ${contentId} 完整结构或稳定身份不匹配，原输入保留`);
+            if (baseline) {
+              const error = new Error(
+                `${issue}: 正文 ${contentId} 完整结构或稳定身份不匹配，原输入保留`
+              );
+              if (
+                issue === "REPLICA_CONTENT_HISTORY_HASH_MISMATCH" ||
+                issue === "REPLICA_CONTENT_LEGACY_PROOF_MISSING"
+              )
+                Object.defineProperty(error, "historyTarget", {
+                  value: { contentId, document: expected, hash: digest },
+                });
+              throw error;
+            }
             return false;
           }
           const banner = doc.getMap("meta").get("bannerBg");
