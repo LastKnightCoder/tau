@@ -3,10 +3,8 @@ import { adjustFixedWidth, type InkPoint } from "@tau/ink";
 import type { WhiteboardElement, WhiteboardGeometry } from "../authorTypes";
 import {
   getDefaultHandwriteStyle,
-  getPointsBounds,
-  normalizeOutline,
+  normalizedStrokeOutline,
   normalizePoints,
-  buildStrokeOutline,
   handwriteFill,
   type HandwriteInputPoint,
   type HandwriteStyle,
@@ -29,7 +27,7 @@ function sample(value: unknown): value is HandwriteInputPoint {
   );
 }
 
-function styleFor(value: Source["style"]): HandwriteStyle {
+export function readHandwriteStyle(value: Source["style"]): HandwriteStyle {
   const style = { ...getDefaultHandwriteStyle(), ...value };
   if (
     typeof style.themeColorId !== "string" ||
@@ -64,10 +62,9 @@ function decode(node: Source, style: HandwriteStyle) {
   if (data.segmented !== undefined && typeof data.segmented !== "boolean") throw invalid();
   if (data.segmented) {
     const points = segments(node);
-    const outline = buildStrokeOutline(points, style);
-    const bounds = getPointsBounds(outline);
-    if (!bounds) throw invalid();
-    return { points: normalizePoints(points, bounds), outline: normalizeOutline(outline, bounds) };
+    const fitted = normalizedStrokeOutline(points, style);
+    if (!fitted) throw invalid();
+    return { points: normalizePoints(points, fitted.bounds), outline: fitted.outline };
   }
   // 旧属性编辑可把本笔改为直接存储，原子段仍可能存在。
   const outline: InkPoint[] = [];
@@ -98,11 +95,11 @@ export function createHandwriteReader() {
   const cache = new Map<string, { key: unknown[]; value: ReturnType<typeof decode> }>();
   const inputs = new WeakMap<Source, ReturnType<typeof decode>>();
   function validateSegments(node: Source) {
-    styleFor(node.style);
+    readHandwriteStyle(node.style);
     segments(node);
   }
   function read(node: Source) {
-    const style = styleFor(node.style);
+    const style = readHandwriteStyle(node.style);
     const known = inputs.get(node);
     if (known) return projected({ ...known, style });
     const key =

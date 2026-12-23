@@ -41,6 +41,7 @@ export type Panel = "brush" | "eraser" | "more" | "color" | "width" | "why" | nu
 export type Layout = "desktop" | "compact" | "tablet";
 type Props = {
   model: InkModel;
+  loading: boolean;
   layout: Layout;
   active: boolean;
   mode: Mode;
@@ -226,7 +227,18 @@ function PenSample({
   );
 }
 
-export function Dock({ model, layout, active, mode, prefs, choose, open, panel, change }: Props) {
+export function Dock({
+  model,
+  layout,
+  active,
+  mode,
+  prefs,
+  choose,
+  open,
+  panel,
+  change,
+  loading,
+}: Props) {
   const board = useBoard(),
     { isDark } = useTheme(),
     { t } = useWhiteboardI18n();
@@ -340,7 +352,11 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
   return (
     <>
       {!tablet && (
-        <Toolbar compact={compact && active} more={compact && active ? more : undefined} />
+        <Toolbar
+          loadingInk={loading}
+          compact={compact && active}
+          more={compact && active ? more : undefined}
+        />
       )}
       {tablet ? (
         <div

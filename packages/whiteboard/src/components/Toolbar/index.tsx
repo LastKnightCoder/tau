@@ -17,13 +17,19 @@ interface IndicatorState {
   opacity: number;
 }
 
+type ToolbarProps = {
+  compact?: boolean;
+  more?: React.ReactNode;
+  loadingInk?: boolean;
+};
+
 const HIDDEN_INDICATOR: IndicatorState = { left: 0, width: 0, opacity: 0 };
 
 /**
  * 画布顶部工具栏：激活工具由滑动指示块（accent-soft 底块）标注，
  * 按钮本体只改文字色（ChromeButton 经 ToolbarContext 感知此语境）。
  */
-const Toolbar = memo(({ compact = false, more }: { compact?: boolean; more?: React.ReactNode }) => {
+const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProps) => {
   const board = useBoard();
   const { isPresentationMode } = usePresentationState();
   const activeTool = useActiveTool();
@@ -97,12 +103,20 @@ const Toolbar = memo(({ compact = false, more }: { compact?: boolean; more?: Rea
           )}
           style={{ left: indicator.left, width: indicator.width, opacity: indicator.opacity }}
         />
-        {modes.length > 0 && <PointerModeButton modes={modes} activeTool={activeTool} />}
+        {modes.length > 0 && (
+          <span className="inline-flex inert:opacity-50" inert={loadingInk}>
+            <PointerModeButton modes={modes} activeTool={activeTool} />
+          </span>
+        )}
         {modes.length > 0 && otherTools.length > 0 && <ChromeGap />}
         {otherTools.map((tool, index) => (
           <Fragment key={tool.id}>
             {index > 0 && otherTools[index - 1].group !== tool.group && <ChromeGap />}
-            <span data-tool-id={tool.id} className="relative z-[1] inline-flex">
+            <span
+              data-tool-id={tool.id}
+              inert={loadingInk && tool.id !== HANDWRITE_TOOL_ID}
+              className="relative z-[1] inline-flex inert:opacity-50"
+            >
               {tool.component ? (
                 <tool.component run={payload => board.extensions?.runTool(tool, payload)} />
               ) : null}
@@ -113,7 +127,9 @@ const Toolbar = memo(({ compact = false, more }: { compact?: boolean; more?: Rea
         {!compact && hasExternalTools && (
           <>
             <ChromeGap />
-            <ExtensionTools />
+            <span className="inline-flex inert:opacity-50" inert={loadingInk}>
+              <ExtensionTools />
+            </span>
           </>
         )}
       </ChromeBar>

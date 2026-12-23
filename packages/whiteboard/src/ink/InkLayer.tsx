@@ -119,7 +119,9 @@ function InkControls({
   );
   const layout: Layout = viewport.width * zoom < 760 ? "compact" : tablet ? "tablet" : "desktop";
   const packs = model.blocks.packs;
-  const waiting = useSyncExternalStore(packs.subscribe, () => packs.status);
+  const status = useSyncExternalStore(packs.subscribe, () => packs.status);
+  const waiting = useStore(model.building) && status !== "failed" ? "loading" : status;
+  const loading = !readonly && waiting === "loading";
   const selected = useMemo(() => {
     const entries = selection?.selectedElements ?? [];
     if (
@@ -331,8 +333,12 @@ function InkControls({
         }
       }}
     >
-      {readonly || invalid ? (
-        <div className="ink-notice ink-readonly" role="status">
+      {/* 准备期间可以选笔。输入面和选区操作仍等原件就绪并通过逐笔校验。 */}
+      {!readonly && (!invalid || loading) && (
+        <Dock {...{ model, layout, active, mode, prefs, panel, open, change, choose, loading }} />
+      )}
+      {(readonly || invalid) && (
+        <div className={"ink-notice " + (loading ? "ink-loading" : "ink-readonly")} role="status">
           <LockKeyhole size={15} />
           {waiting === "loading" ? t("ink.loading") : t(invalid ? "ink.invalid" : "ink.readonly")}
           {waiting === "failed" && (
@@ -341,8 +347,6 @@ function InkControls({
             </button>
           )}
         </div>
-      ) : (
-        <Dock {...{ model, layout, active, mode, prefs, panel, open, change, choose }} />
       )}
       {active && !invalid && (
         <div

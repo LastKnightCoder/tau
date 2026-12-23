@@ -284,8 +284,8 @@ for (const sync of [false, true])
             this.addEventListener("message", ({ data }) => {
               if (
                 Array.isArray(data) &&
-                data[0]?.preview?.parts &&
-                data[0]?.points instanceof Float64Array
+                ((data[0]?.preview?.parts && data[0]?.points instanceof Float64Array) ||
+                  (data[0]?.controls instanceof Float64Array && typeof data[0]?.path === "string"))
               )
                 performance.mark("ink-prepared", { detail: data.length });
               if (typeof data?.painted !== "number" || typeof data.completedAt !== "number") return;

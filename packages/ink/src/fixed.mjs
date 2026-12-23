@@ -34,11 +34,10 @@ export function controlsOf(geometry) {
   return fixedControls.get(geometry);
 }
 
-// 只有历史轮廓时不伪造时间、压力和中心线。原始点和编辑属性由宿主持有。
-export function createFixedStroke(points, cuts = []) {
+function fixedCoordinates(points) {
   if (!Array.isArray(points) || points.length < 3) throw Error("固定轮廓不完整");
   const bounds = [Infinity, Infinity, -Infinity, -Infinity];
-  let controls = new Float64Array(points.length * 2);
+  const controls = new Float64Array(points.length * 2);
   let index = 0;
   for (const point of points) {
     if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite))
@@ -52,8 +51,25 @@ export function createFixedStroke(points, cuts = []) {
     bounds[3] = Math.max(bounds[3], y);
   }
   if (bounds[0] === bounds[2] || bounds[1] === bounds[3]) throw Error("固定轮廓没有面积");
-  // 以双精度平铺控制点，显示路径与擦除查询使用同一批坐标。
-  let path, outline;
+  return { bounds, controls };
+}
+
+// Path2D 不能在线程之间传递。传递同一套双精度控制点和路径，命中时再创建本地路径对象。
+export function prepareFixedStroke(points) {
+  const { bounds, controls } = fixedCoordinates(points);
+  return { bounds, controls, path: outlinePath(controls) };
+}
+
+// 只有历史轮廓时不伪造时间、压力和中心线。原始点和编辑属性由宿主持有。
+export function createFixedStroke(points, cuts = []) {
+  const prepared =
+    points?.controls instanceof Float64Array && typeof points.path === "string"
+      ? points
+      : fixedCoordinates(points);
+  const bounds = prepared.bounds;
+  let controls = prepared.controls,
+    path = prepared.path,
+    outline;
   const geometry = {
     bounds,
     get path() {
@@ -69,6 +85,7 @@ export function createFixedStroke(points, cuts = []) {
   };
   // 长笔只保留路径，走通用命中流程。
   if (controls.length <= 2048) fixedControls.set(geometry, controls);
+  if (path !== undefined) controls = undefined;
   return { kind: "fixed", geometry, dx: 0, dy: 0, cuts };
 }
 

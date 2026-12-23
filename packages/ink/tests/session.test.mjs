@@ -4,6 +4,8 @@ import { resolve } from "node:path";
 import test from "node:test";
 import {
   createInkEngine,
+  createFixedStroke,
+  prepareFixedStroke,
   createStroke,
   createSvgPreview,
   naturalBrush,
@@ -17,6 +19,21 @@ const bytes = readFileSync(
     "wasm32-unknown-unknown/release/tau_ink_wasm.wasm"
   )
 );
+
+test("跨线程准备的旧笔保留双精度外框和原有曲线", () => {
+  const right = 100 + 2 ** -30;
+  const points = [
+    [-1, 2],
+    [3, -4],
+    [right, 7],
+    [0, 1],
+  ];
+  const prepared = prepareFixedStroke(points);
+  const copy = structuredClone(prepared, { transfer: [prepared.controls.buffer] });
+  const { geometry } = createFixedStroke(copy);
+  assert.deepEqual(geometry.bounds, [-1, -4, right, 7]);
+  assert.equal(geometry.path, createFixedStroke(points).geometry.path);
+});
 
 test("交错预览、重放和取消后，续写的轮廓与一次落笔一致", () => {
   const engine = createInkEngine(bytes);

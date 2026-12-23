@@ -28,7 +28,17 @@ export interface FixedInkStroke {
 }
 
 export function fixedOutlinePath(points: readonly InkPoint[]): string;
-export function createFixedStroke(points: readonly InkPoint[], cuts?: InkCut[]): FixedInkStroke;
+export interface PreparedFixedStroke {
+  bounds: InkBounds;
+  controls: Float64Array;
+  path: string;
+}
+
+export function prepareFixedStroke(points: readonly InkPoint[]): PreparedFixedStroke;
+export function createFixedStroke(
+  points: readonly InkPoint[] | PreparedFixedStroke,
+  cuts?: InkCut[]
+): FixedInkStroke;
 
 export interface InkStroke {
   readonly kind?: "samples";

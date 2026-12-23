@@ -11,6 +11,7 @@ import {
   type InkPreview,
   type InkRows,
   type InkPoint,
+  type PreparedFixedStroke,
   type InkLasso,
   type InkStroke,
   type InkTool,
@@ -50,7 +51,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
   type Shape = ReturnType<typeof shape> | ReturnType<typeof fixedShape>;
 
   function fixedShape(
-    outline: InkPoint[],
+    outline: InkPoint[] | PreparedFixedStroke,
     width: number,
     height: number,
     opacity: number,

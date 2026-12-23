@@ -230,6 +230,13 @@ export const normalizeOutline = (
   return points.map(([x, y]) => [(x - bounds.x) / width, (y - bounds.y) / height]);
 };
 
+export function normalizedStrokeOutline(points: HandwriteInputPoint[], style: HandwriteStyle) {
+  const outline = buildStrokeOutline(points, style);
+  const bounds = getPointsBounds(outline);
+  if (!bounds) return null;
+  return { bounds, outline: normalizeOutline(outline, bounds) };
+}
+
 export const denormalizeOutline = (
   points: HandwriteOutlinePoint[],
   bounds: HandwriteBounds

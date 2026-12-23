@@ -8,6 +8,7 @@ import {
   type InkPoint,
   type InkTool,
 } from "@tau/ink";
+import { createStore } from "zustand/vanilla";
 import { cutMask, type InkHitContext } from "@tau/ink/canvas";
 import {
   type WhiteboardModelCommand,
@@ -17,14 +18,19 @@ import {
 import { InkBlockWriter, InkBlocks, timedPoints } from "./blocks";
 import { InkPacks, type InkPack } from "./packs";
 import { pressureStroke, type StoredBrush } from "./pressure";
-import { InkPreparation, type PreparedPen } from "./prepare";
+import { InkPreparation, type Packed, type Prepared } from "./prepare";
+import { getThemeColorById } from "../constants/theme-colors";
 import { InkSpace } from "./space";
 import type { BoardElement, ViewPort } from "../types";
 import { observeRemovals } from "../collaboration/removals";
 import { submitStroke } from "../collaboration/commands";
 import type { CanvasBinding } from "../collaboration/binding";
 import { createWhiteboardInk } from "../extensions/creators/ink";
-import { createHandwriteReader, toHandwriteLocal } from "../extensions/creators/handwriteSource";
+import {
+  createHandwriteReader,
+  readHandwriteStyle,
+  toHandwriteLocal,
+} from "../extensions/creators/handwriteSource";
 import type { WhiteboardGeometry } from "../extensions/authorTypes";
 import { getDefaultHandwriteStyle, type HandwriteInputPoint } from "../utils/HandwriteUtil";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
@@ -48,6 +54,10 @@ export type StrokeView = {
   canWiden: boolean;
 };
 type Node = WhiteboardElementSnapshot;
+export type InlineBatch = {
+  elements: readonly BoardElement[];
+  pending: ReadonlyMap<BoardElement, Node>;
+};
 export type InkTarget = { node: Node; view: StrokeView; bounds: ReturnType<typeof tiltedBounds> };
 export type InkInput = {
   id: string;
@@ -162,6 +172,8 @@ export class InkModel {
   private readonly writer: InkBlockWriter;
   private readonly preparation: InkPreparation;
   private firstBatch = true;
+  private opening?: InlineBatch;
+  readonly building = createStore<boolean>(() => false);
   private reader = createHandwriteReader();
   private readonly fixed = new WeakMap<
     InkPoint[],
@@ -337,6 +349,11 @@ export class InkModel {
     this.preparation.close();
     this.blocks.packs.close();
   }
+  private packedPen(node: Node, encoded: string) {
+    const meta = node.data.inkStroke as unknown as StoredBrush;
+    checkBrush(node, meta);
+    return { encoded, meta, width: this.appearance(node).width };
+  }
   private prepare(pack: InkPack, rows: readonly InkRow[]) {
     if (!this.preparation.available) return;
     const batch = this.blocks.pressureBatch(pack, rows);
@@ -348,11 +365,7 @@ export class InkModel {
     }
     const pens = [];
     try {
-      for (const { node, encoded } of batch) {
-        const meta = node.data.inkStroke as unknown as StoredBrush;
-        checkBrush(node, meta);
-        pens.push({ encoded, meta, width: this.appearance(node).width });
-      }
+      for (const { node, encoded } of batch) pens.push(this.packedPen(node, encoded));
     } catch {
       return;
     }
@@ -371,10 +384,111 @@ export class InkModel {
       });
     });
   }
+  // 只拆分尚未构建的密集区域。外部原件到齐可能使同一批元素重新投影。
+  inlineBatch(elements: BoardElement[], viewport: ViewPort): InlineBatch | undefined {
+    const batch = this.opening;
+    if (
+      batch &&
+      batch.elements.length === elements.length &&
+      batch.elements.every((element, i) => element === elements[i])
+    )
+      return batch;
+    if (
+      elements.length < 512 ||
+      !this.preparation.available ||
+      !this.blocks.active ||
+      (!batch && this.lastViewport === viewport)
+    )
+      return;
+    const pending = new Map<BoardElement, Node>();
+    // 首批直接显示，已有编辑补丁的笔迹继续按原视图处理。
+    let initial = 0,
+      points = 0;
+    for (const element of elements) {
+      const node = this.deferred.get(element);
+      if (!node || this.views.has(node)) continue;
+      const source = this.blocks.inline(node);
+      if (!source) continue;
+      if (initial < 96 && points < 6144) {
+        initial++;
+        points += source.count;
+        continue;
+      }
+      if (!getThemeColorById(this.appearance(node).color)) return;
+      pending.set(element, node);
+    }
+    if (pending.size >= 384) return { elements, pending };
+  }
+  startInline(batch: InlineBatch, update: (remaining: ReadonlySet<BoardElement>) => void) {
+    this.opening = batch;
+    let cancelled = false;
+    const active = () => !cancelled && this.opening === batch && !this.binding.closed;
+    const remaining = new Set(batch.pending.keys());
+    const styles = new Map<Node["style"], ReturnType<typeof readHandwriteStyle>>();
+    const items = batch.pending.entries();
+    const take = () => {
+      const work: { element: BoardElement; node: Node; input: Packed }[] = [];
+      let points = 0;
+      // 长笔和短笔的采样量相差很大，同时限制每个任务的笔数和采样量。
+      while (work.length < 320 && points < 20480) {
+        const item = items.next();
+        if (item.done) break;
+        const [element, node] = item.value;
+        const source = this.blocks.inline(node);
+        if (!source) throw invalid();
+        points += source.count;
+        if (node.data.inkStroke !== undefined) {
+          work.push({ element, node, input: this.packedPen(node, source.encoded) });
+        } else {
+          const { width, height } = node.geometry;
+          let style = styles.get(node.style);
+          if (!style) {
+            style = readHandwriteStyle(node.style);
+            styles.set(node.style, style);
+          }
+          work.push({ element, node, input: { ...source, width, height, style } });
+        }
+      }
+      return work;
+    };
+    const stop = this.preparation.schedule(async () => {
+      if (!active()) return false;
+      try {
+        const part = take();
+        if (!part.length) return false;
+        const ready = await this.preparation.build(part.map(row => row.input));
+        if (!active()) return false;
+        part.forEach(({ element, node }, i) => {
+          remaining.delete(element);
+          if (this.blocks.get(node.id) !== node || this.deferred.get(element) !== node) return;
+          try {
+            this.resolveView(node, ready?.[i]);
+          } catch {
+            this.placed(element as HandwriteElement);
+          }
+        });
+        if (!remaining.size) this.opening = undefined;
+        update(new Set(remaining));
+        return remaining.size > 0;
+      } catch {
+        // 错误仍交给原本的逐笔校验，旧任务不应放行新视口。
+        if (active()) {
+          this.opening = undefined;
+          update(new Set());
+        }
+        return false;
+      }
+    });
+    return () => {
+      stop();
+      cancelled = true;
+      if (this.opening === batch) this.opening = undefined;
+    };
+  }
   view(node: Node): StrokeView {
     return this.resolveView(node);
   }
-  private resolveView(node: Node, prepared?: PreparedPen): StrokeView {
+  private resolveView(node: Node, prepared?: Prepared): StrokeView {
     const known = this.views.get(node);
     if (known) return known;
     const { color, opacity, width } = this.appearance(node);
@@ -384,10 +498,11 @@ export class InkModel {
       canWiden = true,
       frame: Frame | undefined;
     if (data.inkStroke !== undefined) {
+      const pen = prepared && "preview" in prepared ? prepared : undefined;
       const meta = data.inkStroke as unknown as StoredBrush;
       const points =
         this.samples.get(node) ??
-        checkedSamples(node, meta, prepared?.points ?? this.blocks.pressureRows(node));
+        checkedSamples(node, meta, pen?.points ?? this.blocks.pressureRows(node));
       this.samples.set(node, points);
       const rows = points instanceof Float64Array ? points : new Float32Array(points.length * 4);
       if (!(points instanceof Float64Array)) {
@@ -400,7 +515,10 @@ export class InkModel {
       }
       tool = meta.tool;
       const stroke = pressureStroke(rows, meta, width);
-      shape = this.engine.shape({ ...stroke, cuts: readCuts(node) }, prepared?.preview);
+      shape = this.engine.shape({ ...stroke, cuts: readCuts(node) }, pen?.preview);
+    } else if (prepared && "controls" in prepared) {
+      frame = { x: 0, y: 0, width: box.width, height: box.height };
+      shape = this.engine.fixedShape(prepared, box.width, box.height, opacity, []);
     } else {
       const original = this.reader.read(node);
       const factor = width / original.style.size;
@@ -436,7 +554,9 @@ export class InkModel {
       const count =
         data.inkStroke !== undefined
           ? (data.inkStroke as unknown as StoredBrush).count
-          : (node.children[0].data.points as unknown[]).length;
+          : prepared && "count" in prepared
+            ? prepared.count
+            : (node.children[0].data.points as unknown[]).length;
       this.resident.set(node, count);
       this.residentPoints += count;
     }

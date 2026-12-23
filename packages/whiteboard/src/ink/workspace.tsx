@@ -30,6 +30,7 @@ export function createInkWorkspace(source: WebAssembly.Module) {
       sheet(elements, viewport) {
         const contractId = binding.options.types.handwrite?.contractId;
         if (!contractId || binding.options.catalog?.get(contractId)) return null;
+        const batch = model.inlineBatch(elements, viewport);
         // 只批绘已由本绑定校验过的内置笔迹。视口变化不应重新读取每笔的协作记录。
         if (
           !elements.every((element): element is HandwriteElement => {
@@ -43,7 +44,7 @@ export function createInkWorkspace(source: WebAssembly.Module) {
               binding.board?.extensions?.unknownElementReason(element)
             )
               return false;
-            if (model.blocks.waiting(element.id)) return true;
+            if (batch?.pending.has(element) || model.blocks.waiting(element.id)) return true;
             const view = model.placed(element as HandwriteElement);
             if (!view || !getThemeColorById(view.color)) return false;
             eligible.add(element);
@@ -53,6 +54,7 @@ export function createInkWorkspace(source: WebAssembly.Module) {
           return null;
         return (
           <InkSheet
+            batch={batch}
             elements={elements}
             viewport={viewport}
             model={model}

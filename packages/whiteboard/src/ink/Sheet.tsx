@@ -4,15 +4,16 @@ import { svgScale, type InkCut } from "@tau/ink";
 import useTheme from "../hooks/useTheme";
 import { useActiveTool } from "../hooks/useActiveTool";
 import { HANDWRITE_TOOL_ID } from "../constants/tools";
-import type { ViewPort } from "../types";
+import type { BoardElement, ViewPort } from "../types";
 import { renderStroke, unavailableInk } from "./Painted";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
-import type { InkModel, StrokeView } from "./model";
+import type { InlineBatch, InkModel, StrokeView } from "./model";
 import { colorOf } from "./preferences";
 import type { CutPreview } from "./input";
 import type { Edit, Job, Result, Stamp } from "./sheet.worker";
 
 interface SheetProps {
+  batch?: InlineBatch;
   elements: HandwriteElement[];
   viewport: ViewPort;
   model: InkModel;
@@ -258,7 +259,20 @@ function connect(
 
 type Session = { key: string; live: ReturnType<typeof connect>; close(): void };
 
-export function InkSheet({ elements, viewport, model, preview, erasing }: SheetProps) {
+export function InkSheet({ elements, viewport, model, preview, erasing, batch }: SheetProps) {
+  // 离开密集区域后，进度记录不能继续持有旧视口的元素和原始快照。
+  const [progress, setProgress] = useState<WeakMap<InlineBatch, ReadonlySet<BoardElement>>>();
+  const waiting = batch && (progress?.get(batch) ?? batch.pending);
+  const building = !!waiting?.size;
+  useLayoutEffect(() => {
+    if (!building) return;
+    model.building.setState(true);
+    return () => model.building.setState(false);
+  }, [building, model]);
+  useLayoutEffect(() => {
+    if (batch)
+      return model.startInline(batch, remaining => setProgress(new WeakMap([[batch, remaining]])));
+  }, [batch, model]);
   const { isDark } = useTheme();
   const active = useStore(erasing);
   const writing = useActiveTool() === HANDWRITE_TOOL_ID;
@@ -270,10 +284,13 @@ export function InkSheet({ elements, viewport, model, preview, erasing }: SheetP
   const height = Math.round(viewport.height * viewport.zoom * ratio);
   // 读盘期间只为可用笔迹订阅预览，缺件区的外框合成一条路径。
   const pending =
-    model.blocks.hasPacks && elements.some(element => model.blocks.waiting(element.id));
+    building ||
+    (model.blocks.hasPacks && elements.some(element => model.blocks.waiting(element.id)));
   let bounds = "";
   const loaded = pending
     ? elements.filter(element => {
+        // 内联数据就在本页，准备时只显示已完成的笔，避免同时描出成千个原件缺失框。
+        if (waiting?.has(element)) return false;
         if (!model.blocks.waiting(element.id)) return true;
         const { x, y, width, height } = element;
         bounds += `M${x} ${y}h${width}v${height}h${-width}Z`;
@@ -353,7 +370,7 @@ export function InkSheet({ elements, viewport, model, preview, erasing }: SheetP
       {pending && (
         <path
           data-ink-unavailable=""
-          d={bounds}
+          d={bounds || undefined}
           pointerEvents="none"
           fill="none"
           stroke={model.blocks.packs.status === "failed" ? "var(--tau-danger)" : "var(--tau-ink-3)"}

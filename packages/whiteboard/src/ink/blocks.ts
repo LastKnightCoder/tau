@@ -493,6 +493,11 @@ export class InkBlocks {
     if (this.packed.has(node) && node.data.inkStroke !== undefined)
       return buffers.get(node.children[0].data)?.rows();
   }
+  inline(node: Node) {
+    const source = sources.get(node);
+    if (source && typeof source.packed === "string")
+      return { encoded: source.packed, count: source.count };
+  }
   release(node: Node) {
     // 后台生成的轮廓可能从未读取分段，淘汰时不为它创建子节点。
     const source = sources.get(node);

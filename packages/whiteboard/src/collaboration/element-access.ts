@@ -9,7 +9,8 @@ export function isBlocked(binding: CanvasBinding): boolean {
     binding.closed ||
     !!binding.conditional ||
     binding.options.canWrite?.() === false ||
-    (!!binding.ink && binding.ink.model.blocks.packs.status !== "ready")
+    (!!binding.ink &&
+      (binding.ink.model.building.getState() || binding.ink.model.blocks.packs.status !== "ready"))
   );
 }
 
