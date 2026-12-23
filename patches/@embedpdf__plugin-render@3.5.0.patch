@@ -1,0 +1,50 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -740,5 +740,6 @@
+ 		scale,
+ 		tileSize,
+-		cols: Math.max(1, Math.ceil(page.width * scale / tileSize)),
++		// Fold the partial right column into its neighbor: small PDFium clips can subsample scanned images.
++		cols: Math.max(1, Math.floor(Math.round(page.width * scale) / tileSize)),
+ 		rows: Math.max(1, Math.ceil(page.height * scale / tileSize))
+ 	};
+@@ -752,5 +753,5 @@
+ function tilesInRect(grid, page, rect) {
+ 	const span = tileSpanPt(grid);
+-	const firstColumn = Math.max(0, Math.floor(rect.x / span));
++	const firstColumn = Math.min(grid.cols - 1, Math.max(0, Math.floor(rect.x / span)));
+ 	const firstRow = Math.max(0, Math.floor(rect.y / span));
+ 	const lastColumn = Math.min(grid.cols - 1, Math.ceil((rect.x + rect.width) / span) - 1);
+@@ -771,5 +772,5 @@
+ 		x,
+ 		y,
+-		width: Math.min(span, page.width - x),
++		width: coord.ix === grid.cols - 1 ? page.width - x : span,
+ 		height: Math.min(span, page.height - y)
+ 	};
+diff --git a/dist/index.js b/dist/index.js
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -739,5 +739,6 @@
+ 		scale,
+ 		tileSize,
+-		cols: Math.max(1, Math.ceil(page.width * scale / tileSize)),
++		// Fold the partial right column into its neighbor: small PDFium clips can subsample scanned images.
++		cols: Math.max(1, Math.floor(Math.round(page.width * scale) / tileSize)),
+ 		rows: Math.max(1, Math.ceil(page.height * scale / tileSize))
+ 	};
+@@ -751,5 +752,5 @@
+ function tilesInRect(grid, page, rect) {
+ 	const span = tileSpanPt(grid);
+-	const firstColumn = Math.max(0, Math.floor(rect.x / span));
++	const firstColumn = Math.min(grid.cols - 1, Math.max(0, Math.floor(rect.x / span)));
+ 	const firstRow = Math.max(0, Math.floor(rect.y / span));
+ 	const lastColumn = Math.min(grid.cols - 1, Math.ceil((rect.x + rect.width) / span) - 1);
+@@ -770,5 +771,5 @@
+ 		x,
+ 		y,
+-		width: Math.min(span, page.width - x),
++		width: coord.ix === grid.cols - 1 ? page.width - x : span,
+ 		height: Math.min(span, page.height - y)
+ 	};

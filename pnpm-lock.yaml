@@ -18,6 +18,7 @@ patchedDependencies:
   '@earendil-works/pi-agent-core@1.5.2': b69038e90905e4c3c0f441ad45381c7677426b0c89fa65829099977855c4f949
   '@earendil-works/pi-coding-agent@1.5.2': ef53b8544affa655c1170c5de962a258793667883b16f5b66d2079e447ded3b4
   '@embedpdf/plugin-annotation@3.5.0': ada4d06c60f3c25d734b4f401585c29d958c3b34b96fa59a23928dd98f94c0c0
+  '@embedpdf/plugin-render@3.5.0': fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb
   better-sqlite3@13.2.0: 8c856012d8abedf9bdf2c4867ad94271d1971833d820b64b00bc12db8ae8c77c
   lib0@0.2.117: 7018d9bf0b5dff72f694c40dc271b56dd065de05ab53005bc64a1a309b2d0199
   slate-dom@0.126.0: 14d4506500ba5a5aae47f8aa880d9b0262a6cb1f1057a01bf913c3e0005ebd14
@@ -15148,7 +15149,7 @@ snapshots:
       '@embedpdf/plugin-actions': 3.5.0
       '@embedpdf/plugin-fonts': 3.5.0
       '@embedpdf/plugin-interaction': 3.5.0
-      '@embedpdf/plugin-render': 3.5.0
+      '@embedpdf/plugin-render': 3.5.0(patch_hash=fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb)
       '@embedpdf/plugin-selection': 3.5.0
 
   '@embedpdf/plugin-attachment@3.5.0':
@@ -15165,7 +15166,7 @@ snapshots:
       '@embedpdf/plugin-annotation': 3.5.0(patch_hash=ada4d06c60f3c25d734b4f401585c29d958c3b34b96fa59a23928dd98f94c0c0)
       '@embedpdf/plugin-i18n': 3.5.0
       '@embedpdf/plugin-interaction': 3.5.0
-      '@embedpdf/plugin-render': 3.5.0
+      '@embedpdf/plugin-render': 3.5.0(patch_hash=fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb)
       '@embedpdf/plugin-selection': 3.5.0
       '@embedpdf/plugin-shell': 3.5.0
       '@embedpdf/plugin-stage': 3.5.0
@@ -15192,7 +15193,7 @@ snapshots:
       '@embedpdf/plugin-fonts': 3.5.0
       '@embedpdf/plugin-i18n': 3.5.0
       '@embedpdf/plugin-interaction': 3.5.0
-      '@embedpdf/plugin-render': 3.5.0
+      '@embedpdf/plugin-render': 3.5.0(patch_hash=fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb)
       '@embedpdf/plugin-stage': 3.5.0
 
   '@embedpdf/plugin-history@3.5.0':
@@ -15255,7 +15256,7 @@ snapshots:
       '@embedpdf/plugin-search': 3.5.0
       '@embedpdf/plugin-selection': 3.5.0
 
-  '@embedpdf/plugin-render@3.5.0':
+  '@embedpdf/plugin-render@3.5.0(patch_hash=fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb)':
     dependencies:
       '@embedpdf/core': 3.5.0
       '@embedpdf/core-geometry': 3.5.0
@@ -15334,7 +15335,7 @@ snapshots:
       '@embedpdf/plugin-outline': 3.5.0
       '@embedpdf/plugin-page-edit': 3.5.0
       '@embedpdf/plugin-redaction': 3.5.0
-      '@embedpdf/plugin-render': 3.5.0
+      '@embedpdf/plugin-render': 3.5.0(patch_hash=fd2979d7e3ba903ea06ce907fe6d3437ce86124421ea71b0f464ede6f6136bcb)
       '@embedpdf/plugin-search': 3.5.0
       '@embedpdf/plugin-selection': 3.5.0
       '@embedpdf/plugin-shell': 3.5.0
