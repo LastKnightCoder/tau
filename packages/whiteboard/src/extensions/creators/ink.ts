@@ -1,5 +1,7 @@
 import {
   createInkEngine,
+  createFixedStroke,
+  type InkCut,
   createStroke,
   createSvgPreview,
   highlighterOpacity,
@@ -38,7 +40,27 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
     InkPreview,
     { rows: InkRows; length: number; tool: InkTool; brush: InkBrush }
   >();
-  type Shape = ReturnType<typeof shape>;
+  type Shape = ReturnType<typeof shape> | ReturnType<typeof fixedShape>;
+
+  function fixedShape(
+    outline: InkPoint[],
+    width: number,
+    height: number,
+    opacity: number,
+    cuts: InkCut[]
+  ) {
+    const stroke = createFixedStroke(outline, cuts);
+    return {
+      stroke,
+      left: 0,
+      top: 0,
+      width,
+      height,
+      opacity,
+      pathAt: () => stroke.geometry.path,
+      svgScale: 1,
+    };
+  }
 
   function shape(stroke: InkStroke, live?: InkPreview) {
     const [left, top, right, bottom] = (live ?? engine.geometry(stroke)).bounds;
@@ -109,7 +131,14 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
   }
 
   function hit(ctx: CanvasRenderingContext2D, { stroke, left, top }: Shape, x: number, y: number) {
-    return hitPoint(stroke, x + left, y + top, engine.filter, stroke.brush, ctx);
+    return hitPoint(
+      stroke,
+      x + left,
+      y + top,
+      engine.filter,
+      stroke.kind === "fixed" ? undefined : stroke.brush,
+      ctx
+    );
   }
 
   function selected(
@@ -120,7 +149,15 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
     y: number
   ) {
     ctx.resetTransform();
-    return selectedBy(stroke, lasso, engine.filter, stroke.brush, ctx, x - left, y - top);
+    return selectedBy(
+      stroke,
+      lasso,
+      engine.filter,
+      stroke.kind === "fixed" ? undefined : stroke.brush,
+      ctx,
+      x - left,
+      y - top
+    );
   }
 
   function eraserContact(
@@ -142,7 +179,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
         stroke,
         mask,
         engine.filter,
-        stroke.brush,
+        stroke.kind === "fixed" ? undefined : stroke.brush,
         area,
         ctx,
         eraseBounds(local, radius),
@@ -155,6 +192,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
 
   return {
     naturalBrush,
+    fixedShape,
     preview,
     finish,
     shape,

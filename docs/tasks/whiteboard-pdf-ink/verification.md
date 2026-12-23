@@ -107,6 +107,30 @@ pnpm --filter desktop exec playwright test e2e/whiteboard-pdf-pan.spec.ts
 
 涉及主库时按顺序运行 `pnpm db:schema:build`、`pnpm db:schema:check`、`pnpm db:schema:prepare`。再按变更范围执行 `pnpm --filter desktop exec tsc --noEmit`、`pnpm --filter mobile exec tsc --noEmit`、`pnpm --filter mobile check:rust`、`pnpm check:whiteboard-boundaries` 和 `pnpm check:plugin-process-boundaries`。文档运行 `pnpm check:docs`，官网说明变化后运行 `pnpm --filter @tau/website test`。这些检查不替代真机与协议验收。
 
+## 固定轮廓与旧稿重开
+
+M4-A2 在 `codex/whiteboard-pdf-ink` 的真实白板隔离宿主复核。使用合成数据，不读取用户库。仓库根运行以下命令。
+
+```sh
+node apps/desktop/validation/ink-board/run.mjs --fixed
+node apps/desktop/validation/ink-board/run.mjs --fixed --room
+node apps/desktop/validation/ink-board/run.mjs --compat
+```
+
+2026-12-23，个人库和共享房间分别在两个本机浏览器会话通过[旧笔复核](/apps/desktop/validation/ink-board/verify-fixed.mjs)，各端主库检查点对账通过。覆盖 W1、I3、D1、D2 的以下组合。
+
+| 动作                                       | 核对结果                                                                                                                                                                   |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 打开普通和分段旧笔，另一端收到后再打开     | 原始元素、修订号、持久状态逐项相同，撤销栈为空。                                                                                                                           |
+| 加一笔新笔，同页圈选、移动、改色和改透明度 | 三笔同移，旧笔 SVG 路径未变，撤销恢复整组。普通笔改宽后路径改变，撤销恢复原形。                                                                                            |
+| 局部擦除、整笔擦除、重做和另一端重开       | 分段笔可恢复切口。一次跨新旧笔的擦除共用手势编号，撤销一步恢复两笔。切口内不命中。非等比缩放、旋转 90°、翻转和改宽后复核切口与镜像位置。                                   |
+| 长笔编辑与跨端重开                         | 2,000 个样本分 8 段，生成的 SVG 路径长 138,859 个字符。局部擦除后原分段逐项相同，父元素的轮廓字段仍为空。                                                                  |
+| 中断、冲突或缺段                           | 擦除过程中旧笔变色，刷新后手势仍在，重试没有误擦新笔。父元素声明分段却无子段时重开停写，原轮廓、修订和持久状态不变。另用兼容模式复核旧读取器停写、损坏原笔保全和恢复编辑。 |
+
+**容易踩坑。** 旧样式编辑会重拟合笔形，整笔写回还会碰到单字段预算。保留原始几何与分段，将外观和切口分开提交。切口只存一个新半径无法跟随非等比缩放。读取阶段只校验笔形和边界，延迟生成路径，避免为不可见页面同时构造全部 SVG 和 Canvas 路径。
+
+**范围。** [适配方案](data-and-sync.md#打开白板时一次适配旧手写)仅在隔离入口启用。这里核对路径、命中和文档记录，未做真机或视觉验收。笔迹工具目前直接处理页面顶层笔，组合内部、跨页复制、图文混排、缩略图、正式导出、真实旧端和密集旧稿首屏仍需 M4-B 与后续验收。未冻结实验字段，M1 至 M3 的保留项不变。
+
 ## 共享引擎工程化
 
 2026-12-23，`codex/whiteboard-pdf-ink` 从 `aa2afff6a` 合入 `master@4efe51057` 后实施 M4-A。[共享包和宿主边界](engine.md#共享包和宿主边界)说明哪些代码已供业务使用。本轮覆盖 I1、I3、E1、E2、D1、S1 的部分场景。M1 的实笔、长时间内存和同版手机，M2 的格式评审与恢复窗口，M3 的混合数据、历史客户端、物理多机和容量验收均保留。

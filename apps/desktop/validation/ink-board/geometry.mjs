@@ -6,11 +6,13 @@ import { packOriginal, openOriginal, joinOriginal } from "./original.mjs";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
 
 const wasm = new WebAssembly.Module(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
-const board = createWhiteboardInk(wasm);
+export const board = createWhiteboardInk(wasm);
 const codec = createExchangeCodec(wasm);
-const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+const hitContext = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+if (!hitContext) throw Error("无法创建笔迹命中画布");
+export const ctx = hitContext;
 
-const palette = ["#332e2b", "#bb502d", "#247864", "#3564a2", "#b04162", "#f2b022"];
+export const palette = ["#332e2b", "#bb502d", "#247864", "#3564a2", "#b04162", "#f2b022"];
 export const type = "lab.ink.stroke";
 // 旧的未提交手势没有大小字段，按当时的直径恢复。
 export function eraserRadius(mode, zoom, size = 24) {
@@ -83,20 +85,23 @@ function original(body, geometry) {
   return value;
 }
 
-export function validateInk(data) {
-  const base = original(joinOriginal(data));
+// 新旧笔共用增量外观字段和按手势独立的切口。旧笔额外保存落刀时原框的局部变换。
+export function readCuts(data, frame) {
   const cuts = [];
   for (const [key, raw] of Object.entries(data)) {
+    if (frame && !["tint", "tipWidth", "inkOpacity"].includes(key) && !key.startsWith("cut-"))
+      continue;
     if (key === "ink" || key.startsWith("part-")) continue;
     if (key === "tint" && Number.isInteger(raw) && raw >= 0 && raw < palette.length) continue;
     if (key === "tipWidth" && Number.isFinite(raw) && raw >= 1 && raw <= 22) continue;
+    if (key === "inkOpacity" && Number.isFinite(raw) && raw > 0 && raw <= 1) continue;
     if (
       !/^cut-[0-9a-f-]{36}$/.test(key) ||
       typeof raw !== "string" ||
       raw.length > WHITEBOARD_LIMITS.patchBytes
     )
       throw Error("未知的笔迹字段");
-    const { points, radius } = JSON.parse(raw);
+    const { points, radius, frame: before } = JSON.parse(raw);
     if (
       !(Number.isFinite(radius) && radius > 0 && radius <= 200) ||
       !Array.isArray(points) ||
@@ -104,9 +109,29 @@ export function validateInk(data) {
       !points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite))
     )
       throw Error("切口无效");
-    cuts.push(cutMask(points, radius));
+    let transform;
+    if (frame) {
+      if (
+        !before ||
+        ![before.x, before.y, before.width, before.height].every(Number.isFinite) ||
+        before.width <= 0 ||
+        before.height <= 0
+      )
+        throw Error("旧笔切口缺少坐标范围");
+      const a = frame.width / before.width,
+        d = frame.height / before.height;
+      const e = frame.x - before.x * a,
+        f = frame.y - before.y * d;
+      if (![a, d, e, f].every(Number.isFinite)) throw Error("切口变换无效");
+      if (a !== 1 || d !== 1 || e || f) transform = { a, d, e, f };
+    } else if (before !== undefined) throw Error("切口不匹配");
+    cuts.push(cutMask(points, radius, transform));
   }
-  return { base, cuts };
+  return cuts;
+}
+
+export function validateInk(data) {
+  return { base: original(joinOriginal(data)), cuts: readCuts(data) };
 }
 
 export function appearance(data) {
@@ -133,7 +158,7 @@ export function geometryFor(data, base = original(joinOriginal(data))) {
 export function readInk(data) {
   const { base, cuts } = validateInk(data);
   const geometry = geometryFor(data, base);
-  if (!cuts.length && data.tint === undefined) return geometry;
+  if (!cuts.length && data.tint === undefined && data.inkOpacity === undefined) return geometry;
   const { left, top, width, height, opacity, stroke } = geometry;
   const color = data.tint ?? stroke.color;
   return {
@@ -142,7 +167,7 @@ export function readInk(data) {
     width,
     height,
     fill: palette[color],
-    opacity,
+    opacity: data.inkOpacity ?? opacity,
     pathAt: geometry.pathAt,
     get path() {
       return geometry.path;

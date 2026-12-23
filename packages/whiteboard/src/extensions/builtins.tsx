@@ -1011,11 +1011,17 @@ export function createMediaUrlExtension() {
   });
 }
 
-export function createStandardWhiteboardExtensions(): WhiteboardExtension[] {
+export function createStandardWhiteboardExtensions(
+  options: {
+    handwriteSurface?: import("../plugins/HandwritePlugin").HandwriteSurface;
+  } = {}
+): WhiteboardExtension[] {
   return [
     createArrowExtension(),
     createGeometryExtension(),
-    createHandwriteExtension(),
+    options.handwriteSurface
+      ? builtin("tau.handwrite", () => [new HandwritePlugin(options.handwriteSurface)])
+      : createHandwriteExtension(),
     createRichTextExtension(),
     createImageExtension(),
     createVideoExtension(),

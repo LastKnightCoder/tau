@@ -103,6 +103,12 @@ function canReadPreviousExcerpt(
 }
 
 export interface WhiteboardBindingOptions {
+  /** 宿主可在文档边界还原旧手写；读取失败时保留原始记录，由宿主处理不可用状态。 */
+  readHandwrite?: (
+    node: import("@tau/collaboration").WhiteboardElementSnapshot
+  ) =>
+    | Pick<import("../plugins/HandwritePlugin").HandwriteElement, "points" | "outline">
+    | undefined;
   pageId: string;
   documentId?: string;
   createContentCopy?: (elementId: string) => Promise<number>;

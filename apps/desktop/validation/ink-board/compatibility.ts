@@ -1,5 +1,6 @@
 import * as Y from "yjs";
-import { WhiteboardModel } from "@tau/collaboration";
+import { currentHandwrite, createFixedReader, fixedType, segmentType } from "./fixed.mjs";
+import { WhiteboardModel, type WhiteboardElementSnapshot } from "@tau/collaboration";
 import type { WhiteboardContractCatalog } from "@tau/whiteboard/collaboration";
 import type { WhiteboardData } from "@tau/whiteboard/author";
 import { type as strokeType, validateInk } from "./geometry.mjs";
@@ -9,7 +10,10 @@ export type Reader = keyof typeof readers;
 
 export function inspectInk(data: WhiteboardData, reader: Reader, version: number) {
   if (reader !== "current" && version !== 1) throw Error("旧端不支持该笔迹版本");
-  if (version === 1 && (data.tint !== undefined || data.tipWidth !== undefined))
+  if (
+    version === 1 &&
+    (data.tint !== undefined || data.tipWidth !== undefined || data.inkOpacity !== undefined)
+  )
     throw Error("旧笔迹不支持外观字段");
   const packet = data.ink;
   if (typeof packet !== "string") throw Error("原笔缺失");
@@ -23,7 +27,9 @@ export function inspectInk(data: WhiteboardData, reader: Reader, version: number
 export function watchCompatibility(
   model: WhiteboardModel,
   catalog: WhiteboardContractCatalog,
-  reader: Reader
+  reader: Reader,
+  types: Record<string, { contractId: string }>,
+  handwrite = currentHandwrite
 ) {
   const unsupported = new Map<string, string>();
   const listeners = new Set<() => void>();
@@ -51,9 +57,65 @@ export function watchCompatibility(
     message = next;
     for (const listener of listeners) listener();
   }
+  // 子段变化只触发旧笔检查。普通新笔追加不必反复还原全板。
+  let legacyIds = new Set<string>();
+  let segments = new Map<string, string>();
+  function readLegacy(changed?: Set<string>) {
+    const nextSegments = new Map<string, string>();
+    const next = new Set<string>();
+    function visit(node: WhiteboardElementSnapshot) {
+      if (node.type === fixedType) {
+        next.add(node.id);
+        for (const child of node.children) nextSegments.set(child.id, node.id);
+        if (
+          changed &&
+          legacyIds.has(node.id) &&
+          !changed.has(node.id) &&
+          !node.children.some(child => changed.has(child.id))
+        )
+          return;
+        unsupported.delete(node.id);
+        try {
+          if (
+            node.contractId !== types[fixedType]?.contractId ||
+            node.children.some(
+              child =>
+                child.type !== segmentType || child.contractId !== types[segmentType]?.contractId
+            )
+          )
+            throw Error("无法确认旧手写契约");
+          if (
+            reader !== "current" &&
+            Object.keys(node.data).some(
+              key => key.startsWith("cut-") || ["tint", "tipWidth", "inkOpacity"].includes(key)
+            )
+          )
+            throw Error("旧读取器不支持此笔的编辑");
+          handwrite.fixedInk(node);
+        } catch (error) {
+          unsupported.set(node.id, error instanceof Error ? error.message : "旧手写不可读");
+        }
+      }
+      for (const child of node.children) visit(child);
+    }
+    const snapshot = model.read();
+    for (const page of snapshot.pages) {
+      page.children.forEach(visit);
+      page.recovery.forEach(visit);
+    }
+    snapshot.recovery.forEach(visit);
+    for (const id of legacyIds)
+      if (!next.has(id)) {
+        unsupported.delete(id);
+        handwrite.forget(id);
+      }
+    legacyIds = next;
+    segments = nextSegments;
+  }
   function scan() {
     unsupported.clear();
     for (const id of model.elements.keys()) inspect(id);
+    readLegacy();
     publish();
   }
   scan();
@@ -64,7 +126,15 @@ export function watchCompatibility(
       else if (typeof event.path[0] === "string") ids.add(event.path[0]);
       else return scan();
     }
-    for (const id of ids) inspect(id);
+    const changed = new Set<string>();
+    for (const id of ids) {
+      inspect(id);
+      const parent = segments.get(id);
+      if (parent) changed.add(parent);
+      const type = model.readElementIdentity(id, { includeRemoved: true })?.type;
+      if (legacyIds.has(id) || type === fixedType || type === segmentType) changed.add(id);
+    }
+    if (changed.size) readLegacy(changed);
     publish();
   });
   // 撤销/重做创建可能只切换可见性，原笔本身没有产生事件。
@@ -92,12 +162,13 @@ export function watchCompatibility(
 export function acceptsHistory(
   catalog: WhiteboardContractCatalog,
   reader: Reader,
-  state: number[]
+  state: number[],
+  types: Record<string, { contractId: string }>
 ) {
   const model = new WhiteboardModel(new Y.Doc({ gc: false }));
   try {
     Y.applyUpdate(model.doc, Uint8Array.from(state));
-    return !watchCompatibility(model, catalog, reader).getSnapshot();
+    return !watchCompatibility(model, catalog, reader, types, createFixedReader()).getSnapshot();
   } finally {
     model.dispose();
     model.doc.destroy();

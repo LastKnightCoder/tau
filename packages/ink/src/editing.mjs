@@ -1,13 +1,19 @@
 import { strokeGeometry } from "./geometry.mjs";
 
-export function cutMask(points, radius) {
+export function cutMask(points, radius, transform) {
   // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
   let shape;
   return {
     points,
     radius,
+    transform,
     get shape() {
-      return (shape ??= eraser(points, radius));
+      if (shape) return shape;
+      const path = eraser(points, radius);
+      if (!transform) return (shape = path);
+      shape = new Path2D();
+      shape.addPath(path, transform);
+      return shape;
     },
   };
 }
@@ -40,6 +46,38 @@ export function selectedBy(
     bounds[3] + offsetY
   );
   if (covered === false || (covered && !stroke.cuts.length)) return covered;
+  if (stroke.kind === "fixed") {
+    // 套索可能完全落在粗笔内部，也可能只圈到一个洞。按实际可见交集判断。
+    const [left, top, right, bottom] = lasso.bounds;
+    const { dx, dy } = stroke;
+    const x = offsetX - dx,
+      y = offsetY - dy;
+    const shape = new Path2D();
+    for (const [u, v] of lasso.points) shape.lineTo(u - x, v - y);
+    shape.closePath();
+    const region = [left - x, top - y, right - x, bottom - y];
+    const scale = Math.min(2, 2048 / Math.max(1, bounds[2] - bounds[0], bounds[3] - bounds[1]));
+    const viewport = {
+      x: 1 - (bounds[0] + dx) * scale,
+      y: 1 - (bounds[1] + dy) * scale,
+      scale,
+      ratio: 1,
+    };
+    const area = {
+      width: Math.ceil((bounds[2] - bounds[0]) * scale) + 2,
+      height: Math.ceil((bounds[3] - bounds[1]) * scale) + 2,
+    };
+    return touchesStroke(
+      stroke,
+      { shape, contains: (u, v) => lasso.contains(u + x, v + y) },
+      filter,
+      config,
+      area,
+      ctx,
+      region,
+      viewport
+    );
+  }
   const visible = (x, y) =>
     !stroke.cuts.some(cut => ctx.isPointInPath(cut.shape, x - offsetX, y - offsetY));
   for (let i = 0; i < rows.length; i += 4) {
@@ -168,7 +206,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
   const { ratio, scale, x, y } = viewport;
   const { rows, outline, bounds } = strokeGeometry(stroke, filter, config);
   // 单个圆或直线切口可直接判定整笔是否被覆盖，抗锯齿既可能留下虚边，也可能吃掉细小余量。
-  if (!mask && stroke.cuts.length === 1 && stroke.cuts[0].points.length <= 2) {
+  if (rows && !mask && stroke.cuts.length === 1 && stroke.cuts[0].points.length <= 2) {
     const { points, radius } = stroke.cuts[0];
     for (let i = 0; i < rows.length; i += 4) {
       if (!insideSegment(rows[i], rows[i + 1], points[0], points.at(-1), radius - rows[i + 2] / 2))
@@ -182,7 +220,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
   const top = Math.max(y1 + stroke.dy, region?.[1] ?? -Infinity);
   const bottom = Math.min(y2 + stroke.dy, region?.[3] ?? Infinity);
   if (left > right || top > bottom) return false;
-  if (mask && stroke.cuts.length && alreadyCut(stroke, mask, bounds)) return false;
+  if (rows && mask && stroke.cuts.length && alreadyCut(stroke, mask, bounds)) return false;
   const x0 = Math.floor((x + left * scale) * ratio) - 1;
   const y0 = Math.floor((y + top * scale) * ratio) - 1;
   const endX = Math.ceil((x + right * scale) * ratio) + 1;
@@ -193,7 +231,10 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
   ctx.resetTransform();
   const centerX = (left + right) / 2 - stroke.dx,
     centerY = (top + bottom) / 2 - stroke.dy;
-  const erased = (px, py) => stroke.cuts.some(cut => insideCut(cut, px, py));
+  const erased = (px, py) =>
+    stroke.cuts.some(cut =>
+      stroke.kind === "fixed" ? ctx.isPointInPath(cut.shape, px, py) : insideCut(cut, px, py)
+    );
   function visible(px, py) {
     const worldX = px + stroke.dx,
       worldY = py + stroke.dy;
@@ -204,12 +245,12 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
         (x + worldX * scale) * ratio >= canvas.width ||
         (y + worldY * scale) * ratio < 0 ||
         (y + worldY * scale) * ratio >= canvas.height ||
-        !insideCut(mask, worldX, worldY))
+        !(mask.contains ? mask.contains(worldX, worldY) : insideCut(mask, worldX, worldY)))
     )
       return false;
     return !erased(px, py);
   }
-  for (let i = 0; i < rows.length; i += 4) {
+  for (let i = 0; rows && i < rows.length; i += 4) {
     if (visible(rows[i], rows[i + 1])) return true;
     if (!i || !region) continue;
     const px = rows[i - 4],

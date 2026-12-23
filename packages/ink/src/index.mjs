@@ -2,6 +2,7 @@ import { createFilter } from "./wasm.mjs";
 import { brushForTool, usesContour, checkShortLine } from "./brush.mjs";
 import { strokeGeometry } from "./geometry.mjs";
 
+export { fixedOutlinePath, createFixedStroke, adjustFixedWidth } from "./fixed.mjs";
 export { strokeBounds, strokeGeometry } from "./geometry.mjs";
 export {
   naturalBrush,

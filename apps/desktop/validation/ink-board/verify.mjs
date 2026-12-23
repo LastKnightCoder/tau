@@ -4,9 +4,9 @@ import { StrokeIds } from "../../../../packages/ink/validation/document.mjs";
 import { packSheet } from "../../../../packages/ink/validation/transfer.mjs";
 import { openOriginal, joinOriginal } from "./original.mjs";
 
-const click = (page, name) =>
+export const click = (page, name) =>
   page.getByRole("button", { name, exact: true }).click({ timeout: 3000 });
-async function drag(page, ...points) {
+export async function drag(page, ...points) {
   await page.bringToFront();
   await page.mouse.move(...points[0]);
   await page.mouse.down();
@@ -402,7 +402,7 @@ export async function verifyRecovery([left, right], sync, wasm, rejectAppend) {
   console.log("通过跨批拒绝、刷新后保留原始手势与冲突重试");
 }
 
-async function ready(page) {
+export async function ready(page) {
   await page.locator("[data-ready]").waitFor({ timeout: 6000 });
 }
 async function reader(page, value) {

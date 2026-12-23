@@ -192,7 +192,11 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
     ...(container === "free" || container === "layout" || children.length ? { children } : {}),
   };
   const previous = binding.projections.get(node.id);
-  if (handwrite && node.data.segmented === true) {
+  if (handwrite && binding.options.readHandwrite) {
+    const source = binding.options.readHandwrite(node);
+    if (source) Object.assign(next, { points: source.points, outline: source.outline });
+    if (previous && sameProjection(previous, next)) return previous;
+  } else if (handwrite && node.data.segmented === true) {
     const stroke = JSON.stringify([next, node.children.map(segment => segment.data.points)]);
     if (previous && strokeInputs.get(previous) === stroke) {
       if (leaf) leaves.set(node, { inputs, value: previous });

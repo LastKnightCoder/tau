@@ -14,10 +14,23 @@ export interface InkBrush {
 export interface InkCut {
   points: InkPoint[];
   radius: number;
+  transform?: DOMMatrix2DInit;
   readonly shape: Path2D;
 }
 
+export interface FixedInkStroke {
+  readonly kind: "fixed";
+  readonly geometry: { bounds: InkBounds; readonly path: string; readonly outline: Path2D };
+  dx: number;
+  dy: number;
+  cuts: InkCut[];
+}
+
+export function fixedOutlinePath(points: readonly InkPoint[]): string;
+export function createFixedStroke(points: readonly InkPoint[], cuts?: InkCut[]): FixedInkStroke;
+
 export interface InkStroke {
+  readonly kind?: "samples";
   rows: Float32Array;
   tool: InkTool;
   color: number;
@@ -50,6 +63,7 @@ export interface InkStrokeSession {
 
 export interface InkEngine {
   readonly filter: InkFilter;
+  geometry(stroke: FixedInkStroke): FixedInkStroke["geometry"];
   geometry(stroke: InkStroke): InkGeometry;
   warmPreview(): void;
   releasePreview(): void;
@@ -87,6 +101,7 @@ export function strokeBounds(
   start?: number,
   end?: number
 ): InkBounds;
+export function strokeGeometry(stroke: FixedInkStroke): FixedInkStroke["geometry"];
 export function strokeGeometry(stroke: InkStroke, filter: InkFilter, config: InkBrush): InkGeometry;
 export const highlighterOpacity: number;
 export const svgScale: number;
@@ -103,6 +118,8 @@ export function createSvgPreview(
 };
 
 export interface InkLasso {
+  readonly points: readonly InkPoint[];
+  readonly bounds: InkBounds;
   covers(left: number, top: number, right: number, bottom: number): boolean | null;
   contains(x: number, y: number): boolean;
   crosses(
@@ -119,3 +136,8 @@ export function adjustSelection<T>(
   hits: Iterable<T>,
   action: "replace" | "add" | "subtract"
 ): Set<T>;
+export function adjustFixedWidth(
+  outline: readonly InkPoint[],
+  center: readonly InkPoint[],
+  factor: number
+): InkPoint[];

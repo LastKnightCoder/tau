@@ -237,29 +237,7 @@ export const denormalizeOutline = (
   return points.map(([x, y]) => [bounds.x + x * bounds.width, bounds.y + y * bounds.height]);
 };
 
-export const outlineToSvgPath = (points: HandwriteOutlinePoint[]): string => {
-  if (!Array.isArray(points) || points.length === 0) {
-    return "";
-  }
-
-  if (points.length === 1) {
-    const [x, y] = points[0];
-    return `M ${x} ${y} Z`;
-  }
-
-  const [firstX, firstY] = points[0];
-  let path = `M ${firstX} ${firstY} Q`;
-
-  for (let i = 0; i < points.length; i++) {
-    const [x0, y0] = points[i];
-    const [x1, y1] = points[(i + 1) % points.length];
-    const mx = (x0 + x1) / 2;
-    const my = (y0 + y1) / 2;
-    path += ` ${x0} ${y0} ${mx} ${my}`;
-  }
-
-  return `${path} Z`;
-};
+export { fixedOutlinePath as outlineToSvgPath } from "@tau/ink";
 
 export const rebuildHandwriteGeometry = (
   normalizedPoints: HandwriteInputPoint[],

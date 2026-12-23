@@ -22,7 +22,13 @@ export function createLasso(points) {
         ) > 1e-9
     )
   )
-    return { covers: () => false, contains: () => false, crosses: () => false };
+    return {
+      points,
+      bounds: [left, top, right, bottom],
+      covers: () => false,
+      contains: () => false,
+      crosses: () => false,
+    };
   const count = Math.min(64, Math.max(1, Math.ceil(Math.sqrt(points.length))));
   const bands = Array.from({ length: count }, () => []);
   const index = y =>
@@ -93,7 +99,7 @@ export function createLasso(points) {
       return edge >= 0 && edge <= 1 && visible(x + dx * along, y + dy * along);
     });
   }
-  return { covers, contains, crosses };
+  return { points, bounds: [left, top, right, bottom], covers, contains, crosses };
 }
 
 export function adjustSelection(current, hits, action) {

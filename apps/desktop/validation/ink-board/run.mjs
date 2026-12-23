@@ -15,6 +15,7 @@ const multi = process.argv.includes("--multi");
 const manual = process.argv.includes("--manual");
 const history = process.argv.includes("--history");
 const release = process.argv.find(arg => arg.startsWith("--release="))?.slice(10);
+const fixed = process.argv.includes("--fixed");
 const capacity = process.argv.includes("--capacity");
 const offline = process.argv.includes("--offline");
 const libraryHandoff = process.argv.includes("--library-handoff");
@@ -25,6 +26,7 @@ const shared = handoff || process.argv.includes("--room");
 if (shared && (history || release || interrupt))
   throw Error("发行版、历史构建与强停检查需独立启动");
 const tasks = [
+  fixed,
   multi,
   history,
   !!release,
@@ -266,7 +268,10 @@ try {
   console.log("已打开隔离白板", shared ? "共享房间" : "个人库");
   if (check) {
     const { verify, verifyDense, verifyRecovery } = await import("./verify.mjs");
-    if (interrupt) {
+    if (fixed) {
+      const { verifyFixed } = await import("./verify-fixed.mjs");
+      await verifyFixed(pages, synchronize, host.devices);
+    } else if (interrupt) {
       const { interruptions } = await import("./interrupt.mjs");
       const { captureEdits } = await import("./verify.mjs");
       await interruptions(dir, await captureEdits(pages[0], host.devices[0]));

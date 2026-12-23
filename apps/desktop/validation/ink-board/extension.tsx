@@ -1,4 +1,7 @@
 import { memo, useId, useLayoutEffect, useMemo, useState } from "react";
+import type { HandwriteSurface } from "@tau/whiteboard/extensions";
+import { fixedInk } from "./fixed.mjs";
+import { board, ctx } from "./geometry.mjs";
 import { inkDetailLevel as detailLevel, inkSvgScale as svgScale } from "@tau/whiteboard/extensions";
 import { PenLine } from "lucide-react";
 import {
@@ -55,16 +58,50 @@ export async function inkExtension(
     );
   }
 
-  const InkBody = memo(function InkBody({ shape }: { shape: ReturnType<typeof readInk> }) {
+  const handwriteSurface: HandwriteSurface = {
+    render(element, dark) {
+      if (unavailable(element.id) || !element.outline?.length) {
+        return (
+          <rect
+            data-ink-unavailable={element.id}
+            x={element.x}
+            y={element.y}
+            width={element.width}
+            height={element.height}
+            fill="none"
+            stroke="#a84424"
+            strokeDasharray="4 3"
+          />
+        );
+      }
+      return (
+        <g data-fixed-ink-id={element.id} transform={`translate(${element.x} ${element.y})`}>
+          <InkBody shape={fixedInk(element, true, dark)} />
+        </g>
+      );
+    },
+    hit(element, x, y) {
+      return (
+        !unavailable(element.id) &&
+        !!element.outline?.length &&
+        board.hit(ctx, fixedInk(element, true), x, y)
+      );
+    },
+  };
+
+  type DisplayShape = ReturnType<typeof readInk> | ReturnType<typeof fixedInk>;
+  const InkBody = memo(function InkBody({ shape }: { shape: DisplayShape }) {
     const [detail, setDetail] = useState(level);
     const mask = "ink-" + useId().replace(/:/g, "");
+    const fixed = "svgScale" in shape;
     useLayoutEffect(() => {
+      if (fixed) return;
       listeners.add(setDetail);
       setDetail(level);
       return () => {
         listeners.delete(setDetail);
       };
-    }, []);
+    }, [fixed]);
     const { stroke, left, top, width, height, pathAt, fill, opacity } = shape;
     return (
       <>
@@ -79,26 +116,42 @@ export async function inkExtension(
           >
             <rect x={left - 1} y={top - 1} width={width + 2} height={height + 2} fill="white" />
             {stroke.cuts.map(
-              ({ points, radius }: { points: Point[]; radius: number }, i: number) =>
-                points.length === 1 ? (
-                  <circle key={i} cx={points[0][0]} cy={points[0][1]} r={radius} fill="black" />
-                ) : (
-                  <polyline
-                    key={i}
-                    points={points.join(" ")}
-                    stroke="black"
-                    strokeWidth={radius * 2}
-                    fill="none"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                )
+              (
+                {
+                  points,
+                  radius,
+                  transform,
+                }: { points: Point[]; radius: number; transform?: DOMMatrix2DInit },
+                i: number
+              ) => (
+                <g
+                  key={i}
+                  transform={
+                    transform
+                      ? `matrix(${transform.a} 0 0 ${transform.d} ${transform.e} ${transform.f})`
+                      : undefined
+                  }
+                >
+                  {points.length === 1 ? (
+                    <circle cx={points[0][0]} cy={points[0][1]} r={radius} fill="black" />
+                  ) : (
+                    <polyline
+                      points={points.join(" ")}
+                      stroke="black"
+                      strokeWidth={radius * 2}
+                      fill="none"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  )}
+                </g>
+              )
             )}
           </mask>
         )}
         <g mask={stroke.cuts.length ? `url(#${mask})` : undefined}>
           <path
-            transform={`scale(${svgScale})`}
+            transform={fixed ? undefined : `scale(${svgScale})`}
             d={pathAt(detail)}
             fill={fill}
             fillOpacity={opacity}
@@ -413,5 +466,5 @@ export async function inkExtension(
   const catalog = await WhiteboardContractCatalog.prepare(
     extensions.map(ext => ({ owner, elements: ext.elements ?? [] }))
   );
-  return { extensions, catalog, active: () => !!preview };
+  return { extensions, catalog, handwriteSurface, active: () => !!preview };
 }

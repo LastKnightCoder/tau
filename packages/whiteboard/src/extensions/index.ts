@@ -35,3 +35,6 @@ export { IElementTextField } from "./elementTextFieldService";
 export { ElementFieldInput } from "../components/ElementFieldInput";
 export { measureBoardLabels, type BoardLabel } from "./DOMSizeMeasurer";
 export { createWhiteboardInk, inkDetailLevel, inkSvgScale } from "./creators/ink";
+
+export { createHandwriteReader, toHandwriteLocal } from "./creators/handwriteSource";
+export type { HandwriteSurface } from "../plugins/HandwritePlugin";

@@ -17,6 +17,8 @@ import {
   type previewPath,
   type as strokeType,
 } from "./geometry.mjs";
+import { fixedType, fixedContact } from "./fixed.mjs";
+import { editableInk } from "./selection";
 import { splitOriginal } from "./original.mjs";
 import type { Reader } from "./compatibility";
 import type { Settings } from "./extension";
@@ -37,13 +39,17 @@ type Pending = { draft: Draft; message: string; volatile: boolean };
 type Preview = ReturnType<ReturnType<typeof previewPath>["update"]>;
 type Observed = ReturnType<WhiteboardAPI["getSnapshot"]>;
 function signature(node: Observed["children"][number]) {
+  // 旧笔的样本可能在子段中，重试必须同时核对分段和外观。
+  if (node.type === fixedType) return JSON.stringify(node);
   const { x, y, width, height, rotation } = node.geometry;
   const fields = Object.keys(node.data)
     .sort()
-    .map(key => (key === "tint" || key === "tipWidth" ? [key, node.data[key]] : key));
+    .map(key =>
+      key === "tint" || key === "tipWidth" || key === "inkOpacity" ? [key, node.data[key]] : key
+    );
   return JSON.stringify([node.id, x, y, width, height, rotation, fields]);
 }
-function matching(snapshot: Observed, gesture: Gesture) {
+function matching(snapshot: Observed, gesture: Gesture, fixedEnabled: boolean) {
   const { mode, zoom, points } = gesture;
   const radius = eraserRadius(mode, zoom, gesture.eraserSize);
   const [left, top, right, bottom] = eraseBounds(points, radius);
@@ -53,23 +59,32 @@ function matching(snapshot: Observed, gesture: Gesture) {
   let payload = 0;
   for (let i = 0; i < snapshot.children.length; i++) {
     const node = snapshot.children[tap ? snapshot.children.length - 1 - i : i];
-    if (node.type !== strokeType || whiteboardEditingFields(node.style ?? {}).locked) continue;
+    const fixed = fixedEnabled && node.type === fixedType;
+    if ((!fixed && node.type !== strokeType) || whiteboardEditingFields(node.style ?? {}).locked)
+      continue;
     const { x, y, width, height } = node.geometry;
-    if (x > right || y > bottom || x + width < left || y + height < top) continue;
-    if (tap) {
+    if (
+      !node.geometry.rotation &&
+      (x > right || y > bottom || x + width < left || y + height < top)
+    )
+      continue;
+    if (tap && !fixed) {
       if (hit(node.data, points[0][0] - x, points[0][1] - y)) return [{ node, contact: true }];
       continue;
     }
-    const contact = lasso
-      ? inLasso(node.data, lasso, x, y, width, height)
-      : intersects(
-          node.data,
-          points.map(([u, v]) => [u - x, v - y]),
-          radius,
-          zoom,
-          mode === "cut"
-        );
+    const contact = fixed
+      ? fixedContact(node, { mode, points, radius, zoom }, tap, lasso)
+      : lasso
+        ? inLasso(node.data, lasso, x, y, width, height)
+        : intersects(
+            node.data,
+            points.map(([u, v]) => [u - x, v - y]),
+            radius,
+            zoom,
+            mode === "cut"
+          );
     if (!contact) continue;
+    if (tap) return [{ node, contact: true }];
     // JSON 切口只含 ASCII。密集重叠时不要先给每笔复制一份可能超过整板预算的路径。
     if (typeof contact === "string") {
       payload += contact.length;
@@ -161,7 +176,7 @@ export function createWriter(
       return;
     }
     const current = api.getSnapshot();
-    const hits = matching(observed ?? current, gesture);
+    const hits = matching(observed ?? current, gesture, reader === "current");
     // 落笔后到达的笔不能被旧手势圈选或擦除。目标消失、移动或锁定时整次作废。
     const targets = mode === "lasso" ? [] : hits.map(({ node }) => signature(node)).sort();
     if (observed && current !== observed) {
@@ -175,7 +190,8 @@ export function createWriter(
             !next ||
             whiteboardEditingFields(next.style ?? {}).locked ||
             signature(next) !== signature(node) ||
-            Object.keys(node.data).some(key => node.data[key] !== next.data[key])
+            (node.type !== fixedType &&
+              Object.keys(node.data).some(key => node.data[key] !== next.data[key]))
           );
         })
       )
@@ -190,7 +206,8 @@ export function createWriter(
             current.children
               .filter(
                 node =>
-                  node.type === strokeType && !whiteboardEditingFields(node.style ?? {}).locked
+                  (node.type === strokeType || (reader === "current" && node.type === fixedType)) &&
+                  !whiteboardEditingFields(node.style ?? {}).locked
               )
               .map(node => node.id)
           )
@@ -225,20 +242,7 @@ export function createWriter(
       throw Error("编辑目标已变化，已阻止重放");
     draft.targets = targets;
     if (!ids.length) return;
-    if (
-      ids.some(target => {
-        const identity = binding.model.readElementIdentity(target);
-        const current = identity && catalog.get(identity.contractId);
-        return (
-          !current ||
-          current.contract.type !== strokeType ||
-          current.access !== "edit" ||
-          !catalog.owns("lab.ink", current) ||
-          binding.options.canEditContract?.(current) === false
-        );
-      })
-    )
-      throw Error("目标笔迹契约已变化");
+    if (hits.some(({ node }) => !editableInk(binding, node))) throw Error("目标笔迹契约已变化");
     if (mode === "remove") {
       api.submit([{ type: "remove_nodes", ids }], { historyGroup: id });
       return;

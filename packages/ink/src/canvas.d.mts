@@ -6,6 +6,7 @@ import type {
   InkLasso,
   InkPoint,
   InkStroke,
+  FixedInkStroke,
   InkGeometry,
 } from "./index.mjs";
 
@@ -22,36 +23,36 @@ type Area = [left: number, top: number, width: number, height: number];
 export function outline(rows: Float32Array, limit?: number, path?: Path2D, start?: number): Path2D;
 export function sweptOutline(rows: Float32Array): Path2D;
 export function renderRows(filter: InkFilter, stroke: InkStroke, config: InkBrush): InkGeometry;
-export function cutMask(points: InkPoint[], radius: number): InkCut;
+export function cutMask(points: InkPoint[], radius: number, transform?: DOMMatrix2DInit): InkCut;
 export function eraser(points: InkPoint[], radius: number): Path2D;
 export function hitPoint(
-  stroke: InkStroke,
+  stroke: InkStroke | FixedInkStroke,
   x: number,
   y: number,
   filter: InkFilter,
-  config: InkBrush,
+  config: InkBrush | undefined,
   ctx: Context
 ): boolean;
 export function selectedBy(
-  stroke: InkStroke,
+  stroke: InkStroke | FixedInkStroke,
   lasso: InkLasso,
   filter: InkFilter,
-  config: InkBrush,
+  config: InkBrush | undefined,
   ctx: Context,
   offsetX?: number,
   offsetY?: number
 ): boolean;
 export function eraseBounds(points: InkPoint[], radius: number): InkBounds;
 export function outsideInk(
-  stroke: InkStroke,
+  stroke: InkStroke | FixedInkStroke,
   radius: number,
   bounds: InkBounds
 ): (a: InkPoint, b: InkPoint) => boolean;
 export function touchesStroke(
-  stroke: InkStroke,
+  stroke: InkStroke | FixedInkStroke,
   mask: InkCut | null,
   filter: InkFilter,
-  config: InkBrush,
+  config: InkBrush | undefined,
   canvas: Pick<Layer, "width" | "height">,
   ctx: Context,
   region: InkBounds | undefined,

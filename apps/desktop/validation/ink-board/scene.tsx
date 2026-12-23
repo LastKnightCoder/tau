@@ -12,6 +12,7 @@ import {
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import { acceptsHistory, watchCompatibility, readers, type Reader } from "./compatibility";
 import { session, roomAccess } from "./session";
+import { projectFixed } from "./fixed.mjs";
 import { applySelection, type InkEdit } from "./selection";
 import { createWriter, type InkWriter } from "./writer";
 import { inkExtension, toolId, type Mode, type Settings } from "./extension";
@@ -83,11 +84,16 @@ async function prepare() {
   const compatibility: ReturnType<typeof watchCompatibility> = watchCompatibility(
     client.model,
     ink.catalog,
-    reader
+    reader,
+    types.types
   );
   const binding = createWhiteboardBinding(client.model, {
     pageId: client.pageId,
     types: types.types,
+    readHandwrite:
+      reader === "current"
+        ? node => (compatibility.unavailable(node.id) ? undefined : projectFixed(node))
+        : undefined,
     preparedContracts: types.prepared,
     catalog: ink.catalog,
     canWrite: () =>
@@ -106,7 +112,12 @@ async function prepare() {
     reader
   );
   canInstall = () => !ink.active() && !writer.getSnapshot() && !compatibility.getSnapshot();
-  const extensions = [...createStandardWhiteboardExtensions(), ...ink.extensions];
+  const extensions = [
+    ...createStandardWhiteboardExtensions(
+      reader === "current" ? { handwriteSurface: ink.handwriteSurface } : {}
+    ),
+    ...ink.extensions,
+  ];
   const remote =
     room && access.getSnapshot() === "ready" && !params.has("manual") ? access.connect() : null;
   if (remote) window.addEventListener("pagehide", () => remote.dispose(), { once: true });
@@ -114,7 +125,8 @@ async function prepare() {
     binding,
     writer,
     compatibility,
-    acceptsHistory: (reader: Reader, state: number[]) => acceptsHistory(ink.catalog, reader, state),
+    acceptsHistory: (reader: Reader, state: number[]) =>
+      acceptsHistory(ink.catalog, reader, state, types.types),
     access,
     report,
     getApi: () => api,
@@ -416,6 +428,8 @@ export function Lab({
             <button onClick={() => select("lasso", "subtract")}>减选</button>
             <button onClick={() => editSelection({ color })}>应用墨色</button>
             <button onClick={() => editSelection({ width })}>应用笔宽</button>
+            <button onClick={() => editSelection({ opacity: 0.5 })}>半透明</button>
+            <button onClick={() => editSelection({ opacity: 1 })}>不透明</button>
             <button onClick={() => editSelection("restore")}>恢复切口</button>
           </div>
         )}

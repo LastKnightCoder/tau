@@ -86,6 +86,7 @@ export function strokeBounds(
 }
 
 export function strokeGeometry(stroke, filter, config) {
+  if (stroke.kind === "fixed") return stroke.geometry;
   return renderRows(
     filter,
     stroke,
