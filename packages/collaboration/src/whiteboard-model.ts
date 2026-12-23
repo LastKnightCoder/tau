@@ -1533,14 +1533,25 @@ export class WhiteboardModel {
     let pageId: string, inkContract: string;
     if (
       first?.type === "create" &&
-      plans.length === 3 &&
+      plans.length >= 3 &&
       !existing &&
       first.id === strokeId &&
       first.parent.kind === "page" &&
       first.beforeId === undefined &&
       first.afterId === undefined &&
       style?.type === "set_node" &&
-      style.id === strokeId
+      style.id === strokeId &&
+      plans
+        .slice(2)
+        .every(
+          ({ command }) =>
+            command.type === "create" &&
+            command.contractId === last.contractId &&
+            command.parent.kind === "element" &&
+            command.parent.id === strokeId &&
+            command.beforeId === undefined &&
+            command.afterId === undefined
+        )
     ) {
       pageId = first.parent.id;
       inkContract = first.contractId;
@@ -1612,7 +1623,7 @@ export class WhiteboardModel {
       // 候选包含完整的新结构；每个 struct 额外留足 V1 中两端引用、时钟和删除区间的 varint 增长。
       const upperBytes =
         proof.upperBytes + encoded + 64 * Y.getState(doc.store, doc.clientID) + 1024;
-      const newElements = existing ? 1 : 2;
+      const newElements = existing ? 1 : plans.length - 1;
       if (
         upperBytes > WHITEBOARD_LIMITS.documentBytes ||
         this.elementUsage() + newElements > WHITEBOARD_LIMITS.elements

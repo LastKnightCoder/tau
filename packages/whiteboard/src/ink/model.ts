@@ -17,6 +17,7 @@ import {
   type WhiteboardElementSnapshot,
 } from "@tau/collaboration";
 import { observeRemovals } from "../collaboration/removals";
+import { submitStroke } from "../collaboration/commands";
 import type { CanvasBinding } from "../collaboration/binding";
 import { createWhiteboardInk } from "../extensions/creators/ink";
 import { createHandwriteReader, toHandwriteLocal } from "../extensions/creators/handwriteSource";
@@ -364,7 +365,7 @@ export class InkModel {
         data: { points },
       });
     }
-    this.binding.submit(commands, id);
+    submitStroke(this.binding, id, commands);
   }
   commit(targets: InkTarget[], commands: WhiteboardModelCommand[], id = crypto.randomUUID()) {
     if (!commands.length) return;

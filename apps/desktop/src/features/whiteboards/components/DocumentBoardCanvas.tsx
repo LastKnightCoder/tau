@@ -57,14 +57,11 @@ import {
 } from "./WhiteboardCollaborationBar";
 import { usePageOptional } from "@/page/PageProvider";
 
-// 仅为指定的开发副本装配，发布构建不加载实验笔迹。
-declare const __TAU_INK_PREVIEW__: { documentId: string; wasm: string };
-const preview = typeof __TAU_INK_PREVIEW__ === "undefined" ? undefined : __TAU_INK_PREVIEW__;
-const experimentalInk =
-  preview &&
-  createInkWorkspace(
-    new WebAssembly.Module(Uint8Array.from(atob(preview.wasm), c => c.charCodeAt(0)))
-  );
+async function prepareInk() {
+  const { default: base64 } = await import("virtual:tau-ink-wasm");
+  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  return createInkWorkspace(await WebAssembly.compile(bytes));
+}
 
 interface Props {
   background?: BackgroundBoard;
@@ -93,8 +90,11 @@ export function DocumentBoardCanvas(props: Props) {
   const contracts = useQuery({
     queryKey: ["whiteboard-plugin-contracts", pluginRevision],
     queryFn: async () => {
-      const catalog = await desktopContentPlugins.prepareWhiteboardContracts(),
-        builtins = await prepareBuiltinWhiteboardTypes();
+      const [catalog, builtins, ink] = await Promise.all([
+        desktopContentPlugins.prepareWhiteboardContracts(),
+        prepareBuiltinWhiteboardTypes(),
+        prepareInk(),
+      ]);
       const editor = await desktopContentPlugins.prepareEditorContracts(
         getWhiteboardBodyKit().extensions
       );
@@ -111,7 +111,7 @@ export function DocumentBoardCanvas(props: Props) {
           });
         })
       );
-      return { catalog, builtins, editor, prepared };
+      return { catalog, builtins, editor, prepared, ink };
     },
     staleTime: Infinity,
   });
@@ -169,6 +169,7 @@ export function DocumentBoardCanvas(props: Props) {
           {...props}
           client={session.client}
           catalog={contracts.data.catalog}
+          ink={contracts.data.ink}
           builtins={contracts.data.builtins}
           editor={contracts.data.editor}
           editorPrepared={contracts.data.prepared}
@@ -185,6 +186,7 @@ function hasSharedResources(client: WhiteboardDocumentClient) {
 function BoundDocumentCanvas({
   client,
   catalog,
+  ink,
   builtins,
   editor,
   editorPrepared,
@@ -202,6 +204,7 @@ function BoundDocumentCanvas({
 }: Props & {
   client: WhiteboardDocumentClient;
   catalog: WhiteboardContractCatalog;
+  ink: ReturnType<typeof createInkWorkspace>;
   builtins: Awaited<ReturnType<typeof prepareBuiltinWhiteboardTypes>>;
   editor: Awaited<ReturnType<typeof desktopContentPlugins.prepareEditorContracts>>;
   editorPrepared: Awaited<ReturnType<typeof prepareContentContract>>[];
@@ -230,7 +233,7 @@ function BoundDocumentCanvas({
     return createWhiteboardBinding(client.model, {
       pageId: initialPage.current,
       documentId: identity.documentId,
-      ink: preview?.documentId === identity.documentId ? experimentalInk : undefined,
+      ink,
       createContentCopy: async id => {
         await client.flush();
         if (!client.leaseId) throw new Error("白板会话已关闭");
@@ -279,7 +282,7 @@ function BoundDocumentCanvas({
         !client.getSnapshot().frozen &&
         client.getSnapshot().phase !== "error",
     });
-  }, [client, catalog, builtins, editor, editorPrepared]);
+  }, [client, catalog, builtins, editor, editorPrepared, ink]);
   useInsertionEffect(
     () => client.registerInputFlush(() => binding.flushInputs()),
     [client, binding]

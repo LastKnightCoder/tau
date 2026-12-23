@@ -9,6 +9,7 @@ import fs from "fs-extra";
 import { createThemeBootstrapScript } from "@tau/themes";
 import { createPerfBuild, perfSymbolsPlugin } from "./scripts/perf-symbols-build.mjs";
 import { agentRuntimeWorkerPlugin } from "./scripts/build-agent-runtime-worker.mjs";
+import { inkWasmPlugin } from "./scripts/vite-ink-wasm.mjs";
 import {
   runtimeDependencyExternals,
   mainRendererExternals,
@@ -125,24 +126,7 @@ export default defineConfig(({ mode, command }) => {
   if (!rendererOnly) rmSync("dist-electron", { recursive: true, force: true });
 
   return {
-    define: {
-      ...perfDefine,
-      ...(command === "serve" && process.env.TAU_INK_BOARD
-        ? {
-            __TAU_INK_PREVIEW__: JSON.stringify({
-              documentId: process.env.TAU_INK_BOARD,
-              wasm: fs
-                .readFileSync(
-                  path.resolve(
-                    __dirname,
-                    "../../packages/ink/target/wasm32-unknown-unknown/release/tau_ink_wasm.wasm"
-                  )
-                )
-                .toString("base64"),
-            }),
-          }
-        : {}),
-    },
+    define: perfDefine,
     base: rendererOnly ? "./" : undefined,
     resolve: {
       dedupe: [
@@ -170,6 +154,7 @@ export default defineConfig(({ mode, command }) => {
       },
     },
     plugins: [
+      inkWasmPlugin(),
       embedpdfDedupePlugin("renderer"),
       queryDatabaseWorkerPlugin(build),
       ...(perfBuild ? [perfSymbolsPlugin(perfBuild, "renderer")] : []),

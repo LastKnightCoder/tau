@@ -29,11 +29,11 @@
 
 [固定轮廓](/packages/ink/src/fixed.mjs)和采样笔共用几何查询、路径绘制、命中和切口计算。固定轮廓直接提供闭合二次曲线，无需经过滤波或生成压力。白板负责[解读旧数据](data-and-sync.md#打开白板时一次适配旧手写)，独立的历史副本不与当前画板共用读取缓存。
 
-目前产品仍使用 `handwrite`。隔离白板通过 `readHandwrite` 和 `handwriteSurface` 装配读取器与共用绘制组件，保留内置元素的变换和身份，不注册旧创作手势、属性面板和菜单。M4-B 切换后只保留一个手写入口，旧格式解读限于导入边界。M4-C 复用移动端已有 PDF 阅读器和批注能力，文件身份、页码、权限、导入导出由阅读器负责。
+桌面与隔离白板沿用 `handwrite` 元素，共用手写引擎、旧稿读取器与绘制组件，保留内置元素的变换和身份。M4-C 复用移动端已有 PDF 阅读器和批注能力，文件身份、页码、权限、导入导出由阅读器负责。
 
 ## 白板手写工作区
 
-[桌面文档画布](/apps/desktop/src/features/whiteboards/components/DocumentBoardCanvas.tsx)在开发模式下为指定副本注入 [createInkWorkspace](/packages/whiteboard/src/ink/workspace.tsx)。每个白板绑定持有自己的引擎、命中画布及投影缓存。沿用内置手写工具 ID，笔盒打开时由[输入层](/packages/whiteboard/src/ink/input.ts)独占书写，关闭旧创建手势和旧笔属性面板。旧笔与新笔共用 [InkPath](/packages/whiteboard/src/ink/InkPath.tsx)、[文档绑定](/packages/whiteboard/src/ink/model.ts)与白板历史。开发副本的[样本与切口](data-and-sync.md#白板手写工作区的数据边界)仍须做版本评审。
+[桌面文档画布](/apps/desktop/src/features/whiteboards/components/DocumentBoardCanvas.tsx)为每个桌面白板文档绑定注入 [createInkWorkspace](/packages/whiteboard/src/ink/workspace.tsx)。每个白板绑定持有自己的引擎、命中画布及投影缓存。沿用内置手写工具 ID，笔盒打开时由[输入层](/packages/whiteboard/src/ink/input.ts)独占书写，关闭旧创建手势和旧笔属性面板。旧笔与新笔共用 [InkPath](/packages/whiteboard/src/ink/InkPath.tsx)、[文档绑定](/packages/whiteboard/src/ink/model.ts)与白板历史。[桌面装配和提交路径](/docs/architecture/desktop/whiteboard.md#whiteboard-公共画布与扩展装配)与[样本和切口](data-and-sync.md#白板手写工作区的数据边界)沿用白板的文档边界。
 
 [笔盒](/packages/whiteboard/src/ink/Dock.tsx)在桌面沿用原主栏，以钢笔图标进入手写。二级栏固定三支笔、局部橡皮、整笔橡皮和套索的位置。空心橡皮下的断线表示局部擦除，填色橡皮下的实线表示整笔擦除。按 E 在当前笔和上次使用的橡皮之间切换。下方三级栏按内容展开，书写时提供笔色和粗细选项，局部擦除时提供直径选项，整笔擦除和套索收起三级栏。再点当前笔或橡皮图标可展开详情。可用宽度低于 760 CSS 像素时收起低频工具，足宽且主指针为触控时将手写工具并入主栏，选项仍在下方。触控笔和手指分开处理，落笔过程中拦截后到的手指；触控书写默认关闭，单指平移，双指缩放。书写时触控笔离开画布就在边界收笔，不把返回路径连回原笔。快捷键经当前白板分派，编辑文字和其他区域时让出事件。
 

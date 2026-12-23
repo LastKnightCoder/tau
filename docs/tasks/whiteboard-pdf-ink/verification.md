@@ -116,13 +116,20 @@ node apps/desktop/validation/ink-board/run.mjs --workspace
 node apps/desktop/validation/ink-board/run.mjs --workspace --check
 ```
 
-在完整桌面壳中试用时，先运行 `pnpm --filter @tau/ink build:wasm`，再在开发测试库使用 `TAU_INK_BOARD=<开发副本的文档ID> pnpm --filter desktop dev`，将尖括号部分整体替换为文档 ID。请使用可丢弃副本，不要指向个人原稿。开发服务器只对该文档加载[手写工作区](engine.md#白板手写工作区)，不设开关或执行发布构建均走默认入口。
+桌面应用默认加载[手写工作区](engine.md#白板手写工作区)。按[桌面构建指南](/docs/guides/ops-client-build-install.md#桌面白板手写引擎)准备工具链，执行 `pnpm --filter desktop dev` 即可在普通白板书写。复核生产包内的渲染端与主进程时，在仓库根运行以下命令。测试自动创建临时库，不使用日常资料库。
+
+```sh
+pnpm --filter desktop exec vite build --configLoader runner
+WHITEBOARD_INK_DESKTOP=1 WHITEBOARD_INK_MIXED=1 pnpm --filter desktop exec playwright test e2e/whiteboard-ink-desktop.spec.ts
+```
 
 进入画板后按 P 或点「手写」，用 1、2、3 换笔，再点当前笔打开详情。E 切橡皮，再按返回原笔。L 只圈笔迹，Shift 加选，Alt 减选，拖选区移动，拖角点等比缩放。选区上方修改已写内容，顶部修改下一笔。Esc 按浮层、选区、指针逐级退出。平板在笔刷详情或「其他工具」中可切左手、手指书写。
 
 **2026-12-23 的复核。** [工作区快测](/apps/desktop/validation/ink-board/verify-workspace.mjs)在两个本机 Chromium 会话和临时库运行。覆盖三笔与分段旧笔混选、增减选、选区改色和改宽、单步撤销、拖动和四角等比缩放、局部擦除与洞内整笔擦除、整笔删除无孤段、自动回笔、单点书写、临时平移、双端重开不增加修订、680 像素分屏、触控开关、越界返回和只读保护。抬笔前撤去写入权限，刷新再重试只增加一笔。另复跑旧稿专项和白板相关行为测试。工具栏测试需在模拟尺寸改变后发出布局观察通知，否则读到的是初始尺寸。
 
-**仍待核对。** 未做视觉走查、完整桌面壳端到端或 iPad 实笔验收。需要复核左右手与窄屏避让、真机掌触、组合内编辑、展开的 PDF、变形后擦除、跨页复制、大选区以及缩略图和导出。停顿拉直、Apple Pencil 双击或轻捏、自定义更多笔槽与专注隐藏栏属于候选能力。
+**桌面生产构建。** macOS 本机运行完整 Electron 应用，两块随机文档 ID 的普通白板分别写入，核对局部与整笔擦除、单步撤销及重开隔离。[密集混合白板](/apps/desktop/e2e/whiteboard-ink-desktop.spec.ts)中有 800 笔旧稿、图文和第二页。重启后按实际绘制坐标系把相对采样点还原到画布，28 笔共 2,832 点的位置与压力逐点通过，原有内容、快照和页面投影一致。按整板预演时最慢一帧约 991 ms，复用单笔预演后四轮最慢约 151 ms，仍有超过 50 ms 的帧。此为本机注入事件的帧间隔，不代表真机笔尖延迟。
+
+**仍待核对。** 保留密集稿长帧、视觉与实笔验收，以及左右手与窄屏避让、真机掌触、组合内编辑、展开的 PDF、变形后擦除、跨页复制、大选区、缩略图和导出。停顿拉直、Apple Pencil 双击或轻捏、自定义更多笔槽与专注隐藏栏属于候选能力。
 
 ## 固定轮廓与旧稿重开
 

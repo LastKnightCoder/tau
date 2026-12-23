@@ -12,6 +12,10 @@
 
 判据：依赖冻结安装成功，已有签名资料可用，源码提交、版本及目标架构明确。开发服务器或浏览器构建成功不能代替原生安装包成功。
 
+## 桌面白板手写引擎
+
+开发机和构建机首次使用时执行 `rustup target add wasm32-unknown-unknown`。桌面开发服务和生产构建使用同一[构建插件](/apps/desktop/scripts/vite-ink-wasm.mjs)，由 Cargo 按锁文件编译 `tau-ink-wasm`，不启用实验传输功能。安装后的客户端无需安装 Rust。
+
 ## 桌面生产启动检查
 
 1. 在仓库根执行 `pnpm check:desktop-startup`，再执行 `pnpm --filter desktop exec tsc --noEmit` 和 `pnpm --filter desktop exec vite build --configLoader runner`。

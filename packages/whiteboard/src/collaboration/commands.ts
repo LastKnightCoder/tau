@@ -141,7 +141,6 @@ export function appendStroke(
     contractId = binding.options.types.handwrite?.contractId,
     segmentContract = binding.options.types["host.whiteboard.stroke-segment"]?.contractId;
   if (!contractId || !segmentContract) throw new Error("笔迹契约未就绪");
-  const before = binding.readSnapshot();
   const all = [
     ...((parent && authorElement(binding, id))?.children.flatMap(
       segment =>
@@ -184,7 +183,30 @@ export function appendStroke(
     geometry,
     parent: { kind: "element", id },
   });
-  enterGroup(binding, `stroke:${id}`);
+  submitStroke(binding, id, commands);
+}
+
+/** 内置手写的父笔与采样段共用文档原有的单笔校验、投影和撤销组。 */
+export function submitStroke(
+  binding: CanvasBinding,
+  id: string,
+  commands: readonly WhiteboardModelCommand[]
+): void {
+  const group = `stroke:${id}`;
+  if (
+    binding.gesture ||
+    commands.length > WHITEBOARD_LIMITS.commandsPerBatch ||
+    new TextEncoder().encode(JSON.stringify(commands)).length > WHITEBOARD_LIMITS.batchBytes
+  ) {
+    binding.submit(commands, group);
+    return;
+  }
+  assertWritable(binding);
+  const before = binding.readSnapshot();
+  const contractId = binding.options.types.handwrite.contractId;
+  const segmentContract = binding.options.types["host.whiteboard.stroke-segment"].contractId;
+  const created = commands[0].type === "create";
+  enterGroup(binding, group);
   binding.writing = true;
   let projected = false;
   try {
@@ -196,8 +218,8 @@ export function appendStroke(
       )
     );
     binding.writing = false;
-    if (result.isolatedStroke)
-      projected = binding.publishStroke(before, id, result.createdIds.at(-1)!, !parent);
+    if (result.isolatedStroke && (commands.length <= 3 || binding.model.readIncrementalSnapshot()))
+      projected = binding.publishStroke(before, id, result.createdIds.at(-1)!, created);
   } finally {
     binding.writing = false;
     if (!projected) refresh(binding);

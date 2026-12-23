@@ -83,7 +83,8 @@ export function verifyMixedDocument(
   directory: string,
   before: WhiteboardSnapshot,
   after: WhiteboardSnapshot,
-  expected: InkPoint[][]
+  expected: InkPoint[][],
+  origins: { x: number; y: number }[]
 ) {
   assert.deepEqual(
     after.pages.map(page => page.id),
@@ -103,9 +104,10 @@ export function verifyMixedDocument(
     assert.deepEqual(page.children[i], node, `历史元素 ${node.id}`)
   );
   fresh.forEach((stroke, index) => {
-    const samples = stroke.children.flatMap(
-      segment => segment.data.points as unknown as InkPoint[]
-    );
+    const origin = origins[index];
+    const samples = stroke.children
+      .flatMap(segment => segment.data.points as unknown as InkPoint[])
+      .map(p => ({ x: p.x + origin.x, y: p.y + origin.y, pressure: p.pressure }));
     assert.equal(stroke.type, "handwrite");
     const input = expected[index];
     if (samples.length !== input.length) {

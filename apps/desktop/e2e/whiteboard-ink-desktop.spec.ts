@@ -239,7 +239,31 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
       Y.applyUpdate(saved, Uint8Array.from(points));
       const after = new WhiteboardModel(saved).read();
       if (before) {
-        verifyMixedDocument(directory, before, after, expected);
+        await verifyPage.getByText("白板", { exact: true }).first().click();
+        await verifyPage
+          .locator("article[data-whiteboard-id]")
+          .filter({ hasText: title })
+          .first()
+          .click();
+        const canvas = verifyPage.locator("svg[data-whiteboard-canvas]:visible").first();
+        const savedPage = after.pages.find(p => p.id === "p");
+        if (!savedPage) throw Error("重开后缺少书写页");
+        const ids = savedPage.children.slice(-expected.length).map(n => n.id);
+        await expect(canvas.locator(`[data-wb-stroke="${ids.at(-1)}"]`)).toBeVisible();
+        // 采样点相对起笔位置保存。重开后从实际绘制坐标系还原画布坐标，避免漏掉整笔偏移。
+        const origins = await canvas.evaluate((svg: SVGSVGElement, ids) => {
+          const inverse = svg.getScreenCTM()?.inverse();
+          if (!inverse) throw Error("重开后缺少画布坐标系");
+          return ids.map(id => {
+            const stroke = svg.querySelector<SVGGElement>(`[data-wb-stroke="${id}"]`);
+            const local = stroke?.querySelector("path")?.parentElement;
+            const matrix = local instanceof SVGGElement && local.getScreenCTM();
+            if (!matrix) throw Error("重开后找不到已提交的笔迹 " + id);
+            const { x, y } = new DOMPoint().matrixTransform(inverse.multiply(matrix));
+            return { x, y };
+          });
+        }, ids);
+        verifyMixedDocument(directory, before, after, expected, origins);
         return;
       }
       const stored = after.pages[0].children;
