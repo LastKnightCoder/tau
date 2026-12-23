@@ -1,4 +1,4 @@
-import { cutMask } from "@tau/ink/canvas";
+import { cutMask, eraseBounds } from "@tau/ink/canvas";
 import type { InkCut } from "@tau/ink";
 
 type Mask = Omit<InkCut, "shape">;
@@ -54,7 +54,8 @@ let surface: Context;
 const patch = new OffscreenCanvas(1, 1);
 const brush = context(patch, false);
 const scratch = new OffscreenCanvas(1, 1);
-const isolate = context(scratch);
+// 逐笔临时画布只在画布间合成。频繁读回模式会使长笔反复切换绘制后端。
+const isolate = context(scratch, false);
 const lookup = new Map<string, Stroke>();
 let order: Stroke[] = [];
 const changed = new Set<Stroke>();
@@ -132,6 +133,7 @@ function prepare(stamp: Stamp, prior?: Stroke): Stroke {
 
 // 逐笔位图与临时蒙版合计最多 20 MiB RGBA。为小范围批量合成预留空间。
 const extent = 1536;
+const maxStrokePixels = 65536;
 const cachePixels = 5 * 1024 * 1024 - extent * extent;
 let used = 0;
 function discard(stroke: Stroke) {
@@ -160,60 +162,138 @@ function masked(target: Context, stroke: Stroke, left: number, top: number) {
     for (const cut of stroke.extra) target.fill(cut.shape);
 }
 
-// 小范围重绘先批量生成逐笔蒙版。避免在同一块纹理上交替绘制和采样而阻塞合成。
-const atlas = new OffscreenCanvas(1, 1);
-const masks = context(atlas, false);
-const clips = new Map<
-  Stroke,
-  { u: number; v: number; width: number; height: number; sx: number; sy: number }
->();
-function collectMasks(
-  candidates: readonly Stroke[],
+type Rectangle = { u: number; v: number; width: number; height: number };
+type Clip = Rectangle & { stroke: Stroke; sx: number; sy: number; crop: boolean };
+
+// 半透明笔不拆分绘制，避免同一笔在切口内外采用不同的透明度取整。
+function canCrop(stroke: Stroke) {
+  return (
+    !stroke.extra &&
+    stroke.cuts.length > 0 &&
+    stroke.opacity === 1 &&
+    stroke.w * stroke.h > maxStrokePixels &&
+    !stroke.cache
+  );
+}
+
+// 长笔的切口通常只占一小段。带独立变换的切口仍按原笔范围合成。
+function cutRegion(stroke: Stroke): Rectangle | undefined {
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity;
+  for (const cut of stroke.cuts) {
+    if (cut.transform) return;
+    const [x, y, x1, y1] = eraseBounds(cut.points, cut.radius);
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x1);
+    bottom = Math.max(bottom, y1);
+  }
+  const u = Math.floor(stroke.tx + left * stroke.sx) - 2;
+  const v = Math.floor(stroke.ty + top * stroke.sy) - 2;
+  const width = Math.ceil(stroke.tx + right * stroke.sx) + 2 - u;
+  const height = Math.ceil(stroke.ty + bottom * stroke.sy) + 2 - v;
+  if (width * height * 3 < stroke.w * stroke.h) return { u, v, width, height };
+}
+
+// 各笔须独立合成，判断蒙版容量时叠加区域也要逐笔计入。
+function overflowsAtlas(
+  strokes: readonly Stroke[],
   left: number,
   top: number,
   right: number,
   bottom: number
 ) {
-  if ((right - left) * (bottom - top) > smallArea) return;
-  let sx = 0,
-    sy = 0,
-    row = 0;
-  // 提交时可能直接保留预览，下一帧遇到没有位图的旧切口也按需合成，避免一次创建大量缓存。
-  for (const stroke of candidates) {
-    if (stroke.extra === "whole" || (!stroke.extra && (!stroke.cuts.length || stroke.cache)))
-      continue;
-    const u = Math.max(left, Math.floor(stroke.x) - 2),
-      v = Math.max(top, Math.floor(stroke.y) - 2);
-    const width = Math.min(right, Math.ceil(stroke.x + stroke.w) + 2) - u;
-    const height = Math.min(bottom, Math.ceil(stroke.y + stroke.h) + 2) - v;
-    if (width <= 0 || height <= 0 || width > extent || height > extent) continue;
-    if (sx + width > extent) {
-      sx = 0;
-      sy += row;
-      row = 0;
-    }
-    if (sy + height > extent) continue;
-    clips.set(stroke, { u, v, width, height, sx, sy });
-    sx += width;
-    row = Math.max(row, height);
+  if ((right - left) * (bottom - top) * strokes.length <= extent * extent) return false;
+  let pixels = 0;
+  for (const stroke of strokes) {
+    if (!canCrop(stroke)) continue;
+    const width = Math.min(stroke.x + stroke.w, right) - Math.max(stroke.x, left);
+    const height = Math.min(stroke.y + stroke.h, bottom) - Math.max(stroke.y, top);
+    if (width <= 0 || height <= 0) continue;
+    pixels += width * height;
+    if (pixels > extent * extent) return true;
   }
-  if (!clips.size) return;
-  if (atlas.width !== extent) atlas.width = extent;
-  if (atlas.height < sy + row) atlas.height = Math.ceil((sy + row) / 512) * 512;
-  masks.resetTransform();
-  masks.clearRect(0, 0, extent, sy + row);
-  for (const [stroke, { u, v, width, height, sx, sy }] of clips) {
-    masks.save();
-    masks.beginPath();
-    masks.rect(sx, sy, width, height);
-    masks.clip();
-    masked(masks, stroke, u - sx, v - sy);
-    masks.restore();
-  }
+  return false;
 }
 
+// 两种预览共用同一张蒙版图。局部擦除每帧更新，整笔擦除可保留未移除笔的切口。
+const atlas = new OffscreenCanvas(1, 1);
+const masks = context(atlas, false);
+class MaskBatch {
+  readonly clips = new Map<Stroke, Clip>();
+  private x = 0;
+  private y = 0;
+  private row = 0;
+
+  constructor(private readonly keep: boolean) {}
+
+  collect(candidates: readonly Stroke[], left: number, top: number, right: number, bottom: number) {
+    const fresh = !this.clips.size;
+    const pending: Clip[] = [];
+    for (const stroke of candidates) {
+      if (
+        stroke.extra === "whole" ||
+        (!stroke.extra && (!stroke.cuts.length || stroke.cache)) ||
+        (this.keep && this.clips.has(stroke))
+      )
+        continue;
+      const u = Math.floor(stroke.x) - 2,
+        v = Math.floor(stroke.y) - 2;
+      const endX = Math.ceil(stroke.x + stroke.w) + 2,
+        endY = Math.ceil(stroke.y + stroke.h) + 2;
+      if (endX <= left || endY <= top || u >= right || v >= bottom) continue;
+      // 复用时覆盖完整切口。下一帧的重绘范围可能移到笔画另一端。
+      const crop = this.keep && canCrop(stroke) && cutRegion(stroke);
+      if (this.keep && !crop) continue;
+      const x = crop ? crop.u : Math.max(left, u);
+      const y = crop ? crop.v : Math.max(top, v);
+      const width = crop ? crop.width : Math.min(right, endX) - x;
+      const height = crop ? crop.height : Math.min(bottom, endY) - y;
+      if (width <= 0 || height <= 0 || width > extent || height > extent) continue;
+      const wrap = this.x + width > extent;
+      const sx = wrap ? 0 : this.x;
+      const sy = wrap ? this.y + this.row : this.y;
+      if (sy + height > extent) continue;
+      const clip = { stroke, u: x, v: y, width, height, sx, sy, crop: !!crop };
+      this.clips.set(stroke, clip);
+      pending.push(clip);
+      this.x = sx + width;
+      this.y = sy;
+      this.row = wrap ? height : Math.max(this.row, height);
+    }
+    if (!pending.length) return;
+    if (fresh) {
+      // 修改画布尺寸会清空已有像素，跨帧复用时只在第一次分配。
+      const usedHeight = this.keep ? extent : this.y + this.row;
+      const height = Math.ceil(usedHeight / 512) * 512;
+      if (atlas.width !== extent) atlas.width = extent;
+      if (atlas.height < height) atlas.height = height;
+      masks.resetTransform();
+      masks.clearRect(0, 0, extent, usedHeight);
+    }
+    for (const { stroke, u, v, width, height, sx, sy } of pending) {
+      masks.save();
+      masks.beginPath();
+      masks.rect(sx, sy, width, height);
+      masks.clip();
+      masked(masks, stroke, u - sx, v - sy);
+      masks.restore();
+    }
+  }
+}
+let retained: MaskBatch | undefined;
+
 // 所有裁切和合成都对齐物理像素。每笔先独立擦除再叠加，切口不能打穿下层。
-function paint(stroke: Stroke, left: number, top: number, right: number, bottom: number) {
+function paint(
+  stroke: Stroke,
+  left: number,
+  top: number,
+  right: number,
+  bottom: number,
+  batch?: MaskBatch
+) {
   const { x, y, w, h } = stroke;
   if (
     stroke.extra === "whole" ||
@@ -230,9 +310,25 @@ function paint(stroke: Stroke, left: number, top: number, right: number, bottom:
   const maxX = Math.ceil(x + w) + 2,
     maxY = Math.ceil(y + h) + 2;
   brush.resetTransform();
-  const clip = clips.get(stroke);
+
+  const clip = batch?.clips.get(stroke);
   if (clip) {
     const { u, v, width, height, sx, sy } = clip;
+    if (clip.crop) {
+      // 以整数像素分隔原笔与蒙版，两次绘制不能重叠，否则半透明笔会加深。
+      const x0 = Math.max(u, left),
+        y0 = Math.max(v, top);
+      const x1 = Math.min(u + width, right),
+        y1 = Math.min(v + height, bottom);
+      if (x1 <= x0 || y1 <= y0) return fill(brush, stroke, left, top);
+      brush.save();
+      brush.beginPath();
+      brush.rect(0, 0, right - left, bottom - top);
+      brush.rect(x0 - left, y0 - top, x1 - x0, y1 - y0);
+      brush.clip("evenodd");
+      fill(brush, stroke, left, top);
+      brush.restore();
+    }
     brush.drawImage(atlas, sx, sy, width, height, u - left, v - top, width, height);
     return;
   }
@@ -243,7 +339,7 @@ function paint(stroke: Stroke, left: number, top: number, right: number, bottom:
       !stroke.cache &&
       width <= 1024 &&
       height <= 1024 &&
-      width * height <= 65536 &&
+      width * height <= maxStrokePixels &&
       used + width * height <= cachePixels
     ) {
       const layer = new OffscreenCanvas(width, height);
@@ -282,7 +378,7 @@ class DirtyRect {
   include(stroke: Stroke) {
     this.add(stroke.x, stroke.y, stroke.x + stroke.w, stroke.y + stroke.h);
   }
-  draw() {
+  draw(whole = false) {
     const left = Math.max(0, Math.floor(this.left) - 2),
       top = Math.max(0, Math.floor(this.top) - 2);
     const right = Math.min(surface.canvas.width, Math.ceil(this.right) + 2),
@@ -294,11 +390,16 @@ class DirtyRect {
     brush.resetTransform();
     brush.clearRect(0, 0, width, height);
     const candidates = sheetIndex.query(left, top, right, bottom);
-    collectMasks(candidates, left, top, right, bottom);
-    for (const stroke of candidates) paint(stroke, left, top, right, bottom);
-    // 结算可能完全复用预览，下一帧不一定会再进入局部重绘。
+    const keep =
+      whole && (retained !== undefined || overflowsAtlas(candidates, left, top, right, bottom));
+    const batch = keep
+      ? (retained ??= new MaskBatch(true))
+      : width * height <= smallArea
+        ? new MaskBatch(false)
+        : undefined;
+    batch?.collect(candidates, left, top, right, bottom);
+    for (const stroke of candidates) paint(stroke, left, top, right, bottom, batch);
     sheetIndex.endQuery();
-    clips.clear();
     surface.clearRect(left, top, width, height);
     surface.drawImage(patch, 0, 0, width, height, left, top, width, height);
   }
@@ -459,6 +560,9 @@ function preview(area: DirtyRect, { id, extra, from }: Edit) {
 }
 self.onmessage = ({ data: job }: MessageEvent<Job>) => {
   const area = new DirtyRect();
+  const whole = job.type === "paint" && job.edits.every(edit => edit.extra === "whole");
+  // 取消、提交及换层可能直接沿用上次画面，也要释放旧笔引用。
+  if (!whole) retained = undefined;
   switch (job.type) {
     case "start":
       surface = context(job.canvas, false);
@@ -481,7 +585,7 @@ self.onmessage = ({ data: job }: MessageEvent<Job>) => {
     case "paint": {
       const beganAt = performance.timeOrigin + performance.now();
       for (const edit of job.edits) preview(area, edit);
-      area.draw();
+      area.draw(whole);
       reply({
         painted: job.started,
         beganAt,
