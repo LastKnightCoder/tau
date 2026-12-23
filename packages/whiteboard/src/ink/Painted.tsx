@@ -1,20 +1,39 @@
 import { memo } from "react";
-import { svgScale } from "@tau/ink";
+import { useStore, type StoreApi } from "zustand";
+import { svgScale, type InkCut } from "@tau/ink";
 import type { StrokeView, InkTarget, InkInput, InkModel } from "./model";
 import { brushFor } from "./model";
 import { flipTransform } from "../utils/tilt";
 import { InkPath } from "./InkPath";
 import { colorOf } from "./preferences";
-import { boundsOf, type Feedback } from "./input";
+import { boundsOf, type CutPreview, type Feedback } from "./input";
 import useTheme from "../hooks/useTheme";
 
-export const Painted = memo(function Painted({
+export function PlacedStroke({
+  id,
   view,
   dark,
+  preview,
+}: {
+  id: string;
+  view: StrokeView;
+  dark: boolean;
+  preview: StoreApi<CutPreview>;
+}) {
+  // 在原图层上追加临时切口，保留半透明笔迹和其他白板元素的叠放顺序。
+  const cuts = useStore(preview, current => current?.get(id));
+  return <Painted view={view} dark={dark} previewCuts={cuts} />;
+}
+
+const Painted = memo(function Painted({
+  view,
+  dark,
+  previewCuts,
   highlight = false,
 }: {
   view: StrokeView;
   dark: boolean;
+  previewCuts?: InkCut[];
   highlight?: boolean;
 }) {
   const { shape, sx, sy, color, opacity } = view;
@@ -24,7 +43,7 @@ export const Painted = memo(function Painted({
       <InkPath
         path={shape.pathAt(1)}
         fixed={stroke.kind === "fixed"}
-        cuts={stroke.cuts}
+        cuts={previewCuts ? stroke.cuts.concat(previewCuts) : stroke.cuts}
         left={left}
         top={top}
         width={width}
@@ -116,13 +135,12 @@ export function InkPreview({
         <polyline
           points={trace.join(" ")}
           stroke={accent}
-          fill={erase ? "none" : accent}
+          fill={accent}
           fillOpacity={0.06}
-          strokeWidth={(erase ? (diameter ?? 1) : 1.5) * unit}
+          strokeWidth={1.5 * unit}
           strokeLinecap="round"
           strokeLinejoin="round"
-          strokeOpacity={erase ? 0.25 : 1}
-          strokeDasharray={erase ? undefined : `${5 * unit} ${4 * unit}`}
+          strokeDasharray={`${5 * unit} ${4 * unit}`}
         />
       )}
       {point && erase && diameter && (

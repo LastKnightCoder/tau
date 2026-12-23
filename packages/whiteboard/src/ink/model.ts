@@ -376,24 +376,23 @@ export class InkModel {
     }
     this.binding.submit(commands, id);
   }
-  erase(hits: Map<InkTarget, { points: InkPoint[]; radius: number }>, whole: boolean) {
+  erase(hits: ReadonlyMap<InkTarget, InkCut[]>, whole: boolean) {
     if (!hits.size) return;
     const targets = [...hits.keys()];
+    if (whole) return this.change(targets, "delete");
     const id = crypto.randomUUID();
-    const commands: WhiteboardModelCommand[] = whole
-      ? [
-          {
-            type: "remove_nodes",
-            ids: observeRemovals(this.binding, [])(targets.map(t => t.node.id)),
-          },
-        ]
-      : targets.map(target => ({
+    const commands: WhiteboardModelCommand[] = [];
+    for (const [target, cuts] of hits) {
+      // 每个独立切口仍是旧端可读的单条轨迹，整次手势共用一个撤销组。
+      for (const [i, { points, radius }] of cuts.entries()) {
+        const key = "cut-" + (i === 0 ? id : crypto.randomUUID());
+        commands.push({
           type: "set_data",
           id: target.node.id,
-          patch: {
-            ["cut-" + id]: JSON.stringify({ ...hits.get(target), frame: target.view.frame }),
-          },
-        }));
+          patch: { [key]: JSON.stringify({ points, radius, frame: target.view.frame }) },
+        });
+      }
+    }
     this.commit(targets, commands, id);
   }
   change(targets: InkTarget[], change: Appearance | "delete") {

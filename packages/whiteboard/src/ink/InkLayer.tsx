@@ -133,7 +133,7 @@ function InkControls({
   }
   function choose(next: Mode) {
     if (readonly) return;
-    controller.current?.cancelWholeErase();
+    controller.current?.cancelErase();
     open(null);
     setMode(next);
     draw({});
@@ -181,6 +181,7 @@ function InkControls({
     blocked: (pending && !later) || invalid,
     dismiss: () => open(null),
     back: () => choose(prefs.last),
+    previewCuts: ink.previewCuts,
     select,
     draw,
     failed,

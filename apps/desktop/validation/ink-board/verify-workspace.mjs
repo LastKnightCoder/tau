@@ -110,7 +110,25 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await action([288, 165], [288, 340]);
   const cut = await rows();
   assert.equal(cut.filter(n => Object.keys(n.data).some(k => k.startsWith("cut-"))).length, 3);
+  // 同一次按压折返两次穿过同一笔，先前的切口和两次经过之间的墨迹都要保留。
+  const [entry, ...turn] = await screenPoints([230, 240], [230, 335], [344, 335], [344, 240]);
+  await page.mouse.move(...entry);
+  await page.mouse.down();
+  for (const point of turn) await page.mouse.move(...point, { steps: 4 });
+  assert.deepEqual(await rows(), cut, "局部擦除在松手前不能写入文档");
+  await page.mouse.up();
+  const crossed = await rows();
+  assert.notDeepEqual(crossed, cut);
   await click(page, "橡皮 · 整笔");
+  await action([230, 240], [230, 335], [344, 335], [344, 240]);
+  assert.deepEqual(await rows(), crossed, "折返途中的切口都应擦透");
+  await action([258, 265]);
+  assert.equal((await rows()).length, crossed.length - 1, "两处切口之间应有可命中的墨迹");
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await rows(), crossed, "先撤销整笔删除，局部切口应保留");
+  await page.keyboard.press("ControlOrMeta+z");
+  assert.deepEqual(await rows(), cut, "一次撤销局部擦除应同时恢复多笔，保留早先的切口");
+  console.log("局部擦除跨笔折返和单步撤销通过");
   await action([288, 265]);
   assert.deepEqual(await rows(), cut, "切口处不可误删整笔");
   const [sweepStart, between, sweepEnd] = await screenPoints([227, 240], [227, 285], [227, 335]);

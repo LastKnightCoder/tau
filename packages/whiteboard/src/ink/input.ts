@@ -1,4 +1,5 @@
-import { createLasso, adjustSelection, type InkPoint } from "@tau/ink";
+import { createLasso, adjustSelection, type InkCut, type InkPoint } from "@tau/ink";
+import { cutMask } from "@tau/ink/canvas";
 import type Board from "../Board";
 import { MIN_ZOOM, MAX_ZOOM } from "../constants/viewport";
 import { ViewPortTransforms } from "../transforms/ViewPortTransforms";
@@ -21,6 +22,7 @@ export function boundsOf(targets: InkTarget[]): Box {
   return result;
 }
 type Transform = { scale: number; dx: number; dy: number };
+export type CutPreview = ReadonlyMap<string, InkCut[]> | null;
 export type Feedback = {
   point?: InkPoint;
   trace?: InkPoint[];
@@ -41,6 +43,7 @@ type State = {
   dismiss(): void;
   back(): void;
   select(ids: string[]): void;
+  previewCuts(cuts: CutPreview): void;
   draw(next: Feedback): void;
   failed(error: unknown, draft?: InkInput): void;
 };
@@ -79,6 +82,27 @@ function near(target: InkTarget, points: InkPoint[], r: number) {
   return false;
 }
 
+// 限制每帧重建的折线长度，也为白板单次字段补丁的字节上限留出空间。
+const maxCutPoints = 512;
+function appendCut(cuts: InkCut[], { points, radius }: Pick<InkCut, "points" | "radius">) {
+  const previous = cuts.at(-1);
+  const end = previous?.points.at(-1);
+  const next = cuts.slice();
+  // 只有共享端点的相邻片段才能拼接，离开笔迹后折返不能凭空多擦一条直线。
+  if (previous && end && end[0] === points[0][0] && end[1] === points[0][1]) {
+    if (points.length === 1) return cuts;
+    if (previous.points.length < maxCutPoints) {
+      next.pop();
+      points = previous.points.concat(points.slice(1));
+    }
+  }
+  for (let i = 0; i < points.length; i += maxCutPoints - 1) {
+    next.push(cutMask(points.slice(i, i + maxCutPoints), radius));
+    if (i + maxCutPoints >= points.length) break;
+  }
+  return next;
+}
+
 function begin(board: Board, model: InkModel, state: State, e: PointerEvent, start: InkPoint) {
   const { mode, prefs, selection } = state;
   const erase =
@@ -115,20 +139,28 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
     : null;
   const diameter = prefs.whole ? 18 : prefs.diameter;
   const radius = diameter / (2 * zoom);
-  const eraseHits = erase
-    ? new Map<InkTarget, { points: InkPoint[]; radius: number }>()
-    : undefined;
+  const eraseHits = erase ? new Map<InkTarget, InkCut[]>() : undefined;
   const clipped: InkPoint[][] = [];
   let hidden: InkTarget[] | undefined;
+  let cutsChanged = false;
   let outside = false;
   let last = start,
     frame = 0;
   function collectHits(path: InkPoint[]) {
     if (!eraseHits || !path.length) return;
     for (const t of observed) {
-      if (eraseHits.has(t) || !near(t, path, radius)) continue;
+      if ((whole && eraseHits.has(t)) || !near(t, path, radius)) continue;
       const match = model.contact(t, path, zoom, radius);
-      if (match && typeof match === "object") eraseHits.set(t, match);
+      if (!match || typeof match !== "object") continue;
+      if (whole) eraseHits.set(t, []);
+      else {
+        const previous = eraseHits.get(t) ?? [];
+        const cuts = appendCut(previous, match);
+        if (cuts !== previous) {
+          eraseHits.set(t, cuts);
+          cutsChanged = true;
+        }
+      }
     }
   }
   function flushEraser() {
@@ -141,15 +173,22 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
     frame = 0;
     if (draft && preview) state.draw({ draft, path: preview.update(draft.rows).parts });
     else if (moving) state.draw({ move: transform(start, last, anchor) });
-    else if (whole && eraseHits) {
+    else if (eraseHits) {
       flushEraser();
-      if (eraseHits.size !== (hidden?.length ?? 0)) hidden = [...eraseHits.keys()];
+      if (whole && eraseHits.size !== (hidden?.length ?? 0)) hidden = [...eraseHits.keys()];
+      if (cutsChanged) {
+        // 画板会复用等价投影，不能依赖渲染视图和命中视图的对象身份相同。
+        state.previewCuts(
+          new Map(Array.from(eraseHits, ([target, cuts]) => [target.node.id, cuts]))
+        );
+        cutsChanged = false;
+      }
       state.draw({ point: outside ? undefined : last, erase, diameter, hidden });
-    } else state.draw({ point: last, trace: points.slice(), erase, diameter });
+    } else state.draw({ trace: points.slice() });
   };
   function add(p: InkPoint, event: PointerEvent, leaving = false) {
-    // 整笔只检测新增轨迹，接上上一帧的末点以免快速移动时漏擦。
-    if (whole && !outside && !points.length) points.push(last);
+    // 橡皮只检测新增轨迹，接上上一帧的末点以免快速移动时漏擦。
+    if (erase && !outside && !points.length) points.push(last);
     last = p;
     if (draft) {
       const { rows } = draft;
@@ -164,7 +203,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
         return;
       rows.push(x, y, force, Math.max(0, event.timeStamp - e.timeStamp, rows.at(-1) ?? 0));
     } else if (points.at(-1)?.[0] !== p[0] || points.at(-1)?.[1] !== p[1]) points.push(p);
-    if (whole) {
+    if (erase) {
       outside = leaving;
       if (leaving) {
         // 越界只断开轨迹，返回后继续同一次擦除，直到松手才提交。
@@ -240,7 +279,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   return {
     id: e.pointerId,
     pen: e.pointerType === "pen",
-    whole,
+    erase,
     get outside() {
       return outside;
     },
@@ -258,6 +297,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
       } catch (error) {
         state.failed(error, draft);
       } finally {
+        if (erase && !whole) state.previewCuts(null);
         preview?.close();
         state.draw({});
       }
@@ -365,7 +405,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       active.camera.minX !== board.viewPort.minX ||
       active.camera.minY !== board.viewPort.minY
     ) {
-      finish(active.whole);
+      finish(active.erase);
       return;
     }
     const rect = el.getBoundingClientRect();
@@ -391,7 +431,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
         y = v + t * (y - v);
       }
       active.add(world([x, y]), step, outside);
-      if (outside && !active.whole) {
+      if (outside && !active.erase) {
         finish(false);
         break;
       }
@@ -444,8 +484,8 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     { signal }
   );
   return {
-    cancelWholeErase() {
-      if (active?.whole) finish(true);
+    cancelErase() {
+      if (active?.erase) finish(true);
     },
     dispose() {
       abort.abort();
