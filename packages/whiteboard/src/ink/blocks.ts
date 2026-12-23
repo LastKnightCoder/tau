@@ -148,13 +148,107 @@ export function timedPoints(rows: Float64Array) {
   return points;
 }
 
+// 输入仅来自 JSON.parse。对比已校验过的相邻笔，点数单独核对，其他字段必须完全一致。
+function sameFields(previous: WhiteboardData, current: WhiteboardData, header = false) {
+  const keys = Object.keys(previous);
+  if (keys.length !== Object.keys(current).length) return false;
+  for (const key of keys) {
+    const a = previous[key],
+      b = current[key];
+    if (b === undefined) return false;
+    if (Object.is(a, b) || (header && key === "count")) continue;
+    if (
+      header &&
+      key === "brush" &&
+      a &&
+      b &&
+      typeof a === "object" &&
+      typeof b === "object" &&
+      !Array.isArray(a) &&
+      !Array.isArray(b) &&
+      sameFields(a as WhiteboardData, b as WhiteboardData)
+    )
+      continue;
+    return false;
+  }
+  return true;
+}
+
+function brushData(brush: WhiteboardData, previous?: WhiteboardJson) {
+  const last = previous as WhiteboardData | undefined;
+  if (last && sameFields(last, brush, true))
+    return last.count === brush.count ? last : Object.freeze({ ...last, count: brush.count });
+  assertWhiteboardJson(brush, 1);
+  if (brush.brush && typeof brush.brush === "object") Object.freeze(brush.brush);
+  return Object.freeze(brush);
+}
+
+type Source = {
+  segmentId: string;
+  key: string;
+  pack?: InkPack;
+  packs: InkPacks;
+  count: number;
+  packed: number | string;
+  children?: readonly Node[];
+};
+const sources = new WeakMap<Node, Source>();
+// 共用访问器。只有访问分段、编辑或导出时，才为这一笔生成子节点。
+const childrenProperty = {
+  enumerable: true,
+  get(this: Node) {
+    const source = sources.get(this);
+    if (!source) throw invalid();
+    if (source.children) return source.children;
+    const { segmentId, key, pack, packs, count, packed } = source;
+    let samples: WhiteboardJson[] | undefined;
+    let buffer: Float64Array | undefined;
+    const cols = this.data.inkStroke === undefined ? 3 : 4;
+    const rows = () =>
+      (buffer ??= pack
+        ? packs.samples(pack, key, packed as number, count, cols)
+        : decodeWhiteboardSamples(packed as string, count, cols));
+    const part: Node = {
+      id: this.id + ".points",
+      contractId: segmentId,
+      type: segment,
+      geometry: this.geometry,
+      style: {},
+      fieldBindings: fields,
+      children: [],
+      data: {
+        get points() {
+          if (samples) return samples;
+          const values = rows();
+          if (cols === 4) return (samples = timedPoints(values));
+          const points: WhiteboardJson[] = [];
+          for (let i = 0; i < values.length; i += 3)
+            points.push({ x: values[i], y: values[i + 1], pressure: values[i + 2] });
+          buffer = undefined;
+          return (samples = points);
+        },
+      },
+    };
+    buffers.set(part.data, {
+      rows,
+      release() {
+        samples = undefined;
+        buffer = undefined;
+      },
+    });
+
+    return (source.children = [part]);
+  },
+};
+
 function decodeSource(
   types: Types,
   id: string,
   raw: string,
   key: string,
   packs: InkPacks,
-  pack?: InkPack
+  pack?: InkPack,
+  last?: Node
 ) {
   const tuple = JSON.parse(raw);
   if (!Array.isArray(tuple) || tuple.length !== 9) throw invalid();
@@ -174,67 +268,31 @@ function decodeSource(
   )
     throw invalid();
   const geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
-  const style = decodeStyle(original);
+  let style = decodeStyle(original);
   const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
-  if (brush !== null) {
-    assertWhiteboardJson(brush, 1);
-    data.inkStroke = brush;
-  }
+  if (brush !== null) data.inkStroke = brushData(brush, last?.data.inkStroke);
   assertWhiteboardGeometry(geometry);
-  if (!style || typeof style !== "object" || Array.isArray(style)) throw invalid();
-  assertWhiteboardJson(style);
-  // 先建立几何索引。屏外原笔只有在访问分段、编辑或导出时才生成对应的子节点。
-  const segmentId = types[segment].contractId;
-  let children: Node[] | undefined;
-  const node: Node = {
-    id,
-    type: "handwrite",
-    contractId: types.handwrite.contractId,
-    geometry,
-    style,
-    name: "手写",
-    data,
-    fieldBindings: fields,
-    get children() {
-      if (children) return children;
-      let samples: WhiteboardJson[] | undefined;
-      let buffer: Float64Array | undefined;
-      const cols = brush === null ? 3 : 4;
-      const rows = () =>
-        (buffer ??= pack
-          ? packs.samples(pack, key, packed, count, cols)
-          : decodeWhiteboardSamples(packed, count, cols));
-      const part: Node = {
-        id: id + ".points",
-        contractId: segmentId,
-        type: segment,
-        geometry,
-        style: {},
-        fieldBindings: fields,
-        children: [],
-        data: {
-          get points() {
-            if (samples) return samples;
-            const values = rows();
-            if (cols === 4) return (samples = timedPoints(values));
-            const points: WhiteboardJson[] = [];
-            for (let i = 0; i < values.length; i += 3)
-              points.push({ x: values[i], y: values[i + 1], pressure: values[i + 2] });
-            buffer = undefined;
-            return (samples = points);
-          },
-        },
-      };
-      buffers.set(part.data, {
-        rows,
-        release() {
-          samples = undefined;
-          buffer = undefined;
-        },
-      });
-      return (children = [part]);
-    },
-  };
+  if (last && sameFields(last.style, style)) style = last.style;
+  else {
+    assertWhiteboardJson(style);
+    Object.freeze(style);
+  }
+  const node = Object.defineProperty(
+    {
+      id,
+      type: "handwrite",
+      contractId: types.handwrite.contractId,
+      geometry,
+      style,
+      name: "手写",
+      data,
+      fieldBindings: fields,
+    } satisfies Omit<Node, "children">,
+    "children",
+    childrenProperty
+  ) as Node;
+  sources.set(node, { segmentId: types[segment].contractId, key, pack, packs, count, packed });
+
   return { order, source: node };
 }
 
@@ -285,6 +343,7 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
     } else throw invalid();
   }
   const entries: Entry[] = [];
+  let template: Node | undefined;
   for (const [key, raw] of strokes) {
     const id = root.id + "." + key;
     const previousEntry = previous.get(id);
@@ -300,7 +359,8 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
       continue;
     }
     const { order, source } =
-      prior?.raw === raw ? prior : decodeSource(types, id, raw, key, packs, pack);
+      prior?.raw === raw ? prior : decodeSource(types, id, raw, key, packs, pack, template);
+    if (source !== prior?.source) template = source;
     entries.push({
       key,
       block: root.id,

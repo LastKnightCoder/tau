@@ -207,6 +207,56 @@ it.each(["位置", "多段粘贴"])("%s与整板同步事件一致且保留并�
   }
 });
 
+it("预演后投影只借用已验证的同一份白板，新增原件仍须有映射", async () => {
+  const { board, page } = await fixture();
+  const file = await prepareWhiteboardContract("replica-test", {
+    type: "replica.file",
+    dataVersion: 1,
+    resources: [{ path: "source", kind: "file" }],
+  });
+  const writer = createWhiteboardWriteCodec(validateContentContractsSync);
+  const stored = () => [...encoded(board).values, sqlValue(0n), sqlValue("a".repeat(64))];
+  const before = stored();
+  await board.installContracts({ [file.id]: file.contract });
+  board.submit(
+    [
+      {
+        type: "create",
+        parent: { kind: "page", id: page },
+        contractId: file.id,
+        data: { source: "tau-collab-local:" + randomUUID() },
+        geometry,
+      },
+    ],
+    "append"
+  );
+  const after = stored();
+  const actual = Buffer.from(Y.encodeStateAsUpdate(board.doc));
+  try {
+    writer.codec.fromSql(
+      after,
+      { kind: "values", values: before },
+      { actor: "local", event: "local#1", sequence: "1" }
+    );
+    const validate = writer.codec.rowValidation;
+    if (!validate) throw new Error("白板未安装原件校验");
+    const check = (state: typeof before) =>
+      validate.validate({ state: state[0], resources: sqlValue("{}") }, () => undefined);
+    expect(() => check(before)).not.toThrow();
+    expect(() => check(after)).toThrow("白板原资源尚未准备");
+    expect(writer.projection(bytes => actual.equals(bytes))?.model.read()).toEqual(board.read());
+    board.submit(
+      [{ type: "edit_title", edit: { offset: 0, remove: 0, text: "另一版" } }],
+      "change"
+    );
+    const changed = Buffer.from(Y.encodeStateAsUpdate(board.doc));
+    expect(writer.projection(bytes => changed.equals(bytes))).toBeUndefined();
+  } finally {
+    writer.dispose();
+  }
+  expect(writer.projection(bytes => actual.equals(bytes))).toBeUndefined();
+});
+
 it("同一白板增量在不同前值上合并时保留各自并发编辑", async () => {
   const f = await fixture();
   const prior = encoded(f.board);

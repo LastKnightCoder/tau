@@ -82,9 +82,13 @@ export function createWhiteboardWriteCodec(
   edit?: WhiteboardWriteDelta
 ) {
   const cache: VerifiedInput[] = [];
-  const codec = documentCodec(stateCodec(verifyContracts, cache, edit), edit);
+  const codec = documentCodec(stateCodec(verifyContracts, cache, edit), edit, cache);
   return {
     codec,
+    // 只借用本次独立验过的完整状态。依赖前值的合并候选不能作为独立的本机投影。
+    projection(matches: (state: Uint8Array) => boolean) {
+      return cache.find(entry => !entry.prior && matches(entry.board.state))?.board;
+    },
     dispose() {
       for (const entry of cache) disposeBoard(entry.board);
       cache.length = 0;
@@ -251,7 +255,11 @@ export function whiteboardDocumentReplicaCodec(
   return documentCodec(whiteboardReplicaCodec(verifyContracts));
 }
 
-function documentCodec(state: ReplicaValueCodec, edit?: WhiteboardWriteDelta): ReplicaValueCodec {
+function documentCodec(
+  state: ReplicaValueCodec,
+  edit?: WhiteboardWriteDelta,
+  cache?: readonly VerifiedInput[]
+): ReplicaValueCodec {
   const read = (value: FieldValue) => {
     if (value.kind !== "values" || value.values.length !== 3) throw new Error("白板代次材料无效");
     const [bytes, epoch, hash] = value.values;
@@ -323,7 +331,7 @@ function documentCodec(state: ReplicaValueCodec, edit?: WhiteboardWriteDelta): R
           aliases = readResourceAliases([row.resources!]);
         if (bytes?.kind !== "blob") throw new Error("白板资源校验缺少状态");
         const references =
-          edit && bytes.value === edit.after.value ? edit.resources : readResources(bytes);
+          edit && bytes.value === edit.after.value ? edit.resources : readResources(bytes, cache);
         for (const reference of references)
           if (
             !(/^https?:\/\//i.test(reference) && isSafeResource(reference)) &&
@@ -335,7 +343,12 @@ function documentCodec(state: ReplicaValueCodec, edit?: WhiteboardWriteDelta): R
   };
 }
 
-function readResources(bytes: Parameters<typeof nativeValue>[0]) {
+function readResources(
+  bytes: Extract<SqlValue, { kind: "blob" }>,
+  cache?: readonly VerifiedInput[]
+) {
+  const known = cache?.find(entry => !entry.prior && entry.bytes === bytes.value);
+  if (known) return collectWhiteboardDocumentResources(known.board.model.doc);
   const doc = new Y.Doc({ gc: false });
   try {
     const raw = nativeValue(bytes);

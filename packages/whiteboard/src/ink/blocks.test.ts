@@ -1,6 +1,7 @@
 import { webcrypto } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { naturalBrush } from "@tau/ink";
 import {
   WhiteboardModel,
   collectWhiteboardDocumentResources,
@@ -90,6 +91,70 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
       model.dispose();
       model.doc.destroy();
     }
+  }
+});
+
+it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只影响选中的笔", async () => {
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const board = new WhiteboardModel(new Y.Doc({ gc: false })),
+    origin = {};
+  const history = board.createUndoManager({ trackedOrigins: new Set([origin]) });
+  try {
+    board.submit([{ type: "create_page", id: "p", title: "" }], null, prepared);
+    const writer = new InkBlockWriter(types);
+    const records = [
+      { pressures: [0.2], response: 0.9 },
+      { pressures: [0.1, 0.8], response: 0.9 },
+      { pressures: [0.4, 0.5], response: 0.6 },
+    ];
+    let tail: string | undefined;
+    for (const [i, { pressures, response }] of records.entries()) {
+      const entry = writer.append("p", tail, {
+        key: "sample" + i,
+        geometry: { x: i * 10, y: 0, width: 9, height: 9, rotation: 0 },
+        style: { themeColorId: "blue", size: 5 },
+        brush: {
+          version: 1,
+          tool: "pen",
+          pen: true,
+          count: pressures.length,
+          brush: { ...naturalBrush(5, response) },
+        },
+        rows: pressures.flatMap((force, j) => [j, j, force, j / 3]),
+      });
+      board.submit([entry.command], null);
+      tail = entry.id;
+    }
+    const reader = new InkBlocks(types);
+    const read = () => reader.read(board.read().pages[0].children);
+    const readBefore = read();
+    const middle = readBefore[1];
+    board.submit(
+      reader.commands([
+        {
+          type: "set_node",
+          id: middle.id,
+          patch: { style: { ...middle.style, themeColorId: "red" } },
+        },
+      ]),
+      origin
+    );
+    expect(read().map(n => n.style.themeColorId)).toEqual(["blue", "red", "blue"]);
+    history.undo();
+    const restored = read();
+    expect(restored.map(n => n.id)).toEqual(readBefore.map(n => n.id));
+    for (const [i, { pressures, response }] of records.entries()) {
+      const node = restored[i];
+      expect(node.style.themeColorId).toBe("blue");
+      expect(node.data.inkStroke).toMatchObject({ count: pressures.length, brush: { response } });
+      expect(node.children[0].data.points).toEqual(
+        pressures.map((pressure, j) => ({ x: j, y: j, time: j / 3, pressure }))
+      );
+    }
+  } finally {
+    history.destroy();
+    board.dispose();
+    board.doc.destroy();
   }
 });
 
