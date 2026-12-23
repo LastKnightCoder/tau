@@ -27,6 +27,7 @@ export type Feedback = {
   diameter?: number;
   erase?: boolean;
   highlight?: InkTarget[];
+  hidden?: InkTarget[];
   draft?: InkInput;
   path?: string[];
   move?: Transform;
@@ -82,6 +83,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   const { mode, prefs, selection } = state;
   const erase =
     mode === "eraser" || (e.pointerType === "pen" && (e.button === 5 || !!(e.buttons & 32)));
+  const whole = erase && prefs.whole;
   const lasso = !erase && mode === "lasso";
   const camera = board.viewPort,
     zoom = camera.zoom;
@@ -92,7 +94,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   const anchor = lasso && box ? corner(start, box, 10 / zoom) : undefined;
   const moving = lasso && action === "replace" && box && (!!anchor || inside(start, box));
   const observed = erase || lasso ? model.targets : [];
-  const points: InkPoint[] = [];
+  let points: InkPoint[] = [];
   const tool = prefs.last;
   const style = prefs.pens[tool];
   const draft: InkInput | undefined =
@@ -113,20 +115,41 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
     : null;
   const diameter = prefs.whole ? 18 : prefs.diameter;
   const radius = diameter / (2 * zoom);
+  const eraseHits = erase
+    ? new Map<InkTarget, { points: InkPoint[]; radius: number }>()
+    : undefined;
+  const clipped: InkPoint[][] = [];
+  let hidden: InkTarget[] | undefined;
+  let outside = false;
   let last = start,
     frame = 0;
+  function collectHits(path: InkPoint[]) {
+    if (!eraseHits || !path.length) return;
+    for (const t of observed) {
+      if (eraseHits.has(t) || !near(t, path, radius)) continue;
+      const match = model.contact(t, path, zoom, radius);
+      if (match && typeof match === "object") eraseHits.set(t, match);
+    }
+  }
+  function flushEraser() {
+    for (const path of clipped) collectHits(path);
+    clipped.length = 0;
+    collectHits(points);
+    points.length = 0;
+  }
   const feedback = () => {
     frame = 0;
     if (draft && preview) state.draw({ draft, path: preview.update(draft.rows).parts });
     else if (moving) state.draw({ move: transform(start, last, anchor) });
-    else if (erase && prefs.whole) {
-      const highlight = observed.filter(
-        t => near(t, points, radius) && model.contact(t, points, zoom, radius)
-      );
-      state.draw({ point: last, erase, diameter, highlight });
+    else if (whole && eraseHits) {
+      flushEraser();
+      if (eraseHits.size !== (hidden?.length ?? 0)) hidden = [...eraseHits.keys()];
+      state.draw({ point: outside ? undefined : last, erase, diameter, hidden });
     } else state.draw({ point: last, trace: points.slice(), erase, diameter });
   };
-  function add(p: InkPoint, event: PointerEvent) {
+  function add(p: InkPoint, event: PointerEvent, leaving = false) {
+    // 整笔只检测新增轨迹，接上上一帧的末点以免快速移动时漏擦。
+    if (whole && !outside && !points.length) points.push(last);
     last = p;
     if (draft) {
       const { rows } = draft;
@@ -141,6 +164,14 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
         return;
       rows.push(x, y, force, Math.max(0, event.timeStamp - e.timeStamp, rows.at(-1) ?? 0));
     } else if (points.at(-1)?.[0] !== p[0] || points.at(-1)?.[1] !== p[1]) points.push(p);
+    if (whole) {
+      outside = leaving;
+      if (leaving) {
+        // 越界只断开轨迹，返回后继续同一次擦除，直到松手才提交。
+        clipped.push(points);
+        points = [];
+      }
+    }
     if (!frame)
       frame = requestAnimationFrame(() => {
         try {
@@ -200,20 +231,19 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
           ),
         ].filter(id => available.has(id))
       );
-    } else {
-      const hits = new Map<InkTarget, { points: InkPoint[]; radius: number }>();
-      for (const t of observed) {
-        if (!near(t, points, radius)) continue;
-        const match = model.contact(t, points, zoom, radius);
-        if (match && typeof match === "object") hits.set(t, match);
-      }
-      model.erase(hits, prefs.whole);
-      if (prefs.autoReturn && mode === "eraser" && hits.size) state.back();
+    } else if (eraseHits) {
+      flushEraser();
+      model.erase(eraseHits, whole);
+      if (prefs.autoReturn && mode === "eraser" && eraseHits.size) state.back();
     }
   }
   return {
     id: e.pointerId,
     pen: e.pointerType === "pen",
+    whole,
+    get outside() {
+      return outside;
+    },
     camera,
     get last() {
       return last;
@@ -335,7 +365,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       active.camera.minX !== board.viewPort.minX ||
       active.camera.minY !== board.viewPort.minY
     ) {
-      finish(false);
+      finish(active.whole);
       return;
     }
     const rect = el.getBoundingClientRect();
@@ -344,6 +374,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
         y = step.clientY - rect.top;
       const outside = x < 0 || y < 0 || x > rect.width || y > rect.height;
       if (outside) {
+        if (active.outside) continue;
         // 取笔尖轨迹与画板边界的首个交点，斜向越界也不会被拖到角落。
         const { zoom, minX, minY } = active.camera;
         const u = (active.last[0] - minX) * zoom,
@@ -359,8 +390,8 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
         x = u + t * (x - u);
         y = v + t * (y - v);
       }
-      active.add(world([x, y]), step);
-      if (outside) {
+      active.add(world([x, y]), step, outside);
+      if (outside && !active.whole) {
         finish(false);
         break;
       }
@@ -412,8 +443,13 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     },
     { signal }
   );
-  return () => {
-    abort.abort();
-    finish(true);
+  return {
+    cancelWholeErase() {
+      if (active?.whole) finish(true);
+    },
+    dispose() {
+      abort.abort();
+      finish(true);
+    },
   };
 }

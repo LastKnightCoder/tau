@@ -94,6 +94,7 @@ function InkControls({
   const [volatile, setVolatile] = useState(false);
   const { zoom, minX, minY } = viewport;
   const surface = useRef<HTMLDivElement>(null);
+  const controller = useRef<ReturnType<typeof installInput> | null>(null);
   const active = activeTool === HANDWRITE_TOOL_ID && !readonly;
   const touch = useMemo(() => matchMedia("(pointer: coarse)"), []);
   const tablet = useSyncExternalStore(
@@ -132,6 +133,7 @@ function InkControls({
   }
   function choose(next: Mode) {
     if (readonly) return;
+    controller.current?.cancelWholeErase();
     open(null);
     setMode(next);
     draw({});
@@ -190,7 +192,12 @@ function InkControls({
   useLayoutEffect(() => {
     const el = surface.current;
     if (!active || !el) return;
-    return installInput(el, board, model, () => current.current);
+    const session = installInput(el, board, model, () => current.current);
+    controller.current = session;
+    return () => {
+      controller.current = null;
+      session.dispose();
+    };
   }, [board, active, model, invalid]);
   useEffect(() => {
     const root = BOARD_TO_CONTAINER.get(board);
@@ -262,9 +269,10 @@ function InkControls({
     };
   });
   const moving = !!feedback.move;
+  const hidden = moving ? selected : feedback.hidden;
   useLayoutEffect(() => {
-    if (!moving) return;
-    const ids = new Set(selected.map(t => t.node.id));
+    if (!hidden?.length) return;
+    const ids = new Set(hidden.map(t => t.node.id));
     const items = Array.from(
       BOARD_TO_CONTAINER.get(board)?.querySelectorAll<SVGGElement>("[data-wb-stroke]") ?? []
     ).filter(el => ids.has(el.dataset.wbStroke ?? ""));
@@ -272,7 +280,7 @@ function InkControls({
     return () => {
       for (const el of items) el.style.removeProperty("visibility");
     };
-  }, [moving, selected, board]);
+  }, [hidden, board, children]);
   const transform = `scale(${zoom}) translate(${-minX} ${-minY})`;
   return (
     <div

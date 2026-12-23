@@ -8,8 +8,8 @@ export async function verifyWorkspace([page, peer], sync, devices) {
     });
   const selected = () =>
     page.evaluate(() => window.lab.getApi().selection.selectedElements.map(s => s.id));
-  const action = async (...points) => {
-    const coords = await page.evaluate(
+  const screenPoints = (...points) =>
+    page.evaluate(
       input =>
         input.map(([x, y]) => {
           const { x: u, y: v } = window.lab.getApi().canvasToScreen({ x, y });
@@ -17,8 +17,7 @@ export async function verifyWorkspace([page, peer], sync, devices) {
         }),
       points
     );
-    await drag(page, ...coords);
-  };
+  const action = async (...points) => drag(page, ...(await screenPoints(...points)));
   const initial = await rows();
   await page.locator("[data-whiteboard-root]").focus();
   await page.keyboard.press("p");
@@ -114,17 +113,38 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await click(page, "橡皮 · 整笔");
   await action([288, 265]);
   assert.deepEqual(await rows(), cut, "切口处不可误删整笔");
-  await action([227, 265]);
-  assert.equal((await rows()).length, cut.length - 1);
+  const [sweepStart, between, sweepEnd] = await screenPoints([227, 240], [227, 285], [227, 335]);
+  const [mono, high] = cut.slice(-2).map(n => page.locator(`[data-wb-stroke="${n.id}"]`));
+  await page.mouse.move(...sweepStart);
+  await page.mouse.down();
+  await page.mouse.move(...between);
+  await mono.waitFor({ state: "hidden", timeout: 2500 });
+  assert.ok(await high.isVisible(), "没扫到的笔迹应继续显示");
+  await page.mouse.move(...sweepEnd);
+  await high.waitFor({ state: "hidden", timeout: 2500 });
+  assert.ok(await mono.isHidden(), "移开橡皮后已擦掉的笔迹不能重现");
+  assert.deepEqual(await rows(), cut, "整笔擦除松手前不应改写文档");
+  await page.mouse.up();
+  assert.deepEqual(await rows(), cut.slice(0, -2), "一次扫过的两笔应一起删除");
   assert.equal(
     await page.evaluate(() => window.lab.binding.readSnapshot().pages[0].recovery.length),
     0,
     "整笔删除不能留下孤立分段"
   );
   await page.keyboard.press("ControlOrMeta+z");
-  assert.deepEqual(await rows(), cut);
+  assert.deepEqual(await rows(), cut, "一次撤销应恢复整次擦除，包括原有切口");
+  await mono.waitFor({ state: "visible", timeout: 2500 });
+  await high.waitFor({ state: "visible", timeout: 2500 });
+  // 按住切回画笔会清空预览，迟到的松手不能再删除已恢复的笔迹。
+  await page.mouse.move(...sweepStart);
+  await page.mouse.down();
+  await page.mouse.move(...between);
+  await mono.waitFor({ state: "hidden", timeout: 2500 });
   await page.keyboard.press("e");
   assert.equal(await mode(), "mono");
+  await mono.waitFor({ state: "visible", timeout: 2500 });
+  await page.mouse.up();
+  assert.deepEqual(await rows(), cut, "切回画笔应取消未提交的整笔擦除");
   await page.keyboard.down("Space");
   assert.equal(await page.evaluate(() => window.lab.getApi().activeTool), "tau.hand");
   await page.keyboard.up("Space");
