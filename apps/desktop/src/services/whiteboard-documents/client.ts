@@ -80,8 +80,13 @@ function earlierDraft(scope: string, opened: WhiteboardDocumentOpen) {
 
 /** 会话可独立于 React 组件存活；没有耐久回执的批次一直留在 outbox 或内存。 */
 export class WhiteboardDocumentClient {
-  readonly doc = new Y.Doc({ gc: false });
-  readonly model = new WhiteboardModel(this.doc);
+  private current?: WhiteboardModel;
+  get model() {
+    return (this.current ??= new WhiteboardModel(new Y.Doc({ gc: false })));
+  }
+  get doc() {
+    return this.model.doc;
+  }
   readonly viewId = crypto.randomUUID();
   readonly ready: Promise<void>;
   private opened?: OpenLease;
@@ -220,16 +225,27 @@ export class WhiteboardDocumentClient {
   private fail(error: unknown) {
     this.set({ phase: "error", error: error instanceof Error ? error.message : String(error) });
   }
+  private async restoreBaseline(state: Uint8Array) {
+    // 若打开期间已有消费者取得模型，保持其对象身份和既有的增量接纳路径。
+    const initial = this.current ? undefined : await WhiteboardModel.openCheckpoint(state);
+    if (initial && !this.current && !this.closed) this.current = initial;
+    else {
+      initial?.doc.destroy();
+      if (this.closed) throw new Error("白板文档已释放");
+      if ((await this.model.receive(state)).status !== "applied") throw new Error("白板基线不完整");
+    }
+  }
   private async initialize(): Promise<void> {
     try {
       const opened = await this.backend.open(this.target, this.viewId);
       const { leaseId, pageId, identity } = opened;
       this.coalesceUpdates = opened.coalesceUpdates === true;
       this.opened = { leaseId, pageId, identity };
-      if ((await this.model.receive(opened.state)).status !== "applied")
-        throw new Error("白板基线不完整");
+      const [drafts] = await Promise.all([
+        this.outbox.list(this.target.databaseName, opened.identity.documentId),
+        this.restoreBaseline(opened.state),
+      ]);
       this.observedRevision = opened.revision;
-      const drafts = await this.outbox.list(this.target.databaseName, opened.identity.documentId);
       const stored: PendingWhiteboardUpdate[] = [];
       const scope = scopeOf(opened);
       for (const draft of drafts) {

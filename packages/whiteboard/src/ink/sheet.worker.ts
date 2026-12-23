@@ -1,0 +1,268 @@
+import { cutMask } from "@tau/ink/canvas";
+import type { InkCut } from "@tau/ink";
+
+type Mask = Omit<InkCut, "shape">;
+export type Stamp = {
+  id: string;
+  path: string | null;
+  scale: number;
+  color: string;
+  opacity: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  sx: number;
+  sy: number;
+  tx: number;
+  ty: number;
+  cuts: Mask[];
+};
+export type Edit = { id: string; extra: Mask[] | "whole"; from: number };
+export type Job =
+  | { type: "start"; canvas: OffscreenCanvas }
+  | { type: "scene"; ids: string[]; changes: Stamp[]; version: number }
+  | { type: "paint"; edits: Edit[]; started: number }
+  | { type: "reset" };
+export type Result =
+  | { version: number }
+  | { painted: number; completedAt: number }
+  | { lost: true };
+
+type Context = OffscreenCanvasRenderingContext2D;
+type Stroke = Omit<Stamp, "path" | "cuts"> & {
+  path: Path2D;
+  cuts: InkCut[];
+  extra?: InkCut[] | "whole";
+  cache?: OffscreenCanvas;
+};
+
+function reply(message: Result) {
+  self.postMessage(message);
+}
+function context(canvas: OffscreenCanvas, local = true) {
+  const ctx = canvas.getContext("2d", { willReadFrequently: local });
+  if (!ctx) throw Error("无法初始化笔迹预览");
+  canvas.addEventListener("contextlost", () => reply({ lost: true }));
+  return ctx;
+}
+
+let surface: Context;
+const patch = new OffscreenCanvas(1, 1);
+const brush = context(patch);
+const scratch = new OffscreenCanvas(1, 1);
+const isolate = context(scratch);
+const lookup = new Map<string, Stroke>();
+let order: Stroke[] = [];
+const changed = new Set<Stroke>();
+
+function mask({ points, radius, transform }: Mask) {
+  return cutMask(points, radius, transform);
+}
+function prepare(stamp: Stamp, prior?: Stroke): Stroke {
+  const { path, scale, cuts, ...item } = stamp;
+  if (path === null) {
+    if (!prior || prior.scale !== scale) throw Error("缺少笔迹轮廓");
+    return { ...item, scale, path: prior.path, cuts: cuts.map(mask) };
+  }
+  const outline = new Path2D();
+  outline.addPath(new Path2D(path), { a: scale, d: scale });
+  return { ...item, scale, path: outline, cuts: cuts.map(mask) };
+}
+
+// 缓存只给已有切口的小笔迹，最多占用 16 MiB 的 RGBA 像素。满额后直接复用临时画布。
+const cachePixels = 4 * 1024 * 1024;
+let used = 0;
+function discard(stroke: Stroke) {
+  if (!stroke.cache) return;
+  used -= stroke.cache.width * stroke.cache.height;
+  stroke.cache.width = 0;
+  stroke.cache = undefined;
+}
+
+function resize(canvas: OffscreenCanvas, w: number, h: number) {
+  if (w > canvas.width || w * 3 < canvas.width) canvas.width = Math.ceil(w / 64) * 64;
+  if (h > canvas.height || h * 3 < canvas.height) canvas.height = Math.ceil(h / 64) * 64;
+}
+
+function fill(target: Context, stroke: Stroke, left: number, top: number) {
+  target.setTransform(stroke.sx, 0, 0, stroke.sy, stroke.tx - left, stroke.ty - top);
+  target.fillStyle = stroke.color;
+  target.fill(stroke.path);
+}
+function masked(target: Context, stroke: Stroke, left: number, top: number) {
+  target.globalCompositeOperation = "source-over";
+  fill(target, stroke, left, top);
+  target.globalCompositeOperation = "destination-out";
+  for (const cut of stroke.cuts) target.fill(cut.shape);
+  if (stroke.extra && stroke.extra !== "whole")
+    for (const cut of stroke.extra) target.fill(cut.shape);
+}
+
+// 所有裁切和合成都对齐物理像素。每笔先独立擦除再叠加，切口不能打穿下层。
+function paint(stroke: Stroke, left: number, top: number, right: number, bottom: number) {
+  const { x, y, w, h } = stroke;
+  if (
+    stroke.extra === "whole" ||
+    x >= right + 1 ||
+    y >= bottom + 1 ||
+    x + w <= left - 1 ||
+    y + h <= top - 1
+  )
+    return;
+  brush.globalAlpha = stroke.opacity;
+  if (!stroke.cuts.length && !stroke.extra) return fill(brush, stroke, left, top);
+  const minX = Math.floor(x) - 2,
+    minY = Math.floor(y) - 2;
+  const maxX = Math.ceil(x + w) + 2,
+    maxY = Math.ceil(y + h) + 2;
+  brush.resetTransform();
+  if (!stroke.extra) {
+    const width = maxX - minX,
+      height = maxY - minY;
+    if (
+      !stroke.cache &&
+      width <= 1024 &&
+      height <= 1024 &&
+      width * height <= 65536 &&
+      used + width * height <= cachePixels
+    ) {
+      const layer = new OffscreenCanvas(width, height);
+      masked(context(layer), stroke, minX, minY);
+      stroke.cache = layer;
+      used += width * height;
+    }
+    if (stroke.cache) {
+      brush.drawImage(stroke.cache, minX - left, minY - top);
+      return;
+    }
+  }
+  const u = Math.max(left, minX),
+    v = Math.max(top, minY);
+  const width = Math.min(right, maxX) - u,
+    height = Math.min(bottom, maxY) - v;
+  if (width <= 0 || height <= 0) return;
+  resize(scratch, width, height);
+  isolate.resetTransform();
+  isolate.clearRect(0, 0, width, height);
+  masked(isolate, stroke, u, v);
+  brush.drawImage(scratch, 0, 0, width, height, u - left, v - top, width, height);
+}
+
+class DirtyRect {
+  left = Infinity;
+  top = Infinity;
+  right = -Infinity;
+  bottom = -Infinity;
+  add(x: number, y: number, right: number, bottom: number) {
+    this.left = Math.min(this.left, x);
+    this.top = Math.min(this.top, y);
+    this.right = Math.max(this.right, right);
+    this.bottom = Math.max(this.bottom, bottom);
+  }
+  include(stroke: Stroke) {
+    this.add(stroke.x, stroke.y, stroke.x + stroke.w, stroke.y + stroke.h);
+  }
+  draw() {
+    const left = Math.max(0, Math.floor(this.left) - 2),
+      top = Math.max(0, Math.floor(this.top) - 2);
+    const right = Math.min(surface.canvas.width, Math.ceil(this.right) + 2),
+      bottom = Math.min(surface.canvas.height, Math.ceil(this.bottom) + 2);
+    if (left >= right || top >= bottom) return;
+    const width = right - left,
+      height = bottom - top;
+    resize(patch, width, height);
+    brush.resetTransform();
+    brush.clearRect(0, 0, width, height);
+    for (const stroke of order) paint(stroke, left, top, right, bottom);
+    surface.clearRect(left, top, width, height);
+    surface.drawImage(patch, 0, 0, width, height, left, top, width, height);
+  }
+}
+
+function reset(area: DirtyRect) {
+  for (const stroke of changed) {
+    area.include(stroke);
+    stroke.extra = undefined;
+  }
+  changed.clear();
+}
+function updateScene(area: DirtyRect, ids: string[], changes: Stamp[]) {
+  reset(area);
+  const retain = new Set(ids);
+  const stable = order.filter(stroke => retain.has(stroke.id));
+  const existing = ids.filter(id => lookup.has(id));
+  if (stable.some((stroke, index) => existing[index] !== stroke.id))
+    area.add(0, 0, surface.canvas.width, surface.canvas.height);
+  for (const stroke of order) {
+    if (retain.has(stroke.id)) continue;
+    area.include(stroke);
+    discard(stroke);
+    lookup.delete(stroke.id);
+  }
+  for (const stamp of changes) {
+    const old = lookup.get(stamp.id);
+    if (old) {
+      area.include(old);
+      discard(old);
+    }
+    const item = prepare(stamp, old);
+    lookup.set(item.id, item);
+    area.include(item);
+  }
+  order = ids.map(id => {
+    const stroke = lookup.get(id);
+    if (!stroke) throw Error("预览缺少笔迹");
+    return stroke;
+  });
+}
+function preview(area: DirtyRect, { id, extra, from }: Edit) {
+  const stroke = lookup.get(id);
+  if (!stroke) return;
+  changed.add(stroke);
+  if (extra === "whole") {
+    stroke.extra = "whole";
+    area.include(stroke);
+    return;
+  }
+  // 多个输入帧合并时仅补齐上一次已发送的轨迹之后的点，重绘范围仍包含共享端点。
+  if (from) {
+    const prior = stroke.extra;
+    if (!prior || prior === "whole" || prior[0].points.length !== from)
+      throw Error("橡皮轨迹不连续");
+    extra[0].points = prior[0].points.concat(extra[0].points);
+  }
+  stroke.extra = extra.map(mask);
+  for (const { points, radius } of extra) {
+    for (let index = Math.max(0, from - 1); index < points.length; index++) {
+      const [x, y] = points[index];
+      area.add(
+        stroke.tx + (x - radius) * stroke.sx,
+        stroke.ty + (y - radius) * stroke.sy,
+        stroke.tx + (x + radius) * stroke.sx,
+        stroke.ty + (y + radius) * stroke.sy
+      );
+    }
+  }
+}
+self.onmessage = ({ data: job }: MessageEvent<Job>) => {
+  const area = new DirtyRect();
+  switch (job.type) {
+    case "start":
+      surface = context(job.canvas, false);
+      break;
+    case "scene":
+      updateScene(area, job.ids, job.changes);
+      area.draw();
+      reply({ version: job.version });
+      break;
+    case "reset":
+      reset(area);
+      area.draw();
+      break;
+    case "paint":
+      for (const edit of job.edits) preview(area, edit);
+      area.draw();
+      reply({ painted: job.started, completedAt: performance.timeOrigin + performance.now() });
+  }
+};

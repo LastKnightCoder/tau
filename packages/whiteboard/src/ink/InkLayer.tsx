@@ -1,4 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createStore, useStore } from "zustand";
 import { AlertCircle, LockKeyhole, X } from "lucide-react";
 import { useActiveTool, useBoard, useSelection } from "../hooks";
 import { BOARD_TO_CONTAINER } from "../constants/map";
@@ -81,7 +90,9 @@ function InkControls({
   const [mode, setMode] = useState<Mode>(prefs.last);
   const [panel, open] = useState<Panel>(null);
   const [append, setAppend] = useState(false);
-  const [feedback, draw] = useState<Feedback>({});
+  // 笔尖位置与临时路径每帧变化，只有移动选区的开始和结束需要更新工具栏。
+  const [feedback] = useState(() => createStore<Feedback>(() => ({})));
+  const draw = useCallback((value: Feedback) => feedback.setState(value, true), [feedback]);
   const [error, setError] = useState("");
   const key = "tau:ink-draft:" + JSON.stringify([model.binding.options.documentId, model.page]);
   const [drafts, setDrafts] = useState(() =>
@@ -230,7 +241,7 @@ function InkControls({
     setAppend(false);
     if (active && board.selection.selectedElements.length) board.extensions?.api.select([]);
     if (activeTool === SELECT_TOOL_ID) setMode(current.current.prefs.last);
-  }, [board, active, activeTool]);
+  }, [board, active, activeTool, draw]);
   useEffect(() => {
     if (!panel) return;
     const dismiss = (event: PointerEvent) => {
@@ -274,7 +285,12 @@ function InkControls({
       ink.keyDown = undefined;
     };
   });
-  const moving = !!feedback.move;
+  useLayoutEffect(() => {
+    if (!active || mode !== "eraser" || invalid) return;
+    ink.erasing(true);
+    return () => ink.erasing(false);
+  }, [ink, active, mode, invalid]);
+  const moving = useStore(feedback, state => !!state.move);
   useLayoutEffect(() => {
     if (!moving || !selected.length) return;
     const ids = new Set(selected.map(t => t.node.id));

@@ -114,13 +114,13 @@ export function InkPreview({
   whole,
   zoom,
 }: {
-  feedback: Feedback;
+  feedback: StoreApi<Feedback>;
   selection: InkTarget[];
   whole: boolean;
   zoom: number;
 }) {
   const { isDark } = useTheme();
-  const { point, trace, draft, path, move, highlight, diameter, erase } = feedback;
+  const { point, trace, draft, path, move, highlight, diameter, erase } = useStore(feedback);
   const box = selection.length ? boundsOf(selection) : null;
   // 独立约束填充透明度，避免未加载主题时 SVG 用不透明黑色覆盖原稿。
   const accent = "var(--tau-accent, #a05236)",

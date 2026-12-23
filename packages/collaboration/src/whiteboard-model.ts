@@ -188,6 +188,29 @@ export class WhiteboardModel {
     this.pendingBase = undefined;
   };
 
+  /** 首次打开时新文档本身就是隔离候选。校验通过前不向画布、历史或订阅者发布。 */
+  static async openCheckpoint(state: Uint8Array) {
+    if (!(state instanceof Uint8Array)) throw new Error("白板基线必须是二进制");
+    assertWhiteboardBudget({ documentBytes: state.byteLength });
+    const doc = new Y.Doc({ gc: false });
+    const model = new WhiteboardModel(doc);
+    try {
+      Y.applyUpdate(doc, state, remoteOrigin);
+      if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("白板基线不完整");
+      const verified = await model.validateAndEncode();
+      model.translationBudget = {
+        revision: model.revision,
+        rootCount: doc.share.size,
+        upperBytes: verified.byteLength,
+      };
+      model.attachRoots();
+      return model;
+    } catch (error) {
+      doc.destroy();
+      throw error;
+    }
+  }
+
   constructor(readonly doc: Y.Doc) {
     if (doc.isDestroyed) throw new Error("白板文档已释放");
     this.meta = doc.getMap("whiteboard:meta");

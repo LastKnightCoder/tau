@@ -4,7 +4,8 @@ import type { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 export function seedInk(
   model: WhiteboardModel,
   schema: Awaited<ReturnType<typeof prepareBuiltinWhiteboardTypes>>,
-  size: number
+  size: number,
+  screens = 1
 ) {
   const ink = schema.types.handwrite.contractId;
   const segment = schema.types["host.whiteboard.stroke-segment"].contractId;
@@ -14,7 +15,7 @@ export function seedInk(
   for (let index = 0; index < size; index++) {
     const id = "ink-" + index;
     const x = 45 + ((index * 73) % 770),
-      y = 75 + ((index * 47) % 495);
+      y = 75 + ((index * 47) % 495) + Math.floor((index * screens) / size) * 800;
     const geometry = { x, y, width: 120, height: 48, rotation: 0 };
     const points = Array.from({ length: 64 }, (_, i) => ({
       x: x + i * 1.8,

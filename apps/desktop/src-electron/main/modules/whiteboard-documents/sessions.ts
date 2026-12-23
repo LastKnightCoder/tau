@@ -59,7 +59,11 @@ import { setImmediate as yieldToMain } from "node:timers/promises";
 const journalDirectory = (journal: WhiteboardJournal) =>
   journal.db.memory ? join(tmpdir(), "tau-whiteboard-documents") : dirname(journal.db.name);
 
-function prepareDocumentAppend(input: AppendInput, session: Session): Promise<PreparedAppend> {
+async function prepareDocumentAppend(
+  input: AppendInput,
+  session: Session
+): Promise<PreparedAppend> {
+  if (session.warmup) await session.warmup;
   if (
     input.state.byteLength < 128 * 1024 &&
     (session.db.memory || !replicaDatabaseProfile(session.db))
@@ -79,6 +83,7 @@ interface Session {
   db: Database.Database;
   shared: boolean;
   appendWorker?: WhiteboardAppendWorker;
+  warmup?: Promise<void>;
   pendingProjection?: {
     value: JournalDocument;
     prepared: PreparedProjection;
@@ -213,6 +218,7 @@ export class WhiteboardDocumentSessions {
     additions?: Record<string, ResourceAlias>
   ): Promise<void> {
     try {
+      if (session.warmup) await session.warmup;
       const value = session.value;
       const pending = session.pendingProjection;
       if (pending && pending.value !== value) session.pendingProjection = undefined;
@@ -699,19 +705,25 @@ export class WhiteboardDocumentSessions {
           replicaDatabaseProfile(session.db) &&
           !session.appendWorker
         ) {
-          session.appendWorker = new WhiteboardAppendWorker();
-          try {
-            await session.appendWorker.project(
-              session.db,
-              { document: session.value, prime: true },
-              () => this.sessionRepository(session)
-            );
-          } catch {
-            // 预热仅减少首次写入延迟。正式保存仍会从已验证检查点重建并校验。
-            await session.appendWorker.dispose();
-            session.appendWorker = undefined;
-          }
-          this.sessionRepository(session);
+          // 预热只读已校验的检查点。首屏可与之并行，首次写入仍与同一线程上的预热串行。
+          const worker = new WhiteboardAppendWorker();
+          session.appendWorker = worker;
+          session.warmup = worker
+            .project(session.db, { document: session.value, prime: true }, () =>
+              this.sessionRepository(session)
+            )
+            .then(
+              () => undefined,
+              async () => {
+                if (session.appendWorker === worker) {
+                  session.appendWorker = undefined;
+                  await worker.dispose();
+                }
+              }
+            )
+            .finally(() => {
+              session.warmup = undefined;
+            });
         }
       } catch (error) {
         session.appendWorker?.dispose();

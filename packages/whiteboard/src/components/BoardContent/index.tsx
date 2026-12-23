@@ -54,7 +54,8 @@ function useVisibleLayer(
   elements: BoardElement[],
   viewport: ViewPort | null,
   liveText: boolean,
-  stableFrames = false
+  stableFrames = false,
+  inkLayer = false
 ) {
   const retained = useRef<{
     viewport: ViewPort | null;
@@ -87,15 +88,30 @@ function useVisibleLayer(
               : undefined,
         })
       : undefined;
-    const nodes = visible ? (
-      stableFrames ? (
-        <ElementLayer board={board} elements={visible} liveText={liveText} />
+    const sheet =
+      inkLayer &&
+      handwrite &&
+      viewport &&
+      visible &&
+      visible.length >= 64 &&
+      board.document?.ink &&
+      visible.every(node => !node.children.length && node.element.type === "handwrite")
+        ? board.document.ink.sheet(
+            visible.map(node => node.element),
+            viewport
+          )
+        : null;
+    const nodes =
+      sheet ??
+      (visible ? (
+        stableFrames ? (
+          <ElementLayer board={board} elements={visible} liveText={liveText} />
+        ) : (
+          board.renderVisibleElements(visible, liveText)
+        )
       ) : (
-        board.renderVisibleElements(visible, liveText)
-      )
-    ) : (
-      board.renderElements(elements)
-    );
+        board.renderElements(elements)
+      ));
     return {
       current,
       nodes,
@@ -105,7 +121,7 @@ function useVisibleLayer(
       handwrite,
       roots: stable ? elements : undefined,
     };
-  }, [board, elements, viewport, liveText, stableFrames]);
+  }, [board, elements, viewport, liveText, stableFrames, inkLayer]);
   useLayoutEffect(() => {
     retained.current = layer;
   }, [layer]);
@@ -198,7 +214,8 @@ const BoardContent = memo(
       liveText,
       liveText &&
         typeof Element !== "undefined" &&
-        typeof Element.prototype.moveBefore === "function"
+        typeof Element.prototype.moveBefore === "function",
+      liveText && !peers.length
     );
     const visibleCenterConnectAndSelectedArrows = useVisibleLayer(
       board,
