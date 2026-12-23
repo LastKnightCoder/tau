@@ -227,6 +227,8 @@ export function toHandwriteLocal(
   [x, y]: InkPoint
 ): InkPoint {
   const box = node.geometry;
+  if (!box.rotation && node.data.flipX !== true && node.data.flipY !== true)
+    return [x - box.x, y - box.y];
   const point = box.rotation ? rotatePoint({ x, y }, boxCenter(box), -box.rotation) : { x, y };
   const local = unflipPoint(
     { flipX: node.data.flipX, flipY: node.data.flipY, type: "handwrite" },

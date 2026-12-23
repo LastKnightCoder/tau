@@ -37,7 +37,7 @@ function relevant(points: InkPoint[], radius: number, width: number, height: num
     end = points.length - 1;
   while (start < end && !overlap(points[start], points[start + 1])) start++;
   while (end > start && !overlap(points[end], points[end - 1])) end--;
-  return points.slice(start, end + 1);
+  return start === 0 && end === points.length - 1 ? points : points.slice(start, end + 1);
 }
 
 // 宿主决定新笔颜色、选择范围和提交方式。几何以落笔点为原点，画板的平移不改变原笔。

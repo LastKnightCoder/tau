@@ -141,9 +141,31 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   let outside = false;
   let last = start,
     frame = 0;
+  let windowBox: Box | undefined;
+  let nearby = observed;
+  // 只在离开当前小区域时重筛落笔快照。协作者后来写入的笔不参与这次擦除。
+  function candidates(path: InkPoint[]) {
+    if (observed.length < 256) return observed;
+    const prior = windowBox;
+    if (prior && path.every(point => inside(point, prior))) return nearby;
+    const pad = 32 / zoom;
+    const [x, y] = path[path.length - 1];
+    const box = { minX: x - pad, maxX: x + pad, minY: y - pad, maxY: y + pad };
+    // 快速横跨多个区域时保留整段，不能只查终点。
+    if (!path.every(point => inside(point, box))) return observed;
+    windowBox = box;
+    nearby = observed.filter(
+      ({ bounds }) =>
+        bounds.minX - radius <= box.maxX &&
+        bounds.maxX + radius >= box.minX &&
+        bounds.minY - radius <= box.maxY &&
+        bounds.maxY + radius >= box.minY
+    );
+    return nearby;
+  }
   function collectHits(path: InkPoint[]) {
     if (!eraseHits || !path.length) return;
-    for (const t of observed) {
+    for (const t of candidates(path)) {
       if ((whole && eraseHits.has(t)) || !near(t, path, radius)) continue;
       const match = model.contact(t, path, zoom, radius);
       if (!match || typeof match !== "object") continue;

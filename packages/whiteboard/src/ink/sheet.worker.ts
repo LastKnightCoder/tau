@@ -72,8 +72,9 @@ function prepare(stamp: Stamp, prior?: Stroke): Stroke {
   return { ...item, scale, path: outline, cuts: cuts.map(mask) };
 }
 
-// 缓存只给已有切口的小笔迹，最多占用 16 MiB 的 RGBA 像素。满额后直接复用临时画布。
-const cachePixels = 4 * 1024 * 1024;
+// 逐笔位图与临时蒙版合计最多 20 MiB RGBA。为小范围批量合成预留空间。
+const extent = 1536;
+const cachePixels = 5 * 1024 * 1024 - extent * extent;
 let used = 0;
 function discard(stroke: Stroke) {
   if (!stroke.cache) return;
@@ -110,13 +111,14 @@ const clips = new Map<
 >();
 function collectMasks(left: number, top: number, right: number, bottom: number) {
   clips.clear();
-  const extent = 1024;
-  if ((right - left) * (bottom - top) > 65536) return;
+  if ((right - left) * (bottom - top) > 256 * 1024) return;
   let sx = 0,
     sy = 0,
     row = 0;
-  for (const stroke of changed) {
-    if (!stroke.extra || stroke.extra === "whole") continue;
+  // 提交时可能直接保留预览，下一帧遇到没有位图的旧切口也按需合成，避免一次创建大量缓存。
+  for (const stroke of order) {
+    if (stroke.extra === "whole" || (!stroke.extra && (!stroke.cuts.length || stroke.cache)))
+      continue;
     const u = Math.max(left, Math.floor(stroke.x) - 2),
       v = Math.max(top, Math.floor(stroke.y) - 2);
     const width = Math.min(right, Math.ceil(stroke.x + stroke.w) + 2) - u;
@@ -133,10 +135,8 @@ function collectMasks(left: number, top: number, right: number, bottom: number) 
     row = Math.max(row, height);
   }
   if (!clips.size) return;
-  if (atlas.width !== extent) {
-    atlas.width = extent;
-    atlas.height = extent;
-  }
+  if (atlas.width !== extent) atlas.width = extent;
+  if (atlas.height < sy + row) atlas.height = Math.ceil((sy + row) / 512) * 512;
   masks.resetTransform();
   masks.clearRect(0, 0, extent, sy + row);
   for (const [stroke, { u, v, width, height, sx, sy }] of clips) {
@@ -244,6 +244,37 @@ function reset(area: DirtyRect) {
   }
   changed.clear();
 }
+// 松手可能补入最后一段，也可能恰逢远端修改。只保留与最终图层逐项相同的已绘切口。
+function matchesPreview(old: Stroke, next: Stroke) {
+  const extra = old.extra;
+  if (
+    !extra ||
+    extra === "whole" ||
+    old.path !== next.path ||
+    old.x !== next.x ||
+    old.y !== next.y ||
+    old.w !== next.w ||
+    old.h !== next.h ||
+    old.tx !== next.tx ||
+    old.ty !== next.ty ||
+    old.sx !== next.sx ||
+    old.sy !== next.sy ||
+    old.color !== next.color ||
+    old.opacity !== next.opacity ||
+    old.cuts.length + extra.length !== next.cuts.length
+  )
+    return false;
+  return next.cuts.every((cut, i) => {
+    const prior = old.cuts[i] ?? extra[i - old.cuts.length];
+    return (
+      !cut.transform &&
+      !prior.transform &&
+      cut.radius === prior.radius &&
+      cut.points.length === prior.points.length &&
+      cut.points.every(([x, y], k) => x === prior.points[k][0] && y === prior.points[k][1])
+    );
+  });
+}
 function updateScene(area: DirtyRect, job: Extract<Job, { type: "scene" | "patch" }>) {
   const { changes } = job;
   let removed: string[];
@@ -258,32 +289,30 @@ function updateScene(area: DirtyRect, job: Extract<Job, { type: "scene" | "patch
       area.add(0, 0, surface.canvas.width, surface.canvas.height);
     removed = order.filter(stroke => !retain.has(stroke.id)).map(stroke => stroke.id);
   }
-  // 整笔消失已在预览绘制。仅当实际删除集合与已画出的预览完全相同时保留底图。
-  const painted =
-    job.type === "patch" &&
-    !changes.length &&
-    removed.length === changed.size &&
-    removed.every(id => lookup.get(id)?.extra === "whole");
-  if (painted) changed.clear();
-  else reset(area);
   for (const id of removed) {
     const stroke = lookup.get(id);
     if (!stroke) throw Error("预览缺少笔迹");
-    if (!painted) area.include(stroke);
+    if (stroke.extra !== "whole") area.include(stroke);
+    changed.delete(stroke);
     discard(stroke);
     lookup.delete(id);
   }
   for (const stamp of changes) {
     const old = lookup.get(stamp.id);
     if (!old && job.type === "patch") throw Error("预览缺少笔迹");
+    const item = prepare(stamp, old);
+    if (!old || !matchesPreview(old, item)) {
+      if (old) area.include(old);
+      area.include(item);
+    }
     if (old) {
-      area.include(old);
+      changed.delete(old);
       discard(old);
     }
-    const item = prepare(stamp, old);
     lookup.set(item.id, item);
-    area.include(item);
   }
+  // 预览命中而提交中未涉及的笔迹需要恢复。
+  reset(area);
   if (job.type === "patch") {
     const next: Stroke[] = [];
     for (const old of order) {
