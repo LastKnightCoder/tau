@@ -3,7 +3,7 @@ import { pathToFileURL } from "node:url";
 import { writeFile } from "node:fs/promises";
 import * as Y from "yjs";
 import { WhiteboardModel } from "@tau/collaboration";
-import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import { InkBlocks, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import {
   addIntegrityScene,
   verifyMixedDocument,
@@ -238,6 +238,11 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
     try {
       Y.applyUpdate(saved, Uint8Array.from(points));
       const after = new WhiteboardModel(saved).read();
+      const blocks = new InkBlocks(schema.types);
+      const savedPage = after.pages.find(p => p.id === "p");
+      if (!savedPage) throw Error("重开后缺少书写页");
+      const logical = blocks.read(savedPage.children);
+      expect(blocks.active).toBe(true);
       if (before) {
         await verifyPage.getByText("白板", { exact: true }).first().click();
         await verifyPage
@@ -246,9 +251,7 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
           .first()
           .click();
         const canvas = verifyPage.locator("svg[data-whiteboard-canvas]:visible").first();
-        const savedPage = after.pages.find(p => p.id === "p");
-        if (!savedPage) throw Error("重开后缺少书写页");
-        const ids = savedPage.children.slice(-expected.length).map(n => n.id);
+        const ids = logical.slice(-expected.length).map(n => n.id);
         await expect(canvas.locator(`[data-wb-stroke="${ids.at(-1)}"]`)).toBeVisible();
         // 采样点相对起笔位置保存。重开后从实际绘制坐标系还原画布坐标，避免漏掉整笔偏移。
         const origins = await canvas.evaluate((svg: SVGSVGElement, ids) => {
@@ -263,10 +266,10 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
             return { x, y };
           });
         }, ids);
-        verifyMixedDocument(directory, before, after, expected, origins);
+        verifyMixedDocument(directory, before, after, expected, origins, logical);
         return;
       }
-      const stored = after.pages[0].children;
+      const stored = logical;
       expect(stored).toHaveLength(800 + 4 * steps.length);
       expect(
         stored

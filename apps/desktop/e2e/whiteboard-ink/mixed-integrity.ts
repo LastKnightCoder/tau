@@ -84,7 +84,8 @@ export function verifyMixedDocument(
   before: WhiteboardSnapshot,
   after: WhiteboardSnapshot,
   expected: InkPoint[][],
-  origins: { x: number; y: number }[]
+  origins: { x: number; y: number }[],
+  logical: readonly WhiteboardElementSnapshot[]
 ) {
   assert.deepEqual(
     after.pages.map(page => page.id),
@@ -92,7 +93,7 @@ export function verifyMixedDocument(
   );
   const original = before.pages.find(p => p.id === "p")!,
     page = after.pages.find(p => p.id === "p")!;
-  const fresh = page.children.slice(original.children.length);
+  const fresh = logical.slice(original.children.length);
   assert.deepEqual({ ...after, pages: [] }, { ...before, pages: [] });
   assert.deepEqual(
     after.pages.find(p => p.id === "reference"),

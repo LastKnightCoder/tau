@@ -1,0 +1,412 @@
+import {
+  assertWhiteboardGeometry,
+  assertWhiteboardJson,
+  WHITEBOARD_LIMITS,
+  decodeWhiteboardSamples,
+  encodeWhiteboardSamples,
+  type WhiteboardData,
+  type WhiteboardElementSnapshot,
+  type WhiteboardGeometry,
+  type WhiteboardJson,
+  type WhiteboardModelCommand,
+} from "@tau/collaboration";
+import type { WhiteboardCanvasType } from "../collaboration/types";
+
+type Types = Readonly<Record<string, WhiteboardCanvasType>>;
+type Node = WhiteboardElementSnapshot;
+type Command = WhiteboardModelCommand;
+type Input = {
+  key: string;
+  geometry: WhiteboardGeometry;
+  style: WhiteboardData;
+  rows: readonly number[];
+  brush: WhiteboardJson | null;
+};
+const blockType = "host.whiteboard.ink-block";
+const segment = "host.whiteboard.stroke-segment";
+const invalid = () => new Error("手写块数据异常，已保留原始记录");
+const validField = (field: string) => /^[A-Za-z0-9._-]{1,100}$/.test(field);
+const validKey = (key: string) => /^[A-Za-z0-9_-]{1,80}$/.test(key);
+const tileSize = 1024;
+const styleKeys = [
+  "themeColorId",
+  "opacity",
+  "size",
+  "thinning",
+  "smoothing",
+  "streamline",
+  "simulatePressure",
+  "startCap",
+  "endCap",
+];
+function encodeStyle(style: WhiteboardData) {
+  return Object.keys(style).length === styleKeys.length &&
+    styleKeys.every(key => Object.hasOwn(style, key))
+    ? styleKeys.map(key => style[key])
+    : style;
+}
+function decodeStyle(style: WhiteboardData | WhiteboardJson[]): WhiteboardData {
+  if (!Array.isArray(style)) return style;
+  if (style.length !== styleKeys.length) throw invalid();
+  return Object.fromEntries(styleKeys.map((key, i) => [key, style[i]]));
+}
+
+const bytes = new TextEncoder();
+type Tail = { id: string; page: string; x: number; y: number; count: number; size: number };
+
+// 只追加到本次输入会话自己新建的末块，避免撤销建块时带走另一设备的新增笔迹。
+export class InkBlockWriter {
+  private tail?: Tail;
+  constructor(private readonly types: Types) {}
+  append(page: string, lastId: string | undefined, input: Input) {
+    const { geometry, style, key, rows, brush } = input;
+    const columns = brush === null ? 3 : 4;
+    if (!validKey(key) || geometry.rotation !== 0) throw invalid();
+    assertWhiteboardGeometry(geometry);
+    assertWhiteboardJson(style);
+    assertWhiteboardJson(brush);
+    const { x, y, width, height } = geometry;
+    const tx = Math.floor(x / tileSize) * tileSize,
+      ty = Math.floor(y / tileSize) * tileSize;
+    const packed = encodeWhiteboardSamples(rows, columns);
+    const source = [x, y, width, height, rows.length / columns, encodeStyle(style), brush, packed];
+    const size = bytes.encode(JSON.stringify(source)).length + key.length + 16;
+    const tail = this.tail;
+    // 格线两侧反复书写时给末块留半格余量。真正命中仍按笔迹的完整外框。
+    const margin = tileSize / 2;
+    const fresh =
+      !tail ||
+      tail.page !== page ||
+      tail.id !== lastId ||
+      x < tail.x - margin ||
+      x >= tail.x + tileSize + margin ||
+      y < tail.y - margin ||
+      y >= tail.y + tileSize + margin ||
+      tail.count >= 64 ||
+      tail.size + size > 32 * 1024;
+    const block = fresh ? { id: crypto.randomUUID(), page, x: tx, y: ty, count: 0, size: 0 } : tail;
+    const patch = { ["s/" + key]: JSON.stringify([block.count, ...source]) };
+    const command: Command = fresh
+      ? {
+          type: "create",
+          id: block.id,
+          contractId: this.types[blockType].contractId,
+          parent: { kind: "page", id: page },
+          geometry: { x: tx, y: ty, width: tileSize, height: tileSize, rotation: 0 },
+          data: patch,
+        }
+      : { type: "set_data", id: block.id, patch };
+    this.tail = { ...block, count: block.count + 1, size: block.size + size };
+    return { command, id: block.id };
+  }
+}
+
+type Entry = {
+  key: string;
+  block: string;
+  raw: string;
+  edits: Map<string, string>;
+  order: number;
+  node: Node;
+  removed: boolean;
+};
+const fields = Object.freeze({ data: Object.freeze({}) });
+const releaseSamples = new WeakMap<WhiteboardData, () => void>();
+
+function decode(
+  types: Types,
+  block: string,
+  key: string,
+  raw: string,
+  edits: Map<string, string>,
+  prior?: Entry
+): Entry {
+  const tuple = JSON.parse(raw);
+  if (!Array.isArray(tuple) || tuple.length !== 9) throw invalid();
+  const [order, x, y, width, height, count, original, brush, packed] = tuple;
+  if (
+    !Number.isSafeInteger(order) ||
+    order < 0 ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1024 ||
+    typeof packed !== "string" ||
+    !packed.length ||
+    packed.length > 48 * 1024 ||
+    !original ||
+    typeof original !== "object" ||
+    (brush !== null && (!brush || brush.count !== count))
+  )
+    throw invalid();
+  const id = block + "." + key;
+  let geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
+  let style = decodeStyle(original);
+  const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
+  if (brush !== null) data.inkStroke = brush;
+  let removed = false;
+  for (const [field, value] of edits) {
+    if (field.startsWith("remove-") && value === "1") removed = true;
+    else if (field.startsWith("cut-")) data[field] = value;
+    else if (field === "geometry") geometry = JSON.parse(value);
+    else if (field.startsWith("style-") && field.length > 6)
+      style = { ...style, [field.slice(6)]: JSON.parse(value) };
+    else if (field === "tipWidth") data.tipWidth = JSON.parse(value);
+    else throw invalid();
+  }
+  assertWhiteboardGeometry(geometry);
+  assertWhiteboardJson(data);
+  if (!style || typeof style !== "object" || Array.isArray(style)) throw invalid();
+  assertWhiteboardJson(style);
+  let samples: WhiteboardJson[] | undefined;
+  const part: Node = prior
+    ? { ...prior.node.children[0], geometry }
+    : {
+        id: id + ".points",
+        contractId: types[segment].contractId,
+        type: segment,
+        geometry,
+        style: {},
+        fieldBindings: fields,
+        children: [],
+        data: {
+          get points() {
+            if (samples) return samples;
+            const cols = brush === null ? 3 : 4;
+            const rows = decodeWhiteboardSamples(packed, count, cols);
+            const points: WhiteboardJson[] = [];
+            for (let i = 0; i < rows.length; i += cols) {
+              const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
+              points.push(cols === 4 ? { ...point, time: rows[i + 3] } : point);
+            }
+            return (samples = points);
+          },
+        },
+      };
+  const node: Node = {
+    id,
+    type: "handwrite",
+    contractId: types.handwrite.contractId,
+    geometry,
+    style,
+    name: "手写",
+    data,
+    fieldBindings: fields,
+    children: [part],
+  };
+  if (!prior)
+    releaseSamples.set(part.data, () => {
+      samples = undefined;
+    });
+  return { key, block, raw, edits, order, node, removed };
+}
+
+function readBlock(types: Types, root: Node, previous: Map<string, Entry>) {
+  const strokes = new Map<string, string>();
+  const patches = new Map<string, Map<string, string>>();
+  for (const [field, value] of Object.entries(root.data)) {
+    const [kind, key, edit, ...extra] = field.split("/");
+    if (typeof value !== "string" || !validKey(key ?? "") || extra.length) throw invalid();
+    if (kind === "s" && edit === undefined) strokes.set(key, value);
+    else if (kind === "e" && edit && validField(edit)) {
+      let patch = patches.get(key);
+      if (!patch) patches.set(key, (patch = new Map()));
+      patch.set(edit, value);
+    } else throw invalid();
+  }
+  const entries: Entry[] = [];
+  for (const [key, raw] of strokes) {
+    const prior = previous.get(root.id + "." + key);
+    const edits = patches.get(key) ?? new Map<string, string>();
+    if (
+      prior &&
+      prior.raw === raw &&
+      prior.edits.size === edits.size &&
+      [...edits].every(([k, v]) => prior.edits.get(k) === v)
+    )
+      entries.push(prior);
+    else
+      entries.push(decode(types, root.id, key, raw, edits, prior?.raw === raw ? prior : undefined));
+  }
+  return entries.sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1));
+}
+
+// 只在当前页展开轻量外框。物理快照继续用于同步、导出和整页操作。
+export class InkBlocks {
+  private roots?: readonly Node[];
+  private expanded: readonly Node[] = [];
+  private entries = new Map<string, Entry>();
+  private readonly cache = new WeakMap<Node, Entry[]>();
+  private keys = new Set<string>();
+  private readonly packed = new WeakSet<Node>();
+  private hasBlocks = false;
+  constructor(private readonly types: Types) {}
+  get active() {
+    return this.hasBlocks;
+  }
+  get(id: string) {
+    const entry = this.entries.get(id);
+    return entry && !entry.removed ? entry.node : undefined;
+  }
+  hasKey(key: string) {
+    return this.keys.has(key);
+  }
+  contains(node: Node) {
+    return this.packed.has(node);
+  }
+  release(node: Node) {
+    releaseSamples.get(node.children[0].data)?.();
+  }
+  // 已核对的共享前缀不再展平或遍历。只接受末块追加，撤销、乱序合并和覆盖走完整差量核对。
+  append(roots: readonly Node[], reserved: (id: string) => boolean) {
+    const before = this.roots;
+    if (!this.hasBlocks || !before || before === roots) return;
+    const tail = roots.at(-1);
+    if (!tail || tail.type !== blockType || tail.contractId !== this.types[blockType]?.contractId)
+      return;
+    const fresh = roots.length === before.length + 1;
+    if (!fresh && (roots.length !== before.length || before.at(-1)?.id !== tail.id)) return;
+    for (let i = 0; i < roots.length - 1; i++) if (before[i] !== roots[i]) return;
+    const old = fresh ? [] : this.cache.get(before[before.length - 1]);
+    if (!old) return;
+    const next = readBlock(this.types, tail, this.entries);
+    const entry = next.at(-1);
+    if (
+      !entry ||
+      entry.removed ||
+      next.length !== old.length + 1 ||
+      !old.every((item, i) => item === next[i]) ||
+      this.entries.has(entry.node.id) ||
+      reserved(entry.node.id)
+    )
+      return;
+    const prior = this.expanded;
+    this.cache.set(tail, next);
+    this.entries.set(entry.node.id, entry);
+    this.keys.add(entry.key);
+    this.packed.add(entry.node);
+    this.roots = roots;
+    this.expanded = [...prior, entry.node];
+    return { prior, roots: this.expanded, node: entry.node };
+  }
+  read(roots: readonly Node[], reserved?: (id: string) => boolean) {
+    if (roots === this.roots) return this.expanded;
+    const isBlock = (root: Node) =>
+      root.type === blockType && root.contractId === this.types[blockType]?.contractId;
+    const active = roots.some(isBlock);
+    const entries = new Map<string, Entry>(),
+      keys = new Set<string>();
+    const expanded: Node[] = [];
+    if (active)
+      for (const root of roots) {
+        if (!isBlock(root)) {
+          expanded.push(root);
+          continue;
+        }
+        const records = this.cache.get(root) ?? readBlock(this.types, root, this.entries);
+        this.cache.set(root, records);
+        for (const entry of records) {
+          const { node } = entry;
+          if (entries.has(node.id) || reserved?.(node.id)) throw invalid();
+          entries.set(node.id, entry);
+          keys.add(entry.key);
+          this.packed.add(node);
+          if (!entry.removed) expanded.push(node);
+        }
+      }
+    this.hasBlocks = active;
+    this.roots = roots;
+    this.keys = keys;
+    this.entries = entries;
+    return (this.expanded = active ? expanded : roots);
+  }
+  // 选区可跨多个块。复制时还原为已有的分段手写契约，不携带未选中的邻笔或删除记录。
+  selectionParts(ids: readonly string[]) {
+    if (!this.hasBlocks) return;
+    const selected = new Set(ids);
+    const parts = new Map<string, Node[]>();
+    for (const node of this.expanded) {
+      if (!selected.has(node.id)) continue;
+      const entry = this.entries.get(node.id);
+      if (!entry) continue;
+      const source = node.children[0],
+        points = source.data.points;
+      if (!Array.isArray(points)) throw invalid();
+      const children: Node[] = [];
+      for (let i = 0; i < points.length; i += 256) {
+        children.push({
+          ...source,
+          id: node.id + ".s" + children.length,
+          data: { points: points.slice(i, i + 256) },
+        });
+      }
+      let strokes = parts.get(entry.block);
+      if (!strokes) parts.set(entry.block, (strokes = []));
+      strokes.push({ ...node, children });
+    }
+    return parts;
+  }
+  commands(commands: readonly Command[]): readonly Command[] {
+    if (!this.hasBlocks) return commands;
+    const result: Command[] = [];
+    // 同一次手势按块合并标量补丁，接近字段预算时拆开，始终共用原事务与撤销组。
+    const pending = new Map<string, { patch: Record<string, string>; size: number }>();
+    const edit = (entry: Entry, field: string, value: string) => {
+      const key = "e/" + entry.key + "/" + field;
+      const size = bytes.encode(JSON.stringify({ [key]: value })).length;
+      let batch = pending.get(entry.block);
+      if (!batch || batch.size + size > WHITEBOARD_LIMITS.patchBytes - 64) {
+        batch = { patch: {}, size: 0 };
+        pending.set(entry.block, batch);
+        result.push({ type: "set_data", id: entry.block, patch: batch.patch });
+      }
+      batch.patch[key] = value;
+      batch.size += size;
+    };
+    for (const command of commands) {
+      if (command.type === "remove_nodes") {
+        const ids: string[] = [];
+        for (const id of command.ids) {
+          const entry = this.entries.get(id);
+          if (entry) edit(entry, "remove-" + crypto.randomUUID(), "1");
+          else ids.push(id);
+        }
+        if (ids.length) {
+          pending.clear();
+          result.push({ ...command, ids });
+        }
+        continue;
+      }
+      const entry = "id" in command && command.id ? this.entries.get(command.id) : undefined;
+      if (!entry) {
+        pending.clear();
+        result.push(command);
+        continue;
+      }
+      if (command.type === "set_node") {
+        for (const [field, value] of Object.entries(command.patch)) {
+          if (field !== "geometry" && field !== "style") throw invalid();
+          if (field === "geometry") {
+            assertWhiteboardGeometry(value);
+            edit(entry, field, JSON.stringify(value));
+          } else {
+            assertWhiteboardJson(value);
+            for (const [name, attribute] of Object.entries(value)) {
+              if (!name || !validField("style-" + name)) throw invalid();
+              if (attribute !== entry.node.style[name])
+                edit(entry, "style-" + name, JSON.stringify(attribute));
+            }
+          }
+        }
+      } else if (command.type === "set_data" && !command.unset) {
+        for (const [field, value] of Object.entries(command.patch)) {
+          if (field === "tipWidth" && typeof value === "number")
+            edit(entry, field, JSON.stringify(value));
+          else if (field.startsWith("cut-") && validKey(field) && typeof value === "string")
+            edit(entry, field, value);
+          else throw invalid();
+        }
+      } else throw invalid();
+    }
+    return result;
+  }
+}

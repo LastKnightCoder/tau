@@ -73,12 +73,16 @@ function useVisibleLayer(
     const geometry = stable && hasCommonBounds(board.getPlugin("geometry"));
     const richtext = stable && hasCommonBounds(board.getPlugin("richtext"));
     const handwrite = stable && hasCommonBounds(board.getPlugin("handwrite"));
+    const candidates =
+      viewport && inkLayer && handwrite
+        ? (board.document?.ink?.model.candidates(elements, viewport, CULL_CELL_PX) ?? elements)
+        : elements;
     const visible = viewport
-      ? board.filterElementsInViewport(elements, CULL_CELL_PX, viewport, {
+      ? board.filterElementsInViewport(candidates, CULL_CELL_PX, viewport, {
           previous: previous?.current ?? new Set(),
           current,
           sameViewport:
-            stable && viewport === previous?.viewport && previous.roots
+            candidates === elements && stable && viewport === previous?.viewport && previous.roots
               ? {
                   roots: previous.roots,
                   geometry: previous.geometry && geometry,
@@ -124,7 +128,8 @@ function useVisibleLayer(
   }, [board, elements, viewport, liveText, stableFrames, inkLayer]);
   useLayoutEffect(() => {
     retained.current = layer;
-  }, [layer]);
+    if (inkLayer) board.document?.ink?.model.trim(layer.current);
+  }, [layer, board, inkLayer]);
   return layer.nodes;
 }
 

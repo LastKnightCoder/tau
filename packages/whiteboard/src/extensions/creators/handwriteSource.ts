@@ -44,21 +44,26 @@ function styleFor(value: Source["style"]): HandwriteStyle {
   return style;
 }
 
+function segments(node: Source) {
+  const points: HandwriteInputPoint[] = [];
+  for (const part of node.children ?? []) {
+    const batch = part.data.points;
+    if (part.type !== "host.whiteboard.stroke-segment" || !Array.isArray(batch) || !batch.length)
+      throw invalid();
+    for (const item of batch) {
+      if (!sample(item)) throw invalid();
+      points.push(item);
+    }
+  }
+  if (points.length < 2) throw invalid();
+  return points;
+}
+
 function decode(node: Source, style: HandwriteStyle) {
   const { data } = node;
   if (data.segmented !== undefined && typeof data.segmented !== "boolean") throw invalid();
   if (data.segmented) {
-    const points: HandwriteInputPoint[] = [];
-    for (const part of node.children ?? []) {
-      const batch = part.data.points;
-      if (part.type !== "host.whiteboard.stroke-segment" || !Array.isArray(batch) || !batch.length)
-        throw invalid();
-      for (const item of batch) {
-        if (!sample(item)) throw invalid();
-        points.push(item);
-      }
-    }
-    if (points.length < 2) throw invalid();
+    const points = segments(node);
     const outline = buildStrokeOutline(points, style);
     const bounds = getPointsBounds(outline);
     if (!bounds) throw invalid();
@@ -92,6 +97,10 @@ function decode(node: Source, style: HandwriteStyle) {
 export function createHandwriteReader() {
   const cache = new Map<string, { key: unknown[]; value: ReturnType<typeof decode> }>();
   const inputs = new WeakMap<Source, ReturnType<typeof decode>>();
+  function validateSegments(node: Source) {
+    styleFor(node.style);
+    segments(node);
+  }
   function read(node: Source) {
     const style = styleFor(node.style);
     const known = inputs.get(node);
@@ -195,7 +204,18 @@ export function createHandwriteReader() {
       darkFill: handwriteFill(style, true),
     };
   }
-  return { read, projected, fit, resize, forget: (id: string) => cache.delete(id) };
+  return {
+    read,
+    validateSegments,
+    projected,
+    fit,
+    resize,
+    forget: (id: string) => cache.delete(id),
+    release(node: Source) {
+      if (cache.get(node.id)?.value === inputs.get(node)) cache.delete(node.id);
+      inputs.delete(node);
+    },
+  };
 }
 
 export function toHandwriteLocal(

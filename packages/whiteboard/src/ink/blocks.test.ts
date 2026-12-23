@@ -1,0 +1,91 @@
+import { expect, it } from "vitest";
+import * as Y from "yjs";
+import {
+  WhiteboardModel,
+  exportWhiteboardTransfer,
+  decodeWhiteboardSamples,
+  encodeWhiteboardSamples,
+  bytesToBase64,
+  base64ToBytes,
+} from "@tau/collaboration";
+import { prepareBuiltinWhiteboardTypes } from "../collaboration/builtins";
+import { InkBlocks, InkBlockWriter } from "./blocks";
+
+it("低压、分数时间与远端坐标逐位往返，截断、校验和与点数不一致均拒绝", () => {
+  const rows = [-0, -13078.2, 1 / 4095, 0, 1 / 3, 2 ** 29 + 0.125, 0.9456712, 1 / 120];
+  const encoded = encodeWhiteboardSamples(rows, 4);
+  expect(Array.from(decodeWhiteboardSamples(encoded, 2, 4))).toEqual(rows);
+  expect(() => decodeWhiteboardSamples(encoded, 1, 4)).toThrow();
+  expect(() => decodeWhiteboardSamples(encoded.slice(0, -8), 2, 4)).toThrow();
+  const damaged = base64ToBytes(encoded);
+  damaged[damaged.length - 1] ^= 1;
+  expect(() => decodeWhiteboardSamples(bytesToBase64(damaged), 2, 4)).toThrow();
+});
+
+it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本端删除，保留对端移动和切口", async () => {
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const a = new WhiteboardModel(new Y.Doc({ gc: false })),
+    b = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const origin = {};
+  const history = a.createUndoManager({ trackedOrigins: new Set([origin]) });
+  try {
+    a.submit([{ type: "create_page", id: "p", title: "" }], null, prepared);
+    const writer = new InkBlockWriter(types);
+    const geometry = { x: -5, y: -10, width: 25, height: 60, rotation: 0 };
+    let tail: string | undefined;
+    for (const key of ["a", "b"]) {
+      const addition = writer.append("p", tail, {
+        key,
+        geometry,
+        rows: [0, 0, 1, 16, 22, 0.3],
+        brush: null,
+        style: { opacity: 0.6 },
+      });
+      a.submit([addition.command], null);
+      tail = addition.id;
+    }
+    await b.receive(Y.encodeStateAsUpdate(a.doc));
+    const left = new InkBlocks(types),
+      right = new InkBlocks(types);
+    const read = () => left.read(a.read().pages[0].children);
+    const ids = read().map(stroke => stroke.id);
+    right.read(b.read().pages[0].children);
+    const cut = JSON.stringify({ points: [[3, 4]], radius: 5 });
+    a.submit(left.commands([{ type: "remove_nodes", ids }]), origin);
+    expect(read()).toEqual([]);
+    b.submit(
+      right.commands([
+        { type: "set_data", id: ids[0], patch: { "cut-b": cut } },
+        { type: "set_node", id: ids[1], patch: { geometry: { ...geometry, y: 2310 } } },
+      ]),
+      null
+    );
+    await a.receive(Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(a.doc)));
+    expect(read()).toEqual([]);
+    history.undo();
+    const restored = read();
+    expect(restored.map(stroke => stroke.id)).toEqual(ids);
+    expect(restored[0].data["cut-b"]).toBe(cut);
+    expect(restored[1].geometry.y).toBe(2310);
+    expect(restored[1].children[0].data.points).toEqual([
+      { x: 0, y: 0, pressure: 1 },
+      { x: 16, y: 22, pressure: 0.3 },
+    ]);
+    const selection = [ids[0]];
+    const copied = exportWhiteboardTransfer(a, "origin", selection, {
+      selectionParts: left.selectionParts(selection),
+    });
+    expect(copied.pages[0].elements.map(node => node.id)).toEqual(selection);
+    const copy = copied.pages[0].elements[0];
+    expect(copy.data["cut-b"]).toBe(cut);
+    expect(copy.children[0].data.points).toEqual(restored[0].children[0].data.points);
+    history.redo();
+    expect(read()).toEqual([]);
+  } finally {
+    history.destroy();
+    for (const model of [a, b]) {
+      model.dispose();
+      model.doc.destroy();
+    }
+  }
+});

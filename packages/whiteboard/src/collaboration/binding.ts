@@ -103,6 +103,8 @@ function canReadPreviousExcerpt(
 }
 
 export interface WhiteboardBindingOptions {
+  /** 由宿主判断当前文档是否可以写入新的手写块。已有数据的读取不受开关影响。 */
+  canWriteInkBlocks?: () => boolean;
   ink?: (binding: CanvasBinding) => import("../ink/workspace").InkWorkspace;
   /** 宿主可在文档边界还原旧手写；读取失败时保留原始记录，由宿主处理不可用状态。 */
   readHandwrite?: (
@@ -493,6 +495,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
       const stroke = incremental.pages.find(entry => entry.id === this.page)?.children[index];
       if (stroke?.id !== id || stroke.children.at(-1)?.id !== segmentId) return false;
       rendered[index] = project(this, stroke);
+      const next = incremental.pages.find(p => p.id === this.page);
+      if (created && next) this.ink?.model.space.append(page.children, next.children, stroke);
       this.snapshot = incremental;
     } else {
       const stroke = this.model.readAppendedStroke(id, segmentId, old?.children ?? []);

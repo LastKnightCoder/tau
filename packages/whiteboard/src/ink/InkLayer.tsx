@@ -97,7 +97,9 @@ function InkControls({
   const key = "tau:ink-draft:" + JSON.stringify([model.binding.options.documentId, model.page]);
   const [drafts, setDrafts] = useState(() =>
     stored(key, model.page).filter(
-      d => !model.binding.model.readElementIdentity(d.id, { includeRemoved: true })
+      d =>
+        !model.blocks.hasKey(d.id) &&
+        !model.binding.model.readElementIdentity(d.id, { includeRemoved: true })
     )
   );
   const pending = drafts.length > 0;
@@ -128,7 +130,7 @@ function InkControls({
       children.some(
         n =>
           n.type === "handwrite" &&
-          !model.placed(n as import("../plugins/HandwritePlugin").HandwriteElement)
+          !model.available(n as import("../plugins/HandwritePlugin").HandwriteElement)
       ),
     [children, model]
   );

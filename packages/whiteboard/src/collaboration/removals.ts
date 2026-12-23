@@ -38,6 +38,7 @@ export function observeRemovals(
       const node = authorElement(binding, id);
       if (!node && !created.has(id)) throw new Error("删除目标不在协作模型中");
       result.add(id);
+      if (binding.ink?.model.blocks.get(id)) return;
       const children = new Set([
         ...(node?.children.map(child => child.id) ?? []),
         ...(added.get(id) ?? []),

@@ -31,6 +31,7 @@ export {
   waitForDocumentInput,
 } from "./remote-updates";
 export * from "./whiteboard-types";
+export { encodeWhiteboardSamples, decodeWhiteboardSamples } from "./whiteboard-samples";
 export * from "./whiteboard-editing";
 export * from "./whiteboard-model";
 export * from "./whiteboard-relations";

@@ -112,7 +112,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   const box = selection.length ? boundsOf(selection) : undefined;
   const anchor = lasso && box ? corner(start, box, 10 / zoom) : undefined;
   const moving = lasso && action === "replace" && box && (!!anchor || inside(start, box));
-  const observed = erase || lasso ? model.targets : [];
+
   let points: InkPoint[] = [];
   const tool = prefs.last;
   const style = prefs.pens[tool];
@@ -134,6 +134,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
     : null;
   const diameter = prefs.whole ? 18 : prefs.diameter;
   const radius = diameter / (2 * zoom);
+  const observed = erase || lasso ? model.visibleTargets(camera, radius) : [];
   const eraseHits = erase ? new Map<InkTarget, InkCut[]>() : undefined;
   const clipped: InkPoint[][] = [];
   let cutsChanged = false;
@@ -386,9 +387,9 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
           diameter = s.prefs.whole ? 18 : s.prefs.diameter;
         const r = diameter / (board.viewPort.zoom * 2);
         const highlight = s.prefs.whole
-          ? model.targets.filter(
-              t => near(t, [point], r) && model.contact(t, [point], board.viewPort.zoom, r)
-            )
+          ? model
+              .nearby(point[0], point[1], r)
+              .filter(t => near(t, [point], r) && model.contact(t, [point], board.viewPort.zoom, r))
           : [];
         s.draw({ point, erase: true, diameter, highlight });
       }

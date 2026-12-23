@@ -14,12 +14,17 @@ const localRequire = createRequire(join(desktop, "package.json"));
 export async function bootBoard(
   directory: string,
   sync: boolean,
-  started: (app: ElectronApplication) => void
+  started: (app: ElectronApplication) => void,
+  peer?: {
+    source: string;
+    epoch: string;
+    relay: Awaited<ReturnType<typeof startLocalReplicaRelay>>;
+  }
 ) {
   const root = join(directory, "home/.editor");
   const dbName = "data.db";
-  const source = randomUUID(),
-    epoch = randomUUID();
+  const source = peer?.source ?? randomUUID(),
+    epoch = peer?.epoch ?? randomUUID();
   mkdirSync(join(root, "resources"), { recursive: true });
   writeFileSync(
     join(root, "setting.json"),
@@ -32,7 +37,7 @@ export async function bootBoard(
   const sqlDir = resolve(desktop, "../../packages/db-schema/schema");
   const sql = readFileSync(join(sqlDir, "main.sql"), "utf8");
   const db = new (localRequire("better-sqlite3"))(join(root, dbName));
-  db.exec(sql);
+  db.exec(peer ? readFileSync(join(sqlDir, "main-replica.sql"), "utf8") : sql);
   const meta = db.prepare("INSERT INTO schema_meta VALUES(?,?,1)");
   meta.run("main_schema_hash", createHash("sha1").update(sql).digest("hex"));
   meta.run(
@@ -40,7 +45,8 @@ export async function bootBoard(
     String(JSON.parse(readFileSync(join(sqlDir, "main-version.json"), "utf8")))
   );
   meta.run("local_generation", randomUUID());
-  db.prepare("INSERT INTO library_identity VALUES(1,?,?,NULL,1)").run(source, epoch);
+  if (peer) meta.run("calendar_records_storage", "2");
+  else db.prepare("INSERT INTO library_identity VALUES(1,?,?,NULL,1)").run(source, epoch);
   const audit = auditMainReplicationCatalog(readReplicationCatalog(db));
   const tables = Object.entries(audit.policies)
     .filter(([, p]) => (p.scope ?? "fact") === "fact")
@@ -48,7 +54,7 @@ export async function bootBoard(
     .sort();
   db.close();
   const relay = sync
-    ? await startLocalReplicaRelay({ database: join(directory, "relay.db") })
+    ? (peer?.relay ?? (await startLocalReplicaRelay({ database: join(directory, "relay.db") })))
     : undefined;
   if (relay)
     writeFileSync(
@@ -60,7 +66,7 @@ export async function bootBoard(
         source,
         epoch,
         actor: "board-" + randomUUID(),
-        join: false,
+        join: !!peer,
         url: relay.url,
         token: relay.token,
       })
@@ -158,9 +164,9 @@ export async function bootBoard(
       ])
     );
     page.on("pageerror", e => console.log("PAGE_ERROR", e.message.slice(0, 220)));
-    return { app, page, relay, status, uploads: () => uploads };
+    return { app, page, source, epoch, relay, status, uploads: () => uploads };
   } catch (e) {
-    await relay?.close();
+    if (!peer) await relay?.close();
     throw e;
   }
 }

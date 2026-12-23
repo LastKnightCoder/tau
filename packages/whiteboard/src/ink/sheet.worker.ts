@@ -26,7 +26,7 @@ export type Job =
   | { type: "reset" };
 export type Result =
   | { version: number }
-  | { painted: number; completedAt: number }
+  | { painted: number; beganAt: number; completedAt: number }
   | { lost: true };
 
 type Context = OffscreenCanvasRenderingContext2D;
@@ -49,7 +49,7 @@ function context(canvas: OffscreenCanvas, local = true) {
 
 let surface: Context;
 const patch = new OffscreenCanvas(1, 1);
-const brush = context(patch);
+const brush = context(patch, false);
 const scratch = new OffscreenCanvas(1, 1);
 const isolate = context(scratch);
 const lookup = new Map<string, Stroke>();
@@ -99,6 +99,54 @@ function masked(target: Context, stroke: Stroke, left: number, top: number) {
     for (const cut of stroke.extra) target.fill(cut.shape);
 }
 
+// 小范围重绘先批量生成逐笔蒙版。避免在同一块纹理上交替绘制和采样而阻塞合成。
+const atlas = new OffscreenCanvas(1, 1);
+const masks = context(atlas, false);
+const clips = new Map<
+  Stroke,
+  { u: number; v: number; width: number; height: number; sx: number; sy: number }
+>();
+function collectMasks(left: number, top: number, right: number, bottom: number) {
+  clips.clear();
+  const extent = 1024;
+  if ((right - left) * (bottom - top) > 65536) return;
+  let sx = 0,
+    sy = 0,
+    row = 0;
+  for (const stroke of changed) {
+    if (!stroke.extra || stroke.extra === "whole") continue;
+    const u = Math.max(left, Math.floor(stroke.x) - 2),
+      v = Math.max(top, Math.floor(stroke.y) - 2);
+    const width = Math.min(right, Math.ceil(stroke.x + stroke.w) + 2) - u;
+    const height = Math.min(bottom, Math.ceil(stroke.y + stroke.h) + 2) - v;
+    if (width <= 0 || height <= 0 || width > extent || height > extent) continue;
+    if (sx + width > extent) {
+      sx = 0;
+      sy += row;
+      row = 0;
+    }
+    if (sy + height > extent) continue;
+    clips.set(stroke, { u, v, width, height, sx, sy });
+    sx += width;
+    row = Math.max(row, height);
+  }
+  if (!clips.size) return;
+  if (atlas.width !== extent) {
+    atlas.width = extent;
+    atlas.height = extent;
+  }
+  masks.resetTransform();
+  masks.clearRect(0, 0, extent, sy + row);
+  for (const [stroke, { u, v, width, height, sx, sy }] of clips) {
+    masks.save();
+    masks.beginPath();
+    masks.rect(sx, sy, width, height);
+    masks.clip();
+    masked(masks, stroke, u - sx, v - sy);
+    masks.restore();
+  }
+}
+
 // 所有裁切和合成都对齐物理像素。每笔先独立擦除再叠加，切口不能打穿下层。
 function paint(stroke: Stroke, left: number, top: number, right: number, bottom: number) {
   const { x, y, w, h } = stroke;
@@ -117,6 +165,12 @@ function paint(stroke: Stroke, left: number, top: number, right: number, bottom:
   const maxX = Math.ceil(x + w) + 2,
     maxY = Math.ceil(y + h) + 2;
   brush.resetTransform();
+  const clip = clips.get(stroke);
+  if (clip) {
+    const { u, v, width, height, sx, sy } = clip;
+    brush.drawImage(atlas, sx, sy, width, height, u - left, v - top, width, height);
+    return;
+  }
   if (!stroke.extra) {
     const width = maxX - minX,
       height = maxY - minY;
@@ -174,6 +228,7 @@ class DirtyRect {
     resize(patch, width, height);
     brush.resetTransform();
     brush.clearRect(0, 0, width, height);
+    collectMasks(left, top, right, bottom);
     for (const stroke of order) paint(stroke, left, top, right, bottom);
     surface.clearRect(left, top, width, height);
     surface.drawImage(patch, 0, 0, width, height, left, top, width, height);
@@ -260,9 +315,15 @@ self.onmessage = ({ data: job }: MessageEvent<Job>) => {
       reset(area);
       area.draw();
       break;
-    case "paint":
+    case "paint": {
+      const beganAt = performance.timeOrigin + performance.now();
       for (const edit of job.edits) preview(area, edit);
       area.draw();
-      reply({ painted: job.started, completedAt: performance.timeOrigin + performance.now() });
+      reply({
+        painted: job.started,
+        beganAt,
+        completedAt: performance.timeOrigin + performance.now(),
+      });
+    }
   }
 };

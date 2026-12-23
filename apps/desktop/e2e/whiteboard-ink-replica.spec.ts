@@ -3,7 +3,7 @@ import { test, expect, type ElectronApplication, type Page } from "@playwright/t
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as Y from "yjs";
 import { WhiteboardModel } from "@tau/collaboration";
-import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import { InkBlocks, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import { seedInk } from "./whiteboard-ink/fixture";
 import { bootBoard } from "./whiteboard-replica";
 import { createSandbox, disposeSandbox } from "./content-production/harness";
@@ -11,6 +11,8 @@ import type { WhiteboardDocumentOpen } from "@/types/whiteboard-document";
 
 const title = "书写流畅度";
 const size = Number(process.env.INK_SIZE || 800);
+const pressure = process.env.INK_PEN === "1";
+const blocked = pressure || process.env.INK_BLOCKS === "1";
 const screens = Number(process.env.INK_SCREENS ?? 1);
 const cpu = Number(process.env.WHITEBOARD_INK_CPU ?? 1);
 const strokes = Number(process.env.INK_STROKES ?? 36);
@@ -22,7 +24,14 @@ async function seed() {
   const doc = new Y.Doc({ gc: false });
   const model = new WhiteboardModel(doc);
   try {
-    seedInk(model, await prepareBuiltinWhiteboardTypes(), size, screens);
+    seedInk(
+      model,
+      await prepareBuiltinWhiteboardTypes(),
+      size,
+      screens,
+      blocked,
+      pressure ? (await import("@tau/ink")).naturalBrush(8) : undefined
+    );
     model.submit([{ type: "edit_title", edit: { offset: 0, remove: 0, text: title } }], null);
     const bytes = Y.encodeStateAsUpdate(doc);
     if (path) writeFileSync(path, bytes, { flag: "wx" });
@@ -35,6 +44,8 @@ async function seed() {
 
 async function sample(page: Page) {
   return page.evaluateHandle(async () => {
+    performance.clearMeasures("ink-compute");
+    performance.clearMeasures("ink-queue");
     performance.clearMeasures("ink-redraw");
     performance.clearMeasures("ink-receipt");
     const phaseStart = performance.now();
@@ -75,6 +86,8 @@ async function sample(page: Page) {
         };
       };
       return {
+        compute: stats(performance.getEntriesByName("ink-compute", "measure").map(m => m.duration)),
+        queue: stats(performance.getEntriesByName("ink-queue", "measure").map(m => m.duration)),
         redraw: stats(
           performance
             .getEntriesByName("ink-redraw", "measure")
@@ -140,6 +153,11 @@ for (const sync of [false, true])
               const start = data.painted;
               const end = data.completedAt - performance.timeOrigin;
               if (start < 0 || end < start) return;
+              const begin = data.beganAt - performance.timeOrigin;
+              if (begin <= end) {
+                performance.measure("ink-queue", { start, end: Math.max(start, begin) });
+                performance.measure("ink-compute", { start: begin, end });
+              }
               performance.measure("ink-redraw", { start, end });
               performance.measure("ink-receipt", { start });
             });
@@ -154,6 +172,19 @@ for (const sync of [false, true])
       const root = page.locator("[data-whiteboard-root]:visible").first();
       const cdp = await page.context().newCDPSession(page);
       if (cpu !== 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });
+      await page.evaluate(() => {
+        window.addEventListener("click", () => performance.mark("ink-board-click"), {
+          once: true,
+          capture: true,
+        });
+        const ready = new MutationObserver(() => {
+          if (document.querySelector("[data-whiteboard-root] [data-wb-stroke]")) {
+            performance.mark("ink-first-commit");
+            ready.disconnect();
+          }
+        });
+        ready.observe(document.body, { childList: true, subtree: true });
+      });
       const start = Date.now();
       await page.locator("article[data-whiteboard-id]").filter({ hasText: title }).first().click();
       const click = (name: string) => root.getByRole("button", { name, exact: true }).click();
@@ -167,6 +198,13 @@ for (const sync of [false, true])
         cpu,
         sync,
         ms: Date.now() - start,
+        firstCommit: await page.evaluate(() => {
+          const start = performance.getEntriesByName("ink-board-click")[0];
+          const end = performance.getEntriesByName("ink-first-commit")[0];
+          return start && end ? Math.round(end.startTime - start.startTime) : null;
+        }),
+        blocked,
+        pressure,
         visible: await root.locator("[data-wb-stroke]").count(),
       });
       expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
@@ -270,11 +308,15 @@ for (const sync of [false, true])
             });
           const pages = 8 * (screens - 1);
           for (let step = 0; step < pages; step++) await scroll(delta);
-          await expect(root.locator(`[data-wb-stroke="ink-${size - 1}"]`)).toHaveCount(1);
-          await expect(root.locator('[data-wb-stroke="ink-0"]')).toHaveCount(0);
+          const stroke = (index: number) =>
+            root.locator(
+              blocked ? `[data-wb-stroke$=".ink-${index}"]` : `[data-wb-stroke="ink-${index}"]`
+            );
+          await expect(stroke(size - 1)).toHaveCount(1);
+          await expect(stroke(0)).toHaveCount(0);
           await draw(0, 24);
           for (let step = 0; step < pages; step++) await scroll(-delta);
-          await expect(root.locator('[data-wb-stroke="ink-0"]')).toHaveCount(1);
+          await expect(stroke(0)).toHaveCount(1);
         });
       await run("zoom", async () => {
         const startScale = await scale();
@@ -324,25 +366,86 @@ for (const sync of [false, true])
       if (sync) await expect.poll(session.uploads, { timeout: 30000 }).toBeGreaterThan(initial);
       else expect(session.uploads()).toBe(0);
       await settle();
-      const saved = await page.evaluate(async id => {
-        const lease = await window.electron.invoke<WhiteboardDocumentOpen>(
-          "whiteboard-document:open",
-          "data.db",
-          id,
-          "verify-ink"
-        );
+      const readStored = (page: Page, id: number) =>
+        page.evaluate(async id => {
+          const lease = await window.electron.invoke<WhiteboardDocumentOpen>(
+            "whiteboard-document:open",
+            "data.db",
+            id,
+            "verify-ink"
+          );
+          try {
+            return new Uint8Array(lease.state).toBase64();
+          } finally {
+            await window.electron.invoke("whiteboard-document:release", lease.leaseId);
+          }
+        }, id);
+      const saved = await readStored(page, id);
+      if (session.relay && process.env.INK_PEER === "1") {
+        const other = realpathSync(await createSandbox("tau-ink-peer-"));
+        let peer: ElectronApplication | undefined;
         try {
-          return new Uint8Array(lease.state).toBase64();
+          const receiver = await bootBoard(other, true, app => (peer = app), {
+            source: session.source,
+            epoch: session.epoch,
+            relay: session.relay,
+          });
+          const received = await receiver.page.evaluate(async title => {
+            const boards =
+              await window.electron.invoke<{ title: string; whiteboardContentIds: number[] }[]>(
+                "get-all-white-boards"
+              );
+            return boards.find(item => item.title === title)?.whiteboardContentIds[0];
+          }, title);
+          if (!received) throw Error("接收端没有找到同步白板");
+          const state = await readStored(receiver.page, received);
+          const same = Buffer.from(state, "base64").equals(Buffer.from(saved, "base64"));
+          expect(same, "接收库重开后的 Yjs 状态与发送库不一致").toBe(true);
+          console.log("INK_PEER", Buffer.byteLength(state, "base64"));
         } finally {
-          await window.electron.invoke("whiteboard-document:release", lease.leaseId);
+          await disposeSandbox(other, peer);
         }
-      }, id);
+      }
       const doc = new Y.Doc({ gc: false });
       Y.applyUpdate(doc, Buffer.from(saved, "base64"));
       const model = new WhiteboardModel(doc);
       try {
         const snapshot = model.read();
-        const nodes = snapshot.pages[0].children;
+        const roots = snapshot.pages[0].children;
+        const blocks = new InkBlocks((await prepareBuiltinWhiteboardTypes()).types);
+        const nodes = blocks.read(roots);
+        expect(blocks.active).toBe(true);
+        expect(nodes.slice(size).every(node => blocks.contains(node))).toBe(true);
+        if (blocked) {
+          for (let i = 0; i < size; i++) {
+            const stroke = nodes[i];
+            if (!stroke.id.endsWith(".ink-" + i)) throw Error("原笔身份或层序变化 " + i);
+            const points = stroke.children[0].data.points as {
+              x: number;
+              y: number;
+              pressure: number;
+              time?: number;
+            }[];
+            if (
+              points.length !== 64 ||
+              points.some((point, k) => {
+                const x = stroke.geometry.x,
+                  y = stroke.geometry.y;
+                const px = x + k * 1.8,
+                  py = y + 24 + 20 * Math.sin(k / 6 + i);
+                if (!pressure) return point.x !== px || point.y !== py || point.pressure !== 0.5;
+                return (
+                  point.x !== px - x ||
+                  point.y !== py - (y + 24 + 20 * Math.sin(i)) ||
+                  point.pressure !==
+                    Math.round(1024 * (0.1 + 0.8 * Math.sin((k * Math.PI) / 63))) / 1024 ||
+                  point.time !== (k * 1000) / 240
+                );
+              })
+            )
+              throw Error("原笔点值变化 " + i);
+          }
+        }
         expect(snapshot.pages[0].recovery).toHaveLength(0);
         const cut = nodes.filter(n => Object.keys(n.data).some(k => k.startsWith("cut-"))).length;
         if (enabled("erase")) expect(cut).toBeGreaterThan(0);
@@ -352,6 +455,7 @@ for (const sync of [false, true])
           sync,
           uploads: session.uploads() - initial,
           count: nodes.length,
+          physical: model.elements.size,
           cut,
           bytes: Buffer.byteLength(saved, "base64"),
         });

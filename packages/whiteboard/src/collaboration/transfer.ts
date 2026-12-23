@@ -47,7 +47,8 @@ export function exportTransfer(binding: CanvasBinding, ids?: readonly string[]) 
   return exportWhiteboardTransfer(
     binding.model,
     binding.options.documentId ?? String(binding.model.doc.getMap("meta").get("documentId") ?? ""),
-    ids
+    ids,
+    { selectionParts: ids ? binding.ink?.model.blocks.selectionParts(ids) : undefined }
   );
 }
 

@@ -603,6 +603,9 @@ importers:
       '@tau/epub-engine':
         specifier: workspace:*
         version: link:../../packages/epub-engine
+      '@tau/ink':
+        specifier: workspace:*
+        version: link:../../packages/ink
       '@tau/markdown':
         specifier: workspace:*
         version: link:../../packages/markdown

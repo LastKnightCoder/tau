@@ -70,6 +70,8 @@ const modelIndexes = new WeakMap<
   Map<string, WhiteboardElementSnapshot>
 >();
 export function authorElement(binding: CanvasBinding, id: string) {
+  const stroke = binding.ink?.model.blocks.get(id);
+  if (stroke) return stroke;
   const snapshot = binding.readSnapshot();
   let index = modelIndexes.get(snapshot);
   if (!index) {
@@ -193,11 +195,14 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   };
   const previous = binding.projections.get(node.id);
   if (handwrite && binding.options.readHandwrite) {
-    const source = binding.options.readHandwrite(node);
-    if (source) Object.assign(next, { points: source.points, outline: source.outline });
+    if (!binding.ink?.model.defer(node, next)) {
+      const source = binding.options.readHandwrite(node);
+      if (source) Object.assign(next, { points: source.points, outline: source.outline });
+    }
     // 切口已变化时无须把原始采样点与整条轮廓都序列化一遍。
     if (
       previous &&
+      !binding.ink?.model.blocks.contains(node) &&
       (previous.data === node.data || equal(previous.data, node.data)) &&
       sameProjection(previous, next)
     ) {
@@ -231,10 +236,29 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   return next;
 }
 
+const plainInk = new WeakMap<CanvasBinding, BoardElement[]>();
 export function refresh(binding: CanvasBinding): void {
   if (!binding.board || binding.closed) return;
   const snapshot = binding.readSnapshot();
   const page = snapshot.pages.find(page => page.id === binding.page);
+  const ink = binding.ink?.model;
+  if (
+    ink &&
+    page &&
+    !page.recovery.length &&
+    binding.board.children === plainInk.get(binding) &&
+    snapshot === binding.model.readIncrementalSnapshot()
+  ) {
+    const append = ink.blocks.append(page.children, id => binding.model.elements.has(id));
+    if (append && append.prior.length === binding.board.children.length) {
+      const rendered = [...binding.board.children, project(binding, append.node)];
+      ink.space.append(append.prior, append.roots, append.node);
+      plainInk.set(binding, rendered);
+      binding.board.publishDocument(rendered);
+      return;
+    }
+  }
+  plainInk.delete(binding);
   let layouts = layoutProjections.get(binding);
   if (!layouts) {
     layouts = new WeakMap();
@@ -250,6 +274,7 @@ export function refresh(binding: CanvasBinding): void {
   const computeLayout = (node: BoardElement): BoardElement => {
     if (!matchesCanvasContract(binding.options.types[node.type], node.contractId)) return node;
     if (node.type === "mind-node") return MindUtil.layoutProjection(node);
+    if (node.type === "handwrite" && !node.children?.length) return node;
     const children = (node.children ?? []).map(layout);
     const value = { ...node, ...(node.children ? { children } : {}) };
     if (node.type === "column")
@@ -260,7 +285,10 @@ export function refresh(binding: CanvasBinding): void {
     return node.children?.length ? value : node;
   };
   // 与整笔删除并发的新分段仍可恢复，但存储节点不能独立进入画布。
-  let children = [...(page?.children ?? []), ...(page?.recovery ?? [])]
+  const roots = page?.children ?? [];
+  const visible =
+    binding.ink?.model.blocks.read(roots, id => binding.model.elements.has(id)) ?? roots;
+  let children = [...visible, ...(page?.recovery ?? [])]
     .filter(node => !isStrokeSegment(binding, node))
     .map(node => layout(project(binding, node)));
   const pending = new Map<string, { entry: { key: string; id: null }; targets: string[] }>();
@@ -312,6 +340,13 @@ export function refresh(binding: CanvasBinding): void {
   const retained = new Set(flatten(children).map(node => node.id));
   for (const id of binding.projections.keys())
     if (!retained.has(id)) binding.projections.delete(id);
+  if (
+    ink?.blocks.active &&
+    !page?.recovery.length &&
+    children.length === visible.length &&
+    visible.every((node, i) => ink.blocks.contains(node) && children[i].id === node.id)
+  )
+    plainInk.set(binding, children);
   binding.board.publishDocument(
     children,
     page?.sketch ?? { mode: "normal", level: "natural" },

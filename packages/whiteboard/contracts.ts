@@ -3,6 +3,7 @@ export type { WhiteboardContractEntry } from "./src/collaboration/catalog";
 export { hostWhiteboardExtensions } from "./src/extensions/authorApi";
 export { assertWhiteboardElementVersions } from "./src/extensions/versions";
 
+export { InkBlockWriter, InkBlocks } from "./src/ink/blocks";
 export { prepareBuiltinWhiteboardTypes, canvasFields } from "./src/collaboration/builtins";
 export {
   geometryPalette,

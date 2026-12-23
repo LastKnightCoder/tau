@@ -77,7 +77,12 @@ export function exportWhiteboardTransfer(
   model: WhiteboardModel,
   sourceDocumentId: string,
   elementIds?: readonly string[],
-  scope: { pageIds?: readonly string[]; includeRecovery?: boolean } = {}
+  scope: {
+    pageIds?: readonly string[];
+    includeRecovery?: boolean;
+    /** 仅按选区复制时展开宿主块，整板转移和换代保持物理记录。 */
+    selectionParts?: ReadonlyMap<string, readonly WhiteboardElementSnapshot[]>;
+  } = {}
 ): WhiteboardTransfer {
   const selected = elementIds && new Set(elementIds),
     contracts: Record<string, DataContract> = {};
@@ -105,7 +110,7 @@ export function exportWhiteboardTransfer(
         ? []
         : !selected || selected.has(node.id)
           ? [convert(node)]
-          : pick(node.children)
+          : pick(scope.selectionParts?.get(node.id) ?? node.children)
     );
   if (snapshot.recovery.length && !selected && !scope.pageIds)
     throw new Error("白板仍有未确认页面归属的元素，请先处理恢复区再完整导出");

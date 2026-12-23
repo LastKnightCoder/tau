@@ -138,6 +138,7 @@ const specs: Readonly<Record<string, BuiltinSpec>> = {
     structure: { container: "free" },
   },
   handwrite: { data: ["points", "outline", "segmented"], structure: { container: "free" } },
+  "host.whiteboard.ink-block": { data: [] },
   "host.whiteboard.stroke-segment": { data: ["points"] },
   image: {
     data: [

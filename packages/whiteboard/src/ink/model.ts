@@ -11,11 +11,10 @@ import {
   type InkTool,
 } from "@tau/ink";
 import { cutMask, type InkHitContext } from "@tau/ink/canvas";
-import {
-  whiteboardEditingFields,
-  type WhiteboardModelCommand,
-  type WhiteboardElementSnapshot,
-} from "@tau/collaboration";
+import { type WhiteboardModelCommand, type WhiteboardElementSnapshot } from "@tau/collaboration";
+import { InkBlockWriter, InkBlocks } from "./blocks";
+import { InkSpace } from "./space";
+import type { BoardElement, ViewPort } from "../types";
 import { observeRemovals } from "../collaboration/removals";
 import { submitStroke } from "../collaboration/commands";
 import type { CanvasBinding } from "../collaboration/binding";
@@ -141,6 +140,8 @@ function readCuts(node: Node, frame?: Frame) {
 
 export class InkModel {
   readonly engine: Engine;
+  readonly blocks: InkBlocks;
+  private readonly writer: InkBlockWriter;
   private reader = createHandwriteReader();
   private readonly fixed = new WeakMap<
     InkPoint[],
@@ -154,12 +155,35 @@ export class InkModel {
     Node,
     { points: HandwriteInputPoint[]; outline: InkPoint[] }
   >();
-  private pageTargets?: { nodes: readonly Node[]; targets: InkTarget[] };
+  readonly space = new InkSpace(node => this.view(node));
+  private readonly deferred = new WeakMap<BoardElement, Node>();
+  private readonly failed = new WeakSet<Node>();
+  private readonly resident = new Map<Node, number>();
+  private residentPoints = 0;
+
+  // 当前可见的笔迹不驱逐。滚过长稿时只为近期的屏外笔迹保留有限的几何和解码点。
+  trim(keep: ReadonlySet<string>) {
+    if (this.resident.size <= 512 && this.residentPoints <= 65536) return;
+
+    for (const [node, count] of this.resident) {
+      if (this.resident.size <= 512 && this.residentPoints <= 65536) break;
+      if (keep.has(node.id) && this.blocks.get(node.id) === node) continue;
+      this.resident.delete(node);
+      this.residentPoints -= count;
+      this.reader.release(node);
+      this.blocks.release(node);
+      this.views.delete(node);
+      this.samples.delete(node);
+      this.projections.delete(node);
+    }
+  }
   constructor(
     readonly binding: CanvasBinding,
     module: WebAssembly.Module
   ) {
     this.engine = createWhiteboardInk(module);
+    this.blocks = new InkBlocks(binding.options.types);
+    this.writer = new InkBlockWriter(binding.options.types);
     // 命中画布不参与页面绘制，避免首次擦除时同步初始化页面的 Canvas 后端。
     const ctx =
       (typeof OffscreenCanvas !== "undefined"
@@ -184,19 +208,58 @@ export class InkModel {
       return undefined;
     }
   };
+  // 同步核对原始分段和笔刷。空间查询、显示或复制首次读取笔迹时再计算轮廓。
+  defer(node: Node, element: BoardElement) {
+    if (
+      node.data.segmented !== true ||
+      !node.geometry.width ||
+      !node.geometry.height ||
+      (!this.blocks.contains(node) &&
+        (node.data.tipWidth !== undefined ||
+          Object.keys(node.data).some(key => key.startsWith("cut-"))))
+    )
+      return false;
+    try {
+      this.appearance(node);
+      if (!this.blocks.contains(node)) {
+        if (node.data.inkStroke !== undefined) {
+          this.samples.set(
+            node,
+            checkedSamples(node, node.data.inkStroke as unknown as StoredBrush)
+          );
+        } else this.reader.validateSegments(node);
+      }
+    } catch {
+      this.failed.add(node);
+      return true;
+    }
+    this.deferred.set(element, node);
+    const read = () => {
+      const projection = this.project(node);
+      if (!projection) this.failed.add(node);
+      return projection;
+    };
+    Object.defineProperties(element, {
+      points: { enumerable: true, get: () => read()?.points },
+      outline: { enumerable: true, get: () => read()?.outline },
+    });
+    return true;
+  }
+  available(element: HandwriteElement) {
+    const node = this.deferred.get(element);
+    return node ? !this.failed.has(node) : !!this.placed(element);
+  }
   placed(element: HandwriteElement) {
     return this.projected.get(element.points);
   }
-  view(node: Node): StrokeView {
-    const known = this.views.get(node);
-    if (known) return known;
+  private appearance(node: Node) {
     if (
       node.type !== "handwrite" ||
       node.contractId !== this.binding.options.types.handwrite.contractId ||
       node.children.some(c => c.contractId !== this.binding.options.types[segment]?.contractId)
     )
       throw invalid();
-    const { data, geometry: box, style } = node;
+    const { data, style } = node;
     const color = style.themeColorId ?? "neutral",
       opacity = style.opacity ?? 1,
       width = data.tipWidth ?? style.size ?? 8;
@@ -209,13 +272,20 @@ export class InkModel {
       !(width > 0 && width <= 64)
     )
       throw invalid();
+    return { color, opacity, width };
+  }
+  view(node: Node): StrokeView {
+    const known = this.views.get(node);
+    if (known) return known;
+    const { color, opacity, width } = this.appearance(node);
+    const { data, geometry: box } = node;
     let shape: Shape,
       tool: InkTool = "pen",
       canWiden = true,
       frame: Frame | undefined;
     if (data.inkStroke !== undefined) {
       const meta = data.inkStroke as unknown as StoredBrush;
-      const points = checkedSamples(node, meta);
+      const points = this.samples.get(node) ?? checkedSamples(node, meta);
       this.samples.set(node, points);
       const rows = new Float32Array(points.length * 4);
       points.forEach(({ x, y, pressure, time }, i) =>
@@ -259,34 +329,62 @@ export class InkModel {
       sy = box.height / shape.height;
     if (![sx, sy].every(x => x > 0 && Number.isFinite(x))) throw invalid();
     const view = { shape, sx, sy, color, width, opacity, tool, canWiden, frame };
+    if (this.blocks.contains(node)) {
+      const count = (node.children[0].data.points as unknown[]).length;
+      this.resident.set(node, count);
+      this.residentPoints += count;
+    }
     this.views.set(node, view);
     return view;
   }
   get page() {
     return this.binding.page;
   }
+  private index() {
+    const roots = this.binding.readSnapshot().pages.find(p => p.id === this.page)?.children ?? [];
+    return this.space.update(this.blocks.read(roots, id => this.binding.model.elements.has(id)));
+  }
+  private layer?: BoardElement[];
+  // 只有整层顺序与索引完全一致时才能按格裁剪。锁定、分组、混排和协作预览沿用画布原流程。
+  candidates(elements: BoardElement[], view: ViewPort, expand: number) {
+    if (!this.blocks.active || elements.length < 512) return elements;
+    const index = this.index();
+    if (index.size !== elements.length) return elements;
+    if (this.layer !== elements) {
+      const roots = this.blocks.read(
+        this.binding.readSnapshot().pages.find(p => p.id === this.page)?.children ?? []
+      );
+      if (
+        roots.length !== elements.length ||
+        !elements.every((el, i) => this.deferred.get(el) === roots[i])
+      )
+        return elements;
+      this.layer = elements;
+    }
+    const margin = Math.max((3 * expand) / view.zoom, view.width / 2);
+    const targets = this.visibleTargets(view, margin);
+    if (targets.length === elements.length) return elements;
+    const candidates: BoardElement[] = [];
+    for (const { node } of targets) {
+      const element = this.binding.projections.get(node.id);
+      if (!element || this.deferred.get(element) !== node) return elements;
+      candidates.push(element);
+    }
+    return candidates;
+  }
   get targets(): InkTarget[] {
-    const children =
-      this.binding.readSnapshot().pages.find(p => p.id === this.page)?.children ?? [];
-    if (this.pageTargets?.nodes === children) return this.pageTargets.targets;
-    const targets = children.flatMap(node => {
-      if (node.type !== "handwrite") return [];
-      const flags = whiteboardEditingFields(node.style);
-      if (node.data.locked || node.data.groupId || flags.locked || flags.groupId) return [];
-      try {
-        return [
-          {
-            node,
-            view: this.view(node),
-            bounds: tiltedBounds(node.geometry, node.geometry.rotation),
-          },
-        ];
-      } catch {
-        return [];
-      }
+    return this.index().all;
+  }
+  visibleTargets(view: ViewPort, padding: number) {
+    return this.index().query({
+      minX: view.minX - padding,
+      minY: view.minY - padding,
+      maxX: view.minX + view.width + padding,
+      maxY: view.minY + view.height + padding,
     });
-    this.pageTargets = { nodes: children, targets };
-    return targets;
+  }
+  nearby(x: number, y: number, r: number) {
+    return this.index().query({ minX: x - r, minY: y - r, maxX: x + r, maxY: y + r });
   }
   hit(view: StrokeView, x: number, y: number) {
     return this.engine.hit(this.ctx, view.shape, x / view.sx, y / view.sy);
@@ -323,7 +421,11 @@ export class InkModel {
   }
   save(input: InkInput, live?: Parameters<Engine["finish"]>[0]["preview"]) {
     const { id, page, tool, style, origin, pen, rows } = input;
-    if (page !== this.page || this.binding.model.readElementIdentity(id, { includeRemoved: true }))
+    if (
+      page !== this.page ||
+      this.blocks.hasKey(id) ||
+      this.binding.model.readElementIdentity(id, { includeRemoved: true })
+    )
       throw Error("当前页面已变化或这笔已提交");
     const shape = this.engine.finish({
       rows,
@@ -342,6 +444,43 @@ export class InkModel {
       rotation: 0,
     };
     const { types } = this.binding.options;
+    const inkStroke = {
+      version: 1,
+      tool,
+      pen,
+      brush: { ...shape.stroke.brush },
+      count: rows.length / 4,
+    };
+    const appearance = {
+      ...getDefaultHandwriteStyle(),
+      themeColorId: style.color,
+      opacity: style.opacity,
+      size: style.width,
+    };
+    if (this.binding.options.canWriteInkBlocks?.() && inkStroke.count <= 1024) {
+      const last = this.binding
+        .readSnapshot()
+        .pages.find(p => p.id === page)
+        ?.children.at(-1);
+      const { command } = this.writer.append(page, last?.id, {
+        key: id,
+        geometry,
+        style: appearance,
+        brush: inkStroke,
+        rows: pen ? rows : rows.map((v, i) => (i % 4 === 2 ? 0.5 : v)),
+      });
+      const prepared =
+        command.type === "create"
+          ? this.binding.options.preparedContracts?.filter(
+              entry =>
+                (entry.id === types.handwrite.contractId ||
+                  entry.id === types[segment].contractId) &&
+                !this.binding.model.contracts.has(entry.id)
+            )
+          : undefined;
+      this.binding.submit([command], id, prepared);
+      return;
+    }
     const commands: WhiteboardModelCommand[] = [
       {
         type: "create",
@@ -353,13 +492,7 @@ export class InkModel {
           segmented: true,
           points: [],
           outline: [],
-          inkStroke: {
-            version: 1,
-            tool,
-            pen,
-            brush: { ...shape.stroke.brush },
-            count: rows.length / 4,
-          },
+          inkStroke,
         },
       },
       {
@@ -367,12 +500,7 @@ export class InkModel {
         id,
         patch: {
           name: "手写",
-          style: {
-            ...getDefaultHandwriteStyle(),
-            themeColorId: style.color,
-            opacity: style.opacity,
-            size: style.width,
-          },
+          style: appearance,
         },
       },
     ];
@@ -397,9 +525,9 @@ export class InkModel {
   }
   commit(targets: InkTarget[], commands: WhiteboardModelCommand[], id = crypto.randomUUID()) {
     if (!commands.length) return;
-    const current = new Map(this.targets.map(({ node }) => [node.id, node]));
+    const current = this.index();
     for (const { node } of targets) {
-      const latest = current.get(node.id);
+      const latest = current.get(node.id)?.node;
       if (!latest || (node !== latest && JSON.stringify(node) !== JSON.stringify(latest)))
         throw Error("目标笔迹已变化，请重新选择");
     }

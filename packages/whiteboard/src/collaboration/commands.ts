@@ -17,9 +17,30 @@ export function enterGroup(binding: CanvasBinding, group?: string): void {
   binding.group = group;
 }
 
-// 内置手写切口是独立标量。模型仍逐条校验契约与整板容量，只有资源或插件校验需要额外的完整候选。
-function isInkCutBatch(binding: CanvasBinding, commands: readonly WhiteboardModelCommand[]) {
+// 内置手写原笔与编辑字段是独立标量。模型仍逐条校验契约与整板容量，只有资源或插件校验需要额外的完整候选。
+function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardModelCommand[]) {
   if (!binding.ink || commands[0]?.type !== "set_data") return false;
+  const block = "host.whiteboard.ink-block";
+  const blockId = binding.options.types[block]?.contractId;
+  const physical = blockId && binding.model.contracts.get(blockId);
+  if (
+    physical &&
+    physical.type === block &&
+    physical.owner === "host.whiteboard" &&
+    !physical.resources.length &&
+    !binding.options.catalog?.get(blockId) &&
+    commands.every(
+      command =>
+        command.type === "set_data" &&
+        !Object.hasOwn(command, "unset") &&
+        binding.model.readElementIdentity(command.id)?.contractId === blockId &&
+        Object.entries(command.patch).every(
+          ([key, value]) =>
+            (key.startsWith("s/") || key.startsWith("e/")) && typeof value === "string"
+        )
+    )
+  )
+    return true;
   const id = binding.options.types.handwrite?.contractId;
   const contract = id && binding.model.contracts.get(id);
   if (
@@ -51,6 +72,9 @@ export function submit(
   )[] = []
 ) {
   assertWritable(binding, false);
+  const translated = binding.ink?.model.blocks.commands(commands);
+  if (translated && commands.length && !translated.length) return { createdIds: [] };
+  commands = translated ?? commands;
   if (binding.gesture && !binding.streamingGesture) {
     binding.board?.interactions.cancel();
     binding.endGesture(false);
@@ -96,11 +120,11 @@ export function submit(
         Object.keys(command.patch).length === 1 &&
         command.patch.geometry !== undefined
     );
-  const cutBatch = isInkCutBatch(binding, commands);
+  const inkBatch = isInkScalarBatch(binding, commands);
   const validate = commands.some(
     command =>
       command.type === "create" ||
-      (command.type === "set_data" && !cutBatch) ||
+      (command.type === "set_data" && !inkBatch) ||
       command.type === "patch_records"
   )
     ? (candidate: typeof binding.model, created: readonly string[]) => {
