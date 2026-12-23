@@ -6,4 +6,5 @@ export { hostWhiteboardExtensions } from "./src/extensions/authorApi";
 export { assertWhiteboardElementVersions } from "./src/extensions/versions";
 
 export { prepareBuiltinWhiteboardTypes } from "./src/collaboration/builtins";
+export { prepareInkWorkers } from "./src/ink/prepare";
 export { createInkWorkspace } from "./src/ink/workspace";

@@ -76,6 +76,8 @@ Agent 的在场提示由主进程按白板代次定向推给本机持有者，�
 
 白板列表挂载时，窗口可先准备原有的[草稿线程](/apps/desktop/src/services/whiteboard-documents/outbox.ts)及 IndexedDB 连接。预热不查询草稿、不打开文档会话。直接进入画布或预热失败时，正式读取仍在原线程路径进行。读取失败不能当作空草稿。
 
+从列表选择目标页时，画布包只根据该页的手写块位置与笔数摘要判断是否提前启动空的轮廓计算线程。未领用的线程会自行释放。点列和原件仍在文档会话建立、视口确定后按需读取，线程与失败回退由[画布包](/packages/whiteboard/docs/architecture.md#手写块与逐笔投影)管理。
+
 打开时，[桌面会话](/apps/desktop/src-electron/main/modules/whiteboard-documents/sessions.ts)把复制写入线程的预热放到后台，首次追加或投影仍与预热串行。预热失败时正式写入按已有路径重建校验线程。[文档客户端](/apps/desktop/src/services/whiteboard-documents/client.ts)并行查询本地草稿和装载基线。新模型在隔离状态下完成依赖、契约、结构和容量校验后才交给画布，复用同一版本的容量依据。如果打开时已有消费者持有模型，则保持其身份，沿用增量接纳。草稿仍须通过原有代次和作用域核对。
 
 [密集笔迹层](/packages/whiteboard/src/ink/Sheet.tsx)只处理当前视口内连续、可识别且没有独立旋转或翻转的内置笔迹。纯手写层先按世界坐标分格筛选，再用白板的视口规则裁剪。长稿平移时按笔迹 ID 复用交叠部分。普通书写保持 SVG 矢量路径。进入手写后，稳定视口有至少 256 笔且设备支持离屏画布时才准备[局部重绘线程](/packages/whiteboard/src/ink/sheet.worker.ts)。视口内混排图文、画框、协作指示、未知契约、导出或设备能力不足，沿用原有画板渲染。

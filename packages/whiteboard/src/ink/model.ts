@@ -57,6 +57,7 @@ type Node = WhiteboardElementSnapshot;
 export type InlineBatch = {
   elements: readonly BoardElement[];
   pending: ReadonlyMap<BoardElement, Node>;
+  initial: number;
 };
 export type InkTarget = { node: Node; view: StrokeView; bounds: ReturnType<typeof tiltedBounds> };
 export type InkInput = {
@@ -423,15 +424,14 @@ export class InkModel {
       if (!node || this.views.has(node)) continue;
       const source = this.blocks.inline(node);
       if (!source) continue;
-      if (initial < 96 && points < 6144) {
+      if (initial < 40 && points < 2560) {
         initial++;
         points += source.count;
-        continue;
       }
       if (!getThemeColorById(this.appearance(node).color)) return;
       pending.set(element, node);
     }
-    if (pending.size >= 384) return { elements, pending };
+    if (pending.size - initial >= 384) return { elements, pending, initial };
   }
   startInline(batch: InlineBatch, update: (remaining: ReadonlySet<BoardElement>) => void) {
     this.opening = batch;
@@ -440,6 +440,12 @@ export class InkModel {
     const remaining = new Set(batch.pending.keys());
     const styles = new Map<Node["style"], ReturnType<typeof readHandwriteStyle>>();
     const items = batch.pending.entries();
+    // 首批留给当前帧，先发出后台任务，再让画布同步拟合这些笔。
+    for (let i = 0; i < batch.initial; i++) {
+      const first = items.next();
+      if (first.done) break;
+      remaining.delete(first.value[0]);
+    }
     const take = () => {
       const work: { element: BoardElement; node: Node; input: Packed }[] = [];
       let points = 0;
@@ -465,6 +471,11 @@ export class InkModel {
       }
       return work;
     };
+    let frame = 0;
+    const publish = () => {
+      frame = 0;
+      if (active()) update(new Set(remaining));
+    };
     const stop = this.preparation.schedule(async () => {
       if (!active()) return false;
       try {
@@ -481,8 +492,11 @@ export class InkModel {
             this.placed(element as HandwriteElement);
           }
         });
-        if (!remaining.size) this.opening = undefined;
-        update(new Set(remaining));
+        if (!remaining.size) {
+          cancelAnimationFrame(frame);
+          this.opening = undefined;
+          update(new Set());
+        } else if (!frame) frame = requestAnimationFrame(publish);
         return remaining.size > 0;
       } catch {
         // 错误仍交给原本的逐笔校验，旧任务不应放行新视口。
@@ -493,7 +507,9 @@ export class InkModel {
         return false;
       }
     });
+    if (active()) update(new Set(remaining));
     return () => {
+      cancelAnimationFrame(frame);
       stop();
       cancelled = true;
       if (this.opening === batch) this.opening = undefined;

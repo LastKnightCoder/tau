@@ -1,6 +1,8 @@
 import type { InkPreview, PreparedFixedStroke } from "@tau/ink";
 import type { HandwriteStyle } from "../utils/HandwriteUtil";
 import type { StoredBrush } from "./pressure";
+import type { BoardElement } from "../types";
+import { blockType, packType } from "./packs";
 
 export interface PackedPen {
   encoded: string;
@@ -29,6 +31,56 @@ type Lane = {
 };
 
 const parallelism = 3;
+const idleMs = 1200;
+const spare = new Map<Worker, ReturnType<typeof setTimeout>>();
+const createWorker = () =>
+  new Worker(new URL("./prepare.worker.ts", import.meta.url), { type: "module" });
+
+// 列表只有块的初始位置和笔数。它只提示是否值得提前启动线程，不作为裁剪或取件依据。
+function denseRegion(elements: readonly BoardElement[]) {
+  const counts = new Map<string, number>();
+  for (const element of elements) {
+    if (element?.type !== blockType && element?.type !== packType) continue;
+    const count = element.data?.strokeCount;
+    const { x, y } = element.geometry ?? element;
+    if (!Number.isSafeInteger(count) || count <= 0 || !Number.isFinite(x) || !Number.isFinite(y))
+      continue;
+    const cell = x + "/" + y;
+    const total = (counts.get(cell) ?? 0) + count;
+    if (total >= 512) return true;
+    counts.set(cell, total);
+  }
+  return false;
+}
+
+// 只缓存尚未接收模块或原笔的空线程，领取后由当前画布独占并负责销毁。
+export function prepareInkWorkers(elements: readonly BoardElement[]) {
+  if (typeof Worker === "undefined" || spare.size >= parallelism || !denseRegion(elements)) return;
+  while (spare.size < parallelism) {
+    let worker: Worker;
+    try {
+      worker = createWorker();
+    } catch {
+      // 预启动失败不能阻止打开白板。
+      return;
+    }
+    const release = () => {
+      clearTimeout(spare.get(worker));
+      if (spare.delete(worker)) worker.terminate();
+    };
+    spare.set(worker, setTimeout(release, idleMs));
+    worker.onerror = release;
+  }
+}
+
+function takeWorker() {
+  const first = spare.entries().next();
+  if (first.done) return createWorker();
+  const [worker, timer] = first.value;
+  clearTimeout(timer);
+  spare.delete(worker);
+  return worker;
+}
 
 // 同一线程按投递顺序回包。退出、启动失败或超时均放行原件，由主线程正常校验和绘制。
 export class InkPreparation {
@@ -56,14 +108,15 @@ export class InkPreparation {
         this.active--;
       }
     };
-    for (let i = this.active; i < parallelism; i++) void pull();
+    // 最多提前领取一轮后续内联批次，避免主线程挂载路径时后台空等。
+    for (let i = this.active; i < parallelism * 2; i++) void pull();
     return () => {
       if (this.next === next) this.next = undefined;
     };
   }
 
   private start() {
-    const worker = new Worker(new URL("./prepare.worker.ts", import.meta.url), { type: "module" });
+    const worker = takeWorker();
     const lane: Lane = {
       worker,
       pending: [],
@@ -80,7 +133,7 @@ export class InkPreparation {
       const done = lane.pending.shift();
       if (!done) return;
       done(data ?? undefined);
-      if (!lane.pending.length) lane.idle = setTimeout(lane.release, 1200);
+      if (!lane.pending.length) lane.idle = setTimeout(lane.release, idleMs);
     };
     worker.postMessage(this.module);
     return lane;

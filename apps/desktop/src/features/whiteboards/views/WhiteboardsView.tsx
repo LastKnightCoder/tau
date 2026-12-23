@@ -7,6 +7,7 @@
  * 点卡片进入白板详情（whiteboard-detail）；多页白板悬停扫到哪页就打开哪页。
  */
 
+import { prepareInkWorkers } from "@tau/whiteboard/collaboration";
 import { prepareWhiteboardWriter } from "@/services/whiteboard-documents/registry";
 import { displayTitle } from "../format";
 import { useWhiteboardI18n, whiteboardTranslator } from "../i18n";
@@ -84,6 +85,8 @@ export function WhiteboardsView() {
         toast.error(whiteboardTranslator.t("list.noPage"));
         return;
       }
+      const page = item.pages.find(candidate => candidate.id === target);
+      if (page) prepareInkWorkers(page.elements);
       navigator.push("whiteboard-detail", { id: item.id, page: target });
     },
     [navigator]
