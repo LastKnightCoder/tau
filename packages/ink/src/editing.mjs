@@ -1,3 +1,4 @@
+import { controlsOf } from "./fixed.mjs";
 import { strokeGeometry } from "./geometry.mjs";
 
 export function cutMask(points, radius, transform) {
@@ -147,7 +148,8 @@ function insideSegment(x, y, from, to, margin) {
   return (px - t * dx) ** 2 + (py - t * dy) ** 2 <= margin * margin;
 }
 
-function insideCut({ points, radius }, x, y) {
+function insideCut({ points, radius }, x, y, inset = 0) {
+  radius -= inset;
   for (let i = points.length === 1 ? 0 : 1; i < points.length; i++) {
     if (insideSegment(x, y, points[Math.max(0, i - 1)], points[i], radius)) return true;
   }
@@ -201,6 +203,66 @@ function alreadyCut(stroke, { points, radius }, bounds) {
   return true;
 }
 
+// 二次曲线始终位于控制三角形内。逐段检查外接盒和橡皮扫过的胶囊，临界位置保留原来的像素复核。
+function outsideFixed(stroke, mask) {
+  const { geometry, dx, dy } = stroke;
+  const controls = controlsOf(geometry);
+  if (!controls || mask.points.length > 8) return false;
+  const [left, top, right, bottom] = geometry.bounds;
+  const tolerance =
+    0.01 + Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom)) * 1e-6;
+  const radius = mask.radius + tolerance;
+  for (let k = mask.points.length > 1 ? 1 : 0; k < mask.points.length; k++) {
+    const a = mask.points[Math.max(0, k - 1)],
+      b = mask.points[k];
+    const x = a[0] - dx,
+      y = a[1] - dy,
+      ux = b[0] - a[0],
+      uy = b[1] - a[1];
+    const minX = Math.min(x, x + ux) - radius,
+      maxX = Math.max(x, x + ux) + radius;
+    const minY = Math.min(y, y + uy) - radius,
+      maxY = Math.max(y, y + uy) + radius;
+    const len = ux * ux + uy * uy;
+    const near = (x0, y0, cx, cy, x1, y1, depth) => {
+      const l = Math.min(x0, cx, x1),
+        r = Math.max(x0, cx, x1);
+      if (l > maxX || r < minX) return false;
+      const t = Math.min(y0, cy, y1),
+        d = Math.max(y0, cy, y1);
+      if (t > maxY || d < minY) return false;
+      const vx = (l + r) / 2 - x,
+        vy = (t + d) / 2 - y;
+      const q = len ? Math.max(0, Math.min(1, (vx * ux + vy * uy) / len)) : 0;
+      const gap = (vx - q * ux) ** 2 + (vy - q * uy) ** 2;
+      if (gap <= radius * radius) return true;
+      if (gap > (radius + 0.5 * Math.sqrt((r - l) ** 2 + (d - t) ** 2)) ** 2) return false;
+      if (!depth) return true;
+      const ax = (x0 + cx) / 2,
+        ay = (y0 + cy) / 2,
+        bx = (x1 + cx) / 2,
+        by = (y1 + cy) / 2;
+      const mx = (ax + bx) / 2,
+        my = (ay + by) / 2;
+      return near(x0, y0, ax, ay, mx, my, depth - 1) || near(mx, my, bx, by, x1, y1, depth - 1);
+    };
+    let prevX = controls[0],
+      prevY = controls[1];
+    for (let i = 0; i < controls.length; i += 2) {
+      const j = i + 2 === controls.length ? 0 : i + 2;
+      const cx = controls[i],
+        cy = controls[i + 1];
+      const nextX = (cx + controls[j]) / 2,
+        nextY = (cy + controls[j + 1]) / 2;
+      if (near(prevX, prevY, cx, cy, nextX, nextY, 6)) return false;
+      prevX = nextX;
+      prevY = nextY;
+    }
+    if (near(prevX, prevY, prevX, prevY, controls[0], controls[1], 6)) return false;
+  }
+  return true;
+}
+
 // 只在笔和橡皮的交集取样。空白区擦过一笔不应把整张平板画布逐笔读回。
 export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region, viewport) {
   const { ratio, scale, x, y } = viewport;
@@ -220,7 +282,15 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
   const top = Math.max(y1 + stroke.dy, region?.[1] ?? -Infinity);
   const bottom = Math.min(y2 + stroke.dy, region?.[3] ?? Infinity);
   if (left > right || top > bottom) return false;
-  if (rows && mask && stroke.cuts.length && alreadyCut(stroke, mask, bounds)) return false;
+  if (
+    mask?.points &&
+    !mask.transform &&
+    !mask.contains &&
+    stroke.cuts.length &&
+    (rows || stroke.cuts.every(cut => !cut.transform)) &&
+    alreadyCut(stroke, mask, bounds)
+  )
+    return false;
   const x0 = Math.floor((x + left * scale) * ratio) - 1;
   const y0 = Math.floor((y + top * scale) * ratio) - 1;
   const endX = Math.ceil((x + right * scale) * ratio) + 1;
@@ -233,7 +303,10 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
     centerY = (top + bottom) / 2 - stroke.dy;
   const erased = (px, py) =>
     stroke.cuts.some(cut =>
-      stroke.kind === "fixed" ? ctx.isPointInPath(cut.shape, px, py) : insideCut(cut, px, py)
+      stroke.kind === "fixed"
+        ? (!cut.transform && cut.points.length <= 8 && insideCut(cut, px, py, 0.01)) ||
+          ctx.isPointInPath(cut.shape, px, py)
+        : insideCut(cut, px, py)
     );
   function visible(px, py) {
     const worldX = px + stroke.dx,
@@ -255,10 +328,12 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
     const [mx, my] = mask.points.at(-1);
     const px = mx - stroke.dx,
       py = my - stroke.dy;
+    const center = ctx.isPointInPath(outline, px, py);
+    if (center && visible(px, py)) return true;
+    if (!center && !mask.transform && !mask.contains && outsideFixed(stroke, mask)) return false;
     const hit = (u, v) => visible(u, v) && ctx.isPointInPath(outline, u, v);
     const r = mask.radius * 0.8;
-    if (hit(px, py) || hit(px - r, py) || hit(px + r, py) || hit(px, py - r) || hit(px, py + r))
-      return true;
+    if (hit(px - r, py) || hit(px + r, py) || hit(px, py - r) || hit(px, py + r)) return true;
   }
   for (let i = 0; rows && i < rows.length; i += 4) {
     if (visible(rows[i], rows[i + 1])) return true;
@@ -321,19 +396,29 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
       // 抗锯齿可能让同一像素的两侧分别含有墨迹和橡皮。删除前必须在同一位置验证两者。
       const unit = 1 / (ratio * scale);
       const steps = Math.min(32, Math.max(2, Math.ceil(unit * 16)));
-      for (let i = 3; i < data.length; i += 4) {
-        if (!data[i]) continue;
-        if (!mask) return true;
-        const pixel = (i - 3) / 4;
+      const intersectsPixel = (index, start, stride) => {
+        const pixel = (index - 3) / 4;
         const px = (u + (pixel % width) - x * ratio) * unit - stroke.dx;
         const py = (v + Math.floor(pixel / width) - y * ratio) * unit - stroke.dy;
-        for (let a = 0; a < steps; a++) {
-          for (let b = 0; b < steps; b++) {
-            const sx = px + ((a + 0.5) * unit) / steps;
-            const sy = py + ((b + 0.5) * unit) / steps;
+        for (let a = start; a < steps; a += stride) {
+          for (let b = start; b < steps; b += stride) {
+            const sx = px + ((a + 0.5) * unit) / steps,
+              sy = py + ((b + 0.5) * unit) / steps;
             if (visible(sx, sy) && ctx.isPointInPath(outline, sx, sy)) return true;
           }
         }
+        return false;
+      };
+      // 先在覆盖较深的像素试探原网格的子集，找不到交点时仍检查全部候选。
+      if (mask && steps >= 4) {
+        let best = 3;
+        for (let j = 7; j < data.length && data[best] < 240; j += 4)
+          if (data[j] > data[best]) best = j;
+        if (!data[best]) continue;
+        if (intersectsPixel(best, 1, Math.max(2, steps >> 2))) return true;
+      }
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] && (!mask || intersectsPixel(i, 0, 1))) return true;
       }
     }
   }

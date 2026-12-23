@@ -6,7 +6,7 @@ import { useWhiteboardChromeI18n } from "../i18n-chrome";
 import { DocumentBoardCanvas } from "./DocumentBoardCanvas";
 /**
  * 单页画布：托管文档统一落盘；不支持的旧快照拒绝打开。
- * 单页页面（whiteboard-content）与多页白板详情（whiteboard-detail）共用；多页里按页 id 作 key 重挂。
+ * 独立页按目标查询，白板详情直接复用当前目录的页头，同一文档换页时保留会话。
  *
  * ref 暴露 flush()：把未落库的改动立即保存并等它完成（复制这一页前调用，保证副本拿到最新内容）。
  * 画布显示时取走发给这一页的定位请求（沿跳转链回到这一级时定位来源卡片，见 navigation.ts）。
@@ -31,19 +31,8 @@ export interface BoardCanvasHandle {
   };
 }
 
-export function BoardCanvas({
-  id,
-  onLoaded,
-  onPresentationModeChange,
-  onDockWidthChange,
-  extensions,
-  standalone,
-  readonly,
-  errorFallback,
-  hostPriority,
-  hostActive = true,
-  ref,
-}: {
+interface Props {
+  header?: WhiteboardPageHeader;
   id: ContentEntityTarget;
   /** 页内容就绪（名称用于面包屑） */
   onLoaded?(content: WhiteboardPageHeader): void;
@@ -61,9 +50,39 @@ export function BoardCanvas({
   hostPriority?: number;
   hostActive?: boolean;
   ref?: Ref<BoardCanvasHandle>;
-}) {
+}
+
+export function BoardCanvas(props: Props) {
+  if (typeof props.id === "number" && props.header?.id === props.id)
+    return <ResolvedCanvas {...props} content={props.header} />;
+  return <PageCanvas {...props} />;
+}
+
+function PageCanvas(props: Props) {
   const { t } = useWhiteboardChromeI18n();
-  const { data: content, isPending, isError } = useWhiteboardContent(id);
+  const { data, isPending, isError } = useWhiteboardContent(props.id);
+  if (isPending) return <Loading />;
+  if (isError || !data) {
+    if (props.errorFallback !== undefined) return <>{props.errorFallback}</>;
+    return <div className="text-ink-2 p-6">{t("chrome.readFailed")}</div>;
+  }
+  return <ResolvedCanvas {...props} content={data} />;
+}
+
+function ResolvedCanvas({
+  content,
+  id,
+  onLoaded,
+  onPresentationModeChange,
+  onDockWidthChange,
+  extensions,
+  standalone,
+  readonly,
+  hostPriority,
+  hostActive = true,
+  ref,
+}: Props & { content: WhiteboardPageHeader }) {
+  const { t } = useWhiteboardChromeI18n();
   const documentRef = useRef<BoardCanvasHandle>(null);
   const documentData = content?.data;
   const managed =
@@ -95,11 +114,6 @@ export function BoardCanvas({
     [managed]
   );
 
-  if (isPending) return <Loading />;
-  if (isError || !content) {
-    if (errorFallback !== undefined) return <>{errorFallback}</>;
-    return <div className="text-ink-2 p-6">{t("chrome.readFailed")}</div>;
-  }
   const contentId = content.id ?? (typeof id === "number" ? id : undefined);
   if (managed && documentData && contentId !== undefined) {
     const { documentId, pageId } = documentData;

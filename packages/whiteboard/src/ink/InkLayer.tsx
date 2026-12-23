@@ -305,7 +305,7 @@ function InkControls({
     if (!moving || !selected.length) return;
     const ids = new Set(selected.map(t => t.node.id));
     const items = Array.from(
-      BOARD_TO_CONTAINER.get(board)?.querySelectorAll<SVGGElement>("[data-wb-stroke]") ?? []
+      BOARD_TO_CONTAINER.get(board)?.querySelectorAll<SVGGraphicsElement>("[data-wb-stroke]") ?? []
     ).filter(el => ids.has(el.dataset.wbStroke ?? ""));
     for (const el of items) el.style.visibility = "hidden";
     return () => {

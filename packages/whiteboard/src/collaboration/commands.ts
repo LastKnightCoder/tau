@@ -141,6 +141,8 @@ export function submit(
         command.patch.geometry !== undefined
     );
   const inkBatch = isInkScalarBatch(binding, commands);
+  const basis = inkBatch ? binding.model.readIncrementalSnapshot() : undefined;
+  let localErase: Parameters<typeof refresh>[1];
   const validate = commands.some(
     command =>
       command.type === "create" ||
@@ -190,13 +192,17 @@ export function submit(
       }
     }
     const structural = binding.model.tryLocalStructure(commands, origin, prepared, validate);
-    if (structural) return structural;
+    if (structural) {
+      const before = basis?.pages.find(page => page.id === binding.page);
+      if (structural.isolated && before) localErase = { roots: before.children, commands };
+      return structural;
+    }
     return chunked
       ? binding.model.submitChunks(commands, origin, prepared, [], validate)
       : binding.model.submit(commands, origin, prepared, validate);
   } finally {
     binding.writing = false;
-    refresh(binding);
+    refresh(binding, localErase);
   }
 }
 

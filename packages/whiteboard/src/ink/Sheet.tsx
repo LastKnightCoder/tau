@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { useMemo, useLayoutEffect, useRef, useState } from "react";
 import { type StoreApi, useStore } from "zustand";
 import { svgScale, type InkCut } from "@tau/ink";
 import useTheme from "../hooks/useTheme";
@@ -7,7 +7,7 @@ import { HANDWRITE_TOOL_ID } from "../constants/tools";
 import type { ViewPort } from "../types";
 import { renderStroke, unavailableInk } from "./Painted";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
-import type { InkModel } from "./model";
+import type { InkModel, StrokeView } from "./model";
 import { colorOf } from "./preferences";
 import type { CutPreview } from "./input";
 import type { Edit, Job, Result, Stamp } from "./sheet.worker";
@@ -20,32 +20,66 @@ interface SheetProps {
   erasing: StoreApi<boolean>;
 }
 
-// 长白板平移时可见区首笔不断变化。以原笔身份复用交叠部分，不能按窗口下标重新分组。
-const Stroke = memo(function Stroke({
-  element,
+// 整个可见层只订阅一次。复用与几何同寿命的路径，滚出缓存后不再单独持有旧路径。
+function Vectors({
+  elements,
   model,
   dark,
   preview,
-}: {
-  element: HandwriteElement;
-  model: InkModel;
-  dark: boolean;
-  preview: StoreApi<CutPreview>;
-}) {
-  const cuts = useStore(preview, current => current?.get(element.id));
-  if (cuts === "whole") return null;
-  const view = model.placed(element);
-  if (!view) return unavailableInk(element);
+}: Pick<SheetProps, "elements" | "model" | "preview"> & { dark: boolean }) {
+  const current = useStore(preview);
+  const paths = useMemo(
+    () =>
+      new WeakMap<
+        StrokeView,
+        { element: HandwriteElement; dark: boolean; cuts?: InkCut[]; svg: React.ReactElement }
+      >(),
+    []
+  );
+  return elements.map(element => {
+    const cuts = current?.get(element.id);
+    if (cuts === "whole") return null;
+    const view = model.placed(element);
+    if (!view) return <g key={element.id}>{unavailableInk(element)}</g>;
+    const last = paths.get(view);
+    if (last?.element === element && last.dark === dark && last.cuts === cuts) return last.svg;
+    const svg = strokePath(element, view, dark, cuts);
+    paths.set(view, { element, dark, cuts, svg });
+    return svg;
+  });
+}
+
+function strokePath(element: HandwriteElement, view: StrokeView, dark: boolean, cuts?: InkCut[]) {
+  const { shape, sx, sy, color, opacity } = view;
+  let transform = `translate(${element.x} ${element.y})`;
+  if (!cuts && !shape.stroke.cuts.length) {
+    // 无切口时把同一串变换直接交给矢量路径，避免为每一笔挂载额外的分组。
+    if (sx !== 1 || sy !== 1 || shape.left || shape.top)
+      transform += ` scale(${sx} ${sy}) translate(${-shape.left} ${-shape.top})`;
+    if (shape.stroke.kind !== "fixed") transform += ` scale(${svgScale})`;
+    return (
+      <path
+        key={element.id}
+        data-whiteboard-element-id={element.id}
+        data-wb-stroke={element.id}
+        transform={transform}
+        d={shape.pathAt(1)}
+        fill={colorOf(color, dark)}
+        fillOpacity={opacity}
+      />
+    );
+  }
   return (
     <g
+      key={element.id}
       data-whiteboard-element-id={element.id}
       data-wb-stroke={element.id}
-      transform={`translate(${element.x} ${element.y})`}
+      transform={transform}
     >
       {renderStroke(view, dark, cuts)}
     </g>
   );
-});
+}
 
 // Path2D 不能跨线程传输，也不应触发切口的惰性 shape getter。
 function encode({ points, radius, transform }: InkCut) {
@@ -315,16 +349,7 @@ export function InkSheet({ elements, viewport, model, preview, erasing }: SheetP
   const show = ready === key && active && canUse;
   return (
     <>
-      {!show &&
-        loaded.map(element => (
-          <Stroke
-            key={element.id}
-            element={element}
-            model={model}
-            preview={preview}
-            dark={isDark}
-          />
-        ))}
+      {!show && <Vectors elements={loaded} model={model} preview={preview} dark={isDark} />}
       {pending && (
         <path
           data-ink-unavailable=""

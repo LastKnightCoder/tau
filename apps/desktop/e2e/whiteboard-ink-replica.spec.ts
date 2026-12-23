@@ -28,6 +28,8 @@ const blocked = automatic || packed || pressure || process.env.INK_BLOCKS === "1
 const screens = Number(process.env.INK_SCREENS ?? 1);
 const cpu = Number(process.env.WHITEBOARD_INK_CPU ?? 1);
 const strokes = Number(process.env.INK_STROKES ?? 36);
+const eraseRounds = Number(process.env.INK_ERASE_ROUNDS ?? 1);
+const eraseOriginal = process.env.INK_ERASE_ORIGINAL === "1";
 const phases = process.env.INK_PHASES?.split(",").filter(Boolean);
 const enabled = (name: string) => !phases?.length || phases.includes(name);
 async function seed(sealed?: SeedBlock[]) {
@@ -70,11 +72,13 @@ async function sample(page: Page, watchPan: boolean) {
       readyAfter = 0;
     }
     if (watchPan) window.addEventListener("wheel", wheel, true);
+    performance.clearMarks("ink-clock-skew");
     performance.clearMeasures("ink-compute");
     performance.clearMeasures("ink-queue");
     performance.clearMeasures("ink-redraw");
     performance.clearMarks("ink-scene");
     performance.clearMeasures("ink-receipt");
+    performance.clearMeasures("ink-overhead");
     const phaseStart = performance.now();
     const frames: number[] = [],
       releases: number[] = [],
@@ -126,6 +130,9 @@ async function sample(page: Page, watchPan: boolean) {
       const sent = performance
         .getEntriesByName("ink-scene", "mark")
         .map(entry => Number((entry as PerformanceMark).detail));
+      const phaseEntries = (name: string) =>
+        performance.getEntriesByName(name).filter(m => m.startTime >= phaseStart);
+      const timings = (name: string) => stats(phaseEntries(name).map(m => m.duration));
       return {
         ...(watchPan ? { missingFrames, waits } : {}),
         transmitted: {
@@ -133,20 +140,12 @@ async function sample(page: Page, watchPan: boolean) {
           strokes: sent.reduce((sum, n) => sum + n, 0),
           max: Math.max(0, ...sent),
         },
-        compute: stats(performance.getEntriesByName("ink-compute", "measure").map(m => m.duration)),
-        queue: stats(performance.getEntriesByName("ink-queue", "measure").map(m => m.duration)),
-        redraw: stats(
-          performance
-            .getEntriesByName("ink-redraw", "measure")
-            .filter(m => m.startTime >= phaseStart)
-            .map(m => m.duration)
-        ),
-        receipt: stats(
-          performance
-            .getEntriesByName("ink-receipt", "measure")
-            .filter(m => m.startTime >= phaseStart)
-            .map(m => m.duration)
-        ),
+        clockSkew: phaseEntries("ink-clock-skew").length,
+        compute: timings("ink-compute"),
+        overhead: timings("ink-overhead"),
+        queue: timings("ink-queue"),
+        redraw: timings("ink-redraw"),
+        receipt: timings("ink-receipt"),
         frames: stats(frames),
         release: stats(releases),
         moves: stats(moves),
@@ -165,7 +164,7 @@ for (const sync of [false, true])
       !Number.isFinite(cpu) ||
       cpu < 1 ||
       screens > size ||
-      ![size, strokes, screens].every(n => Number.isSafeInteger(n) && n > 0) ||
+      ![size, strokes, screens, eraseRounds].every(n => Number.isSafeInteger(n) && n > 0) ||
       phases?.some(p => !["write", "pan", "zoom", "erase", "whole"].includes(p))
     )
       throw Error("请检查白板笔数、书写笔数和采样阶段");
@@ -229,15 +228,21 @@ for (const sync of [false, true])
             this.addEventListener("message", ({ data }) => {
               if (typeof data?.painted !== "number" || typeof data.completedAt !== "number") return;
               const start = data.painted;
-              const end = data.completedAt - performance.timeOrigin;
-              if (start < 0 || end < start) return;
+              const received = performance.now();
               const begin = data.beganAt - performance.timeOrigin;
-              if (begin <= end) {
-                performance.measure("ink-queue", { start, end: Math.max(start, begin) });
-                performance.measure("ink-compute", { start: begin, end });
+              const end = data.completedAt - performance.timeOrigin;
+              if (start < 0 || start > received || !(end >= begin)) return;
+              // 线程时钟可能有偏差。计算时长和收包时长分别用各自时钟，跨线程估算单列。
+              performance.measure("ink-compute", { start, duration: end - begin });
+              performance.measure("ink-receipt", { start, end: received });
+              const overhead = received - start - (end - begin);
+              if (overhead >= 0) performance.measure("ink-overhead", { start, duration: overhead });
+              if (begin < start || end > received) {
+                performance.mark("ink-clock-skew", { startTime: start });
+                return;
               }
+              performance.measure("ink-queue", { start, end: begin });
               performance.measure("ink-redraw", { start, end });
-              performance.measure("ink-receipt", { start });
             });
           }
         };
@@ -386,10 +391,6 @@ for (const sync of [false, true])
         await action();
         const result = await probe.evaluate(stop => stop());
         await probe.dispose();
-        if (process.env.INK_REQUIRE_RASTER === "1" && (phase === "erase" || phase === "whole")) {
-          expect(result.redraw.n).toBeGreaterThan(0);
-          await expect(root.locator("[data-ink-raster]")).toHaveCount(1);
-        }
         console.log(
           "INK_PHASE",
           JSON.stringify({
@@ -402,6 +403,13 @@ for (const sync of [false, true])
             uploads: session.uploads() - uploads,
           })
         );
+        if (process.env.INK_REQUIRE_RASTER === "1" && (phase === "erase" || phase === "whole")) {
+          // 每次真实绘制都要收到回执。只对两端时序自洽的回执估算单向时间。
+          expect(result.compute.n).toBeGreaterThan(0);
+          expect(result.receipt.n).toBe(result.compute.n);
+          expect(result.redraw.n + result.clockSkew).toBe(result.compute.n);
+          await expect(root.locator("[data-ink-raster]")).toHaveCount(1);
+        }
         await finishProfile(phase);
       };
       const duringErase = process.env.INK_HOLD === "erase";
@@ -410,6 +418,32 @@ for (const sync of [false, true])
         session.app.evaluate(() =>
           Reflect.get(globalThis, "__tauContentProductionAudit").resumeInk()
         );
+      if (hold) {
+        page.on("console", async message => {
+          if (message.text().includes("本机保存未完成"))
+            console.log(
+              "INK_FAILURE",
+              await message
+                .args()[1]
+                ?.evaluate(info => String(info?.error).slice(0, 180))
+                .catch(() => undefined)
+            );
+        });
+        await page.evaluate(() => {
+          window.electron.on(
+            "whiteboard-document:update",
+            (_e: unknown, update: { error?: string }) => {
+              if (update.error)
+                performance.mark("ink-session-update-error-" + update.error.slice(0, 150));
+            }
+          );
+          for (const event of ["drain", "resume", "detached"]) {
+            window.electron.on("whiteboard-document:" + event, () =>
+              performance.mark("ink-session-" + event)
+            );
+          }
+        });
+      }
       if (duringErase && !enabled("whole")) throw Error("交叠验证需要整笔擦除阶段");
       if (hold) {
         if (crash || (!packed && !automatic) || !enabled("write") || strokes < 3)
@@ -533,10 +567,10 @@ for (const sync of [false, true])
         const before = Date.now();
         await click("橡皮 · 局部");
         console.log("ERASER_SWITCH", Date.now() - before);
-        await run("erase", () => sweep(x + 30));
+        await run("erase", () => sweep(x + (eraseOriginal ? 246 : 30)));
       }
-      if (enabled("whole")) {
-        await click("橡皮 · 整笔");
+      for (let round = 0; enabled("whole") && round < eraseRounds; round++) {
+        if (!round) await click("橡皮 · 整笔");
         const shown = async () =>
           root.evaluate(node => {
             const raster = node.querySelector("[data-ink-raster]");
@@ -569,6 +603,13 @@ for (const sync of [false, true])
                 observer.disconnect();
                 return {
                   events,
+                  session: performance
+                    .getEntriesByType("mark")
+                    .filter(m => m.name.startsWith("ink-session-"))
+                    .map(m => m.name),
+                  retry: Array.from(document.querySelectorAll("button")).some(button =>
+                    button.textContent?.includes("重试保存")
+                  ),
                   min,
                   same: node.querySelector("[data-ink-input]") === input,
                   status: node.querySelector(".wb-ink [role=status]")?.textContent?.slice(0, 130),
@@ -578,7 +619,7 @@ for (const sync of [false, true])
             })
           : null;
         const mounted = await shown();
-        await run("whole", () => sweep(x + 210, duringErase));
+        await run("whole", () => sweep(x + 210, round === 0 && duringErase));
         const removed = mounted - (await shown());
         if (trace) {
           console.log(
@@ -820,7 +861,14 @@ for (const sync of [false, true])
           }
         }
         expect(snapshot.pages[0].recovery).toHaveLength(0);
-        const cut = nodes.filter(n => Object.keys(n.data).some(k => k.startsWith("cut-"))).length;
+        let cut = 0,
+          originalCuts = 0;
+        for (const [i, n] of nodes.entries()) {
+          if (!Object.keys(n.data).some(k => k.startsWith("cut-"))) continue;
+          cut++;
+          if (i < size) originalCuts++;
+        }
+        if (enabled("erase") && eraseOriginal) expect(originalCuts).toBeGreaterThan(0);
         if (enabled("erase")) expect(cut).toBeGreaterThan(0);
         console.log("INK_STORED", {
           size,
@@ -830,6 +878,7 @@ for (const sync of [false, true])
           count: nodes.length,
           physical: model.elements.size,
           cut,
+          originalCuts,
           bytes: Buffer.byteLength(saved, "base64"),
         });
         expect(nodes).toHaveLength(total + (distant ? 1 : 0));

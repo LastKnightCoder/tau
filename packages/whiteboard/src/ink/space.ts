@@ -33,6 +33,7 @@ export class InkSpace {
   private readonly large = new Set<Entry>();
   private readonly entries = new Map<string, Entry>();
   private list?: InkTarget[];
+  private nextOrder = 0;
 
   constructor(private readonly resolve: (node: Node) => StrokeView) {}
 
@@ -78,7 +79,24 @@ export class InkSpace {
   append(before: readonly Node[], after: readonly Node[], node: Node) {
     if (this.roots !== before || after.length !== before.length + 1 || after.at(-1) !== node)
       return;
-    this.insert(node, before.length);
+    this.insert(node, this.nextOrder++);
+    this.roots = after;
+    this.list = undefined;
+  }
+
+  // 擦除只改变命中笔，保留原层序空位。后续新笔排在所有旧笔之后。
+  erase(
+    before: readonly Node[],
+    after: readonly Node[],
+    changes: ReadonlyMap<string, { node: Node; removed: boolean }>
+  ) {
+    if (this.roots !== before) return;
+    for (const [id, { node, removed }] of changes) {
+      const existing = this.entries.get(id);
+      if (!existing) continue;
+      this.remove(existing);
+      if (!removed) this.insert(node, existing.order);
+    }
     this.roots = after;
     this.list = undefined;
   }
@@ -97,6 +115,7 @@ export class InkSpace {
       if (roots[entry.order] !== entry.target.node) this.remove(entry);
     }
     this.roots = roots;
+    this.nextOrder = roots.length;
     this.list = undefined;
     return this;
   }

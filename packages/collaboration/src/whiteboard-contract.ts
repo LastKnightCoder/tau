@@ -37,6 +37,32 @@ export function assertWhiteboardJson(value: unknown, depth = 0): void {
   throw new Error("白板数据必须是有限 JSON");
 }
 
+function protectedField(contract: WhiteboardElementContract, key: string) {
+  return (
+    unsafe.has(key) || key.startsWith(WHITEBOARD_RECORD_PREFIX) || contract.textFields.includes(key)
+  );
+}
+
+const emptyStringPatch = JSON.stringify({ patch: { "": "" }, unset: [] }).length;
+
+// 已存属性按单键计费。每个 UTF-16 单元最坏转义成六个 ASCII 字节，不能证明时仍走完整校验。
+export function hasSmallScalarFields(
+  contract: WhiteboardElementContract,
+  data: Iterable<[string, unknown]>
+) {
+  if (contract.domain !== "whiteboard-element" || WHITEBOARD_LIMITS.payloadDepth < 1) return false;
+  for (const [key, value] of data) {
+    if (typeof key !== "string" || protectedField(contract, key)) return false;
+    let bytes: number;
+    if (typeof value === "string") bytes = value.length * 6;
+    else if (value === null || typeof value === "boolean" || Number.isFinite(value))
+      bytes = JSON.stringify(value).length;
+    else return false;
+    if (emptyStringPatch + 6 * key.length + bytes > WHITEBOARD_LIMITS.patchBytes) return false;
+  }
+  return true;
+}
+
 /** 只验证首期普通属性补丁，不提交文档，也不代替资源授权或模型版本检查。 */
 export function assertWhiteboardDataPatch(
   contract: WhiteboardElementContract,
@@ -59,12 +85,7 @@ export function assertWhiteboardDataPatch(
     throw new Error("删除属性列表无效");
   const keys = [...Object.keys(patch), ...unset];
   if (
-    keys.some(
-      key =>
-        unsafe.has(key) ||
-        key.startsWith(WHITEBOARD_RECORD_PREFIX) ||
-        contract.textFields.includes(key)
-    ) ||
+    keys.some(key => protectedField(contract, key)) ||
     unset.some(key => Object.hasOwn(patch, key))
   )
     throw new Error("补丁覆盖受保护字段或存在冲突");

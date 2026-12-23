@@ -2,7 +2,11 @@ import { projectArrowTree } from "../utils/ArrowProjection";
 import { matchesCanvasContract } from "./types";
 import { canvasFields } from "./builtins";
 import { buildHandwriteElement } from "../extensions/creators/handwrite";
-import { inactiveMindRelationIds, type WhiteboardElementSnapshot } from "@tau/collaboration";
+import {
+  inactiveMindRelationIds,
+  type WhiteboardElementSnapshot,
+  type WhiteboardModelCommand,
+} from "@tau/collaboration";
 import { ColumnUtil } from "../utils/ColumnUtil";
 import { MindUtil } from "../utils/MindUtil";
 import type { BoardElement } from "../types/element";
@@ -139,6 +143,7 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   const inputs = [type, localEntity, measurement, binding.feedback.get(node.id)];
   const handwrite = type && node.type === "handwrite";
   const leaf =
+    (handwrite && binding.ink?.model.blocks.contains(node)) ||
     !node.children.length ||
     (handwrite && node.children.every(child => isStrokeSegment(binding, child)));
   const cached = leaf ? leaves.get(node) : undefined;
@@ -148,8 +153,11 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   }
   const container =
     type && contract?.domain === "whiteboard-element" ? contract.structure.container : "none";
-  const visibleChildren = node.children.filter(child => !isStrokeSegment(binding, child));
-  const children = visibleChildren.map(child => project(binding, child));
+  const children = leaf
+    ? []
+    : node.children
+        .filter(child => !isStrokeSegment(binding, child))
+        .map(child => project(binding, child));
   const next: BoardElement = {
     id: node.id,
     type: node.type,
@@ -237,7 +245,13 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
 }
 
 const plainInk = new WeakMap<CanvasBinding, BoardElement[]>();
-export function refresh(binding: CanvasBinding): void {
+export function refresh(
+  binding: CanvasBinding,
+  edit?: {
+    roots: readonly WhiteboardElementSnapshot[];
+    commands: readonly WhiteboardModelCommand[];
+  }
+): void {
   if (!binding.board || binding.closed) return;
   const snapshot = binding.readSnapshot();
   const page = snapshot.pages.find(page => page.id === binding.page);
@@ -249,6 +263,23 @@ export function refresh(binding: CanvasBinding): void {
     binding.board.children === plainInk.get(binding) &&
     snapshot === binding.model.readIncrementalSnapshot()
   ) {
+    if (edit) {
+      const patch = ink.blocks.patchErase(edit.roots, page.children, edit.commands);
+      if (patch && patch.before.length === binding.board.children.length) {
+        const rendered: BoardElement[] = [];
+        for (let i = 0; i < patch.before.length; i++) {
+          const id = patch.before[i].id;
+          const change = patch.changes.get(id);
+          if (!change) rendered.push(binding.board.children[i]);
+          else if (change.removed) binding.projections.delete(id);
+          else rendered.push(project(binding, change.node));
+        }
+        ink.space.erase(patch.before, patch.roots, patch.changes);
+        plainInk.set(binding, rendered);
+        binding.board.publishDocument(rendered);
+        return;
+      }
+    }
     const append = ink.blocks.append(page.children, id => binding.model.elements.has(id));
     if (append && append.prior.length === binding.board.children.length) {
       const rendered = [...binding.board.children, project(binding, append.node)];

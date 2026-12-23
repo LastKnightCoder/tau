@@ -36,8 +36,23 @@ it("跨格长笔只命中一次，移动、重排和撤销后按当前层序命�
     "long",
   ]);
   const added = stroke("added", 0, 10);
-  space.append(next, [...next, added], added);
+  const extended = [...next, added];
+  space.append(next, extended, added);
   expect(near()).toEqual(["edge", "long", "added"]);
+  const cut = { ...long, data: { "cut-a": JSON.stringify({ points: [[1, 1]], radius: 2 }) } };
+  const erased = [cut, added];
+  space.erase(
+    extended,
+    erased,
+    new Map([
+      [edge.id, { node: edge, removed: true }],
+      [moved.id, { node: moved, removed: true }],
+      [long.id, { node: cut, removed: false }],
+    ])
+  );
+  space.append(erased, [...erased, middle], middle);
+  expect(near()).toEqual(["long", "added", "middle"]);
+  expect(space.get("long")?.node.data).toEqual(cut.data);
   space.update(initial);
   expect(near()).toEqual(["long", "edge", "middle"]);
   expect(space.get("added")).toBeUndefined();

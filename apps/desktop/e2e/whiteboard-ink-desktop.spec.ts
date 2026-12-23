@@ -258,9 +258,12 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
           const inverse = svg.getScreenCTM()?.inverse();
           if (!inverse) throw Error("重开后缺少画布坐标系");
           return ids.map(id => {
-            const stroke = svg.querySelector<SVGGElement>(`[data-wb-stroke="${id}"]`);
-            const local = stroke?.querySelector("path")?.parentElement;
-            const matrix = local instanceof SVGGElement && local.getScreenCTM();
+            const stroke = svg.querySelector<SVGGraphicsElement>(`[data-wb-stroke="${id}"]`);
+            const local =
+              stroke instanceof SVGPathElement
+                ? stroke
+                : stroke?.querySelector("path")?.parentElement;
+            const matrix = local instanceof SVGGraphicsElement && local.getScreenCTM();
             if (!matrix) throw Error("重开后找不到已提交的笔迹 " + id);
             const { x, y } = new DOMPoint().matrixTransform(inverse.multiply(matrix));
             return { x, y };

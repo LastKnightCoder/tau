@@ -32,17 +32,21 @@ const invalid = () => new Error("手写块数据异常，已保留原始记录")
 const validField = (field: string) => /^[A-Za-z0-9._-]{1,100}$/.test(field);
 const validKey = (key: string) => /^[A-Za-z0-9_-]{1,80}$/.test(key);
 const tileSize = 1024;
-const styleKeys = [
-  "themeColorId",
-  "opacity",
-  "size",
-  "thinning",
-  "smoothing",
-  "streamline",
-  "simulatePressure",
-  "startCap",
-  "endCap",
-];
+// 按同一组具名字段读写紧凑样式，避免逐笔动态创建对象属性。
+function namedStyle(values: WhiteboardJson[]) {
+  return {
+    themeColorId: values[0],
+    opacity: values[1],
+    size: values[2],
+    thinning: values[3],
+    smoothing: values[4],
+    streamline: values[5],
+    simulatePressure: values[6],
+    startCap: values[7],
+    endCap: values[8],
+  };
+}
+const styleKeys = Object.keys(namedStyle([]));
 function encodeStyle(style: WhiteboardData) {
   return Object.keys(style).length === styleKeys.length &&
     styleKeys.every(key => Object.hasOwn(style, key))
@@ -52,7 +56,7 @@ function encodeStyle(style: WhiteboardData) {
 function decodeStyle(style: WhiteboardData | WhiteboardJson[]): WhiteboardData {
   if (!Array.isArray(style)) return style;
   if (style.length !== styleKeys.length) throw invalid();
-  return Object.fromEntries(styleKeys.map((key, i) => [key, style[i]]));
+  return namedStyle(style);
 }
 
 const bytes = new TextEncoder();
@@ -164,36 +168,16 @@ function decodeSource(
   const geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
   const style = decodeStyle(original);
   const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
-  if (brush !== null) data.inkStroke = brush;
+  if (brush !== null) {
+    assertWhiteboardJson(brush, 1);
+    data.inkStroke = brush;
+  }
   assertWhiteboardGeometry(geometry);
-  assertWhiteboardJson(data);
   if (!style || typeof style !== "object" || Array.isArray(style)) throw invalid();
   assertWhiteboardJson(style);
-  let samples: WhiteboardJson[] | undefined;
-  const part: Node = {
-    id: id + ".points",
-    contractId: types[segment].contractId,
-    type: segment,
-    geometry,
-    style: {},
-    fieldBindings: fields,
-    children: [],
-    data: {
-      get points() {
-        if (samples) return samples;
-        const cols = brush === null ? 3 : 4;
-        const rows = pack
-          ? packs.samples(pack, key, packed, count, cols)
-          : decodeWhiteboardSamples(packed, count, cols);
-        const points: WhiteboardJson[] = [];
-        for (let i = 0; i < rows.length; i += cols) {
-          const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
-          points.push(cols === 4 ? { ...point, time: rows[i + 3] } : point);
-        }
-        return (samples = points);
-      },
-    },
-  };
+  // 先建立几何索引。屏外原笔只有在访问分段、编辑或导出时才生成对应的子节点。
+  const segmentId = types[segment].contractId;
+  let children: Node[] | undefined;
   const node: Node = {
     id,
     type: "handwrite",
@@ -203,11 +187,39 @@ function decodeSource(
     name: "手写",
     data,
     fieldBindings: fields,
-    children: [part],
+    get children() {
+      if (children) return children;
+      let samples: WhiteboardJson[] | undefined;
+      const part: Node = {
+        id: id + ".points",
+        contractId: segmentId,
+        type: segment,
+        geometry,
+        style: {},
+        fieldBindings: fields,
+        children: [],
+        data: {
+          get points() {
+            if (samples) return samples;
+            const cols = brush === null ? 3 : 4;
+            const rows = pack
+              ? packs.samples(pack, key, packed, count, cols)
+              : decodeWhiteboardSamples(packed, count, cols);
+            const points: WhiteboardJson[] = [];
+            for (let i = 0; i < rows.length; i += cols) {
+              const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
+              points.push(cols === 4 ? { ...point, time: rows[i + 3] } : point);
+            }
+            return (samples = points);
+          },
+        },
+      };
+      releaseSamples.set(part.data, () => {
+        samples = undefined;
+      });
+      return (children = [part]);
+    },
   };
-  releaseSamples.set(part.data, () => {
-    samples = undefined;
-  });
   return { order, source: node };
 }
 
@@ -342,6 +354,83 @@ export class InkBlocks {
   }
   release(node: Node) {
     releaseSamples.get(node.children[0].data)?.();
+  }
+  // 只有本次隔离提交的切口和删除标记可以沿用旧笔序。其他更新仍从物理快照恢复。
+  patchErase(before: readonly Node[], roots: readonly Node[], commands: readonly Command[]) {
+    if (
+      !this.hasBlocks ||
+      before !== this.roots ||
+      before.length !== roots.length ||
+      before === roots
+    )
+      return;
+    const changed = new Map<string, Node>();
+    for (let i = 0; i < roots.length; i++) {
+      const root = roots[i];
+      if (before[i] === root) continue;
+      if (
+        before[i].id !== root.id ||
+        before[i].contractId !== root.contractId ||
+        !this.cache.has(before[i])
+      )
+        return;
+      changed.set(root.id, root);
+    }
+    const patches = new Map<Entry, Map<string, string>>();
+    const touched = new Set<string>();
+    for (const command of commands) {
+      if (command.type !== "set_data" || command.unset) return;
+      const root = changed.get(command.id);
+      if (!root) return;
+      touched.add(root.id);
+      for (const [field, value] of Object.entries(command.patch)) {
+        if (!field.startsWith("e/") || typeof value !== "string" || root.data[field] !== value)
+          return;
+        const split = field.indexOf("/", 2);
+        if (split < 0) return;
+        const name = field.slice(split + 1);
+        if (
+          !validField(name) ||
+          (!name.startsWith("cut-") && !(name.startsWith("remove-") && value === "1"))
+        )
+          return;
+        const key = field.slice(2, split);
+        if (!validKey(key)) return;
+        const entry = this.entries.get(root.id + "." + key);
+        if (!entry || entry.block !== root.id || entry.removed) return;
+        let edits = patches.get(entry);
+        if (!edits) patches.set(entry, (edits = new Map(entry.edits)));
+        edits.set(name, value);
+      }
+    }
+    if (!patches.size || changed.size !== touched.size) return;
+    const changes = new Map<string, Entry>();
+    for (const [entry, edits] of patches) {
+      const next = { ...entry, edits, ...applyEdits(entry.source, edits) };
+      changes.set(next.node.id, next);
+    }
+    const prior = this.expanded;
+    const visible: Node[] = [];
+    for (const node of prior) {
+      const next = changes.get(node.id);
+      if (!next?.removed) visible.push(next?.node ?? node);
+    }
+    for (let i = 0; i < roots.length; i++) {
+      if (before[i] === roots[i]) continue;
+      const previous = this.cache.get(before[i]);
+      if (!previous) return;
+      this.cache.set(
+        roots[i],
+        previous.map(item => changes.get(item.node.id) ?? item)
+      );
+    }
+    for (const [id, next] of changes) {
+      this.entries.set(id, next);
+      this.packed.add(next.node);
+    }
+    this.roots = roots;
+    this.expanded = visible;
+    return { before: prior, roots: visible, changes };
   }
   // 已核对的共享前缀不再展平或遍历。只接受末块追加，撤销、乱序合并和覆盖走完整差量核对。
   append(roots: readonly Node[], reserved: (id: string) => boolean) {

@@ -270,7 +270,8 @@ export class InkModel {
     if (
       node.type !== "handwrite" ||
       node.contractId !== this.binding.options.types.handwrite.contractId ||
-      node.children.some(c => c.contractId !== this.binding.options.types[segment]?.contractId)
+      (!this.blocks.contains(node) &&
+        node.children.some(c => c.contractId !== this.binding.options.types[segment]?.contractId))
     )
       throw invalid();
     const { data, style } = node;

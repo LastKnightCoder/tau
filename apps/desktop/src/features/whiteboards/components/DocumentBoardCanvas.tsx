@@ -59,7 +59,10 @@ import { usePageOptional } from "@/page/PageProvider";
 
 async function prepareInk() {
   const { default: base64 } = await import("virtual:tau-ink-wasm");
-  const bytes = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  const bytes =
+    typeof Uint8Array.fromBase64 === "function"
+      ? Uint8Array.fromBase64(base64)
+      : Uint8Array.from(atob(base64), c => c.charCodeAt(0));
   return createInkWorkspace(await WebAssembly.compile(bytes));
 }
 

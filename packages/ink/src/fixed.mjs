@@ -9,43 +9,55 @@ export function fixedOutlinePath(points) {
     return `M ${x} ${y} Z`;
   }
 
-  const [firstX, firstY] = points[0];
-  let path = `M ${firstX} ${firstY} Q`;
-
+  const controls = new Float64Array(points.length * 2);
   for (let i = 0; i < points.length; i++) {
-    const [x0, y0] = points[i];
-    const [x1, y1] = points[(i + 1) % points.length];
-    const mx = (x0 + x1) / 2;
-    const my = (y0 + y1) / 2;
-    path += ` ${x0} ${y0} ${mx} ${my}`;
+    controls[2 * i] = points[i][0];
+    controls[2 * i + 1] = points[i][1];
   }
+  return outlinePath(controls);
+}
 
-  return `${path} Z`;
+function outlinePath(controls) {
+  let path = `M ${controls[0]} ${controls[1]} Q`;
+  for (let i = 0; i < controls.length; i += 2) {
+    const next = i + 2 === controls.length ? 0 : i + 2;
+    const x = controls[i],
+      y = controls[i + 1];
+    path += ` ${x} ${y} ${(x + controls[next]) / 2} ${(y + controls[next + 1]) / 2}`;
+  }
+  return path + " Z";
+}
+
+const fixedControls = new WeakMap();
+export function controlsOf(geometry) {
+  return fixedControls.get(geometry);
 }
 
 // 只有历史轮廓时不伪造时间、压力和中心线。原始点和编辑属性由宿主持有。
 export function createFixedStroke(points, cuts = []) {
   if (!Array.isArray(points) || points.length < 3) throw Error("固定轮廓不完整");
   const bounds = [Infinity, Infinity, -Infinity, -Infinity];
-  let controls = [];
+  let controls = new Float64Array(points.length * 2);
+  let index = 0;
   for (const point of points) {
     if (!Array.isArray(point) || point.length !== 2 || !point.every(Number.isFinite))
       throw Error("固定轮廓坐标无效");
     const [x, y] = point;
-    controls.push([x, y]);
+    controls[index++] = x;
+    controls[index++] = y;
     bounds[0] = Math.min(bounds[0], x);
     bounds[1] = Math.min(bounds[1], y);
     bounds[2] = Math.max(bounds[2], x);
     bounds[3] = Math.max(bounds[3], y);
   }
   if (bounds[0] === bounds[2] || bounds[1] === bounds[3]) throw Error("固定轮廓没有面积");
-  // 整板打开时只校验并记录边界。首次显示或命中后释放这份局部控制点。
+  // 以双精度平铺控制点，显示路径与擦除查询使用同一批坐标。
   let path, outline;
   const geometry = {
     bounds,
     get path() {
       if (path === undefined) {
-        path = fixedOutlinePath(controls);
+        path = outlinePath(controls);
         controls = undefined;
       }
       return path;
@@ -54,6 +66,8 @@ export function createFixedStroke(points, cuts = []) {
       return (outline ??= new Path2D(this.path));
     },
   };
+  // 长笔只保留路径，走通用命中流程。
+  if (controls.length <= 2048) fixedControls.set(geometry, controls);
   return { kind: "fixed", geometry, dx: 0, dy: 0, cuts };
 }
 

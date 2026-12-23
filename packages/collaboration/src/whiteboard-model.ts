@@ -25,7 +25,11 @@ import {
   type NodeTreeHistoryOptions,
 } from "./node-tree-history";
 import { WHITEBOARD_LIMITS, assertWhiteboardBudget } from "./model-limits";
-import { assertWhiteboardDataPatch, assertWhiteboardJson } from "./whiteboard-contract";
+import {
+  assertWhiteboardDataPatch,
+  assertWhiteboardJson,
+  hasSmallScalarFields,
+} from "./whiteboard-contract";
 import { sharedValueEquals } from "./shared-values";
 import { waitForDocumentInput } from "./remote-updates";
 import {
@@ -2429,11 +2433,14 @@ export class WhiteboardModel {
       if (!(record.get("data") instanceof Y.Map) || !(record.get("style") instanceof Y.Map))
         throw new Error("白板属性根无效");
       if (!unchanged?.has(elementId)) {
-        const data = readWhiteboardData(record.get("data") as Y.Map<unknown>, field =>
-          assertWhiteboardDataPatch(contract, { [field]: [] })
-        );
-        for (const [key, value] of Object.entries(data))
-          assertWhiteboardDataPatch(contract, { [key]: value });
+        const stored = record.get("data") as Y.Map<unknown>;
+        if (!hasSmallScalarFields(contract, stored)) {
+          const data = readWhiteboardData(stored, field =>
+            assertWhiteboardDataPatch(contract, { [field]: [] })
+          );
+          for (const [key, value] of Object.entries(data))
+            assertWhiteboardDataPatch(contract, { [key]: value });
+        }
         assertWhiteboardJson(Object.fromEntries(record.get("style") as Y.Map<unknown>));
       }
       for (const field of contract.textFields) {

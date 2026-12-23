@@ -84,11 +84,8 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
   }, [page, pages, board?.activeWhiteboardContentId]);
   const activePage = pages.find(p => p.id === activeId);
   const databaseName = useSettingStore(state => state.setting.database.active);
-  const documentId = (
-    board?.whiteboardContentList.find(item => item.id === activeId)?.data as
-      | { documentId?: string }
-      | undefined
-  )?.documentId;
+  const header = board?.whiteboardContentList.find(item => item.id === activeId);
+  const documentId = header?.data.documentId;
   useAppContextProvider("whiteboard-detail", "白板详情", () =>
     board
       ? {
@@ -250,6 +247,7 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
             <BoardCanvas
               key={documentId ?? activeId}
               id={activeId}
+              header={header}
               ref={canvasRef}
               standalone
               onPresentationModeChange={setPresenting}

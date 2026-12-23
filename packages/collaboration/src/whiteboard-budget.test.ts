@@ -573,6 +573,34 @@ describe("白板模型预算与写入边界", () => {
       0
     );
   });
+  it("重开时按转义后的字节校验每个标量，短字符串也不能覆盖保护字段", async () => {
+    const { board, page, shape } = await fixture();
+    const target = create(board, shape, pageParent(page));
+    const data = board.elements.get(target)?.get("data");
+    if (!(data instanceof Y.Map)) throw Error("测试白板缺少元素属性");
+    const budget = WHITEBOARD_LIMITS.patchBytes - bytes({ patch: { "s/笔": "" }, unset: [] });
+    const value = "\u0001".repeat(Math.floor(budget / 6)) + "x".repeat(budget % 6);
+    data.set("s/笔", value);
+    const opened = await WhiteboardModel.openCheckpoint(Y.encodeStateAsUpdate(board.doc));
+    try {
+      expect(flat(opened.read())[0].data["s/笔"]).toBe(value);
+    } finally {
+      opened.dispose();
+      opened.doc.destroy();
+    }
+    data.set("s/笔", value + "x");
+    await expect(WhiteboardModel.openCheckpoint(Y.encodeStateAsUpdate(board.doc))).rejects.toThrow(
+      "预算"
+    );
+    data.delete("s/笔");
+    for (const key of ["source", "__proto__", "\u0000record:bad"]) {
+      data.set(key, "a");
+      await expect(
+        WhiteboardModel.openCheckpoint(Y.encodeStateAsUpdate(board.doc))
+      ).rejects.toThrow();
+      data.delete(key);
+    }
+  });
   it("不同补丁累积的数据可超过单补丁限额，不把 64 KiB 误作元素总量", async () => {
     const { board, page, shape } = await fixture(),
       target = create(board, shape, pageParent(page));
