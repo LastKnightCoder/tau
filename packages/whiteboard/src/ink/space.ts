@@ -27,6 +27,18 @@ function overlaps(a: ElementBounds, b: ElementBounds) {
   return a.minX <= b.maxX && a.minY <= b.maxY && a.maxX >= b.minX && a.maxY >= b.minY;
 }
 
+// 共用惰性访问器，避免给屏外每一笔额外创建闭包。
+class Target implements InkTarget {
+  constructor(
+    readonly node: Node,
+    readonly bounds: ElementBounds,
+    private readonly resolve: (node: Node) => StrokeView
+  ) {}
+  get view() {
+    return this.resolve(this.node);
+  }
+}
+
 export class InkSpace {
   private roots?: readonly Node[];
   private readonly cells = new Map<string, Set<Entry>>();
@@ -48,17 +60,6 @@ export class InkSpace {
       }
   }
 
-  private target(node: Node, bounds: ElementBounds): InkTarget {
-    const resolve = this.resolve;
-    return {
-      node,
-      bounds,
-      get view() {
-        return resolve(node);
-      },
-    };
-  }
-
   private insert(node: Node, order: number) {
     if (node.type !== "handwrite") return;
     const flags = whiteboardEditingFields(node.style);
@@ -67,7 +68,7 @@ export class InkSpace {
     const bounds = g.rotation
       ? tiltedBounds(g, g.rotation)
       : { minX: g.x, minY: g.y, maxX: g.x + g.width, maxY: g.y + g.height };
-    const target = this.target(node, bounds);
+    const target = new Target(node, bounds, this.resolve);
     const entry = { target, order, cells: coverage(bounds) };
     this.entries.set(node.id, entry);
     if (!entry.cells) this.large.add(entry);
@@ -99,7 +100,7 @@ export class InkSpace {
       const existing = this.entries.get(id);
       if (!existing) continue;
       if (removed) this.remove(existing);
-      else existing.target = this.target(node, existing.target.bounds);
+      else existing.target = new Target(node, existing.target.bounds, this.resolve);
     }
     this.roots = after;
     this.list = undefined;

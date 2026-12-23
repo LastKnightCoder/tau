@@ -139,7 +139,14 @@ type Entry = {
 };
 const emptyEdits: ReadonlyMap<string, string> = new Map();
 const fields = Object.freeze({ data: Object.freeze({}) });
-const releaseSamples = new WeakMap<WhiteboardData, () => void>();
+const buffers = new WeakMap<WhiteboardData, { rows(): Float64Array; release(): void }>();
+
+export function timedPoints(rows: Float64Array) {
+  const points: { x: number; y: number; pressure: number; time: number }[] = [];
+  for (let i = 0; i < rows.length; i += 4)
+    points.push({ x: rows[i], y: rows[i + 1], pressure: rows[i + 2], time: rows[i + 3] });
+  return points;
+}
 
 function decodeSource(
   types: Types,
@@ -191,6 +198,12 @@ function decodeSource(
     get children() {
       if (children) return children;
       let samples: WhiteboardJson[] | undefined;
+      let buffer: Float64Array | undefined;
+      const cols = brush === null ? 3 : 4;
+      const rows = () =>
+        (buffer ??= pack
+          ? packs.samples(pack, key, packed, count, cols)
+          : decodeWhiteboardSamples(packed, count, cols));
       const part: Node = {
         id: id + ".points",
         contractId: segmentId,
@@ -202,21 +215,22 @@ function decodeSource(
         data: {
           get points() {
             if (samples) return samples;
-            const cols = brush === null ? 3 : 4;
-            const rows = pack
-              ? packs.samples(pack, key, packed, count, cols)
-              : decodeWhiteboardSamples(packed, count, cols);
+            const values = rows();
+            if (cols === 4) return (samples = timedPoints(values));
             const points: WhiteboardJson[] = [];
-            for (let i = 0; i < rows.length; i += cols) {
-              const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
-              points.push(cols === 4 ? { ...point, time: rows[i + 3] } : point);
-            }
+            for (let i = 0; i < values.length; i += 3)
+              points.push({ x: values[i], y: values[i + 1], pressure: values[i + 2] });
+            buffer = undefined;
             return (samples = points);
           },
         },
       };
-      releaseSamples.set(part.data, () => {
-        samples = undefined;
+      buffers.set(part.data, {
+        rows,
+        release() {
+          samples = undefined;
+          buffer = undefined;
+        },
       });
       return (children = [part]);
     },
@@ -254,10 +268,17 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
   for (const [field, value] of Object.entries(root.data)) {
     if (pack && (field === "source" || field === "hash" || field === "size" || field === "byFile"))
       continue;
-    const [kind, key, edit, ...extra] = field.split("/");
-    if (typeof value !== "string" || !validKey(key ?? "") || extra.length) throw invalid();
-    if (kind === "s" && edit === undefined) strokes.set(key, value);
-    else if (kind === "e" && edit && validField(edit)) {
+    if (typeof value !== "string") throw invalid();
+    if (field.startsWith("s/")) {
+      const key = field.slice(2);
+      if (!validKey(key)) throw invalid();
+      strokes.set(key, value);
+    } else if (field.startsWith("e/")) {
+      const split = field.indexOf("/", 2);
+      if (split < 0) throw invalid();
+      const key = field.slice(2, split);
+      const edit = field.slice(split + 1);
+      if (!validKey(key) || !validField(edit)) throw invalid();
       let patch = patches.get(key);
       if (!patch) patches.set(key, (patch = new Map()));
       patch.set(edit, value);
@@ -366,8 +387,13 @@ export class InkBlocks {
   contains(node: Node) {
     return this.packed.has(node);
   }
+  // 只给已核对的块内压感笔读取原始列，复制和导出仍使用完整分段。
+  pressureRows(node: Node) {
+    if (this.packed.has(node) && node.data.inkStroke !== undefined)
+      return buffers.get(node.children[0].data)?.rows();
+  }
   release(node: Node) {
-    releaseSamples.get(node.children[0].data)?.();
+    buffers.get(node.children[0].data)?.release();
   }
   // 只有本次隔离提交的切口和删除标记可以沿用旧笔序。其他更新仍从物理快照恢复。
   patchErase(before: readonly Node[], roots: readonly Node[], commands: readonly Command[]) {

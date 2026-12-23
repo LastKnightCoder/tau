@@ -18,14 +18,15 @@ export function fixedOutlinePath(points) {
 }
 
 function outlinePath(controls) {
-  let path = `M ${controls[0]} ${controls[1]} Q`;
+  const path = ["M", controls[0], controls[1], "Q"];
   for (let i = 0; i < controls.length; i += 2) {
     const next = i + 2 === controls.length ? 0 : i + 2;
     const x = controls[i],
       y = controls[i + 1];
-    path += ` ${x} ${y} ${(x + controls[next]) / 2} ${(y + controls[next + 1]) / 2}`;
+    path.push(x, y, (x + controls[next]) / 2, (y + controls[next + 1]) / 2);
   }
-  return path + " Z";
+  path.push("Z");
+  return path.join(" ");
 }
 
 const fixedControls = new WeakMap();

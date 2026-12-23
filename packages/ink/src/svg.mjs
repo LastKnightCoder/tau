@@ -111,30 +111,77 @@ class ContourReducer {
 const units = 1024;
 export const svgScale = 1 / units;
 const unit = value => Math.round(value * units);
+// 直接写入有界的 ASCII 缓冲，避免挂载时逐笔展开成千上万个临时字符串。
+// outline 同步消费数值点列，不会把缓冲交给画布、预览或下一帧。
+const pathBytes = new Uint8Array(16384);
+const decodePath = new TextDecoder();
+
 function pathData(rows, start = 0, end = rows.length) {
-  let d = "";
+  let data = "",
+    size = 0;
+  function flush() {
+    data += decodePath.decode(pathBytes.subarray(0, size));
+    size = 0;
+  }
+  function text(value) {
+    for (let i = 0; i < value.length; i++) pathBytes[size++] = value.charCodeAt(i);
+  }
+  function integer(value) {
+    if (value < 0) {
+      pathBytes[size++] = 45;
+      value = -value;
+    }
+    // 大坐标保留 JS 原有的指数表示，不经 32 位整数转换。
+    if (!(value < 10000000)) return text(String(value));
+    if (value < 1000) size += value < 10 ? 1 : value < 100 ? 2 : 3;
+    else if (value < 100000) size += value < 10000 ? 4 : 5;
+    else size += value < 1000000 ? 6 : 7;
+    let pos = size;
+    do {
+      pathBytes[--pos] = 48 + (value % 10);
+      value = (value / 10) | 0;
+    } while (value);
+  }
+  function pair(command, x, y) {
+    // 一个完整圆含一对坐标和两段弧，连同指数表示的数值始终小于 256 字节。
+    if (size > pathBytes.length - 256) flush();
+    pathBytes[size++] = command.charCodeAt(0);
+    integer(unit(x));
+    pathBytes[size++] = 32;
+    integer(unit(y));
+  }
+  function halfCircle(radius, dx) {
+    pathBytes[size++] = 97;
+    integer(radius);
+    pathBytes[size++] = 32;
+    integer(radius);
+    text(" 0 1 1 ");
+    integer(dx);
+    text(" 0");
+  }
   outline(
     rows,
     end,
     {
       moveTo(x, y) {
-        d += "M" + unit(x) + " " + unit(y);
+        pair("M", x, y);
       },
       lineTo(x, y) {
-        d += " " + unit(x) + " " + unit(y);
+        pair(" ", x, y);
       },
       arc(x, y, r) {
         const radius = Math.max(1, unit(r));
-        const a = "a" + radius + " " + radius + " 0 1 1 ";
-        d += a + -2 * radius + " 0" + a + 2 * radius + " 0";
+        halfCircle(radius, -2 * radius);
+        halfCircle(radius, 2 * radius);
       },
       closePath() {
-        d += "Z";
+        pathBytes[size++] = 90;
       },
     },
     start
   );
-  return d;
+  flush();
+  return data;
 }
 
 export function svgPath(rows, level) {

@@ -37,6 +37,25 @@ test("交错预览、重放和取消后，续写的轮廓与一次落笔一致",
   assert.throws(() => pen.update(ink));
 });
 
+test("跨过原点的长折线按短段预览与整笔重建在缓冲区交界处没有缺口", () => {
+  const engine = createInkEngine(bytes);
+  const brush = naturalBrush(5);
+  const preview = createSvgPreview(engine, "pen", brush, 2);
+  const raw = [];
+  try {
+    // 预览逐批送入短段，重开一次生成完整路径。丢失或重复写入中间片段会导致两者不同。
+    for (let i = -128; i <= 128; i++) {
+      raw.push(i * 96, (i % 3) * 8, 0.25 + (i & 1) / 2, raw.length * 2);
+      if (i % 4 === 0) preview.update(raw);
+    }
+    const actual = preview.update(raw).parts.join("");
+    const { rows } = engine.geometry({ ...createStroke(raw, "pen", 0, 1, "test"), brush });
+    assert.equal(actual, svgPath(rows, 2));
+  } finally {
+    preview.close();
+  }
+});
+
 test("错误续批终止本次预览，不能污染已交付样本或下一笔", () => {
   const engine = createInkEngine(bytes);
   const brush = naturalBrush(3);

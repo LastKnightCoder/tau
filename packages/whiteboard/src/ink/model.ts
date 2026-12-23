@@ -12,7 +12,7 @@ import {
 } from "@tau/ink";
 import { cutMask, type InkHitContext } from "@tau/ink/canvas";
 import { type WhiteboardModelCommand, type WhiteboardElementSnapshot } from "@tau/collaboration";
-import { InkBlockWriter, InkBlocks } from "./blocks";
+import { InkBlockWriter, InkBlocks, timedPoints } from "./blocks";
 import { InkPacks } from "./packs";
 import { InkSpace } from "./space";
 import type { BoardElement, ViewPort } from "../types";
@@ -64,7 +64,7 @@ export function brushFor(tool: InkTool, pen: Pen, motionScale?: number) {
     return motionBrush(pen.width, pen.response, motionScale);
   return naturalBrush(pen.width / (tool === "high" ? 3.5 : 1), pen.response);
 }
-function checkedSamples(node: Node, meta: StoredBrush) {
+function checkedSamples(node: Node, meta: StoredBrush, packed?: Float64Array) {
   if (
     !meta ||
     meta.version !== 1 ||
@@ -86,6 +86,16 @@ function checkedSamples(node: Node, meta: StoredBrush) {
     meta.brush.width > 64
   )
     throw invalid();
+  if (packed) {
+    // 解码器已检查每一列的有限性，时间顺序和压力范围仍以双精度原值判定。
+    if (packed.length !== meta.count * 4) throw invalid();
+    let time = 0;
+    for (let i = 0; i < packed.length; i += 4) {
+      if (packed[i + 2] < 0 || packed[i + 2] > 1 || packed[i + 3] < time) throw invalid();
+      time = packed[i + 3];
+    }
+    return packed;
+  }
   const points: Sample[] = [];
   for (const child of node.children) {
     if (child.type !== segment || !Array.isArray(child.data.points) || !child.data.points.length)
@@ -152,13 +162,14 @@ export class InkModel {
   private readonly views = new WeakMap<Node, StrokeView>();
   private readonly projected = new WeakMap<object, StrokeView>();
   private readonly ctx: InkHitContext;
-  private readonly samples = new WeakMap<Node, Sample[]>();
+  private readonly samples = new WeakMap<Node, Sample[] | Float64Array>();
   private readonly projections = new WeakMap<
     Node,
     { points: HandwriteInputPoint[]; outline: InkPoint[] }
   >();
   readonly space = new InkSpace(node => this.view(node));
   private readonly deferred = new WeakMap<BoardElement, Node>();
+  private readonly accessors = this.createAccessors();
   private readonly failed = new WeakSet<Node>();
   private readonly resident = new Map<Node, number>();
   private residentPoints = 0;
@@ -205,7 +216,13 @@ export class InkModel {
       const raw = this.samples.get(node);
       // 只按本次投影查找。撤销或原笔损坏时不能误用同一 data 对象上一次的轮廓。
       const source = raw ? { points: raw, outline: [] } : this.reader.read(node);
-      const projected = { points: source.points.slice(), outline: source.outline };
+      const projected = {
+        points:
+          source.points instanceof Float64Array
+            ? timedPoints(source.points)
+            : source.points.slice(),
+        outline: source.outline,
+      };
       this.projected.set(projected.points, view);
       this.projections.set(node, projected);
       return projected;
@@ -213,6 +230,30 @@ export class InkModel {
       return undefined;
     }
   };
+  // 同一画布共享访问器，按元素身份查当前投影，避免为每个屏外节点分配三份闭包。
+  private createAccessors() {
+    const read = (element: BoardElement) => {
+      const node = this.deferred.get(element);
+      if (!node || this.blocks.waiting(node.id)) return;
+      const projection = this.project(node);
+      if (!projection && !this.blocks.waiting(node.id)) this.failed.add(node);
+      return projection;
+    };
+    return {
+      points: {
+        enumerable: true,
+        get(this: BoardElement) {
+          return read(this)?.points;
+        },
+      },
+      outline: {
+        enumerable: true,
+        get(this: BoardElement) {
+          return read(this)?.outline;
+        },
+      },
+    };
+  }
   // 同步核对原始分段和笔刷。空间查询、显示或复制首次读取笔迹时再计算轮廓。
   defer(node: Node, element: BoardElement) {
     if (
@@ -239,16 +280,7 @@ export class InkModel {
       return true;
     }
     this.deferred.set(element, node);
-    const read = () => {
-      if (this.blocks.waiting(node.id)) return;
-      const projection = this.project(node);
-      if (!projection && !this.blocks.waiting(node.id)) this.failed.add(node);
-      return projection;
-    };
-    Object.defineProperties(element, {
-      points: { enumerable: true, get: () => read()?.points },
-      outline: { enumerable: true, get: () => read()?.outline },
-    });
+    Object.defineProperties(element, this.accessors);
     return true;
   }
   available(element: HandwriteElement) {
@@ -301,19 +333,23 @@ export class InkModel {
       frame: Frame | undefined;
     if (data.inkStroke !== undefined) {
       const meta = data.inkStroke as unknown as StoredBrush;
-      const points = this.samples.get(node) ?? checkedSamples(node, meta);
+      const points =
+        this.samples.get(node) ?? checkedSamples(node, meta, this.blocks.pressureRows(node));
       this.samples.set(node, points);
-      const rows = new Float32Array(points.length * 4);
-      points.forEach(({ x, y, pressure, time }, i) =>
-        rows.set([x, y, meta.pen ? pressure : -1, time], i * 4)
-      );
+      const rows = points instanceof Float64Array ? points : new Float32Array(points.length * 4);
+      if (!(points instanceof Float64Array)) {
+        points.forEach(({ x, y, pressure, time }, i) => {
+          rows[i * 4] = x;
+          rows[i * 4 + 1] = y;
+          rows[i * 4 + 2] = pressure;
+          rows[i * 4 + 3] = time;
+        });
+      }
       tool = meta.tool;
       const brush = { ...meta.brush, width: width / (tool === "high" ? 3.5 : 1) };
-      shape = this.engine.shape({
-        ...createStroke(rows, tool, 0, 1, meta.pen ? "笔" : "鼠标"),
-        brush,
-        cuts: readCuts(node),
-      });
+      const stroke = createStroke(rows, tool, 0, 1, meta.pen ? "笔" : "鼠标");
+      if (!meta.pen) for (let i = 2; i < stroke.rows.length; i += 4) stroke.rows[i] = -1;
+      shape = this.engine.shape({ ...stroke, brush, cuts: readCuts(node) });
     } else {
       const original = this.reader.read(node);
       const factor = width / original.style.size;
@@ -346,7 +382,10 @@ export class InkModel {
     if (![sx, sy].every(x => x > 0 && Number.isFinite(x))) throw invalid();
     const view = { shape, sx, sy, color, width, opacity, tool, canWiden, frame };
     if (this.blocks.contains(node)) {
-      const count = (node.children[0].data.points as unknown[]).length;
+      const count =
+        data.inkStroke !== undefined
+          ? (data.inkStroke as unknown as StoredBrush).count
+          : (node.children[0].data.points as unknown[]).length;
       this.resident.set(node, count);
       this.residentPoints += count;
     }
@@ -417,6 +456,8 @@ export class InkModel {
         return elements;
       this.layer = elements;
     }
+    // 容器尚未测量时裁剪区只有平移余量，恢复视角前不要在原点取件、构建笔迹。
+    if (view.width <= expand / view.zoom && view.height <= expand / view.zoom) return [];
     const margin = Math.max((3 * expand) / view.zoom, view.width / 2);
     const targets = this.visibleTargets(view, margin);
     if (targets.length === elements.length) return elements;
