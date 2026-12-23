@@ -131,7 +131,7 @@ function InkControls({
     )
       return [];
     const ids = new Set(entries.map(e => e.id));
-    const selected = model.targets.filter(t => ids.has(t.node.id));
+    const selected = model.selected(ids);
     return selected.length === entries.length ? selected : [];
   }, [selection, model, waiting]);
   const invalid = useMemo(

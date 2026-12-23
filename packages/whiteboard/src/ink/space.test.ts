@@ -57,3 +57,45 @@ it("跨格长笔只命中一次，移动、重排和撤销后按当前层序命�
   expect(near()).toEqual(["long", "edge", "middle"]);
   expect(space.get("added")).toBeUndefined();
 });
+
+it("浏览、圈选和擦除共享笔序，原地续写及未访问区域的删除都能立即命中最新状态", () => {
+  const index = new InkSpace(() => {
+    throw Error("空间查询不依赖点列");
+  });
+  const distant = stroke("distant", -5400, 40);
+  const edge = stroke("edge", -256, 256);
+  const line = stroke("turned", -50, 100);
+  const rotated = { ...line, geometry: { ...line.geometry, rotation: 90 } };
+  const locked = { ...stroke("locked", 0, 50), style: { "host.whiteboard.locked": true } };
+  const remote = stroke("remote", 5800, 40);
+  const initial = [distant, edge, rotated, locked, remote];
+  const crossing = { minX: 0, maxX: 1, minY: 0, maxY: 1 };
+  const ids = (use: "browse" | "edit") => index.query(crossing, use).map(t => t.node.id);
+  index.update(initial);
+  expect(ids("browse")).toEqual(["edge", "turned"]);
+  expect(index.query({ ...crossing, minY: 44, maxY: 45 }, "browse").map(t => t.node.id)).toEqual([
+    "turned",
+  ]);
+  expect(ids("edit")).toEqual(["edge", "turned"]);
+  const fresh = stroke("fresh", 0, 10);
+  const extended = [...initial, fresh];
+  index.append(initial, extended, fresh);
+  expect(ids("edit")).toEqual(["edge", "turned", "fresh"]);
+  const after = [distant, rotated, locked, fresh];
+  index.erase(
+    extended,
+    after,
+    new Map([
+      ["edge", { node: edge, removed: true }],
+      ["remote", { node: remote, removed: true }],
+    ])
+  );
+  const requested = new Set(["fresh", "locked", "remote", "distant"]);
+  expect(index.selected(requested).map(t => t.node.id)).toEqual(["distant", "fresh"]);
+  expect(index.selected(requested, "input").map(t => t.node.id)).toEqual(["fresh", "distant"]);
+  expect(ids("browse")).toEqual(["turned", "fresh"]);
+  expect(index.query({ minX: 5799, maxX: 5900, minY: 0, maxY: 1 }, "edit")).toEqual([]);
+  index.update(initial);
+  expect(index.selected(requested).map(t => t.node.id)).toEqual(["distant", "remote"]);
+  expect(ids("edit")).toEqual(["edge", "turned"]);
+});

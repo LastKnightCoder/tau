@@ -278,16 +278,12 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
           if (tap) break;
         }
       }
-      const available = new Set(model.targets.map(t => t.node.id));
-      state.select(
-        [
-          ...adjustSelection(
-            selection.map(t => t.node.id),
-            hits,
-            action
-          ),
-        ].filter(id => available.has(id))
+      const ids = adjustSelection(
+        selection.map(t => t.node.id),
+        hits,
+        action
       );
+      state.select(model.selected(ids, "input").map(t => t.node.id));
     } else if (eraseHits) {
       flushEraser();
       model.erase(eraseHits, whole);

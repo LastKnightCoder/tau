@@ -166,6 +166,15 @@ function readCuts(node: Node, frame?: Frame) {
   return cuts;
 }
 
+function queryBounds(view: ViewPort, padding: number) {
+  return {
+    minX: view.minX - padding,
+    minY: view.minY - padding,
+    maxX: view.minX + view.width + padding,
+    maxY: view.minY + view.height + padding,
+  };
+}
+
 export class InkModel {
   readonly engine: Engine;
   readonly blocks: InkBlocks;
@@ -581,7 +590,7 @@ export class InkModel {
     // 按行进方向先近后远分配预读额度，只查外框，不提前构建几何。
     for (let step = 1; step <= 2; step++) {
       const next = { ...view, minX: view.minX + dx * step, minY: view.minY + dy * step };
-      const targets = this.visibleTargets(next, CULL_CELL_PX / view.zoom);
+      const targets = this.visibleTargets(next, CULL_CELL_PX / view.zoom, "browse");
       if (Math.abs(dy) / view.height >= Math.abs(dx) / view.width) {
         targets.sort(
           dy > 0 ? (a, b) => a.bounds.minY - b.bounds.minY : (a, b) => b.bounds.maxY - a.bounds.maxY
@@ -652,7 +661,9 @@ export class InkModel {
     // 容器尚未测量时裁剪区只有平移余量，恢复视角前不要在原点取件、构建笔迹。
     if (view.width <= expand / view.zoom && view.height <= expand / view.zoom) return [];
     const margin = Math.max((3 * expand) / view.zoom, view.width / 2);
-    const targets = this.visibleTargets(view, margin);
+    const box = queryBounds(view, margin);
+    if (index.canKeepLayer(box)) return elements;
+    const targets = index.query(box, "browse");
     if (targets.length === elements.length) return elements;
     const candidates: BoardElement[] = [];
     for (const { node } of targets) {
@@ -665,13 +676,11 @@ export class InkModel {
   get targets(): InkTarget[] {
     return this.index().all;
   }
-  visibleTargets(view: ViewPort, padding: number) {
-    return this.index().query({
-      minX: view.minX - padding,
-      minY: view.minY - padding,
-      maxX: view.minX + view.width + padding,
-      maxY: view.minY + view.height + padding,
-    });
+  selected(ids: ReadonlySet<string>, order: "layer" | "input" = "layer") {
+    return this.index().selected(ids, order);
+  }
+  visibleTargets(view: ViewPort, padding: number, use: "browse" | "edit" = "edit") {
+    return this.index().query(queryBounds(view, padding), use);
   }
   nearby(x: number, y: number, r: number) {
     return this.index().query({ minX: x - r, minY: y - r, maxX: x + r, maxY: y + r });
