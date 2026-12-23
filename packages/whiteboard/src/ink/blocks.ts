@@ -2,8 +2,11 @@ import {
   assertWhiteboardGeometry,
   assertWhiteboardJson,
   WHITEBOARD_LIMITS,
+  LOCAL_ASSET_PREFIX,
   decodeWhiteboardSamples,
   encodeWhiteboardSamples,
+  type InkDraft,
+  type InkDrafts,
   type WhiteboardData,
   type WhiteboardElementSnapshot,
   type WhiteboardGeometry,
@@ -53,13 +56,21 @@ function decodeStyle(style: WhiteboardData | WhiteboardJson[]): WhiteboardData {
 }
 
 const bytes = new TextEncoder();
-type Tail = { id: string; page: string; x: number; y: number; count: number; size: number };
+type Tail = {
+  external: boolean;
+  id: string;
+  page: string;
+  x: number;
+  y: number;
+  count: number;
+  size: number;
+};
 
 // 只追加到本次输入会话自己新建的末块，避免撤销建块时带走另一设备的新增笔迹。
 export class InkBlockWriter {
   private tail?: Tail;
   constructor(private readonly types: Types) {}
-  append(page: string, lastId: string | undefined, input: Input) {
+  append(page: string, lastId: string | undefined, input: Input, drafts?: InkDrafts) {
     const { geometry, style, key, rows, brush } = input;
     const columns = brush === null ? 3 : 4;
     if (!validKey(key) || geometry.rotation !== 0) throw invalid();
@@ -79,26 +90,34 @@ export class InkBlockWriter {
       !tail ||
       tail.page !== page ||
       tail.id !== lastId ||
+      tail.external !== !!drafts ||
+      (drafts && !drafts.appending(LOCAL_ASSET_PREFIX + tail.id, tail.count)) ||
       x < tail.x - margin ||
       x >= tail.x + tileSize + margin ||
       y < tail.y - margin ||
       y >= tail.y + tileSize + margin ||
       tail.count >= 64 ||
       tail.size + size > 32 * 1024;
-    const block = fresh ? { id: crypto.randomUUID(), page, x: tx, y: ty, count: 0, size: 0 } : tail;
+    const block = fresh
+      ? { external: !!drafts, id: crypto.randomUUID(), page, x: tx, y: ty, count: 0, size: 0 }
+      : tail;
+    const draft: InkDraft | undefined = drafts
+      ? { source: LOCAL_ASSET_PREFIX + block.id, index: block.count, row: [key, packed] }
+      : undefined;
+    if (draft) source[source.length - 1] = draft.index;
     const patch = { ["s/" + key]: JSON.stringify([block.count, ...source]) };
     const command: Command = fresh
       ? {
           type: "create",
           id: block.id,
-          contractId: this.types[blockType].contractId,
+          contractId: this.types[draft ? packType : blockType].contractId,
           parent: { kind: "page", id: page },
           geometry: { x: tx, y: ty, width: tileSize, height: tileSize, rotation: 0 },
-          data: patch,
+          data: draft ? { source: draft.source, byFile: true, ...patch } : patch,
         }
       : { type: "set_data", id: block.id, patch };
     this.tail = { ...block, count: block.count + 1, size: block.size + size };
-    return { command, id: block.id };
+    return { command, id: block.id, draft };
   }
 }
 
@@ -220,7 +239,8 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
   const strokes = new Map<string, string>();
   const patches = new Map<string, Map<string, string>>();
   for (const [field, value] of Object.entries(root.data)) {
-    if (pack && (field === "source" || field === "hash" || field === "size")) continue;
+    if (pack && (field === "source" || field === "hash" || field === "size" || field === "byFile"))
+      continue;
     const [kind, key, edit, ...extra] = field.split("/");
     if (typeof value !== "string" || !validKey(key ?? "") || extra.length) throw invalid();
     if (kind === "s" && edit === undefined) strokes.set(key, value);
@@ -271,6 +291,11 @@ export class InkBlocks {
   private readonly packed = new WeakSet<Node>();
   private hasBlocks = false;
   private external = false;
+  private inlineLength = 0;
+  // 已编码字符串长度只作保守的分流依据，最终容量仍由白板模型核算。
+  get writePacks() {
+    return this.external || this.inlineLength >= WHITEBOARD_LIMITS.documentBytes / 4;
+  }
   constructor(
     private readonly types: Types,
     readonly packs = new InkPacks()
@@ -323,7 +348,11 @@ export class InkBlocks {
     const before = this.roots;
     if (!this.hasBlocks || !before || before === roots) return;
     const tail = roots.at(-1);
-    if (!tail || tail.type !== blockType || tail.contractId !== this.types[blockType]?.contractId)
+    if (
+      !tail ||
+      (tail.type !== blockType && tail.type !== packType) ||
+      tail.contractId !== this.types[tail.type]?.contractId
+    )
       return;
     const fresh = roots.length === before.length + 1;
     if (!fresh && (roots.length !== before.length || before.at(-1)?.id !== tail.id)) return;
@@ -343,6 +372,8 @@ export class InkBlocks {
       return;
     const prior = this.expanded;
     this.cache.set(tail, next);
+    if (tail.type === packType) this.external = true;
+    else this.inlineLength += entry.raw.length;
     this.entries.set(entry.node.id, entry);
     this.keys.add(entry.key);
     this.packed.add(entry.node);
@@ -356,7 +387,8 @@ export class InkBlocks {
       (root.type === blockType || root.type === packType) &&
       root.contractId === this.types[root.type]?.contractId;
     const active = roots.some(isBlock);
-    let external = false;
+    let external = false,
+      inlineLength = 0;
     const entries = new Map<string, Entry>(),
       keys = new Set<string>();
     const expanded: Node[] = [];
@@ -374,12 +406,14 @@ export class InkBlocks {
           const { node } = entry;
           if (entries.has(node.id) || reserved?.(node.id)) throw invalid();
           entries.set(node.id, entry);
+          if (!entry.pack) inlineLength += entry.raw.length;
           keys.add(entry.key);
           this.packed.add(node);
           if (!entry.removed) expanded.push(node);
         }
       }
     this.external = external;
+    this.inlineLength = inlineLength;
     this.hasBlocks = active;
     this.roots = roots;
     this.keys = keys;

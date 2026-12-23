@@ -1,6 +1,7 @@
 import { prepareReplicaContentInput } from "../content-runtime/resource-input";
 import {
   prepareWhiteboardResources,
+  incomingInk,
   stageWhiteboardResource,
   whiteboardResourceFile,
   whiteboardResourceAlias,
@@ -779,17 +780,30 @@ export function registerWhiteboardDocumentIpc(
       }
     }
   );
-  handle("append", async (event, leaseId: string, batchId: string, update: Uint8Array) => {
-    const receipt = await module().sessions.append(
-      leaseId,
-      module().leaseOwner(event, leaseId),
-      batchId,
-      update,
-      "renderer"
-    );
-    if (!receipt.error) publishSaved(leaseId);
-    return receipt;
-  });
+  handle("draft-owners", (event, leaseId: string) =>
+    module().sessions.draftOwners(leaseId, module().leaseOwner(event, leaseId))
+  );
+  handle(
+    "append",
+    async (
+      event,
+      leaseId: string,
+      batchId: string,
+      update: Uint8Array,
+      originals?: import("@tau/collaboration").InkOriginal[]
+    ) => {
+      const receipt = await module().sessions.append(
+        leaseId,
+        module().leaseOwner(event, leaseId),
+        batchId,
+        update,
+        "renderer",
+        originals === undefined ? undefined : incomingInk(originals)
+      );
+      if (!receipt.error) publishSaved(leaseId);
+      return receipt;
+    }
+  );
   handle("snapshot", (event, leaseId: string) =>
     module().sessions.snapshot(leaseId, module().leaseOwner(event, leaseId))
   );

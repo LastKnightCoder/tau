@@ -234,7 +234,8 @@ function BoundDocumentCanvas({
       pageId: initialPage.current,
       documentId: identity.documentId,
       ink,
-      canWriteInkBlocks: () => !hasSharedResources(client),
+      canWriteInkBlocks: () => !client.doc.share.has("meta") && !hasSharedResources(client),
+      inkDrafts: client.inkDrafts,
       createContentCopy: async id => {
         await client.flush();
         if (!client.leaseId) throw new Error("白板会话已关闭");

@@ -58,6 +58,16 @@ if (process.env.TAU_INK_PACK_AUDIT === "1") {
   audit.inkReads = { count: 0, bytes: 0, failed: 0, fault: process.env.TAU_INK_PACK_FAULT || "" };
   const handle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, listener) => {
+    if (channel === "whiteboard-document:append")
+      return handle(channel, async (...args) => {
+        if (audit.holdInk && args[4]?.length) {
+          audit.holdInk = false;
+          await new Promise(resolve => {
+            audit.resumeInk = resolve;
+          });
+        }
+        return listener(...args);
+      });
     if (channel !== "whiteboard-document:resource-read") return handle(channel, listener);
     return handle(channel, async (...args) => {
       const info = audit.inkReads;

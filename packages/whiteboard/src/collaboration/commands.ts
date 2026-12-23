@@ -52,9 +52,11 @@ function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardM
       // 已检查的唯一文件槽不参与逐笔编辑。修改原件或索引仍走完整候选校验。
       const node = binding.model.readElementData(command.id);
       if (!node) return false;
-      inkPack(node.data);
+      const pack = inkPack(node.data);
+      const appending = !pack.hash && binding.options.inkDrafts?.appending(pack.reference);
       return Object.entries(command.patch).every(
-        ([key, value]) => key.startsWith("e/") && typeof value === "string"
+        ([key, value]) =>
+          (key.startsWith("e/") || (appending && key.startsWith("s/"))) && typeof value === "string"
       );
     })
   )

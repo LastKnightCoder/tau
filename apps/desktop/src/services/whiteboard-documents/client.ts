@@ -5,7 +5,7 @@ import {
 } from "@tau/database-replication/diagnostics";
 import { getDatabaseConnection } from "@/services/command-context";
 import * as Y from "yjs";
-import { WhiteboardModel } from "@tau/collaboration";
+import { InkDrafts, type InkDraft, type InkOriginal, WhiteboardModel } from "@tau/collaboration";
 import { logThrottled } from "@/utils/throttled-log";
 import type {
   WhiteboardDocumentOpen,
@@ -23,6 +23,7 @@ export interface PendingWhiteboardUpdate {
   clientId: string;
   sequence: number;
   update: Uint8Array;
+  ink?: InkDraft;
 }
 export interface WhiteboardOutbox {
   list(
@@ -35,7 +36,13 @@ export interface WhiteboardOutbox {
 }
 export interface WhiteboardDocumentBackend {
   open(target: WhiteboardDocumentTarget, viewId: string): Promise<WhiteboardDocumentOpen>;
-  append(leaseId: string, batchId: string, update: Uint8Array): Promise<WhiteboardDocumentReceipt>;
+  append(
+    leaseId: string,
+    batchId: string,
+    update: Uint8Array,
+    originals?: InkOriginal[]
+  ): Promise<WhiteboardDocumentReceipt>;
+  draftOwners?(leaseId: string): Promise<string[]>;
   flush(leaseId: string): Promise<WhiteboardDocumentReceipt>;
   snapshot(leaseId: string): Promise<WhiteboardDocumentOpen>;
   release(leaseId: string, draftsDrained?: boolean): Promise<void>;
@@ -118,6 +125,7 @@ export class WhiteboardDocumentClient {
     }
   }
   private listeners = new Set<() => void>();
+  readonly inkDrafts = new InkDrafts();
   private pending: PendingWhiteboardUpdate[] = [];
   private incoming: WhiteboardDocumentEvent[] = [];
   private receiveTail = Promise.resolve();
@@ -248,7 +256,14 @@ export class WhiteboardDocumentClient {
       this.observedRevision = opened.revision;
       const stored: PendingWhiteboardUpdate[] = [];
       const scope = scopeOf(opened);
+      // 活跃窗口尚可向同一原件续写，不能把它的草稿前缀提前封存。
+      const owners = new Set(
+        drafts.some(d => d.ink) && this.backend.draftOwners
+          ? await this.backend.draftOwners(leaseId)
+          : []
+      );
       for (const draft of drafts) {
+        if (owners.has(draft.clientId)) continue;
         if (draft.scope === scope) {
           stored.push(draft);
           continue;
@@ -256,6 +271,7 @@ export class WhiteboardDocumentClient {
         if (
           this.doc.share.has("meta") &&
           this.doc.getMap("meta").get("version") === 3 &&
+          !draft.ink &&
           earlierDraft(draft.scope, opened)
         )
           continue;
@@ -267,6 +283,10 @@ export class WhiteboardDocumentClient {
           "applied"
         )
           throw new Error("白板恢复草稿缺少依赖，不能丢弃");
+        this.inkDrafts.restore(
+          stored.flatMap(record => (record.ink ? [record.ink] : [])),
+          this.model
+        );
         this.pending.push(...stored);
       }
       this.doc.on("update", this.local);
@@ -294,8 +314,8 @@ export class WhiteboardDocumentClient {
     transaction: Y.Transaction
   ) => {
     if (!transaction.local || this.closed || !this.opened) return;
-    this.stage(update);
-    if (this.coalesceUpdates) this.scheduleCheckpoint();
+    const record = this.stage(update);
+    if (this.coalesceUpdates || record.ink) this.scheduleCheckpoint();
     else void this.flush().catch(() => undefined);
   };
   finishComposition(): void {
@@ -326,6 +346,8 @@ export class WhiteboardDocumentClient {
       sequence: ++this.sequence,
       update: new Uint8Array(update),
     };
+    const ink = this.inkDrafts.take();
+    if (ink) record.ink = ink;
     this.pending.push(record);
     void this.persist(record).catch(error => {
       // 队列持续写不进（如存储配额已满）时拖拽会连发失败：按文档节流，省略的条数随汇总写出
@@ -480,7 +502,14 @@ export class WhiteboardDocumentClient {
         for (;;) {
           while (this.pending.length) {
             const records = this.pending.slice();
+            const sources = this.inkDrafts.freeze(
+              records.flatMap(record => (record.ink ? [record.ink] : []))
+            );
             for (const record of records) await this.persist(record);
+            const originals: InkOriginal[] = [];
+            for (const source of sources) originals.push(await this.inkDrafts.original(source));
+            if (this.stale || this.closed || this.opened !== opened)
+              throw new Error("白板会话已变化，草稿已保留");
             const update =
               records.length === 1
                 ? records[0].update
@@ -500,7 +529,9 @@ export class WhiteboardDocumentClient {
             this.appending = update;
             let receipt: WhiteboardDocumentReceipt;
             try {
-              receipt = await this.backend.append(opened.leaseId, batchId, update);
+              receipt = originals.length
+                ? await this.backend.append(opened.leaseId, batchId, update, originals)
+                : await this.backend.append(opened.leaseId, batchId, update);
             } catch (error) {
               if (
                 !repaired &&
@@ -525,6 +556,7 @@ export class WhiteboardDocumentClient {
             await this.outbox.remove(records.map(record => record.batchId));
             for (const record of records) this.persisted.delete(record.batchId);
             this.pending.splice(0, records.length);
+            this.inkDrafts.release(sources);
             this.set(receipt);
             if (receipt.error) throw new Error(receipt.error);
             if (background && this.pending.length) return;
@@ -586,6 +618,8 @@ export class WhiteboardDocumentClient {
           try {
             await this.preservePending();
             if (!this.drains.has(event.requestId) || this.closed || this.stale) return;
+            if (this.pending.some(record => record.ink))
+              throw new Error("手写原件尚未登记，已保留本机完整草稿");
             const draft = Y.mergeUpdates(this.pending.map(record => record.update));
             await this.backend.drained(event.requestId, undefined, draft);
             return;

@@ -71,108 +71,111 @@ export async function bootBoard(
         token: relay.token,
       })
     );
-  try {
-    const home = join(directory, "home");
-    const app = await _electron.launch({
-      executablePath: localRequire("electron"),
-      cwd: desktop,
-      args: [
-        join(desktop, "e2e/content-production/bootstrap.cjs"),
-        "--user-data-dir=" + join(directory, "user-data"),
-      ],
-      env: {
-        PATH: process.env.PATH ?? "",
-        HOME: home,
-        USERPROFILE: home,
-        TAU_HOME_DIR: home,
-        TMPDIR: join(directory, "temporary"),
-        TAU_TELEMETRY_DISABLED: "1",
-        TAU_CONTENT_PRODUCTION_DIRECTORY: directory,
-        TAU_CONTENT_PRODUCTION_APP: process.env.TAU_CONTENT_PRODUCTION_APP_OVERRIDE ?? desktop,
-        TAU_CONTENT_PRODUCTION_PORT: String(await availablePort()),
-        TAU_CONTENT_PRODUCTION_FOREGROUND_TIMING: "1",
-        TAU_WHITEBOARD_DESKTOP: "1",
-        ...(process.env.INK_PACKS === "1"
-          ? {
-              TAU_INK_PACK_AUDIT: "1",
-              TAU_INK_PACK_FAULT: peer ? "" : (process.env.INK_FAULT ?? ""),
-            }
-          : {}),
-        ...(relay ? { TAU_REPLICA_VALIDATION: "1", TAU_REPLICA_RELAY_URL: relay.url } : {}),
-      },
-      timeout: 45000,
-    });
-    started(app);
-    let uploads = 0;
-    for (const stream of [app.process().stderr, app.process().stdout])
-      if (stream)
-        createInterface({ input: stream }).on("line", line => {
-          if (line.includes("[replica:transport]") && /"uploadBytes":[1-9]/.test(line)) uploads++;
-          if (line.includes("[replica:capture]") && line.includes("businessMs")) {
-            const o = JSON.parse(line.slice(line.indexOf("{")));
-            console.log(
-              "CAPTURE",
-              JSON.stringify({
-                duration: o.durationMs,
-                normalize: o.normalizeMs,
-                persist: o.persistMs,
-                projection: o.projectionMs,
-                business: o.businessMs,
-              })
-            );
-          }
-        });
-    const page = await app.firstWindow();
-    await page.waitForFunction(() => !!window.electron?.invoke);
-    // IPC 监听早于资料库窗口绑定。只重试只读就绪检查，创建白板只执行一次。
-    await expect(async () => {
-      const ready = await app.evaluate(() => {
-        const audit = Reflect.get(globalThis, "__tauContentProductionAudit") as Audit;
-        return audit.listening && audit.stages.includes("startup:database-ready");
-      });
-      expect(ready).toBe(true);
-    }).toPass({ timeout: 45000 });
-    const status = () =>
-      invoke<{ phase: string; validationTables?: string[]; error?: string }>(
-        page,
-        "database-replica:status",
-        dbName
-      );
-    console.log("START", sync, (await status()).phase);
-    await expect
-      .poll(
-        async () => {
-          const s = await status();
-          if (s.phase === "error") console.log("REPLICA_ERROR", s.error);
-          return s.phase;
+  const launch = async () => {
+    try {
+      const home = join(directory, "home");
+      const app = await _electron.launch({
+        executablePath: localRequire("electron"),
+        cwd: desktop,
+        args: [
+          join(desktop, "e2e/content-production/bootstrap.cjs"),
+          "--user-data-dir=" + join(directory, "user-data"),
+        ],
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: home,
+          USERPROFILE: home,
+          TAU_HOME_DIR: home,
+          TMPDIR: join(directory, "temporary"),
+          TAU_TELEMETRY_DISABLED: "1",
+          TAU_CONTENT_PRODUCTION_DIRECTORY: directory,
+          TAU_CONTENT_PRODUCTION_APP: process.env.TAU_CONTENT_PRODUCTION_APP_OVERRIDE ?? desktop,
+          TAU_CONTENT_PRODUCTION_PORT: String(await availablePort()),
+          TAU_CONTENT_PRODUCTION_FOREGROUND_TIMING: "1",
+          TAU_WHITEBOARD_DESKTOP: "1",
+          ...(process.env.WHITEBOARD_INK_REPLICA === "1"
+            ? {
+                TAU_INK_PACK_AUDIT: "1",
+                TAU_INK_PACK_FAULT: peer ? "" : (process.env.INK_FAULT ?? ""),
+              }
+            : {}),
+          ...(relay ? { TAU_REPLICA_VALIDATION: "1", TAU_REPLICA_RELAY_URL: relay.url } : {}),
         },
-        { timeout: 20000 }
-      )
-      .toBe(sync ? "idle" : "stopped");
-    if (sync) expect((await status()).validationTables).toEqual(tables);
-    const win = await app.browserWindow(page);
-    await win.evaluate(w => {
-      w.webContents.setBackgroundThrottling(false);
-      w.setSize(1360, 880);
-      w.show();
-      w.focus();
-      w.webContents.focus();
-    });
-    await page.bringToFront();
-    console.log(
-      "READY",
-      sync,
-      await page.evaluate(() => [
-        window.electron.windowRole,
-        document.visibilityState,
-        innerWidth,
-        innerHeight,
-      ])
-    );
-    page.on("pageerror", e => console.log("PAGE_ERROR", e.message.slice(0, 220)));
-    return { app, page, source, epoch, relay, status, uploads: () => uploads };
-  } catch (e) {
-    if (!peer) await relay?.close();
-    throw e;
-  }
+        timeout: 45000,
+      });
+      started(app);
+      let uploads = 0;
+      for (const stream of [app.process().stderr, app.process().stdout])
+        if (stream)
+          createInterface({ input: stream }).on("line", line => {
+            if (line.includes("[replica:transport]") && /"uploadBytes":[1-9]/.test(line)) uploads++;
+            if (line.includes("[replica:capture]") && line.includes("businessMs")) {
+              const o = JSON.parse(line.slice(line.indexOf("{")));
+              console.log(
+                "CAPTURE",
+                JSON.stringify({
+                  duration: o.durationMs,
+                  normalize: o.normalizeMs,
+                  persist: o.persistMs,
+                  projection: o.projectionMs,
+                  business: o.businessMs,
+                })
+              );
+            }
+          });
+      const page = await app.firstWindow();
+      await page.waitForFunction(() => !!window.electron?.invoke);
+      // IPC 监听早于资料库窗口绑定。只重试只读就绪检查，创建白板只执行一次。
+      await expect(async () => {
+        const ready = await app.evaluate(() => {
+          const audit = Reflect.get(globalThis, "__tauContentProductionAudit") as Audit;
+          return audit.listening && audit.stages.includes("startup:database-ready");
+        });
+        expect(ready).toBe(true);
+      }).toPass({ timeout: 45000 });
+      const status = () =>
+        invoke<{ phase: string; validationTables?: string[]; error?: string }>(
+          page,
+          "database-replica:status",
+          dbName
+        );
+      console.log("START", sync, (await status()).phase);
+      await expect
+        .poll(
+          async () => {
+            const s = await status();
+            if (s.phase === "error") console.log("REPLICA_ERROR", s.error);
+            return s.phase;
+          },
+          { timeout: 20000 }
+        )
+        .toBe(sync ? "idle" : "stopped");
+      if (sync) expect((await status()).validationTables).toEqual(tables);
+      const win = await app.browserWindow(page);
+      await win.evaluate(w => {
+        w.webContents.setBackgroundThrottling(false);
+        w.setSize(1360, 880);
+        w.show();
+        w.focus();
+        w.webContents.focus();
+      });
+      await page.bringToFront();
+      console.log(
+        "READY",
+        sync,
+        await page.evaluate(() => [
+          window.electron.windowRole,
+          document.visibilityState,
+          innerWidth,
+          innerHeight,
+        ])
+      );
+      page.on("pageerror", e => console.log("PAGE_ERROR", e.message.slice(0, 220)));
+      return { app, page, source, epoch, relay, status, uploads: () => uploads };
+    } catch (e) {
+      if (!peer) await relay?.close();
+      throw e;
+    }
+  };
+  return { ...(await launch()), launch };
 }

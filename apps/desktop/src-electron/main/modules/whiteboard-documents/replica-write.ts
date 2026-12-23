@@ -1,7 +1,8 @@
 import type { WhiteboardAppendCandidate } from "./append-candidate";
 import { statSync } from "node:fs";
 import Database from "better-sqlite3";
-import { createWhiteboardWriteCodec } from "@tau/collaboration/replication";
+import { mergeBoardAliases } from "./resource-references";
+import { createWhiteboardWriteCodec, type ResourceAlias } from "@tau/collaboration/replication";
 import { validateContentContractsSync } from "@tau/db-schema/content-contracts-node";
 import {
   ReplicaStore,
@@ -24,7 +25,7 @@ import type { InstallationTarget } from "../database-replication/activation-work
 
 export type BoardWriteInput = { document: JournalDocument } & (
   | { prime: true }
-  | { projection: PreparedProjection; now: number }
+  | { projection: PreparedProjection; now: number; resources?: Record<string, ResourceAlias> }
 );
 export type BoardWrite = BoardWriteInput & {
   target: InstallationTarget;
@@ -140,9 +141,11 @@ export async function writeBoardReplica(
       replicaDatabaseConnection(db),
       document.databaseName
     );
+    // 在计划副本和实际写入事务里保持相同的别名合并顺序。
+    if (job.resources) mergeBoardAliases(repo.db, document.documentId, job.resources);
     repo.project(document, undefined, projection, undefined, { now, stopPreview });
   };
-  const fast = candidate.verifiedEdit(document, projection);
+  const fast = job.resources ? undefined : candidate.verifiedEdit(document, projection);
   const verifier = createWhiteboardWriteCodec(validateContentContractsSync, fast?.edit);
   const codecs = { ...desktopReplicaCodecs, "whiteboard-document@2": verifier.codec };
   try {

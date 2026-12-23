@@ -62,16 +62,18 @@ export class WhiteboardJournal {
     `);
   }
   /** 渲染端草稿可能比主库更早引用文件，重启后仍须按原文档代次解析。 */
-  stageResource(key: string, resource: ResourceAlias): string {
+  stageResource(key: string, resource: ResourceAlias, reserved?: string): string {
     const { reference, name, mime } = resource;
-    const existing = this.db
-      .prepare(
-        "SELECT alias FROM pending_resources WHERE document_id=? AND reference=? AND name=? AND mime=?"
-      )
-      .pluck()
-      .get(key, reference, name, mime);
+    const existing = reserved
+      ? undefined
+      : this.db
+          .prepare(
+            "SELECT alias FROM pending_resources WHERE document_id=? AND reference=? AND name=? AND mime=?"
+          )
+          .pluck()
+          .get(key, reference, name, mime);
     if (typeof existing === "string") return existing;
-    const alias = LOCAL_ASSET_PREFIX + randomUUID();
+    const alias = reserved ?? LOCAL_ASSET_PREFIX + randomUUID();
     this.db
       .prepare("INSERT INTO pending_resources VALUES(?,?,?,?,?)")
       .run(key, alias, reference, name, mime);

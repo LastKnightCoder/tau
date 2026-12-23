@@ -6,6 +6,8 @@ import { WhiteboardModel } from "@tau/collaboration";
 import { InkBlocks, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import {
   inkStorage,
+  draftCount,
+  interruptInkSave,
   inkReads,
   installPacks,
   verifyPacks,
@@ -20,7 +22,9 @@ const title = "书写流畅度";
 const size = Number(process.env.INK_SIZE || 800);
 const pressure = process.env.INK_PEN === "1";
 const packed = process.env.INK_PACKS === "1";
-const blocked = packed || pressure || process.env.INK_BLOCKS === "1";
+const crossing = process.env.INK_AUTOPACK === "transition";
+const automatic = crossing || process.env.INK_AUTOPACK === "1";
+const blocked = automatic || packed || pressure || process.env.INK_BLOCKS === "1";
 const screens = Number(process.env.INK_SCREENS ?? 1);
 const cpu = Number(process.env.WHITEBOARD_INK_CPU ?? 1);
 const strokes = Number(process.env.INK_STROKES ?? 36);
@@ -165,6 +169,16 @@ for (const sync of [false, true])
       phases?.some(p => !["write", "pan", "zoom", "erase", "whole"].includes(p))
     )
       throw Error("请检查白板笔数、书写笔数和采样阶段");
+    const crash = process.env.INK_CRASH;
+    if (
+      crash &&
+      (!["before", "after"].includes(crash) ||
+        (!packed && !automatic) ||
+        !sync ||
+        phases?.join(",") !== "write")
+    )
+      throw Error("中断验证需开启托管原笔、同步及单独书写阶段");
+    let unblock: (() => void) | undefined;
     const steps = Array.from({ length: strokes }, (_, i) => (i % 4 === 0 ? 54 : 14));
     const directory = realpathSync(await createSandbox("tau-ink-replica-"));
     let app: ElectronApplication | undefined, relay: Awaited<ReturnType<typeof bootBoard>>["relay"];
@@ -173,7 +187,7 @@ for (const sync of [false, true])
       const bytes = await seed(sealed);
       const session = await bootBoard(directory, sync, a => (app = a));
       relay = session.relay;
-      const { page } = session;
+      let { page } = session;
       const id = await page.evaluate(
         async bytes =>
           (
@@ -231,9 +245,9 @@ for (const sync of [false, true])
       await page.reload();
       const onboarding = page.getByRole("button", { name: "先全部打开", exact: true });
       if (await onboarding.isVisible()) await onboarding.click();
-      const list = page.getByRole("button", { name: "白板", exact: true }).first();
+      let list = page.getByRole("button", { name: "白板", exact: true }).first();
       await list.click();
-      const root = page.locator("[data-whiteboard-root]:visible").first();
+      let root = page.locator("[data-whiteboard-root]:visible").first();
       const cdp = await page.context().newCDPSession(page);
       if (cpu !== 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });
       const profile = process.env.INK_PROFILE;
@@ -326,7 +340,8 @@ for (const sync of [false, true])
         const read = await inkReads(session.app);
         console.log("INK_FIRST_READ", JSON.stringify(read));
         expect(read.count).toBeGreaterThan(0);
-        if (screens >= 8 && original.files > 3) expect(read.bytes).toBeLessThan(original.stored);
+        if (original && screens >= 8 && original.files > 3)
+          expect(read.bytes).toBeLessThan(original.stored);
       }
       expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
       const visible = root.locator("svg[data-whiteboard-canvas] [data-wb-stroke]");
@@ -362,7 +377,7 @@ for (const sync of [false, true])
           .toBe(sync ? "idle" : "stopped");
       if (sync) await expect.poll(session.uploads, { timeout: 45000 }).toBeGreaterThan(0);
       await settle();
-      const initial = session.uploads();
+      let initial = session.uploads();
       const run = async (phase: string, action: () => Promise<void>) => {
         if (!enabled(phase)) return;
         await startProfile();
@@ -389,10 +404,47 @@ for (const sync of [false, true])
         );
         await finishProfile(phase);
       };
+      const duringErase = process.env.INK_HOLD === "erase";
+      const hold = duringErase || process.env.INK_HOLD === "1";
+      const releaseInk = () =>
+        session.app.evaluate(() =>
+          Reflect.get(globalThis, "__tauContentProductionAudit").resumeInk()
+        );
+      if (duringErase && !enabled("whole")) throw Error("交叠验证需要整笔擦除阶段");
+      if (hold) {
+        if (crash || (!packed && !automatic) || !enabled("write") || strokes < 3)
+          throw Error("请单独验证后台保存与撤销");
+        await session.app.evaluate(
+          () => (Reflect.get(globalThis, "__tauContentProductionAudit").holdInk = true)
+        );
+      }
+      if (crash) unblock = interruptInkSave(directory, crash);
       await draw(-1, 16);
+      if (hold) {
+        await expect
+          .poll(() =>
+            session.app.evaluate(
+              () => !!Reflect.get(globalThis, "__tauContentProductionAudit").resumeInk
+            )
+          )
+          .toBe(true);
+        await page.keyboard.press("ControlOrMeta+z");
+        await expect(visible).toHaveCount(firstScreen);
+        await page.keyboard.press("ControlOrMeta+Shift+z");
+        await expect(visible).toHaveCount(firstScreen + 1);
+      }
       await run("write", async () => {
         for (const [row, n] of steps.entries()) await draw(row, n);
       });
+      if (hold) {
+        await expect(visible).toHaveCount(firstScreen + 1 + steps.length);
+        await page.keyboard.press("ControlOrMeta+z");
+        steps.pop();
+        await expect(visible).toHaveCount(firstScreen + 1 + steps.length);
+        await expect.poll(() => draftCount(page)).toBe(steps.length + 2);
+        console.log("INK_IN_FLIGHT", steps.length + 2);
+        if (!duringErase) await releaseInk();
+      }
       const total = size + 1 + (enabled("write") ? steps.length : 0);
       await expect(visible).toHaveCount(firstScreen + total - size);
       const scale = () =>
@@ -463,9 +515,18 @@ for (const sync of [false, true])
           if (i === 17) expect(await scale()).toBeGreaterThan(startScale);
         }
       });
-      const sweep = async (startX: number) => {
+      const sweep = async (startX: number, release = false) => {
         await pen("mousePressed", startX, y - 25);
-        for (let i = 0; i < 40; i++) await pen("mouseMoved", startX + i * 2, y - 25 + 4 * i);
+        for (let i = 0; i < 40; i++) {
+          await pen("mouseMoved", startX + i * 2, y - 25 + 4 * i);
+          if (i === 10 && release) {
+            const count = steps.length + 2 + (distant ? 1 : 0);
+            await expect.poll(() => draftCount(page)).toBe(count);
+            await releaseInk();
+            await expect.poll(() => draftCount(page)).toBeLessThan(count);
+            console.log("INK_RECEIPT_DURING_ERASE", count);
+          }
+        }
         await pen("mouseReleased", startX + 80, y + 135);
       };
       if (enabled("erase")) {
@@ -483,15 +544,102 @@ for (const sync of [false, true])
               ? Number(raster.getAttribute("data-ink-raster"))
               : node.querySelectorAll("svg[data-whiteboard-canvas] [data-wb-stroke]").length;
           });
+        const trace = hold
+          ? await root.evaluateHandle(node => {
+              const input = node.querySelector("[data-ink-input]");
+              const events: string[] = [];
+              let min = Infinity;
+              const observer = new MutationObserver(() => {
+                const count = node.querySelectorAll("[data-wb-stroke]").length;
+                min = Math.min(min, count);
+              });
+              observer.observe(node, { childList: true, subtree: true });
+              const inspect = (event: Event) =>
+                events.push(event.type + ":" + String(event.target === input));
+              const names = [
+                "pointerdown",
+                "gotpointercapture",
+                "lostpointercapture",
+                "pointercancel",
+                "pointerup",
+              ];
+              for (const name of names) node.addEventListener(name, inspect, true);
+              return () => {
+                for (const name of names) node.removeEventListener(name, inspect, true);
+                observer.disconnect();
+                return {
+                  events,
+                  min,
+                  same: node.querySelector("[data-ink-input]") === input,
+                  status: node.querySelector(".wb-ink [role=status]")?.textContent?.slice(0, 130),
+                  missing: node.querySelectorAll("[data-ink-unavailable]").length,
+                };
+              };
+            })
+          : null;
         const mounted = await shown();
-        await run("whole", () => sweep(x + 210));
+        await run("whole", () => sweep(x + 210, duringErase));
         const removed = mounted - (await shown());
+        if (trace) {
+          console.log(
+            "INK_GESTURE",
+            JSON.stringify({ mounted, removed, ...(await trace.evaluate(stop => stop())) })
+          );
+          await trace.dispose();
+        }
+        if (hold && !removed) {
+          await page.evaluate(
+            () =>
+              new Promise(resolve =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))
+              )
+          );
+          console.log(
+            "INK_LATE",
+            await shown(),
+            await draftCount(page),
+            await root.getByRole("status").allTextContents()
+          );
+        }
         expect(removed).toBeGreaterThan(0);
         console.log("INK_REMOVED", removed);
         await page.keyboard.press("ControlOrMeta+z");
         await expect.poll(shown).toBe(mounted);
       }
       if (original) console.log("INK_VIEW_READ", JSON.stringify(await inkReads(session.app)));
+      if (crash && unblock) {
+        await expect.poll(() => draftCount(page)).toBe(total - size);
+        await expect(page.getByRole("button", { name: "重试保存", exact: true })).toBeVisible({
+          timeout: 15000,
+        });
+        const before = inkStorage(directory, id);
+        console.log("INK_INTERRUPTED", crash, JSON.stringify(before));
+        if (crash === "before") expect(before.pending).toBe(0);
+        else expect(before.pending).toBeGreaterThan(0);
+        const child = session.app.process();
+        const done = new Promise<void>(resolve => child.once("exit", () => resolve()));
+        child.kill("SIGKILL");
+        await done;
+        app = undefined;
+        unblock();
+        unblock = undefined;
+        Object.assign(session, await session.launch());
+        page = session.page;
+        initial = 0;
+        list = page.getByRole("button", { name: "白板", exact: true }).first();
+        await list.click();
+        await page
+          .locator("article[data-whiteboard-id]")
+          .filter({ hasText: title })
+          .first()
+          .click();
+        root = page.locator("[data-whiteboard-root]:visible").first();
+        await expect(root.locator("[data-wb-stroke]")).toHaveCount(firstScreen + total - size, {
+          timeout: 20000,
+        });
+        await expect.poll(() => draftCount(page), { timeout: 30000 }).toBe(0);
+        console.log("INK_RECOVERED", total - size);
+      }
       await list.click();
       await expect(root).toBeHidden();
       if (sync) await expect.poll(session.uploads, { timeout: 30000 }).toBeGreaterThan(initial);
@@ -537,6 +685,7 @@ for (const sync of [false, true])
         return {
           bytes: new TextEncoder().encode(JSON.stringify(board)).length,
           blocks: blocks.length,
+          packs: blocks.filter(b => b.type === "host.whiteboard.ink-pack").length,
           raw,
           strokes: blocks.reduce((sum, block) => sum + Number(block.data?.strokeCount), 0),
         };
@@ -545,11 +694,12 @@ for (const sync of [false, true])
       expect(summary.raw).toBe(0);
       expect(summary.strokes).toBe(total + (distant ? 1 : 0) - (blocked ? 0 : size));
       const saved = await readStored(page, id);
-      if (original) {
-        const storage = inkStorage(directory, id);
+      const managed = !!original || automatic || summary.packs > 0;
+      const storage = managed ? inkStorage(directory, id) : undefined;
+      if (storage) {
         console.log("INK_STORAGE", JSON.stringify(storage));
-        expect(storage.originals).toBe(original.stored);
-        expect(storage.files).toBe(original.files);
+        expect(storage.originals).toBeGreaterThan(original?.stored ?? 0);
+        expect(storage.files).toBeGreaterThan(original?.files ?? 0);
         expect(storage.state).toBe(Buffer.byteLength(saved, "base64"));
       }
       let originals: Awaited<ReturnType<typeof verifyPacks>> | undefined;
@@ -573,10 +723,11 @@ for (const sync of [false, true])
           const state = await readStored(receiver.page, received);
           const same = Buffer.from(state, "base64").equals(Buffer.from(saved, "base64"));
           expect(same, "接收库重开后的 Yjs 状态与发送库不一致").toBe(true);
-          if (original) {
+          if (managed) {
             const remoteStorage = inkStorage(other, received);
             console.log("INK_REMOTE_STORAGE", JSON.stringify(remoteStorage));
-            expect(remoteStorage.originals).toBe(original.stored);
+            expect(remoteStorage.originals).toBe(storage?.originals);
+            expect(remoteStorage.files).toBe(storage?.files);
             const welcome = receiver.page.getByRole("button", { name: "先全部打开", exact: true });
             if (await welcome.isVisible()) await welcome.click();
             const listB = receiver.page.getByRole("button", { name: "白板", exact: true }).first();
@@ -595,8 +746,8 @@ for (const sync of [false, true])
             });
             const remote = await inkReads(receiver.app);
             console.log("INK_REMOTE_READ", JSON.stringify(remote));
-            expect(remote.count).toBeGreaterThan(0);
-            if (screens >= 8 && original.files > 3)
+            if (original || automatic) expect(remote.count).toBeGreaterThan(0);
+            if (original && screens >= 8 && original.files > 3)
               expect(remote.bytes).toBeLessThan(original.stored);
             await listB.click();
             await expect(rootB).toBeHidden();
@@ -607,7 +758,7 @@ for (const sync of [false, true])
           await disposeSandbox(other, peer);
         }
       }
-      if (original && !originals) originals = await verifyPacks(page, id);
+      if (managed && !originals) originals = await verifyPacks(page, id);
       const doc = new Y.Doc({ gc: false });
       Y.applyUpdate(doc, Buffer.from(saved, "base64"));
       const model = new WhiteboardModel(doc);
@@ -616,6 +767,26 @@ for (const sync of [false, true])
         const roots = snapshot.pages[0].children;
         const blocks = new InkBlocks((await prepareBuiltinWhiteboardTypes()).types, originals);
         const nodes = blocks.read(roots);
+        if (managed) {
+          const added = roots.filter(
+            r => r.type === "host.whiteboard.ink-pack" && r.data.byFile === true
+          );
+          const published = added.reduce(
+            (count, root) => count + Object.keys(root.data).filter(k => k.startsWith("s/")).length,
+            0
+          );
+          console.log("INK_PUBLISHED", JSON.stringify({ strokes: published, files: added.length }));
+          const appended = total - size + (distant ? 1 : 0);
+          if (crossing) {
+            expect(published).toBeGreaterThan(0);
+            expect(published).toBeLessThan(appended);
+            const sourceIds = new Set(added.map(n => n.id));
+            for (const [index, node] of nodes.slice(size).entries()) {
+              expect(sourceIds.has(node.id.split(".")[0])).toBe(index >= appended - published);
+            }
+          } else if (original || automatic) expect(published).toBe(appended);
+          expect(added.length + (original?.files ?? 0)).toBe(storage?.files);
+        }
         expect(blocks.active).toBe(true);
         expect(nodes.slice(size).every(node => blocks.contains(node))).toBe(true);
         if (blocked) {
@@ -679,6 +850,7 @@ for (const sync of [false, true])
         doc.destroy();
       }
     } finally {
+      unblock?.();
       await disposeSandbox(directory, app, relay?.close.bind(relay));
     }
   });

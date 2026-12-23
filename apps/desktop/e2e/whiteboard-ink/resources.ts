@@ -135,7 +135,7 @@ export async function verifyPacks(page: Page, id: number) {
   const packs = new InkPacks(async ref => {
     const encoded = await page.evaluate(
       async ({ ref, token }) => {
-        const file = await window.electron.invoke<{ size: number; version: string }>(
+        const file = await window.electron.invoke<{ name: string; size: number; version: string }>(
           "whiteboard-document:resource-info",
           token,
           ref
@@ -146,13 +146,13 @@ export async function verifyPacks(page: Page, id: number) {
           ref,
           { offset: 0, length: file.size, version: file.version }
         );
-        return new Uint8Array(bytes).toBase64();
+        return { content: new Uint8Array(bytes).toBase64(), name: file.name };
       },
       { ref, token }
     );
-    const bytes = Buffer.from(encoded, "base64");
+    const bytes = Buffer.from(encoded.content, "base64");
     return {
-      name: "original.ink",
+      name: encoded.name,
       mime: "application/octet-stream",
       size: bytes.length,
       read: async () => bytes,
@@ -207,11 +207,7 @@ export function inkStorage(directory: string, id: number) {
       sum(json_array_length(manifest,'$.chunks')) AS chunks,sum(length(CAST(manifest AS BLOB))) AS manifests
       FROM resource_blobs`)
       .get();
-    const journal = open(
-      existsSync(join(root, "libraries/default/whiteboard-documents/journal.db"))
-        ? "libraries/default/whiteboard-documents/journal.db"
-        : "whiteboard-documents/journal.db"
-    );
+    const journal = open(journalName(root));
     try {
       const recovery = journal
         .prepare(`SELECT (SELECT coalesce(sum(length(state)),0) FROM documents) AS checkpoint,
@@ -225,4 +221,46 @@ export function inkStorage(directory: string, id: number) {
   } finally {
     db.close();
   }
+}
+
+function journalName(root: string) {
+  const current = "libraries/default/whiteboard-documents/journal.db";
+  return existsSync(join(root, current)) ? current : "whiteboard-documents/journal.db";
+}
+
+export function interruptInkSave(directory: string, when: string) {
+  const root = join(directory, "home/.editor");
+  const Database = createRequire(join(desktop, "package.json"))("better-sqlite3");
+  const journal = new Database(join(root, journalName(root)), { fileMustExist: true });
+  const table = when === "before" ? "pending_resources" : "updates";
+  journal.exec(
+    `CREATE TRIGGER fail_ink BEFORE INSERT ON ${table} BEGIN SELECT RAISE(ABORT,'injected ink save failure'); END`
+  );
+  return () => {
+    try {
+      journal.exec("DROP TRIGGER fail_ink");
+    } finally {
+      journal.close();
+    }
+  };
+}
+
+export function draftCount(page: Page) {
+  return page.evaluate(
+    () =>
+      new Promise<number>((resolve, reject) => {
+        const request = indexedDB.open("tau-whiteboard-outbox", 1);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const db = request.result;
+          const tx = db.transaction("updates", "readonly");
+          const rows = tx.objectStore("updates").getAll();
+          tx.oncomplete = () => {
+            db.close();
+            resolve(rows.result.filter(r => r.ink?.row?.[1] && r.update?.byteLength).length);
+          };
+          tx.onerror = () => reject(tx.error);
+        };
+      })
+  );
 }

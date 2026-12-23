@@ -183,7 +183,10 @@ export class InkModel {
     module: WebAssembly.Module
   ) {
     this.engine = createWhiteboardInk(module);
-    this.blocks = new InkBlocks(binding.options.types, new InkPacks(binding.options.readResource));
+    this.blocks = new InkBlocks(
+      binding.options.types,
+      new InkPacks(binding.options.readResource, binding.options.inkDrafts)
+    );
     this.writer = new InkBlockWriter(binding.options.types);
     // 命中画布不参与页面绘制，避免首次擦除时同步初始化页面的 Canvas 后端。
     const ctx =
@@ -495,13 +498,19 @@ export class InkModel {
         .readSnapshot()
         .pages.find(p => p.id === page)
         ?.children.at(-1);
-      const { command } = this.writer.append(page, last?.id, {
-        key: id,
-        geometry,
-        style: appearance,
-        brush: inkStroke,
-        rows: pen ? rows : rows.map((v, i) => (i % 4 === 2 ? 0.5 : v)),
-      });
+      const drafts = this.blocks.writePacks ? this.binding.options.inkDrafts : undefined;
+      const { command, draft } = this.writer.append(
+        page,
+        last?.id,
+        {
+          key: id,
+          geometry,
+          style: appearance,
+          brush: inkStroke,
+          rows: pen ? rows : rows.map((v, i) => (i % 4 === 2 ? 0.5 : v)),
+        },
+        drafts
+      );
       const prepared =
         command.type === "create"
           ? this.binding.options.preparedContracts?.filter(
@@ -511,7 +520,9 @@ export class InkModel {
                 !this.binding.model.contracts.has(entry.id)
             )
           : undefined;
-      this.binding.submit([command], id, prepared);
+      const write = () => this.binding.submit([command], id, prepared);
+      if (draft && drafts) drafts.submit(draft, write);
+      else write();
       return;
     }
     const commands: WhiteboardModelCommand[] = [

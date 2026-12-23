@@ -4,45 +4,47 @@ import {
   isSafeResource,
   type WhiteboardData,
   type WhiteboardModelCommand,
+  type InkDrafts,
+  type InkRow as Row,
+  INK_PACK_BYTES as limit,
+  INK_PACK_ENTRIES as maxEntries,
+  inkDigest as digest,
+  encodeInkRows as packRows,
 } from "@tau/collaboration";
 import type { WhiteboardCanvasType } from "../collaboration/types";
 import type { TransferResourceReader } from "../collaboration/transfer-file";
 
 export const packType = "host.whiteboard.ink-pack";
 export const blockType = "host.whiteboard.ink-block";
-const limit = 192 * 1024;
-const maxEntries = 512;
+
 // 只给最近离开视口的原件保留有限空间，当前显示的原件不参与淘汰。
 const recentBudget = 1024 * 1024;
+const smallFile = 16 * 1024;
 const invalid = () => new Error("手写原件无法核对，已保留原文档");
 const encoder = new TextEncoder();
 type Create = Extract<WhiteboardModelCommand, { type: "create" }>;
-type Row = [key: string, samples: string];
+
 type ReadFile = (
   reference: string,
-  original: Pick<InkPack, "size" | "hash">
+  original?: { size: number; hash: string }
 ) => Promise<TransferResourceReader>;
 type Upload = (bytes: Uint8Array<ArrayBuffer>, hash: string) => Promise<string>;
 
-async function digest(bytes: Uint8Array) {
-  const canonical = new Uint8Array(bytes);
-  const value = new Uint8Array(await crypto.subtle.digest("SHA-256", canonical));
-  return Array.from(value, b => b.toString(16).padStart(2, "0")).join("");
-}
-
 export interface InkPack {
   reference: string;
-  hash: string;
-  size: number;
+  hash?: string;
+  size?: number;
   id: string;
 }
 
 export function inkPack(data: WhiteboardData): InkPack {
   const { source, hash, size } = data;
+  if (typeof source !== "string" || !isManagedResource(source) || !isSafeResource(source))
+    throw invalid();
+  if (data.byFile === true && hash === undefined && size === undefined)
+    return { reference: source, id: source };
   if (
-    typeof source !== "string" ||
-    !isManagedResource(source) ||
-    !isSafeResource(source) ||
+    data.byFile !== undefined ||
     typeof hash !== "string" ||
     !/^[a-f0-9]{64}$/.test(hash) ||
     typeof size !== "number" ||
@@ -68,8 +70,7 @@ export async function sealInkBlocks(
   let length = 6;
   async function flush() {
     if (!staged.length) return;
-    const bytes = encoder.encode(JSON.stringify([1, payload]));
-    if (bytes.length > limit) throw invalid();
+    const bytes = packRows(payload);
     const hash = await digest(bytes);
     signal?.throwIfAborted();
     const source = await upload(bytes, hash);
@@ -140,10 +141,15 @@ export async function sealInkBlocks(
 }
 
 async function readPack(source: InkPack, read: ReadFile) {
-  const file = await read(source.reference, source);
-  if (file.size !== source.size) throw invalid();
-  const bytes = await file.read(0, source.size);
-  if (bytes.byteLength !== source.size || (await digest(bytes)) !== source.hash) throw invalid();
+  const expected =
+    source.hash && source.size ? { size: source.size, hash: source.hash } : undefined;
+  const file = await read(source.reference, expected);
+  const size = expected?.size ?? file.size;
+  const hash = expected?.hash ?? /^([a-f0-9]{64})\.ink$/.exec(file.name)?.[1];
+  if (!hash || file.size !== size || !Number.isSafeInteger(size) || size <= 0 || size > limit)
+    throw invalid();
+  const bytes = await file.read(0, size);
+  if (bytes.byteLength !== size || (await digest(bytes)) !== hash) throw invalid();
   const decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   if (!Array.isArray(decoded) || decoded.length !== 2 || decoded[0] !== 1) throw invalid();
   const rows = decoded[1];
@@ -175,7 +181,10 @@ export class InkPacks {
   private revision = 0;
   private frame?: number;
   private closed = false;
-  constructor(private readonly read?: ReadFile) {}
+  constructor(
+    private readonly read?: ReadFile,
+    private readonly drafts?: InkDrafts
+  ) {}
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -198,10 +207,11 @@ export class InkPacks {
     return "ready";
   }
   has(source: InkPack) {
-    return this.files.has(source.id);
+    return this.files.has(source.id) || (!source.hash && !!this.drafts?.rows(source.reference));
   }
   samples(source: InkPack, key: string, index: number, count: number, columns: 3 | 4) {
-    const rows = this.files.get(source.id);
+    const rows =
+      this.files.get(source.id) ?? (!source.hash ? this.drafts?.rows(source.reference) : undefined);
     if (!rows) throw invalid();
     try {
       const row = rows[index];
@@ -232,17 +242,35 @@ export class InkPacks {
     const previous = this.status;
     for (const previous of [this.visible, this.ahead])
       for (const [id, source] of previous) {
-        if (!visible.has(id) && !ahead.has(id) && this.files.has(id))
-          this.recent.set(id, source.size);
+        const rows = this.files.get(id);
+        if (!visible.has(id) && !ahead.has(id) && rows) {
+          // 实时原件在合批时才知道长度。小文件按一个内存页起算，限制缓存条目数量。
+          const size = source.size ?? encoder.encode(JSON.stringify([1, rows])).byteLength;
+          this.recent.set(id, Math.max(4096, size));
+        }
       }
+    for (const [id, source] of visible) {
+      if (source.hash) continue;
+      const rows = this.drafts?.rows(source.reference);
+      if (rows) this.files.set(id, rows);
+    }
     this.ahead = ahead;
     this.visible = visible;
     for (const id of visible.keys()) this.recent.delete(id);
     for (const id of ahead.keys()) this.recent.delete(id);
-    let bytes = 0;
-    for (const size of this.recent.values()) bytes += size;
+    let bytes = 0,
+      small = 0;
+    for (const size of this.recent.values()) {
+      bytes += size;
+      if (size <= smallFile) small += size;
+    }
+    // 在总预算内为最近的小文件保留最多四分之一，长距离折返不必重新请求刚写完的原笔。
     for (const [id, size] of this.recent) {
-      if (visible.size && bytes <= recentBudget) break;
+      if (visible.size) {
+        if (bytes <= recentBudget) break;
+        if (size <= smallFile && small <= recentBudget / 4) continue;
+      }
+      if (size <= smallFile) small -= size;
       bytes -= size;
       this.files.delete(id);
       this.recent.delete(id);

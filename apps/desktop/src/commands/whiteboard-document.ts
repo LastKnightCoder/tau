@@ -24,7 +24,11 @@ export const onWhiteboardDocumentProjected = (
 
 export const whiteboardDocumentBackend: WhiteboardDocumentBackend = {
   open: (target, viewId) => call("open", target.databaseName, target.contentId, viewId),
-  append: (lease, batch, update) => call("append", lease, batch, update),
+  append: (lease, batch, update, originals) =>
+    originals
+      ? call("append", lease, batch, update, originals)
+      : call("append", lease, batch, update),
+  draftOwners: lease => call("draft-owners", lease),
   snapshot: lease => call("snapshot", lease),
   flush: lease => call("flush", lease),
   release: (lease, draftsDrained) => call("release", lease, draftsDrained),
