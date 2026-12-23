@@ -1,8 +1,7 @@
-import { queryClient } from "@/queryClient";
 import type { MediaNoteEntry } from "@/types/media-note";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("@/stores/useSettingStore", async () => {
   const { create } = await import("zustand");
@@ -19,6 +18,7 @@ vi.mock("@tau/ui", () => ({
 
 const invoke = vi.fn();
 const listeners = new Map<string, (...args: unknown[]) => void>();
+let queryClient: (typeof import("@/queryClient"))["queryClient"];
 let context: typeof import("@/services/command-context");
 let settings: (typeof import("@/stores/useSettingStore"))["default"];
 let queries: typeof import("@/features/media-notes/queries");
@@ -32,16 +32,23 @@ const connections = new Map<string, string>();
 const states = new Map<string, { position: number; status: string }>();
 
 beforeAll(async () => {
-  window.electron = {
+  // 查询客户端导入时就订阅数据库广播，必须先安装 preload 桥。
+  vi.stubGlobal("electron", {
     platform: "darwin",
     invoke,
-    on: (channel: string, listener: (...args: unknown[]) => void) =>
-      listeners.set(channel, listener),
-  } as unknown as ElectronAPI;
+    on(channel: string, listener: (...args: unknown[]) => void) {
+      listeners.set(channel, listener);
+      return () => listeners.delete(channel);
+    },
+  });
+  queryClient = (await import("@/queryClient")).queryClient;
   context = await import("@/services/command-context");
   settings = (await import("@/stores/useSettingStore")).default;
   queries = await import("@/features/media-notes/queries");
   tracking = await import("@/components/MediaNote/useMediaPlaybackTracking");
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
 });
 beforeEach(() => {
   feedback.undo = undefined;

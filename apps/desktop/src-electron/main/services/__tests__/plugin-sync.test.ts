@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
-import type { SyncProvider, SyncWatchCallbacks } from "@tau/plugins/sync";
+import type { SyncProvider, SyncProviderDefinition, SyncWatchCallbacks } from "@tau/plugins/sync";
 import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
 import { RendererSyncRegistry } from "../../../../src/app/plugins/sync-registry";
 vi.mock("electron", () => ({
@@ -22,7 +22,7 @@ const provider = (): SyncProvider => ({
   createFileIfAbsent: async () => true,
   listFiles: async () => [],
 });
-async function fixture(create = () => provider()) {
+async function fixture(create: SyncProviderDefinition["create"] = provider) {
   const registry = new RendererSyncRegistry();
   const host = new PluginHost({
     workspaceId: "test",
@@ -97,10 +97,13 @@ it("实时事件只交付原窗口的有效订阅，退订和会话关闭立即�
   }
 });
 it("主进程只登记与转发，提供方由渲染注册表创建；会话按窗口归属", async () => {
-  const create = vi.fn(provider),
+  const create = vi.fn<SyncProviderDefinition["create"]>(provider),
     { sessions, host, send } = await fixture(create);
   const id = await sessions.begin(10, "test.sync", { bucket: "a" });
-  expect(create).toHaveBeenCalledWith({ bucket: "a" });
+  expect(create).toHaveBeenCalledTimes(1);
+  const [config, scopedFetch] = create.mock.calls[0];
+  expect(config).toEqual({ bucket: "a" });
+  expect(scopedFetch).toBeUndefined();
   expect(send).toHaveBeenCalledWith(10, {
     kind: "open",
     session: id,
