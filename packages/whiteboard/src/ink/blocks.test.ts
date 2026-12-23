@@ -3,6 +3,8 @@ import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { naturalBrush } from "@tau/ink";
 import {
+  InkDrafts,
+  LOCAL_ASSET_PREFIX,
   WhiteboardModel,
   collectWhiteboardDocumentResources,
   exportWhiteboardTransfer,
@@ -12,7 +14,7 @@ import {
   base64ToBytes,
 } from "@tau/collaboration";
 import { prepareBuiltinWhiteboardTypes } from "../collaboration/builtins";
-import { InkPacks, inkPack, sealInkBlocks } from "./packs";
+import { InkPacks, inkPack, packType, sealInkBlocks } from "./packs";
 import { InkBlocks, InkBlockWriter } from "./blocks";
 
 it("低压、分数时间与远端坐标逐位往返，截断、校验和与点数不一致均拒绝", () => {
@@ -155,6 +157,103 @@ it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只�
     history.destroy();
     board.dispose();
     board.doc.destroy();
+  }
+});
+
+it("跨代原笔合并与倒序草稿恢复后，删除首笔不改变相邻笔的笔刷或点列", async () => {
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const previous = types[packType].previousContractIds?.[0];
+  if (!previous) throw Error("无法识别旧托管笔迹");
+  const source = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const peer = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const drafts = new InkDrafts(),
+    restored = new InkDrafts();
+  const packs = new InkPacks(undefined, restored);
+  const origin = {};
+  const history = peer.createUndoManager({ trackedOrigins: new Set([origin]) });
+  try {
+    const geometry = { x: 0, y: 0, width: 80, height: 20, rotation: 0 };
+    const style = { themeColorId: "neutral", size: 3.2 };
+    const pen = { version: 1, tool: "pen", pen: true, brush: { ...naturalBrush(3.2) } };
+    const id = crypto.randomUUID();
+    const old = {
+      source: LOCAL_ASSET_PREFIX + id,
+      index: 0,
+      row: ["old", encodeWhiteboardSamples([5, 2, 0.6, 0], 4)] as [string, string],
+    };
+    const raw = JSON.stringify([0, 0, 0, 80, 20, 1, style, { ...pen, count: 1 }, 0]);
+    source.submit(
+      [
+        { type: "create_page", id: "p", title: "" },
+        {
+          type: "create",
+          id,
+          parent: { kind: "page", id: "p" },
+          geometry,
+          contractId: previous,
+          data: { source: old.source, byFile: true, "s/old": raw },
+        },
+      ],
+      null,
+      prepared
+    );
+    const writer = new InkBlockWriter(types);
+    const saved = [old];
+    let tail: string | undefined;
+    const mouse = { ...pen, pen: false, brush: { ...pen.brush, motionScale: 1.25 } };
+    for (const [i, params] of [pen, pen, mouse, { ...pen, extra: "preserve" }].entries()) {
+      const rows = i === 1 ? [0, 0, 0.1, 0, 4, 3, 0.96, 1 / 3] : [1, 0, 0.5, 0];
+      const entry = writer.append(
+        "p",
+        tail,
+        {
+          key: "n" + i,
+          geometry,
+          style,
+          brush: { ...params, count: rows.length / 4 },
+          rows,
+        },
+        drafts
+      );
+      if (!entry.draft) throw Error("未保留托管输入");
+      drafts.submit(entry.draft, () => {
+        source.submit([entry.command], null);
+        const draft = drafts.take();
+        if (!draft) throw Error("未获得笔迹草稿");
+        saved.push(draft);
+      });
+      tail = entry.id;
+    }
+    await peer.receive(Y.encodeStateAsUpdate(source.doc));
+    restored.restore(saved.reverse(), peer);
+    const reader = new InkBlocks(types, packs);
+    const read = () => reader.read(peer.read().pages[0].children);
+    const [original, first, second] = read();
+    expect(original.children[0].data.points).toEqual([{ x: 5, y: 2, pressure: 0.6, time: 0 }]);
+    peer.submit(reader.commands([{ type: "remove_nodes", ids: [original.id, first.id] }]), origin);
+    const [kept, motion, extra] = read();
+    expect(kept.id).toBe(second.id);
+    expect(kept.data.inkStroke).toEqual({ ...pen, count: 2 });
+    expect(kept.children[0].data.points).toEqual([
+      { x: 0, y: 0, pressure: 0.1, time: 0 },
+      { x: 4, y: 3, pressure: 0.96, time: 1 / 3 },
+    ]);
+    expect(motion.data.inkStroke).toEqual({ ...mouse, count: 1 });
+    expect(extra.data.inkStroke).toMatchObject({ extra: "preserve" });
+    history.undo();
+    expect(
+      read()
+        .slice(0, 2)
+        .map(n => n.id)
+    ).toEqual([original.id, first.id]);
+    expect(peer.readElementData(id)?.data["s/old"]).toBe(raw);
+  } finally {
+    history.destroy();
+    packs.close();
+    for (const model of [source, peer]) {
+      model.dispose();
+      model.doc.destroy();
+    }
   }
 });
 

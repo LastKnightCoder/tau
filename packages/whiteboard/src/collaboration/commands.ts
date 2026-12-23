@@ -5,6 +5,7 @@ import { contentResourceSlots, contentResourceValues } from "@tau/db-schema/cont
 import { isSafeResource, WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { flattenModel, flatten, authorElement, refresh } from "./projection";
 import { blockType, packType, inkPack } from "../ink/packs";
+import { matchesCanvasContract } from "./types";
 import { assertWritable, canEditElement } from "./element-access";
 import type { CanvasBinding } from "./binding";
 
@@ -22,23 +23,27 @@ export function enterGroup(binding: CanvasBinding, group?: string): void {
 function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardModelCommand[]) {
   if (!binding.ink || commands[0]?.type !== "set_data") return false;
   const blockId = binding.options.types[blockType]?.contractId;
-  const packId = binding.options.types[packType]?.contractId;
+  const packTypeInfo = binding.options.types[packType];
   const block = blockId && binding.model.contracts.get(blockId);
-  const pack = packId && binding.model.contracts.get(packId);
   const inline =
     block &&
     block.type === blockType &&
     block.owner === "host.whiteboard" &&
     !block.resources.length &&
     !binding.options.catalog?.get(blockId);
-  const sealed =
-    pack &&
-    pack.type === packType &&
-    pack.owner === "host.whiteboard" &&
-    pack.resources.length === 1 &&
-    pack.resources[0].path === "source" &&
-    pack.resources[0].kind === "file" &&
-    !binding.options.catalog?.get(packId);
+  const sealed = (id?: string) => {
+    if (!id || !matchesCanvasContract(packTypeInfo, id)) return false;
+    const pack = binding.model.contracts.get(id);
+    return (
+      pack &&
+      pack.type === packType &&
+      pack.owner === "host.whiteboard" &&
+      pack.resources.length === 1 &&
+      pack.resources[0].path === "source" &&
+      pack.resources[0].kind === "file" &&
+      !binding.options.catalog?.get(id)
+    );
+  };
   if (
     commands.every(command => {
       if (command.type !== "set_data" || Object.hasOwn(command, "unset")) return false;
@@ -48,12 +53,15 @@ function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardM
           ([key, value]) =>
             (key.startsWith("s/") || key.startsWith("e/")) && typeof value === "string"
         );
-      if (!sealed || contract !== packId) return false;
+      if (!sealed(contract)) return false;
       // 已检查的唯一文件槽不参与逐笔编辑。修改原件或索引仍走完整候选校验。
       const node = binding.model.readElementData(command.id);
       if (!node) return false;
       const pack = inkPack(node.data);
-      const appending = !pack.hash && binding.options.inkDrafts?.appending(pack.reference);
+      const appending =
+        contract === packTypeInfo.contractId &&
+        !pack.hash &&
+        binding.options.inkDrafts?.appending(pack.reference);
       return Object.entries(command.patch).every(
         ([key, value]) =>
           (key.startsWith("e/") || (appending && key.startsWith("s/"))) && typeof value === "string"

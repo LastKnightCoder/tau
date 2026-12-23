@@ -207,24 +207,25 @@ export async function prepareBuiltinWhiteboardTypes(): Promise<{
   const types: Record<string, WhiteboardCanvasType> = {};
   const prepared = await Promise.all(
     Object.entries(specs).map(async ([type, spec]) => {
+      const versioned =
+        type === "column" || type === "excerpt" || type === "host.whiteboard.ink-pack";
       const entry = await prepareWhiteboardContract("host.whiteboard", {
         type,
-        dataVersion: type === "column" || type === "excerpt" ? 2 : 1,
+        dataVersion: versioned ? 2 : 1,
         collaboration: spec.collaboration,
         resources: spec.resources,
         structure: spec.structure,
       });
-      const previous =
-        type === "column" || type === "excerpt"
-          ? await prepareWhiteboardContract("host.whiteboard", {
-              type,
-              dataVersion: 1,
-              collaboration: spec.collaboration,
-              resources: type === "excerpt" ? undefined : spec.resources,
-              structure:
-                type === "column" ? { ...spec.structure, canBeContained: false } : spec.structure,
-            })
-          : undefined;
+      const previous = versioned
+        ? await prepareWhiteboardContract("host.whiteboard", {
+            type,
+            dataVersion: 1,
+            collaboration: spec.collaboration,
+            resources: type === "excerpt" ? undefined : spec.resources,
+            structure:
+              type === "column" ? { ...spec.structure, canBeContained: false } : spec.structure,
+          })
+        : undefined;
       types[type] = {
         contractId: entry.id,
         ...(previous ? { previousContractIds: [previous.id] } : {}),

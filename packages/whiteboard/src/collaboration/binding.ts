@@ -74,6 +74,23 @@ import type { WhiteboardCanvasType } from "./types";
 import type { TransferResourceReader, TransferResourceFile } from "./transfer-file";
 export type { WhiteboardCanvasType } from "./types";
 
+// 两代托管手写块只在逐笔索引编码上不同，原件槽及其他契约字段须完全相同。
+function canReadPreviousInkPack(from?: DataContract, to?: DataContract) {
+  return (
+    !!from &&
+    !!to &&
+    from.domain === "whiteboard-element" &&
+    from.owner === "host.whiteboard" &&
+    from.type === "host.whiteboard.ink-pack" &&
+    from.dataVersion === 1 &&
+    to.dataVersion === 2 &&
+    from.resources.length === 1 &&
+    from.resources[0].kind === "file" &&
+    from.resources[0].path === "source" &&
+    canonicalContractJson({ ...from, dataVersion: 2 }) === canonicalContractJson(to)
+  );
+}
+
 // 旧摘录没有图片槽，继续按原契约读写；新增截图使用带资源声明的新契约。
 function canReadPreviousExcerpt(
   from: DataContract | undefined,
@@ -218,7 +235,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
           options.preparedContracts?.find(entry => entry.id === previousId)?.contract;
         if (
           !canUpgradeColumnContract(previous, contract) &&
-          !canReadPreviousExcerpt(previous, contract)
+          !canReadPreviousExcerpt(previous, contract) &&
+          !canReadPreviousInkPack(previous, contract)
         )
           throw new Error("画布旧契约映射不受支持");
       }

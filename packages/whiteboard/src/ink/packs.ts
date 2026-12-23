@@ -12,6 +12,7 @@ import {
   encodeInkRows as packRows,
 } from "@tau/collaboration";
 import type { WhiteboardCanvasType } from "../collaboration/types";
+import { InkPackIndex } from "./pack-index";
 import type { TransferResourceReader } from "../collaboration/transfer-file";
 
 export const packType = "host.whiteboard.ink-pack";
@@ -128,9 +129,11 @@ export async function sealInkBlocks(
     )
       await flush();
     const data: Record<string, string> = {};
-    headers.forEach(([field, tuple], index) => {
-      data[field] = JSON.stringify([...tuple, payload.length + index]);
+    const index = new InkPackIndex();
+    headers.forEach(([field, tuple], offset) => {
+      data[field] = index.encode([...tuple, payload.length + offset]);
     });
+    data.profile = index.profile;
     staged.push({ ...block, data });
     payload.push(...rows);
     length += bytes;

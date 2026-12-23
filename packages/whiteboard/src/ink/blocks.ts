@@ -15,7 +15,14 @@ import {
   type WhiteboardModelCommand,
 } from "@tau/collaboration";
 import { blockType, packType, InkPacks, inkPack, type InkPack } from "./packs";
-import type { WhiteboardCanvasType } from "../collaboration/types";
+import { matchesCanvasContract, type WhiteboardCanvasType } from "../collaboration/types";
+import {
+  InkPackIndex,
+  decodeStyle,
+  encodeStyle,
+  decodePackBrush,
+  readInkProfile,
+} from "./pack-index";
 
 type Types = Readonly<Record<string, WhiteboardCanvasType>>;
 type Node = WhiteboardElementSnapshot;
@@ -33,36 +40,10 @@ const invalid = () => new Error("手写块数据异常，已保留原始记录")
 const validField = (field: string) => /^[A-Za-z0-9._-]{1,100}$/.test(field);
 const validKey = (key: string) => /^[A-Za-z0-9_-]{1,80}$/.test(key);
 const tileSize = 1024;
-// 按同一组具名字段读写紧凑样式，避免逐笔动态创建对象属性。
-function namedStyle(values: WhiteboardJson[]) {
-  return {
-    themeColorId: values[0],
-    opacity: values[1],
-    size: values[2],
-    thinning: values[3],
-    smoothing: values[4],
-    streamline: values[5],
-    simulatePressure: values[6],
-    startCap: values[7],
-    endCap: values[8],
-  };
-}
-const styleKeys = Object.keys(namedStyle([]));
-function encodeStyle(style: WhiteboardData) {
-  return Object.keys(style).length === styleKeys.length &&
-    styleKeys.every(key => Object.hasOwn(style, key))
-    ? styleKeys.map(key => style[key])
-    : style;
-}
-function decodeStyle(style: WhiteboardData | WhiteboardJson[]): WhiteboardData {
-  if (!Array.isArray(style)) return style;
-  if (style.length !== styleKeys.length) throw invalid();
-  return namedStyle(style);
-}
 
 const bytes = new TextEncoder();
 type Tail = {
-  external: boolean;
+  index?: InkPackIndex;
   id: string;
   page: string;
   x: number;
@@ -95,7 +76,7 @@ export class InkBlockWriter {
       !tail ||
       tail.page !== page ||
       tail.id !== lastId ||
-      tail.external !== !!drafts ||
+      !!tail.index !== !!drafts ||
       (drafts && !drafts.appending(LOCAL_ASSET_PREFIX + tail.id, tail.count)) ||
       x < tail.x - margin ||
       x >= tail.x + tileSize + margin ||
@@ -104,13 +85,22 @@ export class InkBlockWriter {
       tail.count >= 64 ||
       tail.size + size > 32 * 1024;
     const block = fresh
-      ? { external: !!drafts, id: crypto.randomUUID(), page, x: tx, y: ty, count: 0, size: 0 }
+      ? {
+          index: drafts ? new InkPackIndex() : undefined,
+          id: crypto.randomUUID(),
+          page,
+          x: tx,
+          y: ty,
+          count: 0,
+          size: 0,
+        }
       : tail;
     const draft: InkDraft | undefined = drafts
       ? { source: LOCAL_ASSET_PREFIX + block.id, index: block.count, row: [key, packed] }
       : undefined;
     if (draft) source[source.length - 1] = draft.index;
-    const patch = { ["s/" + key]: JSON.stringify([block.count, ...source]) };
+    const tuple = [block.count, ...source];
+    const patch = { ["s/" + key]: block.index ? block.index.encode(tuple) : JSON.stringify(tuple) };
     const command: Command = fresh
       ? {
           type: "create",
@@ -118,7 +108,10 @@ export class InkBlockWriter {
           contractId: this.types[draft ? packType : blockType].contractId,
           parent: { kind: "page", id: page },
           geometry: { x: tx, y: ty, width: tileSize, height: tileSize, rotation: 0 },
-          data: draft ? { source: draft.source, byFile: true, ...patch } : patch,
+          data:
+            draft && block.index
+              ? { source: draft.source, byFile: true, profile: block.index.profile, ...patch }
+              : patch,
         }
       : { type: "set_data", id: block.id, patch };
     this.tail = { ...block, count: block.count + 1, size: block.size + size };
@@ -130,6 +123,7 @@ type Entry = {
   key: string;
   block: string;
   raw: string;
+  profile?: string;
   pack?: InkPack;
   edits: ReadonlyMap<string, string>;
   order: number;
@@ -248,11 +242,12 @@ function decodeSource(
   key: string,
   packs: InkPacks,
   pack?: InkPack,
+  profile?: ReturnType<typeof readInkProfile>,
   last?: Node
 ) {
   const tuple = JSON.parse(raw);
   if (!Array.isArray(tuple) || tuple.length !== 9) throw invalid();
-  const [order, x, y, width, height, count, original, brush, packed] = tuple;
+  const [order, x, y, width, height, count, original, code, packed] = tuple;
   if (
     !Number.isSafeInteger(order) ||
     order < 0 ||
@@ -261,21 +256,30 @@ function decodeSource(
     count > 1024 ||
     (pack
       ? !Number.isSafeInteger(packed) || packed < 0
-      : typeof packed !== "string" || !packed.length || packed.length > 48 * 1024) ||
-    !original ||
-    typeof original !== "object" ||
-    (brush !== null && (!brush || brush.count !== count))
+      : typeof packed !== "string" || !packed.length || packed.length > 48 * 1024)
   )
     throw invalid();
   const geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
-  let style = decodeStyle(original);
-  const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
-  if (brush !== null) data.inkStroke = brushData(brush, last?.data.inkStroke);
   assertWhiteboardGeometry(geometry);
-  if (last && sameFields(last.style, style)) style = last.style;
-  else {
-    assertWhiteboardJson(style);
-    Object.freeze(style);
+  const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
+  let style: WhiteboardData;
+  if (profile && original === 0) {
+    style = profile.style;
+    const brush = profile.brush(code, count);
+    if (brush) data.inkStroke = brush;
+  } else {
+    if (!original || typeof original !== "object") throw invalid();
+    const brush = profile ? decodePackBrush(code, count) : code;
+    if (brush !== null) {
+      if (!brush || brush.count !== count) throw invalid();
+      data.inkStroke = brushData(brush, last?.data.inkStroke);
+    }
+    style = decodeStyle(original);
+    if (last && sameFields(last.style, style)) style = last.style;
+    else {
+      assertWhiteboardJson(style);
+      Object.freeze(style);
+    }
   }
   const node = Object.defineProperty(
     {
@@ -321,9 +325,14 @@ function applyEdits(source: Node, edits: ReadonlyMap<string, string>) {
 
 function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs: InkPacks) {
   const pack = root.type === packType ? inkPack(root.data) : undefined;
+  const profile =
+    pack && root.contractId === types[packType].contractId
+      ? readInkProfile(root.data.profile)
+      : undefined;
   const strokes = new Map<string, string>();
   const patches = new Map<string, Map<string, string>>();
   for (const [field, value] of Object.entries(root.data)) {
+    if (profile && field === "profile") continue;
     if (pack && (field === "source" || field === "hash" || field === "size" || field === "byFile"))
       continue;
     if (typeof value !== "string") throw invalid();
@@ -347,7 +356,10 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
   for (const [key, raw] of strokes) {
     const id = root.id + "." + key;
     const previousEntry = previous.get(id);
-    const prior = previousEntry?.pack?.id === pack?.id ? previousEntry : undefined;
+    const prior =
+      previousEntry?.pack?.id === pack?.id && previousEntry?.profile === profile?.raw
+        ? previousEntry
+        : undefined;
     const edits = patches.get(key) ?? emptyEdits;
     if (
       prior &&
@@ -359,12 +371,15 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs
       continue;
     }
     const { order, source } =
-      prior?.raw === raw ? prior : decodeSource(types, id, raw, key, packs, pack, template);
+      prior?.raw === raw
+        ? prior
+        : decodeSource(types, id, raw, key, packs, pack, profile, template);
     if (source !== prior?.source) template = source;
     entries.push({
       key,
       block: root.id,
       raw,
+      profile: profile?.raw,
       edits,
       order,
       source,
@@ -542,7 +557,7 @@ export class InkBlocks {
     if (
       !tail ||
       (tail.type !== blockType && tail.type !== packType) ||
-      tail.contractId !== this.types[tail.type]?.contractId
+      !matchesCanvasContract(this.types[tail.type], tail.contractId)
     )
       return;
     const fresh = roots.length === before.length + 1;
@@ -576,7 +591,7 @@ export class InkBlocks {
     if (roots === this.roots) return this.expanded;
     const isBlock = (root: Node) =>
       (root.type === blockType || root.type === packType) &&
-      root.contractId === this.types[root.type]?.contractId;
+      matchesCanvasContract(this.types[root.type], root.contractId);
     const active = roots.some(isBlock);
     let external = false,
       inlineLength = 0;
