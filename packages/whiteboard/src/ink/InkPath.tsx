@@ -1,6 +1,17 @@
 import { useId } from "react";
 import { svgScale, type InkCut } from "@tau/ink";
 
+export function plainInk(path: string, fixed: boolean, fill: string, opacity: number) {
+  return (
+    <path
+      transform={fixed ? undefined : `scale(${svgScale})`}
+      d={path}
+      fill={fill}
+      fillOpacity={opacity}
+    />
+  );
+}
+
 export function InkPath({
   path,
   fixed,
@@ -23,14 +34,7 @@ export function InkPath({
   cuts: InkCut[];
 }) {
   const mask = "ink-" + useId().replace(/:/g, "");
-  const ink = (
-    <path
-      transform={fixed ? undefined : `scale(${svgScale})`}
-      d={path}
-      fill={fill}
-      fillOpacity={opacity}
-    />
-  );
+  const ink = plainInk(path, fixed, fill, opacity);
   if (!cuts.length) return ink;
   return (
     <>

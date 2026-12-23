@@ -5,14 +5,21 @@ import { base64ToBytes, bytesToBase64 } from "./encoding";
 const limit = 1024;
 const invalid = () => new Error("白板采样数据无效，已保留原笔");
 
-function checksum(bytes: Uint8Array) {
+const byteArray = Uint8Array as Uint8ArrayConstructor & { fromBase64?: (s: string) => Uint8Array };
+
+// 每次最多 32768 个字节。累加值不超过 2^38，可以在还原差分后统一取模。
+function unpack(bytes: Uint8Array) {
   let a = 1,
     b = 0;
-  for (const byte of bytes) {
-    a = (a + byte) % 65521;
-    b = (b + a) % 65521;
+  let previous = 0;
+  for (let i = 0; i < bytes.length; i++) {
+    const delta = bytes[i];
+    a += delta;
+    b += a;
+    previous = (previous + delta) & 255;
+    bytes[i] = previous;
   }
-  return ((b << 16) | a) >>> 0;
+  return (((b % 65521) << 16) | (a % 65521)) >>> 0;
 }
 
 export function encodeWhiteboardSamples(rows: readonly number[], columns: 3 | 4) {
@@ -35,17 +42,17 @@ export function encodeWhiteboardSamples(rows: readonly number[], columns: 3 | 4)
 export function decodeWhiteboardSamples(value: string, count: number, columns: 3 | 4) {
   if (!Number.isSafeInteger(count) || count < 1 || count > limit || value.length > 48 * 1024)
     throw invalid();
-  const input = base64ToBytes(value);
+  const input = byteArray.fromBase64?.(value) ?? base64ToBytes(value);
   const length = count * columns * 8;
   if (input.length < 6) throw invalid();
   const raw = unzlibSync(input, { out: new Uint8Array(length + 1) });
   // fflate 不核验 zlib 尾部。长度与校验和必须同时匹配后才能还原浮点数。
   if (
     raw.length !== length ||
-    checksum(raw) !== new DataView(input.buffer).getUint32(input.length - 4)
+    unpack(raw) !==
+      new DataView(input.buffer, input.byteOffset, input.length).getUint32(input.length - 4)
   )
     throw invalid();
-  for (let offset = 1; offset < raw.length; offset++) raw[offset] += raw[offset - 1];
   const rows = new Float64Array(count * columns);
   const cell = new DataView(new ArrayBuffer(8));
   for (let column = 0; column < columns; column++) {

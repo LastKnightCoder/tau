@@ -105,22 +105,17 @@ type Entry = {
   key: string;
   block: string;
   raw: string;
-  edits: Map<string, string>;
+  edits: ReadonlyMap<string, string>;
   order: number;
+  source: Node;
   node: Node;
   removed: boolean;
 };
+const emptyEdits: ReadonlyMap<string, string> = new Map();
 const fields = Object.freeze({ data: Object.freeze({}) });
 const releaseSamples = new WeakMap<WhiteboardData, () => void>();
 
-function decode(
-  types: Types,
-  block: string,
-  key: string,
-  raw: string,
-  edits: Map<string, string>,
-  prior?: Entry
-): Entry {
+function decodeSource(types: Types, id: string, raw: string) {
   const tuple = JSON.parse(raw);
   if (!Array.isArray(tuple) || tuple.length !== 9) throw invalid();
   const [order, x, y, width, height, count, original, brush, packed] = tuple;
@@ -138,50 +133,37 @@ function decode(
     (brush !== null && (!brush || brush.count !== count))
   )
     throw invalid();
-  const id = block + "." + key;
-  let geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
-  let style = decodeStyle(original);
+  const geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
+  const style = decodeStyle(original);
   const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
   if (brush !== null) data.inkStroke = brush;
-  let removed = false;
-  for (const [field, value] of edits) {
-    if (field.startsWith("remove-") && value === "1") removed = true;
-    else if (field.startsWith("cut-")) data[field] = value;
-    else if (field === "geometry") geometry = JSON.parse(value);
-    else if (field.startsWith("style-") && field.length > 6)
-      style = { ...style, [field.slice(6)]: JSON.parse(value) };
-    else if (field === "tipWidth") data.tipWidth = JSON.parse(value);
-    else throw invalid();
-  }
   assertWhiteboardGeometry(geometry);
   assertWhiteboardJson(data);
   if (!style || typeof style !== "object" || Array.isArray(style)) throw invalid();
   assertWhiteboardJson(style);
   let samples: WhiteboardJson[] | undefined;
-  const part: Node = prior
-    ? { ...prior.node.children[0], geometry }
-    : {
-        id: id + ".points",
-        contractId: types[segment].contractId,
-        type: segment,
-        geometry,
-        style: {},
-        fieldBindings: fields,
-        children: [],
-        data: {
-          get points() {
-            if (samples) return samples;
-            const cols = brush === null ? 3 : 4;
-            const rows = decodeWhiteboardSamples(packed, count, cols);
-            const points: WhiteboardJson[] = [];
-            for (let i = 0; i < rows.length; i += cols) {
-              const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
-              points.push(cols === 4 ? { ...point, time: rows[i + 3] } : point);
-            }
-            return (samples = points);
-          },
-        },
-      };
+  const part: Node = {
+    id: id + ".points",
+    contractId: types[segment].contractId,
+    type: segment,
+    geometry,
+    style: {},
+    fieldBindings: fields,
+    children: [],
+    data: {
+      get points() {
+        if (samples) return samples;
+        const cols = brush === null ? 3 : 4;
+        const rows = decodeWhiteboardSamples(packed, count, cols);
+        const points: WhiteboardJson[] = [];
+        for (let i = 0; i < rows.length; i += cols) {
+          const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
+          points.push(cols === 4 ? { ...point, time: rows[i + 3] } : point);
+        }
+        return (samples = points);
+      },
+    },
+  };
   const node: Node = {
     id,
     type: "handwrite",
@@ -193,11 +175,33 @@ function decode(
     fieldBindings: fields,
     children: [part],
   };
-  if (!prior)
-    releaseSamples.set(part.data, () => {
-      samples = undefined;
-    });
-  return { key, block, raw, edits, order, node, removed };
+  releaseSamples.set(part.data, () => {
+    samples = undefined;
+  });
+  return { order, source: node };
+}
+
+// 切口、删除、变换与原笔独立。撤销时从同一份未编辑原笔重放仍存在的字段。
+function applyEdits(source: Node, edits: ReadonlyMap<string, string>) {
+  if (!edits.size) return { node: source, removed: false };
+  let { geometry, style } = source;
+  const data: Record<string, WhiteboardJson> = { ...source.data };
+  let removed = false;
+  for (const [field, value] of edits) {
+    if (field.startsWith("remove-") && value === "1") removed = true;
+    else if (field.startsWith("cut-")) data[field] = value;
+    else if (field === "geometry") geometry = JSON.parse(value);
+    else if (field.startsWith("style-") && field.length > 6)
+      style = { ...style, [field.slice(6)]: JSON.parse(value) };
+    else if (field === "tipWidth") data.tipWidth = JSON.parse(value);
+    else throw invalid();
+  }
+  if (geometry !== source.geometry) assertWhiteboardGeometry(geometry);
+  if (style !== source.style) assertWhiteboardJson(style);
+  if (data.tipWidth !== undefined) assertWhiteboardJson(data.tipWidth);
+  const children =
+    geometry === source.geometry ? source.children : [{ ...source.children[0], geometry }];
+  return { node: { ...source, data, style, geometry, children }, removed };
 }
 
 function readBlock(types: Types, root: Node, previous: Map<string, Entry>) {
@@ -215,17 +219,20 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>) {
   }
   const entries: Entry[] = [];
   for (const [key, raw] of strokes) {
-    const prior = previous.get(root.id + "." + key);
-    const edits = patches.get(key) ?? new Map<string, string>();
+    const id = root.id + "." + key;
+    const prior = previous.get(id);
+    const edits = patches.get(key) ?? emptyEdits;
     if (
       prior &&
       prior.raw === raw &&
       prior.edits.size === edits.size &&
-      [...edits].every(([k, v]) => prior.edits.get(k) === v)
-    )
+      (!edits.size || [...edits].every(([k, v]) => prior.edits.get(k) === v))
+    ) {
       entries.push(prior);
-    else
-      entries.push(decode(types, root.id, key, raw, edits, prior?.raw === raw ? prior : undefined));
+      continue;
+    }
+    const { order, source } = prior?.raw === raw ? prior : decodeSource(types, id, raw);
+    entries.push({ key, block: root.id, raw, edits, order, source, ...applyEdits(source, edits) });
   }
   return entries.sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1));
 }
@@ -352,7 +359,8 @@ export class InkBlocks {
     const pending = new Map<string, { patch: Record<string, string>; size: number }>();
     const edit = (entry: Entry, field: string, value: string) => {
       const key = "e/" + entry.key + "/" + field;
-      const size = bytes.encode(JSON.stringify({ [key]: value })).length;
+      const size =
+        value === "1" ? key.length + 8 : bytes.encode(JSON.stringify({ [key]: value })).length;
       let batch = pending.get(entry.block);
       if (!batch || batch.size + size > WHITEBOARD_LIMITS.patchBytes - 64) {
         batch = { patch: {}, size: 0 };
@@ -365,9 +373,10 @@ export class InkBlocks {
     for (const command of commands) {
       if (command.type === "remove_nodes") {
         const ids: string[] = [];
+        const deletion = "remove-" + crypto.randomUUID();
         for (const id of command.ids) {
           const entry = this.entries.get(id);
-          if (entry) edit(entry, "remove-" + crypto.randomUUID(), "1");
+          if (entry) edit(entry, deletion, "1");
           else ids.push(id);
         }
         if (ids.length) {

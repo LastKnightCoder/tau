@@ -41,7 +41,12 @@ export function toItem(board: Whiteboard): WhiteboardItem {
   const pages = (board.whiteboardContentList ?? []).map(content => ({
     id: content.id,
     name: content.name,
-    elementCount: content.data?.children?.length ?? 0,
+    elementCount:
+      content.data?.children?.reduce((sum, element) => {
+        const count =
+          element?.type === "host.whiteboard.ink-block" ? element.data?.strokeCount : undefined;
+        return sum + (Number.isSafeInteger(count) && count >= 0 ? count : 1);
+      }, 0) ?? 0,
     elements: content.data?.children ?? [],
     updateTime: content.updateTime,
   }));

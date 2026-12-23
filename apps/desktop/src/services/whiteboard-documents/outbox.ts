@@ -49,6 +49,17 @@ export class IndexedWhiteboardOutbox implements WhiteboardOutbox {
     };
     return writer;
   }
+  prepare() {
+    if (this.writer || typeof Worker === "undefined") return;
+    try {
+      this.writer = this.start();
+      this.writer.postMessage({ prepare: true });
+    } catch {
+      // 预热失败时由实际读取重新创建线程，不能把异常当作没有草稿。
+      this.writer?.terminate();
+      this.writer = undefined;
+    }
+  }
   private send(command: DraftCommand) {
     return new Promise<DraftReceipt>((resolve, reject) => {
       const writer = (this.writer ??= this.start());

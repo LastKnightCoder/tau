@@ -1,13 +1,29 @@
 import { memo } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { svgScale, type InkCut } from "@tau/ink";
+import type { HandwriteElement } from "../plugins/HandwritePlugin";
 import type { StrokeView, InkTarget, InkInput, InkModel } from "./model";
 import { brushFor } from "./model";
 import { flipTransform } from "../utils/tilt";
-import { InkPath } from "./InkPath";
+import { InkPath, plainInk } from "./InkPath";
 import { colorOf } from "./preferences";
 import { boundsOf, type CutPreview, type Feedback } from "./input";
 import useTheme from "../hooks/useTheme";
+
+export function unavailableInk(element: HandwriteElement) {
+  return (
+    <rect
+      data-ink-unavailable={element.id}
+      x={element.x}
+      y={element.y}
+      width={element.width}
+      height={element.height}
+      fill="none"
+      stroke="var(--tau-danger)"
+      strokeDasharray="4 3"
+    />
+  );
+}
 
 export function PlacedStroke({
   id,
@@ -23,40 +39,40 @@ export function PlacedStroke({
   // 在原图层上追加临时切口，保留半透明笔迹和其他白板元素的叠放顺序。
   const cuts = useStore(preview, current => current?.get(id));
   if (cuts === "whole") return null;
-  return <Painted view={view} dark={dark} previewCuts={cuts} />;
+  return renderStroke(view, dark, cuts);
 }
 
-const Painted = memo(function Painted({
-  view,
-  dark,
-  previewCuts,
-  highlight = false,
-}: {
-  view: StrokeView;
-  dark: boolean;
-  previewCuts?: InkCut[];
-  highlight?: boolean;
-}) {
+export function renderStroke(
+  view: StrokeView,
+  dark: boolean,
+  previewCuts?: InkCut[],
+  highlight = false
+) {
   const { shape, sx, sy, color, opacity } = view;
   const { stroke, left, top, width, height } = shape;
-  const path = (
-    <InkPath
-      path={shape.pathAt(1)}
-      fixed={stroke.kind === "fixed"}
-      cuts={previewCuts ? stroke.cuts.concat(previewCuts) : stroke.cuts}
-      left={left}
-      top={top}
-      width={width}
-      height={height}
-      opacity={highlight ? 0.86 : opacity}
-      fill={highlight ? "var(--tau-danger, #b0564d)" : colorOf(color, dark)}
-    />
-  );
+  const alpha = highlight ? 0.86 : opacity;
+  const fill = highlight ? "var(--tau-danger, #b0564d)" : colorOf(color, dark);
+  const path =
+    !previewCuts && !stroke.cuts.length ? (
+      plainInk(shape.pathAt(1), stroke.kind === "fixed", fill, alpha)
+    ) : (
+      <InkPath
+        path={shape.pathAt(1)}
+        fixed={stroke.kind === "fixed"}
+        cuts={previewCuts ? stroke.cuts.concat(previewCuts) : stroke.cuts}
+        left={left}
+        top={top}
+        width={width}
+        height={height}
+        opacity={alpha}
+        fill={fill}
+      />
+    );
   if (sx === 1 && sy === 1 && left === 0 && top === 0) return path;
   return <g transform={`scale(${sx} ${sy}) translate(${-left} ${-top})`}>{path}</g>;
-});
+}
 
-function OverlayStroke({
+const OverlayStroke = memo(function OverlayStroke({
   target,
   highlight,
   dark,
@@ -71,12 +87,12 @@ function OverlayStroke({
     <g transform={`rotate(${g.rotation} ${g.x + g.width / 2} ${g.y + g.height / 2})`}>
       <g transform={flipTransform({ type: node.type, ...node.data }, g)}>
         <g transform={`translate(${g.x} ${g.y})`}>
-          <Painted view={view} dark={dark} highlight={highlight} />
+          {renderStroke(view, dark, undefined, highlight)}
         </g>
       </g>
     </g>
   );
-}
+});
 function Live({ draft, path, dark }: { draft: InkInput; path: string[]; dark: boolean }) {
   return (
     <g

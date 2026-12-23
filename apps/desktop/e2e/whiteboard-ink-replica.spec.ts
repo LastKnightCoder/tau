@@ -47,6 +47,7 @@ async function sample(page: Page) {
     performance.clearMeasures("ink-compute");
     performance.clearMeasures("ink-queue");
     performance.clearMeasures("ink-redraw");
+    performance.clearMarks("ink-scene");
     performance.clearMeasures("ink-receipt");
     const phaseStart = performance.now();
     const frames: number[] = [],
@@ -85,7 +86,15 @@ async function sample(page: Page) {
           slow: sorted.filter(t => t >= 49.9).length,
         };
       };
+      const sent = performance
+        .getEntriesByName("ink-scene", "mark")
+        .map(entry => Number((entry as PerformanceMark).detail));
       return {
+        transmitted: {
+          batches: sent.length,
+          strokes: sent.reduce((sum, n) => sum + n, 0),
+          max: Math.max(0, ...sent),
+        },
         compute: stats(performance.getEntriesByName("ink-compute", "measure").map(m => m.duration)),
         queue: stats(performance.getEntriesByName("ink-queue", "measure").map(m => m.duration)),
         redraw: stats(
@@ -146,6 +155,25 @@ for (const sync of [false, true])
       // 只在隔离窗口订阅真实工作线程回执。时间包含主线程排队和跨线程通信，不代表屏幕扫描完成。
       await page.addInitScript(() => {
         window.Worker = class extends Worker {
+          postMessage(data: unknown, transfer?: Transferable[] | StructuredSerializeOptions) {
+            if (
+              data &&
+              typeof data === "object" &&
+              "changes" in data &&
+              Array.isArray(data.changes) &&
+              "type" in data &&
+              (data.type === "scene" || data.type === "append" || data.type === "patch")
+            ) {
+              const count =
+                "ids" in data && Array.isArray(data.ids)
+                  ? data.ids.length
+                  : data.changes.length +
+                    ("removed" in data && Array.isArray(data.removed) ? data.removed.length : 0);
+              performance.mark("ink-scene", { detail: count });
+            }
+            if (Array.isArray(transfer)) super.postMessage(data, transfer);
+            else super.postMessage(data, transfer);
+          }
           constructor(url: string | URL, options?: WorkerOptions) {
             super(url, options);
             this.addEventListener("message", ({ data }) => {
@@ -172,11 +200,38 @@ for (const sync of [false, true])
       const root = page.locator("[data-whiteboard-root]:visible").first();
       const cdp = await page.context().newCDPSession(page);
       if (cpu !== 1) await cdp.send("Emulation.setCPUThrottlingRate", { rate: cpu });
+      const profile = process.env.INK_PROFILE;
+      const startProfile = async () => {
+        if (!profile) return;
+        await cdp.send("Profiler.enable");
+        await cdp.send("Profiler.start");
+      };
+      const finishProfile = async (phase: string) => {
+        if (profile) {
+          const data = await cdp.send("Profiler.stop");
+          writeFileSync(
+            profile + (sync ? "-on-" : "-off-") + phase + ".json",
+            JSON.stringify(data.profile)
+          );
+          await cdp.send("Profiler.disable");
+        }
+      };
+      await startProfile();
       await page.evaluate(() => {
-        window.addEventListener("click", () => performance.mark("ink-board-click"), {
-          once: true,
-          capture: true,
-        });
+        window.addEventListener(
+          "click",
+          () => {
+            performance.mark("ink-board-click");
+            window.addEventListener("pointerdown", () => performance.mark("ink-tool-press"), {
+              once: true,
+              capture: true,
+            });
+          },
+          {
+            once: true,
+            capture: true,
+          }
+        );
         const ready = new MutationObserver(() => {
           if (document.querySelector("[data-whiteboard-root] [data-wb-stroke]")) {
             performance.mark("ink-first-commit");
@@ -198,15 +253,20 @@ for (const sync of [false, true])
         cpu,
         sync,
         ms: Date.now() - start,
-        firstCommit: await page.evaluate(() => {
+        ...(await page.evaluate(() => {
           const start = performance.getEntriesByName("ink-board-click")[0];
           const end = performance.getEntriesByName("ink-first-commit")[0];
-          return start && end ? Math.round(end.startTime - start.startTime) : null;
-        }),
+          const press = performance.getEntriesByName("ink-tool-press")[0];
+          return {
+            firstCommit: start && end ? Math.round(end.startTime - start.startTime) : null,
+            commitToPress: end && press ? Math.round(press.startTime - end.startTime) : null,
+          };
+        })),
         blocked,
         pressure,
         visible: await root.locator("[data-wb-stroke]").count(),
       });
+      await finishProfile("open");
       expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
       const visible = root.locator("svg[data-whiteboard-canvas] [data-wb-stroke]");
       const firstScreen = await visible.count();
@@ -244,11 +304,7 @@ for (const sync of [false, true])
       const initial = session.uploads();
       const run = async (phase: string, action: () => Promise<void>) => {
         if (!enabled(phase)) return;
-        const profile = process.env.INK_PROFILE;
-        if (profile) {
-          await cdp.send("Profiler.enable");
-          await cdp.send("Profiler.start");
-        }
+        await startProfile();
         const uploads = session.uploads();
         const probe = await sample(page);
         await action();
@@ -270,14 +326,7 @@ for (const sync of [false, true])
             uploads: session.uploads() - uploads,
           })
         );
-        if (profile) {
-          const data = await cdp.send("Profiler.stop");
-          writeFileSync(
-            profile + (sync ? "-on-" : "-off-") + phase + ".json",
-            JSON.stringify(data.profile)
-          );
-          await cdp.send("Profiler.disable");
-        }
+        await finishProfile(phase);
       };
       await draw(-1, 16);
       await run("write", async () => {
@@ -380,6 +429,37 @@ for (const sync of [false, true])
             await window.electron.invoke("whiteboard-document:release", lease.leaseId);
           }
         }, id);
+      const summary = await page.evaluate(async title => {
+        const boards = await window.electron.invoke<
+          {
+            title: string;
+            whiteboardContentList: {
+              data: { children: { type: string; data?: Record<string, unknown> }[] };
+            }[];
+          }[]
+        >("get-all-white-boards");
+        const board = boards.find(b => b.title === title);
+        if (!board) throw Error("找不到手写压测白板");
+        const blocks = board.whiteboardContentList
+          .flatMap(p => p.data.children)
+          .filter(n => n.type === "host.whiteboard.ink-block");
+        const raw = blocks.reduce(
+          (sum, n) =>
+            sum +
+            Object.keys(n.data ?? {}).filter(key => key.startsWith("s/") || key.startsWith("e/"))
+              .length,
+          0
+        );
+        return {
+          bytes: new TextEncoder().encode(JSON.stringify(board)).length,
+          blocks: blocks.length,
+          raw,
+          strokes: blocks.reduce((sum, block) => sum + Number(block.data?.strokeCount), 0),
+        };
+      }, title);
+      console.log("INK_LIST", JSON.stringify(summary));
+      expect(summary.raw).toBe(0);
+      expect(summary.strokes).toBe(total + (distant ? 1 : 0) - (blocked ? 0 : size));
       const saved = await readStored(page, id);
       if (session.relay && process.env.INK_PEER === "1") {
         const other = realpathSync(await createSandbox("tau-ink-peer-"));

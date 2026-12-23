@@ -5,7 +5,8 @@ import useTheme from "../hooks/useTheme";
 import { useActiveTool } from "../hooks/useActiveTool";
 import { HANDWRITE_TOOL_ID } from "../constants/tools";
 import type { ViewPort } from "../types";
-import type { HandwriteElement, HandwriteSurface } from "../plugins/HandwritePlugin";
+import { renderStroke, unavailableInk } from "./Painted";
+import type { HandwriteElement } from "../plugins/HandwritePlugin";
 import type { InkModel } from "./model";
 import { colorOf } from "./preferences";
 import type { CutPreview } from "./input";
@@ -15,7 +16,6 @@ interface SheetProps {
   elements: HandwriteElement[];
   viewport: ViewPort;
   model: InkModel;
-  surface: HandwriteSurface;
   preview: StoreApi<CutPreview>;
   erasing: StoreApi<boolean>;
 }
@@ -23,14 +23,28 @@ interface SheetProps {
 // 长白板平移时可见区首笔不断变化。以原笔身份复用交叠部分，不能按窗口下标重新分组。
 const Stroke = memo(function Stroke({
   element,
-  surface,
+  model,
   dark,
+  preview,
 }: {
   element: HandwriteElement;
-  surface: HandwriteSurface;
+  model: InkModel;
   dark: boolean;
+  preview: StoreApi<CutPreview>;
 }) {
-  return <g data-whiteboard-element-id={element.id}>{surface.render(element, dark)}</g>;
+  const cuts = useStore(preview, current => current?.get(element.id));
+  if (cuts === "whole") return null;
+  const view = model.placed(element);
+  if (!view) return unavailableInk(element);
+  return (
+    <g
+      data-whiteboard-element-id={element.id}
+      data-wb-stroke={element.id}
+      transform={`translate(${element.x} ${element.y})`}
+    >
+      {renderStroke(view, dark, cuts)}
+    </g>
+  );
 });
 
 // Path2D 不能跨线程传输，也不应触发切口的惰性 shape getter。
@@ -50,6 +64,7 @@ function connect(
   const zx = canvas.width / viewport.width,
     zy = canvas.height / viewport.height;
   let seen = new Map<string, HandwriteElement>();
+  let ordered: readonly HandwriteElement[] = [];
   let version = 0,
     closed = false,
     resetFrame = 0;
@@ -122,12 +137,19 @@ function connect(
 
   function scene(elements: HandwriteElement[]) {
     if (closed) return;
+    // 只在整个已绘前缀按身份和层序不变时发送新增笔。视口重置、删改和乱序合并都重核场景。
+    const base = ordered.length;
+    const tail =
+      base > 0 && elements.length >= base && ordered.every((el, i) => el === elements[i]);
+    if (tail && base === elements.length) return;
     const changes: Stamp[] = [];
-    const next = new Map<string, HandwriteElement>();
-    for (const element of elements) {
+    const next = tail ? seen : new Map<string, HandwriteElement>();
+    for (let i = tail ? base : 0; i < elements.length; i++) {
+      const element = elements[i];
       const { id } = element;
-      next.set(id, element);
       const prior = seen.get(id);
+      if (tail && prior) return fail();
+      next.set(id, element);
       if (prior === element) continue;
       const view = model.placed(element);
       if (!view) return fail();
@@ -155,17 +177,26 @@ function connect(
         ty: y - shape.top * sy,
       });
     }
-    if (
-      !changes.length &&
-      seen.size === next.size &&
-      [...seen.keys()].every((id, index) => elements[index].id === id)
-    )
-      return;
+    // 保留下来的笔顺序不变时，只需传删去的 ID 与发生变化的笔迹。
+    let removed: string[] | undefined;
+    if (!tail && base >= elements.length) {
+      const missing: string[] = [];
+      let index = 0;
+      for (const old of ordered) {
+        if (old.id === elements[index]?.id) index++;
+        else missing.push(old.id);
+      }
+      if (index === elements.length) removed = missing;
+    }
+    ordered = elements;
     cancelAnimationFrame(resetFrame);
     resetFrame = 0;
     seen = next;
     previous = queued = null;
-    send({ type: "scene", ids: [...seen.keys()], changes, version: ++version });
+    version++;
+    if (tail) send({ type: "append", base, changes, version });
+    else if (removed) send({ type: "patch", base, removed, changes, version });
+    else send({ type: "scene", ids: [...seen.keys()], changes, version });
   }
   function reset() {
     resetFrame = 0;
@@ -193,7 +224,7 @@ function connect(
 
 type Session = { key: string; live: ReturnType<typeof connect>; close(): void };
 
-export function InkSheet({ elements, viewport, surface, model, preview, erasing }: SheetProps) {
+export function InkSheet({ elements, viewport, model, preview, erasing }: SheetProps) {
   const { isDark } = useTheme();
   const active = useStore(erasing);
   const writing = useActiveTool() === HANDWRITE_TOOL_ID;
@@ -273,7 +304,13 @@ export function InkSheet({ elements, viewport, surface, model, preview, erasing 
     <>
       {!show &&
         elements.map(element => (
-          <Stroke key={element.id} element={element} surface={surface} dark={isDark} />
+          <Stroke
+            key={element.id}
+            element={element}
+            model={model}
+            preview={preview}
+            dark={isDark}
+          />
         ))}
       {canUse && (
         <foreignObject

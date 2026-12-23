@@ -10,6 +10,9 @@ import {
 } from "@/commands/whiteboard-document";
 import type { WhiteboardDocumentTarget } from "@/types/whiteboard-document";
 const outbox = new IndexedWhiteboardOutbox();
+export function prepareWhiteboardWriter() {
+  outbox.prepare();
+}
 // 未提交的 React 渲染也会查询入口，不能只依赖挂载后的 release 清理注册表。
 const entries = new Map<string, WeakRef<WhiteboardDocumentEntry>>();
 const retiredEntries = new FinalizationRegistry<string>(key => {

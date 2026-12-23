@@ -48,8 +48,11 @@ export function patchWhiteboardRecords(
 }
 
 export function hasWhiteboardRecords(data: Y.Map<unknown>, field: string): boolean {
+  // 记录读写都要求合法字段名。带路径分隔符的独立标量不可能拥有子记录。
+  if (!identifier(field)) return false;
   const prefix = WHITEBOARD_RECORD_PREFIX + JSON.stringify([field]).slice(0, -1) + ",";
-  return [...data.keys()].some(key => key.startsWith(prefix));
+  for (const key of data.keys()) if (key.startsWith(prefix)) return true;
+  return false;
 }
 
 /** 只有显式记录命令具有字段级合并语义，其他嵌套 JSON 仍按顶层属性竞争。 */

@@ -7,6 +7,7 @@
  * 点卡片进入白板详情（whiteboard-detail）；多页白板悬停扫到哪页就打开哪页。
  */
 
+import { prepareWhiteboardWriter } from "@/services/whiteboard-documents/registry";
 import { displayTitle } from "../format";
 import { useWhiteboardI18n, whiteboardTranslator } from "../i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -49,6 +50,7 @@ export function WhiteboardsView() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  useEffect(prepareWhiteboardWriter, []);
   // 相对时间每分钟刷新一次
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 60_000);

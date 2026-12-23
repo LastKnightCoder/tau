@@ -22,6 +22,9 @@ class DraftDatabase implements WhiteboardOutbox {
       };
     }));
   }
+  prepare() {
+    return this.database();
+  }
   private async transaction<T>(
     mode: IDBTransactionMode,
     run: (store: IDBObjectStore) => IDBRequest<T>
@@ -84,7 +87,13 @@ const drafts = new DraftDatabase();
 let receipts: BroadcastChannel | undefined;
 self.onmessage = async ({
   data,
-}: MessageEvent<{ receiptChannel: string } | { id: number; command: DraftCommand }>) => {
+}: MessageEvent<
+  { prepare: true } | { receiptChannel: string } | { id: number; command: DraftCommand }
+>) => {
+  if ("prepare" in data) {
+    void drafts.prepare().catch(() => undefined);
+    return;
+  }
   if ("receiptChannel" in data) {
     try {
       receipts = new BroadcastChannel(data.receiptChannel);

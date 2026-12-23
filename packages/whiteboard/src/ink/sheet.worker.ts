@@ -22,6 +22,8 @@ export type Edit = { id: string; extra: Mask[] | "whole"; from: number };
 export type Job =
   | { type: "start"; canvas: OffscreenCanvas }
   | { type: "scene"; ids: string[]; changes: Stamp[]; version: number }
+  | { type: "append"; base: number; changes: Stamp[]; version: number }
+  | { type: "patch"; base: number; removed: string[]; changes: Stamp[]; version: number }
   | { type: "paint"; edits: Edit[]; started: number }
   | { type: "reset" };
 export type Result =
@@ -242,21 +244,38 @@ function reset(area: DirtyRect) {
   }
   changed.clear();
 }
-function updateScene(area: DirtyRect, ids: string[], changes: Stamp[]) {
-  reset(area);
-  const retain = new Set(ids);
-  const stable = order.filter(stroke => retain.has(stroke.id));
-  const existing = ids.filter(id => lookup.has(id));
-  if (stable.some((stroke, index) => existing[index] !== stroke.id))
-    area.add(0, 0, surface.canvas.width, surface.canvas.height);
-  for (const stroke of order) {
-    if (retain.has(stroke.id)) continue;
-    area.include(stroke);
+function updateScene(area: DirtyRect, job: Extract<Job, { type: "scene" | "patch" }>) {
+  const { changes } = job;
+  let removed: string[];
+  if (job.type === "patch") {
+    if (order.length !== job.base) throw Error("笔迹预览基线已变化");
+    removed = job.removed;
+  } else {
+    const retain = new Set(job.ids);
+    const stable = order.filter(stroke => retain.has(stroke.id));
+    const existing = job.ids.filter(id => lookup.has(id));
+    if (stable.some((stroke, index) => existing[index] !== stroke.id))
+      area.add(0, 0, surface.canvas.width, surface.canvas.height);
+    removed = order.filter(stroke => !retain.has(stroke.id)).map(stroke => stroke.id);
+  }
+  // 整笔消失已在预览绘制。仅当实际删除集合与已画出的预览完全相同时保留底图。
+  const painted =
+    job.type === "patch" &&
+    !changes.length &&
+    removed.length === changed.size &&
+    removed.every(id => lookup.get(id)?.extra === "whole");
+  if (painted) changed.clear();
+  else reset(area);
+  for (const id of removed) {
+    const stroke = lookup.get(id);
+    if (!stroke) throw Error("预览缺少笔迹");
+    if (!painted) area.include(stroke);
     discard(stroke);
-    lookup.delete(stroke.id);
+    lookup.delete(id);
   }
   for (const stamp of changes) {
     const old = lookup.get(stamp.id);
+    if (!old && job.type === "patch") throw Error("预览缺少笔迹");
     if (old) {
       area.include(old);
       discard(old);
@@ -265,11 +284,39 @@ function updateScene(area: DirtyRect, ids: string[], changes: Stamp[]) {
     lookup.set(item.id, item);
     area.include(item);
   }
-  order = ids.map(id => {
+  if (job.type === "patch") {
+    const next: Stroke[] = [];
+    for (const old of order) {
+      const item = lookup.get(old.id);
+      if (item) next.push(item);
+    }
+    order = next;
+    return;
+  }
+  order = job.ids.map(id => {
     const stroke = lookup.get(id);
     if (!stroke) throw Error("预览缺少笔迹");
     return stroke;
   });
+}
+// 无切口的新笔可直接按原层序覆盖到同分辨率画布。未完成的橡皮预览必须先恢复底图。
+function appendScene(area: DirtyRect, base: number, changes: Stamp[]) {
+  if (order.length !== base) throw Error("笔迹预览基线已变化");
+  const direct = !changed.size && changes.every(item => !item.cuts.length);
+  if (!direct) reset(area);
+  surface.save();
+  for (const stamp of changes) {
+    if (lookup.has(stamp.id)) throw Error("追加笔迹身份重复");
+    const item = prepare(stamp);
+    lookup.set(stamp.id, item);
+    order.push(item);
+    if (direct) {
+      surface.globalAlpha = item.opacity;
+      fill(surface, item, 0, 0);
+    } else area.include(item);
+  }
+  surface.restore();
+  if (!direct) area.draw();
 }
 function preview(area: DirtyRect, { id, extra, from }: Edit) {
   const stroke = lookup.get(id);
@@ -307,8 +354,13 @@ self.onmessage = ({ data: job }: MessageEvent<Job>) => {
       surface = context(job.canvas, false);
       break;
     case "scene":
-      updateScene(area, job.ids, job.changes);
+    case "patch":
+      updateScene(area, job);
       area.draw();
+      reply({ version: job.version });
+      break;
+    case "append":
+      appendScene(area, job.base, job.changes);
       reply({ version: job.version });
       break;
     case "reset":

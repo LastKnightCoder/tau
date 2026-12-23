@@ -250,7 +250,15 @@ export class InkModel {
     return node ? !this.failed.has(node) : !!this.placed(element);
   }
   placed(element: HandwriteElement) {
-    return this.projected.get(element.points);
+    const node = this.deferred.get(element);
+    if (!node) return this.projected.get(element.points);
+    // 已有来源的显示与命中直接读取几何。仅真正读取画布数据时再生成供外部使用的点列。
+    try {
+      return this.view(node);
+    } catch {
+      this.failed.add(node);
+      return undefined;
+    }
   }
   private appearance(node: Node) {
     if (

@@ -6,7 +6,7 @@ import type { BoardElement, ViewPort } from "../types";
 import { getThemeColorById } from "../constants/theme-colors";
 import { InkSheet } from "./Sheet";
 import { InkLayer } from "./InkLayer";
-import { PlacedStroke } from "./Painted";
+import { PlacedStroke, unavailableInk } from "./Painted";
 import type { CutPreview } from "./input";
 
 export interface InkWorkspace {
@@ -54,7 +54,6 @@ export function createInkWorkspace(source: WebAssembly.Module) {
           <InkSheet
             elements={elements}
             viewport={viewport}
-            surface={this.surface}
             model={model}
             preview={preview}
             erasing={erasing}
@@ -67,19 +66,7 @@ export function createInkWorkspace(source: WebAssembly.Module) {
       surface: {
         render(element, dark) {
           const view = model.placed(element);
-          if (!view)
-            return (
-              <rect
-                data-ink-unavailable={element.id}
-                x={element.x}
-                y={element.y}
-                width={element.width}
-                height={element.height}
-                fill="none"
-                stroke="var(--tau-danger)"
-                strokeDasharray="4 3"
-              />
-            );
+          if (!view) return unavailableInk(element);
           return (
             <g data-wb-stroke={element.id} transform={`translate(${element.x} ${element.y})`}>
               <PlacedStroke id={element.id} view={view} dark={dark} preview={preview} />

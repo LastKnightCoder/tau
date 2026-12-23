@@ -36,6 +36,31 @@ function toListElement<T>(element: T): T {
   if (!element || typeof element !== "object") return element;
   if (Array.isArray(element)) return element.map(toListElement) as T;
   const record = element as Record<string, unknown>;
+  // 列表随窗口焦点刷新。块内采样与编辑历史只从完整文档读取，多个并发删除只扣同一笔。
+  if (
+    record.type === "host.whiteboard.ink-block" &&
+    record.data &&
+    typeof record.data === "object"
+  ) {
+    const data = record.data as Record<string, unknown>;
+    const removed = new Set<string>();
+    let count = 0;
+    for (const field of Object.keys(data)) {
+      if (field.startsWith("s/")) count++;
+      else if (field.startsWith("e/") && data[field] === "1") {
+        const at = field.indexOf("/remove-", 2);
+        if (at > 2) {
+          const key = field.slice(2, at);
+          if (Object.hasOwn(data, "s/" + key)) removed.add(key);
+        }
+      }
+    }
+    return {
+      ...record,
+      data: { strokeCount: count - removed.size },
+      children: toListElement(record.children),
+    } as T;
+  }
   // 示意图使用笔迹轮廓，原始压感采样只在编辑文档中读取。
   if (
     record.type === "host.whiteboard.stroke-segment" &&
