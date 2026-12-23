@@ -178,6 +178,8 @@ it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只�
     const records = [
       { pressures: [0.2], response: 0.9 },
       { pressures: [0.1, 0.8], response: 0.9 },
+      // 点数和笔刷完全相同也不能串用另一笔的采样或编辑。
+      { pressures: [0.7, 0.2], response: 0.9 },
       { pressures: [0.4, 0.5], response: 0.6 },
     ];
     let tail: string | undefined;
@@ -212,7 +214,7 @@ it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只�
       ]),
       origin
     );
-    expect(read().map(n => n.style.themeColorId)).toEqual(["blue", "red", "blue"]);
+    expect(read().map(n => n.style.themeColorId)).toEqual(["blue", "red", "blue", "blue"]);
     history.undo();
     const restored = read();
     expect(restored.map(n => n.id)).toEqual(readBefore.map(n => n.id));

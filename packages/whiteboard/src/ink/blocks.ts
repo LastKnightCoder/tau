@@ -276,6 +276,13 @@ function editStroke(
   return { ...node, data, style, geometry, children };
 }
 
+// 点列只存于各笔的分段。块内笔刷相同时，未编辑的外层占位字段可以共享。
+const segmented = Object.freeze({
+  segmented: true,
+  points: Object.freeze([]),
+  outline: Object.freeze([]),
+});
+
 function decodeSource(
   types: Types,
   id: string,
@@ -302,18 +309,17 @@ function decodeSource(
     throw invalid();
   const geometry: WhiteboardGeometry = { x, y, width, height, rotation: 0 };
   assertWhiteboardGeometry(geometry);
-  const data: Record<string, WhiteboardJson> = { segmented: true, points: [], outline: [] };
+  let inkStroke: WhiteboardData | undefined;
   let style: WhiteboardData;
   if (profile && original === 0) {
     style = profile.style;
-    const brush = profile.brush(code, count);
-    if (brush) data.inkStroke = brush;
+    inkStroke = profile.brush(code, count) ?? undefined;
   } else {
     if (!original || typeof original !== "object") throw invalid();
     const brush = profile ? decodePackBrush(code, count) : code;
     if (brush !== null) {
       if (!brush || brush.count !== count) throw invalid();
-      data.inkStroke = brushData(brush, last?.data.inkStroke);
+      inkStroke = brushData(brush, last?.data.inkStroke);
     }
     style = decodeStyle(original);
     if (last && sameFields(last.style, style)) style = last.style;
@@ -322,6 +328,11 @@ function decodeSource(
       Object.freeze(style);
     }
   }
+  const data = !inkStroke
+    ? segmented
+    : last?.data.inkStroke === inkStroke
+      ? last.data
+      : Object.freeze({ ...segmented, inkStroke });
   const node = lazyStroke(id, types.handwrite.contractId, geometry, style, data, {
     segmentId: types[segment].contractId,
     key,

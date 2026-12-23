@@ -129,7 +129,19 @@ function isStrokeSegment(binding: CanvasBinding, node: WhiteboardElementSnapshot
   );
 }
 
-export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot): BoardElement {
+type StrokeFields = {
+  last?: {
+    data: WhiteboardElementSnapshot["data"];
+    style: WhiteboardElementSnapshot["style"];
+    fields: Record<string, unknown>;
+  };
+};
+
+export function project(
+  binding: CanvasBinding,
+  node: WhiteboardElementSnapshot,
+  strokes?: StrokeFields
+): BoardElement {
   const mapped = binding.options.types[node.type];
   const type = matchesCanvasContract(mapped, node.contractId) ? mapped : undefined;
   const contract = binding.model.contracts.get(node.contractId);
@@ -142,8 +154,9 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   }
   const inputs = [type, localEntity, measurement, binding.feedback.get(node.id)];
   const handwrite = type && node.type === "handwrite";
+  const packed = handwrite && binding.ink?.model.blocks.contains(node);
   const leaf =
-    (handwrite && binding.ink?.model.blocks.contains(node)) ||
+    packed ||
     !node.children.length ||
     (handwrite && node.children.every(child => isStrokeSegment(binding, child)));
   const cached = leaf ? leaves.get(node) : undefined;
@@ -158,6 +171,14 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
     : node.children
         .filter(child => !isStrokeSegment(binding, child))
         .map(child => project(binding, child));
+  // 块内原笔只映射只读的样式和数据。切口、改色或换笔刷都会改变其中至少一个引用。
+  const last = packed && strokes?.last;
+  let fields;
+  if (last && last.data === node.data && last.style === node.style) fields = last.fields;
+  else {
+    fields = { ...canvasFields(node, type), ...whiteboardEditingFields(node.style) };
+    if (packed && strokes) strokes.last = { data: node.data, style: node.style, fields };
+  }
   const next: BoardElement = {
     id: node.id,
     type: node.type,
@@ -197,8 +218,7 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
     style: node.style,
     ...(node.name === undefined ? {} : { name: node.name }),
     ...(type ? binding.feedback.get(node.id) : undefined),
-    ...canvasFields(node, type),
-    ...whiteboardEditingFields(node.style),
+    ...fields,
     ...(container === "free" || container === "layout" || children.length ? { children } : {}),
   };
   const previous = binding.projections.get(node.id);
@@ -320,9 +340,21 @@ export function refresh(
   const roots = page?.children ?? [];
   const visible =
     binding.ink?.model.blocks.read(roots, id => binding.model.elements.has(id)) ?? roots;
-  let children = [...visible, ...(page?.recovery ?? [])]
-    .filter(node => !isStrokeSegment(binding, node))
-    .map(node => layout(project(binding, node)));
+  const strokes: StrokeFields | undefined = ink?.blocks.active ? {} : undefined;
+  let children: BoardElement[] = [];
+  let plain = !!strokes && !page?.recovery.length;
+  const append = (node: WhiteboardElementSnapshot) => {
+    if (isStrokeSegment(binding, node)) return;
+    const element = project(binding, node, strokes);
+    if (ink?.blocks.contains(node) && ink.matches(element, node)) {
+      children.push(element);
+    } else {
+      plain = false;
+      children.push(layout(element));
+    }
+  };
+  visible.forEach(append);
+  page?.recovery.forEach(append);
   const pending = new Map<string, { entry: { key: string; id: null }; targets: string[] }>();
   const references = new Set<string>();
   for (const node of flattenModel([...(page?.children ?? []), ...(page?.recovery ?? [])])) {
@@ -368,17 +400,18 @@ export function refresh(
   }
   for (const id of binding.localEntities.keys())
     if (!references.has(id)) binding.localEntities.delete(id);
-  children = resolveArrowBindings(binding, children, snapshot);
-  const retained = new Set(flatten(children).map(node => node.id));
-  for (const id of binding.projections.keys())
-    if (!retained.has(id)) binding.projections.delete(id);
-  if (
-    ink?.blocks.active &&
-    !page?.recovery.length &&
-    children.length === visible.length &&
-    visible.every((node, i) => ink.blocks.contains(node) && ink.matches(children[i], node))
-  )
+  if (ink && plain && children.length === visible.length) {
+    // 块展开已校验 ID 唯一性，投影时每个保留项都进入索引。
+    if (binding.projections.size !== children.length)
+      for (const id of binding.projections.keys())
+        if (!ink.blocks.get(id)) binding.projections.delete(id);
     ink.publishLayer(children);
+  } else {
+    children = resolveArrowBindings(binding, children, snapshot);
+    const retained = new Set(flatten(children).map(node => node.id));
+    for (const id of binding.projections.keys())
+      if (!retained.has(id)) binding.projections.delete(id);
+  }
   binding.board.publishDocument(
     children,
     page?.sketch ?? { mode: "normal", level: "natural" },
