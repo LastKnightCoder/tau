@@ -12,12 +12,6 @@
   cursor: default;
 }
 
-.wb-ink .chrome-gap {
-  width: 8px;
-  height: 8px;
-  flex: none;
-}
-
 .wb-ink .chrome-btn {
   position: relative;
   width: 30px;
@@ -214,13 +208,6 @@
   color: var(--tau-accent-text);
   font-weight: 500;
   box-shadow: 0 1px 2px rgba(67, 57, 44, 0.08);
-}
-
-.wb-ink .dock-subtle-label {
-  font-size: 11.5px;
-  color: var(--tau-ink-3);
-  padding: 0 6px 0 2px;
-  white-space: nowrap;
 }
 
 .wb-ink .tau-popover {
@@ -546,6 +533,7 @@
 }
 
 .wb-ink {
+  --ink-panel-top: 106px;
   display: contents;
   --ease-tau: cubic-bezier(0.22, 1, 0.36, 1);
   --tau-canvas-dot: var(--tau-line-1);
@@ -584,12 +572,31 @@
 .wb-ink .ink-input.eraser {
   cursor: none;
 }
+.wb-ink .ink-options-bar,
 .wb-ink .ink-detail {
-  top: 104px;
+  top: var(--ink-panel-top);
   left: 50%;
   transform: translateX(-50%);
+}
+.wb-ink .ink-options-bar {
+  gap: 4px;
+  padding-inline: 6px;
+}
+.wb-ink .ink-options-main {
+  min-width: 128px;
+  display: flex;
+  justify-content: center;
+}
+.wb-ink.compact .ink-options-main {
+  min-width: 96px;
+}
+.wb-ink.tablet .ink-options-main {
+  min-width: 200px;
+  min-height: 48px;
+}
+.wb-ink .ink-detail {
   max-width: calc(100% - 16px);
-  max-height: calc(100% - 114px);
+  max-height: calc(100% - var(--ink-panel-top) - 10px);
   overflow: auto;
   overscroll-behavior: contain;
 }
@@ -681,11 +688,13 @@
   max-width: calc(100% - 12px);
   white-space: nowrap;
 }
-.wb-ink .ink-dock-bar {
+.wb-ink .ink-dock-bar,
+.wb-ink .ink-options-bar {
   overflow-x: auto;
   scrollbar-width: none;
 }
-.wb-ink .ink-dock-bar > * {
+.wb-ink .ink-dock-bar > *,
+.wb-ink .ink-options-bar > * {
   flex-shrink: 0;
 }
 .wb-ink.tablet .toolbar-primary {
@@ -711,9 +720,8 @@
 .wb-ink.tablet :is(.inline-seg-btn, .sel-width-btn, .ink-extra) {
   min-height: 44px;
 }
-.wb-ink.tablet .ink-detail {
-  top: 72px;
-  max-height: calc(100% - 86px);
+.wb-ink.tablet {
+  --ink-panel-top: 72px;
 }
 .wb-ink.tablet .pop-toggle-row {
   min-height: 44px;

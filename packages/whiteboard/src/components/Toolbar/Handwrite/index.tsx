@@ -1,7 +1,7 @@
 import { useWhiteboardI18n } from "../../../i18n";
 import type { WhiteboardToolProps } from "../../../extensions/api";
 import { memo } from "react";
-import { PenLine } from "lucide-react";
+import { PenTool } from "lucide-react";
 import { useActiveTool } from "../../../hooks";
 import { HANDWRITE_TOOL_ID } from "../../../constants/tools";
 import { ChromeButton } from "../../../chrome";
@@ -20,7 +20,7 @@ const Handwrite = memo(({ run }: WhiteboardToolProps) => {
         run();
       }}
     >
-      <PenLine strokeWidth={1.75} />
+      <PenTool strokeWidth={1.75} />
     </ChromeButton>
   );
 });

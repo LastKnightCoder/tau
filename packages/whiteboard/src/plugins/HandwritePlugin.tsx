@@ -1,6 +1,6 @@
 import { unflipPoint } from "../utils/tilt";
 import { menuText } from "../menu-i18n";
-import { Gauge, Minus, PenLine, Plus, Sparkles } from "lucide-react";
+import { Gauge, Minus, PenTool, Plus, Sparkles } from "lucide-react";
 import {
   Board,
   ContextMenuContext,
@@ -118,7 +118,7 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
       items.push({
         key: "create-handwrite",
         ...menuText(context.board, "menus.handwrite"),
-        icon: <PenLine size={14} />,
+        icon: <PenTool size={14} />,
         priority: 115,
         onSelect: (ctx: ContextMenuContext) => {
           ctx.board.setActiveTool(HANDWRITE_TOOL_ID);

@@ -304,6 +304,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
             title={`${t(`ink.${key}`)} (${i + 1}) · ${brush.width} px · ${Math.round(brush.opacity * 100)}%`}
             aria-label={t(`ink.${key}`)}
             aria-pressed={mode === key}
+            aria-expanded={mode === key && panel === "brush"}
             onClick={() => (mode === key ? toggle("brush") : choose(key))}
           >
             <Icon {...iconProps} />
@@ -319,6 +320,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         type="button"
         className="pen-slot-btn"
         aria-pressed={mode === "eraser"}
+        aria-expanded={mode === "eraser" && panel === "eraser"}
         title={t("ink.eraser") + " · " + t(whole ? "ink.whole" : "ink.partial") + " (E)"}
         aria-label={t("ink.eraser")}
         onClick={() => (mode === "eraser" ? toggle("eraser") : choose("eraser"))}
@@ -330,74 +332,12 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         type="button"
         className="pen-slot-btn"
         aria-pressed={mode === "lasso"}
-        title={t("ink.lasso") + " (L)"}
+        title={t("ink.lasso") + " (L) · " + t(compact || tablet ? "ink.only" : "ink.hint")}
         aria-label={t("ink.lasso")}
         onClick={() => choose("lasso")}
       >
         <Lasso {...iconProps} />
       </button>
-      <span className="chrome-gap" />
-      {drawing && (
-        <div className="quick-swatches">
-          {quick.slice(0, compact ? 3 : 4).map(id => (
-            <button
-              key={id}
-              type="button"
-              className="quick-hit"
-              aria-pressed={id === pen.color}
-              title={getThemeColorById(id)?.label}
-              aria-label={getThemeColorById(id)?.label}
-              onClick={() => setPen({ color: id })}
-            >
-              <span
-                className={"quick-swatch-btn" + (last === "high" ? " is-highlighter" : "")}
-                aria-pressed={id === pen.color}
-                style={{ background: colorOf(id, isDark) }}
-              />
-            </button>
-          ))}
-        </div>
-      )}
-      {mode === "eraser" && eraserMode}
-      {mode === "lasso" ? (
-        <span className="dock-subtle-label">{t(compact || tablet ? "ink.only" : "ink.hint")}</span>
-      ) : (
-        <>
-          {!compact && !tablet && (drawing || !whole) && (
-            <div className="quick-widths">
-              {measures.map((n, i) => (
-                <button
-                  type="button"
-                  key={n}
-                  className="quick-width-btn"
-                  aria-pressed={Math.abs(n - (drawing ? pen.width : diameter)) < 0.55}
-                  aria-label={(drawing ? t("ink.width") : t("ink.size")) + " " + n + " px"}
-                  title={n + " px"}
-                  onClick={() => (drawing ? setPen({ width: n }) : change({ diameter: n }))}
-                >
-                  <span
-                    className="quick-width-dot"
-                    style={{
-                      width: 5 + i * 3,
-                      height: 5 + i * 3,
-                      background: drawing ? "currentColor" : "transparent",
-                      border: "1.5px solid currentColor",
-                    }}
-                  />
-                </button>
-              ))}
-            </div>
-          )}
-          {!tablet && (
-            <IconButton
-              label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
-              onClick={() => toggle(drawing ? "brush" : "eraser")}
-            >
-              <SlidersHorizontal />
-            </IconButton>
-          )}
-        </>
-      )}
     </>
   );
   return (
@@ -447,6 +387,77 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
             {slots}
           </div>
         )
+      )}
+      {active && mode !== "lasso" && !panel && (
+        <div
+          className="chrome-bar ink-options-bar"
+          role="group"
+          aria-label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
+          onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
+          {...stopCanvasEvents}
+        >
+          <div className="ink-options-main">
+            {drawing ? (
+              <div className="quick-swatches">
+                {quick.slice(0, compact ? 3 : 4).map(id => (
+                  <button
+                    key={id}
+                    type="button"
+                    className="quick-hit"
+                    aria-pressed={id === pen.color}
+                    title={getThemeColorById(id)?.label}
+                    aria-label={getThemeColorById(id)?.label}
+                    onClick={() => setPen({ color: id })}
+                  >
+                    <span
+                      className={"quick-swatch-btn" + (last === "high" ? " is-highlighter" : "")}
+                      aria-pressed={id === pen.color}
+                      style={{ background: colorOf(id, isDark) }}
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              eraserMode
+            )}
+          </div>
+          {!compact && !tablet && (
+            <div className="quick-widths">
+              {measures.map((n, i) => (
+                <button
+                  type="button"
+                  key={n}
+                  className="quick-width-btn"
+                  disabled={!drawing && whole}
+                  aria-pressed={
+                    (drawing || !whole) && Math.abs(n - (drawing ? pen.width : diameter)) < 0.55
+                  }
+                  aria-label={(drawing ? t("ink.width") : t("ink.size")) + " " + n + " px"}
+                  title={n + " px"}
+                  onClick={() => (drawing ? setPen({ width: n }) : change({ diameter: n }))}
+                >
+                  <span
+                    className="quick-width-dot"
+                    style={{
+                      width: 5 + i * 3,
+                      height: 5 + i * 3,
+                      background: drawing ? "currentColor" : "transparent",
+                      border: "1.5px solid currentColor",
+                    }}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+          {!tablet && (
+            <IconButton
+              label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
+              onClick={() => toggle(drawing ? "brush" : "eraser")}
+            >
+              <SlidersHorizontal />
+            </IconButton>
+          )}
+        </div>
       )}
       {(panel === "brush" || panel === "eraser" || panel === "more") && (
         <div className="tau-popover ink-detail" {...stopCanvasEvents}>
