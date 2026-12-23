@@ -5,7 +5,12 @@ import { canvasElement } from "./projection";
 import type { CanvasBinding } from "./binding";
 
 export function isBlocked(binding: CanvasBinding): boolean {
-  return binding.closed || !!binding.conditional || binding.options.canWrite?.() === false;
+  return (
+    binding.closed ||
+    !!binding.conditional ||
+    binding.options.canWrite?.() === false ||
+    (!!binding.ink && binding.ink.model.blocks.packs.status !== "ready")
+  );
 }
 
 export function assertWritable(binding: CanvasBinding, requirePage = true): Board {

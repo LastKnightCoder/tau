@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { svgScale, type InkCut } from "@tau/ink";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
@@ -22,6 +22,29 @@ export function unavailableInk(element: HandwriteElement) {
       stroke="var(--tau-danger)"
       strokeDasharray="4 3"
     />
+  );
+}
+
+// 混排页的元素宿主会复用同一对象，原件到齐时由占位自身订阅更新。
+export function AwaitingStroke({
+  model,
+  element,
+  dark,
+  preview,
+}: {
+  model: InkModel;
+  element: HandwriteElement;
+  dark: boolean;
+  preview: StoreApi<CutPreview>;
+}) {
+  const packs = model.blocks.packs;
+  useSyncExternalStore(packs.subscribe, () => model.blocks.waiting(element.id));
+  const view = model.placed(element);
+  if (!view) return unavailableInk(element);
+  return (
+    <g data-wb-stroke={element.id} transform={`translate(${element.x} ${element.y})`}>
+      <PlacedStroke id={element.id} view={view} dark={dark} preview={preview} />
+    </g>
   );
 }
 

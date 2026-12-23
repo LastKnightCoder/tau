@@ -504,6 +504,7 @@ export function registerWhiteboardDocumentIpc(
         range,
         context.resolve
       );
+      context.check();
       resourceContext(event, leaseId);
       await resourceAccess(context.key);
       return bytes;

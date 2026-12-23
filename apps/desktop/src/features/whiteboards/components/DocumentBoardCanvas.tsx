@@ -240,9 +240,9 @@ function BoundDocumentCanvas({
         if (!client.leaseId) throw new Error("白板会话已关闭");
         return copyWhiteboardDocumentContent(client.leaseId, id);
       },
-      readResource: reference => {
+      readResource: (reference, original) => {
         if (!client.leaseId) throw new Error("白板会话已关闭");
-        return readWhiteboardDocumentResource(client.leaseId, reference);
+        return readWhiteboardDocumentResource(client.leaseId, reference, original);
       },
       uploadResource: file => {
         return uploadWhiteboardResource(

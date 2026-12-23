@@ -118,21 +118,29 @@ function InkControls({
     () => touch.matches
   );
   const layout: Layout = viewport.width * zoom < 760 ? "compact" : tablet ? "tablet" : "desktop";
+  const packs = model.blocks.packs;
+  const waiting = useSyncExternalStore(packs.subscribe, () => packs.status);
   const selected = useMemo(() => {
     const entries = selection?.selectedElements ?? [];
-    if (!entries.length || entries.some(e => e.type !== "handwrite")) return [];
+    if (
+      waiting !== "ready" ||
+      !entries.length ||
+      entries.some(e => e.type !== "handwrite" || model.blocks.waiting(e.id))
+    )
+      return [];
     const ids = new Set(entries.map(e => e.id));
     const selected = model.targets.filter(t => ids.has(t.node.id));
     return selected.length === entries.length ? selected : [];
-  }, [selection, model]);
+  }, [selection, model, waiting]);
   const invalid = useMemo(
     () =>
+      waiting !== "ready" ||
       children.some(
         n =>
           n.type === "handwrite" &&
           !model.available(n as import("../plugins/HandwritePlugin").HandwriteElement)
       ),
-    [children, model]
+    [children, model, waiting]
   );
   function change(patch: Partial<Preferences>) {
     const next = { ...prefs, ...patch };
@@ -326,7 +334,12 @@ function InkControls({
       {readonly || invalid ? (
         <div className="ink-notice ink-readonly" role="status">
           <LockKeyhole size={15} />
-          {t(invalid ? "ink.invalid" : "ink.readonly")}
+          {waiting === "loading" ? t("ink.loading") : t(invalid ? "ink.invalid" : "ink.readonly")}
+          {waiting === "failed" && (
+            <button type="button" onClick={packs.retry}>
+              {t("ink.retryLoad")}
+            </button>
+          )}
         </div>
       ) : (
         <Dock {...{ model, layout, active, mode, prefs, panel, open, change, choose }} />

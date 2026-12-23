@@ -38,7 +38,7 @@ function toListElement<T>(element: T): T {
   const record = element as Record<string, unknown>;
   // 列表随窗口焦点刷新。块内采样与编辑历史只从完整文档读取，多个并发删除只扣同一笔。
   if (
-    record.type === "host.whiteboard.ink-block" &&
+    (record.type === "host.whiteboard.ink-block" || record.type === "host.whiteboard.ink-pack") &&
     record.data &&
     typeof record.data === "object"
   ) {

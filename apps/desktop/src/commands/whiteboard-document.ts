@@ -127,12 +127,23 @@ export const importWhiteboardDocumentResource = (
   sourceDocumentId: string,
   reference: string
 ) => call<string>("resource-import", leaseId, sourceDocumentId, reference);
-export const readWhiteboardDocumentResource = async (leaseId: string, reference: string) => {
-  const file = await call<import("@tau/collaboration").WhiteboardResourceFile>(
-    "resource-info",
-    leaseId,
-    reference
-  );
+export const readWhiteboardDocumentResource = async (
+  leaseId: string,
+  reference: string,
+  original?: { size: number; hash: string }
+) => {
+  const file = original
+    ? {
+        name: original.hash + ".ink",
+        mime: "application/octet-stream",
+        size: original.size,
+        version: "sha256:" + original.hash,
+      }
+    : await call<import("@tau/collaboration").WhiteboardResourceFile>(
+        "resource-info",
+        leaseId,
+        reference
+      );
   return {
     ...file,
     read: (offset: number, length: number) =>

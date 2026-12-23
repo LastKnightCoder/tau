@@ -1,4 +1,13 @@
-import { memo, useState, SVGProps, forwardRef, useMemo, useRef, useLayoutEffect } from "react";
+import {
+  useSyncExternalStore,
+  memo,
+  useState,
+  SVGProps,
+  forwardRef,
+  useMemo,
+  useRef,
+  useLayoutEffect,
+} from "react";
 import type { RefObject } from "react";
 import { BoardElement, Selection, ViewPort } from "../../types";
 import { CULL_CELL_PX, viewportCellStart } from "../../utils/ViewportUtil";
@@ -48,6 +57,9 @@ const STATIC_LAYER_SELECTION: Selection = {
 
 const EMPTY_PEERS: readonly WhiteboardPeer[] = [];
 
+const noSubscription = () => () => undefined;
+const noPacks = () => 0;
+
 /** 每个渲染层只保留自己上次提交的可见集合，避免空箭头层清除文档层的退出缓冲。 */
 function useVisibleLayer(
   board: Board,
@@ -55,11 +67,20 @@ function useVisibleLayer(
   viewport: ViewPort | null,
   liveText: boolean,
   stableFrames = false,
-  inkLayer = false
+  inkLayer = false,
+  mainLayer = false
 ) {
+  const ink = mainLayer ? board.document?.ink?.model : undefined;
+  const packs = ink?.blocks.packs;
+  const revision = useSyncExternalStore(
+    packs?.subscribe ?? noSubscription,
+    packs?.snapshot ?? noPacks,
+    noPacks
+  );
   const retained = useRef<{
     viewport: ViewPort | null;
     roots?: BoardElement[];
+    revision: number;
     current: Set<string>;
     geometry: boolean;
     richtext: boolean;
@@ -82,7 +103,11 @@ function useVisibleLayer(
           previous: previous?.current ?? new Set(),
           current,
           sameViewport:
-            candidates === elements && stable && viewport === previous?.viewport && previous.roots
+            candidates === elements &&
+            stable &&
+            viewport === previous?.viewport &&
+            revision === previous.revision &&
+            previous.roots
               ? {
                   roots: previous.roots,
                   geometry: previous.geometry && geometry,
@@ -118,6 +143,7 @@ function useVisibleLayer(
       ));
     return {
       current,
+      revision,
       nodes,
       viewport,
       geometry,
@@ -125,11 +151,11 @@ function useVisibleLayer(
       handwrite,
       roots: stable ? elements : undefined,
     };
-  }, [board, elements, viewport, liveText, stableFrames, inkLayer]);
+  }, [board, elements, viewport, liveText, stableFrames, inkLayer, revision]);
   useLayoutEffect(() => {
     retained.current = layer;
-    if (inkLayer) board.document?.ink?.model.trim(layer.current);
-  }, [layer, board, inkLayer]);
+    ink?.prepareViewport(layer.current, layer.viewport);
+  }, [layer, ink]);
   return layer.nodes;
 }
 
@@ -220,7 +246,8 @@ const BoardContent = memo(
       liveText &&
         typeof Element !== "undefined" &&
         typeof Element.prototype.moveBefore === "function",
-      liveText && !peers.length
+      liveText && !peers.length,
+      liveText
     );
     const visibleCenterConnectAndSelectedArrows = useVisibleLayer(
       board,

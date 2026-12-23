@@ -44,7 +44,10 @@ export function toItem(board: Whiteboard): WhiteboardItem {
     elementCount:
       content.data?.children?.reduce((sum, element) => {
         const count =
-          element?.type === "host.whiteboard.ink-block" ? element.data?.strokeCount : undefined;
+          element?.type === "host.whiteboard.ink-block" ||
+          element?.type === "host.whiteboard.ink-pack"
+            ? element.data?.strokeCount
+            : undefined;
         return sum + (Number.isSafeInteger(count) && count >= 0 ? count : 1);
       }, 0) ?? 0,
     elements: content.data?.children ?? [],

@@ -525,6 +525,17 @@ export class CollaborationAssetService {
     )
       throw new Error("资源分块范围无效");
     const file = await this.transferFileInfo(url, documentId, reference, resolveLibraryAsset);
+    // 已知完整内容摘要的小原件只解析一次。仍使用同一租约与文件预算，字节不匹配直接拒绝。
+    if (/^sha256:[a-f0-9]{64}$/.test(range.version)) {
+      if (range.offset !== 0 || range.length !== file.size) throw new Error("原件大小不一致");
+      const bytes = await readFileSlice(file.path, 0, file.size);
+      if (
+        bytes.length !== file.size ||
+        createHash("sha256").update(bytes).digest("hex") !== range.version.slice(7)
+      )
+        throw new Error("原件内容不一致");
+      return Uint8Array.from(bytes);
+    }
     if (file.version !== range.version || range.offset + range.length > file.size)
       throw new Error("导出期间资源已变化或分块越界");
     const bytes = await readFileSlice(file.path, range.offset, range.length);

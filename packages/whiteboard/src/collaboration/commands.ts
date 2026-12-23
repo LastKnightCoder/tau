@@ -4,6 +4,7 @@ import type { WhiteboardModelCommand, WhiteboardData } from "@tau/collaboration"
 import { contentResourceSlots, contentResourceValues } from "@tau/db-schema/content-resources";
 import { isSafeResource, WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { flattenModel, flatten, authorElement, refresh } from "./projection";
+import { blockType, packType, inkPack } from "../ink/packs";
 import { assertWritable, canEditElement } from "./element-access";
 import type { CanvasBinding } from "./binding";
 
@@ -20,25 +21,42 @@ export function enterGroup(binding: CanvasBinding, group?: string): void {
 // 内置手写原笔与编辑字段是独立标量。模型仍逐条校验契约与整板容量，只有资源或插件校验需要额外的完整候选。
 function isInkScalarBatch(binding: CanvasBinding, commands: readonly WhiteboardModelCommand[]) {
   if (!binding.ink || commands[0]?.type !== "set_data") return false;
-  const block = "host.whiteboard.ink-block";
-  const blockId = binding.options.types[block]?.contractId;
-  const physical = blockId && binding.model.contracts.get(blockId);
+  const blockId = binding.options.types[blockType]?.contractId;
+  const packId = binding.options.types[packType]?.contractId;
+  const block = blockId && binding.model.contracts.get(blockId);
+  const pack = packId && binding.model.contracts.get(packId);
+  const inline =
+    block &&
+    block.type === blockType &&
+    block.owner === "host.whiteboard" &&
+    !block.resources.length &&
+    !binding.options.catalog?.get(blockId);
+  const sealed =
+    pack &&
+    pack.type === packType &&
+    pack.owner === "host.whiteboard" &&
+    pack.resources.length === 1 &&
+    pack.resources[0].path === "source" &&
+    pack.resources[0].kind === "file" &&
+    !binding.options.catalog?.get(packId);
   if (
-    physical &&
-    physical.type === block &&
-    physical.owner === "host.whiteboard" &&
-    !physical.resources.length &&
-    !binding.options.catalog?.get(blockId) &&
-    commands.every(
-      command =>
-        command.type === "set_data" &&
-        !Object.hasOwn(command, "unset") &&
-        binding.model.readElementIdentity(command.id)?.contractId === blockId &&
-        Object.entries(command.patch).every(
+    commands.every(command => {
+      if (command.type !== "set_data" || Object.hasOwn(command, "unset")) return false;
+      const contract = binding.model.readElementIdentity(command.id)?.contractId;
+      if (inline && contract === blockId)
+        return Object.entries(command.patch).every(
           ([key, value]) =>
             (key.startsWith("s/") || key.startsWith("e/")) && typeof value === "string"
-        )
-    )
+        );
+      if (!sealed || contract !== packId) return false;
+      // 已检查的唯一文件槽不参与逐笔编辑。修改原件或索引仍走完整候选校验。
+      const node = binding.model.readElementData(command.id);
+      if (!node) return false;
+      inkPack(node.data);
+      return Object.entries(command.patch).every(
+        ([key, value]) => key.startsWith("e/") && typeof value === "string"
+      );
+    })
   )
     return true;
   const id = binding.options.types.handwrite?.contractId;

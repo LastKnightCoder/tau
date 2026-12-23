@@ -234,10 +234,23 @@ export function InkSheet({ elements, viewport, model, preview, erasing }: SheetP
   const ratio = globalThis.devicePixelRatio || 1;
   const width = Math.round(viewport.width * viewport.zoom * ratio);
   const height = Math.round(viewport.height * viewport.zoom * ratio);
+  // 读盘期间只为可用笔迹订阅预览，缺件区的外框合成一条路径。
+  const pending =
+    model.blocks.hasPacks && elements.some(element => model.blocks.waiting(element.id));
+  let bounds = "";
+  const loaded = pending
+    ? elements.filter(element => {
+        if (!model.blocks.waiting(element.id)) return true;
+        const { x, y, width, height } = element;
+        bounds += `M${x} ${y}h${width}v${height}h${-width}Z`;
+        return false;
+      })
+    : elements;
   // 高分屏超出纹理预算时沿用 SVG，不能通过降低采样倍率换取帧率。
   const canUse =
     writing &&
     elements.length >= 256 &&
+    !pending &&
     typeof OffscreenCanvas !== "undefined" &&
     typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
     width > 0 &&
@@ -303,7 +316,7 @@ export function InkSheet({ elements, viewport, model, preview, erasing }: SheetP
   return (
     <>
       {!show &&
-        elements.map(element => (
+        loaded.map(element => (
           <Stroke
             key={element.id}
             element={element}
@@ -312,6 +325,16 @@ export function InkSheet({ elements, viewport, model, preview, erasing }: SheetP
             dark={isDark}
           />
         ))}
+      {pending && (
+        <path
+          data-ink-unavailable=""
+          d={bounds}
+          pointerEvents="none"
+          fill="none"
+          stroke={model.blocks.packs.status === "failed" ? "var(--tau-danger)" : "var(--tau-ink-3)"}
+          strokeDasharray="4 3"
+        />
+      )}
       {canUse && (
         <foreignObject
           pointerEvents="none"

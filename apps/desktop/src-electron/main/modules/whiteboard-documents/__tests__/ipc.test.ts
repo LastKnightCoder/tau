@@ -17,6 +17,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import overwriteResources from "@tau/db-schema/src/replication/overwrite-resources.sql?raw";
@@ -380,12 +381,20 @@ it("已存储的媒体按文档登记为不透明引用，错误窗口和已关�
   const reference = await call("resource-prepare", 1, view.leaseId, path);
   expect(reference).toMatch(/^tau-collab-local:/);
   expect(await resourceBytes(1, view.leaseId, reference)).toEqual(bytes);
+  const version = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const original = (owner: number, hash = version, length = bytes.length) =>
+    call("resource-read", owner, view.leaseId, reference, { offset: 0, length, version: hash });
+  expect(await original(1)).toEqual(bytes);
+  await expect(original(1, "sha256:" + "0".repeat(64))).rejects.toThrow();
+  await expect(original(1, version, 1)).rejects.toThrow();
+  await expect(original(2)).rejects.toThrow("窗口");
   await expect(resourceBytes(2, view.leaseId, reference)).rejects.toThrow("窗口");
   await expect(call("resource-resolve", 1, view.leaseId, "/private/file")).rejects.toThrow(
     "资源标识"
   );
   await call("release", 1, view.leaseId);
   await expect(resourceBytes(1, view.leaseId, reference)).rejects.toThrow();
+  await expect(original(1)).rejects.toThrow();
 });
 it("切走白板取消粘贴时暂存原件可读，但不会进入覆盖同步清单", async () => {
   const [a, b] = await opened();

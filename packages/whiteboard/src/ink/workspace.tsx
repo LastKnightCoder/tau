@@ -6,7 +6,7 @@ import type { BoardElement, ViewPort } from "../types";
 import { getThemeColorById } from "../constants/theme-colors";
 import { InkSheet } from "./Sheet";
 import { InkLayer } from "./InkLayer";
-import { PlacedStroke, unavailableInk } from "./Painted";
+import { AwaitingStroke, PlacedStroke, unavailableInk } from "./Painted";
 import type { CutPreview } from "./input";
 
 export interface InkWorkspace {
@@ -43,6 +43,7 @@ export function createInkWorkspace(source: WebAssembly.Module) {
               binding.board?.extensions?.unknownElementReason(element)
             )
               return false;
+            if (model.blocks.waiting(element.id)) return true;
             const view = model.placed(element as HandwriteElement);
             if (!view || !getThemeColorById(view.color)) return false;
             eligible.add(element);
@@ -65,6 +66,8 @@ export function createInkWorkspace(source: WebAssembly.Module) {
       previewCuts: cuts => preview.setState(cuts, true),
       surface: {
         render(element, dark) {
+          if (model.blocks.waiting(element.id))
+            return <AwaitingStroke {...{ model, element, dark, preview }} />;
           const view = model.placed(element);
           if (!view) return unavailableInk(element);
           return (

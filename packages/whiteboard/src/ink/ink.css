@@ -644,6 +644,10 @@
 .wb-ink .ink-error button:hover {
   background: var(--tau-bg-hover);
 }
+.wb-ink .ink-readonly button {
+  pointer-events: auto;
+  color: var(--tau-accent-text);
+}
 .wb-ink .ink-readonly {
   top: 12px;
   left: 50%;

@@ -1,7 +1,9 @@
-import { expect, it } from "vitest";
+import { webcrypto } from "node:crypto";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
   WhiteboardModel,
+  collectWhiteboardDocumentResources,
   exportWhiteboardTransfer,
   decodeWhiteboardSamples,
   encodeWhiteboardSamples,
@@ -9,6 +11,7 @@ import {
   base64ToBytes,
 } from "@tau/collaboration";
 import { prepareBuiltinWhiteboardTypes } from "../collaboration/builtins";
+import { InkPacks, inkPack, sealInkBlocks } from "./packs";
 import { InkBlocks, InkBlockWriter } from "./blocks";
 
 it("低压、分数时间与远端坐标逐位往返，截断、校验和与点数不一致均拒绝", () => {
@@ -87,5 +90,124 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
       model.dispose();
       model.doc.destroy();
     }
+  }
+});
+
+it("原件登记途中切库不会返回可提交的半块，原笔可重新封装", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  try {
+    const { types } = await prepareBuiltinWhiteboardTypes();
+    const controller = new AbortController();
+    const { command } = new InkBlockWriter(types).append("p", undefined, {
+      key: "mark",
+      geometry: { x: 0, y: 0, width: 10, height: 20, rotation: 0 },
+      style: {},
+      brush: null,
+      rows: [2, 3, 0.6],
+    });
+    if (command.type !== "create") throw Error("未建块");
+    const ref = "tau-collab-local:" + crypto.randomUUID();
+    await expect(
+      sealInkBlocks(
+        types,
+        [command],
+        async () => {
+          controller.abort();
+          return ref;
+        },
+        controller.signal
+      )
+    ).rejects.toMatchObject({ name: "AbortError" });
+    const [retry] = await sealInkBlocks(types, [command], async () => ref);
+    expect(inkPack(retry.data).reference).toBe(ref);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("重开后只加载当前区域，缺件时拒绝跨区删除与复制，原件补齐后撤销仍可找回原笔", async () => {
+  vi.stubGlobal("crypto", webcrypto);
+  const a = new WhiteboardModel(new Y.Doc({ gc: false })),
+    b = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const origin = {};
+  const undo = b.createUndoManager({ trackedOrigins: new Set([origin]) });
+  const files = new Map<string, Uint8Array>();
+  const packs = new InkPacks(async ref => {
+    const bytes = files.get(ref);
+    if (!bytes) throw Error("未到齐");
+    return {
+      name: "test.ink",
+      mime: "application/octet-stream",
+      size: bytes.length,
+      read: async () => bytes,
+    };
+  });
+  try {
+    const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+    a.submit([{ type: "create_page", id: "p", title: "" }], null, prepared);
+    const writer = new InkBlockWriter(types);
+    const blocks = [0, 4096].map(y => {
+      const { command } = writer.append("p", undefined, {
+        key: "note" + y,
+        geometry: { x: 0, y, width: 1050, height: 20, rotation: 0 },
+        style: {},
+        brush: null,
+        rows: [0, y, 0.1, 1050, y + 10, 0.9],
+      });
+      if (command.type !== "create") throw Error("未建块");
+      return command;
+    });
+    const sealed = await sealInkBlocks(types, blocks, async bytes => {
+      const ref = "tau-collab-local:" + crypto.randomUUID();
+      files.set(ref, bytes);
+      return ref;
+    });
+    a.submit(sealed, null);
+    await b.receive(Y.encodeStateAsUpdate(a.doc));
+    const reader = new InkBlocks(types, packs);
+    const read = () => reader.read(b.read().pages[0].children);
+    const ids = read().map(node => node.id);
+    const remove = () => reader.commands([{ type: "remove_nodes", ids }]);
+    const refs = new Set(files.keys());
+    expect(new Set(collectWhiteboardDocumentResources(b.doc))).toEqual(refs);
+    reader.visible(new Set([ids[0]]));
+    await vi.waitFor(() => expect(packs.status).toBe("ready"));
+    expect(read()[0].children[0].data.points).toEqual([
+      { x: 0, y: 0, pressure: 0.1 },
+      { x: 1050, y: 10, pressure: 0.9 },
+    ]);
+    expect(() => reader.selectionParts(ids)).toThrow();
+    const remote = inkPack(sealed[1].data);
+    const good = files.get(remote.reference);
+    if (!good) throw Error("缺少已登记的原笔");
+    const broken = good.slice();
+    broken[0] ^= 1;
+    files.set(remote.reference, broken);
+    reader.visible(new Set(ids));
+    await vi.waitFor(() => expect(packs.status).toBe("failed"));
+    expect(remove).toThrow();
+    files.set(remote.reference, good);
+    packs.retry();
+    await vi.waitFor(() => expect(packs.status).toBe("ready"));
+    b.submit(remove(), origin);
+    expect(read()).toEqual([]);
+    expect(new Set(collectWhiteboardDocumentResources(b.doc))).toEqual(refs);
+    undo.undo();
+    const copy = exportWhiteboardTransfer(b, "source", [read()[1].id], {
+      selectionParts: reader.selectionParts([ids[1]]),
+    });
+    expect(copy.pages[0].elements.map(node => node.id)).toEqual([ids[1]]);
+    expect(copy.pages[0].elements[0].children[0].data.points).toEqual([
+      { x: 0, y: 4096, pressure: 0.1 },
+      { x: 1050, y: 4106, pressure: 0.9 },
+    ]);
+  } finally {
+    packs.close();
+    undo.destroy();
+    for (const model of [a, b]) {
+      model.dispose();
+      model.doc.destroy();
+    }
+    vi.unstubAllGlobals();
   }
 });

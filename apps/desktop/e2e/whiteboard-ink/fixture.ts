@@ -8,7 +8,8 @@ export function seedInk(
   size: number,
   screens = 1,
   blocked = false,
-  pen?: InkBrush
+  pen?: InkBrush,
+  sealed?: import("./resources").SeedBlock[]
 ) {
   const ink = schema.types.handwrite.contractId;
   const segment = schema.types["host.whiteboard.stroke-segment"].contractId;
@@ -65,8 +66,13 @@ export function seedInk(
       if (entry.command.type === "set_data" && block?.type === "create" && block.id === tail) {
         block.data = { ...block.data, ...entry.command.patch };
       } else commands.push(entry.command);
-      if (commands.length >= 10 || index === size - 1) {
-        model.submit(commands, null);
+      if ((!sealed && commands.length >= 10) || index === size - 1) {
+        if (sealed)
+          for (const command of commands) {
+            if (command.type !== "create") throw Error("待封装的笔迹块不完整");
+            sealed.push(command);
+          }
+        else model.submit(commands, null);
         commands = [];
       }
       continue;

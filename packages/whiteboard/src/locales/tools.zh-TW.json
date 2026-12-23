@@ -85,5 +85,7 @@
   "ink.standard": "標準",
   "ink.thick": "粗",
   "ink.bold": "特粗",
+  "ink.loading": "正在讀取目前區域的筆跡",
+  "ink.retryLoad": "重新讀取",
   "ink.invalid": "部分筆跡無法安全讀取，已暫停書寫"
 }

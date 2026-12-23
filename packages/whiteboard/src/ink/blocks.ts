@@ -10,6 +10,7 @@ import {
   type WhiteboardJson,
   type WhiteboardModelCommand,
 } from "@tau/collaboration";
+import { blockType, packType, InkPacks, inkPack, type InkPack } from "./packs";
 import type { WhiteboardCanvasType } from "../collaboration/types";
 
 type Types = Readonly<Record<string, WhiteboardCanvasType>>;
@@ -22,7 +23,7 @@ type Input = {
   rows: readonly number[];
   brush: WhiteboardJson | null;
 };
-const blockType = "host.whiteboard.ink-block";
+
 const segment = "host.whiteboard.stroke-segment";
 const invalid = () => new Error("手写块数据异常，已保留原始记录");
 const validField = (field: string) => /^[A-Za-z0-9._-]{1,100}$/.test(field);
@@ -105,6 +106,7 @@ type Entry = {
   key: string;
   block: string;
   raw: string;
+  pack?: InkPack;
   edits: ReadonlyMap<string, string>;
   order: number;
   source: Node;
@@ -115,7 +117,14 @@ const emptyEdits: ReadonlyMap<string, string> = new Map();
 const fields = Object.freeze({ data: Object.freeze({}) });
 const releaseSamples = new WeakMap<WhiteboardData, () => void>();
 
-function decodeSource(types: Types, id: string, raw: string) {
+function decodeSource(
+  types: Types,
+  id: string,
+  raw: string,
+  key: string,
+  packs: InkPacks,
+  pack?: InkPack
+) {
   const tuple = JSON.parse(raw);
   if (!Array.isArray(tuple) || tuple.length !== 9) throw invalid();
   const [order, x, y, width, height, count, original, brush, packed] = tuple;
@@ -125,9 +134,9 @@ function decodeSource(types: Types, id: string, raw: string) {
     !Number.isSafeInteger(count) ||
     count < 1 ||
     count > 1024 ||
-    typeof packed !== "string" ||
-    !packed.length ||
-    packed.length > 48 * 1024 ||
+    (pack
+      ? !Number.isSafeInteger(packed) || packed < 0
+      : typeof packed !== "string" || !packed.length || packed.length > 48 * 1024) ||
     !original ||
     typeof original !== "object" ||
     (brush !== null && (!brush || brush.count !== count))
@@ -154,7 +163,9 @@ function decodeSource(types: Types, id: string, raw: string) {
       get points() {
         if (samples) return samples;
         const cols = brush === null ? 3 : 4;
-        const rows = decodeWhiteboardSamples(packed, count, cols);
+        const rows = pack
+          ? packs.samples(pack, key, packed, count, cols)
+          : decodeWhiteboardSamples(packed, count, cols);
         const points: WhiteboardJson[] = [];
         for (let i = 0; i < rows.length; i += cols) {
           const point = { x: rows[i], y: rows[i + 1], pressure: rows[i + 2] };
@@ -204,10 +215,12 @@ function applyEdits(source: Node, edits: ReadonlyMap<string, string>) {
   return { node: { ...source, data, style, geometry, children }, removed };
 }
 
-function readBlock(types: Types, root: Node, previous: Map<string, Entry>) {
+function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs: InkPacks) {
+  const pack = root.type === packType ? inkPack(root.data) : undefined;
   const strokes = new Map<string, string>();
   const patches = new Map<string, Map<string, string>>();
   for (const [field, value] of Object.entries(root.data)) {
+    if (pack && (field === "source" || field === "hash" || field === "size")) continue;
     const [kind, key, edit, ...extra] = field.split("/");
     if (typeof value !== "string" || !validKey(key ?? "") || extra.length) throw invalid();
     if (kind === "s" && edit === undefined) strokes.set(key, value);
@@ -220,7 +233,8 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>) {
   const entries: Entry[] = [];
   for (const [key, raw] of strokes) {
     const id = root.id + "." + key;
-    const prior = previous.get(id);
+    const previousEntry = previous.get(id);
+    const prior = previousEntry?.pack?.id === pack?.id ? previousEntry : undefined;
     const edits = patches.get(key) ?? emptyEdits;
     if (
       prior &&
@@ -231,8 +245,18 @@ function readBlock(types: Types, root: Node, previous: Map<string, Entry>) {
       entries.push(prior);
       continue;
     }
-    const { order, source } = prior?.raw === raw ? prior : decodeSource(types, id, raw);
-    entries.push({ key, block: root.id, raw, edits, order, source, ...applyEdits(source, edits) });
+    const { order, source } =
+      prior?.raw === raw ? prior : decodeSource(types, id, raw, key, packs, pack);
+    entries.push({
+      key,
+      block: root.id,
+      raw,
+      edits,
+      order,
+      source,
+      pack,
+      ...applyEdits(source, edits),
+    });
   }
   return entries.sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1));
 }
@@ -246,7 +270,38 @@ export class InkBlocks {
   private keys = new Set<string>();
   private readonly packed = new WeakSet<Node>();
   private hasBlocks = false;
-  constructor(private readonly types: Types) {}
+  private external = false;
+  constructor(
+    private readonly types: Types,
+    readonly packs = new InkPacks()
+  ) {}
+  get hasPacks() {
+    return this.external;
+  }
+  waiting(id: string) {
+    if (!this.external) return false;
+    const entry = this.entries.get(id);
+    return !!entry?.pack && !this.packs.has(entry.pack);
+  }
+  visible(ids: ReadonlySet<string>, ahead?: () => Iterable<string>) {
+    if (!this.external) {
+      if (this.packs.active) this.packs.show(new Map());
+      return;
+    }
+    const sources = new Map<string, InkPack>();
+    for (const id of ids) {
+      const pack = this.entries.get(id)?.pack;
+      if (pack) sources.set(pack.id, pack);
+    }
+    const extra = new Map<string, InkPack>();
+    if (ahead)
+      for (const id of ahead()) {
+        const pack = this.entries.get(id)?.pack;
+        if (pack && !sources.has(pack.id)) extra.set(pack.id, pack);
+        if (extra.size >= 4) break;
+      }
+    this.packs.show(sources, extra);
+  }
   get active() {
     return this.hasBlocks;
   }
@@ -275,7 +330,7 @@ export class InkBlocks {
     for (let i = 0; i < roots.length - 1; i++) if (before[i] !== roots[i]) return;
     const old = fresh ? [] : this.cache.get(before[before.length - 1]);
     if (!old) return;
-    const next = readBlock(this.types, tail, this.entries);
+    const next = readBlock(this.types, tail, this.entries, this.packs);
     const entry = next.at(-1);
     if (
       !entry ||
@@ -298,8 +353,10 @@ export class InkBlocks {
   read(roots: readonly Node[], reserved?: (id: string) => boolean) {
     if (roots === this.roots) return this.expanded;
     const isBlock = (root: Node) =>
-      root.type === blockType && root.contractId === this.types[blockType]?.contractId;
+      (root.type === blockType || root.type === packType) &&
+      root.contractId === this.types[root.type]?.contractId;
     const active = roots.some(isBlock);
+    let external = false;
     const entries = new Map<string, Entry>(),
       keys = new Set<string>();
     const expanded: Node[] = [];
@@ -309,7 +366,9 @@ export class InkBlocks {
           expanded.push(root);
           continue;
         }
-        const records = this.cache.get(root) ?? readBlock(this.types, root, this.entries);
+        if (root.type === packType) external = true;
+        const records =
+          this.cache.get(root) ?? readBlock(this.types, root, this.entries, this.packs);
         this.cache.set(root, records);
         for (const entry of records) {
           const { node } = entry;
@@ -320,6 +379,7 @@ export class InkBlocks {
           if (!entry.removed) expanded.push(node);
         }
       }
+    this.external = external;
     this.hasBlocks = active;
     this.roots = roots;
     this.keys = keys;
@@ -329,6 +389,7 @@ export class InkBlocks {
   // 选区可跨多个块。复制时还原为已有的分段手写契约，不携带未选中的邻笔或删除记录。
   selectionParts(ids: readonly string[]) {
     if (!this.hasBlocks) return;
+    if (ids.some(id => this.waiting(id))) throw invalid();
     const selected = new Set(ids);
     const parts = new Map<string, Node[]>();
     for (const node of this.expanded) {
@@ -358,6 +419,7 @@ export class InkBlocks {
     // 同一次手势按块合并标量补丁，接近字段预算时拆开，始终共用原事务与撤销组。
     const pending = new Map<string, { patch: Record<string, string>; size: number }>();
     const edit = (entry: Entry, field: string, value: string) => {
+      if (this.waiting(entry.node.id)) throw invalid();
       const key = "e/" + entry.key + "/" + field;
       const size =
         value === "1" ? key.length + 8 : bytes.encode(JSON.stringify({ [key]: value })).length;

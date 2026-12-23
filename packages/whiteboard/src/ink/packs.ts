@@ -1,0 +1,296 @@
+import {
+  decodeWhiteboardSamples,
+  isManagedResource,
+  isSafeResource,
+  type WhiteboardData,
+  type WhiteboardModelCommand,
+} from "@tau/collaboration";
+import type { WhiteboardCanvasType } from "../collaboration/types";
+import type { TransferResourceReader } from "../collaboration/transfer-file";
+
+export const packType = "host.whiteboard.ink-pack";
+export const blockType = "host.whiteboard.ink-block";
+const limit = 192 * 1024;
+const maxEntries = 512;
+// 只给最近离开视口的原件保留有限空间，当前显示的原件不参与淘汰。
+const recentBudget = 1024 * 1024;
+const invalid = () => new Error("手写原件无法核对，已保留原文档");
+const encoder = new TextEncoder();
+type Create = Extract<WhiteboardModelCommand, { type: "create" }>;
+type Row = [key: string, samples: string];
+type ReadFile = (
+  reference: string,
+  original: Pick<InkPack, "size" | "hash">
+) => Promise<TransferResourceReader>;
+type Upload = (bytes: Uint8Array<ArrayBuffer>, hash: string) => Promise<string>;
+
+async function digest(bytes: Uint8Array) {
+  const canonical = new Uint8Array(bytes);
+  const value = new Uint8Array(await crypto.subtle.digest("SHA-256", canonical));
+  return Array.from(value, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+export interface InkPack {
+  reference: string;
+  hash: string;
+  size: number;
+  id: string;
+}
+
+export function inkPack(data: WhiteboardData): InkPack {
+  const { source, hash, size } = data;
+  if (
+    typeof source !== "string" ||
+    !isManagedResource(source) ||
+    !isSafeResource(source) ||
+    typeof hash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(hash) ||
+    typeof size !== "number" ||
+    !Number.isSafeInteger(size) ||
+    size <= 0 ||
+    size > limit
+  )
+    throw invalid();
+  return { reference: source, hash, size, id: JSON.stringify([source, hash, size]) };
+}
+
+// 只封装尚未提交的完整原笔块。全部原件登记成功后才交还同一批白板命令，输入始终可重试。
+export async function sealInkBlocks(
+  types: Readonly<Record<string, WhiteboardCanvasType>>,
+  blocks: readonly Create[],
+  upload: Upload,
+  signal?: AbortSignal
+) {
+  signal?.throwIfAborted();
+  const result: Create[] = [];
+  let staged: Create[] = [];
+  let payload: Row[] = [];
+  let length = 6;
+  async function flush() {
+    if (!staged.length) return;
+    const bytes = encoder.encode(JSON.stringify([1, payload]));
+    if (bytes.length > limit) throw invalid();
+    const hash = await digest(bytes);
+    signal?.throwIfAborted();
+    const source = await upload(bytes, hash);
+    signal?.throwIfAborted();
+    const meta = { source, hash, size: bytes.length };
+    inkPack(meta);
+    for (const block of staged) {
+      result.push({
+        ...block,
+        contractId: types[packType].contractId,
+        data: { ...meta, ...block.data },
+      });
+    }
+    staged = [];
+    payload = [];
+    length = 6;
+  }
+  const ids = new Set<string>();
+  for (const block of blocks) {
+    if (!block.id || ids.has(block.id)) throw invalid();
+    ids.add(block.id);
+    if (block.contractId !== types[blockType].contractId || block.parent.kind !== "page")
+      throw invalid();
+    const rows: Row[] = [];
+    const headers: [string, unknown[]][] = [];
+    let bytes = 0;
+    for (const [field, raw] of Object.entries(block.data)) {
+      if (!/^s\/[A-Za-z0-9_-]{1,80}$/.test(field) || typeof raw !== "string") throw invalid();
+      const tuple = JSON.parse(raw);
+      if (
+        !Array.isArray(tuple) ||
+        tuple.length !== 9 ||
+        !Number.isSafeInteger(tuple[0]) ||
+        tuple[0] < 0 ||
+        (tuple[7] !== null && tuple[7]?.count !== tuple[5])
+      )
+        throw invalid();
+      const samples = tuple.pop();
+      if (typeof samples !== "string") throw invalid();
+      decodeWhiteboardSamples(samples, tuple[5], tuple[7] === null ? 3 : 4);
+      const row: Row = [field.slice(2), samples];
+      rows.push(row);
+      bytes += encoder.encode(JSON.stringify(row)).length + 1;
+      headers.push([field, tuple]);
+    }
+    if (!rows.length || rows.length > maxEntries || bytes + 6 > limit) throw invalid();
+    const first = staged[0];
+    if (
+      first &&
+      (first.parent.id !== block.parent.id ||
+        first.geometry.x !== block.geometry.x ||
+        first.geometry.y !== block.geometry.y ||
+        length + bytes > limit ||
+        payload.length + rows.length > maxEntries)
+    )
+      await flush();
+    const data: Record<string, string> = {};
+    headers.forEach(([field, tuple], index) => {
+      data[field] = JSON.stringify([...tuple, payload.length + index]);
+    });
+    staged.push({ ...block, data });
+    payload.push(...rows);
+    length += bytes;
+  }
+  await flush();
+  signal?.throwIfAborted();
+  return result;
+}
+
+async function readPack(source: InkPack, read: ReadFile) {
+  const file = await read(source.reference, source);
+  if (file.size !== source.size) throw invalid();
+  const bytes = await file.read(0, source.size);
+  if (bytes.byteLength !== source.size || (await digest(bytes)) !== source.hash) throw invalid();
+  const decoded = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  if (!Array.isArray(decoded) || decoded.length !== 2 || decoded[0] !== 1) throw invalid();
+  const rows = decoded[1];
+  if (!Array.isArray(rows) || !rows.length || rows.length > maxEntries) throw invalid();
+  for (const row of rows) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 2 ||
+      typeof row[0] !== "string" ||
+      !/^[A-Za-z0-9_-]{1,80}$/.test(row[0]) ||
+      typeof row[1] !== "string" ||
+      !row[1].length ||
+      row[1].length > 48 * 1024
+    )
+      throw invalid();
+  }
+  return rows as Row[];
+}
+
+// 读取绑定在单个画布会话。滚动时按最新视口排队，过期回包不得使新视口变为可写。
+export class InkPacks {
+  private visible = new Map<string, InkPack>();
+  private readonly files = new Map<string, Row[]>();
+  private ahead = new Map<string, InkPack>();
+  private readonly recent = new Map<string, number>();
+  private readonly loading = new Set<string>();
+  private readonly errors = new Set<string>();
+  private readonly listeners = new Set<() => void>();
+  private revision = 0;
+  private frame?: number;
+  private closed = false;
+  constructor(private readonly read?: ReadFile) {}
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  };
+  snapshot = () => this.revision;
+  private changed() {
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+    this.revision++;
+    for (const fn of this.listeners) fn();
+  }
+  get active() {
+    return this.visible.size > 0 || this.ahead.size > 0;
+  }
+  get status() {
+    if (this.closed || this.errors.size) return "failed";
+    for (const id of this.visible.keys()) if (!this.files.has(id)) return "loading";
+    return "ready";
+  }
+  has(source: InkPack) {
+    return this.files.has(source.id);
+  }
+  samples(source: InkPack, key: string, index: number, count: number, columns: 3 | 4) {
+    const rows = this.files.get(source.id);
+    if (!rows) throw invalid();
+    try {
+      const row = rows[index];
+      if (!row || row[0] !== key) throw invalid();
+      return decodeWhiteboardSamples(row[1], count, columns);
+    } catch {
+      // 文件完整也可能与文档中的行号或点数不匹配。不能用相邻笔迹代替。
+      this.files.delete(source.id);
+      this.recent.delete(source.id);
+      if (this.visible.has(source.id)) {
+        this.errors.add(source.id);
+        queueMicrotask(() => {
+          if (!this.closed) this.changed();
+        });
+      }
+      throw invalid();
+    }
+  }
+  async load(source: InkPack) {
+    if (!this.read || this.closed) throw invalid();
+    if (this.has(source)) return;
+    const rows = await readPack(source, this.read);
+    if (this.closed) throw invalid();
+    this.files.set(source.id, rows);
+  }
+  show(visible: Map<string, InkPack>, ahead = new Map<string, InkPack>()) {
+    if (this.closed) return;
+    const previous = this.status;
+    for (const previous of [this.visible, this.ahead])
+      for (const [id, source] of previous) {
+        if (!visible.has(id) && !ahead.has(id) && this.files.has(id))
+          this.recent.set(id, source.size);
+      }
+    this.ahead = ahead;
+    this.visible = visible;
+    for (const id of visible.keys()) this.recent.delete(id);
+    for (const id of ahead.keys()) this.recent.delete(id);
+    let bytes = 0;
+    for (const size of this.recent.values()) bytes += size;
+    for (const [id, size] of this.recent) {
+      if (visible.size && bytes <= recentBudget) break;
+      bytes -= size;
+      this.files.delete(id);
+      this.recent.delete(id);
+    }
+    for (const id of this.errors) if (!visible.has(id)) this.errors.delete(id);
+    this.schedule();
+    if (previous !== this.status) this.changed();
+  }
+  retry = () => {
+    this.errors.clear();
+    this.schedule();
+    this.changed();
+  };
+  private schedule() {
+    this.enqueue(this.visible, 3);
+    // 留一个并发槽给当前视口，预读失败不阻塞正在操作的区域。
+    this.enqueue(this.ahead, 2);
+  }
+  private enqueue(queue: Map<string, InkPack>, concurrency: number) {
+    for (const [id, source] of queue) {
+      if (this.loading.size >= concurrency || this.closed) return;
+      if (this.has(source) || this.errors.has(id) || this.loading.has(id)) continue;
+      this.loading.add(id);
+      void this.load(source)
+        .catch(() => {
+          if (this.visible.has(id)) this.errors.add(id);
+          this.ahead.delete(id);
+        })
+        .finally(() => {
+          this.loading.delete(id);
+          if (!this.visible.has(id) && !this.ahead.has(id)) this.files.delete(id);
+          if (this.closed) return;
+          this.schedule();
+          if (!this.visible.has(id)) return;
+          if (this.status !== "loading" || typeof requestAnimationFrame === "undefined")
+            this.changed();
+          else this.frame ??= requestAnimationFrame(() => this.changed());
+        });
+    }
+  }
+  close() {
+    this.closed = true;
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.files.clear();
+    this.recent.clear();
+    this.visible.clear();
+    this.ahead.clear();
+    this.errors.clear();
+    this.listeners.clear();
+  }
+}

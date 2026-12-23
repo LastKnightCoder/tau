@@ -4,6 +4,13 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import * as Y from "yjs";
 import { WhiteboardModel } from "@tau/collaboration";
 import { InkBlocks, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import {
+  inkStorage,
+  inkReads,
+  installPacks,
+  verifyPacks,
+  type SeedBlock,
+} from "./whiteboard-ink/resources";
 import { seedInk } from "./whiteboard-ink/fixture";
 import { bootBoard } from "./whiteboard-replica";
 import { createSandbox, disposeSandbox } from "./content-production/harness";
@@ -12,14 +19,15 @@ import type { WhiteboardDocumentOpen } from "@/types/whiteboard-document";
 const title = "书写流畅度";
 const size = Number(process.env.INK_SIZE || 800);
 const pressure = process.env.INK_PEN === "1";
-const blocked = pressure || process.env.INK_BLOCKS === "1";
+const packed = process.env.INK_PACKS === "1";
+const blocked = packed || pressure || process.env.INK_BLOCKS === "1";
 const screens = Number(process.env.INK_SCREENS ?? 1);
 const cpu = Number(process.env.WHITEBOARD_INK_CPU ?? 1);
 const strokes = Number(process.env.INK_STROKES ?? 36);
 const phases = process.env.INK_PHASES?.split(",").filter(Boolean);
 const enabled = (name: string) => !phases?.length || phases.includes(name);
-async function seed() {
-  const path = process.env.INK_FIXTURE;
+async function seed(sealed?: SeedBlock[]) {
+  const path = sealed ? undefined : process.env.INK_FIXTURE;
   if (path && existsSync(path)) return readFileSync(path).toString("base64");
   const doc = new Y.Doc({ gc: false });
   const model = new WhiteboardModel(doc);
@@ -30,7 +38,8 @@ async function seed() {
       size,
       screens,
       blocked,
-      pressure ? (await import("@tau/ink")).naturalBrush(8) : undefined
+      pressure ? (await import("@tau/ink")).naturalBrush(8) : undefined,
+      sealed
     );
     model.submit([{ type: "edit_title", edit: { offset: 0, remove: 0, text: title } }], null);
     const bytes = Y.encodeStateAsUpdate(doc);
@@ -42,8 +51,21 @@ async function seed() {
   }
 }
 
-async function sample(page: Page) {
-  return page.evaluateHandle(async () => {
+async function sample(page: Page, watchPan: boolean) {
+  return page.evaluateHandle(async watchPan => {
+    let lastWheel = 0,
+      readyAfter = 0,
+      missingFrames = 0,
+      leg = 0;
+    const waits: number[] = [];
+    function wheel(event: WheelEvent) {
+      const direction = Math.sign(event.deltaY);
+      if (leg && direction !== leg) waits.push(readyAfter);
+      leg = direction;
+      lastWheel = performance.now();
+      readyAfter = 0;
+    }
+    if (watchPan) window.addEventListener("wheel", wheel, true);
     performance.clearMeasures("ink-compute");
     performance.clearMeasures("ink-queue");
     performance.clearMeasures("ink-redraw");
@@ -56,6 +78,13 @@ async function sample(page: Page) {
     let last = await new Promise<number>(resolve => requestAnimationFrame(resolve)),
       handle = 0;
     function tick(now: number) {
+      if (lastWheel) {
+        if (!document.querySelector("[data-ink-input]")) {
+          missingFrames++;
+          readyAfter = 0;
+        } else if (!readyAfter && now > lastWheel)
+          readyAfter = +(performance.now() - lastWheel).toFixed(1);
+      }
       frames.push(now - last);
       last = now;
       handle = requestAnimationFrame(tick);
@@ -74,6 +103,10 @@ async function sample(page: Page) {
       window.removeEventListener("pointermove", record, true);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       cancelAnimationFrame(handle);
+      if (watchPan) {
+        window.removeEventListener("wheel", wheel, true);
+        waits.push(readyAfter);
+      }
       const stats = (values: number[]) => {
         const sorted = values.sort((a, b) => a - b);
         const pct = (q: number) => +(sorted[Math.ceil(sorted.length * q) - 1] ?? 0).toFixed(1);
@@ -90,6 +123,7 @@ async function sample(page: Page) {
         .getEntriesByName("ink-scene", "mark")
         .map(entry => Number((entry as PerformanceMark).detail));
       return {
+        ...(watchPan ? { missingFrames, waits } : {}),
         transmitted: {
           batches: sent.length,
           strokes: sent.reduce((sum, n) => sum + n, 0),
@@ -114,7 +148,7 @@ async function sample(page: Page) {
         moves: stats(moves),
       };
     };
-  });
+  }, watchPan);
 }
 for (const sync of [false, true])
   test("白板书写与增量同步 " + (sync ? "开启" : "关闭"), async () => {
@@ -135,7 +169,8 @@ for (const sync of [false, true])
     const directory = realpathSync(await createSandbox("tau-ink-replica-"));
     let app: ElectronApplication | undefined, relay: Awaited<ReturnType<typeof bootBoard>>["relay"];
     try {
-      const bytes = await seed();
+      const sealed = packed ? ([] as SeedBlock[]) : undefined;
+      const bytes = await seed(sealed);
       const session = await bootBoard(directory, sync, a => (app = a));
       relay = session.relay;
       const { page } = session;
@@ -152,6 +187,7 @@ for (const sync of [false, true])
           ).contentIds[0],
         bytes
       );
+      const original = sealed ? await installPacks(page, id, sealed) : undefined;
       // 只在隔离窗口订阅真实工作线程回执。时间包含主线程排队和跨线程通信，不代表屏幕扫描完成。
       await page.addInitScript(() => {
         window.Worker = class extends Worker {
@@ -234,8 +270,12 @@ for (const sync of [false, true])
         );
         const ready = new MutationObserver(() => {
           if (document.querySelector("[data-whiteboard-root] [data-wb-stroke]")) {
-            performance.mark("ink-first-commit");
-            ready.disconnect();
+            if (!performance.getEntriesByName("ink-first-commit").length)
+              performance.mark("ink-first-commit");
+            if (!document.querySelector("[data-ink-unavailable]")) {
+              performance.mark("ink-visible-commit");
+              ready.disconnect();
+            }
           }
         });
         ready.observe(document.body, { childList: true, subtree: true });
@@ -243,8 +283,20 @@ for (const sync of [false, true])
       const start = Date.now();
       await page.locator("article[data-whiteboard-id]").filter({ hasText: title }).first().click();
       const click = (name: string) => root.getByRole("button", { name, exact: true }).click();
+      if (packed && process.env.INK_FAULT) {
+        const retry = root.getByRole("status").getByRole("button");
+        await expect(retry).toBeVisible({ timeout: 15000 });
+        await expect(root.locator("[data-ink-input]")).toHaveCount(0);
+        expect(await root.locator("[data-ink-unavailable]").count()).toBeGreaterThan(0);
+        const failed = await inkReads(session.app, true);
+        expect(failed.failed).toBeGreaterThan(0);
+        console.log("INK_FAULT", process.env.INK_FAULT, failed.failed);
+        await retry.click();
+        await expect(retry).toHaveCount(0);
+      }
       await click("手写");
       const stage = root.locator("[data-ink-input]");
+      if (packed) await expect(stage).toBeVisible({ timeout: 15000 });
       const box = await stage.boundingBox();
       if (!box) throw Error("没有手写输入层");
       console.log("INK_OPEN", {
@@ -256,17 +308,26 @@ for (const sync of [false, true])
         ...(await page.evaluate(() => {
           const start = performance.getEntriesByName("ink-board-click")[0];
           const end = performance.getEntriesByName("ink-first-commit")[0];
+          const all = performance.getEntriesByName("ink-visible-commit")[0];
           const press = performance.getEntriesByName("ink-tool-press")[0];
           return {
+            visibleCommit: start && all ? Math.round(all.startTime - start.startTime) : null,
             firstCommit: start && end ? Math.round(end.startTime - start.startTime) : null,
             commitToPress: end && press ? Math.round(press.startTime - end.startTime) : null,
           };
         })),
         blocked,
         pressure,
+        packed,
         visible: await root.locator("[data-wb-stroke]").count(),
       });
       await finishProfile("open");
+      if (original) {
+        const read = await inkReads(session.app);
+        console.log("INK_FIRST_READ", JSON.stringify(read));
+        expect(read.count).toBeGreaterThan(0);
+        if (screens >= 8 && original.files > 3) expect(read.bytes).toBeLessThan(original.stored);
+      }
       expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
       const visible = root.locator("svg[data-whiteboard-canvas] [data-wb-stroke]");
       const firstScreen = await visible.count();
@@ -306,7 +367,7 @@ for (const sync of [false, true])
         if (!enabled(phase)) return;
         await startProfile();
         const uploads = session.uploads();
-        const probe = await sample(page);
+        const probe = await sample(page, packed && phase === "pan");
         await action();
         const result = await probe.evaluate(stop => stop());
         await probe.dispose();
@@ -355,6 +416,21 @@ for (const sync of [false, true])
               deltaX: 0,
               deltaY: dy,
             });
+          const position = () =>
+            root
+              .locator("svg[data-whiteboard-canvas]")
+              .first()
+              .evaluate(svg => ({
+                y: (svg as SVGSVGElement).getScreenCTM()?.f,
+                view: svg.getAttribute("viewBox"),
+                first: svg
+                  .querySelector("[data-wb-stroke]")
+                  ?.getAttribute("data-wb-stroke")
+                  ?.split(".")
+                  .at(-1),
+                missing: svg.querySelectorAll("[data-ink-unavailable]").length,
+              }));
+          const origin = await position();
           const pages = 8 * (screens - 1);
           for (let step = 0; step < pages; step++) await scroll(delta);
           const stroke = (index: number) =>
@@ -363,8 +439,13 @@ for (const sync of [false, true])
             );
           await expect(stroke(size - 1)).toHaveCount(1);
           await expect(stroke(0)).toHaveCount(0);
+          if (packed) await expect(stage).toBeVisible();
+          const end = await position();
           await draw(0, 24);
           for (let step = 0; step < pages; step++) await scroll(-delta);
+          if (packed) await expect(stage).toBeVisible({ timeout: 15000 });
+          const returned = await position();
+          console.log("INK_PAN", JSON.stringify({ origin, end, returned }));
           await expect(stroke(0)).toHaveCount(1);
         });
       await run("zoom", async () => {
@@ -410,6 +491,7 @@ for (const sync of [false, true])
         await page.keyboard.press("ControlOrMeta+z");
         await expect.poll(shown).toBe(mounted);
       }
+      if (original) console.log("INK_VIEW_READ", JSON.stringify(await inkReads(session.app)));
       await list.click();
       await expect(root).toBeHidden();
       if (sync) await expect.poll(session.uploads, { timeout: 30000 }).toBeGreaterThan(initial);
@@ -442,7 +524,9 @@ for (const sync of [false, true])
         if (!board) throw Error("找不到手写压测白板");
         const blocks = board.whiteboardContentList
           .flatMap(p => p.data.children)
-          .filter(n => n.type === "host.whiteboard.ink-block");
+          .filter(
+            n => n.type === "host.whiteboard.ink-block" || n.type === "host.whiteboard.ink-pack"
+          );
         const raw = blocks.reduce(
           (sum, n) =>
             sum +
@@ -461,6 +545,14 @@ for (const sync of [false, true])
       expect(summary.raw).toBe(0);
       expect(summary.strokes).toBe(total + (distant ? 1 : 0) - (blocked ? 0 : size));
       const saved = await readStored(page, id);
+      if (original) {
+        const storage = inkStorage(directory, id);
+        console.log("INK_STORAGE", JSON.stringify(storage));
+        expect(storage.originals).toBe(original.stored);
+        expect(storage.files).toBe(original.files);
+        expect(storage.state).toBe(Buffer.byteLength(saved, "base64"));
+      }
+      let originals: Awaited<ReturnType<typeof verifyPacks>> | undefined;
       if (session.relay && process.env.INK_PEER === "1") {
         const other = realpathSync(await createSandbox("tau-ink-peer-"));
         let peer: ElectronApplication | undefined;
@@ -481,18 +573,48 @@ for (const sync of [false, true])
           const state = await readStored(receiver.page, received);
           const same = Buffer.from(state, "base64").equals(Buffer.from(saved, "base64"));
           expect(same, "接收库重开后的 Yjs 状态与发送库不一致").toBe(true);
+          if (original) {
+            const remoteStorage = inkStorage(other, received);
+            console.log("INK_REMOTE_STORAGE", JSON.stringify(remoteStorage));
+            expect(remoteStorage.originals).toBe(original.stored);
+            const welcome = receiver.page.getByRole("button", { name: "先全部打开", exact: true });
+            if (await welcome.isVisible()) await welcome.click();
+            const listB = receiver.page.getByRole("button", { name: "白板", exact: true }).first();
+            await listB.click();
+            await receiver.page
+              .locator("article[data-whiteboard-id]")
+              .filter({ hasText: title })
+              .first()
+              .click();
+            const rootB = receiver.page.locator("[data-whiteboard-root]:visible").first();
+            await expect(rootB.locator('[data-wb-stroke$=".ink-0"]')).toHaveCount(1, {
+              timeout: 30000,
+            });
+            await expect(rootB.locator("[data-ink-unavailable]")).toHaveCount(0, {
+              timeout: 30000,
+            });
+            const remote = await inkReads(receiver.app);
+            console.log("INK_REMOTE_READ", JSON.stringify(remote));
+            expect(remote.count).toBeGreaterThan(0);
+            if (screens >= 8 && original.files > 3)
+              expect(remote.bytes).toBeLessThan(original.stored);
+            await listB.click();
+            await expect(rootB).toBeHidden();
+            originals = await verifyPacks(receiver.page, received);
+          }
           console.log("INK_PEER", Buffer.byteLength(state, "base64"));
         } finally {
           await disposeSandbox(other, peer);
         }
       }
+      if (original && !originals) originals = await verifyPacks(page, id);
       const doc = new Y.Doc({ gc: false });
       Y.applyUpdate(doc, Buffer.from(saved, "base64"));
       const model = new WhiteboardModel(doc);
       try {
         const snapshot = model.read();
         const roots = snapshot.pages[0].children;
-        const blocks = new InkBlocks((await prepareBuiltinWhiteboardTypes()).types);
+        const blocks = new InkBlocks((await prepareBuiltinWhiteboardTypes()).types, originals);
         const nodes = blocks.read(roots);
         expect(blocks.active).toBe(true);
         expect(nodes.slice(size).every(node => blocks.contains(node))).toBe(true);

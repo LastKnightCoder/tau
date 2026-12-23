@@ -92,6 +92,12 @@ export async function bootBoard(
         TAU_CONTENT_PRODUCTION_PORT: String(await availablePort()),
         TAU_CONTENT_PRODUCTION_FOREGROUND_TIMING: "1",
         TAU_WHITEBOARD_DESKTOP: "1",
+        ...(process.env.INK_PACKS === "1"
+          ? {
+              TAU_INK_PACK_AUDIT: "1",
+              TAU_INK_PACK_FAULT: peer ? "" : (process.env.INK_FAULT ?? ""),
+            }
+          : {}),
         ...(relay ? { TAU_REPLICA_VALIDATION: "1", TAU_REPLICA_RELAY_URL: relay.url } : {}),
       },
       timeout: 45000,

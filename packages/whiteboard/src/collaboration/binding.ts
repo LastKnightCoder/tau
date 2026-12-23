@@ -115,7 +115,10 @@ export interface WhiteboardBindingOptions {
   pageId: string;
   documentId?: string;
   createContentCopy?: (elementId: string) => Promise<number>;
-  readResource?: (reference: string) => Promise<TransferResourceReader>;
+  readResource?: (
+    reference: string,
+    original?: { size: number; hash: string }
+  ) => Promise<TransferResourceReader>;
   uploadResource?: (file: TransferResourceFile) => Promise<string>;
   importResource?: (reference: string, sourceDocumentId: string) => Promise<string>;
   flushFragmentWrites?: NodeTreeDocumentOptions["flushFragmentWrites"];
@@ -309,6 +312,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   private readonly disconnect = () => {
     if (this.closed) return;
     this.closed = true;
+    this.ink?.model.blocks.packs.close();
     this.cancelGeometryWarmup?.();
     this.cancelGeometryWarmup = undefined;
     this.board?.interactions.cancel();

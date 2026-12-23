@@ -139,6 +139,7 @@ const specs: Readonly<Record<string, BuiltinSpec>> = {
   },
   handwrite: { data: ["points", "outline", "segmented"], structure: { container: "free" } },
   "host.whiteboard.ink-block": { data: [] },
+  "host.whiteboard.ink-pack": { data: [], resources: [{ path: "source", kind: "file" }] },
   "host.whiteboard.stroke-segment": { data: ["points"] },
   image: {
     data: [

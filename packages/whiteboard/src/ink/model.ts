@@ -13,6 +13,7 @@ import {
 import { cutMask, type InkHitContext } from "@tau/ink/canvas";
 import { type WhiteboardModelCommand, type WhiteboardElementSnapshot } from "@tau/collaboration";
 import { InkBlockWriter, InkBlocks } from "./blocks";
+import { InkPacks } from "./packs";
 import { InkSpace } from "./space";
 import type { BoardElement, ViewPort } from "../types";
 import { observeRemovals } from "../collaboration/removals";
@@ -182,7 +183,7 @@ export class InkModel {
     module: WebAssembly.Module
   ) {
     this.engine = createWhiteboardInk(module);
-    this.blocks = new InkBlocks(binding.options.types);
+    this.blocks = new InkBlocks(binding.options.types, new InkPacks(binding.options.readResource));
     this.writer = new InkBlockWriter(binding.options.types);
     // 命中画布不参与页面绘制，避免首次擦除时同步初始化页面的 Canvas 后端。
     const ctx =
@@ -235,8 +236,9 @@ export class InkModel {
     }
     this.deferred.set(element, node);
     const read = () => {
+      if (this.blocks.waiting(node.id)) return;
       const projection = this.project(node);
-      if (!projection) this.failed.add(node);
+      if (!projection && !this.blocks.waiting(node.id)) this.failed.add(node);
       return projection;
     };
     Object.defineProperties(element, {
@@ -252,11 +254,12 @@ export class InkModel {
   placed(element: HandwriteElement) {
     const node = this.deferred.get(element);
     if (!node) return this.projected.get(element.points);
+    if (this.blocks.waiting(node.id)) return;
     // 已有来源的显示与命中直接读取几何。仅真正读取画布数据时再生成供外部使用的点列。
     try {
       return this.view(node);
     } catch {
-      this.failed.add(node);
+      if (!this.blocks.waiting(node.id)) this.failed.add(node);
       return undefined;
     }
   }
@@ -351,6 +354,28 @@ export class InkModel {
   private index() {
     const roots = this.binding.readSnapshot().pages.find(p => p.id === this.page)?.children ?? [];
     return this.space.update(this.blocks.read(roots, id => this.binding.model.elements.has(id)));
+  }
+  private lastViewport?: ViewPort;
+  private ahead?: () => Iterable<string>;
+  prepareViewport(ids: ReadonlySet<string>, view: ViewPort | null) {
+    const before = this.lastViewport;
+    if (view !== before) {
+      this.lastViewport = view ?? undefined;
+      this.ahead = undefined;
+      if (view && before && before.zoom === view.zoom) {
+        const dx = view.minX - before.minX,
+          dy = view.minY - before.minY;
+        const distance = Math.max(Math.abs(dx) / view.width, Math.abs(dy) / view.height);
+        if (distance > 0 && distance <= 1)
+          this.ahead = () =>
+            this.visibleTargets(
+              { ...view, minX: view.minX + dx / distance, minY: view.minY + dy / distance },
+              100 / view.zoom
+            ).map(t => t.node.id);
+      }
+    }
+    this.blocks.visible(ids, this.ahead);
+    this.trim(ids);
   }
   private layer?: BoardElement[];
   // 只有整层顺序与索引完全一致时才能按格裁剪。锁定、分组、混排和协作预览沿用画布原流程。

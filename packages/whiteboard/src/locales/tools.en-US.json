@@ -85,5 +85,7 @@
   "ink.standard": "Medium",
   "ink.thick": "Bold",
   "ink.bold": "Extra bold",
+  "ink.loading": "Loading strokes in this area",
+  "ink.retryLoad": "Retry loading",
   "ink.invalid": "Some strokes are unreadable. Editing paused."
 }

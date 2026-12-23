@@ -53,6 +53,32 @@ const audit = {
 };
 globalThis.__tauContentProductionAudit = audit;
 
+// 原件探针只统计已完成的真实读取。故障只作用于隔离进程返回的副本，原件保持不变。
+if (process.env.TAU_INK_PACK_AUDIT === "1") {
+  audit.inkReads = { count: 0, bytes: 0, failed: 0, fault: process.env.TAU_INK_PACK_FAULT || "" };
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, listener) => {
+    if (channel !== "whiteboard-document:resource-read") return handle(channel, listener);
+    return handle(channel, async (...args) => {
+      const info = audit.inkReads;
+      if (info.fault === "missing") {
+        info.failed++;
+        throw Error("隔离验证缺失原件");
+      }
+      const bytes = await listener(...args);
+      if (info.fault === "corrupt") {
+        info.failed++;
+        const copy = new Uint8Array(bytes);
+        copy[0] ^= 1;
+        return copy;
+      }
+      info.count++;
+      info.bytes += bytes.byteLength;
+      return bytes;
+    });
+  };
+}
+
 // 仅在隔离测试中观察真实 SQLite 事务返回，应用代码尚未开始下一步会话日志写入。
 const Sqlite = createRequire(path.join(application, "package.json"))("better-sqlite3");
 if (process.env.TAU_REPLICA_VALIDATION === "1") {
