@@ -4,6 +4,7 @@ import Database from "better-sqlite3";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareReplicaDatabaseConnection } from "../../database-replication/managed";
 import { RECONCILE_BATCH, reconcileDocTasks, regroupDocTasks, reindexDocTasks } from "../indexer";
 
 const SCHEMA_DIR = resolve(__dirname, "../../../../../../../packages/db-schema/schema");
@@ -240,6 +241,21 @@ describe("regroupDocTasks", () => {
 });
 
 describe("reconcileDocTasks", () => {
+  it("基线交接期间不回填任务 ID，交接后按最新正文建索引", async () => {
+    const id = insertContent([list(item(undefined, "原任务"))]);
+    const original = contentOf(id);
+    const preparation = prepareReplicaDatabaseConnection(mainDb, true);
+    const pending = reconcileDocTasks(mainDb, indexDb);
+    const during = contentOf(id);
+    updateContent(id, [list(item(undefined, "新任务"))]);
+    preparation.finish(false);
+    await pending;
+    expect(during).toEqual(original);
+    const [task] = tasksOf(id);
+    expect(task.title).toBe("新任务");
+    expect(JSON.parse(contentOf(id).content)[0].children[0].taskId).toBe(task.task_id);
+  });
+
   it("只处理新增、变更与已删除的正文，跨批处理", async () => {
     const ids = Array.from({ length: RECONCILE_BATCH + 3 }, (_, i) =>
       insertContent([list(item(`t${i}`, `任务 ${i}`))])

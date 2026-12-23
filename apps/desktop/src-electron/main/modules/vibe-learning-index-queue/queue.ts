@@ -439,6 +439,14 @@ export async function processTask(
     // 转换阶段：按 source-registry 分派对应资料源处理器
     if (type === "full" || type === "convert_only") {
       const originalSource = JSON.stringify(sourceState());
+      const checkSource = () => {
+        manager.throwIfTaskStale(task, "source_resource");
+        if (
+          databaseModule.getDatabase(mainDbName) !== db ||
+          JSON.stringify(sourceState()) !== originalSource
+        )
+          throw new Error("学习资料来源已变化，转换材料已保留，请重试");
+      };
       markdownContent = await convertResourceToMarkdown({
         onPdfProgress: ({ progressCurrent: completed = 0, progressTotal: total = 0 }) => {
           if (!manager.isTaskStale(task))
@@ -457,7 +465,7 @@ export async function processTask(
         sourceType,
         sourceMetaInfo,
         resourceType: resource?.resourceType,
-        check: () => manager.throwIfTaskStale(task, "source_resource"),
+        check: checkSource,
       });
 
       manager.throwIfTaskStale(task, "before_markdown_save");
@@ -482,11 +490,7 @@ export async function processTask(
 
       manager.throwIfTaskStale(task, "before_markdown_commit");
       // 更新数据库中的 markdown_path
-      await updateResourceMarkdownPath(mainDbName, resourceId, markdownPath, () => {
-        manager.throwIfTaskStale(task, "markdown_commit");
-        if (JSON.stringify(sourceState()) !== originalSource)
-          throw new Error("学习资料来源已变化，转换材料已保留，请重试");
-      });
+      await updateResourceMarkdownPath(mainDbName, resourceId, markdownPath, checkSource);
       log.info(
         `[VibeLearningIndexQueue] Updated markdown path in database for resource ${resourceId}`
       );

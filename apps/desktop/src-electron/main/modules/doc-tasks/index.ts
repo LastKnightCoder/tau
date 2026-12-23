@@ -14,6 +14,7 @@ import log from "electron-log";
 import type { Module } from "../../types/module";
 import { onContentWritten } from "../content-events";
 import databaseModule from "../database";
+import { pendingReplicaPreparation } from "../database-replication/managed";
 import { broadcastDatabaseChange } from "../database-notifications";
 import { broadcastScheduleChange } from "../schedule-changes";
 import { listTaskGroups } from "./group-names";
@@ -205,11 +206,14 @@ class DocTasksModule implements Module {
 
   private async databases(
     dbName: string,
-    reason: string
+    reason: string,
+    background = false
   ): Promise<{ mainDb: Database.Database; indexDb: Database.Database } | null> {
     const mainDb = databaseModule.getDatabase(dbName);
     if (!mainDb?.open) return null;
     await databaseModule.ensureIndexDatabaseReady(dbName, reason);
+    const preparation = background && pendingReplicaPreparation(mainDb);
+    if (preparation) await preparation;
     if (!mainDb.open || databaseModule.getDatabase(dbName) !== mainDb) return null;
     const indexDb = databaseModule.getIndexDatabase(dbName);
     return indexDb ? { mainDb, indexDb } : null;
@@ -240,9 +244,11 @@ class DocTasksModule implements Module {
   }
 
   private async reconcile(dbName: string, generation: number) {
-    const dbs = await this.databases(dbName, "doc-tasks:reconcile");
+    const dbs = await this.databases(dbName, "doc-tasks:reconcile", true);
     if (!dbs || generation !== this.generations.get(dbName)) return;
     await this.regroup(dbName);
+    if (generation !== this.generations.get(dbName) || !dbs.mainDb.open || !dbs.indexDb.open)
+      return;
     const startedAt = Date.now();
     const result = await reconcileDocTasks(
       dbs.mainDb,
@@ -286,7 +292,7 @@ class DocTasksModule implements Module {
   private async reindex(dbName: string, contentIds: number[]) {
     // 索引库未就绪（未连接过的库）时跳过，下次连接的对账会补上
     if (!databaseModule.getIndexDatabase(dbName)) return;
-    const dbs = await this.databases(dbName, "doc-tasks:incremental");
+    const dbs = await this.databases(dbName, "doc-tasks:incremental", true);
     if (!dbs) return;
     let changed = 0;
     for (const contentId of contentIds) {
@@ -305,7 +311,7 @@ class DocTasksModule implements Module {
   /** 项目变化：先把改名同步进正文（正文写入会触发增量重建），再按原文重算归属 */
   private async regroup(dbName: string) {
     if (!databaseModule.getIndexDatabase(dbName)) return;
-    const dbs = await this.databases(dbName, "doc-tasks:regroup");
+    const dbs = await this.databases(dbName, "doc-tasks:regroup", true);
     if (!dbs) return;
     const renamed = new Set<number>();
     for (const rename of detectGroupRenames(dbs.mainDb, dbs.indexDb)) {

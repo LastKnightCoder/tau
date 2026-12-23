@@ -1,3 +1,4 @@
+import { pendingReplicaPreparation } from "./database-replication/managed";
 import type Database from "better-sqlite3";
 import { settleOperationDailyCounts } from "@tau/database-replication/main/operation-counts";
 import { warnThrottled } from "../utils/throttled-log";
@@ -16,7 +17,7 @@ export class OperationCountsService {
 
   private flush(): void {
     for (const [, db] of this.databases()) {
-      if (!db.open || db.inTransaction) continue;
+      if (!db.open || db.inTransaction || pendingReplicaPreparation(db)) continue;
       try {
         settleOperationDailyCounts(db, { prune: true });
       } catch (error) {

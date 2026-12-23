@@ -1,3 +1,4 @@
+import { pendingReplicaPreparation } from "../database-replication/managed";
 import { onReplicaTablesChanged } from "../replica-derived-events";
 import { writePluginDirectory } from "../plugin-directories";
 import { readObject } from "@tau/db-schema/replication";
@@ -407,7 +408,7 @@ class TaskAssistantModule {
     const recover = (onlyName?: string) => {
       for (const [name, db] of databaseModule.databases) {
         if (onlyName && onlyName !== name) continue;
-        if (!db.open || db.inTransaction) continue;
+        if (!db.open || db.inTransaction || pendingReplicaPreparation(db)) continue;
         try {
           const before = (db.prepare("SELECT total_changes() n").get() as { n: number }).n;
           const engine = new TaskAssistantEngine(

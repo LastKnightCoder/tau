@@ -103,7 +103,8 @@ const onlineVideoSourceHandler: VLSourceHandler = {
       ctx.sourceMetaInfo as string,
       ctx.resourceName,
       ctx.mainDbName,
-      ctx.originalPath
+      ctx.originalPath,
+      ctx.check
     ),
 };
 
@@ -135,7 +136,8 @@ const fileOrRemoteSourceHandler: VLSourceHandler = {
           mainDbName,
           await buildSourceStableId(originalPath, media.localPath),
           media.mediaKind,
-          originalPath
+          originalPath,
+          ctx.check
         );
       } finally {
         if (media.temporary) await releaseOnlineVideoMedia(media.temporaryId);
@@ -175,7 +177,9 @@ const fileOrRemoteSourceHandler: VLSourceHandler = {
           resourceName,
           mainDbName,
           sourceStableId,
-          kind
+          kind,
+          undefined,
+          ctx.check
         );
       }
 

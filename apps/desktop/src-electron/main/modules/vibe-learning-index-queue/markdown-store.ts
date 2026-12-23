@@ -1,3 +1,4 @@
+import { pendingReplicaPreparation } from "../database-replication/managed";
 import { promises as fs } from "fs";
 import { join, dirname } from "node:path";
 import databaseModule from "../database";
@@ -67,7 +68,11 @@ export async function updateResourceMarkdownPath(
     throw new Error("Database not found");
   }
 
+  const pending = pendingReplicaPreparation(db);
+  if (pending) await pending;
   check();
+  if (!db.open || databaseModule.getDatabase(mainDbName) !== db)
+    throw new Error("学习资料所属库已切换");
   const resource = await prepareLearningMarkdownPath(db, resourceId, markdownPath, check);
   db.transaction(() => {
     check();

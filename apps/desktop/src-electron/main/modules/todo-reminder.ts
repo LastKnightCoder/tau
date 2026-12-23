@@ -1,3 +1,4 @@
+import { pendingReplicaPreparation } from "./database-replication/managed";
 import { ipcMain } from "electron";
 import type Database from "better-sqlite3";
 import {
@@ -191,7 +192,7 @@ export function eventReminders(db: Database.Database, from: number, to: number) 
 class TodoReminderModule implements Module {
   name: string;
   private checkInterval: NodeJS.Timeout | null = null;
-  private checking = false;
+  private readonly checking = new WeakSet<Database.Database>();
   private generation = 0;
   private remindedItems: Set<string> = new Set(); // 已提醒的任务（避免重复提醒）
   private readonly CHECK_INTERVAL = 60 * 1000; // 每分钟检查一次
@@ -221,7 +222,7 @@ class TodoReminderModule implements Module {
     databaseModule.onDatabaseChange(() => {
       this.remindedItems.clear();
       const db = databaseModule.getCurrentDatabase();
-      if (db) {
+      if (db && !pendingReplicaPreparation(db)) {
         try {
           pruneStaleDeliveries(db);
         } catch (error) {
@@ -258,16 +259,24 @@ class TodoReminderModule implements Module {
   }
 
   private async checkReminders(): Promise<void> {
-    if (this.checking) return;
-    this.checking = true;
+    const db = databaseModule.getCurrentDatabase();
+    if (!db || this.checking.has(db)) return;
+    this.checking.add(db);
     const generation = this.generation;
+    const current = () =>
+      generation === this.generation && db.open && db === databaseModule.getCurrentDatabase();
     try {
-      const db = databaseModule.getCurrentDatabase();
-      if (!db) return;
-
-      const now = Date.now();
-      await this.prepareEventHolidays(db, now);
-      if (generation !== this.generation || db !== databaseModule.getCurrentDatabase()) return;
+      let now: number;
+      // 投递和去重回执要一起执行，交接后按最新时间和当前资料库重新判断。
+      for (;;) {
+        now = Date.now();
+        await this.prepareEventHolidays(db, now);
+        if (!current()) return;
+        const pending = pendingReplicaPreparation(db);
+        if (!pending) break;
+        await pending;
+        if (!current()) return;
+      }
       try {
         pruneStaleDeliveries(db, now);
       } catch {
@@ -370,7 +379,7 @@ class TodoReminderModule implements Module {
     } catch (error) {
       log.error("Failed to prepare event reminders:", error);
     } finally {
-      this.checking = false;
+      this.checking.delete(db);
     }
   }
 

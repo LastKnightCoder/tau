@@ -389,6 +389,8 @@
   "automatic.httpStorage": "遠端儲存空間不足（HTTP 507）。請檢查可用空間和帳號配額。",
   "automatic.httpAccess": "同步服務拒絕存取（HTTP {{status}}）。請檢查帳號、應用程式密碼和目錄權限。",
   "automatic.httpFailure": "同步請求失敗（HTTP {{status}}）。請檢查同步服務和儲存位址。",
+  "automatic.interrupted": "上次未完成增量同步準備，請重試。",
+  "automatic.baselineChanged": "準備期間資料庫發生了變化，本機修改已保留。請等儲存完成後重試。",
   "automatic.backupFailed": "無法建立本機安全備份，未啟用增量同步。請檢查可用空間和寫入權限後重試。",
   "automatic.feedback": "傳送錯誤回饋",
   "automatic.feedbackFailed": "無法開啟回饋，請重試或複製診斷摘要。",

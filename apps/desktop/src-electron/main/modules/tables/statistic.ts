@@ -1,3 +1,4 @@
+import { pendingReplicaPreparation } from "../database-replication/managed";
 import Database from "better-sqlite3";
 import { singleQueryCommand, snapshotQueryCommand } from "../database-command";
 import dayjs from "dayjs";
@@ -38,6 +39,12 @@ export default class StatisticTable {
   }
 
   static doStatistic(db: Database.Database) {
+    if (!db.open) return;
+    const pending = pendingReplicaPreparation(db);
+    if (pending) {
+      void pending.then(() => this.doStatistic(db));
+      return;
+    }
     try {
       STATISTIC_TYPES.forEach(type => this.doStatisticByType(db, type));
     } catch (error) {

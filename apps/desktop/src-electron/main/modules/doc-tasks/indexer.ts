@@ -10,6 +10,7 @@
  */
 
 import type Database from "better-sqlite3";
+import { pendingReplicaPreparation } from "../database-replication/managed";
 import {
   extractDocTasks,
   isAbsoluteDateHint,
@@ -443,6 +444,9 @@ export async function reconcileDocTasks(
   const total: DocTaskIndexResult = { processed: 0, changed: 0 };
   let failed = false;
   for (let start = 0; start < stale.length; start += RECONCILE_BATCH) {
+    // 对账可能补写正文里的任务 ID，每次让出线程后都要重新检查。
+    const preparation = pendingReplicaPreparation(mainDb);
+    if (preparation) await preparation;
     if (isStale()) return { ...total, aborted: true };
     for (const contentId of stale.slice(start, start + RECONCILE_BATCH)) {
       if (isStale()) return { ...total, aborted: true };

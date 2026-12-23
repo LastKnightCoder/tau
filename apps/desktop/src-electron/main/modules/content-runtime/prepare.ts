@@ -1,3 +1,4 @@
+import { pendingReplicaPreparation } from "../database-replication/managed";
 import { readDocumentIdentity } from "@tau/collaboration";
 import * as Y from "yjs";
 import { isLegacyResourcePreparation } from "./legacy-resources";
@@ -87,7 +88,9 @@ export async function prepareContent(
       throw new Error("正文会话正在关闭或已更换，原输入已保留");
   };
   const busy = () =>
-    background && session && (session.agentEditCount || runtime.projecting.has(session));
+    background &&
+    (pendingReplicaPreparation(db) ||
+      (session && (session.agentEditCount || runtime.projecting.has(session))));
   if (busy()) return { status: "pending", contentId };
   repository.checkpoint();
   const borrowed = Boolean(session);
@@ -250,6 +253,8 @@ export async function prepareContentPage(
   for (const { id } of rows.slice(0, limit)) {
     if (background && results.length) await setImmediate();
     check();
+    if (options.pendingOnly && pendingReplicaPreparation(binding.db))
+      return { results, after: results.at(-1)?.contentId ?? after, hasMore: true };
     const trace = activationDiagnostics();
     trace?.content(id);
     try {
@@ -297,7 +302,7 @@ export async function prepareContentPage(
 export class PendingContentPreparation {
   private readonly cursors = new WeakMap<ContentDatabase["db"], number>();
   private nextLibrary = 0;
-  private task?: ReturnType<typeof prepareContentPage>;
+  private task?: Promise<Awaited<ReturnType<typeof prepareContentPage>> | undefined>;
 
   private recovery?: ClosedCacheRecoveryDiscovery;
 
@@ -308,7 +313,9 @@ export class PendingContentPreparation {
     includeUnprepared: (name: string) => boolean = () => false
   ) {
     if (this.task) return this.task;
-    const libraries = [...databases].filter(([, db]) => db.open && !db.inTransaction);
+    const libraries = [...databases].filter(
+      ([, db]) => db.open && !db.inTransaction && !pendingReplicaPreparation(db)
+    );
     if (!libraries.length) return Promise.resolve(undefined);
     const library = libraries[this.nextLibrary % libraries.length];
     this.nextLibrary = (this.nextLibrary + 1) % libraries.length;
@@ -323,6 +330,7 @@ export class PendingContentPreparation {
       .run("content-preparation", async () => {
         await recovery.index(check);
         check();
+        if (pendingReplicaPreparation(db)) return;
         const page = await this.runtime.prepareContentPage(
           { db, name },
           {
@@ -340,6 +348,7 @@ export class PendingContentPreparation {
           if (prepared.has(contentId)) continue;
           await setImmediate();
           check();
+          if (pendingReplicaPreparation(db)) return;
           const session = this.runtime.findContent(name.replace(/\.db$/, ""), contentId);
           if (session && (session.agentEditCount || !this.runtime.canRecoverInput(session)))
             continue;

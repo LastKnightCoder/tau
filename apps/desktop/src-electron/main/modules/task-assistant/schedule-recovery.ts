@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { prepareReplicaWrite } from "../database-replication/managed";
+import { prepareBackgroundReplicaWrite } from "../database-replication/managed";
 import DataChangeEventsTable from "../tables/data-change-events";
 import { resolveDocTaskSources } from "../doc-tasks/sources";
 import { syncDocumentSchedules } from "./calendar";
@@ -147,7 +147,7 @@ export class DocumentScheduleRecovery {
         if (
           this.db.prepare("SELECT 1 FROM doc_task_calendar_link WHERE content_id=? LIMIT 1").get(id)
         ) {
-          const preparing = prepareReplicaWrite(this.db);
+          const preparing = prepareBackgroundReplicaWrite(this.db);
           if (preparing) await preparing;
           if (!this.active()) return;
           const changed = reconcileDocumentSchedules(this.db, id);

@@ -1,8 +1,13 @@
 // @vitest-environment node
 import Database from "better-sqlite3";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import MAIN_SQL from "@tau/db-schema/schema/main.sql?raw";
 import { settleOperationDailyCounts } from "@tau/database-replication/main/operation-counts";
+import { OperationCountsService } from "../operation-counts-service";
+import {
+  prepareReplicaDatabaseConnection,
+  replicaDatabaseConnection,
+} from "../database-replication/managed";
 import OperationTable from "../tables/operation";
 
 const connections: Database.Database[] = [];
@@ -134,4 +139,35 @@ it("恢复旧本机明细后，重算不覆盖已同步的更大日桶计数", (
   expect(db.prepare("SELECT update_time FROM operation_daily_actor_counts").pluck().get()).toBe(
     later
   );
+});
+
+it("基线交接期间只延后当前库的活动结算，交接结束后补齐", () => {
+  vi.useFakeTimers();
+  const first = replicaDatabaseConnection(database());
+  const second = replicaDatabaseConnection(database());
+  const preparation = prepareReplicaDatabaseConnection(first, true);
+  const service = new OperationCountsService(
+    () =>
+      new Map([
+        ["first", first],
+        ["second", second],
+      ])
+  );
+  const pending = (db: Database.Database) =>
+    db.prepare("SELECT count(*) FROM operation_daily_local_buckets WHERE pending=1").pluck().get();
+  try {
+    activity(first, Date.now(), 1);
+    activity(second, Date.now(), 2);
+    service.start();
+    expect(pending(first)).toBe(1);
+    expect(pending(second)).toBe(0);
+    preparation.finish(false);
+    vi.advanceTimersByTime(1000);
+    expect(pending(first)).toBe(0);
+    expect(first.prepare("SELECT sum(count) FROM operation_daily_actor_counts").pluck().get()).toBe(
+      1
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

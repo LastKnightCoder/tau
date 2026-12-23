@@ -1294,6 +1294,27 @@ it("自动同步在插件不可用时仍可暂停，暂停期间隐藏整库操�
   expect(startResourceSync).not.toHaveBeenCalled();
 });
 
+it("重启后未完成的登记可以直接重试，沿用原资料库和启用意图", async () => {
+  libraries.controlRead.mockResolvedValue({
+    registration: {
+      providerId: "test.sync",
+      enabled: true,
+      phase: "requested",
+      intentId: "interrupted",
+    },
+    runtime: { phase: "stopped" },
+  });
+  render();
+  await vi.waitFor(() => expect(button(syncTranslator.t("action.retry")).disabled).toBe(false));
+  await act(async () => button(syncTranslator.t("action.retry")).click());
+  await vi.waitFor(() =>
+    expect(libraries.controlSet).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: true, providerId: "test.sync", intentId: "interrupted" }),
+      { databaseName: "data.db", connectionId: "settings-fixture" }
+    )
+  );
+});
+
 it("两库启停请求并行时各自解锁，迟到回执不能改变另一资料库状态", async () => {
   const registration: NonNullable<MainReplicaControlStatus["registration"]> = {
     providerId: "test.sync",

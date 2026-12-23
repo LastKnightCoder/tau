@@ -2,6 +2,7 @@ import { promises as fs } from "fs";
 import log from "electron-log";
 import { ASRError } from "@tau/asr";
 import databaseModule from "../database";
+import { prepareBackgroundReplicaWrite } from "../database-replication/managed";
 import transcriptionModule, { type TranscriptionResult } from "../transcription";
 import VibeLearningResourceTable from "../tables/vibe-learning-resource";
 import { hashPayload, hashString } from "../vibe-learning-media-cache";
@@ -56,7 +57,8 @@ export async function processMediaResource(
   mainDbName: string,
   sourceStableId: string,
   mediaKind: "audio" | "video",
-  videoUrl?: string
+  videoUrl?: string,
+  check?: () => void
 ): Promise<string> {
   const vibeLearningMediaCache = libraryMediaCache(mainDbName);
   let audioPath = localFilePath;
@@ -227,7 +229,14 @@ export async function processMediaResource(
 
     // 4. 保存 segments 到 DB
     if (db) {
-      VibeLearningResourceTable.updateTranscriptSegments(db, resourceId, finalSegments);
+      const pending = prepareBackgroundReplicaWrite(db);
+      if (pending) await pending;
+      if (!db.open || databaseModule.getDatabase(mainDbName) !== db)
+        throw new Error("学习资料所属库已切换");
+      db.transaction(() => {
+        check?.();
+        VibeLearningResourceTable.updateTranscriptSegments(db, resourceId, finalSegments);
+      }).immediate();
     }
 
     // 5. 生成带时间戳的 Markdown

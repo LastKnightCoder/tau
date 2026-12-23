@@ -8,7 +8,7 @@ import hydrateSql from "@tau/db-schema/src/history-archive/hydrate.sql?raw";
 import replicaRetireSql from "@tau/db-schema/src/history-archive/replica-retire.sql?raw";
 import nextSql from "@tau/db-schema/src/history-archive/retention-next.sql?raw";
 import { warnThrottled } from "../../utils/throttled-log";
-import { prepareReplicaWrite } from "../database-replication/managed";
+import { pendingReplicaPreparation, prepareReplicaWrite } from "../database-replication/managed";
 import { replicaWriteTask } from "../database-replication/write-diagnostics";
 
 // Called inside the archive transaction, while native payload views are still available.
@@ -93,6 +93,12 @@ const pending = new Map<Database.Database, string | null>();
 let scheduled = false;
 
 async function scan(db: Database.Database, after: string | null) {
+  const preparation = pendingReplicaPreparation(db);
+  if (preparation) {
+    // 释放全局扫描队列，让其他库继续清理。
+    void preparation.then(() => requestHistoryRetention(db));
+    return;
+  }
   const page = inspectPage(db, after);
   if (!page) return;
   const document = page.document_id;

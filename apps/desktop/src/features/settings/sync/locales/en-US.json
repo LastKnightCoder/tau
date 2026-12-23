@@ -392,6 +392,8 @@
   "automatic.httpStorage": "Insufficient remote storage (HTTP 507). Check available space and your account quota.",
   "automatic.httpAccess": "Access denied (HTTP {{status}}). Check your account, app password, and folder permissions.",
   "automatic.httpFailure": "Sync request failed (HTTP {{status}}). Check the service and storage address.",
+  "automatic.interrupted": "Incremental sync setup was interrupted. Retry to finish setup.",
+  "automatic.baselineChanged": "The library changed during setup. Your local changes are safe. Wait for saving to finish, then retry.",
   "automatic.backupFailed": "Could not create a local backup. Incremental sync is still off. Check free space and write access, then retry.",
   "automatic.feedback": "Report a sync issue",
   "automatic.feedbackFailed": "Could not open feedback. Retry or copy diagnostics.",

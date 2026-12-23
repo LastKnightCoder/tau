@@ -425,6 +425,7 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
   let registration = await requestDesktopReplicaRegistration({
     database: source,
     generation: "rejoin",
+    locationId: "rejoin-location",
     registrations,
     enrollment: { initialization: "create", providerId: "bytes" },
     policies,
@@ -949,6 +950,7 @@ it("首次启用确认丢失时原连接持续捕获，重试沿原基线且不�
   const request = {
     database: ordinary,
     generation: "original",
+    locationId: "original-location",
     enrollment: { initialization: "create" as const, providerId: "original-provider" },
     registrations,
     check: () => undefined,

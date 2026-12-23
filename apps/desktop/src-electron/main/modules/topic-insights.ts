@@ -12,7 +12,7 @@
 
 import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
-import { prepareReplicaWrite } from "./database-replication/managed";
+import { prepareBackgroundReplicaWrite } from "./database-replication/managed";
 import log from "electron-log";
 import type { Descendant } from "slate";
 import { normalizeEntityRefKind, type EntityRef } from "@/entity/ref";
@@ -845,7 +845,7 @@ async function runTopic(
         status: "open" as const,
       })),
   ].map((mark, index) => ({ ...mark, id: `t${index + 1}` }));
-  const preparation = prepareReplicaWrite(ctx.mainDb);
+  const preparation = prepareBackgroundReplicaWrite(ctx.mainDb);
   if (preparation) await preparation;
   signal?.throwIfAborted();
   ctx.assertCurrent();
@@ -1071,7 +1071,7 @@ export async function runGlobal(
       status: "open",
     });
   }
-  const preparation = prepareReplicaWrite(ctx.mainDb);
+  const preparation = prepareBackgroundReplicaWrite(ctx.mainDb);
   if (preparation) await preparation;
   signal?.throwIfAborted();
   ctx.assertCurrent();

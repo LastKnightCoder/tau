@@ -9,6 +9,7 @@ vi.mock("../video-note-index-queue");
 import INDEX_SCHEMA_SQL from "../../../../../../packages/db-schema/schema/index.sql?raw";
 import { queryEvents } from "../task-assistant/query";
 import databaseModule from "../database";
+import { prepareReplicaDatabaseConnection } from "../database-replication/managed";
 import holidayService from "../holiday-service";
 import * as windows from "../../windows";
 import { reindexDocTasks } from "../doc-tasks/indexer";
@@ -596,6 +597,33 @@ describe("P1 核心契约：重复日程状态机、提醒持久化与批量撤�
     });
     expect(shouldDeliverReminder(db, key, 2999)).toBe(false);
     expect(shouldDeliverReminder(db, key, 3000)).toBe(true);
+  });
+
+  it("提醒轮询在基线交接后补清过期记录，保留仍在推迟的提醒", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(at(6, 1, 10));
+    vi.spyOn(databaseModule, "getCurrentDatabase").mockReturnValue(db);
+    vi.spyOn(databaseModule, "getCurrentDatabaseName").mockReturnValue("review");
+    vi.spyOn(databaseModule, "getIndexDatabase").mockReturnValue(undefined);
+    vi.spyOn(databaseModule, "onDatabaseChange").mockReturnValue(vi.fn());
+    await todoReminderModule.init();
+    const old = { ownerType: "todo" as const, ownerId: 1, now: at(5, 1) };
+    upsertReminderDelivery(db, { ...old, reminderKey: "expired", status: "delivered" });
+    upsertReminderDelivery(db, {
+      ...old,
+      reminderKey: "later",
+      status: "snoozed",
+      snoozeUntil: at(6, 2),
+    });
+    const preparation = prepareReplicaDatabaseConnection(db, true);
+    const keys = db
+      .prepare("SELECT reminder_key FROM reminder_delivery ORDER BY reminder_key")
+      .pluck();
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(keys.all()).toEqual(["expired", "later"]);
+    preparation.finish(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(keys.all()).toEqual(["later"]);
   });
 
   it("文档提醒经过重启仍去重，推迟动作通过真实轮询到点重发", async () => {

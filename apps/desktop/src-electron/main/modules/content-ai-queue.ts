@@ -9,7 +9,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { prepareReplicaWrite } from "./database-replication/managed";
+import { prepareBackgroundReplicaWrite } from "./database-replication/managed";
 import { createScopedModelTaskIdentity } from "@tau/ai/model-request";
 import type Database from "better-sqlite3";
 import { ipcMain } from "electron";
@@ -297,7 +297,7 @@ export class ContentAiQueue {
         if (this.isStale(generation, mainDb)) return;
         const page = ContentAiMetaTable.orphanPage(mainDb, after);
         if (page.ids.length) {
-          const preparation = prepareReplicaWrite(mainDb);
+          const preparation = prepareBackgroundReplicaWrite(mainDb);
           if (preparation) await preparation;
           if (this.isStale(generation, mainDb)) return;
           removed += ContentAiMetaTable.removeOrphans(mainDb, page.ids);
@@ -430,7 +430,7 @@ export class ContentAiQueue {
       );
     };
     const install = async (meta: ContentAiMeta, model: string) => {
-      const pending = prepareReplicaWrite(mainDb);
+      const pending = prepareBackgroundReplicaWrite(mainDb);
       if (pending) await pending;
       if (this.isStale(generation, mainDb)) return false;
       const version = mainDb.pragma("data_version", { simple: true });

@@ -12,7 +12,7 @@ interface Connection {
   readonly proxy: Database.Database;
   store?: ReplicaStore;
   opening?: object;
-  preparing?: object;
+  preparing?: Promise<void>;
   failure?: Error;
 }
 const connections = new WeakMap<Database.Database, Connection>();
@@ -148,6 +148,19 @@ export function managedReplicaDatabase(store: ReplicaStore): Database.Database {
   return connection.proxy;
 }
 
+/** 后台维护按原连接让行，编辑保存仍可使过期的基线失效。 */
+export function pendingReplicaPreparation(database: Database.Database) {
+  return connections.get(database)?.preparing;
+}
+
+export function prepareBackgroundReplicaWrite(
+  database: Database.Database
+): Promise<void> | undefined {
+  const pending = pendingReplicaPreparation(database);
+  if (pending) return pending.then(() => prepareBackgroundReplicaWrite(database));
+  return prepareReplicaWrite(database);
+}
+
 /** 隔离候选允许普通写入，安装时才封住原连接。 */
 export function prepareReplicaDatabaseConnection(database: Database.Database, isolated = false) {
   const connection = connectionFor(database);
@@ -155,7 +168,7 @@ export function prepareReplicaDatabaseConnection(database: Database.Database, is
     throw new Error("REPLICA_TRANSACTION_ACTIVE: 请等待原事务完成后启用同步");
   if (connection.preparing || connection.opening || connection.store)
     throw new Error("REPLICA_CONNECTION_CONFLICT: 原连接仍由复制会话占用");
-  const opening = {};
+  const { promise: opening, resolve } = Promise.withResolvers<void>();
   connection.preparing = opening;
   if (!isolated) connection.opening = opening;
   return {
@@ -179,6 +192,7 @@ export function prepareReplicaDatabaseConnection(database: Database.Database, is
           "REPLICA_CONNECTION_RECOVERY_REQUIRED: 同步启用尚未完成，原连接与材料保留，请继续原登记"
         );
       connection.opening = undefined;
+      resolve();
     },
   };
 }

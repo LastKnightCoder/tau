@@ -389,6 +389,8 @@
   "automatic.httpStorage": "远端存储空间不足（HTTP 507）。请检查可用空间和账号配额。",
   "automatic.httpAccess": "同步服务拒绝访问（HTTP {{status}}）。请检查账号、应用密码和目录权限。",
   "automatic.httpFailure": "同步请求失败（HTTP {{status}}）。请检查同步服务和存储地址。",
+  "automatic.interrupted": "上次未完成增量同步准备，请重试。",
+  "automatic.baselineChanged": "准备期间资料库发生了变化，本机修改已保留。请等保存完成后重试。",
   "automatic.backupFailed": "无法创建本地安全备份，未启用增量同步。请检查可用空间和写入权限后重试。",
   "automatic.feedback": "发送错误反馈",
   "automatic.feedbackFailed": "无法打开反馈，请重试或复制诊断摘要。",

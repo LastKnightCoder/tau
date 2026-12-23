@@ -18,7 +18,11 @@ import {
 } from "@tau/database-replication/main/registration";
 import type { ReplicaRegistrations } from "@tau/database-replication/registration";
 import type { DatabaseConnection } from "@/types/database-connection";
-import { releaseReplicaDatabase, replicaDatabasePhysicalConnection } from "./managed";
+import {
+  prepareReplicaDatabaseConnection,
+  releaseReplicaDatabase,
+  replicaDatabasePhysicalConnection,
+} from "./managed";
 import {
   readPluginStorageReadiness,
   confirmPluginStorageReadOnly,
@@ -124,6 +128,7 @@ export async function readDesktopReplicaControl(
 }
 
 type ControlChange = ControlInput & {
+  readonly locationId: string;
   readonly request: MainReplicaControlRequest;
   readonly signal?: AbortSignal;
   readonly resourceDirectory: string;
@@ -294,18 +299,24 @@ async function changeControl(input: ControlChange): Promise<MainReplicaControlSt
         assertMainReplicaRegistration(replicaDatabasePhysicalConnection(input.database), saved);
       if (!saved || (!initialized && saved.initialization === "create")) {
         progress({ stage: "preparing" });
-        const requested = await requestDesktopReplicaRegistration({
-          ...input,
-          onMissingSession: () => {
-            missingSessions++;
-          },
-          enrollment: { initialization: "create", providerId: request.providerId },
-          check,
-          onProgress: progress,
-          activation: input.signal,
-        });
-        if (saved && requested.intentId !== saved.intentId) throw conflict();
-        saved = requested;
+        // 旧资料整理也会在独立连接上核对原库版本，期间仍允许本机编辑。
+        const preparation = prepareReplicaDatabaseConnection(input.database, true);
+        try {
+          const requested = await requestDesktopReplicaRegistration({
+            ...input,
+            onMissingSession: () => {
+              missingSessions++;
+            },
+            enrollment: { initialization: "create", providerId: request.providerId },
+            check,
+            onProgress: progress,
+            activation: input.signal,
+          });
+          if (saved && requested.intentId !== saved.intentId) throw conflict();
+          saved = requested;
+        } finally {
+          preparation.finish(false);
+        }
       }
       trace?.registered(saved.sourceId, saved.epoch);
       trace?.phase("enable-registration");
