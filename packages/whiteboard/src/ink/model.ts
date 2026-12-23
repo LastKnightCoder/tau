@@ -1,0 +1,443 @@
+import {
+  createLasso,
+  createStroke,
+  detailLevel,
+  naturalBrush,
+  type InkBrush,
+  type InkLasso,
+  type InkCut,
+  type InkPoint,
+  type InkTool,
+} from "@tau/ink";
+import { cutMask } from "@tau/ink/canvas";
+import {
+  whiteboardEditingFields,
+  type WhiteboardModelCommand,
+  type WhiteboardElementSnapshot,
+} from "@tau/collaboration";
+import { observeRemovals } from "../collaboration/removals";
+import type { CanvasBinding } from "../collaboration/binding";
+import { createWhiteboardInk } from "../extensions/creators/ink";
+import { createHandwriteReader, toHandwriteLocal } from "../extensions/creators/handwriteSource";
+import type { WhiteboardGeometry } from "../extensions/authorTypes";
+import { getDefaultHandwriteStyle, type HandwriteInputPoint } from "../utils/HandwriteUtil";
+import type { HandwriteElement } from "../plugins/HandwritePlugin";
+import { boxCenter, rotatePoint, unflipPoint } from "../utils/tilt";
+import { penTools, type Pen } from "./preferences";
+
+type Sample = HandwriteInputPoint & { time: number };
+type StoredBrush = { version: 1; tool: InkTool; pen: boolean; brush: InkBrush; count: number };
+type Frame = { x: number; y: number; width: number; height: number };
+type Engine = ReturnType<typeof createWhiteboardInk>;
+type Shape = ReturnType<Engine["shape"]> | ReturnType<Engine["fixedShape"]>;
+export type StrokeView = {
+  shape: Shape;
+  sx: number;
+  sy: number;
+  frame?: Frame;
+  color: string;
+  width: number;
+  opacity: number;
+  tool: InkTool;
+  canWiden: boolean;
+};
+type Node = WhiteboardElementSnapshot;
+export type InkTarget = { node: Node; view: StrokeView };
+export type InkInput = {
+  id: string;
+  page: string;
+  tool: InkTool;
+  pen: boolean;
+  style: Pen;
+  origin: InkPoint;
+  rows: number[];
+};
+export type Appearance = { color: string } | { width: number } | { opacity: number };
+const segment = "host.whiteboard.stroke-segment";
+const invalid = () => new Error("这笔手写数据不完整，已保留原稿");
+export function brushFor(tool: InkTool, pen: Pen) {
+  return naturalBrush(pen.width / (tool === "high" ? 3.5 : 1), pen.response);
+}
+function checkedSamples(node: Node, meta: StoredBrush) {
+  if (
+    !meta ||
+    meta.version !== 1 ||
+    !penTools.includes(meta.tool) ||
+    !node.data.segmented ||
+    !Number.isSafeInteger(meta.count) ||
+    meta.count < 1 ||
+    typeof meta.pen !== "boolean" ||
+    !meta.brush ||
+    ![meta.brush.width, meta.brush.mode, meta.brush.response, meta.brush.beta].every(
+      Number.isFinite
+    ) ||
+    meta.brush.width <= 0 ||
+    meta.brush.width > 64
+  )
+    throw invalid();
+  const points: Sample[] = [];
+  for (const child of node.children) {
+    if (child.type !== segment || !Array.isArray(child.data.points) || !child.data.points.length)
+      throw invalid();
+    for (const item of child.data.points) {
+      const p = item as Sample;
+      if (
+        !p ||
+        ![p.x, p.y, p.pressure, p.time].every(Number.isFinite) ||
+        p.time < (points.at(-1)?.time ?? 0) ||
+        p.pressure < 0 ||
+        p.pressure > 1
+      )
+        throw invalid();
+      points.push(p);
+    }
+  }
+  if (points.length !== meta.count) throw invalid();
+  return points;
+}
+
+function readCuts(node: Node, frame?: Frame) {
+  const cuts: InkCut[] = [];
+  for (const [key, value] of Object.entries(node.data)) {
+    if (!key.startsWith("cut-")) continue;
+    if (typeof value !== "string") throw invalid();
+    const {
+      points,
+      radius,
+      frame: prior,
+    } = JSON.parse(value) as { points: InkPoint[]; radius: number; frame?: Frame };
+    if (
+      !Array.isArray(points) ||
+      !points.length ||
+      !points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)) ||
+      !Number.isFinite(radius) ||
+      radius <= 0 ||
+      !!frame !== !!prior
+    )
+      throw invalid();
+    let matrix: DOMMatrix2DInit | undefined;
+    if (frame && prior) {
+      const a = frame.width / prior.width,
+        d = frame.height / prior.height;
+      const e = frame.x - prior.x * a,
+        f = frame.y - prior.y * d;
+      if (!(a > 0 && d > 0) || ![a, d, e, f].every(Number.isFinite)) throw invalid();
+      if (a !== 1 || d !== 1 || e || f) matrix = { a, d, e, f };
+    }
+    cuts.push(cutMask(points, radius, matrix));
+  }
+  return cuts;
+}
+
+export class InkModel {
+  readonly engine: Engine;
+  private reader = createHandwriteReader();
+  private readonly views = new WeakMap<Node, StrokeView>();
+  private readonly projected = new WeakMap<object, StrokeView>();
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly samples = new WeakMap<Node, Sample[]>();
+  private readonly projections = new WeakMap<
+    Node,
+    { points: HandwriteInputPoint[]; outline: InkPoint[] }
+  >();
+  private pageTargets?: { nodes: readonly Node[]; targets: InkTarget[] };
+  constructor(
+    readonly binding: CanvasBinding,
+    module: WebAssembly.Module
+  ) {
+    this.engine = createWhiteboardInk(module);
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (!ctx) throw Error("无法创建手写画布");
+    this.ctx = ctx;
+  }
+  project = (node: Node) => {
+    const known = this.projections.get(node);
+    if (known) return known;
+    try {
+      const view = this.view(node);
+      const raw = this.samples.get(node);
+      // 只按本次投影查找。撤销或原笔损坏时不能误用同一 data 对象上一次的轮廓。
+      const source = raw ? { points: raw, outline: [] } : this.reader.read(node);
+      const projected = { points: raw ?? source.points.slice(), outline: source.outline };
+      this.projected.set(projected.points, view);
+      this.projections.set(node, projected);
+      return projected;
+    } catch {
+      return undefined;
+    }
+  };
+  placed(element: HandwriteElement) {
+    return this.projected.get(element.points);
+  }
+  view(node: Node): StrokeView {
+    const known = this.views.get(node);
+    if (known) return known;
+    if (
+      node.type !== "handwrite" ||
+      node.contractId !== this.binding.options.types.handwrite.contractId ||
+      node.children.some(c => c.contractId !== this.binding.options.types[segment]?.contractId)
+    )
+      throw invalid();
+    const { data, geometry: box, style } = node;
+    const color = style.themeColorId ?? "neutral",
+      opacity = style.opacity ?? 1,
+      width = data.tipWidth ?? style.size ?? 8;
+    if (
+      typeof color !== "string" ||
+      typeof opacity !== "number" ||
+      opacity < 0 ||
+      opacity > 1 ||
+      typeof width !== "number" ||
+      !(width > 0 && width <= 64)
+    )
+      throw invalid();
+    let shape: Shape,
+      tool: InkTool = "pen",
+      canWiden = true,
+      frame: Frame | undefined;
+    if (data.inkStroke !== undefined) {
+      const meta = data.inkStroke as unknown as StoredBrush;
+      const points = checkedSamples(node, meta);
+      this.samples.set(node, points);
+      const rows = new Float32Array(points.length * 4);
+      points.forEach(({ x, y, pressure, time }, i) =>
+        rows.set([x, y, meta.pen ? pressure : -1, time], i * 4)
+      );
+      tool = meta.tool;
+      const brush = { ...meta.brush, width: width / (tool === "high" ? 3.5 : 1) };
+      shape = this.engine.shape({
+        ...createStroke(rows, tool, 0, 1, meta.pen ? "笔" : "鼠标"),
+        brush,
+        cuts: readCuts(node),
+      });
+    } else {
+      const original = this.reader.read(node);
+      const fit = this.reader.fit(original, box, width / original.style.size);
+      frame = fit.frame;
+      canWiden = original.points.length >= 2;
+      shape = this.engine.fixedShape(
+        fit.outline,
+        box.width,
+        box.height,
+        opacity,
+        readCuts(node, frame)
+      );
+    }
+    const sx = box.width / shape.width,
+      sy = box.height / shape.height;
+    if (![sx, sy].every(x => x > 0 && Number.isFinite(x))) throw invalid();
+    const view = { shape, sx, sy, color, width, opacity, tool, canWiden, frame };
+    this.views.set(node, view);
+    return view;
+  }
+  get page() {
+    return this.binding.page;
+  }
+  get targets(): InkTarget[] {
+    const children =
+      this.binding.readSnapshot().pages.find(p => p.id === this.page)?.children ?? [];
+    if (this.pageTargets?.nodes === children) return this.pageTargets.targets;
+    const targets = children.flatMap(node => {
+      if (node.type !== "handwrite") return [];
+      const flags = whiteboardEditingFields(node.style);
+      if (node.data.locked || node.data.groupId || flags.locked || flags.groupId) return [];
+      try {
+        return [{ node, view: this.view(node) }];
+      } catch {
+        return [];
+      }
+    });
+    this.pageTargets = { nodes: children, targets };
+    return targets;
+  }
+  hit(view: StrokeView, x: number, y: number) {
+    return this.engine.hit(this.ctx, view.shape, x / view.sx, y / view.sy);
+  }
+  contact(
+    { node, view }: InkTarget,
+    points: InkPoint[],
+    zoom: number,
+    radius?: number,
+    lasso?: InkLasso
+  ) {
+    const { sx, sy, shape } = view;
+    // 普通笔迹共享一次圈选边界，只有独立变换后的笔迹需要在局部坐标重新建索引。
+    if (
+      lasso &&
+      !node.geometry.rotation &&
+      !node.data.flipX &&
+      !node.data.flipY &&
+      Math.abs(sx - 1) < 1e-6 &&
+      Math.abs(sy - 1) < 1e-6
+    ) {
+      return this.engine.selected(this.ctx, shape, lasso, node.geometry.x, node.geometry.y);
+    }
+    const local = points.map(p => {
+      const [x, y] = toHandwriteLocal(node, p);
+      return [x / sx, y / sy] as InkPoint;
+    });
+    if (radius === undefined) {
+      if (points.length === 1) return this.engine.hit(this.ctx, shape, ...local[0]);
+      return this.engine.selected(this.ctx, shape, createLasso(local), 0, 0);
+    }
+    const scale = Math.max(sx, sy);
+    return this.engine.eraserContact(this.ctx, shape, local, radius / scale, zoom * scale);
+  }
+  save(input: InkInput, live?: Parameters<Engine["finish"]>[0]["preview"]) {
+    const { id, page, tool, style, origin, pen, rows } = input;
+    if (page !== this.page || this.binding.model.readElementIdentity(id, { includeRemoved: true }))
+      throw Error("当前页面已变化或这笔已提交");
+    const shape = this.engine.finish({
+      rows,
+      tool,
+      pen,
+      source: pen ? "笔" : "鼠标",
+      color: 0,
+      brush: brushFor(tool, style),
+      preview: live,
+    });
+    const geometry = {
+      x: origin[0] + shape.left,
+      y: origin[1] + shape.top,
+      width: shape.width,
+      height: shape.height,
+      rotation: 0,
+    };
+    const { types } = this.binding.options;
+    const commands: WhiteboardModelCommand[] = [
+      {
+        type: "create",
+        id,
+        contractId: types.handwrite.contractId,
+        parent: { kind: "page", id: page },
+        geometry,
+        data: {
+          segmented: true,
+          points: [],
+          outline: [],
+          inkStroke: {
+            version: 1,
+            tool,
+            pen,
+            brush: { ...shape.stroke.brush },
+            count: rows.length / 4,
+          },
+        },
+      },
+      {
+        type: "set_node",
+        id,
+        patch: {
+          name: "手写",
+          style: {
+            ...getDefaultHandwriteStyle(),
+            themeColorId: style.color,
+            opacity: style.opacity,
+            size: style.width,
+          },
+        },
+      },
+    ];
+    for (let start = 0; start < rows.length; start += 1024) {
+      const points = [];
+      for (let i = start; i < Math.min(start + 1024, rows.length); i += 4)
+        points.push({
+          x: rows[i],
+          y: rows[i + 1],
+          pressure: pen ? rows[i + 2] : 0.5,
+          time: rows[i + 3],
+        });
+      commands.push({
+        type: "create",
+        contractId: types[segment].contractId,
+        parent: { kind: "element", id },
+        geometry,
+        data: { points },
+      });
+    }
+    this.binding.submit(commands, id);
+  }
+  commit(targets: InkTarget[], commands: WhiteboardModelCommand[], id = crypto.randomUUID()) {
+    if (!commands.length) return;
+    const current = new Map(this.targets.map(({ node }) => [node.id, node]));
+    for (const { node } of targets) {
+      const latest = current.get(node.id);
+      if (!latest || (node !== latest && JSON.stringify(node) !== JSON.stringify(latest)))
+        throw Error("目标笔迹已变化，请重新选择");
+    }
+    this.binding.submit(commands, id);
+  }
+  erase(hits: Map<InkTarget, { points: InkPoint[]; radius: number }>, whole: boolean) {
+    if (!hits.size) return;
+    const targets = [...hits.keys()];
+    const id = crypto.randomUUID();
+    const commands: WhiteboardModelCommand[] = whole
+      ? [
+          {
+            type: "remove_nodes",
+            ids: observeRemovals(this.binding, [])(targets.map(t => t.node.id)),
+          },
+        ]
+      : targets.map(target => ({
+          type: "set_data",
+          id: target.node.id,
+          patch: {
+            ["cut-" + id]: JSON.stringify({ ...hits.get(target), frame: target.view.frame }),
+          },
+        }));
+    this.commit(targets, commands, id);
+  }
+  change(targets: InkTarget[], change: Appearance | "delete") {
+    const commands: WhiteboardModelCommand[] = [];
+    if (change === "delete")
+      commands.push({
+        type: "remove_nodes",
+        ids: observeRemovals(this.binding, [])(targets.map(t => t.node.id)),
+      });
+    else
+      for (const { node, view } of targets) {
+        const { id, style, data, geometry: box } = node;
+        if (!("width" in change)) {
+          const patch: Record<string, string | number> =
+            "color" in change ? { themeColorId: change.color } : { opacity: change.opacity };
+          commands.push({ type: "set_node", id, patch: { style: { ...style, ...patch } } });
+          continue;
+        }
+        if (!view.canWiden) throw Error("所选笔迹缺少中心线，不能调整粗细");
+        if (view.width === change.width) continue;
+        let geometry: WhiteboardGeometry;
+        if (view.frame) {
+          const source = this.reader.read(node);
+          geometry = this.reader.resize(
+            source,
+            node,
+            view.width / source.style.size,
+            change.width / source.style.size
+          );
+        } else {
+          const next = this.view({ ...node, data: { ...data, tipWidth: change.width } }).shape;
+          const width = next.width * view.sx,
+            height = next.height * view.sy;
+          const moved = {
+            ...box,
+            x: box.x + (next.left - view.shape.left) * view.sx,
+            y: box.y + (next.top - view.shape.top) * view.sy,
+            width,
+            height,
+          };
+          const center = rotatePoint(
+            unflipPoint({ type: node.type, ...data }, box, boxCenter(moved)),
+            boxCenter(box),
+            box.rotation
+          );
+          geometry = { ...moved, x: center.x - width / 2, y: center.y - height / 2 };
+        }
+        commands.push(
+          { type: "set_data", id, patch: { tipWidth: change.width } },
+          { type: "set_node", id, patch: { geometry } }
+        );
+      }
+    this.commit(targets, commands);
+  }
+}
+export { detailLevel };

@@ -125,7 +125,24 @@ export default defineConfig(({ mode, command }) => {
   if (!rendererOnly) rmSync("dist-electron", { recursive: true, force: true });
 
   return {
-    define: perfDefine,
+    define: {
+      ...perfDefine,
+      ...(command === "serve" && process.env.TAU_INK_BOARD
+        ? {
+            __TAU_INK_PREVIEW__: JSON.stringify({
+              documentId: process.env.TAU_INK_BOARD,
+              wasm: fs
+                .readFileSync(
+                  path.resolve(
+                    __dirname,
+                    "../../packages/ink/target/wasm32-unknown-unknown/release/tau_ink_wasm.wasm"
+                  )
+                )
+                .toString("base64"),
+            }),
+          }
+        : {}),
+    },
     base: rendererOnly ? "./" : undefined,
     resolve: {
       dedupe: [

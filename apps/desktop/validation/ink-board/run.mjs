@@ -15,6 +15,7 @@ const multi = process.argv.includes("--multi");
 const manual = process.argv.includes("--manual");
 const history = process.argv.includes("--history");
 const release = process.argv.find(arg => arg.startsWith("--release="))?.slice(10);
+const workspace = process.argv.includes("--workspace");
 const fixed = process.argv.includes("--fixed");
 const capacity = process.argv.includes("--capacity");
 const offline = process.argv.includes("--offline");
@@ -74,6 +75,7 @@ try {
         : undefined,
   });
   await build(config);
+  if (workspace && (shared || tasks.length)) throw Error("笔盒验证使用独立个人库");
   if (history) await (await import("./history.mjs")).buildHistory(dir);
   server = await preview(config);
   const url = "http://127.0.0.1:" + server.httpServer.address().port;
@@ -169,7 +171,12 @@ try {
     return syncing;
   };
   for (const [i, device] of host.devices.entries()) {
-    const context = await chromium.launchPersistentContext(join(dir, "profile-" + i), options);
+    const context = await chromium.launchPersistentContext(
+      join(dir, "profile-" + i),
+      workspace && i === 1
+        ? { ...options, hasTouch: true, viewport: { width: 1194, height: 834 } }
+        : options
+    );
     contexts.push(context);
     const page = context.pages()[0] ?? (await context.newPage());
     const reader = historical.get(i);
@@ -256,6 +263,7 @@ try {
       side: String(i),
       mode: shared ? "room" : "library",
     });
+    if (workspace) params.set("workspace", "1");
     if (process.argv.includes("--32k")) params.set("kib", "32");
     if (dense !== undefined || recovery || capacity || handoff) params.set("dense", dense ?? "0");
     if (multi) params.set("multi", "1");
@@ -268,7 +276,10 @@ try {
   console.log("已打开隔离白板", shared ? "共享房间" : "个人库");
   if (check) {
     const { verify, verifyDense, verifyRecovery } = await import("./verify.mjs");
-    if (fixed) {
+    if (workspace) {
+      const { verifyWorkspace } = await import("./verify-workspace.mjs");
+      await verifyWorkspace(pages, synchronize, host.devices);
+    } else if (fixed) {
       const { verifyFixed } = await import("./verify-fixed.mjs");
       await verifyFixed(pages, synchronize, host.devices);
     } else if (interrupt) {

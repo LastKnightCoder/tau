@@ -1,0 +1,379 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { AlertCircle, LockKeyhole, X } from "lucide-react";
+import { useActiveTool, useBoard, useSelection } from "../hooks";
+import { BOARD_TO_CONTAINER } from "../constants/map";
+import { HANDWRITE_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
+import { stopCanvasEvents } from "../chrome";
+import { useWhiteboardI18n } from "../i18n";
+import { Dock, SelectionBar, type Layout, type Panel } from "./Dock";
+import { InkPreview, PendingPreview } from "./Painted";
+import { installInput, type Feedback } from "./input";
+import { readPreferences, remember, type Mode, type Preferences } from "./preferences";
+import type { InkInput } from "./model";
+
+function stored(key: string, page: string): InkInput[] {
+  try {
+    const drafts = JSON.parse(sessionStorage.getItem(key) ?? "[]") as InkInput[];
+    if (
+      Array.isArray(drafts) &&
+      drafts.every(
+        draft =>
+          draft?.page === page &&
+          draft.id &&
+          draft.origin?.length === 2 &&
+          draft.style &&
+          Array.isArray(draft.rows) &&
+          draft.rows.length &&
+          draft.rows.length % 4 === 0 &&
+          draft.rows.every(Number.isFinite)
+      )
+    )
+      return drafts;
+  } catch {
+    /* 存储不可用时在本次视图保留 */
+  }
+  return [];
+}
+function exportDraft(input: InkInput[]) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(input)], { type: "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "ink-" + input[0].id + ".json";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export function InkLayer({ readonly }: { readonly: boolean }) {
+  const board = useBoard(),
+    activeTool = useActiveTool(),
+    selection = useSelection();
+  const viewport = useSyncExternalStore(board.subscribe, () => board.viewPort);
+  const children = useSyncExternalStore(board.subscribe, () => board.children);
+  const ink = board.document?.ink;
+  if (!ink) return null;
+  return (
+    <InkControls
+      key={ink.model.page}
+      {...{ ink, board, activeTool, readonly, viewport, children, selection }}
+    />
+  );
+}
+function InkControls({
+  ink,
+  board,
+  activeTool,
+  readonly,
+  viewport,
+  children,
+  selection,
+}: {
+  ink: import("./workspace").InkWorkspace;
+  board: ReturnType<typeof useBoard>;
+  activeTool: string;
+  readonly: boolean;
+  viewport: import("../types").ViewPort;
+  children: import("../types").BoardElement[];
+  selection: ReturnType<typeof useSelection>;
+}) {
+  const { model } = ink,
+    { t } = useWhiteboardI18n();
+  const [prefs, setPrefs] = useState(readPreferences);
+  const [mode, setMode] = useState<Mode>(prefs.last);
+  const [panel, open] = useState<Panel>(null);
+  const [append, setAppend] = useState(false);
+  const [feedback, draw] = useState<Feedback>({});
+  const [error, setError] = useState("");
+  const key = "tau:ink-draft:" + JSON.stringify([model.binding.options.documentId, model.page]);
+  const [drafts, setDrafts] = useState(() =>
+    stored(key, model.page).filter(
+      d => !model.binding.model.readElementIdentity(d.id, { includeRemoved: true })
+    )
+  );
+  const pending = drafts.length > 0;
+  const [later, setLater] = useState(false);
+  const [volatile, setVolatile] = useState(false);
+  const { zoom, minX, minY } = viewport;
+  const surface = useRef<HTMLDivElement>(null);
+  const active = activeTool === HANDWRITE_TOOL_ID && !readonly;
+  const touch = useMemo(() => matchMedia("(pointer: coarse)"), []);
+  const tablet = useSyncExternalStore(
+    cb => {
+      touch.addEventListener("change", cb);
+      return () => touch.removeEventListener("change", cb);
+    },
+    () => touch.matches
+  );
+  const layout: Layout = viewport.width * zoom < 760 ? "compact" : tablet ? "tablet" : "desktop";
+  const selected = useMemo(() => {
+    const entries = selection?.selectedElements ?? [];
+    if (!entries.length || entries.some(e => e.type !== "handwrite")) return [];
+    const ids = new Set(entries.map(e => e.id));
+    const selected = model.targets.filter(t => ids.has(t.node.id));
+    return selected.length === entries.length ? selected : [];
+  }, [selection, model]);
+  const invalid = useMemo(
+    () =>
+      children.some(
+        n =>
+          n.type === "handwrite" &&
+          !model.placed(n as import("../plugins/HandwritePlugin").HandwriteElement)
+      ),
+    [children, model]
+  );
+  function change(patch: Partial<Preferences>) {
+    const next = { ...prefs, ...patch };
+    remember(next);
+    setPrefs(next);
+    draw({});
+  }
+  function select(ids: string[]) {
+    board.extensions?.api.select(ids);
+    setAppend(false);
+  }
+  function choose(next: Mode) {
+    if (readonly) return;
+    open(null);
+    setMode(next);
+    draw({});
+    setAppend(false);
+    if (next !== "eraser" && next !== "lasso") change({ last: next });
+    if (next !== "lasso" || !active) select([]);
+    if (!active) board.setActiveTool(HANDWRITE_TOOL_ID);
+  }
+  function keep(next: InkInput[]) {
+    setDrafts(next);
+    try {
+      if (next.length) sessionStorage.setItem(key, JSON.stringify(next));
+      else sessionStorage.removeItem(key);
+      setVolatile(false);
+    } catch {
+      setVolatile(!!next.length);
+    }
+  }
+  function failed(reason: unknown, draft?: InkInput) {
+    setError(reason instanceof Error ? reason.message : String(reason));
+    if (!draft) return;
+    setLater(false);
+    keep([...drafts, draft]);
+  }
+  function retry() {
+    if (!pending || !board.captureSubmission()()) return;
+    let saved = 0;
+    try {
+      for (const draft of drafts) {
+        model.save(draft);
+        saved++;
+      }
+      setError("");
+    } catch (error) {
+      failed(error);
+    } finally {
+      keep(drafts.slice(saved));
+    }
+  }
+  const input = {
+    mode,
+    prefs,
+    selection: selected,
+    append,
+    blocked: (pending && !later) || invalid,
+    dismiss: () => open(null),
+    back: () => choose(prefs.last),
+    select,
+    draw,
+    failed,
+  };
+  const current = useRef(input);
+  useLayoutEffect(() => {
+    current.current = input;
+  });
+  useLayoutEffect(() => {
+    const el = surface.current;
+    if (!active || !el) return;
+    return installInput(el, board, model, () => current.current);
+  }, [board, active, model, invalid]);
+  useEffect(() => {
+    const root = BOARD_TO_CONTAINER.get(board);
+    if (!root) return;
+    root.dataset.inkLayout = layout;
+    if (prefs.left && tablet) root.dataset.inkLeft = "";
+    return () => {
+      delete root.dataset.inkLayout;
+      delete root.dataset.inkLeft;
+    };
+  }, [board, layout, prefs.left, tablet]);
+  useEffect(() => {
+    if (!volatile) return;
+    const warn = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = true;
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [volatile]);
+  useLayoutEffect(() => {
+    open(null);
+    draw({});
+    setAppend(false);
+    if (active && board.selection.selectedElements.length) board.extensions?.api.select([]);
+    if (activeTool === SELECT_TOOL_ID) setMode(current.current.prefs.last);
+  }, [board, active, activeTool]);
+  useEffect(() => {
+    if (!panel) return;
+    const dismiss = (event: PointerEvent) => {
+      if (
+        event.target instanceof Element &&
+        !event.target.closest(".wb-ink button,.wb-ink .tau-popover,.wb-ink .sel-legacy-note")
+      )
+        open(null);
+    };
+    window.addEventListener("pointerdown", dismiss, true);
+    return () => window.removeEventListener("pointerdown", dismiss, true);
+  }, [panel]);
+  useLayoutEffect(() => {
+    ink.keyDown = e => {
+      if (
+        readonly ||
+        board.isEditingElements.length ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        e.shiftKey
+      )
+        return false;
+      const key = e.key.toLowerCase();
+      if (e.repeat && ["e", "p", "l", "1", "2", "3"].includes(key) && active) return true;
+      if (key === "escape" && panel) open(null);
+      else if (!active) return false;
+      else if (key === "escape" && selected.length) select([]);
+      else if (key === "escape" || key === "v") board.setActiveTool(SELECT_TOOL_ID);
+      else if (key === "p" || (key === "e" && mode === "eraser")) choose(prefs.last);
+      else if (key === "e") choose("eraser");
+      else if (key === "l") choose("lasso");
+      else if (key === "1" || key === "2" || key === "3")
+        choose(key === "1" ? "pen" : key === "2" ? "mono" : "high");
+      else return false;
+      e.preventDefault();
+      e.stopPropagation();
+      return true;
+    };
+    return () => {
+      ink.keyDown = undefined;
+    };
+  });
+  const moving = !!feedback.move;
+  useLayoutEffect(() => {
+    if (!moving) return;
+    const ids = new Set(selected.map(t => t.node.id));
+    const items = Array.from(
+      BOARD_TO_CONTAINER.get(board)?.querySelectorAll<SVGGElement>("[data-wb-stroke]") ?? []
+    ).filter(el => ids.has(el.dataset.wbStroke ?? ""));
+    for (const el of items) el.style.visibility = "hidden";
+    return () => {
+      for (const el of items) el.style.removeProperty("visibility");
+    };
+  }, [moving, selected, board]);
+  const transform = `scale(${zoom}) translate(${-minX} ${-minY})`;
+  return (
+    <div
+      className={"wb-ink " + layout}
+      onKeyDownCapture={e => {
+        if (e.key === "Escape" && panel) {
+          e.stopPropagation();
+          e.preventDefault();
+          open(null);
+          BOARD_TO_CONTAINER.get(board)?.focus({ preventScroll: true });
+        }
+      }}
+      onMouseDownCapture={e => {
+        if (e.target instanceof Element && e.target.closest("button")) {
+          e.preventDefault();
+          BOARD_TO_CONTAINER.get(board)?.focus({ preventScroll: true });
+        }
+      }}
+    >
+      {readonly || invalid ? (
+        <div className="ink-notice ink-readonly" role="status">
+          <LockKeyhole size={15} />
+          {t(invalid ? "ink.invalid" : "ink.readonly")}
+        </div>
+      ) : (
+        <Dock {...{ model, layout, active, mode, prefs, panel, open, change, choose }} />
+      )}
+      {active && !invalid && (
+        <div
+          className={"ink-input " + mode}
+          data-ink-input={mode}
+          ref={surface}
+          onMouseDown={e => {
+            if (e.button === 0) e.stopPropagation();
+          }}
+          onClick={e => e.stopPropagation()}
+          onDoubleClick={e => e.stopPropagation()}
+        >
+          <svg width="100%" height="100%" aria-hidden>
+            <g transform={transform}>
+              <InkPreview
+                feedback={feedback}
+                selection={selected}
+                whole={prefs.whole}
+                zoom={zoom}
+              />
+            </g>
+          </svg>
+        </div>
+      )}
+      {!readonly && !invalid && selected.length > 0 && !moving && (
+        <SelectionBar
+          {...{ selection: selected, layout, active, panel, open, add: append, setAdd: setAppend }}
+          edit={next => {
+            try {
+              model.change(selected, next);
+              open(null);
+              if (next === "delete") select([]);
+            } catch (error) {
+              failed(error);
+            }
+          }}
+        />
+      )}
+      {pending && (
+        <svg className="ink-pending-preview" aria-hidden width="100%" height="100%">
+          <g transform={transform}>
+            {drafts.map(draft => (
+              <PendingPreview key={draft.id} draft={draft} model={model} />
+            ))}
+          </g>
+        </svg>
+      )}
+      {(pending || error) && (
+        <div className="ink-notice ink-error" role="status" {...stopCanvasEvents}>
+          <AlertCircle size={15} />
+          {pending ? t("ink.pending", { count: drafts.length }) : error}
+          {pending && later ? (
+            <button type="button" onClick={() => setLater(false)}>
+              {t("ink.recover")}
+            </button>
+          ) : pending ? (
+            <>
+              <button type="button" disabled={readonly} onClick={retry}>
+                {t("ink.retry")}
+              </button>
+              <button type="button" disabled={volatile} onClick={() => setLater(true)}>
+                {t("ink.later")}
+              </button>
+              <button type="button" onClick={() => exportDraft(drafts)}>
+                {t("ink.download")}
+              </button>
+              {volatile && t("ink.volatile")}
+            </>
+          ) : (
+            <button type="button" aria-label={t("ink.close")} onClick={() => setError("")}>
+              <X size={14} />
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

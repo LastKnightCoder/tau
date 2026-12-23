@@ -795,6 +795,7 @@ class Board {
       (event.altKey && ["ArrowLeft", "ArrowRight"].includes(event.key))
     )
       return;
+    if (this.document?.ink?.keyDown?.(event)) return;
     if (this.extensions?.onKeyDown(event)) return;
     if (this.interactions.routeKeyDown(event)) return;
     if (this.holdTemporaryHand(event)) return;

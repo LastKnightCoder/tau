@@ -1,5 +1,6 @@
-import { memo, useId, useLayoutEffect, useMemo, useState } from "react";
+import { memo, useLayoutEffect, useMemo, useState } from "react";
 import type { HandwriteSurface } from "@tau/whiteboard/extensions";
+import { InkPath } from "@tau/whiteboard/extensions";
 import { fixedInk } from "./fixed.mjs";
 import { board, ctx } from "./geometry.mjs";
 import { inkDetailLevel as detailLevel, inkSvgScale as svgScale } from "@tau/whiteboard/extensions";
@@ -92,7 +93,6 @@ export async function inkExtension(
   type DisplayShape = ReturnType<typeof readInk> | ReturnType<typeof fixedInk>;
   const InkBody = memo(function InkBody({ shape }: { shape: DisplayShape }) {
     const [detail, setDetail] = useState(level);
-    const mask = "ink-" + useId().replace(/:/g, "");
     const fixed = "svgScale" in shape;
     useLayoutEffect(() => {
       if (fixed) return;
@@ -104,60 +104,17 @@ export async function inkExtension(
     }, [fixed]);
     const { stroke, left, top, width, height, pathAt, fill, opacity } = shape;
     return (
-      <>
-        {stroke.cuts.length > 0 && (
-          <mask
-            id={mask}
-            maskUnits="userSpaceOnUse"
-            x={left - 1}
-            y={top - 1}
-            width={width + 2}
-            height={height + 2}
-          >
-            <rect x={left - 1} y={top - 1} width={width + 2} height={height + 2} fill="white" />
-            {stroke.cuts.map(
-              (
-                {
-                  points,
-                  radius,
-                  transform,
-                }: { points: Point[]; radius: number; transform?: DOMMatrix2DInit },
-                i: number
-              ) => (
-                <g
-                  key={i}
-                  transform={
-                    transform
-                      ? `matrix(${transform.a} 0 0 ${transform.d} ${transform.e} ${transform.f})`
-                      : undefined
-                  }
-                >
-                  {points.length === 1 ? (
-                    <circle cx={points[0][0]} cy={points[0][1]} r={radius} fill="black" />
-                  ) : (
-                    <polyline
-                      points={points.join(" ")}
-                      stroke="black"
-                      strokeWidth={radius * 2}
-                      fill="none"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                    />
-                  )}
-                </g>
-              )
-            )}
-          </mask>
-        )}
-        <g mask={stroke.cuts.length ? `url(#${mask})` : undefined}>
-          <path
-            transform={fixed ? undefined : `scale(${svgScale})`}
-            d={pathAt(detail)}
-            fill={fill}
-            fillOpacity={opacity}
-          />
-        </g>
-      </>
+      <InkPath
+        path={pathAt(detail)}
+        fixed={fixed}
+        cuts={stroke.cuts}
+        left={left}
+        top={top}
+        width={width}
+        height={height}
+        fill={fill}
+        opacity={opacity}
+      />
     );
   });
 

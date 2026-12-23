@@ -86,12 +86,18 @@ const extToolsCard = () =>
   )!;
 
 async function mountBoard(extensions: readonly WhiteboardExtension[], runtime?: I18nRuntime) {
+  const observers = new Map<Element, () => void>();
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private readonly change: () => void) {}
+      observe(target: Element) {
+        observers.set(target, this.change);
+      }
       disconnect() {}
-      unobserve() {}
+      unobserve(target: Element) {
+        observers.delete(target);
+      }
     }
   );
   let board!: Board;
@@ -124,7 +130,7 @@ async function mountBoard(extensions: readonly WhiteboardExtension[], runtime?: 
       </I18nRuntimeProvider>
     );
   });
-  return { board, host, root };
+  return { board, host, root, resized: (target: Element) => observers.get(target)?.() };
 }
 
 afterEach(async () => {
@@ -354,7 +360,7 @@ it("箭头只展开模式菜单，选中后主按钮能从绘图工具切回该�
 
 describe("滑动激活指示块", () => {
   it("激活不同工具时指示块 left 随之变化（jsdom 下 mock offsetLeft）", async () => {
-    const { board, host } = await mountBoard([
+    const { board, host, resized } = await mountBoard([
       createInteractionExtension(),
       createGeometryExtension(),
     ]);
@@ -366,6 +372,10 @@ describe("滑动激活指示块", () => {
     Object.defineProperty(selectSpan, "offsetWidth", { value: 30, configurable: true });
     Object.defineProperty(geometrySpan, "offsetLeft", { value: 42, configurable: true });
     Object.defineProperty(geometrySpan, "offsetWidth", { value: 30, configurable: true });
+    // jsdom 不会在模拟布局变化后通知工具栏刷新尺寸。
+    await act(async () => {
+      resized(geometrySpan);
+    });
 
     const indicator = host.querySelector<HTMLElement>(".bg-accent-soft")!;
     expect(indicator.getAttribute("aria-hidden")).toBe("true");

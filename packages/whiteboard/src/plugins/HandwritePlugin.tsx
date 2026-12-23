@@ -110,7 +110,7 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
   }
 
   getContextMenu(context: ContextMenuContext): PluginContextMenuItem[] {
-    if (this.surface) return [];
+    if (this.surface || context.board.document?.ink) return [];
     const { targetElements } = context;
     const items: PluginContextMenuItem[] = [];
 
@@ -180,7 +180,8 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
 
   isHit(_board: Board, element: HandwriteElement, x: number, y: number) {
     const local = unflipPoint(element, element, CommonPlugin.toLocal(element, x, y));
-    if (this.surface) return this.surface.hit(element, local.x - element.x, local.y - element.y);
+    const surface = _board.document?.ink?.surface ?? this.surface;
+    if (surface) return surface.hit(element, local.x - element.x, local.y - element.y);
     const outlinePoints = denormalizeOutline(element.outline, {
       x: element.x,
       y: element.y,
@@ -200,8 +201,8 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
   }
 
   render(_board: Board, { element }: { element: HandwriteElement }) {
-    if (this.surface)
-      return <ProjectedInk key={element.id} surface={this.surface} element={element} />;
+    const surface = _board.document?.ink?.surface ?? this.surface;
+    if (surface) return <ProjectedInk key={element.id} surface={surface} element={element} />;
     return (
       <Handwrite
         key={element.id}

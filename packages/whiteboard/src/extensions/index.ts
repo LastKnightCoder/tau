@@ -38,3 +38,4 @@ export { createWhiteboardInk, inkDetailLevel, inkSvgScale } from "./creators/ink
 
 export { createHandwriteReader, toHandwriteLocal } from "./creators/handwriteSource";
 export type { HandwriteSurface } from "../plugins/HandwritePlugin";
+export { InkPath } from "../ink/InkPath";

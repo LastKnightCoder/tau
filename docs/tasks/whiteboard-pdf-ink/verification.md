@@ -107,6 +107,23 @@ pnpm --filter desktop exec playwright test e2e/whiteboard-pdf-pan.spec.ts
 
 涉及主库时按顺序运行 `pnpm db:schema:build`、`pnpm db:schema:check`、`pnpm db:schema:prepare`。再按变更范围执行 `pnpm --filter desktop exec tsc --noEmit`、`pnpm --filter mobile exec tsc --noEmit`、`pnpm --filter mobile check:rust`、`pnpm check:whiteboard-boundaries` 和 `pnpm check:plugin-process-boundaries`。文档运行 `pnpm check:docs`，官网说明变化后运行 `pnpm --filter @tau/website test`。这些检查不替代真机与协议验收。
 
+## 白板手写笔盒
+
+在手写工作树根目录运行。第一条打开两个临时窗口，关闭所有窗口即清理试写库。第二条执行无界面行为快测。需要 Chrome、已安装的工作区依赖及 Rust 的 `wasm32-unknown-unknown` 目标。
+
+```sh
+node apps/desktop/validation/ink-board/run.mjs --workspace
+node apps/desktop/validation/ink-board/run.mjs --workspace --check
+```
+
+在完整桌面壳中试用时，先运行 `pnpm --filter @tau/ink build:wasm`，再在开发测试库使用 `TAU_INK_BOARD=<开发副本的文档ID> pnpm --filter desktop dev`，将尖括号部分整体替换为文档 ID。请使用可丢弃副本，不要指向个人原稿。开发服务器只对该文档加载[手写工作区](engine.md#白板手写工作区)，不设开关或执行发布构建均走默认入口。
+
+进入画板后按 P 或点「手写」，用 1、2、3 换笔，再点当前笔打开详情。E 切橡皮，再按返回原笔。L 只圈笔迹，Shift 加选，Alt 减选，拖选区移动，拖角点等比缩放。选区上方修改已写内容，顶部修改下一笔。Esc 按浮层、选区、指针逐级退出。平板在笔刷详情或「其他工具」中可切左手、手指书写。
+
+**2026-12-23 的复核。** [工作区快测](/apps/desktop/validation/ink-board/verify-workspace.mjs)在两个本机 Chromium 会话和临时库运行。覆盖三笔与分段旧笔混选、增减选、选区改色和改宽、单步撤销、拖动和四角等比缩放、局部擦除与洞内整笔擦除、整笔删除无孤段、自动回笔、单点书写、临时平移、双端重开不增加修订、680 像素分屏、触控开关、越界返回和只读保护。抬笔前撤去写入权限，刷新再重试只增加一笔。另复跑旧稿专项和白板相关行为测试。工具栏测试需在模拟尺寸改变后发出布局观察通知，否则读到的是初始尺寸。
+
+**仍待核对。** 未做视觉走查、完整桌面壳端到端或 iPad 实笔验收。需要复核左右手与窄屏避让、真机掌触、组合内编辑、展开的 PDF、变形后擦除、跨页复制、大选区以及缩略图和导出。停顿拉直、Apple Pencil 双击或轻捏、自定义更多笔槽与专注隐藏栏属于候选能力。
+
 ## 固定轮廓与旧稿重开
 
 M4-A2 在 `codex/whiteboard-pdf-ink` 的真实白板隔离宿主复核。使用合成数据，不读取用户库。仓库根运行以下命令。

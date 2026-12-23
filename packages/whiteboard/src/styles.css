@@ -1,4 +1,5 @@
 @import "./components/RichText/mask.css";
+@import "./ink/ink.css";
 
 /* 手写、平移和整框移动只读画布坐标，让命中检测停在舞台表面，避免逐条测试 SVG 轮廓。 */
 [data-whiteboard-stage][data-handwrite]::after,

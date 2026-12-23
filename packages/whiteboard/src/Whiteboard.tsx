@@ -290,6 +290,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
     // 文档版本过高时强制只读：工具栏/属性条一律隐藏，只留只读提示条
     const documentVersion = version ?? 1;
     const documentTooNew = !isDocumentVersionSupported(documentVersion);
+    const ink = props.document?.ink;
     const toolbarVisible = !documentTooNew && (showToolbar ?? !readonly);
     const attributeSetterVisible = !documentTooNew && (showAttributeSetter ?? !readonly);
 
@@ -935,15 +936,19 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                         onDragLeave={handleOnDragLeave}
                       >
                         <div className="relative h-full w-full">
-                          {toolbarVisible ? (
+                          {toolbarVisible && !ink ? (
                             <Toolbar />
                           ) : documentTooNew ? (
                             <ReadonlyNotice onUpgradeApp={props.onUpgradeApp} />
                           ) : null}
-                          {toolbarVisible && (
+                          {toolbarVisible && !(ink && drawingInk) && (
                             <CreateToolHint visible={toolbarVisible} avoidRef={statusBarRef} />
                           )}
-                          {toolbarVisible && <HandwriteToolBar />}
+                          {toolbarVisible && !ink && <HandwriteToolBar />}
+                          {ink &&
+                            !isPresentationMode &&
+                            !documentTooNew &&
+                            showToolbar !== false && <ink.Layer readonly={!!readonly} />}
 
                           {/* 只裁剪平移余量，避免浏览器为显示文字光标滚动舞台，导致指针与画面错位。 */}
                           <div
@@ -1000,7 +1005,15 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
 
                           <CreationPreviewBadge board={board} />
 
-                          {attributeSetterVisible && <AttributeSetter />}
+                          {attributeSetterVisible &&
+                            !(
+                              ink &&
+                              (drawingInk ||
+                                (selection.selectedElements.length > 0 &&
+                                  selection.selectedElements.every(
+                                    n => n.type === "handwrite" && !n.locked && !n.groupId
+                                  )))
+                            ) && <AttributeSetter />}
                         </div>
 
                         <PresentationCreator />

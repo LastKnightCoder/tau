@@ -6,6 +6,7 @@ import { UiProvider } from "@tau/ui";
 import Whiteboard from "@tau/whiteboard";
 import { createStandardWhiteboardExtensions } from "@tau/whiteboard/extensions";
 import {
+  createInkWorkspace,
   createWhiteboardBinding,
   prepareBuiltinWhiteboardTypes,
 } from "@tau/whiteboard/collaboration";
@@ -521,7 +522,54 @@ export function Lab({
     </div>
   );
 }
+declare const __INK_WASM__: string;
+
+async function mountWorkspace() {
+  Object.assign(window, { lab: view });
+  await client.ready;
+  const types = await prepareBuiltinWhiteboardTypes();
+  if (!client.pageId) throw Error("缺少白板页");
+  const binding = createWhiteboardBinding(client.model, {
+    pageId: client.pageId,
+    documentId: target?.documentId,
+    types: types.types,
+    preparedContracts: types.prepared,
+    ink: createInkWorkspace(
+      new WebAssembly.Module(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)))
+    ),
+    canWrite: () =>
+      !client.getSnapshot().frozen &&
+      !client.isDisposed &&
+      client.getSnapshot().phase !== "error" &&
+      !params.has("readonly"),
+  });
+  Object.assign(view, { binding, getApi: () => binding.board?.extensions?.api });
+  const extensions = createStandardWhiteboardExtensions();
+  function Workspace() {
+    const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
+    return (
+      <div className="bg-surface h-full" data-ready="workspace">
+        <Whiteboard
+          document={binding}
+          extensions={extensions}
+          initData={[]}
+          readonly={params.has("readonly") || status.frozen || status.phase === "error"}
+          showSidebar={false}
+          initViewPort={{ minX: 0, minY: 0, width: 1000, height: 700, zoom: 1 }}
+        />
+      </div>
+    );
+  }
+  root.render(
+    <DndProvider backend={HTML5Backend}>
+      <UiProvider className="h-full">
+        <Workspace />
+      </UiProvider>
+    </DndProvider>
+  );
+}
 async function mount() {
+  if (params.has("workspace")) return mountWorkspace();
   const props = await prepare();
   document.title = "Ink Lab · " + (room ? "共享" : "个人") + " · " + side;
   root.render(

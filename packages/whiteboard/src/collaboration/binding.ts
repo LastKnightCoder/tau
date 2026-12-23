@@ -103,6 +103,7 @@ function canReadPreviousExcerpt(
 }
 
 export interface WhiteboardBindingOptions {
+  ink?: (binding: CanvasBinding) => import("../ink/workspace").InkWorkspace;
   /** 宿主可在文档边界还原旧手写；读取失败时保留原始记录，由宿主处理不可用状态。 */
   readHandwrite?: (
     node: import("@tau/collaboration").WhiteboardElementSnapshot
@@ -149,6 +150,7 @@ export function createWhiteboardBinding(model: WhiteboardModel, options: Whitebo
 }
 
 export class CanvasBinding implements WhiteboardDocumentBinding {
+  readonly ink?: import("../ink/workspace").InkWorkspace;
   presenceVersion(): string | undefined {
     const encoded = bytesToBase64(Y.encodeStateVector(this.model.doc));
     return encoded.length <= 4096 ? encoded : undefined;
@@ -246,6 +248,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
       ),
     };
     this.page = options.pageId;
+    this.ink = options.ink?.(this);
+    if (this.ink) this.options.readHandwrite = this.ink.model.project;
     this.history = model.createUndoManager({
       trackedOrigins: new Set([this.origin]),
       beforeChange: (history, direction) => {

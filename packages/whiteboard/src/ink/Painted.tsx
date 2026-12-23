@@ -1,0 +1,170 @@
+import { memo } from "react";
+import { svgScale } from "@tau/ink";
+import type { StrokeView, InkTarget, InkInput, InkModel } from "./model";
+import { brushFor } from "./model";
+import { flipTransform } from "../utils/tilt";
+import { InkPath } from "./InkPath";
+import { colorOf } from "./preferences";
+import { boundsOf, type Feedback } from "./input";
+import useTheme from "../hooks/useTheme";
+
+export const Painted = memo(function Painted({
+  view,
+  dark,
+  highlight = false,
+}: {
+  view: StrokeView;
+  dark: boolean;
+  highlight?: boolean;
+}) {
+  const { shape, sx, sy, color, opacity } = view;
+  const { stroke, left, top, width, height } = shape;
+  return (
+    <g transform={`scale(${sx} ${sy}) translate(${-left} ${-top})`}>
+      <InkPath
+        path={shape.pathAt(1)}
+        fixed={stroke.kind === "fixed"}
+        cuts={stroke.cuts}
+        left={left}
+        top={top}
+        width={width}
+        height={height}
+        opacity={highlight ? 0.86 : opacity}
+        fill={highlight ? "var(--tau-danger)" : colorOf(color, dark)}
+      />
+    </g>
+  );
+});
+
+function OverlayStroke({
+  target,
+  highlight,
+  dark,
+}: {
+  target: InkTarget;
+  highlight: boolean;
+  dark: boolean;
+}) {
+  const { node, view } = target;
+  const g = node.geometry;
+  return (
+    <g transform={`rotate(${g.rotation} ${g.x + g.width / 2} ${g.y + g.height / 2})`}>
+      <g transform={flipTransform({ type: node.type, ...node.data }, g)}>
+        <g transform={`translate(${g.x} ${g.y})`}>
+          <Painted view={view} dark={dark} highlight={highlight} />
+        </g>
+      </g>
+    </g>
+  );
+}
+function Live({ draft, path, dark }: { draft: InkInput; path: string[]; dark: boolean }) {
+  return (
+    <g
+      opacity={draft.style.opacity}
+      fill={colorOf(draft.style.color, dark)}
+      transform={`translate(${draft.origin.join(" ")}) scale(${svgScale})`}
+    >
+      {path.map((d, i) => d && <path d={d} key={i} />)}
+    </g>
+  );
+}
+export const PendingPreview = memo(function PendingPreview({
+  draft,
+  model,
+}: {
+  draft: InkInput;
+  model: InkModel;
+}) {
+  const { isDark } = useTheme();
+  try {
+    const path = model.engine.finish({
+      ...draft,
+      color: 0,
+      source: draft.pen ? "笔" : "鼠标",
+      brush: brushFor(draft.tool, draft.style),
+    }).path;
+    return <Live draft={draft} path={[path]} dark={isDark} />;
+  } catch {
+    return null;
+  }
+});
+export function InkPreview({
+  feedback,
+  selection,
+  whole,
+  zoom,
+}: {
+  feedback: Feedback;
+  selection: InkTarget[];
+  whole: boolean;
+  zoom: number;
+}) {
+  const { isDark } = useTheme();
+  const { point, trace, draft, path, move, highlight, diameter, erase } = feedback;
+  const box = selection.length ? boundsOf(selection) : null;
+  const accent = "var(--tau-accent)",
+    eraser = whole ? "var(--tau-danger)" : accent;
+  const unit = 1 / zoom;
+  return (
+    <>
+      {draft && path && <Live draft={draft} path={path} dark={isDark} />}
+      {highlight?.map(target => (
+        <OverlayStroke key={target.node.id} target={target} dark={isDark} highlight />
+      ))}
+      {trace && (
+        <polyline
+          points={trace.join(" ")}
+          stroke={erase ? eraser : accent}
+          fill={erase ? "none" : "var(--tau-accent-soft)"}
+          strokeWidth={erase ? (whole ? 2 : (diameter ?? 1)) * unit : 1.5 * unit}
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          strokeOpacity={erase ? 0.25 : 1}
+          strokeDasharray={erase ? undefined : `${5 * unit} ${4 * unit}`}
+        />
+      )}
+      {point && erase && diameter && (
+        <circle
+          cx={point[0]}
+          cy={point[1]}
+          r={(diameter * unit) / 2}
+          stroke={eraser}
+          strokeWidth={1.5 * unit}
+          strokeDasharray={whole ? `${4 * unit} ${2 * unit}` : undefined}
+          fill="var(--tau-bg-hover)"
+        />
+      )}
+      {box && (
+        <g transform={move ? `translate(${move.dx} ${move.dy}) scale(${move.scale})` : undefined}>
+          {move &&
+            selection.map(target => (
+              <OverlayStroke key={target.node.id} target={target} dark={isDark} highlight={false} />
+            ))}
+          <rect
+            x={box.minX}
+            y={box.minY}
+            width={box.maxX - box.minX}
+            height={box.maxY - box.minY}
+            fill="var(--tau-accent-soft)"
+            stroke={accent}
+            vectorEffect="non-scaling-stroke"
+            strokeDasharray="5 3"
+          />
+          {[box.minX, box.maxX].flatMap(x =>
+            [box.minY, box.maxY].map(y => (
+              <circle
+                key={x + "," + y}
+                cx={x}
+                cy={y}
+                r={(4 * unit) / (move?.scale ?? 1)}
+                fill="var(--tau-bg-surface)"
+                stroke={accent}
+                vectorEffect="non-scaling-stroke"
+              />
+            ))
+          )}
+        </g>
+      )}
+    </>
+  );
+}

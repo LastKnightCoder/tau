@@ -244,7 +244,7 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
 
   return (
     <div className="relative flex h-full min-h-0 flex-col px-4 pt-1 pb-4">
-      <div className="bg-surface shadow-card rounded-tau-lg relative min-h-0 flex-1 overflow-hidden">
+      <div className="wb-sheet-area bg-surface shadow-card rounded-tau-lg relative min-h-0 flex-1 overflow-hidden">
         <WhiteboardNavContext value={nav}>
           <DocumentHostContext value={WHITEBOARD_PAGE_HOST}>
             <BoardCanvas
@@ -261,7 +261,7 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
         {/* 页签条：纸内左下，让开元素树停靠栏；右侧给状态栏（约 340px）留位，页多时页签横向滚动 */}
         {!presenting && (
           <SheetBar
-            className="absolute bottom-3 z-[7]"
+            className="wb-sheet-tabs absolute bottom-3 z-[7]"
             style={{
               left: dockWidth + 12,
               maxWidth: `max(200px, calc(100% - ${dockWidth + 12}px - 364px))`,

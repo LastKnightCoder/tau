@@ -34,6 +34,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Button, Loading } from "@tau/ui";
 import {
+  createInkWorkspace,
   createWhiteboardBinding,
   prepareBuiltinWhiteboardTypes,
 } from "@tau/whiteboard/collaboration";
@@ -55,6 +56,15 @@ import {
   WhiteboardShareEntry,
 } from "./WhiteboardCollaborationBar";
 import { usePageOptional } from "@/page/PageProvider";
+
+// 仅为指定的开发副本装配，发布构建不加载实验笔迹。
+declare const __TAU_INK_PREVIEW__: { documentId: string; wasm: string };
+const preview = typeof __TAU_INK_PREVIEW__ === "undefined" ? undefined : __TAU_INK_PREVIEW__;
+const experimentalInk =
+  preview &&
+  createInkWorkspace(
+    new WebAssembly.Module(Uint8Array.from(atob(preview.wasm), c => c.charCodeAt(0)))
+  );
 
 interface Props {
   background?: BackgroundBoard;
@@ -220,6 +230,7 @@ function BoundDocumentCanvas({
     return createWhiteboardBinding(client.model, {
       pageId: initialPage.current,
       documentId: identity.documentId,
+      ink: preview?.documentId === identity.documentId ? experimentalInk : undefined,
       createContentCopy: async id => {
         await client.flush();
         if (!client.leaseId) throw new Error("白板会话已关闭");

@@ -31,6 +31,14 @@
 
 目前产品仍使用 `handwrite`。隔离白板通过 `readHandwrite` 和 `handwriteSurface` 装配读取器与共用绘制组件，保留内置元素的变换和身份，不注册旧创作手势、属性面板和菜单。M4-B 切换后只保留一个手写入口，旧格式解读限于导入边界。M4-C 复用移动端已有 PDF 阅读器和批注能力，文件身份、页码、权限、导入导出由阅读器负责。
 
+## 白板手写工作区
+
+[桌面文档画布](/apps/desktop/src/features/whiteboards/components/DocumentBoardCanvas.tsx)在开发模式下为指定副本注入 [createInkWorkspace](/packages/whiteboard/src/ink/workspace.tsx)。每个白板绑定持有自己的引擎、命中画布及投影缓存。沿用内置手写工具 ID，笔盒打开时由[输入层](/packages/whiteboard/src/ink/input.ts)独占书写，关闭旧创建手势和旧笔属性面板。旧笔与新笔共用 [InkPath](/packages/whiteboard/src/ink/InkPath.tsx)、[文档绑定](/packages/whiteboard/src/ink/model.ts)与白板历史。开发副本的[样本与切口](data-and-sync.md#白板手写工作区的数据边界)仍须做版本评审。
+
+[笔盒](/packages/whiteboard/src/ink/Dock.tsx)在桌面沿用原主栏，第二层提供三支笔、橡皮和手写套索。可用宽度低于 760 CSS 像素时收起低频工具，足宽且主指针为触控时使用单层栏。触控笔和手指分开处理，落笔过程中拦截后到的手指；触控书写默认关闭，单指平移，双指缩放。触控笔离开画布时在边界结束，不把返回路径连回原笔。快捷键经当前白板分派，编辑文字和其他区域时让出事件。
+
+下一笔的偏好只保存在本机，已选笔迹的批量属性修改另走文档命令。套索只操作当前页顶层可编辑笔迹，跳过锁定和组合内对象。普通指针继续支持图文混选。选区拖动和等比缩放在松手时一次提交，命令执行前核对目标是否已经变化。旧笔缺少中心线时禁用改宽，保留其他编辑能力。
+
 ## 同源编译和实际执行
 
 [本地文档和恢复日志](journal.md)说明当前可复用的 Rust 文档、Wasm 交换入口和原生 SQLite 存储怎样分开构建。桌面离线实验页与移动 Lab 经同一份 Wasm 交换快照，移动端的原生保存也使用同一文档模块。Wasm 不链接本地数据库。
