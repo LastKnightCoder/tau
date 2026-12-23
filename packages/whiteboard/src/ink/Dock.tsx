@@ -5,8 +5,12 @@ import {
   Ellipsis,
   Eraser,
   Hand,
+  Highlighter,
   Info,
+  Lasso,
   MousePointer2,
+  Pencil,
+  PenTool,
   Redo2,
   SlidersHorizontal,
   Trash2,
@@ -21,7 +25,6 @@ import { useBoard } from "../hooks";
 import useTheme from "../hooks/useTheme";
 import Toolbar from "../components/Toolbar";
 import { stopCanvasEvents } from "../chrome";
-import { Nib } from "./Nib";
 import {
   penTools,
   quickColors,
@@ -48,7 +51,8 @@ type Props = {
   change(v: Partial<Preferences>): void;
 };
 const sizes = ["thin", "standard", "thick", "bold"] as const;
-const gap = <span className="chrome-gap" />;
+const penIcons = { pen: PenTool, mono: Pencil, high: Highlighter };
+const iconProps = { strokeWidth: 1.75, "aria-hidden": true };
 function IconButton({
   label,
   children,
@@ -290,34 +294,27 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
   const slots = (
     <>
       {penTools.map((key, i) => {
-        const brush = pens[key],
-          color = colorOf(brush.color, isDark);
+        const Icon = penIcons[key];
+        const brush = pens[key];
         return (
           <button
             type="button"
             key={key}
             className="pen-slot-btn"
-            title={t(`ink.${key}`) + " (" + (i + 1) + ")"}
+            title={`${t(`ink.${key}`)} (${i + 1}) · ${brush.width} px · ${Math.round(brush.opacity * 100)}%`}
             aria-label={t(`ink.${key}`)}
             aria-pressed={mode === key}
             onClick={() => (mode === key ? toggle("brush") : choose(key))}
           >
-            <Nib kind={key} />
+            <Icon {...iconProps} />
             <span
               className="pen-ink-indicator"
-              style={{
-                height:
-                  key === "high" ? 5 : Math.min(5, Math.max(2, Math.round(brush.width * 0.9))),
-                background: color,
-                opacity: brush.opacity,
-                outline: key === "high" ? "1px dashed currentColor" : undefined,
-              }}
+              style={{ backgroundColor: colorOf(brush.color, isDark) }}
             />
             {mode === key && <span className="sub-tri" />}
           </button>
         );
       })}
-      {gap}
       <button
         type="button"
         className="pen-slot-btn"
@@ -326,7 +323,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         aria-label={t("ink.eraser")}
         onClick={() => (mode === "eraser" ? toggle("eraser") : choose("eraser"))}
       >
-        <Eraser strokeWidth={1.75} fill="currentColor" fillOpacity={whole ? 0.35 : 0} aria-hidden />
+        <Eraser {...iconProps} fill="currentColor" fillOpacity={whole ? 0.35 : 0} />
         {mode === "eraser" && <span className="sub-tri" />}
       </button>
       <button
@@ -337,9 +334,9 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         aria-label={t("ink.lasso")}
         onClick={() => choose("lasso")}
       >
-        <Nib kind="lasso" />
+        <Lasso {...iconProps} />
       </button>
-      {gap}
+      <span className="chrome-gap" />
       {drawing && (
         <div className="quick-swatches">
           {quick.slice(0, compact ? 3 : 4).map(id => (
@@ -432,7 +429,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
                 <Hand />
               </IconButton>
               <IconButton label={t("toolbar.handwrite")} onClick={() => choose(last)}>
-                <Nib kind="pen" />
+                <PenTool {...iconProps} />
               </IconButton>
             </>
           )}

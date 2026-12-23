@@ -84,11 +84,10 @@
   width: 34px;
   height: 32px;
   border-radius: 8px;
-  display: inline-flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: 0 0 4px;
   color: var(--tau-ink-2);
   transition:
     background-color 150ms var(--ease-tau),
@@ -103,15 +102,18 @@
   color: var(--tau-accent-text);
 }
 .wb-ink .pen-slot-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 18px;
+  height: 18px;
 }
 .wb-ink .pen-ink-indicator {
-  width: 18px;
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 3px;
   border-radius: 99px;
-  transition:
-    background-color 120ms ease,
-    height 120ms ease;
+  transition: background-color 120ms ease;
 }
 .wb-ink .pen-slot-btn .sub-tri {
   position: absolute;
@@ -123,14 +125,6 @@
   border-right-color: currentColor;
   border-bottom-color: currentColor;
   opacity: 0.45;
-}
-
-.wb-ink .eraser-mode-tag {
-  font-size: 9.5px;
-  line-height: 1;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: inherit;
 }
 
 .wb-ink .quick-swatches {
@@ -715,6 +709,10 @@
 .wb-ink.tablet :is(.chrome-btn, .pen-slot-btn) svg {
   width: 20px;
   height: 20px;
+}
+.wb-ink.tablet .pen-ink-indicator {
+  bottom: 6px;
+  width: 18px;
 }
 .wb-ink.tablet .quick-swatch-btn {
   width: 24px;
