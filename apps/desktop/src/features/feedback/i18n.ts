@@ -43,6 +43,7 @@ const CODE_KEYS: Readonly<Record<string, FeedbackMessageKey>> = {
   FEEDBACK_VISITOR_UNAVAILABLE: "error.visitor",
   FEEDBACK_ADDRESS_INVALID: "error.address",
   FEEDBACK_REPLY_INVALID: "error.replyLength",
+  FEEDBACK_CRASH_UNAVAILABLE: "error.crashUnavailable",
   FEEDBACK_REPLY_EMPTY: "error.replyEmpty",
 };
 const ISSUE_KEYS: Readonly<Record<string, FeedbackMessageKey>> = {

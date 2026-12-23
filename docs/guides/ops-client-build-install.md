@@ -39,7 +39,9 @@
 
 在仓库根目录运行 `pnpm build` 会先编译目标架构的 Rust OCR 程序，再由 Electron Builder 打包。Windows x64 构建机需安装 Rust MSVC 工具链、Visual Studio C++ 生成工具和 Windows SDK。构建机需能调用 `curl` 和 `tar`，首次构建需联网获取 Rust 依赖、ONNX Runtime 和 PaddleOCR 模型。无需安装 Python。
 
-开发时用 `pnpm --filter desktop build:ocr` 单独构建本机程序。下载缓存保存在 `apps/desktop/native/ocr/target/assets`，生成文件位于 `apps/desktop/build/bin/ocr/<平台>-<架构>`，均不提交。安装包的资源目录中应只有一套 `bin/ocr`，程序、运行库和模型不再复制到 `app.asar`。Windows 和 macOS 构建后由 `verify-native-runtime.mjs` 核对文件并启动程序加载模型。
+开发时用 `pnpm --filter desktop build:ocr` 单独构建本机程序。ONNX Runtime 从 PyPI 文件站直接下载，下载或校验失败时改用清华镜像。若构建机无法联网下载资源，可在其他机器上下载报错中列出的文件，以对应的 SHA-256 值为文件名（不加扩展名），放入 `apps/desktop/native/ocr/target/assets` 后重试。构建时会重新校验缓存。
+
+生成文件位于 `apps/desktop/build/bin/ocr/<平台>-<架构>`，缓存和生成文件均不提交。安装包的资源目录中应只有一套 `bin/ocr`，程序、运行库和模型不再复制到 `app.asar`。Windows 和 macOS 构建后由 `verify-native-runtime.mjs` 核对文件并启动程序加载模型。
 
 ## 桌面 macOS
 

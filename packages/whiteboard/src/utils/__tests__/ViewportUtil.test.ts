@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import Board from "../../Board";
+import { BOARD_TO_CONTAINER } from "../../constants/map";
 import { ArrowPlugin } from "../../plugins/ArrowPlugin";
+import { MindPlugin } from "../../plugins/MindPlugin";
+import { ViewPortTransforms } from "../../transforms";
+import { observeViewport } from "../observeViewport";
 import type { BoardElement } from "../../types";
 const visibleInViewport = (element: BoardElement, viewPort: Board["viewPort"]) => {
   const board = new Board([element], viewPort, { selectedElements: [], selectArea: null }, [
@@ -22,6 +26,56 @@ const viewPort = {
 };
 
 describe("ViewportUtil", () => {
+  it("容器首次有尺寸时，导图空隙和折叠节点不阻止全览，后续调整窗口不抢走视角", () => {
+    let resize!: () => void;
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe = vi.fn();
+        disconnect = vi.fn();
+      }
+    );
+    const node = { type: "mind-node", width: 100, height: 40, children: [] };
+    const root = {
+      ...node,
+      id: "root",
+      x: -1200,
+      y: -600,
+      isLeftFold: true,
+      children: [
+        { ...node, id: "hidden", direction: "left", x: 100, y: 100 },
+        { ...node, id: "right", direction: "right", x: 1800, y: 900 },
+      ],
+    };
+    const board = new Board([root], viewPort, { selectedElements: [], selectArea: null }, [
+      new MindPlugin(),
+    ]);
+    const container = document.createElement("div");
+    BOARD_TO_CONTAINER.set(board, container);
+    const stop = observeViewport(board, container, { read: () => undefined, write: vi.fn() });
+    try {
+      Object.defineProperties(container, {
+        clientWidth: { value: 800, configurable: true },
+        clientHeight: { value: 600 },
+      });
+      resize();
+      expect(board.viewPort.minX).toBeLessThanOrEqual(-1200);
+      expect(board.viewPort.minX + board.viewPort.width).toBeGreaterThanOrEqual(1900);
+      ViewPortTransforms.moveViewPort(board, 5000, 5000);
+      Object.defineProperty(container, "clientWidth", { value: 900 });
+      resize();
+      expect(board.viewPort.minX).toBe(5000);
+    } finally {
+      stop();
+      BOARD_TO_CONTAINER.delete(board);
+      board.destroy();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("handwrite should use x/y/width/height instead of normalized points", () => {
     const handwrite = {
       id: "handwrite-1",

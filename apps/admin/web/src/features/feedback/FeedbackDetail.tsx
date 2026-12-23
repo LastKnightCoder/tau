@@ -68,6 +68,7 @@ const CONTEXT_LABELS: [keyof AppFeedbackContext, string][] = [
 const LOG_LABELS: Record<Exclude<AppFeedbackAttachment["kind"], "image">, string> = {
   log: "普通日志",
   perf: "性能日志",
+  crash: "崩溃报告",
 };
 
 function Section({
@@ -183,7 +184,9 @@ function Logs({ feedbackId, attachments }: AttachmentsProps) {
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = `feedback-${feedbackId.slice(0, 8)}-${attachment.kind}.${attachment.kind === "perf" ? "json" : "log"}.gz`;
+      const extension =
+        attachment.kind === "crash" ? "dmp" : attachment.kind === "perf" ? "json.gz" : "log.gz";
+      link.download = `feedback-${feedbackId.slice(0, 8)}-${attachment.kind}.${extension}`;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (cause) {
@@ -193,12 +196,12 @@ function Logs({ feedbackId, attachments }: AttachmentsProps) {
   return (
     <Section icon={ScrollText} title="日志">
       {logs.map(attachment => (
-        <div key={attachment.id} className="text-tau-meta flex items-center gap-2">
+        <div key={attachment.id} className="text-tau-meta flex flex-wrap items-center gap-2">
           <span className="text-ink-1">
             {LOG_LABELS[attachment.kind as keyof typeof LOG_LABELS]}
           </span>
           <span className="text-ink-3 font-tau-mono text-tau-micro">
-            {formatBytes(attachment.size)} · gzip
+            {formatBytes(attachment.size)} · {attachment.kind === "crash" ? "DMP" : "gzip"}
           </span>
           <Button
             size="sm"
@@ -209,6 +212,21 @@ function Logs({ feedbackId, attachments }: AttachmentsProps) {
           >
             下载
           </Button>
+          {attachment.crash && (
+            <div className="text-ink-2 w-full break-all">
+              主进程 {attachment.crash.pid} · {formatTime(attachment.crash.crashedAt)} ·{" "}
+              {attachment.crash.platform} {attachment.crash.osVersion} {attachment.crash.arch} · Tau{" "}
+              {attachment.crash.appVersion}
+              <div>
+                异常 {attachment.crash.code}{" "}
+                {attachment.crash.module &&
+                  `· ${attachment.crash.module} + ${attachment.crash.offset}`}
+              </div>
+              <div>
+                构建 {attachment.crash.buildId} · 会话 {attachment.crash.sessionId}
+              </div>
+            </div>
+          )}
         </div>
       ))}
       {error && (
@@ -383,6 +401,7 @@ const REQUEST_LABELS: Record<AppFeedbackAttachment["kind"], string> = {
   image: "截图",
   log: "普通日志",
   perf: "性能日志",
+  crash: "崩溃报告",
 };
 
 function ReplyItem({ feedbackId, reply }: { feedbackId: string; reply: AppFeedbackReply }) {

@@ -413,7 +413,8 @@ export const APP_FEEDBACK_LIMITS = {
   imageBytes: 1536 * 1024,
   /** 普通日志与性能日志各一份，均为 gzip。 */
   logBytes: 3 * 1024 * 1024,
-  requestBytes: 12 * 1024 * 1024,
+  crashBytes: 8 * 1024 * 1024,
+  requestBytes: 20 * 1024 * 1024,
   perVisitorDaily: 20,
   perIpDaily: 20,
   note: 4000,
@@ -434,7 +435,20 @@ export type AppFeedbackStatus = "new" | "doing" | "waiting_user" | "done" | "ign
  */
 export type AppFeedbackPublicStatus = "received" | "doing" | "waiting_user" | "done";
 export type AppFeedbackReplyAuthor = "staff" | "user";
-export type AppFeedbackAttachmentKind = "image" | "log" | "perf";
+export type AppFeedbackAttachmentKind = "image" | "log" | "perf" | "crash";
+export interface AppFeedbackCrash {
+  sessionId: string;
+  buildId: string;
+  appVersion: string;
+  platform: string;
+  arch: string;
+  osVersion: string;
+  pid: number;
+  crashedAt: string;
+  code: string;
+  module?: string;
+  offset?: string;
+}
 export interface AppFeedbackReply {
   id: string;
   author: AppFeedbackReplyAuthor;
@@ -458,8 +472,9 @@ export interface AppFeedbackContext {
   theme?: string;
   locale?: string;
 }
-/** multipart 的 meta 字段；图片字段名 image（可重复），日志字段名 log / perf。 */
+/** multipart 的 meta 字段；图片字段名 image（可重复），日志字段名 log / perf，转储字段名 crash。 */
 export interface AppFeedbackSubmit {
+  crash?: AppFeedbackCrash;
   kind: AppFeedbackKind;
   message: string;
   contact: string | null;
@@ -471,6 +486,7 @@ export interface AppFeedbackReceipt {
   createdAt: string;
 }
 export interface AppFeedbackAttachment {
+  crash?: AppFeedbackCrash;
   id: string;
   kind: AppFeedbackAttachmentKind;
   mime: string;
@@ -528,10 +544,11 @@ export interface AppFeedbackStaffReplyInput {
   clientRequestId: string;
 }
 /**
- * 反馈者追加回复：multipart 的 meta 字段，附件字段与提交相同（image 可重复、log、perf）。
+ * 反馈者追加回复：multipart 的 meta 字段，附件字段与提交相同（image 可重复、log、perf、crash）。
  * body 与附件至少有一项。
  */
 export interface AppFeedbackUserReplyInput {
+  crash?: AppFeedbackCrash;
   body: string;
   clientRequestId: string;
 }

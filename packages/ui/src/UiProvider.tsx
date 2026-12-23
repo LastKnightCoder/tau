@@ -39,7 +39,8 @@ export function UiProvider({
   const [container, setContainer] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const element = document.createElement("div");
-    element.className = "tau-ui-portals";
+    // 挂载点若占据网格行，每个编辑器首次显示划词工具栏时都会挤偏居中的弹窗。
+    element.className = "tau-ui-portals contents";
     inherited.append(element);
     setContainer(element);
     return () => {

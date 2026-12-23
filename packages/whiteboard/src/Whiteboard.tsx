@@ -23,6 +23,7 @@ import { createServiceRegistry, type ServiceRegistry } from "@tau/shared/service
 
 import Board from "./Board";
 import { viewportCellStart } from "./utils/ViewportUtil";
+import { observeViewport } from "./utils/observeViewport";
 import {
   FIND_VIEW_EVENT,
   getBoardFindViewChildren,
@@ -51,6 +52,7 @@ import {
   BoardElement,
   Point,
   ViewPort,
+  ViewportMemory,
   Selection,
   PresentationSequence,
   PluginContextMenuItem,
@@ -118,6 +120,7 @@ export interface WhiteboardProps {
   style?: React.CSSProperties;
   initData: BoardElement[] & { presentationSequences?: PresentationSequence[] };
   initViewPort?: ViewPort;
+  viewportMemory?: ViewportMemory;
   initSelection?: Selection;
   initPresentationSequences?: PresentationSequence[];
   /** 页级画风，缺省为普通 */
@@ -532,14 +535,8 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
     } = useElementsSorting(filteredChildren, selection);
 
     // 获取视口控制函数
-    const {
-      handleContainerResize,
-      handleZoomIn,
-      handleZoomOut,
-      handleZoomTo,
-      handleFitAll,
-      handleFitSelection,
-    } = useViewPortControls(board, zoom);
+    const { handleZoomIn, handleZoomOut, handleZoomTo, handleFitAll, handleFitSelection } =
+      useViewPortControls(board, zoom);
 
     // 暴露 ref 方法
     useImperativeHandle(
@@ -805,12 +802,6 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       };
       document.addEventListener("pointercancel", scopedHandleOnGlobalPointerCancel, true);
 
-      const observer = new ResizeObserver(() => {
-        // 容器几何变化（窗口缩放/侧栏拖宽）时失效坐标缓存（见 Board.getContainerRect）
-        board.invalidateContainerRect();
-        handleContainerResize();
-      });
-      observer.observe(container);
       // 捕获任意滚动：容器可能随文档滚动移位而尺寸不变，此时缓存需失效
       const invalidateRect = () => board.invalidateContainerRect();
       window.addEventListener("scroll", invalidateRect, { capture: true, passive: true });
@@ -847,7 +838,6 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
           statusBar.removeEventListener("mouseup", stopPropagation);
         }
 
-        observer.disconnect();
         window.removeEventListener("scroll", invalidateRect, {
           capture: true,
         } as EventListenerOptions);
@@ -861,7 +851,12 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
           }
         });
       };
-    }, [board, handleContainerResize]);
+    }, [board]);
+
+    useEffect(() => {
+      const container = containerRef.current;
+      if (container) return observeViewport(board, container, props.viewportMemory);
+    }, [board, props.viewportMemory]);
 
     // 演示相关处理函数
     const handleStartPresentation = useMemoizedFn((sequenceId: string) => {

@@ -7,11 +7,6 @@ import { MIN_ZOOM, MAX_ZOOM, FIT_VIEW_PADDING } from "../constants";
  * 视口控制相关 hook
  */
 const useViewPortControls = (board: Board, zoom: number) => {
-  // 处理容器大小变化
-  const handleContainerResize = useMemoizedFn(() => {
-    ViewPortTransforms.onContainerResize(board);
-  });
-
   // 放大视图
   const handleZoomIn = useMemoizedFn(() => {
     ViewPortTransforms.updateZoom(board, Math.min(zoom * 1.1, MAX_ZOOM));
@@ -40,7 +35,6 @@ const useViewPortControls = (board: Board, zoom: number) => {
   });
 
   return {
-    handleContainerResize,
     handleZoomIn,
     handleZoomOut,
     handleZoomTo,

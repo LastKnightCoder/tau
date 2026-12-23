@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useRef } from "react";
 import { Copy, Pencil, Trash2, Undo2, X } from "lucide-react";
 import { cn } from "@tau/ui";
 import type { BatchFeedback } from "../../../DatabaseStore";
@@ -25,7 +25,7 @@ export interface BatchActionBarProps {
 /** 底部常驻不透明批量操作条；复制反馈合并在同一条内，不叠双条；删除后无勾选时退为撤销轻条 */
 const BatchActionBar: React.FC<BatchActionBarProps> = ({
   checkedCount,
-  feedback,
+  feedback: activeFeedback,
   editOpen,
   canEdit,
   canDuplicate,
@@ -40,22 +40,13 @@ const BatchActionBar: React.FC<BatchActionBarProps> = ({
 }) => {
   const { t } = useDatabaseI18n();
   const editButtonRef = useRef<HTMLButtonElement>(null);
-  const [visibleFeedbackNonce, setVisibleFeedbackNonce] = useState<number | null>(null);
 
+  const feedbackNonce = activeFeedback?.nonce;
   useEffect(() => {
-    if (!feedback) {
-      setVisibleFeedbackNonce(null);
-      return;
-    }
-    setVisibleFeedbackNonce(feedback.nonce);
-    const timer = window.setTimeout(() => {
-      setVisibleFeedbackNonce(null);
-      onDismissFeedback();
-    }, FEEDBACK_MS);
+    if (feedbackNonce === undefined) return;
+    const timer = window.setTimeout(onDismissFeedback, FEEDBACK_MS);
     return () => window.clearTimeout(timer);
-  }, [feedback, onDismissFeedback]);
-
-  const activeFeedback = feedback && visibleFeedbackNonce === feedback.nonce ? feedback : null;
+  }, [feedbackNonce, onDismissFeedback]);
 
   if (checkedCount === 0) {
     if (!activeFeedback) return null;

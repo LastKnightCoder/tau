@@ -23,6 +23,7 @@ vi.mock("@/commands/feedback", () => ({
     };
   },
   onPendingCaptures: () => () => {},
+  onSyncFeedback: () => () => undefined,
   takePendingCaptures: async () => [],
   submitFeedback: state.submit,
   // 窗口挂载时取一次收件箱快照并订阅变化；系统通知的对话请求为空

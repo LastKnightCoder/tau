@@ -26,6 +26,7 @@ export function testEnvironment(
     "0017_app_feedback_staff_login.sql",
     "0018_submission_supersession.sql",
     "0019_plugin_required_capabilities.sql",
+    "0020_app_feedback_crash.sql",
   ].filter(
     name =>
       (options.portableSchema !== false || Number(name.slice(0, 4)) < 12) &&

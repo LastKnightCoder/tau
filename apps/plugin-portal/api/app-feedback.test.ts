@@ -383,3 +383,49 @@ it("清理过期的额度计数，但保留反馈记录", async () => {
     n: 0,
   });
 });
+
+it("崩溃报告随提交和回复私有保存，管理员可下载原始转储，反馈者不收到诊断摘要", async () => {
+  const crash = {
+    pid: 113,
+    sessionId: crypto.randomUUID(),
+    buildId: crypto.randomUUID(),
+    appVersion: "0.78.1",
+    platform: "win32",
+    arch: "x64",
+    osVersion: "10.0.26300",
+    crashedAt: "2026-12-22T08:07:38.000Z",
+    code: "0xc0000005",
+    module: "Tau.exe",
+    offset: "0x234",
+  };
+  const dump = Buffer.alloc(212);
+  dump.write("MDMP");
+  dump.writeUInt32LE(1, 8);
+  dump.writeUInt32LE(32, 12);
+  dump.writeUInt32LE(6, 32);
+  dump.writeUInt32LE(168, 36);
+  dump.writeUInt32LE(44, 40);
+  dump.writeUInt32LE(0xc0000005, 52);
+  for (const files of [[dump.subarray(0, 100)], [dump, dump], [gzipSync("plain")]])
+    expect((await submit(form({ crash }, { crash: files }))).status).toBe(400);
+  const oversized = new Uint8Array(APP_FEEDBACK_LIMITS.crashBytes + 1);
+  oversized.set(dump);
+  expect((await submit(form({ crash }, { crash: [oversized] }))).status).toBe(413);
+  expect(
+    (await submit(form({ crash: { ...crash, module: "private/path.exe" } }, { crash: [dump] })))
+      .status
+  ).toBe(400);
+  expect(f.feedback.size).toBe(0);
+  const { id } = (await (await submit(form({ crash }, { crash: [dump] }))).json()).data;
+  const response = await userReply(id, form({ crash, body: "" }, { crash: [dump] }));
+  expect(response.status).toBe(200);
+  expect(JSON.stringify(await response.json())).not.toContain(crash.sessionId);
+  const detail = await admin.detail(id);
+  for (const attachment of [detail.attachments[0], detail.replies[0].attachments[0]]) {
+    expect(attachment.crash).toEqual(crash);
+    const file = await admin.attachment(id, attachment.id);
+    expect(file.inline).toBe(false);
+    expect(file.filename.endsWith(".dmp")).toBe(true);
+    expect(await bytesOf(file.body)).toEqual(new Uint8Array(dump));
+  }
+});

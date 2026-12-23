@@ -6,6 +6,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { WhiteboardModel } from "@tau/collaboration";
+import { FrameUtil } from "@tau/whiteboard";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
 import { EProjectItemType } from "@/types";
 import EditProjectView from "@/features/projects/components/ProjectView/EditProjectView";
@@ -444,27 +445,96 @@ it("Activity 隐藏释放工具句柄并保留会话与历史，恢复后签发�
   expect(resolveActiveWhiteboardHost("A")).toBeNull();
   await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledTimes(1));
 });
-it("同一白板切页保持绑定与历史，不重复建立主进程租约", async () => {
+
+function createPageSwitcher() {
+  const ref = createRef<BoardCanvasHandle>();
   const container = document.createElement("div");
   document.body.append(container);
-  root = createRoot(container);
-  const ref = createRef<BoardCanvasHandle>(),
-    model = new WhiteboardModel(source),
-    next = model.read().pages[1].id;
-  const render = (pageId: string) => (
-    <QueryClientProvider client={queryClient}>
-      <DndProvider backend={HTML5Backend}>
-        <DocumentBoardCanvas
-          contentId={pageId === mocks.pageId ? 1 : 2}
-          documentId={mocks.docId}
-          pageId={pageId}
-          standalone
-          ref={ref}
-        />
-      </DndProvider>
-    </QueryClientProvider>
-  );
-  await act(async () => root!.render(render(mocks.pageId)));
+  const localRoot = createRoot(container);
+  root = localRoot;
+  const open = (pageId: string) =>
+    act(async () => {
+      localRoot.render(
+        <QueryClientProvider client={queryClient}>
+          <DndProvider backend={HTML5Backend}>
+            <DocumentBoardCanvas
+              contentId={pageId === mocks.pageId ? 1 : 2}
+              documentId={mocks.docId}
+              pageId={pageId}
+              ref={ref}
+              standalone
+            />
+          </DndProvider>
+        </QueryClientProvider>
+      );
+    });
+  return { open, ref, container };
+}
+
+it("切页立即记住各页视角，窗口改变后保留中心，重新进入空白视野时全览", async () => {
+  const width = vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(800);
+  const height = vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(600);
+  const model = new WhiteboardModel(source);
+  const other = model.read().pages[1].id;
+  const { open, container } = createPageSwitcher();
+  try {
+    await open(mocks.pageId);
+    const current = () => (mocks.binding as ReturnType<typeof createWhiteboardBinding>)?.board;
+    await vi.waitFor(() => expect(current()?.viewPort.width).toBe(800));
+    const board = current();
+    if (!board) throw new Error("白板尚未就绪");
+    const move = (minX: number) =>
+      act(async () => {
+        board.apply(
+          {
+            type: "set_viewport",
+            properties: board.viewPort,
+            newProperties: {
+              minX,
+              minY: 2000,
+              zoom: 2,
+              width: container.clientWidth / 2,
+              height: 300,
+            },
+          },
+          false
+        );
+      });
+    await act(async () => {
+      board.apply({
+        type: "insert_node",
+        path: [0],
+        node: FrameUtil.createFrame(3100, 2100, 100, 100),
+      });
+    });
+    await move(3000);
+    await open(other);
+    expect(board.viewPort).toMatchObject({ minX: 0, minY: 0, zoom: 1 });
+    await move(-900);
+    width.mockReturnValue(1000);
+    await open(mocks.pageId);
+    expect(board.viewPort).toMatchObject({ minX: 2950, minY: 2000, zoom: 2 });
+    // 用户主动移到空白处时不抢回视角，只有再次进入该页才纠正。
+    await move(0);
+    expect(board.viewPort.minX).toBe(0);
+    await open(other);
+    expect(board.viewPort.minX).toBe(-950);
+    await open(mocks.pageId);
+    const { minX, minY, width: w, height: h } = board.viewPort;
+    expect(minX + w / 2).toBeCloseTo(3150);
+    expect(minY + h / 2).toBeCloseTo(2150);
+  } finally {
+    width.mockRestore();
+    height.mockRestore();
+    model.dispose();
+  }
+});
+
+it("同一白板切页保持绑定与历史，不重复建立主进程租约", async () => {
+  const { open, ref } = createPageSwitcher();
+  const model = new WhiteboardModel(source);
+  const next = model.read().pages[1].id;
+  await open(mocks.pageId);
   await vi.waitFor(() => expect(ref.current?.document).toBeTruthy());
   await act(async () => {
     await ref.current!.document!.submit([
@@ -511,7 +581,7 @@ it("同一白板切页保持绑定与历史，不重复建立主进程租约", a
       { ...context, databaseName: "B" }
     )
   ).rejects.toThrow("当前白板页已失效");
-  await act(async () => root!.render(render(next)));
+  await open(next);
   // 切页后旧句柄立即失效，必须重新读取上下文，且整个过程不触碰动态 toolRegistry
   await expect(
     executeWhiteboardTool("read_whiteboard_elements", { target: firstTarget }, context)

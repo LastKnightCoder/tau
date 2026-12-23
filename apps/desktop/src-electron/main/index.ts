@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { setupQuitController } from "./app-quit-controller";
 import moduleInitManager from "./module-init/ModuleInitManager";
 import { markSessionStarted } from "./modules/logger";
+import { startCrashReporter } from "./modules/crash-reporter";
 import recentProjectsModule from "./modules/recent-projects";
 import { RPC_SERVER_PORT } from "./modules/server";
 import trayModule from "./modules/tray";
@@ -127,6 +128,7 @@ if (!gotTheLock) {
 } else {
   // 只有真正运行的实例才登记本次会话；第二实例直接退出，不碰上次的标记
   markSessionStarted();
+  startCrashReporter();
 
   // macOS 冷启动的协议事件早于 ready，先记下主窗口意图。
   app.on("open-url", (event, url) => {

@@ -52,6 +52,7 @@ import {
   type InboxState,
 } from "../services/app-feedback-inbox";
 import { notificationT } from "./notification-locale";
+import { pendingCrash, discardCrash } from "./crash-reporter";
 import { setupLogger } from "./logger";
 import { buildSnapshot, captureVideoFeedback } from "./perf-monitor";
 
@@ -173,9 +174,17 @@ function setAnnotating(win: BrowserWindow, annotating: boolean) {
   if (previous) win.setBounds(previous, true);
 }
 
-async function collectLogs(logs: { app: boolean; perf: boolean }) {
+async function collectLogs({ logs, crashId }: AppFeedbackSubmitInput | AppFeedbackReplyInput) {
+  const report = crashId ? await pendingCrash() : undefined;
+  const crash = crashId && report ? await report.read(crashId).catch(() => undefined) : undefined;
+  if (crashId && !crash)
+    throw new FeedbackCommandError(
+      "FEEDBACK_CRASH_UNAVAILABLE",
+      "崩溃报告已失效，请取消勾选后重试"
+    );
   const { logDir, sessionLogPath } = setupLogger();
   return {
+    crash,
     log: logs.app ? await collectAppLog(logDir, sessionLogPath) : null,
     perf: logs.perf ? await compressPerfSnapshot(await buildSnapshot()) : null,
   };
@@ -336,11 +345,12 @@ async function submit(input: AppFeedbackSubmitInput): Promise<AppFeedbackResult>
   const encoded = await encodeFeedback({
     meta: { kind: input.kind, message, context, clientRequestId: input.clientRequestId },
     images: input.images,
-    ...(await collectLogs(input.logs)),
+    ...(await collectLogs(input)),
   });
   const sent = await post("/v1/app-feedback", encoded);
   const result = sent instanceof Response ? await readFeedbackResponse(sent) : sent;
   if (result.ok) {
+    await discardCrash(input.crashId);
     // 刚提交的反馈要等下一次增量才会出现在列表里，先记下来才有资格轮询
     await exclusive(async () => {
       await ready;
@@ -363,15 +373,17 @@ async function reply(input: AppFeedbackReplyInput): Promise<AppFeedbackReplyResu
   const encoded = await encodeReply({
     meta: { body, clientRequestId: input.clientRequestId },
     images: input.images,
-    ...(await collectLogs(input.logs)),
+    ...(await collectLogs(input)),
   });
   const sent = await post(
     `/v1/app-feedback/${encodeURIComponent(input.feedbackId)}/replies`,
     encoded
   );
   const result = sent instanceof Response ? await readReplyResponse(sent) : sent;
-  if (result.ok) log.info(`[app-feedback] 已回复 ${input.feedbackId}`);
-  else log.warn(`[app-feedback] 回复失败 ${statusOf(sent)} ${result.reason}`);
+  if (result.ok) {
+    await discardCrash(input.crashId);
+    log.info(`[app-feedback] 已回复 ${input.feedbackId}`);
+  } else log.warn(`[app-feedback] 回复失败 ${statusOf(sent)} ${result.reason}`);
   return result;
 }
 
@@ -389,6 +401,31 @@ const sendReply = (input: AppFeedbackReplyInput) =>
   });
 
 const senderWindow = (event: IpcMainInvokeEvent) => BrowserWindow.fromWebContents(event.sender);
+
+function isFeedbackSender(event: IpcMainInvokeEvent) {
+  const win = senderWindow(event);
+  return !!win && win === findFeedbackWindow() && event.senderFrame === event.sender.mainFrame;
+}
+
+let sendingCrash = false;
+
+function sendWithConsent<T>(
+  event: IpcMainInvokeEvent,
+  input: AppFeedbackSubmitInput | AppFeedbackReplyInput,
+  send: () => Promise<T>
+) {
+  return feedbackResult(async () => {
+    if (!input.crashId) return send();
+    if (sendingCrash || !isFeedbackSender(event))
+      throw new FeedbackCommandError("FEEDBACK_CRASH_UNAVAILABLE", "请在反馈窗口发送崩溃报告");
+    sendingCrash = true;
+    try {
+      return await send();
+    } finally {
+      sendingCrash = false;
+    }
+  });
+}
 
 async function loadInbox() {
   try {
@@ -461,9 +498,10 @@ const init = async () => {
     })
   );
   ipcMain.handle("app-feedback:environment", environment);
-  ipcMain.handle("app-feedback:log-info", async (): Promise<AppFeedbackLogInfo> => {
+  ipcMain.handle("app-feedback:log-info", async (event): Promise<AppFeedbackLogInfo> => {
     const { logDir, sessionLogPath } = setupLogger();
-    return { appLogBytes: await logFileBytes(logDir, sessionLogPath) };
+    const crash = isFeedbackSender(event) ? (await pendingCrash())?.info : undefined;
+    return { appLogBytes: await logFileBytes(logDir, sessionLogPath), crash };
   });
   ipcMain.handle("app-feedback:reveal-logs", () =>
     shell.showItemInFolder(setupLogger().sessionLogPath)
@@ -472,11 +510,11 @@ const init = async () => {
     const win = senderWindow(event);
     if (win && win === findFeedbackWindow()) setAnnotating(win, annotating);
   });
-  ipcMain.handle("app-feedback:submit", (_event, input: AppFeedbackSubmitInput) =>
-    feedbackResult(() => submit(input))
+  ipcMain.handle("app-feedback:submit", (event, input: AppFeedbackSubmitInput) =>
+    sendWithConsent(event, input, () => submit(input))
   );
-  ipcMain.handle("app-feedback:reply", (_event, input: AppFeedbackReplyInput) =>
-    feedbackResult(() => sendReply(input))
+  ipcMain.handle("app-feedback:reply", (event, input: AppFeedbackReplyInput) =>
+    sendWithConsent(event, input, () => sendReply(input))
   );
   await ready;
   const tick = () => {

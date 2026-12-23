@@ -132,16 +132,8 @@ const ColumnHeader: React.FC<ColumnHeaderProps> = memo(
           isOver: monitor.isOver(),
           canDrop: monitor.canDrop(),
         }),
-        hover: (item: DragItem) => {
-          if (!ref.current || readonly) {
-            return;
-          }
-          // 如果拖到自己上面，不做任何操作
-          if (item.id === column.id) {
-            return;
-          }
-
-          // 只要拖到其他列上就立即移动，无需判断鼠标位置
+        canDrop: (item: DragItem) => !readonly && item.id !== column.id,
+        drop: (item: DragItem) => {
           moveColumn(item.id, column.id);
         },
       }),

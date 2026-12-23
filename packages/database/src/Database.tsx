@@ -315,9 +315,16 @@ const Database = forwardRef<DatabaseRef, DatabaseProps>(
       };
     }, [store, onDataChange, onViewConfigChange]);
 
-    const { isResizing, startResize } = useColumnResize((columnId, width) => {
-      store.getState().resizeColumn(columnId, width);
-    });
+    const storeActiveViewId = store(state => state.activeViewId);
+    const { isResizing, startResize, resizePreview } = useColumnResize(
+      storeActiveViewId,
+      (columnId, width) => {
+        const state = store.getState();
+        if (readonly || state.activeViewId !== storeActiveViewId) return;
+        if (state.columns.some(column => column.id === columnId))
+          state.resizeColumn(columnId, width);
+      }
+    );
 
     useKeyboardNavigation(
       (direction, extend) => {
@@ -473,7 +480,6 @@ const Database = forwardRef<DatabaseRef, DatabaseProps>(
       onReorderViews?.(orderedIds);
     });
 
-    const storeActiveViewId = store(state => state.activeViewId);
     const storeViews = store(state => state.views);
 
     const View = useMemo(() => {
@@ -496,6 +502,7 @@ const Database = forwardRef<DatabaseRef, DatabaseProps>(
         onRowDelete,
         config,
         startResize,
+        resizePreview,
         bare,
       };
 
@@ -508,6 +515,7 @@ const Database = forwardRef<DatabaseRef, DatabaseProps>(
       aggregateRegistry,
       commands,
       startResize,
+      resizePreview,
       finalTheme,
       readonly,
       onRowDetailOpen,
