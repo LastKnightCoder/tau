@@ -262,21 +262,6 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
       </IconButton>
     </>
   );
-  const eraserMode = (
-    <div className="inline-seg">
-      {[false, true].map(value => (
-        <button
-          type="button"
-          className="inline-seg-btn"
-          key={String(value)}
-          aria-pressed={whole === value}
-          onClick={() => change({ whole: value })}
-        >
-          {t(value ? "ink.whole" : "ink.partial")}
-        </button>
-      ))}
-    </div>
-  );
   const fingerSettings = (tablet || navigator.maxTouchPoints > 0) && (
     <>
       <Toggle
@@ -288,7 +273,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
     </>
   );
   const drawing = mode !== "lasso" && mode !== "eraser";
-  const quick = drawing ? quickColors(last) : [];
+  const partialEraser = mode === "eraser" && !whole;
   const measures =
     mode === "eraser" ? [10, 20, 36] : last === "high" ? [14, 20, 28] : [2, 3.2, 5.2];
   const slots = (
@@ -316,18 +301,30 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
           </button>
         );
       })}
-      <button
-        type="button"
-        className="pen-slot-btn"
-        aria-pressed={mode === "eraser"}
-        aria-expanded={mode === "eraser" && panel === "eraser"}
-        title={t("ink.eraser") + " · " + t(whole ? "ink.whole" : "ink.partial") + " (E)"}
-        aria-label={t("ink.eraser")}
-        onClick={() => (mode === "eraser" ? toggle("eraser") : choose("eraser"))}
-      >
-        <Eraser {...iconProps} fill="currentColor" fillOpacity={whole ? 0.35 : 0} />
-        {mode === "eraser" && <span className="sub-tri" />}
-      </button>
+      {[false, true].map(eraseWhole => {
+        const selected = mode === "eraser" && whole === eraseWhole;
+        const label = t("ink.eraser") + " · " + t(eraseWhole ? "ink.whole" : "ink.partial");
+        return (
+          <button
+            type="button"
+            key={String(eraseWhole)}
+            className="pen-slot-btn"
+            aria-label={label}
+            aria-pressed={selected}
+            aria-expanded={selected && panel === "eraser"}
+            title={whole === eraseWhole ? label + " (E)" : label}
+            onClick={() => {
+              if (selected) return toggle("eraser");
+              if (whole !== eraseWhole) change({ whole: eraseWhole });
+              choose("eraser");
+            }}
+          >
+            <Eraser {...iconProps} fill="currentColor" fillOpacity={eraseWhole ? 0.45 : 0} />
+            <span className={eraseWhole ? "eraser-stroke" : "eraser-stroke partial"} />
+            {selected && <span className="sub-tri" />}
+          </button>
+        );
+      })}
       <button
         type="button"
         className="pen-slot-btn"
@@ -388,7 +385,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
           </div>
         )
       )}
-      {active && mode !== "lasso" && !panel && (
+      {active && !panel && (drawing || partialEraser) && (
         <div
           className="chrome-bar ink-options-bar"
           role="group"
@@ -396,10 +393,11 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
           onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
           {...stopCanvasEvents}
         >
-          <div className="ink-options-main">
-            {drawing ? (
-              <div className="quick-swatches">
-                {quick.slice(0, compact ? 3 : 4).map(id => (
+          {drawing && (
+            <div className="quick-swatches">
+              {quickColors(last)
+                .slice(0, compact ? 3 : 4)
+                .map(id => (
                   <button
                     key={id}
                     type="button"
@@ -416,22 +414,16 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
                     />
                   </button>
                 ))}
-              </div>
-            ) : (
-              eraserMode
-            )}
-          </div>
-          {!compact && !tablet && (
+            </div>
+          )}
+          {(layout === "desktop" || partialEraser) && (
             <div className="quick-widths">
               {measures.map((n, i) => (
                 <button
                   type="button"
                   key={n}
                   className="quick-width-btn"
-                  disabled={!drawing && whole}
-                  aria-pressed={
-                    (drawing || !whole) && Math.abs(n - (drawing ? pen.width : diameter)) < 0.55
-                  }
+                  aria-pressed={Math.abs(n - (drawing ? pen.width : diameter)) < 0.55}
                   aria-label={(drawing ? t("ink.width") : t("ink.size")) + " " + n + " px"}
                   title={n + " px"}
                   onClick={() => (drawing ? setPen({ width: n }) : change({ diameter: n }))}
@@ -492,7 +484,6 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
             </>
           ) : panel === "eraser" ? (
             <>
-              {eraserMode}
               {!whole && (
                 <>
                   <div className="eraser-diameter-preview">

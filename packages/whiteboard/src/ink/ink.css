@@ -99,7 +99,8 @@
   width: 18px;
   height: 18px;
 }
-.wb-ink .pen-ink-indicator {
+.wb-ink .pen-ink-indicator,
+.wb-ink .eraser-stroke {
   position: absolute;
   bottom: 3px;
   left: 50%;
@@ -108,6 +109,13 @@
   height: 3px;
   border-radius: 99px;
   transition: background-color 120ms ease;
+}
+.wb-ink .eraser-stroke {
+  height: 2px;
+  background: currentColor;
+}
+.wb-ink .eraser-stroke.partial {
+  background: linear-gradient(to right, currentColor 35%, transparent 35% 65%, currentColor 65%);
 }
 .wb-ink .pen-slot-btn .sub-tri {
   position: absolute;
@@ -178,38 +186,6 @@
   background: currentColor;
 }
 
-.wb-ink .inline-seg {
-  display: inline-flex;
-  align-items: center;
-  background: var(--tau-bg-hover);
-  border-radius: 8px;
-  padding: 2px;
-  gap: 2px;
-}
-.wb-ink .inline-seg-btn {
-  height: 24px;
-  padding: 0 8px;
-  border-radius: 6px;
-  font-size: 11.5px;
-  color: var(--tau-ink-2);
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-  transition:
-    background-color 140ms var(--ease-tau),
-    color 140ms var(--ease-tau);
-}
-.wb-ink .inline-seg-btn:hover {
-  color: var(--tau-ink-1);
-}
-.wb-ink .inline-seg-btn[aria-pressed="true"] {
-  background: var(--tau-bg-surface);
-  color: var(--tau-accent-text);
-  font-weight: 500;
-  box-shadow: 0 1px 2px rgba(67, 57, 44, 0.08);
-}
-
 .wb-ink .tau-popover {
   position: absolute;
   z-index: 35;
@@ -218,7 +194,6 @@
   border-radius: 12px;
   box-shadow: var(--tau-shadow-float, 0 14px 36px -12px #60442241, 0 2px 6px #60442212);
   padding: 13px 14px 14px;
-  width: 292px;
   cursor: default;
 }
 
@@ -574,6 +549,7 @@
 }
 .wb-ink .ink-options-bar,
 .wb-ink .ink-detail {
+  width: max-content;
   top: var(--ink-panel-top);
   left: 50%;
   transform: translateX(-50%);
@@ -581,18 +557,6 @@
 .wb-ink .ink-options-bar {
   gap: 4px;
   padding-inline: 6px;
-}
-.wb-ink .ink-options-main {
-  min-width: 128px;
-  display: flex;
-  justify-content: center;
-}
-.wb-ink.compact .ink-options-main {
-  min-width: 96px;
-}
-.wb-ink.tablet .ink-options-main {
-  min-width: 200px;
-  min-height: 48px;
 }
 .wb-ink .ink-detail {
   max-width: calc(100% - 16px);
@@ -618,6 +582,7 @@
 }
 .wb-ink .ink-selection-edit {
   left: 0;
+  width: 292px;
   max-width: 100%;
   min-width: 225px;
 }
@@ -709,7 +674,7 @@
   width: 20px;
   height: 20px;
 }
-.wb-ink.tablet .pen-ink-indicator {
+.wb-ink.tablet :is(.pen-ink-indicator, .eraser-stroke) {
   bottom: 6px;
   width: 18px;
 }
@@ -717,7 +682,7 @@
   width: 24px;
   height: 24px;
 }
-.wb-ink.tablet :is(.inline-seg-btn, .sel-width-btn, .ink-extra) {
+.wb-ink.tablet :is(.sel-width-btn, .ink-extra) {
   min-height: 44px;
 }
 .wb-ink.tablet {

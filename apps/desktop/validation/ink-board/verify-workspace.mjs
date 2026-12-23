@@ -111,7 +111,7 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await action([288, 165], [288, 340]);
   const cut = await rows();
   assert.equal(cut.filter(n => Object.keys(n.data).some(k => k.startsWith("cut-"))).length, 3);
-  await click(page, "整笔");
+  await click(page, "橡皮 · 整笔");
   await action([288, 265]);
   assert.deepEqual(await rows(), cut, "切口处不可误删整笔");
   await action([227, 265]);
@@ -149,9 +149,9 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await click(page, "其他工具");
   await click(page, "关闭");
   console.log("双端重开与窄分屏工具切换通过");
-  await click(page, "橡皮");
-  await click(page, "局部");
-  await click(page, "橡皮");
+  await click(page, "橡皮 · 局部");
+  assert.equal(await mode(), "eraser", "直接选择局部擦除应立即切换工具");
+  await click(page, "橡皮 · 局部");
   await page.getByRole("switch", { name: "擦完一笔自动回笔" }).click({ timeout: 2500 });
   await page.keyboard.press("Escape");
   await action([224, 265]);
