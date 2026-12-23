@@ -3,6 +3,7 @@ import {
   ChevronDown,
   Copy,
   Ellipsis,
+  Eraser,
   Hand,
   Info,
   MousePointer2,
@@ -325,7 +326,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         aria-label={t("ink.eraser")}
         onClick={() => (mode === "eraser" ? toggle("eraser") : choose("eraser"))}
       >
-        <Nib kind={whole ? "whole" : "partial"} />
+        <Eraser strokeWidth={1.75} fill="currentColor" fillOpacity={whole ? 0.35 : 0} aria-hidden />
         {mode === "eraser" && <span className="sub-tri" />}
       </button>
       <button
