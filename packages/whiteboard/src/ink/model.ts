@@ -54,6 +54,7 @@ export type StrokeView = {
   canWiden: boolean;
 };
 type Node = WhiteboardElementSnapshot;
+type LocalCuts = { cuts: InkCut[]; fields: Record<string, string> };
 export type InlineBatch = {
   elements: readonly BoardElement[];
   pending: ReadonlyMap<BoardElement, Node>;
@@ -856,10 +857,10 @@ export class InkModel {
     }
     this.binding.submit(commands, id);
   }
-  private localCuts?: Map<Node, InkCut[]>;
+  private localCuts?: Map<Node, LocalCuts>;
   // 仅复用白板模型确认的本地追加切口，保留旧快照供撤销和正在绘制的帧使用。
   reuseCuts(before: Node, next: Node) {
-    const cuts = this.localCuts?.get(before);
+    const cuts = this.localCuts?.get(before)?.cuts;
     const prior = this.views.get(before);
     const count = this.resident.get(before);
     if (
@@ -886,22 +887,26 @@ export class InkModel {
     if (whole) return this.change(targets, "delete");
     const id = crypto.randomUUID();
     const commands: WhiteboardModelCommand[] = [];
-    const local = new Map<Node, InkCut[]>();
+    const local = new Map<Node, LocalCuts>();
     for (const [target, cuts] of hits) {
-      local.set(target.node, cuts);
+      const fields: Record<string, string> = {};
+      local.set(target.node, { cuts, fields });
       // 每个独立切口仍是旧端可读的单条轨迹，整次手势共用一个撤销组。
       for (const [i, { points, radius }] of cuts.entries()) {
         const key = "cut-" + (i === 0 ? id : crypto.randomUUID());
-        commands.push({
-          type: "set_data",
-          id: target.node.id,
-          patch: { [key]: JSON.stringify({ points, radius, frame: target.view.frame }) },
-        });
+        fields[key] = JSON.stringify({ points, radius, frame: target.view.frame });
+        commands.push({ type: "set_data", id: target.node.id, patch: { [key]: fields[key] } });
       }
     }
     this.localCuts = local;
     try {
       this.commit(targets, commands, id);
+      // 非隔离提交已按当前快照重新投影，此时再核对逐笔结果，不跳过协作校验。
+      for (const [before, edit] of local) {
+        const next = this.blocks.get(before.id);
+        if (next && !this.views.has(next) && this.blocks.confirmsCuts(before, next, edit.fields))
+          this.reuseCuts(before, next);
+      }
     } finally {
       this.localCuts = undefined;
     }

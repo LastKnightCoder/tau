@@ -525,6 +525,30 @@ export class InkBlocks {
     const entry = this.entries.get(id);
     return entry && !entry.removed ? entry.node : undefined;
   }
+  // 完整投影可能同时收到其他编辑。仅同一原件且恰好追加了本批切口时允许复用。
+  confirmsCuts(before: Node, next: Node, added: Readonly<Record<string, string>>) {
+    const source = sources.get(before);
+    if (
+      !source ||
+      source !== sources.get(next) ||
+      before.geometry !== next.geometry ||
+      before.style !== next.style
+    )
+      return false;
+    const keys = Object.keys(before.data);
+    const cuts = Object.keys(added);
+    return (
+      cuts.length > 0 &&
+      keys.length + cuts.length === Object.keys(next.data).length &&
+      keys.every(key => next.data[key] === before.data[key]) &&
+      cuts.every(
+        key =>
+          key.startsWith("cut-") &&
+          !Object.hasOwn(before.data, key) &&
+          next.data[key] === added[key]
+      )
+    );
+  }
   hasKey(key: string) {
     return this.keys.has(key);
   }

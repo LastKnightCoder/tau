@@ -54,7 +54,8 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
     const left = new InkBlocks(types),
       right = new InkBlocks(types);
     const read = () => left.read(a.read().pages[0].children);
-    const ids = read().map(stroke => stroke.id);
+    const original = read();
+    const ids = original.map(stroke => stroke.id);
     right.read(b.read().pages[0].children);
     const cut = JSON.stringify({ points: [[3, 4]], radius: 5 });
     a.submit(left.commands([{ type: "remove_nodes", ids }]), origin);
@@ -85,6 +86,19 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
     const copy = copied.pages[0].elements[0];
     expect(copy.data["cut-b"]).toBe(cut);
     expect(copy.children[0].data.points).toEqual(restored[0].children[0].data.points);
+
+    // 完整快照可能比本地手势多一个远端切口，不能让预览覆盖已合并的结果。
+    const first = { "cut-b": cut };
+    const other = { "cut-c": JSON.stringify({ points: [[9, 12]], radius: 3 }) };
+    expect(left.confirmsCuts(original[0], restored[0], first)).toBe(true);
+    expect(left.confirmsCuts(original[1], restored[0], first)).toBe(false);
+    b.submit(right.commands([{ type: "set_data", id: ids[0], patch: other }]), null);
+    await a.receive(Y.encodeStateAsUpdate(b.doc, Y.encodeStateVector(a.doc)));
+    const merged = read()[0];
+    expect(merged.data).toMatchObject({ ...first, ...other });
+    expect(left.confirmsCuts(original[0], merged, first)).toBe(false);
+    expect(left.confirmsCuts(restored[0], merged, other)).toBe(true);
+    expect(left.confirmsCuts(restored[0], merged, { "cut-c": cut })).toBe(false);
     history.redo();
     expect(read()).toEqual([]);
   } finally {
