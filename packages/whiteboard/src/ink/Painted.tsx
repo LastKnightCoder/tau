@@ -81,7 +81,7 @@ export const PendingPreview = memo(function PendingPreview({
       ...draft,
       color: 0,
       source: draft.pen ? "笔" : "鼠标",
-      brush: brushFor(draft.tool, draft.style),
+      brush: brushFor(draft.tool, draft.style, draft.motionScale),
     }).path;
     return <Live draft={draft} path={[path]} dark={isDark} />;
   } catch {

@@ -9,6 +9,7 @@ mod web {
     thread_local! {
         static BATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
         static EDGE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+        static NIB: RefCell<tau_ink_core::MotionNib> = RefCell::new(tau_ink_core::MotionNib::default());
         static STREAM: RefCell<StrokeStream> = RefCell::new(StrokeStream::default());
     }
 
@@ -48,6 +49,23 @@ mod web {
         BATCH.with_borrow(|input| {
             EDGE.with_borrow_mut(|out| {
                 tau_ink_core::envelope(input, previous, out, mode).unwrap_or(0)
+            })
+        })
+    }
+
+    #[no_mangle]
+    pub extern "C" fn motion_tip(
+        stable: usize,
+        reset: bool,
+        width: f32,
+        response: f32,
+        scale: f32,
+    ) -> usize {
+        NIB.with_borrow_mut(|nib| {
+            EDGE.with_borrow_mut(|rows| {
+                // 整个短点都可能属于暂态笔头，稳定长度为零是合法返回。
+                nib.apply(rows, stable, reset, width, response, scale)
+                    .unwrap_or(usize::MAX)
             })
         })
     }

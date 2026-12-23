@@ -104,11 +104,12 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
           style,
           origin: start,
           pen: e.pointerType === "pen",
+          motionScale: tool === "pen" && e.pointerType !== "pen" ? zoom : undefined,
           tool,
           rows: [],
         };
   const preview = draft
-    ? model.engine.preview(tool, brushFor(tool, style), detailLevel(zoom))
+    ? model.engine.preview(tool, brushFor(tool, style, draft.motionScale), detailLevel(zoom))
     : null;
   const diameter = prefs.whole ? 18 : prefs.diameter;
   const radius = diameter / (2 * zoom);

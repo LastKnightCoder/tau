@@ -133,6 +133,7 @@ export function renderRows(filter, stroke, config) {
     config.response,
     config.beta,
     config.curve ?? 1,
+    config.motionScale ?? 0,
     stroke.rows.length,
   ].join("/");
   if (!stroke.cache) stroke.cache = new Map();
@@ -140,7 +141,7 @@ export function renderRows(filter, stroke, config) {
     if (stroke.cache.size >= 3) stroke.cache.clear();
     const samples = filter(stroke.rows, config);
     const rows = usesContour(config.mode, stroke.tool)
-      ? filter.envelope(samples, config.mode)
+      ? filter.envelope(samples, config.mode, stroke.rows[2] === -1 ? config : undefined)
       : samples;
     const bounds = strokeBounds(rows);
     const detailed = fineCoverage(rows, config.mode);

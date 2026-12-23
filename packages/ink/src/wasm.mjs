@@ -29,15 +29,23 @@ export function createFilter(bytes) {
     if (!addr || rows.length % 4) throw Error("无效的轮廓数据");
     new Float32Array(memory.buffer, addr, rows.length).set(rows);
   }
-  filter.envelope = (rows, mode) => {
+  function applyMotion(stable, reset, brush) {
+    if (!brush?.motionScale || !brush.response) return stable;
+    const length = engine.motion_tip(stable, reset, brush.width, brush.response, brush.motionScale);
+    if (length < 0) throw Error("无法生成模拟笔锋");
+    return length;
+  }
+  filter.envelope = (rows, mode, motion) => {
     loadEdge(rows);
     const length = envelope(mode);
     if (!length) throw Error("无法生成笔迹轮廓");
-    return new Float32Array(memory.buffer, edge_ptr(), length).slice();
+    applyMotion(length, true, motion);
+    return new Float32Array(memory.buffer, edge_ptr(), engine.edge_len()).slice();
   };
   // 预览独占一个实例。保留已滤波的衔接点，只写入本批新增采样。
   // 返回的视图只在下一次调用 Wasm 之前有效，持久几何仍走上面的独立拷贝。
-  filter.preview = (raw, offset, { mode, width, response, beta, curve }, refine) => {
+  filter.preview = (raw, offset, brush, refine) => {
+    const { mode, width, response, beta, curve } = brush;
     const count = raw.length - offset;
     if (count <= 0 || count % 4 || offset < 0 || offset % 4) throw Error("预览采样不完整");
     const previous = Math.min(refine ? 4 : 1, offset / 4);
@@ -53,7 +61,11 @@ export function createFilter(bytes) {
     }
     const stable = engine.envelope_tail(previous, mode);
     if (!stable) throw Error("无法生成增量轮廓");
-    return { stable, rows: new Float32Array(memory.buffer, edge_ptr(), engine.edge_len()) };
+    const committed = applyMotion(stable, offset === 0, raw[2] === -1 ? brush : undefined);
+    return {
+      stable: committed,
+      rows: new Float32Array(memory.buffer, edge_ptr(), engine.edge_len()),
+    };
   };
   return filter;
 }

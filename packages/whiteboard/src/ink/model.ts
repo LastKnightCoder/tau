@@ -3,6 +3,7 @@ import {
   createStroke,
   detailLevel,
   naturalBrush,
+  motionBrush,
   type InkBrush,
   type InkLasso,
   type InkCut,
@@ -48,6 +49,7 @@ export type InkInput = {
   page: string;
   tool: InkTool;
   pen: boolean;
+  motionScale?: number;
   style: Pen;
   origin: InkPoint;
   rows: number[];
@@ -55,7 +57,9 @@ export type InkInput = {
 export type Appearance = { color: string } | { width: number } | { opacity: number };
 const segment = "host.whiteboard.stroke-segment";
 const invalid = () => new Error("这笔手写数据不完整，已保留原稿");
-export function brushFor(tool: InkTool, pen: Pen) {
+export function brushFor(tool: InkTool, pen: Pen, motionScale?: number) {
+  if (tool === "pen" && motionScale !== undefined)
+    return motionBrush(pen.width, pen.response, motionScale);
   return naturalBrush(pen.width / (tool === "high" ? 3.5 : 1), pen.response);
 }
 function checkedSamples(node: Node, meta: StoredBrush) {
@@ -68,6 +72,11 @@ function checkedSamples(node: Node, meta: StoredBrush) {
     meta.count < 1 ||
     typeof meta.pen !== "boolean" ||
     !meta.brush ||
+    (meta.brush.motionScale !== undefined &&
+      (meta.pen ||
+        meta.tool !== "pen" ||
+        !Number.isFinite(meta.brush.motionScale) ||
+        meta.brush.motionScale <= 0)) ||
     ![meta.brush.width, meta.brush.mode, meta.brush.response, meta.brush.beta].every(
       Number.isFinite
     ) ||
@@ -293,7 +302,7 @@ export class InkModel {
       pen,
       source: pen ? "笔" : "鼠标",
       color: 0,
-      brush: brushFor(tool, style),
+      brush: brushFor(tool, style, input.motionScale),
       preview: live,
     });
     const geometry = {

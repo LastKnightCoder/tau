@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import {
   ChevronDown,
   Copy,
@@ -175,7 +175,17 @@ function Slider({
     </label>
   );
 }
-function PenSample({ model, tool, style }: { model: InkModel; tool: InkTool; style: Pen }) {
+function PenSample({
+  model,
+  tool,
+  style,
+  motion,
+}: {
+  model: InkModel;
+  tool: InkTool;
+  style: Pen;
+  motion: boolean;
+}) {
   const { isDark } = useTheme();
   const path = useMemo(() => {
     const rows: number[] = [];
@@ -184,19 +194,19 @@ function PenSample({ model, tool, style }: { model: InkModel; tool: InkTool; sty
       rows.push(
         18 + 220 * u,
         28 + (tool === "high" ? 4 : 14) * Math.sin(u * 9.5),
-        0.08 + 0.86 * Math.sin(u * Math.PI) ** 2,
-        i * 5
+        motion ? -1 : 0.08 + 0.86 * Math.sin(u * Math.PI) ** 2,
+        motion ? i * 5 - 34 * Math.sin(2 * Math.PI * u) : i * 5
       );
     }
     return model.engine.finish({
       rows,
       tool,
-      pen: true,
+      pen: !motion,
       color: 0,
-      source: "笔",
-      brush: brushFor(tool, style),
+      source: motion ? "鼠标" : "笔",
+      brush: brushFor(tool, style, motion ? 1 : undefined),
     }).path;
-  }, [model, style, tool]);
+  }, [model, style, tool, motion]);
   return (
     <div className="stroke-preview-box">
       <svg viewBox="0 0 256 56">
@@ -215,6 +225,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
   const board = useBoard(),
     { isDark } = useTheme(),
     { t } = useWhiteboardI18n();
+  const [stylus, setStylus] = useState(false);
   const compact = layout === "compact",
     tablet = layout === "tablet";
   const { last, pens, whole, diameter } = prefs,
@@ -397,7 +408,11 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         <Toolbar compact={compact && active} more={compact && active ? more : undefined} />
       )}
       {tablet ? (
-        <div className="chrome-bar toolbar-primary" {...stopCanvasEvents}>
+        <div
+          className="chrome-bar toolbar-primary"
+          onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
+          {...stopCanvasEvents}
+        >
           {!prefs.left && history}
           <IconButton
             label={t("toolbar.select")}
@@ -425,7 +440,12 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
         </div>
       ) : (
         active && (
-          <div className="chrome-bar ink-dock-bar" role="toolbar" {...stopCanvasEvents}>
+          <div
+            className="chrome-bar ink-dock-bar"
+            onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
+            role="toolbar"
+            {...stopCanvasEvents}
+          >
             {slots}
           </div>
         )
@@ -494,7 +514,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
             </>
           ) : (
             <>
-              <PenSample model={model} tool={last} style={pen} />
+              <PenSample model={model} tool={last} style={pen} motion={last === "pen" && !stylus} />
               <div className="pop-field">
                 <div className="pop-field-head">
                   {t("ink.color")}

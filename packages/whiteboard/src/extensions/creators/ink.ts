@@ -126,6 +126,7 @@ export function createWhiteboardInk(source: WebAssembly.Module | BufferSource) {
       cached.brush.width === resolved.width &&
       cached.brush.response === resolved.response &&
       cached.brush.curve === resolved.curve &&
+      cached.brush.motionScale === resolved.motionScale &&
       cached.brush.beta === resolved.beta;
     return shape({ ...original, brush: { ...resolved } }, reuse ? input.preview : undefined);
   }

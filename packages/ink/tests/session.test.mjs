@@ -2,7 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import test from "node:test";
-import { createInkEngine, createStroke, createSvgPreview, naturalBrush, svgPath } from "@tau/ink";
+import {
+  createInkEngine,
+  createStroke,
+  createSvgPreview,
+  naturalBrush,
+  motionBrush,
+  svgPath,
+} from "@tau/ink";
 
 const bytes = readFileSync(
   resolve(
@@ -43,4 +50,55 @@ test("错误续批终止本次预览，不能污染已交付样本或下一笔",
   assert.throws(() => a.append([1, 2, -1, 0, 4, 2, -1, 10, 8, 2, -1, 15]));
   assert.deepEqual(batch.rows, original);
   b.close();
+});
+
+test("无压自然笔的点、慢写笔腹和加速提笔在任意抬笔位置与分批预览一致", () => {
+  const engine = createInkEngine(bytes),
+    brush = motionBrush(3.2);
+  const raw = Array.from({ length: 45 }, (_, i) => [
+    i < 24 ? i * 1.5 : 36 + (i - 24) * 9,
+    i < 29 ? 0 : 4 * (i - 29),
+    -1,
+    i * 8,
+  ]).flat();
+  const replay = rows => engine.geometry({ ...createStroke(rows, "pen", 0, 1, "mouse"), brush });
+  const preview = createSvgPreview(engine, "pen", brush, 2);
+  for (let end = 4; end <= raw.length; end += 4) {
+    const points = raw.slice(0, end);
+    const current = preview.update(points);
+    const stored = replay(points);
+    assert.deepEqual(current.bounds, stored.bounds);
+    assert.equal(current.parts.join(""), svgPath(stored.rows, 2));
+  }
+  preview.close();
+  const { rows } = replay(raw);
+  const section = (left, right) =>
+    Array.from(rows).filter((_, i) => i % 4 === 2 && rows[i - 2] >= left && rows[i - 2] <= right);
+  const slow = section(15, 25),
+    fast = section(100, 155);
+  assert.ok(slow.length && fast.length);
+  assert.ok(Math.min(...slow) > Math.max(...fast), "慢写段应比快写段厚");
+  assert.ok(rows[2] < Math.min(...slow) && rows.at(-2) < Math.min(...fast), "笔头和提笔要收细");
+  assert.ok(replay(raw.slice(0, 4)).rows[2] > rows[2], "独立单点应保留厚度");
+});
+test("真实压力、等宽笔和关闭响应时不附加模拟提按，旧的无压稿重放仍是等宽", () => {
+  const engine = createInkEngine(bytes);
+  const rows = [0, 0, 0, 0, 4, 0, 0.2, 8, 12, 3, 0.8, 16, 35, 6, 0.3, 27, 64, 10, 0, 40];
+  const noPressure = rows.map((v, i) => (i % 4 === 2 ? -1 : v));
+  const path = (tool, data, brush) =>
+    engine.geometry({ ...createStroke(data, tool, 0, 1, "test"), brush }).rows;
+  for (const [tool, data, amount] of [
+    ["pen", rows, 0.95],
+    ["mono", noPressure, 0.95],
+    ["high", noPressure, 0.95],
+    ["pen", noPressure, 0],
+  ]) {
+    assert.deepEqual(
+      path(tool, data, motionBrush(4, amount)),
+      path(tool, data, naturalBrush(4, amount))
+    );
+  }
+  assert.ok(
+    path("pen", noPressure, naturalBrush(4)).every((v, i) => i % 4 !== 2 || Math.abs(v - 4) < 1e-5)
+  );
 });

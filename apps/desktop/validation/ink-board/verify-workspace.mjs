@@ -26,6 +26,19 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await action([200, 200], [280, 215], [360, 200]);
   const first = await rows();
   assert.equal(first.length, initial.length + 1);
+  // 触摸板事件没有压力，不能在白板到引擎的交接中退回整条等宽。
+  const measured = () =>
+    page.evaluate(id => {
+      const view = window.lab.binding.ink.model.targets.find(t => t.node.id === id).view;
+      return { top: view.shape.pathAt(1), raw: Array.from(view.shape.stroke.rows) };
+    }, first.at(-1).id);
+  const savedMotion = await measured();
+  assert.ok(
+    savedMotion.raw.every((n, i) => i % 4 !== 2 || n === -1),
+    "模拟笔锋不应覆盖原始压力"
+  );
+  assert.ok(first.at(-1).data.inkStroke.brush.motionScale > 0);
+
   await click(page, "等宽笔");
   await action([200, 265], [380, 265]);
   await click(page, "荧光笔");
@@ -130,6 +143,7 @@ export async function verifyWorkspace([page, peer], sync, devices) {
   await ready(page);
   assert.deepEqual(await rows(), cut);
   assert.equal(devices[0].snapshot().revision, saved.revision);
+  assert.deepEqual(await measured(), savedMotion, "重开不得改动无压轨迹和笔形");
   await page.setViewportSize({ width: 680, height: 834 });
   await click(page, "手写");
   await click(page, "其他工具");

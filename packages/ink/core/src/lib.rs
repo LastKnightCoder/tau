@@ -1,9 +1,11 @@
 //! 每行四个 f32，输入 x/y/压力/毫秒，输出 x/y/直径/毫秒。
+mod motion;
 mod outline;
 mod stream;
+pub use motion::MotionNib;
 pub use outline::envelope;
-pub use stream::{Brush, StrokeStream};
 use std::f32::consts::TAU;
+pub use stream::{Brush, StrokeStream};
 
 const NATURAL_MOTION: u32 = 8;
 // 平滑轮廓复用自然笔滤波结果，描线层单独调用 envelope。

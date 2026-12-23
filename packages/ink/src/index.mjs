@@ -6,6 +6,7 @@ export { fixedOutlinePath, createFixedStroke, adjustFixedWidth } from "./fixed.m
 export { strokeBounds, strokeGeometry } from "./geometry.mjs";
 export {
   naturalBrush,
+  motionBrush,
   highlighterOpacity,
   brushForTool,
   checkShortLine,
@@ -42,6 +43,7 @@ export function createInkEngine(source) {
       let live = spare ?? filter.fork();
       spare = undefined;
       let consumed = 0;
+      let anchored = false;
       const close = () => {
         if (live && consumed <= 4096 * 4) spare ??= live;
         live = undefined;
@@ -51,10 +53,11 @@ export function createInkEngine(source) {
         append(raw) {
           if (!live) throw Error("笔迹预览已结束");
           if (raw.length === consumed && consumed) return null;
-          const start = consumed ? 4 : 0;
+          const start = anchored ? 4 : 0;
           try {
             const { rows, stable } = live.preview(raw, consumed, config, contour);
             consumed = raw.length;
+            anchored = stable > 0;
             return { rows: rows.slice(), stable, start };
           } catch (error) {
             // 校验失败前 Wasm 可能已按本批长度扩容，不回收到短笔池。

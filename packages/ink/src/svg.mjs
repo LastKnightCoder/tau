@@ -160,13 +160,14 @@ export function createSvgPreview(engine, tool, brush, level) {
         if (scratch.length < rows.length + 8) scratch = new Float32Array(rows.length + 8);
         strokeBounds(rows, fixedBounds, offset, stable);
         bounds = strokeBounds(rows, fixedBounds.slice(), stable);
-        building += pathData(stablePath.append(rows, offset, stable, false, scratch), offset);
+        if (stable)
+          building += pathData(stablePath.append(rows, offset, stable, false, scratch), offset);
         if (building.length >= 4096) {
           frozen.push(building);
           building = "";
         }
         Object.assign(transient, stablePath);
-        tail = pathData(transient.append(rows, stable, rows.length, true, scratch), 4);
+        tail = pathData(transient.append(rows, stable, rows.length, true, scratch), stable ? 4 : 0);
       }
       return {
         level,

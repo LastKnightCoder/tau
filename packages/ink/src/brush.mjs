@@ -14,6 +14,12 @@ export function naturalBrush(width, response = 0.95) {
   return { mode: turnFollowMode, curve: 3, width, response, beta: 0.2 };
 }
 
+// 只用于明确无压的自然笔。记录采样时的视口倍率，缩放或重开时沿用落笔笔速。
+export function motionBrush(width, response = 0.95, motionScale = 1) {
+  if (!Number.isFinite(motionScale) || motionScale <= 0) throw Error("无效的书写倍率");
+  return { ...naturalBrush(width, response), motionScale };
+}
+
 export const highlighterOpacity = 0.43;
 export function brushForTool(brush, tool, scale = 1) {
   return {

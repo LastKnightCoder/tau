@@ -12,6 +12,12 @@
 - 白板使用 `@tau/whiteboard/extensions` 的 `createWhiteboardInk(source)`。输入点相对起笔原点。返回的边界提供元素位置和尺寸，SVG 路径配合 `inkSvgScale` 绘制。适配器仅处理几何，调用方保留原始采样，按原有命令机制提交。
 - 原生宿主链接 `tau-ink-core`，每次并行接触各持有一个 `StrokeStream`。Swift 和 Kotlin 的平台桥负责输入和缓冲区所有权。换笔时重置，续批沿用同一笔刷。原生与 Wasm 都调用同一份 Rust 滤波和轮廓计算。
 
+## 无压自然笔
+
+新落笔确认只有位置和时间时，给自然笔使用 `motionBrush(width, response, zoom)`。样本压力仍为 `-1`，把返回的笔刷和原始时间一起保留。其 `motionScale` 为落笔时的视口倍率，用于把内容坐标速度换成屏幕速度。回放不使用当前缩放替换它。真实压感走 `naturalBrush`，压力为零也是有效输入。等宽笔和荧光笔不模拟提按。
+
+[Rust 笔锋](core/src/motion.rs)接收平滑后的轮廓。只有启用模拟且响应大于零的自然笔才进入该步骤。预览用每笔独立的 `MotionNib`，重算起笔和还会受提笔影响的尾段。连续输入的起初几批可能尚无稳定前缀，此时 `start` 与 `stable` 都为零，整段替换。命中、保存和重画使用同一份轮廓规则。
+
 ## 一次接触
 
 ```ts

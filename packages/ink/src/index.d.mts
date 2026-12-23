@@ -9,6 +9,7 @@ export interface InkBrush {
   response: number;
   beta: number;
   curve?: number;
+  motionScale?: number;
 }
 
 export interface InkCut {
@@ -52,7 +53,7 @@ export interface InkGeometry {
 
 export interface InkFilter {
   (samples: InkRows, brush: InkBrush): Float32Array;
-  envelope(rows: InkRows, mode: number): Float32Array;
+  envelope(rows: InkRows, mode: number, motion?: InkBrush): Float32Array;
 }
 
 export interface InkStrokeSession {
@@ -92,6 +93,7 @@ export function createStroke(
   source: string
 ): Omit<InkStroke, "brush">;
 export function naturalBrush(width: number, response?: number): InkBrush;
+export function motionBrush(width: number, response?: number, motionScale?: number): InkBrush;
 export function brushForTool(brush: InkBrush, tool: InkTool, scale?: number): InkBrush;
 export function usesContour(mode: number, tool: InkTool): boolean;
 export function checkShortLine(mode: number, tool: InkTool): boolean;
