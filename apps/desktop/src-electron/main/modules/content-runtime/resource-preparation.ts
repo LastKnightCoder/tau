@@ -2,6 +2,7 @@ import * as Y from "yjs";
 import {
   collectNodeDocumentResources,
   prepareNodeResourceUpdate,
+  readDocumentIdentity,
   storedContentResourceLookup,
   type SourceBinding,
 } from "@tau/collaboration";
@@ -15,6 +16,10 @@ import type { ContentSessionRuntime } from ".";
 import type { RuntimeSession } from "../collaboration/types";
 import type { CandidateResources } from "./node-references";
 import { isLegacyResourcePreparation } from "./legacy-resources";
+import { localContentHistoryId } from "../collaboration/session-identity";
+import { activationDiagnostics } from "../database-replication/activation-diagnostics";
+import { verifyResourceMigration } from "./prepare-history";
+import { appendResourceCheckpoint, replacedPathCleanup } from "./resource-history";
 import { prepareLibraryResourceReference } from "./resource-reference";
 
 export function readPriorSessionContent(db: Database.Database, source: SourceBinding) {
@@ -134,13 +139,15 @@ export async function prepareReplicaSessionResources(
       if (unchanged && version === session.projectionVersion?.state) return;
     }
   }
+  const legacy = /^local:[a-f0-9]{64}$/.test(readDocumentIdentity(session.doc).documentId);
+  let checkBeforeAppend: (() => void) | undefined;
   let clearReplacedPaths: ((doc: Y.Doc) => void) | undefined;
   await runtime.contentUpdates().apply(
     session,
     {
       bytes: Y.encodeStateAsUpdate(session.doc).byteLength,
-      build: () =>
-        prepareNodeResourceUpdate(
+      build: async () => {
+        const update = await prepareNodeResourceUpdate(
           Y.encodeStateAsUpdate(session.doc),
           (reference, field) =>
             prepareReplicaResourceReference(
@@ -153,28 +160,41 @@ export async function prepareReplicaSessionResources(
               retained
             ),
           assertCurrent
-        ),
+        );
+        checkBeforeAppend =
+          update && legacy
+            ? await verifyResourceMigration(runtime, database, session, assertCurrent)
+            : undefined;
+        return update;
+      },
+      checkBeforeAppend: () => checkBeforeAppend?.(),
       commit: candidate => {
-        if (!isLegacyResourcePreparation(database)) return;
+        if (!isLegacyResourcePreparation(database) && !legacy) return;
         // 只清理本次替换的属性。缓存与增量同事务落盘，重试时不能把原路径带进检查点。
-        const previous = Y.createDeleteSetFromStructStore(session.doc.store);
-        const replaced = Y.createDeleteSetFromStructStore(candidate.store);
-        clearReplacedPaths = doc =>
-          Y.tryGc(
-            replaced,
-            doc.store,
-            item => item.parentSub !== null && !Y.isDeleted(previous, item.id)
+        if (isLegacyResourcePreparation(database)) {
+          clearReplacedPaths = replacedPathCleanup(session.doc, candidate);
+          clearReplacedPaths(candidate);
+        }
+        if (legacy) {
+          const id = localContentHistoryId(source);
+          if (!id) throw new Error("资源迁移缺少正文历史身份");
+          appendResourceCheckpoint(
+            runtime.store.history,
+            id,
+            ContentDocumentStateTable.capture(session.doc),
+            ContentDocumentStateTable.capture(candidate)
           );
-        clearReplacedPaths(candidate);
+        }
         runtime.store.compact(session.info.id, candidate);
       },
       history: false,
     },
-    assertCurrent
+    assertCurrent,
+    legacy ? () => activationDiagnostics()?.resourceMigrationCommitted(source.contentId) : undefined
   );
   if (clearReplacedPaths) {
-    assertCurrent();
     clearReplacedPaths(session.doc);
+    assertCurrent();
   }
 }
 

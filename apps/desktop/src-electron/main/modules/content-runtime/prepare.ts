@@ -1,3 +1,6 @@
+import { readDocumentIdentity } from "@tau/collaboration";
+import * as Y from "yjs";
+import { isLegacyResourcePreparation } from "./legacy-resources";
 import { activationDiagnostics } from "../database-replication/activation-diagnostics";
 import type { ContentDatabase, ContentSessionRuntime } from ".";
 import { scheduleIdleClose } from "./removal";
@@ -133,8 +136,18 @@ export async function prepareContent(
       }
     }
     trace?.at("resource-update");
-    if (prepareResources)
+    if (prepareResources) {
+      if (
+        isLegacyResourcePreparation(db) &&
+        !databaseModule.replicaIncludes(name, "resource_blobs") &&
+        /^local:[a-f0-9]{64}$/.test(readDocumentIdentity(session.doc).documentId)
+      ) {
+        const prior = repository.checkpoint();
+        if (!prior || !Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(prior.state))
+          await runtime.project(session, assertCurrent);
+      }
       await prepareReplicaSessionResources(runtime, session, assertCurrent, true);
+    }
     if (busy()) return { status: "pending", contentId };
     trace?.at("projection");
     await runtime.project(session, assertCurrent);

@@ -1,3 +1,4 @@
+import { resourceFileManifest } from "./resource-manifest";
 import { replicaHttpFailure } from "@tau/database-replication/schedule";
 import type { ReplicaResourceUpload } from "@tau/database-replication/progress";
 import { isAppleDoubleFile } from "../../services/appledouble";
@@ -22,19 +23,12 @@ import { join, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import {
   canonicalJson,
-  readResourceManifest,
   readResourceMaterial,
   isUnavailableResource,
   resourceReferenceId,
   RESOURCE_REFERENCE_PREFIX,
 } from "@tau/db-schema/replication";
-import {
-  CHUNK_BYTES,
-  MANIFEST_BYTES,
-  STORAGE_PROTOCOL,
-  rootPayload,
-  type ChunkManifest,
-} from "@tau/db-schema/sync-protocol";
+import { type ChunkManifest } from "@tau/db-schema/sync-protocol";
 import type { VerifiedReplicaResourceGcMark } from "@tau/database-replication/resource-gc-lifecycle";
 import { readLocalFileSlice } from "../../services/chunked-sync";
 import type { ReplicaResourceDownloadMode } from "@tau/database-replication/schedule";
@@ -446,50 +440,17 @@ export class ReplicaResourceFiles {
     if (this.db.inTransaction) throw new Error("资源读取不能持有业务写锁");
     if (!isAbsolute(path)) throw new Error("导入资源必须使用明确的本机绝对路径");
     await this.directories(check);
-    const file = await open(path, "r");
-    try {
-      const before = await file.stat();
-      if (!before.isFile() || !Number.isSafeInteger(before.size))
-        throw new Error("资源来源不是普通文件");
-      const manifest: ChunkManifest = {
-        format: STORAGE_PROTOCOL.format,
-        version: STORAGE_PROTOCOL.version,
-        name: "resource",
-        size: before.size,
-        rootHash: "",
-        chunks: [],
-      };
-      for (let offset = 0; offset < before.size; offset += CHUNK_BYTES) {
-        this.checked(check);
-        const bytes = Buffer.alloc(Math.min(CHUNK_BYTES, before.size - offset));
-        let total = 0;
-        while (total < bytes.length) {
-          const read = await file.read(bytes, total, bytes.length - total, offset + total);
-          if (!read.bytesRead) throw new Error("资源导入期间文件缩短，原资料保留");
-          total += read.bytesRead;
-        }
-        const hash = digest(bytes);
+    const manifest = await resourceFileManifest(
+      path,
+      () => this.checked(check),
+      async (hash, bytes) => {
         if (!(await this.chunk(hash, bytes.length, check)))
           await this.atomic(this.chunkPath(hash), bytes, check);
-        manifest.chunks.push({ size: bytes.length, sha256: hash });
-        if (manifest.chunks.length * 100 > MANIFEST_BYTES)
-          throw new Error("资源清单超过容量，原文件保留");
       }
-      manifest.rootHash = digest(rootPayload(manifest));
-      readResourceManifest(manifest, digest);
-      const after = await file.stat();
-      if (
-        before.size !== after.size ||
-        before.mtimeMs !== after.mtimeMs ||
-        before.ctimeMs !== after.ctimeMs
-      )
-        throw new Error("资源导入期间来源已变化，原资料保留");
-      if (!(await this.assemble(manifest, check))) throw new Error("资源本机分片不完整");
-      await this.remember(manifest, check);
-      return RESOURCE_REFERENCE_PREFIX + manifest.rootHash;
-    } finally {
-      await file.close();
-    }
+    );
+    if (!(await this.assemble(manifest, check))) throw new Error("资源本机分片不完整");
+    await this.remember(manifest, check);
+    return RESOURCE_REFERENCE_PREFIX + manifest.rootHash;
   }
   configure(mode: ReplicaResourceDownloadMode): void {
     this.downloads.configure(mode);

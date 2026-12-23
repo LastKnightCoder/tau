@@ -3,9 +3,21 @@ import type Database from "better-sqlite3";
 import { realpath } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { assertContentResourceUrl, isSafeResource } from "@tau/collaboration";
-import { RESOURCE_REFERENCE_PREFIX, resourceReferenceId } from "@tau/db-schema/replication";
+import { resourceFileManifest } from "../database-replication/resource-manifest";
+import { createHash } from "node:crypto";
+import {
+  RESOURCE_REFERENCE_PREFIX,
+  resourceReferenceId,
+  createUnavailableResource,
+  canonicalJson,
+  type UnavailableResource,
+} from "@tau/db-schema/replication";
 import databaseModule from "../database";
-import { isLegacyResourcePreparation, preserveUnavailableResource } from "./legacy-resources";
+import {
+  isLegacyResourcePreparation,
+  missingResourceReason,
+  preserveUnavailableResource,
+} from "./legacy-resources";
 
 function outsideRoot(relativePath: string) {
   return relativePath === ".." || relativePath.startsWith(`..${sep}`) || isAbsolute(relativePath);
@@ -17,7 +29,8 @@ export async function prepareLibraryResourceReference(
   resolvePath: (reference: string) => string | null,
   check: () => void,
   field = "",
-  retained?: (reference: string) => boolean
+  retained?: (reference: string) => boolean,
+  mode: "import" | "verify" = "import"
 ): Promise<string> {
   const trace = activationDiagnostics();
   const detail = trace && {
@@ -51,8 +64,33 @@ export async function prepareLibraryResourceReference(
       throw new Error("资源清单尚未接收，原引用保留");
     return reference;
   }
-  const preserveUnresolved = () =>
-    preserveUnavailableResource(database.db, reference, assertCurrent, "legacy-source-unresolved");
+  const verified = (material: { rootHash: string }) => {
+    assertCurrent();
+    const saved = database.db
+      .prepare("SELECT manifest FROM resource_blobs WHERE id=?")
+      .pluck()
+      .get(material.rootHash);
+    if (saved !== canonicalJson(material)) throw new Error("历史资源来源与已存清单不符");
+    return RESOURCE_REFERENCE_PREFIX + material.rootHash;
+  };
+  const unavailable = (reason: UnavailableResource["reason"]) => {
+    if (mode === "import")
+      return preserveUnavailableResource(database.db, reference, assertCurrent, reason);
+    const source = database.db
+      .prepare("SELECT source_id FROM library_identity WHERE id=1")
+      .pluck()
+      .get();
+    if (typeof source !== "string") throw new Error("历史资源缺少来源");
+    return verified(
+      createUnavailableResource(
+        source,
+        reference,
+        bytes => createHash("sha256").update(bytes).digest("hex"),
+        reason
+      )
+    );
+  };
+  const preserveUnresolved = () => unavailable("legacy-source-unresolved");
   const path = resolvePath(reference);
   if (!path) {
     assertContentResourceUrl(reference, field, retained);
@@ -90,7 +128,7 @@ export async function prepareLibraryResourceReference(
         }
         assertCurrent();
         if (outsideRoot(relative(root, actualParent))) throw error;
-        return preserveUnavailableResource(database.db, reference, assertCurrent);
+        return unavailable(missingResourceReason(reference));
       }
     }
     throw error;
@@ -107,6 +145,7 @@ export async function prepareLibraryResourceReference(
       return preserveUnresolved();
     throw new Error("库外文件尚未导入托管资源，原引用保留");
   }
+  if (mode === "verify") return verified(await resourceFileManifest(actual, assertCurrent));
   trace?.at("resource-import", detail);
   return databaseModule.importReplicaResource(database.name, actual, assertCurrent);
 }

@@ -12,12 +12,17 @@ import { canonicalJson } from "@tau/db-schema/replication";
 export async function prepareNodeResourceUpdate(
   state: Uint8Array,
   prepare: (reference: string, field: string) => Promise<string>,
-  check: () => void
+  check: () => void,
+  replayClientId?: number
 ): Promise<Uint8Array | null> {
   const doc = new Y.Doc({ gc: false });
   let tree: NodeTree | undefined;
   try {
     Y.applyUpdate(doc, state);
+    if (replayClientId !== undefined) {
+      if (doc.store.clients.has(replayClientId)) throw new Error("资源迁移写入身份已被占用");
+      doc.clientID = replayClientId;
+    }
     tree = new NodeTree(doc);
     const vector = Y.encodeStateVector(doc),
       replacements = new Map<string, string>();

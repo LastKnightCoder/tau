@@ -37,6 +37,7 @@ export interface RuntimeSession {
   agentEditCount?: number;
   projectionVersion?: ContentProjectionVersion;
   projectedVersion?: ContentProjectionVersion;
+  projectedStateHash?: string;
   projectionTree?: NodeTree;
   projectionNodes?: Map<string, number>;
   projectionStructure?: number;

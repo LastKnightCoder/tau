@@ -129,6 +129,8 @@ export interface DocumentHistoryWrite {
   checkBytes?: (bytes: number) => void;
   /** false：另起一条且之后不再并入（按序号或操作 ID 对账的记录不能被事后改写） */
   mergeable?: boolean;
+  /** 清理已删除结构后，增量不能重现完整状态。 */
+  forceCheckpoint?: boolean;
 }
 
 export const documentHistorySchema = `
@@ -326,6 +328,7 @@ export class DocumentHistoryStore {
     const head = this.head(id);
     // 检查点记录存完整状态，不再并入：避免每次输入重写整篇
     if (
+      !write.forceCheckpoint &&
       write.mergeable !== false &&
       head &&
       head.revision === write.previousRevision &&
@@ -346,6 +349,7 @@ export class DocumentHistoryStore {
     const reset = head?.revision !== write.previousRevision;
     const seed = reset ? write.before() : undefined;
     const checkpoint =
+      write.forceCheckpoint ||
       (reset ? 0 : head.byte_count) + write.update.byteLength >= CHECKPOINT_REPLAY_BYTES ||
       (!reset &&
         sequence - head.checkpoint + (this.sql.inheritedVersions?.(id, head.checkpoint) ?? 0) >=

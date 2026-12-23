@@ -24,14 +24,16 @@ export const withLegacyResourcePreparation = <T>(db: Database.Database, body: ()
 export const isLegacyResourcePreparation = (db: Database.Database) =>
   preparation.getStore() === replicaDatabasePhysicalConnection(db);
 
+export const missingResourceReason = (reference: string): UnavailableResource["reason"] =>
+  isLocalAssetReference(reference) || reference.startsWith(ASSET_PREFIX)
+    ? "legacy-source-unresolved"
+    : "legacy-original-missing";
+
 export function preserveUnavailableResource(
   db: Database.Database,
   reference: string,
   check: () => void,
-  reason: UnavailableResource["reason"] = isLocalAssetReference(reference) ||
-  reference.startsWith(ASSET_PREFIX)
-    ? "legacy-source-unresolved"
-    : "legacy-original-missing"
+  reason: UnavailableResource["reason"] = missingResourceReason(reference)
 ) {
   if (!isLegacyResourcePreparation(db))
     throw new Error("RESOURCE_ORIGINAL_UNAVAILABLE: 历史资源原件暂不可用，原引用已保留");

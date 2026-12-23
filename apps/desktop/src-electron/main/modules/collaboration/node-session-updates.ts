@@ -133,6 +133,8 @@ export class NodeSessionUpdates {
             largeBaseline?: Uint8Array
           ) => Promise<Uint8Array | PreparedScopedContentUpdate | CheckedEdit | null>;
           receipt?: () => void;
+          /** 与增量追加同事务复核异步准备时观察到的缓存。 */
+          checkBeforeAppend?: () => void;
           commit?: (candidate: Y.Doc) => void;
           authoritative?: true;
           history?: HistoryMetadata | false;
@@ -327,7 +329,10 @@ export class NodeSessionUpdates {
               this.journal.commitUpdate(
                 session.info.id,
                 delta,
-                () => session.retainNodeState?.(retained),
+                () => {
+                  scoped?.checkBeforeAppend?.();
+                  session.retainNodeState?.(retained);
+                },
                 receipt,
                 history
               );

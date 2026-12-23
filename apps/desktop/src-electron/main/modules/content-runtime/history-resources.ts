@@ -8,7 +8,11 @@ import {
   readResourceMaterial,
   isUnavailableResource,
 } from "@tau/db-schema/replication";
-import type { HistoryResourceVersion } from "@tau/collaboration";
+import {
+  historyResourceChain,
+  replayHistoryResourceChain,
+  type HistoryResourceVersion,
+} from "@tau/collaboration";
 import { createHash } from "node:crypto";
 import { decodeHistoryPayload } from "../history-payload";
 import {
@@ -53,19 +57,58 @@ export class HistoryResourceSets {
       }
     );
   }
+  verifyIdentity(id: string, history: string) {
+    const head = this.read(id);
+    if (!head) throw new Error("原始历史末端不可用");
+    const proof = this.verify(id);
+    const chain = historyResourceChain(head, key => this.read(key));
+    const root = chain[0];
+    if (root.version_key.startsWith("observed-base:")) {
+      const [source] = JSON.parse(root.version_key.slice("observed-base:".length));
+      if (source !== history && source !== head.document_id)
+        throw new Error(
+          "REPLICA_CONTENT_HISTORY_HASH_MISMATCH: 原始基线不属于此资料库，保留原输入"
+        );
+    }
+    if (
+      chain.some(part => {
+        const entry = JSON.parse(part.metadata);
+        return entry.kind === "edit" && entry.sealed !== true;
+      })
+    )
+      throw new Error("REPLICA_CONTENT_HISTORY_HASH_MISMATCH: 原始历史尚未封口，保留原输入");
+    return { head, chain, hash: proof.stateHash };
+  }
+  replayVerified(id: string, history: string) {
+    const { head, chain, hash } = this.verifyIdentity(id, history);
+    if (head.retired) throw new Error("原始历史末端不可用");
+    return { doc: replayHistoryResourceChain(head, chain), hash, predecessor: head.id };
+  }
+  recoveryManifest(version: HistoryResourceVersion, baseline?: HistoryResourceVersion) {
+    return this.expected(version, undefined, baseline);
+  }
   private expected(
-    version: Version,
-    budget?: { versions: number; bytes: number }
+    version: HistoryResourceVersion,
+    budget?: { versions: number; bytes: number },
+    baseline?: HistoryResourceVersion
   ): HistoryResourceSet {
     return expectedHistoryResourceValue(
       version,
       (table, key) => {
         if (table !== "content_history_versions" || key.length !== 1 || key[0]?.kind !== "text")
           throw new Error("历史资源准备读取地址无效");
-        const row = this.db
-          .prepare("SELECT * FROM content_history_versions WHERE id=?")
-          .safeIntegers(true)
-          .get(key[0].value) as Record<string, null | string | bigint | Buffer> | undefined;
+        const row =
+          baseline && key[0].value === baseline.id
+            ? {
+                ...baseline,
+                checkpoint: BigInt(baseline.checkpoint),
+                retired: BigInt(baseline.retired),
+                payload_codec: "raw",
+              }
+            : (this.db
+                .prepare("SELECT * FROM content_history_versions WHERE id=?")
+                .safeIntegers(true)
+                .get(key[0].value) as Record<string, null | string | bigint | Buffer> | undefined);
         return (
           row &&
           Object.fromEntries(
