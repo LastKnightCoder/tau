@@ -30,7 +30,7 @@ export const Painted = memo(function Painted({
         width={width}
         height={height}
         opacity={highlight ? 0.86 : opacity}
-        fill={highlight ? "var(--tau-danger)" : colorOf(color, dark)}
+        fill={highlight ? "var(--tau-danger, #b0564d)" : colorOf(color, dark)}
       />
     </g>
   );
@@ -102,8 +102,9 @@ export function InkPreview({
   const { isDark } = useTheme();
   const { point, trace, draft, path, move, highlight, diameter, erase } = feedback;
   const box = selection.length ? boundsOf(selection) : null;
-  const accent = "var(--tau-accent)",
-    eraser = whole ? "var(--tau-danger)" : accent;
+  // 独立约束填充透明度，避免未加载主题时 SVG 用不透明黑色覆盖原稿。
+  const accent = "var(--tau-accent, #a05236)",
+    eraser = whole ? "var(--tau-danger, #b0564d)" : accent;
   const unit = 1 / zoom;
   return (
     <>
@@ -115,7 +116,8 @@ export function InkPreview({
         <polyline
           points={trace.join(" ")}
           stroke={erase ? eraser : accent}
-          fill={erase ? "none" : "var(--tau-accent-soft)"}
+          fill={erase ? "none" : accent}
+          fillOpacity={0.06}
           strokeWidth={erase ? (whole ? 2 : (diameter ?? 1)) * unit : 1.5 * unit}
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -131,7 +133,7 @@ export function InkPreview({
           stroke={eraser}
           strokeWidth={1.5 * unit}
           strokeDasharray={whole ? `${4 * unit} ${2 * unit}` : undefined}
-          fill="var(--tau-bg-hover)"
+          fill="var(--tau-bg-hover, none)"
         />
       )}
       {box && (
@@ -145,7 +147,8 @@ export function InkPreview({
             y={box.minY}
             width={box.maxX - box.minX}
             height={box.maxY - box.minY}
-            fill="var(--tau-accent-soft)"
+            fill={accent}
+            fillOpacity={0.05}
             stroke={accent}
             vectorEffect="non-scaling-stroke"
             strokeDasharray="5 3"
@@ -157,7 +160,7 @@ export function InkPreview({
                 cx={x}
                 cy={y}
                 r={(4 * unit) / (move?.scale ?? 1)}
-                fill="var(--tau-bg-surface)"
+                fill="var(--tau-bg-surface, #fffdf9)"
                 stroke={accent}
                 vectorEffect="non-scaling-stroke"
               />
