@@ -77,12 +77,23 @@ async function prepareDocumentAppend(
   return session.appendWorker.prepare(input);
 }
 
+function resourceVersionReader(db: Database.Database) {
+  const statements = [
+    "SELECT total_changes()",
+    "PRAGMA main.data_version",
+    "PRAGMA main.schema_version",
+    "PRAGMA temp.schema_version",
+  ].map(sql => db.prepare(sql).safeIntegers().pluck());
+  return () => statements.map(statement => statement.get()).join(":");
+}
+
 interface Session {
   value: JournalDocument;
   needsReclaim: boolean;
   db: Database.Database;
   shared: boolean;
   appendWorker?: WhiteboardAppendWorker;
+  resourceVersion?: () => string;
   warmup?: Promise<void>;
   pendingProjection?: {
     value: JournalDocument;
@@ -114,6 +125,7 @@ export class WhiteboardDocumentSessions {
   private sessions = new Map<string, Session>();
   private opening = new Map<string, Promise<Session>>();
   private readonly reclaims: IdleWhiteboardReclaims;
+  private readonly resourceChecks = new WeakMap<JournalDocument, string>();
   private leases = new Map<string, Lease>();
   private queue = new DocumentWriteQueue(16 * 1024 * 1024);
   private pendingWrites = new Map<string, number>();
@@ -1099,7 +1111,20 @@ export class WhiteboardDocumentSessions {
     });
   }
   resourceIdentity(leaseId: string, owner: number) {
-    const { session } = this.require(leaseId, owner);
+    const { session } = this.heldLease(leaseId, owner);
+    const { db } = this.sessionRepository(session);
+    // 一次原件读取会反复校验租约。事务中的状态可能回滚，不能沿用或签发检查点核验结果。
+    if (db.inTransaction) {
+      this.connection(session);
+      return documentIdentity(session.value);
+    }
+    // 同连接写入、其他连接提交、表结构变化和新日志版本均使整板核验失效。
+    session.resourceVersion ??= resourceVersionReader(db);
+    const version = session.resourceVersion();
+    if (this.resourceChecks.get(session.value) !== version) {
+      this.connection(session);
+      this.resourceChecks.set(session.value, version);
+    }
     return documentIdentity(session.value);
   }
   snapshot(leaseId: string, owner: number): WhiteboardDocumentOpen {

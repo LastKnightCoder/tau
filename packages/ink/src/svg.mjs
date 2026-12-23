@@ -133,6 +133,8 @@ function pathData(rows, start = 0, end = rows.length) {
     }
     // 大坐标保留 JS 原有的指数表示，不经 32 位整数转换。
     if (!(value < 10000000)) return text(String(value));
+    // 取余前就把范围已确认的坐标转为整数，包括四舍五入产生的负零。
+    value |= 0;
     if (value < 1000) size += value < 10 ? 1 : value < 100 ? 2 : 3;
     else if (value < 100000) size += value < 10000 ? 4 : 5;
     else size += value < 1000000 ? 6 : 7;
@@ -155,9 +157,15 @@ function pathData(rows, start = 0, end = rows.length) {
     integer(radius);
     pathBytes[size++] = 32;
     integer(radius);
-    text(" 0 1 1 ");
+    // SVG 相对半圆弧的旋转角、大弧标记和方向。
+    for (const flag of [0, 1, 1]) {
+      pathBytes[size++] = 32;
+      pathBytes[size++] = 48 + flag;
+    }
+    pathBytes[size++] = 32;
     integer(dx);
-    text(" 0");
+    pathBytes[size++] = 32;
+    pathBytes[size++] = 48;
   }
   outline(
     rows,

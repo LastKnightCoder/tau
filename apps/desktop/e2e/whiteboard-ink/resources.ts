@@ -180,10 +180,18 @@ export async function verifyPacks(page: Page, id: number) {
 export function inkReads(app: ElectronApplication, reset = false) {
   return app.evaluate((_, reset) => {
     const { inkReads } = Reflect.get(globalThis, "__tauContentProductionAudit") as {
-      inkReads: { count: number; bytes: number; failed: number; fault: string };
+      inkReads: {
+        count: number;
+        bytes: number;
+        failed: number;
+        fault: string;
+        busyMs: number;
+        longestMs: number;
+      };
     };
     if (reset) inkReads.fault = "";
-    return { count: inkReads.count, bytes: inkReads.bytes, failed: inkReads.failed };
+    const { count, bytes, failed, busyMs, longestMs } = inkReads;
+    return { count, bytes, failed, busyMs: +busyMs.toFixed(2), longestMs: +longestMs.toFixed(2) };
   }, reset);
 }
 

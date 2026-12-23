@@ -366,10 +366,11 @@ export function registerWhiteboardDocumentIpc(
   const boardResourcePattern =
     /^(?:tau-collab-(?:asset|local):[a-f0-9-]{36}|tau-resource:[a-f0-9]{64})$/;
   const resourceContext = (event: IpcMainInvokeEvent, leaseId: string) => {
-    const owner = module().leaseOwner(event, leaseId),
-      identity = module().sessions.resourceIdentity(leaseId, owner);
-    module().assertOpenAllowed(owner, identity.databaseName, identity.documentId);
-    const key = module().remoteViews.get(leaseId)?.key;
+    const service = module();
+    const owner = service.leaseOwner(event, leaseId),
+      identity = service.sessions.resourceIdentity(leaseId, owner);
+    service.assertOpenAllowed(owner, identity.databaseName, identity.documentId);
+    const key = service.remoteViews.get(leaseId)?.key;
     const binding = store().get<{ serverUrl: string; documentId: string } | null>(
       `whiteboard-binding:${identity.databaseName}:${identity.documentId}`,
       null
@@ -380,17 +381,18 @@ export function registerWhiteboardDocumentIpc(
     const db = databaseModule.getDatabase(identity.databaseName);
     if (!db) throw new Error("白板资源所属资料库未连接");
     const check = () => {
-      module().assertOpenAllowed(owner, identity.databaseName, identity.documentId);
-      const current = module().sessions.resourceIdentity(leaseId, owner);
+      if (module() !== service) throw new Error("白板资源所属会话已变化");
+      service.assertOpenAllowed(owner, identity.databaseName, identity.documentId);
+      const current = service.sessions.resourceIdentity(leaseId, owner);
       if (
         databaseModule.getDatabase(identity.databaseName) !== db ||
-        module().leaseOwner(event, leaseId) !== owner ||
-        module().remoteViews.get(leaseId)?.key !== key ||
+        service.leaseOwner(event, leaseId) !== owner ||
+        service.remoteViews.get(leaseId)?.key !== key ||
         journalKey(current) !== scope
       )
         throw new Error("白板资源所属会话已变化");
     };
-    const journal = module().sessions.journal;
+    const journal = service.sessions.journal;
     const scope = journalKey(identity);
     const pending = (reference: string) => journal.pendingResource(scope, reference);
     return {

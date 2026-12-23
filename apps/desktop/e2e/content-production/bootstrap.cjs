@@ -55,7 +55,16 @@ globalThis.__tauContentProductionAudit = audit;
 
 // 原件探针只统计已完成的真实读取。故障只作用于隔离进程返回的副本，原件保持不变。
 if (process.env.TAU_INK_PACK_AUDIT === "1") {
-  audit.inkReads = { count: 0, bytes: 0, failed: 0, fault: process.env.TAU_INK_PACK_FAULT || "" };
+  audit.inkReads = {
+    count: 0,
+    bytes: 0,
+    failed: 0,
+    fault: process.env.TAU_INK_PACK_FAULT || "",
+    busyMs: 0,
+    longestMs: 0,
+  };
+  let active = 0,
+    start = 0;
   const handle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, listener) => {
     if (channel === "whiteboard-document:append")
@@ -75,7 +84,19 @@ if (process.env.TAU_INK_PACK_AUDIT === "1") {
         info.failed++;
         throw Error("隔离验证缺失原件");
       }
-      const bytes = await listener(...args);
+      // 多份原件并发读取时，只累计主进程至少有一次请求在途的区间。
+      const begin = performance.now();
+      if (active++ === 0) start = begin;
+      let bytes;
+      try {
+        bytes = await listener(...args);
+      } finally {
+        const end = performance.now();
+        info.longestMs = Math.max(info.longestMs, end - begin);
+        info.busyMs += end - start;
+        start = end;
+        active--;
+      }
       if (info.fault === "corrupt") {
         info.failed++;
         const copy = new Uint8Array(bytes);

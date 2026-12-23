@@ -377,6 +377,48 @@ describe("W4 主进程白板会话与耐久投影", () => {
     });
     expect(f.journal.holds("A")).toContainEqual(target);
   });
+  it("连续取原件时仍拒绝换库、外部换代和同长度损坏，回滚不留下临时授权", async () => {
+    const f = await fixture(true);
+    const { leaseId, identity, state } = await f.sessions.open(
+      "A",
+      f.created.contentIds[0],
+      1,
+      "reader"
+    );
+    const current = () => f.sessions.resourceIdentity(leaseId, 1);
+    expect(current()).toEqual(identity);
+    expect(() => f.sessions.resourceIdentity(leaseId, 2)).toThrow("持有已失效");
+    f.swap(database());
+    expect(current).toThrow("连接代次");
+    f.swap(f.db);
+    const other = new Database(f.db.name);
+    try {
+      const epoch = other.prepare("UPDATE whiteboard_documents SET epoch=?");
+      epoch.run(identity.epoch + 1);
+      expect(current).toThrow("来源或代次");
+      epoch.run(identity.epoch);
+      expect(current()).toEqual(identity);
+    } finally {
+      other.close();
+    }
+    const damaged = Buffer.from(state);
+    damaged[damaged.length - 1] ^= 1;
+    const update = f.db.prepare("UPDATE whiteboard_documents SET state=?");
+    update.run(damaged);
+    expect(current).toThrow("摘要损坏");
+    f.db.exec("BEGIN");
+    try {
+      update.run(Buffer.from(state));
+      expect(current()).toEqual(identity);
+    } finally {
+      f.db.exec("ROLLBACK");
+    }
+    expect(current).toThrow("摘要损坏");
+    update.run(Buffer.from(state));
+    expect(current()).toEqual(identity);
+    await f.sessions.release(leaseId, 1);
+    expect(current).toThrow("持有已失效");
+  });
   it("库连接替换和来源基线改变拒绝旧会话写入，不覆盖新库", async () => {
     const f = await fixture(),
       a = await f.sessions.open("A", f.created.contentIds[0], 1, "a"),
