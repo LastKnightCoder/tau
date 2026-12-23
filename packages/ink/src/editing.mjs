@@ -1,5 +1,5 @@
 import { controlsOf } from "./fixed.mjs";
-import { strokeGeometry } from "./geometry.mjs";
+import { outline as pressureOutline, strokeGeometry } from "./geometry.mjs";
 
 export function cutMask(points, radius, transform) {
   // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
@@ -263,10 +263,66 @@ function outsideFixed(stroke, mask) {
   return true;
 }
 
+// 压感笔的每段是相邻采样圆的凸包。分离轴能排除整段，落在两圆内部的可见点能确认命中。
+function pressureContact(rows, stroke, mask, bounds, visible, pixel) {
+  const [left, top, right, bottom] = bounds;
+  const tolerance =
+    0.01 + Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom)) * 1e-6;
+  const inset = tolerance + pixel / 8;
+  let first = rows.length,
+    end = 0;
+  for (let k = mask.points.length > 1 ? 1 : 0; k < mask.points.length; k++) {
+    const a = mask.points[Math.max(0, k - 1)],
+      b = mask.points[k];
+    const x = a[0] - stroke.dx,
+      y = a[1] - stroke.dy,
+      dx = b[0] - a[0],
+      dy = b[1] - a[1];
+    const length = dx * dx + dy * dy;
+    const radius = mask.radius + tolerance;
+    const minX = Math.min(x, x + dx) - radius,
+      maxX = Math.max(x, x + dx) + radius;
+    const minY = Math.min(y, y + dy) - radius,
+      maxY = Math.max(y, y + dy) + radius;
+    for (let i = 0; i < rows.length; i += 4) {
+      const prev = Math.max(0, i - 4),
+        ax = rows[prev],
+        ay = rows[prev + 1],
+        ar = rows[prev + 2] / 2;
+      const px = rows[i],
+        py = rows[i + 1],
+        r = rows[i + 2] / 2;
+      if (
+        (px + r < minX && ax + ar < minX) ||
+        (px - r > maxX && ax - ar > maxX) ||
+        (py + r < minY && ay + ar < minY) ||
+        (py - r > maxY && ay - ar > maxY)
+      )
+        continue;
+      const t = length ? Math.max(0, Math.min(1, ((px - x) * dx + (py - y) * dy) / length)) : 0;
+      const u = x + t * dx,
+        v = y + t * dy,
+        nx = px - u,
+        ny = py - v;
+      const d = Math.sqrt(nx * nx + ny * ny);
+      // 橡皮中心段在最近点法线的背面，两个采样圆都在外侧时切线之间也没有交集。
+      if (d > r + radius && (ax - u) * nx + (ay - v) * ny > (ar + radius) * d) continue;
+      first = Math.min(first, prev);
+      end = Math.max(end, i + 4);
+      if (d > 0 && Math.min(r, mask.radius) > inset && d + 2 * inset < r + mask.radius) {
+        const offset = Math.max(0, Math.min(1, (d + r - mask.radius) / (2 * d)));
+        if (visible(px - offset * nx, py - offset * ny)) return true;
+      }
+    }
+  }
+  return end ? { first, end } : false;
+}
+
 // 只在笔和橡皮的交集取样。空白区擦过一笔不应把整张平板画布逐笔读回。
 export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region, viewport) {
   const { ratio, scale, x, y } = viewport;
-  const { rows, outline, bounds } = strokeGeometry(stroke, filter, config);
+  const geometry = strokeGeometry(stroke, filter, config);
+  const { rows, bounds } = geometry;
   // 单个圆或直线切口可直接判定整笔是否被覆盖，抗锯齿既可能留下虚边，也可能吃掉细小余量。
   if (rows && !mask && stroke.cuts.length === 1 && stroke.cuts[0].points.length <= 2) {
     const { points, radius } = stroke.cuts[0];
@@ -325,6 +381,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
   }
   // 固定轮廓没有中心线。先验证橡皮中心和内圈，细边和旧切口仍走精确交集。
   if (stroke.kind === "fixed" && mask?.points) {
+    const { outline } = geometry;
     const [mx, my] = mask.points.at(-1);
     const px = mx - stroke.dx,
       py = my - stroke.dy;
@@ -363,6 +420,22 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
       if (visible(px + dx * outside, py + dy * outside)) return true;
     }
   }
+  let localOutline;
+  if (
+    rows &&
+    mask?.points?.length &&
+    mask.points.length <= 8 &&
+    !mask.contains &&
+    !mask.transform
+  ) {
+    const result = pressureContact(rows, stroke, mask, bounds, visible, 1 / (ratio * scale));
+    if (typeof result === "boolean") return result;
+    // 仅缩小点查询范围，保留相邻圆和中间折返段。栅格化仍用整笔，裁短路径会改变相切像素的覆盖。
+    if (geometry.detailed && (result.end - result.first) * 2 < rows.length)
+      localOutline = pressureOutline(rows, result.end, new Path2D(), result.first);
+  }
+  const { outline } = geometry;
+  const hitOutline = localOutline ?? outline;
   const tile = 256;
   if (ctx.canvas.width !== tile || ctx.canvas.height !== tile) {
     ctx.canvas.width = tile;
@@ -404,7 +477,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
           for (let b = start; b < steps; b += stride) {
             const sx = px + ((a + 0.5) * unit) / steps,
               sy = py + ((b + 0.5) * unit) / steps;
-            if (visible(sx, sy) && ctx.isPointInPath(outline, sx, sy)) return true;
+            if (visible(sx, sy) && ctx.isPointInPath(hitOutline, sx, sy)) return true;
           }
         }
         return false;

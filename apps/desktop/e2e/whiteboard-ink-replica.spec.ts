@@ -64,6 +64,7 @@ async function sample(page: Page, watchPan: boolean) {
       missingFrames = 0,
       leg = 0;
     const waits: number[] = [];
+    const gaps: { y: number; direction: number; frames: number }[] = [];
     function wheel(event: WheelEvent) {
       const direction = Math.sign(event.deltaY);
       if (leg && direction !== leg) waits.push(readyAfter);
@@ -89,6 +90,11 @@ async function sample(page: Page, watchPan: boolean) {
       if (lastWheel) {
         if (!document.querySelector("[data-ink-input]")) {
           missingFrames++;
+          const viewport = document.querySelector<SVGSVGElement>("svg[data-whiteboard-canvas]");
+          const y = viewport?.viewBox.baseVal.y ?? 0;
+          const lastGap = gaps.at(-1);
+          if (lastGap && lastGap.y === y && lastGap.direction === leg) lastGap.frames++;
+          else gaps.push({ y, direction: leg, frames: 1 });
           readyAfter = 0;
         } else if (!readyAfter && now > lastWheel)
           readyAfter = +(performance.now() - lastWheel).toFixed(1);
@@ -134,7 +140,7 @@ async function sample(page: Page, watchPan: boolean) {
         performance.getEntriesByName(name).filter(m => m.startTime >= phaseStart);
       const timings = (name: string) => stats(phaseEntries(name).map(m => m.duration));
       return {
-        ...(watchPan ? { missingFrames, waits } : {}),
+        ...(watchPan ? { missingFrames, waits, gaps } : {}),
         transmitted: {
           batches: sent.length,
           strokes: sent.reduce((sum, n) => sum + n, 0),
@@ -418,7 +424,8 @@ for (const sync of [false, true])
         session.app.evaluate(() =>
           Reflect.get(globalThis, "__tauContentProductionAudit").resumeInk()
         );
-      if (hold) {
+      const traceWriting = process.env.INK_TRACE === "1";
+      if (hold || traceWriting) {
         page.on("console", async message => {
           if (message.text().includes("本机保存未完成"))
             console.log(
@@ -453,6 +460,41 @@ for (const sync of [false, true])
         );
       }
       if (crash) unblock = interruptInkSave(directory, crash);
+      const inputs = traceWriting
+        ? await root.evaluateHandle(node => {
+            const trace = { down: 0, up: 0, captured: 0, cancelled: 0, missed: 0 };
+            const watch = (event: PointerEvent) => {
+              if (event.pointerType !== "pen") return;
+              if (event.type === "pointerdown") trace.down++;
+              if (event.type === "pointerup") trace.up++;
+              if (event.type === "pointercancel") trace.cancelled++;
+              if (event.type === "gotpointercapture") trace.captured++;
+              if (
+                (event.type === "pointerdown" || event.type === "pointerup") &&
+                !(event.target instanceof Element && event.target.closest("[data-ink-input]"))
+              )
+                trace.missed++;
+            };
+            const names = [
+              "pointerdown",
+              "pointerup",
+              "pointercancel",
+              "gotpointercapture",
+            ] as const;
+            for (const name of names) window.addEventListener(name, watch, true);
+            return () => {
+              for (const name of names) window.removeEventListener(name, watch, true);
+              return {
+                ...trace,
+                status: node.querySelector(".wb-ink [role=status]")?.textContent?.slice(0, 100),
+                session: performance
+                  .getEntriesByType("mark")
+                  .filter(m => m.name.startsWith("ink-session-"))
+                  .map(m => m.name),
+              };
+            };
+          })
+        : null;
       await draw(-1, 16);
       if (hold) {
         await expect
@@ -480,6 +522,19 @@ for (const sync of [false, true])
         if (!duringErase) await releaseInk();
       }
       const total = size + 1 + (enabled("write") ? steps.length : 0);
+      if (inputs) {
+        const report = await inputs.evaluate(stop => stop());
+        await inputs.dispose();
+        console.log("INK_INPUT", JSON.stringify(report));
+        const expected = 1 + (enabled("write") ? strokes : 0);
+        expect(report).toMatchObject({
+          down: expected,
+          up: expected,
+          captured: expected,
+          missed: 0,
+          cancelled: 0,
+        });
+      }
       await expect(visible).toHaveCount(firstScreen + total - size);
       const scale = () =>
         root

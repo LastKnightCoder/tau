@@ -211,6 +211,10 @@ export function createHandwriteReader() {
     fit,
     resize,
     forget: (id: string) => cache.delete(id),
+    reuseCuts(before: Source, next: Source) {
+      const original = inputs.get(before);
+      if (original) inputs.set(next, original);
+    },
     release(node: Source) {
       if (cache.get(node.id)?.value === inputs.get(node)) cache.delete(node.id);
       inputs.delete(node);

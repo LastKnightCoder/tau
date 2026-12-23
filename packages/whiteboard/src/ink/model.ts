@@ -25,7 +25,8 @@ import type { WhiteboardGeometry } from "../extensions/authorTypes";
 import { getDefaultHandwriteStyle, type HandwriteInputPoint } from "../utils/HandwriteUtil";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
 import { boxCenter, rotatePoint, tiltedBounds, unflipPoint } from "../utils/tilt";
-import { penTools, type Pen } from "./preferences";
+import { maxEraserDiameter, penTools, type Pen } from "./preferences";
+import ViewportUtil, { CULL_CELL_PX } from "../utils/ViewportUtil";
 
 type Sample = HandwriteInputPoint & { time: number };
 type StoredBrush = { version: 1; tool: InkTool; pen: boolean; brush: InkBrush; count: number };
@@ -204,7 +205,7 @@ export class InkModel {
       const raw = this.samples.get(node);
       // 只按本次投影查找。撤销或原笔损坏时不能误用同一 data 对象上一次的轮廓。
       const source = raw ? { points: raw, outline: [] } : this.reader.read(node);
-      const projected = { points: raw ?? source.points.slice(), outline: source.outline };
+      const projected = { points: source.points.slice(), outline: source.outline };
       this.projected.set(projected.points, view);
       this.projections.set(node, projected);
       return projected;
@@ -361,7 +362,24 @@ export class InkModel {
   }
   private lastViewport?: ViewPort;
   private ahead?: () => Iterable<string>;
-  prepareViewport(ids: ReadonlySet<string>, view: ViewPort | null) {
+  private *upcoming(view: ViewPort, dx: number, dy: number) {
+    // 按行进方向先近后远分配预读额度，只查外框，不提前构建几何。
+    for (let step = 1; step <= 2; step++) {
+      const next = { ...view, minX: view.minX + dx * step, minY: view.minY + dy * step };
+      const targets = this.visibleTargets(next, CULL_CELL_PX / view.zoom);
+      if (Math.abs(dy) / view.height >= Math.abs(dx) / view.width) {
+        targets.sort(
+          dy > 0 ? (a, b) => a.bounds.minY - b.bounds.minY : (a, b) => b.bounds.maxY - a.bounds.maxY
+        );
+      } else {
+        targets.sort(
+          dx > 0 ? (a, b) => a.bounds.minX - b.bounds.minX : (a, b) => b.bounds.maxX - a.bounds.maxX
+        );
+      }
+      for (const target of targets) yield target.node.id;
+    }
+  }
+  prepareViewport(ids: ReadonlySet<string>, view: ViewPort | null, sheet: boolean) {
     const before = this.lastViewport;
     if (view !== before) {
       this.lastViewport = view ?? undefined;
@@ -371,14 +389,15 @@ export class InkModel {
           dy = view.minY - before.minY;
         const distance = Math.max(Math.abs(dx) / view.width, Math.abs(dy) / view.height);
         if (distance > 0 && distance <= 1)
-          this.ahead = () =>
-            this.visibleTargets(
-              { ...view, minX: view.minX + dx / distance, minY: view.minY + dy / distance },
-              100 / view.zoom
-            ).map(t => t.node.id);
+          this.ahead = () => this.upcoming(view, dx / distance, dy / distance);
       }
     }
-    this.blocks.visible(ids, this.ahead);
+    // 批绘层已排除旋转和嵌套。覆盖整格平移及最大橡皮半径，混排或变换时仍等全部挂载笔迹。
+    const inRange =
+      sheet && view
+        ? (node: Node) => ViewportUtil.isRectInViewport(node.geometry, view, maxEraserDiameter / 2)
+        : undefined;
+    this.blocks.visible(ids, this.ahead, inRange);
     this.trim(ids);
   }
   private layer?: BoardElement[];
@@ -578,13 +597,39 @@ export class InkModel {
     }
     this.binding.submit(commands, id);
   }
+  private localCuts?: Map<Node, InkCut[]>;
+  // 仅复用白板模型确认的本地追加切口，保留旧快照供撤销和正在绘制的帧使用。
+  reuseCuts(before: Node, next: Node) {
+    const cuts = this.localCuts?.get(before);
+    const prior = this.views.get(before);
+    const count = this.resident.get(before);
+    if (
+      !prior ||
+      !cuts ||
+      count === undefined ||
+      next.geometry !== before.geometry ||
+      next.style !== before.style
+    )
+      return;
+    const shape = { ...prior.shape };
+    shape.stroke = { ...shape.stroke, cuts: shape.stroke.cuts.concat(cuts) };
+    const samples = this.samples.get(before);
+    if (samples) this.samples.set(next, samples);
+    else this.reader.reuseCuts(before, next);
+    // 源节点还可能由撤销或原笔持有，旧视图也须留在淘汰账内。
+    this.resident.set(next, count);
+    this.residentPoints += count;
+    this.views.set(next, { ...prior, shape });
+  }
   erase(hits: ReadonlyMap<InkTarget, InkCut[]>, whole: boolean) {
     if (!hits.size) return;
     const targets = [...hits.keys()];
     if (whole) return this.change(targets, "delete");
     const id = crypto.randomUUID();
     const commands: WhiteboardModelCommand[] = [];
+    const local = new Map<Node, InkCut[]>();
     for (const [target, cuts] of hits) {
+      local.set(target.node, cuts);
       // 每个独立切口仍是旧端可读的单条轨迹，整次手势共用一个撤销组。
       for (const [i, { points, radius }] of cuts.entries()) {
         const key = "cut-" + (i === 0 ? id : crypto.randomUUID());
@@ -595,7 +640,12 @@ export class InkModel {
         });
       }
     }
-    this.commit(targets, commands, id);
+    this.localCuts = local;
+    try {
+      this.commit(targets, commands, id);
+    } finally {
+      this.localCuts = undefined;
+    }
   }
   change(targets: InkTarget[], change: Appearance | "delete") {
     const commands: WhiteboardModelCommand[] = [];

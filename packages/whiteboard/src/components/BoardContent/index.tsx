@@ -144,6 +144,7 @@ function useVisibleLayer(
     return {
       current,
       revision,
+      sheet: !!sheet,
       nodes,
       viewport,
       geometry,
@@ -154,7 +155,7 @@ function useVisibleLayer(
   }, [board, elements, viewport, liveText, stableFrames, inkLayer, revision]);
   useLayoutEffect(() => {
     retained.current = layer;
-    ink?.prepareViewport(layer.current, layer.viewport);
+    ink?.prepareViewport(layer.current, layer.viewport, layer.sheet);
   }, [layer, ink]);
   return layer.nodes;
 }

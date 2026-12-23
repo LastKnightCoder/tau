@@ -48,6 +48,17 @@ export class InkSpace {
       }
   }
 
+  private target(node: Node, bounds: ElementBounds): InkTarget {
+    const resolve = this.resolve;
+    return {
+      node,
+      bounds,
+      get view() {
+        return resolve(node);
+      },
+    };
+  }
+
   private insert(node: Node, order: number) {
     if (node.type !== "handwrite") return;
     const flags = whiteboardEditingFields(node.style);
@@ -56,14 +67,7 @@ export class InkSpace {
     const bounds = g.rotation
       ? tiltedBounds(g, g.rotation)
       : { minX: g.x, minY: g.y, maxX: g.x + g.width, maxY: g.y + g.height };
-    const resolve = this.resolve;
-    const target: InkTarget = {
-      node,
-      bounds,
-      get view() {
-        return resolve(node);
-      },
-    };
+    const target = this.target(node, bounds);
     const entry = { target, order, cells: coverage(bounds) };
     this.entries.set(node.id, entry);
     if (!entry.cells) this.large.add(entry);
@@ -94,8 +98,8 @@ export class InkSpace {
     for (const [id, { node, removed }] of changes) {
       const existing = this.entries.get(id);
       if (!existing) continue;
-      this.remove(existing);
-      if (!removed) this.insert(node, existing.order);
+      if (removed) this.remove(existing);
+      else existing.target = this.target(node, existing.target.bounds);
     }
     this.roots = after;
     this.list = undefined;

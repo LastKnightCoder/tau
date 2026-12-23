@@ -12,6 +12,7 @@ export type Preferences = {
   finger: boolean;
   left: boolean;
 };
+export const maxEraserDiameter = 80;
 export const penTools: InkTool[] = ["pen", "mono", "high"];
 export const widths = (tool: InkTool) =>
   tool === "high" ? [12, 20, 28, 36] : [1.8, 3.2, 5.2, 8.5];
@@ -41,7 +42,7 @@ export function readPreferences(): Preferences {
       penTools.includes(value.last) &&
       typeof value.diameter === "number" &&
       value.diameter >= 4 &&
-      value.diameter <= 80 &&
+      value.diameter <= maxEraserDiameter &&
       [value.whole, value.autoReturn, value.finger, value.left].every(
         v => typeof v === "boolean"
       ) &&

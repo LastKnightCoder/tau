@@ -172,6 +172,7 @@ async function readPack(source: InkPack, read: ReadFile) {
 // 读取绑定在单个画布会话。滚动时按最新视口排队，过期回包不得使新视口变为可写。
 export class InkPacks {
   private visible = new Map<string, InkPack>();
+  private required = this.visible;
   private readonly files = new Map<string, Row[]>();
   private ahead = new Map<string, InkPack>();
   private readonly recent = new Map<string, number>();
@@ -202,8 +203,9 @@ export class InkPacks {
     return this.visible.size > 0 || this.ahead.size > 0;
   }
   get status() {
-    if (this.closed || this.errors.size) return "failed";
-    for (const id of this.visible.keys()) if (!this.files.has(id)) return "loading";
+    if (this.closed) return "failed";
+    for (const id of this.errors) if (this.required.has(id)) return "failed";
+    for (const id of this.required.keys()) if (!this.files.has(id)) return "loading";
     return "ready";
   }
   has(source: InkPack) {
@@ -237,7 +239,7 @@ export class InkPacks {
     if (this.closed) throw invalid();
     this.files.set(source.id, rows);
   }
-  show(visible: Map<string, InkPack>, ahead = new Map<string, InkPack>()) {
+  show(visible: Map<string, InkPack>, ahead = new Map<string, InkPack>(), required = visible) {
     if (this.closed) return;
     const previous = this.status;
     for (const previous of [this.visible, this.ahead])
@@ -256,6 +258,7 @@ export class InkPacks {
     }
     this.ahead = ahead;
     this.visible = visible;
+    this.required = required;
     for (const id of visible.keys()) this.recent.delete(id);
     for (const id of ahead.keys()) this.recent.delete(id);
     let bytes = 0,
@@ -285,8 +288,9 @@ export class InkPacks {
     this.changed();
   };
   private schedule() {
-    this.enqueue(this.visible, 3);
-    // 留一个并发槽给当前视口，预读失败不阻塞正在操作的区域。
+    this.enqueue(this.required, 3);
+    // 画布为平移多挂载了屏外笔迹，预留一个并发槽给实际可操作的区域。
+    if (this.required !== this.visible) this.enqueue(this.visible, 2);
     this.enqueue(this.ahead, 2);
   }
   private enqueue(queue: Map<string, InkPack>, concurrency: number) {
@@ -317,6 +321,7 @@ export class InkPacks {
     this.files.clear();
     this.recent.clear();
     this.visible.clear();
+    this.required.clear();
     this.ahead.clear();
     this.errors.clear();
     this.listeners.clear();

@@ -2,6 +2,7 @@ import {
   assertWhiteboardGeometry,
   assertWhiteboardJson,
   WHITEBOARD_LIMITS,
+  INK_PACK_BYTES,
   LOCAL_ASSET_PREFIX,
   decodeWhiteboardSamples,
   encodeWhiteboardSamples,
@@ -320,24 +321,37 @@ export class InkBlocks {
     const entry = this.entries.get(id);
     return !!entry?.pack && !this.packs.has(entry.pack);
   }
-  visible(ids: ReadonlySet<string>, ahead?: () => Iterable<string>) {
+  visible(
+    ids: ReadonlySet<string>,
+    ahead?: () => Iterable<string>,
+    inRange?: (node: Node) => boolean
+  ) {
     if (!this.external) {
       if (this.packs.active) this.packs.show(new Map());
       return;
     }
     const sources = new Map<string, InkPack>();
+    const required = inRange ? new Map<string, InkPack>() : sources;
     for (const id of ids) {
-      const pack = this.entries.get(id)?.pack;
-      if (pack) sources.set(pack.id, pack);
+      const entry = this.entries.get(id);
+      if (!entry?.pack) continue;
+      const { pack, node } = entry;
+      sources.set(pack.id, pack);
+      if (inRange && !required.has(pack.id) && inRange(node)) required.set(pack.id, pack);
     }
     const extra = new Map<string, InkPack>();
+    // 相邻笔记区的多份小原件可能同时越过屏幕边缘。按总字节限额预读，按最低计费限制文件数。
+    let budget = 4 * INK_PACK_BYTES;
     if (ahead)
       for (const id of ahead()) {
         const pack = this.entries.get(id)?.pack;
-        if (pack && !sources.has(pack.id)) extra.set(pack.id, pack);
-        if (extra.size >= 4) break;
+        if (!pack || sources.has(pack.id) || extra.has(pack.id)) continue;
+        const size = Math.max(64 * 1024, pack.size ?? INK_PACK_BYTES);
+        if (size > budget) break;
+        extra.set(pack.id, pack);
+        budget -= size;
       }
-    this.packs.show(sources, extra);
+    this.packs.show(sources, extra, required);
   }
   get active() {
     return this.hasBlocks;
@@ -376,7 +390,7 @@ export class InkBlocks {
         return;
       changed.set(root.id, root);
     }
-    const patches = new Map<Entry, Map<string, string>>();
+    const changes = new Map<string, Entry & { edits: Map<string, string> }>();
     const touched = new Set<string>();
     for (const command of commands) {
       if (command.type !== "set_data" || command.unset) return;
@@ -398,17 +412,19 @@ export class InkBlocks {
         if (!validKey(key)) return;
         const entry = this.entries.get(root.id + "." + key);
         if (!entry || entry.block !== root.id || entry.removed) return;
-        let edits = patches.get(entry);
-        if (!edits) patches.set(entry, (edits = new Map(entry.edits)));
-        edits.set(name, value);
+        const id = entry.node.id;
+        let next = changes.get(id);
+        if (!next) {
+          next = { ...entry, edits: new Map(entry.edits) };
+          changes.set(id, next);
+        }
+        if (next.edits.has(name)) return;
+        next.edits.set(name, value);
+        if (name.startsWith("remove-")) next.removed = true;
+        else next.node = { ...next.node, data: { ...next.node.data, [name]: value } };
       }
     }
-    if (!patches.size || changed.size !== touched.size) return;
-    const changes = new Map<string, Entry>();
-    for (const [entry, edits] of patches) {
-      const next = { ...entry, edits, ...applyEdits(entry.source, edits) };
-      changes.set(next.node.id, next);
-    }
+    if (!changes.size || changed.size !== touched.size) return;
     const prior = this.expanded;
     const visible: Node[] = [];
     for (const node of prior) {
@@ -544,8 +560,9 @@ export class InkBlocks {
     const edit = (entry: Entry, field: string, value: string) => {
       if (this.waiting(entry.node.id)) throw invalid();
       const key = "e/" + entry.key + "/" + field;
+      // 受限的 ASCII 字段名无需逐键构造临时对象，值仍按 JSON 转义后的字节计费。
       const size =
-        value === "1" ? key.length + 8 : bytes.encode(JSON.stringify({ [key]: value })).length;
+        key.length + 5 + (value === "1" ? 3 : bytes.encode(JSON.stringify(value)).length);
       let batch = pending.get(entry.block);
       if (!batch || batch.size + size > WHITEBOARD_LIMITS.patchBytes - 64) {
         batch = { patch: {}, size: 0 };

@@ -272,7 +272,10 @@ export function refresh(
           const change = patch.changes.get(id);
           if (!change) rendered.push(binding.board.children[i]);
           else if (change.removed) binding.projections.delete(id);
-          else rendered.push(project(binding, change.node));
+          else {
+            ink.reuseCuts(patch.before[i], change.node);
+            rendered.push(project(binding, change.node));
+          }
         }
         ink.space.erase(patch.before, patch.roots, patch.changes);
         plainInk.set(binding, rendered);

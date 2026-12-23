@@ -186,6 +186,14 @@ it("重开后只加载当前区域，缺件时拒绝跨区删除与复制，原�
     reader.visible(new Set(ids));
     await vi.waitFor(() => expect(packs.status).toBe("failed"));
     expect(remove).toThrow();
+    // 平移时仍挂载在屏外的损坏原件不阻塞本地续写，但跨区编辑必须整次拒绝。
+    reader.visible(new Set(ids), undefined, node => node.id === ids[0]);
+    expect(packs.status).toBe("ready");
+    expect(() => reader.commands([{ type: "remove_nodes", ids: [ids[0]] }])).not.toThrow();
+    expect(remove).toThrow();
+    expect(() => reader.selectionParts(ids)).toThrow();
+    reader.visible(new Set(ids));
+    expect(packs.status).toBe("failed");
     files.set(remote.reference, good);
     packs.retry();
     await vi.waitFor(() => expect(packs.status).toBe("ready"));
