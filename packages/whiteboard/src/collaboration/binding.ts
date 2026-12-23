@@ -554,6 +554,11 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
         this.receiving = false;
       }
     }
+    if (transaction.origin === this.history && this.ink?.model.plainLayer) {
+      // 撤销和重做返回前等本轮事务清理结束，让画布与下一笔的结构索引共享稳定快照。
+      this.model.doc.once("afterAllTransactions", () => refresh(this));
+      return;
+    }
     refresh(this);
   };
   createContentCopy(id: string): Promise<number> {

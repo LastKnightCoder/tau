@@ -190,6 +190,10 @@ async function sample(page: Page, watchPan: boolean) {
       const phaseEntries = (name: string) =>
         performance.getEntriesByName(name).filter(m => m.startTime >= phaseStart);
       const timings = (name: string) => stats(phaseEntries(name).map(m => m.duration));
+      // 用后台完成时间衡量连续预览的间隔，避免主线程集中收包掩盖停顿。
+      const completions = phaseEntries("ink-compute")
+        .map(entry => (entry as PerformanceMeasure).detail as number)
+        .sort((a, b) => a - b);
       return {
         ...(watchPan ? { missingFrames, waits, gaps } : {}),
         transmitted: {
@@ -199,6 +203,7 @@ async function sample(page: Page, watchPan: boolean) {
         },
         clockSkew: phaseEntries("ink-clock-skew").length,
         compute: timings("ink-compute"),
+        paintGap: stats(completions.slice(1).map((end, i) => end - completions[i])),
         overhead: timings("ink-overhead"),
         queue: timings("ink-queue"),
         redraw: timings("ink-redraw"),
@@ -300,7 +305,7 @@ for (const sync of [false, true])
               const end = data.completedAt - performance.timeOrigin;
               if (start < 0 || start > received || !(end >= begin)) return;
               // 线程时钟可能有偏差。计算时长和收包时长分别用各自时钟，跨线程估算单列。
-              performance.measure("ink-compute", { start, duration: end - begin });
+              performance.measure("ink-compute", { start, duration: end - begin, detail: end });
               performance.measure("ink-receipt", { start, end: received });
               const overhead = received - start - (end - begin);
               if (overhead >= 0) performance.measure("ink-overhead", { start, duration: overhead });

@@ -75,6 +75,17 @@ function installContracts(
   });
 }
 
+function emptyTransaction(transaction: Y.Transaction) {
+  return (
+    !transaction.changed.size &&
+    !transaction.deleteSet.clients.size &&
+    transaction.afterState.size === transaction.beforeState.size &&
+    [...transaction.afterState].every(
+      ([client, clock]) => transaction.beforeState.get(client) === clock
+    )
+  );
+}
+
 const PROFILE = "whiteboard-w1-v1";
 const remoteOrigin = Object.freeze({ kind: "whiteboard-remote" });
 const identifier = (value: unknown): value is string =>
@@ -179,15 +190,7 @@ export class WhiteboardModel {
   private queuedBytes = 0;
   private incoming: Promise<unknown> = Promise.resolve();
   private readonly changed = (transaction: Y.Transaction) => {
-    if (
-      !transaction.changed.size &&
-      !transaction.deleteSet.clients.size &&
-      transaction.afterState.size === transaction.beforeState.size &&
-      [...transaction.afterState].every(
-        ([client, clock]) => transaction.beforeState.get(client) === clock
-      )
-    )
-      return;
+    if (emptyTransaction(transaction)) return;
     this.revision++;
     this.snapshot = undefined;
     this.pendingBase = undefined;
@@ -1187,7 +1190,8 @@ export class WhiteboardModel {
       )
         return;
       const next = draft.finish(this.revision + 1);
-      let expected: Y.Transaction["changed"] | undefined,
+      let submitted: Y.Transaction | undefined,
+        expected: Y.Transaction["changed"] | undefined,
         expectedClock = 0,
         expectedDeletes = "",
         isolated = false,
@@ -1200,6 +1204,12 @@ export class WhiteboardModel {
           ])
         );
       const verify = (tx: Y.Transaction) => {
+        // 新编辑清空重做栈时会追加空事务。后续事务只能使本次校验失效，不能替换它。
+        if (tx !== submitted) {
+          if (!emptyTransaction(tx) || this.doc.store.pendingStructs || this.doc.store.pendingDs)
+            isolated = false;
+          return;
+        }
         isolated =
           !!expected &&
           expected.size === tx.changed.size &&
@@ -1218,6 +1228,7 @@ export class WhiteboardModel {
       this.preparedMoves = moves;
       try {
         this.doc.transact(tx => {
+          submitted = tx;
           if (
             tx.changed.size ||
             tx.deleteSet.clients.size ||

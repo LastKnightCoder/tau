@@ -155,10 +155,15 @@ export function submit(
         Object.keys(command.patch).length === 1 &&
         command.patch.geometry !== undefined
     );
-  const basis =
-    binding.ink && commands[0]?.type === "set_data"
-      ? binding.model.readIncrementalSnapshot()
-      : undefined;
+  let basis: ReturnType<typeof binding.model.readIncrementalSnapshot>;
+  if (binding.ink && commands[0]?.type === "set_data") {
+    basis = binding.model.readIncrementalSnapshot();
+    // 撤销后可能还没等到空闲帧。提前执行提交时必需的校验，整批补丁和画布刷新共用这份索引。
+    if (!basis && binding.ink.model.plainLayer && binding.options.coalesceLocalGesture) {
+      binding.model.prepareLocalTranslations();
+      basis = binding.model.readIncrementalSnapshot();
+    }
+  }
   const inkBatch = isInkScalarBatch(binding, commands, basis);
   let localErase: Parameters<typeof refresh>[1];
   const validate = commands.some(
