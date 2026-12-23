@@ -34,6 +34,7 @@ export type Result =
 type Context = OffscreenCanvasRenderingContext2D;
 type Stroke = Omit<Stamp, "path" | "cuts"> & {
   path: Path2D;
+  slot: number;
   cuts: InkCut[];
   extra?: InkCut[] | "whole";
   cache?: OffscreenCanvas;
@@ -58,18 +59,75 @@ const lookup = new Map<string, Stroke>();
 let order: Stroke[] = [];
 const changed = new Set<Stroke>();
 
+// 以物理像素分行、列。每 32 笔用一个字记录原始层序，跨格命中时不会重复合成半透明笔迹。
+const band = 64;
+const smallArea = 256 * 1024;
+class SheetIndex {
+  private readonly groups: Uint32Array[] = [];
+  private readonly columns: number;
+  private readonly stride: number;
+  private readonly matches: Stroke[] = [];
+  constructor(canvas: OffscreenCanvas) {
+    this.columns = Math.ceil(canvas.width / band);
+    this.stride = this.columns + Math.ceil(canvas.height / band);
+  }
+  append(stroke: Stroke, index: number) {
+    stroke.slot = index;
+    const bins = (this.groups[index >>> 5] ??= new Uint32Array(this.stride));
+    const bit = 1 << (index & 31);
+    const { x, y, w, h } = stroke;
+    const x0 = Math.max(0, Math.floor((x - 2) / band));
+    const x1 = Math.min(this.columns - 1, Math.floor((x + w + 2) / band));
+    const y0 = Math.max(0, Math.floor((y - 2) / band));
+    const y1 = Math.min(this.stride - this.columns - 1, Math.floor((y + h + 2) / band));
+    for (let col = x0; col <= x1; col++) bins[col] |= bit;
+    for (let row = y0; row <= y1; row++) bins[this.columns + row] |= bit;
+  }
+  rebuild() {
+    this.groups.length = Math.min(this.groups.length, Math.ceil(order.length / 32));
+    for (const bins of this.groups) bins.fill(0);
+    order.forEach((stroke, index) => this.append(stroke, index));
+  }
+  query(left: number, top: number, right: number, bottom: number) {
+    if ((right - left) * (bottom - top) > smallArea) return order;
+    const x0 = Math.floor(left / band),
+      x1 = Math.ceil(right / band);
+    const y0 = this.columns + Math.floor(top / band),
+      y1 = this.columns + Math.ceil(bottom / band);
+    const result = this.matches;
+    for (let i = 0; i < this.groups.length; i++) {
+      const bins = this.groups[i];
+      let cols = 0,
+        rows = 0;
+      for (let col = x0; col < x1; col++) cols |= bins[col];
+      if (!cols) continue;
+      for (let row = y0; row < y1; row++) rows |= bins[row];
+      for (let bits = cols & rows; bits; bits &= bits - 1) {
+        const index = 31 - Math.clz32(bits & -bits);
+        result.push(order[i * 32 + index]);
+      }
+    }
+    return result;
+  }
+  endQuery() {
+    this.matches.length = 0;
+  }
+}
+let sheetIndex: SheetIndex;
+
 function mask({ points, radius, transform }: Mask) {
   return cutMask(points, radius, transform);
 }
 function prepare(stamp: Stamp, prior?: Stroke): Stroke {
   const { path, scale, cuts, ...item } = stamp;
+  const slot = prior?.slot ?? -1;
   if (path === null) {
     if (!prior || prior.scale !== scale) throw Error("缺少笔迹轮廓");
-    return { ...item, scale, path: prior.path, cuts: cuts.map(mask) };
+    return { ...item, scale, slot, path: prior.path, cuts: cuts.map(mask) };
   }
   const outline = new Path2D();
   outline.addPath(new Path2D(path), { a: scale, d: scale });
-  return { ...item, scale, path: outline, cuts: cuts.map(mask) };
+  return { ...item, scale, slot, path: outline, cuts: cuts.map(mask) };
 }
 
 // 逐笔位图与临时蒙版合计最多 20 MiB RGBA。为小范围批量合成预留空间。
@@ -109,14 +167,19 @@ const clips = new Map<
   Stroke,
   { u: number; v: number; width: number; height: number; sx: number; sy: number }
 >();
-function collectMasks(left: number, top: number, right: number, bottom: number) {
-  clips.clear();
-  if ((right - left) * (bottom - top) > 256 * 1024) return;
+function collectMasks(
+  candidates: readonly Stroke[],
+  left: number,
+  top: number,
+  right: number,
+  bottom: number
+) {
+  if ((right - left) * (bottom - top) > smallArea) return;
   let sx = 0,
     sy = 0,
     row = 0;
   // 提交时可能直接保留预览，下一帧遇到没有位图的旧切口也按需合成，避免一次创建大量缓存。
-  for (const stroke of order) {
+  for (const stroke of candidates) {
     if (stroke.extra === "whole" || (!stroke.extra && (!stroke.cuts.length || stroke.cache)))
       continue;
     const u = Math.max(left, Math.floor(stroke.x) - 2),
@@ -230,8 +293,12 @@ class DirtyRect {
     resize(patch, width, height);
     brush.resetTransform();
     brush.clearRect(0, 0, width, height);
-    collectMasks(left, top, right, bottom);
-    for (const stroke of order) paint(stroke, left, top, right, bottom);
+    const candidates = sheetIndex.query(left, top, right, bottom);
+    collectMasks(candidates, left, top, right, bottom);
+    for (const stroke of candidates) paint(stroke, left, top, right, bottom);
+    // 结算可能完全复用预览，下一帧不一定会再进入局部重绘。
+    sheetIndex.endQuery();
+    clips.clear();
     surface.clearRect(left, top, width, height);
     surface.drawImage(patch, 0, 0, width, height, left, top, width, height);
   }
@@ -297,6 +364,8 @@ function updateScene(area: DirtyRect, job: Extract<Job, { type: "scene" | "patch
     discard(stroke);
     lookup.delete(id);
   }
+  const sameOrder = job.type === "patch" && !removed.length;
+  let moved = false;
   for (const stamp of changes) {
     const old = lookup.get(stamp.id);
     if (!old && job.type === "patch") throw Error("预览缺少笔迹");
@@ -308,11 +377,21 @@ function updateScene(area: DirtyRect, job: Extract<Job, { type: "scene" | "patch
     if (old) {
       changed.delete(old);
       discard(old);
+      if (sameOrder) {
+        order[old.slot] = item;
+        if (old.x !== item.x || old.y !== item.y || old.w !== item.w || old.h !== item.h)
+          moved = true;
+      }
     }
     lookup.set(item.id, item);
   }
   // 预览命中而提交中未涉及的笔迹需要恢复。
   reset(area);
+  // 单纯增加切口或改色不移动笔迹，沿用旧位置与行列索引。
+  if (sameOrder) {
+    if (moved) sheetIndex.rebuild();
+    return;
+  }
   if (job.type === "patch") {
     const next: Stroke[] = [];
     for (const old of order) {
@@ -320,13 +399,14 @@ function updateScene(area: DirtyRect, job: Extract<Job, { type: "scene" | "patch
       if (item) next.push(item);
     }
     order = next;
-    return;
+  } else {
+    order = job.ids.map(id => {
+      const stroke = lookup.get(id);
+      if (!stroke) throw Error("预览缺少笔迹");
+      return stroke;
+    });
   }
-  order = job.ids.map(id => {
-    const stroke = lookup.get(id);
-    if (!stroke) throw Error("预览缺少笔迹");
-    return stroke;
-  });
+  sheetIndex.rebuild();
 }
 // 无切口的新笔可直接按原层序覆盖到同分辨率画布。未完成的橡皮预览必须先恢复底图。
 function appendScene(area: DirtyRect, base: number, changes: Stamp[]) {
@@ -338,6 +418,7 @@ function appendScene(area: DirtyRect, base: number, changes: Stamp[]) {
     if (lookup.has(stamp.id)) throw Error("追加笔迹身份重复");
     const item = prepare(stamp);
     lookup.set(stamp.id, item);
+    sheetIndex.append(item, order.length);
     order.push(item);
     if (direct) {
       surface.globalAlpha = item.opacity;
@@ -381,6 +462,7 @@ self.onmessage = ({ data: job }: MessageEvent<Job>) => {
   switch (job.type) {
     case "start":
       surface = context(job.canvas, false);
+      sheetIndex = new SheetIndex(job.canvas);
       break;
     case "scene":
     case "patch":

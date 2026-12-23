@@ -75,7 +75,8 @@ html {
   border-radius: var(--tau-radius-sm);
 }
 
-.app ::selection {
+/* 不为无法选取文本的 SVG 路径创建选区样式。 */
+.app :where(:not(path))::selection {
   background: var(--tau-accent-soft);
 }
 
