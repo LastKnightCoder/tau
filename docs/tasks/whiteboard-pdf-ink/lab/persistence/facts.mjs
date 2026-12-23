@@ -1,8 +1,9 @@
+import { createFilter } from "../../../../../packages/ink/src/wasm.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createFilter, trace } from "../../../../../packages/ink/validation/shared.mjs";
+import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { makeStroke, lightZero } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
   defaults,
@@ -111,6 +112,8 @@ export function engines(root, native = true) {
   cargo(
     "--manifest-path",
     join(root, "packages/ink/wasm/Cargo.toml"),
+    "--features",
+    "lab-transfer",
     "--target",
     "wasm32-unknown-unknown"
   );

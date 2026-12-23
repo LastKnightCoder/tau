@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createFilter } from "../../../../packages/ink/validation/shared.mjs";
+import { createExchangeCodec } from "../../../../packages/ink/validation/codec.mjs";
 import { StrokeIds } from "../../../../packages/ink/validation/document.mjs";
 import { packSheet } from "../../../../packages/ink/validation/transfer.mjs";
 import { openOriginal, joinOriginal } from "./original.mjs";
@@ -50,8 +50,8 @@ export async function verify(pages, sync, wasm) {
   await pen(left);
   const [, original] = await snapshot(left);
   assert.equal(original?.type, "lab.ink.stroke");
-  const filter = createFilter(wasm);
-  const decode = stroke => openOriginal(filter, joinOriginal(stroke.data));
+  const codec = createExchangeCodec(wasm);
+  const decode = stroke => openOriginal(codec, joinOriginal(stroke.data));
   const { source, rows } = decode(original);
   assert.equal(source, "笔");
   assert.ok(rows[2] > 0 && rows.at(-2) > rows[2] && rows.at(-1) > 0, "压感与时序必须通过文档往返");
@@ -250,7 +250,7 @@ async function verifyDenseSelection(page, board, wasm) {
   await page.getByLabel("墨色").selectOption("1");
   await click(page, "应用墨色");
   const edited = await snapshot(page);
-  const filter = createFilter(wasm);
+  const codec = createExchangeCodec(wasm);
   const targets = new Set(ids);
   for (const [i, before] of board.entries()) {
     if (!targets.has(before.id)) {
@@ -259,7 +259,7 @@ async function verifyDenseSelection(page, board, wasm) {
     }
     const { tint, ...data } = edited[i].data;
     assert.deepEqual(data, before.data);
-    const base = openOriginal(filter, joinOriginal(data));
+    const base = openOriginal(codec, joinOriginal(data));
     assert.equal(tint ?? base.color, 1, "已选笔的实际颜色不符");
   }
   await click(page, "撤销");
@@ -268,7 +268,7 @@ async function verifyDenseSelection(page, board, wasm) {
 }
 
 export async function verifyRecovery([left, right], sync, wasm, rejectAppend) {
-  const filter = createFilter(wasm);
+  const codec = createExchangeCodec(wasm);
   const rows = [];
   for (let i = 0; i < 16384; i++)
     rows.push(
@@ -297,15 +297,15 @@ export async function verifyRecovery([left, right], sync, wasm, rejectAppend) {
   const [, line] = await snapshot(left);
   const body = joinOriginal(line.data);
   assert.ok(body.length > 64 * 1024);
-  const read = data => openOriginal(filter, joinOriginal(data)).rows;
+  const read = data => openOriginal(codec, joinOriginal(data)).rows;
   assert.deepEqual(read(line.data), Float32Array.from(rows));
-  const pen = openOriginal(filter, body);
-  const legacy = packSheet(filter, new StrokeIds(), [pen], pen.brush, "board", null);
-  assert.deepEqual(openOriginal(filter, legacy).rows, pen.rows);
+  const pen = openOriginal(codec, body);
+  const legacy = packSheet(codec, new StrokeIds(), [pen], pen.brush, "board", null);
+  assert.deepEqual(openOriginal(codec, legacy).rows, pen.rows);
   const broken = { ...line.data };
   delete broken["part-0"];
   assert.throws(() => read(broken));
-  assert.throws(() => openOriginal(filter, body.slice(0, -4)));
+  assert.throws(() => openOriginal(codec, body.slice(0, -4)));
   await click(left, "撤销");
   assert.equal((await snapshot(left)).length, 1);
   await click(left, "重做");

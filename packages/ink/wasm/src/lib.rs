@@ -1,15 +1,15 @@
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "lab-transfer"))]
 mod transfer;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
     use std::cell::RefCell;
-    use tau_ink_core::{Filter, MAX_SAMPLES};
+    use tau_ink_core::{Brush, StrokeStream, MAX_SAMPLES};
 
     thread_local! {
         static BATCH: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
         static EDGE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-        static FILTER: RefCell<Filter> = RefCell::new(Filter::default());
+        static STREAM: RefCell<StrokeStream> = RefCell::new(StrokeStream::default());
     }
 
     #[no_mangle]
@@ -75,15 +75,19 @@ mod web {
         if previous > 4 || (reset && previous != 0) {
             return false;
         }
-        FILTER.with_borrow_mut(|filter| {
-            if reset {
-                *filter = Filter::default();
-            }
+        let brush = Brush {
+            mode,
+            width,
+            response,
+            beta,
+            curve,
+        };
+        STREAM.with_borrow_mut(|stream| {
             BATCH.with_borrow_mut(|rows| {
                 let Some(batch) = rows.get_mut(previous * 4..) else {
                     return false;
                 };
-                filter.process(batch, mode, width, response, beta, curve)
+                stream.process(batch, reset, brush)
             })
         })
     }

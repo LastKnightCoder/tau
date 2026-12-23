@@ -1,0 +1,21 @@
+{
+  "name": "@tau/ink",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "scripts": {
+    "build:wasm": "cargo build --locked -p tau-ink-wasm --target wasm32-unknown-unknown --release",
+    "test": "pnpm build:wasm && node --test tests/*.test.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./src/index.d.mts",
+      "import": "./src/index.mjs"
+    },
+    "./canvas": {
+      "types": "./src/canvas.d.mts",
+      "import": "./src/canvas.mjs"
+    }
+  }
+}

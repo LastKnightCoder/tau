@@ -1,3 +1,4 @@
+import { createStroke } from "../src/index.mjs";
 import { trace } from "./shared.mjs";
 
 export const palette = [
@@ -80,7 +81,7 @@ function pen(d, color = 0, scale = 1, tool = "pen") {
 }
 
 export function makeStroke(rows, tool, color, scale = 1, source = "合成") {
-  return { rows: new Float32Array(rows), tool, color, scale, source, dx: 0, dy: 0, cuts: [] };
+  return createStroke(rows, tool, color, scale, source);
 }
 
 export function preset(id) {

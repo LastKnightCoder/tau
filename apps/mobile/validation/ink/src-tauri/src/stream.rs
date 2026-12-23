@@ -1,12 +1,12 @@
 //! 一台验证设备一个可写视图。批次和滤波状态仅在该视图的 UI 线程上使用。
 use std::cell::RefCell;
-use tau_ink_core::Filter;
+use tau_ink_core::{Brush, StrokeStream};
 
 thread_local! {
     static OUTLINE: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     #[cfg(target_os = "android")]
     static SAMPLES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
-    static STREAM: RefCell<Option<Filter>> = const { RefCell::new(None) };
+    static STREAM: RefCell<StrokeStream> = RefCell::new(StrokeStream::default());
 }
 
 const MAX_FLOATS: usize = 4 * 4096;
@@ -20,14 +20,14 @@ fn filter(
     beta: f32,
     curve: u32,
 ) -> bool {
-    STREAM.with_borrow_mut(|stream| {
-        if start {
-            *stream = Some(Filter::default());
-        }
-        stream
-            .as_mut()
-            .is_some_and(|filter| filter.process(rows, mode, width, response, beta, curve))
-    })
+    let brush = Brush {
+        mode,
+        width,
+        response,
+        beta,
+        curve,
+    };
+    STREAM.with_borrow_mut(|stream| stream.process(rows, start, brush))
 }
 
 #[cfg(target_os = "ios")]

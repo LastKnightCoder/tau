@@ -3,7 +3,8 @@ export default async page =>
     const { capInputs, releaseInputs, releaseWitnesses, zeroInputs } =
       await import("/docs/tasks/whiteboard-pdf-ink/lab/fidelity.mjs");
     const { inspectLoop } = await import("/packages/ink/validation/caps.mjs");
-    const { createFilter, usesContour } = await import("/packages/ink/validation/shared.mjs");
+    const { createFilter } = await import("/packages/ink/src/wasm.mjs");
+    const { usesContour } = await import("/packages/ink/src/index.mjs");
     const {
       steadyMotion,
       fineMotion,

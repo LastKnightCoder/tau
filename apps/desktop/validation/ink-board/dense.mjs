@@ -1,7 +1,8 @@
 import * as Y from "yjs";
 import { packSheet } from "../../../../packages/ink/validation/transfer.mjs";
 import { StrokeIds } from "../../../../packages/ink/validation/document.mjs";
-import { createFilter, trace } from "../../../../packages/ink/validation/shared.mjs";
+import { trace } from "../../../../packages/ink/validation/shared.mjs";
+import { createExchangeCodec } from "../../../../packages/ink/validation/codec.mjs";
 import { ink, packet, type, previewPath } from "./geometry.mjs";
 
 const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
@@ -36,8 +37,8 @@ function denseCommands(binding, client, count, pack) {
 export function capacity({ binding, client }) {
   const entry = binding.options.catalog.current(type);
   const ids = new StrokeIds();
-  const filter = createFilter(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
-  const legacy = stroke => packSheet(filter, ids, [stroke], stroke.brush, "board", null);
+  const codec = createExchangeCodec(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
+  const legacy = stroke => packSheet(codec, ids, [stroke], stroke.brush, "board", null);
   const results = [];
   for (const [pack, counts] of [
     [legacy, [3100, 3300]],
@@ -164,7 +165,7 @@ export function comparePreview(rows) {
       const end = Math.min(i + (i < 28 ? 4 : 96), batch.length);
       raw.push(...batch.slice(i, end));
       const start = performance.now();
-      const preview = append(raw);
+      const preview = append.update(raw);
       durations.push(performance.now() - start);
       if (i < 28 || end === batch.length) {
         const full = ink(raw, "笔", tool, 3, 5);
@@ -181,6 +182,7 @@ export function comparePreview(rows) {
       }
       i = end;
     }
+    append.close();
   }
   return { batches: durations.length, max: Math.max(...durations) };
 }

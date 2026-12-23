@@ -1,3 +1,5 @@
+import { createLasso, adjustSelection } from "../../../../packages/ink/src/index.mjs";
+import { eraseBounds } from "../../../../packages/ink/src/canvas.mjs";
 import {
   WHITEBOARD_LIMITS,
   whiteboardEditingFields,
@@ -5,8 +7,6 @@ import {
 } from "@tau/collaboration";
 import type { WhiteboardAPI } from "@tau/whiteboard/author";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
-import { createLasso, adjustSelection } from "../../../../packages/ink/validation/lasso.mjs";
-import { eraseBounds } from "../../../../packages/ink/validation/paper.mjs";
 import {
   eraserRadius,
   hit,
@@ -34,7 +34,7 @@ export interface Gesture extends Settings {
 type Draft = { gesture: Gesture; targets?: string[] };
 type Pending = { draft: Draft; message: string; volatile: boolean };
 
-type Preview = ReturnType<ReturnType<typeof previewPath>>;
+type Preview = ReturnType<ReturnType<typeof previewPath>["update"]>;
 type Observed = ReturnType<WhiteboardAPI["getSnapshot"]>;
 function signature(node: Observed["children"][number]) {
   const { x, y, width, height, rotation } = node.geometry;

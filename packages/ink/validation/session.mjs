@@ -5,8 +5,8 @@ import {
   detailedMode,
   fineWritingMode,
   turnFollowMode,
-} from "./shared.mjs";
-import { eraser } from "./paper.mjs";
+} from "../src/brush.mjs";
+import { cutMask } from "../src/editing.mjs";
 import { makeStroke, palette } from "./fixtures.mjs";
 
 export const defaults = { mode: 2, width: 9.5, response: 0.95, beta: 0.075 };
@@ -23,18 +23,6 @@ export const preciseOutline = { ...naturalPen, mode: preciseMode };
 export const detailedOutline = { ...naturalPen, mode: detailedMode };
 export const fineWriting = { ...naturalPen, mode: fineWritingMode };
 export const turnFollow = { ...naturalPen, mode: turnFollowMode };
-
-export function cutMask(points, radius) {
-  // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
-  let shape;
-  return {
-    points,
-    radius,
-    get shape() {
-      return (shape ??= eraser(points, radius));
-    },
-  };
-}
 
 function style({ mode, width, response, beta, curve = 1 }) {
   return { mode, width, response, beta, curve };

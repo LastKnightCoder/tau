@@ -1,7 +1,8 @@
 export default async page =>
   page.evaluate(async () => {
-    const { MarkerTiles } = await import("/apps/mobile/validation/ink/web/marker.mjs");
-    const { createFilter, trace } = await import("/packages/ink/validation/shared.mjs");
+    const { MarkerTiles } = await import("/packages/ink/src/canvas.mjs");
+    const { createFilter } = await import("/packages/ink/src/wasm.mjs");
+    const { trace } = await import("/packages/ink/validation/shared.mjs");
     const { makeStroke } = await import("/packages/ink/validation/fixtures.mjs");
     const { view, drawPage } = await import("/packages/ink/validation/paper.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
@@ -64,7 +65,7 @@ export default async page =>
         for (const strategy of ["grid", "aligned"]) {
           reset();
           const before = pixels();
-          const act = new MarkerTiles(canvas, "#f4b42c", 0.43, strategy);
+          const act = new MarkerTiles(canvas, view(canvas), "#f4b42c", 0.43, strategy);
           for (let j = 0; j < rows.length; j += batch * 4)
             act.append(j, rows.slice(j, j + batch * 4));
           row.area.push(act.pixels);

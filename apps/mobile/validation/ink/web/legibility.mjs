@@ -1,10 +1,11 @@
+import { strokeGeometry } from "../../../../../packages/ink/src/index.mjs";
 import {
   diamond,
   lightZero,
   naturalWriting,
 } from "../../../../../packages/ink/validation/fixtures.mjs";
 import { inspectLoop } from "../../../../../packages/ink/validation/caps.mjs";
-import { strokeGeometry, view } from "../../../../../packages/ink/validation/paper.mjs";
+import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
   continuousSpeed,

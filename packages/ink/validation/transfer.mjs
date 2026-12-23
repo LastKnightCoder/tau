@@ -1,10 +1,10 @@
-export function packSheet(filter, ids, strokes, config, page, base) {
+export function packSheet(codec, ids, strokes, config, page, base) {
   const document = ids.document(strokes, config);
-  return filter.transfer(JSON.stringify({ document, page, base }), true);
+  return codec.transfer(JSON.stringify({ document, page, base }), true);
 }
 
-export function unpackSheet(filter, text) {
-  return JSON.parse(filter.transfer(text.trim(), false));
+export function unpackSheet(codec, text) {
+  return JSON.parse(codec.transfer(text.trim(), false));
 }
 
 export function exchangeDialog({ read, prepare, saveFile, close }) {

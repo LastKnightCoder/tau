@@ -1,3 +1,4 @@
+import { createFilter } from "../../../../packages/ink/src/wasm.mjs";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -5,12 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
 import { createHash } from "node:crypto";
-import {
-  createFilter,
-  signals,
-  trace,
-  compareSignals,
-} from "../../../../packages/ink/validation/shared.mjs";
+import { signals, trace, compareSignals } from "../../../../packages/ink/validation/shared.mjs";
 import {
   defaults,
   continuousSpeed,
@@ -45,6 +41,8 @@ cargo(
   "build",
   "--manifest-path",
   "../../../../packages/ink/wasm/Cargo.toml",
+  "--features",
+  "lab-transfer",
   "--release",
   "--lib",
   "--target",

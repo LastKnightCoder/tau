@@ -1,12 +1,12 @@
+import { outline, composite } from "../../../../packages/ink/src/canvas.mjs";
+import { createFilter } from "../../../../packages/ink/src/wasm.mjs";
 import { naturalWriting } from "../../../../packages/ink/validation/fixtures.mjs";
-import { outline, composite } from "../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
   directionalMotion,
   naturalPen,
   smoothOutline,
 } from "../../../../packages/ink/validation/session.mjs";
-import { createFilter } from "../../../../packages/ink/validation/shared.mjs";
 
 const get = id => document.getElementById(id);
 const filter = createFilter(Uint8Array.from(atob(get("wasm").textContent), c => c.charCodeAt(0)));

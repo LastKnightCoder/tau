@@ -1,4 +1,4 @@
-import { outline, strokeBounds, view } from "../../../../../packages/ink/validation/paper.mjs";
+import { outline, strokeBounds } from "./geometry.mjs";
 
 const tileSize = 128;
 const maxPathPoints = 192;
@@ -7,7 +7,7 @@ const maxIdle = 8;
 
 // 每个分块的左半保存落笔前画面，右半是不透明的本笔蒙版。每次只合成一次透明度。
 export class MarkerTiles {
-  constructor(canvas, color, alpha, backdrop = "grid", idle) {
+  constructor(canvas, viewport, color, alpha, backdrop = "grid", idle) {
     this.idle = idle;
     this.reused = 0;
     this.canvas = canvas;
@@ -20,7 +20,7 @@ export class MarkerTiles {
     this.fillPoints = 0;
     this.offset = 0;
     this.tail = null;
-    const { x, y, ratio, scale } = view(canvas);
+    const { x, y, ratio, scale } = viewport;
     this.x = x * ratio;
     this.y = y * ratio;
     this.k = scale * ratio;

@@ -1,10 +1,12 @@
-//! 隔离实验。每行四个 f32，输入 x/y/压力/毫秒，输出 x/y/直径/毫秒。
+//! 每行四个 f32，输入 x/y/压力/毫秒，输出 x/y/直径/毫秒。
 mod outline;
+mod stream;
 pub use outline::envelope;
+pub use stream::{Brush, StrokeStream};
 use std::f32::consts::TAU;
 
 const NATURAL_MOTION: u32 = 8;
-// 实验模式 9 复用同一滤波结果。描线层单独调用 envelope。
+// 平滑轮廓复用自然笔滤波结果，描线层单独调用 envelope。
 const SMOOTH_OUTLINE: u32 = 9;
 const BOUNDED_OUTLINE: u32 = 10;
 const PRECISE_OUTLINE: u32 = 11;

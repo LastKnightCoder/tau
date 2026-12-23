@@ -1,3 +1,4 @@
+import { createInkEngine } from "../../../../../packages/ink/src/index.mjs";
 import { defaults, encodePage, timeSpan } from "../../../../../packages/ink/validation/session.mjs";
 import { WriteQueue } from "./writes.mjs";
 import { Draft, legacyPage } from "./draft.mjs";
@@ -7,7 +8,8 @@ import { createBook, examples, originals, pagePacket } from "./book.mjs";
 import { invoke } from "@tauri-apps/api/core";
 import { drawIcon } from "../../../../../packages/ink/validation/icons.mjs";
 import { palette } from "../../../../../packages/ink/validation/fixtures.mjs";
-import { createFilter, signals } from "../../../../../packages/ink/validation/shared.mjs";
+import { createExchangeCodec } from "../../../../../packages/ink/validation/codec.mjs";
+import { signals } from "../../../../../packages/ink/validation/shared.mjs";
 import { Editor } from "./editor.mjs";
 import { probes, reconnectRequest } from "./probes.mjs";
 import { NativeInk, painted } from "./native.mjs";
@@ -324,7 +326,9 @@ function controls() {
 
 async function start() {
   document.body.inert = true;
-  const filter = createFilter(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
+  const module = new WebAssembly.Module(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
+  const engine = createInkEngine(module);
+  const { filter } = engine;
   const probe = await invoke("surface", { payload: { action: "probe" } });
   if (!probe.view) throw Error("未连接原生视图");
   for (const side of ["top", "left", "bottom", "right"]) {
@@ -385,7 +389,7 @@ async function start() {
   const stored = await draft?.open();
   const existing =
     stored ?? (trial ? (resuming ? await record("fixture") : null) : await record("board"));
-  editor = new Editor(get("paper"), filter);
+  editor = new Editor(get("paper"), engine, createExchangeCodec(module));
   if (stored) editor.load(stored);
   else if (draft)
     editor.load(existing === null ? { strokes: [], config: defaults } : legacyPage(existing));

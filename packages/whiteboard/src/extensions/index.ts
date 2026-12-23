@@ -34,3 +34,4 @@ export { IWhiteboardAuthorPermission } from "./authorAccess";
 export { IElementTextField } from "./elementTextFieldService";
 export { ElementFieldInput } from "../components/ElementFieldInput";
 export { measureBoardLabels, type BoardLabel } from "./DOMSizeMeasurer";
+export { createWhiteboardInk, inkDetailLevel, inkSvgScale } from "./creators/ink";

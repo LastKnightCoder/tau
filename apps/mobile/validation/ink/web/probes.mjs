@@ -1,3 +1,5 @@
+import { hitPoint } from "../../../../../packages/ink/src/canvas.mjs";
+import { strokeGeometry } from "../../../../../packages/ink/src/index.mjs";
 import { legibility, handwriting } from "./legibility.mjs";
 import { cover, handoff, latency, viewport } from "./cover.mjs";
 import { dense, selection, limits, volume, allocations, fileHeap, saveCosts } from "./load.mjs";
@@ -5,7 +7,7 @@ import { openPacket } from "./book.mjs";
 import { eraseRadius } from "./editor.mjs";
 import { relay } from "./relay.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
-import { view, hitPoint, strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
+import { view } from "../../../../../packages/ink/validation/paper.mjs";
 import { soak } from "./stress.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { turnFollow, restore, serialize } from "../../../../../packages/ink/validation/session.mjs";

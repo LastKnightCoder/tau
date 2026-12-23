@@ -7,11 +7,11 @@ import {
 import { surface } from "./native.mjs";
 
 export function exportSheet(editor, draft) {
-  return packSheet(editor.filter, draft, editor.strokes, editor.config, draft.key, draft.token);
+  return packSheet(editor.codec, draft, editor.strokes, editor.config, draft.key, draft.token);
 }
 
 export function prepareImport({ editor, draft, save }, text) {
-  const { page, base, document } = unpackSheet(editor.filter, text);
+  const { page, base, document } = unpackSheet(editor.codec, text);
   if (page !== draft.key) throw Error("稿件不属于当前页面");
   if (base === null ? editor.strokes.length > 0 : base !== draft.token)
     throw Error("本机稿件已变化，请重新导出后编辑");

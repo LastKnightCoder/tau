@@ -1,5 +1,5 @@
+import { strokeGeometry } from "../../../../../packages/ink/src/index.mjs";
 import { makeStroke } from "../../../../../packages/ink/validation/fixtures.mjs";
-import { strokeGeometry } from "../../../../../packages/ink/validation/paper.mjs";
 
 const aligned = (x, y, u, v) => {
   const scale = Math.hypot(x, y) * Math.hypot(u, v);

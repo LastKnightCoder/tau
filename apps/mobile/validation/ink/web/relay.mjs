@@ -1,4 +1,4 @@
-import { hitPoint } from "../../../../../packages/ink/validation/paper.mjs";
+import { hitPoint } from "../../../../../packages/ink/src/canvas.mjs";
 import { trace } from "../../../../../packages/ink/validation/shared.mjs";
 import { painted } from "./native.mjs";
 import {

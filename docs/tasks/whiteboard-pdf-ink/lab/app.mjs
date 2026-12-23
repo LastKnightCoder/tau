@@ -1,18 +1,19 @@
-import { createFilter, compareSignals } from "../../../../packages/ink/validation/shared.mjs";
-import { makeStroke, palette, preset } from "../../../../packages/ink/validation/fixtures.mjs";
+import { createInkEngine, createLasso } from "../../../../packages/ink/src/index.mjs";
 import {
-  drawPage,
-  view,
   selectedBy,
   eraser,
   touchesStroke,
-} from "../../../../packages/ink/validation/paper.mjs";
+  cutMask,
+} from "../../../../packages/ink/src/canvas.mjs";
+import { createExchangeCodec } from "../../../../packages/ink/validation/codec.mjs";
+import { compareSignals } from "../../../../packages/ink/validation/shared.mjs";
+import { makeStroke, palette, preset } from "../../../../packages/ink/validation/fixtures.mjs";
+import { drawPage, view } from "../../../../packages/ink/validation/paper.mjs";
 import {
   defaults,
   boundedOutline,
   smoothOutline,
   timeSpan,
-  cutMask,
   serialize,
   restore,
   pressurePlot,
@@ -24,8 +25,6 @@ import {
   packSheet,
   unpackSheet,
 } from "../../../../packages/ink/validation/transfer.mjs";
-
-import { createLasso } from "../../../../packages/ink/validation/lasso.mjs";
 
 const get = id => document.getElementById(id);
 const all = selector => document.querySelectorAll(selector);
@@ -39,7 +38,9 @@ const colors = palette.map(([, key]) =>
     .trim()
 );
 const bytes = Uint8Array.from(atob(get("wasm").textContent), ch => ch.charCodeAt(0));
-const filter = createFilter(bytes);
+const module = new WebAssembly.Module(bytes);
+const { filter } = createInkEngine(module);
+const codec = createExchangeCodec(module);
 const config = { ...defaults };
 const display = {
   raw: false,
@@ -328,7 +329,7 @@ function commitGesture() {
     if (kind === "rub") {
       const mask = cutMask(path, radius);
       const modified = strokes.map(s => {
-        if (!touchesStroke(s, mask, filter, config, ink, hit)) return s;
+        if (!touchesStroke(s, mask, filter, config, ink, hit, undefined, view(ink))) return s;
         const local = path.map(([x, y]) => [x - s.dx, y - s.dy]);
         const cut = cutMask(local, radius);
         return { ...s, cuts: [...s.cuts, cut] };
@@ -481,9 +482,9 @@ function loadSample(next, source) {
 get("exchange").onclick = () => {
   leave();
   exchangeDialog({
-    read: () => packSheet(filter, ids, strokes, config, origin.page, origin.base),
+    read: () => packSheet(codec, ids, strokes, config, origin.page, origin.base),
     prepare(text) {
-      const { page, base, document } = unpackSheet(filter, text);
+      const { page, base, document } = unpackSheet(codec, text);
       const next = ids.restore(document);
       return {
         description: `导入 ${page} 的 ${next.strokes.length} 笔，替换当前画纸，可撤销。`,

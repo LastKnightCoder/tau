@@ -107,6 +107,30 @@ pnpm --filter desktop exec playwright test e2e/whiteboard-pdf-pan.spec.ts
 
 涉及主库时按顺序运行 `pnpm db:schema:build`、`pnpm db:schema:check`、`pnpm db:schema:prepare`。再按变更范围执行 `pnpm --filter desktop exec tsc --noEmit`、`pnpm --filter mobile exec tsc --noEmit`、`pnpm --filter mobile check:rust`、`pnpm check:whiteboard-boundaries` 和 `pnpm check:plugin-process-boundaries`。文档运行 `pnpm check:docs`，官网说明变化后运行 `pnpm --filter @tau/website test`。这些检查不替代真机与协议验收。
 
+## 共享引擎工程化
+
+2026-12-23，`codex/whiteboard-pdf-ink` 从 `aa2afff6a` 合入 `master@4efe51057` 后实施 M4-A。[共享包和宿主边界](engine.md#共享包和宿主边界)说明哪些代码已供业务使用。本轮覆盖 I1、I3、E1、E2、D1、S1 的部分场景。M1 的实笔、长时间内存和同版手机，M2 的格式评审与恢复窗口，M3 的混合数据、历史客户端、物理多机和容量验收均保留。
+
+| 复核                             | 实测结果与局限                                                                                                                                                                                                                                                             |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 包与 ABI                         | 默认核心 Wasm 64,526 字节，带 `lab-transfer` 的 Lab 版本 428,742 字节。默认包未导出整页或单笔格式转换。用 17 份自然笔样本 × 3 类笔 × 15 种历史参数对照拆分前、默认包和 Lab 包，共 765 组，滤波点、完整轮廓、边界一致。分批 SVG 与整笔路径一致。原生参考对账另覆盖 9,054 点 |
+| 两个真实白板组件，个人库隔离副本 | 压感笔、并发切口、选区移动、改色改宽、撤销重做、重开和主库检查点通过。800 笔显示 800 笔，追加五笔提交调用 1.6 至 2.4 ms，缺片中止和密集页同步通过。没有修改产品默认工具和线上配置                                                                                          |
+| iPad 与 Android 平板模拟器       | 最终构建 `bde32f1612`。每端 51 笔、1,689 点，原生与 Wasm 差异和待确认均为零。擦除与 800 笔圈选通过。每端 7 笔荧光、1,927 点，807 笔合成稿冷重开逐字节一致。末次短测未出现 ≥49.9 ms 间隔，前一构建的 Android 曾出现一次，未据此关闭长帧问题                                 |
+| 桌面与移动互编                   | 最终构建分别用 iPad 模拟器白板与 Android 模拟器 PDF，移动发出、桌面编辑、移动接收与冷重开、桌面再读均一致。前一构建 `c3ddc83a09` 互换白板和 PDF 也通过。使用隔离阅读场景，未覆盖产品阅读器和真实笔尖到屏幕延迟                                                             |
+
+**踩坑与复现。** 原白板的预览实例跨手势共用，插入第二条预览会使第一笔失去正确滤波前缀。现每个接触独占实例，错误批次关闭本次预览，超长笔的线性内存不放回短笔池。默认包会话检查覆盖交错预览、取消、坏批次和重用。拆出画布后，旧的闭环检测仍从实验画纸导入绘制函数，移动构建报缺少导出。已切换正式入口，并让独立浏览器探针同时复制引擎模块。白板选区既接收集合也接收元素 ID 数组，类型按可迭代输入声明。
+
+从仓库根执行以下快测。移动端沿用[独立应用说明](/apps/mobile/validation/ink/README.md)的构建和专用模拟器步骤，分别跑 `handwriting`、`selection`、`erase`，再按[荧光笔计时](quality.md#同输入计时)复核并冷重开。页面输入、原始稿和性能分别判定。若出现跨笔污染或重开差异，停止接入并保留可重放原稿。可退回合并后的 `e818ee539` 复核旧路径，无需迁移用户数据。
+
+```sh
+pnpm --filter @tau/ink test
+pnpm --filter @tau/whiteboard check
+pnpm exec tsc --noEmit -p apps/desktop/validation/ink-board/tsconfig.json
+node docs/tasks/whiteboard-pdf-ink/lab/run.mjs --lab
+node apps/desktop/validation/ink-board/run.mjs --check
+node apps/desktop/validation/ink-board/run.mjs --dense=800
+```
+
 ## 证据表
 
 **手写引擎专项。** [密集稿开页、荧光起笔和连续编辑](quality.md#密集稿首次显示与荧光笔起笔)补 S1、S5、I3 的模拟器短测和缓存释放证据。[真机圈选与松手](quality.md#同一页在-ipad-上的表现)、[受扰笔锋](quality.md#强扰动下的弯钩)、[小字、折钩与连续提按](quality.md#小字和连续提按)、[密集页缩放与选区拖动](quality.md#缩放与拖动的开销)、[提按、放大与密集圈选](quality.md#同输入复核)和[自然笔与编辑对照](quality.md#对照与复现)补 I1、I3、E1、E2、D1 部分证据。包括旧笔回放、低速横向扰动、轻压收笔、预览与落定、选后修改、移动模拟器重开和 iPad 真机合成回放。实笔、安卓手机与长测仍按原矩阵保留。

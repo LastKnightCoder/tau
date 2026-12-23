@@ -1,0 +1,39 @@
+# @tau/ink
+
+工作区内的手写引擎。输入、视口、颜色、历史和数据接纳归宿主。引擎给出笔迹几何、分批预览、局部擦除及圈选结果。导入模块不会创建画布、编译 Wasm 或打开存储。
+
+## 构建和调用
+
+在仓库根执行 `pnpm --filter @tau/ink build:wasm`。默认产物在 `packages/ink/target/wasm32-unknown-unknown/release/tau_ink_wasm.wasm`，指定 `CARGO_TARGET_DIR` 后改用对应目录。宿主随自身打包该文件，按需加载字节或复用已经编译的 `WebAssembly.Module`。执行 `pnpm --filter @tau/ink test` 会先构建默认模块再通过公开入口检验会话隔离。
+
+- [会话与几何](src/index.d.mts)从 `@tau/ink` 导入。每个书写面创建一个 `createInkEngine(source)`。新笔可用 `naturalBrush(width, response)`，已有笔用原始参数。笔刷内部编号只供兼容重放与底层调用，工具栏使用命名笔刷。
+- [画布绘制与命中](src/canvas.d.mts)从 `@tau/ink/canvas` 导入。宿主提供绘制和命中上下文、视口、暂画图层。内容点到设备像素的换算为 `(坐标 × scale + 偏移) × ratio`，旋转与跨页裁切由宿主提前处理。
+- 白板使用 `@tau/whiteboard/extensions` 的 `createWhiteboardInk(source)`。输入点相对起笔原点。返回的边界提供元素位置和尺寸，SVG 路径配合 `inkSvgScale` 绘制。适配器仅处理几何，调用方保留原始采样，按原有命令机制提交。
+- 原生宿主链接 `tau-ink-core`，每次并行接触各持有一个 `StrokeStream`。Swift 和 Kotlin 的平台桥负责输入和缓冲区所有权。换笔时重置，续批沿用同一笔刷。原生与 Wasm 都调用同一份 Rust 滤波和轮廓计算。
+
+## 一次接触
+
+```ts
+import { createInkEngine, createStroke, naturalBrush } from "@tau/ink";
+
+const engine = createInkEngine(wasmModule);
+const brush = naturalBrush(5);
+const pen = engine.beginStroke("pen", brush);
+const raw = [10, 20, 0.4, 0];
+try {
+  pen.append(raw);
+  raw.push(14, 21, 0.7, 8);
+  const delta = pen.append(raw);
+  // 暂画消费 delta，抬笔时按全部真实点结算。
+  const original = createStroke(raw, "pen", 0, 1, "stylus");
+  const stroke = { ...original, brush: engine.completedBrush(original.rows, "pen", brush, true) };
+  const bounds = engine.geometry(stroke).bounds;
+} finally {
+  pen.close();
+}
+```
+
+- 原始点每四个数为横纵坐标、压力和距落笔的毫秒数。压力范围为 0 到 1，缺失用 -1。时间不可倒退。几何把第三项改为直径。原始数组在一次预览期间只能向尾部追加。提交会复制采样，之后按不可变数据处理。
+- `append` 接受累计输入，只处理新增部分。返回的几何自有底层存储。从 `start` 到 `stable` 之前追加到稳定前缀，剩余部分替换暂态笔尾。下标按浮点元素计。重复提交相同长度不重复出墨。错误批次结束该预览，保留原始输入供宿主处理。取消只关闭预览，无文档副作用。
+- 关闭所有会话后用 `releasePreview()` 释放空闲预览实例。切页时清理图层与几何缓存。几何、蒙版、SVG、滤波状态均不能替代原笔或用作持久格式。
+- 默认 Wasm 不含稿件交换、SQLite 或同步功能。只有实验宿主启用 Cargo 特性 `lab-transfer` 并加载 [交换适配](validation/codec.mjs)。应用业务不得依赖 `validation/`。

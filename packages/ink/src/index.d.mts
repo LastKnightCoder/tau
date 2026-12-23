@@ -1,0 +1,121 @@
+export type InkTool = "pen" | "mono" | "high";
+export type InkRows = ArrayLike<number> & { at(index: number): number | undefined };
+export type InkPoint = [number, number];
+export type InkBounds = [number, number, number, number];
+
+export interface InkBrush {
+  mode: number;
+  width: number;
+  response: number;
+  beta: number;
+  curve?: number;
+}
+
+export interface InkCut {
+  points: InkPoint[];
+  radius: number;
+  readonly shape: Path2D;
+}
+
+export interface InkStroke {
+  rows: Float32Array;
+  tool: InkTool;
+  color: number;
+  scale: number;
+  source: string;
+  dx: number;
+  dy: number;
+  cuts: InkCut[];
+  brush: InkBrush;
+}
+
+export interface InkGeometry {
+  samples: Float32Array;
+  rows: Float32Array;
+  bounds: InkBounds;
+  detailed: boolean;
+  readonly outline: Path2D;
+}
+
+export interface InkFilter {
+  (samples: InkRows, brush: InkBrush): Float32Array;
+  envelope(rows: InkRows, mode: number): Float32Array;
+}
+
+export interface InkStrokeSession {
+  /** 输入是自落笔以来的原始点。start 跳过衔接点，stable 之后的笔尾下次会替换。下标按浮点数计。 */
+  append(raw: InkRows): { rows: Float32Array; stable: number; start: number } | null;
+  close(): void;
+}
+
+export interface InkEngine {
+  readonly filter: InkFilter;
+  geometry(stroke: InkStroke): InkGeometry;
+  warmPreview(): void;
+  releasePreview(): void;
+  beginStroke(tool: InkTool, brush: InkBrush): InkStrokeSession;
+  completedBrush(
+    raw: InkRows,
+    tool: InkTool,
+    brush: InkBrush,
+    pen: boolean,
+    filtered?: Float32Array
+  ): InkBrush;
+}
+
+export interface InkPreview {
+  level: number;
+  bounds: InkBounds;
+  parts: string[];
+}
+
+export function createInkEngine(source: WebAssembly.Module | BufferSource): InkEngine;
+export function createStroke(
+  rows: InkRows,
+  tool: InkTool,
+  color: number,
+  scale: number,
+  source: string
+): Omit<InkStroke, "brush">;
+export function naturalBrush(width: number, response?: number): InkBrush;
+export function brushForTool(brush: InkBrush, tool: InkTool, scale?: number): InkBrush;
+export function usesContour(mode: number, tool: InkTool): boolean;
+export function checkShortLine(mode: number, tool: InkTool): boolean;
+export function strokeBounds(
+  rows: InkRows,
+  bounds?: InkBounds,
+  start?: number,
+  end?: number
+): InkBounds;
+export function strokeGeometry(stroke: InkStroke, filter: InkFilter, config: InkBrush): InkGeometry;
+export const highlighterOpacity: number;
+export const svgScale: number;
+export function detailLevel(zoom: number, ratio?: number): number;
+export function svgPath(rows: Float32Array, level: number): string;
+export function createSvgPreview(
+  engine: InkEngine,
+  tool: InkTool,
+  brush: InkBrush,
+  level: number
+): {
+  update(raw: InkRows): InkPreview;
+  close(): void;
+};
+
+export interface InkLasso {
+  covers(left: number, top: number, right: number, bottom: number): boolean | null;
+  contains(x: number, y: number): boolean;
+  crosses(
+    x: number,
+    y: number,
+    nextX: number,
+    nextY: number,
+    visible: (x: number, y: number) => boolean
+  ): boolean;
+}
+export function createLasso(points: InkPoint[]): InkLasso;
+export function adjustSelection<T>(
+  current: Iterable<T>,
+  hits: Iterable<T>,
+  action: "replace" | "add" | "subtract"
+): Set<T>;

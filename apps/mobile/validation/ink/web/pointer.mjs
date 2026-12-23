@@ -11,7 +11,10 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     raf = 0;
     if (!draft) return;
     count(draft.pen ? "penInterrupted" : "otherInterrupted");
-    if (draft.tool === "high") editor.restoreMarker();
+    if (draft.tool === "high") {
+      editor.endMarkerPreview();
+      editor.restoreMarker();
+    }
     draft = null;
     editor.hidden = null;
     count(reason);
@@ -153,7 +156,10 @@ export function attachPointer(editor, done, failed, { count = () => {}, onStart 
     draft = null;
     count(source === "笔" ? "penUp" : "otherUp");
     count("up");
-    if (tool === "high") editor.restoreMarker();
+    if (tool === "high") {
+      editor.endMarkerPreview();
+      editor.restoreMarker();
+    }
     done(rows, source, tool, { channel: "web", id, startMs: start, frame, radius });
   }
   // WebKit 在捕获失败或被系统转移时可能把抬笔发到同一页面的其他元素。

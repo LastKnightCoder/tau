@@ -1,4 +1,9 @@
-import { checkShortLine, usesContour } from "../../../../../packages/ink/validation/shared.mjs";
+import {
+  brushForTool,
+  highlighterOpacity,
+  checkShortLine,
+  usesContour,
+} from "../../../../../packages/ink/src/index.mjs";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { projection, occlusion } from "./viewport.mjs";
 import { contactTransition } from "./continuation.mjs";
@@ -132,6 +137,7 @@ export class NativeInk {
     if (!rect.width || !rect.height) return this.setup;
 
     const erasing = tool === "erase" || tool === "remove";
+    const resolved = brushForTool(config, tool);
     const viewportHeight = document.body.offsetHeight || innerHeight;
     const layout = {
       x: rect.left / innerWidth,
@@ -160,10 +166,10 @@ export class NativeInk {
         this.tiledPreview === true &&
         this.directPreview === true,
       tiledPreview: tool === "high" && this.pagePreview === true && this.tiledPreview === true,
-      size: erasing ? this.editor.radii[tool] * 2 : config.width * (tool === "high" ? 3.5 : 1),
-      response: tool === "pen" ? config.response : 0,
+      size: erasing ? this.editor.radii[tool] * 2 : resolved.width,
+      response: resolved.response,
       beta: config.beta,
-      alpha: tool === "high" ? 0.43 : 1,
+      alpha: tool === "high" ? highlighterOpacity : 1,
       rgb: parseInt(this.editor.colors[color].slice(1), 16),
       webInput:
         !this.suspended &&
@@ -178,7 +184,10 @@ export class NativeInk {
         ["pen", "mono", "high", "erase", "remove"].includes(tool),
       penOnly: this.editor.penOnly,
     };
-    if (layout.webInput && tool === "high") this.editor.markerFilter ??= this.editor.filter.fork();
+    if (layout.webInput && tool === "high" && !this.editor.markerWarm) {
+      this.editor.engine.warmPreview();
+      this.editor.markerWarm = true;
+    }
     const key = JSON.stringify([this.editor.target, tool, layout]);
     if (key === this.key) return this.setup;
     this.editor.clearJoin();

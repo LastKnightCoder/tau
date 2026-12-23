@@ -1,6 +1,6 @@
+import { strokeBounds } from "../../../../../packages/ink/src/index.mjs";
+import { createFilter } from "../../../../../packages/ink/src/wasm.mjs";
 import assert from "node:assert/strict";
-import { strokeBounds } from "../../../../../packages/ink/validation/paper.mjs";
-import { createFilter } from "../../../../../packages/ink/validation/shared.mjs";
 import { decode } from "./facts.mjs";
 import { visible } from "./board.mjs";
 

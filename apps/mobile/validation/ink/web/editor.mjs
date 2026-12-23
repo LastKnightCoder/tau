@@ -1,29 +1,32 @@
-import { eraseSegments, projection } from "./viewport.mjs";
-import { createLasso, adjustSelection } from "../../../../../packages/ink/validation/lasso.mjs";
-import { proposeJoin } from "./continuation.mjs";
-import { DragPreview, SelectionGuide } from "./drag.mjs";
-import { MarkerTiles } from "./marker.mjs";
-import { checkShortLine, usesContour } from "../../../../../packages/ink/validation/shared.mjs";
-import { makeStroke, preset } from "../../../../../packages/ink/validation/fixtures.mjs";
 import {
-  drawPage,
-  filtersFor,
+  createStroke,
+  createLasso,
+  adjustSelection,
+  naturalBrush,
+  highlighterOpacity,
+  usesContour,
+  strokeGeometry,
+} from "../../../../../packages/ink/src/index.mjs";
+import {
+  MarkerTiles,
   releaseLayer,
   eraseBounds,
   outsideInk,
-  view,
   selectedBy,
   hitPoint,
-  strokeGeometry,
   touchesStroke,
-} from "../../../../../packages/ink/validation/paper.mjs";
-import {
   cutMask,
+} from "../../../../../packages/ink/src/canvas.mjs";
+import { eraseSegments, projection } from "./viewport.mjs";
+import { proposeJoin } from "./continuation.mjs";
+import { DragPreview, SelectionGuide } from "./drag.mjs";
+import { preset } from "../../../../../packages/ink/validation/fixtures.mjs";
+import { drawPage, view } from "../../../../../packages/ink/validation/paper.mjs";
+import {
   defaults,
   directionalMotion,
   restore,
   serialize,
-  turnFollow,
   validateSamples,
 } from "../../../../../packages/ink/validation/session.mjs";
 
@@ -71,7 +74,7 @@ export class Editor {
     return this.dark && !this.page ? night : colors;
   }
 
-  constructor(canvas, filter) {
+  constructor(canvas, engine, codec) {
     this.canvas = canvas;
     this.presented = null;
     canvas.addEventListener("contextlost", () => {
@@ -82,7 +85,9 @@ export class Editor {
       this.presented = null;
       this.paint();
     });
-    this.filter = filter;
+    this.engine = engine;
+    this.filter = engine.filter;
+    this.codec = codec;
     this.layer = document.createElement("canvas");
     this.idleTiles = [];
     this.hit = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
@@ -100,14 +105,15 @@ export class Editor {
     // 等宽短横和折钩在旧滤波下明显缩短。只为新笔选取参数，旧笔按原参数重放。
     if (tool === "mono" && this.config.mode === defaults.mode)
       return { ...this.config, ...directionalMotion };
-    return this.natural && tool === "pen" ? { ...this.config, ...turnFollow } : this.config;
+    return this.natural && tool === "pen"
+      ? naturalBrush(this.config.width, this.config.response)
+      : this.config;
   }
 
   // 抬笔后按本笔数据决定是否沿用原始位置。重开时直接使用已记下的逐笔参数。
   completedBrush(rows, source, tool, brush = this.brushFor(tool), filtered) {
-    if (source !== "笔" || !checkShortLine(brush.mode, tool) || rows.at(-2) !== 0) return brush;
-    const style = tool === "mono" ? { ...brush, response: 0 } : brush;
-    return this.filter.shortenedLine(rows, filtered, style) ? { ...style, mode: 0 } : brush;
+    const result = this.engine.completedBrush(rows, tool, brush, source === "笔", filtered);
+    return result !== brush && tool === "mono" ? { ...result, response: 0 } : result;
   }
 
   reset(json) {
@@ -152,7 +158,9 @@ export class Editor {
   releaseMarker() {
     for (const tile of this.idleTiles) tile.width = 0;
     this.idleTiles.length = 0;
-    this.markerFilter = null;
+    this.endMarkerPreview();
+    this.engine.releasePreview();
+    this.markerWarm = false;
     if (this.markerBase) {
       this.markerBase.width = 0;
       this.markerBase = null;
@@ -172,12 +180,24 @@ export class Editor {
     for (const stroke of this.strokes) stroke.cache?.clear();
   }
 
-  // 手写预览独占滤波状态。后台重画和落笔校验可以继续使用编辑器的常规实例。
+  endMarkerPreview() {
+    this.markerSession?.close();
+    this.markerSession = null;
+  }
+
   previewHighlighter(rows, offset) {
-    const brush = filtersFor({ tool: "high", scale: 1 }, this.config.mode, this.config);
-    const filter = (this.markerFilter ??= this.filter.fork());
-    const { rows: batch } = filter.preview(rows, offset, brush, false);
-    this.extendMarker(offset, offset ? batch.subarray(4) : batch, this.colors[this.color], 0.43);
+    if (!offset) {
+      this.endMarkerPreview();
+      this.markerSession = this.engine.beginStroke("high", this.config);
+    }
+    const delta = this.markerSession.append(rows);
+    if (!delta) return;
+    this.extendMarker(
+      offset,
+      delta.rows.subarray(delta.start),
+      this.colors[this.color],
+      highlighterOpacity
+    );
   }
 
   extendMarker(offset, rows, color, alpha) {
@@ -186,6 +206,7 @@ export class Editor {
       this.restoreMarker();
       this.tiles = new MarkerTiles(
         this.canvas,
+        view(this.canvas),
         color,
         alpha,
         this.backdrop ?? "aligned",
@@ -214,7 +235,7 @@ export class Editor {
 
   // 荧光笔的暂画和落定在同一画布合成。每帧先恢复上一段覆盖的原图。
   previewMarker(rows) {
-    this.previewStroke(makeStroke(rows, "high", this.color));
+    this.previewStroke(createStroke(rows, "high", this.color, 1, "合成"));
   }
 
   // 只复原前一帧的活动笔区域。底稿与既有笔迹不随新采样整页重画。
@@ -272,7 +293,8 @@ export class Editor {
       prior.palette === this.colors;
     if (this.tiles && this.tool === "high" && compatible && strokes === prior.strokes) return;
     this.restoreMarker();
-    if (this.tool !== "high" && (this.markerFilter || this.idleTiles.length)) this.releaseMarker();
+    if (this.tool !== "high" && (this.markerSession || this.idleTiles.length || this.markerWarm))
+      this.releaseMarker();
     if (this.drag && (!stable || !this.drag.matches(this))) this.endDrag();
     if (!lasso && this.guide) {
       this.drag?.draw(this, 0, 0);
@@ -441,8 +463,18 @@ export class Editor {
   previewErase(points, tool, radius = this.radii[tool]) {
     const mask = cutMask(points, radius);
     const region = eraseBounds(points, radius);
+    const viewport = view(this.canvas);
     const hit = stroke =>
-      touchesStroke(stroke, mask, this.filter, this.config, this.canvas, this.hit, region);
+      touchesStroke(
+        stroke,
+        mask,
+        this.filter,
+        this.config,
+        this.canvas,
+        this.hit,
+        region,
+        viewport
+      );
     if (tool === "erase") {
       // 重复抠除同一片透明边缘会使预览变白，抬笔重绘时又恢复。
       if (!this.strokes.some(hit)) return;
@@ -501,7 +533,7 @@ export class Editor {
       return this.replace(moved, { dx, dy, selected });
     }
     if (["pen", "high", "mono"].includes(tool)) {
-      const stroke = makeStroke(rows, tool, color, 1, source);
+      const stroke = createStroke(rows, tool, color, 1, source);
       stroke.brush = { ...brush };
       if (preview) return this.previewStroke(stroke);
       const next = this.strokes.concat(stroke);
@@ -560,8 +592,20 @@ export class Editor {
     const mask = cutMask(points, radius);
     let changed = false;
     const next = [];
+    const viewport = view(this.canvas);
     for (const stroke of strokes) {
-      if (!touchesStroke(stroke, mask, this.filter, this.config, this.canvas, this.hit, region)) {
+      if (
+        !touchesStroke(
+          stroke,
+          mask,
+          this.filter,
+          this.config,
+          this.canvas,
+          this.hit,
+          region,
+          viewport
+        )
+      ) {
         next.push(stroke);
         continue;
       }
@@ -570,7 +614,18 @@ export class Editor {
         const { bounds } = strokeGeometry(stroke, this.filter, this.config);
         const cuts = localCuts(stroke, points, radius, bounds);
         const updated = { ...stroke, cuts: stroke.cuts.concat(cuts) };
-        if (touchesStroke(updated, null, this.filter, this.config, this.canvas, this.hit))
+        if (
+          touchesStroke(
+            updated,
+            null,
+            this.filter,
+            this.config,
+            this.canvas,
+            this.hit,
+            undefined,
+            viewport
+          )
+        )
           next.push(updated);
       }
     }

@@ -1,9 +1,10 @@
 export default async page =>
   page.evaluate(async () => {
-    const { MarkerTiles } = await import("/apps/mobile/validation/ink/web/marker.mjs");
+    const { MarkerTiles } = await import("/packages/ink/src/canvas.mjs");
     const { makeStroke } = await import("/packages/ink/validation/fixtures.mjs");
     const { view, drawPage } = await import("/packages/ink/validation/paper.mjs");
-    const { createFilter, trace } = await import("/packages/ink/validation/shared.mjs");
+    const { createFilter } = await import("/packages/ink/src/wasm.mjs");
+    const { trace } = await import("/packages/ink/validation/shared.mjs");
     const { steadyMotion } = await import("/packages/ink/validation/session.mjs");
     const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
     const canvas = document.getElementById("paper");
@@ -39,7 +40,7 @@ export default async page =>
         const ref = data();
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         for (const size of [1, 4, 17, 481]) {
-          const active = new MarkerTiles(canvas, "#f4b42c", 0.43);
+          const active = new MarkerTiles(canvas, view(canvas), "#f4b42c", 0.43);
           for (let i = 0; i < rows.length; i += size * 4)
             active.append(i, rows.slice(i, i + size * 4));
           const pixels = data();
@@ -89,7 +90,7 @@ export default async page =>
     // 在狭窄范围内反复绕圈，超过单块路径容量后仍应只有一层。
     const circle = trace(721, i => [480 + 4 * Math.cos(i / 13), 250 + 4 * Math.sin(i / 13)], 240);
     const points = filter(circle, { ...steadyMotion, width: 21, response: 0 });
-    const mark = new MarkerTiles(canvas, "#f4b42c", 0.43);
+    const mark = new MarkerTiles(canvas, view(canvas), "#f4b42c", 0.43);
     for (let i = 0; i < points.length; i += 16) mark.append(i, points.slice(i, i + 16));
     const center = ctx.getImageData(
       Math.floor(canvas.width / 2),

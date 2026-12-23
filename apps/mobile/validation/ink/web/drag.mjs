@@ -1,12 +1,10 @@
 import {
-  fillInk,
   paintStroke,
-  sampleLayer,
   samplingFactor,
-  strokeGeometry,
-  sweptOutline,
-  view,
-} from "../../../../../packages/ink/validation/paper.mjs";
+  rasterizeBatch,
+} from "../../../../../packages/ink/src/canvas.mjs";
+import { strokeGeometry } from "../../../../../packages/ink/src/index.mjs";
+import { view } from "../../../../../packages/ink/validation/paper.mjs";
 
 // 只在画板上方绘制辅助线，结束圈选不必擦掉底下的墨迹再重画。
 export class SelectionGuide {
@@ -51,93 +49,6 @@ export class SelectionGuide {
     this.box.setAttribute("y", y - 8 + dy);
     this.box.setAttribute("width", right - x + 16);
     this.box.setAttribute("height", bottom - y + 16);
-  }
-}
-
-// 把同一倍率的小笔迹成批画入临时画布，再读回各自的区域。每次最多使用一百万个采样像素。
-function rasterize(layer, dest, entries, k, factor) {
-  const side = 1024 / factor;
-  const ctx = layer.getContext("2d");
-  if (layer.width !== 1024) layer.width = 1024;
-  if (layer.height !== 1024) layer.height = 1024;
-  let start = 0;
-  while (start < entries.length) {
-    let x = 0,
-      y = 0,
-      height = 0,
-      end = start;
-    ctx.resetTransform();
-    ctx.clearRect(0, 0, layer.width, layer.height);
-    for (; end < entries.length; end++) {
-      const entry = entries[end];
-      const { w, h, u, v, left, top, geometry, style } = entry;
-      if (x + w > side) {
-        x = 0;
-        y += height;
-        height = 0;
-      }
-      if (y + h > side) break;
-      entry.sx = x;
-      entry.sy = y;
-      ctx.save();
-      ctx.setTransform(
-        k * factor,
-        0,
-        0,
-        k * factor,
-        (u - left + x) * factor,
-        (v - top + y) * factor
-      );
-      if (style.cuts.length) {
-        ctx.beginPath();
-        ctx.rect((left - u) / k, (top - v) / k, w / k, h / k);
-        ctx.clip();
-      }
-      fillInk(ctx, sweptOutline(geometry.rows), style.color, style.cuts);
-      ctx.restore();
-      x += w;
-      height = Math.max(height, h);
-    }
-    const src = sampleLayer(layer, side, y + height, factor);
-    const scale = Math.min(2, factor);
-    for (let i = start; i < end; i++) {
-      const {
-        slot: [a, b],
-        sx,
-        sy,
-        w,
-        h,
-      } = entries[i];
-      // 只合并源、目标都在同一行且紧邻的格子。行高以内的空白不属于其他笔。
-      let width = w,
-        height = h;
-      while (i + 1 < end) {
-        const next = entries[i + 1];
-        if (
-          next.sy !== sy ||
-          next.sx !== sx + width ||
-          next.slot[1] !== b ||
-          next.slot[0] !== a + width
-        )
-          break;
-        width += next.w;
-        height = Math.max(height, next.h);
-        i++;
-      }
-      dest.clearRect(a, b, width, height);
-      dest.drawImage(
-        src,
-        sx * scale,
-        sy * scale,
-        width * scale,
-        height * scale,
-        a,
-        b,
-        width,
-        height
-      );
-    }
-    start = end;
   }
 }
 
@@ -322,7 +233,7 @@ export class DragPreview {
       groups.get(entry.factor).push(entry);
     }
     for (const [factor, group] of groups) {
-      rasterize(layer, this.buffer, group, this.k, factor);
+      rasterizeBatch(layer, this.buffer, group, this.k, factor);
       for (const entry of group) entry.dirty = false;
     }
   }

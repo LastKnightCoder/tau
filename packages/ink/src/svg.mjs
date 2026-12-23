@@ -1,10 +1,12 @@
+import { outline, strokeBounds } from "./geometry.mjs";
+
 // 在位移较大的轴上单调前进。其余坐标与半径的线性插值的误差按显示像素约束。
 // 保存可行斜率区间，方向或压力超出区间时保留上一点。换批只需两个端点和四个界限。
-export function detailLevel(zoom, ratio = window.devicePixelRatio) {
+export function detailLevel(zoom, ratio = globalThis.devicePixelRatio ?? 1) {
   return 2 ** Math.ceil(Math.log2(Math.max(1, zoom * ratio)));
 }
 
-export class ContourReducer {
+class ContourReducer {
   constructor(level) {
     this.tolerance = 1 / (32 * level);
   }
@@ -103,4 +105,74 @@ export class ContourReducer {
     }
     return out.subarray(0, used);
   }
+}
+
+// 仅压缩 SVG 显示坐标，命中、文档与轮廓仍用原始浮点。
+const units = 1024;
+export const svgScale = 1 / units;
+const unit = value => Math.round(value * units);
+function pathData(rows, start = 0, end = rows.length) {
+  let d = "";
+  outline(
+    rows,
+    end,
+    {
+      moveTo(x, y) {
+        d += "M" + unit(x) + " " + unit(y);
+      },
+      lineTo(x, y) {
+        d += " " + unit(x) + " " + unit(y);
+      },
+      arc(x, y, r) {
+        const radius = Math.max(1, unit(r));
+        const a = "a" + radius + " " + radius + " 0 1 1 ";
+        d += a + -2 * radius + " 0" + a + 2 * radius + " 0";
+      },
+      closePath() {
+        d += "Z";
+      },
+    },
+    start
+  );
+  return d;
+}
+
+export function svgPath(rows, level) {
+  return pathData(new ContourReducer(level).append(rows));
+}
+
+export function createSvgPreview(engine, tool, brush, level) {
+  let scratch = new Float32Array(256),
+    tail = "",
+    building = "";
+  const frozen = [];
+  const fixedBounds = strokeBounds([]);
+  let bounds = fixedBounds;
+  const stablePath = new ContourReducer(level);
+  const transient = new ContourReducer(level);
+  const session = engine.beginStroke(tool, brush);
+  return {
+    close: session.close,
+    update(raw) {
+      const delta = session.append(raw);
+      if (delta) {
+        const { rows, stable, start: offset } = delta;
+        if (scratch.length < rows.length + 8) scratch = new Float32Array(rows.length + 8);
+        strokeBounds(rows, fixedBounds, offset, stable);
+        bounds = strokeBounds(rows, fixedBounds.slice(), stable);
+        building += pathData(stablePath.append(rows, offset, stable, false, scratch), offset);
+        if (building.length >= 4096) {
+          frozen.push(building);
+          building = "";
+        }
+        Object.assign(transient, stablePath);
+        tail = pathData(transient.append(rows, stable, rows.length, true, scratch), 4);
+      }
+      return {
+        level,
+        bounds,
+        parts: [...frozen, building + tail],
+      };
+    },
+  };
 }

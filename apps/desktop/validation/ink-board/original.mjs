@@ -6,18 +6,18 @@ const prefix = "ib1:";
 // 短键及 patch 外壳的余量。只接纳本实验写出的分片长度和连续编号。
 const partSize = kib => kib * 1024 - 64;
 
-export function packOriginal(filter, stroke, legacy = false) {
-  if (legacy) return packSheet(filter, ids, [stroke], stroke.brush, "board", null);
-  return prefix + filter.board(JSON.stringify(ids.encode(stroke)), true);
+export function packOriginal(codec, stroke, legacy = false) {
+  if (legacy) return packSheet(codec, ids, [stroke], stroke.brush, "board", null);
+  return prefix + codec.board(JSON.stringify(ids.encode(stroke)), true);
 }
 
-export function openOriginal(filter, body) {
+export function openOriginal(codec, body) {
   if (body.startsWith(prefix)) {
-    const pen = JSON.parse(filter.board(body.slice(prefix.length), false));
+    const pen = JSON.parse(codec.board(body.slice(prefix.length), false));
     return ids.restore({ strokes: [pen] }).strokes[0];
   }
   // M3-A 的整页交换包保持只读兼容，编辑切口时原笔不重编码。
-  const sheet = unpackSheet(filter, body);
+  const sheet = unpackSheet(codec, body);
   const [pen] = sheet.document.strokes;
   if (
     sheet.page !== "board" ||

@@ -12,6 +12,8 @@ export function renderer(root, wasm, outDir) {
       "--locked",
       "--manifest-path",
       resolve(root, "../../../../packages/ink/wasm/Cargo.toml"),
+      "--features",
+      "lab-transfer",
       "--release",
       "--target",
       "wasm32-unknown-unknown",

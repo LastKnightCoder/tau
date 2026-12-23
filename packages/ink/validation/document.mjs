@@ -1,4 +1,4 @@
-import { cutMask } from "./session.mjs";
+import { cutMask } from "../src/editing.mjs";
 
 const sources = { 笔: "pen", 触摸: "touch", 鼠标: "mouse", 合成: "synthetic" };
 const labels = Object.fromEntries(Object.entries(sources).map(([key, value]) => [value, key]));

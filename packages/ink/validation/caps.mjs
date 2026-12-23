@@ -1,4 +1,5 @@
-import { outline, paintStroke, strokeBounds } from "./paper.mjs";
+import { outline, strokeBounds } from "../src/geometry.mjs";
+import { paintStroke } from "../src/canvas.mjs";
 
 // 从几何中心沿空白像素向四周走。已知理想闭环应当把起点包在纸面内部。
 function escapes(ctx) {

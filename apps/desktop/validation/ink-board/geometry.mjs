@@ -1,28 +1,13 @@
-import { createFilter, usesContour } from "../../../../packages/ink/validation/shared.mjs";
-import { makeStroke } from "../../../../packages/ink/validation/fixtures.mjs";
-import {
-  defaults,
-  boundedOutline,
-  turnFollow,
-  cutMask,
-} from "../../../../packages/ink/validation/session.mjs";
-import {
-  filtersFor,
-  hitPoint,
-  outline,
-  strokeGeometry,
-  strokeBounds,
-  selectedBy,
-  touchesStroke,
-  eraseBounds,
-} from "../../../../packages/ink/validation/paper.mjs";
+import { cutMask } from "../../../../packages/ink/src/canvas.mjs";
+import { createWhiteboardInk } from "@tau/whiteboard/extensions";
+import { defaults, boundedOutline } from "../../../../packages/ink/validation/session.mjs";
+import { createExchangeCodec } from "../../../../packages/ink/validation/codec.mjs";
 import { packOriginal, openOriginal, joinOriginal } from "./original.mjs";
-import { ContourReducer } from "./contour.mjs";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
+
 const wasm = new WebAssembly.Module(Uint8Array.from(atob(__INK_WASM__), c => c.charCodeAt(0)));
-const filter = createFilter(wasm);
-// 远端绘制和命中不能重置手势中的滤波器。
-const liveFilter = createFilter(wasm);
+const board = createWhiteboardInk(wasm);
+const codec = createExchangeCodec(wasm);
 const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
 
 const palette = ["#332e2b", "#bb502d", "#247864", "#3564a2", "#b04162", "#f2b022"];
@@ -32,129 +17,43 @@ export function eraserRadius(mode, zoom, size = 24) {
   return mode === "cut" || mode === "remove" ? Math.min(200, size / (2 * zoom)) : 0;
 }
 
-// 仅压缩 SVG 显示坐标，命中、文档与轮廓仍用原始浮点。
-const units = 1024;
-export const svgScale = 1 / units;
-const unit = value => Math.round(value * units);
-function pathData(rows, start = 0, end = rows.length) {
-  let d = "";
-  outline(
-    rows,
-    end,
-    {
-      moveTo(x, y) {
-        d += "M" + unit(x) + " " + unit(y);
-      },
-      lineTo(x, y) {
-        d += " " + unit(x) + " " + unit(y);
-      },
-      arc(x, y, r) {
-        const radius = Math.max(1, unit(r));
-        const a = "a" + radius + " " + radius + " 0 1 1 ";
-        d += a + -2 * radius + " 0" + a + 2 * radius + " 0";
-      },
-      closePath() {
-        d += "Z";
-      },
-    },
-    start
-  );
-  return d;
-}
-
 function brushFor(tool, width, reader) {
-  const profile = tool === "pen" && reader === "current" ? turnFollow : boundedOutline;
-  return { ...defaults, ...profile, width };
+  return tool === "pen" && reader === "current"
+    ? board.naturalBrush(width)
+    : { ...defaults, ...boundedOutline, width };
 }
 
 export function previewPath(tool, color, width, reader = "current", level = 1) {
-  const brush = brushFor(tool, width, reader);
-  const config = filtersFor({ tool, scale: 1 }, brush.mode, brush);
-  const contour = usesContour(config.mode, tool);
-  let consumed = 0,
-    scratch = new Float32Array(256),
-    tail = "",
-    building = "";
-  const frozen = [];
-  const fixedBounds = strokeBounds([]);
-  let bounds = fixedBounds;
-  const stablePath = new ContourReducer(level);
-  const transient = new ContourReducer(level);
-  return raw => {
-    if (raw.length > consumed) {
-      const { rows, stable } = liveFilter.preview(raw, consumed, config, contour);
-      if (scratch.length < rows.length + 8) scratch = new Float32Array(rows.length + 8);
-      const offset = consumed ? 4 : 0;
-      strokeBounds(rows, fixedBounds, offset, stable);
-      bounds = strokeBounds(rows, fixedBounds.slice(), stable);
-      building += pathData(stablePath.append(rows, offset, stable, false, scratch), offset);
-      if (building.length >= 4096) {
-        frozen.push(building);
-        building = "";
-      }
-      Object.assign(transient, stablePath);
-      tail = pathData(transient.append(rows, stable, rows.length, true, scratch), 4);
-      consumed = raw.length;
-    }
-    return {
-      level,
-      bounds,
-      parts: [...frozen, building + tail],
-      fill: palette[tool === "high" ? 5 : color],
-      opacity: tool === "high" ? 0.43 : 1,
-    };
+  const preview = board.preview(tool, brushFor(tool, width, reader), level);
+  const fill = palette[tool === "high" ? 5 : color];
+  return {
+    close: preview.close,
+    update(rows) {
+      return Object.assign(preview.update(rows), { fill });
+    },
   };
 }
 
-function shape(stroke, live) {
-  const [left, top, right, bottom] = (live ?? strokeGeometry(stroke, filter, stroke.brush)).bounds;
-  let level = live?.level;
-  let path = live?.parts.join("");
-  // 每笔只缓存当前显示精度。跨档重建从完整几何开始，不在上次简化结果上继续减点。
-  function pathAt(next) {
-    if (level !== next) {
-      const { rows } = strokeGeometry(stroke, filter, stroke.brush);
-      path = pathData(new ContourReducer(next).append(rows));
-      level = next;
-    }
-    return path;
-  }
-  return {
-    stroke,
-    left,
-    top,
-    width: right - left,
-    height: bottom - top,
-    pathAt,
-    get path() {
-      return pathAt(1);
-    },
-    fill: palette[stroke.color],
-    opacity: stroke.tool === "high" ? 0.43 : 1,
-  };
+function colored(geometry) {
+  return Object.assign(geometry, { fill: palette[geometry.stroke.color] });
 }
 
 export function ink(rows, source, tool, color, width, reader = "current", live) {
-  const stroke = makeStroke(rows, tool, color, 1, source);
-  stroke.brush = brushFor(tool, width, reader);
-  // 与移动端共用短划判定，保护轻压负号。判断只发生在首次写入时。
-  if (
-    reader === "current" &&
-    tool !== "high" &&
-    source === "笔" &&
-    rows.at(-2) === 0 &&
-    filter.shortenedLine(
-      stroke.rows,
-      undefined,
-      filtersFor(stroke, stroke.brush.mode, stroke.brush)
-    )
-  )
-    stroke.brush = { ...stroke.brush, mode: 0 };
-  return shape(stroke, stroke.brush.mode === 0 ? undefined : live);
+  return colored(
+    board.finish({
+      rows,
+      source,
+      tool,
+      color,
+      pen: reader === "current" && source === "笔",
+      brush: brushFor(tool, width, reader),
+      preview: live,
+    })
+  );
 }
 
 export function packet(stroke, legacy = false, geometry) {
-  const body = packOriginal(filter, stroke, legacy);
+  const body = packOriginal(codec, stroke, legacy);
   // 紧凑编码已由核心校验且无损。把刚落下的轮廓交给同一个有界缓存。
   if (!legacy && geometry) original(body, geometry);
   return body;
@@ -171,7 +70,7 @@ function original(body, geometry) {
     originals.set(body, known);
     return known;
   }
-  const stroke = geometry?.stroke ?? openOriginal(filter, body);
+  const stroke = geometry?.stroke ?? openOriginal(codec, body);
   const value = { stroke, geometry, length: stroke.rows.length / 4 };
   if (value.length > maxSamples) return value;
   while (originals.size >= 1500 || samples + value.length > maxSamples) {
@@ -217,13 +116,15 @@ export function appearance(data) {
 
 // 改色不必构造轮廓，改宽也不必解析全部切口。
 export function geometryFor(data, base = original(joinOriginal(data))) {
-  let geometry = (base.geometry ??= shape(base.stroke));
+  let geometry = (base.geometry ??= colored(board.shape(base.stroke)));
   if (data.tipWidth !== undefined && data.tipWidth !== base.stroke.brush.width) {
     if (base.resized?.stroke.brush.width !== data.tipWidth)
-      base.resized = shape({
-        ...base.stroke,
-        brush: { ...base.stroke.brush, width: data.tipWidth },
-      });
+      base.resized = colored(
+        board.shape({
+          ...base.stroke,
+          brush: { ...base.stroke.brush, width: data.tipWidth },
+        })
+      );
     geometry = base.resized;
   }
   return geometry;
@@ -251,51 +152,18 @@ export function readInk(data) {
 }
 
 export function hit(data, x, y) {
-  const { stroke, left, top } = readInk(data);
-  return hitPoint(stroke, x + left, y + top, filter, stroke.brush, ctx);
-}
-
-// 只去掉不可能触笔的前缀和后缀。离开后再返回的中段不能直接连成一条弦。
-function relevant(points, radius, width, height) {
-  const overlap = ([x, y], [u, v]) =>
-    Math.min(x, u) <= width + radius &&
-    Math.max(x, u) >= -radius &&
-    Math.min(y, v) <= height + radius &&
-    Math.max(y, v) >= -radius;
-  let start = 0,
-    end = points.length - 1;
-  while (start < end && !overlap(points[start], points[start + 1])) start++;
-  while (end > start && !overlap(points[end], points[end - 1])) end--;
-  return points.slice(start, end + 1);
+  return board.hit(ctx, readInk(data), x, y);
 }
 
 export function inLasso(data, lasso, x, y, width, height) {
   const covered = lasso.covers(x, y, x + width, y + height);
   if (covered === false || (covered && !Object.keys(data).some(key => key.startsWith("cut-"))))
     return covered;
-  const { stroke, left, top } = readInk(data);
-  ctx.resetTransform();
-  return selectedBy(stroke, lasso, filter, stroke.brush, ctx, x - left, y - top);
+  return board.selected(ctx, readInk(data), lasso, x, y);
 }
 
 export function intersects(data, points, radius, zoom, cut) {
-  const { stroke, left, top, width, height } = readInk(data);
-  const local = relevant(points, radius, width, height).map(([x, y]) => [x + left, y + top]);
-  const mask = cutMask(local, radius);
-  const viewport = { x: 1 - left * zoom, y: 1 - top * zoom, scale: zoom, ratio: 1 };
-  const area = { width: Math.ceil(width * zoom) + 2, height: Math.ceil(height * zoom) + 2 };
-  if (
-    !touchesStroke(
-      stroke,
-      mask,
-      filter,
-      stroke.brush,
-      area,
-      ctx,
-      eraseBounds(local, radius),
-      viewport
-    )
-  )
-    return null;
-  return cut ? JSON.stringify({ points: local, radius }) : true;
+  const contact = board.eraserContact(ctx, readInk(data), points, radius, zoom);
+  if (!contact) return null;
+  return cut ? JSON.stringify(contact) : true;
 }

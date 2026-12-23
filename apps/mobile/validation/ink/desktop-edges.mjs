@@ -2,7 +2,7 @@ export default async page =>
   page.evaluate(async () => {
     const { naturalWriting, makeStroke } = await import("/packages/ink/validation/fixtures.mjs");
     const { Editor } = await import("/apps/mobile/validation/ink/web/editor.mjs");
-    const { createFilter, usesContour } = await import("/packages/ink/validation/shared.mjs");
+    const { usesContour, createInkEngine } = await import("/packages/ink/src/index.mjs");
     const {
       naturalPen,
       smoothOutline,
@@ -11,11 +11,13 @@ export default async page =>
       detailedOutline,
       fineWriting,
       turnFollow,
-      cutMask,
     } = await import("/packages/ink/validation/session.mjs");
-    const { paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
-      await import("/packages/ink/validation/paper.mjs");
-    const filter = createFilter(await (await fetch("./core.wasm")).arrayBuffer());
+    const { cutMask, paintStroke, renderRows, hitPoint, touchesStroke, eraseBounds } =
+      await import("/packages/ink/src/canvas.mjs");
+
+    const { view } = await import("/packages/ink/validation/paper.mjs");
+    const engine = createInkEngine(await (await fetch("./core.wasm")).arrayBuffer());
+    const { filter } = engine;
     const canvas = document.getElementById("paper");
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const layer = document.createElement("canvas");
@@ -147,7 +149,7 @@ export default async page =>
       }
     }
     // 固定切口在笔的局部坐标。移动、撤销和重开不能把中间已擦掉的部分复活。
-    const editor = new Editor(canvas, filter);
+    const editor = new Editor(canvas, engine);
     editor.config = { ...editor.config, mode: 0, width: 2 };
     const bar = makeStroke([0, 0, -1, 0, 100, 0, -1, 100], "mono", 0);
     editor.replace([bar]);
@@ -197,7 +199,8 @@ export default async page =>
             config,
             canvas,
             hit,
-            eraseBounds(points, radius)
+            eraseBounds(points, radius),
+            view(canvas)
           );
         };
         if (touches(0, 0, 24) || touches(9.8, 0, 14) || !touches(10.2, 0, 14))

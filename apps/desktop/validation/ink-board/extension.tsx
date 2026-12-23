@@ -1,5 +1,5 @@
 import { memo, useId, useLayoutEffect, useMemo, useState } from "react";
-import { detailLevel } from "./contour.mjs";
+import { inkDetailLevel as detailLevel, inkSvgScale as svgScale } from "@tau/whiteboard/extensions";
 import { PenLine } from "lucide-react";
 import {
   defineElement,
@@ -8,14 +8,7 @@ import {
   type WhiteboardData,
 } from "@tau/whiteboard/author";
 import { hostWhiteboardExtensions, WhiteboardContractCatalog } from "@tau/whiteboard/collaboration";
-import {
-  eraserRadius,
-  svgScale,
-  previewPath,
-  hit,
-  readInk,
-  type as strokeType,
-} from "./geometry.mjs";
+import { eraserRadius, previewPath, hit, readInk, type as strokeType } from "./geometry.mjs";
 import { inspectInk, type Reader } from "./compatibility";
 import type { InkWriter } from "./writer";
 
@@ -118,7 +111,7 @@ export async function inkExtension(
   let preview:
     | {
         id: string;
-        path?: ReturnType<ReturnType<typeof previewPath>>;
+        path?: ReturnType<ReturnType<typeof previewPath>["update"]>;
         points?: Point[];
         radius?: number;
       }
@@ -263,7 +256,9 @@ export async function inkExtension(
             ? previewPath(mode, color, width, reader, detailLevel(start.zoom))
             : null;
           function show() {
-            preview = previewStroke ? { id, path: previewStroke(rows) } : { id, points, radius };
+            preview = previewStroke
+              ? { id, path: previewStroke.update(rows) }
+              : { id, points, radius };
             start.preview(
               {
                 id,
@@ -297,6 +292,7 @@ export async function inkExtension(
             },
             cancel() {
               cancelAnimationFrame(frame);
+              previewStroke?.close();
               preview = undefined;
             },
             end(value) {
@@ -307,7 +303,7 @@ export async function inkExtension(
                 let live;
                 if (previewStroke && !failed) {
                   try {
-                    live = previewStroke(rows);
+                    live = previewStroke.update(rows);
                   } catch (error) {
                     report(error);
                   }
@@ -332,6 +328,7 @@ export async function inkExtension(
               } catch (error) {
                 report(error);
               } finally {
+                previewStroke?.close();
                 preview = undefined;
               }
               return null;

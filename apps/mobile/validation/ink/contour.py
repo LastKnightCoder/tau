@@ -13,12 +13,13 @@ def run(caps=False, tiles=False, edges=False):
     directory = ROOT / "output/playwright" / ("ink-contour-" + uuid.uuid4().hex[:8])
     site = directory / "site"
     site.mkdir(parents=True)
-    modules = ["marker"]
+    modules = []
     if edges:
         modules.extend(["editor", "continuation", "viewport", "drag"])
     for source in [
         *(HERE / f"web/{name}.mjs" for name in modules),
         *(ROOT / "packages/ink/validation").glob("*.mjs"),
+        *(ROOT / "packages/ink/src").glob("*.mjs"),
     ]:
         target = site / source.relative_to(ROOT)
         target.parent.mkdir(parents=True, exist_ok=True)

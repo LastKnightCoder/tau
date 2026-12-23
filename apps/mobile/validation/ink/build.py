@@ -129,6 +129,7 @@ def main():
     for key in ("npm_execpath", "npm_lifecycle_event", "APPLE_DEVELOPMENT_TEAM"):
         os.environ.pop(key, None)
     command("cargo", "build", "--locked", "--manifest-path", ROOT / "packages/ink/wasm/Cargo.toml",
+            "--features", "lab-transfer",
             "--release", "--target", "wasm32-unknown-unknown", "--target-dir", OUT / "wasm")
     os.environ["INK_LAB_BUILD"] = build_id()
     command("node", "web-build.mjs")
