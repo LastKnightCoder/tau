@@ -36,9 +36,9 @@
 4. 查看 `main.replicaPerformance.summary` 和 `slowWrites`。对照 `businessMs`、`normalizeMs`、`persistMs`、`publicationMs` 与 `observedRows`、`checkedScopes`，区分业务执行、捕获、持久化与正文检查。只有浏览记录的独立事务通常不应触发正文检查，有未封存依赖时还需核对关联组。
 5. 在 `recentPlans` 中按角色对齐 `write-verification`、`plan-snapshot`、`plan-worker`、`admission`、`install-plan`。父阶段包含子阶段，不能直接相加。用 `main.stalls` 区分等待与主线程阻塞。出现 `REPLICA_VERIFICATION_PENDING` 表示本次业务回调尚未执行，先核查后续核验结果。Agent 扩展超时可按插件和时间比对 `[agent-extension] activation` 与 `runtime` 的阶段、模块加载和 IPC 耗时，再按请求编号查宿主记录。
 
-## 桌面发布前增量同步检查
+## 手动检查桌面增量同步性能
 
-在仓库根目录先运行 `pnpm db:schema:prepare` 生成并校验数据库结构与加列计划，再运行 `pnpm check:sync-performance`。后者使用 Node 对应的本机 SQLite 绑定，串行运行真实工作线程评测和一致性用例。桌面发布命令在写版本号、构建和上传之前自动按此顺序执行。复用安装包时检查的仍是当前工作区，需另核对安装包构建来源。
+在仓库根目录先运行 `pnpm db:schema:prepare` 生成并校验数据库结构与加列计划，再运行 `pnpm check:sync-performance`。后者使用 Node 对应的本机 SQLite 绑定，串行运行真实工作线程评测和一致性用例。这两步中，桌面发布命令仅自动执行 `pnpm db:schema:prepare`。复用安装包时检查的仍是当前工作区，需另核对安装包构建来源。
 
 查看 `apps/desktop/output/replica-performance/latest.json` 的生成时间、平台和各档数据，避免误读上次成功生成的报告。时间单位为毫秒。独立浏览操作 P95 应低于 100，最多观察两行且正文检查数为零。外部提交后同水位请求须合并，不得前台全量回放，5 毫秒心跳最大间隔应低于 500。冷开和单次核验等待各低于 15000。事件原件、完整性、外键或收发一致性检查失败时停止发布。
 
