@@ -20,6 +20,7 @@ import type { WhiteboardDocumentOpen } from "@/types/whiteboard-document";
 
 const title = "书写流畅度";
 const size = Number(process.env.INK_SIZE || 800);
+const samples = Number(process.env.INK_SAMPLES ?? 64);
 const pressure = process.env.INK_PEN === "1";
 const packed = process.env.INK_PACKS === "1";
 const crossing = process.env.INK_AUTOPACK === "transition";
@@ -45,7 +46,8 @@ async function seed(sealed?: SeedBlock[]) {
       screens,
       blocked,
       pressure ? (await import("@tau/ink")).naturalBrush(8) : undefined,
-      sealed
+      sealed,
+      samples
     );
     model.submit([{ type: "edit_title", edit: { offset: 0, remove: 0, text: title } }], null);
     const bytes = Y.encodeStateAsUpdate(doc);
@@ -220,10 +222,13 @@ for (const sync of [false, true])
       !Number.isFinite(cpu) ||
       cpu < 1 ||
       screens > size ||
+      !Number.isSafeInteger(samples) ||
+      samples < 2 ||
+      samples > 1024 ||
       ![size, strokes, screens, eraseRounds].every(n => Number.isSafeInteger(n) && n > 0) ||
       phases?.some(p => !["write", "pan", "zoom", "erase", "whole"].includes(p))
     )
-      throw Error("请检查白板笔数、书写笔数和采样阶段");
+      throw Error("请检查白板笔数、每笔采样点数、书写笔数和采样阶段");
     const crash = process.env.INK_CRASH;
     if (
       crash &&
@@ -450,6 +455,7 @@ for (const sync of [false, true])
           "INK_PHASE",
           JSON.stringify({
             size,
+            samples,
             screens,
             cpu,
             sync,
@@ -952,7 +958,7 @@ for (const sync of [false, true])
               time?: number;
             }[];
             if (
-              points.length !== 64 ||
+              points.length !== samples ||
               points.some((point, k) => {
                 const x = stroke.geometry.x,
                   y = stroke.geometry.y;
@@ -963,7 +969,8 @@ for (const sync of [false, true])
                   point.x !== px - x ||
                   point.y !== py - (y + 24 + 20 * Math.sin(i)) ||
                   point.pressure !==
-                    Math.round(1024 * (0.1 + 0.8 * Math.sin((k * Math.PI) / 63))) / 1024 ||
+                    Math.round(1024 * (0.1 + 0.8 * Math.sin((k * Math.PI) / (samples - 1)))) /
+                      1024 ||
                   point.time !== (k * 1000) / 240
                 );
               })

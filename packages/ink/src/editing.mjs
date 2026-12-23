@@ -1,5 +1,5 @@
 import { controlsOf } from "./fixed.mjs";
-import { outline as pressureOutline, strokeGeometry } from "./geometry.mjs";
+import { outline as pressureOutline, strokeBounds, strokeGeometry } from "./geometry.mjs";
 
 export function cutMask(points, radius, transform) {
   // 长擦可能被已有切口完全覆盖，只在需要进行像素合成时构建路径。
@@ -203,11 +203,54 @@ function alreadyCut(stroke, { points, radius }, bounds) {
   return true;
 }
 
+// 只跳过确定分离的段，贴边和已有切口仍按原精度检测。
+function missesGroup(groups, index, left, top, right, bottom) {
+  return (
+    groups[index] > right ||
+    groups[index + 1] > bottom ||
+    groups[index + 2] < left ||
+    groups[index + 3] < top
+  );
+}
+
+// 每组首尾的二次曲线与相邻组共享中点，外框需包含两侧的控制点和最后的闭合边。
+const fixedGroups = new WeakMap();
+const controlStride = 12 * 2;
+function controlGroups(controls) {
+  let groups = fixedGroups.get(controls);
+  if (groups) return groups;
+  const length = controls.length;
+  groups = new Float64Array(Math.ceil(length / controlStride) * 4);
+  for (let i = 0, k = 0; i < length; i += controlStride, k += 4) {
+    const end = Math.min(length, i + controlStride);
+    let left = Infinity,
+      top = Infinity,
+      right = -Infinity,
+      bottom = -Infinity;
+    for (let j = Math.max(0, i - 2); j <= end; j += 2) {
+      const at = j === length ? 0 : j;
+      const x = controls[at],
+        y = controls[at + 1];
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+    groups[k] = left;
+    groups[k + 1] = top;
+    groups[k + 2] = right;
+    groups[k + 3] = bottom;
+  }
+  fixedGroups.set(controls, groups);
+  return groups;
+}
+
 // 二次曲线始终位于控制三角形内。逐段检查外接盒和橡皮扫过的胶囊，临界位置保留原来的像素复核。
 function outsideFixed(stroke, mask) {
   const { geometry, dx, dy } = stroke;
   const controls = controlsOf(geometry);
   if (!controls || mask.points.length > 8) return false;
+  const groups = controls.length > controlStride ? controlGroups(controls) : null;
   const [left, top, right, bottom] = geometry.bounds;
   const tolerance =
     0.01 + Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom)) * 1e-6;
@@ -246,21 +289,43 @@ function outsideFixed(stroke, mask) {
         my = (ay + by) / 2;
       return near(x0, y0, ax, ay, mx, my, depth - 1) || near(mx, my, bx, by, x1, y1, depth - 1);
     };
-    let prevX = controls[0],
-      prevY = controls[1];
-    for (let i = 0; i < controls.length; i += 2) {
-      const j = i + 2 === controls.length ? 0 : i + 2;
-      const cx = controls[i],
-        cy = controls[i + 1];
-      const nextX = (cx + controls[j]) / 2,
-        nextY = (cy + controls[j + 1]) / 2;
-      if (near(prevX, prevY, cx, cy, nextX, nextY, 6)) return false;
-      prevX = nextX;
-      prevY = nextY;
+    for (let start = 0, p = 0; start < controls.length; start += controlStride, p += 4) {
+      if (groups && missesGroup(groups, p, minX, minY, maxX, maxY)) continue;
+      const end = Math.min(start + controlStride, controls.length);
+      let prevX = start ? (controls[start - 2] + controls[start]) / 2 : controls[0];
+      let prevY = start ? (controls[start - 1] + controls[start + 1]) / 2 : controls[1];
+      for (let i = start; i < end; i += 2) {
+        const j = i + 2 === controls.length ? 0 : i + 2;
+        const cx = controls[i],
+          cy = controls[i + 1];
+        const nextX = (cx + controls[j]) / 2,
+          nextY = (cy + controls[j + 1]) / 2;
+        if (near(prevX, prevY, cx, cy, nextX, nextY, 6)) return false;
+        prevX = nextX;
+        prevY = nextY;
+      }
+      if (end === controls.length && near(prevX, prevY, prevX, prevY, controls[0], controls[1], 6))
+        return false;
     }
-    if (near(prevX, prevY, prevX, prevY, controls[0], controls[1], 6)) return false;
   }
   return true;
+}
+
+// 压感笔按采样圆外框分组，首段还要包含上一组的末圆。
+const rowBounds = new WeakMap();
+const rowStride = 16 * 4;
+function sampleGroups(rows) {
+  let bounds = rowBounds.get(rows);
+  if (bounds) return bounds;
+  bounds = new Float64Array(Math.ceil(rows.length / rowStride) * 4);
+  for (let i = 0, p = 0; i < rows.length; i += rowStride, p += 4) {
+    bounds.set(
+      strokeBounds(rows, undefined, Math.max(i - 4, 0), Math.min(rows.length, i + rowStride)),
+      p
+    );
+  }
+  rowBounds.set(rows, bounds);
+  return bounds;
 }
 
 // 压感笔的每段是相邻采样圆的凸包。分离轴能排除整段，落在两圆内部的可见点能确认命中。
@@ -269,6 +334,7 @@ function pressureContact(rows, stroke, mask, bounds, visible, pixel) {
   const tolerance =
     0.01 + Math.max(Math.abs(left), Math.abs(top), Math.abs(right), Math.abs(bottom)) * 1e-6;
   const inset = tolerance + pixel / 8;
+  const groups = rows.length > rowStride ? sampleGroups(rows) : null;
   let first = rows.length,
     end = 0;
   for (let k = mask.points.length > 1 ? 1 : 0; k < mask.points.length; k++) {
@@ -284,41 +350,45 @@ function pressureContact(rows, stroke, mask, bounds, visible, pixel) {
       maxX = Math.max(x, x + dx) + radius;
     const minY = Math.min(y, y + dy) - radius,
       maxY = Math.max(y, y + dy) + radius;
-    for (let i = 0; i < rows.length; i += 4) {
-      const prev = Math.max(0, i - 4),
-        ax = rows[prev],
-        ay = rows[prev + 1],
-        ar = rows[prev + 2] / 2;
-      const px = rows[i],
-        py = rows[i + 1],
-        r = rows[i + 2] / 2;
-      if (
-        (px + r < minX && ax + ar < minX) ||
-        (px - r > maxX && ax - ar > maxX) ||
-        (py + r < minY && ay + ar < minY) ||
-        (py - r > maxY && ay - ar > maxY)
-      )
-        continue;
-      const t = length ? Math.max(0, Math.min(1, ((px - x) * dx + (py - y) * dy) / length)) : 0;
-      const u = x + t * dx,
-        v = y + t * dy,
-        nx = px - u,
-        ny = py - v;
-      const d = Math.sqrt(nx * nx + ny * ny);
-      // 橡皮中心段在最近点法线的背面，两个采样圆都在外侧时切线之间也没有交集。
-      if (d > r + radius && (ax - u) * nx + (ay - v) * ny > (ar + radius) * d) continue;
-      // 用较大的采样半径包住整段。橡皮两端都在扩张后的带状区同侧之外才排除。
-      const sx = px - ax,
-        sy = py - ay,
-        from = sx * (y - ay) - sy * (x - ax),
-        to = from + sx * dy - sy * dx,
-        limit = (Math.max(ar, r) + radius) * Math.sqrt(sx * sx + sy * sy);
-      if ((from > limit && to > limit) || (from < -limit && to < -limit)) continue;
-      first = Math.min(first, prev);
-      end = Math.max(end, i + 4);
-      if (d > 0 && Math.min(r, mask.radius) > inset && d + 2 * inset < r + mask.radius) {
-        const offset = Math.max(0, Math.min(1, (d + r - mask.radius) / (2 * d)));
-        if (visible(px - offset * nx, py - offset * ny)) return true;
+    for (let start = 0, p = 0; start < rows.length; start += rowStride, p += 4) {
+      if (groups && missesGroup(groups, p, minX, minY, maxX, maxY)) continue;
+      const stop = Math.min(start + rowStride, rows.length);
+      for (let i = start; i < stop; i += 4) {
+        const prev = Math.max(0, i - 4),
+          ax = rows[prev],
+          ay = rows[prev + 1],
+          ar = rows[prev + 2] / 2;
+        const px = rows[i],
+          py = rows[i + 1],
+          r = rows[i + 2] / 2;
+        if (
+          (px + r < minX && ax + ar < minX) ||
+          (px - r > maxX && ax - ar > maxX) ||
+          (py + r < minY && ay + ar < minY) ||
+          (py - r > maxY && ay - ar > maxY)
+        )
+          continue;
+        const t = length ? Math.max(0, Math.min(1, ((px - x) * dx + (py - y) * dy) / length)) : 0;
+        const u = x + t * dx,
+          v = y + t * dy,
+          nx = px - u,
+          ny = py - v;
+        const d = Math.sqrt(nx * nx + ny * ny);
+        // 橡皮中心段在最近点法线的背面，两个采样圆都在外侧时切线之间也没有交集。
+        if (d > r + radius && (ax - u) * nx + (ay - v) * ny > (ar + radius) * d) continue;
+        // 用较大的采样半径包住整段。橡皮两端都在扩张后的带状区同侧之外才排除。
+        const sx = px - ax,
+          sy = py - ay,
+          from = sx * (y - ay) - sy * (x - ax),
+          to = from + sx * dy - sy * dx,
+          limit = (Math.max(ar, r) + radius) * Math.sqrt(sx * sx + sy * sy);
+        if ((from > limit && to > limit) || (from < -limit && to < -limit)) continue;
+        first = Math.min(first, prev);
+        end = Math.max(end, i + 4);
+        if (d > 0 && Math.min(r, mask.radius) > inset && d + 2 * inset < r + mask.radius) {
+          const offset = Math.max(0, Math.min(1, (d + r - mask.radius) / (2 * d)));
+          if (visible(px - offset * nx, py - offset * ny)) return true;
+        }
       }
     }
   }

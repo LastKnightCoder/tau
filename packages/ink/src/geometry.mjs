@@ -85,6 +85,17 @@ export function strokeBounds(
   return bounds;
 }
 
+// 长路径逐圆追加的构造开销高。用原下标保留跨段外切线，合为一条路径后再填充。
+function completeOutline(rows) {
+  const stride = 8 * 4;
+  if (rows.length <= stride) return outline(rows);
+  const path = new Path2D();
+  for (let start = 0; start < rows.length; start += stride) {
+    path.addPath(outline(rows, Math.min(start + stride, rows.length), new Path2D(), start));
+  }
+  return path;
+}
+
 export function strokeGeometry(stroke, filter, config) {
   if (stroke.kind === "fixed") return stroke.geometry;
   return renderRows(
@@ -151,7 +162,7 @@ export function renderRows(filter, stroke, config) {
       rows,
       detailed,
       get outline() {
-        return (path ??= outline(
+        return (path ??= completeOutline(
           config.mode >= detailedMode && !detailed ? straightSweep(rows) : rows
         ));
       },

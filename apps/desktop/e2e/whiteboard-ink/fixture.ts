@@ -9,7 +9,8 @@ export function seedInk(
   screens = 1,
   blocked = false,
   pen?: InkBrush,
-  sealed?: import("./resources").SeedBlock[]
+  sealed?: import("./resources").SeedBlock[],
+  samples = 64
 ) {
   const ink = schema.types.handwrite.contractId;
   const segment = schema.types["host.whiteboard.stroke-segment"].contractId;
@@ -27,8 +28,8 @@ export function seedInk(
     const id = "ink-" + index;
     const x = 45 + ((index * 73) % 770),
       y = 75 + ((index * 47) % 495) + Math.floor((index * screens) / size) * 800;
-    const geometry = { x, y, width: 120, height: 48, rotation: 0 };
-    const points = Array.from({ length: 64 }, (_, i) => ({
+    const geometry = { x, y, width: Math.ceil(samples * 1.8) + 4, height: 48, rotation: 0 };
+    const points = Array.from({ length: samples }, (_, i) => ({
       x: x + i * 1.8,
       y: y + 24 + 20 * Math.sin(i / 6 + index),
       pressure: 0.5,
@@ -56,7 +57,7 @@ export function seedInk(
           ? points.flatMap((p, k) => [
               p.x - x,
               p.y - points[0].y,
-              Math.round(1024 * (0.1 + 0.8 * Math.sin((k * Math.PI) / 63))) / 1024,
+              Math.round(1024 * (0.1 + 0.8 * Math.sin((k * Math.PI) / (samples - 1)))) / 1024,
               (k * 1000) / 240,
             ])
           : points.flatMap(p => [p.x, p.y, p.pressure]),
