@@ -447,16 +447,6 @@
   cursor: pointer;
 }
 
-.wb-ink .pop-hint-note {
-  margin-top: 9px;
-  padding: 6px 8px;
-  border-radius: 7px;
-  background: var(--tau-bg-hover);
-  font-size: 11px;
-  line-height: 1.5;
-  color: var(--tau-ink-2);
-}
-
 .wb-ink .eraser-diameter-preview {
   display: flex;
   align-items: center;

@@ -453,7 +453,7 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
           <div className="popover-head">
             <strong className="popover-title">
               {panel === "brush"
-                ? t(`ink.${last}`) + " · " + t("ink.next")
+                ? t(`ink.${last}`)
                 : t(panel === "eraser" ? "ink.eraserSettings" : "ink.more")}
             </strong>
             <IconButton label={t("ink.close")} onClick={() => open(null)}>
@@ -540,7 +540,6 @@ export function Dock({ model, layout, active, mode, prefs, choose, open, panel, 
                   change={v => setPen({ response: v / 100 })}
                 />
               )}
-              <div className="pop-hint-note">{t("ink.scope")}</div>
             </>
           )}
           {fingerSettings}
