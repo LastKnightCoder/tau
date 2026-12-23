@@ -147,10 +147,13 @@ export class PerfDiagnostics {
     {
       event: PerfEvent;
       noticed: boolean;
+      deferredStart: boolean;
       stages?: Array<{ label: string; pid: number; startedAt: number }>;
     }
   >();
   private identities = new Map<number, number>();
+  private inference = new Map<string, { peak: PerfEvent; total: number; count: number }>();
+  private flushInferenceAt = Infinity;
   dropped = 0;
   suppressed = 0;
   callbackFailures = 0;
@@ -214,28 +217,32 @@ export class PerfDiagnostics {
       receivedAt: now,
       source: { ...source },
     };
-    const bytes = Buffer.byteLength(JSON.stringify(event));
-    if (bytes > PERF_EVENT_BYTES) {
-      this.dropped++;
-      return;
-    }
-    if (event.kind === "collector") this.upstreamDropped += Math.max(0, event.values?.dropped ?? 0);
-    this.rows.push({ event, bytes });
-    this.bytes += bytes;
-    this.prune(now);
     if (event.operationId) {
       const key = `${source.pid}:${event.operationId}`;
       if (event.kind === "operation-start") {
+        // 开始事件可能稍后补入异常片段，进入在途表前就要遵守单事件预算。
+        const bytes = Buffer.byteLength(JSON.stringify(event));
+        if (bytes > PERF_EVENT_BYTES) {
+          this.dropped++;
+          return;
+        }
         if (this.operations.size >= 128) {
           this.operations.delete(this.operations.keys().next().value as string);
           this.expiredOperations++;
         }
-        this.operations.set(key, { event, noticed: false });
+        const deferredStart =
+          source.type === "main" &&
+          event.label === "inference.embed" &&
+          event.context?.task === "local-inference" &&
+          event.context.priority === "background";
+        this.operations.set(key, { event, noticed: false, deferredStart });
+        if (!deferredStart) this.append(event, bytes);
+        return;
       }
-      if (event.kind === "operation-end") this.operations.delete(key);
       const operation =
         this.operations.get(key) ??
         [...this.operations.values()].find(row => row.event.operationId === event.operationId);
+      if (event.kind === "operation-end") this.operations.delete(key);
       if (operation && event.kind === "stage-start") {
         operation.stages ??= [];
         if (operation.stages.length < 16)
@@ -249,14 +256,96 @@ export class PerfDiagnostics {
         operation.stages = operation.stages?.filter(
           stage => stage.label !== event.label || stage.pid !== source.pid
         );
+      if (
+        operation?.deferredStart &&
+        (source.type === "main" || source.service === "local-inference")
+      ) {
+        if (this.aggregateInference(event)) return;
+        // 遇到慢请求、失败或加载模型时，恢复单次请求上下文。
+        this.restoreStart(operation, now);
+        event.id = ++this.sequence;
+      }
     }
+    this.append(event);
+  }
+
+  private restoreStart(operation: { event: PerfEvent; deferredStart: boolean }, now: number) {
+    operation.deferredStart = false;
+    operation.event.id = ++this.sequence;
+    this.append({ ...operation.event, receivedAt: now });
+  }
+
+  // 每条后台向量会跨进程产生多对起止事件。仍实时跟踪进行中的操作，只合并常规耗时。
+  private aggregateInference(event: PerfEvent) {
+    const { kind, label, ms, context, source, status } = event;
+    if (status === "error" || status === "cancelled") return false;
+    if (kind === "stage" || kind === "stage-start") {
+      if (
+        ![
+          "inference.queue",
+          "inference.response",
+          "inference.tokenize",
+          "inference.execute",
+        ].includes(label ?? "")
+      )
+        return false;
+      if (kind === "stage-start") return true;
+    } else if (kind !== "operation-end") return false;
+    if (ms === undefined || ms >= 250) return false;
+    const key = JSON.stringify([
+      source.pid,
+      label,
+      context?.model,
+      context?.devicePolicy,
+      context?.backend,
+    ]);
+    const row = this.inference.get(key) ?? { peak: event, total: 0, count: 0 };
+    if (ms > (row.peak.ms ?? 0)) row.peak = event;
+    row.count++;
+    row.total += ms;
+    this.inference.set(key, row);
+    this.flushInferenceAt = Math.min(this.flushInferenceAt, event.receivedAt + 5000);
+    if (this.inference.size >= 32) this.flushInference(event.receivedAt);
+    return true;
+  }
+
+  private flushInference(now: number) {
+    for (const { peak, total, count } of this.inference.values()) {
+      this.append({
+        ...peak,
+        id: ++this.sequence,
+        receivedAt: now,
+        operationId: undefined,
+        parentId: undefined,
+        values: { ...peak.values, sampleCount: count, meanMs: total / count, maxMs: peak.ms ?? 0 },
+      });
+    }
+    this.inference.clear();
+    this.flushInferenceAt = Infinity;
+  }
+
+  private append(event: PerfEvent, bytes = Buffer.byteLength(JSON.stringify(event))) {
+    const now = event.receivedAt;
+    if (bytes > PERF_EVENT_BYTES) {
+      this.dropped++;
+      return;
+    }
+    if (event.kind === "collector") this.upstreamDropped += Math.max(0, event.values?.dropped ?? 0);
+    const reason = this.signal(event);
+    if (reason && this.inference.size) {
+      this.flushInference(now);
+      event.id = ++this.sequence;
+      bytes = Buffer.byteLength(JSON.stringify(event));
+    }
+    this.rows.push({ event, bytes });
+    this.bytes += bytes;
+    this.prune(now);
     if (this.pending) {
       if (this.pending.bytes + bytes <= this.maxBytes) {
         this.pending.incident.events.push(event);
         this.pending.bytes += bytes;
       } else this.pending.incident.dropped++;
     }
-    const reason = this.signal(event);
     if (reason) this.trigger(event, reason, now);
   }
 
@@ -400,12 +489,15 @@ export class PerfDiagnostics {
       row => row.event.receivedAt >= now - (this.options.beforeMs ?? 60_000)
     );
     // 长任务可能早于回看窗口开始，补回开始事件才能解释后续阶段。
-    for (const { event: active } of this.operations.values())
+    for (const operation of this.operations.values()) {
+      const active = operation.event;
+      operation.deferredStart = false;
       if (!events.some(row => row.event.id === active.id)) {
         const bytes = Buffer.byteLength(JSON.stringify(active));
         if (events.reduce((sum, row) => sum + row.bytes, 0) + bytes <= this.maxBytes)
           events.unshift({ event: active, bytes });
       }
+    }
     const incident: PerfIncident = {
       id: `${now}-${this.sequence}`,
       sessionId: this.sessionId,
@@ -481,11 +573,14 @@ export class PerfDiagnostics {
   }
 
   tick(now = this.now()): void {
+    if (now >= this.flushInferenceAt) this.flushInference(now);
     this.prune(now);
     if (this.pending && now >= this.pending.incident.endsAt) this.finish(false, now);
     for (const [key, value] of this.operations) {
       if (!value.noticed && now - value.event.receivedAt >= 8000) {
         value.noticed = true;
+        this.flushInference(now);
+        if (value.deferredStart) this.restoreStart(value, now);
         this.trigger(value.event, "unfinished-operation", now);
       }
       if (!value.event.context?.task && now - value.event.receivedAt > PERF_TIMELINE_MS) {
@@ -497,6 +592,7 @@ export class PerfDiagnostics {
 
   finish(interrupted = true, now = this.now()): void {
     if (!this.pending) return;
+    this.flushInference(now);
     const incident = this.pending.incident;
     incident.status = interrupted ? "interrupted" : "complete";
     incident.summary = summarizePerf(incident.events);
@@ -557,6 +653,7 @@ export class PerfDiagnostics {
 
   snapshot() {
     this.tick();
+    this.flushInference(this.now());
     const events = this.rows.map(row => this.markFrame(row.event));
     const summary = summarizePerf(events);
     summary.unfinished = [...this.operations.values()].map(({ event, stages }) => ({

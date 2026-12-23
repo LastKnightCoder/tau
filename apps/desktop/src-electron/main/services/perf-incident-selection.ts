@@ -21,24 +21,28 @@ export function isRendererCrash(
   return reason === "renderer-oom" || reason === "renderer-crashed";
 }
 
+const blockingSeverity = (ms = 0) => (ms >= 5000 ? 2 : ms >= 500 ? 1 : 0);
+
 export function perfEventSeverity(event: Pick<PerfEvent, "kind" | "ms" | "label">) {
-  if (event.kind === "exception" && isRendererCrash(event.label)) return 3;
-  if (event.kind === "unresponsive" || event.kind === "exception") return 2;
-  return ["event-loop", "longtask", "interaction", "frame"].includes(event.kind) &&
-    (event.ms ?? 0) >= 5000
-    ? 1
+  if (event.kind === "exception" && isRendererCrash(event.label)) return 4;
+  if (event.kind === "unresponsive" || event.kind === "exception") return 3;
+  return ["event-loop", "longtask", "interaction", "frame"].includes(event.kind)
+    ? blockingSeverity(event.ms)
     : 0;
 }
 
-export function incidentSeverity(incident: Pick<PerfIncident, "events" | "reasons" | "startedAt">) {
-  if (incident.reasons.some(row => isRendererCrash(row.reason))) return 3;
+export function incidentSeverity(
+  incident: Pick<PerfIncident, "events" | "reasons" | "startedAt">,
+  blockedMs = maxUiBlockedMs(incident) ?? 0
+) {
+  if (incident.reasons.some(row => isRendererCrash(row.reason))) return 4;
   if (
     incident.reasons.some(row =>
       ["window-unresponsive", "exception", "react-loop"].includes(row.reason)
     )
   )
-    return 2;
-  return (maxUiBlockedMs(incident) ?? 0) >= 5000 ? 1 : 0;
+    return 3;
+  return blockingSeverity(blockedMs);
 }
 
 const hasEvidence = (row: PerfIncident) =>
@@ -48,10 +52,11 @@ const hasEvidence = (row: PerfIncident) =>
     row.media?.sessions.some(session => session.captureReason)
   );
 
-const comparePerfIncidents = (a: PerfIncident, b: PerfIncident) =>
-  incidentSeverity(b) - incidentSeverity(a) ||
-  Number(hasEvidence(b)) - Number(hasEvidence(a)) ||
-  b.startedAt - a.startedAt;
+function rankIncident(incident: PerfIncident) {
+  const duration = maxUiBlockedMs(incident) ?? 0;
+  const severity = incidentSeverity(incident, duration);
+  return { incident, severity, blockedMs: severity === 1 ? duration : 0 };
+}
 
 export function incidentIndex(incident: PerfIncident) {
   const exit = incident.events.findLast(
@@ -100,14 +105,39 @@ export function selectPerfIncidents(
   const recent = [...new Map(incidents.map(row => [incidentKey(row), row])).values()].sort(
     (a, b) => b.startedAt - a.startedAt
   );
-  const ranked = [...recent].sort(comparePerfIncidents);
+  const ratings = recent
+    .map(rankIncident)
+    .sort(
+      (a, b) =>
+        b.severity - a.severity ||
+        b.blockedMs - a.blockedMs ||
+        Number(hasEvidence(b.incident)) - Number(hasEvidence(a.incident)) ||
+        b.incident.startedAt - a.incident.startedAt
+    );
+  const ranked = ratings.map(row => row.incident);
   const latest = recent.find(row => row.sessionId === sessionId) ?? recent[0];
   const current = ranked.find(row => row.sessionId === sessionId);
   const historical = ranked.find(row => row.sessionId !== sessionId);
   const crash = recent.find(row => row.reasons.some(reason => isRendererCrash(reason.reason)));
   const selected: PerfIncident[] = [];
   let bytes = 0;
-  for (const row of new Set([crash, latest, current, historical, ...ranked])) {
+  // 最新的后台负载不能占用仅剩的阻塞现场名额或字节预算。
+  const blocked = ratings.filter(row => row.severity > 0).map(row => row.incident);
+  const critical = blocked.filter(row => row === current || row === historical);
+  const latestSignal = latest?.reasons.some(row => row.reason === "ui-blocked")
+    ? latest
+    : undefined;
+  const candidates = new Set([
+    crash,
+    ...critical,
+    latestSignal,
+    ...blocked,
+    latest,
+    current,
+    historical,
+    ...ranked,
+  ]);
+  for (const row of candidates) {
     if (!row) continue;
     const size = Number.isFinite(maxBytes) ? Buffer.byteLength(JSON.stringify(row)) : 0;
     if (bytes + size > maxBytes) continue;

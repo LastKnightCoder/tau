@@ -7,10 +7,6 @@ const QuickTodoWindow = loadable(() => import("@/features/todos/windows/QuickTod
 const EditorWindowPage = loadable(() => import("@/features/editor-window/EditorWindowPage"));
 const MarkdownWindowPage = loadable(() => import("@/features/markdown-window/MarkdownWindowPage"));
 
-const NotificationHostWindow = loadable(
-  () => import("@/features/notifications/windows/NotificationHostWindow")
-);
-
 // 主窗口壳层
 const AppShell = loadable(() => import("@/app/AppShell"));
 
@@ -39,11 +35,6 @@ const routes = [
     // 磁盘 Markdown 文件 / 文件夹窗口
     path: "/markdown-window",
     element: <MarkdownWindowPage />,
-  },
-  {
-    // 系统通知窗口：透明置顶常驻窗（主进程 notification-window 创建），承载失焦通知
-    path: "/notification-host",
-    element: <NotificationHostWindow />,
   },
   {
     path: "/shell",

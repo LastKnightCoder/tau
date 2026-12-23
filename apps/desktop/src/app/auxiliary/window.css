@@ -5,6 +5,7 @@
 @import "../base.css";
 @source "../../features/pomodoro";
 @source "../../features/feedback";
+@source "../../features/notifications/windows";
 @source "../AuxWindowTitlebar.tsx";
 @source "../WindowControls.tsx";
 @source "../../../../../packages/ui/src";

@@ -24,6 +24,7 @@ import {
   perfWindowContext,
   setPerfWindowContext,
   recordPerf,
+  recordStage,
   subscribePerfIncidents,
 } from "./perf-record";
 import { PerfIncidentStore } from "../services/perf-incident-store";
@@ -184,7 +185,10 @@ function sample() {
     },
   });
   const identities = windows();
+  const metricsStarted = performance.now();
   const metrics = app.getAppMetrics();
+  const metricsMs = performance.now() - metricsStarted;
+  if (metricsMs >= 100) recordStage("collector:app-metrics", metricsMs, metrics.length);
   for (const metric of metrics) {
     const window = identities.find(row => row.pid === metric.pid);
     const source = metricSource(metric, identities);

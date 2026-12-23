@@ -12,6 +12,7 @@ import PathUtil from "../utils/PathUtil";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 import { libraryObjectRoot } from "@tau/database-replication/transport";
 import { getPluginPackageLoader } from "./plugin-package-loader";
+import { watchPluginRelay } from "./plugin-relay-lifecycle";
 
 interface Session {
   pluginId: string;
@@ -215,7 +216,7 @@ const pending = new Map<
   string,
   { owner: number; resolve(value: unknown): void; reject(error: Error): void }
 >();
-const owners = new WeakSet<object>();
+const syncRelay = { release: releaseSyncRenderer };
 const readyOwners = new Map<number, string>();
 const readyListeners = new Set<() => void>();
 
@@ -258,7 +259,7 @@ export function syncRendererWorkspace(owner: number): string | undefined {
 export function markSyncRendererReady(owner: number, workspace: string): void {
   const target = webContents.fromId(owner);
   if (!target || target.isDestroyed()) throw new Error("同步窗口已关闭");
-  observeOwner(owner, target);
+  watchPluginRelay(target, syncRelay);
   if (readyOwners.has(owner) && readyOwners.get(owner) !== workspace) releaseSyncRenderer(owner);
   readyOwners.set(owner, workspace);
   for (const check of readyListeners) check();
@@ -285,19 +286,10 @@ export function acceptSyncRendererReply(owner: number, reply: SyncRendererReply)
 export function acceptSyncRendererEvent(owner: number, event: SyncRendererEvent): void {
   pluginSyncSessions.acceptEvent(owner, event);
 }
-function observeOwner(owner: number, target: Electron.WebContents): void {
-  if (!owners.has(target)) {
-    owners.add(target);
-    const release = () => releaseSyncRenderer(owner);
-    target.once("destroyed", release);
-    target.on("did-navigate", release);
-    target.on("render-process-gone", release);
-  }
-}
 function sendToRenderer(owner: number, request: SyncRendererRequest): Promise<unknown> {
   const target = webContents.fromId(owner);
   if (!target || target.isDestroyed()) return Promise.reject(new Error("同步窗口已关闭"));
-  observeOwner(owner, target);
+  watchPluginRelay(target, syncRelay);
   const requestId = randomUUID();
   return new Promise((resolve, reject) => {
     pending.set(requestId, { owner, resolve, reject });

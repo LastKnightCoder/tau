@@ -91,7 +91,7 @@ IMMEDIATE（窗口显示前）/ BACKGROUND（窗口显示后并行）。所有�
 
 插件通过 `context.notifications.send` 发送纯文本通知：`mode` 为 `auto`（默认，按插件所在窗口焦点分流）、`in-app`（固定应用内）或 `system`（固定独立通知窗口）。桌面适配经 `appNotify`，来源由宿主填写插件名，通知 ID 由宿主生成；返回的 `Disposable` 只能撤销本条通知，停用、激活失败和切库自动清理。最多两个操作按钮，其中至多一个标记 `reveal: true`。回调留在插件所在渲染窗口，执行前校验激活与句柄有效性。auto 模式可传 `isOnSurface`，宿主只在窗口聚焦、设置未覆盖且目标可见时抑制普通通知，错误通知不抑制；reveal 动作先校验发起库身份并关闭设置。作者示例见 [插件通知](/plugins/tau-plugin-template/docs/notifications-and-voice.md#通知)。
 
-渲染端通知按来源窗口焦点分流。主进程通知只直投聚焦的主窗口，其余交给独立通知窗口。两处卡栈分别维护。
+渲染端通知按来源窗口焦点分流。主进程通知只直投聚焦的主窗口，其余交给独立通知窗口。两处卡栈分别维护。系统通知窗口通过辅助窗口入口加载，保留设置、字体、主题和语言同步，跳过主窗口的资料库、编辑器与内容插件初始化。通知监听就绪后才投递排队中的卡片。
 
 - **渲染端业务一律 `appNotify`**（`services/notifications/notify.ts`），禁止直接调用
   `@tau/ui` 的 `notify`（showcase 样板间与系统通知窗口页除外，Oxlint 守护）。`icon` 传

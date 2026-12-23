@@ -147,8 +147,6 @@ class EmbeddingIndexOrchestrator implements Module {
         this.clearIdleIndex();
         mainContentVecIndexQueue.abortCurrentRun();
         vibeLearningIndexQueue.abortCurrentRun();
-        videoNoteIndexQueue.abortCurrentRun();
-        audioNoteIndexQueue.abortCurrentRun();
       }
 
       this.enqueueReconcile({

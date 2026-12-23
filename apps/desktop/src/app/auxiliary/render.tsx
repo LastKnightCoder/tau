@@ -7,7 +7,7 @@ import useSyncSetting from "@/hooks/useSyncSetting";
 import useSyncFont from "@/hooks/useSyncFont";
 import { useSyncPageMargin } from "@/hooks/usePageMargin";
 import { send } from "@/electron";
-import { startPerfObserver } from "@/utils/perf-observer";
+import { recordPerfStage, startPerfObserver } from "@/utils/perf-observer";
 import { reactRootErrorHandlers } from "@/utils/console-logger";
 import { connectPomodoroAudio } from "@/features/pomodoro/background-audio";
 import "./window.css";
@@ -19,6 +19,7 @@ function AuxiliaryWindow({ Page }: { Page: ComponentType }) {
   useSyncFont();
   useSyncPageMargin();
   useEffect(() => {
+    recordPerfStage("startup:renderer-ready", 0);
     send("auxiliary:ready");
   }, []);
   return (
@@ -29,7 +30,7 @@ function AuxiliaryWindow({ Page }: { Page: ComponentType }) {
 }
 
 startPerfObserver();
-connectPomodoroAudio();
+if (window.electron?.windowRole !== "notification") connectPomodoroAudio();
 useBackendWebsocketStore.getState().initClient();
 
 export function renderAuxiliary(

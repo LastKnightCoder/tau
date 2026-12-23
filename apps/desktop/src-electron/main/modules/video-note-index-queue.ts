@@ -119,10 +119,16 @@ class VideoNoteIndexQueue implements Module {
       }
     );
 
-    onReplicaTablesChanged([this.table], dbName =>
-      this.checkAndRecoverVideoNotes(dbName, { reconcileTranscript: true })
+    onReplicaTablesChanged(
+      [this.table],
+      (dbName, _tables, ids) =>
+        this.checkAndRecoverVideoNotes(dbName, { reconcileTranscript: true, ids }),
+      200,
+      () => "id"
     );
     databaseModule.onDatabaseConnected((dbName, reason) => {
+      // 在同一回调内先取消旧库任务，避免后续切库监听器中止新库的全文索引恢复。
+      if (reason === "switch") this.abortCurrentRun();
       const shouldRecover =
         reason !== "sync_upload_reconnect" || this.recoveryNeededDbNames.has(dbName);
 
@@ -268,7 +274,10 @@ class VideoNoteIndexQueue implements Module {
       }))
       .filter(segment => !!segment.text);
 
+    const current = () =>
+      !this.isStale(task) && db.open && databaseModule.getDatabase(task.mainDbName) === db;
     const embeddingConfig = await this.getEmbeddingConfig();
+    if (!current()) return "done";
     if (!embeddingConfig) {
       this.manager.createIndex(task.mainDbName, task.videoNoteId, chunks);
       return "done";
@@ -276,15 +285,13 @@ class VideoNoteIndexQueue implements Module {
 
     const batchSize = embeddingConfig.batchSize || 8;
     for (let i = 0; i < chunks.length; i += batchSize) {
-      if (this.isStale(task)) {
-        return "done";
-      }
       const batch = chunks.slice(i, i + batchSize);
       const embeddings = await embeddingService.embedTexts(
         toEmbeddingTarget(embeddingConfig),
         batch.map(item => item.text),
         { databaseName: task.mainDbName, task: "video-note-index" }
       );
+      if (!current()) return "done";
       for (let j = 0; j < batch.length; j++) {
         if (embeddings[j] && embeddings[j].length > 0) {
           batch[j].embedding = embeddings[j];
@@ -300,9 +307,11 @@ class VideoNoteIndexQueue implements Module {
     if (this.cachedEmbeddingConfig !== undefined) {
       return this.cachedEmbeddingConfig;
     }
+    const generation = this.queueGeneration;
     try {
       const settingPath = join(PathUtil.getAppDir(), "setting.json");
       const settingContent = await fs.readFile(settingPath, "utf-8");
+      if (generation !== this.queueGeneration) return null;
       const resolved = resolveEmbeddingConfig(JSON.parse(settingContent));
       if (!resolved) {
         this.cachedEmbeddingConfig = null;
@@ -313,6 +322,7 @@ class VideoNoteIndexQueue implements Module {
       this.manager.setVecDimensions(resolved.dimensions);
       return this.cachedEmbeddingConfig;
     } catch (error) {
+      if (generation !== this.queueGeneration) return null;
       log.error(`[VideoNoteIndexQueue] load embedding config failed: ${error}`);
       this.cachedEmbeddingConfig = null;
       return null;
@@ -325,7 +335,11 @@ class VideoNoteIndexQueue implements Module {
 
   async checkAndRecoverVideoNotes(
     mainDbName: string,
-    options: { forceEmbedding?: boolean; reconcileTranscript?: boolean } = {}
+    options: {
+      forceEmbedding?: boolean;
+      reconcileTranscript?: boolean;
+      ids?: ReadonlySet<number>;
+    } = {}
   ): Promise<void> {
     const db = databaseModule.getDatabase(mainDbName);
     if (!db) {
@@ -339,19 +353,28 @@ class VideoNoteIndexQueue implements Module {
       return;
     }
 
-    const rows = db.prepare(`SELECT id, transcript_segments FROM ${this.table}`).all() as Array<{
-      id: number;
-      transcript_segments?: string;
-    }>;
-
+    // 只枚举 ID，逐条读取转录；全量对账和强制重建也要定期让出主线程。
+    const ids =
+      options.ids ?? (db.prepare(`SELECT id FROM ${this.table}`).pluck().all() as number[]);
+    const read = db.prepare(`SELECT transcript_segments FROM ${this.table} WHERE id = ?`);
+    const generation = this.queueGeneration;
     let processed = 0;
-    for (const row of rows) {
+    for (const id of ids) {
+      await yieldEvery(processed++, VideoNoteIndexQueue.RECOVER_YIELD_EVERY);
+      if (
+        generation !== this.queueGeneration ||
+        !db.open ||
+        databaseModule.getDatabase(mainDbName) !== db
+      )
+        return;
+      const row = read.get(id) as { transcript_segments?: string } | undefined;
+      if (!row) continue;
       const segments = this.parseTranscriptSegments(row.transcript_segments).filter(segment =>
         segment.text?.trim()
       );
       if (options.reconcileTranscript) {
         const indexed = this.manager
-          .getDatabase(mainDbName, row.id)
+          .getDatabase(mainDbName, id)
           .prepare("SELECT start_ms,end_ms,content FROM video_note_fts ORDER BY chunk_index")
           .all() as Array<{ start_ms: number; end_ms: number; content: string }>;
         if (
@@ -363,23 +386,13 @@ class VideoNoteIndexQueue implements Module {
               chunk.content !== segments[i]?.text?.trim()
           )
         )
-          this.enqueueTask(mainDbName, row.id);
-        continue;
+          this.enqueueTask(mainDbName, id);
+      } else if (
+        segments.length &&
+        (options.forceEmbedding || !this.manager.checkIndexExists(mainDbName, id))
+      ) {
+        this.enqueueTask(mainDbName, id);
       }
-      const hasSegments = segments.length > 0;
-      if (!hasSegments) {
-        continue;
-      }
-      if (options.forceEmbedding) {
-        this.enqueueTask(mainDbName, row.id);
-        continue;
-      }
-      const indexed = this.manager.checkIndexExists(mainDbName, row.id);
-      if (!indexed) {
-        this.enqueueTask(mainDbName, row.id);
-      }
-      processed += 1;
-      await yieldEvery(processed, VideoNoteIndexQueue.RECOVER_YIELD_EVERY);
     }
     await yieldToEventLoop();
   }
@@ -394,21 +407,25 @@ class VideoNoteIndexQueue implements Module {
     }>;
     this.manager.setVecDimensions(dimensions);
     let ok = true;
-    let processed = 0;
-    for (const row of rows) {
-      const exists = this.manager.checkIndexExists(mainDbName, row.id);
-      if (!exists) {
-        continue;
-      }
-      const reinitOk = this.manager.reinitVecTable(mainDbName, row.id, dimensions);
-      if (!reinitOk) {
-        ok = false;
-      }
-      processed += 1;
-      await yieldEvery(processed, VideoNoteIndexQueue.RECOVER_YIELD_EVERY);
+    const generation = this.queueGeneration;
+    for (const [index, row] of rows.entries()) {
+      await yieldEvery(index, VideoNoteIndexQueue.RECOVER_YIELD_EVERY);
+      if (
+        generation !== this.queueGeneration ||
+        !db.open ||
+        databaseModule.getDatabase(mainDbName) !== db
+      )
+        return false;
+      if (!this.manager.checkIndexExists(mainDbName, row.id)) continue;
+      if (!this.manager.reinitVecTable(mainDbName, row.id, dimensions)) ok = false;
     }
     await yieldToEventLoop();
-    return ok;
+    return (
+      ok &&
+      generation === this.queueGeneration &&
+      db.open &&
+      databaseModule.getDatabase(mainDbName) === db
+    );
   }
 
   private parseTranscriptSegments(
@@ -458,7 +475,7 @@ class VideoNoteIndexQueue implements Module {
       });
     }
     return {
-      reinitOk,
+      reinitOk: reinitOk && currentGeneration === this.queueGeneration,
       queued: this.queue.length,
       droppedPending,
       previousGeneration,

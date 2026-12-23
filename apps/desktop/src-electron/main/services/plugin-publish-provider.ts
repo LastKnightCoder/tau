@@ -9,6 +9,7 @@ import type {
 } from "../../../shared/publish-renderer";
 import PathUtil from "../utils/PathUtil";
 import { getPluginPackageLoader } from "./plugin-package-loader";
+import { watchPluginRelay } from "./plugin-relay-lifecycle";
 
 interface Session {
   owner: number;
@@ -161,7 +162,7 @@ const pending = new Map<
     timer: ReturnType<typeof setTimeout>;
   }
 >();
-const owners = new WeakSet<object>();
+const publishRelay = { release: releasePublishRenderer };
 export function releasePublishRenderer(owner: number) {
   pluginPublishSessions.releaseOwner(owner);
   for (const [id, request] of pending)
@@ -182,13 +183,7 @@ export function acceptPublishRendererReply(owner: number, reply: PublishRenderer
 function send(owner: number, request: PublishRendererRequest): Promise<unknown> {
   const target = webContents.fromId(owner);
   if (!target || target.isDestroyed()) return Promise.reject(new Error("发布窗口已关闭"));
-  if (!owners.has(target)) {
-    owners.add(target);
-    const release = () => releasePublishRenderer(owner);
-    target.once("destroyed", release);
-    target.on("did-navigate", release);
-    target.on("render-process-gone", release);
-  }
+  watchPluginRelay(target, publishRelay);
   return new Promise((resolve, reject) => {
     const requestId = randomUUID();
     const timer = setTimeout(
