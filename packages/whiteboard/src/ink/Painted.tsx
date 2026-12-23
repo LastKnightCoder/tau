@@ -115,10 +115,10 @@ export function InkPreview({
       {trace && (
         <polyline
           points={trace.join(" ")}
-          stroke={erase ? eraser : accent}
+          stroke={accent}
           fill={erase ? "none" : accent}
           fillOpacity={0.06}
-          strokeWidth={erase ? (whole ? 2 : (diameter ?? 1)) * unit : 1.5 * unit}
+          strokeWidth={(erase ? (diameter ?? 1) : 1.5) * unit}
           strokeLinecap="round"
           strokeLinejoin="round"
           strokeOpacity={erase ? 0.25 : 1}

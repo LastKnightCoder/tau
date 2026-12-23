@@ -119,13 +119,12 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
     frame = 0;
     if (draft && preview) state.draw({ draft, path: preview.update(draft.rows).parts });
     else if (moving) state.draw({ move: transform(start, last, anchor) });
-    else {
-      const highlight =
-        erase && prefs.whole
-          ? observed.filter(t => near(t, points, radius) && model.contact(t, points, zoom, radius))
-          : [];
-      state.draw({ point: last, trace: points.slice(), erase, diameter, highlight });
-    }
+    else if (erase && prefs.whole) {
+      const highlight = observed.filter(
+        t => near(t, points, radius) && model.contact(t, points, zoom, radius)
+      );
+      state.draw({ point: last, erase, diameter, highlight });
+    } else state.draw({ point: last, trace: points.slice(), erase, diameter });
   };
   function add(p: InkPoint, event: PointerEvent) {
     last = p;
