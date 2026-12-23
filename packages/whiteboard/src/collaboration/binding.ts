@@ -332,7 +332,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   private readonly disconnect = () => {
     if (this.closed) return;
     this.closed = true;
-    this.ink?.model.blocks.packs.close();
+    this.ink?.model.close();
     this.cancelGeometryWarmup?.();
     this.cancelGeometryWarmup = undefined;
     this.board?.interactions.cancel();

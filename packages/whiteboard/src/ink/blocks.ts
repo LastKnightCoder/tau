@@ -7,6 +7,7 @@ import {
   decodeWhiteboardSamples,
   encodeWhiteboardSamples,
   type InkDraft,
+  type InkRow,
   type InkDrafts,
   type WhiteboardData,
   type WhiteboardElementSnapshot,
@@ -400,6 +401,7 @@ export class InkBlocks {
   private readonly packed = new WeakSet<Node>();
   private hasBlocks = false;
   private external = false;
+  private cold?: Map<string, Entry[]>;
   private inlineLength = 0;
   // 已编码字符串长度只作保守的分流依据，最终容量仍由白板模型核算。
   get writePacks() {
@@ -422,17 +424,25 @@ export class InkBlocks {
     ahead?: () => Iterable<string>,
     inRange?: (node: Node) => boolean
   ) {
+    this.cold = undefined;
     if (!this.external) {
       if (this.packs.active) this.packs.show(new Map());
       return;
     }
     const sources = new Map<string, InkPack>();
+    // 只收集密集纯手写层中尚未读取的可见原笔。预读不提前做几何计算。
+    if (inRange && ids.size >= 512) this.cold = new Map();
     const required = inRange ? new Map<string, InkPack>() : sources;
     for (const id of ids) {
       const entry = this.entries.get(id);
       if (!entry?.pack) continue;
       const { pack, node } = entry;
       sources.set(pack.id, pack);
+      if (this.cold && pack.hash && node.data.inkStroke !== undefined && !this.packs.has(pack)) {
+        let batch = this.cold.get(pack.id);
+        if (!batch) this.cold.set(pack.id, (batch = []));
+        batch.push(entry);
+      }
       if (inRange && !required.has(pack.id) && inRange(node)) required.set(pack.id, pack);
     }
     const extra = new Map<string, InkPack>();
@@ -448,6 +458,22 @@ export class InkBlocks {
         budget -= size;
       }
     this.packs.show(sources, extra, required);
+  }
+  preparing(pack: InkPack) {
+    const entries = this.cold?.get(pack.id);
+    if (entries) return new Set(entries.map(entry => entry.node));
+  }
+  pressureBatch(pack: InkPack, rows: readonly InkRow[]) {
+    const entries = this.cold?.get(pack.id);
+    if (!entries || entries.length < 32) return;
+    const batch: { node: Node; encoded: string }[] = [];
+    for (const entry of entries) {
+      const index = sources.get(entry.source)?.packed;
+      const row = typeof index === "number" ? rows[index] : undefined;
+      if (!row || row[0] !== entry.key) return;
+      batch.push({ node: entry.node, encoded: row[1] });
+    }
+    return batch;
   }
   get active() {
     return this.hasBlocks;
@@ -468,6 +494,9 @@ export class InkBlocks {
       return buffers.get(node.children[0].data)?.rows();
   }
   release(node: Node) {
+    // 后台生成的轮廓可能从未读取分段，淘汰时不为它创建子节点。
+    const source = sources.get(node);
+    if (source && !source.children) return;
     buffers.get(node.children[0].data)?.release();
   }
   // 只有本次隔离提交的切口和删除标记可以沿用旧笔序。其他更新仍从物理快照恢复。

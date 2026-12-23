@@ -177,6 +177,7 @@ export class InkPacks {
   private ahead = new Map<string, InkPack>();
   private readonly recent = new Map<string, number>();
   private readonly loading = new Set<string>();
+  private preparing = 0;
   private readonly errors = new Set<string>();
   private readonly listeners = new Set<() => void>();
   private revision = 0;
@@ -184,7 +185,8 @@ export class InkPacks {
   private closed = false;
   constructor(
     private readonly read?: ReadFile,
-    private readonly drafts?: InkDrafts
+    private readonly drafts?: InkDrafts,
+    private readonly prepare?: (source: InkPack, rows: readonly Row[]) => Promise<void> | undefined
   ) {}
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
@@ -236,6 +238,19 @@ export class InkPacks {
     if (!this.read || this.closed) throw invalid();
     if (this.has(source)) return;
     const rows = await readPack(source, this.read);
+    if (!this.closed && this.required.has(source.id)) {
+      const work = this.prepare?.(source, rows);
+      if (work) {
+        // 已校验的原件不占用读取槽。只为正在准备的批次补发下一批请求。
+        this.preparing++;
+        try {
+          this.schedule();
+          await work;
+        } finally {
+          this.preparing--;
+        }
+      }
+    }
     if (this.closed) throw invalid();
     this.files.set(source.id, rows);
   }
@@ -288,7 +303,7 @@ export class InkPacks {
     this.changed();
   };
   private schedule() {
-    // 当前操作区的自动封存原件按短批次写入。最多八份在途，整批封装的大文件仍限制为三份。
+    // 当前操作区最多八份在途。大文件同时读取最多三份，已读完的后台计算另留三个位置。
     this.enqueue(this.required, 8);
     // 画布为平移多挂载了屏外笔迹，预留一个并发槽给实际可操作的区域。
     if (this.required !== this.visible) this.enqueue(this.visible, 2);
@@ -298,7 +313,7 @@ export class InkPacks {
     for (const [id, source] of queue) {
       if (this.loading.size >= concurrency || this.closed) return;
       if (this.has(source) || this.errors.has(id) || this.loading.has(id)) continue;
-      if (source.hash && this.loading.size >= 3) return;
+      if (source.hash && this.loading.size >= 3 + Math.min(3, this.preparing)) return;
       this.loading.add(id);
       void this.load(source)
         .catch(() => {

@@ -1,19 +1,23 @@
 import {
   createLasso,
-  createStroke,
   detailLevel,
   naturalBrush,
   motionBrush,
-  type InkBrush,
   type InkLasso,
   type InkCut,
   type InkPoint,
   type InkTool,
 } from "@tau/ink";
 import { cutMask, type InkHitContext } from "@tau/ink/canvas";
-import { type WhiteboardModelCommand, type WhiteboardElementSnapshot } from "@tau/collaboration";
+import {
+  type WhiteboardModelCommand,
+  type WhiteboardElementSnapshot,
+  type InkRow,
+} from "@tau/collaboration";
 import { InkBlockWriter, InkBlocks, timedPoints } from "./blocks";
-import { InkPacks } from "./packs";
+import { InkPacks, type InkPack } from "./packs";
+import { pressureStroke, type StoredBrush } from "./pressure";
+import { InkPreparation, type PreparedPen } from "./prepare";
 import { InkSpace } from "./space";
 import type { BoardElement, ViewPort } from "../types";
 import { observeRemovals } from "../collaboration/removals";
@@ -29,7 +33,6 @@ import { maxEraserDiameter, penTools, type Pen } from "./preferences";
 import ViewportUtil, { CULL_CELL_PX } from "../utils/ViewportUtil";
 
 type Sample = HandwriteInputPoint & { time: number };
-type StoredBrush = { version: 1; tool: InkTool; pen: boolean; brush: InkBrush; count: number };
 type Frame = { x: number; y: number; width: number; height: number };
 type Engine = ReturnType<typeof createWhiteboardInk>;
 type Shape = ReturnType<Engine["shape"]> | ReturnType<Engine["fixedShape"]>;
@@ -64,7 +67,7 @@ export function brushFor(tool: InkTool, pen: Pen, motionScale?: number) {
     return motionBrush(pen.width, pen.response, motionScale);
   return naturalBrush(pen.width / (tool === "high" ? 3.5 : 1), pen.response);
 }
-function checkedSamples(node: Node, meta: StoredBrush, packed?: Float64Array) {
+function checkBrush(node: Node, meta: StoredBrush) {
   if (
     !meta ||
     meta.version !== 1 ||
@@ -86,6 +89,9 @@ function checkedSamples(node: Node, meta: StoredBrush, packed?: Float64Array) {
     meta.brush.width > 64
   )
     throw invalid();
+}
+function checkedSamples(node: Node, meta: StoredBrush, packed?: Float64Array) {
+  checkBrush(node, meta);
   if (packed) {
     // 解码器已检查每一列的有限性，时间顺序和压力范围仍以双精度原值判定。
     if (packed.length !== meta.count * 4) throw invalid();
@@ -154,6 +160,8 @@ export class InkModel {
   readonly engine: Engine;
   readonly blocks: InkBlocks;
   private readonly writer: InkBlockWriter;
+  private readonly preparation: InkPreparation;
+  private firstBatch = true;
   private reader = createHandwriteReader();
   private readonly fixed = new WeakMap<
     InkPoint[],
@@ -195,9 +203,12 @@ export class InkModel {
     module: WebAssembly.Module
   ) {
     this.engine = createWhiteboardInk(module);
+    this.preparation = new InkPreparation(module);
     this.blocks = new InkBlocks(
       binding.options.types,
-      new InkPacks(binding.options.readResource, binding.options.inkDrafts)
+      new InkPacks(binding.options.readResource, binding.options.inkDrafts, (pack, rows) =>
+        this.prepare(pack, rows)
+      )
     );
     this.writer = new InkBlockWriter(binding.options.types);
     // 命中画布不参与页面绘制，避免首次擦除时同步初始化页面的 Canvas 后端。
@@ -322,7 +333,48 @@ export class InkModel {
       throw invalid();
     return { color, opacity, width };
   }
+  close() {
+    this.preparation.close();
+    this.blocks.packs.close();
+  }
+  private prepare(pack: InkPack, rows: readonly InkRow[]) {
+    if (!this.preparation.available) return;
+    const batch = this.blocks.pressureBatch(pack, rows);
+    if (!batch) return;
+    // 第一份就绪原件直接显示，后续批次与已有笔迹的挂载并行。
+    if (this.firstBatch) {
+      this.firstBatch = false;
+      return;
+    }
+    const pens = [];
+    try {
+      for (const { node, encoded } of batch) {
+        const meta = node.data.inkStroke as unknown as StoredBrush;
+        checkBrush(node, meta);
+        pens.push({ encoded, meta, width: this.appearance(node).width });
+      }
+    } catch {
+      return;
+    }
+    return this.preparation.build(pens)?.then(prepared => {
+      if (!prepared || this.binding.closed) return;
+      const current = this.blocks.preparing(pack);
+      if (!current) return;
+      batch.forEach(({ node }, i) => {
+        if (current.has(node) && this.blocks.get(node.id) === node) {
+          try {
+            this.resolveView(node, prepared[i]);
+          } catch {
+            // 单笔异常由正常投影路径判定，不能让同一原件中的其他笔迹无法加载。
+          }
+        }
+      });
+    });
+  }
   view(node: Node): StrokeView {
+    return this.resolveView(node);
+  }
+  private resolveView(node: Node, prepared?: PreparedPen): StrokeView {
     const known = this.views.get(node);
     if (known) return known;
     const { color, opacity, width } = this.appearance(node);
@@ -334,7 +386,8 @@ export class InkModel {
     if (data.inkStroke !== undefined) {
       const meta = data.inkStroke as unknown as StoredBrush;
       const points =
-        this.samples.get(node) ?? checkedSamples(node, meta, this.blocks.pressureRows(node));
+        this.samples.get(node) ??
+        checkedSamples(node, meta, prepared?.points ?? this.blocks.pressureRows(node));
       this.samples.set(node, points);
       const rows = points instanceof Float64Array ? points : new Float32Array(points.length * 4);
       if (!(points instanceof Float64Array)) {
@@ -346,10 +399,8 @@ export class InkModel {
         });
       }
       tool = meta.tool;
-      const brush = { ...meta.brush, width: width / (tool === "high" ? 3.5 : 1) };
-      const stroke = createStroke(rows, tool, 0, 1, meta.pen ? "笔" : "鼠标");
-      if (!meta.pen) for (let i = 2; i < stroke.rows.length; i += 4) stroke.rows[i] = -1;
-      shape = this.engine.shape({ ...stroke, brush, cuts: readCuts(node) });
+      const stroke = pressureStroke(rows, meta, width);
+      shape = this.engine.shape({ ...stroke, cuts: readCuts(node) }, prepared?.preview);
     } else {
       const original = this.reader.read(node);
       const factor = width / original.style.size;

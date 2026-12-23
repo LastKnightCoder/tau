@@ -57,11 +57,21 @@ async function seed(sealed?: SeedBlock[]) {
   }
 }
 
-function observeOpening() {
+function observeOpening(waitForInput: boolean) {
+  let previous = 0,
+    longestGap = 0,
+    lastCount = 0;
+  const frame = () => {
+    const now = performance.now();
+    if (previous) longestGap = Math.max(longestGap, now - previous);
+    previous = now;
+    if (!performance.getEntriesByName("ink-input-ready").length) requestAnimationFrame(frame);
+  };
   window.addEventListener(
     "click",
     () => {
       performance.mark("ink-board-click");
+      if (waitForInput) frame();
       window.addEventListener("pointerdown", () => performance.mark("ink-tool-press"), {
         once: true,
         capture: true,
@@ -73,14 +83,24 @@ function observeOpening() {
     }
   );
   const ready = new MutationObserver(() => {
-    if (document.querySelector("[data-whiteboard-root] [data-wb-stroke]")) {
-      if (!performance.getEntriesByName("ink-first-commit").length)
-        performance.mark("ink-first-commit");
-      if (!document.querySelector("[data-ink-unavailable]")) {
-        performance.mark("ink-visible-commit");
-        ready.disconnect();
+    if (!performance.getEntriesByName("ink-visible-commit").length) {
+      const count = document.querySelectorAll("[data-whiteboard-root] [data-wb-stroke]").length;
+      if (count && count !== lastCount) {
+        if (!lastCount) performance.mark("ink-first-commit");
+        lastCount = count;
+        performance.mark("ink-mounted", { detail: count });
       }
+      if (count && !document.querySelector("[data-ink-unavailable]"))
+        performance.mark("ink-visible-commit");
     }
+    // 预留区仍在加载时，当前可写区可能已就绪。两次提交单独记录。
+    if (waitForInput && !performance.getEntriesByName("ink-input-ready").length) {
+      if (!document.querySelector("[data-whiteboard-root] [data-ink-input]")) return;
+      performance.mark("ink-input-ready", {
+        detail: Math.max(longestGap, performance.now() - previous),
+      });
+    }
+    if (performance.getEntriesByName("ink-visible-commit").length) ready.disconnect();
   });
   ready.observe(document.body, { childList: true, subtree: true });
 }
@@ -105,6 +125,7 @@ async function sample(page: Page, watchPan: boolean) {
     performance.clearMeasures("ink-compute");
     performance.clearMeasures("ink-queue");
     performance.clearMeasures("ink-redraw");
+    performance.clearMeasures("ink-return");
     performance.clearMarks("ink-scene");
     performance.clearMeasures("ink-receipt");
     performance.clearMeasures("ink-overhead");
@@ -179,6 +200,7 @@ async function sample(page: Page, watchPan: boolean) {
         overhead: timings("ink-overhead"),
         queue: timings("ink-queue"),
         redraw: timings("ink-redraw"),
+        delivery: timings("ink-return"),
         receipt: timings("ink-receipt"),
         frames: stats(frames),
         release: stats(releases),
@@ -260,6 +282,12 @@ for (const sync of [false, true])
           constructor(url: string | URL, options?: WorkerOptions) {
             super(url, options);
             this.addEventListener("message", ({ data }) => {
+              if (
+                Array.isArray(data) &&
+                data[0]?.preview?.parts &&
+                data[0]?.points instanceof Float64Array
+              )
+                performance.mark("ink-prepared", { detail: data.length });
               if (typeof data?.painted !== "number" || typeof data.completedAt !== "number") return;
               const start = data.painted;
               const received = performance.now();
@@ -277,6 +305,8 @@ for (const sync of [false, true])
               }
               performance.measure("ink-queue", { start, end: begin });
               performance.measure("ink-redraw", { start, end });
+              // 按发起时刻归入同一手势，避免晚到的回执落入下一轮。
+              performance.measure("ink-return", { start, duration: received - end });
             });
           }
         };
@@ -306,7 +336,7 @@ for (const sync of [false, true])
         }
       };
       await startProfile();
-      await page.evaluate(observeOpening);
+      await page.evaluate(observeOpening, true);
       const start = Date.now();
       await page.locator("article[data-whiteboard-id]").filter({ hasText: title }).first().click();
       const click = (name: string) => root.getByRole("button", { name, exact: true }).click();
@@ -337,7 +367,24 @@ for (const sync of [false, true])
           const end = performance.getEntriesByName("ink-first-commit")[0];
           const all = performance.getEntriesByName("ink-visible-commit")[0];
           const press = performance.getEntriesByName("ink-tool-press")[0];
+          const input = performance.getEntriesByName("ink-input-ready")[0] as PerformanceMark;
           return {
+            batches: start
+              ? performance
+                  .getEntriesByName("ink-mounted")
+                  .map(entry =>
+                    [
+                      Math.round(entry.startTime - start.startTime),
+                      (entry as PerformanceMark).detail,
+                    ].join("/")
+                  )
+                  .join(" ")
+              : null,
+            prepared: performance
+              .getEntriesByName("ink-prepared")
+              .reduce((count, mark) => count + (mark as PerformanceMark).detail, 0),
+            inputCommit: start && input ? Math.round(input.startTime - start.startTime) : null,
+            openGap: input ? Math.round(input.detail) : null,
             visibleCommit: start && all ? Math.round(all.startTime - start.startTime) : null,
             firstCommit: start && end ? Math.round(end.startTime - start.startTime) : null,
             commitToPress: end && press ? Math.round(press.startTime - end.startTime) : null,
@@ -416,6 +463,7 @@ for (const sync of [false, true])
           expect(result.compute.n).toBeGreaterThan(0);
           expect(result.receipt.n).toBe(result.compute.n);
           expect(result.redraw.n + result.clockSkew).toBe(result.compute.n);
+          expect(result.delivery.n).toBe(result.redraw.n);
           await expect(root.locator("[data-ink-raster]")).toHaveCount(1);
         }
         await finishProfile(phase);
@@ -830,7 +878,7 @@ for (const sync of [false, true])
             if (await welcome.isVisible()) await welcome.click();
             const listB = receiver.page.getByRole("button", { name: "白板", exact: true }).first();
             await listB.click();
-            await receiver.page.evaluate(observeOpening);
+            await receiver.page.evaluate(observeOpening, false);
             await receiver.page
               .locator("article[data-whiteboard-id]")
               .filter({ hasText: title })

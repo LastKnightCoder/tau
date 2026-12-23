@@ -307,6 +307,13 @@ function pressureContact(rows, stroke, mask, bounds, visible, pixel) {
       const d = Math.sqrt(nx * nx + ny * ny);
       // 橡皮中心段在最近点法线的背面，两个采样圆都在外侧时切线之间也没有交集。
       if (d > r + radius && (ax - u) * nx + (ay - v) * ny > (ar + radius) * d) continue;
+      // 用较大的采样半径包住整段。橡皮两端都在扩张后的带状区同侧之外才排除。
+      const sx = px - ax,
+        sy = py - ay,
+        from = sx * (y - ay) - sy * (x - ax),
+        to = from + sx * dy - sy * dx,
+        limit = (Math.max(ar, r) + radius) * Math.sqrt(sx * sx + sy * sy);
+      if ((from > limit && to > limit) || (from < -limit && to < -limit)) continue;
       first = Math.min(first, prev);
       end = Math.max(end, i + 4);
       if (d > 0 && Math.min(r, mask.radius) > inset && d + 2 * inset < r + mask.radius) {
@@ -392,9 +399,24 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
     const r = mask.radius * 0.8;
     if (hit(px - r, py) || hit(px + r, py) || hit(px, py - r) || hit(px, py + r)) return true;
   }
-  for (let i = 0; rows && i < rows.length; i += 4) {
+  let firstRow = 0,
+    endRow = rows?.length ?? 0;
+  if (
+    rows &&
+    mask?.points?.length &&
+    mask.points.length <= 8 &&
+    !mask.contains &&
+    !mask.transform
+  ) {
+    const result = pressureContact(rows, stroke, mask, bounds, visible, 1 / (ratio * scale));
+    if (typeof result === "boolean") return result;
+    // 可能相交的区间包含两端采样圆和中间的折返段。只有它们的中心线需要逐点核对。
+    firstRow = result.first;
+    endRow = result.end;
+  }
+  for (let i = firstRow; i < endRow; i += 4) {
     if (visible(rows[i], rows[i + 1])) return true;
-    if (!i || !region) continue;
+    if (i === firstRow || !region) continue;
     const px = rows[i - 4],
       py = rows[i - 3],
       dx = rows[i] - px,
@@ -420,20 +442,11 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
       if (visible(px + dx * outside, py + dy * outside)) return true;
     }
   }
-  let localOutline;
-  if (
-    rows &&
-    mask?.points?.length &&
-    mask.points.length <= 8 &&
-    !mask.contains &&
-    !mask.transform
-  ) {
-    const result = pressureContact(rows, stroke, mask, bounds, visible, 1 / (ratio * scale));
-    if (typeof result === "boolean") return result;
-    // 仅缩小点查询范围，保留相邻圆和中间折返段。栅格化仍用整笔，裁短路径会改变相切像素的覆盖。
-    if (geometry.detailed && (result.end - result.first) * 2 < rows.length)
-      localOutline = pressureOutline(rows, result.end, new Path2D(), result.first);
-  }
+  // 只缩小点查询范围。栅格化仍用整笔，裁短路径会改变相切像素的覆盖。
+  const localOutline =
+    geometry.detailed && (endRow - firstRow) * 2 < rows.length
+      ? pressureOutline(rows, endRow, new Path2D(), firstRow)
+      : undefined;
   const { outline } = geometry;
   const hitOutline = localOutline ?? outline;
   const tile = 256;
