@@ -134,8 +134,23 @@ export const importWhiteboardDocumentResource = (
 export const readWhiteboardDocumentResource = async (
   leaseId: string,
   reference: string,
-  original?: { size: number; hash: string }
+  original?: { size: number; hash: string },
+  purpose?: "ink"
 ) => {
+  if (purpose === "ink" && !original) {
+    const { bytes, hash } = await call<
+      Pick<import("@tau/collaboration").InkOriginal, "bytes" | "hash">
+    >("resource-read", leaseId, reference, "byFile");
+    return {
+      name: hash + ".ink",
+      mime: "application/octet-stream",
+      size: bytes.byteLength,
+      read: async (offset: number, length: number) => {
+        if (offset !== 0 || length !== bytes.byteLength) throw new Error("原件读取范围无效");
+        return bytes;
+      },
+    };
+  }
   const file = original
     ? {
         name: original.hash + ".ink",

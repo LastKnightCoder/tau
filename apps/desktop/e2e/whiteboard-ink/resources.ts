@@ -185,13 +185,23 @@ export function inkReads(app: ElectronApplication, reset = false) {
         bytes: number;
         failed: number;
         fault: string;
+        infoRequests: number;
+        spanMs: number;
         busyMs: number;
         longestMs: number;
       };
     };
     if (reset) inkReads.fault = "";
-    const { count, bytes, failed, busyMs, longestMs } = inkReads;
-    return { count, bytes, failed, busyMs: +busyMs.toFixed(2), longestMs: +longestMs.toFixed(2) };
+    const { count, bytes, failed, infoRequests, spanMs, busyMs, longestMs } = inkReads;
+    return {
+      count,
+      bytes,
+      failed,
+      infoRequests,
+      spanMs: +spanMs.toFixed(2),
+      busyMs: +busyMs.toFixed(2),
+      longestMs: +longestMs.toFixed(2),
+    };
   }, reset);
 }
 

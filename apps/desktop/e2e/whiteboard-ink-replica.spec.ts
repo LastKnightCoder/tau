@@ -57,6 +57,34 @@ async function seed(sealed?: SeedBlock[]) {
   }
 }
 
+function observeOpening() {
+  window.addEventListener(
+    "click",
+    () => {
+      performance.mark("ink-board-click");
+      window.addEventListener("pointerdown", () => performance.mark("ink-tool-press"), {
+        once: true,
+        capture: true,
+      });
+    },
+    {
+      once: true,
+      capture: true,
+    }
+  );
+  const ready = new MutationObserver(() => {
+    if (document.querySelector("[data-whiteboard-root] [data-wb-stroke]")) {
+      if (!performance.getEntriesByName("ink-first-commit").length)
+        performance.mark("ink-first-commit");
+      if (!document.querySelector("[data-ink-unavailable]")) {
+        performance.mark("ink-visible-commit");
+        ready.disconnect();
+      }
+    }
+  });
+  ready.observe(document.body, { childList: true, subtree: true });
+}
+
 async function sample(page: Page, watchPan: boolean) {
   return page.evaluateHandle(async watchPan => {
     let lastWheel = 0,
@@ -278,33 +306,7 @@ for (const sync of [false, true])
         }
       };
       await startProfile();
-      await page.evaluate(() => {
-        window.addEventListener(
-          "click",
-          () => {
-            performance.mark("ink-board-click");
-            window.addEventListener("pointerdown", () => performance.mark("ink-tool-press"), {
-              once: true,
-              capture: true,
-            });
-          },
-          {
-            once: true,
-            capture: true,
-          }
-        );
-        const ready = new MutationObserver(() => {
-          if (document.querySelector("[data-whiteboard-root] [data-wb-stroke]")) {
-            if (!performance.getEntriesByName("ink-first-commit").length)
-              performance.mark("ink-first-commit");
-            if (!document.querySelector("[data-ink-unavailable]")) {
-              performance.mark("ink-visible-commit");
-              ready.disconnect();
-            }
-          }
-        });
-        ready.observe(document.body, { childList: true, subtree: true });
-      });
+      await page.evaluate(observeOpening);
       const start = Date.now();
       await page.locator("article[data-whiteboard-id]").filter({ hasText: title }).first().click();
       const click = (name: string) => root.getByRole("button", { name, exact: true }).click();
@@ -828,6 +830,7 @@ for (const sync of [false, true])
             if (await welcome.isVisible()) await welcome.click();
             const listB = receiver.page.getByRole("button", { name: "白板", exact: true }).first();
             await listB.click();
+            await receiver.page.evaluate(observeOpening);
             await receiver.page
               .locator("article[data-whiteboard-id]")
               .filter({ hasText: title })
@@ -841,7 +844,12 @@ for (const sync of [false, true])
               timeout: 30000,
             });
             const remote = await inkReads(receiver.app);
-            console.log("INK_REMOTE_READ", JSON.stringify(remote));
+            const visibleCommit = await receiver.page.evaluate(() => {
+              const start = performance.getEntriesByName("ink-board-click")[0];
+              const end = performance.getEntriesByName("ink-visible-commit")[0];
+              return start && end ? Math.round(end.startTime - start.startTime) : null;
+            });
+            console.log("INK_REMOTE_READ", JSON.stringify({ ...remote, visibleCommit }));
             if (original || automatic) expect(remote.count).toBeGreaterThan(0);
             if (original && screens >= 8 && original.files > 3)
               expect(remote.bytes).toBeLessThan(original.stored);

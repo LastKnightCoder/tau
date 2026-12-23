@@ -60,10 +60,13 @@ if (process.env.TAU_INK_PACK_AUDIT === "1") {
     bytes: 0,
     failed: 0,
     fault: process.env.TAU_INK_PACK_FAULT || "",
+    infoRequests: 0,
+    spanMs: 0,
     busyMs: 0,
     longestMs: 0,
   };
-  let active = 0,
+  let first,
+    active = 0,
     start = 0;
   const handle = ipcMain.handle.bind(ipcMain);
   ipcMain.handle = (channel, listener) => {
@@ -77,6 +80,12 @@ if (process.env.TAU_INK_PACK_AUDIT === "1") {
         }
         return listener(...args);
       });
+    if (channel === "whiteboard-document:resource-info")
+      return handle(channel, (...args) => {
+        first ??= performance.now();
+        audit.inkReads.infoRequests++;
+        return listener(...args);
+      });
     if (channel !== "whiteboard-document:resource-read") return handle(channel, listener);
     return handle(channel, async (...args) => {
       const info = audit.inkReads;
@@ -86,26 +95,30 @@ if (process.env.TAU_INK_PACK_AUDIT === "1") {
       }
       // 多份原件并发读取时，只累计主进程至少有一次请求在途的区间。
       const begin = performance.now();
+      first ??= begin;
       if (active++ === 0) start = begin;
-      let bytes;
+      let result;
       try {
-        bytes = await listener(...args);
+        result = await listener(...args);
       } finally {
         const end = performance.now();
+        // 首屏从首次查询信息或读原件起算，包含两次请求间的调度空档。
+        info.spanMs = end - first;
         info.longestMs = Math.max(info.longestMs, end - begin);
         info.busyMs += end - start;
         start = end;
         active--;
       }
+      const bytes = result.bytes ?? result;
       if (info.fault === "corrupt") {
         info.failed++;
         const copy = new Uint8Array(bytes);
         copy[0] ^= 1;
-        return copy;
+        return result.bytes ? { ...result, bytes: copy } : copy;
       }
       info.count++;
       info.bytes += bytes.byteLength;
-      return bytes;
+      return result;
     });
   };
 }

@@ -496,21 +496,31 @@ export function registerWhiteboardDocumentIpc(
       event,
       leaseId: string,
       reference: string,
-      range: import("@tau/collaboration").WhiteboardResourceRange
+      range: import("@tau/collaboration").WhiteboardResourceRange | "byFile"
     ) => {
       const context = resourceContext(event, leaseId);
       await resourceAccess(context.key);
-      const bytes = await module().assets.readTransferChunk(
-        context.url,
-        context.documentId,
-        reference,
-        range,
-        context.resolve
-      );
+      const assets = module().assets;
+      const alias = range === "byFile" ? context.alias(reference) : undefined;
+      const result =
+        range === "byFile"
+          ? await assets.readInkPack(context.url, context.documentId, reference, context.resolve)
+          : await assets.readTransferChunk(
+              context.url,
+              context.documentId,
+              reference,
+              range,
+              context.resolve
+            );
       context.check();
-      resourceContext(event, leaseId);
       await resourceAccess(context.key);
-      return bytes;
+      context.check();
+      if (range === "byFile") {
+        const current = context.alias(reference);
+        if (current?.reference !== alias?.reference || current?.name !== alias?.name)
+          throw new Error("手写原件映射已变化");
+      }
+      return result;
     }
   );
   handle(

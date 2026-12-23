@@ -135,7 +135,8 @@ export interface WhiteboardBindingOptions {
   createContentCopy?: (elementId: string) => Promise<number>;
   readResource?: (
     reference: string,
-    original?: { size: number; hash: string }
+    original?: { size: number; hash: string },
+    purpose?: "ink"
   ) => Promise<TransferResourceReader>;
   uploadResource?: (file: TransferResourceFile) => Promise<string>;
   importResource?: (reference: string, sourceDocumentId: string) => Promise<string>;

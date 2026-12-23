@@ -91,6 +91,7 @@ export class ReplicaResourceFiles {
   }
   private readonly downloads = new ReplicaResourceDownloads();
   private readonly cacheUse: CacheUse;
+  private pendingAccess?: Promise<void>;
   private readBatches = 0;
   private pendingReadTrim = false;
   constructor(
@@ -186,13 +187,19 @@ export class ReplicaResourceFiles {
       const oldest = ids.reduce((a, b) => (recent[a]! <= recent[b]! ? a : b));
       delete recent[oldest];
     }
-    // 只影响本机清理顺序。缓存写入失败不改变文件保护和已核验的读取结果。
-    const save = async () =>
-      this.atomic(this.accessPath(), Buffer.from(JSON.stringify(recent)), check);
-    this.cacheUse.saving = (this.cacheUse.saving ?? Promise.resolve())
-      .then(save)
-      .catch(() => undefined);
-    await this.cacheUse.saving;
+    // 排队期间的访问共用一份快照。开始写出后再有访问，仍排在当前原子写之后。
+    if (!this.pendingAccess) {
+      const save = async () => {
+        this.pendingAccess = undefined;
+        await this.atomic(this.accessPath(), Buffer.from(JSON.stringify(recent)), check);
+      };
+      // 访问记录只影响本机排序，写入失败不改变原件保护和校验结果。
+      this.pendingAccess = (this.cacheUse.saving ?? Promise.resolve())
+        .then(save)
+        .catch(() => undefined);
+      this.cacheUse.saving = this.pendingAccess;
+    }
+    await this.pendingAccess;
     this.checked(check);
   }
   private async refreshObjects(check: Check, noRemoteCollection = false) {

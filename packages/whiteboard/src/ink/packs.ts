@@ -13,7 +13,7 @@ import {
 } from "@tau/collaboration";
 import type { WhiteboardCanvasType } from "../collaboration/types";
 import { InkPackIndex } from "./pack-index";
-import type { TransferResourceReader } from "../collaboration/transfer-file";
+import type { WhiteboardBindingOptions } from "../collaboration/binding";
 
 export const packType = "host.whiteboard.ink-pack";
 export const blockType = "host.whiteboard.ink-block";
@@ -25,10 +25,7 @@ const invalid = () => new Error("手写原件无法核对，已保留原文档")
 const encoder = new TextEncoder();
 type Create = Extract<WhiteboardModelCommand, { type: "create" }>;
 
-type ReadFile = (
-  reference: string,
-  original?: { size: number; hash: string }
-) => Promise<TransferResourceReader>;
+type ReadFile = NonNullable<WhiteboardBindingOptions["readResource"]>;
 type Upload = (bytes: Uint8Array<ArrayBuffer>, hash: string) => Promise<string>;
 
 export interface InkPack {
@@ -146,7 +143,7 @@ export async function sealInkBlocks(
 async function readPack(source: InkPack, read: ReadFile) {
   const expected =
     source.hash && source.size ? { size: source.size, hash: source.hash } : undefined;
-  const file = await read(source.reference, expected);
+  const file = await read(source.reference, expected, "ink");
   const size = expected?.size ?? file.size;
   const hash = expected?.hash ?? /^([a-f0-9]{64})\.ink$/.exec(file.name)?.[1];
   if (!hash || file.size !== size || !Number.isSafeInteger(size) || size <= 0 || size > limit)
@@ -291,7 +288,8 @@ export class InkPacks {
     this.changed();
   };
   private schedule() {
-    this.enqueue(this.required, 3);
+    // 当前操作区的自动封存原件按短批次写入。最多八份在途，整批封装的大文件仍限制为三份。
+    this.enqueue(this.required, 8);
     // 画布为平移多挂载了屏外笔迹，预留一个并发槽给实际可操作的区域。
     if (this.required !== this.visible) this.enqueue(this.visible, 2);
     this.enqueue(this.ahead, 2);
@@ -300,6 +298,7 @@ export class InkPacks {
     for (const [id, source] of queue) {
       if (this.loading.size >= concurrency || this.closed) return;
       if (this.has(source) || this.errors.has(id) || this.loading.has(id)) continue;
+      if (source.hash && this.loading.size >= 3) return;
       this.loading.add(id);
       void this.load(source)
         .catch(() => {

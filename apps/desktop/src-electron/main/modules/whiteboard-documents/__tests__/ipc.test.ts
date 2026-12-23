@@ -24,6 +24,7 @@ import overwriteResources from "@tau/db-schema/src/replication/overwrite-resourc
 import { resourceReferenceId } from "@tau/db-schema/replication";
 import {
   WhiteboardModel,
+  INK_PACK_BYTES,
   createWhiteboardDocument,
   exportWhiteboardTransfer,
 } from "@tau/collaboration";
@@ -395,6 +396,36 @@ it("已存储的媒体按文档登记为不透明引用，错误窗口和已关�
   await call("release", 1, view.leaseId);
   await expect(resourceBytes(1, view.leaseId, reference)).rejects.toThrow();
   await expect(original(1)).rejects.toThrow();
+});
+it("按文件登记的手写原件只在租约有效、长度合规且内容符合登记摘要时返回", async () => {
+  const [view] = await opened();
+  const files = localResourceFixture(must(state.databases.get("A"), "database"), state.dir);
+  const register = async (name: string, bytes: Uint8Array) => {
+    const source = await files.importFile(savedFile(name, bytes));
+    return call("resource-prepare", 1, view.leaseId, source, {
+      name,
+      mime: "application/octet-stream",
+    });
+  };
+  const read = (reference: string, owner = 1) =>
+    call("resource-read", owner, view.leaseId, reference, "byFile");
+  const bytes = new TextEncoder().encode('[1,[["pen","sample"]]]');
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const reference = await register(hash + ".ink", bytes);
+  expect(await read(reference)).toEqual({ bytes, hash });
+  await expect(read(reference, 2)).rejects.toThrow("窗口");
+  const changed = bytes.slice();
+  changed[0] ^= 1;
+  await expect(read(await register(hash + ".ink", changed))).rejects.toThrow("内容不一致");
+  const large = new Uint8Array(INK_PACK_BYTES + 1);
+  const name = createHash("sha256").update(large).digest("hex") + ".ink";
+  await expect(read(await register(name, large))).rejects.toThrow("信息无效");
+  const pending = read(reference);
+  state.windowToDatabase.set(1, "B");
+  await expect(pending).rejects.toThrow("旧资料库");
+  state.windowToDatabase.set(1, "A");
+  await call("release", 1, view.leaseId);
+  await expect(read(reference)).rejects.toThrow();
 });
 it("切走白板取消粘贴时暂存原件可读，但不会进入覆盖同步清单", async () => {
   const [a, b] = await opened();
