@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Node, type Descendant } from "slate";
 import type { MindMapNodeData } from "@/components/MindMap/types";
+import { defaultContentEventBus } from "@/utils/event-bus/content-event-bus";
 import { importFromMarkdown } from "@/utils/markdown";
 import type { VLNote } from "@/types/vibe-learning";
 
@@ -253,4 +254,23 @@ it("新建笔记保存后父组件立即回传同一实体时保留正在编辑�
   expect(JSON.parse(editor().value)).toEqual(content("未重置的草稿"));
   expect(state.create).toHaveBeenCalledOnce();
   expect(state.read).not.toHaveBeenCalled();
+});
+
+it("AI 补写已打开的导图后，无需切换笔记就能看到新分支", async () => {
+  state.read.mockResolvedValueOnce({ content: content("我先查看资源列表。") });
+  await render(mindmap);
+  state.read.mockResolvedValue(storedMap);
+  await act(async () => {
+    defaultContentEventBus.createEditor().publishContentEvent("content:updated", {
+      id: mindmap.contentId,
+      ...storedMap,
+      count: 1,
+      refCount: 1,
+      createTime: 100,
+      updateTime: 200,
+    });
+  });
+  await vi.waitFor(() =>
+    expect(container.querySelector("li li")?.firstChild?.textContent).toBe("监督学习")
+  );
 });

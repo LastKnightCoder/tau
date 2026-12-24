@@ -338,6 +338,8 @@
   "resource.extractFailed": "Could not extract the web page content",
   "cloze.accuracy": "Accuracy: {{correct}} / {{total}} ({{percent}}%)",
   "task.generateFailed": "Generation failed",
+  "task.emptyResponse": "The model returned no content. Please retry.",
+  "task.invalidMindMap": "The generated mind map is invalid. Please retry.",
   "task.saveFailed": "Could not save",
   "task.modelMissing": "Configure an AI model in settings first",
   "phase.analyzing": "Analyzing resources",

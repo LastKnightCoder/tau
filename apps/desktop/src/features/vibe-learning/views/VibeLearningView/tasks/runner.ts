@@ -5,6 +5,7 @@ import { NotebookUiError } from "../../../i18n";
  * 离开页面任务照跑；状态写进 useVLTaskStore 供目录与执行过程页订阅。
  */
 
+import { parseMindMapList } from "@/components/ChatSidebar/MindMapRenderer/parseMindMapList";
 import { PPTWorkspace } from "@/services/ppt/workspace";
 import { decodePPTFiles, type PPTFiles } from "@/services/ppt/document";
 import type { Descendant } from "slate";
@@ -551,8 +552,9 @@ async function executeInner(
   if (LIVE_SAVE.includes(input.kind) && runtime.contentId) {
     const contentId = runtime.contentId;
     liveTimer = setInterval(() => {
+      writer.flush();
       const output = store().tasks[taskId]?.output ?? "";
-      if (!output || output === liveSaved) return;
+      if (!output.trim() || output === liveSaved) return;
       liveSaved = output;
       const markdown = sanitizeVLCitationsInMarkdown(output, {
         allowedResourceIds: input.resourceIds,
@@ -681,6 +683,7 @@ async function executeInner(
             canReceive() &&
             writer.queue(t => ({
               phaseSource: "builtin",
+              ...(executions.length && t.turns.at(-1)?.id === turnId ? { output: "" } : {}),
               phase:
                 runtime.ppt && executions.at(-1)?.toolName === "ppt_check"
                   ? "checking-presentation"
@@ -766,6 +769,7 @@ async function executeInner(
   } catch (error) {
     await stopLiveSave();
     await closeRuntimeWorkspace(runtime);
+    writer.flush();
     // 已写出的正文照常落库（仅半截也可用的类型），产物不白费
     const partial = store().tasks[taskId]?.output ?? "";
     if (partial && KEEP_PARTIAL.includes(input.kind)) {
@@ -850,6 +854,9 @@ async function persist(taskId: string, runtime: Runtime, content: string) {
     runtime.ppt = undefined;
     return;
   }
+  if (!content.trim()) {
+    throw new NotebookUiError("task.emptyResponse", "模型没有返回正文，请重试");
+  }
   switch (input.kind) {
     case "outline":
     case "highlights":
@@ -866,9 +873,14 @@ async function persist(taskId: string, runtime: Runtime, content: string) {
     }
     case "mindmap":
       if (contentId) {
-        await commands.replaceContent(contentId, {
-          markdown: stripVLCitationDirectives(content.trim()),
-        });
+        const markdown = stripVLCitationDirectives(content.trim());
+        try {
+          if (!parseMindMapList(markdown)) throw new Error("空导图");
+        } catch {
+          throw new NotebookUiError("task.invalidMindMap", "生成的思维导图格式无效，请重试");
+        }
+        const saved = await commands.replaceContent(contentId, { markdown });
+        if (!saved) throw new NotebookUiError("task.saveFailed", "保存失败");
       }
       return;
     case "ppt":

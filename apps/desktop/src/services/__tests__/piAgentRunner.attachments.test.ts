@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Role } from "@/constants";
 
 const mocks = vi.hoisted(() => ({
+  subscribe: vi.fn<(id: string, listener: (event: unknown) => void) => () => void>(
+    () => () => undefined
+  ),
   prompt: vi.fn(async (): Promise<{ ok: boolean; error?: string }> => ({
     ok: false,
     error: "不应发送",
@@ -16,7 +19,7 @@ vi.mock("@/commands/piSession", () => ({
   piSessionAbort: async () => ({ ok: true }),
   piSessionDispose: mocks.dispose,
   piSessionPrompt: mocks.prompt,
-  onPiSessionEvent: () => () => undefined,
+  onPiSessionEvent: mocks.subscribe,
 }));
 vi.mock("@/agent/toolRegistryAgentTools", () => ({ getToolRegistryAgentTools: () => [] }));
 vi.mock("@/services/piToolBridge", () => ({
@@ -24,7 +27,7 @@ vi.mock("@/services/piToolBridge", () => ({
   registerPiToolSessionContext: vi.fn(),
   unregisterPiToolSessionContext: vi.fn(),
 }));
-vi.mock("@/services/piLLM", () => ({ toPiChatMessages: () => ({}) }));
+
 vi.mock("../chatDatabase", () => ({ getChatDatabase: () => "test" }));
 vi.mock("@/utils/resouce", () => ({ remoteResourceToLocal: mocks.download }));
 
@@ -89,4 +92,23 @@ describe("一次性 pi 运行的附件准备", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.dispose).not.toHaveBeenCalled();
   });
+});
+
+it("工具轮开场白不会在末轮只有思考时成为正文，有正式回答时只取末轮", async () => {
+  for (const answer of ["", "最终正文"]) {
+    mocks.prompt.mockImplementationOnce(async () => {
+      const emit = mocks.subscribe.mock.calls.at(-1)?.[1];
+      if (!emit) throw new Error("会话未订阅");
+      const end = (content: unknown[]) =>
+        emit({ type: "message_end", message: { role: "assistant", content } });
+      end([{ type: "text", text: "我先查看资源列表。" }, { type: "toolCall" }]);
+      end([
+        { type: "thinking", thinking: "构建导图" },
+        ...(answer ? [{ type: "text", text: answer }] : []),
+      ]);
+      return { ok: true };
+    });
+    const handle = runPiAgent({ ...options, messages: [{ role: Role.User, content: "生成导图" }] });
+    expect(await handle.result).toMatchObject({ ok: true, lastAssistantText: answer });
+  }
 });

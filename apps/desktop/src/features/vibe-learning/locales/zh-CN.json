@@ -350,6 +350,8 @@
   "resource.extractFailed": "无法提取网页内容",
   "cloze.accuracy": "正确率：{{correct}} / {{total}} ({{percent}}%)",
   "task.generateFailed": "生成失败",
+  "task.emptyResponse": "模型没有返回正文，请重试",
+  "task.invalidMindMap": "生成的思维导图格式无效，请重试",
   "task.saveFailed": "保存失败",
   "task.modelMissing": "请先在设置中配置 AI 模型",
   "phase.analyzing": "分析资料",
