@@ -68,7 +68,7 @@ export function observeViewport(board: Board, container: HTMLDivElement, memory?
       Math.round(height * zoom) === container.clientHeight
     )
       return;
-    ViewPortTransforms.onContainerResize(board);
+    ViewPortTransforms.onContainerResize(board, memory?.resizeAnchor);
   };
   const observer = new ResizeObserver(resize);
   observer.observe(container);

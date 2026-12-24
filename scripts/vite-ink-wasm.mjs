@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fileURLToPath(new URL("../../../packages/ink/", import.meta.url));
+const root = fileURLToPath(new URL("../packages/ink/", import.meta.url));
 const name = "virtual:tau-ink-wasm";
 const target = "wasm32-unknown-unknown";
 

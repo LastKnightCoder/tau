@@ -139,7 +139,7 @@ vi.mock("@/commands/whiteboard-document", () => ({
     drained: async () => {},
   },
 }));
-vi.mock("@/services/whiteboard-documents/outbox", () => ({
+vi.mock("@tau/collaboration/whiteboard-outbox", () => ({
   IndexedWhiteboardOutbox: class {
     async list() {
       return [];

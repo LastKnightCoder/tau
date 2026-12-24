@@ -1,7 +1,7 @@
 import { configDefaults, defineConfig } from "vitest/config";
 import { createRequire } from "node:module";
 import path from "path";
-import { inkWasmPlugin } from "./scripts/vite-ink-wasm.mjs";
+import { inkWasmPlugin } from "../../scripts/vite-ink-wasm.mjs";
 
 const emojiPicker = createRequire(
   path.resolve(__dirname, "../../packages/editor/package.json")

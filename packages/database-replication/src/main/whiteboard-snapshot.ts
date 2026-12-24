@@ -88,7 +88,7 @@ export class ProjectionCache {
 }
 
 export function prepareProjection(
-  identity: WhiteboardDocumentIdentity,
+  identity: Pick<WhiteboardDocumentIdentity, "documentId" | "epoch">,
   model: WhiteboardModel,
   revision: number,
   state = Y.encodeStateAsUpdate(model.doc),

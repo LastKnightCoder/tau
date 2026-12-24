@@ -74,7 +74,7 @@ Agent 的在场提示由主进程按白板代次定向推给本机持有者，�
 
 ### 密集笔迹与开页
 
-白板列表挂载时，窗口可先准备原有的[草稿线程](/apps/desktop/src/services/whiteboard-documents/outbox.ts)及 IndexedDB 连接。预热不查询草稿、不打开文档会话。直接进入画布或预热失败时，正式读取仍在原线程路径进行。读取失败不能当作空草稿。
+白板列表挂载时，窗口可先准备原有的[草稿线程](/packages/collaboration/src/whiteboard-session/outbox.ts)及 IndexedDB 连接。预热不查询草稿、不打开文档会话。直接进入画布或预热失败时，正式读取仍在原线程路径进行。读取失败不能当作空草稿。
 
 从列表选择目标页时，画布包只根据该页的手写块位置与笔数摘要判断是否提前启动空的轮廓计算线程。未领用的线程会自行释放。点列和原件仍在文档会话建立、视口确定后按需读取，线程与失败回退由[画布包](/packages/whiteboard/docs/architecture.md#手写块与逐笔投影)管理。
 

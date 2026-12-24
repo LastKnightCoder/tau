@@ -243,7 +243,10 @@ export function Dock({
     { isDark } = useTheme(),
     { t } = useWhiteboardI18n();
   const [stylus, setStylus] = useState(false);
-  const compact = layout === "compact",
+  const compact =
+      layout === "compact" ||
+      (model.binding.ink?.touchControls === true &&
+        board.viewPort.width * board.viewPort.zoom < 600),
     tablet = layout === "tablet";
   const { last, pens, whole, diameter } = prefs,
     pen = pens[last];
@@ -364,7 +367,7 @@ export function Dock({
           onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
           {...stopCanvasEvents}
         >
-          {!prefs.left && history}
+          {!compact && !prefs.left && history}
           <IconButton
             label={t("toolbar.select")}
             onClick={() => board.setActiveTool(SELECT_TOOL_ID)}
@@ -387,7 +390,7 @@ export function Dock({
             </>
           )}
           {more}
-          {prefs.left && history}
+          {!compact && prefs.left && history}
         </div>
       ) : (
         active && (

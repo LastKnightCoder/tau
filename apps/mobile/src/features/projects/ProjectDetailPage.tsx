@@ -78,6 +78,7 @@ type ProjectDetailPageProps = {
   onOpenDocEditor: (item: ProjectItem, projectTitle: string) => void;
   onOpenCard: (cardId: number) => void;
   onOpenArticle: (articleId: number) => void;
+  onOpenWhiteboard?: (itemId: number) => void;
   onOpenMediaNote?: (kind: "video" | "audio", id: number) => void;
   onError: (error: unknown, fallback: string) => void;
 };
@@ -216,12 +217,17 @@ export function ProjectDetailPage(props: ProjectDetailPageProps) {
   };
 
   const canOpenItemContent = (item: ProjectItem) =>
+    (item.projectItemType === "white-board" && Boolean(props.onOpenWhiteboard)) ||
     (item.refType === "card" && item.refId > 0) ||
     (item.refType === "article" && item.refId > 0) ||
     Boolean(resolveMediaRef(item) && props.onOpenMediaNote) ||
     (item.projectItemType === "document" && Boolean(item.contentId && item.contentId > 0));
 
   const openItemContent = (item: ProjectItem): boolean => {
+    if (item.projectItemType === "white-board" && props.onOpenWhiteboard) {
+      props.onOpenWhiteboard(item.id);
+      return true;
+    }
     if (item.refType === "card" && item.refId > 0) {
       props.onOpenCard(item.refId);
       return true;

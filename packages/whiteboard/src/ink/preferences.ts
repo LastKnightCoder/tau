@@ -34,7 +34,7 @@ const defaults: Preferences = {
   left: false,
 };
 const key = "whiteboard-ink-tools";
-export function readPreferences(): Preferences {
+export function readPreferences(finger = false): Preferences {
   try {
     const value: Preferences = JSON.parse(localStorage.getItem(key) ?? "null");
     if (
@@ -64,7 +64,7 @@ export function readPreferences(): Preferences {
   } catch {
     /* 本机偏好损坏不阻止打开白板 */
   }
-  return defaults;
+  return finger ? { ...defaults, finger } : defaults;
 }
 export function remember(value: Preferences) {
   try {

@@ -14,7 +14,7 @@
 
 ## 桌面白板手写引擎
 
-开发机和构建机首次使用时执行 `rustup target add wasm32-unknown-unknown`。桌面开发服务和生产构建使用同一[构建插件](/apps/desktop/scripts/vite-ink-wasm.mjs)，由 Cargo 按锁文件编译 `tau-ink-wasm`，不启用实验传输功能。安装后的客户端无需安装 Rust。
+开发机和构建机首次使用时执行 `rustup target add wasm32-unknown-unknown`。桌面与移动端的开发服务和生产构建使用同一[构建插件](/scripts/vite-ink-wasm.mjs)，由 Cargo 按锁文件编译 `tau-ink-wasm`，不启用实验传输功能。安装后的客户端无需安装 Rust。
 
 ## 桌面生产启动检查
 

@@ -4,6 +4,7 @@ import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import path from "node:path";
+import { inkWasmPlugin } from "../../scripts/vite-ink-wasm.mjs";
 import { createThemeBootstrapScript } from "@tau/themes";
 
 const host = process.env.TAURI_DEV_HOST;
@@ -157,6 +158,7 @@ export default defineConfig(async ({ mode }) => {
       ),
     },
     plugins: [
+      inkWasmPlugin(),
       embedpdfDedupePlugin(),
       bundledIndex ? bundledPluginCheck(bundledIndex) : undefined,
       {

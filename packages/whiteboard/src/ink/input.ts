@@ -1,8 +1,7 @@
 import { createLasso, adjustSelection, type InkCut, type InkPoint } from "@tau/ink";
 import { cutMask } from "@tau/ink/canvas";
 import type Board from "../Board";
-import { MIN_ZOOM, MAX_ZOOM } from "../constants/viewport";
-import { ViewPortTransforms } from "../transforms/ViewPortTransforms";
+import { moveTouches } from "../interactions/touchNavigation";
 import { brushFor, detailLevel, type InkInput, type InkModel, type InkTarget } from "./model";
 import type { Mode, Preferences } from "./preferences";
 
@@ -340,28 +339,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     return [v.minX + p[0] / v.zoom, v.minY + p[1] / v.zoom];
   }
   function navigate(e: PointerEvent) {
-    const before = [...touches.values()];
-    touches.set(e.pointerId, pos(e));
-    const after = [...touches.values()];
-    const center = ([a, b = a]: InkPoint[]): InkPoint => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const distance = ([a, b]: InkPoint[]) => Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]));
-    const [x, y] = center(before),
-      [u, v] = center(after);
-    if (before.length === 2)
-      ViewPortTransforms.updateZoom(
-        board,
-        Math.max(
-          MIN_ZOOM,
-          Math.min(MAX_ZOOM, (board.viewPort.zoom * distance(after)) / distance(before))
-        ),
-        [x, y]
-      );
-    const camera = board.viewPort;
-    ViewPortTransforms.moveViewPort(
-      board,
-      camera.minX + (x - u) / camera.zoom,
-      camera.minY + (y - v) / camera.zoom
-    );
+    moveTouches(board, touches, e.pointerId, pos(e));
   }
   el.addEventListener(
     "pointerdown",

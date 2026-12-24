@@ -1136,6 +1136,9 @@ importers:
       '@tau/ui':
         specifier: workspace:*
         version: link:../../packages/ui
+      '@tau/whiteboard':
+        specifier: workspace:*
+        version: link:../../packages/whiteboard
       '@tauri-apps/api':
         specifier: ^2.11.1
         version: 2.11.1

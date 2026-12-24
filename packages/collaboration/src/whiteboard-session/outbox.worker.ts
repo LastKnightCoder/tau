@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { alternateWhiteboardDatabaseName } from "@/types/whiteboard-document";
+import { alternateWhiteboardDatabaseName } from "./types";
 import type { PendingWhiteboardUpdate, WhiteboardOutbox } from "./client";
 class DraftDatabase implements WhiteboardOutbox {
   private opening?: Promise<IDBDatabase>;

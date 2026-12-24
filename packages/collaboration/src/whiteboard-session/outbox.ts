@@ -1,4 +1,3 @@
-import OutboxWorker from "./outbox.worker?worker";
 import type { DraftCommand, DraftResponse } from "./outbox.worker";
 import type { PendingWhiteboardUpdate, WhiteboardOutbox } from "./client";
 
@@ -6,6 +5,7 @@ type DraftReceipt = Exclude<DraftResponse, { error: string }>;
 
 /** 每个窗口共用一个草稿写入线程，避免输入、排版和重绘延迟耐久事务。 */
 export class IndexedWhiteboardOutbox implements WhiteboardOutbox {
+  constructor(private readonly measure = false) {}
   private writer?: Worker;
   private sequence = 0;
   private pending = new Map<
@@ -18,7 +18,7 @@ export class IndexedWhiteboardOutbox implements WhiteboardOutbox {
   >();
 
   private start() {
-    const writer = new OutboxWorker();
+    const writer = new Worker(new URL("./outbox.worker.ts", import.meta.url), { type: "module" });
     // Chromium 会把普通 Worker 回信排在输入后的绘制之后。每个窗口单独接收无内容的落盘回执。
     const receive = (data: DraftResponse) => {
       const request = this.pending.get(data.id);
@@ -77,7 +77,7 @@ export class IndexedWhiteboardOutbox implements WhiteboardOutbox {
     const start = performance.now();
     const { durableAt } = await this.send({ method: "put", record });
     if (durableAt == null) throw new Error("白板草稿写入未确认");
-    if (import.meta.env.MODE === "whiteboard-benchmark")
+    if (this.measure)
       performance.measure("whiteboard-draft", {
         start,
         end: performance.now(),

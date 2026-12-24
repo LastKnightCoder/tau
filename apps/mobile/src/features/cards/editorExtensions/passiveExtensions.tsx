@@ -27,10 +27,45 @@ import {
   MobileMissingSyncedResourceCard,
   useMobileMissingSyncedResource,
 } from "../../../components/editor/MissingSyncedResourceCard";
+import { useNavigator } from "../../../router";
+import { useMobileI18n } from "../../../services/i18n-react";
 import { useMobileCardsI18n } from "../i18n";
 
-/** 只读展示外部实体引用，不改变正文的保存或同步行为。 */
-const referencePlaceholder = (type: "whiteboard" | "database", label: string) =>
+function WhiteboardLink({ element }: { element: ElementRenderProps["element"] }) {
+  const navigator = useNavigator();
+  const { t } = useMobileI18n();
+  const { entityRef, whiteboardContentId, whiteBoardContentId } = element as {
+    entityRef?: { sourceId: string; kind: string; entityId: string };
+    whiteboardContentId?: number;
+    whiteBoardContentId?: number;
+  };
+  const id = whiteboardContentId ?? whiteBoardContentId;
+  const target = entityRef
+    ? entityRef.kind === "whiteboard-content" && entityRef.sourceId && entityRef.entityId
+      ? { kind: "reference", source: entityRef.sourceId, id: entityRef.entityId }
+      : null
+    : id && Number.isSafeInteger(id) && id > 0
+      ? { kind: "page", id: String(id) }
+      : null;
+  return (
+    <button
+      type="button"
+      className="text-accent-text inline-flex min-h-11 items-center gap-2"
+      disabled={!target}
+      onPointerDown={e => e.stopPropagation()}
+      onClick={e => {
+        e.stopPropagation();
+        if (target) navigator.push("whiteboard", target);
+      }}
+    >
+      <Presentation size={18} />
+      {t(target ? "whiteboard.open" : "whiteboard.missing")}
+    </button>
+  );
+}
+
+/** 引用只负责定位，不改变正文的保存或同步行为。 */
+const referencePlaceholder = (type: "whiteboard" | "database") =>
   defineExtension({
     id: `host.${type}`,
     elements: [
@@ -39,13 +74,17 @@ const referencePlaceholder = (type: "whiteboard" | "database", label: string) =>
         dataVersion: 1,
         kind: "block",
         isVoid: true,
-        render: ({ attributes, children }: ElementRenderProps) => (
+        render: ({ attributes, children, element }: ElementRenderProps) => (
           <div
             {...attributes}
             contentEditable={false}
             className="border-line-1 bg-surface text-ink-3 my-2 rounded-xl border border-dashed px-3 py-4 text-center text-xs"
           >
-            {label}
+            {type === "whiteboard" ? (
+              <WhiteboardLink element={element} />
+            ) : (
+              "数据库内容请在桌面端查看"
+            )}
             {children}
           </div>
         ),
@@ -53,11 +92,8 @@ const referencePlaceholder = (type: "whiteboard" | "database", label: string) =>
     ],
   });
 
-export const mobileWhiteboardExtension = referencePlaceholder(
-  "whiteboard",
-  "白板内容请在桌面端查看"
-);
-export const mobileDatabaseExtension = referencePlaceholder("database", "数据库内容请在桌面端查看");
+export const mobileWhiteboardExtension = referencePlaceholder("whiteboard");
+export const mobileDatabaseExtension = referencePlaceholder("database");
 
 type FileAttachmentElement = {
   type: "file-attachment";

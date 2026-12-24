@@ -1,6 +1,6 @@
 import { queryClient } from "@/queryClient";
 import { WhiteboardDocumentClient } from "./client";
-import { IndexedWhiteboardOutbox } from "./outbox";
+import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import { WhiteboardRemoteSync } from "./remote";
 import { whiteboardShareStatusKey } from "./keys";
 import {
@@ -9,7 +9,7 @@ import {
   whiteboardRemoteBackend,
 } from "@/commands/whiteboard-document";
 import type { WhiteboardDocumentTarget } from "@/types/whiteboard-document";
-const outbox = new IndexedWhiteboardOutbox();
+const outbox = new IndexedWhiteboardOutbox(import.meta.env.MODE === "whiteboard-benchmark");
 export function prepareWhiteboardWriter() {
   outbox.prepare();
 }

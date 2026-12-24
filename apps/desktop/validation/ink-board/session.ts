@@ -2,7 +2,7 @@ import {
   WhiteboardDocumentClient,
   type WhiteboardDocumentBackend,
 } from "../../src/services/whiteboard-documents/client";
-import { IndexedWhiteboardOutbox } from "../../src/services/whiteboard-documents/outbox";
+import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import {
   WhiteboardRemoteSync,
   type WhiteboardRemoteBackend,

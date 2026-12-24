@@ -41,7 +41,7 @@ beforeEach(() => {
 
 const query = vi.hoisted(() => ({ fetchQuery: vi.fn(), invalidateQueries: vi.fn() }));
 vi.mock("@/queryClient", () => ({ queryClient: query }));
-vi.mock("@/services/whiteboard-documents/outbox", () => ({
+vi.mock("@tau/collaboration/whiteboard-outbox", () => ({
   IndexedWhiteboardOutbox: class {
     async list() {
       return [];

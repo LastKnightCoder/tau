@@ -62,6 +62,7 @@
     "@tau/shared": "workspace:*",
     "@tau/themes": "workspace:*",
     "@tau/ui": "workspace:*",
+    "@tau/whiteboard": "workspace:*",
     "@tauri-apps/api": "^2.11.1",
     "@tauri-apps/plugin-opener": "^2",
     "@zumer/snapdom": "^2.0.1",

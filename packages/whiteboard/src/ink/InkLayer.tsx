@@ -10,6 +10,7 @@ import {
 import { createStore, useStore } from "zustand";
 import { AlertCircle, LockKeyhole, X } from "lucide-react";
 import { useActiveTool, useBoard, useSelection } from "../hooks";
+import { installTouchNavigation } from "../interactions/touchNavigation";
 import { BOARD_TO_CONTAINER } from "../constants/map";
 import { HANDWRITE_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
 import { stopCanvasEvents } from "../chrome";
@@ -86,7 +87,11 @@ function InkControls({
 }) {
   const { model } = ink,
     { t } = useWhiteboardI18n();
-  const [prefs, setPrefs] = useState(readPreferences);
+  const [prefs, setPrefs] = useState(() =>
+    readPreferences(
+      ink.touchControls && (viewport.width * viewport.zoom || window.innerWidth) < 600
+    )
+  );
   const [mode, setMode] = useState<Mode>(prefs.last);
   const [panel, open] = useState<Panel>(null);
   const [append, setAppend] = useState(false);
@@ -117,7 +122,17 @@ function InkControls({
     },
     () => touch.matches
   );
-  const layout: Layout = viewport.width * zoom < 760 ? "compact" : tablet ? "tablet" : "desktop";
+  const layout: Layout = ink.touchControls
+    ? "tablet"
+    : viewport.width * zoom < 760
+      ? "compact"
+      : tablet
+        ? "tablet"
+        : "desktop";
+  useEffect(() => {
+    const root = BOARD_TO_CONTAINER.get(board);
+    if (ink.touchControls && root && !active) return installTouchNavigation(board, root);
+  }, [board, ink, active]);
   const packs = model.blocks.packs;
   const status = useSyncExternalStore(packs.subscribe, () => packs.status);
   const waiting = useStore(model.building) && status !== "failed" ? "loading" : status;

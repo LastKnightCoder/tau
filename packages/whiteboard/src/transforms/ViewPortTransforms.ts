@@ -18,10 +18,14 @@ export class ViewPortTransforms {
     );
   }
 
-  static onContainerResize(board: Board) {
+  static onContainerResize(board: Board, anchor: "center" | "top-left" = "top-left") {
     const container = BOARD_TO_CONTAINER.get(board);
     if (!container) return;
     const newViewport = this.getNewViewport(board.viewPort, container, board.viewPort.zoom);
+    if (anchor === "center" && board.viewPort.width > 0 && board.viewPort.height > 0) {
+      newViewport.minX += (board.viewPort.width - newViewport.width) / 2;
+      newViewport.minY += (board.viewPort.height - newViewport.height) / 2;
+    }
     board.apply(
       {
         type: "set_viewport",

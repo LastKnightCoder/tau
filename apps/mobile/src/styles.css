@@ -6,6 +6,7 @@
 @import "tailwindcss";
 @import "@tau/themes/tokens.css";
 @import "@tau/themes/tailwind.css";
+@source "../../../packages/whiteboard/src";
 @source "../../../packages/editor/src/core";
 @source "../../../packages/editor/src/extensions/media/src";
 @source "../../../packages/editor/src/extensions/blockquote/src";
