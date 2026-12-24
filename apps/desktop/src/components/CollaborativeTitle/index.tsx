@@ -209,6 +209,7 @@ export function CollaborativeTitleField({
       ) : (
         <EditText
           {...props}
+          placeholder={(title ?? initialTitle)?.trim() ? undefined : props.placeholder}
           ref={value => {
             input.current = value;
             if (typeof props.ref === "function") props.ref(value);

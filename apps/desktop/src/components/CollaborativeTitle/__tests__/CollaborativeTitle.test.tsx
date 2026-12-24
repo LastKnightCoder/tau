@@ -28,10 +28,18 @@ it("正文快照尚未发布或晚到时，标题仍跟随实时文档且不会�
   doc.getText("title").insert(0, "原题");
   const article = { title: "原题", bannerBg: "", bannerPosition: "center", content: [] };
   const ref = createRef<EditTextHandle>();
-  const root = createRoot(document.createElement("div"));
+  const host = document.createElement("div");
+  const root = createRoot(host);
   const render = () =>
     root.render(
-      <CollaborativeTitleField ref={ref} binding={binding} article={article} contentEditable />
+      <CollaborativeTitleField
+        ref={ref}
+        binding={binding}
+        article={article}
+        defaultValue={article.title}
+        placeholder="placeholder"
+        contentEditable
+      />
     );
   try {
     await act(async () => render());
@@ -39,6 +47,15 @@ it("正文快照尚未发布或晚到时，标题仍跟随实时文档且不会�
     expect(ref.current?.getValue()).toBe("原题新字");
     await act(async () => render());
     expect(ref.current?.getValue()).toBe("原题新字");
+    // 读书笔记的旧快照仍有标题时，占位提示也要跟随实时文档清空和恢复。
+    const field = host.querySelector("[contenteditable]");
+    if (!field) throw new Error("未找到标题输入框");
+    expect(field.hasAttribute("data-placeholder")).toBe(false);
+    const title = doc.getText("title");
+    await act(async () => title.delete(0, title.length));
+    expect(field.hasAttribute("data-placeholder")).toBe(true);
+    await act(async () => title.insert(0, "新题"));
+    expect(field.hasAttribute("data-placeholder")).toBe(false);
   } finally {
     await act(async () => root.unmount());
     awareness.destroy();
