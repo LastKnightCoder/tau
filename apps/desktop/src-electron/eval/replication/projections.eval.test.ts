@@ -24,7 +24,7 @@ async function make(
   const store = await peer(checkpoint, path, actor, {
     initialize: db =>
       db.exec(
-        "CREATE TABLE IF NOT EXISTS note_projection(id INTEGER PRIMARY KEY,title TEXT NOT NULL)"
+        "CREATE TABLE IF NOT EXISTS note_projection(id INTEGER PRIMARY KEY REFERENCES notes(id) ON DELETE RESTRICT,title TEXT NOT NULL)"
       ),
     policies: { ...policies, note_projection: { scope: "projection" } },
     storeOptions: {
@@ -87,6 +87,31 @@ it("接收删除按 SQLite 级联清理本机从属行，失败整笔回滚且�
   right.driver.db.exec("DROP TRIGGER fail_cascade");
   right.reconcile();
   expect(right.driver.db.prepare("SELECT value FROM device_cache").pluck().all()).toEqual(["keep"]);
+  expect(right.driver.db.pragma("foreign_key_check")).toEqual([]);
+  expect(canonicalJson(left.logicalRows())).toBe(canonicalJson(right.logicalRows()));
+});
+
+// 白板页投影曾阻止远端文档删除，导致每次重试都在投影刷新前回滚。
+it("接收删除先释放受限投影，后续失败时恢复关联并允许重试", async () => {
+  const control = { fail: false };
+  const left = await make("a");
+  const right = await make("b", left.checkpoint(), ":memory:", control);
+  left.write(db => db.exec("INSERT INTO notes(title,body) VALUES('remove',''),('keep','')"));
+  await deliver(left, right);
+  left.write(db =>
+    db.exec(
+      "DELETE FROM note_projection WHERE title='remove'; DELETE FROM notes WHERE title='remove'"
+    )
+  );
+  for (const frame of left.frames()) await right.receive(frame);
+  const titles = () =>
+    right.driver.db.prepare("SELECT title FROM note_projection ORDER BY title").pluck().all();
+  control.fail = true;
+  expect(() => right.reconcile()).toThrow("projection-failure");
+  expect(titles()).toEqual(["keep", "remove"]);
+  control.fail = false;
+  right.reconcile();
+  expect(titles()).toEqual(["keep"]);
   expect(right.driver.db.pragma("foreign_key_check")).toEqual([]);
   expect(canonicalJson(left.logicalRows())).toBe(canonicalJson(right.logicalRows()));
 });

@@ -758,32 +758,83 @@ class WasmDatabase {
       this.wasm.uninstallFunction(output);
     }
   }
-  private applyStream(read: ReplicaChangesetRead, inverse = false): { status: number } {
+  private applyChangeset(bytes: Uint8Array | ReplicaChangesetRead, inverse = false) {
     if (!this.inTransaction) throw new Error("WASM应用变化要求外层事务");
+    const api = this.capi;
+    const flags = 0x0008 | (inverse ? 0x0002 : 0);
+    const conflicts: {
+      type: number;
+      table?: string;
+      operation?: CapturedRow["operation"];
+      foreignKeys?: Record<string, SqlValue>[];
+      extendedCode?: number;
+    }[] = [];
+    const abort = (_context: number, type: number, iterator?: number) => {
+      const conflict: (typeof conflicts)[number] = { type };
+      conflicts.push(conflict);
+      try {
+        // 外键回调没有当前行，回滚后又看不到违规关系，只在失败现场取有限的结构信息。
+        if (type === api.SQLITE_CHANGESET_FOREIGN_KEY) {
+          conflict.foreignKeys = this.handle.selectObjects(
+            'SELECT "table",parent,fkid FROM pragma_foreign_key_check LIMIT 4'
+          );
+        } else if (iterator) {
+          const code = api.sqlite3_extended_errcode(this.pointer);
+          if (code > 255) conflict.extendedCode = code;
+          const output = this.wasm.alloc(16);
+          try {
+            this.check(
+              api.sqlite3changeset_op(iterator, output, output + 4, output + 8, output + 12)
+            );
+            conflict.table = this.wasm.cstrToJs(this.wasm.peekPtr(output)) ?? undefined;
+            const op = this.wasm.peek32(output + 8);
+            conflict.operation =
+              op === api.SQLITE_INSERT ? "insert" : op === api.SQLITE_UPDATE ? "update" : "delete";
+          } finally {
+            this.wasm.dealloc(output);
+          }
+        }
+      } catch {
+        // 取样失败仍按原冲突中止，不能让异常穿过 SQLite 回调。
+      }
+      return api.SQLITE_CHANGESET_ABORT;
+    };
+    if (typeof bytes !== "function")
+      return this.input(bytes, pointer => ({
+        status: api.sqlite3changeset_apply_v2(
+          this.pointer,
+          bytes.length,
+          pointer,
+          0,
+          abort,
+          0,
+          0,
+          0,
+          flags
+        ),
+        conflicts,
+      }));
     this.streaming = true;
     try {
-      return this.streamInput(read, input => ({
-        status: this.capi.sqlite3changeset_apply_v2_strm(
+      return this.streamInput(bytes, input => ({
+        status: api.sqlite3changeset_apply_v2_strm(
           this.pointer,
           input,
           0,
           0,
-          () => this.capi.SQLITE_CHANGESET_ABORT,
+          abort,
           0,
           0,
           0,
-          0x0008 | (inverse ? 0x0002 : 0)
+          flags
         ),
+        conflicts,
       }));
     } finally {
       this.streaming = false;
     }
   }
-  private apply(
-    bytes: Uint8Array | ReplicaChangesetRead,
-    captured: boolean,
-    inverse = false
-  ): { status: number } {
+  private apply(bytes: Uint8Array | ReplicaChangesetRead, captured: boolean, inverse = false) {
     if (!this.inTransaction) throw new Error("WASM应用变化要求外层事务");
     const state = this.wasm.alloc(4);
     try {
@@ -801,20 +852,7 @@ class WasmDatabase {
           this.capi.sqlite3_db_config(this.pointer, this.capi.SQLITE_DBCONFIG_ENABLE_TRIGGER, 0)
         );
       try {
-        if (typeof bytes === "function") return this.applyStream(bytes, inverse);
-        return this.input(bytes, pointer => ({
-          status: this.capi.sqlite3changeset_apply_v2(
-            this.pointer,
-            bytes.length,
-            pointer,
-            0,
-            () => this.capi.SQLITE_CHANGESET_ABORT,
-            0,
-            0,
-            0,
-            0x0008 | (inverse ? 0x0002 : 0)
-          ),
-        }));
+        return this.applyChangeset(bytes, inverse);
       } finally {
         if (captured)
           this.check(
@@ -897,7 +935,7 @@ class WasmDatabase {
         );
       }
       case "applyChanges":
-        if (typeof input === "function") return this.applyStream(input as ReplicaChangesetRead);
+        if (typeof input === "function") return this.applyChangeset(input as ReplicaChangesetRead);
         break;
       case "take":
         return this.take(this.session);

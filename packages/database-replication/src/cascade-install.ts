@@ -1,6 +1,6 @@
 import { isReplicaBytes, Buffer } from "./bytes";
 import type Database from "better-sqlite3";
-import type { ReplicationProfile } from "@tau/db-schema/replication";
+import type { ReplicationProfile, TablePolicy } from "@tau/db-schema/replication";
 import { quoteIdentifier } from "./catalog";
 import type { CapturedRow, ReplicaDriver, NativeScalar } from "./driver";
 import { withReplicaInstallScope } from "./install-scope";
@@ -11,7 +11,11 @@ interface Rule {
   columns: string[];
   targets: string[];
 }
-function rules(database: Database.Database): Rule[] {
+function rules(
+  database: Database.Database,
+  facts: ReadonlySet<string>,
+  policies: Readonly<Record<string, TablePolicy>>
+): Rule[] {
   const tables = database
     .prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")
     .pluck()
@@ -26,8 +30,14 @@ function rules(database: Database.Database): Rule[] {
       on_delete: string;
     }[];
     const groups = new Map<string, typeof rows>();
+    // 投影在事实安装后才重建，直接引用待删事实的 RESTRICT 行必须先释放。
     for (const row of rows)
-      if (row.on_delete === "CASCADE") {
+      if (
+        row.on_delete === "CASCADE" ||
+        (row.on_delete === "RESTRICT" &&
+          policies[child]?.scope === "projection" &&
+          facts.has(row.table))
+      ) {
         const key = String(row.id),
           group = groups.get(key) ?? [];
         group.push(row);
@@ -54,10 +64,14 @@ function rules(database: Database.Database): Rule[] {
 
 export function replicaCascadeTables(
   database: Database.Database,
-  facts: ReadonlySet<string>
+  facts: ReadonlySet<string>,
+  policies: Readonly<Record<string, TablePolicy>>
 ): readonly string[] {
-  const dependencies = rules(database),
-    parents = new Set(facts),
+  return cascadeTables(rules(database, facts, policies), facts);
+}
+
+function cascadeTables(dependencies: readonly Rule[], facts: ReadonlySet<string>) {
+  const parents = new Set(facts),
     children = new Set<string>();
   let expanded = true;
   while (expanded) {
@@ -81,11 +95,10 @@ export class ReplicaCascades {
     private readonly profile: ReplicationProfile
   ) {
     const facts = new Set(profile.tables.map(table => table.name));
-    const dependencies = rules(driver.db).filter(
-      rule => facts.has(rule.parent) && !facts.has(rule.child)
-    );
-    this.tables = replicaCascadeTables(driver.db, facts);
-    this.actions = dependencies.map(rule => {
+    const dependencies = rules(driver.db, facts, profile.definition?.policies ?? {});
+    this.tables = cascadeTables(dependencies, facts);
+    const actions = dependencies.filter(rule => facts.has(rule.parent) && !facts.has(rule.child));
+    this.actions = actions.map(rule => {
       const parent = profile.tables.find(table => table.name === rule.parent);
       const indices = rule.targets.map(
         column => parent?.columns.findIndex(item => item.name === column) ?? -1

@@ -419,7 +419,8 @@ export class PlannedReplicaEndpoint {
                   (this.policies[name]?.scope ?? "fact") === "fact"
               )
             );
-            driver.startDelta([...new Set([...tables, ...replicaCascadeTables(driver.db, facts)])]);
+            const cascades = replicaCascadeTables(driver.db, facts, this.policies);
+            driver.startDelta([...new Set([...tables, ...cascades])]);
             const store = await ReplicaStore.open(
               driver,
               this.configuration,

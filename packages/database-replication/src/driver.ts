@@ -244,11 +244,29 @@ export class ReplicaDriver {
       },
     });
   }
+  private diagnoseApplyFailure(value: unknown) {
+    if (!value || typeof value !== "object") return;
+    const status: unknown = Reflect.get(value, "status");
+    const conflicts: unknown = Reflect.get(value, "conflicts");
+    const first: unknown = Array.isArray(conflicts) ? conflicts[0] : undefined;
+    const conflict = first && typeof first === "object" ? first : undefined;
+    diagnoseReplicaDatabase(this.db, "commit", "rollback", {
+      sqliteCode: typeof status === "number" ? status : undefined,
+      conflicts: Array.isArray(conflicts) ? conflicts.length : undefined,
+      table: conflict && Reflect.get(conflict, "table"),
+      operation: conflict && Reflect.get(conflict, "operation"),
+      foreignKeys: conflict && Reflect.get(conflict, "foreignKeys"),
+      sqliteExtendedCode: conflict && Reflect.get(conflict, "extendedCode"),
+      conflictType: conflict && Reflect.get(conflict, "type"),
+    });
+  }
   applyChanges(read: ReplicaChangesetRead): void {
     withReplicaInstallScope(this.db, () => {
       const value = this.command("applyChanges", this.streamRead(read));
-      if (!value || typeof value !== "object" || Reflect.get(value, "status") !== 0)
+      if (!value || typeof value !== "object" || Reflect.get(value, "status") !== 0) {
+        this.diagnoseApplyFailure(value);
         throw new Error("同步原生变化流回放失败");
+      }
     });
   }
   inspect(bytes: Uint8Array): readonly CapturedRow[] {
@@ -282,15 +300,7 @@ export class ReplicaDriver {
         throw new Error("同步回放回执无效");
       const status: unknown = Reflect.get(value, "status");
       if (status !== 0) {
-        const conflicts: unknown = Reflect.get(value, "conflicts");
-        const first: unknown = Array.isArray(conflicts) ? conflicts[0] : undefined;
-        const conflict = first && typeof first === "object" ? first : undefined;
-        diagnoseReplicaDatabase(this.db, "commit", "rollback", {
-          sqliteCode: typeof status === "number" ? status : undefined,
-          conflicts: Array.isArray(conflicts) ? conflicts.length : undefined,
-          table: conflict && Reflect.get(conflict, "table"),
-          conflictType: conflict && Reflect.get(conflict, "type"),
-        });
+        this.diagnoseApplyFailure(value);
         if (typeof status !== "number") throw new Error("同步回放回执无效");
         throw new ReplicaApplyError(status);
       }
@@ -303,8 +313,10 @@ export class ReplicaDriver {
         inverse ? "applyInverseCaptured" : "applyCaptured",
         typeof bytes === "function" ? this.streamRead(bytes) : Buffer.from(bytes)
       );
-      if (!value || typeof value !== "object" || Reflect.get(value, "status") !== 0)
+      if (!value || typeof value !== "object" || Reflect.get(value, "status") !== 0) {
+        this.diagnoseApplyFailure(value);
         throw new Error("本机捕获还原失败，原批次保留");
+      }
     });
   }
   get copyFactTable() {

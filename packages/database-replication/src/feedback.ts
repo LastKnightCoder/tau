@@ -1,5 +1,6 @@
 import {
   isReplicaRecovery,
+  replicaFailureRollback,
   latestReplicaFailure,
   type ReplicaDiagnosticSummary,
 } from "./diagnostics";
@@ -16,6 +17,7 @@ export function replicaFeedbackMessage(
   const events = [...recent].reverse();
   const latest = events.find(event => event.errorCode);
   const failure = latestReplicaFailure(recent);
+  const rollback = replicaFailureRollback(recent, failure);
   const budget = Math.max(0, limit - 400);
   let message =
     intro +
@@ -35,6 +37,7 @@ export function replicaFeedbackMessage(
     });
   const priority = new Set([
     ...(failure ? [failure] : []),
+    ...(rollback ? [rollback] : []),
     ...events.filter(isReplicaRecovery),
     ...events,
   ]);
