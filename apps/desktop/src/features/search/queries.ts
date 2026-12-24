@@ -18,6 +18,7 @@ import { useDatabaseCommands } from "@/hooks/useDatabaseCommands";
 import { databaseQueryKey } from "@/services/command-context";
 import { richTextPlainText, clampText } from "@tau/shared/rich-text-text";
 import type { AssistantQueryResult, AssistantTask } from "@tau/shared/task-assistant";
+import { cleanSnippetText, distinctSnippet } from "@tau/shared/search-snippet";
 import { resolveEmbeddingModelInfoFromSetting } from "@/utils/embedding-model-info";
 import useSettingStore from "@/stores/useSettingStore";
 import { CONTENT_TYPES, isCatalogSearchType, type PaletteSearchType } from "./searchMeta";
@@ -216,20 +217,24 @@ export function resultDisplay(
 ): { title: string; snippet: string } {
   const rawTitle = (result.title ?? "").trim();
   if (result.section) {
+    const title = clampText(
+      result.material?.title || rawTitle || richTextPlainText(result.content),
+      maxTitle
+    );
+    const heading = distinctSnippet(result.section.headingPath, title);
+    const excerpt = clampText(cleanSnippetText(result.section.text), maxSnippet);
     return {
-      title: clampText(rawTitle || richTextPlainText(result.content), maxTitle),
-      snippet: [
-        result.section.headingPath ? `› ${result.section.headingPath}` : "",
-        clampText(result.section.text, maxSnippet),
-      ]
+      title,
+      snippet: [heading ? `› ${heading}` : "", distinctSnippet(excerpt, `${title} ${heading}`)]
         .filter(Boolean)
         .join(" · "),
     };
   }
   if (rawTitle) {
+    const title = clampText(rawTitle, maxTitle);
     return {
-      title: clampText(rawTitle, maxTitle),
-      snippet: clampText(richTextPlainText(result.content), maxSnippet),
+      title,
+      snippet: distinctSnippet(clampText(richTextPlainText(result.content), maxSnippet), title),
     };
   }
   const plain = richTextPlainText(result.content);
@@ -242,7 +247,7 @@ export function resultDisplay(
   }
   const title = clampText(plain, maxTitle);
   const rest = plain.length > maxTitle ? plain.slice(maxTitle).trim() : "";
-  return { title, snippet: clampText(rest, maxSnippet) };
+  return { title, snippet: distinctSnippet(clampText(rest, maxSnippet), title) };
 }
 
 export function relativeTime(ts: number, locale = desktopLocaleSource.getSnapshot()): string {

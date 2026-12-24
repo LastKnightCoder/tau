@@ -1,3 +1,4 @@
+import { distinctSnippet, stripSnippetDirectives } from "@tau/shared/search-snippet";
 import { useSearchI18n, type MobileSearchKey } from "./i18n";
 import { useState, useRef, useEffect, useMemo, type ReactNode } from "react";
 import { Puzzle, Search, SearchX, Trash2 } from "lucide-react";
@@ -107,10 +108,12 @@ function SearchResultItem({
   const label =
     item.pluginEntity?.label ||
     (RESULT_TYPE_KEYS[item.type] ? t(RESULT_TYPE_KEYS[item.type]) : item.type);
+  const excerpt = stripSnippetDirectives(item.excerpt);
   const titleText =
-    item.title ||
-    item.excerpt ||
+    stripSnippetDirectives(item.title) ||
+    excerpt ||
     t("result.fallback", { type: label || t("type.content"), id: item.id });
+  const snippet = distinctSnippet(excerpt, titleText);
   return (
     <button
       type="button"
@@ -135,12 +138,14 @@ function SearchResultItem({
           </span>
         )}
       </div>
-      <p className="text-ink-1 mt-2 line-clamp-1 text-[14px] font-bold">
+      <p
+        className={`text-ink-1 mt-2 text-[14px] font-bold ${snippet ? "line-clamp-1" : "line-clamp-3"}`}
+      >
         {highlightText(titleText, highlightRegex)}
       </p>
-      {item.excerpt && (
+      {snippet && (
         <p className="text-ink-2 mt-1 line-clamp-2 text-[12.5px] leading-relaxed">
-          {highlightText(item.excerpt, highlightRegex)}
+          {highlightText(snippet, highlightRegex)}
         </p>
       )}
     </button>

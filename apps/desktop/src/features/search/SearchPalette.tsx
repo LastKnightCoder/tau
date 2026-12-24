@@ -97,6 +97,7 @@ import { useQuickAddI18n } from "@/features/shared/quick-add/i18n";
 import { describeTodoQuickAdd, describeEventQuickAdd } from "@/features/shared/quick-add/format";
 import { parseQuickAdd as parseEventQuickAdd } from "@/features/schedule/quickAdd";
 import { useCalendarCatalog, useScheduleMutations } from "@/features/schedule/queries";
+import { stripSnippetDirectives, distinctSnippet } from "@tau/shared/search-snippet";
 import { extractDateTime } from "@/utils/quickDateTime";
 import { useDebouncedValue } from "@/hooks/useDebouncedValue";
 import {
@@ -522,7 +523,7 @@ export function SearchPalette() {
                       : "chat.main"
                 )
               : r.meta,
-          r.snippet,
+          distinctSnippet(stripSnippetDirectives(r.snippet), r.title),
         ]
           .filter(Boolean)
           .join(" · "),
@@ -545,7 +546,7 @@ export function SearchPalette() {
         key: `material:${r.type}:${r.id}`,
         icon: meta.icon,
         title: material.title,
-        sub: r.section ? `${material.meta} · ${resultDisplay(r).snippet}` : material.meta,
+        sub: [material.meta, r.section && resultDisplay(r).snippet].filter(Boolean).join(" · "),
         tag: { label: meta.label, cls: meta.tag },
         meta: relativeTime(r.updateTime, locale),
         run: () =>

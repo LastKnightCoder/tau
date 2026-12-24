@@ -11,6 +11,7 @@
     "./resource-path": "./resource-path.ts",
     "./escape-html": "./escape-html.ts",
     "./color-utils": "./color-utils.ts",
+    "./search-snippet": "./search-snippet.ts",
     "./rich-text-text": "./rich-text-text.ts",
     "./entity-ref": "./entity-ref.ts",
     "./inline-refs": "./inline-refs.ts",

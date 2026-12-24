@@ -290,3 +290,19 @@ it("已发起的旧类型分页不会覆盖新类型首屏", async () => {
   await act(async () => button("文章正文")?.click());
   expect(open).toHaveBeenLastCalledWith(expect.objectContaining({ id: 10, type: "article" }));
 });
+
+it("卡片标题取自同一段摘要时只展示一次引用文字，打开时仍传递原始结果", async () => {
+  const raw =
+    ':content-link[估值区间]{refId=3 contentId=4} :tau-node[]{type="tau.contract-payload" json="{&quot;type&quot;:';
+  const batch = response(1);
+  const item = { ...batch.items[0], type: "card", pluginEntity: null, title: raw, excerpt: raw };
+  search.mockResolvedValue({ ...batch, items: [item] });
+  render();
+  await act(async () => button("测试")?.click());
+  const result = button("估值区间");
+  if (!result) throw new Error("未找到引用文字");
+  expect(result.textContent?.match(/估值区间/g)).toHaveLength(1);
+  expect(result.textContent).not.toMatch(/content-link|refId|tau-node|&quot;/);
+  await act(async () => result.click());
+  expect(open).toHaveBeenCalledWith(item);
+});
