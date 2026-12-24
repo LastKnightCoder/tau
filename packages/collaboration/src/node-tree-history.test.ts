@@ -226,6 +226,38 @@ describe("节点池的创建、删除和恢复历史", () => {
   });
 });
 
+it("撤销同批反复写入时移除新字段，保留因并发无法恢复旧值的已有字段", () => {
+  const doc = new Y.Doc({ gc: false });
+  const peer = new Y.Doc({ gc: false });
+  // 固定并发顺序，使本机值胜出且旧值被另一端的写入隔开。
+  doc.clientID = 200;
+  peer.clientID = 100;
+  const fields = doc.getMap<string>("fields");
+  fields.set("existing", "initial");
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(doc));
+  const origin = {};
+  const history = createNodeTreeHistory(fields, { trackedOrigins: new Set([origin]) });
+  try {
+    peer.getMap("fields").set("existing", "remote");
+    doc.transact(() => {
+      fields.set("added", "intermediate");
+      fields.set("existing", "intermediate");
+      fields.set("added", "final");
+      fields.set("existing", "final");
+    }, origin);
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
+    expect(fields.toJSON()).toEqual({ existing: "final", added: "final" });
+    history.undo();
+    expect(fields.toJSON()).toEqual({ existing: "final" });
+    history.redo();
+    expect(fields.toJSON()).toEqual({ existing: "final", added: "final" });
+  } finally {
+    history.destroy();
+    doc.destroy();
+    peer.destroy();
+  }
+});
+
 it("合并长手势后扩展历史作用域，撤销仍保留先前属于其它根的修改和初始化记录", () => {
   const doc = new Y.Doc({ gc: false });
   const tracked = doc.getMap<number>("tracked");
