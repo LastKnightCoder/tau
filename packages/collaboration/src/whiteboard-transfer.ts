@@ -153,6 +153,11 @@ export async function prepareWhiteboardTransfer(
     targetDocumentId: string;
     knownContractIds?: ReadonlySet<string>;
     baseline?: boolean;
+    /** 宿主聚合元素内部的组关系与普通元素共享同一批身份映射。 */
+    copyGroupFields?: (
+      node: TransferElement,
+      copyGroup: (id: string) => string
+    ) => Record<string, string> | undefined;
     /** 仅在宿主已按目标文档权限登记附件字节时返回 uploadedReference。 */
     importResource?: (
       reference: string,
@@ -345,6 +350,8 @@ export async function prepareWhiteboardTransfer(
     let data: Record<string, import("@tau/db-schema/content-contracts").DataJson> = {
       ...mapNodeResources(node.data, contract.resources, ref => mapped.get(ref)),
     };
+    if (!options.baseline && contract.owner === "host.whiteboard" && options.copyGroupFields)
+      Object.assign(data, options.copyGroupFields(node, copyGroup));
     if (
       !options.baseline &&
       contract.owner === "host.whiteboard" &&

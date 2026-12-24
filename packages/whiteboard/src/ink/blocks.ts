@@ -2,6 +2,7 @@ import {
   assertWhiteboardGeometry,
   assertWhiteboardJson,
   WHITEBOARD_LIMITS,
+  WHITEBOARD_EDITING_STYLE_KEYS,
   INK_PACK_BYTES,
   LOCAL_ASSET_PREFIX,
   decodeWhiteboardSamples,
@@ -50,6 +51,18 @@ const invalid = () => new Error("手写块数据异常，已保留原始记录")
 const validField = (field: string) => /^[A-Za-z0-9._-]{1,100}$/.test(field);
 const validKey = (key: string) => /^[A-Za-z0-9_-]{1,80}$/.test(key);
 const tileSize = 1024;
+// 块内用既有的独立样式字段存储宿主状态，展开时与普通内置手写一样从 data 读写。
+const editingProperties = new Map(
+  Object.entries(WHITEBOARD_EDITING_STYLE_KEYS).map(([property, key]) => ["style-" + key, property])
+);
+function editingField(name: string) {
+  if (!Object.hasOwn(WHITEBOARD_EDITING_STYLE_KEYS, name)) throw invalid();
+  return "style-" + WHITEBOARD_EDITING_STYLE_KEYS[name];
+}
+function checkEditingValue(name: string, value: unknown) {
+  if (name === "groupId" ? typeof value !== "string" || !value : typeof value !== "boolean")
+    throw invalid();
+}
 
 const bytes = new TextEncoder();
 type Tail = {
@@ -363,9 +376,15 @@ function applyEdits(source: Node, edits: ReadonlyMap<string, string>) {
     if (field.startsWith("remove-") && value === "1") removed = true;
     else if (field.startsWith("cut-")) data[field] = value;
     else if (field === "geometry") geometry = JSON.parse(value);
-    else if (field.startsWith("style-") && field.length > 6)
-      style = { ...style, [field.slice(6)]: JSON.parse(value) };
-    else if (field === "tipWidth") data.tipWidth = JSON.parse(value);
+    else if (field.startsWith("style-") && field.length > 6) {
+      const property = editingProperties.get(field);
+      const parsed = JSON.parse(value);
+      if (!property) style = { ...style, [field.slice(6)]: parsed };
+      else if (parsed !== null) {
+        checkEditingValue(property, parsed);
+        data[property] = parsed;
+      }
+    } else if (field === "tipWidth") data.tipWidth = JSON.parse(value);
     else throw invalid();
   }
   if (geometry !== source.geometry) assertWhiteboardGeometry(geometry);
@@ -778,6 +797,21 @@ export class InkBlocks {
     this.entries = entries;
     return (this.expanded = active ? expanded : roots);
   }
+  copyGroupFields = (node: TransferElement, copyGroup: (id: string) => string) => {
+    if (
+      (node.type !== blockType && node.type !== packType) ||
+      !matchesCanvasContract(this.types[node.type], node.contractId)
+    )
+      return;
+    const suffix = "/" + editingField("groupId");
+    const patch: Record<string, string> = {};
+    for (const [field, raw] of Object.entries(node.data)) {
+      if (!field.startsWith("e/") || !field.endsWith(suffix) || typeof raw !== "string") continue;
+      const group = JSON.parse(raw);
+      if (typeof group === "string" && group) patch[field] = JSON.stringify(copyGroup(group));
+    }
+    return patch;
+  };
   // 外部数据在提交前完整解码。正常开板仍按视口读取，未知版本保持不透明。
   prepareTransfer(bundle: WhiteboardTransfer) {
     if (
@@ -941,13 +975,21 @@ export class InkBlocks {
             (styles ??= new Map()).set(entry, { ...previous, ...value });
           }
         }
-      } else if (command.type === "set_data" && !command.unset) {
+      } else if (command.type === "set_data") {
+        for (const field of command.unset ?? []) {
+          if (Object.hasOwn(command.patch, field)) throw invalid();
+          edit(entry, editingField(field), "null");
+        }
         for (const [field, value] of Object.entries(command.patch)) {
           if (field === "tipWidth" && typeof value === "number")
             edit(entry, field, JSON.stringify(value));
           else if (field.startsWith("cut-") && validKey(field) && typeof value === "string")
             edit(entry, field, value);
-          else throw invalid();
+          else {
+            const key = editingField(field);
+            checkEditingValue(field, value);
+            edit(entry, key, JSON.stringify(value));
+          }
         }
       } else throw invalid();
     }

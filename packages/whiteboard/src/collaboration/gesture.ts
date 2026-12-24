@@ -140,7 +140,8 @@ function commitPreview(binding: CanvasBinding, commands: WhiteboardModelCommand[
       return [];
     const node = canvasElement(board.children, command.id),
       value = command.patch.geometry;
-    if (!node) return [];
+    // 直接更新几何只适用于独立存储的元素。包含展开子项的手势由常规命令整批转换。
+    if (!node || !binding.model.elements.has(command.id)) return [];
     const previous = authorElement(binding, command.id)?.geometry;
     if (
       (["x", "y", "width", "height", "rotation"] as const).some(

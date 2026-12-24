@@ -106,8 +106,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
   const lasso = !erase && mode === "lasso";
   const camera = board.viewPort,
     zoom = camera.zoom;
-  const canCommit = board.captureSubmission(),
-    page = model.page;
+  const page = model.page;
   const action = e.altKey ? "subtract" : e.shiftKey || state.append ? "add" : "replace";
   const box = selection.length ? boundsOf(selection) : undefined;
   const anchor = lasso && box ? corner(start, box, 10 / zoom) : undefined;
@@ -129,6 +128,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
           tool,
           rows: [],
         };
+  const canCommit = draft ? board.captureWriteSession() : board.captureSubmission();
   const preview = draft
     ? model.engine.preview(tool, brushFor(tool, style, draft.motionScale), detailLevel(zoom))
     : null;

@@ -8,6 +8,7 @@ import {
   WhiteboardModel,
   collectWhiteboardDocumentResources,
   exportWhiteboardTransfer,
+  prepareWhiteboardTransfer,
   decodeWhiteboardSamples,
   encodeWhiteboardSamples,
   bytesToBase64,
@@ -107,6 +108,77 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
       model.dispose();
       model.doc.destroy();
     }
+  }
+});
+
+it("同块两笔可单独锁定和翻转，复制整页为手写与图形分配同一个新组", async () => {
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const board = new WhiteboardModel(new Y.Doc({ gc: false }));
+  try {
+    board.submit([{ type: "create_page", id: "p", title: "" }], null, prepared);
+    const geometry = { x: 0, y: 0, width: 25, height: 10, rotation: 0 };
+    const writer = new InkBlockWriter(types);
+    let tail: string | undefined;
+    for (const key of ["member", "neighbor"]) {
+      const { id, command } = writer.append("p", tail, {
+        key,
+        geometry,
+        style: {},
+        brush: null,
+        rows: [0, 0, 0.1, 24, 10, 0.9],
+      });
+      board.submit([command], null);
+      tail = id;
+    }
+    board.submit(
+      [
+        {
+          type: "create",
+          contractId: types.geometry.contractId,
+          parent: { kind: "page", id: "p" },
+          geometry,
+          data: { geometryType: "rectangle", groupId: "original" },
+        },
+      ],
+      null
+    );
+    const reader = new InkBlocks(types);
+    const read = (index: number) => reader.read(board.read().pages[index].children);
+    const [member, neighbor] = read(0);
+    board.submit(
+      reader.commands([
+        {
+          type: "set_data",
+          id: member.id,
+          patch: { groupId: "original", locked: true, flipX: true },
+          unset: [],
+        },
+      ]),
+      null
+    );
+    const plan = await prepareWhiteboardTransfer(board, exportWhiteboardTransfer(board, "source"), {
+      targetDocumentId: "source",
+      knownContractIds: new Set(Object.values(types).map(entry => entry.contractId)),
+      copyGroupFields: reader.copyGroupFields,
+    });
+    board.submitChunks(plan.commands, null, plan.prepared, plan.initialBodies);
+    const [copy, next, rect] = read(1);
+    expect(rect.data.groupId).not.toBe("original");
+    expect(typeof rect.data.groupId).toBe("string");
+    expect(copy.data).toMatchObject({ groupId: rect.data.groupId, locked: true, flipX: true });
+    expect(next.data).toEqual(neighbor.data);
+    board.submit(
+      reader.commands([
+        { type: "set_data", id: copy.id, patch: {}, unset: ["groupId", "locked", "flipX"] },
+      ]),
+      null
+    );
+    expect(read(1)[0].data).toEqual(member.data);
+    expect(read(0)[0].data).toMatchObject({ groupId: "original", locked: true, flipX: true });
+    expect(read(0)[1]).toEqual(neighbor);
+  } finally {
+    board.dispose();
+    board.doc.destroy();
   }
 });
 

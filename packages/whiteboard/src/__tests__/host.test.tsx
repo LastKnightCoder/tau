@@ -64,6 +64,22 @@ describe("白板宿主能力与实例边界", () => {
     expect(keys()).toContain(`${type}-local`);
     board.destroy();
   });
+  it("投影刷新允许独立落笔，但已有目标、撤权和后台切换必须使原许可失效", () => {
+    const board = createBoard();
+    const append = board.captureWriteSession();
+    const edit = board.captureSubmission();
+    board.publishDocument([{ id: "peer", type: "image", x: 10, y: 10, width: 32, height: 24 }]);
+    expect(append()).toBe(true);
+    expect(edit()).toBe(false);
+    board.readonly = true;
+    board.readonly = false;
+    expect(append()).toBe(false);
+    const resumed = board.captureWriteSession();
+    board.setActive(false);
+    board.setActive(true);
+    expect(resumed()).toBe(false);
+    board.destroy();
+  });
   it("目标删除后即使撤销恢复，旧异步操作仍永久失效", () => {
     const board = createBoard();
     const element = { id: "target", type: "image", x: 0, y: 0, width: 100, height: 80 };

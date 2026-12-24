@@ -116,6 +116,7 @@ export async function importTransfer(
     targetDocumentId:
       binding.options.documentId ??
       String(binding.model.doc.getMap("meta").get("documentId") ?? ""),
+    copyGroupFields: binding.ink?.model.blocks.copyGroupFields,
     knownContractIds: new Set(Object.values(binding.options.types).map(type => type.contractId)),
   };
   // 文件与剪贴板先用临时引用验证完整批次，只有实际需要登记资源时才再次规划。
