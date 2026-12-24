@@ -619,6 +619,27 @@ it("重开后只加载当前区域，缺件时拒绝跨区删除与复制，原�
     broken[0] ^= 1;
     files.set(remote.reference, broken);
     const check = () => undefined;
+    // 屏外原件缺失时不能导出占位。补齐后并发导出互不驱逐，最后一次释放时回到当前视口。
+    const capture = () => packs.retainForExport(reader.exportSources(read()), check);
+    await expect(capture()).rejects.toThrow();
+    expect(packs.status).toBe("ready");
+    reader.visible(new Set(ids));
+    await vi.waitFor(() => expect(packs.status).toBe("failed"));
+    files.set(remote.reference, good);
+    const restored = await capture();
+    expect(packs.status).toBe("ready");
+    restored();
+    reader.visible(new Set());
+    reader.visible(new Set([ids[0]]));
+    await vi.waitFor(() => expect(packs.status).toBe("ready"));
+    const release = await capture();
+    const other = await capture();
+    release();
+    expect(reader.waiting(ids[1])).toBe(false);
+    other();
+    expect(reader.waiting(ids[1])).toBe(true);
+    expect(reader.waiting(ids[0])).toBe(false);
+    files.set(remote.reference, broken);
     await expect(verify(new Map(), check)).rejects.toThrow();
     const mapped = "tau-collab-local:" + crypto.randomUUID();
     files.set(mapped, good);

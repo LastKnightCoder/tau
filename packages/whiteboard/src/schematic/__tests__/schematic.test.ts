@@ -4,6 +4,37 @@ import { buildSchematic, parseFill } from "../schematic";
 
 const opts = { aspect: 16 / 10, dark: false };
 
+it("示意图按笔迹范围取景，删除后的空块不撑开画面，分段笔不读取屏外轮廓", () => {
+  const block = {
+    id: "block",
+    type: "host.whiteboard.ink-pack",
+    x: 8192,
+    y: 0,
+    width: 1024,
+    height: 1024,
+    data: { strokeCount: 1, inkBounds: [80, 20, 100, 30] },
+  };
+  const empty = { ...block, id: "empty", x: -8192, data: { strokeCount: 0 } };
+  const stroke = {
+    id: "stroke",
+    type: "handwrite",
+    segmented: true,
+    x: 80,
+    y: 20,
+    width: 20,
+    height: 10,
+    get outline(): never {
+      throw Error("读取了原笔");
+    },
+  };
+  const preview = buildSchematic([block, empty], opts);
+  if (!preview) throw Error("块内笔迹未进入示意图");
+  const { x, y, w, h } = preview.viewBox;
+  expect([x + w / 2, y + h / 2]).toEqual([90, 25]);
+  expect(buildSchematic([stroke], opts)?.viewBox).toEqual(preview.viewBox);
+  expect(buildSchematic([empty], opts)).toBeNull();
+});
+
 it("手动线示意图按当前绑定节点重对齐，末端朝向与实际末段一致", () => {
   const nodes: BoardElement[] = [
     { id: "source", type: "richtext", x: -100, y: 10, width: 100, height: 60 },

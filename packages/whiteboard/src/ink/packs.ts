@@ -189,9 +189,10 @@ export class InkPacks {
   private visible = new Map<string, InkPack>();
   private required = this.visible;
   private readonly files = new Map<string, Row[]>();
+  private readonly retained = new Map<string, number>();
   private ahead = new Map<string, InkPack>();
   private readonly recent = new Map<string, number>();
-  private readonly loading = new Set<string>();
+  private readonly loading = new Map<string, Promise<void>>();
   private preparing = 0;
   private readonly errors = new Set<string>();
   private readonly listeners = new Set<() => void>();
@@ -257,6 +258,41 @@ export class InkPacks {
       throw invalid();
     }
   }
+  // 导出可与当前视口读取并行，不能改写可编辑范围或挤掉另一份导出仍在使用的原件。
+  async retainForExport(sources: Iterable<InkPack>, check: () => void) {
+    const held = new Set<string>();
+    const release = () => {
+      for (const id of held) {
+        const remaining = (this.retained.get(id) ?? 1) - 1;
+        if (remaining) this.retained.set(id, remaining);
+        else {
+          this.retained.delete(id);
+          if (!this.visible.has(id) && !this.ahead.has(id) && !this.recent.has(id))
+            this.files.delete(id);
+        }
+      }
+      held.clear();
+    };
+    try {
+      for (const source of sources) {
+        check();
+        if (this.closed) throw invalid();
+        const id = source.id;
+        if (held.has(id)) continue;
+        held.add(id);
+        this.retained.set(id, (this.retained.get(id) ?? 0) + 1);
+        if (this.files.has(id)) continue;
+        const draft = !source.hash && this.drafts?.rows(source.reference);
+        if (draft) this.files.set(id, draft);
+        else await this.request(source);
+      }
+      check();
+      return release;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
   async load(source: InkPack) {
     if (!this.read || this.closed) throw invalid();
     if (this.has(source)) return;
@@ -313,7 +349,7 @@ export class InkPacks {
       }
       if (size <= smallFile) small -= size;
       bytes -= size;
-      this.files.delete(id);
+      if (!this.retained.has(id)) this.files.delete(id);
       this.recent.delete(id);
     }
     for (const id of this.errors) if (!visible.has(id)) this.errors.delete(id);
@@ -337,28 +373,42 @@ export class InkPacks {
       if (this.loading.size >= concurrency || this.closed) return;
       if (this.has(source) || this.errors.has(id) || this.loading.has(id)) continue;
       if (source.hash && this.loading.size >= 3 + Math.min(3, this.preparing)) return;
-      this.loading.add(id);
-      void this.load(source)
-        .catch(() => {
+      this.request(source);
+    }
+  }
+  // 屏幕和导出等待同一次核验。导出重试成功也需要解除当前视口的缺件状态。
+  private request(source: InkPack) {
+    const id = source.id;
+    const running = this.loading.get(id);
+    if (running) return running;
+    const task = this.load(source);
+    this.loading.set(id, task);
+    void task
+      .then(
+        () => this.errors.delete(id),
+        () => {
           if (this.visible.has(id)) this.errors.add(id);
           this.ahead.delete(id);
-        })
-        .finally(() => {
-          this.loading.delete(id);
-          if (!this.visible.has(id) && !this.ahead.has(id)) this.files.delete(id);
-          if (this.closed) return;
-          this.schedule();
-          if (!this.visible.has(id)) return;
-          if (this.status !== "loading" || typeof requestAnimationFrame === "undefined")
-            this.changed();
-          else this.frame ??= requestAnimationFrame(() => this.changed());
-        });
-    }
+        }
+      )
+      .finally(() => {
+        this.loading.delete(id);
+        if (!this.visible.has(id) && !this.ahead.has(id) && !this.retained.has(id))
+          this.files.delete(id);
+        if (this.closed) return;
+        this.schedule();
+        if (!this.visible.has(id)) return;
+        if (this.status !== "loading" || typeof requestAnimationFrame === "undefined")
+          this.changed();
+        else this.frame ??= requestAnimationFrame(() => this.changed());
+      });
+    return task;
   }
   close() {
     this.closed = true;
     if (this.frame !== undefined) cancelAnimationFrame(this.frame);
     this.files.clear();
+    this.retained.clear();
     this.recent.clear();
     this.visible.clear();
     this.required.clear();

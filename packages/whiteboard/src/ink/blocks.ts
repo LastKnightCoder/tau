@@ -490,6 +490,13 @@ export class InkBlocks {
   get hasPacks() {
     return this.external;
   }
+  *exportSources(elements: readonly { id: string }[]) {
+    if (!this.external) return;
+    for (const element of elements) {
+      const entry = this.entries.get(element.id);
+      if (entry?.pack && !entry.removed) yield entry.pack;
+    }
+  }
   waiting(id: string) {
     if (!this.external) return false;
     const entry = this.entries.get(id);

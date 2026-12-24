@@ -36,7 +36,7 @@ const spare = new Map<Worker, ReturnType<typeof setTimeout>>();
 const createWorker = () =>
   new Worker(new URL("./prepare.worker.ts", import.meta.url), { type: "module" });
 
-// 列表只有块的初始位置和笔数。它只提示是否值得提前启动线程，不作为裁剪或取件依据。
+// 用块的初始位置和笔数提示是否值得提前启动线程，不作为裁剪或取件依据。
 function denseRegion(elements: readonly BoardElement[]) {
   const counts = new Map<string, number>();
   for (const element of elements) {

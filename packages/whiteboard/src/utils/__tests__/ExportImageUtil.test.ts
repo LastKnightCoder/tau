@@ -65,6 +65,16 @@ describe("ExportImageUtil", () => {
     expect(result.map(item => item.id)).toEqual(["child"]);
   });
 
+  it("反向点选重叠元素时导出仍保留画布上的遮挡关系", () => {
+    const board = createBoardMock([createRect("bottom"), createRect("other"), createRect("top")]);
+    const result = resolveExportElements({
+      board,
+      action: "selection",
+      selectedElementIds: ["top", "bottom"],
+    });
+    expect(result.map(item => item.id)).toEqual(["bottom", "top"]);
+  });
+
   it("selection 模式父子同时选中时应仅保留父节点", () => {
     const child = createRect("child");
     const parent = {

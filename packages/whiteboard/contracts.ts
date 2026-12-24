@@ -4,6 +4,8 @@ export { hostWhiteboardExtensions } from "./src/extensions/authorApi";
 export { assertWhiteboardElementVersions } from "./src/extensions/versions";
 
 export { sealInkBlocks, InkPacks, inkPack, packType } from "./src/ink/packs";
+export { summarizeInkBlock } from "./src/ink/summary";
+export { matchesCanvasContract } from "./src/collaboration/types";
 export { InkBlockWriter, InkBlocks } from "./src/ink/blocks";
 export { prepareBuiltinWhiteboardTypes, canvasFields } from "./src/collaboration/builtins";
 export {

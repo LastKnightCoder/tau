@@ -1,4 +1,5 @@
-import { memo, useSyncExternalStore } from "react";
+import { memo, useContext, useSyncExternalStore } from "react";
+import { StaticSelectionContext } from "../context";
 import { useStore, type StoreApi } from "zustand";
 import { svgScale, type InkCut } from "@tau/ink";
 import type { HandwriteElement } from "../plugins/HandwritePlugin";
@@ -60,7 +61,8 @@ export function PlacedStroke({
   preview: StoreApi<CutPreview>;
 }) {
   // 在原图层上追加临时切口，保留半透明笔迹和其他白板元素的叠放顺序。
-  const cuts = useStore(preview, current => current?.get(id));
+  const snapshot = useContext(StaticSelectionContext);
+  const cuts = useStore(preview, current => (snapshot ? undefined : current?.get(id)));
   if (cuts === "whole") return null;
   return renderStroke(view, dark, cuts);
 }

@@ -15,6 +15,8 @@ import { createSnapshotReader } from "../extensions/snapshot";
 import MindThemeUtil from "../utils/MindThemeUtil";
 import { getMindLayout, isHiddenChild, rangeBox, summaryBrace } from "../utils/mind-layout";
 import { DEFAULT_ARROW_COLOR_ID, getThemeColorById } from "../constants/theme-colors";
+import { summarizeInkBlock } from "../ink/summary";
+import { blockType, packType } from "../ink/packs";
 import { outlineToSvgPath } from "../utils/HandwriteUtil";
 import { getTextBandColor, getTextSurface, resolveTextStyle } from "../constants/text-style";
 import { ArrowUtil } from "../utils/ArrowUtil";
@@ -401,6 +403,32 @@ function arrow(ctx: Ctx, e: AnyElement) {
 /** 人物：线稿按姿态画布归一化后放进元素框（只画线，不画着色） */
 /* ───────── 分派 ───────── */
 
+// 用短线表示书写分布，整块只生成一个图元。示意图不请求附件或按点还原笔迹。
+function inkMark(left: number, top: number, right: number, bottom: number) {
+  return right - left >= bottom - top
+    ? `M${left} ${(top + bottom) / 2}H${right}`
+    : `M${(left + right) / 2} ${top}V${bottom}`;
+}
+
+function inkBlock(ctx: Ctx, element: BoardElement) {
+  const data = element.data ?? {};
+  const summary = Number.isSafeInteger(data.strokeCount) ? data : summarizeInkBlock(data);
+  const bounds = summary.inkBounds;
+  if (!Array.isArray(bounds) || !summary.strokeCount) return;
+  let d = "";
+  for (let i = 0; i + 3 < bounds.length; i += 4) {
+    const left = bounds[i],
+      top = bounds[i + 1],
+      right = bounds[i + 2],
+      bottom = bounds[i + 3];
+    if (![left, top, right, bottom].every(Number.isFinite) || right <= left || bottom <= top)
+      continue;
+    grow(ctx, left, top, right - left, bottom - top);
+    d += inkMark(left, top, right, bottom);
+  }
+  if (d) ctx.shapes.push({ kind: "path", d, stroke: INK, strokeOpacity: 0.65, strokeWidth: 1.2 });
+}
+
 function element(ctx: Ctx, e: AnyElement) {
   if (!e || typeof e !== "object") return;
   if (typeof e.contractId === "string" && ctx.isBuiltin?.(e) !== true) {
@@ -432,6 +460,7 @@ function element(ctx: Ctx, e: AnyElement) {
     for (const child of e.children ?? []) element(ctx, child);
     return;
   }
+  if (e.type === blockType || e.type === packType) return inkBlock(ctx, e);
   if (e.type === "arrow") return arrow(ctx, e);
   if (!hasBox(e)) return;
   if (e.type === "mind-node") return mindTree(ctx, e);
@@ -488,6 +517,16 @@ function drawBuiltinElement(ctx: Ctx, e: AnyElement) {
       return;
     }
     case "handwrite": {
+      if (e.segmented === true) {
+        ctx.shapes.push({
+          kind: "path",
+          d: inkMark(e.x, e.y, e.x + e.width, e.y + e.height),
+          stroke: themeColor(e.style?.themeColorId, ctx.dark, INK),
+          strokeOpacity: e.style?.opacity ?? 0.65,
+          strokeWidth: 1.2,
+        });
+        return;
+      }
       if (!Array.isArray(e.outline) || e.outline.length === 0) return;
       ctx.shapes.push({
         kind: "path",

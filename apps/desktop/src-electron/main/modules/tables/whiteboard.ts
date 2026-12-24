@@ -3,6 +3,7 @@ import {
   isEmptyWhiteboardPage,
 } from "../whiteboard-documents/create";
 import { assertLegacyWhiteboard, assertLegacyWhiteboardPage } from "../whiteboard-document-guard";
+import { summarizeInkBlock } from "@tau/whiteboard/contracts";
 import Database from "better-sqlite3";
 import type { ContentEntityTarget } from "@tau/db-schema/content-identities";
 import { Whiteboard, WhiteboardContent, type WhiteboardDirectoryEntry } from "@/types";
@@ -43,21 +44,9 @@ function toListElement<T>(element: T): T {
     typeof record.data === "object"
   ) {
     const data = record.data as Record<string, unknown>;
-    const removed = new Set<string>();
-    let count = 0;
-    for (const field of Object.keys(data)) {
-      if (field.startsWith("s/")) count++;
-      else if (field.startsWith("e/") && data[field] === "1") {
-        const at = field.indexOf("/remove-", 2);
-        if (at > 2) {
-          const key = field.slice(2, at);
-          if (Object.hasOwn(data, "s/" + key)) removed.add(key);
-        }
-      }
-    }
     return {
       ...record,
-      data: { strokeCount: count - removed.size },
+      data: summarizeInkBlock(data),
       children: toListElement(record.children),
     } as T;
   }

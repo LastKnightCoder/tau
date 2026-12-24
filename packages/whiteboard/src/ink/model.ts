@@ -131,9 +131,22 @@ export class InkModel {
   private failed?: WeakSet<Node>;
   private readonly resident = new Map<Node, number>();
   private residentPoints = 0;
+  private visibleIds: ReadonlySet<string> = new Set();
+
+  async prepareCapture(elements: readonly BoardElement[], check: () => void) {
+    const release = await this.blocks.packs.retainForExport(
+      this.blocks.exportSources(elements),
+      check
+    );
+    return () => {
+      release();
+      this.trim(this.visibleIds);
+    };
+  }
 
   // 当前可见的笔迹不驱逐。滚过长稿时只为近期的屏外笔迹保留有限的几何和解码点。
   trim(keep: ReadonlySet<string>) {
+    this.visibleIds = keep;
     if (this.resident.size <= 512 && this.residentPoints <= 65536) return;
 
     for (const [node, count] of this.resident) {

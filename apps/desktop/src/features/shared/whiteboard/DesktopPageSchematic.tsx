@@ -1,7 +1,11 @@
 import { PageSchematic } from "@tau/whiteboard";
 import { memo, useMemo, useSyncExternalStore, type ComponentProps } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { prepareBuiltinWhiteboardTypes, canvasFields } from "@tau/whiteboard/contracts";
+import {
+  prepareBuiltinWhiteboardTypes,
+  canvasFields,
+  matchesCanvasContract,
+} from "@tau/whiteboard/contracts";
 import type { BoardElement } from "@tau/whiteboard";
 import { desktopContentPlugins } from "../../../../shared/content-plugins";
 
@@ -42,7 +46,7 @@ export const DesktopPageSchematic = memo(function DesktopPageSchematic(
       elements={elements}
       definitions={desktopContentPlugins.whiteboardElements}
       isBuiltin={element =>
-        query.data?.builtins.types[element.type]?.contractId === element.contractId
+        matchesCanvasContract(query.data?.builtins.types[element.type], element.contractId)
       }
       resolveDefinition={element => {
         const entry = query.data?.catalog.get(element.contractId);
