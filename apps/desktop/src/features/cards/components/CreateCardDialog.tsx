@@ -26,12 +26,13 @@ export interface CreateCardDialogProps {
   onCreated?(card: ICard): void;
   /** 预填内容；不传时使用跨会话保留的草稿 */
   initial?: CardDraft;
+  scopeTag?: string;
 }
 
 const EMPTY_DRAFT: CardDraft = { content: DEFAULT_CARD_CONTENT, tags: [] };
 
 /** 草稿存在 localStorage；预填时改用组件内状态，不改动草稿 */
-function useCardDraft(initial: CardDraft | undefined) {
+function useCardDraft(initial: CardDraft | undefined, scopeTag?: string) {
   const [storedContent, setStoredContent] = useLocalStorageState<Descendant[]>(
     "card-edit-content",
     { defaultValue: DEFAULT_CARD_CONTENT }
@@ -40,6 +41,7 @@ function useCardDraft(initial: CardDraft | undefined) {
     defaultValue: [],
   });
   const [local, setLocal] = useState<CardDraft>(initial ?? EMPTY_DRAFT);
+  const [tagsEdited, setTagsEdited] = useState(false);
   if (initial)
     return {
       ...local,
@@ -47,21 +49,32 @@ function useCardDraft(initial: CardDraft | undefined) {
       setTags: (tags: string[]) => setLocal(draft => ({ ...draft, tags })),
       reset: () => setLocal(EMPTY_DRAFT),
     };
+  const tags = storedTags ?? [];
   return {
     content: storedContent ?? DEFAULT_CARD_CONTENT,
-    tags: storedTags ?? [],
+    tags: scopeTag && !tagsEdited && !tags.includes(scopeTag) ? [...tags, scopeTag] : tags,
     setContent: setStoredContent,
-    setTags: setStoredTags,
+    setTags: (next: string[]) => {
+      setTagsEdited(true);
+      setStoredTags(next);
+    },
     reset: () => {
       setStoredContent(DEFAULT_CARD_CONTENT);
       setStoredTags([]);
+      setTagsEdited(false);
     },
   };
 }
 
-export function CreateCardDialog({ open, onClose, onCreated, initial }: CreateCardDialogProps) {
+export function CreateCardDialog({
+  open,
+  onClose,
+  onCreated,
+  initial,
+  scopeTag,
+}: CreateCardDialogProps) {
   const { t } = useCardsI18n();
-  const { content, tags, setContent, setTags, reset } = useCardDraft(initial);
+  const { content, tags, setContent, setTags, reset } = useCardDraft(initial, scopeTag);
   const contracts = initial?.contracts;
   const [saving, setSaving] = useState(false);
   const editorRef = useRef<EditorRef>(null);

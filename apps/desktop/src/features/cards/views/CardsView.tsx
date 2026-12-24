@@ -563,7 +563,7 @@ export function CardsView() {
           if (!open) closePreview();
         }}
       />
-      <CreateCardDialog open={creating} onClose={() => setCreating(false)} />
+      <CreateCardDialog open={creating} scopeTag={tag} onClose={() => setCreating(false)} />
       <BatchDeleteDialog
         open={batchDeleteTargets !== null}
         onOpenChange={open => !open && setBatchDeleteTargets(null)}
