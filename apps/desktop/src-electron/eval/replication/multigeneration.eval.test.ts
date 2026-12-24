@@ -1,0 +1,344 @@
+// @vitest-environment node
+import {
+  readSmallCaptureBatches,
+  rewindUpgradeTail,
+} from "@tau/database-replication/captured-source";
+import Database from "better-sqlite3";
+import { build } from "esbuild";
+import { spawnSync } from "node:child_process";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statfsSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { serialize } from "node:v8";
+import { expect, it } from "vitest";
+import { createReplicaChangesetFile } from "../../main/modules/database-replication/changeset-file";
+import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import {
+  scenario,
+  capture,
+  physical,
+  evidence,
+  openStore,
+  plan,
+  install,
+  headers,
+} from "./multigeneration-fixture";
+
+const mib = Number(process.env.TAU_MULTIGENERATION_MIB ?? 0);
+const output = resolve("../../output/multigeneration");
+function measure(root: string, phase: string) {
+  const files: Record<string, number> = {};
+  let allocated = 0,
+    total = 0;
+  for (const name of readdirSync(root, { recursive: true, encoding: "utf8" })) {
+    const stat = statSync(join(root, name));
+    if (!stat.isFile()) continue;
+    allocated += stat.blocks * 512;
+    total += stat.size;
+    const key = name.endsWith(".changeset") ? "changesets" : name;
+    files[key] = (files[key] ?? 0) + stat.size;
+  }
+  return { phase, total, allocated, files };
+}
+
+it.each([1, 3, 5])(
+  "%i 代离线编辑集中追赶与逐代结算的历史、引用和发件一致",
+  async count => {
+    if (!Number.isSafeInteger(mib) || mib < 0) throw new Error("样本大小必须是非负整数 MiB");
+    const volume = statfsSync(tmpdir());
+    if (mib && volume.bavail * volume.bsize < (3 * mib + 1024) * 1024 * 1024)
+      throw new Error("临时目录可用空间不足");
+    const samples: ReturnType<typeof measure>[] = [];
+    const sample = mib
+      ? (root: string, phase: string) => {
+          samples.push(measure(root, phase));
+        }
+      : undefined;
+    await scenario(
+      count,
+      async (live, segments, root) => {
+        const originals = headers(live.db);
+        const candidates = await plan(live, segments, root, sample);
+        for (const candidate of candidates) {
+          install(live, candidate);
+          sample?.(root, "installed");
+        }
+        expect(headers(live.db)).toEqual([]);
+        const last = segments[segments.length - 1];
+        const store = await openStore(live, segments.slice(0, -1));
+        try {
+          store.reconcile();
+          expect(physical(live.db)).toEqual(last.afterEdits);
+          expect(evidence(store)).toEqual(last.expected);
+          expect(live.db.pragma("integrity_check", { simple: true })).toBe("ok");
+          expect(live.db.pragma("foreign_key_check")).toEqual([]);
+        } finally {
+          store.close({ keepDatabase: true });
+        }
+        if (mib) {
+          sample?.(root, "complete");
+          mkdirSync(output, { recursive: true });
+          const report = {
+            mib,
+            count,
+            transactions: originals.length,
+            captureBytes: originals.reduce((n, row) => n + row.length, 0),
+            candidateBytes: candidates.reduce((n, item) => n + item.input.bytes.length, 0),
+            peak: samples.reduce((a, b) => (a.total > b.total ? a : b)),
+            samples,
+          };
+          writeFileSync(join(output, `${mib}-${count}.json`), JSON.stringify(report, null, 2));
+        }
+      },
+      mib,
+      sample
+    );
+  },
+  mib ? 900000 : 30000
+);
+
+function saved(driver: ReplicaDriver) {
+  const { db } = driver;
+  expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+  expect(db.pragma("foreign_key_check")).toEqual([]);
+  return {
+    rows: physical(db),
+    layouts: db.prepare("SELECT * FROM layouts ORDER BY ordinal").all(),
+    queue: headers(db),
+    parts: db.prepare("SELECT * FROM replica_capture_parts ORDER BY batch_id,part").all(),
+    events: db.prepare("SELECT id,payload FROM replica_events ORDER BY sequence").all(),
+    state: db.prepare("SELECT * FROM replica_state").get(),
+  };
+}
+
+it("工作文件中断、原件缺片或布局不匹配时保留全部现场，修复输入后可重试", async () => {
+  await scenario(3, async (live, segments, root) => {
+    const before = saved(live);
+    const { db } = live;
+    await expect(
+      plan(live, segments, root, (_, phase) => {
+        if (phase === "rewind-1") throw new Error("取消规划");
+      })
+    ).rejects.toThrow("取消规划");
+    expect(saved(live)).toEqual(before);
+    const failures = [
+      [
+        `UPDATE replica_capture_batches SET configuration=(SELECT configuration FROM layouts WHERE ordinal=0) WHERE id=9`,
+        "来源、身份或容量无效",
+      ],
+      ["DELETE FROM replica_capture_parts WHERE batch_id=2", "批次不完整"],
+      [
+        "UPDATE replica_capture_parts SET bytes=zeroblob(length(bytes)) WHERE batch_id=7",
+        "摘要不一致",
+      ],
+      ["UPDATE layouts SET after_id=after_id+1 WHERE ordinal=1", "布局边界不匹配"],
+      ["DELETE FROM replica_capture_batches WHERE id=6", "缺失的原始事务"],
+    ];
+    for (const [sql, reason] of failures) {
+      const file = join(root, "damaged.db");
+      await db.backup(file);
+      const damaged = new ReplicaDriver({}, file);
+      try {
+        damaged.db.exec(sql);
+        const original = saved(damaged);
+        await expect(plan(damaged, segments, root)).rejects.toThrow(reason);
+        expect(saved(damaged)).toEqual(original);
+      } finally {
+        damaged.close();
+        rmSync(file);
+      }
+      expect(readdirSync(root).filter(name => !name.startsWith("live.db"))).toEqual([]);
+    }
+    const candidates = await plan(live, segments, root);
+    expect(saved(live)).toEqual(before);
+    db.exec("UPDATE replica_capture_parts SET bytes=zeroblob(length(bytes)) WHERE batch_id=2");
+    const corrupt = saved(live);
+    expect(() => install(live, candidates[0])).toThrow("摘要不一致");
+    expect(saved(live)).toEqual(corrupt);
+  });
+}, 30000);
+
+it("写满时新编辑与分片一起回滚，释放空间后新版字段可继续编辑，冻结前缀不能覆盖追加", async () => {
+  await scenario(5, async (live, segments, root) => {
+    const before = saved(live);
+    const { db } = live;
+    const latest = segments[segments.length - 1];
+    const max = db.pragma("max_page_count", { simple: true });
+    // 留出业务行和第一片所需的页，在写入第二片时触发真正的 SQLITE_FULL。
+    const pages = Number(db.pragma("page_count", { simple: true }));
+    const size = Number(db.pragma("page_size", { simple: true }));
+    db.pragma(`max_page_count=${pages + Math.floor((1.75 * 1024 * 1024) / size)}`);
+    let part = -1;
+    db.function("observe_part", value => {
+      part = Number(value);
+      return null;
+    });
+    db.exec(
+      "CREATE TEMP TRIGGER observe BEFORE INSERT ON main.replica_capture_parts BEGIN SELECT observe_part(NEW.part); END"
+    );
+    expect(() =>
+      capture(live, latest.configuration, db =>
+        db.exec("UPDATE cards SET extra=zeroblob(1048576) WHERE id='saved'")
+      )
+    ).toThrow(expect.objectContaining({ code: "SQLITE_FULL" }));
+    db.pragma(`max_page_count=${max}`);
+    db.exec("DROP TRIGGER observe");
+    expect(part).toBeGreaterThan(0);
+    expect(saved(live)).toEqual(before);
+    const candidates = await plan(live, segments, root, (_, phase) => {
+      if (phase === "copied")
+        capture(live, latest.configuration, db =>
+          db.exec("UPDATE cards SET tag='new edit',extra=X'0102' WHERE id='saved'")
+        );
+    });
+    const appended = saved(live);
+    expect(appended.queue.length).toBeGreaterThan(before.queue.length);
+    for (const candidate of candidates) install(live, candidate);
+    const confirmed = saved(live);
+    expect(confirmed.rows).toEqual(appended.rows);
+    expect(confirmed.queue).toEqual(appended.queue.slice(before.queue.length));
+    expect(confirmed.parts).toEqual(appended.parts.slice(before.parts.length));
+    expect(() => install(live, candidates[0])).toThrow("REPLICA_PLAN_STALE");
+    expect(saved(live)).toEqual(confirmed);
+
+    // 仅保留追加批次还不够，下一轮必须可以在已安装的历史上重建新编辑。
+    const file = join(root, "tail.db");
+    await db.backup(file);
+    const next = new ReplicaDriver({}, file);
+    try {
+      const tail = db.transaction(() => readSmallCaptureBatches(live, confirmed.queue))();
+      rewindUpgradeTail(
+        next,
+        latest.configuration,
+        BigInt(latest.through),
+        () => createReplicaChangesetFile(root),
+        () => undefined
+      );
+      expect(physical(next.db)).toEqual(latest.afterEdits);
+      const store = await openStore(next, segments.slice(0, -1));
+      try {
+        expect(evidence(store)).toEqual(latest.expected);
+        for (const bytes of tail) store.applyCaptured(bytes);
+        store.reconcile();
+        expect(physical(next.db)).toEqual(confirmed.rows);
+        expect(evidence(store).frames.length).toBeGreaterThan(latest.expected.frames.length);
+      } finally {
+        store.close({ keepDatabase: true });
+      }
+    } finally {
+      next.close();
+    }
+  });
+}, 30000);
+
+it.runIf(process.env.TAU_DESKTOP_UPGRADE_CRASH === "1")(
+  "代切换、确认中途和提交后强退，重开只从耐久前缀继续",
+  async () => {
+    await scenario(5, async (live, segments, root) => {
+      const [first] = await plan(live, segments, root);
+      const before = saved(live);
+      live.close();
+      const worker = join(root, "interrupt.cjs");
+      await build({
+        entryPoints: [join(__dirname, "multigeneration-crash.ts")],
+        outfile: worker,
+        platform: "node",
+        bundle: true,
+        format: "cjs",
+        external: ["better-sqlite3", "electron", "electron-log", "sqlite-vec"],
+        loader: { ".sql": "text" },
+        logOverride: { "empty-import-meta": "silent" },
+      });
+      for (const stage of ["migration", "scratch", "confirm", "committed"]) {
+        const result = spawnSync(process.execPath, [worker, root, stage], {
+          input: serialize(first),
+          timeout: 30000,
+          env: { ...process.env, NODE_PATH: resolve("node_modules") },
+        });
+        const message = result.stderr.toString();
+        expect(result.error, message).toBeUndefined();
+        if (process.platform !== "win32") expect(result.signal, message).toBe("SIGKILL");
+        expect(readFileSync(join(root, stage), "utf8")).toBe("interrupted");
+        const reopened = new ReplicaDriver(
+          {},
+          new Database(join(root, "live.db"), { fileMustExist: true })
+        );
+        try {
+          const after = saved(reopened);
+          if (stage !== "committed") {
+            expect(after).toEqual(before);
+            continue;
+          }
+          expect(after.rows).toEqual(before.rows);
+          expect(after.queue).toEqual(before.queue.slice(first.input.receipts.length));
+          expect(() => install(reopened, first)).toThrow("REPLICA_PLAN_STALE");
+          for (const candidate of await plan(reopened, segments, root))
+            install(reopened, candidate);
+          const store = await openStore(reopened, segments.slice(0, -1));
+          try {
+            store.reconcile();
+            expect(evidence(store)).toEqual(segments[segments.length - 1].expected);
+            expect(saved(reopened).queue).toEqual([]);
+          } finally {
+            store.close({ keepDatabase: true });
+          }
+        } finally {
+          reopened.close();
+        }
+      }
+    });
+  },
+  90000
+);
+
+it.runIf(mib > 0)(
+  "大表新列曾经写入又恢复默认值后，记录逆迁移 WAL 并核对旧正文",
+  () => {
+    const root = mkdtempSync(join(tmpdir(), "replica-hot-"));
+    const results = [];
+    try {
+      for (const changed of [false, true]) {
+        const file = join(root, changed ? "modified.db" : "original.db");
+        const driver = new ReplicaDriver({}, file);
+        const { db } = driver;
+        try {
+          db.exec("CREATE TABLE cards(id INTEGER PRIMARY KEY, body BLOB NOT NULL)");
+          const insert = db.prepare("INSERT INTO cards(body) VALUES(zeroblob(3000))");
+          db.transaction(() => {
+            for (let i = 0; i < 32768; i++) insert.run();
+          })();
+          db.pragma("journal_mode=WAL");
+          db.exec("ALTER TABLE cards ADD COLUMN tag TEXT");
+          if (changed) db.exec("UPDATE cards SET tag='new';UPDATE cards SET tag=NULL");
+          db.pragma("wal_checkpoint(TRUNCATE)");
+          const before = statSync(file).size;
+          db.exec("ALTER TABLE cards DROP COLUMN tag");
+          const wal = statSync(file + "-wal").size;
+          expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
+          const rows = db
+            .prepare("SELECT count(*) FROM cards WHERE body=zeroblob(3000)")
+            .pluck()
+            .get();
+          expect(rows).toBe(32768n);
+          results.push({ changed, before, after: statSync(file).size, wal });
+        } finally {
+          driver.close();
+        }
+      }
+      mkdirSync(output, { recursive: true });
+      writeFileSync(join(output, "hot.json"), JSON.stringify(results, null, 2));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+  60000
+);
