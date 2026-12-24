@@ -2328,8 +2328,17 @@ export class ReplicaStore {
     admit?: (event: ReplicaEvent | undefined) => undefined
   ): T {
     if (this.#localWrite && !this.#depth && !this.applyingMaintenance) {
-      if (admit) throw new Error("REPLICA_CAPTURE_PENDING: 核准写入需要已结算的复制状态");
-      return this.#localWrite(body);
+      if (!admit) return this.#localWrite(body);
+      // 核准回收必须在同一事务内检查实际生成的事件，不能排队后再核准。
+      this.assertActive();
+      this.requireCapturedPrefix();
+      this.#localCapture?.check();
+      if (
+        this.#captureOnly ||
+        this.#projections.pending ||
+        this.#reconciledStamp !== this.driver.stamp()
+      )
+        throw new Error("REPLICA_CAPTURE_PENDING: 核准写入需要已结算的复制状态");
     }
     if (this.#deferredUpgrade && !this.#depth) throw new Error("REPLICA_CAPTURE_PENDING");
     return this.writeTransaction(body, admit, false);
@@ -3683,7 +3692,7 @@ export class ReplicaStore {
           timing.checkedScopes = this.#publicationQueue.flush(
             undefined,
             publication ?? installed,
-            this.#incrementalPlanner?.publication ? "metadata" : "bounded"
+            this.#incrementalPlanner?.publication && !admit ? "metadata" : "bounded"
           ).checkedScopes;
         if (admit) {
           const readOnly = Boolean(this.driver.db.pragma("query_only", { simple: true }));
