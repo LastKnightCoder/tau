@@ -1,8 +1,11 @@
 import {
+  canonicalContractJson,
+  type DataContract,
   prepareWhiteboardContract,
   type WhiteboardContractDefinition,
   type PreparedWhiteboardContract,
 } from "@tau/db-schema/content-contracts";
+import { canUpgradeColumnContract } from "@tau/collaboration";
 import { matchesCanvasContract, type WhiteboardCanvasType } from "./types";
 
 interface BuiltinSpec extends Omit<WhiteboardContractDefinition, "type" | "dataVersion"> {
@@ -200,6 +203,38 @@ const specs: Readonly<Record<string, BuiltinSpec>> = {
     structure: { reference: "entity", joins: ["layout"] },
   },
 };
+
+// 兼容读取只允许内置契约明确声明的代次差异，不能扩大资源或正文权限。
+export function canReadPreviousBuiltin(from?: DataContract, to?: DataContract): boolean {
+  if (canUpgradeColumnContract(from, to)) return true;
+  if (
+    from?.domain !== "whiteboard-element" ||
+    to?.domain !== "whiteboard-element" ||
+    from.owner !== "host.whiteboard" ||
+    to.owner !== from.owner ||
+    from.type !== to.type ||
+    from.dataVersion !== 1 ||
+    to.dataVersion !== 2 ||
+    to.resources.length !== 1
+  )
+    return false;
+  const slot = to.resources[0];
+  if (from.type === "excerpt") {
+    // 旧摘录没有图片槽，保留原契约读写。
+    if (from.resources.length || slot.path !== "imageUrl" || slot.kind !== "image") return false;
+    return (
+      canonicalContractJson({ ...from, dataVersion: 2, resources: to.resources }) ===
+      canonicalContractJson(to)
+    );
+  }
+  return (
+    from.type === "host.whiteboard.ink-pack" &&
+    slot.kind === "file" &&
+    slot.path === "source" &&
+    canonicalContractJson({ ...from, dataVersion: 2 }) === canonicalContractJson(to)
+  );
+}
+
 export async function prepareBuiltinWhiteboardTypes(): Promise<{
   types: Record<string, WhiteboardCanvasType>;
   prepared: readonly PreparedWhiteboardContract[];

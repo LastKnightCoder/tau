@@ -2,11 +2,8 @@ import { projectArrowTree } from "../utils/ArrowProjection";
 import { matchesCanvasContract } from "./types";
 import { canvasFields } from "./builtins";
 import { buildHandwriteElement } from "../extensions/creators/handwrite";
-import {
-  inactiveMindRelationIds,
-  type WhiteboardElementSnapshot,
-  type WhiteboardModelCommand,
-} from "@tau/collaboration";
+import { inactiveMindRelationIds, type WhiteboardElementSnapshot } from "@tau/collaboration";
+import { projectInkChanges, type InkEdit } from "../ink/edits";
 import { ColumnUtil } from "../utils/ColumnUtil";
 import { MindUtil } from "../utils/MindUtil";
 import type { BoardElement } from "../types/element";
@@ -264,13 +261,7 @@ export function project(
   return next;
 }
 
-export function refresh(
-  binding: CanvasBinding,
-  edit?: {
-    roots: readonly WhiteboardElementSnapshot[];
-    commands: readonly WhiteboardModelCommand[];
-  }
-): void {
+export function refresh(binding: CanvasBinding, edit?: InkEdit): void {
   if (!binding.board || binding.closed) return;
   const snapshot = binding.readSnapshot();
   const page = snapshot.pages.find(page => page.id === binding.page);
@@ -282,30 +273,10 @@ export function refresh(
     binding.board.children === ink.plainLayer &&
     snapshot === binding.model.readIncrementalSnapshot()
   ) {
-    if (edit) {
-      const patch = ink.blocks.patchErase(edit.roots, page.children, edit.commands);
-      if (patch && patch.before.length === binding.board.children.length) {
-        let verified = true;
-        const rendered = patch.apply(binding.board.children, (index, change) => {
-          ink.reuseCuts(patch.before[index], change.node);
-          const element = project(binding, change.node);
-          if (!ink.matches(element, change.node)) verified = false;
-          return element;
-        });
-        for (const [id, change] of patch.changes)
-          if (change.removed) binding.projections.delete(id);
-        ink.space.erase(patch.before, patch.roots, patch.changes);
-        ink.publishLayer(verified ? rendered : undefined, true);
-        binding.board.publishDocument(rendered);
-        return;
-      }
-    }
-    const append = ink.blocks.append(page.children, id => binding.model.elements.has(id));
-    if (append && append.prior.length === binding.board.children.length) {
-      const element = project(binding, append.node);
-      const rendered = [...binding.board.children, element];
-      ink.space.append(append.prior, append.roots, append.node);
-      ink.publishLayer(ink.matches(element, append.node) ? rendered : undefined);
+    const rendered = projectInkChanges(ink, binding.board.children, page.children, edit, node =>
+      project(binding, node)
+    );
+    if (rendered) {
       binding.board.publishDocument(rendered);
       return;
     }

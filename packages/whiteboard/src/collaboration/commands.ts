@@ -4,8 +4,7 @@ import type { WhiteboardModelCommand, WhiteboardData } from "@tau/collaboration"
 import { contentResourceSlots, contentResourceValues } from "@tau/db-schema/content-resources";
 import { isSafeResource, WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { flattenModel, flatten, authorElement, refresh } from "./projection";
-import { blockType, packType, inkPack } from "../ink/packs";
-import { matchesCanvasContract } from "./types";
+import { prepareInkEdit, type InkEdit } from "../ink/edits";
 import { assertWritable, canEditElement } from "./element-access";
 import type { CanvasBinding } from "./binding";
 
@@ -17,87 +16,6 @@ export function splitHistory(binding: CanvasBinding): void {
 export function enterGroup(binding: CanvasBinding, group?: string): void {
   if (group === undefined || group !== binding.group) binding.history.stopCapturing();
   binding.group = group;
-}
-
-// 内置手写原笔与编辑字段是独立标量。模型仍逐条校验契约与整板容量，只有资源或插件校验需要额外的完整候选。
-function isInkScalarBatch(
-  binding: CanvasBinding,
-  commands: readonly WhiteboardModelCommand[],
-  basis?: ReturnType<CanvasBinding["readSnapshot"]>
-) {
-  if (!binding.ink || commands[0]?.type !== "set_data") return false;
-  const blockId = binding.options.types[blockType]?.contractId;
-  const packTypeInfo = binding.options.types[packType];
-  const block = blockId && binding.model.contracts.get(blockId);
-  const inline =
-    block &&
-    block.type === blockType &&
-    block.owner === "host.whiteboard" &&
-    !block.resources.length &&
-    !binding.options.catalog?.get(blockId);
-  const sealed = (id?: string) => {
-    if (!id || !matchesCanvasContract(packTypeInfo, id)) return false;
-    const pack = binding.model.contracts.get(id);
-    return (
-      pack &&
-      pack.type === packType &&
-      pack.owner === "host.whiteboard" &&
-      pack.resources.length === 1 &&
-      pack.resources[0].path === "source" &&
-      pack.resources[0].kind === "file" &&
-      !binding.options.catalog?.get(id)
-    );
-  };
-  if (
-    commands.every(command => {
-      if (command.type !== "set_data" || Object.hasOwn(command, "unset")) return false;
-      const contract = binding.model.readElementIdentity(command.id)?.contractId;
-      if (inline && contract === blockId)
-        return Object.entries(command.patch).every(
-          ([key, value]) =>
-            (key.startsWith("s/") || key.startsWith("e/")) && typeof value === "string"
-        );
-      if (!sealed(contract)) return false;
-      // 已检查的唯一文件槽不参与逐笔编辑。修改原件或索引仍走完整候选校验。
-      // 跨块擦除复用同版不可变快照，避免为每个切口克隆整块原件索引。
-      const known =
-        basis && commands.length > 1 && binding.readSnapshot() === basis
-          ? authorElement(binding, command.id)
-          : undefined;
-      const node =
-        known && known.contractId === contract ? known : binding.model.readElementData(command.id);
-      if (!node) return false;
-      const pack = inkPack(node.data);
-      const appending =
-        contract === packTypeInfo.contractId &&
-        !pack.hash &&
-        binding.options.inkDrafts?.appending(pack.reference);
-      return Object.entries(command.patch).every(
-        ([key, value]) =>
-          (key.startsWith("e/") || (appending && key.startsWith("s/"))) && typeof value === "string"
-      );
-    })
-  )
-    return true;
-  const id = binding.options.types.handwrite?.contractId;
-  const contract = id && binding.model.contracts.get(id);
-  if (
-    !contract ||
-    contract.type !== "handwrite" ||
-    contract.owner !== "host.whiteboard" ||
-    contract.resources.length ||
-    binding.options.catalog?.get(id)
-  )
-    return false;
-  return commands.every(
-    command =>
-      command.type === "set_data" &&
-      !Object.hasOwn(command, "unset") &&
-      Object.entries(command.patch).every(
-        ([key, value]) => key.startsWith("cut-") && typeof value === "string"
-      ) &&
-      binding.model.readElementIdentity(command.id)?.contractId === id
-  );
 }
 
 export function submit(
@@ -155,21 +73,12 @@ export function submit(
         Object.keys(command.patch).length === 1 &&
         command.patch.geometry !== undefined
     );
-  let basis: ReturnType<typeof binding.model.readIncrementalSnapshot>;
-  if (binding.ink && commands[0]?.type === "set_data") {
-    basis = binding.model.readIncrementalSnapshot();
-    // 撤销后可能还没等到空闲帧。提前执行提交时必需的校验，整批补丁和画布刷新共用这份索引。
-    if (!basis && binding.ink.model.plainLayer && binding.options.coalesceLocalGesture) {
-      binding.model.prepareLocalTranslations();
-      basis = binding.model.readIncrementalSnapshot();
-    }
-  }
-  const inkBatch = isInkScalarBatch(binding, commands, basis);
-  let localErase: Parameters<typeof refresh>[1];
+  const inkEdit = prepareInkEdit(binding, commands, id => authorElement(binding, id));
+  let committedEdit: InkEdit | undefined;
   const validate = commands.some(
     command =>
       command.type === "create" ||
-      (command.type === "set_data" && !inkBatch) ||
+      (command.type === "set_data" && !inkEdit) ||
       command.type === "patch_records"
   )
     ? (candidate: typeof binding.model, created: readonly string[]) => {
@@ -216,8 +125,7 @@ export function submit(
     }
     const structural = binding.model.tryLocalStructure(commands, origin, prepared, validate);
     if (structural) {
-      const before = inkBatch && basis?.pages.find(page => page.id === binding.page);
-      if (structural.isolated && before) localErase = { roots: before.children, commands };
+      if (structural.isolated) committedEdit = inkEdit;
       return structural;
     }
     // 增量预检已按精确字节分批，只有走完整预演时才需要在绑定层另判一次。
@@ -229,7 +137,7 @@ export function submit(
       : binding.model.submit(commands, origin, prepared, validate);
   } finally {
     binding.writing = false;
-    refresh(binding, localErase);
+    refresh(binding, committedEdit);
   }
 }
 

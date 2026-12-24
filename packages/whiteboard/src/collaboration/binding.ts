@@ -1,5 +1,4 @@
-import { canonicalContractJson, type DataContract } from "@tau/db-schema/content-contracts";
-import { canUpgradeColumnContract } from "@tau/collaboration";
+import { canReadPreviousBuiltin } from "./builtins";
 // 白板画布与协同模型的绑定门面：字段、生命周期装配与同步透传存根；
 // 实现按域拆在 collaboration/ 各文件，跨域调用一律经 binding 派发（保持方法解析经过实例）。
 import * as Y from "yjs";
@@ -73,51 +72,6 @@ import { pageTitle, textField, textDocument, flushInputs, formatText } from "./t
 import type { WhiteboardCanvasType } from "./types";
 import type { TransferResourceReader, TransferResourceFile } from "./transfer-file";
 export type { WhiteboardCanvasType } from "./types";
-
-// 两代托管手写块只在逐笔索引编码上不同，原件槽及其他契约字段须完全相同。
-function canReadPreviousInkPack(from?: DataContract, to?: DataContract) {
-  return (
-    !!from &&
-    !!to &&
-    from.domain === "whiteboard-element" &&
-    from.owner === "host.whiteboard" &&
-    from.type === "host.whiteboard.ink-pack" &&
-    from.dataVersion === 1 &&
-    to.dataVersion === 2 &&
-    from.resources.length === 1 &&
-    from.resources[0].kind === "file" &&
-    from.resources[0].path === "source" &&
-    canonicalContractJson({ ...from, dataVersion: 2 }) === canonicalContractJson(to)
-  );
-}
-
-// 旧摘录没有图片槽，继续按原契约读写；新增截图使用带资源声明的新契约。
-function canReadPreviousExcerpt(
-  from: DataContract | undefined,
-  to: DataContract | undefined
-): boolean {
-  if (
-    !from ||
-    !to ||
-    from.domain !== "whiteboard-element" ||
-    to.domain !== "whiteboard-element" ||
-    from.owner !== "host.whiteboard" ||
-    to.owner !== from.owner ||
-    from.type !== "excerpt" ||
-    to.type !== from.type ||
-    from.dataVersion !== 1 ||
-    to.dataVersion !== 2 ||
-    from.resources.length !== 0 ||
-    to.resources.length !== 1 ||
-    to.resources[0].path !== "imageUrl" ||
-    to.resources[0].kind !== "image"
-  )
-    return false;
-  return (
-    canonicalContractJson({ ...from, dataVersion: 2, resources: to.resources }) ===
-    canonicalContractJson(to)
-  );
-}
 
 export interface WhiteboardBindingOptions {
   /** 由宿主判断当前文档是否可以写入新的手写块。已有数据的读取不受开关影响。 */
@@ -234,12 +188,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
         const previous =
           model.contracts.get(previousId) ??
           options.preparedContracts?.find(entry => entry.id === previousId)?.contract;
-        if (
-          !canUpgradeColumnContract(previous, contract) &&
-          !canReadPreviousExcerpt(previous, contract) &&
-          !canReadPreviousInkPack(previous, contract)
-        )
-          throw new Error("画布旧契约映射不受支持");
+        if (!canReadPreviousBuiltin(previous, contract)) throw new Error("画布旧契约映射不受支持");
       }
       const fields = [
         ...(codec?.dataProperties ?? []),

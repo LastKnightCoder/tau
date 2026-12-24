@@ -47,7 +47,8 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
         .windows()
         .map(async page => ({ page, role: await page.evaluate(() => window.electron?.windowRole) }))
     );
-    const page = windows.find(window => window.role === "main")!.page;
+    const page = windows.find(window => window.role === "main")?.page;
+    if (!page) throw Error("未找到桌面主窗口");
     if (process.env.WHITEBOARD_RENDERER_HTML)
       await page.goto(pathToFileURL(process.env.WHITEBOARD_RENDERER_HTML).href);
     await invoke(page, "create-or-connect-database", "default.db");
@@ -98,17 +99,29 @@ test("密集手写的桌面帧间隔与持久化采样点", async () => {
         ? [512]
         : [12, 12, 72, 12, 12];
     if (longStroke) await page.getByRole("button", { name: "展开元素树" }).click();
-    const box = (await root.boundingBox())!;
+    const box = await root.boundingBox();
+    if (!box) throw Error("白板还没有可用的书写区域");
     const captured = mixed
       ? await root.evaluateHandle(element => {
-          const svg = element.querySelector<SVGSVGElement>("svg[data-whiteboard-canvas]")!;
+          const svg = element.querySelector<SVGSVGElement>("svg[data-whiteboard-canvas]");
+          if (!svg) throw Error("未挂载白板画布");
           const strokes: InkPoint[][] = [];
+          let down = 0;
           const observe = (e: PointerEvent) => {
             if (e.pointerType !== "pen" || e.buttons !== 1) return;
-            if (e.type === "pointerdown") strokes.push([]);
-            const matrix = svg.getScreenCTM()!;
+            if (e.type === "pointerdown") {
+              down = e.timeStamp;
+              strokes.push([]);
+            }
+            const matrix = svg.getScreenCTM();
+            if (!matrix) throw Error("输入时无法取得画布坐标系");
             const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
-            strokes.at(-1)?.push({ x: point.x, y: point.y, pressure: e.pressure });
+            strokes.at(-1)?.push({
+              x: point.x,
+              y: point.y,
+              pressure: e.pressure,
+              time: e.timeStamp - down,
+            });
           };
           window.addEventListener("pointerdown", observe, true);
           window.addEventListener("pointermove", observe, true);

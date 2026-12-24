@@ -796,6 +796,8 @@ export class InkBlocks {
     const result: Command[] = [];
     // 同一次手势按块合并标量补丁，接近字段预算时拆开，始终共用原事务与撤销组。
     const pending = new Map<string, { patch: Record<string, string>; size: number }>();
+    // 普通命令会截断块补丁合并，同一批的后续改色仍须以此前的样式为准。
+    let styles: Map<Entry, WhiteboardData> | undefined;
     const edit = (entry: Entry, field: string, value: string) => {
       if (this.waiting(entry.node.id)) throw invalid();
       const key = "e/" + entry.key + "/" + field;
@@ -841,11 +843,13 @@ export class InkBlocks {
             edit(entry, field, JSON.stringify(value));
           } else {
             assertWhiteboardJson(value);
+            const previous = styles?.get(entry) ?? entry.node.style;
             for (const [name, attribute] of Object.entries(value)) {
               if (!name || !validField("style-" + name)) throw invalid();
-              if (attribute !== entry.node.style[name])
+              if (attribute !== previous[name])
                 edit(entry, "style-" + name, JSON.stringify(attribute));
             }
+            (styles ??= new Map()).set(entry, { ...previous, ...value });
           }
         }
       } else if (command.type === "set_data" && !command.unset) {

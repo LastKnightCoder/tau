@@ -230,6 +230,26 @@ it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只�
     );
     expect(read().map(n => n.style.themeColorId)).toEqual(["blue", "red", "blue", "blue"]);
     history.undo();
+    read();
+    const beforeMixed = board.read();
+    // 同一批内改色后恢复原值，跨过普通白板命令也要按最后一次写入生效。
+    board.submit(
+      reader.commands([
+        { type: "set_node", id: middle.id, patch: { style: { themeColorId: "red" } } },
+        { type: "edit_title", edit: { offset: 0, remove: 0, text: "混排" } },
+        {
+          type: "set_node",
+          id: middle.id,
+          patch: { style: { themeColorId: "blue", opacity: 0.6 } },
+        },
+      ]),
+      origin
+    );
+    expect(read()[1].style).toMatchObject({ themeColorId: "blue", opacity: 0.6 });
+    expect(board.title.toString()).toBe("混排");
+    history.undo();
+    // 画面相同仍可能残留覆盖字段，必须核对文档才能保证后续远端编辑可见。
+    expect(board.read()).toEqual(beforeMixed);
     const restored = read();
     expect(restored.map(n => n.id)).toEqual(readBefore.map(n => n.id));
     for (const [i, { pressures, response }] of records.entries()) {
