@@ -81,7 +81,7 @@
   "database.onboarding.title": "Create your database",
   "database.onboarding.subtitle": "Your cards, journals, and articles live here. To sync with your computer, use the same database name.",
   "database.onboarding.localHint": "Stored locally on this device and removed if you uninstall the app. Turn on cloud sync later in Me › Sync.",
-  "database.onboarding.syncHint": "Use the same name as on your computer to download it from Me › Sync.",
+  "database.onboarding.syncHint": "To join incremental sync, pair with your computer in Me › Sync. You don’t need to create a database with the same name first.",
   "database.onboarding.submit": "Create and start",
   "database.onboarding.creating": "Creating…",
   "settings.saved": "Settings saved",

@@ -195,6 +195,7 @@
   "pair.add": "添加资料库",
   "pair.continue": "继续保留的配对",
   "pair.nameInvalid": "名称只能包含字母、数字、下划线、短横线和单个句点。",
+  "pair.nameTaken": "本机已有同名资料库。请点「保留并重新填写」，换一个名称后重新配对。",
   "pair.retain": "保留并重新填写",
   "pair.resumeRetained": "继续保留的配对",
   "pair.describe": "添加其他设备",

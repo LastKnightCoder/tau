@@ -195,6 +195,7 @@
   "pair.add": "加入資料庫",
   "pair.continue": "繼續保留的配對",
   "pair.nameInvalid": "名稱只能包含字母、數字、底線、連字號和單個句點。",
+  "pair.nameTaken": "本機已有同名資料庫。請點「保留並重新填寫」，換一個名稱後重新配對。",
   "pair.retain": "保留並重新填寫",
   "pair.resumeRetained": "繼續保留的配對",
   "pair.describe": "新增其他裝置",

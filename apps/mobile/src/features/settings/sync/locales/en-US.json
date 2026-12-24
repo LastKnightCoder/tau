@@ -202,6 +202,7 @@
   "pair.add": "Add library",
   "pair.continue": "Resume retained pairing",
   "pair.nameInvalid": "Use letters, numbers, underscores, hyphens, and single dots in the name.",
+  "pair.nameTaken": "This name is already in use on this phone. Tap “Keep and start another” and pair again with a different name.",
   "pair.retain": "Keep and start another",
   "pair.resumeRetained": "Resume retained pairing",
   "pair.describe": "Add another device",

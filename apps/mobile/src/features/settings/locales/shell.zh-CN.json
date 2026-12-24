@@ -87,7 +87,7 @@
   "database.createHint": "支持中文与空格，不需要手写 .db 后缀",
   "database.createSubmit": "创建并切换",
   "database.creating": "正在创建…",
-  "database.switchHint": "切换数据库后应用会重新加载数据，同步也会改用所选数据库。如果要同步电脑上的数据库，新建一个同名数据库即可。",
+  "database.switchHint": "切换数据库后，应用会重新加载数据，同步也会改用所选数据库。要加入电脑上的增量同步，请在「我的 › 同步」中配对，填写手机上尚未使用的名称。",
   "grid.drag": "拖动调整顺序",
   "grid.dragWide": "拖动调整顺序，排在前面的会显示在左侧导航条",
   "grid.done": "完成",

@@ -87,7 +87,7 @@
   "database.createHint": "支援中文與空格，不需要手寫 .db 副檔名",
   "database.createSubmit": "建立並切換",
   "database.creating": "正在建立…",
-  "database.switchHint": "切換資料庫後應用程式會重新載入資料，同步也會改用所選資料庫。如果要同步電腦上的資料庫，新增一個同名資料庫即可。",
+  "database.switchHint": "切換資料庫後，應用程式會重新載入資料，同步也會改用所選資料庫。要加入電腦上的增量同步，請在「我的 › 同步」中配對，填寫手機上尚未使用的名稱。",
   "grid.drag": "拖曳調整順序",
   "grid.dragWide": "拖曳調整順序，排在前面的會顯示在左側導覽列",
   "grid.done": "完成",

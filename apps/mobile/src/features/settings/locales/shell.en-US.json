@@ -86,7 +86,7 @@
   "database.createHint": "Unicode and spaces are supported; no need to type .db",
   "database.createSubmit": "Create and switch",
   "database.creating": "Creating…",
-  "database.switchHint": "Switching databases reloads the app data and uses the selected database for sync. Create one with the same name to sync a database from your computer.",
+  "database.switchHint": "Switching databases reloads the app data and uses the selected database for sync. To join incremental sync, pair with your computer in Me › Sync and choose a name that’s available on this phone.",
   "grid.drag": "Drag to reorder",
   "grid.dragWide": "Drag to reorder. The first items appear in the left navigation.",
   "grid.done": "Done",
