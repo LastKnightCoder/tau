@@ -45,8 +45,128 @@ import {
   type DesktopSyncUpgrade,
 } from "../../main/modules/database-replication/pending-upgrade";
 import { upgradeWorkers } from "./activation-worker-fixture";
+import FlashcardTable from "../../main/modules/tables/flashcard";
+import { prepareFlashcardQuestion } from "./flashcard-fixture";
+import { createOwnedTable, columns } from "./table-reference-fixture";
 
 afterEach(resetAfterEach);
+
+async function capturedLibrary(onTestFinished: Parameters<typeof upgradeWorkers>[0]) {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "projections.db");
+  writeFileSync(file, await projectImage(1));
+  const connect = receiptConnection(file, workers, () => ({ onReconcileNeeded: () => undefined }));
+  return async () => {
+    const session = await connect();
+    const { store } = session;
+    const { policies } = auditMainReplicationCatalog(readReplicationCatalog(store.driver.db));
+    const queue = workers.desktopLocalCapture(
+      store,
+      "generation",
+      policies,
+      session.activation.signal
+    );
+    return {
+      store,
+      queue,
+      db: managedReplicaDatabase(store),
+      async close() {
+        session.activation.abort();
+        await session.close(false);
+      },
+    };
+  };
+}
+
+it.for(["连续确认", "重开恢复"])(
+  "本机队列%s时可新建闪卡、评分和撤销，按重置起点重放",
+  { timeout: 60000 },
+  async (mode, { onTestFinished }) => {
+    const connect = await capturedLibrary(onTestFinished);
+    let session = await connect();
+    const { db } = session;
+    const replica = new Database(":memory:");
+    initializeReplicaMainSchema(replica, "bench");
+    const target = await open(replica, {}, session.store.checkpoint());
+    try {
+      await session.store.reconcileRemote();
+      const deck = FlashcardTable.createDeck(db, { name: "复习" });
+      const [card] = FlashcardTable.createFlashcards(db, {
+        cards: [
+          {
+            deckId: deck.id,
+            type: "qa",
+            ...(await prepareFlashcardQuestion("题目")),
+            data: { answer: "答案" },
+          },
+        ],
+      });
+      const review = () =>
+        FlashcardTable.submitReview(db, {
+          cardId: card.id,
+          deckId: deck.id,
+          rating: "hard",
+        });
+      const read = () => FlashcardTable.getFlashcard(session.db, card.id);
+      const first = review();
+      if (!first) throw new Error("缺少评分结果");
+      expect(read()).toMatchObject({ reviewCount: 1, dueTime: first.dueTime });
+      FlashcardTable.undoReview(db, first.undo);
+      expect(read()).toMatchObject({ reviewCount: 0, dueTime: card.dueTime });
+      review();
+      FlashcardTable.resetCardProgress(db, card.id);
+      const latest = review();
+      if (!latest) throw new Error("缺少重置后的评分");
+      const expected = { reviewCount: 1, dueTime: latest.dueTime, status: latest.status };
+      expect(session.queue.pending()).toBe(true);
+      expect(read()).toMatchObject(expected);
+      // 即使本机缓存仍指向旧的到期日，事实齐备后也应按最后一次重置重新排期。
+      db.prepare("UPDATE flashcards SET due_time=? WHERE id=?").run(card.dueTime, card.id);
+      if (mode === "重开恢复") {
+        await session.close();
+        session = await connect();
+      }
+      const { store, queue } = session;
+      await store.reconcileRemote();
+      expect(queue.pending()).toBe(false);
+      expect(read()).toMatchObject(expected);
+      expect((await store.flushPublicationsRemote()).pending).toBe(false);
+      for (const frame of store.frames()) await target.receive(frame);
+      target.reconcile();
+      const other = managedReplicaDatabase(target);
+      const id = other.prepare("SELECT id FROM flashcards").pluck().get() as number;
+      expect(FlashcardTable.getFlashcard(other, id)).toMatchObject(expected);
+      expect(other.prepare("SELECT count(*) FROM flashcard_reviews").pluck().get()).toBe(2);
+      target.assertOriginalReplay();
+    } finally {
+      target.close();
+      await session.close();
+    }
+  }
+);
+
+it("本机队列中的表格新增正文持有，确认前后均保留项目和表格两份引用", async ({ onTestFinished }) => {
+  const connect = await capturedLibrary(onTestFinished);
+  const { store, db, close } = await connect();
+  try {
+    await store.reconcileRemote();
+    const count = () => db.prepare("SELECT ref_count FROM contents WHERE id=1").pluck().get();
+    expect(count()).toBe(1);
+    db.transaction(() =>
+      createOwnedTable(db, {
+        columns,
+        rows: [{ id: "row", detailContentId: 1 }],
+      })
+    )();
+    expect(count()).toBe(2);
+    db.prepare("UPDATE contents SET update_time=update_time+1 WHERE id=1").run();
+    expect(count()).toBe(2);
+    await store.reconcileRemote();
+    expect(count()).toBe(2);
+  } finally {
+    await close();
+  }
+}, 60000);
 
 it("本机优先提交在开库核验前落盘，写入失败整笔回滚，退出重开后只发布一次", async ({
   onTestFinished,

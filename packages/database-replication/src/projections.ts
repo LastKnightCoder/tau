@@ -41,6 +41,11 @@ export interface ReplicaProjector {
 export interface ProjectionInput {
   readonly version: object;
   readonly changed?: () => Iterable<RowReference>;
+  /** 仅排队写入尚无本笔逻辑版本。缺少连续的队首记录时，确认后执行完整投影。 */
+  readonly queued?: {
+    readonly previous: readonly CapturedRow[] | undefined;
+    defer(change: CapturedRow): void;
+  };
 }
 export interface ReplicaProjectionScope {
   input?: () => ProjectionInput | undefined;
@@ -63,6 +68,7 @@ export class ReplicaProjections {
   #pending: boolean | { previousDay: string };
   #captured: CapturedRow[] = [];
   #capturedBytes = 0;
+  #deferredTables?: ReadonlySet<string>;
   #local: LocalRows | undefined;
   #confirmed?: string;
   #input?: ProjectionInput;
@@ -139,10 +145,10 @@ export class ReplicaProjections {
     return { changes: this.#captured.slice(), bytes: this.#capturedBytes };
   }
   // 只有成功提交且下次起点仍一致时沿用派生计数。事务中断后不能沿用已修改过的集合。
-  begin(stamp: string, changed?: ProjectionInput["changed"]) {
+  begin(stamp: string, changed?: ProjectionInput["changed"], queued?: ProjectionInput["queued"]) {
     const version = this.#confirmed === stamp && !this.pending ? this.#input?.version : undefined;
     this.#confirmed = undefined;
-    this.#input = { version: version ?? {}, changed };
+    this.#input = { version: version ?? {}, changed, queued };
   }
   complete(stamp?: string) {
     this.#confirmed = this.driver.db.inTransaction ? undefined : stamp;
@@ -150,6 +156,7 @@ export class ReplicaProjections {
     this.#pending = false;
     this.#captured = [];
     this.#capturedBytes = 0;
+    this.#deferredTables = undefined;
   }
   observesLocalTables(changedTables: readonly string[]): boolean {
     const inputs = this.#projector?.localInputs;
@@ -164,6 +171,7 @@ export class ReplicaProjections {
     this.#pending = Boolean(this.#projector);
   }
   queueCaptured(changes: readonly CapturedRow[], bytes: number) {
+    this.#deferredTables = undefined;
     if (typeof this.#pending === "object" && changes.length) this.#pending = true;
     const projector = this.#projector;
     if (!projector || this.#pending) return;
@@ -180,6 +188,12 @@ export class ReplicaProjections {
     if (changes.every(change => this.ignoresUpdate(change))) return;
     this.#capturedBytes += bytes;
     for (const change of changes) this.#captured.push(change);
+  }
+  /** 连续队列已逐笔执行其他投影，单独补算时不必扫描无关的持有关系。 */
+  queueDeferred(changes: readonly CapturedRow[], bytes: number) {
+    this.queueCaptured(changes, bytes);
+    if (!this.#pending && this.#captured.length === changes.length)
+      this.#deferredTables = new Set(changes.map(change => change.table));
   }
   private ignoresUpdate(change: CapturedRow): boolean {
     if (change.operation !== "update" || change.retained) return false;
@@ -323,7 +337,11 @@ export class ReplicaProjections {
         projector.apply(
           inputs,
           before === undefined ? "materialization" : "capture",
-          this.pending ? undefined : logicalTables
+          this.pending
+            ? changedFacts?.length === 0 && !logicalTables?.size
+              ? this.#deferredTables
+              : undefined
+            : logicalTables
         ),
       before
     );

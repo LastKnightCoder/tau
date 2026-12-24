@@ -67,6 +67,7 @@ import { seedBootstrapSource } from "./bootstrap-source";
 import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import { normalizeCapture } from "./capture";
 import {
+  captureRowBytes,
   readVerifiedChanges,
   withCapturedChanges,
   visitCapturePages,
@@ -384,6 +385,7 @@ interface CapturedBase {
   scope?: string;
   zone: number;
   proof?: ReplicaOpeningProof;
+  deferred?: { changes: readonly CapturedRow[]; bytes: number };
 }
 const localCaptureLimit = {
   batches: 32,
@@ -2409,6 +2411,8 @@ export class ReplicaStore {
               }
             : undefined;
       let appended = false;
+      const deferred = new Set<CapturedRow>();
+      let deferredBytes = base?.deferred?.bytes ?? 0;
       let written: string | undefined;
       let changed: readonly string[] = [];
       let updates: ReplicaTableUpdate[] | undefined;
@@ -2467,7 +2471,14 @@ export class ReplicaStore {
                 else visitCapturePages(driver, input, rows => visit(businessRows(rows)));
               };
               const version = total.get();
-              projections.begin(previous);
+              projections.begin(previous, undefined, {
+                previous: base || !capture.pending() ? (base?.deferred?.changes ?? []) : undefined,
+                defer(change) {
+                  if (deferred.has(change)) return;
+                  deferredBytes += captureRowBytes(change);
+                  if (deferredBytes <= localCaptureLimit.bytes) deferred.add(change);
+                },
+              });
               // 同一份流同时用于约束核对和排队。只有派生 SQL 产生变化时才重新导出。
               const projected = withCapturedChanges(
                 driver,
@@ -2549,6 +2560,7 @@ export class ReplicaStore {
                   scope: initial.currentScope,
                   zone: initial.zone,
                   proof,
+                  deferred: base?.deferred,
                 };
               } catch {
                 base = undefined;
@@ -2569,10 +2581,20 @@ export class ReplicaStore {
       if (appended && written) {
         capture.committed(previous, written);
         this.invalidatePlanning();
-        this.#capturedBase =
-          base && driver.stampChange?.(previous, written) === "connection-changes"
-            ? { ...base, stamp: written }
-            : undefined;
+        // 大事务或失去连续证明时由后台完整回放，不保留无界的行数据。
+        this.#capturedBase = undefined;
+        if (
+          base &&
+          deferredBytes <= localCaptureLimit.bytes &&
+          driver.stampChange?.(previous, written) === "connection-changes"
+        ) {
+          this.#capturedBase = { ...base, stamp: written };
+          if (deferred.size)
+            this.#capturedBase.deferred = {
+              changes: [...(base.deferred?.changes ?? []), ...deferred],
+              bytes: deferredBytes,
+            };
+        }
         this.#onReconcileNeeded?.();
         this.notify("local", changed, updates, projections.documentKeys);
       }
@@ -2659,7 +2681,8 @@ export class ReplicaStore {
     if (this.driver.stamp() !== confirmed) throw new Error("REPLICA_PLAN_STALE");
     this.#verifiedGeneration = base.mirror;
     this.#eventWindow?.clear();
-    this.acceptVerifiedFacts(confirmed);
+    this.acceptVerifiedFacts(confirmed, !base.deferred);
+    if (base.deferred) this.#projections.queueDeferred(base.deferred.changes, base.deferred.bytes);
     // 转换期间增量线程未消费事实变化，下一次接收必须从正式主库重新读取。
     this.#incrementalPlanner.reset();
     return true;

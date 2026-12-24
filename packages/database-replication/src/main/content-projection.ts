@@ -251,10 +251,20 @@ export function contentReplicaProjection(
       );
       const diaryTargets = diary?.targets(changes);
       for (const id of diaryTargets?.contents ?? []) affected.add(id);
+      const holdsContent = (change: CapturedRow) => codecRetentions.tables.has(change.table);
       const retentionChanged =
-        changes?.some(change => codecRetentions.tables.has(change.table)) ||
+        changes?.some(holdsContent) ||
         (logicalTables && [...logicalTables].some(table => codecRetentions.tables.has(table)));
+      const queued = scope?.input?.()?.queued;
+      // 表格和插件快照的持有历史可能落后于业务计数，后续正文编辑也不能用旧历史覆盖它。
+      const deferCounts =
+        queued &&
+        (!changes || retentionChanged || !queued.previous || queued.previous.some(holdsContent));
+      if (queued && deferCounts)
+        for (const change of changes ?? [])
+          if (holdsContent(change) || watched.has(change.table)) queued.defer(change);
       const retentions =
+        !deferCounts &&
         !ownersUnchanged &&
         ((source !== "capture" && !logicalTables) ||
           changes === undefined ||
@@ -273,7 +283,7 @@ export function contentReplicaProjection(
       for (const id of retentions?.addresses ?? []) affected.add(id);
       for (const contentId of affected) {
         if (scope?.isLocal("contents", [contentId])) continue;
-        if (!ownersUnchanged) {
+        if (!ownersUnchanged && !deferCounts) {
           const references =
             referenceCount(contentId) +
             (retentions?.counts.get(contentId) ?? 0) +

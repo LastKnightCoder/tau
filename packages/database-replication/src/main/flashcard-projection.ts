@@ -28,7 +28,7 @@ import {
 } from "@tau/shared/fsrs-schedule";
 import type { CapturedRow } from "../driver";
 import { ReplicaRows } from "../rows";
-import type { ReplicaProjector } from "../projections";
+import type { ReplicaProjectionScope, ReplicaProjector } from "../projections";
 
 interface Seed {
   version: 1 | 2;
@@ -115,7 +115,8 @@ type Review = {
 /** 当前排期由完整保留的评分按逻辑版本重算，原评分结果仍作为来源快照保全。 */
 export function flashcardReplicaProjection(
   db: Database.Database,
-  profile: ReplicationProfile
+  profile: ReplicationProfile,
+  scope?: ReplicaProjectionScope
 ): ReplicaProjector {
   const inputs = new Map(
     ["flashcards", "flashcard_reviews", "flashcard_references"].map(name => {
@@ -165,6 +166,12 @@ export function flashcardReplicaProjection(
     localInputs: [],
     tables: ["flashcards"],
     apply(changes) {
+      const queued = scope?.input?.()?.queued;
+      if (queued) {
+        // 排期起点与评分的先后由逻辑版本决定，排队期间保留业务事务的即时结果。
+        for (const change of changes ?? []) if (inputs.has(change.table)) queued.defer(change);
+        return [];
+      }
       const ids = changes && targets(changes);
       if (ids && !ids.size) return [];
       let recomputed = 0;
