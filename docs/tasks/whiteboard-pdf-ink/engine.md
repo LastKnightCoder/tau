@@ -25,11 +25,13 @@
     拒绝 → 原有失败保全路径
 ```
 
+[移动白板原生输入](/apps/mobile/src/features/whiteboards/nativePen.ts)与移动 Lab 共用[原生视图](/apps/mobile/src-tauri/plugins/ink-surface/)及[流式实现](/apps/mobile/src-tauri/src/ink_stream.rs)。原生坐标相对于落笔时画布，最终保存由 [InkLayer](/packages/whiteboard/src/ink/InkLayer.tsx)归一化后进入同一份模型。业务桥只提供连接、布局和回执。
+
 默认 Wasm 只构建核心。历史交换格式由 `lab-transfer` 单独启用，独立[编解码实例](/packages/ink/validation/codec.mjs)不占用活动笔的状态。移动端原生输入仍通过 C ABI / JNI 调用 Rust，共享 WebView 的命中、重绘和笔刷换算。Lab 的单视图桥每个 UI 线程持有一个活动流，多视图业务装配需逐个视图持有，不能并发复用该桥的同一份状态。
 
 [固定轮廓](/packages/ink/src/fixed.mjs)和采样笔共用几何查询、路径绘制、命中和切口计算。固定轮廓直接提供闭合二次曲线，无需经过滤波或生成压力。白板负责[解读旧数据](data-and-sync.md#打开白板时一次适配旧手写)，独立的历史副本不与当前画板共用读取缓存。
 
-桌面与隔离白板沿用 `handwrite` 元素，共用手写引擎、旧稿读取器与绘制组件，保留内置元素的变换和身份。M4-C 复用移动端已有 PDF 阅读器和批注能力，文件身份、页码、权限、导入导出由阅读器负责。
+桌面、移动与隔离白板沿用 `handwrite` 元素，共用手写引擎、旧稿读取器与绘制组件，保留内置元素的变换和身份。M4-C 复用移动端已有 PDF 阅读器和批注能力，文件身份、页码、权限、导入导出由阅读器负责。
 
 ## 白板手写工作区
 

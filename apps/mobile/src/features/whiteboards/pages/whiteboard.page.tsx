@@ -12,7 +12,7 @@ import type { BoardTarget } from "../target";
 
 const BoardPage = lazy(() => import("../WhiteboardPage"));
 const schema = createPageSchema({
-  kind: paramOneOf("document", "page", "reference", "project"),
+  kind: paramOneOf("room", "document", "page", "reference", "project"),
   id: paramString(),
   source: paramOptional(paramString()),
 });
@@ -23,7 +23,7 @@ function BoardScreen() {
   const target: BoardTarget =
     kind === "reference"
       ? { kind, entity: id, source: source ?? "" }
-      : kind === "document"
+      : kind === "document" || kind === "room"
         ? { kind, id }
         : { kind, id: Number(id) };
   return (

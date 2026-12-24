@@ -54,6 +54,7 @@ class InkLayout {
     var webInput = false
     var enabled = false
     var penOnly = false
+    var passFingers = false
 }
 
 private object InkNative {
@@ -220,6 +221,22 @@ private class Trace(val id: Int, val spec: InkLayout, val source: String, val st
     }
 }
 
+internal class FirstInk {
+    var id = 0
+    var started = 0L
+    var batch = 0L
+    var points = 0
+    var drawn = 0L
+    var vsync = 0L
+    var firstCallback = 0L
+
+    fun snapshot() = mapOf(
+        "id" to id, "started" to started/1000000.0, "batch" to batch/1000000.0,
+        "points" to points, "drawn" to drawn/1000000.0, "vsync" to vsync/1000000.0,
+        "firstCallback" to firstCallback/1000000.0
+    )
+}
+
 class InkView(context: Context) : View(context) {
     private var channel: Channel? = null
     private var lastEpoch = -1
@@ -345,6 +362,7 @@ class InkView(context: Context) : View(context) {
         if (current != null) cancel("preempted")
         if (source == "pen") lastPenNs = start
         current = Trace(++sequence, layout, source, start)
+        if (layout.passFingers) channel?.sendObject(mapOf("kind" to "begin", "epoch" to layout.epoch, "id" to sequence))
         count(source + "Down")
         count("down")
         return true
@@ -455,7 +473,8 @@ class InkView(context: Context) : View(context) {
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (spec?.enabled != true) return false
-        if (event.actionMasked == MotionEvent.ACTION_DOWN && cover()?.contains(event.x,event.y)==true) return false
+        if (event.actionMasked == MotionEvent.ACTION_DOWN &&
+            (cover()?.contains(event.x,event.y)==true || (spec?.passFingers==true && !event.isPen(event.actionIndex)))) return false
         // 终止自动回放的接触及其后续触点不能成为合成稿里的新笔。
         if (event.actionMasked == MotionEvent.ACTION_DOWN && playback != null) {
             interruptedPlayback = true

@@ -1,4 +1,4 @@
-//! 一台验证设备一个可写视图。批次和滤波状态仅在该视图的 UI 线程上使用。
+//! 批次和滤波状态归当前原生输入视图的 UI 线程所有。
 use std::cell::RefCell;
 use tau_ink_core::{Brush, StrokeStream};
 

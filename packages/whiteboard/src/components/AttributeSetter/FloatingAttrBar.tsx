@@ -120,6 +120,7 @@ export default function FloatingAttrBar({
   return (
     <AttrBarContext.Provider value={{ side, getAvoid }}>
       <ChromeBar
+        data-wb-inspector=""
         ref={barRef}
         style={{ left, top }}
         className={cn(

@@ -36,6 +36,7 @@ import { useWhiteboardI18n } from "../i18n";
 import { useBoard } from "../hooks";
 import useTheme from "../hooks/useTheme";
 import Toolbar from "../components/Toolbar";
+import ExtensionTools from "../components/Toolbar/ExtensionTools";
 import { stopCanvasEvents } from "../chrome";
 import {
   penTools,
@@ -440,6 +441,7 @@ export function Dock({
               )}
             </>
           )}
+          {touch && !active && <ExtensionTools />}
           {more}
           {!compact && prefs.left && history}
         </div>
@@ -557,6 +559,7 @@ export function Dock({
               {board.extensions?.tools
                 .filter(
                   tool =>
+                    (!touch || tool.id.startsWith("tau.")) &&
                     tool.id !== HANDWRITE_TOOL_ID &&
                     tool.id !== SELECT_TOOL_ID &&
                     (!touch ||
@@ -576,7 +579,12 @@ export function Dock({
                     className="ink-extra"
                     onClick={() => {
                       open(null);
-                      board.extensions?.runTool(tool);
+                      board.extensions?.runTool(
+                        tool,
+                        touch && ["tau.video.create", "tau.audio.create"].includes(tool.id)
+                          ? "url"
+                          : undefined
+                      );
                     }}
                   >
                     <tool.icon />

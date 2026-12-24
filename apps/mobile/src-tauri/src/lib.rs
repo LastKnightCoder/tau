@@ -4,6 +4,7 @@ mod ai_settings;
 mod app_feedback;
 mod app_update;
 mod audio_transcode;
+mod board_pen;
 mod chunked_sync;
 mod collaboration;
 mod collaboration_assets;
@@ -20,6 +21,8 @@ mod history_retention;
 mod image_settings;
 mod incoming_file;
 mod incoming_share;
+#[cfg(mobile)]
+mod ink_stream;
 #[cfg(target_os = "ios")]
 mod ios_input_accessory;
 mod library_files;
@@ -120,6 +123,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_native_speech::init())
         .plugin(tauri_plugin_native_record::init())
+        .plugin(tauri_plugin_ink_surface::init())
         .plugin(tauri_plugin_plugin_secrets::init())
         .plugin(tauri_plugin_local_notify::init())
         .plugin(tauri_plugin_replica_work::init())
@@ -601,6 +605,9 @@ pub fn run() {
             database::whiteboard_list,
             database::whiteboard_open,
             database::whiteboard_save,
+            database::whiteboard_source,
+            board_pen::board_pen_connect,
+            board_pen::board_pen_update,
             database::ebook_list,
             database::ebook_get,
             database::ebook_import,

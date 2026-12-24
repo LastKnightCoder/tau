@@ -102,7 +102,11 @@ export function evaluatePortablePluginPackage(
   const manifest = artifact.manifest;
   assertPortablePluginCompatibility(manifest, host);
   const definition = evaluateModule(manifest, artifact.code, modules, PORTABLE_SHARED_MODULES);
-  if (definition.whiteboardExtensions?.length && host.environment.platform !== "desktop")
+  if (
+    definition.whiteboardExtensions?.length &&
+    host.environment.platform !== "desktop" &&
+    !host.whiteboard
+  )
     throw new Error("当前宿主尚未提供白板扩展");
   return definition;
 }

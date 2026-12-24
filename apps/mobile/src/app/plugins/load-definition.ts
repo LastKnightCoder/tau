@@ -14,6 +14,7 @@ export async function prepareMobileDefinition(
   const host = {
     environment,
     appVersion,
+    whiteboard: true,
     profiles: ["web-v1"] as const,
     capabilities: MOBILE_HOST_CAPABILITIES,
   };
@@ -29,9 +30,7 @@ export async function prepareMobileDefinition(
       manifest,
       css: local.css,
       instantiate(modules: Readonly<Record<string, unknown>>) {
-        const definition = validatePluginDefinition(manifest, local.instantiate(modules));
-        if (definition.whiteboardExtensions?.length) throw new Error("当前宿主尚未提供白板扩展");
-        return definition;
+        return validatePluginDefinition(manifest, local.instantiate(modules));
       },
     };
   }

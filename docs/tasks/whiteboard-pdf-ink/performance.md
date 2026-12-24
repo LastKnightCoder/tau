@@ -17,7 +17,7 @@ iPad 模拟器同一组 16,900 包全部到齐，按编号、偏移及几何对�
 
 在 Tauri 2.11.3 中，`run_mobile_plugin_async` 首次被轮询时就把参数转给 Swift，之后异步等回执。对 iOS 验证插件的每次 Rust 轮询单独建立自动释放池，退出本次轮询就排空，避免跨线程或跨等待持有释放池。`336f73dc` 同一区单点预览两段枚举净变化为 0、−20 个范围。未改 Android、Rust 笔迹滤波或提交路径。
 
-进一步隔离调用成本。`allocations` 在 iOS 上先给无绘制的 `probe` 传入 4,096 个合成点，预热四次，再连续两组各 16 次。对照与候选用相同输入、同样依赖，唯一代码差异为 `apps/mobile/validation/ink/src-tauri/plugins/surface/src/lib.rs` 中的释放池。以下为相邻两次采样的差值。
+进一步隔离调用成本。`allocations` 在 iOS 上先给无绘制的 `probe` 传入 4,096 个合成点，预热四次，再连续两组各 16 次。对照与候选用相同输入、同样依赖，唯一代码差异为 `apps/mobile/src-tauri/plugins/ink-surface/src/lib.rs` 中的释放池。以下为相邻两次采样的差值。
 
 | iPad 模拟器                   |   对照 `ac2fb9bf` | 释放池 `32793ff8` |
 | ----------------------------- | ----------------: | ----------------: |

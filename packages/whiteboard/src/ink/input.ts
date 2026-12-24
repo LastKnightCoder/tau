@@ -333,6 +333,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       { passive: false, signal }
     );
   }
+  let nativePen = false;
   const touches = new Map<number, InkPoint>();
   function finish(cancel: boolean) {
     const previous = active;
@@ -358,7 +359,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       e.preventDefault();
       e.stopPropagation();
       const s = current();
-      if (s.blocked || !board.captureSubmission()()) return;
+      if (nativePen || s.blocked || !board.captureSubmission()()) return;
       if (e.pointerType === "touch") {
         if (active?.pen || touches.size >= 2 || Math.max(e.width, e.height) > 54) return;
         el.setPointerCapture(e.pointerId);
@@ -468,7 +469,10 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     { signal }
   );
   const guard = (event: PointerEvent) => {
-    if (active?.pen && event.pointerType === "touch" && event.pointerId !== active.id) {
+    if (
+      (nativePen || (active?.pen && event.pointerId !== active.id)) &&
+      event.pointerType === "touch"
+    ) {
       event.preventDefault();
       event.stopPropagation();
     }
@@ -486,6 +490,13 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     { signal }
   );
   return {
+    contact(down: boolean) {
+      nativePen = down;
+      if (down) {
+        finish(true);
+        touches.clear();
+      }
+    },
     cancelErase() {
       if (active?.erase) finish(true);
     },

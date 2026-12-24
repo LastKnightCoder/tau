@@ -1920,7 +1920,7 @@ export function resourceSyncRefresh() {
 
 export interface ExportShareFilePayload {
   fileName: string;
-  mimeType: "text/markdown" | "text/plain" | "image/png";
+  mimeType: "text/markdown" | "text/plain" | "image/png" | "application/zip";
   title?: string;
   text?: string;
   base64Data?: string;

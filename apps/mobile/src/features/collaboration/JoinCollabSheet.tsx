@@ -37,13 +37,20 @@ export function JoinCollabSheet(props: {
   }, []);
 
   // 批准检测：申请响应自带 documentId，批准即该文档出现在会话列表（已是成员时提交后刷新即命中）。
+  const boardId = useCollaborationStore(state =>
+    pending ? state.boards.find(board => board.id === pending.documentId)?.id : undefined
+  );
   const approvedDocumentId = useCollaborationStore(state =>
     pending ? state.sessions.find(session => session.id === pending.documentId)?.id : undefined
   );
   useEffect(() => {
+    if (boardId) {
+      navigator.replace("whiteboard", { kind: "room", id: boardId });
+      return;
+    }
     if (!approvedDocumentId) return;
     navigator.replace("collabEditor", { documentId: approvedDocumentId });
-  }, [approvedDocumentId, navigator]);
+  }, [approvedDocumentId, boardId, navigator]);
 
   const submit = async () => {
     if (!isCompleteJoinCode(code) || busy) return;

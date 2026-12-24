@@ -4,12 +4,12 @@ import {
   WhiteboardModel,
   createWhiteboardBaseline,
   exportWhiteboardTransfer,
+  mapTransferResources,
 } from "@tau/collaboration";
 import type {
   CollaborationAssetService,
   ResolveLibraryAsset,
 } from "../collaboration/asset-service";
-import { mapTransferResources } from "./transitions";
 
 /**
  * close：作者结束共享；leave：成员退出；detach：共享已结束或权限已撤销后只保全本机已有内容。

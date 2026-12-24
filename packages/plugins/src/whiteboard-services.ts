@@ -5,8 +5,8 @@ import {
   IElementTextField,
   IWhiteboardAuthorPermission,
 } from "@tau/whiteboard/extensions";
-import { IPluginStorage, type WhiteboardAPI } from "@tau/plugins/whiteboard";
-import type { PluginDefinition, PluginStorage } from "@tau/plugins";
+import { IPluginStorage, type WhiteboardAPI } from "./whiteboard";
+import type { PluginDefinition, PluginStorage } from "./contract";
 import { createServiceRegistry, type ServiceRegistry } from "@tau/shared/service-registry";
 
 /** 所属关系来自已校验的插件定义，不从扩展 ID 猜测插件身份。 */

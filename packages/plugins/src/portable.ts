@@ -199,6 +199,7 @@ export function buildPortablePluginManifest(
 }
 
 export interface PortablePluginHost {
+  readonly whiteboard?: boolean;
   readonly environment: PluginEnvironmentInput;
   readonly appVersion: string;
   readonly profiles: readonly string[];

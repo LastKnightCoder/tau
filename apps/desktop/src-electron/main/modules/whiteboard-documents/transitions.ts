@@ -8,9 +8,8 @@ import {
   whiteboardPublicationScope,
   WhiteboardModel,
   type WhiteboardTransfer,
-  type ContentNode,
+  mapTransferResources,
 } from "@tau/collaboration";
-import { mapNodeResources } from "@tau/db-schema/content-resources";
 import type { CollaborationClient } from "../collaboration/client";
 import type { CollaborationLocalStore } from "../collaboration/local-store";
 import {
@@ -23,37 +22,6 @@ import { stateHash } from "./journal";
 import { WhiteboardInstallation } from "./installation";
 
 import { WhiteboardPublications, type PublicationJob } from "./publications";
-
-/** 按精确契约声明替换元素载荷与板内正文中的资源引用；未登记的引用原样保留。 */
-export function mapTransferResources(
-  source: WhiteboardTransfer,
-  mappings: Readonly<Record<string, string>>
-): WhiteboardTransfer {
-  const bundle = structuredClone(source);
-  const body = (node: ContentNode): ContentNode => ({
-    ...mapNodeResources(
-      node,
-      bundle.contracts[String(node.tauContract)]?.resources,
-      ref => mappings[ref]
-    ),
-    ...(node.children ? { children: node.children.map(body) } : {}),
-  });
-  const visit = (
-    node: WhiteboardTransfer["pages"][number]["elements"][number]
-  ): WhiteboardTransfer["pages"][number]["elements"][number] => ({
-    ...node,
-    data: mapNodeResources(
-      node.data,
-      bundle.contracts[node.contractId].resources,
-      ref => mappings[ref]
-    ),
-    ...(Array.isArray(node.body) ? { body: node.body.map(body) } : {}),
-    children: node.children.map(visit),
-  });
-  bundle.pages = bundle.pages.map(page => ({ ...page, elements: page.elements.map(visit) }));
-  bundle.resources = bundle.resources.map(ref => mappings[ref] ?? ref).sort();
-  return bundle;
-}
 
 /** 仅宿主显式调用，所有网络重试使用已经耐久固定的候选和房间身份。 */
 export class WhiteboardTransitions {

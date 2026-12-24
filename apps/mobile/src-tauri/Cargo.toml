@@ -27,6 +27,8 @@ swift-rs = { version = "1", features = ["build"] }
 tauri = { version = "2.11.3", features = ["protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-native-speech = { path = "plugins/native-speech" }
+tauri-plugin-ink-surface = { path = "plugins/ink-surface" }
+tau-ink-core = { path = "../../../packages/ink/core" }
 tauri-plugin-native-record = { path = "plugins/native-record" }
 tauri-plugin-plugin-secrets = { path = "plugins/plugin-secrets" }
 tauri-plugin-local-notify = { path = "plugins/local-notify" }
@@ -82,3 +84,6 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = [
   "UIWindowScene", "UIWindowSceneGeometry", "UIWindowSceneGeometryPreferences",
   "UIWindowSceneGeometryPreferencesIOS", "block2",
 ] }
+
+[profile.dev.package.tau-ink-core]
+opt-level = 3

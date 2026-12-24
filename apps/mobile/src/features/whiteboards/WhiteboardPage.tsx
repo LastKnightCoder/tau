@@ -7,7 +7,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Check, ChevronDown, Maximize, Redo2, Undo2 } from "lucide-react";
+import { useCollaborationRuntime } from "../collaboration/hooks/useCollaborationRuntime";
+import { Users, Check, ChevronDown, Ellipsis, X, Redo2, Undo2 } from "lucide-react";
 import { UiProvider } from "@tau/ui";
 import Whiteboard, { type ViewportMemory, type WhiteboardRef } from "@tau/whiteboard";
 import {
@@ -19,6 +20,18 @@ import {
 import {
   TextEditorFocusContext,
   embeddedTextOptions,
+  createExportExtension,
+  createFileImportExtension,
+  createPresentationExtension,
+  createDocumentExtension,
+  createWhiteboardReferenceExtension,
+  createExcerptExtension,
+  createVideoExtension,
+  createAudioExtension,
+  createMediaUrlExtension,
+  createWebviewExtension,
+  createImagePreviewExtension,
+  type WhiteboardCapture,
   createArrowExtension,
   createColumnExtension,
   createGeometryExtension,
@@ -31,6 +44,11 @@ import {
   createClipboardExtension,
   type MediaExtensionOptions,
 } from "@tau/whiteboard/extensions";
+import { createWhiteboardPluginServices } from "@tau/plugins/whiteboard-services";
+import { createServiceRegistry, browserMediaInfo } from "@tau/whiteboard/extensions";
+import { IMediaInfoService } from "@tau/shared/media-services";
+import { IResourceService } from "@tau/shared/host-services";
+import { useMobilePlugins } from "../../app/plugins/context";
 import { mobileContentPlugins } from "../../app/plugins/content";
 import { base64ToBytes } from "@tau/collaboration";
 import {
@@ -43,6 +61,11 @@ import {
 import { useMobileI18n } from "../../services/i18n-react";
 import type { EditorRef } from "@tau/editor";
 import { TextActions } from "./BoardText";
+import { createBoardPen } from "./nativePen";
+import { BoardActions, BoardFind, type Panel, type Display } from "./BoardActions";
+import { ReferenceFace } from "./BoardReferences";
+import { openBoardSource } from "./boardSource";
+import { toast } from "../../components/toast";
 import { BoardPages } from "./BoardPages";
 import { useBoardKeyboard } from "./useBoardKeyboard";
 import { PageHeader, PageHeaderButton } from "../../components/PageHeader";
@@ -72,8 +95,9 @@ async function start(target: BoardTarget) {
     prepared = undefined;
     throw error;
   }));
+  const catalog = await mobileContentPlugins.prepareWhiteboardContracts();
   const session = await openWhiteboard(target);
-  return { session, ...modules };
+  return { session, catalog, ...modules };
 }
 type Loaded = Awaited<ReturnType<typeof start>>;
 
@@ -102,7 +126,12 @@ function rememberView(session: MobileBoardSession, page: string): ViewportMemory
   };
 }
 
-function boardExtensions(session: MobileBoardSession) {
+function boardExtensions(
+  session: MobileBoardSession,
+  capture: React.RefObject<WhiteboardCapture | null>
+) {
+  const resolveUrl = (url: string) =>
+    resolveLocalMediaSource(url, { resolveResource: session.resolve });
   const Image: NonNullable<MediaExtensionOptions["Image"]> = ({ url, ...props }) => {
     const [src, setSrc] = useState<string | null>("");
     const { t } = useMobileI18n();
@@ -146,54 +175,136 @@ function boardExtensions(session: MobileBoardSession) {
     createHandwriteExtension(),
     createRichTextExtension(),
     createImageExtension({ Image, Tool: () => <ImageTool session={session} /> }),
+    createDocumentExtension({ Body: ReferenceFace }),
+    createWhiteboardReferenceExtension({ Body: ReferenceFace }),
+    createExcerptExtension({ Body: ReferenceFace }),
+    createWebviewExtension({ Body: ReferenceFace }),
+    createVideoExtension({ resolveUrl }),
+    createAudioExtension({ resolveUrl }),
+    createMediaUrlExtension(),
+    createImagePreviewExtension({ Image }),
+    createExportExtension(undefined, capture),
+    createPresentationExtension(),
     createClipboardExtension(),
+    createFileImportExtension(),
     createMindExtension(),
     createFrameExtension(),
     createColumnExtension(),
     createInteractionExtension(),
+    ...mobileContentPlugins.whiteboardExtensions,
   ];
 }
 
-function BoardView({ session, builtins, wasm }: Loaded) {
+const emptySubscribe = () => () => undefined;
+const localStatus = () => undefined;
+function BoardView({ session, builtins, wasm, catalog }: Loaded) {
+  const runtime = useMobilePlugins();
+  const runtimeRef = useRef(runtime);
+  runtimeRef.current = runtime;
+  const [storage] = useState(() => new Map<string, unknown>());
+  const access = useCallback(
+    (id: string) => {
+      const current = runtimeRef.current?.host.getStorage(id);
+      if (!current || (storage.has(id) && storage.get(id) !== current))
+        throw new Error("插件当前不可用");
+      storage.set(id, current);
+      return current;
+    },
+    [storage]
+  );
+  const services = useMemo(
+    () =>
+      createServiceRegistry(register => {
+        register(IMediaInfoService, browserMediaInfo);
+        register(IResourceService, {
+          upload: (file: File) =>
+            session.uploadResource({ name: file.name, mime: file.type, blob: file }),
+        });
+      }),
+    [session]
+  );
+  const extensionServices = useMemo(
+    () => createWhiteboardPluginServices(services, mobileContentPlugins.list(), access),
+    [access, services]
+  );
   const { client } = session;
   const { t } = useMobileI18n();
   const nav = useNavigator();
   const control = useRef<WhiteboardRef>(null);
+  const capture = useRef<WhiteboardCapture>(null);
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [find, setFind] = useState(false);
+  const [display, setDisplay] = useState<Display | null>(null);
+  const [presenting, setPresenting] = useState(false);
   const initialized = useRef(false);
+  const [pen] = useState(createBoardPen);
+  const [paused, setPaused] = useState(false);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [page, setPage] = useState(session.pageId);
   const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const view = useMemo(() => rememberView(session, page), [session, page]);
-  const readonly = client.doc.share.has("meta");
+  const room = session.room;
+  useCollaborationRuntime(!!room);
+  const roomStatus = useSyncExternalStore(
+    room?.subscribe ?? emptySubscribe,
+    room?.status ?? localStatus
+  );
+  const readonly = !room && client.doc.share.has("meta");
+  const blocked = roomStatus === "blocked";
   const binding = useMemo(
     () =>
       createWhiteboardBinding(client.model, {
         pageId: session.pageId,
         documentId: session.identity.documentId,
         types: builtins.types,
+        catalog,
+        canEditContract: entry => {
+          try {
+            access(entry.contract.owner);
+            return true;
+          } catch {
+            return false;
+          }
+        },
         preparedContracts: builtins.prepared,
         editorVersions: builtins.editor,
-        ink: createInkWorkspace(wasm),
+        ink: createInkWorkspace(wasm, pen.attach),
         touchControls: true,
-        canWriteInkBlocks: () => !readonly,
+        canWriteInkBlocks: () => !readonly && (!room || room.canEdit()),
         canWrite: () =>
           !readonly &&
+          (!room || room.canEdit()) &&
           !client.isDisposed &&
           !client.getSnapshot().frozen &&
           client.getSnapshot().phase !== "error",
         readResource: session.readResource,
+        uploadResource: session.uploadResource,
+        referenceEntity: session.referenceEntity,
+        resolveEntity: session.resolveEntity,
         flushFragmentWrites: () => client.flush(),
         coalesceLocalGesture: () => true,
       }),
-    [client, session, builtins, wasm, readonly]
+    [client, session, builtins, wasm, readonly, pen, access, catalog, room]
   );
-  const extensions = useMemo(() => boardExtensions(session), [session]);
+  const extensions = useMemo(() => boardExtensions(session, capture), [session]);
   const pages = client.model.read().pages;
   const current = pages.find(item => item.id === page);
   const { paper, typing, finish } = useBoardKeyboard(binding);
   const [editor, setEditor] = useState<EditorRef | null>(null);
   useBackHandler(() => {
-    if (pagesOpen) return false;
+    if (pagesOpen || panel) return false;
+    if (presenting) {
+      binding.board?.presentationManager.stopPresentationMode();
+      return true;
+    }
+    if (find) {
+      setFind(false);
+      return true;
+    }
+    if (display) {
+      setDisplay(null);
+      return true;
+    }
     if (typing) {
       finish();
       return true;
@@ -220,12 +331,52 @@ function BoardView({ session, builtins, wasm }: Loaded) {
       ),
     [client]
   );
-  usePageGuard(save);
+  const nativeAllowed = !(
+    readonly ||
+    blocked ||
+    paused ||
+    panel ||
+    pagesOpen ||
+    typing ||
+    failed ||
+    find ||
+    display ||
+    presenting
+  );
+  useLayoutEffect(() => {
+    pen.enable(nativeAllowed);
+  }, [pen, nativeAllowed]);
+  useEffect(() => {
+    const board = binding.board;
+    if (!board) return;
+    const open = (id: string) => {
+      const element = board.extensions?.api.getElement(id);
+      if (element)
+        void openBoardSource(session, nav, element).catch(() =>
+          toast.error(t("whiteboard.missing"))
+        );
+    };
+    board.on("tau.document.open", open);
+    return () => {
+      board.off("tau.document.open", open);
+    };
+  }, [binding, session, nav, t]);
+  usePageGuard(async () => {
+    if (pen.busy) return false;
+    if (!blocked) return save();
+    return client.preservePending().then(
+      () => true,
+      () => false
+    );
+  });
   usePageLifecycle({
     onPause: () => {
+      setPaused(true);
+      pen.enable(false);
       void save();
     },
     onResume: () => {
+      setPaused(false);
       void session.refresh().catch(() => undefined);
     },
   });
@@ -254,6 +405,8 @@ function BoardView({ session, builtins, wasm }: Loaded) {
   }, [save]);
   return (
     <section
+      data-panel={display ?? undefined}
+      data-presenting={presenting || undefined}
       data-typing={typing || undefined}
       className="mobile-whiteboard bg-page text-ink-1 flex h-full min-h-0 flex-col"
     >
@@ -266,7 +419,9 @@ function BoardView({ session, builtins, wasm }: Loaded) {
               aria-label={t("whiteboard.pages")}
               aria-expanded={pagesOpen}
               className="flex h-11 max-w-full items-center gap-1"
-              onClick={() => setPagesOpen(true)}
+              onClick={() => {
+                if (!pen.busy) setPagesOpen(true);
+              }}
             >
               <span className="truncate">
                 {current?.title || client.getSummary().title || t("whiteboard.title")}
@@ -286,6 +441,13 @@ function BoardView({ session, builtins, wasm }: Loaded) {
                     : "whiteboard.saving"
               )}
             </span>
+            {!typing && room && (
+              <PageHeaderButton
+                icon={<Users size={20} />}
+                aria-label={t("whiteboard.members")}
+                onClick={() => nav.push("memberSheet", { documentId: session.identity.documentId })}
+              />
+            )}
             {typing && editor && <TextActions editor={editor} />}
             {typing && (
               <PageHeaderButton
@@ -295,7 +457,7 @@ function BoardView({ session, builtins, wasm }: Loaded) {
                 onClick={finish}
               />
             )}
-            {!typing && !readonly && (
+            {!typing && !readonly && !blocked && (
               <div className="board-phone-history">
                 <PageHeaderButton
                   icon={<Undo2 size={19} />}
@@ -313,14 +475,41 @@ function BoardView({ session, builtins, wasm }: Loaded) {
             )}
             {!typing && (
               <PageHeaderButton
-                icon={<Maximize size={19} />}
-                aria-label={t("whiteboard.full")}
-                onClick={() => control.current?.fitAllElements(32, false)}
+                icon={display || presenting ? <X size={19} /> : <Ellipsis size={20} />}
+                aria-label={t(display || presenting ? "whiteboard.closed" : "whiteboard.actions")}
+                onClick={() => {
+                  if (pen.busy) return;
+                  if (presenting) binding.board?.presentationManager.stopPresentationMode();
+                  else if (display) setDisplay(null);
+                  else setPanel("actions");
+                }}
               />
             )}
           </>
         }
       />
+      {room && (
+        <button
+          type="button"
+          className="bg-surface text-ink-2 h-7 shrink-0 truncate px-2 text-xs"
+          disabled={roomStatus === "connected"}
+          onClick={() => {
+            if (blocked) setPanel("actions");
+            else void session.refresh();
+          }}
+        >
+          {t(
+            blocked
+              ? "whiteboard.roomBlocked"
+              : roomStatus === "pending"
+                ? "whiteboard.roomPending"
+                : roomStatus === "connected"
+                  ? "whiteboard.roomConnected"
+                  : "whiteboard.roomOffline"
+          )}
+        </button>
+      )}
+      {find && <BoardFind key={page} binding={binding} close={() => setFind(false)} />}
       {failed && (
         <div
           role="alert"
@@ -336,31 +525,55 @@ function BoardView({ session, builtins, wasm }: Loaded) {
         <UiProvider className="h-full">
           <TextEditorFocusContext value={setEditor}>
             <Whiteboard
+              presence={
+                room && !paused && !blocked ? { pageId: page, channel: room.presence } : undefined
+              }
               ref={control}
               document={binding}
               extensions={extensions}
+              services={services}
+              extensionServices={extensionServices}
               initData={[]}
               viewportMemory={view}
-              readonly={readonly || status.frozen || failed || !current}
-              showStatusBar={false}
-              showSidebar={false}
-              showAttributeSetter={false}
+              readonly={blocked || readonly || status.frozen || failed || !current}
+              showStatusBar={display === "grid"}
+              showSidebar={display === "outline"}
+              showAttributeSetter={display === "properties"}
+              onPresentationModeChange={setPresenting}
               className="h-full w-full"
             />
           </TextEditorFocusContext>
         </UiProvider>
       </div>
+      <BoardActions
+        binding={binding}
+        session={session}
+        control={control}
+        capture={capture}
+        panel={panel}
+        setPanel={setPanel}
+        display={display}
+        toggle={value => {
+          binding.board?.setActiveTool("tau.select");
+          setDisplay(value);
+        }}
+        find={() => setFind(true)}
+        readonly={blocked || readonly || status.frozen || failed}
+        select={setPage}
+      />
       <BoardPages
         binding={binding}
         pages={pages}
         current={page}
         select={setPage}
         save={save}
-        editable={!session.standalone && !readonly && !failed && !status.frozen && !!current}
+        editable={
+          !blocked && !session.standalone && !readonly && !failed && !status.frozen && !!current
+        }
         open={pagesOpen}
         close={() => setPagesOpen(false)}
         title={client.getSummary().title || t("feature.whiteboards")}
-      />{" "}
+      />
     </section>
   );
 }
@@ -368,6 +581,10 @@ function BoardView({ session, builtins, wasm }: Loaded) {
 export default function WhiteboardPage({ target }: { target: BoardTarget }) {
   const nav = useNavigator();
   const { t } = useMobileI18n();
+  const revision = useSyncExternalStore(
+    mobileContentPlugins.subscribe,
+    mobileContentPlugins.getRevision
+  );
   const [value, setValue] = useState<Loaded>();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -390,7 +607,7 @@ export default function WhiteboardPage({ target }: { target: BoardTarget }) {
       disposed = true;
       void active?.session.close().catch(() => undefined);
     };
-  }, [key, attempt]);
+  }, [key, attempt, revision]);
   if (value) return <BoardView key={value.session.client.viewId} {...value} />;
   return (
     <div className="bg-page flex h-full flex-col">

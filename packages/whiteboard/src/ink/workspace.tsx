@@ -9,7 +9,21 @@ import { InkLayer } from "./InkLayer";
 import { AwaitingStroke, PlacedStroke, unavailableInk } from "./Painted";
 import type { CutPreview } from "./input";
 
+export interface PenSurface {
+  element: HTMLElement;
+  zoom: number;
+  rgb: number;
+  alpha: number;
+  brush: import("@tau/ink").InkBrush;
+  refine: boolean;
+  checkShortLine: boolean;
+  contact(active: boolean): void;
+  commit(samples: Float32Array): boolean;
+}
+export type AttachPen = (surface: PenSurface) => () => void;
+
 export interface InkWorkspace {
+  attachPen?: AttachPen;
   model: InkModel;
   dismissPanel?: () => boolean;
   surface: HandwriteSurface;
@@ -20,13 +34,14 @@ export interface InkWorkspace {
   keyDown?: (event: KeyboardEvent) => boolean;
 }
 
-export function createInkWorkspace(source: WebAssembly.Module) {
+export function createInkWorkspace(source: WebAssembly.Module, attachPen?: AttachPen) {
   return (binding: CanvasBinding): InkWorkspace => {
     const model = new InkModel(binding, source);
     const preview = createStore<CutPreview>(() => null);
     const erasing = createStore<boolean>(() => false);
     const eligible = new WeakSet<BoardElement>();
     return {
+      attachPen,
       erasing: active => erasing.setState(active, true),
       sheet(elements, viewport) {
         const contractId = binding.options.types.handwrite?.contractId;

@@ -1,6 +1,5 @@
 import {
   collectWhiteboardDocumentResources,
-  collectWhiteboardRelations,
   base64ToBytes,
   bytesToBase64,
   WhiteboardModel,
@@ -8,7 +7,6 @@ import {
 import type { ResourceAlias } from "@tau/collaboration/replication";
 import type { WhiteboardDocumentOpen } from "@tau/collaboration/whiteboard-session";
 import { prepareProjection } from "@tau/database-replication/main/whiteboard-snapshot";
-import { canonicalJson } from "@tau/db-schema/replication";
 export type Version = Omit<WhiteboardDocumentOpen["identity"], "databaseName"> & {
   revision: number;
   hash: string;
@@ -44,21 +42,20 @@ export async function candidate(
     if (model.doc.share.has("meta")) throw new Error("共享白板暂时仅支持查看");
     const previous = base.version;
     const before = model.read();
-    const links = canonicalJson(collectWhiteboardRelations(model));
     if ((await model.receive(update)).status !== "applied")
       throw new Error("MISSING_DEPENDENCIES: 草稿依赖尚未到齐");
     const after = model.read();
     const payload = projection(model, previous.documentId, previous);
     if (
-      before.title !== after.title ||
-      (base.standalone &&
-        (before.pages.length !== after.pages.length ||
-          before.pages.some(
-            (p, i) => p.id !== after.pages[i].id || p.title !== after.pages[i].title
-          ))) ||
-      links !== canonicalJson(payload.relations)
-    )
-      throw new Error("本次编辑涉及页面结构或关联变更，已保留原稿");
+      base.standalone &&
+      (before.title !== after.title ||
+        before.pages.length !== after.pages.length ||
+        before.pages.some(
+          (p, i) => p.id !== after.pages[i]?.id || p.title !== after.pages[i]?.title
+        ))
+    ) {
+      throw new Error("独立白板页不能修改文档结构");
+    }
     const additions: Record<string, ResourceAlias> = {};
     if (staged.size) {
       for (const key of collectWhiteboardDocumentResources(model.doc)) {

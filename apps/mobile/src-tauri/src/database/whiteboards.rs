@@ -187,17 +187,19 @@ pub struct WriteBoard {
     snapshot: String,
     pages: Vec<Page>,
     #[serde(default)]
-    additions: std::collections::BTreeMap<String, ImageAlias>,
+    relations: Vec<Relation>,
+    #[serde(default)]
+    additions: std::collections::BTreeMap<String, ResourceAlias>,
 }
 
 #[derive(Deserialize, Serialize)]
-struct ImageAlias {
+struct ResourceAlias {
     reference: String,
     name: String,
     mime: String,
 }
 
-fn merge_images(conn: &Connection, input: &WriteBoard) -> Result<(), String> {
+fn merge_resources(conn: &Connection, input: &WriteBoard) -> Result<(), String> {
     if input.additions.is_empty() {
         return Ok(());
     }
@@ -216,10 +218,12 @@ fn merge_images(conn: &Connection, input: &WriteBoard) -> Result<(), String> {
             .strip_prefix("tau-collab-local:")
             .and_then(|s| uuid::Uuid::parse_str(s).ok());
         if local.is_none()
-            || !entry.mime.starts_with("image/")
+            || entry.mime.is_empty()
+            || entry.mime.len() > 255
+            || entry.mime.chars().any(char::is_control)
             || crate::library_resources::read_manifest(conn, &entry.reference)?.is_none()
         {
-            return Err("白板图片原件未登记".into());
+            return Err("白板原件未登记".into());
         }
         let value = serde_json::to_value(entry).map_err(db)?;
         if aliases.get(key).is_some_and(|old| old != &value) {
@@ -308,10 +312,99 @@ fn project_pages(conn: &Connection, input: &WriteBoard, now: i64) -> Result<(), 
         return Err("白板页身份缺失".into());
     }
     if attached {
-        conn.execute("UPDATE white_boards SET white_board_content_ids=?1, active_white_board_content_id=CASE
+        conn.execute("UPDATE white_boards SET title=?5,white_board_content_ids=?1, active_white_board_content_id=CASE
             WHEN active_white_board_content_id IN (SELECT content_id FROM whiteboard_document_pages WHERE document_id=?2 AND visible=1)
             THEN active_white_board_content_id ELSE ?3 END,update_time=?4 WHERE document_id=?2",
-            params![serde_json::to_string(&visible).map_err(db)?,id,visible[0],now]).map_err(db)?;
+            params![serde_json::to_string(&visible).map_err(db)?,id,visible[0],now,input.title]).map_err(db)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Relation {
+    root_id: String,
+    node_id: String,
+    slot: String,
+    target: Reference,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reference {
+    source_id: String,
+    kind: String,
+    entity_id: String,
+}
+
+fn project_relations(
+    tx: &rusqlite::Transaction,
+    input: &WriteBoard,
+    now: i64,
+) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut read=tx.prepare("SELECT root_id,node_id,slot,source_id,entity_kind,entity_id FROM whiteboard_entity_relations WHERE document_id=?").map_err(db)?;
+    let old = read
+        .query_map([&input.document_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+            ))
+        })
+        .map_err(db)?
+        .collect::<Result<BTreeSet<_>, _>>()
+        .map_err(db)?;
+    let next = input
+        .relations
+        .iter()
+        .map(|r| {
+            (
+                r.root_id.clone(),
+                r.node_id.clone(),
+                r.slot.clone(),
+                r.target.source_id.clone(),
+                r.target.kind.clone(),
+                r.target.entity_id.clone(),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    if old == next {
+        return Ok(());
+    }
+    let mut changes = BTreeMap::new();
+    for (_, _, _, source, kind, entity) in old.difference(&next) {
+        *changes
+            .entry((source.clone(), kind.clone(), entity.clone()))
+            .or_default() -= 1;
+    }
+    for (_, _, _, source, kind, entity) in next.difference(&old) {
+        *changes
+            .entry((source.clone(), kind.clone(), entity.clone()))
+            .or_default() += 1;
+    }
+    super::content_contracts::adjust_entity_counts(tx, changes, now)?;
+    tx.execute(
+        "DELETE FROM whiteboard_entity_relations WHERE document_id=?",
+        [&input.document_id],
+    )
+    .map_err(db)?;
+    let mut insert=tx.prepare("INSERT INTO whiteboard_entity_relations(document_id,root_id,node_id,slot,source_id,entity_kind,entity_id) VALUES(?,?,?,?,?,?,?)").map_err(db)?;
+    for (root, node, slot, source, kind, entity) in next {
+        insert
+            .execute(params![
+                input.document_id,
+                root,
+                node,
+                slot,
+                source,
+                kind,
+                entity
+            ])
+            .map_err(db)?;
     }
     Ok(())
 }
@@ -355,11 +448,12 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
             return Err("WHITEBOARD_CHANGED".into());
         }
         project_pages(&tx, &input, now)?;
-        merge_images(&tx, &input)?;
+        merge_resources(&tx, &input)?;
+        project_relations(&tx, &input, now)?;
         tx.execute("UPDATE whiteboard_documents SET state=?,revision=revision+1,revision_hash=?,contracts=?,snapshot=?,update_time=? WHERE document_id=?",
             params![bytes,hash,input.contracts,input.snapshot,now,id]).map_err(db)?;
     } else {
-        if current.is_some() || input.pages.len() != 1 || uuid::Uuid::parse_str(id).is_err() {
+        if current.is_some() || input.pages.is_empty() || uuid::Uuid::parse_str(id).is_err() {
             return Err("新白板身份无效".into());
         }
         super::ensure_source(&tx, now)?.ok_or("未建立资料库来源")?;
@@ -371,12 +465,70 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
             SELECT ?1,source_id,baseline_id,0,?2,?3,0,?4,?4,?5,?6,?7,?3,?3 FROM library_identity WHERE id=1",
             params![id,board,now,hash,bytes,input.contracts,input.snapshot]).map_err(db)?;
         project_pages(&tx, &input, now)?;
+        merge_resources(&tx, &input)?;
+        project_relations(&tx, &input, now)?;
     }
     let result = tx
         .query_row(CURRENT, [id], |r| version(r, id))
         .map_err(db)?;
     tx.commit().map_err(db)?;
     Ok(result)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "by", rename_all = "camelCase")]
+pub enum SourceQuery {
+    Local { kind: String, id: i64 },
+    Reference { target: Reference },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSource {
+    id: i64,
+    created_at: i64,
+    document_id: Option<String>,
+    content_id: Option<i64>,
+}
+
+fn source(conn: &Connection, query: SourceQuery) -> Result<Option<BoardSource>, String> {
+    let (kind, id, target) = match query {
+        SourceQuery::Local { kind, id } => (kind, Some(id), None),
+        SourceQuery::Reference { target } => (target.kind.clone(), None, Some(target)),
+    };
+    let tables: std::collections::BTreeMap<String, String> = serde_json::from_str(include_str!(
+        "../../../../../packages/db-schema/content-entity-tables.json"
+    ))
+    .map_err(db)?;
+    let table = tables.get(&kind).ok_or("白板引用类型无效")?;
+    let document=match kind.as_str(){
+        "whiteboard"=>"t.document_id",
+        "whiteboard-content"=>"(SELECT document_id FROM whiteboard_document_pages WHERE content_id=t.id AND content_created_at=t.create_time AND visible=1)",
+        _=>"NULL",
+    };
+    let content = match kind.as_str() {
+        "card" | "article" | "project-item" | "diary-moment" => "t.content_id",
+        _ => "NULL",
+    };
+    conn.query_row(&format!("SELECT t.id,t.create_time,{document},{content} FROM {table} t
+        WHERE t.id=coalesce(?1,(SELECT e.local_id FROM entity_identities e JOIN library_identity l ON l.id=1 WHERE l.source_id=?2 AND e.entity_kind=?3 AND e.entity_id=?4 AND e.retired_at IS NULL))
+        AND (?1 IS NOT NULL OR t.create_time=(SELECT created_at FROM entity_identities WHERE entity_kind=?3 AND entity_id=?4 AND retired_at IS NULL))"),
+        params![id,target.as_ref().map(|r|r.source_id.as_str()),kind,target.as_ref().map(|r|r.entity_id.as_str())],
+        |r|Ok(BoardSource{id:r.get(0)?,created_at:r.get(1)?,document_id:r.get(2)?,content_id:r.get(3)?})).optional().map_err(db)
+}
+
+#[tauri::command]
+pub async fn whiteboard_source(
+    app: AppHandle,
+    context: DatabaseCommandContext,
+    query: SourceQuery,
+) -> Result<Option<BoardSource>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_scoped_database(&app, Some(&context))?;
+        source(&conn, query)
+    })
+    .await
+    .map_err(db)?
 }
 
 #[tauri::command]
@@ -440,6 +592,7 @@ mod tests {
             contracts: "{}".into(),
             snapshot: "{}".into(),
             additions: Default::default(),
+            relations: Vec::new(),
             pages: vec![Page {
                 page_id: "a".into(),
                 title: "一".into(),

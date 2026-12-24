@@ -19,7 +19,10 @@ import { Dock, SelectionBar, type Layout, type Panel } from "./Dock";
 import { InkPreview, PendingPreview } from "./Painted";
 import { installInput, type Feedback } from "./input";
 import { readPreferences, remember, type Mode, type Preferences } from "./preferences";
-import type { InkInput } from "./model";
+import { brushFor, type InkInput } from "./model";
+import { brushForTool, checkShortLine, usesContour } from "@tau/ink";
+import useTheme from "../hooks/useTheme";
+import { colorOf } from "./preferences";
 
 function stored(key: string, page: string): InkInput[] {
   try {
@@ -87,6 +90,7 @@ function InkControls({
 }) {
   const { model } = ink,
     { t } = useWhiteboardI18n();
+  const { isDark } = useTheme();
   const [prefs, setPrefs] = useState(() =>
     readPreferences(
       model.binding.touchControls && (viewport.width * viewport.zoom || window.innerWidth) < 600
@@ -228,6 +232,61 @@ function InkControls({
       session.dispose();
     };
   }, [board, active, model, invalid]);
+  const blocked = input.blocked;
+  useLayoutEffect(() => {
+    const element = surface.current;
+    if (
+      !ink.attachPen ||
+      !element ||
+      !active ||
+      blocked ||
+      panel ||
+      mode === "eraser" ||
+      mode === "lasso"
+    )
+      return;
+    const style = prefs.pens[mode];
+    const brush = brushForTool(brushFor(mode, style), mode);
+    const page = model.page;
+    const rgb = Number.parseInt(colorOf(style.color, isDark).replace("#", ""), 16);
+    if (!Number.isFinite(rgb)) return;
+    return ink.attachPen({
+      element,
+      brush,
+      zoom,
+      rgb,
+      alpha: style.opacity,
+      refine: usesContour(brush.mode, mode),
+      checkShortLine: checkShortLine(brush.mode, mode),
+      contact: down => controller.current?.contact(down),
+      commit(samples) {
+        // 只把相对坐标转一次画布位置。保留原始压力与时间，由共享引擎统一结算。
+        const x = samples[0],
+          y = samples[1];
+        const rows = Array.from(samples);
+        for (let i = 0; i < rows.length; i += 4) {
+          rows[i] -= x;
+          rows[i + 1] -= y;
+        }
+        const draft: InkInput = {
+          id: crypto.randomUUID(),
+          page,
+          style,
+          tool: mode,
+          pen: true,
+          origin: [minX + x, minY + y],
+          rows,
+        };
+        try {
+          model.save(draft);
+          return true;
+        } catch (error) {
+          current.current.failed(error, draft);
+          return false;
+        }
+      },
+    });
+  }, [ink, active, blocked, panel, mode, prefs, model, minX, minY, zoom, isDark]);
   useEffect(() => {
     const root = BOARD_TO_CONTAINER.get(board);
     if (!root) return;

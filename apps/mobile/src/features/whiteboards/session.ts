@@ -1,8 +1,14 @@
+import type { ContentEntityKind, ContentEntityReference } from "@tau/db-schema/content-identities";
 import { invoke } from "@tauri-apps/api/core";
 import {
   base64ToBytes,
   isLocalAssetReference,
   LOCAL_ASSET_PREFIX,
+  createWhiteboardBaseline,
+  mapTransferResources,
+  exportWhiteboardTransfer,
+  isCollaborationResource,
+  imageMimeFromBytes,
   WhiteboardModel,
 } from "@tau/collaboration";
 import { readResourceAliases, type ResourceAlias } from "@tau/collaboration/replication";
@@ -33,8 +39,15 @@ import {
   readResourceBytes,
   resolveLibraryResource,
 } from "../../services/tauri";
+import type { BoardRoom } from "./roomSession";
 import type { BoardTarget } from "./target";
 
+type BoardSource = {
+  id: number;
+  createdAt: number;
+  documentId: string | null;
+  contentId: number | null;
+};
 export interface BoardEntry {
   boardId: number;
   documentId: string | null;
@@ -81,6 +94,50 @@ export async function createWhiteboard(title: string, page: string) {
   }
 }
 
+// 完整候选与附件映射一起提交；失败时不留下只有部分页面的白板。
+export async function keepBoardCopy(
+  context: ContentWriteContext,
+  state: Uint8Array,
+  source: string,
+  resolve: (ref: string) => Promise<string>
+) {
+  const original = await WhiteboardModel.openCheckpoint(state);
+  const bundle = (() => {
+    try {
+      return exportWhiteboardTransfer(original, source);
+    } finally {
+      original.dispose();
+      original.doc.destroy();
+    }
+  })();
+  const additions: Record<string, ResourceAlias> = {},
+    mapping: Record<string, string> = {};
+  for (const ref of bundle.resources) {
+    if (!isCollaborationResource(ref)) continue;
+    const path = await resolve(ref);
+    const name = path.split("/").pop() || "attachment";
+    const bytes = base64ToBytes(await readResourceBytes(path));
+    const mime = imageMimeFromBytes(bytes) ?? "application/octet-stream";
+    assertContentWriteContext(context);
+    const reference = await importMediaOriginal(new File([bytes], name, { type: mime }), context);
+    const alias = LOCAL_ASSET_PREFIX + crypto.randomUUID();
+    additions[alias] = { reference, name, mime };
+    mapping[ref] = alias;
+  }
+  const doc = await createWhiteboardBaseline(mapTransferResources(bundle, mapping));
+  const model = new WhiteboardModel(doc);
+  const id = crypto.randomUUID();
+  try {
+    await request<Version>(context, "whiteboard_save", {
+      payload: { ...projection(model, id), additions },
+    });
+    return id;
+  } finally {
+    model.dispose();
+    doc.destroy();
+  }
+}
+
 function unpack(context: ContentWriteContext, row: StoredBoard): WhiteboardDocumentOpen {
   const { sourceId, baselineId, epoch, documentId, revision } = row.version;
   const identity = { sourceId, baselineId, epoch, documentId };
@@ -99,7 +156,14 @@ function aliases(row: StoredBoard) {
   return readResourceAliases([{ kind: "text", value: row.resources }]);
 }
 
-export async function openWhiteboard(target: BoardTarget) {
+export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSession> {
+  if (target.kind === "room") {
+    const { openBoardRoom } = await import("./roomSession");
+    return openBoardRoom(target.id, await captureContentWriteContext());
+  }
+  return openPersonalWhiteboard(target);
+}
+async function openPersonalWhiteboard(target: BoardTarget) {
   const context = await captureContentWriteContext();
   const read = (target: BoardTarget) =>
     request<StoredBoard>(context, "whiteboard_open", { target });
@@ -108,21 +172,24 @@ export async function openWhiteboard(target: BoardTarget) {
   const key = "whiteboard:" + documentId;
   const initial = unpack(context, base);
   let resources = aliases(base);
-  type ImageDraft = PendingWhiteboardUpdate & { image?: [string, ResourceAlias] };
+  type ResourceDraft = PendingWhiteboardUpdate & {
+    image?: [string, ResourceAlias];
+    assets?: [string, ResourceAlias][];
+  };
   const staged = new Map<string, ResourceAlias>();
-  let inserting: ImageDraft["image"];
+
   // 原件已由资料库接管。把别名和引用它的增量一起写入现有草稿，崩溃后可原子重放。
   const drafts: WhiteboardOutbox = {
     async list(...args) {
-      const records: ImageDraft[] = await outbox.list(...args);
-      for (const { image } of records) if (image) staged.set(...image);
+      const records: ResourceDraft[] = await outbox.list(...args);
+      for (const { image, assets } of records) {
+        if (image) staged.set(...image);
+        for (const asset of assets ?? []) staged.set(...asset);
+      }
       return records;
     },
-    put(record: ImageDraft) {
-      if (inserting) {
-        record.image = inserting;
-        staged.set(...inserting);
-      }
+    put(record: ResourceDraft) {
+      if (staged.size) record.assets = Array.from(staged);
       return outbox.put(record);
     },
     remove: ids => outbox.remove(ids),
@@ -255,21 +322,50 @@ export async function openWhiteboard(target: BoardTarget) {
     assertContentWriteContext(context);
     return { path, alias };
   };
+  const lookup = (query: object) =>
+    request<BoardSource | null>(context, "whiteboard_source", { query });
+  const source = (target: ContentEntityReference) => lookup({ by: "reference", target });
+  async function referenceEntity(kind: ContentEntityKind, id: number) {
+    const local = await lookup({ by: "local", kind, id });
+    if (!local) throw new Error("原内容已不存在");
+    const reference = await invoke<ContentEntityReference | null>(
+      "prepare_content_entity_reference",
+      {
+        payload: {
+          expectedDatabaseName: context.database,
+          expectedGeneration: context.generation,
+          expectedSourceId: sourceId,
+          kind,
+          id,
+          createdAt: local.createdAt,
+        },
+      }
+    );
+    assertContentWriteContext(context);
+    if (!reference) throw new Error("内容身份发生变化");
+    return reference;
+  }
+  async function uploadResource({ name, mime, blob }: { name: string; mime: string; blob: Blob }) {
+    if (disposed || client.isDisposed) throw new Error("白板已关闭");
+    const type = mime || "application/octet-stream";
+    const reference = await importMediaOriginal(new File([blob], name, { type }), context);
+    if (disposed || client.isDisposed) throw new Error("白板已关闭");
+    const ref = LOCAL_ASSET_PREFIX + crypto.randomUUID();
+    staged.set(ref, { reference, name, mime: type });
+    return ref;
+  }
   return {
     client,
     identity: initial.identity,
     pageId: initial.pageId,
     standalone: base.standalone,
+    referenceEntity,
+    source,
+    resolveEntity: async (ref: ContentEntityReference) => (await source(ref))?.id ?? null,
+    uploadResource,
     async insertImage(file: File, mime: string, insert: (url: string) => void) {
-      const reference = await importMediaOriginal(file, context);
-      if (disposed || client.isDisposed) throw new Error("白板已关闭");
-      const ref = LOCAL_ASSET_PREFIX + crypto.randomUUID();
-      inserting = [ref, { reference, name: file.name, mime }];
-      try {
-        insert(ref);
-      } finally {
-        inserting = undefined;
-      }
+      const ref = await uploadResource({ name: file.name, mime, blob: file });
+      insert(ref);
     },
     refresh,
     retryOnRefresh(retry: () => void) {
@@ -309,4 +405,5 @@ export async function openWhiteboard(target: BoardTarget) {
     },
   };
 }
-export type MobileBoardSession = Awaited<ReturnType<typeof openWhiteboard>>;
+export type PersonalBoardSession = Awaited<ReturnType<typeof openPersonalWhiteboard>>;
+export type MobileBoardSession = PersonalBoardSession & { room?: BoardRoom };

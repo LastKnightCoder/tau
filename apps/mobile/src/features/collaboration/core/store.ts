@@ -19,6 +19,7 @@ export type CollaborationStoreState = {
   nickname: string;
   deviceId?: string;
   sessions: CollaborationSession[];
+  boards: CollaborationSession[];
   requests: JoinRequest[];
   notices: CollaborationNotice[];
   status: CollaborationStatus;
@@ -29,6 +30,7 @@ export const useCollaborationStore = create<CollaborationStoreState>()(() => ({
   serverUrl: DEFAULT_COLLABORATION_URL,
   nickname: "",
   sessions: [],
+  boards: [],
   requests: [],
   notices: [],
   status: "idle",

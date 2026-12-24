@@ -1,4 +1,5 @@
 mod records;
+#[path = "../../../../src-tauri/src/ink_stream.rs"]
 mod stream;
 use serde_json::Value;
 use tauri::State;

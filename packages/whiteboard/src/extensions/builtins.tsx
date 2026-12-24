@@ -700,7 +700,17 @@ export function createVideoExtension(options: MediaFactoryOptions & ReferencedEl
   const media = lazyMediaCapabilities(actions);
   return builtin(
     "tau.video",
-    (_board, api) => [withBody(new VideoPlugin({ ...media(api), videoSources }), Body)],
+    (_board, api) => {
+      const plugin = withBody(new VideoPlugin({ ...media(api), videoSources }), Body);
+      const render = plugin.render?.bind(plugin);
+      if (render && options.resolveUrl)
+        plugin.render = (board, props) => (
+          <MediaExtensionContext value={{ resolveUrl: options.resolveUrl }}>
+            {render(board, props)}
+          </MediaExtensionContext>
+        );
+      return [plugin];
+    },
     {
       tools: [
         tool(

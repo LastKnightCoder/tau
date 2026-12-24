@@ -1,6 +1,10 @@
 import { useEffect, useState } from "react";
 import {
   BringToFront,
+  Plus,
+  CornerDownRight,
+  Link2,
+  ChevronsUpDown,
   Copy,
   Group,
   Lock,
@@ -47,6 +51,7 @@ export function TouchSelection({ compact }: { compact: boolean }) {
     single &&
     (first.type === "richtext" || first.type === "geometry") &&
     !isLockedOnBoard(board, first);
+  const mind = single && first.type === "mind-node";
   const unlock = getLockTargets(board, selected).every(isElementLocked);
   const ungroup = runtime.isCommandEnabled("tau.selection.ungroup");
   const start = compact ? 8 : 76;
@@ -100,7 +105,24 @@ export function TouchSelection({ compact }: { compact: boolean }) {
           <Pencil />
         </button>
       )}
-      {action(t("menus.edit.duplicate"), Copy, "tau.clipboard.duplicate")}
+      {mind && (
+        <>
+          {action(t("toolbar.editText"), Pencil, "tau.mind.edit")}
+          {action(t("menus.mind.child"), CornerDownRight, "tau.mind.key.tab")}
+          {action(t("menus.mind.nextSibling"), Plus, "tau.mind.key.enter")}
+          {action(
+            t(first.collapsed ? "menus.mind.expand" : "menus.mind.collapse"),
+            ChevronsUpDown,
+            "tau.mind.key.mod-"
+          )}
+          {action(t("menus.mind.relation"), Link2, "tau.mind.key.mod-l")}
+        </>
+      )}
+      {action(
+        t("menus.edit.duplicate"),
+        Copy,
+        mind ? "tau.mind.key.mod-d" : "tau.clipboard.duplicate"
+      )}
       {ungroup
         ? action(t("menus.edit.ungroup"), Ungroup, "tau.selection.ungroup")
         : action(t("menus.edit.group"), Group, "tau.selection.group")}
@@ -109,7 +131,11 @@ export function TouchSelection({ compact }: { compact: boolean }) {
         unlock ? LockOpen : Lock,
         "tau.selection.toggle-lock"
       )}
-      {action(t("menus.clipboard.deleteSelected"), Trash2, "tau.selection.delete")}
+      {action(
+        t("menus.clipboard.deleteSelected"),
+        Trash2,
+        mind ? "tau.mind.key.delete" : "tau.selection.delete"
+      )}
       {action(t("menus.clipboard.top"), BringToFront, "tau.arrange.order-top")}
       {action(t("menus.clipboard.bottom"), SendToBack, "tau.arrange.order-bottom")}
     </div>

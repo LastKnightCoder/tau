@@ -7,6 +7,7 @@ struct InkLayout: Decodable {
   let epoch, turn: Int
   let cos, sin: CGFloat
   let pdfPage: Bool
+  let passFingers: Bool?
   let occlusion: [CGFloat]?
   let x, y, width, height, originX, originY, units: CGFloat
   let mode, curve: UInt32
@@ -308,9 +309,9 @@ final class InkView: UIView {
       x: layout.x * bounds.width, y: layout.y * bounds.height,
       width: layout.width * bounds.width, height: layout.height * bounds.height)
     frame = web.convert(area, to: parent)
-    layer.cornerRadius = layout.pdfPage ? 0 : 18
+    layer.cornerRadius = layout.pdfPage || layout.passFingers == true ? 0 : 18
     spec = layout
-    isUserInteractionEnabled = layout.enabled
+    isUserInteractionEnabled = layout.enabled && layout.passFingers != true
     isHidden = !layout.enabled && pending.isEmpty
     setNeedsDisplay()
   }
@@ -321,6 +322,11 @@ final class InkView: UIView {
       roundedRect: CGRect(
         x: box[0] * bounds.width, y: box[1] * bounds.height,
         width: box[2] * bounds.width, height: box[3] * bounds.height), cornerRadius: 12)
+  }
+
+  func acceptsPencil(_ touch: UITouch) -> Bool {
+    let point = touch.preciseLocation(in: self)
+    return spec?.enabled == true && touch.type == .pencil && bounds.contains(point) && cover?.contains(point) != true
   }
 
   override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
@@ -343,7 +349,7 @@ final class InkView: UIView {
 
   // 只留最近一小段真实触点的时序与计数，诊断不包含坐标或原始笔迹。
   private func endContact(_ reason: String) {
-    guard let trace = current, let touch = owner else { return }
+    guard let trace = current, let touch = owner, trace.spec.passFingers != true else { return }
     let elapsed = max(0, touch.timestamp - trace.start)
     let gap = lastEnd.map { (trace.start - $0) * 1000 } ?? -1
     if trace.source == "pen" { lastPencil = touch.timestamp }
@@ -394,6 +400,9 @@ final class InkView: UIView {
     if source == "pen" { lastPencil = time }
     sequence += 1
     current = Trace(id: sequence, layout: spec, source: source, start: time)
+    if spec.passFingers == true {
+      channel?.send(["kind":"begin","epoch":spec.epoch,"id":sequence] as JsonObject)
+    }
     outside = false
     exits = 0
     returns = 0

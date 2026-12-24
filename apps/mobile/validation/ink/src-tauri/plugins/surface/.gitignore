@@ -1,0 +1,4 @@
+/ios/InkABI/
+/ios/Sources/InkView.swift
+/android/src/main/java/app/tauri/ink_surface/InkView.kt
+/android/src/main/java/app/tauri/ink_surface/WebPen.kt

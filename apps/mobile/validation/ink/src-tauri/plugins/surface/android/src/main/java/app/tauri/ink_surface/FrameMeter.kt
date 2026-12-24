@@ -162,22 +162,6 @@ private class WindowFrames : Window.OnFrameMetricsAvailableListener {
 }
 
 // 只跟踪短笔回放的第一笔，不保留轨迹。onDraw 返回、窗口完成和实际出光分开解释。
-internal class FirstInk {
-    var id = 0
-    var started = 0L
-    var batch = 0L
-    var points = 0
-    var drawn = 0L
-    var vsync = 0L
-    var firstCallback = 0L
-
-    fun snapshot() = mapOf(
-        "id" to id, "started" to started/1000000.0, "batch" to batch/1000000.0,
-        "points" to points, "drawn" to drawn/1000000.0, "vsync" to vsync/1000000.0,
-        "firstCallback" to firstCallback/1000000.0
-    )
-}
-
 class FrameMeter(private val ink: InkView, private val window: Window) : Choreographer.FrameCallback {
     private var active = false
     private var catchUp = false
