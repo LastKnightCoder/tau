@@ -323,6 +323,16 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
   let active: ReturnType<typeof begin> | undefined;
   const abort = new AbortController();
   const signal = abort.signal;
+  // 书写已由 Pointer Events 接管。Android 把快速划笔当作滚动时会吞掉紧接着的工具点击。
+  if (model.binding.touchControls) {
+    el.addEventListener(
+      "touchstart",
+      event => {
+        if (event.cancelable) event.preventDefault();
+      },
+      { passive: false, signal }
+    );
+  }
   const touches = new Map<number, InkPoint>();
   function finish(cancel: boolean) {
     const previous = active;

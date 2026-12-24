@@ -32,3 +32,18 @@
     overflow: auto;
   }
 }
+
+.board-tabs {
+  display: none;
+  scrollbar-width: none;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@container (width >= 600px) {
+  .board-tabs {
+    display: flex;
+  }
+}
+.mobile-whiteboard[data-typing]
+  :is(.board-tabs, .wb-ink .toolbar-primary, .wb-ink .touch-selection) {
+  display: none;
+}

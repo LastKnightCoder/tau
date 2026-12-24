@@ -334,6 +334,7 @@ class Board {
 
   /** 当前工具（"tau.select" 表示非创建模式） */
   /** 双击进入的组：点选不再扩成整组，可单选组内成员；本机状态，不进文档与历史 */
+  additiveSelection = false;
   private _enteredGroupId: string | null = null;
   get enteredGroupId() {
     return this._enteredGroupId;

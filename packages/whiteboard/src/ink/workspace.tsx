@@ -11,7 +11,7 @@ import type { CutPreview } from "./input";
 
 export interface InkWorkspace {
   model: InkModel;
-  touchControls: boolean;
+  dismissPanel?: () => boolean;
   surface: HandwriteSurface;
   Layer: typeof InkLayer;
   previewCuts(cuts: CutPreview): void;
@@ -20,17 +20,13 @@ export interface InkWorkspace {
   keyDown?: (event: KeyboardEvent) => boolean;
 }
 
-export function createInkWorkspace(
-  source: WebAssembly.Module,
-  options: { touchControls?: boolean } = {}
-) {
+export function createInkWorkspace(source: WebAssembly.Module) {
   return (binding: CanvasBinding): InkWorkspace => {
     const model = new InkModel(binding, source);
     const preview = createStore<CutPreview>(() => null);
     const erasing = createStore<boolean>(() => false);
     const eligible = new WeakSet<BoardElement>();
     return {
-      touchControls: options.touchControls === true,
       erasing: active => erasing.setState(active, true),
       sheet(elements, viewport) {
         const contractId = binding.options.types.handwrite?.contractId;

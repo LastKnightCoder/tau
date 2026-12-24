@@ -1,4 +1,5 @@
 import type Board from "../Board";
+import { BoardUtil, PointUtil, expandSelectionByGroup, isLockedOnBoard } from "../utils";
 import { MIN_ZOOM, MAX_ZOOM } from "../constants/viewport";
 import { ViewPortTransforms } from "../transforms/ViewPortTransforms";
 import { HAND_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
@@ -38,11 +39,37 @@ export function moveTouches(
 export function installTouchNavigation(board: Board, root: HTMLElement) {
   const touches = new Map<number, TouchPoint>();
   let navigating = false;
+  let tap: TouchPoint | undefined;
+  let last: { id: string; time: number } | undefined;
+  let edit: string | undefined;
+  function pick(event: PointerEvent) {
+    if (board.readonly || board.additiveSelection || board.isEditingElements.length) return;
+    const point = PointUtil.screenToViewPort(board, event.clientX, event.clientY);
+    if (!point) return;
+    const hit = BoardUtil.getHitElements(board, point.x, point.y).at(-1);
+    const previous = last;
+    last = hit ? { id: hit.id, time: event.timeStamp } : undefined;
+    if (!hit) return;
+    if (board.activeTool === HAND_TOOL_ID) {
+      board.setActiveTool(SELECT_TOOL_ID);
+      board.extensions?.api.select(expandSelectionByGroup(board, [hit]).map(e => e.id));
+    }
+    if (
+      previous?.id === hit.id &&
+      event.timeStamp - previous.time < 360 &&
+      (hit.type === "richtext" || hit.type === "geometry") &&
+      !isLockedOnBoard(board, hit)
+    ) {
+      last = undefined;
+      edit = hit.id;
+    }
+  }
   const pos = (event: PointerEvent): TouchPoint => {
     const rect = root.getBoundingClientRect();
     return [event.clientX - rect.left, event.clientY - rect.top];
   };
   const down = (event: PointerEvent) => {
+    edit = undefined;
     if (
       event.pointerType !== "touch" ||
       touches.size >= 2 ||
@@ -53,6 +80,8 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
       return;
     if (!board.readonly && board.activeTool !== HAND_TOOL_ID && board.activeTool !== SELECT_TOOL_ID)
       return;
+    tap = touches.size === 0 ? pos(event) : undefined;
+    if (!tap) last = undefined;
     touches.set(event.pointerId, pos(event));
     if (!navigating && !board.readonly && board.activeTool !== HAND_TOOL_ID && touches.size < 2)
       return;
@@ -66,21 +95,31 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
   };
   const move = (event: PointerEvent) => {
     if (!touches.has(event.pointerId)) return;
+    const point = pos(event);
+    if (tap && Math.hypot(point[0] - tap[0], point[1] - tap[1]) > 6) {
+      tap = undefined;
+      last = undefined;
+    }
     if (!navigating) {
-      touches.set(event.pointerId, pos(event));
+      touches.set(event.pointerId, point);
       return;
     }
-    moveTouches(board, touches, event.pointerId, pos(event));
+    moveTouches(board, touches, event.pointerId, point);
     event.stopPropagation();
     event.preventDefault();
   };
   const end = (event: PointerEvent) => {
-    if (!touches.delete(event.pointerId) || !navigating) return;
+    if (!touches.delete(event.pointerId)) return;
+    if (tap && event.type === "pointerup") pick(event);
+    tap = undefined;
+    if (!navigating) return;
     if (touches.size === 0) navigating = false;
     event.stopPropagation();
   };
   const clear = () => {
     touches.clear();
+    tap = undefined;
+    last = undefined;
     navigating = false;
   };
   const controller = new AbortController();
@@ -89,6 +128,36 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
   root.addEventListener("pointermove", move, options);
   root.addEventListener("pointerup", end, options);
   root.addEventListener("pointercancel", end, options);
+  // 等选区在 pointerup 结算后，仍在同一次手势的 click 内唤起软键盘。
+  root.addEventListener(
+    "click",
+    event => {
+      const id = edit;
+      edit = undefined;
+      const selected = board.selection.selectedElements;
+      if (
+        !id ||
+        selected.length !== 1 ||
+        selected[0].id !== id ||
+        !board.captureSubmission(selected[0])()
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      board.emit("internal:edit-text", id);
+    },
+    options
+  );
+  root.addEventListener(
+    "contextmenu",
+    e => {
+      if (e instanceof PointerEvent && e.pointerType === "touch" && touches.size) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    },
+    options
+  );
   window.addEventListener("blur", clear, options);
   return () => controller.abort();
 }

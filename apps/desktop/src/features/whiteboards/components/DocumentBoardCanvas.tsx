@@ -7,7 +7,6 @@ import {
 } from "@/services/whiteboard-documents/agent-scope";
 import { whiteboardAgentTools } from "@/services/whiteboard-documents/agent-tools";
 import { getWhiteboardBodyKit } from "@/features/shared/whiteboard/editorKit";
-import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import {
   referenceWhiteboardEntity,
   resolveWhiteboardEntity,
@@ -37,6 +36,7 @@ import {
   createInkWorkspace,
   createWhiteboardBinding,
   prepareBuiltinWhiteboardTypes,
+  prepareWhiteboardTextContracts,
 } from "@tau/whiteboard/collaboration";
 import type { WhiteboardExtension } from "@tau/whiteboard";
 import type { WhiteboardCapture } from "@tau/whiteboard/extensions";
@@ -101,19 +101,7 @@ export function DocumentBoardCanvas(props: Props) {
       const editor = await desktopContentPlugins.prepareEditorContracts(
         getWhiteboardBodyKit().extensions
       );
-      const prepared = await Promise.all(
-        Object.values(editor.dictionary).map(contract => {
-          if (contract.domain !== "editor-node") throw new Error("正文契约领域不符");
-          return prepareContentContract(contract.owner, {
-            type: contract.type,
-            dataVersion: contract.dataVersion,
-            kind: contract.kind,
-            isVoid: contract.isVoid,
-            collaboration: { textFields: contract.textFields },
-            resources: contract.resources,
-          });
-        })
-      );
+      const prepared = await prepareWhiteboardTextContracts(editor.dictionary);
       return { catalog, builtins, editor, prepared, ink };
     },
     staleTime: Infinity,
@@ -210,7 +198,7 @@ function BoundDocumentCanvas({
   ink: ReturnType<typeof createInkWorkspace>;
   builtins: Awaited<ReturnType<typeof prepareBuiltinWhiteboardTypes>>;
   editor: Awaited<ReturnType<typeof desktopContentPlugins.prepareEditorContracts>>;
-  editorPrepared: Awaited<ReturnType<typeof prepareContentContract>>[];
+  editorPrepared: Awaited<ReturnType<typeof prepareWhiteboardTextContracts>>;
 }) {
   const pluginRuntime = useDesktopPlugins(),
     runtimeRef = useRef(pluginRuntime);

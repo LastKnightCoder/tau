@@ -9,8 +9,8 @@ import {
 } from "react";
 import { createStore, useStore } from "zustand";
 import { AlertCircle, LockKeyhole, X } from "lucide-react";
+import { TouchSelection } from "../components/Toolbar/TouchSelection";
 import { useActiveTool, useBoard, useSelection } from "../hooks";
-import { installTouchNavigation } from "../interactions/touchNavigation";
 import { BOARD_TO_CONTAINER } from "../constants/map";
 import { HANDWRITE_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
 import { stopCanvasEvents } from "../chrome";
@@ -89,7 +89,7 @@ function InkControls({
     { t } = useWhiteboardI18n();
   const [prefs, setPrefs] = useState(() =>
     readPreferences(
-      ink.touchControls && (viewport.width * viewport.zoom || window.innerWidth) < 600
+      model.binding.touchControls && (viewport.width * viewport.zoom || window.innerWidth) < 600
     )
   );
   const [mode, setMode] = useState<Mode>(prefs.last);
@@ -122,17 +122,13 @@ function InkControls({
     },
     () => touch.matches
   );
-  const layout: Layout = ink.touchControls
+  const layout: Layout = model.binding.touchControls
     ? "tablet"
     : viewport.width * zoom < 760
       ? "compact"
       : tablet
         ? "tablet"
         : "desktop";
-  useEffect(() => {
-    const root = BOARD_TO_CONTAINER.get(board);
-    if (ink.touchControls && root && !active) return installTouchNavigation(board, root);
-  }, [board, ink, active]);
   const packs = model.blocks.packs;
   const status = useSyncExternalStore(packs.subscribe, () => packs.status);
   const waiting = useStore(model.building) && status !== "failed" ? "loading" : status;
@@ -276,6 +272,11 @@ function InkControls({
     return () => window.removeEventListener("pointerdown", dismiss, true);
   }, [panel]);
   useLayoutEffect(() => {
+    ink.dismissPanel = () => {
+      if (!panel) return false;
+      open(null);
+      return true;
+    };
     ink.keyDown = e => {
       if (
         readonly ||
@@ -303,6 +304,7 @@ function InkControls({
       return true;
     };
     return () => {
+      ink.dismissPanel = undefined;
       ink.keyDown = undefined;
     };
   });
@@ -380,20 +382,37 @@ function InkControls({
           </svg>
         </div>
       )}
-      {!readonly && !invalid && selected.length > 0 && !moving && (
-        <SelectionBar
-          {...{ selection: selected, layout, active, panel, open, add: append, setAdd: setAppend }}
-          edit={next => {
-            try {
-              model.change(selected, next);
-              open(null);
-              if (next === "delete") select([]);
-            } catch (error) {
-              failed(error);
-            }
-          }}
-        />
-      )}
+      {model.binding.touchControls &&
+        !readonly &&
+        !invalid &&
+        !panel &&
+        activeTool === SELECT_TOOL_ID && <TouchSelection compact={viewport.width * zoom < 600} />}
+      {!readonly &&
+        !invalid &&
+        (!model.binding.touchControls || active) &&
+        selected.length > 0 &&
+        !moving && (
+          <SelectionBar
+            {...{
+              selection: selected,
+              layout,
+              active,
+              panel,
+              open,
+              add: append,
+              setAdd: setAppend,
+            }}
+            edit={next => {
+              try {
+                model.change(selected, next);
+                open(null);
+                if (next === "delete") select([]);
+              } catch (error) {
+                failed(error);
+              }
+            }}
+          />
+        )}
       {pending && (
         <svg className="ink-pending-preview" aria-hidden width="100%" height="100%">
           <g transform={transform}>

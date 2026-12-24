@@ -1,6 +1,8 @@
 import { useMemo, useState, type ReactNode } from "react";
 import {
   ChevronDown,
+  Type,
+  MoveUpRight,
   Copy,
   Ellipsis,
   Eraser,
@@ -19,7 +21,17 @@ import {
 } from "lucide-react";
 import { svgScale, type InkTool } from "@tau/ink";
 import { getThemeColorById, THEME_COLORS } from "../constants/theme-colors";
-import { HAND_TOOL_ID, HANDWRITE_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
+import { ShapeGlyph } from "../components/Toolbar/Geometry";
+import { geometryItems } from "../components/Toolbar/Geometry/config";
+import { geometryLabel } from "../tool-i18n";
+import {
+  ARROW_TOOL_ID,
+  RICHTEXT_TOOL_ID,
+  GEOMETRY_TOOL_ID,
+  HAND_TOOL_ID,
+  HANDWRITE_TOOL_ID,
+  SELECT_TOOL_ID,
+} from "../constants/tools";
 import { useWhiteboardI18n } from "../i18n";
 import { useBoard } from "../hooks";
 import useTheme from "../hooks/useTheme";
@@ -37,7 +49,7 @@ import {
 import { brushFor, type InkModel, type InkTarget, type Appearance } from "./model";
 import { boundsOf } from "./input";
 
-export type Panel = "brush" | "eraser" | "more" | "color" | "width" | "why" | null;
+export type Panel = "geometry" | "brush" | "eraser" | "more" | "color" | "width" | "why" | null;
 export type Layout = "desktop" | "compact" | "tablet";
 type Props = {
   model: InkModel;
@@ -60,12 +72,14 @@ function IconButton({
   onClick,
   disabled,
   expanded,
+  pressed,
 }: {
   label: string;
   children: ReactNode;
   onClick(): void;
   disabled?: boolean;
   expanded?: boolean;
+  pressed?: boolean;
 }) {
   return (
     <button
@@ -74,6 +88,7 @@ function IconButton({
       title={label}
       aria-label={label}
       aria-expanded={expanded}
+      aria-pressed={pressed}
       disabled={disabled}
       onClick={onClick}
     >
@@ -245,9 +260,12 @@ export function Dock({
   const [stylus, setStylus] = useState(false);
   const compact =
       layout === "compact" ||
-      (model.binding.ink?.touchControls === true &&
-        board.viewPort.width * board.viewPort.zoom < 600),
+      (model.binding.touchControls === true && board.viewPort.width * board.viewPort.zoom < 600),
     tablet = layout === "tablet";
+  const touch = model.binding.touchControls;
+  const image = touch
+    ? board.extensions?.tools.find(tool => tool.id === "tau.image.create")
+    : undefined;
   const { last, pens, whole, diameter } = prefs,
     pen = pens[last];
   function setPen(next: Partial<Pen>) {
@@ -370,6 +388,7 @@ export function Dock({
           {!compact && !prefs.left && history}
           <IconButton
             label={t("toolbar.select")}
+            pressed={board.activeTool === SELECT_TOOL_ID}
             onClick={() => board.setActiveTool(SELECT_TOOL_ID)}
           >
             <MousePointer2 />
@@ -380,6 +399,7 @@ export function Dock({
             <>
               <IconButton
                 label={t("toolbar.hand")}
+                pressed={board.activeTool === HAND_TOOL_ID}
                 onClick={() => board.setActiveTool(HAND_TOOL_ID)}
               >
                 <Hand />
@@ -387,6 +407,37 @@ export function Dock({
               <IconButton label={t("toolbar.handwrite")} onClick={() => choose(last)}>
                 <PenTool {...iconProps} />
               </IconButton>
+              {touch && (
+                <>
+                  <IconButton
+                    label={t("toolbar.text")}
+                    pressed={board.activeTool === RICHTEXT_TOOL_ID}
+                    onClick={() => board.setActiveTool(RICHTEXT_TOOL_ID)}
+                  >
+                    <Type />
+                  </IconButton>
+                  {image?.component && (
+                    <image.component run={payload => board.extensions?.runTool(image, payload)} />
+                  )}
+                  <IconButton
+                    label={t("toolbar.geometry")}
+                    pressed={board.activeTool === GEOMETRY_TOOL_ID}
+                    expanded={panel === "geometry"}
+                    onClick={() => toggle("geometry")}
+                  >
+                    <ShapeGlyph
+                      geometryType={String(board.activeToolOptions?.geometryType ?? "rectangle")}
+                    />
+                  </IconButton>
+                  <IconButton
+                    label={t("toolbar.arrow")}
+                    pressed={board.activeTool === ARROW_TOOL_ID}
+                    onClick={() => board.setActiveTool(ARROW_TOOL_ID)}
+                  >
+                    <MoveUpRight />
+                  </IconButton>
+                </>
+              )}
             </>
           )}
           {more}
@@ -470,6 +521,25 @@ export function Dock({
           )}
         </div>
       )}
+      {panel === "geometry" && (
+        <div className="tau-popover ink-detail touch-shapes" {...stopCanvasEvents}>
+          {geometryItems.map(item => (
+            <button
+              key={item.geometryType}
+              className="chrome-btn"
+              type="button"
+              aria-label={geometryLabel(item.geometryType, item.name, t)}
+              aria-pressed={board.activeToolOptions?.geometryType === item.geometryType}
+              onClick={() => {
+                open(null);
+                board.setActiveTool(GEOMETRY_TOOL_ID, { ...item });
+              }}
+            >
+              <ShapeGlyph geometryType={item.geometryType} />
+            </button>
+          ))}
+        </div>
+      )}
       {(panel === "brush" || panel === "eraser" || panel === "more") && (
         <div className="tau-popover ink-detail" {...stopCanvasEvents}>
           <div className="popover-head">
@@ -485,7 +555,20 @@ export function Dock({
           {panel === "more" ? (
             <>
               {board.extensions?.tools
-                .filter(tool => tool.id !== HANDWRITE_TOOL_ID && tool.id !== SELECT_TOOL_ID)
+                .filter(
+                  tool =>
+                    tool.id !== HANDWRITE_TOOL_ID &&
+                    tool.id !== SELECT_TOOL_ID &&
+                    (!touch ||
+                      (tool.id !== "tau.image.create" &&
+                        (active ||
+                          ![
+                            HAND_TOOL_ID,
+                            ARROW_TOOL_ID,
+                            RICHTEXT_TOOL_ID,
+                            GEOMETRY_TOOL_ID,
+                          ].includes(tool.id))))
+                )
                 .map(tool => (
                   <button
                     type="button"

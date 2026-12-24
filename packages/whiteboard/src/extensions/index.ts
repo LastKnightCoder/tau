@@ -22,7 +22,12 @@ export type {
   WhiteboardTextEditorProps,
   WhiteboardRichTextService,
 } from "./text";
-export { embeddedTextOptions, IWhiteboardRichText, createEmbeddedRichTextService } from "./text";
+export {
+  TextEditorFocusContext,
+  embeddedTextOptions,
+  IWhiteboardRichText,
+  createEmbeddedRichTextService,
+} from "./text";
 export type { MediaCapabilities, MediaExtensionOptions, VideoSourceEntry } from "./media";
 export { browserMediaInfo } from "./media";
 // 宿主与扩展作者只依赖白板包即可构建服务注册表与声明服务标识

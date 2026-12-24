@@ -1,4 +1,7 @@
 {
+  "toolbar.multi": "多选",
+  "toolbar.editText": "编辑文字",
+  "toolbar.selection": "选区操作",
   "toolbar.select": "选择",
   "toolbar.hand": "抓手",
   "toolbar.text": "内容框",

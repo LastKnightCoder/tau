@@ -10,6 +10,7 @@ import {
 import { createPortal } from "react-dom";
 import { useMemoizedFn } from "ahooks";
 
+import { ARROW_CONNECT_ID } from "../../constants/arrow";
 import { ARROW_CONNECT_POINT_FILL, ARROW_CONNECT_POINT_RADIUS } from "../../constants";
 import { useBoard, useBoardState, usePresentationState } from "../../hooks";
 import type { BoardElement, Point } from "../../types";
@@ -173,6 +174,9 @@ function ActiveConnectPoints({
   const rotation = overlayContainer ? board.getRotation(element) : 0;
   const connectPointNodes = showConnectPoints
     ? points.map(item => {
+        // 触控拖动通常从对象中心起手，保留边缘连接点供显式连线。
+        if (board.document?.touchControls && item.connectId === ARROW_CONNECT_ID.CENTER)
+          return null;
         const point = rotation
           ? rotatePoint(
               item.point,

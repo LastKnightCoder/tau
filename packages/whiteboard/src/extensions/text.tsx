@@ -58,6 +58,9 @@ export const embeddedTextOptions: TextExtensionOptions = {
   kit: getBasicKit,
   Editor: EmbeddedTextEditor,
 };
+export const TextEditorFocusContext = createContext<
+  ((editor: import("@tau/editor").EditorRef | null) => void) | undefined
+>(undefined);
 export const TextExtensionContext = createContext<TextExtensionOptions>(embeddedTextOptions);
 export const useTextExtension = () => useContext(TextExtensionContext);
 

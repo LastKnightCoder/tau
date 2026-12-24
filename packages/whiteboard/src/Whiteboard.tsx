@@ -81,6 +81,8 @@ import {
   usePreventTextSelection,
   useCreateToolCursor,
 } from "./hooks";
+import { RICHTEXT_TOOL_ID } from "./constants/tools";
+import { installTouchNavigation } from "./interactions/touchNavigation";
 import ContextMenuLayer, {
   type ContextMenuItem,
   type BuildMenuItemsParams,
@@ -622,7 +624,16 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
         if (!ownsBoardEvent(board, event.nativeEvent)) return;
         if (!claimBoardPointer(board, event.nativeEvent)) return;
         // 必须最先同步置位，拦截随后触发的 selectstart，防止拖拽/框选时误选 HTML 文字
-        if (!isEditableTarget(event.target)) containerRef.current?.focus({ preventScroll: true });
+        if (!isEditableTarget(event.target)) {
+          // 触摸创建正文框后，兼容鼠标事件会把已打开的键盘焦点抢回画布。
+          if (
+            board.document?.touchControls &&
+            event.pointerType === "touch" &&
+            board.activeTool === RICHTEXT_TOOL_ID
+          )
+            event.preventDefault();
+          containerRef.current?.focus({ preventScroll: true });
+        }
         markInteracting(event.target);
         cancelPointerMove();
         setPointerViewport(event);
@@ -722,6 +733,12 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
     useEffect(() => {
       board.snap.setGridSize(gridVisible ? DEFAULT_GRID_SIZE : null);
     }, [board, gridVisible]);
+
+    useEffect(() => {
+      const root = containerRef.current;
+      if (root && props.document?.touchControls && !drawingInk && !isPresentationMode)
+        return installTouchNavigation(board, root);
+    }, [board, props.document, drawingInk, isPresentationMode]);
 
     // 设置容器，添加和清理事件监听器
     useEffect(() => {

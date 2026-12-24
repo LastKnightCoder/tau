@@ -1,5 +1,6 @@
 import {
   canonicalContractJson,
+  prepareContentContract,
   type DataContract,
   prepareWhiteboardContract,
   type WhiteboardContractDefinition,
@@ -232,6 +233,22 @@ export function canReadPreviousBuiltin(from?: DataContract, to?: DataContract): 
     slot.kind === "file" &&
     slot.path === "source" &&
     canonicalContractJson({ ...from, dataVersion: 2 }) === canonicalContractJson(to)
+  );
+}
+
+export function prepareWhiteboardTextContracts(dictionary: Readonly<Record<string, DataContract>>) {
+  return Promise.all(
+    Object.values(dictionary).map(contract => {
+      if (contract.domain !== "editor-node") throw new Error("正文契约领域不符");
+      return prepareContentContract(contract.owner, {
+        type: contract.type,
+        dataVersion: contract.dataVersion,
+        kind: contract.kind,
+        isVoid: contract.isVoid,
+        collaboration: { textFields: contract.textFields },
+        resources: contract.resources,
+      });
+    })
   );
 }
 

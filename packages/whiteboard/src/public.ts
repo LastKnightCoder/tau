@@ -113,6 +113,10 @@ export const ViewPortTransforms = {
   ) => InternalViewport.moveViewPort(resolveBoardAccess(api), ...args),
 };
 export const ImageUtil = {
+  placeImage: (api: WhiteboardAPI, src: string, dimensions: { width: number; height: number }) => {
+    if (!api.captureSubmission()()) throw new Error("白板当前不可编辑");
+    return InternalImage.placeImage(resolveBoardAccess(api), src, dimensions, true);
+  },
   insertImage: (file: File, api: WhiteboardAPI, media: MediaCapabilities) =>
     InternalImage.insertImage(file, resolveBoardAccess(api), media),
   insertImageFromPath: (path: string, api: WhiteboardAPI) =>

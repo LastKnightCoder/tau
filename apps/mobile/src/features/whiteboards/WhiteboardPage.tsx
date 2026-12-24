@@ -14,8 +14,11 @@ import {
   createInkWorkspace,
   createWhiteboardBinding,
   prepareBuiltinWhiteboardTypes,
+  prepareWhiteboardTextContracts,
 } from "@tau/whiteboard/collaboration";
 import {
+  TextEditorFocusContext,
+  embeddedTextOptions,
   createArrowExtension,
   createColumnExtension,
   createGeometryExtension,
@@ -25,15 +28,27 @@ import {
   createMindExtension,
   createFrameExtension,
   createInteractionExtension,
+  createClipboardExtension,
   type MediaExtensionOptions,
 } from "@tau/whiteboard/extensions";
+import { mobileContentPlugins } from "../../app/plugins/content";
 import { base64ToBytes } from "@tau/collaboration";
-import { useNavigator, usePageGuard, usePageLifecycle, usePageResourceEffect } from "../../router";
+import {
+  useBackHandler,
+  useNavigator,
+  usePageGuard,
+  usePageLifecycle,
+  usePageResourceEffect,
+} from "../../router";
 import { useMobileI18n } from "../../services/i18n-react";
-import BottomSheet from "../../components/BottomSheet";
+import type { EditorRef } from "@tau/editor";
+import { TextActions } from "./BoardText";
+import { BoardPages } from "./BoardPages";
+import { useBoardKeyboard } from "./useBoardKeyboard";
 import { PageHeader, PageHeaderButton } from "../../components/PageHeader";
 import { resolveLocalMediaSource } from "../../components/editor/localMedia";
 import { openWhiteboard, type MobileBoardSession } from "./session";
+import { ImageTool } from "./ImageTool";
 import type { BoardTarget } from "./target";
 import "@tau/whiteboard/styles.css";
 import "./whiteboard.css";
@@ -44,7 +59,11 @@ async function prepareCanvas() {
     prepareBuiltinWhiteboardTypes(),
   ]);
   const wasm = await WebAssembly.compile(Uint8Array.from(base64ToBytes(bytes)));
-  return { builtins, wasm };
+  const editor = await mobileContentPlugins.prepareEditorContracts(
+    embeddedTextOptions.kit().extensions
+  );
+  const text = await prepareWhiteboardTextContracts(editor.dictionary);
+  return { builtins: { ...builtins, editor, prepared: [...builtins.prepared, ...text] }, wasm };
 }
 
 let prepared: ReturnType<typeof prepareCanvas> | undefined;
@@ -85,19 +104,28 @@ function rememberView(session: MobileBoardSession, page: string): ViewportMemory
 
 function boardExtensions(session: MobileBoardSession) {
   const Image: NonNullable<MediaExtensionOptions["Image"]> = ({ url, ...props }) => {
-    const [src, setSrc] = useState("");
+    const [src, setSrc] = useState<string | null>("");
+    const { t } = useMobileI18n();
     useEffect(() => {
       let alive = true;
+      let stop: (() => void) | undefined;
+      function load() {
+        stop?.();
+        void resolveLocalMediaSource(url, { resolveResource: session.resolve })
+          .then(value => {
+            if (alive) setSrc(value);
+          })
+          .catch(() => {
+            if (!alive) return;
+            setSrc(null);
+            stop = session.retryOnRefresh(load);
+          });
+      }
       setSrc("");
-      void resolveLocalMediaSource(url, { resolveResource: session.resolve })
-        .then(value => {
-          if (alive) setSrc(value);
-        })
-        .catch(() => {
-          if (alive) setSrc("");
-        });
+      load();
       return () => {
         alive = false;
+        stop?.();
       };
     }, [url]);
     return src ? (
@@ -108,7 +136,7 @@ function boardExtensions(session: MobileBoardSession) {
         role="img"
         aria-label={props.alt}
       >
-        …
+        {src === null ? t("whiteboard.pendingImage") : "…"}
       </div>
     );
   };
@@ -117,7 +145,8 @@ function boardExtensions(session: MobileBoardSession) {
     createGeometryExtension(),
     createHandwriteExtension(),
     createRichTextExtension(),
-    createImageExtension({ Image }),
+    createImageExtension({ Image, Tool: () => <ImageTool session={session} /> }),
+    createClipboardExtension(),
     createMindExtension(),
     createFrameExtension(),
     createColumnExtension(),
@@ -132,7 +161,6 @@ function BoardView({ session, builtins, wasm }: Loaded) {
   const control = useRef<WhiteboardRef>(null);
   const initialized = useRef(false);
   const [pagesOpen, setPagesOpen] = useState(false);
-  const [switching, setSwitching] = useState(false);
   const [page, setPage] = useState(session.pageId);
   const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const view = useMemo(() => rememberView(session, page), [session, page]);
@@ -144,7 +172,9 @@ function BoardView({ session, builtins, wasm }: Loaded) {
         documentId: session.identity.documentId,
         types: builtins.types,
         preparedContracts: builtins.prepared,
-        ink: createInkWorkspace(wasm, { touchControls: true }),
+        editorVersions: builtins.editor,
+        ink: createInkWorkspace(wasm),
+        touchControls: true,
         canWriteInkBlocks: () => !readonly,
         canWrite: () =>
           !readonly &&
@@ -160,6 +190,27 @@ function BoardView({ session, builtins, wasm }: Loaded) {
   const extensions = useMemo(() => boardExtensions(session), [session]);
   const pages = client.model.read().pages;
   const current = pages.find(item => item.id === page);
+  const { paper, typing, finish } = useBoardKeyboard(binding);
+  const [editor, setEditor] = useState<EditorRef | null>(null);
+  useBackHandler(() => {
+    if (pagesOpen) return false;
+    if (typing) {
+      finish();
+      return true;
+    }
+    if (binding.ink?.dismissPanel?.()) return true;
+    const board = binding.board;
+    if (board?.selection.selectedElements.length) {
+      board.extensions?.api.select([]);
+      return true;
+    }
+    return false;
+  });
+  useLayoutEffect(() => {
+    if (current || !pages.length || !binding.board) return;
+    binding.switchPage(pages[0].id);
+    setPage(pages[0].id);
+  }, [current, pages, binding]);
   const failed = status.phase === "error";
   const save = useCallback(
     () =>
@@ -201,36 +252,28 @@ function BoardView({ session, builtins, wasm }: Loaded) {
       window.removeEventListener("pagehide", hide);
     };
   }, [save]);
-  const change = async (id: string) => {
-    if (switching) return;
-    setSwitching(true);
-    try {
-      if ((await save()) && client.model.read().pages.some(p => p.id === id)) {
-        binding.switchPage(id);
-        setPage(id);
-        setPagesOpen(false);
-      }
-    } finally {
-      setSwitching(false);
-    }
-  };
   return (
-    <section className="mobile-whiteboard bg-page text-ink-1 flex h-full min-h-0 flex-col">
+    <section
+      data-typing={typing || undefined}
+      className="mobile-whiteboard bg-page text-ink-1 flex h-full min-h-0 flex-col"
+    >
       <PageHeader
         onBack={() => nav.goBack("ui")}
         title={
-          <button
-            type="button"
-            aria-label={t("whiteboard.pages")}
-            aria-expanded={pagesOpen}
-            className="flex h-11 max-w-full items-center gap-1"
-            onClick={() => setPagesOpen(true)}
-          >
-            <span className="truncate">
-              {current?.title || client.getSummary().title || t("whiteboard.title")}
-            </span>
-            <ChevronDown size={15} />
-          </button>
+          typing ? null : (
+            <button
+              type="button"
+              aria-label={t("whiteboard.pages")}
+              aria-expanded={pagesOpen}
+              className="flex h-11 max-w-full items-center gap-1"
+              onClick={() => setPagesOpen(true)}
+            >
+              <span className="truncate">
+                {current?.title || client.getSummary().title || t("whiteboard.title")}
+              </span>
+              <ChevronDown size={15} />
+            </button>
+          )
         }
         actions={
           <>
@@ -243,7 +286,16 @@ function BoardView({ session, builtins, wasm }: Loaded) {
                     : "whiteboard.saving"
               )}
             </span>
-            {!readonly && (
+            {typing && editor && <TextActions editor={editor} />}
+            {typing && (
+              <PageHeaderButton
+                icon={<Check size={20} />}
+                aria-label={t("whiteboard.done")}
+                onPointerDown={e => e.preventDefault()}
+                onClick={finish}
+              />
+            )}
+            {!typing && !readonly && (
               <div className="board-phone-history">
                 <PageHeaderButton
                   icon={<Undo2 size={19} />}
@@ -259,11 +311,13 @@ function BoardView({ session, builtins, wasm }: Loaded) {
                 />
               </div>
             )}
-            <PageHeaderButton
-              icon={<Maximize size={19} />}
-              aria-label={t("whiteboard.full")}
-              onClick={() => control.current?.fitAllElements(32, false)}
-            />
+            {!typing && (
+              <PageHeaderButton
+                icon={<Maximize size={19} />}
+                aria-label={t("whiteboard.full")}
+                onClick={() => control.current?.fitAllElements(32, false)}
+              />
+            )}
           </>
         }
       />
@@ -278,45 +332,35 @@ function BoardView({ session, builtins, wasm }: Loaded) {
           </button>
         </div>
       )}
-      <div className="board-paper relative min-h-0 flex-1 overflow-hidden">
+      <div ref={paper} className="board-paper relative min-h-0 flex-1 overflow-hidden">
         <UiProvider className="h-full">
-          <Whiteboard
-            ref={control}
-            document={binding}
-            extensions={extensions}
-            initData={[]}
-            viewportMemory={view}
-            readonly={readonly || status.frozen || failed || !current}
-            showStatusBar={false}
-            showSidebar={false}
-            showAttributeSetter={false}
-            className="h-full w-full"
-          />
+          <TextEditorFocusContext value={setEditor}>
+            <Whiteboard
+              ref={control}
+              document={binding}
+              extensions={extensions}
+              initData={[]}
+              viewportMemory={view}
+              readonly={readonly || status.frozen || failed || !current}
+              showStatusBar={false}
+              showSidebar={false}
+              showAttributeSetter={false}
+              className="h-full w-full"
+            />
+          </TextEditorFocusContext>
         </UiProvider>
       </div>
-      <BottomSheet
+      <BoardPages
+        binding={binding}
+        pages={pages}
+        current={page}
+        select={setPage}
+        save={save}
+        editable={!session.standalone && !readonly && !failed && !status.frozen && !!current}
         open={pagesOpen}
-        onClose={() => setPagesOpen(false)}
+        close={() => setPagesOpen(false)}
         title={client.getSummary().title || t("feature.whiteboards")}
-      >
-        <div className="overflow-y-auto px-3 pb-4">
-          {pages.map((item, i) => (
-            <button
-              key={item.id}
-              aria-current={page === item.id ? "page" : undefined}
-              disabled={switching}
-              className="active:bg-press aria-[current=page]:text-accent-text flex min-h-12 w-full items-center gap-3 rounded-xl px-3"
-              onClick={() => void change(item.id)}
-            >
-              <span className="text-ink-3 text-sm tabular-nums">{i + 1}</span>
-              <span className="flex-1 truncate text-left">
-                {item.title || t("whiteboard.title")}
-              </span>
-              {page === item.id && <Check size={18} />}
-            </button>
-          ))}
-        </div>
-      </BottomSheet>
+      />{" "}
     </section>
   );
 }

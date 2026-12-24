@@ -1,4 +1,7 @@
 {
+  "toolbar.multi": "Select multiple",
+  "toolbar.editText": "Edit text",
+  "toolbar.selection": "Selection actions",
   "toolbar.select": "Select",
   "toolbar.hand": "Pan",
   "toolbar.text": "Content box",

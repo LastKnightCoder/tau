@@ -1,10 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
-import { base64ToBytes, WhiteboardModel } from "@tau/collaboration";
-import { readResourceAliases } from "@tau/collaboration/replication";
+import {
+  base64ToBytes,
+  isLocalAssetReference,
+  LOCAL_ASSET_PREFIX,
+  WhiteboardModel,
+} from "@tau/collaboration";
+import { readResourceAliases, type ResourceAlias } from "@tau/collaboration/replication";
 import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import {
   WhiteboardDocumentClient,
   type WhiteboardLocalBackend,
+  type PendingWhiteboardUpdate,
+  type WhiteboardOutbox,
   type WhiteboardDocumentEvent,
   type WhiteboardDocumentOpen,
 } from "@tau/collaboration/whiteboard-session";
@@ -21,7 +28,11 @@ import {
   registerReplicaReader,
   serializeContentWrite,
 } from "../../services/contentWriteCoordinator";
-import { readResourceBytes, resolveLibraryResource } from "../../services/tauri";
+import {
+  importMediaOriginal,
+  readResourceBytes,
+  resolveLibraryResource,
+} from "../../services/tauri";
 import type { BoardTarget } from "./target";
 
 export interface BoardEntry {
@@ -97,6 +108,25 @@ export async function openWhiteboard(target: BoardTarget) {
   const key = "whiteboard:" + documentId;
   const initial = unpack(context, base);
   let resources = aliases(base);
+  type ImageDraft = PendingWhiteboardUpdate & { image?: [string, ResourceAlias] };
+  const staged = new Map<string, ResourceAlias>();
+  let inserting: ImageDraft["image"];
+  // 原件已由资料库接管。把别名和引用它的增量一起写入现有草稿，崩溃后可原子重放。
+  const drafts: WhiteboardOutbox = {
+    async list(...args) {
+      const records: ImageDraft[] = await outbox.list(...args);
+      for (const { image } of records) if (image) staged.set(...image);
+      return records;
+    },
+    put(record: ImageDraft) {
+      if (inserting) {
+        record.image = inserting;
+        staged.set(...inserting);
+      }
+      return outbox.put(record);
+    },
+    remove: ids => outbox.remove(ids),
+  };
   const latest = async () => {
     const row = await read({ kind: "document", id: documentId });
     const v = row.version;
@@ -132,7 +162,7 @@ export async function openWhiteboard(target: BoardTarget) {
       serializeContentWrite(context, key, async () => {
         if (originals?.length) throw new Error("存在尚未登记的原件，草稿已保留");
         for (let attempt = 0; ; attempt++) {
-          const payload = await candidate(base, update);
+          const payload = await candidate(base, update, staged);
           let version: Version;
           try {
             version = await request<Version>(context, "whiteboard_save", { payload });
@@ -142,7 +172,18 @@ export async function openWhiteboard(target: BoardTarget) {
             adopt(await latest());
             continue;
           }
-          base = { ...base, version, state: payload.state };
+          for (const [ref, value] of Object.entries(payload.additions)) {
+            resources[ref] = value;
+            staged.delete(ref);
+          }
+          base = {
+            ...base,
+            version,
+            state: payload.state,
+            resources: Object.keys(payload.additions).length
+              ? JSON.stringify(resources)
+              : base.resources,
+          };
           for (const listener of events)
             if (listener !== receive) listener({ ...initial.identity, ...receipt(), update });
           return receipt();
@@ -163,7 +204,7 @@ export async function openWhiteboard(target: BoardTarget) {
   const client = new WhiteboardDocumentClient(
     { databaseName: context.database, contentId: base.contentId },
     backend,
-    outbox
+    drafts
   );
   try {
     await client.ready;
@@ -172,11 +213,15 @@ export async function openWhiteboard(target: BoardTarget) {
     throw error;
   }
   let disposed = false;
+  const missing = new Set<() => void>();
   const refresh = () =>
     serializeContentWrite(context, key, async () => {
       if (disposed) return;
       const row = await latest();
-      if (!disposed) adopt(row);
+      if (!disposed) {
+        adopt(row);
+        for (const retry of missing) retry();
+      }
     });
   const stopReading = registerReplicaReader(context, () => {
     void refresh().catch(() => {
@@ -193,7 +238,17 @@ export async function openWhiteboard(target: BoardTarget) {
       ),
   });
   const resolve = async (ref: string) => {
-    const alias = Object.hasOwn(resources, ref) ? resources[ref] : undefined;
+    // 同库另一视图可能先收到文档增量，原件映射仍以受管事务中的版本为准。
+    if (
+      isLocalAssetReference(ref) &&
+      !Object.hasOwn(resources, ref) &&
+      !staged.has(ref) &&
+      !disposed
+    ) {
+      const row = await latest();
+      resources = aliases(row);
+    }
+    const alias = Object.hasOwn(resources, ref) ? resources[ref] : staged.get(ref);
     const reference = alias?.reference ?? ref;
     if (!reference.startsWith("tau-resource:")) throw new Error("白板原件未到齐");
     const path = await resolveLibraryResource(reference, { context, sourceId });
@@ -204,7 +259,25 @@ export async function openWhiteboard(target: BoardTarget) {
     client,
     identity: initial.identity,
     pageId: initial.pageId,
+    standalone: base.standalone,
+    async insertImage(file: File, mime: string, insert: (url: string) => void) {
+      const reference = await importMediaOriginal(file, context);
+      if (disposed || client.isDisposed) throw new Error("白板已关闭");
+      const ref = LOCAL_ASSET_PREFIX + crypto.randomUUID();
+      inserting = [ref, { reference, name: file.name, mime }];
+      try {
+        insert(ref);
+      } finally {
+        inserting = undefined;
+      }
+    },
     refresh,
+    retryOnRefresh(retry: () => void) {
+      missing.add(retry);
+      return () => {
+        missing.delete(retry);
+      };
+    },
     resolve: async (ref: string) => (await resolve(ref)).path,
     async readResource(ref: string) {
       const { path, alias } = await resolve(ref);

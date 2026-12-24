@@ -720,3 +720,19 @@
   right: 12px;
   bottom: 76px;
 }
+
+.wb-ink.tablet .touch-selection {
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wb-ink.tablet .touch-shapes {
+  display: grid;
+  grid-template-columns: repeat(5, 44px);
+  gap: 3px;
+  width: max-content;
+  padding: 8px;
+}

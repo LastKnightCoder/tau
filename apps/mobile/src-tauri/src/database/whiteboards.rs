@@ -70,6 +70,7 @@ pub struct OpenBoard {
     content_id: i64,
     state: String,
     resources: String,
+    standalone: bool,
 }
 
 fn resolve(conn: &Connection, target: Target) -> Result<(String, Option<String>), String> {
@@ -112,7 +113,7 @@ fn resolve(conn: &Connection, target: Target) -> Result<(String, Option<String>)
 
 // 同一文档编号可能出现在替换过的资料库。校验来源、基线和宿主身份后才能读取或提交。
 const CURRENT: &str = "SELECT d.source_id,d.baseline_id,d.epoch,d.revision,d.revision_hash,
-    d.state,d.resources FROM whiteboard_documents d
+    d.state,d.resources,d.board_id IS NULL FROM whiteboard_documents d
     JOIN library_identity l ON l.id=1 AND l.source_id=d.source_id AND l.baseline_id=d.baseline_id
     LEFT JOIN white_boards b ON b.id=d.board_id AND b.document_id=d.document_id AND b.create_time=d.board_created_at
     WHERE d.document_id=? AND (d.board_id IS NULL OR b.id IS NOT NULL)";
@@ -131,9 +132,9 @@ fn version(r: &rusqlite::Row<'_>, id: &str) -> rusqlite::Result<Version> {
 fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
     let tx = conn.unchecked_transaction().map_err(db)?;
     let (id, page_id) = resolve(&tx, target)?;
-    let (version, state, resources): (Version, Vec<u8>, String) = tx
+    let (version, state, resources, standalone): (Version, Vec<u8>, String, bool) = tx
         .query_row(CURRENT, [&id], |r| {
-            Ok((version(r, &id)?, r.get(5)?, r.get(6)?))
+            Ok((version(r, &id)?, r.get(5)?, r.get(6)?, r.get(7)?))
         })
         .optional()
         .map_err(db)?
@@ -162,6 +163,7 @@ fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
         content_id,
         state: STANDARD.encode(state),
         resources,
+        standalone,
     })
 }
 
@@ -184,6 +186,134 @@ pub struct WriteBoard {
     contracts: String,
     snapshot: String,
     pages: Vec<Page>,
+    #[serde(default)]
+    additions: std::collections::BTreeMap<String, ImageAlias>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct ImageAlias {
+    reference: String,
+    name: String,
+    mime: String,
+}
+
+fn merge_images(conn: &Connection, input: &WriteBoard) -> Result<(), String> {
+    if input.additions.is_empty() {
+        return Ok(());
+    }
+    let id = &input.document_id;
+    let raw: String = conn
+        .query_row(
+            "SELECT resources FROM whiteboard_documents WHERE document_id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(db)?;
+    let mut aliases: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&raw).map_err(db)?;
+    for (key, entry) in &input.additions {
+        let local = key
+            .strip_prefix("tau-collab-local:")
+            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        if local.is_none()
+            || !entry.mime.starts_with("image/")
+            || crate::library_resources::read_manifest(conn, &entry.reference)?.is_none()
+        {
+            return Err("白板图片原件未登记".into());
+        }
+        let value = serde_json::to_value(entry).map_err(db)?;
+        if aliases.get(key).is_some_and(|old| old != &value) {
+            return Err("白板原件映射冲突".into());
+        }
+        aliases.insert(key.clone(), value);
+    }
+    conn.execute(
+        "UPDATE whiteboard_documents SET resources=? WHERE document_id=?",
+        params![serde_json::to_string(&aliases).map_err(db)?, id],
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
+fn project_pages(conn: &Connection, input: &WriteBoard, now: i64) -> Result<(), String> {
+    let id = &input.document_id;
+    let mut lookup=conn.prepare("SELECT page_id,content_id,content_created_at FROM whiteboard_document_pages WHERE document_id=?").map_err(db)?;
+    let mut existing = lookup
+        .query_map([id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?),
+            ))
+        })
+        .map_err(db)?
+        .collect::<Result<std::collections::HashMap<_, _>, _>>()
+        .map_err(db)?;
+    let attached: bool = conn
+        .query_row(
+            "SELECT board_id IS NOT NULL FROM whiteboard_documents WHERE document_id=?",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(db)?;
+    let mut visible = vec![0i64; input.pages.iter().filter(|p| p.index >= 0).count()];
+    for page in &input.pages {
+        let shown = page.index >= 0;
+        let content = if let Some((content, created)) = existing.remove(&page.page_id) {
+            let changed = conn
+                .execute(
+                    "UPDATE white_board_contents SET name=?,data=?,update_time=?
+                WHERE id=? AND create_time=? AND page_key=json_array(?,?)",
+                    params![
+                        page.title,
+                        page.data,
+                        now,
+                        content,
+                        created,
+                        id,
+                        page.page_id
+                    ],
+                )
+                .map_err(db)?;
+            if changed != 1 {
+                return Err("白板页已变化，请重新打开".into());
+            }
+            conn.execute("UPDATE whiteboard_document_pages SET visible=?,page_index=? WHERE document_id=? AND page_id=? AND (visible<>? OR page_index<>?)",
+                params![shown,page.index,id,page.page_id,shown,page.index]).map_err(db)?;
+            content
+        } else {
+            if !attached {
+                return Err("独立白板页不能增页".into());
+            }
+            conn.execute("INSERT INTO white_board_contents(create_time,update_time,name,data,ref_count,img_url,page_key)
+                VALUES(?1,?1,?2,?3,1,'',json_array(?4,?5))",params![now,page.title,page.data,id,page.page_id]).map_err(db)?;
+            let content = conn.last_insert_rowid();
+            conn.execute("INSERT INTO whiteboard_document_pages(document_id,page_id,content_id,content_created_at,visible,page_index)
+               VALUES(?,?,?,?,?,?)",params![id,page.page_id,content,now,shown,page.index]).map_err(db)?;
+            super::entity_reference(conn, "whiteboard-content", content, now)?
+                .ok_or("白板页身份缺失")?;
+            content
+        };
+        if shown {
+            let slot = visible
+                .get_mut(page.index as usize)
+                .ok_or("白板页顺序无效")?;
+            if *slot != 0 {
+                return Err("白板页顺序重复".into());
+            }
+            *slot = content;
+        }
+    }
+    // 撤销新增页只隐藏对应槽位，重做、跨端引用仍要指向同一内容身份。
+    if !existing.is_empty() {
+        return Err("白板页身份缺失".into());
+    }
+    if attached {
+        conn.execute("UPDATE white_boards SET white_board_content_ids=?1, active_white_board_content_id=CASE
+            WHEN active_white_board_content_id IN (SELECT content_id FROM whiteboard_document_pages WHERE document_id=?2 AND visible=1)
+            THEN active_white_board_content_id ELSE ?3 END,update_time=?4 WHERE document_id=?2",
+            params![serde_json::to_string(&visible).map_err(db)?,id,visible[0],now]).map_err(db)?;
+    }
+    Ok(())
 }
 
 fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
@@ -224,35 +354,10 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
         if current.as_ref() != Some(previous) {
             return Err("WHITEBOARD_CHANGED".into());
         }
-        let count: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM whiteboard_document_pages WHERE document_id=?",
-                [id],
-                |r| r.get(0),
-            )
-            .map_err(db)?;
-        if count != input.pages.len() as i64 {
-            return Err("白板页面结构已变化".into());
-        }
-        // 移动基础编辑不改变页面归属、引用和原件映射。页投影与文档在同一受管事务落库。
-        for page in &input.pages {
-            let changed=tx.execute("UPDATE white_board_contents SET data=?,update_time=?
-                WHERE page_key=json_array(?,?) AND EXISTS (
-                SELECT 1 FROM whiteboard_document_pages p WHERE p.document_id=? AND p.page_id=?
-                AND p.content_id=white_board_contents.id AND p.content_created_at=white_board_contents.create_time
-                AND p.page_index=? AND p.visible=?)",
-                params![page.data,now,id,page.page_id,id,page.page_id,page.index,page.index>=0]).map_err(db)?;
-            if changed != 1 {
-                return Err("白板页已变化，请重新打开".into());
-            }
-        }
+        project_pages(&tx, &input, now)?;
+        merge_images(&tx, &input)?;
         tx.execute("UPDATE whiteboard_documents SET state=?,revision=revision+1,revision_hash=?,contracts=?,snapshot=?,update_time=? WHERE document_id=?",
             params![bytes,hash,input.contracts,input.snapshot,now,id]).map_err(db)?;
-        tx.execute(
-            "UPDATE white_boards SET update_time=? WHERE document_id=?",
-            params![now, id],
-        )
-        .map_err(db)?;
     } else {
         if current.is_some() || input.pages.len() != 1 || uuid::Uuid::parse_str(id).is_err() {
             return Err("新白板身份无效".into());
@@ -265,16 +370,7 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
             revision_hash,creation_hash,state,contracts,snapshot,create_time,update_time)
             SELECT ?1,source_id,baseline_id,0,?2,?3,0,?4,?4,?5,?6,?7,?3,?3 FROM library_identity WHERE id=1",
             params![id,board,now,hash,bytes,input.contracts,input.snapshot]).map_err(db)?;
-        let page = &input.pages[0];
-        tx.execute("INSERT INTO white_board_contents(create_time,update_time,name,data,ref_count,img_url,page_key)
-           VALUES(?1,?1,?2,?3,1,'',json_array(?4,?5))",params![now,page.title,page.data,id,page.page_id]).map_err(db)?;
-        let content = tx.last_insert_rowid();
-        tx.execute("INSERT INTO whiteboard_document_pages(document_id,page_id,content_id,content_created_at,visible,page_index)
-           VALUES(?,?,?,?,1,0)",params![id,page.page_id,content,now]).map_err(db)?;
-        super::entity_reference(&tx, "whiteboard-content", content, now)?
-            .ok_or("白板页身份缺失")?;
-        tx.execute("UPDATE white_boards SET white_board_content_ids=json_array(?1),active_white_board_content_id=?1 WHERE id=?2",
-            params![content,board]).map_err(db)?;
+        project_pages(&tx, &input, now)?;
     }
     let result = tx
         .query_row(CURRENT, [id], |r| version(r, id))
@@ -343,6 +439,7 @@ mod tests {
             state: STANDARD.encode(value),
             contracts: "{}".into(),
             snapshot: "{}".into(),
+            additions: Default::default(),
             pages: vec![Page {
                 page_id: "a".into(),
                 title: "一".into(),
@@ -378,7 +475,20 @@ mod tests {
             entity,
         };
         conn.execute_batch("CREATE TEMP TRIGGER reject_checkpoint BEFORE UPDATE ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'stop after page update'); END;").unwrap();
-        assert!(save(&conn, write(Some(updated.clone()), "partial")).is_err());
+        let mut interrupted = write(Some(updated.clone()), "partial");
+        interrupted.pages.push(Page {
+            page_id: "b".into(),
+            title: "二".into(),
+            index: 1,
+            data: "{}".into(),
+        });
+        assert!(save(&conn, interrupted).is_err());
+        let count: i64 = conn
+            .query_row("SELECT count(*) FROM white_board_contents", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
         let after = open(&conn, target).unwrap();
         assert_eq!(after.version, updated);
         assert_eq!(STANDARD.decode(after.state).unwrap(), b"new");
@@ -390,5 +500,35 @@ mod tests {
             )
             .unwrap();
         assert_eq!(marker, "new");
+        conn.execute_batch("DROP TRIGGER reject_checkpoint")
+            .unwrap();
+
+        // 撤销增页后仍有其他设备持有原页面引用。重做不能换一个本机内容号。
+        let page_write = |version: Version, value: &str, index: i64| {
+            let mut input = write(Some(version), value);
+            input.pages.push(Page {
+                page_id: "b".into(),
+                title: value.into(),
+                index,
+                data: "{}".into(),
+            });
+            save(&conn, input)
+        };
+        let added = page_write(updated, "added", 1).unwrap();
+        let page = || {
+            conn.query_row(
+                "SELECT content_id FROM whiteboard_document_pages WHERE page_id='b'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+        };
+        let id = page();
+        let hidden = page_write(added, "undo", -1).unwrap();
+        assert!(open(&conn, Target::Page { id }).is_err());
+        assert!(page_write(hidden.clone(), "bad index", 0).is_err());
+        page_write(hidden, "restored", 1).unwrap();
+        assert_eq!(page(), id);
+        assert_eq!(open(&conn, Target::Page { id }).unwrap().page_id, "b");
     }
 }

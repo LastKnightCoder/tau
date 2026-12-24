@@ -95,7 +95,7 @@ export class DraggingState implements InteractionState {
     moveElements = moveElements?.filter(element => !isLockedOnBoard(board, element)) ?? null;
 
     // ctrl/meta 点击交给点选逻辑处理多选，不开启拖拽
-    const isMultiSelect = e.ctrlKey || e.metaKey;
+    const isMultiSelect = board.additiveSelection || e.ctrlKey || e.metaKey;
     if (!moveElements?.length || isMultiSelect) return null;
 
     // 找到所有的容器元素（如 frame/column），如果移动集合包含容器的子元素，
