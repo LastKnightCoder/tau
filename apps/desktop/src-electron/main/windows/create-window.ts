@@ -21,6 +21,7 @@ export type WindowChrome = "custom" | "native" | "none";
 // 只允许固定窗口名进入性能日志，路由参数可能包含文件路径和业务标识。
 const utilityRoles = new Map([
   ["/feedback", "feedback"],
+  ["/notification-host", "notification"],
   ["/quick-card", "quick-card"],
   ["/quick-todo", "quick-todo"],
   ["/pomodoro/mini", "pomodoro-mini"],
@@ -165,7 +166,8 @@ export function createWindow({
   });
 
   forwardWindowEvents(win);
-  if (role === "main" || document === "auxiliary") registerPomodoroAudioHost(win.webContents);
+  if (role === "main" || (document === "auxiliary" && role !== "notification"))
+    registerPomodoroAudioHost(win.webContents);
   if (document === "auxiliary") {
     pendingReveal.set(win, undefined);
     win.webContents.ipc.once("auxiliary:ready", () => {

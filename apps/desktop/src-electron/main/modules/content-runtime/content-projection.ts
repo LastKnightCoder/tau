@@ -1,3 +1,4 @@
+import * as Y from "yjs";
 import { basename } from "node:path";
 import {
   NODE_DOCUMENT_VERSION,
@@ -72,6 +73,25 @@ export interface ContentProjectionStore {
     writtenBlocks: number;
     titles: ReturnType<typeof projectContentTitle>;
   };
+}
+
+// 同一投影修订下也可能有其他窗口写入的标题或删除，须核对完整状态。
+function assertCheckpointCovered(doc: Y.Doc, prior: ContentDocumentState) {
+  const state = Buffer.from(Y.encodeStateAsUpdate(doc));
+  if (state.equals(prior.state)) return;
+  const merged = new Y.Doc({ gc: false });
+  try {
+    Y.applyUpdate(merged, state);
+    Y.applyUpdate(merged, prior.state);
+    if (
+      merged.store.pendingDs ||
+      merged.store.pendingStructs ||
+      !state.equals(Y.encodeStateAsUpdate(merged))
+    )
+      throw new Error("CONTENT_STATE_CONFLICT: 本机会话未覆盖主库检查点，原输入已保留");
+  } finally {
+    merged.destroy();
+  }
 }
 
 export function project(
@@ -188,6 +208,17 @@ export async function projectSession(
       checkScope?.();
       expectedRevision = source.projectionRevision;
       head = projection.readHead();
+    }
+    if (
+      local &&
+      head.stateHash &&
+      head.stateHash !== session.projectedStateHash &&
+      /^local:[a-f0-9]{64}$/.test(readDocumentIdentity(session.doc).documentId)
+    ) {
+      const prior = repository.checkpoint();
+      if (prior?.hash !== head.stateHash)
+        throw new Error("CONTENT_STATE_CONFLICT: 主库检查点已变化，原输入已保留");
+      assertCheckpointCovered(session.doc, prior);
     }
     actualRevision = head.revision;
     if (local)
@@ -340,6 +371,7 @@ export async function projectSession(
     const saved = projection.readHead();
     source.projectionRevision = saved.revision;
     session.projectedVersion = version;
+    session.projectedStateHash = write.checkpoint?.hash ?? head.stateHash;
     const pendingNodes = session.projectionNodes;
     if (pendingNodes)
       for (const [id, changedAt] of pendingNodes)

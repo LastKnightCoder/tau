@@ -4,6 +4,7 @@ import { notifyAppQuittingReady } from "@/commands/extra";
 import { setupConsoleLogger } from "@/utils/console-logger";
 
 const pages: Record<string, () => Promise<{ default: ComponentType }>> = {
+  "/notification-host": () => import("@/features/notifications/windows/NotificationHostWindow"),
   "/feedback": () => import("@/features/feedback/windows/FeedbackWindow"),
   "/pomodoro/mini": () => import("@/features/pomodoro/windows/MiniWindow"),
   "/pomodoro/immersive": () => import("@/features/pomodoro/windows/ImmersiveWindow"),

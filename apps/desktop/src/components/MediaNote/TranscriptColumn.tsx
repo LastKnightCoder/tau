@@ -9,6 +9,7 @@ import { mediaNoteT } from "./binding";
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ComponentProps,
@@ -179,6 +180,14 @@ export function TranscriptColumn({
   };
 
   const { isTranscribing, progress, isOptimizing, streamingSegments } = transcription;
+  const editLabel = transcription.editSegment && !isTranscribing ? t("transcript.edit") : undefined;
+  const edit = useMemo<ComponentProps<typeof TranscriptPanel>["edit"]>(
+    () =>
+      editLabel
+        ? { label: editLabel, onEdit: segment => setEditing({ segment, text: segment.text }) }
+        : undefined,
+    [editLabel]
+  );
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
 
@@ -287,14 +296,7 @@ export function TranscriptColumn({
               chapters={chapters}
               quotedIndexes={quotedIndexes}
               speakers={speakers}
-              edit={
-                transcription.editSegment && !isTranscribing
-                  ? {
-                      label: t("transcript.edit"),
-                      onEdit: segment => setEditing({ segment, text: segment.text }),
-                    }
-                  : undefined
-              }
+              edit={edit}
               innerClassName="px-3 pb-6 pt-1"
               className="tau-sheet-scroll [--edge-fade-bottom-size:24px] [--edge-fade-top-size:24px]"
             />

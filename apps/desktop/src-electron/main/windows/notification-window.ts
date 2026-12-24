@@ -40,6 +40,7 @@ function ensureWindow(): BrowserWindow {
   if (existing) return existing;
   log.info("创建系统通知窗口（隐藏状态）");
   win = createWindow({
+    document: "auxiliary",
     route: "/notification-host",
     chrome: "none",
     role: "notification",

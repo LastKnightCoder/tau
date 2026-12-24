@@ -322,6 +322,7 @@ pub fn run() {
             database::manual_space::space_run,
             database::manual_space::space_stop,
             history_preparation::prepare_content_history,
+            history_resources::recovery::recover_content_history,
             history_resources::read_content_history_resources,
             history_resources::commit_content_history_resources,
             library_resources::library_resource,

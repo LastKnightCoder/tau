@@ -16,8 +16,51 @@ import {
   historyCheckpointCurrent,
   historyCachePrefix,
 } from "./library-history";
+import { recoverResourceHistory } from "./resource-history";
 import { HistoryResourceSets } from "./history-resources";
 import databaseModule from "../database";
+
+export async function verifyResourceMigration(
+  runtime: ContentSessionRuntime,
+  db: Database.Database,
+  session: RuntimeSession,
+  check: () => void
+) {
+  const trace = activationDiagnostics();
+  trace?.at("history-migration-source");
+  const source = session.info.source;
+  const history = localContentHistoryId(source);
+  if (
+    !source?.contentDocumentId ||
+    !history ||
+    source.librarySourceId !==
+      db.prepare("SELECT source_id FROM library_identity WHERE id=1").pluck().get()
+  )
+    throw new Error("REPLICA_BASELINE_NOT_READY: 资源迁移缺少同源正文身份，原输入保留");
+  const { contentDocumentId: document, contentId } = source;
+  trace?.at("history-migration-checkpoint");
+  const before = ContentDocumentStateTable.read(db, contentId);
+  const prefix = historyCachePrefix(runtime.store.db, session.info.id, history);
+  if (
+    !before ||
+    !Buffer.from(Y.encodeStateAsUpdate(session.doc)).equals(before.state) ||
+    !(await prepareContentHistory(runtime, db, session, document, contentId, before, check))
+  )
+    throw new Error("REPLICA_BASELINE_NOT_READY: 资源迁移前的正文尚未完成校验，原输入保留");
+  trace?.at("history-migration-validated");
+  return () => {
+    const sameSource = localContentHistoryId(session.info.source) === history;
+    const sameCheckpoint = sameSource
+      ? historyCheckpointCurrent(db, contentId, document, before.hash)
+      : undefined;
+    const sameCache = sameCheckpoint
+      ? historyCachePrefix(runtime.store.db, session.info.id, history).stamp === prefix.stamp
+      : undefined;
+    trace?.at("history-migration-append", { sameSource, sameCheckpoint, sameCache });
+    if (!sameCache)
+      throw new Error("REPLICA_BASELINE_NOT_READY: 资源迁移期间正文或缓存已变化，原输入保留");
+  };
+}
 
 /** 状态向量不包含删除；合入后完整编码不变才证明已覆盖耐久缓存输入。 */
 export async function prepareContentHistory(
@@ -29,6 +72,8 @@ export async function prepareContentHistory(
   checkpoint: ContentDocumentState,
   checkActivation?: () => void
 ): Promise<boolean> {
+  const trace = activationDiagnostics();
+  trace?.at("history-cache");
   const history = db
     .prepare("SELECT json_array(source_id,?) FROM library_identity WHERE id=1")
     .pluck()
@@ -46,10 +91,15 @@ export async function prepareContentHistory(
       current.store.pendingStructs ||
       current.store.pendingDs ||
       !Buffer.from(Y.encodeStateAsUpdate(current)).equals(Buffer.from(before))
-    )
+    ) {
+      trace?.at("history-cache-not-covered", {
+        pendingStructs: !!current.store.pendingStructs,
+        pendingDeletes: !!current.store.pendingDs,
+      });
       return false;
+    }
     const identity = readDocumentIdentity(current);
-    activationDiagnostics()?.at("history-archive");
+    trace?.at("history-archive");
     const evidence = captureLibraryHistory(db, runtime.store, documentId, false, undefined, {
       contentId,
       stateHash: checkpoint.hash,
@@ -59,8 +109,8 @@ export async function prepareContentHistory(
           ? checkpoint.state
           : undefined,
     });
+    trace?.at("history-inventory", evidence);
     if (evidence.pending) return false;
-    activationDiagnostics()?.at("history-inventory", evidence);
     const resources = new HistoryResourceSets(db);
     if (!checkActivation)
       return (
@@ -73,9 +123,12 @@ export async function prepareContentHistory(
       await setImmediate();
       checkActivation();
     }
-    if (!historyCheckpointCurrent(db, contentId, documentId, checkpoint.hash)) return false;
+    if (!historyCheckpointCurrent(db, contentId, documentId, checkpoint.hash)) {
+      trace?.at("history-checkpoint-changed", evidence);
+      return false;
+    }
     if (identity.documentId !== documentId) {
-      const trace = activationDiagnostics();
+      const detail: Record<string, number | boolean> = { ...evidence };
       if (trace) {
         const counts = db
           .prepare(`SELECT count(*) AS versions,count(r.version_id) AS manifests,
@@ -86,13 +139,33 @@ export async function prepareContentHistory(
         WHERE v.document_id=?`)
           .safeIntegers(false)
           .get(checkpoint.hash, documentId) as Record<string, number>;
-        trace.at("history-identity", { ...evidence, ...counts });
+        Object.assign(detail, counts);
+        trace.at("history-identity", detail);
       }
-      const issue = preparedContentIdentityCheck(db, id => resources.verify(id))(
-        current,
-        documentId,
-        checkpoint.hash
-      );
+      const verify = preparedContentIdentityCheck(db, id => resources.verifyIdentity(id, history));
+      let issue = verify(current, documentId, checkpoint.hash);
+      if (
+        issue === "REPLICA_CONTENT_HISTORY_HASH_MISMATCH" ||
+        issue === "REPLICA_CONTENT_LEGACY_PROOF_MISSING"
+      ) {
+        const recovered = await recoverResourceHistory(
+          runtime,
+          db,
+          session,
+          documentId,
+          checkpoint,
+          current,
+          cachePrefix,
+          checkActivation,
+          detail
+        );
+        if (recovered) {
+          trace?.at("history-recovery-verify", detail);
+          checkActivation();
+          issue = verify(current, documentId, checkpoint.hash);
+          if (!issue) trace?.historyRecovered(contentId);
+        }
+      }
       if (issue)
         throw new Error(`${issue}: 正文 ${contentId} 缺少与当前状态一致的原始历史证明，原输入保留`);
     }

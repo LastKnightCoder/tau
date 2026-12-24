@@ -8,6 +8,7 @@ import { loadSqliteVecExtension } from "../utils/sqlite-vec-loader";
 import { Module } from "../types/module";
 import { ensureIndexDbDir, getIndexDbDir, normalizeMainDbBase } from "./utils/index-db-storage";
 import { resolveEmbeddingConfig } from "../utils/embedding-config";
+import { measureMainPerfStage } from "./perf-record";
 
 interface VideoNoteIndexChunk {
   chunkIndex: number;
@@ -15,6 +16,15 @@ interface VideoNoteIndexChunk {
   endMs: number;
   text: string;
   embedding?: number[];
+}
+
+// vec_f32 可以直接读取浮点字节，避免在主线程逐句编码和解析 JSON。
+function vectorBytes(embedding: number[]) {
+  const vector = new Float32Array(embedding);
+  for (let i = 0; i < vector.length; i++) {
+    if (!Number.isFinite(vector[i])) throw new Error("转录索引向量无效");
+  }
+  return Buffer.from(vector.buffer);
 }
 
 /** 转录检索索引的归属：视频笔记与音频笔记各用一组索引文件 */
@@ -204,10 +214,7 @@ class VideoNoteIndexedDBManager implements Module {
   checkIndexExists(mainDbName: string, videoNoteId: number): boolean {
     try {
       const db = this.getDatabase(mainDbName, videoNoteId);
-      const row = db.prepare("SELECT COUNT(*) as count FROM video_note_fts").get() as {
-        count: number;
-      };
-      return row.count > 0;
+      return !!db.prepare("SELECT 1 FROM video_note_fts LIMIT 1").get();
     } catch (error) {
       log.error(`[VideoNoteIndexDB] check index failed: ${error}`);
       return false;
@@ -243,13 +250,13 @@ class VideoNoteIndexedDBManager implements Module {
               BigInt(Math.floor(chunk.startMs)),
               BigInt(Math.floor(chunk.endMs)),
               chunk.text,
-              JSON.stringify(chunk.embedding)
+              vectorBytes(chunk.embedding)
             );
           }
         }
       });
 
-      transaction();
+      measureMainPerfStage("transcript-index:write", () => transaction(), { count: chunks.length });
       return true;
     } catch (error) {
       log.error(`[VideoNoteIndexDB] create index failed: ${error}`);
@@ -278,7 +285,7 @@ class VideoNoteIndexedDBManager implements Module {
           BigInt(Math.floor(chunk.startMs)),
           BigInt(Math.floor(chunk.endMs)),
           chunk.text,
-          JSON.stringify(chunk.embedding)
+          vectorBytes(chunk.embedding)
         );
       }
       return true;

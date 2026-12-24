@@ -175,6 +175,58 @@ describe("异常片段状态机", () => {
     expect(after.incidents[0].events[0].kind).toBe("longtask");
   });
 
+  it("后台向量推理保留阶段统计和异常明细，同一现场的短阻塞仍可定位", () => {
+    // 视频笔记逐句索引曾耗尽反馈预算，主进程卡顿只剩目录。
+    let now = 1000;
+    const recorder = new PerfDiagnostics("index", { now: () => now, maxBytes: 4096 });
+    const main = { pid: 1, type: "main" };
+    const worker = { pid: 2, type: "utility", service: "local-inference" };
+    const context = { task: "local-inference", priority: "background", model: "local" };
+    recorder.record({ t: 1000, kind: "event-loop", ms: 733 }, main);
+    for (let i = 0; i < 12; i++) {
+      const request = { t: 1000, operationId: String(i), label: "inference.embed", context };
+      recorder.record({ ...request, kind: "operation-start" }, main);
+      const stage = { ...request, label: "inference.execute" };
+      recorder.record({ ...stage, kind: "stage-start" }, worker);
+      recorder.record({ ...stage, kind: "stage", ms: i % 2 ? 20 : 10 }, worker);
+      recorder.record({ ...request, kind: "operation-end", ms: 30, status: "ok" }, main);
+    }
+    const stalled = { t: 1000, operationId: "slow", label: "inference.embed", context };
+    recorder.record({ ...stalled, kind: "operation-start" }, main);
+    recorder.record({ ...stalled, kind: "stage-start", label: "inference.execute" }, worker);
+    expect(recorder.snapshot().summary.unfinished).toContainEqual(
+      expect.objectContaining({
+        operationId: "slow",
+        stage: expect.objectContaining({ label: "inference.execute", pid: 2 }),
+      })
+    );
+    now += 8100;
+    expect(recorder.snapshot().incidents[0].summary.unfinished).toContainEqual(
+      expect.objectContaining({ operationId: "slow" })
+    );
+    recorder.record({ ...stalled, t: now, kind: "operation-end", ms: 8100, status: "error" }, main);
+    recorder.record({ t: now, kind: "event-loop", ms: 1549 }, main);
+    recorder.finish(false);
+    const incident = recorder.snapshot().incidents[0];
+    expect(incident.summary.slowStages).toContainEqual(
+      expect.objectContaining({
+        label: "stage:inference.execute",
+        pid: 2,
+        count: 12,
+        totalMs: 180,
+        maxMs: 20,
+      })
+    );
+    expect(incident.events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "event-loop", ms: 733 }),
+        expect.objectContaining({ operationId: "slow", status: "error" }),
+        expect.objectContaining({ kind: "event-loop", ms: 1549 }),
+      ])
+    );
+    expect(incident.summary.unfinished).toEqual([]);
+  });
+
   it("采集预算耗尽后出现长时间阻塞，仍立即保存触发事件和最新摘要", () => {
     let now = 1000;
     const saved: PerfIncident[] = [];

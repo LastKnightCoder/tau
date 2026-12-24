@@ -455,6 +455,7 @@ class DatabaseModule implements Module {
       name,
       database,
       generation: location.id,
+      locationId: location.locationId,
       connection,
       check,
       registrations: desktopReplicaRegistrations,

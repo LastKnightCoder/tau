@@ -14,6 +14,7 @@ import type { LibraryRegistry } from "./library-storage/registry";
 import { canonicalDirectory } from "./model-storage-migration";
 import { ModelStorageError } from "./model-storage-error";
 import { RuntimeAssets } from "./runtime-assets";
+import { measureMainPerfStage } from "../modules/perf-record";
 
 interface Dependencies {
   registry: LibraryRegistry;
@@ -195,15 +196,21 @@ export class SharedModelStorage {
 
   async snapshot(kind: ModelStorageKind): Promise<ModelStorageSnapshot> {
     await this.importing;
-    const value = await this.storage.snapshot(kind);
+    const value = await measureMainPerfStage("model-storage:scan", () =>
+      this.storage.snapshot(kind)
+    );
     const canonical = await canonicalDirectory(value.directory).catch(() =>
       path.resolve(value.directory)
     );
     const runtimeBytes =
       kind === "transcription"
-        ? await this.runtimes.bytes(undefined, value.directory).catch(() => 0)
+        ? await measureMainPerfStage("model-storage:runtime-size", () =>
+            this.runtimes.bytes(undefined, value.directory)
+          ).catch(() => 0)
         : 0;
-    const available = await ensureModelVolume(this.deps.registry, kind).then(
+    const available = await measureMainPerfStage("model-storage:volume", () =>
+      ensureModelVolume(this.deps.registry, kind)
+    ).then(
       () => true,
       () => false
     );

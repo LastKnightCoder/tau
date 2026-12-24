@@ -221,6 +221,41 @@ it("当前最新现场与历史无响应、异常一起导出，重复启动不�
   );
 });
 
+it("最近的后台推理负载不会挤掉主进程阻塞，即使预算只够一个现场", () => {
+  const base = incident();
+  const blocked = {
+    ...base,
+    id: "blocked",
+    events: [
+      {
+        ...base.events[0],
+        kind: "event-loop" as const,
+        ms: 1549,
+        source: { pid: 1, type: "main" },
+      },
+    ],
+  };
+  const notification = {
+    ...base,
+    id: "notification",
+    startedAt: base.startedAt + 1,
+    events: [{ ...base.events[0], receivedAt: base.startedAt + 1, ms: 1056 }],
+  };
+  const busy = {
+    ...base,
+    id: "indexing",
+    startedAt: base.startedAt + 2,
+    reasons: [{ reason: "sustained-cpu", pid: 2, count: 1 }],
+    events: [{ ...base.events[0], kind: "resource" as const, ms: undefined }],
+  };
+  const selected = selectPerfIncidents(
+    [busy, notification, blocked],
+    base.sessionId,
+    Buffer.byteLength(JSON.stringify(blocked))
+  );
+  expect(selected.map(row => row.id)).toEqual(["blocked"]);
+});
+
 it("严重现场超出反馈字节预算时仍报告省略，并继续选择可容纳的严重现场", async () => {
   const store = new PerfIncidentStore(directory);
   const first = incident();

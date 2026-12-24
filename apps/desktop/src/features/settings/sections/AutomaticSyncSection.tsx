@@ -127,7 +127,13 @@ export function AutomaticSyncSection({
   const pendingKey = JSON.stringify(pending.map(item => [item.pluginId, item.total]));
   const [consent, setConsent] = useState<string>();
   const localOnly = consent === pendingKey;
-  const failure = error ?? status?.runtime.error;
+  const interrupted =
+    registration?.enabled &&
+    registration.phase === "requested" &&
+    status?.runtime.phase === "stopped" &&
+    !busy;
+  const failure =
+    error ?? status?.runtime.error ?? (interrupted ? t("automatic.interrupted") : undefined);
   const httpError = describeReplicaHttpError(failure, t);
   const failureText =
     failure === undefined
@@ -135,9 +141,11 @@ export function AutomaticSyncSection({
       : (httpError ??
         (String(failure).includes("REPLICA_BACKUP_FAILED")
           ? t("automatic.backupFailed")
-          : failure instanceof Error
-            ? failure.message
-            : String(failure)));
+          : registration?.phase === "requested" && String(failure).includes("REPLICA_PLAN_STALE")
+            ? t("automatic.baselineChanged")
+            : failure instanceof Error
+              ? failure.message
+              : String(failure)));
 
   const devices = visibleReplicaDevices(status?.runtime, removingActor);
   const deviceToRemove = devices.find(device => device.actor === retiring && !device.current);

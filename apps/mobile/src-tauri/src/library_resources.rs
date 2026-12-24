@@ -20,6 +20,7 @@ pub enum ResourceAction {
     Prepare,
     Archive,
     ArchiveLegacy,
+    VerifyLegacy,
     Resolve,
     ResolveSession,
     ReadChunk,
@@ -717,6 +718,32 @@ fn process_resource(
         }
         Ok(())
     };
+    if matches!(request.action, ResourceAction::VerifyLegacy) {
+        // 旧历史只能引用已经入库的原件或同源缺件描述，核验不导入文件。
+        let missing = files::unavailable_material(&source, &request.reference);
+        let id = missing["rootHash"].as_str().ok_or("RESOURCE_INVALID")?;
+        if with_active(app, &request.scope, &source, token, |db| {
+            db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM resource_blobs WHERE id=? AND manifest=?)",
+                params![id, missing.to_string()],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())
+        })? {
+            return Ok(json!(format!("tau-resource:{id}")));
+        }
+        let path = managed_source_for_library(
+            &app_root,
+            &request.reference,
+            &request.scope.expected_database_name,
+        )?;
+        let manifest = files::inspect_original(None, &path, &check)?;
+        let reference = format!("tau-resource:{}", manifest.root_hash);
+        return with_active(app, &request.scope, &source, token, |db| {
+            read_manifest(db, &reference)?.ok_or("RESOURCE_PENDING: 原件清单缺失")?;
+            Ok(json!(reference))
+        });
+    }
     if matches!(
         request.action,
         ResourceAction::Prepare | ResourceAction::Archive | ResourceAction::ArchiveLegacy
@@ -870,6 +897,7 @@ fn process_resource(
             ResourceAction::Prepare
             | ResourceAction::Archive
             | ResourceAction::ArchiveLegacy
+            | ResourceAction::VerifyLegacy
             | ResourceAction::ReadSyncInput
             | ResourceAction::ReadSyncState
             | ResourceAction::RetentionPins

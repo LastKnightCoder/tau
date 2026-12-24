@@ -11,7 +11,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type Database from "better-sqlite3";
 import ContentAiMetaTable from "./tables/content-ai-meta";
-import { prepareReplicaWrite } from "./database-replication/managed";
+import { prepareBackgroundReplicaWrite } from "./database-replication/managed";
 import type { KnowledgeEndpoint, KnowledgeMark } from "@/types/knowledge-insights";
 import KnowledgeAiInsightsTable, {
   emptyResult,
@@ -393,7 +393,7 @@ export async function reviewProject(
       candidates: homes.length,
     };
   }
-  const preparation = prepareReplicaWrite(ctx.mainDb);
+  const preparation = prepareBackgroundReplicaWrite(ctx.mainDb);
   if (preparation) await preparation;
   signal?.throwIfAborted();
   ctx.assertCurrent();

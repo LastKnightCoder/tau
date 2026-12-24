@@ -27,6 +27,11 @@ import {
 } from "@tau/database-replication/main/registration";
 import { ReplicaResourceFiles } from "../resource-files";
 import { DesktopReplicaHost } from "../host";
+import { ReplicaDriver } from "../driver";
+import { requestDesktopReplicaRegistration } from "../registration";
+import { TaskAssistantEngine } from "../../task-assistant/engine";
+import { readAssistantOrigin } from "../../task-assistant/ownership";
+import taskTables from "@tau/db-schema/schema/main/51_task_assistant.replication.ts";
 import { createRecoveryCopy } from "../../../services/library-storage/recovery-copy";
 import { backupLibrary, readDesktopReplicaControl, setDesktopReplicaControl } from "../control";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
@@ -172,6 +177,7 @@ async function fixture(name: string, intercept?: (value: string) => Promise<void
     name: "data.db",
     database,
     generation: "original-generation",
+    locationId: "current-location",
     connection,
     registrations,
     host,
@@ -357,6 +363,29 @@ it("反馈包保留最先阻塞的历史版本和失败原因，不带正文、�
   } finally {
     warn.mockRestore();
   }
+});
+
+it("首次登记不改变助理执行来源，后台恢复空队列不会使同步基线失效", async () => {
+  const { input, raw } = await fixture("assistant-origin");
+  const recover = () => {
+    const engine = new TaskAssistantEngine(input.database, input.locationId);
+    engine.recoverPending();
+    engine.prune();
+  };
+  recover();
+  await requestDesktopReplicaRegistration({
+    ...input,
+    enrollment: { initialization: "create", providerId: "control.bytes" },
+    policies: catalog => ({
+      ...policies(catalog),
+      task_assistant_operation: taskTables.task_assistant_operation.policy,
+    }),
+  });
+  const driver = new ReplicaDriver({}, raw);
+  const snapshot = driver.stamp();
+  expect(readAssistantOrigin(raw)).toBe(input.locationId);
+  recover();
+  expect(driver.stamp()).toBe(snapshot);
 });
 
 it("普通启用尊重安全备份及整库文件租约，拒绝时原数据与登记均不改写", async () => {

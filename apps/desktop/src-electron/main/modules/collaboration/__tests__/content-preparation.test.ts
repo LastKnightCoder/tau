@@ -3,7 +3,15 @@ import { cleanup, host, resetAfterEach } from "./manager-node-document.mocks";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Database from "better-sqlite3";
 import log from "electron-log";
-import { traceActivation } from "../../database-replication/activation-diagnostics";
+import * as Y from "yjs";
+import { withLegacyResourcePreparation } from "../../content-runtime/legacy-resources";
+import { ReplicaResourceFiles } from "../../database-replication/resource-files";
+import { gunzipSync } from "node:zlib";
+import { collectAppLog } from "../../../services/app-feedback";
+import {
+  activationDiagnostics,
+  traceActivation,
+} from "../../database-replication/activation-diagnostics";
 import { dirname, join, resolve } from "node:path";
 import { writeFileSync, createReadStream, mkdirSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
@@ -241,6 +249,455 @@ async function publicationReplica(raw: Database.Database) {
     { publicationPolicy: contentPublicationPolicy }
   );
 }
+
+async function legacyResourceFixture() {
+  const f = await setup();
+  const session = f.sessionRuntime.requireSession(f.localId);
+  const { db } = f;
+  const file = join(host.dir, "resources", "legacy.png");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, "original");
+  const files = new ReplicaResourceFiles(
+    {
+      driver: { db },
+      write: body => db.transaction(() => body(db))(),
+    },
+    join(host.dir, "replica-resources")
+  );
+  host.resources.set("library", files);
+  const doc = session.doc;
+  const document = readDocumentIdentity(doc).documentId;
+  doc.getMap("meta").set("documentId", "local:" + "b".repeat(64));
+  doc.getMap("meta").set("bannerBg", file);
+  const base = ContentDocumentStateTable.capture(doc);
+  const vector = Y.encodeStateVector(doc);
+  doc.getText("title").insert(0, "旧正文");
+  const edited = ContentDocumentStateTable.capture(doc);
+  const history = JSON.stringify([session.info.source?.librarySourceId, document]);
+  f.localStore.history.append(history, {
+    operationId: "original-edit",
+    actor: { actorId: "local", actorName: "本机" },
+    previousRevision: base.hash,
+    revision: edited.hash,
+    update: Y.encodeStateAsUpdate(doc, vector),
+    before: () => base.state,
+    after: () => edited.state,
+    mergeable: false,
+  });
+  f.localStore.compact(f.localId, doc);
+  await f.local.project(session);
+  const prepare = async () =>
+    withLegacyResourcePreparation(
+      db,
+      async () =>
+        (await f.sessionRuntime.prepareContentPage(binding(f), { prepareResources: true }))
+          .results[0]
+    );
+  const previousRelease = async (extraEdit = false) => {
+    // 旧版把清理后的状态写进缓存和检查点，却漏掉了对应的历史版本。
+    const old = ContentDocumentStateTable.restore(edited);
+    const priorDeletes = Y.createDeleteSetFromStructStore(old.store);
+    try {
+      old.getMap("meta").set("bannerBg", await files.importFile(file));
+      Y.tryGc(
+        Y.createDeleteSetFromStructStore(old.store),
+        old.store,
+        item => item.parentSub === "bannerBg" && !Y.isDeleted(priorDeletes, item.id)
+      );
+      if (extraEdit) {
+        old.getText("title").insert(0, "临");
+        old.getText("title").delete(0, 1);
+      }
+      const saved = ContentDocumentStateTable.capture(old);
+      f.localStore.compact(f.localId, old);
+      db.prepare("UPDATE content_document_states SET state=?,state_hash=? WHERE content_id=7").run(
+        saved.state,
+        saved.hash
+      );
+      unregisterContentSession(session);
+      session.awareness.destroy();
+      session.doc.destroy();
+      f.localSessions.delete(f.localId);
+      return saved;
+    } finally {
+      old.destroy();
+    }
+  };
+  return { f, document, history, file, prepare, previousRelease, edited };
+}
+
+describe("旧正文资源迁移", () => {
+  it("启用时保留原始编辑并能从历史完整回放清理后的检查点", async () => {
+    const { f, document, prepare, edited } = await legacyResourceFixture();
+    expect(await prepare()).toMatchObject({ status: "prepared", pending: false });
+    const saved = must(ContentDocumentStateTable.read(f.db, 7), "迁移结果");
+    expect(saved.hash).not.toBe(edited.hash);
+    const archive = new LibraryHistory(f.db);
+    const [last] = archive.list(document);
+    const after = archive.replay(document, last.sequence);
+    const before = archive.replay(document, archive.previousSequence(document, last.sequence));
+    try {
+      expect(ContentDocumentStateTable.capture(before).hash).toBe(edited.hash);
+      expect(ContentDocumentStateTable.capture(after).hash).toBe(saved.hash);
+      expect(after.getMap("meta").get("bannerBg")).toMatch(/^tau-resource:/);
+    } finally {
+      after.destroy();
+      before.destroy();
+    }
+  });
+
+  it("没有原始证明时不改写旧正文或为它生成新基线", async () => {
+    const { f, history, prepare, edited } = await legacyResourceFixture();
+    f.localStore.history.remove(history);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_LEGACY_PROOF_MISSING"),
+    });
+    expect(f.localStore.history.head(history)).toBeUndefined();
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(edited.hash);
+    expect(
+      ContentDocumentStateTable.capture(f.sessionRuntime.requireSession(f.localId).doc).hash
+    ).toBe(edited.hash);
+  });
+
+  it("迁移历史写入失败时缓存与检查点一起保留原件，解除故障后可重试", async () => {
+    const { f, history, prepare, edited } = await legacyResourceFixture();
+    f.localStore.db
+      .exec(`CREATE TEMP TRIGGER fail_migration BEFORE INSERT ON document_history_payloads
+      BEGIN SELECT RAISE(ABORT,'migration interrupted'); END`);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("migration interrupted"),
+    });
+    expect(f.localStore.history.head(history)?.revision).toBe(edited.hash);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(edited.hash);
+    const cached = f.localStore.load(f.localId);
+    try {
+      expect(ContentDocumentStateTable.capture(cached.doc).hash).toBe(edited.hash);
+    } finally {
+      cached.doc.destroy();
+    }
+    f.localStore.db.exec("DROP TRIGGER fail_migration");
+    expect(await prepare()).toMatchObject({ status: "prepared", pending: false });
+  });
+
+  it("只有同源原始快照时也能恢复，摘要与载荷不符时继续阻断", async () => {
+    const { f, history, prepare, edited, previousRelease } = await legacyResourceFixture();
+    const store = f.localStore.history;
+    const baseline = store.exportVersion(history, 0);
+    store.remove(history);
+    store.importVersion(history, { ...baseline, revision: edited.hash });
+    const saved = await previousRelease();
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_LEGACY_PROOF_MISSING"),
+    });
+    store.remove(history);
+    store.importVersion(history, {
+      ...baseline,
+      revision: edited.hash,
+      storage: [Buffer.from(edited.state).toString("base64")],
+    });
+    expect(await prepare()).toMatchObject({
+      status: "prepared",
+      pending: false,
+      stateHash: saved.hash,
+    });
+  });
+
+  it("重开后自动补齐已经迁移的资源历史，反复启用不重复写入", async () => {
+    const { f, document, history, prepare, previousRelease, edited } =
+      await legacyResourceFixture();
+    const saved = await previousRelease();
+    const head = f.localStore.history.head(history);
+    const archive = new LibraryHistory(f.db);
+    const verify = async () => {
+      expect(await prepare()).toMatchObject({
+        status: "prepared",
+        pending: false,
+        stateHash: saved.hash,
+      });
+      const latest = archive.list(document)[0];
+      const after = archive.replay(document, latest.sequence);
+      const before = archive.replay(document, archive.previousSequence(document, latest.sequence));
+      try {
+        expect(ContentDocumentStateTable.capture(after).hash).toBe(saved.hash);
+        expect(ContentDocumentStateTable.capture(before).hash).toBe(edited.hash);
+        expect(f.localStore.history.head(history)).toEqual(head);
+        return latest.versionKey;
+      } finally {
+        after.destroy();
+        before.destroy();
+      }
+    };
+    const info = vi.spyOn(log, "info");
+    const lastEvent = () =>
+      JSON.parse(info.mock.calls.filter(([tag]) => tag === "[replica:activation]").at(-1)?.[1]);
+    const recovered = await traceActivation("test", "enable", verify);
+    expect(lastEvent().historyRecovery).toEqual({ verified: 1, contentIds: [7] });
+    expect(await traceActivation("test", "enable", verify)).toEqual(recovered);
+    expect(lastEvent().historyRecovery).toBeUndefined();
+  });
+
+  it("迁移前会话落后时不覆盖主库后来保存的编辑", async () => {
+    const { f, edited, prepare } = await legacyResourceFixture();
+    const newer = ContentDocumentStateTable.restore(edited);
+    try {
+      newer.getText("title").insert(0, "另一个窗口");
+      const saved = ContentDocumentStateTable.capture(newer);
+      f.db
+        .prepare("UPDATE content_document_states SET state=?,state_hash=? WHERE content_id=7")
+        .run(saved.state, saved.hash);
+      expect(await prepare()).toMatchObject({ status: "failed" });
+      expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(saved.hash);
+      expect(
+        ContentDocumentStateTable.capture(f.sessionRuntime.requireSession(f.localId).doc).hash
+      ).toBe(edited.hash);
+    } finally {
+      newer.destroy();
+    }
+  });
+
+  it("历史核验后到达的耐久增量不能被资源迁移压缩清除", async () => {
+    const { f, edited, history } = await legacyResourceFixture();
+    const late = ContentDocumentStateTable.restore(edited);
+    const vector = Y.encodeStateVector(late);
+    late.getText("title").insert(0, "待恢复");
+    const delta = Y.encodeStateAsUpdate(late, vector);
+    const newer = ContentDocumentStateTable.capture(late);
+    late.destroy();
+    let written = false;
+    const info = vi.spyOn(log, "info");
+    const page = await traceActivation("test", "enable", () =>
+      withLegacyResourcePreparation(f.db, () =>
+        f.sessionRuntime.prepareContentPage(binding(f), {
+          prepareResources: true,
+          check: () => {
+            if (
+              !written &&
+              !f.localStore.db.inTransaction &&
+              f.db
+                .prepare(
+                  "SELECT 1 FROM content_history_resources WHERE json_extract(data,'$.stateHash')=?"
+                )
+                .get(edited.hash)
+            ) {
+              written = true;
+              f.localStore.append(f.localId, delta);
+            }
+          },
+        })
+      )
+    );
+    const event = info.mock.calls.filter(([tag]) => tag === "[replica:activation]").at(-1)?.[1];
+    expect(JSON.parse(event).blockers[0]).toMatchObject({
+      contentId: 7,
+      step: "history-migration-append",
+      detail: {
+        sameSource: true,
+        sameCheckpoint: true,
+        sameCache: false,
+        migrationCommitted: false,
+      },
+    });
+    expect(written).toBe(true);
+    const cached = f.localStore.load(f.localId);
+    try {
+      expect(ContentDocumentStateTable.capture(cached.doc).hash).toBe(newer.hash);
+      expect(f.localStore.history.head(history)?.revision).toBe(edited.hash);
+      expect(page.results[0]).toMatchObject({ status: "failed" });
+    } finally {
+      cached.doc.destroy();
+    }
+  });
+
+  it("资源替换已写缓存但尚未投影时不覆盖另一窗口刚提交的正文", async () => {
+    const { f, edited, prepare } = await legacyResourceFixture();
+    const session = f.sessionRuntime.requireSession(f.localId);
+    const updated = ContentDocumentStateTable.restore(edited);
+    updated.getText("title").insert(0, "另一个窗口");
+    const newer = ContentDocumentStateTable.capture(updated);
+    updated.destroy();
+    let written = false;
+    session.doc.once("update", () => {
+      f.db
+        .prepare("UPDATE content_document_states SET state=?,state_hash=? WHERE content_id=7")
+        .run(newer.state, newer.hash);
+      written = true;
+    });
+    const info = vi.spyOn(log, "info");
+    const result = await traceActivation("test", "enable", prepare);
+    const event = JSON.parse(
+      info.mock.calls.filter(([tag]) => tag === "[replica:activation]").at(-1)?.[1]
+    );
+    expect(event.blockers[0]).toMatchObject({
+      detail: { migrationCommitted: true },
+      causes: expect.arrayContaining([
+        expect.objectContaining({ reason: "checkpoint-not-covered" }),
+      ]),
+    });
+    expect(event.resourceMigration.contentIds).toContain(7);
+    expect(written).toBe(true);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(newer.hash);
+    expect(result).toMatchObject({ status: "failed" });
+    await expect(f.local.project(session)).rejects.toThrow("CONTENT_STATE_CONFLICT");
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(newer.hash);
+  });
+
+  it("另一条历史分支只有退役后继时仍拒绝从多条分支中挑选证明", async () => {
+    const { f, document, prepare, previousRelease, edited } = await legacyResourceFixture();
+    await previousRelease();
+    const key = "base:" + edited.hash;
+    const id = JSON.stringify([document, key]);
+    f.db
+      .prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,checkpoint,metadata,state)
+      VALUES(?,?,0,?,1,'{"kind":"baseline","time":0}',?)`)
+      .run(id, document, key, edited.state);
+    // 发生退役时保留策略会同时退役基线，分支末端必须是仍保留的编辑。
+    const branch = JSON.stringify([document, "op:branch"]);
+    f.db
+      .prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state)
+      VALUES(?,?,1,'op:branch',?,1,'{"kind":"edit","operationId":"branch","sealed":true,"time":1}',?)`)
+      .run(branch, document, id, edited.state);
+    f.db
+      .prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,previous_id,checkpoint,metadata,state,retired)
+      VALUES(json_array(?,'op:retired'),?,2,'op:retired',?,1,'{"kind":"edit","sealed":true,"time":2}',NULL,1)`)
+      .run(document, document, branch);
+    const info = vi.spyOn(log, "info");
+    expect(await traceActivation("test", "enable", prepare)).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    const event = info.mock.calls.filter(([tag]) => tag === "[replica:activation]").at(-1)?.[1];
+    expect(JSON.parse(event).blockers[0].detail.multipleHeads).toBe(true);
+  });
+
+  it.each(["替换前", "替换后"])("资源%s即使正文完全相同也拒绝其他资料库的基线", async stage => {
+    const { f, document, history, prepare, previousRelease, edited } =
+      await legacyResourceFixture();
+    if (stage === "替换后") await previousRelease();
+    f.localStore.history.remove(history);
+    const metadata = JSON.stringify({ kind: "baseline", time: 0 });
+    const key =
+      "observed-base:" +
+      JSON.stringify([JSON.stringify(["other-library", document]), edited.hash, metadata]);
+    f.db
+      .prepare(`INSERT INTO content_history_versions(id,document_id,sequence,version_key,checkpoint,metadata,state)
+      VALUES(json_array(?,?),?,0,?,1,?,?)`)
+      .run(document, key, document, key, metadata, edited.state);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    expect(f.localStore.history.head(history)).toBeUndefined();
+  });
+
+  it("本机缓存头与归档回放矛盾时不另起基线", async () => {
+    const { f, history, prepare, previousRelease } = await legacyResourceFixture();
+    const saved = await previousRelease();
+    f.localStore.db
+      .prepare("UPDATE document_history_entries SET revision=? WHERE document_id=? AND sequence=1")
+      .run(saved.hash, history);
+    const head = f.localStore.history.head(history);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    expect(f.localStore.history.head(history)).toEqual(head);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(saved.hash);
+  });
+
+  it("归档后本机历史分片与原件不符时即使头部摘要相同也拒绝补证", async () => {
+    const { f, history, file, prepare, previousRelease } = await legacyResourceFixture();
+    const saved = await previousRelease();
+    writeFileSync(file, "different");
+    expect(await prepare()).toMatchObject({ status: "failed" });
+    writeFileSync(file, "original");
+    const head = must(f.localStore.history.head(history), "缓存历史末端");
+    f.localStore.db
+      .prepare("UPDATE document_history_payloads SET state=? WHERE document_id=? AND sequence=?")
+      .run(Buffer.from([0, 0]), history, head.sequence);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("REPLICA_CONTENT_HISTORY_HASH_MISMATCH"),
+    });
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(saved.hash);
+    expect(f.localStore.history.head(history)).toEqual(head);
+  });
+
+  it("补证清单写入失败时回滚新增的历史，保留原件供重试", async () => {
+    const { f, history, prepare, previousRelease, document } = await legacyResourceFixture();
+    const saved = await previousRelease();
+    const head = f.localStore.history.head(history);
+    f.db.exec(`CREATE TEMP TRIGGER fail_repair BEFORE INSERT ON content_history_resources
+      WHEN json_extract(new.data,'$.stateHash')=(SELECT state_hash FROM content_document_states WHERE content_id=7)
+      BEGIN SELECT RAISE(ABORT,'repair interrupted'); END`);
+    expect(await prepare()).toMatchObject({
+      status: "failed",
+      error: expect.stringContaining("repair interrupted"),
+    });
+    expect(f.localStore.history.head(history)).toEqual(head);
+    expect(new LibraryHistory(f.db).list(document)[0].operationId).toBe("original-edit");
+    f.db.exec("DROP TRIGGER fail_repair");
+    expect(await prepare()).toMatchObject({
+      status: "prepared",
+      pending: false,
+      stateHash: saved.hash,
+    });
+  });
+
+  it.each([
+    {
+      reason: "同路径原件被替换",
+      extraEdit: false,
+      diagnostic: { resourceVerificationFailed: true },
+    },
+    {
+      reason: "标题编辑后撤回但结构变化",
+      extraEdit: true,
+      diagnostic: { titleMatches: true, rebuiltMatches: false },
+    },
+  ])("$reason 时拒绝补证且保留原输入", async ({ extraEdit, diagnostic }) => {
+    const { f, history, file, prepare, previousRelease } = await legacyResourceFixture();
+    const saved = await previousRelease(extraEdit);
+    if (!extraEdit) writeFileSync(file, "different");
+    const head = f.localStore.history.head(history);
+    const sessionLog = join(host.dir, "session-activation.log");
+    vi.spyOn(log, "warn").mockImplementation((tag, message) => {
+      if (tag === "[replica:activation]") writeFileSync(sessionLog, message);
+    });
+    await expect(
+      traceActivation("test", "enable", async () => {
+        const result = await prepare();
+        if (result.status !== "failed") throw new Error("意外通过旧正文校验");
+        activationDiagnostics()?.pageBlocked(result.contentId);
+        throw new Error("REPLICA_BASELINE_NOT_READY: " + result.error);
+      })
+    ).rejects.toThrow("REPLICA_CONTENT_HISTORY_HASH_MISMATCH");
+    const feedback = gunzipSync(await collectAppLog(host.dir, sessionLog)).toString();
+    const event = JSON.parse(feedback.slice(feedback.indexOf("{")));
+    expect(event.blockers[0]).toMatchObject({
+      contentId: 7,
+      step: extraEdit ? "history-recovery-rebuild" : "history-recovery-resource",
+      detail: diagnostic,
+      causes: expect.arrayContaining([
+        expect.objectContaining({ code: "REPLICA_CONTENT_HISTORY_HASH_MISMATCH" }),
+      ]),
+    });
+    if (!extraEdit)
+      expect(event.blockers[0].causes).toContainEqual(
+        expect.objectContaining({ reason: "manifest-mismatch" })
+      );
+    expect(event.historyRecovery).toBeUndefined();
+    expect(feedback).not.toContain(file);
+    expect(feedback).not.toContain(saved.hash);
+    expect(feedback).not.toContain("旧正文");
+    expect(feedback).not.toContain(f.localId);
+    expect(feedback).not.toContain(JSON.parse(history)[0]);
+    expect(f.localStore.history.head(history)).toEqual(head);
+    expect(ContentDocumentStateTable.read(f.db, 7)?.hash).toBe(saved.hash);
+  });
+});
 
 describe("正文后台准备", () => {
   it("启用时拒绝仅有本机回执的旧身份，补回原始历史后再确认同一检查点", async () => {

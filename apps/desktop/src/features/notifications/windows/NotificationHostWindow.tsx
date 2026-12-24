@@ -14,10 +14,11 @@ import { isMac, platform } from "@/platform";
 import { useThemeRuntime } from "@/app/useThemeRuntime";
 import { useCancelPageZoom } from "@/features/pomodoro/windows/useAuxWindow";
 import { toNotifyOptions } from "../payload";
-import "@/app/base.css";
+import { connectDesktopI18n } from "@/app/i18n/connect";
 
 export default function NotificationHostWindow() {
   // 主题跟随其它窗口切换（不锁深暗），卡片区背景随用户明暗偏好
+  useEffect(() => connectDesktopI18n(), []);
   useThemeRuntime();
   const zoom = useCancelPageZoom();
 

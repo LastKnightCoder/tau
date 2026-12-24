@@ -220,10 +220,41 @@ export type WorkerNativeReply = { type: "nativeReply"; id: number } & (
   | { ok: true; value: unknown }
   | { ok: false; error: string }
 );
+export interface HistoryTarget {
+  contentId: number;
+  document: string;
+  hash: string;
+}
+
+export function historyTarget(error: unknown): HistoryTarget | undefined {
+  if (!(error instanceof Error) || !("historyTarget" in error)) return;
+  const value = error.historyTarget;
+  if (
+    !value ||
+    typeof value !== "object" ||
+    !("contentId" in value) ||
+    typeof value.contentId !== "number" ||
+    !Number.isSafeInteger(value.contentId) ||
+    value.contentId <= 0 ||
+    !("document" in value) ||
+    typeof value.document !== "string" ||
+    !value.document ||
+    value.document.length > 256 ||
+    !("hash" in value) ||
+    typeof value.hash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(value.hash)
+  )
+    return;
+  return { contentId: value.contentId, document: value.document, hash: value.hash };
+}
+
 export type WorkerReplicaReply =
   | { type: "upgradePaused" }
   | { type: "progress"; id?: number; progress: ReplicaSyncProgress }
-  | ({ type: "reply"; id: number } & ({ ok: true; value: unknown } | { ok: false; error: string }))
+  | ({ type: "reply"; id: number } & (
+      | { ok: true; value: unknown }
+      | { ok: false; error: string; historyTarget?: HistoryTarget }
+    ))
   | { type: "native"; id: number; command: string; args: { payload: unknown } }
   | { type: "checkpoint"; id: number; name: string }
   | { type: "rollups"; id: number; after?: string; protocolEpoch?: number }

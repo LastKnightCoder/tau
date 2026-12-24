@@ -95,7 +95,8 @@ export async function processOnlineVideo(
   sourceMetaInfo: string,
   resourceName: string,
   mainDbName: string,
-  pageUrl?: string
+  pageUrl?: string,
+  check?: () => void
 ): Promise<string> {
   let meta: Record<string, unknown>;
   try {
@@ -133,7 +134,8 @@ export async function processOnlineVideo(
       mainDbName,
       sourceStableId,
       media.mediaKind,
-      pageUrl
+      pageUrl,
+      check
     );
   } finally {
     if (media.temporary) {

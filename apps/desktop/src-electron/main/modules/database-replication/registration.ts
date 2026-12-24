@@ -157,6 +157,7 @@ export async function rejoinDesktopReplicaActor(
 type RegistrationInput = {
   readonly database: Database.Database;
   readonly generation: string;
+  readonly locationId: string;
   readonly enrollment: MainReplicaEnrollment;
   readonly activation?: AbortSignal;
   readonly onProgress?: ReplicaProgressListener;
@@ -232,7 +233,7 @@ async function register(input: RegistrationInput): Promise<ReplicaRegistration> 
     policies.task_assistant_operation &&
     (policies.task_assistant_operation.scope ?? "fact") === "fact"
   )
-    prepareAssistantOrigin(database, input.generation);
+    prepareAssistantOrigin(database, input.locationId);
 
   if (input.enrollment.initialization === "create" && !observation.hasReplicaMaterial && sourceId)
     await withLegacyResourcePreparation(database, async () => {

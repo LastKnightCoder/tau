@@ -1142,6 +1142,7 @@ it("普通登记逐条保全PDF对话原文件、分支和附件，失败重试�
     const input = {
       database: db,
       generation: "pdf-log-generation",
+      locationId: "pdf-log-location",
       enrollment: { initialization: "create" as const, providerId: "test" },
       registrations: secrets.registrations,
       policies: () => policies,
@@ -2006,6 +2007,7 @@ it("普通登记先准备旧批注并保全孤立与损坏书签，门禁或事�
     const input = {
       database: db,
       generation: "pdf-generation",
+      locationId: "pdf-location",
       enrollment: request,
       registrations: secrets.registrations,
       check: () => undefined,
@@ -2571,6 +2573,7 @@ it("全部正式声明共同装配后实际业务增量双向合入，普通全�
       requestDesktopReplicaRegistration({
         database: source,
         generation: "complete-source",
+        locationId: "complete-source-location",
         registrations: secrets.registrations,
         enrollment: { initialization: "create", providerId: request.providerId },
         check: () => undefined,
@@ -2607,6 +2610,7 @@ it("全部正式声明共同装配后实际业务增量双向合入，普通全�
       requestDesktopReplicaRegistration({
         database,
         generation,
+        locationId: `${generation}-location`,
         enrollment,
         registrations: secrets.registrations,
         check: () => undefined,
@@ -2632,6 +2636,7 @@ it("全部正式声明共同装配后实际业务增量双向合入，普通全�
       requestDesktopReplicaRegistration({
         database: source,
         generation: "complete-source",
+        locationId: "complete-source-location",
         registrations: secrets.registrations,
         enrollment: { initialization: "create", providerId: request.providerId },
         check: () => {
@@ -2949,6 +2954,7 @@ it("空桌面目标沿普通配对登记原子取得来源身份，原基线与�
     requestDesktopReplicaRegistration({
       database,
       generation,
+      locationId: `${generation}-location`,
       enrollment,
       registrations: secrets.registrations,
       check: () => undefined,
@@ -3571,6 +3577,7 @@ it.each(["普通事实", "独占正文"])(
     const requested = await requestDesktopReplicaRegistration({
       database,
       generation: "restore-generation",
+      locationId: "restore-location",
       registrations: secrets.registrations,
       enrollment: { initialization: "create", providerId: request.providerId },
       policies,
@@ -4513,6 +4520,7 @@ it("普通桌面开库沿原登记升级并合并旧版离线队列，预检及C
     const savedGuest = await requestDesktopReplicaRegistration({
       database: guest,
       generation: "upgrade-guest",
+      locationId: "upgrade-guest-location",
       registrations: secrets.registrations,
       enrollment: { initialization: "join", providerId: savedLeft.providerId, pairing },
       policies,
@@ -4963,6 +4971,7 @@ it.runIf(!!process.env.TAU_REPLICA_FULL_LIBRARY)(
         : await requestDesktopReplicaRegistration({
             database: db,
             generation: "isolated-full-source",
+            locationId: "isolated-full-source",
             enrollment: { initialization: "create", providerId: "test.storage" },
             registrations: secrets.registrations,
             check: () => undefined,

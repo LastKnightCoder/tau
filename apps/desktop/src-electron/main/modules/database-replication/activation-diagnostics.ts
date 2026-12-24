@@ -26,6 +26,10 @@ class ActivationDiagnostics {
   private step = "";
   private table?: string;
   private detail: Detail = {};
+  private innerCauses?: ReturnType<typeof activationFailure>;
+  private migrationCommitted = false;
+  private readonly resourceMigration = { committed: 0, contentIds: [] as number[] };
+  private readonly historyRecovery = { verified: 0, contentIds: [] as number[] };
   private contentId?: number;
   private completed = 0;
   private total?: number;
@@ -59,7 +63,8 @@ class ActivationDiagnostics {
     if (["backup", "catalog", "content", "register", "open"].includes(stage)) this.write("stage");
   }
 
-  at(step: string, detail: Detail = {}) {
+  at(step: string, detail: Detail = {}, cause?: unknown) {
+    this.innerCauses = cause === undefined ? undefined : activationFailure(cause);
     this.table = undefined;
     this.step = step;
     this.detail = detail;
@@ -82,6 +87,7 @@ class ActivationDiagnostics {
 
   content(id: number) {
     this.processed++;
+    this.migrationCommitted = false;
     this.contentId = id;
     this.at("content-open");
   }
@@ -89,6 +95,19 @@ class ActivationDiagnostics {
   pageBlocked(id: number) {
     this.contentId = id;
     this.at("page-blocked");
+  }
+
+  resourceMigrationCommitted(contentId: number) {
+    if (contentId !== this.contentId) return;
+    this.migrationCommitted = true;
+    this.resourceMigration.committed++;
+    if (this.resourceMigration.contentIds.length < 4)
+      this.resourceMigration.contentIds.push(contentId);
+  }
+
+  historyRecovered(contentId: number) {
+    this.historyRecovery.verified++;
+    if (this.historyRecovery.contentIds.length < 4) this.historyRecovery.contentIds.push(contentId);
   }
 
   unavailable() {
@@ -102,8 +121,13 @@ class ActivationDiagnostics {
       this.blockers.push({
         contentId: this.contentId,
         step: this.step,
-        detail: this.detail,
-        causes: error === undefined ? undefined : activationFailure(error),
+        detail: { ...this.detail, migrationCommitted: this.migrationCommitted },
+        causes:
+          error === undefined
+            ? this.innerCauses
+            : activationFailure(error)
+                .concat(this.innerCauses ?? [])
+                .slice(0, 5),
       });
   }
 
@@ -147,6 +171,8 @@ class ActivationDiagnostics {
         completed: this.completed,
         total: this.total,
         unavailable: this.missing,
+        ...(this.resourceMigration.committed ? { resourceMigration: this.resourceMigration } : {}),
+        ...(this.historyRecovery.verified ? { historyRecovery: this.historyRecovery } : {}),
         ...(this.blocked ? { blocked: this.blocked, blockers: this.blockers } : {}),
         ...(error === undefined ? {} : { causes: activationFailure(error) }),
       };

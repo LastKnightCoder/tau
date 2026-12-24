@@ -27,6 +27,7 @@ patchedDependencies:
   "@earendil-works/pi-agent-core@1.5.2": patches/@earendil-works__pi-agent-core@1.5.2.patch
   "@earendil-works/pi-coding-agent@1.5.2": patches/@earendil-works__pi-coding-agent@1.5.2.patch
   "@embedpdf/plugin-annotation@3.5.0": patches/@embedpdf__plugin-annotation@3.5.0.patch
+  "@embedpdf/plugin-render@3.5.0": patches/@embedpdf__plugin-render@3.5.0.patch
   better-sqlite3@13.2.0: patches/better-sqlite3@13.2.0.patch
   lib0@0.2.117: patches/lib0@0.2.117.patch
   slate-dom@0.126.0: patches/slate-dom@0.126.0.patch

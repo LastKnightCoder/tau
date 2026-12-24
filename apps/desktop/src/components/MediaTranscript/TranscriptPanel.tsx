@@ -1,8 +1,7 @@
 import { useReadingI18n } from "../reading.i18n";
-import { Fragment } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { NotebookPen, Pencil } from "lucide-react";
-import { cn } from "@tau/ui";
-import { FadeScroll } from "@tau/ui";
+import { cn, FadeScroll } from "@tau/ui";
 import { formatTime } from "./useTranscriptSync";
 
 interface TranscriptSegment {
@@ -91,6 +90,109 @@ const groupSegmentsByChapter = (
   return { groups, owners };
 };
 
+type SegmentRowProps = Pick<
+  TranscriptPanelProps,
+  "segmentRefsMap" | "onSegmentClick" | "speakers" | "edit"
+> & {
+  segment: TranscriptSegment;
+  index: number;
+  current: boolean;
+  cited: boolean;
+  quotedLabel?: string;
+};
+
+// 播放跳到下一句时，其余句子应保留原有 DOM 引用和选区。
+const SegmentRow = memo(function SegmentRow({
+  segment,
+  index,
+  current,
+  cited,
+  quotedLabel,
+  speakers,
+  edit,
+  segmentRefsMap,
+  onSegmentClick,
+}: SegmentRowProps) {
+  const speakerId = segment.speakerId;
+  const setElement = useCallback(
+    (element: HTMLDivElement | null) => {
+      if (element) segmentRefsMap.current.set(index, element);
+      else segmentRefsMap.current.delete(index);
+    },
+    [index, segmentRefsMap]
+  );
+  return (
+    <>
+      {speakers && speakerId && (
+        <button
+          type="button"
+          onClick={() => speakers.onRename(speakerId)}
+          className="text-tau-sm text-ink-2 hover:text-ink-1 flex cursor-pointer items-center gap-1.5 self-start pt-2.5 pr-3 pb-0.5 pl-[80px] font-medium"
+        >
+          <span aria-hidden className="bg-accent-text size-1.5 rounded-full" />
+          {speakers.nameOf(speakerId)}
+        </button>
+      )}
+      <div
+        ref={setElement}
+        data-segment-index={index}
+        className={cn(
+          "group grid cursor-pointer gap-3 rounded-[8px] px-3 py-1.5 transition-colors",
+          edit ? "grid-cols-[56px_1fr_24px]" : "grid-cols-[56px_1fr]",
+          cited
+            ? "border-accent bg-accent-soft border-l-2"
+            : current
+              ? "bg-selected"
+              : "hover:bg-hover"
+        )}
+        onClick={() => {
+          // 划选文字的 mouseup 也会触发 click：有选区时不跳播
+          if (window.getSelection()?.toString()) return;
+          onSegmentClick(segment);
+        }}
+      >
+        <span
+          className={cn(
+            "text-tau-sm pt-px font-mono tabular-nums",
+            current ? "text-accent-text" : "text-ink-3"
+          )}
+        >
+          {formatTime(segment.start)}
+        </span>
+        <span
+          className={cn(
+            "text-tau-body break-words leading-relaxed",
+            current ? "text-ink-1" : "text-ink-2"
+          )}
+        >
+          <span data-transcript-text className={cn(quotedLabel && "bg-accent-soft rounded-[3px]")}>
+            {segment.text}
+          </span>
+          {quotedLabel && (
+            <span title={quotedLabel} className="text-accent-text ml-1 inline-block align-[-1px]">
+              <NotebookPen className="size-3" strokeWidth={1.75} />
+            </span>
+          )}
+        </span>
+        {edit && (
+          <button
+            type="button"
+            aria-label={edit.label}
+            title={edit.label}
+            className="text-ink-3 hover:bg-hover hover:text-ink-1 rounded-tau-sm invisible grid size-6 place-items-center group-hover:visible focus:visible"
+            onClick={event => {
+              event.stopPropagation();
+              edit.onEdit(segment);
+            }}
+          >
+            <Pencil className="size-3.5" strokeWidth={1.75} />
+          </button>
+        )}
+      </div>
+    </>
+  );
+});
+
 const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   segments,
   currentSegmentIndex,
@@ -106,6 +208,10 @@ const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   edit,
 }) => {
   const { t } = useReadingI18n();
+  const { groups, owners } = useMemo(
+    () => groupSegmentsByChapter(segments ?? [], chapters),
+    [segments, chapters]
+  );
   if (!segments || segments.length === 0) {
     return (
       <div className="text-tau-meta text-ink-3 flex items-center justify-center py-10">
@@ -114,95 +220,27 @@ const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     );
   }
 
-  const { groups, owners } = groupSegmentsByChapter(segments, chapters);
   const hasChapters = owners !== null;
   const activeChapterIndex =
     owners && currentSegmentIndex != null ? (owners[currentSegmentIndex] ?? -1) : -1;
 
-  const renderSegment = (segment: TranscriptSegment, index: number, forceSpeaker: boolean) => {
-    const current = currentSegmentIndex === index;
-    const quoted = quotedIndexes?.has(index);
-    const speakerId = segment.speakerId;
-    const speakerChanged =
-      !!speakers && !!speakerId && (forceSpeaker || speakerId !== segments[index - 1]?.speakerId);
-
-    return (
-      <Fragment key={index}>
-        {speakerChanged && speakerId && (
-          <button
-            type="button"
-            onClick={() => speakers.onRename(speakerId)}
-            className="text-tau-sm text-ink-2 hover:text-ink-1 flex cursor-pointer items-center gap-1.5 self-start pt-2.5 pr-3 pb-0.5 pl-[80px] font-medium"
-          >
-            <span aria-hidden className="bg-accent-text size-1.5 rounded-full" />
-            {speakers.nameOf(speakerId)}
-          </button>
-        )}
-        <div
-          ref={el => {
-            if (el) segmentRefsMap.current.set(index, el);
-            else segmentRefsMap.current.delete(index);
-          }}
-          data-segment-index={index}
-          className={cn(
-            "group grid cursor-pointer gap-3 rounded-[8px] px-3 py-1.5 transition-colors",
-            edit ? "grid-cols-[56px_1fr_24px]" : "grid-cols-[56px_1fr]",
-            citedIndex === index
-              ? "border-accent bg-accent-soft border-l-2"
-              : current
-                ? "bg-selected"
-                : "hover:bg-hover"
-          )}
-          onClick={() => {
-            // 划选文字的 mouseup 也会触发 click：有选区时不跳播
-            if (window.getSelection()?.toString()) return;
-            onSegmentClick(segment);
-          }}
-        >
-          <span
-            className={cn(
-              "text-tau-sm pt-px font-mono tabular-nums",
-              current ? "text-accent-text" : "text-ink-3"
-            )}
-          >
-            {formatTime(segment.start)}
-          </span>
-          <span
-            className={cn(
-              "text-tau-body break-words leading-relaxed",
-              current ? "text-ink-1" : "text-ink-2"
-            )}
-          >
-            <span data-transcript-text className={cn(quoted && "bg-accent-soft rounded-[3px]")}>
-              {segment.text}
-            </span>
-            {quoted && (
-              <span
-                title={t("transcript.quoted")}
-                className="text-accent-text ml-1 inline-block align-[-1px]"
-              >
-                <NotebookPen className="size-3" strokeWidth={1.75} />
-              </span>
-            )}
-          </span>
-          {edit && (
-            <button
-              type="button"
-              aria-label={edit.label}
-              title={edit.label}
-              className="text-ink-3 hover:bg-hover hover:text-ink-1 rounded-tau-sm invisible grid size-6 place-items-center group-hover:visible focus:visible"
-              onClick={event => {
-                event.stopPropagation();
-                edit.onEdit(segment);
-              }}
-            >
-              <Pencil className="size-3.5" strokeWidth={1.75} />
-            </button>
-          )}
-        </div>
-      </Fragment>
-    );
-  };
+  const quotedLabel = t("transcript.quoted");
+  const renderSegment = (segment: TranscriptSegment, index: number, forceSpeaker: boolean) => (
+    <SegmentRow
+      key={index}
+      segment={segment}
+      index={index}
+      current={currentSegmentIndex === index}
+      cited={citedIndex === index}
+      quotedLabel={quotedIndexes?.has(index) ? quotedLabel : undefined}
+      speakers={
+        forceSpeaker || segment.speakerId !== segments[index - 1]?.speakerId ? speakers : undefined
+      }
+      edit={edit}
+      segmentRefsMap={segmentRefsMap}
+      onSegmentClick={onSegmentClick}
+    />
+  );
 
   return (
     // 有吸顶章节头时关闭顶部 edge fade，避免渐隐带把吸顶标题一起淡掉
@@ -259,4 +297,4 @@ const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   );
 };
 
-export default TranscriptPanel;
+export default memo(TranscriptPanel);

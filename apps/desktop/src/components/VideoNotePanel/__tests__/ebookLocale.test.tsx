@@ -34,10 +34,12 @@ vi.mock("@/commands", () => ({
   exportPdfWithDialog: mocks.pdf,
 }));
 // A minimal host composition keeps the real editor, local document and serializers.
-vi.mock("@/services/editorKit", async () => {
+vi.mock("@/services/editorKit", async importOriginal => {
+  const { prepareContentContracts } = await importOriginal<typeof import("@/services/editorKit")>();
   const { createEditorKit } = await import("@tau/editor");
   let kit: ReturnType<typeof createEditorKit> | undefined;
   return {
+    prepareContentContracts,
     createDesktopKit: (extensions: EditorExtension[] = []) =>
       (kit ??= createEditorKit({ extensions })),
     getContentKit: () => (kit ??= createEditorKit({})),
@@ -88,6 +90,14 @@ afterEach(async () => {
 const tick = () =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(250);
+  });
+// 契约准备和序列化会跨越异步模块加载，推进动画计时器不能代表导出就绪。
+const waitForExport = (command: typeof mocks.epub) =>
+  act(async () => {
+    await vi.waitFor(() => {
+      expect(mocks.error.mock.calls).toEqual([]);
+      expect(command).toHaveBeenCalledTimes(1);
+    });
   });
 const button = (text: string) =>
   [...document.querySelectorAll<HTMLButtonElement>("button")].find(
@@ -243,9 +253,7 @@ it("换语保留流、真实草稿和元数据；继续导出确认不重复结�
   );
   if (!exportButton) throw new Error("导出入口未挂载");
   await act(async () => exportButton.click());
-  await tick();
-  expect(mocks.error.mock.calls).toEqual([]);
-  expect(mocks.epub).toHaveBeenCalledTimes(1);
+  await waitForExport(mocks.epub);
   expect(mocks.pdf).not.toHaveBeenCalled();
   const payload = mocks.epub.mock.calls[0][0] as EpubExportPayload;
   expect(payload.metadata).toMatchObject({ title: "保留书名", author: "手写作者", language: "fr" });
@@ -260,7 +268,7 @@ it("换语保留流、真实草稿和元数据；继续导出确认不重复结�
     expect(onClose).not.toHaveBeenCalled();
   }
   await click(ebookTranslator.t("continue.confirm"));
-  expect(mocks.pdf).toHaveBeenCalledTimes(1);
+  await waitForExport(mocks.pdf);
   await act(async () => desktopLocaleSource.setLocale("zh-TW"));
   expect(mocks.pdf).toHaveBeenCalledTimes(1);
   const pdf = mocks.pdf.mock.calls[0][0] as PdfExportPayload;

@@ -16,6 +16,7 @@ import {
   computeContentAiStatus,
   type ContentAiDeps,
 } from "../content-ai-queue";
+import { prepareReplicaDatabaseConnection } from "../database-replication/managed";
 import ContentAiMetaTable from "../tables/content-ai-meta";
 import { must } from "../../test-support";
 
@@ -323,6 +324,22 @@ describe("content-ai-queue", () => {
     if (mode === "同钟正文编辑") expect(ContentAiMetaTable.get(mainDb, card)).toBeNull();
     else expect(ContentAiMetaTable.get(mainDb, card)?.meta.title).toBe("远端");
     expect(notifyChanged.mock.calls.flatMap(call => call[1])).toEqual([]);
+  });
+
+  it("后台生成结果在基线结束后重新核对正文，只保存仍然有效的结果", async () => {
+    const card = addCard(mainDb, LONG);
+    const response = Promise.withResolvers<{ ok: boolean; text: string }>();
+    complete.mockReturnValueOnce(response.promise);
+    queue.applySetting(SETTING);
+    queue.onDatabaseConnected("a.db");
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    const preparation = prepareReplicaDatabaseConnection(mainDb, true);
+    response.resolve({ ok: true, text: okOutput("生成的标题") });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ContentAiMetaTable.get(mainDb, card)).toBeNull();
+    preparation.finish(false);
+    await queue.idle();
+    expect(ContentAiMetaTable.get(mainDb, card)?.meta.title).toBe("生成的标题");
   });
 
   it("切库作废进行中的一轮，迟到的结果不写入", async () => {

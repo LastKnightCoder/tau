@@ -1,6 +1,8 @@
 import { act, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { RemoteVideoDepsProvider } from "@tau/shared";
+import { useDesktopRemoteVideoDeps } from "@/hooks/useDesktopRemoteVideoDeps";
 import type { VLResource, VLResourceOutlineSection, VLResourceStatus } from "@/types/vibe-learning";
 import { notebookTranslator } from "@/features/vibe-learning/i18n";
 import type { ReadingExcerptPayload, ExcerptTargetOption } from "../readingExcerpt";
@@ -70,21 +72,24 @@ function Harness({
 }) {
   const [jump, setJump] = useState<CitationJumpRequest | null>(null);
   const seq = useRef(0);
+  const remoteVideoDeps = useDesktopRemoteVideoDeps();
   return (
-    <ResourceStage
-      resource={{ ...resource, resourceType: type, markdownPath }}
-      projectId={1}
-      mainDbName="main.db"
-      chatOpen={false}
-      onToggleChat={() => undefined}
-      onClose={() => undefined}
-      onGenerate={() => undefined}
-      onGenerateOutput={() => undefined}
-      jumpTarget={jump}
-      cardsReady={cardsReady}
-      onOpenUpgrade={boundary.upgrade}
-      onJumpSection={target => setJump({ ...target, seq: ++seq.current })}
-    />
+    <RemoteVideoDepsProvider deps={remoteVideoDeps}>
+      <ResourceStage
+        resource={{ ...resource, resourceType: type, markdownPath }}
+        projectId={1}
+        mainDbName="main.db"
+        chatOpen={false}
+        onToggleChat={() => undefined}
+        onClose={() => undefined}
+        onGenerate={() => undefined}
+        onGenerateOutput={() => undefined}
+        jumpTarget={jump}
+        cardsReady={cardsReady}
+        onOpenUpgrade={boundary.upgrade}
+        onJumpSection={target => setJump({ ...target, seq: ++seq.current })}
+      />
+    </RemoteVideoDepsProvider>
   );
 }
 let host: HTMLDivElement;
