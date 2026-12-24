@@ -2497,6 +2497,7 @@ export class ReplicaStore {
                   let addresses: ReplicaRowAddress[] | undefined = [];
                   forEachPage(input, rows => {
                     this.checkCapturedRows(rows, projections);
+                    projections.validateQueued(rows);
                     for (const row of rows) changedTables.add(row.table);
                     if (isReplicaBytes(input)) small = rows;
                     if (addresses) {

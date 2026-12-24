@@ -197,6 +197,9 @@ export function mainReplicaStoreOptions(
                     projection.canProjectLocalChange?.(change) === true
                 ),
               tables: [...new Set(projections.flatMap(projection => projection.tables))],
+              validateQueued(changes) {
+                for (const projection of projections) projection.validateQueued?.(changes);
+              },
               apply(changes, source, logicalTables) {
                 entities?.begin();
                 const changed = new Set(

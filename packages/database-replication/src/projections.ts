@@ -24,6 +24,8 @@ type CaptureSnapshot =
 export type ReplicaProjectionSource = "capture" | "materialization";
 export interface ReplicaProjector {
   readonly tables: readonly string[];
+  /** 每页只校验本笔 SQL 输入，排队期间尚无本笔的逻辑版本。 */
+  validateQueued?(changes: readonly CapturedRow[]): void;
   /** 本机表读取依赖；未声明时保守重建。 */
   readonly localInputs?: readonly string[];
   /** 只有完整捕获行能确定影响范围时，才允许按行刷新本机依赖。 */
@@ -127,6 +129,9 @@ export class ReplicaProjections {
   }
   auditSource() {
     for (const check of this.#checks) check();
+  }
+  validateQueued(changes: readonly CapturedRow[]) {
+    this.#projector?.validateQueued?.(changes);
   }
   get pending() {
     return Boolean(this.#pending) || this.#captured.length > 0;

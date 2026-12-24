@@ -14,6 +14,7 @@ import {
   compareStamp,
   compareText,
   nativeValue,
+  readObject,
   sqlValue,
   referenceKey,
   type LogicalRow,
@@ -26,7 +27,7 @@ import {
   fsrsSchedule,
   fsrsStatusAfter,
 } from "@tau/shared/fsrs-schedule";
-import type { CapturedRow } from "../driver";
+import type { CapturedRow, NativeScalar } from "../driver";
 import { ReplicaRows } from "../rows";
 import type { ReplicaProjectionScope, ReplicaProjector } from "../projections";
 
@@ -112,6 +113,32 @@ type Review = {
   row: LogicalRow;
 };
 
+function reviewInput(review: Omit<Review, "row">) {
+  const time = Number(review.review_time);
+  if (!integer(time)) throw new Error("闪卡评分时间超过范围");
+  const rating = review.rating;
+  if (rating !== "hard" && rating !== "struggle" && rating !== "normal" && rating !== "easy")
+    throw new Error("闪卡评分无效");
+  if (review.schedule_version === 1n) return { time, rating } as const;
+  if (typeof review.schedule_context !== "string") throw new Error("闪卡评分缺少调度上下文");
+  const context = readObject(JSON.parse(review.schedule_context));
+  if (
+    !integer(context.cardId) ||
+    typeof context.timeZone !== "string" ||
+    !context.config ||
+    typeof context.config !== "object"
+  )
+    throw new Error("闪卡评分调度上下文无效");
+  const config = normalizeScheduleConfig(context.config);
+  if (canonicalJson(config) !== canonicalJson(context.config))
+    throw new Error("闪卡评分调度配置无效");
+  return {
+    time,
+    rating,
+    context: { cardId: context.cardId, timeZone: context.timeZone, config },
+  } as const;
+}
+
 /** 当前排期由完整保留的评分按逻辑版本重算，原评分结果仍作为来源快照保全。 */
 export function flashcardReplicaProjection(
   db: Database.Database,
@@ -162,9 +189,42 @@ export function flashcardReplicaProjection(
     .prepare("SELECT id,schedule_seed,suspended FROM flashcards WHERE id=?")
     .safeIntegers(true);
   type Card = { id: bigint; schedule_seed: string | null; suspended: bigint };
+  const readReview = db
+    .prepare(
+      "SELECT card_id,rating,review_time,schedule_version,schedule_context FROM flashcard_reviews WHERE id=?"
+    )
+    .safeIntegers(true);
+  const versionedReview = (id: NativeScalar) => {
+    const value = readReview.get(id) as Omit<Review, "row"> | undefined;
+    if (!value) throw new Error("闪卡评分事实未物化");
+    if (value.schedule_version === null) return;
+    if (value.schedule_version !== 1n && value.schedule_version !== 2n)
+      throw new Error("闪卡评分算法版本不兼容，原输入保留");
+    return value;
+  };
   return {
     localInputs: [],
     tables: ["flashcards"],
+    validateQueued(changes) {
+      for (const change of changes) {
+        if (change.operation === "delete") continue;
+        const input = inputs.get(change.table);
+        if (!input || change.table === "flashcard_references") continue;
+        // SQLite Session 的 UPDATE 省略未改字段，按主键读取同一事务的完整后值。
+        const id = change.newValues[input.id] ?? change.oldValues[input.id];
+        if (typeof id !== "bigint") throw new Error("闪卡排期缺少本机地址");
+        if (change.table === "flashcards") {
+          const card = readCard.get(id) as Card | undefined;
+          readFlashcardScheduleSeed(card?.schedule_seed);
+        } else {
+          const review = versionedReview(id);
+          if (!review) continue;
+          const { time, context } = reviewInput(review);
+          if (context?.timeZone)
+            new Intl.DateTimeFormat("en-US", { timeZone: context.timeZone }).format(time);
+        }
+      }
+    },
     apply(changes) {
       const queued = scope?.input?.()?.queued;
       if (queued) {
@@ -195,21 +255,13 @@ export function flashcardReplicaProjection(
             .safeIntegers(true)
             .all() as Card[]);
       const reviews = new Map<bigint, Review[]>();
-      const read = db
-        .prepare(
-          "SELECT card_id,rating,review_time,schedule_version,schedule_context FROM flashcard_reviews WHERE id=?"
-        )
-        .safeIntegers(true);
       const keys = ids && cards.flatMap(card => reviewIds.all(card.id) as bigint[]);
       for (const row of selected("flashcard_reviews", keys)) {
         if (row.deleted) continue;
         const key = rows.byReference(row.ref)?.local;
         if (!key || key.length !== 1) throw new Error("闪卡评分缺少稳定本机地址");
-        const value = read.get(nativeValue(key[0])) as Omit<Review, "row"> | undefined;
-        if (!value) throw new Error("闪卡评分事实未物化");
-        if (value.schedule_version === null) continue;
-        if (value.schedule_version !== 1n && value.schedule_version !== 2n)
-          throw new Error("闪卡评分算法版本不兼容，原输入保留");
+        const value = versionedReview(nativeValue(key[0]));
+        if (!value) continue;
         const list = reviews.get(value.card_id) ?? [];
         list.push({ ...value, row });
         reviews.set(value.card_id, list);
@@ -259,26 +311,9 @@ export function flashcardReplicaProjection(
             compareText(referenceKey(left.row.ref), referenceKey(right.row.ref))
         );
         for (const review of ordered) {
-          const time = Number(review.review_time);
-          if (!integer(time)) throw new Error("闪卡评分时间超过范围");
-          if (!["hard", "struggle", "normal", "easy"].includes(review.rating))
-            throw new Error("闪卡评分无效");
+          const { time, rating, context } = reviewInput(review);
           recomputed++;
-          if (review.schedule_version === 2n) {
-            if (typeof review.schedule_context !== "string")
-              throw new Error("闪卡评分缺少调度上下文");
-            const context = JSON.parse(review.schedule_context);
-            if (
-              !context ||
-              !integer(context.cardId) ||
-              typeof context.timeZone !== "string" ||
-              !context.config ||
-              typeof context.config !== "object"
-            )
-              throw new Error("闪卡评分调度上下文无效");
-            const config = normalizeScheduleConfig(context.config);
-            if (canonicalJson(config) !== canonicalJson(context.config))
-              throw new Error("闪卡评分调度配置无效");
+          if (context) {
             const outcome = scheduleCardReview(
               {
                 id: context.cardId,
@@ -289,9 +324,9 @@ export function flashcardReplicaProjection(
                 lastReviewTime: last,
                 srs,
               },
-              review.rating as "hard" | "struggle" | "normal" | "easy",
+              rating,
               time,
-              config,
+              context.config,
               context.timeZone
             );
             due = outcome.dueTime;
@@ -306,7 +341,7 @@ export function flashcardReplicaProjection(
             const next = fsrsSchedule(
               stability !== null && difficulty !== null ? { stability, difficulty } : null,
               fsrsElapsedDays(last, time),
-              fsrsGradeOf(review.rating as "hard" | "struggle" | "normal" | "easy")
+              fsrsGradeOf(rating)
             );
             due = time + fsrsIntervalMs(next.intervalDays);
             last = time;

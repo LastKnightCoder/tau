@@ -145,6 +145,64 @@ it.for(["连续确认", "重开恢复"])(
   }
 );
 
+it(
+  "无效闪卡排期在入队前整笔回滚，后续正常评分仍能同步",
+  { timeout: 60000 },
+  async ({ onTestFinished }) => {
+    const connect = await capturedLibrary(onTestFinished);
+    const { store, db, queue, close } = await connect();
+    try {
+      await store.reconcileRemote();
+      const deck = FlashcardTable.createDeck(db, { name: "排期校验" });
+      const [card] = FlashcardTable.createFlashcards(db, {
+        cards: [
+          {
+            deckId: deck.id,
+            type: "qa",
+            ...(await prepareFlashcardQuestion("评分")),
+            data: { answer: "答案" },
+          },
+        ],
+      });
+      const review = () =>
+        FlashcardTable.submitReview(db, { deckId: deck.id, cardId: card.id, rating: "normal" });
+      await store.reconcileRemote();
+      // 旧路径先提交并确认了未知版本的评分，直到排期重放才失败。
+      expect(
+        db.transaction(() => {
+          review();
+          db.prepare("UPDATE flashcard_reviews SET schedule_version=99 WHERE card_id=?").run(
+            card.id
+          );
+        })
+      ).toThrow(/算法版本/);
+      expect(FlashcardTable.getFlashcard(db, card.id)?.reviewCount).toBe(0);
+      expect(queue.pending()).toBe(false);
+      review();
+      await store.reconcileRemote();
+      expect(() =>
+        db.prepare("UPDATE flashcards SET schedule_seed='{}' WHERE id=?").run(card.id)
+      ).toThrow(/排期起点/);
+      expect(() =>
+        db.prepare("UPDATE flashcard_reviews SET rating='unknown' WHERE card_id=?").run(card.id)
+      ).toThrow(/评分无效/);
+      // 大事务经临时文件分页，不能只校验内存里的变化集。
+      expect(() =>
+        db
+          .prepare("UPDATE flashcard_reviews SET notes=?,schedule_context=NULL WHERE card_id=?")
+          .run("x".repeat(3 * 1024 * 1024), card.id)
+      ).toThrow(/调度上下文/);
+      expect(queue.pending()).toBe(false);
+      review();
+      await store.reconcileRemote();
+      expect(FlashcardTable.getFlashcard(db, card.id)?.reviewCount).toBe(2);
+      expect(queue.pending()).toBe(false);
+    } finally {
+      await close();
+    }
+  }
+);
+
 it("本机队列中的表格新增正文持有，确认前后均保留项目和表格两份引用", async ({ onTestFinished }) => {
   const connect = await capturedLibrary(onTestFinished);
   const { store, db, close } = await connect();
