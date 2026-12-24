@@ -192,6 +192,24 @@ export async function compileReplicationProfile(
   policies: Readonly<Record<string, TablePolicy>>,
   digest: Digest
 ): Promise<ReplicationProfile> {
+  const { bytes, finish } = prepareReplicationProfile(catalog, policies);
+  return finish(await digest(bytes));
+}
+
+/** 结构迁移在 SQLite 提交前必须同步登记新规则，不能跨异步边界持有写事务。 */
+export function compileReplicationProfileSync(
+  catalog: readonly TableDefinition[],
+  policies: Readonly<Record<string, TablePolicy>>,
+  digest: (bytes: Uint8Array) => string
+): ReplicationProfile {
+  const { bytes, finish } = prepareReplicationProfile(catalog, policies);
+  return finish(digest(bytes));
+}
+
+function prepareReplicationProfile(
+  catalog: readonly TableDefinition[],
+  policies: Readonly<Record<string, TablePolicy>>
+) {
   const definition: NonNullable<ReplicationProfile["definition"]> = JSON.parse(
     JSON.stringify({ version: 1, catalog, policies })
   );
@@ -795,21 +813,20 @@ export async function compileReplicationProfile(
     .filter(table => policies[table.name]?.scope === "projection")
     .sort((a, b) => compareText(a.name, b.name))
     .map(shape);
-  const hash = await digest(
-    new TextEncoder().encode(
-      canonicalJson({
-        ...description,
-        tables: shapes,
-        ...(allocatorPools.length ? { allocatorPools } : {}),
-        ...(projections.length ? { projections } : {}),
-      })
-    )
+  const bytes = new TextEncoder().encode(
+    canonicalJson({
+      ...description,
+      tables: shapes,
+      ...(allocatorPools.length ? { allocatorPools } : {}),
+      ...(projections.length ? { projections } : {}),
+    })
   );
-  if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("复制 schema 指纹无效");
   return {
-    ...description,
-    hash,
-    definition,
+    bytes,
+    finish(hash: string): ReplicationProfile {
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("复制 schema 指纹无效");
+      return { ...description, hash, definition };
+    },
   };
 }
 

@@ -118,7 +118,12 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
       scope: MobileCaptureScope;
       anchor: ProfileAnchor;
       catalog?: readonly import("@tau/database-replication/catalog").ReplicationCatalogTable[];
-      boundary?: { id: string; original: MobileCaptureScope["configuration"]; through: number };
+      boundary?: {
+        id: string;
+        layout?: string;
+        original: MobileCaptureScope["configuration"];
+        through: number;
+      };
       policies?: Readonly<Record<string, import("@tau/db-schema/replication").TablePolicy>>;
     };
     output: void;

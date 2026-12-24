@@ -20,6 +20,8 @@ pub(crate) struct Boundary {
     pub original: CaptureConfiguration,
     tables: Vec<String>,
     archive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<String>,
 }
 
 pub(crate) fn read(db: &Connection) -> Result<Option<Boundary>, String> {
@@ -37,7 +39,18 @@ pub(crate) fn read(db: &Connection) -> Result<Option<Boundary>, String> {
         .map_err(|_| STALE)?
         .to_string()
         != value.id
-        || value.revision != migrator::main_schema_version()
+        || value.revision <= 0
+        || value.revision > migrator::main_schema_version()
+        || migrator::get_meta(db, "main_schema_version")?.as_deref()
+            != Some(&value.revision.to_string())
+        || value
+            .archive
+            .as_deref()
+            .is_some_and(|s| !capture::layout::valid_hash(s))
+        || value
+            .layout
+            .as_deref()
+            .is_some_and(|s| !capture::layout::valid_hash(s))
         || value.through < 0
         || (value.through > 0) != value.archive.is_some()
         || value
@@ -46,6 +59,12 @@ pub(crate) fn read(db: &Connection) -> Result<Option<Boundary>, String> {
             .iter()
             .any(|name| !value.tables.contains(name))
     {
+        return Err(STALE.into());
+    }
+    let writer:Option<String>=db.query_row(
+        "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_state WHERE id='main'",
+        [],|r|r.get(0)).optional().map_err(|_|STALE)?.flatten();
+    if writer != value.layout {
         return Err(STALE.into());
     }
     Ok(Some(value))
@@ -58,8 +77,19 @@ impl Boundary {
             ..self.original.clone()
         }
     }
+    pub fn verify_current(&self, db: &Connection) -> Result<(), String> {
+        let config = self.configuration();
+        capture::verify_configuration(db, &config)?;
+        if let Some(id) = self.layout.as_deref() {
+            capture::layout::verify(db, id, &config)?;
+        }
+        Ok(())
+    }
     pub fn check(&self, config: &CaptureConfiguration) -> Result<(), String> {
-        if &self.configuration() != config {
+        if self.layout.is_some() {
+            return Err("REPLICA_UPGRADE_PENDING: 多代原件已保存在本机，等待分代回放".into());
+        }
+        if self.revision != migrator::main_schema_version() || &self.configuration() != config {
             return Err(STALE.into());
         }
         Ok(())
@@ -111,14 +141,53 @@ fn digest(path: &std::path::Path) -> Result<String, String> {
         .collect())
 }
 
+pub(crate) const RESERVE: u64 = 64 * 1024 * 1024;
+#[cfg(unix)]
+pub(crate) fn has_space(db: &Connection, copies: u64) -> Result<bool, String> {
+    let Some(file) = db.path().filter(|p| !p.is_empty()) else {
+        return Ok(true);
+    };
+    let Ok(disk) = rustix::fs::statvfs(file) else {
+        return Ok(false);
+    };
+    let bytes: u64 = db
+        .query_row(
+            "SELECT page_count * page_size FROM pragma_page_count,pragma_page_size",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(disk.f_bavail.saturating_mul(disk.f_frsize)
+        >= bytes.saturating_mul(copies).saturating_add(RESERVE))
+}
+#[cfg(not(unix))]
+pub(crate) fn has_space(_: &Connection, _: u64) -> Result<bool, String> {
+    Ok(true)
+}
+
 pub(crate) fn begin(
     db: &Connection,
     scope: &CaptureScope,
     tables: Vec<String>,
 ) -> Result<(), String> {
-    if let Some(saved) = read(db)? {
-        capture::verify_configuration(db, &scope.configuration)?;
-        return saved.check(&scope.configuration);
+    begin_with_budget(db, scope, tables, false)
+}
+
+fn begin_with_budget(
+    db: &Connection,
+    scope: &CaptureScope,
+    tables: Vec<String>,
+    avoid_copy: bool,
+) -> Result<(), String> {
+    let saved = read(db)?;
+    if let Some(boundary) = &saved {
+        if boundary.configuration() != scope.configuration {
+            return Err(STALE.into());
+        }
+        boundary.verify_current(db)?;
+        if boundary.revision == migrator::main_schema_version() {
+            return Ok(());
+        }
     }
     if !super::required(db)? {
         return Err(STALE.into());
@@ -131,23 +200,59 @@ pub(crate) fn begin(
     config.tables.extend(tables);
     config.tables.sort();
     config.tables.dedup();
-    let mut boundary = Boundary {
+    let through: i64 = db
+        .query_row(
+            "SELECT coalesce(max(id),0) FROM replica_capture_batches",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let raw = migrator::get_meta(db, KEY)?;
+    let segmented = saved.is_some() || (through > 0 && (avoid_copy || !has_space(db, 1)?));
+    let mut boundary = saved.unwrap_or_else(|| Boundary {
         id: uuid::Uuid::new_v4().to_string(),
         revision: migrator::main_schema_version(),
-        through: db
-            .query_row(
-                "SELECT coalesce(max(id),0) FROM replica_capture_batches",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(|e| e.to_string())?,
-        original: current.configuration,
+        through: if segmented { 0 } else { through },
+        original: current.configuration.clone(),
         tables: config.tables.clone(),
         archive: None,
+        layout: None,
+    });
+    let seal = if segmented {
+        let revision = migrator::get_meta(db, "main_schema_version")?
+            .ok_or(STALE)?
+            .parse::<i64>()
+            .map_err(|_| STALE)?;
+        if revision <= 0 || revision > migrator::main_schema_version() {
+            return Err(STALE.into());
+        }
+        Some(capture::layout::seal(
+            db,
+            &current.configuration,
+            raw.clone(),
+            boundary.layout.as_deref(),
+            revision,
+        )?)
+    } else {
+        None
+    };
+    boundary.revision = migrator::main_schema_version();
+    boundary.tables = config.tables.clone();
+    // 未保留旧物理映像时，拒绝旧业务行被迁移过程悄悄回填。
+    let changes = if segmented {
+        let mut session = rusqlite::session::Session::new(db).map_err(|e| e.to_string())?;
+        for name in &current.configuration.tables {
+            session
+                .attach(Some(name.as_str()))
+                .map_err(|e| e.to_string())?;
+        }
+        Some(session)
+    } else {
+        None
     };
     let mut created = None;
     let result = (|| {
-        if boundary.through > 0 {
+        if !segmented && boundary.through > 0 {
             let path = boundary.file(db)?;
             let file = OpenOptions::new()
                 .write(true)
@@ -176,29 +281,51 @@ pub(crate) fn begin(
             },
             |tx| {
                 capture::validate(tx, &config).map_err(|e| e.to_string())?;
-                let updated=tx.execute(
-                    "UPDATE replica_capture_state SET configuration=?1,schema_cookie=(SELECT schema_version FROM pragma_schema_version) WHERE id='main'",
-                    [serde_json::to_string(&config).map_err(|e|e.to_string())?],
-                ).map_err(|e|e.to_string())?;
+                if changes.as_ref().is_some_and(|session| !session.is_empty()) {
+                    return Err("REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留".into());
+                }
+                if let Some(seal) = seal {
+                    boundary.layout = Some(seal.install(tx, &config)?);
+                } else {
+                    let updated=tx.execute(
+                        "UPDATE replica_capture_state SET configuration=?1,schema_cookie=(SELECT schema_version FROM pragma_schema_version) WHERE id='main'",
+                        [serde_json::to_string(&config).map_err(|e|e.to_string())?],
+                    ).map_err(|e|e.to_string())?;
+                    if updated != 1 {
+                        return Err(STALE.into());
+                    }
+                }
+                let next = serde_json::to_string(&boundary).map_err(|e| e.to_string())?;
+                let now = crate::database::common::now_millis();
+                let updated = if let Some(raw) = raw {
+                    tx.execute(
+                        "UPDATE schema_meta SET value=?2,updated_at=?3 WHERE key=?1 AND value=?4",
+                        params![KEY, next, now, raw],
+                    )
+                } else {
+                    tx.execute(
+                        "INSERT INTO schema_meta(key,value,updated_at) VALUES(?1,?2,?3)",
+                        params![KEY, next, now],
+                    )
+                }
+                .map_err(|e| e.to_string())?;
                 if updated != 1 {
                     return Err(STALE.into());
                 }
-                tx.execute(
-                    "INSERT INTO schema_meta(key,value,updated_at) VALUES(?1,?2,?3)",
-                    params![
-                        KEY,
-                        serde_json::to_string(&boundary).map_err(|e| e.to_string())?,
-                        crate::database::common::now_millis()
-                    ],
-                )
-                .map_err(|e| e.to_string())?;
                 Ok(())
             },
         )
     })();
     if result.is_err() && matches!(read(db), Ok(None)) {
         if let Some(path) = created {
-            let _ = fs::remove_file(path);
+            if fs::remove_file(path).is_ok()
+                && boundary.archive.is_none()
+                && result
+                    .as_ref()
+                    .is_err_and(|e| e.starts_with("REPLICA_STORAGE_FULL"))
+            {
+                return begin_with_budget(db, scope, config.tables, true);
+            }
         }
     }
     result

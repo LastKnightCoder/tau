@@ -1,5 +1,7 @@
 import { randomUUID, createHash } from "node:crypto";
 import { mkdir, open, rm } from "node:fs/promises";
+import { statfsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
@@ -11,11 +13,13 @@ import type { ReplicaRegistration } from "@tau/database-replication/registration
 import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import {
   canonicalJson,
-  compileReplicationProfile,
+  compileReplicationProfileSync,
   replicaMetadataPolicies,
 } from "@tau/db-schema/replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type { ensureMainSchema } from "../main-schema";
+import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
+import { activeLayout, sealLayout } from "./capture-layout";
 import { ReplicaDriver } from "./driver";
 
 export const upgradeKey = "replica:pending-upgrade";
@@ -29,6 +33,7 @@ interface Boundary {
   revision: number;
   through: string;
   archive?: string;
+  layout?: string;
 }
 export interface PendingUpgrade {
   boundary: Boundary;
@@ -74,6 +79,38 @@ export function checkUpgrade(db: Database.Database, boundary: Boundary) {
     invalid();
 }
 
+// 规划工作库和逆向改写的 WAL 可能同时达到整库量级。旧副本转换还需要一份私有输入。
+function upgradeSpace(db: Database.Database, directory: string, copies: number) {
+  let disk;
+  try {
+    disk = statfsSync(directory, { bigint: true });
+  } catch {
+    return false;
+  }
+  const size =
+    BigInt(db.pragma("page_count", { simple: true }) as bigint) *
+    BigInt(db.pragma("page_size", { simple: true }) as bigint);
+  return disk.bavail * disk.bsize >= size * BigInt(copies) + 64n * 1024n * 1024n;
+}
+
+export function checkUpgradeSpace(db: Database.Database, boundary: Boundary) {
+  if (boundary.layout)
+    throw new Error("REPLICA_UPGRADE_PENDING: 多代原件已保存在本机，等待分代回放");
+  if (!upgradeSpace(db, tmpdir(), boundary.archive ? 3 : 2) || !upgradeSpace(db, db.name, 0))
+    throw new Error("REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留");
+}
+
+function current(db: Database.Database) {
+  const catalog = readReplicationCatalog(db);
+  const policies = requireMainReplicationPolicies(catalog);
+  const profile = compileReplicationProfileSync(
+    catalog,
+    { ...policies, ...replicaMetadataPolicies },
+    bytes => createHash("sha256").update(bytes).digest("hex")
+  );
+  return { profile, tables: mainReplicaCaptureTables(policies) };
+}
+
 // 结构变化与待处理标记同时提交。只有旧队列非空才需要保留能按原表布局逆放的数据库。
 export async function prepareLocalSchema(
   db: Database.Database,
@@ -91,12 +128,103 @@ export async function prepareLocalSchema(
   );
   const saved = read.get(upgradeKey) as { value: string | null } | undefined;
   const folder = (id: string) => join(root, "replica-upgrades", id);
+  const active =
+    db
+      .prepare(
+        "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_state WHERE id='main'"
+      )
+      .pluck()
+      .get() ?? undefined;
   let boundary: Boundary;
+  const version = Number(
+    db.prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'").pluck().get()
+  );
+  const resume = (previous: Boundary | null) => {
+    const path = readMainReplicaProfilePath(db, registration);
+    const last = path.steps.at(-1);
+    if (
+      !last ||
+      last.schemaRevision > version ||
+      !path.steps.some(step => step.profile === from) ||
+      (!previous && last.profile !== from) ||
+      !Number.isSafeInteger(version) ||
+      version <= 0 ||
+      version > SCHEMA_REVISION
+    )
+      invalid();
+    const seal = sealLayout(
+      db,
+      { sourceId, generation, actor, epoch, profileHash: last.profile },
+      saved?.value ?? null,
+      version
+    );
+    let installed: PendingUpgrade | undefined;
+    check();
+    driver.start(seal.tables);
+    try {
+      const beforeCommit = () => {
+        check();
+        if (!db.inTransaction || installed) invalid();
+        if (previous) checkUpgrade(db, previous);
+        // 捕获表的业务回填需要专门的逆向材料，仅凭列序不能证明可以还原。
+        driver.writeChanges(() => {
+          throw new Error("REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留");
+        });
+        const { profile, tables } = current(db);
+        rememberMainReplicaProfileStep(db, registration, profile, SCHEMA_REVISION);
+        const layout = seal.install(
+          { sourceId, generation, actor, epoch, profileHash: profile.hash, tables },
+          SCHEMA_REVISION
+        );
+        const next = {
+          ...identity,
+          id: previous?.id ?? randomUUID(),
+          through: previous?.through ?? "0",
+          ...(previous?.archive ? { archive: previous.archive } : {}),
+          layout,
+        };
+        const value = canonicalJson(next);
+        const changed = previous
+          ? db
+              .prepare("UPDATE schema_meta SET value=?,updated_at=? WHERE key=? AND value=?")
+              .run(value, Date.now(), upgradeKey, saved?.value)
+          : db
+              .prepare("INSERT INTO schema_meta(value,updated_at,key) VALUES(?,?,?)")
+              .run(value, Date.now(), upgradeKey);
+        if (changed.changes !== 1) invalid();
+        installed = {
+          boundary: next,
+          registration,
+          target: profile.hash,
+          directory: folder(next.id),
+        };
+      };
+      migrate(db, { check, beforeCommit });
+      if (!installed && !previous && version === SCHEMA_REVISION)
+        db.transaction(beforeCommit).immediate();
+    } finally {
+      driver.stop();
+    }
+    if (!installed) invalid();
+    return installed;
+  };
   if (saved) {
     if (!saved.value) invalid();
-    const value = JSON.parse(saved.value);
+    let value;
+    try {
+      value = JSON.parse(saved.value);
+    } catch {
+      invalid();
+    }
     if (
       !value ||
+      value.layout !== active ||
+      !Number.isSafeInteger(value.revision) ||
+      value.revision <= 0 ||
+      value.revision > SCHEMA_REVISION ||
+      value.revision !== version ||
+      (value.layout !== undefined &&
+        (typeof value.layout !== "string" || !/^[0-9a-f]{64}$/.test(value.layout))) ||
       typeof value.id !== "string" ||
       !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.id) ||
       typeof value.through !== "string" ||
@@ -107,12 +235,29 @@ export async function prepareLocalSchema(
       invalid();
     boundary = {
       ...identity,
+      revision: value.revision,
+      ...(value.layout ? { layout: value.layout } : {}),
       id: value.id,
       through: value.through,
       ...(value.through === "0" ? {} : { archive: value.archive }),
     };
-    if (saved.value !== canonicalJson(boundary)) invalid();
+    if (saved.value !== canonicalJson(boundary) || BigInt(boundary.through) > 9223372036854775807n)
+      invalid();
+    if (boundary.revision < SCHEMA_REVISION) return resume(boundary);
+    if (boundary.layout) {
+      const { profile, tables } = current(db);
+      activeLayout(
+        db,
+        boundary.layout,
+        { sourceId, generation, actor, epoch, profileHash: profile.hash, tables },
+        true
+      );
+      if (readMainReplicaProfilePath(db, registration).steps.at(-1)?.profile !== profile.hash)
+        invalid();
+      return { boundary, registration, target: profile.hash, directory: folder(boundary.id) };
+    }
   } else {
+    if (active !== undefined) invalid();
     const stamp = driver.stamp();
     const through = String(
       db
@@ -123,17 +268,21 @@ export async function prepareLocalSchema(
     );
     if (through === "0" && db.prepare("SELECT 1 FROM replica_capture_parts LIMIT 1").get())
       invalid();
+    if (through !== "0" && !upgradeSpace(db, root, 1)) return resume(null);
     const id = randomUUID();
     boundary = { ...identity, id, through };
     const directory = folder(id);
+    let migrating = false;
     try {
       if (through !== "0") {
         await mkdir(join(root, "replica-upgrades"), { recursive: true, mode: 0o700 });
         await mkdir(directory, { mode: 0o700 });
         const file = join(directory, "original.db");
         await db.backup(file, {
-          progress: () => {
+          progress: ({ totalPages, remainingPages }) => {
             check();
+            if ((totalPages - remainingPages) % 8192 < 128 && !upgradeSpace(db, directory, 0))
+              throw new Error("REPLICA_STORAGE_FULL");
             return 128;
           },
         });
@@ -149,22 +298,27 @@ export async function prepareLocalSchema(
           Date.now()
         );
       };
+      migrating = true;
       migrate(db, { check, beforeCommit: record });
       if (!read.get(upgradeKey)) db.transaction(record).immediate();
     } catch (error) {
-      if (boundary.through !== "0" && !read.get(upgradeKey))
+      if (boundary.through !== "0" && !read.get(upgradeKey)) {
         await rm(directory, { recursive: true, force: true });
+        if (
+          !migrating &&
+          error instanceof Error &&
+          (error.message === "REPLICA_STORAGE_FULL" ||
+            ["ENOSPC", "SQLITE_FULL"].includes(Reflect.get(error, "code"))) &&
+          stamp === driver.stamp()
+        )
+          return resume(null);
+      }
       throw error;
     }
   }
   check();
   const stamp = driver.stamp();
-  const catalog = readReplicationCatalog(db);
-  const profile = await compileReplicationProfile(
-    catalog,
-    { ...requireMainReplicationPolicies(catalog), ...replicaMetadataPolicies },
-    async bytes => createHash("sha256").update(bytes).digest("hex")
-  );
+  const { profile } = current(db);
   check();
   db.transaction(() => {
     if (stamp !== driver.stamp()) invalid();

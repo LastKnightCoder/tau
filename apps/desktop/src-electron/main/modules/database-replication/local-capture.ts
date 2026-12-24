@@ -1,4 +1,10 @@
-import { checkUpgrade, upgradeKey, type DesktopSyncUpgrade } from "./pending-upgrade";
+import { activeLayout, advanceLayout } from "./capture-layout";
+import {
+  checkUpgradeSpace,
+  checkUpgrade,
+  upgradeKey,
+  type DesktopSyncUpgrade,
+} from "./pending-upgrade";
 import type { SyncUpgradeResult } from "./sync-upgrade";
 import { rm } from "node:fs/promises";
 import type { TablePolicy } from "@tau/db-schema/replication";
@@ -56,6 +62,7 @@ function journal(
 ) {
   const { driver } = store,
     { db } = driver;
+  const layout = upgrade?.boundary.layout;
   const configuration = canonicalJson(capture);
   const schema = db.prepare("PRAGMA main.schema_version").safeIntegers().pluck();
   const pending = db.prepare("SELECT 1 FROM main.replica_capture_batches LIMIT 1");
@@ -70,7 +77,7 @@ function journal(
     if (upgrade) checkUpgrade(db, upgrade.boundary);
     if (
       !binding.get(
-        configuration,
+        layout ? activeLayout(db, layout, capture).raw : configuration,
         schema.get(),
         capture.sourceId,
         capture.epoch,
@@ -89,7 +96,7 @@ function journal(
     db.transaction(() => {
       checkUpgrade(db, upgrade.boundary);
       if (capture.profileHash !== upgrade.target) throw new Error("REPLICA_PROFILE_CHANGED");
-      configure.run(configuration, schema.get());
+      if (!layout) configure.run(configuration, schema.get());
       check();
     }).immediate();
   } else if (!pending.get()) {
@@ -131,8 +138,10 @@ function journal(
           "read" in input ? input.sha256 : createHash("sha256").update(input).digest("hex");
         const count = Math.ceil(length / partSize);
         const before = changes.get() as bigint;
-        const configured = configure.run(configuration, schema.get()).changes;
-        const batch = insert.run(randomUUID(), configuration, length, count, digest);
+        const prior = layout ? activeLayout(db, layout, capture) : undefined;
+        const configured = prior ? 1 : configure.run(configuration, schema.get()).changes;
+        const transaction = randomUUID();
+        const batch = insert.run(transaction, prior?.raw ?? configuration, length, count, digest);
         if (batch.changes !== 1) throw new Error("REPLICA_CAPTURE_CONFLICT: 捕获批次未落盘");
         const id = batch.lastInsertRowid;
         const verified = "read" in input ? createHash("sha256") : undefined;
@@ -152,6 +161,7 @@ function journal(
           )
             throw new Error("REPLICA_CAPTURE_CONFLICT: 捕获分片未落盘");
         }
+        if (prior) advanceLayout(db, capture, prior, BigInt(id), transaction, digest);
         if (changes.get() !== before + BigInt(configured + count + 1))
           throw new Error("REPLICA_LOCAL_CAPTURE_SIDE_EFFECT: 登记原件产生额外写入");
         if (verified && digest !== verified.digest("hex"))
@@ -395,6 +405,7 @@ export function desktopLocalCapture(
     started = true;
     if (upgrade) {
       const pending = upgrade;
+      checkUpgradeSpace(store.driver.db, pending.boundary);
       checkpoint = startUpgradeCheckpoint(store, file, signal);
       const guard = () => {
         check();

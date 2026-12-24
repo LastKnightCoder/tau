@@ -1,5 +1,9 @@
 // @vitest-environment node
-import { it, expect } from "vitest";
+import { canonicalJson } from "@tau/db-schema/replication";
+import { randomUUID } from "node:crypto";
+import { upgradeKey } from "../../main/modules/database-replication/pending-upgrade";
+import { it, expect, vi } from "vitest";
+import * as fs from "node:fs";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, writeFileSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +20,11 @@ import { ensureMainSchema, initializeReplicaMainSchema } from "../../main/module
 import { upgradeWorkers } from "./activation-worker-fixture";
 import { openUpgradeFixture } from "./deferred-upgrade-fixture";
 import { seedOldUpgrade } from "./upgrade-seed";
+
+vi.mock("node:fs", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, statfsSync: vi.fn(actual.statfsSync) };
+});
 
 it
   .runIf(process.env.TAU_DESKTOP_UPGRADE_CRASH === "1")
@@ -451,3 +460,125 @@ it("升级期间待收的远端事件与本机编辑都保留，正常合并后�
     next.close();
   }
 }, 60000);
+
+it.for(["旧版刚提交结构", "旧版已有编辑"])(
+  "%s时接管未完成升级，重开和旧转换重试均不覆盖原件",
+  { timeout: 60000 },
+  async (stage, { onTestFinished }) => {
+    const empty = stage === "旧版刚提交结构";
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "successive.db");
+    const registration = await offlineSeed(file, workers);
+    const original = new Database(file).defaultSafeIntegers(true);
+    const { sourceId, generation, epoch, actor, profileHash: from } = registration;
+    const marker = canonicalJson({
+      id: randomUUID(),
+      sourceId,
+      generation,
+      epoch,
+      actor,
+      from,
+      revision: SCHEMA_REVISION - 1,
+      through: empty ? "2" : "1",
+      archive: "b".repeat(64),
+    });
+    original
+      .prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'")
+      .run(String(SCHEMA_REVISION - 1));
+    original.prepare("INSERT INTO schema_meta VALUES(?,?,1)").run(upgradeKey, marker);
+    if (empty) original.exec("DELETE FROM replica_capture_state");
+    const before = history(original);
+    original.close();
+    const open = () => openUpgradeFixture(file, registration, workers.directory, workers);
+    if (!empty) {
+      await expect(
+        openUpgradeFixture(file, registration, workers.directory, workers, {}, (db, options) => {
+          ensureMainSchema(db, {
+            ...options,
+            beforeCommit() {
+              db.exec("UPDATE home_panel_layout SET sort=100 WHERE panel_id='offline'");
+              options?.beforeCommit?.();
+            },
+          });
+        })
+      ).rejects.toThrow(/REPLICA_UPGRADE_STALE/);
+    }
+    const session = await open();
+    try {
+      const layout = session.pending?.boundary.layout;
+      const material = session.db
+        .prepare("SELECT value FROM schema_meta WHERE key=?")
+        .pluck()
+        .get("replica:capture-layout:" + layout) as string;
+      expect(JSON.parse(material).marker).toBe(marker);
+      expect(history(session.db)).toEqual(before);
+      await expect(session.store.reconcileRemote()).rejects.toThrow("REPLICA_UPGRADE_PENDING");
+      session.store.write(db =>
+        db.exec("UPDATE home_panel_layout SET sort=87 WHERE panel_id='offline'")
+      );
+      const raw = session.db
+        .prepare("SELECT configuration FROM replica_capture_batches ORDER BY id DESC LIMIT 1")
+        .pluck()
+        .get() as string;
+      expect(JSON.parse(raw).writeLayout.id).toBe(layout);
+    } finally {
+      session.close();
+    }
+    const next = await open();
+    try {
+      expect(
+        next.db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'").pluck().get()
+      ).toBe(87n);
+      const prior = history(next.db);
+      next.db.exec(
+        "CREATE TEMP TRIGGER fail_head BEFORE UPDATE ON main.replica_capture_state BEGIN SELECT RAISE(ABORT,'head fault'); END"
+      );
+      expect(() =>
+        next.store.write(db =>
+          db.exec("UPDATE home_panel_layout SET sort=88 WHERE panel_id='offline'")
+        )
+      ).toThrow("head fault");
+      expect(history(next.db)).toEqual(prior);
+      expect(
+        next.db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'").pluck().get()
+      ).toBe(87n);
+      next.db.exec("DROP TRIGGER fail_head");
+      next.store.write(db =>
+        db.exec("UPDATE home_panel_layout SET sort=89 WHERE panel_id='offline'")
+      );
+      const final = history(next.db);
+      expect(final.batches.slice(0, before.batches.length)).toEqual(before.batches);
+      expect(final.parts.slice(0, before.parts.length)).toEqual(before.parts);
+      expect(final.events).toEqual(before.events);
+      healthy(next.db);
+    } finally {
+      next.close();
+    }
+  }
+);
+
+it.for(["复制前", "复制途中"])(
+  "%s空间不足时保留原件并允许新编辑，后台不启动旧转换",
+  { timeout: 60000 },
+  async (stage, { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "constrained.db");
+    const registration = await offlineSeed(file, workers);
+    const space = fs.statfsSync(workers.directory, { bigint: true });
+    if (stage === "复制途中") vi.mocked(fs.statfsSync).mockReturnValueOnce(space);
+    vi.mocked(fs.statfsSync).mockReturnValueOnce({ ...space, bavail: 0n });
+    const session = await openUpgradeFixture(file, registration, workers.directory, workers);
+    try {
+      const { store, db, pending } = session;
+      if (!pending) throw new Error("未保留升级边界");
+      expect(fs.existsSync(join(pending.directory, "original.db"))).toBe(false);
+      const before = history(db);
+      store.write(db => db.exec("UPDATE home_panel_layout SET sort=77 WHERE panel_id='offline'"));
+      expect(history(db).batches.length).toBeGreaterThan(before.batches.length);
+      await expect(store.reconcileRemote()).rejects.toThrow("REPLICA_UPGRADE_PENDING");
+      healthy(db);
+    } finally {
+      session.close();
+    }
+  }
+);

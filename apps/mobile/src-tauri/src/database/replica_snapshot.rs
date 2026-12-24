@@ -33,6 +33,11 @@ fn copy_pages(
         return Err(FAILURE.into());
     }
     // 来源读事务固定同一版本；只复制私有文件，不序列化完整映像。
+    #[cfg(unix)]
+    let destination_file = destination
+        .path()
+        .filter(|file| !file.is_empty())
+        .map(PathBuf::from);
     let backup = unsafe {
         ffi::sqlite3_backup_init(
             destination.handle(),
@@ -44,9 +49,23 @@ fn copy_pages(
     if backup.is_null() {
         return Err(FAILURE.into());
     }
+    let mut steps = 0;
     let status = loop {
         if cancelled.load(Ordering::Relaxed) {
             break ffi::SQLITE_INTERRUPT;
+        }
+        // 复制期间其他文件也可能增长。让出保留空间前仍须正常结束 backup 句柄。
+        steps += 1;
+        #[cfg(unix)]
+        if steps % 64 == 0
+            && destination_file.as_ref().is_some_and(|file| {
+                rustix::fs::statvfs(file).is_ok_and(|disk| {
+                    disk.f_bavail.saturating_mul(disk.f_frsize)
+                        < super::replica_upgrade::pending::RESERVE
+                })
+            })
+        {
+            break ffi::SQLITE_FULL;
         }
         let status = unsafe { ffi::sqlite3_backup_step(backup, 128) };
         if status != ffi::SQLITE_OK {
@@ -56,6 +75,9 @@ fn copy_pages(
     let finish = unsafe { ffi::sqlite3_backup_finish(backup) };
     if cancelled.load(Ordering::Relaxed) {
         return Err("REPLICA_SNAPSHOT_CANCELLED: 规划已关闭".into());
+    }
+    if status == ffi::SQLITE_FULL || finish == ffi::SQLITE_FULL {
+        return Err("REPLICA_STORAGE_FULL: 规划空间不足，原件和编辑保留".into());
     }
     if status != ffi::SQLITE_DONE || finish != ffi::SQLITE_OK {
         return Err(FAILURE.into());
@@ -468,6 +490,13 @@ fn open_pinned(
         return Err("REPLICA_SNAPSHOT_INVALID: 缓存用途不符".into());
     }
     validate_generation(tx, &input.scope)?;
+    if matches!(
+        input.purpose,
+        SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+    ) && !super::replica_upgrade::pending::has_space(tx, 3)?
+    {
+        return Err("REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留".into());
+    }
     match input.purpose {
         SnapshotPurpose::Bootstrap => {
             if !super::replica_bootstrap::uninitialized(tx, &input.scope.configuration)? {

@@ -318,7 +318,7 @@ pub(crate) fn observe(
             )
             .optional()
             .map_err(|e| e.to_string())?;
-        raw.map(|value| serde_json::from_str(&value))
+        raw.map(|value| super::capture::layout::configuration(&value))
             .transpose()
             .map_err(|_| {
                 "REPLICA_REGISTRATION_MIGRATION_REQUIRED: 原捕获配置须显式接管".to_string()
@@ -688,6 +688,7 @@ mod tests {
         let (root, db) = registration_fixture();
         db.execute_batch("PRAGMA foreign_keys=ON; INSERT INTO library_identity VALUES(1,'source','base',NULL,1);
           INSERT INTO schema_meta VALUES('replica_registration_generation','original-generation',0);
+          INSERT INTO schema_meta VALUES('replica:capture-layout:saved','original-layout',0);
           INSERT INTO replica_events VALUES('pending','actor',1,1,x'CAFE',0);
           INSERT INTO replica_outbox VALUES('pending');
           CREATE TEMP TRIGGER reject_exit BEFORE DELETE ON replica_events BEGIN SELECT RAISE(ABORT,'reject'); END;").unwrap();
@@ -760,6 +761,16 @@ mod tests {
                 )
                 .unwrap(),
             "CAFE"
+        );
+        let layout = "replica:capture-layout:saved";
+        assert!(super::super::migrator::get_meta(&db, layout)
+            .unwrap()
+            .is_none());
+        assert_eq!(
+            super::super::migrator::get_meta(&snapshot, layout)
+                .unwrap()
+                .as_deref(),
+            Some("original-layout")
         );
         drop(snapshot);
         drop(db);

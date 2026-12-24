@@ -68,6 +68,8 @@ export async function prepareActiveMobileReplicaUpgrade(
     return;
   }
   if (input.context && !boundary) return;
+  if (boundary?.layout)
+    throw new Error("REPLICA_UPGRADE_PENDING: 多代原件已保存在本机，等待分代回放");
   await confirmMobileReplicaActor({
     database,
     observation,

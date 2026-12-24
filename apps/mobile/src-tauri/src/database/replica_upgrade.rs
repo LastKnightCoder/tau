@@ -26,7 +26,7 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
     if !needs_schema {
         if let Some(boundary) = pending::read(db)? {
             // 重开只能使用与迁移同一事务发布的捕获范围，严禁无捕获写入。
-            capture::verify_configuration(db, &boundary.configuration())?;
+            boundary.verify_current(db)?;
             return Ok(false);
         }
     }
@@ -1530,6 +1530,83 @@ mod tests {
         assert!(has_new_column(&db));
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn pending_upgrade_keeps_partial_prefix_and_captures_after_another_migration() {
+        let (db, scope) = fixture(true);
+        let edit = |db: &Connection| {
+            let tx = capture::transaction(db).unwrap();
+            tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            tx.commit()
+        };
+        edit(&db).unwrap();
+        edit(&db).unwrap();
+        let key = "replica:mobile-pending-upgrade";
+        let marker=json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":2,
+            "original":scope.configuration,"tables":scope.configuration.tables,"archive":"b".repeat(64)}).to_string();
+        db.execute(
+            "INSERT INTO schema_meta VALUES(?1,?2,1)",
+            params![key, marker],
+        )
+        .unwrap();
+        // 模拟旧客户端已确认第一笔，第二笔仍依赖旧副本，第三笔来自中间版本。
+        db.execute("DELETE FROM replica_capture_batches WHERE id=1", [])
+            .unwrap();
+        edit(&db).unwrap();
+        let original = material(&db);
+        db.execute_batch("CREATE TEMP TRIGGER reject_takeover BEFORE UPDATE ON main.schema_meta WHEN OLD.key='replica:mobile-pending-upgrade' BEGIN SELECT RAISE(ABORT,'takeover fault');END").unwrap();
+        assert!(pending::begin(&db, &scope, vec![])
+            .unwrap_err()
+            .contains("takeover fault"));
+        assert_eq!(material(&db), original);
+        assert!(!has_new_column(&db));
+        db.execute_batch("DROP TRIGGER reject_takeover").unwrap();
+        pending::begin(&db, &scope, vec![]).unwrap();
+        assert!(has_new_column(&db));
+        assert!(!required(&db).unwrap());
+        let boundary = pending::read(&db).unwrap().unwrap();
+        let id = boundary.layout.unwrap();
+        let value = migrator::get_meta(&db, &format!("replica:capture-layout:{id}"))
+            .unwrap()
+            .unwrap();
+        let saved: Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(saved["marker"], marker);
+        assert_eq!(saved["first"]["id"], "2");
+        assert_eq!(saved["last"]["id"], "3");
+        pending::begin(&db, &scope, vec![]).unwrap();
+        let before = material(&db);
+        db.execute_batch("CREATE TEMP TRIGGER reject_cursor BEFORE UPDATE ON main.replica_capture_state BEGIN SELECT RAISE(ABORT,'cursor fault');END").unwrap();
+        assert!(edit(&db).unwrap_err().to_string().contains("cursor fault"));
+        assert_eq!(before, material(&db));
+        db.execute_batch("DROP TRIGGER reject_cursor").unwrap();
+        edit(&db).unwrap();
+        let raw: String = db
+            .query_row(
+                "SELECT configuration FROM replica_capture_batches ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let config: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(config["writeLayout"]["id"], id);
+        assert_eq!(config["writeLayout"]["last"], "3");
+        let frozen = material(&db);
+        let tampered = db.unchecked_transaction().unwrap();
+        tampered
+            .execute(
+                "UPDATE schema_meta SET value=json_remove(value,'$.layout') WHERE key=?1",
+                [key],
+            )
+            .unwrap();
+        assert!(required(&tampered).is_err());
+        tampered.rollback().unwrap();
+        let heads = super::super::capture_exchange::capture_heads(&db, 1).unwrap();
+        assert!(super::super::capture_exchange::confirm(&db, &scope, &heads, false).is_err());
+        assert!(ready(&db, &scope).is_err());
+        assert_eq!(frozen, material(&db));
+        assert_eq!(capture::pending_for_test(&db), 3);
     }
 
     unsafe extern "C" fn deny_commit(

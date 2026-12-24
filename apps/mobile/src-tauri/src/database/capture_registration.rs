@@ -103,7 +103,7 @@ pub(crate) fn inspect(
             |row| row.get(0),
         )
         .map_err(|_| "REPLICA_CAPTURE_STOPPED: 原生捕获尚未配置")?;
-    let previous: CaptureConfiguration = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+    let previous = capture::layout::configuration(&raw)?;
     capture::verify_configuration(db, &previous)?;
     if !compatible(&previous, next) {
         return Err("REPLICA_CAPTURE_MIGRATION_REQUIRED: 捕获身份、profile或既有范围不匹配，原配置和队列保留".into());
@@ -156,7 +156,7 @@ pub(crate) fn extend(
     if current.stamp != request.expected {
         return Ok(None);
     }
-    if current.pending {
+    if current.pending || super::replica_upgrade::pending::read(&tx)?.is_some() {
         return Err("REPLICA_CAPTURE_PENDING: 旧增量尚未转换，原配置和批次保留".into());
     }
     let raw = serde_json::to_string(next).map_err(|e| e.to_string())?;

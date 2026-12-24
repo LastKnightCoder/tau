@@ -30,5 +30,7 @@ DELETE FROM replica_outbox;
 DELETE FROM replica_inbox;
 DELETE FROM replica_events;
 DELETE FROM replica_state;
-DELETE FROM schema_meta WHERE key IN ('replica_registration_generation','replica_plugin_local_readonly','replica:profile-path')
+DELETE FROM schema_meta WHERE key IN ('replica_registration_generation','replica_plugin_local_readonly','replica:profile-path',
+  'replica:pending-upgrade','replica:mobile-pending-upgrade')
+  OR key GLOB 'replica:capture-layout:*'
   OR key GLOB 'replica:definition:*' OR key GLOB 'replica:compiled:*';
