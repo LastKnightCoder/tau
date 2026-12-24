@@ -11,8 +11,12 @@ import type { ColumnElement } from "../types/column";
 import type { RichTextElement } from "../plugins/RichTextPlugin";
 import { SelectTransforms } from "../transforms";
 
-export const deleteBoardElements = (board: Board, elements: BoardElement[]): boolean => {
-  if (elements.length === 0) return false;
+export const deleteBoardElements = (
+  board: Board,
+  elements: BoardElement[],
+  canCommit?: () => boolean
+): boolean => {
+  if (elements.length === 0 || canCommit?.() === false) return false;
   const valid = elements.map(element => board.captureSubmission(element));
   if (valid.some(check => !check())) return false;
   let deferred = false,
@@ -29,8 +33,9 @@ export const deleteBoardElements = (board: Board, elements: BoardElement[]): boo
             settled = true;
           },
           commit: () => {
-            if (settled || valid.some(check => !check())) return false;
+            if (settled) return false;
             settled = true;
+            if (canCommit?.() === false || valid.some(check => !check())) return false;
             const latest = ids.flatMap(id => {
               const node = BoardUtil.getElementById(board, id);
               return node ? [node] : [];
@@ -44,7 +49,7 @@ export const deleteBoardElements = (board: Board, elements: BoardElement[]): boo
       },
     })
   );
-  if (deferred) return false;
+  if (deferred || canCommit?.() === false) return false;
   settled = true;
   return deleteElements(board, elements);
 };

@@ -48,6 +48,8 @@
   "menus.clipboard.deleteElement": "Delete element",
   "menus.clipboard.movePage": "Move to whiteboard page",
   "menus.clipboard.untitledPage": "Untitled page",
+  "menus.clipboard.writeFailed": "Could not write to the clipboard. The original is unchanged.",
+  "menus.clipboard.cutRejected": "Could not cut the full selection. The original is unchanged. Try a smaller selection.",
   "menus.clipboard.budget": "Clipboard content exceeds import limits. Original content is unchanged",
   "menus.clipboard.requireDocument": "Import the editable whiteboard into a collaborative document",
   "menus.clipboard.importFailed": "Could not import. Original content is preserved",

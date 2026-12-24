@@ -47,6 +47,8 @@
   "menus.clipboard.deleteElement": "刪除元素",
   "menus.clipboard.movePage": "移動到白板頁面",
   "menus.clipboard.untitledPage": "未命名頁面",
+  "menus.clipboard.writeFailed": "無法寫入剪貼簿，原內容已保留",
+  "menus.clipboard.cutRejected": "無法完整剪下，請縮小選取範圍後再試。原內容已保留",
   "menus.clipboard.budget": "貼上內容超過匯入限制，原內容未變更",
   "menus.clipboard.requireDocument": "請在協作文件中匯入可編輯白板",
   "menus.clipboard.importFailed": "匯入失敗，原內容已保留",

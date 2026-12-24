@@ -1,8 +1,12 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { afterEach, expect, it, vi } from "vitest";
 import Board from "../../Board";
+import type { BoardDeletionContinuation, BoardDeletionRequest } from "../../extensions/events";
 import { createStandardWhiteboardExtensions } from "../../extensions/builtins";
-import { createRemovalFixture } from "../../collaboration/__tests__/removal-fixture";
+import {
+  createRemovalFixture,
+  cutToClipboard,
+} from "../../collaboration/__tests__/removal-fixture";
 import { ColumnUtil } from "../../utils/ColumnUtil";
 import { FrameUtil } from "../../utils/FrameUtil";
 import { buildClipboardPayload } from "../../utils/ClipboardUtil";
@@ -283,6 +287,96 @@ it("右键动作使用命中目标，并拒绝选区改变后触发的旧菜单"
   expect(board.children[1].locked).toBe(true);
 });
 
+function cutEvent(data?: {
+  setData(type: string, value: string): void;
+  getData(type: string): string;
+}) {
+  const event = new Event("cut", { cancelable: true });
+  Object.defineProperty(event, "clipboardData", { value: data ?? null });
+  return event as ClipboardEvent;
+}
+
+it.each([false, true])("剪贴板不可写时保留图形、选区和历史，文档=%s", async documentMode => {
+  const f = await setup(documentMode);
+  f.insert(rect("a"));
+  select(f.board, f.board.children);
+  const before = "binding" in f ? f.model.read() : f.board.children;
+  const history = () =>
+    "binding" in f ? f.binding.history.undoStack.length : f.board.undos.length;
+  const count = history();
+  for (const event of [
+    cutEvent(),
+    cutEvent({ setData: () => undefined, getData: () => "" }),
+    cutEvent({
+      setData() {
+        throw new Error("不可写");
+      },
+      getData: () => "",
+    }),
+  ]) {
+    f.board.onCut(event);
+    expect("binding" in f ? f.model.read() : f.board.children).toEqual(before);
+    expect(f.board.selection.selectedElements.map(node => node.id)).toEqual(["a"]);
+    expect(history()).toBe(count);
+  }
+});
+
+it("快捷键剪切混合选区也等待宿主确认，确认时不删除已变更的笔迹", async () => {
+  const f = await createRemovalFixture();
+  cleanups.push(f.dispose);
+  f.insert(rect("a"));
+  f.stroke("ink");
+  select(f.board, f.board.children);
+  const pending: BoardDeletionContinuation[] = [];
+  f.board.on("element:delete-request", (request: BoardDeletionRequest) =>
+    pending.push(request.defer())
+  );
+  const cut = () => cutToClipboard(f.board);
+  const before = f.model.read();
+  const store = cut();
+  expect(f.model.read()).toEqual(before);
+  expect(
+    JSON.parse(store.get("application/json") ?? "null").pages[0].elements.map(
+      (n: BoardElement) => n.id
+    )
+  ).toEqual(["a", "ink"]);
+  pending[0].cancel();
+  expect(pending[0].commit()).toBe(false);
+  cut();
+  f.model.submit([{ type: "set_node", id: "ink", patch: { style: { opacity: 0.4 } } }], {});
+  const remote = f.model.read();
+  expect(pending[1].commit()).toBe(false);
+  expect(f.model.read()).toEqual(remote);
+  select(f.board, f.board.children);
+  cut();
+  expect(pending[2].commit()).toBe(true);
+  expect(f.board.children).toEqual([]);
+  expect(f.model.read().pages[0].recovery).toEqual([]);
+  f.binding.undo();
+  expect(f.model.read()).toEqual(remote);
+});
+
+it("菜单剪切回退命令成功但未写入内容时保留原稿", async () => {
+  const { board, insert } = await setup(false);
+  insert(rect("a"));
+  const old = Object.getOwnPropertyDescriptor(document, "execCommand");
+  vi.stubGlobal("navigator", {});
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: () => {
+      document.dispatchEvent(new Event("copy", { cancelable: true }));
+      return true;
+    },
+  });
+  try {
+    await new CopyPastePlugin().cutElements(board, board.children);
+    expect(board.children.map(node => node.id)).toEqual(["a"]);
+  } finally {
+    if (old) Object.defineProperty(document, "execCommand", old);
+    else Reflect.deleteProperty(document, "execCommand");
+  }
+});
+
 it("等待系统剪贴板期间锁定目标，不再删除该元素", async () => {
   const { board, insert } = await setup(false);
   insert(rect("a"));
@@ -304,7 +398,7 @@ it("右键剪切未选中的目标，不清除原选区", async () => {
   insert(rect("a"));
   insert(rect("b", 200));
   select(board, [board.children[0]]);
-  vi.stubGlobal("navigator", { clipboard: { writeText: async () => {} } });
+  vi.stubGlobal("navigator", { clipboard: { writeText: async () => undefined } });
   await new CopyPastePlugin().cutElements(board, [board.children[1]]);
   expect(board.children.map(node => node.id)).toEqual(["a"]);
   expect(board.selection.selectedElements.map(node => node.id)).toEqual(["a"]);
