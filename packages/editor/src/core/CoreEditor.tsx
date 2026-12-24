@@ -553,6 +553,8 @@ const Index = memo(
     const renderChunk = useMemoizedFn(({ attributes, children, lowest }: RenderChunkProps) => {
       const style: CSSProperties = {
         contentVisibility: lowest ? "auto" : undefined,
+        // 避免分块裁剪正文左侧的手柄，一级标题手柄最远偏移 2.7 × 2em。
+        overflowClipMargin: lowest ? "5.5em" : undefined,
       };
       return (
         <div {...attributes} style={style}>
