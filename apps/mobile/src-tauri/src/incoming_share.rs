@@ -30,11 +30,20 @@ use crate::incoming_file::IncomingFile;
 mod lease;
 use lease::DirectoryLease;
 
-/// 单文件体积上限（与 Android MainActivity / iOS Share Extension 一致）
+/// 普通附件体积上限（与 Android MainActivity / iOS Share Extension 一致）
 pub(crate) const MAX_SHARE_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_MARKDOWN_HANDOFF_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_THUMBNAIL_SOURCE_BYTES: u64 = 24 * 1024 * 1024;
 const MAX_AI_RAW_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+fn share_limit(name: &str) -> u64 {
+    if name.to_ascii_lowercase().ends_with(".pdf") {
+        #[cfg(native_pdf)]
+        if crate::database::pdf_available() {
+            return 2 * 1024 * 1024 * 1024;
+        }
+    }
+    MAX_SHARE_FILE_BYTES
+}
 const MAX_SHARE_IMAGES: usize = 9;
 const MAX_SHARE_FILES: usize = 5;
 const MAX_STAGED_BATCHES: usize = 4;
@@ -85,6 +94,7 @@ pub struct IncomingShareAttachment {
     /// "image" | "file"
     pub kind: String,
     pub oversized: bool,
+    pub book_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_data_url: Option<String>,
 }
@@ -562,6 +572,7 @@ fn build_batch_from_manifest(
                 size: reported_size,
                 kind: if is_image { "image" } else { "file" }.to_string(),
                 oversized,
+                book_only: oversized && reported_size <= share_limit(&file_name) && actual_size > 0,
                 preview_data_url,
             });
             staged_files.insert(
@@ -789,11 +800,12 @@ fn copy_incoming_to_batch(source: &Path, batch_dir: &Path) -> Result<(PathBuf, u
         .unwrap_or_else(|| "未命名文件".to_string());
     let target = batch_dir.join(format!("{}_{file_name}", uuid::Uuid::new_v4()));
     let meta_len = fs::metadata(source).map_err(|e| e.to_string())?.len();
-    let size = if meta_len <= MAX_SHARE_FILE_BYTES {
+    let limit = share_limit(&file_name);
+    let size = if meta_len <= limit {
         let mut input = fs::File::open(source).map_err(|e| e.to_string())?;
         let mut output = fs::File::create(&target).map_err(|e| e.to_string())?;
-        let copied = std::io::copy(&mut (&mut input).take(MAX_SHARE_FILE_BYTES), &mut output)
-            .map_err(|e| e.to_string())?;
+        let copied =
+            std::io::copy(&mut (&mut input).take(limit), &mut output).map_err(|e| e.to_string())?;
         let extra = input.read(&mut [0u8; 1]).map_err(|e| e.to_string())? as u64;
         if extra > 0 {
             output.set_len(0).map_err(|e| e.to_string())?;
@@ -1227,13 +1239,7 @@ fn acknowledge_delivery(
     Ok(())
 }
 
-// 电子书解析只读取本次共享的暂存原件，不能触发图床上传。
-#[tauri::command]
-pub async fn incoming_share_read_book(
-    app: AppHandle,
-    batch_id: String,
-    attachment_id: String,
-) -> Result<tauri::ipc::Response, String> {
+fn staged_attachment_batch(app: &AppHandle, batch_id: &str) -> Result<Arc<StagedBatch>, String> {
     let batch = {
         let store = app.state::<StagedShareBatches>();
         let guard = store
@@ -1241,10 +1247,52 @@ pub async fn incoming_share_read_book(
             .lock()
             .map_err(|_| "INCOMING_SHARE_COMMIT_FAILED: staged store poisoned".to_string())?;
         guard
-            .get(&batch_id)
+            .get(batch_id)
             .cloned()
             .ok_or_else(|| "INCOMING_SHARE_NOT_FOUND: 分享附件已过期或不存在".to_string())?
     };
+    Ok(batch)
+}
+
+// 电子书解析只读取本次共享的暂存原件，不能触发图床上传。
+#[cfg(native_pdf)]
+#[tauri::command]
+pub async fn incoming_share_pdf(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    batch_id: String,
+    attachment_id: String,
+    context: crate::database::DatabaseCommandContext,
+) -> Result<String, String> {
+    crate::plugin_transport::window_allowed(&window)?;
+    let batch = staged_attachment_batch(&app, &batch_id)?;
+    let _read_lease = batch.read_lease()?;
+    let file = batch
+        .files
+        .get(&attachment_id)
+        .ok_or_else(|| "INCOMING_SHARE_NOT_FOUND: 分享附件已过期或不存在".to_string())?;
+
+    if !file.file_name.to_ascii_lowercase().ends_with(".pdf")
+        || file.size > share_limit(&file.file_name)
+        || file.size == 0
+    {
+        return Err("PDF_INVALID".into());
+    }
+    let scope = crate::library_resources::ResourceScope {
+        expected_database_name: context.database,
+        expected_generation: context.generation,
+        expected_source_id: None,
+    };
+    crate::library_resources::import_owned_file(&app, scope, &file.path).await
+}
+
+#[tauri::command]
+pub async fn incoming_share_read_book(
+    app: AppHandle,
+    batch_id: String,
+    attachment_id: String,
+) -> Result<tauri::ipc::Response, String> {
+    let batch = staged_attachment_batch(&app, &batch_id)?;
     let _read_lease = batch.read_lease()?;
     let file = batch
         .files
@@ -1272,17 +1320,7 @@ pub async fn incoming_share_commit_attachment(
     batch_id: String,
     attachment_id: String,
 ) -> Result<CommittedShareAttachment, String> {
-    let batch = {
-        let store = app.state::<StagedShareBatches>();
-        let guard = store
-            .batches
-            .lock()
-            .map_err(|_| "INCOMING_SHARE_COMMIT_FAILED: staged store poisoned".to_string())?;
-        guard
-            .get(&batch_id)
-            .cloned()
-            .ok_or_else(|| "INCOMING_SHARE_NOT_FOUND: 分享附件已过期或不存在".to_string())?
-    };
+    let batch = staged_attachment_batch(&app, &batch_id)?;
     let _read_lease = batch.read_lease()?;
     let file = batch
         .files

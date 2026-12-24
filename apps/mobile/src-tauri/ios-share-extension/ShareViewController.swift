@@ -182,7 +182,11 @@ final class ShareViewController: UIViewController {
     let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
     let reportedSize = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
     var size = reportedSize
-    if reportedSize > maxFileBytes {
+    var limit = maxFileBytes
+    if #available(iOS 17.0, *), fileName.lowercased().hasSuffix(".pdf") {
+      limit = 2 * 1024 * 1024 * 1024
+    }
+    if reportedSize > limit {
       guard FileManager.default.createFile(atPath: target.path, contents: Data()) else { return nil }
     } else {
       guard let input = InputStream(url: url), let output = OutputStream(url: target, append: false) else { return nil }
@@ -191,12 +195,12 @@ final class ShareViewController: UIViewController {
       defer { input.close(); output.close() }
       var buffer = [UInt8](repeating: 0, count: 16384)
       var copied: Int64 = 0
-      while copied <= maxFileBytes {
-        let count = input.read(&buffer, maxLength: min(buffer.count, Int(maxFileBytes - copied + 1)))
+      while copied <= limit {
+        let count = input.read(&buffer, maxLength: min(buffer.count, Int(limit - copied + 1)))
         if count < 0 { try? FileManager.default.removeItem(at: target); return nil }
         if count == 0 { break }
         copied += Int64(count)
-        if copied > maxFileBytes { break }
+        if copied > limit { break }
         var written = 0
         while written < count {
           let result = buffer.withUnsafeBufferPointer { pointer in
@@ -208,7 +212,7 @@ final class ShareViewController: UIViewController {
         }
       }
       size = max(reportedSize, copied)
-      if copied > maxFileBytes {
+      if copied > limit {
         output.close()
         do { try Data().write(to: target) } catch { return nil }
       }

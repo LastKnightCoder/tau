@@ -66,8 +66,32 @@ export function configureIOSProject(project, { config, extensions, signing, prof
   for (const configuration of configurations) {
     // 关闭会阻塞命令行归档的 SDK 文件统计缓存。
     configuration.buildSettings.SDK_STAT_CACHE_ENABLE = "NO";
+    const settings = configuration.buildSettings;
+    for (const [key, entries] of Object.entries({
+      FRAMEWORK_SEARCH_PATHS: ["$(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)"],
+      OTHER_LDFLAGS: ["-weak_framework", "pdfium"],
+    })) {
+      const value = settings[key] ?? "$(inherited)";
+      const list = Array.isArray(value) ? value : [value];
+      if (!list.includes(entries.at(-1))) list.push(...entries);
+      settings[key] = list;
+    }
     sign(configuration.buildSettings, configuration.name, config.identifier);
   }
+
+  const pdfium = put("pdfium:embed", {
+    isa: "PBXShellScriptBuildPhase",
+    buildActionMask: "2147483647",
+    files: [],
+    inputPaths: [],
+    outputPaths: [],
+    name: "Embed PDFium",
+    runOnlyForDeploymentPostprocessing: "0",
+    shellPath: "/bin/sh",
+    shellScript:
+      'set -eu\nplatform=ios-device-arm64\nif [ "$PLATFORM_NAME" = iphonesimulator ]; then case "$ARCHS" in *arm64*) platform=ios-simulator-arm64;; *) platform=ios-simulator-x64;; esac; fi\nnode "$PROJECT_DIR/../../../scripts/pdfium.mjs" "$platform" embed\n',
+  });
+  if (!app.buildPhases.includes(pdfium)) app.buildPhases.unshift(pdfium);
 
   const embedKey = "extensions:embed";
   const embedId = identifier(embedKey);

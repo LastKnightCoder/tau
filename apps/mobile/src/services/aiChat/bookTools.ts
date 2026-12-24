@@ -14,7 +14,8 @@ import {
   getBook,
   listBookAnnotations,
   listBookBookmarks,
-  readBookFileBytes,
+  loadBookSource,
+  type BookSource,
   type BookKind,
   type UnifiedBookEntry,
 } from "../ebooks";
@@ -47,14 +48,14 @@ function records(request: BookRequest, kind: BookKind, id: number) {
   };
   return {
     async open<T extends { close(): Promise<void> }>(
-      load: (book: UnifiedBookEntry, bytes: Uint8Array, check: () => void) => Promise<T>
+      load: (book: UnifiedBookEntry, source: BookSource, check: () => void) => Promise<T>
     ) {
       const book = await entry();
       if (book.filePending || book.fileUnavailable)
         throw new BookReadError("原书在本机不可用，请先在阅读器下载或恢复原件。");
-      const bytes = await readBookFileBytes(book, { context });
+      const source = await loadBookSource(book, { context });
       check();
-      const doc = await load(book, bytes, check);
+      const doc = await load(book, source, check);
       request.close = doc.close;
       check();
       return doc;

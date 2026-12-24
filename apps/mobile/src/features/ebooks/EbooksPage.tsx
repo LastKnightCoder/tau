@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Archive,
   ArrowUpDown,
@@ -83,11 +83,17 @@ function useResolvedCoverUrl(coverPath: string | null): string {
   return url;
 }
 
+function listenForPdfCovers(update: () => void) {
+  window.addEventListener("tau:pdf-cover", update);
+  return () => window.removeEventListener("tau:pdf-cover", update);
+}
+
 function BookCoverArt({ book, compact = false }: { book: UnifiedBookEntry; compact?: boolean }) {
   const coverUrl = useResolvedCoverUrl(book.coverPath);
-  const pdfThumb = useMemo(
+  const pdfThumb = useSyncExternalStore(
+    listenForPdfCovers,
     () => (book.kind === "pdf" && !coverUrl ? readCachedPdfThumbnail(book) : null),
-    [book, coverUrl]
+    () => null
   );
   const resolvedImg = coverUrl || pdfThumb || "";
   const pct = Math.round(Math.max(0, Math.min(1, book.progress)) * 100);

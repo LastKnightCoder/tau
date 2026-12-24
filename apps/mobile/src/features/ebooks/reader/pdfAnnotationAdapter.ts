@@ -428,6 +428,43 @@ export function nativeOverlayKeys(record: BookAnnotationRecord) {
   return [stored.nativeSourceKey, "native-v2:" + record.pageNum + ":nm:" + stored.id];
 }
 
+/** 与已恢复的书库记录对应的原件外观由覆盖层绘制。 */
+export function nativePdfOverlays(rows: readonly BookAnnotationRecord[], hash?: string) {
+  const masks = new Map<number, import("./nativePdfPage").NativeOverlay[]>();
+  for (const row of rows) {
+    const stored = parseStoredPdfAnnotation(row.annotationPayload);
+    if (!stored) continue;
+    const page = row.pageNum;
+    const source = stored.nativeSourceKey;
+    if (row.rowType === "area" || row.rowType === "margin") {
+      if (!pdfOverlayRect(row)) continue;
+    } else if (
+      !pdfSubtypeToEngine(stored.type ?? styleToPdfSubtype(row.style)) ||
+      !resolveGeometry(stored)
+    )
+      continue;
+    const names = [stored.id].filter(Boolean);
+    const namedPrefix = "native-v2:" + page + ":nm:";
+    if (typeof source === "string" && source.startsWith(namedPrefix))
+      names.push(source.slice(namedPrefix.length));
+    const rect = stored.rect;
+    const byFile =
+      hash &&
+      typeof source === "string" &&
+      source.startsWith("native-v2:" + page + ":file:" + hash + ":");
+    const group = masks.get(page) ?? [];
+    group.push({
+      names,
+      anonymous:
+        byFile && isValidOriginRect(rect)
+          ? [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+          : undefined,
+    });
+    masks.set(page, group);
+  }
+  return masks;
+}
+
 /** 每次失败都重新读取引擎状态；上次调用可能已部分生效。 */
 export async function reconcilePdfRows<T>(
   rows: readonly T[],

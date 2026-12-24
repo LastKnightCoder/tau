@@ -915,6 +915,7 @@ export interface IncomingShareAttachment {
   size: number;
   kind: "image" | "file";
   oversized: boolean;
+  bookOnly?: boolean;
   previewDataUrl?: string | null;
 }
 

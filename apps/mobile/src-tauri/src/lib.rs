@@ -129,6 +129,8 @@ pub fn run() {
                     use tauri::Manager;
                     window.state::<media_stream::MediaStreamManager>().sessions.close_all();
                     collaboration_assets::transfer::close_all();
+                    #[cfg(native_pdf)]
+                    database::release_pdf_sessions();
                 }
                 database::replica_snapshot::pages::release_window(window.label());
                 let owner = window.label().to_owned();
@@ -486,6 +488,7 @@ pub fn run() {
             database::flashcard_retention_stats,
             database::flashcard_diagnosis,
             resource_upload::resource_upload_begin,
+            resource_upload::pdf_upload_url,
             resource_upload::resource_upload_write,
             resource_upload::resource_upload_cancel,
             resource_upload::upload_resource,
@@ -557,6 +560,8 @@ pub fn run() {
             incoming_file::incoming_file_take,
             incoming_share::incoming_share_take,
             incoming_share::incoming_share_commit_attachment,
+            #[cfg(native_pdf)]
+            incoming_share::incoming_share_pdf,
             incoming_share::incoming_share_read_book,
             incoming_share::incoming_share_read_image_data_url,
             incoming_share::incoming_share_acknowledge,
@@ -617,6 +622,14 @@ pub fn run() {
             database::ebook_related_list,
             database::ebook_create_related_doc,
             database::ebook_link_related,
+            #[cfg(native_pdf)]
+            database::pdf_available,
+            #[cfg(native_pdf)]
+            database::pdf_open,
+            #[cfg(native_pdf)]
+            database::pdf_call,
+            #[cfg(native_pdf)]
+            database::pdf_inspect,
             database::ebook_read_file_bytes,
             media_stream::media_stream_open,
             media_stream::media_stream_close,

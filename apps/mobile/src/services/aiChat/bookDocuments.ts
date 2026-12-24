@@ -3,19 +3,19 @@ import type {
   PdfReadSource,
   EbookReadSource,
 } from "@tau/shared/src/book-tools/contracts";
-import type { UnifiedBookEntry } from "../ebooks";
+import type { UnifiedBookEntry, BookSource } from "../ebooks";
 import { flattenEbookToc } from "../../features/ebooks/reader/toc";
 
 type ContentReader<Source> = Omit<Source, "annotations" | "bookmarks"> & { close(): Promise<void> };
 
 export async function openPdf(
   book: UnifiedBookEntry,
-  bytes: Uint8Array,
+  source: BookSource,
   check: () => void
 ): Promise<ContentReader<PdfReadSource>> {
-  const { getMobilePdfEngine } = await import("../../features/ebooks/reader/pdfEngine");
+  const { getMobilePdfEngine, pdfInput } = await import("../../features/ebooks/reader/pdfEngine");
   check();
-  const doc = await getMobilePdfEngine().open({ kind: "bytes", bytes });
+  const doc = await getMobilePdfEngine(source).open(pdfInput(source));
   try {
     const { pages, pageCount } = await doc.pages.list();
     const numbers = new Map(pages.map((page, index) => [page.ref.objectNumber, index + 1]));
@@ -115,9 +115,10 @@ function chapterText(doc: Document) {
 
 export async function openEbook(
   book: UnifiedBookEntry,
-  bytes: Uint8Array,
+  bytes: BookSource,
   check: () => void
 ): Promise<ContentReader<EbookReadSource>> {
+  if (!(bytes instanceof Uint8Array)) throw Error("EBOOK_INVALID");
   const { openEpubBook } = await import("@tau/epub-engine");
   check();
   const file = new File(

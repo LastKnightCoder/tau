@@ -192,6 +192,12 @@ pub(crate) fn persist_chunk(
     Ok(())
 }
 
+#[cfg(native_pdf)]
+pub(crate) fn complete_file(root: &Path, manifest: &Manifest) -> Result<bool, String> {
+    directory(root, &|| Ok(()))?;
+    ordinary_file(&file_path(root, manifest), manifest.size)
+}
+
 pub(crate) fn verify(
     root: &Path,
     manifest: &Manifest,

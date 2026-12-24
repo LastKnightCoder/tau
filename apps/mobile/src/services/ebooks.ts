@@ -531,21 +531,27 @@ export async function linkBookRelated(
   );
 }
 
-/** 读取原书二进制；若为同步待拉取的 tau-resource 且 allowDownload=true，则自动触发按需下载 */
-export async function readBookFileBytes(
-  book: Pick<
-    UnifiedBookEntry,
-    | "kind"
-    | "id"
-    | "filePath"
-    | "updateTime"
-    | "createTime"
-    | "sourceId"
-    | "contentHash"
-    | "remoteUrl"
-  >,
+export async function nativePdfEnabled() {
+  const platform = import.meta.env.TAURI_ENV_PLATFORM;
+  return platform === "android" || (platform === "ios" && (await invoke<boolean>("pdf_available")));
+}
+export type NativePdfSource = { context: ContentWriteContext; payload: BookFileIdentity };
+export type BookSource = Uint8Array | NativePdfSource;
+type BookFileIdentity = Pick<
+  UnifiedBookEntry,
+  | "kind"
+  | "id"
+  | "filePath"
+  | "updateTime"
+  | "createTime"
+  | "sourceId"
+  | "contentHash"
+  | "remoteUrl"
+>;
+export async function loadBookSource(
+  book: BookFileIdentity,
   options: { allowDownload?: boolean; context?: ContentWriteContext } = {}
-): Promise<Uint8Array> {
+): Promise<BookSource> {
   const context = await scopedContext(options.context);
   if (options.allowDownload && book.filePath.startsWith("tau-resource:")) {
     await resolveLibraryResource(
@@ -554,18 +560,20 @@ export async function readBookFileBytes(
     );
     assertContentWriteContext(context);
   }
+  const payload = {
+    kind: book.kind,
+    id: book.id,
+    filePath: book.filePath,
+    remoteUrl: book.remoteUrl,
+    contentHash: book.contentHash,
+    sourceId: book.sourceId,
+    createTime: book.createTime,
+    updateTime: book.updateTime,
+  };
+  if (book.kind === "pdf" && (await nativePdfEnabled())) return { context, payload };
   const buffer = await runLibraryRequest("ebook_read_file_bytes", () =>
     invoke<ArrayBuffer>("ebook_read_file_bytes", {
-      payload: {
-        kind: book.kind,
-        id: book.id,
-        filePath: book.filePath,
-        remoteUrl: book.remoteUrl,
-        contentHash: book.contentHash,
-        sourceId: book.sourceId,
-        createTime: book.createTime,
-        updateTime: book.updateTime,
-      },
+      payload,
       context,
     })
   );

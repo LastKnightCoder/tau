@@ -212,6 +212,7 @@ struct UploadInput {
     mime_type: String,
     provider: ResourceProvider,
     compress: bool,
+    stream_size: Option<u64>,
 }
 type UploadStage = Arc<Mutex<Option<UploadInput>>>;
 fn uploads() -> &'static Mutex<HashMap<String, UploadStage>> {
@@ -284,6 +285,7 @@ pub fn resource_upload_begin(
         mime_type,
         provider,
         compress,
+        stream_size: None,
     })));
     with_host(&token, || {
         let mut state = uploads().lock().map_err(|_| "资源上传状态不可用")?;
@@ -294,6 +296,76 @@ pub fn resource_upload_begin(
         Ok(id)
     })
 }
+#[tauri::command]
+pub async fn pdf_upload_url(
+    window: WebviewWindow,
+    manager: tauri::State<'_, crate::media_stream::MediaStreamManager>,
+    id: String,
+    size: u64,
+) -> Result<String, String> {
+    window_allowed(&window)?;
+    let port = manager.port().await?;
+    let stage = upload_stage(&id)?;
+    let mut guard = stage.lock().map_err(|_| "RESOURCE_INVALID")?;
+    let input = guard.as_mut().ok_or("RESOURCE_INVALID")?;
+    if !matches!(input.provider, ResourceProvider::Local(_))
+        || !input.file_name.to_ascii_lowercase().ends_with(".pdf")
+        || size == 0
+        || size > u32::MAX as u64
+    {
+        return Err("RESOURCE_INVALID".into());
+    }
+    input.stream_size = Some(size);
+    Ok(format!("http://127.0.0.1:{port}/pdf-upload/{id}"))
+}
+
+// 一次性地址仅允许写暂存文件。资源登记仍须通过宿主 IPC 完成。
+pub(crate) async fn stream_pdf(id: &str, mut body: hyper::body::Incoming) -> Result<(), String> {
+    use http_body_util::BodyExt;
+    let stage = upload_stage(id)?;
+    let (size, token, file_id) = {
+        let mut guard = stage.lock().map_err(|_| "RESOURCE_INVALID")?;
+        let input = guard.as_mut().ok_or("RESOURCE_INVALID")?;
+        (
+            input.stream_size.take().ok_or("RESOURCE_INVALID")?,
+            input.lease.token.clone(),
+            input.lease.descriptor.id.clone(),
+        )
+    };
+    drop(stage);
+    let mut offset = 0u64;
+    let mut chunk = Vec::with_capacity(crate::plugin_files::CHUNK_BYTES);
+    while let Some(frame) = tokio::time::timeout(Duration::from_secs(30), body.frame())
+        .await
+        .map_err(|_| "RESOURCE_TIMEOUT")?
+    {
+        let data = frame
+            .map_err(|e| e.to_string())?
+            .into_data()
+            .map_err(|_| "RESOURCE_INVALID")?;
+        if offset + chunk.len() as u64 + data.len() as u64 > size {
+            return Err("RESOURCE_INVALID".into());
+        }
+        chunk.extend_from_slice(&data);
+        if chunk.len() >= crate::plugin_files::CHUNK_BYTES || offset + chunk.len() as u64 == size {
+            let token = token.clone();
+            let file_id = file_id.clone();
+            let bytes = std::mem::take(&mut chunk);
+            let count = bytes.len() as u64;
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::plugin_files::write_bytes(&token, &file_id, offset, &bytes)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            offset += count;
+        }
+    }
+    if offset != size {
+        return Err("RESOURCE_INCOMPLETE".into());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn resource_upload_write(
     window: WebviewWindow,
@@ -359,6 +431,7 @@ pub async fn upload_resource(
         mime_type,
         provider,
         compress,
+        ..
     } = input;
     let token = lease.token.clone();
     drop(lease);

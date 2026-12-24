@@ -474,7 +474,44 @@ impl Sessions {
     }
 
     async fn handle(&self, req: Request<Incoming>, port: u16) -> Response<Body> {
-        let (head, _) = req.into_parts();
+        let (head, body) = req.into_parts();
+        if let Some(id) = head.uri.path().strip_prefix("/pdf-upload/") {
+            let Some(origin) = head.headers.get(header::ORIGIN) else {
+                return empty(StatusCode::FORBIDDEN);
+            };
+            if !allowed_origin(origin)
+                || head.headers.get_all(header::ORIGIN).iter().count() != 1
+                || head
+                    .headers
+                    .get(header::HOST)
+                    .is_none_or(|host| host != format!("127.0.0.1:{port}").as_str())
+            {
+                return empty(StatusCode::FORBIDDEN);
+            }
+            let mut response = match head.method {
+                Method::OPTIONS => empty(StatusCode::NO_CONTENT),
+                Method::POST => {
+                    if crate::resource_upload::stream_pdf(id, body).await.is_ok() {
+                        empty(StatusCode::NO_CONTENT)
+                    } else {
+                        empty(StatusCode::BAD_REQUEST)
+                    }
+                }
+                _ => empty(StatusCode::METHOD_NOT_ALLOWED),
+            };
+            let headers = response.headers_mut();
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("POST"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Content-Type"),
+            );
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            return response;
+        }
         let Some((token, path)) = head
             .uri
             .path()
@@ -604,6 +641,25 @@ pub(crate) struct MediaStreamManager {
 }
 
 impl MediaStreamManager {
+    pub(crate) async fn port(&self) -> Result<u16, String> {
+        let mut listener = self.listener.lock().await;
+        if let Some(server) = listener.as_ref() {
+            if !server.healthy().await {
+                *listener = None;
+                self.sessions.close_all();
+            }
+        }
+        if listener.is_none() {
+            *listener = Some(
+                Listener::start(self.sessions.clone())
+                    .await
+                    .map_err(|_| "MEDIA_STREAM_LISTENER")?,
+            );
+        }
+        let port = listener.as_ref().unwrap().port;
+        Ok(port)
+    }
+
     async fn healthy(&self, token: &str) -> bool {
         let mut listener = self.listener.lock().await;
         if self.sessions.get(token).is_none() {
@@ -626,21 +682,7 @@ impl MediaStreamManager {
         owner: Option<(&str, &str)>,
     ) -> Result<Opened, String> {
         let source = Source::parse(input.source).map_err(|_| "MEDIA_STREAM_INVALID")?;
-        let mut listener = self.listener.lock().await;
-        if let Some(server) = listener.as_ref() {
-            if !server.healthy().await {
-                *listener = None;
-                self.sessions.close_all();
-            }
-        }
-        if listener.is_none() {
-            *listener = Some(
-                Listener::start(self.sessions.clone())
-                    .await
-                    .map_err(|_| "MEDIA_STREAM_LISTENER")?,
-            );
-        }
-        let port = listener.as_ref().unwrap().port;
+        let port = self.port().await?;
         let mut bytes = [0u8; 32];
         SystemRandom::new()
             .fill(&mut bytes)

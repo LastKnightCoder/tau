@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { runLibraryRequest } from "../../services/database-runtime";
 import { validateEpubArchiveEntries } from "@tau/epub-engine/archive-limits";
 import { ebooksT } from "./i18n";
 import { bookCacheKey, PDF_THUMB_STORAGE_PREFIX } from "./bookCache";
@@ -17,6 +19,7 @@ import {
 } from "@tau/epub-engine/txt";
 import {
   importBook,
+  loadBookSource,
   type UnifiedBookEntry,
   uploadBookBinary,
   type BookImportResult,
@@ -196,6 +199,32 @@ async function extractMobiMetadata(bytes: Uint8Array): Promise<ExtractedBookMeta
   }
 }
 
+async function pdfThumbnail(
+  doc: import("@embedpdf/engine").LocalDocumentHandle,
+  firstPage?: import("@embedpdf/engine").PageLayout
+) {
+  if (!firstPage) return null;
+  try {
+    // WKWebView 的 WebP 编码可能回退为 PNG，扫描件因此超出封面缓存预算。
+    const { width, height, data } = await doc.page(firstPage.ref).render.raw({
+      viewport: {
+        kind: "scale",
+        scale: 448 / Math.max(firstPage.size.width, firstPage.size.height),
+      },
+      rotation: firstPage.rotation,
+    });
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d");
+    if (!context) return null;
+    context.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
+    return canvas.toDataURL("image/jpeg", 0.76);
+  } catch {
+    return null;
+  }
+}
+
 async function extractPdfMetadata(bytes: Uint8Array): Promise<{
   meta: ExtractedBookMeta;
   thumbDataUrl: string | null;
@@ -209,27 +238,7 @@ async function extractPdfMetadata(bytes: Uint8Array): Promise<{
         doc.metadata.get().catch(() => null),
         doc.pages.list().catch(() => null),
       ]);
-      let thumbDataUrl: string | null = null;
-      const firstPage = pageList?.pages?.[0];
-      if (firstPage) {
-        try {
-          const rendered = await doc.page(firstPage.ref).render.image({
-            viewport: { kind: "width", width: 320 },
-            rotation: firstPage.rotation,
-            format: "webp",
-            quality: 0.78,
-          });
-          const blob = await rendered.blob();
-          thumbDataUrl = await new Promise<string | null>(resolve => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : null);
-            reader.onerror = () => resolve(null);
-            reader.readAsDataURL(blob);
-          });
-        } catch {
-          thumbDataUrl = null;
-        }
-      }
+      const thumbDataUrl = await pdfThumbnail(doc, pageList?.pages?.[0]);
       return {
         meta: {
           title: info?.title?.trim() || null,
@@ -264,6 +273,83 @@ export function cachePdfThumbnail(book: UnifiedBookEntry, dataUrl: string): void
   } catch {
     // localStorage 满时静默降级为文字纸页封面
   }
+}
+
+let coverQueue = Promise.resolve();
+function queuePdfThumbnail(book: UnifiedBookEntry, context: ContentWriteContext) {
+  // 封面只在新原件入库后生成，打开书架不会触发批量读盘或远程下载。
+  coverQueue = coverQueue
+    .then(async () => {
+      assertContentWriteContext(context);
+      if (readCachedPdfThumbnail(book)) return;
+      const { getMobilePdfEngine, pdfInput } = await import("./reader/pdfEngine");
+      const { nativePdf } = await import("./reader/nativePdf");
+      const source = await loadBookSource(book, { context });
+      const doc = await getMobilePdfEngine(source).open(pdfInput(source));
+      try {
+        const firstPage =
+          source instanceof Uint8Array
+            ? (await doc.pages.list()).pages[0]
+            : await nativePdf(source).firstPage();
+        const thumb = await pdfThumbnail(doc, firstPage);
+        assertContentWriteContext(context);
+        if (thumb) {
+          cachePdfThumbnail(book, thumb);
+          window.dispatchEvent(new Event("tau:pdf-cover"));
+        }
+      } finally {
+        await doc.close();
+      }
+    })
+    .catch(() => undefined);
+}
+
+export async function importPdfFile(
+  file: File | { batchId: string; attachmentId: string; name: string },
+  context: ContentWriteContext,
+  tags: string[],
+  stream?: { signal: AbortSignal; progress: (percent: number) => void }
+) {
+  assertContentWriteContext(context);
+  if (file instanceof File) {
+    const header = await file.slice(0, 1024).text();
+    if (!header.includes("%PDF-")) throw Error(ebooksT("import.invalid"));
+  }
+  const filePath =
+    file instanceof File
+      ? await importMediaOriginal(file, context, stream)
+      : await runLibraryRequest("incoming_share_pdf", () =>
+          invoke<string>("incoming_share_pdf", {
+            batchId: file.batchId,
+            attachmentId: file.attachmentId,
+            context,
+          })
+        );
+  assertContentWriteContext(context);
+  stream?.signal.throwIfAborted();
+  const meta = await runLibraryRequest("pdf_inspect", () =>
+    invoke<ExtractedBookMeta>("pdf_inspect", { reference: filePath, context })
+  ).catch(error => {
+    if (String(error).includes("PDF_INVALID")) throw Error(ebooksT("import.invalid"));
+    throw error;
+  });
+  stream?.signal.throwIfAborted();
+  const result = await importBook(
+    {
+      kind: "pdf",
+      format: "pdf",
+      fileName: file.name,
+      filePath,
+      isLocal: true,
+      tags,
+      title: meta.title,
+      author: meta.author,
+      pageCount: meta.pageCount,
+    },
+    context
+  );
+  if (meta.pageCount) queuePdfThumbnail(result.book, context);
+  return result;
 }
 
 export async function importBookFromBytes(params: {

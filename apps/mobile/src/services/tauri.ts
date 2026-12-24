@@ -2032,8 +2032,27 @@ export function resourceSyncInspectFile(fileName: string) {
   });
 }
 
-// Android 保留字符串 IPC，每次只编码当前块，文件大小不受 IPC 消息大小约束。
+// PDF 直接发送文件，避免在 WebView 里反复编码大块数据。
+type PdfStream = { signal: AbortSignal; progress: (percent: number) => void };
+function streamPdf(url: string, content: Blob, stream: PdfStream) {
+  stream.signal.throwIfAborted();
+  return new Promise<void>((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    const abort = () => request.abort();
+    request.open("POST", url);
+    request.upload.onprogress = event =>
+      stream.progress(Math.floor((event.loaded * 100) / content.size));
+    request.onload = () =>
+      request.status === 204 ? resolve() : reject(Error("RESOURCE_UPLOAD_FAILED"));
+    request.onerror = () => reject(Error("RESOURCE_UPLOAD_FAILED"));
+    request.onabort = () => reject(stream.signal.reason);
+    request.onloadend = () => stream.signal.removeEventListener("abort", abort);
+    stream.signal.addEventListener("abort", abort, { once: true });
+    request.send(content);
+  });
+}
 type UploadInput = {
+  pdfStream?: PdfStream;
   fileName: string;
   mimeType: string;
   content: Blob;
@@ -2047,9 +2066,20 @@ export function uploadResource(params: UploadInput) {
   return transferResource(params);
 }
 
-export function importMediaOriginal(content: File, context: ContentWriteContext) {
+export function importMediaOriginal(
+  content: File,
+  context: ContentWriteContext,
+  pdfStream?: PdfStream
+) {
   return transferResource(
-    { fileName: content.name, mimeType: content.type, content, database: context.database },
+    {
+      fileName: content.name,
+      mimeType: content.type,
+      content,
+      database: context.database,
+      pdfStream,
+      signal: pdfStream?.signal,
+    },
     context
   );
 }
@@ -2081,17 +2111,23 @@ async function transferResource(
     ...(params.collaboration ? { collaboration: params.collaboration } : {}),
   });
   try {
-    const chunkSize = 256 * 1024;
-    for (let offset = 0; offset < params.content.size; offset += chunkSize) {
-      params.signal?.throwIfAborted();
-      const bytes = new Uint8Array(
-        await params.content.slice(offset, offset + chunkSize).arrayBuffer()
-      );
-      params.signal?.throwIfAborted();
-      let binary = "";
-      for (let index = 0; index < bytes.length; index += 32768)
-        binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
-      await trackedInvoke("resource_upload_write", { id, offset, chunk: btoa(binary) });
+    if (params.pdfStream) {
+      const url = await trackedInvoke<string>("pdf_upload_url", { id, size: params.content.size });
+      await streamPdf(url, params.content, params.pdfStream);
+      params.pdfStream.progress(100);
+    } else {
+      const chunkSize = 256 * 1024;
+      for (let offset = 0; offset < params.content.size; offset += chunkSize) {
+        params.signal?.throwIfAborted();
+        const bytes = new Uint8Array(
+          await params.content.slice(offset, offset + chunkSize).arrayBuffer()
+        );
+        params.signal?.throwIfAborted();
+        let binary = "";
+        for (let index = 0; index < bytes.length; index += 32768)
+          binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
+        await trackedInvoke("resource_upload_write", { id, offset, chunk: btoa(binary) });
+      }
     }
     params.signal?.throwIfAborted();
     const url = await trackedInvoke<string>("upload_resource", {

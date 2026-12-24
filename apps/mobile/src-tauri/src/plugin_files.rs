@@ -176,13 +176,15 @@ pub(crate) fn read_chunk(token: &str, id: &str, offset: u64) -> Result<Option<St
     })
 }
 pub(crate) fn write_chunk(token: &str, id: &str, offset: u64, chunk: &str) -> Result<(), String> {
-    let bytes = decode_chunk(chunk)?;
+    write_bytes(token, id, offset, &decode_chunk(chunk)?)
+}
+pub(crate) fn write_bytes(token: &str, id: &str, offset: u64, bytes: &[u8]) -> Result<(), String> {
     let handle = get(token, id)?;
     let mut state = handle.state.lock().map_err(|_| "插件文件状态不可用")?;
     if !state.writing || state.position != offset {
         return Err("插件文件写入顺序无效".into());
     }
-    state.file.write_all(&bytes).map_err(|e| e.to_string())?;
+    state.file.write_all(bytes).map_err(|e| e.to_string())?;
     state.position += bytes.len() as u64;
     with_host(token, || Ok(()))
 }

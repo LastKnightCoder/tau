@@ -95,6 +95,12 @@ curl -L --retry 3 -o ggml-base.bin \
 - 用上面的 `test.wav` 在音视频笔记转录，日志可见 `Using bundled whisper-cli`，字幕/文本正确；
 - 导入 .docx / .pdf / .epub 转换成功且内容可搜索。
 
+## 移动端 PDFium
+
+构建 Android 和 iOS 时，需提供 Node.js、curl、tar 和 libclang。首次构建由 `apps/mobile/scripts/pdfium.mjs` 下载指定平台的 PDFium 二进制包并校验 SHA-256。离线构建可预先将匹配脚本版本和摘要的压缩包放到 `apps/mobile/src-tauri/target/pdfium/<版本>/<平台>.tgz`。更新依赖时同步核对所有平台的摘要、最低系统版本和 EmbedPDF 传输协议。
+
+Android 检查 APK 对应架构下包含 `libpdfium.so` 和资产目录中的第三方声明。iOS 通过仓库的工程准备脚本接入框架，归档时检查 `Frameworks/pdfium.framework` 已签名，主程序以弱链接加载该框架。
+
 ## Android 构建与覆盖安装
 
 1. 设置 `JAVA_HOME`、`ANDROID_HOME`、`NDK_HOME`，再将 `ANDROID_NDK_HOME` 与 `ANDROID_NDK_ROOT` 都指向同一个 NDK 目录，供 Tauri 与 CMake 定位原生工具链；将 JDK bin、SDK platform-tools 加入 PATH，使用符合生成工程要求的版本。`adb devices -l` 应识别指定设备，手机信任授权由用户完成。

@@ -26,6 +26,7 @@
   "batch.delete": "Delete",
   "batch.deleteTitle": "Delete {{count}} books?",
   "batch.deleteDesc": "This will also remove {{annotations}} annotations and {{bookmarks}} bookmarks.",
+  "import.saving": "Verifying and saving PDF…",
   "import.title": "Add Ebook",
   "import.pickLocal": "Import from Files",
   "import.pickLocalDesc": "Supports .epub / .pdf / .mobi / .azw3 / .txt · SHA-256 deduplication",
