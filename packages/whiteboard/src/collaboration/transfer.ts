@@ -59,13 +59,19 @@ export async function exportFile(binding: CanvasBinding, ids?: readonly string[]
   return writeWhiteboardFile(bundle, binding.options.readResource);
 }
 
-export async function importFile(binding: CanvasBinding, file: Blob, allPages = false) {
-  const valid = assertWritable(binding).captureSubmission(),
+function captureImport(binding: CanvasBinding) {
+  const board = assertWritable(binding),
+    valid = board.captureSubmission(),
     page = binding.page;
   const check = () => {
     if (!valid() || binding.page !== page) throw new Error("导入目标已变化，原内容未改变");
     assertWritable(binding);
   };
+  return { board, page, check };
+}
+
+export async function importFile(binding: CanvasBinding, file: Blob, allPages = false) {
+  const { check } = captureImport(binding);
   const { readWhiteboardFile } = await import("./transfer-file");
   check();
   const archive = await readWhiteboardFile(file, check);
@@ -73,14 +79,7 @@ export async function importFile(binding: CanvasBinding, file: Blob, allPages = 
     check();
     // 文件恢复不借用来源文档的本机资源，即使导回原白板也重新登记包内附件。
     const bundle = { ...archive.bundle, sourceDocumentId: "" };
-    await prepareWhiteboardTransfer(binding.model, bundle, {
-      targetDocumentId: binding.options.documentId ?? "",
-      ...(allPages ? {} : { pageId: page }),
-      knownContractIds: new Set(Object.values(binding.options.types).map(type => type.contractId)),
-      importResource: async () => `tau-collab-local:${crypto.randomUUID()}`,
-    });
-    check();
-    return await importTransfer(binding, bundle, allPages, archive.readResource, check);
+    return await importTransfer(binding, bundle, allPages, [], archive.readResource);
   } finally {
     await archive.close();
   }
@@ -106,54 +105,61 @@ export async function importTransfer(
   binding: CanvasBinding,
   bundle: import("@tau/collaboration").WhiteboardTransfer,
   allPages = false,
-  readResource?: (reference: string) => Promise<TransferResourceFile>,
-  check?: () => void,
-  destinations: readonly ElementDropDestination[] = []
+  destinations: readonly ElementDropDestination[] = [],
+  readResource?: (reference: string) => Promise<TransferResourceFile>
 ): Promise<readonly string[]> {
-  const board = assertWritable(binding),
-    valid = board.captureSubmission();
-  const page = binding.page;
-  const plan = await prepareWhiteboardTransfer(binding.model, bundle, {
+  const { board, page, check } = captureImport(binding);
+  // 跨文档登记可能多次交还控制权，后续规划只读取预检时的内容。
+  if (!readResource && bundle?.resources?.length) bundle = structuredClone(bundle);
+  const destination = {
     ...(allPages ? {} : { pageId: page }),
     targetDocumentId:
       binding.options.documentId ??
       String(binding.model.doc.getMap("meta").get("documentId") ?? ""),
     knownContractIds: new Set(Object.values(binding.options.types).map(type => type.contractId)),
-    importResource: async (reference, source) => {
-      check?.();
-      if (readResource) {
-        if (!binding.options.uploadResource) throw new Error("白板资源当前不可写");
-        const file = await readResource(reference);
-        check?.();
-        const target = await binding.options.uploadResource(file);
-        check?.();
-        return target;
-      }
-      const file = bundle.assets?.find(file => file.reference === reference);
-      if (file && binding.options.uploadResource) {
-        if (
-          file.base64.length > 24 * 1024 * 1024 ||
-          typeof file.name !== "string" ||
-          typeof file.mime !== "string"
-        )
-          throw new Error("资源包格式或预算无效");
-        const binary = atob(file.base64),
-          bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-        const target = await binding.options.uploadResource({
-          name: file.name,
-          mime: file.mime,
-          blob: new Blob([bytes], { type: file.mime }),
-        });
-        check?.();
-        return target;
-      }
-      if (!binding.options.importResource) throw new Error("资源尚未取得源与目标文档权限");
-      return binding.options.importResource(reference, source);
-    },
+  };
+  // 文件与剪贴板先用临时引用验证完整批次，只有实际需要登记资源时才再次规划。
+  let plan = await prepareWhiteboardTransfer(binding.model, bundle, {
+    ...destination,
+    importResource: async () => `tau-collab-local:${crypto.randomUUID()}`,
   });
-  check?.();
-  if (!valid() || binding.page !== page) throw new Error("导入目标已变化，原内容未改变");
-  assertWritable(binding);
+  check();
+  const verifyOriginals = binding.ink?.model.blocks.prepareTransfer(bundle);
+  if (plan.resourceMap.size) {
+    plan = await prepareWhiteboardTransfer(binding.model, bundle, {
+      ...destination,
+      importResource: async (reference, source) => {
+        check();
+        if (readResource) {
+          if (!binding.options.uploadResource) throw new Error("白板资源当前不可写");
+          const file = await readResource(reference);
+          check();
+          return { uploadedReference: await binding.options.uploadResource(file) };
+        }
+        const file = bundle.assets?.find(file => file.reference === reference);
+        if (file && binding.options.uploadResource) {
+          if (
+            file.base64.length > 24 * 1024 * 1024 ||
+            typeof file.name !== "string" ||
+            typeof file.mime !== "string"
+          )
+            throw new Error("资源包格式或预算无效");
+          const binary = atob(file.base64),
+            bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
+          const uploadedReference = await binding.options.uploadResource({
+            name: file.name,
+            mime: file.mime,
+            blob: new Blob([bytes], { type: file.mime }),
+          });
+          return { uploadedReference };
+        }
+        if (!binding.options.importResource) throw new Error("资源尚未取得源与目标文档权限");
+        return binding.options.importResource(reference, source);
+      },
+    });
+  }
+  if (verifyOriginals) await verifyOriginals(plan.resourceMap, check);
+  check();
   const dropElements = destinations.length
     ? bundle.pages.flatMap(page => page.elements.map(dropElement))
     : [];

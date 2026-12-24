@@ -1636,6 +1636,29 @@ it("可编辑包带托管资源字节，导入按目标身份重登记且不携�
     "tau-collab-local:00000000-0000-4000-8000-000000000002"
   );
   expect(blob.type).toBe("application/zip");
+
+  const reference = "tau-collab-local:00000000-0000-4000-8000-000000000001";
+  const blank = await setup(undefined, { uploadResource: async () => reference });
+  await expect(blank.binding.importFile(blob)).rejects.toThrow(/跨文档资源/);
+  expect(blank.model.read().pages[0].children).toEqual([]);
+  const restored = await setup(Y.encodeStateAsUpdate(source.doc), {
+    uploadResource: async file => {
+      expect(new Uint8Array(await file.blob.arrayBuffer())).toEqual(bytes);
+      return reference;
+    },
+    importResource: async ref => ref,
+  });
+  const other = source.binding.exportTransfer();
+  other.sourceDocumentId = "other";
+  await expect(restored.binding.importTransfer(other)).rejects.toThrow(/跨文档资源/);
+  const before = restored.model.read();
+  await restored.binding.importFile(blob);
+  expect(restored.model.read().pages[0].children.map(n => n.data.src)).toEqual([
+    reference,
+    reference,
+  ]);
+  restored.board.undo();
+  expect(restored.model.read()).toEqual(before);
 });
 it("资源缺失或包清单被篡改时不生成完整导出，不写入目标", async () => {
   const source = await setup(undefined, {
@@ -1651,6 +1674,31 @@ it("资源缺失或包清单被篡改时不生成完整导出，不写入目标"
   pack.resources = [];
   await expect(target.binding.importTransfer(pack)).rejects.toThrow("清单");
   expect(Y.encodeStateAsUpdate(target.doc)).toEqual(before);
+});
+it("跨文档粘贴先拒绝重复身份，导入第一件后切页不再登记其余附件", async () => {
+  const source = await setup();
+  for (let i = 0; i < 2; i++)
+    source.insert(base("image", { src: "tau-collab-local:" + crypto.randomUUID() }));
+  const imported: string[] = [];
+  const target = await setup(undefined, {
+    documentId: "other",
+    importResource: async reference => {
+      imported.push(reference);
+      target.binding.switchPage(target.model.read().pages[1].id);
+      return "tau-collab-local:" + crypto.randomUUID();
+    },
+  });
+  const before = Y.encodeStateAsUpdate(target.doc);
+  const bundle = source.binding.exportTransfer();
+  const invalid = structuredClone(bundle);
+  const elements = invalid.pages[0].elements;
+  elements[1] = { ...elements[1], id: elements[0].id };
+  await expect(target.binding.importTransfer(invalid)).rejects.toThrow(/重复元素/);
+  expect(imported).toEqual([]);
+  await expect(target.binding.importTransfer(bundle)).rejects.toThrow(/目标已变化/);
+  expect(imported).toEqual(bundle.resources.slice(0, 1));
+  expect(Y.encodeStateAsUpdate(target.doc)).toEqual(before);
+  expect(target.binding.canUndo()).toBe(false);
 });
 it("已有 JSON 包仍可恢复附件；附件保存时切页不会写入另一个页面", async () => {
   const source = await setup();

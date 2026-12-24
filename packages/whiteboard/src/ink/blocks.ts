@@ -14,9 +14,19 @@ import {
   type WhiteboardGeometry,
   type WhiteboardJson,
   type WhiteboardModelCommand,
+  type WhiteboardTransfer,
+  type TransferElement,
 } from "@tau/collaboration";
-import { blockType, packType, InkPacks, inkPack, type InkPack } from "./packs";
+import { blockType, packType, InkPacks, inkPack, type InkPack, type InkSampleIndex } from "./packs";
 import { matchesCanvasContract, type WhiteboardCanvasType } from "../collaboration/types";
+import {
+  checkBrush,
+  checkedSamples,
+  checkSampleRows,
+  checkStrokeFields,
+  segment,
+} from "./stroke-data";
+import type { StoredBrush } from "./pressure";
 import {
   InkPackIndex,
   decodeStyle,
@@ -36,7 +46,6 @@ type Input = {
   brush: WhiteboardJson | null;
 };
 
-const segment = "host.whiteboard.stroke-segment";
 const invalid = () => new Error("手写块数据异常，已保留原始记录");
 const validField = (field: string) => /^[A-Za-z0-9._-]{1,100}$/.test(field);
 const validKey = (key: string) => /^[A-Za-z0-9_-]{1,80}$/.test(key);
@@ -365,7 +374,12 @@ function applyEdits(source: Node, edits: ReadonlyMap<string, string>) {
   return { node: editStroke(source, data, style, geometry), removed };
 }
 
-function readBlock(types: Types, root: Node, previous: Map<string, Entry>, packs: InkPacks) {
+function readBlock(
+  types: Types,
+  root: Pick<Node, "id" | "type" | "data" | "contractId">,
+  previous: Map<string, Entry>,
+  packs: InkPacks
+) {
   const pack = root.type === packType ? inkPack(root.data) : undefined;
   const profile =
     pack && root.contractId === types[packType].contractId
@@ -763,6 +777,81 @@ export class InkBlocks {
     this.keys = keys;
     this.entries = entries;
     return (this.expanded = active ? expanded : roots);
+  }
+  // 外部数据在提交前完整解码。正常开板仍按视口读取，未知版本保持不透明。
+  prepareTransfer(bundle: WhiteboardTransfer) {
+    if (
+      !Object.keys(bundle.contracts).some(
+        id =>
+          matchesCanvasContract(this.types[blockType], id) ||
+          matchesCanvasContract(this.types[packType], id) ||
+          matchesCanvasContract(this.types.handwrite, id)
+      )
+    )
+      return;
+    const files = new Map<string, { pack: InkPack; samples: InkSampleIndex[] }>();
+    const empty = new Map<string, Entry>();
+    const visit = (nodes: readonly TransferElement[], nested: boolean) => {
+      for (const node of nodes) {
+        if (
+          node.type === "handwrite" &&
+          node.data.inkStroke !== undefined &&
+          matchesCanvasContract(this.types.handwrite, node.contractId) &&
+          node.children.every(child => matchesCanvasContract(this.types[segment], child.contractId))
+        ) {
+          checkStrokeFields(node);
+          checkedSamples(node, node.data.inkStroke as unknown as StoredBrush);
+          continue;
+        }
+        if (
+          (node.type !== blockType && node.type !== packType) ||
+          !matchesCanvasContract(this.types[node.type], node.contractId)
+        ) {
+          if (node.children.length) visit(node.children, true);
+          continue;
+        }
+        if (nested || node.children.length) throw invalid();
+        const entries = readBlock(this.types, node, empty, this.packs);
+        if (!entries.length) throw invalid();
+        for (const entry of entries) {
+          const source = sources.get(entry.source);
+          if (!source) throw invalid();
+          const { packed, count, pack, key } = source;
+          const { node } = entry;
+          checkStrokeFields(node);
+          const columns = node.data.inkStroke === undefined ? 3 : 4;
+          if (columns === 4) checkBrush(node, node.data.inkStroke as unknown as StoredBrush);
+          if (typeof packed === "string") {
+            checkSampleRows(decodeWhiteboardSamples(packed, count, columns), columns);
+            continue;
+          }
+          if (!pack) throw invalid();
+          let file = files.get(pack.id);
+          if (!file) files.set(pack.id, (file = { pack, samples: [] }));
+          file.samples.push({ key, index: packed, count, columns });
+        }
+      }
+    };
+    for (const page of bundle.pages) visit(page.elements, false);
+    if (!files.size) return;
+    return async (mapped: ReadonlyMap<string, string>, check: () => void) => {
+      for (const { pack, samples } of files.values()) {
+        check();
+        const reference = mapped.get(pack.reference) ?? pack.reference;
+        await this.packs.verify({ ...pack, reference }, samples);
+      }
+    };
+  }
+  // 页面归属只存在于物理块上。拆块会让离线编辑和撤销指向旧笔。
+  pageMoveTargets(selected: ReadonlySet<string>, ordered: readonly { id: string }[]) {
+    if (!this.hasBlocks || !ordered.some(node => this.entries.has(node.id))) return;
+    const targets = new Set(ordered.map(({ id }) => this.entries.get(id)?.block ?? id));
+    for (const { block, node, removed } of this.entries.values()) {
+      if (!targets.has(block)) continue;
+      if (removed || !selected.has(node.id) || this.waiting(node.id))
+        throw new Error("无法完整移动手写块，原内容已保留");
+    }
+    return [...targets];
   }
   // 选区可跨多个块。复制时还原为已有的分段手写契约，不携带未选中的邻笔或删除记录。
   selectionParts(ids: readonly string[]) {

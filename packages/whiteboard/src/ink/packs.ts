@@ -13,6 +13,7 @@ import {
 } from "@tau/collaboration";
 import type { WhiteboardCanvasType } from "../collaboration/types";
 import { InkPackIndex } from "./pack-index";
+import { checkSampleRows } from "./stroke-data";
 import type { WhiteboardBindingOptions } from "../collaboration/binding";
 
 export const packType = "host.whiteboard.ink-pack";
@@ -140,6 +141,20 @@ export async function sealInkBlocks(
   return result;
 }
 
+export type InkSampleIndex = { key: string; index: number; count: number; columns: 3 | 4 };
+
+function decodeRow(
+  rows: readonly Row[],
+  key: string,
+  index: number,
+  count: number,
+  columns: 3 | 4
+) {
+  const row = rows[index];
+  if (!row || row[0] !== key) throw invalid();
+  return decodeWhiteboardSamples(row[1], count, columns);
+}
+
 async function readPack(source: InkPack, read: ReadFile) {
   const expected =
     source.hash && source.size ? { size: source.size, hash: source.hash } : undefined;
@@ -213,14 +228,22 @@ export class InkPacks {
   has(source: InkPack) {
     return this.files.has(source.id) || (!source.hash && !!this.drafts?.rows(source.reference));
   }
+  // 导入逐件核对，不让尚未提交的文件进入当前画布缓存。
+  async verify(source: InkPack, samples: readonly InkSampleIndex[]) {
+    if (this.closed) throw invalid();
+    const rows =
+      (!source.hash && this.drafts?.rows(source.reference)) ||
+      (this.read && (await readPack(source, this.read)));
+    if (!rows || this.closed) throw invalid();
+    for (const { key, index, count, columns } of samples)
+      checkSampleRows(decodeRow(rows, key, index, count, columns), columns);
+  }
   samples(source: InkPack, key: string, index: number, count: number, columns: 3 | 4) {
     const rows =
       this.files.get(source.id) ?? (!source.hash ? this.drafts?.rows(source.reference) : undefined);
     if (!rows) throw invalid();
     try {
-      const row = rows[index];
-      if (!row || row[0] !== key) throw invalid();
-      return decodeWhiteboardSamples(row[1], count, columns);
+      return decodeRow(rows, key, index, count, columns);
     } catch {
       // 文件完整也可能与文档中的行号或点数不匹配。不能用相邻笔迹代替。
       this.files.delete(source.id);

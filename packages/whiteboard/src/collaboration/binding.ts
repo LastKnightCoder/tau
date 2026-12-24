@@ -16,6 +16,7 @@ import type { WhiteboardAuthorBridge } from "../extensions/authorTypes";
 import { resolveBoardAccess } from "../extensions/access";
 import type Board from "../Board";
 import { BoardUtil } from "../utils/BoardUtil";
+import { isLockedOnBoard } from "../utils/ElementEditUtil";
 import BoardOperations from "../utils/BoardOperations";
 import { PathUtil } from "../utils/PathUtil";
 import { matchesCanvasContract } from "./types";
@@ -543,7 +544,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
     allPages = false,
     destinations?: readonly import("../utils/ElementDropUtil").ElementDropDestination[]
   ): Promise<readonly string[]> {
-    return importTransfer(this, bundle, allPages, undefined, undefined, destinations);
+    return importTransfer(this, bundle, allPages, destinations);
   }
   linkEntity(
     id: string,
@@ -620,9 +621,14 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   moveToPage(ids: readonly string[], pageId: string): void {
     this.flushInputs();
     const board = assertWritable(this);
-    if (ids.some(id => !flatten(board.children).some(node => node.id === id)))
-      throw new Error("跨页目标已失效");
-    this.submit(ids.map(id => ({ type: "move_node", id, parent: { kind: "page", id: pageId } })));
+    const selected = new Set(ids);
+    const nodes = flatten(board.children).filter(node => selected.has(node.id));
+    if (nodes.length !== selected.size || nodes.some(node => isLockedOnBoard(board, node)))
+      throw new Error("跨页目标已失效或锁定");
+    const targets = this.ink?.model.blocks.pageMoveTargets(selected, nodes) ?? ids;
+    this.submit(
+      targets.map(id => ({ type: "move_node", id, parent: { kind: "page", id: pageId } }))
+    );
   }
   previewFramePosition(id: string, x: number, y: number) {
     return previewFramePosition(this, id, x, y);

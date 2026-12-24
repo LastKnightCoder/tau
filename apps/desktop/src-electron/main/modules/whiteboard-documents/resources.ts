@@ -19,7 +19,11 @@ import {
   whiteboardResourceReferences,
   type WhiteboardResourceInput,
 } from "./resource-references";
-import { resourceReferenceId, RESOURCE_REFERENCE_PREFIX } from "@tau/db-schema/replication";
+import {
+  readResourceManifest,
+  resourceReferenceId,
+  RESOURCE_REFERENCE_PREFIX,
+} from "@tau/db-schema/replication";
 import type { CollaborationAssetService } from "../collaboration/asset-service";
 import databaseModule from "../database";
 import { prepareReplicaWrite } from "../database-replication/managed";
@@ -82,6 +86,39 @@ export function incomingInk(originals: InkOriginal[]) {
   }
   return {
     bytes,
+    // 日志回执只绑定文档增量，原件还须与当时登记的内容一致。重试不得补登记新文件。
+    confirm(db: Database.Database, documentId: string, journal: WhiteboardJournal, scope: string) {
+      const stored = readBoardAliases(db, documentId);
+      const lookup = db.prepare("SELECT manifest FROM resource_blobs WHERE id=?").pluck();
+      for (const { source, hash, bytes } of originals) {
+        const pending = journal.pendingResource(scope, source);
+        const alias = stored?.[source] ?? pending;
+        if (
+          !alias ||
+          alias.name !== hash + ".ink" ||
+          alias.mime !== "application/octet-stream" ||
+          (pending &&
+            (pending.reference !== alias.reference ||
+              pending.name !== alias.name ||
+              pending.mime !== alias.mime))
+        )
+          throw Error("白板手写原件与已保存批次不一致，已保留草稿");
+        const id = resourceReferenceId(alias.reference);
+        const raw = lookup.get(id);
+        if (typeof raw !== "string") throw Error("白板手写原件清单缺失，已保留草稿");
+        const manifest = readResourceManifest(JSON.parse(raw), stateHash);
+        if (manifest.rootHash !== id || manifest.size !== bytes.byteLength)
+          throw Error("白板手写原件与已保存批次不一致，已保留草稿");
+        let offset = 0;
+        for (const chunk of manifest.chunks) {
+          const end = offset + chunk.size;
+          const digest =
+            chunk.size === bytes.byteLength ? hash : stateHash(bytes.subarray(offset, end));
+          if (chunk.sha256 !== digest) throw Error("白板手写原件与已保存批次不一致，已保留草稿");
+          offset = end;
+        }
+      }
+    },
     async prepare(
       db: Database.Database,
       documentId: string,

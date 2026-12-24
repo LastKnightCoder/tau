@@ -47,6 +47,7 @@
   "menus.clipboard.deleteSelected": "Delete selection",
   "menus.clipboard.deleteElement": "Delete element",
   "menus.clipboard.movePage": "Move to whiteboard page",
+  "menus.clipboard.moveFailed": "The selection could not be moved together. Check for locked items or copy it to the destination page before removing any originals.",
   "menus.clipboard.untitledPage": "Untitled page",
   "menus.clipboard.writeFailed": "Could not write to the clipboard. The original is unchanged.",
   "menus.clipboard.cutRejected": "Could not cut the full selection. The original is unchanged. Try a smaller selection.",

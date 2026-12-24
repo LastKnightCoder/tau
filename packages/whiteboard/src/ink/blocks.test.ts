@@ -110,6 +110,69 @@ it("同块并发整笔擦除与局部切口合并后，一次撤销只恢复本�
   }
 });
 
+it("跨页移动保留原笔和离线切口，不能拆开同块的邻笔", async () => {
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const board = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const peer = new WhiteboardModel(new Y.Doc({ gc: false }));
+  const origin = {};
+  const history = board.createUndoManager({ trackedOrigins: new Set([origin]) });
+  try {
+    board.submit(
+      ["a", "b"].map(id => ({ type: "create_page", id, title: "" })),
+      null,
+      prepared
+    );
+    const writer = new InkBlockWriter(types);
+    let tail: string | undefined;
+    for (const key of ["one", "two"]) {
+      const { id, command } = writer.append("a", tail, {
+        key,
+        geometry: { x: 0, y: 0, width: 20, height: 5, rotation: 0 },
+        rows: [0, 0, 0.1, 20, 5, 0.9],
+        style: {},
+        brush: null,
+      });
+      board.submit([command], null);
+      tail = id;
+    }
+    await peer.receive(Y.encodeStateAsUpdate(board.doc));
+    const local = new InkBlocks(types),
+      remote = new InkBlocks(types);
+    const original = local.read(board.read().pages[0].children);
+    const ids = original.map(node => node.id);
+    expect(() => local.pageMoveTargets(new Set([ids[0]]), [original[0]])).toThrow();
+    const targets = local.pageMoveTargets(new Set(ids), original);
+    if (!targets) throw Error("缺少跨页目标");
+    board.submit(
+      targets.map(id => ({ type: "move_node", id, parent: { kind: "page", id: "b" } })),
+      origin
+    );
+    remote.read(peer.read().pages[0].children);
+    const cut = JSON.stringify({
+      points: [[5, 1]],
+      radius: 2,
+      frame: { x: 0, y: 0, width: 20, height: 5 },
+    });
+    peer.submit(
+      remote.commands([{ type: "set_data", id: ids[0], patch: { "cut-peer": cut } }]),
+      null
+    );
+    await board.receive(Y.encodeStateAsUpdate(peer.doc, Y.encodeStateVector(board.doc)));
+    const moved = local.read(board.read().pages[1].children);
+    expect(moved.map(node => node.id)).toEqual(ids);
+    expect(moved[0].data["cut-peer"]).toBe(cut);
+    expect(moved[1]).toEqual(original[1]);
+    history.undo();
+    expect(local.read(board.read().pages[0].children)).toEqual(moved);
+  } finally {
+    history.destroy();
+    for (const model of [board, peer]) {
+      model.dispose();
+      model.doc.destroy();
+    }
+  }
+});
+
 it("前块擦空后跨块再擦，后续切口仍落在原笔，撤销和重做保持笔序", async () => {
   const { types, prepared } = await prepareBuiltinWhiteboardTypes();
   const board = new WhiteboardModel(new Y.Doc({ gc: false }));
@@ -216,8 +279,34 @@ it("相邻压感笔的点数、力度和笔刷各自保留，改色与撤销只�
     }
     const reader = new InkBlocks(types);
     const read = () => reader.read(board.read().pages[0].children);
+    // 结构完整的压缩包也可能含有无法显示的笔，必须在写入目标之前拒绝。
+    const bundle = exportWhiteboardTransfer(board, "source");
+    const block = bundle.pages[0].elements[0];
+    expect(() => reader.prepareTransfer(bundle)).not.toThrow();
+    const reject = (patch: Record<string, string>) => {
+      bundle.pages[0].elements[0] = { ...block, data: { ...block.data, ...patch } };
+      expect.soft(() => reader.prepareTransfer(bundle)).toThrow();
+    };
+    reject({ "s/sample1": "[]" });
+    reject({ "e/sample1/cut-1": JSON.stringify({ points: [], radius: 2 }) });
+    const tuple = JSON.parse(String(block.data["s/sample1"]));
+    for (const [pressure, time] of [
+      [1.01, 2],
+      [0.8, 0.5],
+    ]) {
+      tuple[8] = encodeWhiteboardSamples([0, 0, 0.1, 1, 1, 1, pressure, time], 4);
+      reject({ "s/sample1": JSON.stringify(tuple) });
+    }
     const readBefore = read();
     const middle = readBefore[1];
+    const selected = [middle.id];
+    const clipboard = exportWhiteboardTransfer(board, "source", selected, {
+      selectionParts: reader.selectionParts(selected),
+    });
+    expect(() => reader.prepareTransfer(clipboard)).not.toThrow();
+    const stroke = clipboard.pages[0].elements[0];
+    stroke.children.length = 0;
+    expect(() => reader.prepareTransfer(clipboard)).toThrow();
     board.submit(
       reader.commands([
         {
@@ -448,12 +537,31 @@ it("重开后只加载当前区域，缺件时拒绝跨区删除与复制，原�
       { x: 1050, y: 10, pressure: 0.9 },
     ]);
     expect(() => reader.selectionParts(ids)).toThrow();
+    const transfer = exportWhiteboardTransfer(b, "source");
+    const verify = reader.prepareTransfer(transfer);
+    if (!verify) throw Error("未找到待核对原件");
     const remote = inkPack(sealed[1].data);
     const good = files.get(remote.reference);
     if (!good) throw Error("缺少已登记的原笔");
     const broken = good.slice();
     broken[0] ^= 1;
     files.set(remote.reference, broken);
+    const check = () => undefined;
+    await expect(verify(new Map(), check)).rejects.toThrow();
+    const mapped = "tau-collab-local:" + crypto.randomUUID();
+    files.set(mapped, good);
+    const resources = new Map([[remote.reference, mapped]]);
+    await verify(resources, check);
+    const root = transfer.pages[0].elements[1];
+    const tuple = JSON.parse(String(root.data["s/note4096"]));
+    tuple[8] = 999;
+    transfer.pages[0].elements[1] = {
+      ...root,
+      data: { ...root.data, "s/note4096": JSON.stringify(tuple) },
+    };
+    const mismatch = reader.prepareTransfer(transfer);
+    if (!mismatch) throw Error("未找到待核对索引");
+    await expect(mismatch(resources, check)).rejects.toThrow();
     reader.visible(new Set(ids));
     await vi.waitFor(() => expect(packs.status).toBe("failed"));
     expect(remove).toThrow();

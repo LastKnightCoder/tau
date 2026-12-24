@@ -836,6 +836,7 @@ export class WhiteboardDocumentSessions {
       if (lease.seals.size) throw new Error("白板视图已经封存");
       if (this.journal.receipt(lease.key, batchId, update) !== null) {
         this.connection(session);
+        originals?.confirm(session.db, session.value.documentId, this.journal, lease.key);
         await this.project(session);
         return this.receipt(session);
       }

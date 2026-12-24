@@ -138,11 +138,18 @@ export class CopyPastePlugin implements IBoardPlugin {
             key: `move-page-${page.id}`,
             ...(title ? { label: title } : menuText(board, "menus.clipboard.untitledPage")),
             priority: 0,
-            onSelect: () =>
-              board.document?.moveToPage?.(
-                dropSelectedDescendants(board, targetElements).map(element => element.id),
-                page.id
-              ),
+            onSelect: () => {
+              try {
+                if (targetElements.some(element => !BoardUtil.getElementById(board, element.id)))
+                  throw new Error("跨页选区已变化");
+                board.document?.moveToPage?.(
+                  dropSelectedDescendants(board, targetElements).map(element => element.id),
+                  page.id
+                );
+              } catch {
+                toast.error(whiteboardT(board, "menus.clipboard.moveFailed"));
+              }
+            },
           };
         }),
       });

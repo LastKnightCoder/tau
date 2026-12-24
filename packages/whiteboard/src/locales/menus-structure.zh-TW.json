@@ -46,6 +46,7 @@
   "menus.clipboard.deleteSelected": "刪除選取項目",
   "menus.clipboard.deleteElement": "刪除元素",
   "menus.clipboard.movePage": "移動到白板頁面",
+  "menus.clipboard.moveFailed": "無法完整移動選取範圍，請檢查鎖定狀態，或複製到目標頁後再處理原件",
   "menus.clipboard.untitledPage": "未命名頁面",
   "menus.clipboard.writeFailed": "無法寫入剪貼簿，原內容已保留",
   "menus.clipboard.cutRejected": "無法完整剪下，請縮小選取範圍後再試。原內容已保留",
