@@ -186,7 +186,7 @@ pub(crate) fn assert_legacy_sync(root: &std::path::Path, name: &str) -> Result<(
     Ok(())
 }
 
-fn catalog(db: &Connection) -> rusqlite::Result<Vec<Value>> {
+pub(super) fn catalog(db: &Connection) -> rusqlite::Result<Vec<Value>> {
     let mut query = db.prepare("SELECT name,sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
     let tables = query.query_map([], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))

@@ -52,6 +52,29 @@ import {
 } from "../replica-file-snapshot";
 import type { WorkerReplicaCalls } from "./protocol";
 
+function readSealedRules(
+  db: import("@tau/database-replication/driver").ReplicaDriver["db"],
+  hash: string,
+  revision: number
+) {
+  const value = db
+    .prepare(
+      "SELECT CASE WHEN length(CAST(value AS BLOB))<=4194304 THEN value END FROM schema_meta WHERE key=?"
+    )
+    .pluck()
+    .get("replica:capture-layout:rules:" + hash);
+  if (typeof value !== "string" || bytesHash(new TextEncoder().encode(value)) !== hash)
+    throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const rules = JSON.parse(value) as {
+    revision: number;
+    profile: string;
+    policies: NonNullable<ReplicationProfile["definition"]>["policies"];
+  };
+  if (rules.revision !== revision || !rules.policies || !/^[0-9a-f]{64}$/.test(rules.profile))
+    throw new Error("REPLICA_PROFILE_CHANGED");
+  return rules;
+}
+
 export function originalCaptureOptions(
   previous: ReplicationProfile,
   previousProfiles: readonly ReplicationProfile[]
@@ -386,23 +409,16 @@ export async function upgradeMobileReplica(
       }
       const fields = new ReplayFields(file, true);
       const catalog = readReplicationCatalog(driver.db);
-      const previousCatalog = previous.definition?.catalog;
-      const sameLayout =
-        window &&
-        !window.active &&
-        previousCatalog &&
-        previousCatalog.every(prior => {
-          const table = catalog.find(item => item.name === prior.name);
-          return (
-            table &&
-            table.columns.length === prior.columns.length &&
-            table.columns.every((column, i) => column.name === prior.columns[i].name)
-          );
-        });
-      const policies =
-        (sameLayout && previous.definition?.policies) ||
-        input.policies ||
-        requireMainReplicationPolicies(catalog);
+      const historical = window && !window.active;
+      const sealed =
+        historical && window?.rules
+          ? readSealedRules(driver.db, window.rules, window.revision)
+          : undefined;
+      const policies = historical
+        ? (sealed?.policies ?? previous.definition?.policies)
+        : (input.policies ?? requireMainReplicationPolicies(catalog));
+      if (!policies || (historical && catalog.some(table => !Object.hasOwn(policies, table.name))))
+        throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 历史代规则不完整，保留原件");
       let witness = "";
       const profile = await compileReplicationProfile(
         catalog,
@@ -412,6 +428,8 @@ export async function upgradeMobileReplica(
           return bytesHash(bytes);
         }
       );
+      if (historical && profile.hash !== (sealed?.profile ?? previous.hash))
+        throw new Error("REPLICA_PROFILE_CHANGED: 历史布局与封存规则不符");
       const previousProfiles =
         profile.hash === previous.hash
           ? history.previousProfiles

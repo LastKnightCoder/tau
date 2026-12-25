@@ -718,6 +718,7 @@ pub enum UpgradeRequest {
     Begin {
         scope: CaptureScope,
         tables: Vec<String>,
+        policies: Value,
     },
     Replay {
         scope: CaptureScope,
@@ -763,9 +764,9 @@ pub async fn replica_upgrade(
         match payload {
             UpgradeRequest::Replay{..}=>unreachable!(),
             UpgradeRequest::Pending => Ok(json!({"database":db.database_name(),"pending":pending::read(&db)?.is_some()})),
-            UpgradeRequest::Begin {scope,tables}=>{
+            UpgradeRequest::Begin {scope,tables,policies}=>{
                 if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
-                pending::begin(&db,&scope,tables)?;
+                pending::begin(&db,&scope,tables,&policies)?;
                 Ok(json!({"prepared":true}))
             }
             UpgradeRequest::Resume { scope } => {
@@ -1464,7 +1465,7 @@ mod tests {
             tx.commit().unwrap();
         };
         let db = open();
-        pending::begin(&db, &scope, vec![]).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
         assert!(has_new_column(&db));
         assert!(!required(&db).unwrap());
         let broken = db.unchecked_transaction().unwrap();
@@ -1542,7 +1543,7 @@ mod tests {
         };
         edit();
         edit();
-        pending::begin(&db, &scope, vec![]).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
         edit();
         let saved = pending::read(&db).unwrap().unwrap();
         let file = saved.original_file(&db).unwrap();
@@ -1608,13 +1609,13 @@ mod tests {
         edit(&db).unwrap();
         let original = material(&db);
         db.execute_batch("CREATE TEMP TRIGGER reject_takeover BEFORE UPDATE ON main.schema_meta WHEN OLD.key='replica:mobile-pending-upgrade' BEGIN SELECT RAISE(ABORT,'takeover fault');END").unwrap();
-        assert!(pending::begin(&db, &scope, vec![])
+        assert!(pending::begin(&db, &scope, vec![], &json!({}))
             .unwrap_err()
             .contains("takeover fault"));
         assert_eq!(material(&db), original);
         assert!(!has_new_column(&db));
         db.execute_batch("DROP TRIGGER reject_takeover").unwrap();
-        pending::begin(&db, &scope, vec![]).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
         assert!(has_new_column(&db));
         assert!(!required(&db).unwrap());
         let boundary = pending::read(&db).unwrap().unwrap();
@@ -1626,7 +1627,7 @@ mod tests {
         assert_eq!(saved["marker"], marker);
         assert_eq!(saved["first"]["id"], "2");
         assert_eq!(saved["last"]["id"], "3");
-        pending::begin(&db, &scope, vec![]).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
         let before = material(&db);
         db.execute_batch("CREATE TEMP TRIGGER reject_cursor BEFORE UPDATE ON main.replica_capture_state BEGIN SELECT RAISE(ABORT,'cursor fault');END").unwrap();
         assert!(edit(&db).unwrap_err().to_string().contains("cursor fault"));
@@ -1666,7 +1667,7 @@ mod tests {
         let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":0,
             "original":scope.configuration,"tables":scope.configuration.tables,"archive":null});
         migrator::set_meta(&db, "replica:mobile-pending-upgrade", &marker.to_string()).unwrap();
-        pending::begin(&db, &scope, vec![]).unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
         let writer = pending::read(&db).unwrap().unwrap().layout.unwrap();
         let eligible = || capture::layout::replay_window(&db, &writer, &scope.configuration, 45);
         assert!(eligible().unwrap().is_none());

@@ -21,6 +21,8 @@ pub(crate) struct Boundary {
     tables: Vec<String>,
     archive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) layout: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) replay: Option<capture::layout::Replay>,
@@ -51,6 +53,10 @@ pub(crate) fn read(db: &Connection) -> Result<Option<Boundary>, String> {
             .is_some_and(|s| !capture::layout::valid_hash(s))
         || value
             .layout
+            .as_deref()
+            .is_some_and(|s| !capture::layout::valid_hash(s))
+        || value
+            .rules
             .as_deref()
             .is_some_and(|s| !capture::layout::valid_hash(s))
         || value.through < 0
@@ -179,14 +185,16 @@ pub(crate) fn begin(
     db: &Connection,
     scope: &CaptureScope,
     tables: Vec<String>,
+    policies: &serde_json::Value,
 ) -> Result<(), String> {
-    begin_with_budget(db, scope, tables, false)
+    begin_with_budget(db, scope, tables, policies, false)
 }
 
 fn begin_with_budget(
     db: &Connection,
     scope: &CaptureScope,
     tables: Vec<String>,
+    policies: &serde_json::Value,
     avoid_copy: bool,
 ) -> Result<(), String> {
     let saved = read(db)?;
@@ -226,6 +234,7 @@ fn begin_with_budget(
         original: current.configuration.clone(),
         tables: config.tables.clone(),
         archive: None,
+        rules: None,
         layout: None,
         replay: None,
     });
@@ -247,6 +256,26 @@ fn begin_with_budget(
     } else {
         None
     };
+    // 写入代可能在首次回放前再次升级。规则以构建时指纹为准，不从后续版本的声明推断。
+    let baseline: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../packages/db-schema/schema/replication-baseline.json"
+    ))
+    .map_err(|_| STALE)?;
+    if !policies.is_object() || baseline["schemaRevision"] != migrator::main_schema_version() {
+        return Err(STALE.into());
+    }
+    let rules = serde_json::json!({
+        "revision": baseline["schemaRevision"],
+        "profile": baseline["profile"]["hash"],
+        "policies": policies
+    });
+    let hash = crate::database::replica_json::canonical_hash(&rules)?;
+    let material = String::from_utf8(crate::database::replica_json::canonical_bytes(&rules)?)
+        .map_err(|_| STALE)?;
+    if material.len() > 4 * 1024 * 1024 {
+        return Err(STALE.into());
+    }
+    boundary.rules = Some(hash.clone());
     boundary.revision = migrator::main_schema_version();
     boundary.tables = config.tables.clone();
     // 未保留旧物理映像时，拒绝旧业务行被迁移过程悄悄回填。
@@ -306,7 +335,15 @@ fn begin_with_budget(
                         return Err(STALE.into());
                     }
                 }
-                let next = serde_json::to_string(&boundary).map_err(|e| e.to_string())?;
+                migrator::set_meta(
+                    tx,
+                    &format!("replica:capture-layout:rules:{hash}"),
+                    &material,
+                )?;
+                let next = serde_json::to_string(&boundary).map_err(|_| STALE)?;
+                if next.len() > 65536 {
+                    return Err(STALE.into());
+                }
                 let now = crate::database::common::now_millis();
                 let updated = if let Some(raw) = raw {
                     tx.execute(
@@ -335,7 +372,7 @@ fn begin_with_budget(
                     .as_ref()
                     .is_err_and(|e| e.starts_with("REPLICA_STORAGE_FULL"))
             {
-                return begin_with_budget(db, scope, config.tables, true);
+                return begin_with_budget(db, scope, config.tables, policies, true);
             }
         }
     }
@@ -355,6 +392,15 @@ pub(crate) fn applied_profile(
         }
     }
     Ok(configuration.profile_hash.clone())
+}
+
+fn clear_rules(tx: &Connection) -> Result<(), String> {
+    tx.execute(
+        "DELETE FROM schema_meta WHERE key GLOB 'replica:capture-layout:rules:*'",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 pub(super) fn install_window(
@@ -389,6 +435,7 @@ pub(super) fn install_window(
     {
         return Err(STALE.into());
     }
+    clear_rules(tx)?;
     Ok(true)
 }
 
@@ -444,7 +491,7 @@ pub(super) fn finish(
     .map_err(|e| e.to_string())?;
     tx.execute("DELETE FROM schema_meta WHERE key=?1", [KEY])
         .map_err(|e| e.to_string())?;
-    Ok(())
+    clear_rules(tx)
 }
 
 impl Boundary {

@@ -64,6 +64,7 @@ export async function prepareActiveMobileReplicaUpgrade(
           command: "begin",
           scope: { database, configuration: capture },
           tables: mainReplicaCaptureTables(policies),
+          policies,
         },
       }),
       "replica_upgrade"

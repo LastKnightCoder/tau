@@ -2,7 +2,13 @@ import type Database from "better-sqlite3";
 import { canonicalJson } from "@tau/db-schema/replication";
 import protocol from "@tau/db-schema/schema/replication-version.json";
 import layoutSql from "@tau/db-schema/src/replication/capture-layout.sql?raw";
-import { quoteIdentifier } from "./catalog";
+import {
+  bindCaptureCatalog,
+  readReplicationCatalogTables,
+  resolveReplicationCatalog,
+  quoteIdentifier,
+  type ReplicationCatalogTable,
+} from "./catalog";
 import { createHash } from "./crypto";
 import { rewindUpgradeTail, type CapturedSourceConfiguration as Capture } from "./captured-source";
 import type { ReplicaDriver } from "./driver";
@@ -32,6 +38,8 @@ interface Layout {
   first: Edge | null;
   last: Edge | null;
   prior: Table[];
+  priorCatalog?: ReplicationCatalogTable[];
+  priorViews?: { name: string; sql: string }[];
   columns: Table[];
   capture: Capture;
 }
@@ -189,6 +197,24 @@ function projectPrior(db: Database.Database, record: Layout) {
     )
   );
   db.transaction(() => {
+    // DROP COLUMN 会重解析整个目录。依赖对象只按所属表、名字和完整定义判定，不按 SQL 分词猜测。
+    const keep = new Map<string, string>();
+    for (const table of record.priorCatalog ?? []) {
+      for (const index of table.indexes) keep.set("index:" + index.name, index.sql);
+      for (const trigger of table.triggers) keep.set("trigger:" + trigger.name, trigger.sql);
+    }
+    for (const view of record.priorViews ?? []) keep.set("view:" + view.name, view.sql);
+    const objects = db
+      .prepare(
+        "SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('trigger','view','index') AND sql IS NOT NULL ORDER BY type='trigger' DESC"
+      )
+      .all() as { type: string; name: string; sql: string }[];
+    for (const item of objects) {
+      if (!record.priorCatalog || keep.get(item.type + ":" + item.name) === item.sql) continue;
+      if (item.type === "view") db.exec("DROP VIEW main." + quoteIdentifier(item.name));
+      else if (item.type === "trigger") db.exec("DROP TRIGGER main." + quoteIdentifier(item.name));
+      else if (record.priorCatalog) db.exec("DROP INDEX main." + quoteIdentifier(item.name));
+    }
     for (const [name, , fields] of actual) {
       const table = quoteIdentifier(name);
       const older = prior.get(name);
@@ -210,14 +236,15 @@ function projectPrior(db: Database.Database, record: Layout) {
             .prepare(`SELECT 1 FROM ${table} WHERE ${column} IS NOT ${initial ?? "NULL"} LIMIT 1`)
             .get()
         );
-        const indexes = db
-          .prepare(
-            "SELECT name,sql FROM sqlite_schema WHERE type='index' AND tbl_name=? AND sql IS NOT NULL"
-          )
-          .all(name) as { name: string; sql: string }[];
-        for (const index of indexes)
-          if (index.sql.split(/[^\w]+/).includes(field))
-            db.exec("DROP INDEX " + quoteIdentifier(index.name));
+        if (!record.priorCatalog) {
+          // 旧标记没有目录。只移除 SQLite 明确标出的依赖，原指纹仍须通过。
+          const indexes = db
+            .prepare(
+              "SELECT il.name FROM pragma_index_list(?) il JOIN pragma_index_xinfo(il.name) ix WHERE il.origin='c' AND ix.name=?"
+            )
+            .all(name, field) as { name: string }[];
+          for (const index of indexes) db.exec("DROP INDEX main." + quoteIdentifier(index.name));
+        }
         db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
       }
     }
@@ -232,6 +259,7 @@ export interface LayoutWindow {
   active: boolean;
   through: string;
   ids: string[];
+  rules?: string;
   prefix?: LayoutCursor;
   pending: boolean;
 }
@@ -277,6 +305,8 @@ export function prepareLayoutWindow(
     const start = range.after > consumed ? range.after : consumed;
     verifyRange(db, range, start, prefix, check);
   }
+  let priorCatalog: ReplicationCatalogTable[] | undefined;
+  let rules: string | undefined;
   for (let i = ranges.length - 1; i >= 0; i--) {
     const range = ranges[i];
     check();
@@ -291,6 +321,30 @@ export function prepareLayoutWindow(
     requireValid(range.record);
     rewindUpgradeTail(driver, range.capture, range.after, create, check);
     projectPrior(db, range.record);
+    priorCatalog = range.record.priorCatalog;
+    const marker = range.record.marker && JSON.parse(range.record.marker);
+    rules = marker?.rules;
+    if (rules !== undefined)
+      requireValid(typeof rules === "string" && /^[0-9a-f]{64}$/.test(rules));
+  }
+  if (priorCatalog) {
+    const historical = resolveReplicationCatalog(priorCatalog);
+    const physical = new Map(
+      resolveReplicationCatalog(readReplicationCatalogTables(db)).map(table => [table.name, table])
+    );
+    const captured = new Set(target.capture.tables);
+    for (const table of historical) {
+      if (!captured.has(table.name)) continue;
+      const current = physical.get(table.name);
+      requireValid(
+        current &&
+          same(current.columns, table.columns) &&
+          same(current.foreignKeys, table.foreignKeys)
+      );
+      captured.delete(table.name);
+    }
+    requireValid(!captured.size);
+    bindCaptureCatalog(db, historical);
   }
   db.prepare("UPDATE replica_capture_state SET configuration=? WHERE id='main'").run(
     canonicalJson(target.capture)
@@ -303,6 +357,7 @@ export function prepareLayoutWindow(
     active: target === latest,
     through: String(target.end),
     ids,
+    rules,
     prefix,
     pending: !!first,
   };

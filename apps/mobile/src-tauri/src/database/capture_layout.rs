@@ -125,6 +125,8 @@ pub(crate) struct Seal {
     marker: Option<String>,
     revision: i64,
     prior: Vec<(String, String, Vec<Value>)>,
+    prior_catalog: Vec<Value>,
+    prior_views: Value,
     first: Option<Value>,
     last: Option<Value>,
     through: i64,
@@ -172,6 +174,10 @@ pub(crate) fn seal(
         marker,
         revision,
         prior: columns(db, config)?,
+        prior_catalog: crate::database::replica_registration::catalog(db).map_err(|_| STALE)?,
+        prior_views: serde_json::from_str(&db.query_row(
+            "SELECT json_group_array(json_object('name',name,'sql',sql)) FROM (SELECT name,sql FROM sqlite_schema WHERE type='view' ORDER BY name)", [],|row|row.get::<_,String>(0)).map_err(|_| STALE)?).map_err(|_| STALE)?,
+
         first,
         last,
         through,
@@ -196,7 +202,7 @@ impl Seal {
         let material = replica_json::canonical_bytes(&json!({
             "version":1,"protocolEpoch":epoch()?,"marker":self.marker,"revision":self.revision,
             "target":migrator::main_schema_version(),"previous":self.previous,"first":self.first,
-            "last":self.last,"prior":self.prior,"capture":config,"columns":after
+            "last":self.last,"prior":self.prior,"priorCatalog":self.prior_catalog,"priorViews":self.prior_views,"capture":config,"columns":after
         }))?;
         let id = format!("{:x}", Sha256::digest(&material));
         tx.execute(

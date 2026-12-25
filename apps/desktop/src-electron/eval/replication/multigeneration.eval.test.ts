@@ -5,6 +5,10 @@ import {
 } from "@tau/database-replication/captured-source";
 import { checkBenchmarkSpace, measureReplay, replayMiB } from "./layout-replay-benchmark";
 import { backupDesktopRollup } from "../../main/modules/database-replication/rollup-snapshot";
+import { initializeReplicaMetadata } from "@tau/database-replication/metadata-maintenance";
+import { databaseProfile } from "@tau/database-replication/catalog";
+import { sealLayout } from "../../main/modules/database-replication/capture-layout";
+import { replicaMetadataPolicies } from "@tau/db-schema/replication";
 import { prepareLayoutWindow } from "@tau/database-replication/capture-layout";
 import { installCapture } from "../../main/modules/database-replication/local-capture";
 import { REPLICA_METADATA } from "@tau/db-schema/replication";
@@ -449,3 +453,57 @@ it(
   },
   replayMiB ? 900000 : 30000
 );
+
+it("逆放新增列时按封口目录识别新索引和触发器，旧索引的条件字面量不影响规则", async () => {
+  const driver = new ReplicaDriver();
+  const { db } = driver;
+  try {
+    db.exec(`CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);
+    CREATE INDEX by_status ON cards(status) WHERE status='archived';
+    CREATE INDEX old ON cards(status);
+    CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)`);
+    initializeReplicaMetadata(db);
+    const policies = {
+      ...replicaMetadataPolicies,
+      cards: {},
+      schema_meta: { scope: "local" as const },
+    };
+    const old = await databaseProfile(db, policies);
+    const config = {
+      sourceId: "source",
+      actor: "writer",
+      generation: "generation",
+      epoch: "epoch",
+      profileHash: old.hash,
+      tables: ["cards"],
+    };
+    db.prepare(
+      "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
+    ).run(JSON.stringify(config));
+    capture(driver, config, d => d.exec("INSERT INTO cards VALUES('first','archived')"));
+    const seal = sealLayout(db, config, null, 1);
+    const next = { ...config, profileHash: "a".repeat(64) };
+    const id = db.transaction(() => {
+      db.exec(`ALTER TABLE cards ADD COLUMN archived INT;
+        DROP INDEX old;
+        CREATE INDEX recent ON cards(status);
+        CREATE INDEX flags ON cards(archived);
+        CREATE TRIGGER mark AFTER UPDATE ON cards BEGIN SELECT NEW.archived; END;
+        CREATE VIEW archive_view AS SELECT archived FROM cards`);
+      return seal.install(next, 2);
+    })();
+    prepareLayoutWindow(
+      driver,
+      id,
+      next,
+      () => {
+        throw new Error("无后续编辑");
+      },
+      () => undefined
+    );
+    expect((await databaseProfile(db, policies)).hash).toBe(old.hash);
+    expect(db.prepare("SELECT status FROM cards WHERE id='first'").pluck().get()).toBe("archived");
+  } finally {
+    driver.close();
+  }
+});

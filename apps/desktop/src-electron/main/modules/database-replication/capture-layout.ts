@@ -5,6 +5,7 @@ import {
 } from "@tau/database-replication/capture-layout";
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
+import { readReplicationCatalogTables } from "@tau/database-replication/catalog";
 import { declaredMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import layoutSql from "@tau/db-schema/src/replication/capture-layout.sql?raw";
 import { canonicalJson } from "@tau/db-schema/replication";
@@ -118,6 +119,10 @@ export function sealLayout(
     ? mainReplicaCaptureTables(declaredMainReplicationPolicies()).filter(name => existing.get(name))
     : previous.tables;
   const prior = columns(db, tables);
+  const priorCatalog = readReplicationCatalogTables(db);
+  const priorViews = db
+    .prepare("SELECT name,sql FROM sqlite_schema WHERE type='view' ORDER BY name")
+    .all();
   if (writeLayout && through !== BigInt(writeLayout.last)) invalid();
   if (pending && through < BigInt(pending.through)) invalid();
   const install = (next: Capture, target: number) => {
@@ -144,6 +149,8 @@ export function sealLayout(
       first,
       last,
       prior,
+      priorCatalog,
+      priorViews,
       capture: next,
       columns: after,
     });
