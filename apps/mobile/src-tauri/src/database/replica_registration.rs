@@ -593,6 +593,10 @@ pub(super) fn exit_to_overwrite(
     if before != super::replica_commit::token(&tx)? {
         return Err("REPLICA_REGISTRATION_CONFLICT".into());
     }
+    let upgrade = super::replica_upgrade::pending::read(&tx)
+        .ok()
+        .flatten()
+        .filter(|marker| marker.original.generation == request.generation);
     tx.execute_batch(include_str!(
         "../../../../../packages/db-schema/src/replication/exit.sql"
     ))
@@ -606,7 +610,11 @@ pub(super) fn exit_to_overwrite(
     )
     .map_err(|e| e.to_string())?;
     super::replica_library_publication::mark_overwrite(root, &request.database, &tx)?;
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    if let Some(boundary) = upgrade {
+        boundary.cleanup(db);
+    }
+    Ok(())
 }
 
 #[tauri::command]

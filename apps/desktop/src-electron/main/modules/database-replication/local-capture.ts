@@ -459,6 +459,19 @@ export function desktopLocalCapture(
       const pending: DesktopSyncUpgrade = upgrade;
       let progressed = false;
       const workspace = pending.directory;
+      if (pending.boundary.archive && pending.boundary.layout) {
+        const prefix = readPrefix(store.driver.db);
+        if (
+          prefix?.id === "" &&
+          prefix.last === pending.boundary.through &&
+          !store.driver.db
+            .prepare(
+              "SELECT 1 FROM replica_capture_batches WHERE id<=? UNION ALL SELECT 1 FROM replica_capture_parts WHERE batch_id<=? LIMIT 1"
+            )
+            .get(BigInt(prefix.last), BigInt(prefix.last))
+        )
+          await rm(join(workspace, "original.db"), { force: true }).catch(() => undefined);
+      }
       await prepareUpgradeDirectory(workspace);
       checkUpgradeSpace(store.driver.db, pending.boundary, workspace);
       if (!pending.boundary.layout) checkpoint = startUpgradeCheckpoint(store, file, signal);

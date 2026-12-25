@@ -1551,16 +1551,33 @@ mod tests {
         let db = Connection::open(&file).unwrap();
         db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON")
             .unwrap();
-        let edit = || {
-            let tx = capture::transaction(&db).unwrap();
+        let edit = |db: &Connection| {
+            let tx = capture::transaction(db).unwrap();
             tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
                 .unwrap();
             tx.commit().unwrap();
         };
-        edit();
-        edit();
+        edit(&db);
+        edit(&db);
+        let interrupted = replica_commit::snapshot(&db).unwrap().1;
         pending::begin(&db, &scope, vec![], &json!({})).unwrap();
-        edit();
+        let orphan = pending::read(&db)
+            .unwrap()
+            .unwrap()
+            .original_file(&db)
+            .unwrap();
+        let foreign = directory.join(format!(".replica-original-{}.db", uuid::Uuid::new_v4()));
+        std::fs::write(&foreign, b"unowned").unwrap();
+        // 模拟副本已写完而主库的结构事务尚未提交时强退。
+        drop(db);
+        std::fs::write(&file, interrupted).unwrap();
+        let db = Connection::open(&file).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON")
+            .unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        assert!(!orphan.exists());
+        assert_eq!(std::fs::read(&foreign).unwrap(), b"unowned");
+        edit(&db);
         let saved = pending::read(&db).unwrap().unwrap();
         let file = saved.original_file(&db).unwrap();
         let old = Connection::open(&file).unwrap();

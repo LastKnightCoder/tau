@@ -292,6 +292,25 @@ fn prefix(db: &Connection) -> Result<Option<Cursor>, String> {
         .transpose()
 }
 
+pub(crate) fn confirmed_archive(db: &Connection, through: i64) -> Result<bool, String> {
+    let Some(cursor) = prefix(db)? else {
+        return Ok(false);
+    };
+    if !cursor.id.is_empty()
+        || cursor.last != through.to_string()
+        || cursor.count == 0
+        || !valid_hash(&cursor.digest)
+    {
+        return Ok(false);
+    }
+    db.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM replica_capture_parts WHERE batch_id<=?1)",
+        [through],
+        |r| r.get(0),
+    )
+    .map_err(|_| STALE.into())
+}
+
 fn save_prefix(db: &Connection, cursor: &Cursor) -> Result<(), String> {
     db.execute("INSERT INTO schema_meta(key,value,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
         params![PREFIX,json!(cursor).to_string(),crate::database::common::now_millis()]).map_err(|e|e.to_string())?;

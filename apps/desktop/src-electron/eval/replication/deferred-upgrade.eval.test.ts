@@ -282,12 +282,27 @@ it("旧副本丢失或损坏时保留两代编辑，补回原件后逆序和重�
   const workers = await upgradeWorkers(onTestFinished);
   const file = join(workers.directory, "offline.db");
   const registration = await offlineSeed(file, workers);
+  // 重现副本已落盘、结构事务尚未提交时中断，旁边还有无法归属的旧版副本。
+  const interrupted = await openUpgradeFixture(file, registration, workers.directory, workers);
+  const orphan = interrupted.pending?.directory;
+  interrupted.close();
+  if (!orphan) throw new Error("缺少待接管的副本");
+  copyFileSync(join(orphan, "original.db"), file);
+  const unowned = join(
+    workers.directory,
+    "replica-upgrades",
+    "12345678-1234-4123-8123-123456789abc"
+  );
+  fs.mkdirSync(unowned);
+  writeFileSync(join(unowned, "original.db"), "unowned");
   const session = await openUpgradeFixture(file, registration, workers.directory, workers);
   const { db, store, pending } = session;
   if (!pending) throw new Error("旧库未进入同步升级");
   const archive = join(pending.directory, "original.db");
   const saved = archive + ".safe";
   try {
+    expect(fs.existsSync(orphan)).toBe(false);
+    expect(readFileSync(join(unowned, "original.db"), "utf8")).toBe("unowned");
     renameSync(archive, saved);
     const before = history(db);
     await expect(store.reconcileRemote()).rejects.toThrow(/ENOENT/);
@@ -731,11 +746,14 @@ it.runIf(replayMiB > 0).for(["steady", "crash"])(
     const archive = fillArchive(seed);
     const before = history(seed);
     seed.close();
-    vi.mocked(fs.statfsSync).mockReturnValueOnce({
-      ...fs.statfsSync(root, { bigint: true }),
-      bavail: 0n,
-    });
+    if (replayMiB < 64)
+      vi.mocked(fs.statfsSync).mockReturnValueOnce({
+        ...fs.statfsSync(root, { bigint: true }),
+        bavail: 0n,
+      });
     const initial = await openUpgradeFixture(file, registration, root, workers);
+    expect(initial.pending?.boundary.archive).toBeUndefined();
+    expect(initial.pending?.boundary.layout).toMatch(/^[a-f0-9]{64}$/);
     const directory = initial.pending?.directory;
     if (!directory) throw new Error("缺少升级工作目录");
     initial.store.write(db =>

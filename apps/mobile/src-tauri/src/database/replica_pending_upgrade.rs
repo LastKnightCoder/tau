@@ -118,6 +118,14 @@ impl Boundary {
         )
         .map_err(|e| e.to_string())
     }
+    fn reservation(&self, db: &Connection) -> Result<PathBuf, String> {
+        let path = std::path::Path::new(db.path().filter(|p| !p.is_empty()).ok_or(STALE)?);
+        Ok(path.with_file_name(format!(
+            "{}{}",
+            reservation_prefix(db, &self.original)?,
+            self.id
+        )))
+    }
     fn file(&self, db: &Connection) -> Result<PathBuf, String> {
         let path = std::path::Path::new(db.path().ok_or(STALE)?);
         Ok(path.with_file_name(format!(".replica-original-{}.db", self.id)))
@@ -133,9 +141,56 @@ impl Boundary {
         if self.archive.is_some() {
             if let Ok(path) = self.file(db) {
                 replica_snapshot::discard_private_snapshot(&path);
+                if !path.exists() {
+                    if let Ok(owner) = self.reservation(db) {
+                        let _ = fs::remove_file(owner);
+                    }
+                }
             }
         }
     }
+}
+
+fn reservation_prefix(db: &Connection, config: &CaptureConfiguration) -> Result<String, String> {
+    let hash = crate::database::replica_json::canonical_hash(&serde_json::json!([
+        db.path(),
+        config.generation
+    ]))?;
+    Ok(format!(".replica-preparing-{hash}-"))
+}
+
+// 只在本库无活动标记时回收未完成的副本。旧客户端没有归属文件的原件仍保留。
+fn discard_preparations(db: &Connection, config: &CaptureConfiguration) -> Result<(), String> {
+    let Some(parent) = db
+        .path()
+        .and_then(|file| std::path::Path::new(file).parent())
+    else {
+        return Ok(());
+    };
+    let Ok(entries) = fs::read_dir(parent) else {
+        return Ok(());
+    };
+    let prefix = reservation_prefix(db, config)?;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_prefix(&prefix)) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|t| t.is_file())
+            || !uuid::Uuid::parse_str(id).is_ok_and(|v| v.to_string() == id)
+        {
+            continue;
+        }
+        if read(db)?.is_some() {
+            return Err(STALE.into());
+        }
+        let path = parent.join(format!(".replica-original-{id}.db"));
+        replica_snapshot::discard_private_snapshot(&path);
+        if !path.exists() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(())
 }
 
 fn digest(path: &std::path::Path) -> Result<String, String> {
@@ -198,6 +253,9 @@ fn begin_with_budget(
     avoid_copy: bool,
 ) -> Result<(), String> {
     let saved = read(db)?;
+    if saved.is_none() {
+        discard_preparations(db, &scope.configuration)?;
+    }
     if let Some(boundary) = &saved {
         if boundary.configuration() != scope.configuration {
             return Err(STALE.into());
@@ -226,7 +284,15 @@ fn begin_with_budget(
         )
         .map_err(|e| e.to_string())?;
     let raw = migrator::get_meta(db, KEY)?;
-    let segmented = saved.is_some() || (through > 0 && (avoid_copy || !has_space(db, 1)?));
+    let large = through > 0
+        && db
+            .query_row(
+                "SELECT page_count*page_size>=?1 FROM pragma_page_count,pragma_page_size",
+                [RESERVE],
+                |row| row.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?;
+    let segmented = saved.is_some() || (through > 0 && (large || avoid_copy || !has_space(db, 1)?));
     let mut boundary = saved.unwrap_or_else(|| Boundary {
         id: uuid::Uuid::new_v4().to_string(),
         revision: migrator::main_schema_version(),
@@ -326,6 +392,9 @@ fn begin_with_budget(
     let result = (|| {
         if !segmented && boundary.through > 0 {
             let path = boundary.file(db)?;
+            File::create_new(boundary.reservation(db)?)
+                .and_then(|file| file.sync_all())
+                .map_err(|e| e.to_string())?;
             let file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -416,7 +485,13 @@ fn begin_with_budget(
     })();
     if result.is_err() && matches!(read(db), Ok(None)) {
         if let Some(path) = created {
-            if fs::remove_file(path).is_ok()
+            let deleted = fs::remove_file(path).is_ok();
+            if deleted {
+                if let Ok(owner) = boundary.reservation(db) {
+                    let _ = fs::remove_file(owner);
+                }
+            }
+            if deleted
                 && boundary.archive.is_none()
                 && result
                     .as_ref()

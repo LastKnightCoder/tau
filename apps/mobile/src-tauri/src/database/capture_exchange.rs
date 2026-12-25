@@ -402,7 +402,8 @@ pub(crate) fn observe(
     verify_configuration(&tx, configuration)?;
     // 积压较多时只报告已完成量，避免每次观察都遍历整个队列。
     const PROGRESS_LIMIT: usize = 256;
-    let through = super::replica_upgrade::pending::read(&tx)?.map_or(i64::MAX, |p| p.through);
+    let boundary = super::replica_upgrade::pending::read(&tx)?;
+    let through = boundary.as_ref().map_or(i64::MAX, |p| p.through);
     let observed: usize = tx
         .query_row(
             "SELECT count(*) FROM (SELECT 1 FROM replica_capture_batches WHERE id<=?2 LIMIT ?1)",
@@ -445,7 +446,18 @@ pub(crate) fn observe(
         pending_batches,
         pending_local,
     };
+    // 队列缺失本身不能证明原件已确认，必须同时有对应的持久化前缀。
+    let archived = boundary.filter(|item| {
+        observed == 0
+            && item.layout.is_some()
+            && item.through > 0
+            && item.configuration() == *configuration
+            && super::capture::layout::confirmed_archive(&tx, item.through).unwrap_or(false)
+    });
     tx.commit().map_err(|e| e.to_string())?;
+    if let Some(boundary) = archived {
+        boundary.cleanup(db);
+    }
     Ok(observation)
 }
 

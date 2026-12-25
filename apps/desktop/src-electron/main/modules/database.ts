@@ -529,6 +529,7 @@ class DatabaseModule implements Module {
     const context = this.replicaControlContext(name, check);
     const result = await setDesktopReplicaControl({
       ...context,
+      backgroundUpgradeDirectory: app.getPath("userData"),
       signal,
       request,
       resourceDirectory: libraryRegistry.paths(context.name).resources,

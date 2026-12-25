@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, open, readdir, rm } from "node:fs/promises";
+import { mkdir, open, readdir, rm, writeFile, lstat } from "node:fs/promises";
 import { statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,6 +29,50 @@ import { activeLayout, sealLayout } from "./capture-layout";
 import { ReplicaDriver } from "./driver";
 
 export const upgradeKey = "replica:pending-upgrade";
+const upgradeId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const ownerFile = (db: Database.Database, generation: string) =>
+  ".owner-" +
+  createHash("sha256")
+    .update(canonicalJson([db.name, generation]))
+    .digest("hex");
+
+// 目录由多个资料库共享。只回收本库上次在结构事务前中断的副本。
+async function discardPreparations(
+  db: Database.Database,
+  root: string,
+  generation: string,
+  check: () => void
+) {
+  const base = join(root, "replica-upgrades");
+  const owner = ownerFile(db, generation);
+  for (const entry of await readdir(base, { withFileTypes: true }).catch(() => [])) {
+    if (!entry.isDirectory() || !upgradeId.test(entry.name)) continue;
+    const directory = join(base, entry.name);
+    if (!(await lstat(join(directory, owner)).catch(() => undefined))?.isFile()) continue;
+    check();
+    if (hasPendingUpgrade(db)) invalid();
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+export function exitingUpgradeDirectory(db: Database.Database, root: string, generation: string) {
+  const raw = db
+    .prepare("SELECT value FROM schema_meta WHERE key=? AND length(value)<2048")
+    .pluck()
+    .get(upgradeKey);
+  if (typeof raw !== "string") return;
+  try {
+    const marker = JSON.parse(raw);
+    if (
+      marker?.generation === generation &&
+      typeof marker.id === "string" &&
+      upgradeId.test(marker.id)
+    )
+      return join(root, "replica-upgrades", marker.id);
+  } catch {
+    /* 无法核对归属的目录留给恢复。 */
+  }
+}
 interface Boundary {
   id: string;
   sourceId: string;
@@ -283,7 +327,7 @@ export async function prepareLocalSchema(
       (value.layout !== undefined &&
         (typeof value.layout !== "string" || !/^[0-9a-f]{64}$/.test(value.layout))) ||
       typeof value.id !== "string" ||
-      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.id) ||
+      !upgradeId.test(value.id) ||
       typeof value.through !== "string" ||
       !/^(0|[1-9][0-9]{0,18})$/.test(value.through) ||
       (value.through !== "0" &&
@@ -316,6 +360,8 @@ export async function prepareLocalSchema(
   } else {
     if (active !== undefined) invalid();
     const stamp = driver.stamp();
+    await discardPreparations(db, root, generation, check);
+    if (stamp !== driver.stamp()) invalid();
     const through = String(
       db
         .prepare("SELECT coalesce(max(id),0) FROM replica_capture_batches")
@@ -325,7 +371,9 @@ export async function prepareLocalSchema(
     );
     if (through === "0" && db.prepare("SELECT 1 FROM replica_capture_parts LIMIT 1").get())
       invalid();
-    if (through !== "0" && availableSpace(root) < workspaceSize(db, 1) + reserve)
+    // 前台只允许小库为旧迁移保留一次性副本，大库按布局封口并在后台核验。
+    const size = workspaceSize(db, 1);
+    if (through !== "0" && (size >= reserve || availableSpace(root) < size + reserve))
       return resume(null);
     const id = randomUUID();
     boundary = { ...identity, id, through };
@@ -335,6 +383,10 @@ export async function prepareLocalSchema(
       if (through !== "0") {
         await mkdir(join(root, "replica-upgrades"), { recursive: true, mode: 0o700 });
         await mkdir(directory, { mode: 0o700 });
+        await writeFile(join(directory, ownerFile(db, generation)), "", {
+          flag: "wx",
+          mode: 0o600,
+        });
         const file = join(directory, "original.db");
         await db.backup(file, {
           progress: ({ totalPages, remainingPages }) => {
