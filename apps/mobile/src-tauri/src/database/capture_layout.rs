@@ -270,6 +270,12 @@ pub(crate) struct Window {
     revision: i64,
 }
 
+impl Window {
+    pub(crate) fn is_writer(&self) -> bool {
+        self.segment == self.writer
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Replay {
@@ -448,7 +454,11 @@ pub(crate) fn admit(
     {
         return Err(STALE.into());
     }
-    // 只有当前写入代整段确认，才允许退出分代捕获。
+    clear_layout(db, writer)?;
+    Ok(None)
+}
+
+fn clear_layout(db: &Connection, writer: &str) -> Result<(), String> {
     let mut id = Some(writer.to_string());
     while let Some(layout) = id {
         let raw = migrator::get_meta(db, &key(&layout))?.ok_or(STALE)?;
@@ -466,7 +476,42 @@ pub(crate) fn admit(
     }
     db.execute("DELETE FROM schema_meta WHERE key=?1", [PREFIX])
         .map_err(|e| e.to_string())?;
-    Ok(None)
+    Ok(())
+}
+
+// 只撤掉写入代的封装。每个事务仍须由常规捕获按原件和摘要核验后确认。
+pub(crate) fn handoff(
+    db: &Connection,
+    writer: &str,
+    config: &CaptureConfiguration,
+    next: &CaptureConfiguration,
+) -> Result<(), String> {
+    check_reserve(db)?;
+    verify(db, writer, config)?;
+    let (_, cursor) = parse(&state(db)?)?;
+    let tail = cursor.ok_or(STALE)?;
+    let count = verify_queue(db, writer, config, &tail)?.ok_or(STALE)?;
+    let raw = serde_json::to_string(next).map_err(|_| STALE)?;
+    let before = db.total_changes();
+    if db
+        .execute(
+            "UPDATE replica_capture_batches SET configuration=?1",
+            [&raw],
+        )
+        .map_err(|e| e.to_string())? as u64
+        != count
+        || db
+            .execute(
+                "UPDATE replica_capture_state SET configuration=?1 WHERE id='main'",
+                [&raw],
+            )
+            .map_err(|e| e.to_string())?
+            != 1
+        || db.total_changes() != before + count + 1
+    {
+        return Err(STALE.into());
+    }
+    clear_layout(db, writer)
 }
 
 // 按写前游标核对当前代的全部原件，跨多层布局仍交给分代规划器。
@@ -497,14 +542,36 @@ pub(crate) fn replay_window(
     if tail.count == 0 {
         return Ok(None);
     }
+    if verify_queue(db, writer, config, &tail)?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Window {
+        writer: writer.into(),
+        segment: writer.into(),
+        through: tail.last,
+        revision: migrator::main_schema_version(),
+    }))
+}
+
+fn verify_queue(
+    db: &Connection,
+    writer: &str,
+    config: &CaptureConfiguration,
+    tail: &Cursor,
+) -> Result<Option<u64>, String> {
+    let start = prefix(db)?;
     let mut statement = db.prepare("SELECT CAST(id AS TEXT),transaction_id,payload_hash,configuration FROM replica_capture_batches ORDER BY id").map_err(|_|STALE)?;
     let mut rows = statement.query([]).map_err(|_| STALE)?;
-    let mut expected = Cursor {
-        id: writer.to_owned(),
-        count: 0,
-        last: start.map_or_else(|| "0".into(), |c| c.last),
-        digest: writer.to_owned(),
+    let mut expected = match start {
+        Some(cursor) if cursor.id == writer => cursor,
+        prefix => Cursor {
+            id: writer.to_owned(),
+            count: 0,
+            last: prefix.map_or_else(|| "0".into(), |c| c.last),
+            digest: writer.to_owned(),
+        },
     };
+    let confirmed = expected.count;
     while let Some(row) = rows.next().map_err(|_| STALE)? {
         let receipt = crate::database::capture_exchange::CaptureReceipt {
             id: row.get(0).map_err(|_| STALE)?,
@@ -526,15 +593,10 @@ pub(crate) fn replay_window(
         }
         advance_cursor(&mut expected, &receipt)?;
     }
-    if expected != tail {
+    if &expected != tail {
         return Err(STALE.into());
     }
-    Ok(Some(Window {
-        writer: writer.into(),
-        segment: writer.into(),
-        through: tail.last,
-        revision: migrator::main_schema_version(),
-    }))
+    Ok(Some(tail.count.checked_sub(confirmed).ok_or(STALE)?))
 }
 
 fn advance_cursor(

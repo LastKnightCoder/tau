@@ -1,5 +1,6 @@
 import {
   nextLayoutCursor,
+  verifyCaptureTail,
   prefixKey,
   readPrefix,
   type LayoutCursor,
@@ -453,14 +454,12 @@ export function desktopLocalCapture(
   async function prepare() {
     check();
     started = true;
-    let activePasses = 0;
     while (upgrade) {
       const pending: DesktopSyncUpgrade = upgrade;
       let progressed = false;
       const workspace = pending.boundary.layout ? pending.directory : undefined;
       if (workspace) await prepareUpgradeDirectory(workspace);
       checkUpgradeSpace(store.driver.db, pending.boundary, workspace);
-      let activeCapture = false;
       if (!pending.boundary.layout) checkpoint = startUpgradeCheckpoint(store, file, signal);
       const guard = () => {
         check();
@@ -504,7 +503,6 @@ export function desktopLocalCapture(
                   guard
                 );
                 progressed = true;
-                activeCapture ||= !!(input.batch && input.window?.active);
                 if (finished) {
                   upgrade = undefined;
                   queue = journal(store, capture);
@@ -525,8 +523,6 @@ export function desktopLocalCapture(
         stamp = undefined;
       }
       check();
-      if (upgrade && activeCapture && ++activePasses >= 2)
-        throw new Error("REPLICA_CAPTURE_PENDING: 新编辑已保留，下一轮继续确认");
       if (upgrade) await yieldTask();
     }
     if (queue.pending()) {
@@ -760,18 +756,19 @@ function installUpgrade(
           )
             throw new Error("REPLICA_UPGRADE_STALE");
         }
-        if (!window.active || db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get())
+        if (!window.active || (window.pending && batch?.receipts.at(-1)?.id !== window.through))
           return false;
-        if (
-          expected !== capture.profileHash ||
-          !pending.boundary.layout ||
-          db.prepare("SELECT 1 FROM replica_capture_parts LIMIT 1").get()
-        )
+        if (expected !== capture.profileHash || window.segment !== pending.boundary.layout)
           throw new Error("REPLICA_UPGRADE_STALE");
         const { cursor, raw } = activeLayout(db, pending.boundary.layout, capture);
-        const prefix = readPrefix(db);
-        if (cursor.count && canonicalJson(prefix ?? null) !== canonicalJson(cursor))
-          throw new Error("REPLICA_UPGRADE_STALE");
+        const remaining = verifyCaptureTail(db, capture, cursor, window.through);
+        if (remaining) {
+          const transferred = db
+            .prepare("UPDATE replica_capture_batches SET configuration=? WHERE id>?")
+            .run(canonicalJson(capture), BigInt(window.through));
+          if (transferred.changes !== remaining) throw new Error("REPLICA_UPGRADE_STALE");
+          writes += BigInt(remaining);
+        }
         if (
           db
             .prepare(

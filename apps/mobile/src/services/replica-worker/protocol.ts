@@ -128,7 +128,7 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
       };
       policies?: Readonly<Record<string, import("@tau/db-schema/replication").TablePolicy>>;
     };
-    output: "active-window" | "resume-history" | void;
+    output: "resume-history" | void;
   };
   bootstrap: {
     input: {

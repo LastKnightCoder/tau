@@ -9,10 +9,27 @@ pub(crate) fn remember_profile(
     configuration: &CaptureConfiguration,
     profile: &Value,
 ) -> Result<(), String> {
+    remember_upgrade_profile(db, configuration, configuration, profile)
+}
+
+// 分段确认只存放已核准的规则，捕获仍须匹配尚未交接的写入身份。
+pub(crate) fn remember_upgrade_profile(
+    db: &Connection,
+    writer: &CaptureConfiguration,
+    configuration: &CaptureConfiguration,
+    profile: &Value,
+) -> Result<(), String> {
     if db.is_autocommit() {
         return Err("REPLICA_PROFILE_INVALID: 本机规则准备需要原事务".into());
     }
-    capture::verify_configuration(db, configuration)?;
+    capture::verify_configuration(db, writer)?;
+    let mut expected = writer.clone();
+    expected
+        .profile_hash
+        .clone_from(&configuration.profile_hash);
+    if expected != *configuration {
+        return Err("REPLICA_PROFILE_CONFLICT: 写入范围已变化".into());
+    }
     if profile["version"] != 1
         || profile["hash"].as_str() != Some(configuration.profile_hash.as_str())
     {

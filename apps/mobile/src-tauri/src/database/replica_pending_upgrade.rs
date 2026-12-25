@@ -394,6 +394,48 @@ pub(crate) fn applied_profile(
     Ok(configuration.profile_hash.clone())
 }
 
+// 仅已持久核准当前写入代的规则可移交。回执丢失时依据主库标记恢复。
+pub(crate) fn handoff(db: &Connection, scope: &CaptureScope, id: &str) -> Result<bool, String> {
+    let tx = rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| e.to_string())?;
+    let Some(boundary) = read(&tx)? else {
+        return Ok(false);
+    };
+    if boundary.id != id {
+        return Err(STALE.into());
+    }
+    boundary.check_writer(&scope.configuration)?;
+    let writer = boundary.layout.as_deref().ok_or(STALE)?;
+    let Some(replay) = boundary
+        .replay
+        .as_ref()
+        .filter(|item| item.segment == writer)
+    else {
+        return Ok(true);
+    };
+    if boundary.has_originals(&tx)? {
+        return Err(STALE.into());
+    }
+    capture_registration::inspect(&tx, &scope.configuration)?;
+    let next = CaptureConfiguration {
+        profile_hash: replay.profile.clone(),
+        ..scope.configuration.clone()
+    };
+    capture::validate(&tx, &next).map_err(|e| e.to_string())?;
+    capture::layout::handoff(&tx, writer, &scope.configuration, &next)?;
+    if tx
+        .execute("DELETE FROM schema_meta WHERE key=?1", [KEY])
+        .map_err(|e| e.to_string())?
+        != 1
+    {
+        return Err(STALE.into());
+    }
+    clear_rules(&tx)?;
+    tx.commit().map_err(|e| e.to_string())?;
+    boundary.cleanup(db);
+    Ok(false)
+}
+
 fn clear_rules(tx: &Connection) -> Result<(), String> {
     tx.execute(
         "DELETE FROM schema_meta WHERE key GLOB 'replica:capture-layout:rules:*'",

@@ -109,10 +109,30 @@ export async function prepareActiveMobileReplicaUpgrade(
     throw new Error("REPLICA_REPLY_INVALID: 升级续接回执无效，原材料保留");
   check();
   if (!result.resumed) {
-    let activePasses = 0;
-    for (;;) {
+    const handoff = async () => {
+      if (!boundary?.layout) return false;
       check();
-      const step = await upgradeMobileReplicaWorker(
+      await requireCurrentReplicaRegistration(registrations, registration);
+      const remaining = await trackLibraryRequest(
+        transport<{ database: string; pending: boolean }>("replica_upgrade", {
+          payload: {
+            command: "handoff",
+            scope: { database, configuration: capture },
+            id: boundary.id,
+          },
+        }),
+        "replica_upgrade"
+      );
+      check();
+      if (remaining.database !== database || typeof remaining.pending !== "boolean")
+        throw new Error("DATABASE_REPLACED");
+      return remaining.pending;
+    };
+    if (boundary?.layout && boundary.replay?.segment === boundary.layout && !(await handoff()))
+      return;
+    do {
+      check();
+      await upgradeMobileReplicaWorker(
         { database, configuration: capture },
         registration,
         check,
@@ -122,22 +142,7 @@ export async function prepareActiveMobileReplicaUpgrade(
         input.signal,
         boundary ? observation.catalog : undefined
       );
-      if (!boundary?.layout) break;
-      check();
-      await requireCurrentReplicaRegistration(registrations, registration);
-      const remaining = await trackLibraryRequest(
-        transport<{ database: string; pending: boolean }>("replica_upgrade", {
-          payload: { command: "pending" },
-        }),
-        "replica_upgrade"
-      );
-      if (remaining.database !== database || typeof remaining.pending !== "boolean")
-        throw new Error("DATABASE_REPLACED");
-      if (!remaining.pending) break;
-      // 固定的历史段可一次追完，当前代持续有新编辑时把已核准的下一段留给调度器。
-      if (step === "active-window" && ++activePasses > 2)
-        throw new Error("REPLICA_CAPTURE_PENDING: 新编辑已保留，下一轮继续确认");
-    }
+    } while (await handoff());
   }
   await requireCurrentReplicaRegistration(registrations, registration);
 }

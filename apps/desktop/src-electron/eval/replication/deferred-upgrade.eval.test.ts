@@ -1055,3 +1055,50 @@ it.for([false, true])(
     }
   }
 );
+
+it(
+  "当前代在每次确认时追加编辑，升级仍可退出并由常规捕获接续",
+  { timeout: 60000 },
+  async ({ onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "active-tail.db");
+    const registration = await offlineSeed(file, workers);
+    vi.mocked(fs.statfsSync).mockReturnValueOnce({
+      ...fs.statfsSync(workers.directory, { bigint: true }),
+      bavail: 0n,
+    });
+    let writes = 0;
+    let edit: (() => void) | undefined;
+    const session = await openUpgradeFixture(file, registration, workers.directory, workers, {
+      current: async () => {
+        edit?.();
+      },
+    });
+    try {
+      edit = () => {
+        if (writes >= 30) throw new Error("追加期间升级未能收尾");
+        session.store.write(db =>
+          db.exec("UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='offline'")
+        );
+        writes++;
+      };
+      await session.store.reconcileRemote();
+      expect(writes).toBeGreaterThan(0);
+      expect(
+        session.db
+          .prepare("SELECT key FROM schema_meta WHERE key=? OR key GLOB 'replica:capture-layout:*'")
+          .all(upgradeKey)
+      ).toEqual([]);
+      expect(session.queue.pending()).toBe(false);
+      expect(
+        session.db
+          .prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'")
+          .pluck()
+          .get()
+      ).toBe(42n + BigInt(writes));
+      session.store.assertOriginalReplay();
+    } finally {
+      session.close();
+    }
+  }
+);

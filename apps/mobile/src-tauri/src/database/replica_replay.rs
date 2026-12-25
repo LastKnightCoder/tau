@@ -362,12 +362,12 @@ impl Session {
             if pending::install_window(&tx, window, &next.configuration, &self.start.profile)? {
                 return Err(STALE.into());
             }
-            let key = format!("replica:definition:{}", next.configuration.profile_hash);
-            let definition = String::from_utf8(replica_json::canonical_bytes(
-                &self.start.profile["definition"],
-            )?)
-            .map_err(|_| INVALID)?;
-            super::migrator::set_meta(&tx, &key, &definition)?;
+            capture_registration::remember_upgrade_profile(
+                &tx,
+                previous,
+                &next.configuration,
+                &self.start.profile,
+            )?;
             tx.commit().map_err(sql)?;
             return Ok(None);
         }

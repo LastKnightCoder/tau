@@ -147,7 +147,7 @@ function sameIdentity(a: Capture, b: Capture) {
 // 所有地址按实际批次遍历。自增主键有洞时由写前游标和封口摘要判断是否丢件。
 function verifyRange(
   db: Database.Database,
-  range: Range,
+  range: Pick<Range, "after" | "end" | "capture" | "cursor">,
   start: bigint,
   prefix: LayoutCursor | undefined,
   check: () => void
@@ -183,6 +183,35 @@ function verifyRange(
     }
   }
   if (cursor) requireValid(same(cursor, expected));
+}
+
+/** 只移交已核准水位之后的同代追加。未转换批次的原件和摘要全部保留。 */
+export function verifyCaptureTail(
+  db: Database.Database,
+  capture: Capture,
+  cursor: LayoutCursor,
+  through: string
+) {
+  const prefix = readPrefix(db);
+  const after = BigInt(through);
+  const end = BigInt(cursor.last);
+  requireValid((prefix?.last ?? "0") === through && end >= after);
+  if (cursor.count || end > after)
+    verifyRange(db, { after, end, capture, cursor }, after, prefix, () => undefined);
+  const first = db
+    .prepare("SELECT min(id) FROM replica_capture_batches")
+    .safeIntegers()
+    .pluck()
+    .get() as bigint | null;
+  requireValid(end === after ? first === null : first !== null && first > after);
+  requireValid(
+    !db
+      .prepare(
+        "SELECT 1 FROM replica_capture_parts p LEFT JOIN replica_capture_batches b ON b.id=p.batch_id WHERE b.id IS NULL LIMIT 1"
+      )
+      .get()
+  );
+  return cursor.count - (prefix?.id === cursor.id ? prefix.count : 0);
 }
 
 function projectPrior(db: Database.Database, record: Layout) {

@@ -1187,6 +1187,14 @@ fn native_capture_ports() {
                     UpgradeRequest::Pending => Ok(
                         json!({"database":"library","pending":replica_upgrade::pending::read(&db)?.is_some()}),
                     ),
+                    UpgradeRequest::Handoff { scope, id } => {
+                        if scope.database != "library" {
+                            return Err("DATABASE_REPLACED".into());
+                        }
+                        Ok(
+                            json!({"database":"library","pending":replica_upgrade::pending::handoff(&db,&scope,&id)?}),
+                        )
+                    }
                     UpgradeRequest::Begin {
                         scope,
                         tables,

@@ -199,7 +199,7 @@ export async function upgradeMobileReplica(
   };
   const spools = await storage.spools();
   try {
-    const { previous, history, finalizing, activeHead } = await step("read-original-profile", () =>
+    const { previous, history, finalizing } = await step("read-original-profile", () =>
       readPages(async ({ driver: original }) => {
         const hash = original.db
           .prepare("SELECT profile_hash FROM replica_state WHERE id='main'")
@@ -230,16 +230,7 @@ export async function upgradeMobileReplica(
               "SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade' AND json_extract(value,'$.replay.segment')=? AND NOT EXISTS(SELECT 1 FROM replica_capture_batches)"
             )
             .get(input.boundary.layout);
-        const activeHead =
-          input.boundary?.layout &&
-          previous.hash === anchor.profileHash &&
-          original.db
-            .prepare(
-              "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_batches ORDER BY id LIMIT 1"
-            )
-            .pluck()
-            .get() === input.boundary.layout;
-        return { previous, history, finalizing, activeHead };
+        return { previous, history, finalizing };
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
@@ -302,7 +293,17 @@ export async function upgradeMobileReplica(
       diskReplay &&
       !input.resumeHistory &&
       previous.hash === anchor.profileHash &&
-      (input.boundary?.layout ? activeHead : input.boundary?.through)
+      (input.boundary?.layout
+        ? await readPages(
+            async ({ driver }) =>
+              driver.db
+                .prepare(
+                  "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_batches ORDER BY id LIMIT 1"
+                )
+                .pluck()
+                .get() === input.boundary?.layout
+          )
+        : input.boundary?.through)
     )
       return "resume-history" as const;
     if (!input.boundary && supportsNullableUpgrade(previous.hash)) {
@@ -614,7 +615,7 @@ export async function upgradeMobileReplica(
           } finally {
             await segment.planner.close();
           }
-          return window.active ? ("active-window" as const) : undefined;
+          return;
         }
       } else if (input.boundary && prepared.status === "snapshot") {
         const { id } = input.boundary;

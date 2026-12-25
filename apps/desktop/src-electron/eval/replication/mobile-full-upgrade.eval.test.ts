@@ -641,22 +641,17 @@ it.runIf(
                         ? { bytes: input.payload.bytes }
                         : {}),
                     });
-                    if (injectFaults && report.interrupted) {
-                      if (
-                        !report.storageFull &&
-                        input.action === "snapshotOpen" &&
-                        input.payload?.purpose === "upgrade"
-                      ) {
+                    if (
+                      injectFaults &&
+                      report.interrupted &&
+                      input.action === "upgrade" &&
+                      input.payload?.command === "handoff"
+                    ) {
+                      if (!report.storageFull) {
                         report.storageFull = true;
                         throw new Error("REPLICA_STORAGE_FULL");
                       }
-                      if (
-                        !report.finalEdit &&
-                        input.action === "bootstrapStream" &&
-                        input.payload?.command === "commit" &&
-                        !db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get()
-                      ) {
-                        // 收尾快照已经读到空队列，主库必须拒绝越过刚保存的编辑。
+                      if (!report.finalEdit) {
                         await edit();
                         report.finalEdit = true;
                       }
@@ -998,8 +993,16 @@ it.runIf(
           expect(pending.length).toBeGreaterThan(0);
           await expect(resume()).rejects.toThrow("REPLICA_STORAGE_FULL");
           expect(queue()).toEqual(pending);
+          // 模拟队首被改写，移交不能吞掉损坏的原件或在其后追加的编辑。
+          const first = pending[0] as { id: number; transaction_id: string };
+          const replace = db.prepare(
+            "UPDATE replica_capture_batches SET transaction_id=? WHERE id=?"
+          );
+          replace.run(randomUUID(), first.id);
           await expect(resume()).rejects.toThrow("REPLICA_UPGRADE_STALE");
-          expect(queue()).toHaveLength(1);
+          replace.run(first.transaction_id, first.id);
+          expect(queue().slice(0, pending.length)).toEqual(pending);
+          expect(queue()).toHaveLength(pending.length + 1);
         }
       }
       report.upgrade = await page.evaluate(input => window.runReplicationUpgrade(input), {
@@ -1014,6 +1017,25 @@ it.runIf(
           ? { resumeCurrent: true as const, expectedProfileHash: state.profile_hash }
           : {}),
       });
+      if (layoutReplay) {
+        expect(
+          db.prepare("SELECT key FROM schema_meta WHERE key='replica:mobile-pending-upgrade'").get()
+        ).toBeUndefined();
+        expect(
+          db
+            .prepare(
+              "SELECT count(*) FROM replica_capture_batches WHERE json_type(configuration,'$.writeLayout') IS NOT NULL"
+            )
+            .pluck()
+            .get()
+        ).toBe(0);
+        await page.evaluate(input => window.runReplicationUpgrade(input), {
+          registration,
+          policies: auditMainReplicationCatalog(readReplicationCatalog(db)).policies,
+          prepareOffline: "once" as const,
+          relayToken: "unused-upgrade-only",
+        });
+      }
       report.upgradeElapsedMs = performance.now() - started;
       if (meter) {
         meter.finish(

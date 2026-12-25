@@ -662,6 +662,14 @@ fn commit_changes(
         if let Some(window) = &request.layout {
             complete.set(pending::install_window(tx, window, next, &request.profile)?);
             if !complete.get() {
+                if window.is_writer() {
+                    capture_registration::remember_upgrade_profile(
+                        tx,
+                        previous,
+                        next,
+                        &request.profile,
+                    )?;
+                }
                 return Ok(());
             }
         }
@@ -715,6 +723,10 @@ fn upgrade_timing(
 pub enum UpgradeRequest {
     Observe,
     Pending,
+    Handoff {
+        scope: CaptureScope,
+        id: String,
+    },
     Begin {
         scope: CaptureScope,
         tables: Vec<String>,
@@ -764,6 +776,10 @@ pub async fn replica_upgrade(
         match payload {
             UpgradeRequest::Replay{..}=>unreachable!(),
             UpgradeRequest::Pending => Ok(json!({"database":db.database_name(),"pending":pending::read(&db)?.is_some()})),
+            UpgradeRequest::Handoff {scope,id}=>{
+                if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
+                Ok(json!({"database":db.database_name(),"pending":pending::handoff(&db,&scope,&id)?}))
+            }
             UpgradeRequest::Begin {scope,tables,policies}=>{
                 if db.database_name()!=scope.database{return Err("DATABASE_REPLACED".into())}
                 pending::begin(&db,&scope,tables,&policies)?;
