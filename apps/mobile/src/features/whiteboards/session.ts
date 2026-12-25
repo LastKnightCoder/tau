@@ -58,6 +58,7 @@ type BoardSource = {
   createdAt: number;
   documentId: string | null;
   contentId: number | null;
+  projectItemType: string | null;
 };
 export interface BoardEntry {
   boardId: number;
@@ -172,11 +173,15 @@ export async function keepBoardCopy(
   }
 }
 
+function personalIdentity(context: ContentWriteContext, row: StoredBoard) {
+  const { sourceId, baselineId, epoch, documentId } = row.version;
+  return { sourceId, baselineId, epoch, documentId, databaseName: context.database };
+}
+
 function unpack(context: ContentWriteContext, row: StoredBoard): WhiteboardDocumentOpen {
-  const { sourceId, baselineId, epoch, documentId, revision } = row.version;
-  const identity = { sourceId, baselineId, epoch, documentId };
+  const { revision } = row.version;
   return {
-    identity: { ...identity, databaseName: context.database },
+    identity: personalIdentity(context, row),
     pageId: row.pageId,
     state: base64ToBytes(row.state),
     revision,
@@ -197,16 +202,28 @@ async function readPersonal(context: ContentWriteContext, target: BoardTarget) {
 async function returnPayload(
   context: ContentWriteContext,
   binding: BoardBinding,
-  result: BoardReturn
+  result: BoardReturn,
+  current?: StoredBoard
 ) {
   const id = binding.identity.documentId;
-  const row = await readPersonal(context, { kind: "document", id });
+  const row = current ?? (await readPersonal(context, { kind: "document", id }));
   if (
-    whiteboardDraftScope(unpack(context, row).identity) !==
+    whiteboardDraftScope(personalIdentity(context, row)) !==
       whiteboardDraftScope(binding.identity) ||
     binding.sourceHash !== (await hash(binding.original))
   )
     throw new Error("白板资料库或原稿已变化，共享结果已保留");
+  if (result.recoveryId) {
+    if (!row.standalone || result.recoveryId === id) throw new Error("独立白板页的恢复目标无效");
+    const model = await WhiteboardModel.openCheckpoint(result.candidate);
+    try {
+      if (model.doc.share.has("meta")) throw new Error("恢复白板不能带有共享身份");
+      return { ...projection(model, result.recoveryId), additions: result.additions };
+    } finally {
+      model.dispose();
+      model.doc.destroy();
+    }
+  }
   const state = await mergeWhiteboardProjection(
     binding.original,
     base64ToBytes(row.state),
@@ -224,6 +241,27 @@ function installReturn(context: ContentWriteContext, binding: BoardBinding) {
     });
 }
 
+async function fitsStandalonePage(
+  binding: BoardBinding,
+  target: ReturnType<typeof exportWhiteboardTransfer>
+) {
+  const original = await WhiteboardModel.openCheckpoint(binding.original);
+  try {
+    const scope = new Set(binding.pageIds);
+    const pages = original.readPageHeaders().filter(page => scope.has(page.id));
+    return (
+      original.title.toString() === target.title &&
+      pages.length === target.pages.length &&
+      pages.every(
+        (page, i) => page.id === target.pages[i].id && page.title === target.pages[i].title
+      )
+    );
+  } finally {
+    original.dispose();
+    original.doc.destroy();
+  }
+}
+
 export async function closeBoundRoom(
   context: ContentWriteContext,
   binding: BoardBinding,
@@ -239,23 +277,54 @@ export async function closeBoundRoom(
     resolve,
     binding.mapping
   );
-  const candidate = await reconcileWhiteboardProjection(binding.original, target, binding.pageIds);
-  const result = { revision, candidate, hash: await hash(candidate), additions };
-  await returnPayload(context, binding, result);
+  const source = await readPersonal(context, { kind: "document", id: binding.identity.documentId });
+  let recoveryId: string | undefined;
+  let candidate: Uint8Array;
+  if (source.standalone && !(await fitsStandalonePage(binding, target))) {
+    // 其他成员可能已改动页结构。保留原引用，完整结果以同一编号重试落库。
+    recoveryId = crypto.randomUUID();
+    const local = aliases(source);
+    for (const ref of target.resources) {
+      if (!isLocalAssetReference(ref) || additions[ref]) continue;
+      if (!local[ref]) throw new Error("独立白板页的原件映射已缺失");
+      additions[ref] = local[ref];
+    }
+    const copy = await createWhiteboardBaseline(target);
+    try {
+      candidate = Y.encodeStateAsUpdate(copy);
+    } finally {
+      copy.destroy();
+    }
+  } else {
+    candidate = await reconcileWhiteboardProjection(binding.original, target, binding.pageIds);
+  }
+  const result = { revision, candidate, hash: await hash(candidate), additions, recoveryId };
+  await returnPayload(context, binding, result, source);
   assertContentWriteContext(context);
   check();
   await finishBoardReturn(binding, installReturn(context, binding), result);
-  return binding.identity.documentId;
+  return recoveryId ?? binding.identity.documentId;
 }
 
 export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSession> {
   const context = await captureContentWriteContext();
   const row = target.kind === "room" ? undefined : await readPersonal(context, target);
   const link = row
-    ? await bindingForBoard(unpack(context, row).identity)
+    ? await bindingForBoard(personalIdentity(context, row))
     : target.kind === "room"
       ? await bindingForRoom(context.database, target.id)
       : undefined;
+  const source =
+    link && !row
+      ? await readPersonal(context, { kind: "document", id: link.identity.documentId })
+      : row;
+  if (
+    link &&
+    (!source ||
+      whiteboardDraftScope(personalIdentity(context, source)) !==
+        whiteboardDraftScope(link.identity))
+  )
+    throw new Error("原白板来源或代次已变化，已保留共享材料");
   assertContentWriteContext(context);
   if (link?.closing) {
     if (!link.closing.closed) {
@@ -266,7 +335,7 @@ export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSe
     await finishBoardReturn(link, installReturn(context, link));
     const restored = await readPersonal(context, {
       kind: "document",
-      id: link.identity.documentId,
+      id: link.closing.recoveryId ?? link.identity.documentId,
     });
     return openPersonalWhiteboard(context, restored);
   }
@@ -275,7 +344,7 @@ export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSe
     const active = link ? await activateBinding(link) : undefined;
     const id = active?.roomId ?? (target.kind === "room" ? target.id : undefined);
     if (!id) throw new Error("共享白板不可用");
-    return openBoardRoom(id, context, active, row?.pageId);
+    return openBoardRoom(id, context, active, source);
   }
   if (!row) throw new Error("未找到原白板");
   return openPersonalWhiteboard(context, row);

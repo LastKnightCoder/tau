@@ -27,7 +27,8 @@ import { useCollaborationStore } from "../collaboration/core/store";
 import { openRoomJournal, boardTransport, stageBoardUpdate } from "./roomJournal";
 import { connectBoardRoom } from "./roomPresence";
 import { closeDocument, leaveDocument } from "../collaboration/core/rest";
-import type { BoardBinding } from "./roomBinding";
+import { bindingForBoard, type BoardBinding } from "./roomBinding";
+import type { StoredBoard } from "./checkpoint";
 import { closeBoundRoom, keepBoardCopy, type PersonalBoardSession } from "./session";
 
 const outbox = new IndexedWhiteboardOutbox();
@@ -43,8 +44,9 @@ export async function openBoardRoom(
   documentId: string,
   context: ContentWriteContext,
   binding?: BoardBinding,
-  preferredPage?: string
+  source?: Pick<StoredBoard, "pageId" | "standalone">
 ) {
+  const preferredPage = source?.pageId;
   await manager.whenReady();
   const room = (await manager.listRooms()).get(documentId);
   const { serverUrl, deviceId } = manager;
@@ -331,8 +333,9 @@ export async function openBoardRoom(
                 )
                   throw new Error("共享白板已有新编辑，请重试");
               }
-            ).catch(error => {
-              if (!String(error).includes("REVISION_CONFLICT")) set("blocked");
+            ).catch(async error => {
+              const saved = await bindingForBoard(binding.identity).catch(() => undefined);
+              if (saved?.roomId !== documentId || saved.closing) set("blocked");
               throw error;
             });
             manager.rooms.delete(documentId);
@@ -400,7 +403,7 @@ export async function openBoardRoom(
       client,
       identity,
       pageId,
-      standalone: false,
+      standalone: source?.standalone ?? false,
       room: remote,
       refresh,
       async referenceEntity(): Promise<never> {

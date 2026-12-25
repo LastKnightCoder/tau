@@ -21,30 +21,33 @@ import { ChromeButton, ChromeGap } from "@tau/whiteboard";
 
 const DND_TYPE = "WHITEBOARD_PAGE_TAB";
 
+export type SheetId = string | number;
+const tabKey = (id: SheetId) => (typeof id === "string" ? "room:" + id : String(id));
+
 export interface SheetBarPage {
-  id: number;
+  id: SheetId;
   name: string;
 }
 
 export interface SheetBarProps {
   pages: SheetBarPage[];
-  activeId: number;
+  activeId: SheetId;
   className?: string;
   style?: CSSProperties;
-  onSelect(id: number): void;
+  onSelect(id: SheetId): void;
   onAdd(): void;
-  onRename(id: number, name: string): void;
-  textBinding?(id: number): EditorTextField;
-  onDuplicate(id: number): void;
-  onDelete(id: number): void;
-  onReorder(ids: number[]): void;
+  onRename(id: SheetId, name: string): void;
+  textBinding?(id: SheetId): EditorTextField;
+  onDuplicate(id: SheetId): void;
+  onDelete(id: SheetId): void;
+  onReorder(ids: SheetId[]): void;
 }
 
 export function SheetBar(props: SheetBarProps) {
   const { t } = useWhiteboardChromeI18n();
   const { pages, activeId, textBinding } = props;
   const [order, setOrder] = useState(pages);
-  const [editing, setEditing] = useState<number | null>(null);
+  const [editing, setEditing] = useState<SheetId | null>(null);
   const [listOpen, setListOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   // 拖拽结束时读最新顺序（end 回调可能来自拖拽开始那次渲染）
@@ -55,7 +58,7 @@ export function SheetBar(props: SheetBarProps) {
   // 当前页签滚进可视范围（页多、切页或新建后）
   useEffect(() => {
     scrollRef.current
-      ?.querySelector<HTMLElement>(`[data-page-id="${activeId}"]`)
+      ?.querySelector<HTMLElement>(`[data-page-id="${tabKey(activeId)}"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeId, pages.length]);
 
@@ -107,7 +110,7 @@ export function SheetBar(props: SheetBarProps) {
       >
         {pages.map((p, i) => (
           <Menu.Item
-            key={p.id}
+            key={tabKey(p.id)}
             onSelect={() => props.onSelect(p.id)}
             icon={
               p.id === activeId ? (
@@ -132,7 +135,7 @@ export function SheetBar(props: SheetBarProps) {
       >
         {order.map((p, index) => (
           <PageTab
-            key={p.id}
+            key={tabKey(p.id)}
             page={p}
             index={index}
             active={p.id === activeId}
@@ -249,7 +252,7 @@ function PageTab({
         role="tab"
         tabIndex={0}
         aria-selected={active}
-        data-page-id={page.id}
+        data-page-id={tabKey(page.id)}
         title={editing ? undefined : t("chrome.page.hint")}
         onClick={() => !editing && onSelect()}
         onDoubleClick={onStartRename}

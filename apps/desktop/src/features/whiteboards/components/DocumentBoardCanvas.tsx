@@ -181,7 +181,7 @@ function BoundDocumentCanvas({
   builtins,
   editor,
   editorPrepared,
-  pageId,
+  pageId: requestedPage,
   documentId,
   standalone,
   readonly: externalReadonlyProp,
@@ -211,6 +211,12 @@ function BoundDocumentCanvas({
   const readonly = externalReadonly || sessionReadonly;
   useInsertionEffect(() => client.retainModel(), [client]);
   const registerLeaveGuard = usePageOptional()?.registerLeaveGuard;
+  // 已绑定的房间可能早已删除个人库上次停留的页面。
+  const pageId = useMemo(() => {
+    if (!client.doc.share.has("meta")) return requestedPage;
+    const pages = client.model.readPageHeaders();
+    return pages.find(page => page.id === requestedPage)?.id ?? pages[0]?.id ?? requestedPage;
+  }, [client, requestedPage]);
   const initialPage = useRef(pageId);
   const viewportMemory = useMemo(
     () =>

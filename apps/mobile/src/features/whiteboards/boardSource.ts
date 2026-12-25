@@ -33,7 +33,11 @@ export async function openBoardSource(
     case "article":
       return nav.push("articleEditor", { articleId: source.id });
     case "project-item":
-      return nav.push("projectDocEditor", { itemId: source.id, projectTitle: "" });
+      if (source.projectItemType === "white-board")
+        return nav.push("whiteboard", { kind: "project", id: String(source.id) });
+      if (source.projectItemType === "document" && source.contentId)
+        return nav.push("projectDocEditor", { itemId: source.id, projectTitle: "" });
+      break;
     case "content":
       return nav.push("contentDetail", { contentId: source.id });
     case "diary-moment":

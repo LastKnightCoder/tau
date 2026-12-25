@@ -12,6 +12,7 @@ export const WHITEBOARD_DOCK_ID = "whiteboard";
 export interface WhiteboardDockParams {
   whiteboardId: number;
   pageId?: number;
+  roomPage?: string;
 }
 
 export async function openWhiteboardInDock(

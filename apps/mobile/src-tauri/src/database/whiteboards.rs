@@ -427,10 +427,23 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
     let tx = super::capture::transaction_with_behavior(conn, TransactionBehavior::Immediate)
         .map_err(db)?;
     let now = now_millis();
+    // 不能仅凭旧摘要确认重试成功，否则损坏的检查点会导致客户端清掉最后一份草稿。
     let current = tx
-        .query_row(CURRENT, [id], |r| version(r, id))
+        .query_row(CURRENT, [id], |r| {
+            let current = version(r, id)?;
+            let intact = r
+                .get_ref(5)?
+                .as_blob()
+                .is_ok_and(|state| current.hash == format!("{:x}", Sha256::digest(state)));
+            Ok((current, intact))
+        })
         .optional()
         .map_err(db)?;
+    let current = match current {
+        Some((_, false)) => return Err("白板检查点不完整".into()),
+        Some((version, true)) => Some(version),
+        None => None,
+    };
     if let Some(current) = &current {
         if current.hash == hash
             && input.previous.as_ref().is_none_or(|p| {
@@ -489,6 +502,7 @@ pub struct BoardSource {
     created_at: i64,
     document_id: Option<String>,
     content_id: Option<i64>,
+    project_item_type: Option<String>,
 }
 
 fn source(conn: &Connection, query: SourceQuery) -> Result<Option<BoardSource>, String> {
@@ -510,11 +524,16 @@ fn source(conn: &Connection, query: SourceQuery) -> Result<Option<BoardSource>, 
         "card" | "article" | "project-item" | "diary-moment" => "t.content_id",
         _ => "NULL",
     };
-    conn.query_row(&format!("SELECT t.id,t.create_time,{document},{content} FROM {table} t
+    let item_type = if kind == "project-item" {
+        "t.project_item_type"
+    } else {
+        "NULL"
+    };
+    conn.query_row(&format!("SELECT t.id,t.create_time,{document},{content},{item_type} FROM {table} t
         WHERE t.id=coalesce(?1,(SELECT e.local_id FROM entity_identities e JOIN library_identity l ON l.id=1 WHERE l.source_id=?2 AND e.entity_kind=?3 AND e.entity_id=?4 AND e.retired_at IS NULL))
         AND (?1 IS NOT NULL OR t.create_time=(SELECT created_at FROM entity_identities WHERE entity_kind=?3 AND entity_id=?4 AND retired_at IS NULL))"),
         params![id,target.as_ref().map(|r|r.source_id.as_str()),kind,target.as_ref().map(|r|r.entity_id.as_str())],
-        |r|Ok(BoardSource{id:r.get(0)?,created_at:r.get(1)?,document_id:r.get(2)?,content_id:r.get(3)?})).optional().map_err(db)
+        |r|Ok(BoardSource{id:r.get(0)?,created_at:r.get(1)?,document_id:r.get(2)?,content_id:r.get(3)?,project_item_type:r.get(4)?})).optional().map_err(db)
 }
 
 #[tauri::command]
@@ -607,6 +626,18 @@ mod tests {
             updated
         );
         assert!(save(&conn, write(Some(initial), "late")).is_err());
+        conn.execute(
+            "UPDATE whiteboard_documents SET state=? WHERE document_id=?",
+            params![b"broken", document_id],
+        )
+        .unwrap();
+        assert!(save(&conn, write(Some(updated.clone()), "new")).is_err());
+        assert!(save(&conn, write(Some(updated.clone()), "replacement")).is_err());
+        conn.execute(
+            "UPDATE whiteboard_documents SET state=? WHERE document_id=?",
+            params![b"new", document_id],
+        )
+        .unwrap();
         let opened = open(
             &conn,
             Target::Document {

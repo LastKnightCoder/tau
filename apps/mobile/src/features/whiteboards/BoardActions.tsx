@@ -505,7 +505,9 @@ export function BoardActions({
                   ? "whiteboard.restoreHint"
                   : room.owner
                     ? room.bound
-                      ? "whiteboard.endOriginalHint"
+                      ? session.standalone
+                        ? "whiteboard.endStandaloneHint"
+                        : "whiteboard.endOriginalHint"
                       : "whiteboard.endHint"
                     : "whiteboard.leaveHint"
               )}

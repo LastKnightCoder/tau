@@ -113,6 +113,7 @@
   "whiteboard.leaveRoom": "退出共享",
   "whiteboard.restoreRoom": "儲存舊稿並復原",
   "whiteboard.restoreHint": "將保留的舊稿另存到資料庫。下次開啟共享白板時從已確認的版本繼續。",
+  "whiteboard.endStandaloneHint": "結束後，共享修改會合入原頁。如果成員改了名稱或增刪了頁面，完整結果會另存到白板列表，原頁保持不變。",
   "whiteboard.endOriginalHint": "結束後，所有成員將無法繼續編輯。共享修改會合入原白板。",
   "whiteboard.endHint": "先在資料庫儲存副本，再結束共享。所有成員都將無法繼續編輯此共享白板。",
   "whiteboard.leaveHint": "先在資料庫儲存副本，再退出共享。其他成員仍可繼續編輯。",

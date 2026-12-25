@@ -2575,6 +2575,15 @@ export class WhiteboardModel {
     return structuredClone(data);
   }
 
+  // 页签订阅只读取标题和顺序，避免为切页解码所有笔迹和正文。
+  readPageHeaders() {
+    this.active();
+    return this.visiblePageReferences().map(({ id }) => ({
+      id,
+      title: (this.record(this.pages, id).get("title") as Y.Text).toString(),
+    }));
+  }
+
   readSummary(): { title: string; pageCount: number } {
     this.active();
     return { title: this.title.toString(), pageCount: this.visiblePageReferences().length };

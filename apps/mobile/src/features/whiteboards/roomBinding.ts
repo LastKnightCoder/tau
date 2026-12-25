@@ -14,6 +14,7 @@ export interface BoardReturn {
   hash: string;
   additions: Record<string, ResourceAlias>;
   closed?: boolean;
+  recoveryId?: string;
 }
 
 export interface BoardBinding {
@@ -108,6 +109,7 @@ async function changeBinding(previous: BoardBinding | undefined, next: BoardBind
           saved?.roomId !== previous?.roomId ||
           saved?.publishing?.key !== previous?.publishing?.key ||
           saved?.closing?.hash !== previous?.closing?.hash ||
+          saved?.closing?.recoveryId !== previous?.closing?.recoveryId ||
           saved?.closing?.closed !== previous?.closing?.closed ||
           saved?.closing?.revision !== previous?.closing?.revision ||
           saved?.sourceHash !== previous?.sourceHash
@@ -146,7 +148,23 @@ export async function activateBinding(binding: BoardBinding, first = false) {
   let result = first ? undefined : await status();
   if (!result || result.state === "PENDING") {
     check(binding);
-    await publishDocument(binding.serverUrl, binding.roomId, bytesToBase64(pending.state));
+    try {
+      await publishDocument(binding.serverUrl, binding.roomId, bytesToBase64(pending.state));
+    } catch (error) {
+      // 明确拒绝的候选不能在每次打开时锁死原稿。只有服务端原子取消成功才能解绑。
+      const observed = await status().catch(() => undefined);
+      if (observed?.state === "PENDING") {
+        check(binding);
+        const cancelled = await request<{ state: string }>({
+          serverUrl: binding.serverUrl,
+          path: path + "/cancel",
+          method: "POST",
+          body: {},
+        }).catch(() => undefined);
+        if (cancelled?.state === "ABORTED") await changeBinding(binding, undefined);
+      } else if (observed?.state === "ABORTED") await changeBinding(binding, undefined);
+      throw error;
+    }
     result = await status();
   }
   if (result.state === "ABORTED") {

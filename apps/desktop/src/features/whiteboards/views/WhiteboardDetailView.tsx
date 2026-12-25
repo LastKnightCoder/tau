@@ -17,7 +17,8 @@ import { ConfirmDialog, Input, Loading, Menu, toast } from "@tau/ui";
 import { usePage, usePageBreadcrumb, usePageParams } from "@/page/PageProvider";
 import { BoardCanvas, type BoardCanvasHandle } from "../components/BoardCanvas";
 import { useVideoDeleteImpact } from "@/features/video-note-share/components/VideoDeleteImpact";
-import { SheetBar } from "../components/SheetBar";
+import { useBoardSheets } from "../useBoardSheets";
+import { SheetBar, type SheetId } from "../components/SheetBar";
 import { OutlineToggle } from "../components/OutlineToggle";
 import { ShelfToggle } from "../components/ShelfToggle";
 import {
@@ -48,11 +49,16 @@ import { useAppContextProvider } from "@/hooks/useAppContextProvider";
 const PAGE_KEY = "whiteboard-detail";
 
 export function WhiteboardDetailView() {
-  const { id, page, trail } = usePageParams<{ id: number; page?: number; trail?: string }>();
-  return <Detail key={id} id={id} page={page} trailParam={trail} />;
+  const { id, page, roomPage, trail } = usePageParams<{
+    id: number;
+    page?: number;
+    roomPage?: string;
+    trail?: string;
+  }>();
+  return <Detail key={id} id={id} page={roomPage ?? page} trailParam={trail} />;
 }
 
-function Detail({ id, page, trailParam }: { id: number; page?: number; trailParam?: string }) {
+function Detail({ id, page, trailParam }: { id: number; page?: SheetId; trailParam?: string }) {
   const { t } = useWhiteboardI18n();
   const { t: chromeT } = useWhiteboardChromeI18n();
   const { navigator } = usePage();
@@ -63,34 +69,29 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
   const canvasRef = useRef<BoardCanvasHandle>(null);
   const [info, setInfo] = useState<WhiteboardInfo | null>(null);
   const [newPageName, setNewPageName] = useState<string | null>(null);
-  const [deleteTarget, setDeleteTarget] = useState<{ id: number; name: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: SheetId; name: string } | null>(null);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const videoDelete = useVideoDeleteImpact(
-    deleteOpen && deleteTarget ? { kind: "whiteboard-page", id: deleteTarget.id } : null
+    deleteOpen && deleteTarget && typeof deleteTarget.id === "number"
+      ? { kind: "whiteboard-page", id: deleteTarget.id }
+      : null
   );
   const [deleting, setDeleting] = useState(false);
   const [presenting, setPresenting] = useState(false);
   const [dockWidth, setDockWidth] = useState(0);
 
-  const pages = useMemo(
-    () => (board?.whiteboardContentList ?? []).map(p => ({ id: p.id, name: p.name })),
-    [board]
-  );
-  const activeId = useMemo(() => {
-    if (page !== undefined && pages.some(p => p.id === page)) return page;
-    const stored = board?.activeWhiteboardContentId;
-    if (stored != null && pages.some(p => p.id === stored)) return stored;
-    return pages[0]?.id ?? null;
-  }, [page, pages, board?.activeWhiteboardContentId]);
-  const activePage = pages.find(p => p.id === activeId);
   const databaseName = useSettingStore(state => state.setting.database.active);
-  const header = board?.whiteboardContentList.find(item => item.id === activeId);
+  const { pages, activeId, activePage, header, shared, title } = useBoardSheets(
+    board,
+    databaseName,
+    page
+  );
   const documentId = header?.data.documentId;
   useAppContextProvider("whiteboard-detail", "白板详情", () =>
     board
       ? {
           whiteboardId: board.id,
-          title: board.title,
+          title,
           documentId: board.documentId ?? documentId ?? null,
           activePageId: activeId,
           activePageName: activePage?.name ?? null,
@@ -98,12 +99,8 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
         }
       : null
   );
-  const documentPage = (contentId: number) => {
-    const pageId = (
-      board?.whiteboardContentList.find(item => item.id === contentId)?.data as
-        | { pageId?: string }
-        | undefined
-    )?.pageId;
+  const documentPage = (contentId: SheetId) => {
+    const pageId = pages.find(item => item.id === contentId)?.pageId;
     if (!pageId || !canvasRef.current?.document) throw new Error("白板文档尚未就绪");
     return { pageId, api: canvasRef.current.document };
   };
@@ -112,10 +109,12 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
     const api = canvasRef.current?.document;
     if (!api) throw new Error("白板文档尚未就绪");
     const { createdIds } = await api.submit([{ type: "create_page", title: name }]);
-    return resolveWhiteboardDocumentPage(databaseName, documentId, createdIds[0]);
+    return shared
+      ? createdIds[0]
+      : resolveWhiteboardDocumentPage(databaseName, documentId, createdIds[0]);
   };
-  const renamePage = async (contentId: number, name: string) => {
-    if (!documentId) return pageMutations.rename(contentId, name);
+  const renamePage = async (contentId: SheetId, name: string) => {
+    if (!documentId && typeof contentId === "number") return pageMutations.rename(contentId, name);
     const { pageId, api } = documentPage(contentId),
       current = api.snapshot().pages.find(page => page.id === pageId);
     if (!current) throw new Error("画板页已失效");
@@ -127,8 +126,8 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
       },
     ]);
   };
-  const removePage = async (contentId: number) => {
-    if (!board?.documentId) return pageMutations.remove(contentId);
+  const removePage = async (contentId: SheetId) => {
+    if (!documentId && typeof contentId === "number") return pageMutations.remove(contentId);
     const { pageId, api } = documentPage(contentId),
       snapshot = api.snapshot(),
       target = snapshot.pages.find(page => page.id === pageId);
@@ -143,8 +142,8 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
       },
     ]);
   };
-  const reorderPages = async (ids: number[]) => {
-    if (!documentId) return pageMutations.reorder(ids);
+  const reorderPages = async (ids: SheetId[]) => {
+    if (!documentId && ids.every(id => typeof id === "number")) return pageMutations.reorder(ids);
     const api = canvasRef.current?.document;
     if (!api || api.snapshot().pages.length !== ids.length)
       throw new Error("页面列表已变化，请重试");
@@ -155,22 +154,27 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
 
   // 记住停留页（从列表点某一页进来、或切页后）
   useEffect(() => {
-    if (!board || activeId === null || board.activeWhiteboardContentId === activeId) return;
+    if (!board || typeof activeId !== "number" || board.activeWhiteboardContentId === activeId)
+      return;
     void pageMutations.setActive(activeId).catch(() => undefined);
   }, [board, activeId, pageMutations]);
 
   const go = useCallback(
-    (pageId: number) => {
+    (pageId: SheetId) => {
       const current = navigator.current();
       if (current?.key === PAGE_KEY && current.params.id === id)
-        navigator.push(PAGE_KEY, { id, page: pageId, trail: trailParam });
+        navigator.push(PAGE_KEY, {
+          id,
+          ...(typeof pageId === "string" ? { roomPage: pageId } : { page: pageId }),
+          trail: trailParam,
+        });
     },
     [navigator, id, trailParam]
   );
 
   const trail = useMemo(() => parseTrail(trailParam), [trailParam]);
   const nav = useMemo<WhiteboardNav | null>(
-    () => (activeId === null ? null : { boardId: id, pageId: activeId, trail }),
+    () => (typeof activeId !== "number" ? null : { boardId: id, pageId: activeId, trail }),
     [id, activeId, trail]
   );
   const itemById = useMemo(() => new Map((items ?? []).map(item => [item.id, item])), [items]);
@@ -217,7 +221,7 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
             }}
             className="text-ink-1 hover:bg-hover min-w-0 truncate rounded-[6px] px-1.5 py-0.5 font-medium"
           >
-            {displayTitle(board, t)}
+            {displayTitle({ title }, t)}
           </button>
           {pages.length > 1 && activePage && (
             <>
@@ -227,13 +231,13 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
           )}
         </span>
       ) : null,
-    [board, pages.length, activePage, trail, itemById, backTo, t]
+    [board, title, pages.length, activePage, trail, itemById, backTo, t]
   );
   usePageBreadcrumb(PAGE_KEY, breadcrumb);
 
   const knownTags = useMemo(() => rankTags(items ?? []).map(t => t.name), [items]);
   if (loading) return <Loading />;
-  if (!board || activeId === null)
+  if (!board || activeId === null || !header)
     return <div className="text-ink-2 p-6">{chromeT("chrome.readFailed")}</div>;
 
   const fail = (key: Parameters<typeof whiteboardChromeTranslator.t>[0]) => () =>
@@ -246,7 +250,7 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
           <DocumentHostContext value={WHITEBOARD_PAGE_HOST}>
             <BoardCanvas
               key={documentId ?? activeId}
-              id={activeId}
+              id={header.id}
               header={header}
               ref={canvasRef}
               standalone
@@ -284,9 +288,14 @@ function Detail({ id, page, trailParam }: { id: number; page?: number; trailPara
                 if (documentId) {
                   const { pageId: source, api } = documentPage(pageId);
                   const copied = await api.duplicatePage(source);
-                  go(await resolveWhiteboardDocumentPage(databaseName, documentId, copied));
+                  go(
+                    shared
+                      ? copied
+                      : await resolveWhiteboardDocumentPage(databaseName, documentId, copied)
+                  );
                   return;
                 }
+                if (typeof pageId !== "number") throw new Error("白板文档尚未就绪");
                 if (pageId === activeId) await canvasRef.current?.flush();
                 go(await pageMutations.duplicate(pageId));
               })().catch(fail("chrome.page.copyFailed"))

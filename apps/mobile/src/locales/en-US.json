@@ -113,6 +113,7 @@
   "whiteboard.leaveRoom": "Leave shared board",
   "whiteboard.restoreRoom": "Save draft and recover",
   "whiteboard.restoreHint": "Save the retained draft to your library. Reopen to continue from the confirmed version.",
+  "whiteboard.endStandaloneHint": "Edits will return to the original page. If members renamed the board or page, or added or removed pages, the full result will be saved as a separate board and the original page will stay unchanged.",
   "whiteboard.endOriginalHint": "Members will lose access. Shared edits will be merged into the original board.",
   "whiteboard.endHint": "Save a copy to your library, then stop sharing for all members.",
   "whiteboard.leaveHint": "Save a copy to your library before leaving. Other members can keep editing.",
