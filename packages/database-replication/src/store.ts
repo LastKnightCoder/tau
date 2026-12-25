@@ -4610,6 +4610,22 @@ export class ReplicaStore {
         return value;
       });
     } else result = body();
+    // 水位回执可能晚于下一笔编辑。只接续同一连接的捕获起点，开库页证明仍须按原映像核验。
+    const base = this.#capturedBase;
+    if (kind === "receipt" && base?.stamp === before && !base.proof && !db.inTransaction) {
+      const after = this.driver.stamp();
+      if (
+        before !== after &&
+        this.driver.stampChange?.(before, after) === "connection-changes" &&
+        !db
+          .prepare(`SELECT 1 FROM (
+          SELECT tbl_name FROM main.sqlite_schema WHERE type='trigger'
+          UNION ALL SELECT tbl_name FROM temp.sqlite_schema WHERE type='trigger'
+        ) WHERE tbl_name COLLATE NOCASE IN ('replica_peer_records','replica_peer_counter','replica_state')`)
+          .get()
+      )
+        base.stamp = after;
+    }
     if (before === this.#verifiedFactsStamp) {
       this.#verifiedFactsStamp = this.driver.stamp();
       if (
@@ -4902,7 +4918,10 @@ export class ReplicaStore {
         this.#peerHorizon.profile !== profile);
     const records = !this.peerStore().hasSelection(stamp);
     if (!horizon && !records) return;
-    const result = await planner.horizon(this, this.planningBase ?? this, {
+    // 水位查询从独立只读快照取数，不消费排队中的事实变化，沿用同一捕获线程。
+    const mirror =
+      this.planningBase ?? (this.#capturedBase?.stamp === stamp ? this.#capturedBase.mirror : this);
+    const result = await planner.horizon(this, mirror, {
       revision,
       horizon,
       records,

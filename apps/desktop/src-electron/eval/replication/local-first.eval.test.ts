@@ -38,6 +38,7 @@ import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication"
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { ReplicaStore } from "@tau/database-replication/store";
+import { bytesHash } from "@tau/database-replication/transport";
 import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
 import {
@@ -404,6 +405,60 @@ it("本机优先连续编辑使旧计划失效，重新转换后接收端与本�
     target.close();
   }
 }, 60000);
+
+// 真机在上一轮水位上传期间继续编辑，迟到的 published 确认曾导致整库回放。
+it.for(["仅回执", "外部提交", "触发器副作用"])(
+  "编辑先于设备水位确认时，只有纯回执可续接本机队列（%s）",
+  { timeout: 60000 },
+  async (scenario, { onTestFinished }) => {
+    const connect = await capturedLibrary(onTestFinished);
+    const { store, db, queue, close } = await connect();
+    try {
+      await store.reconcileRemote();
+      await store.preparePeerHorizon();
+      const record = store.preparePeerWatermark({ schemaRevision: 1, now: 1 });
+      const digest = bytesHash(record);
+      const audits = () =>
+        store.diagnostics
+          .snapshot()
+          .recent.filter(
+            e => e.action === "start" && (e.step === "fact-audit" || e.step === "replay")
+          ).length;
+      const count = () => Number(db.prepare("SELECT count(*) FROM replica_events").pluck().get());
+      const before = count();
+      const opening = audits();
+      db.exec("INSERT INTO home_panel_layout VALUES('local',1,0,1)");
+      if (scenario === "外部提交") {
+        const outside = new Database(store.driver.db.name);
+        try {
+          outside.exec("UPDATE project SET title='outside' WHERE id=1");
+        } finally {
+          outside.close();
+        }
+      } else if (scenario === "触发器副作用") {
+        store.driver.db
+          .exec(`CREATE TEMP TRIGGER edit_on_receipt AFTER UPDATE OF published ON main.replica_peer_records
+          BEGIN UPDATE project SET title='outside' WHERE id=1; END`);
+      }
+      store.confirmPeer(digest);
+      await store.preparePeerHorizon("records");
+      expect(store.knownPeerRecords([digest])[0].published).toBe(1n);
+      expect(() => store.framesPage()).toThrow(/REPLICA_CAPTURE_PENDING/);
+      if (scenario === "仅回执") {
+        await store.reconcileRemote();
+        expect(queue.pending()).toBe(false);
+        expect(count()).toBe(before + 1);
+        expect(audits()).toBe(opening);
+      } else {
+        await expect(store.reconcileRemote()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+        expect(queue.pending()).toBe(true);
+        expect(count()).toBe(before);
+      }
+    } finally {
+      await close();
+    }
+  }
+);
 
 it("首次核验前修改同一行仍能识别上次退出后的外部改写，本机编辑保留且不误发", async ({
   onTestFinished,
