@@ -31,6 +31,7 @@ import { ReplicaStore, type ReplicaUpgradeFacts } from "@tau/database-replicatio
 import { bytesHash } from "@tau/database-replication/transport";
 import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import {
+  classifyReplicaSchemaChange,
   compileReplicationProfile,
   REPLICA_METADATA,
   replicaMetadataPolicies,
@@ -440,8 +441,16 @@ export async function upgradeMobileReplica(
           return bytesHash(bytes);
         }
       );
-      if (historical && profile.hash !== (sealed?.profile ?? previous.hash))
-        throw new Error("REPLICA_PROFILE_CHANGED: 历史布局与封存规则不符");
+      if (historical) {
+        // 无游标的旧版标记可能已迁移业务表，但尚未将中间代指纹装入 replica_state。
+        const compatible = sealed
+          ? profile.hash === sealed.profile
+          : window.segment === "" &&
+            (profile.hash === previous.hash ||
+              (!window.original &&
+                classifyReplicaSchemaChange(previous, profile).kind === "additive"));
+        if (!compatible) throw new Error("REPLICA_PROFILE_CHANGED: 历史布局与封存规则不符");
+      }
       const previousProfiles =
         profile.hash === previous.hash
           ? history.previousProfiles

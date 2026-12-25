@@ -87,10 +87,12 @@ it.runIf(
             process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
           );
     let archive: string | undefined;
+    const legacy =
+      layoutReplay && !businessSource && !replayMiB && process.env.TAU_MOBILE_LEGACY_LAYOUT === "1";
     if (layoutReplay && !businessSource) {
       mkdirSync(join(source, ".."), { recursive: true });
       onTestFinished(() => rmSync(join(source, ".."), { recursive: true, force: true }));
-      const registration = await seedOldUpgrade(source, 12, 3);
+      const registration = await seedOldUpgrade(source, 12, 3, false, legacy);
       const seed = new Database(source);
       if (replayMiB) archive = fillArchive(seed);
       seed.exec("DELETE FROM replica_capture_state");
@@ -267,6 +269,13 @@ it.runIf(
         tables: mainReplicaCaptureTables(profile.definition.policies),
       },
     };
+    if (legacy) {
+      // 已发布客户端先完成结构迁移，仍按原登记捕获，后台尚未安装中间代指纹。
+      db.exec("ALTER TABLE pomodoro_presets ADD COLUMN deletion_key TEXT");
+      db.prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'").run(
+        String(revision + 1)
+      );
+    }
     const originalCaptureConfigured = Boolean(
       db.prepare("SELECT 1 FROM replica_capture_state").get()
     );
@@ -292,7 +301,7 @@ it.runIf(
       }[],
     });
     const sealed =
-      injectFaults && !largeCapture
+      injectFaults && !largeCapture && !legacy
         ? canonicalJson({
             revision,
             profile: state.profile_hash,
@@ -309,7 +318,7 @@ it.runIf(
       db.prepare("INSERT INTO schema_meta VALUES('replica:mobile-pending-upgrade',?,1)").run(
         JSON.stringify({
           id: randomUUID(),
-          revision,
+          revision: legacy ? revision + 1 : revision,
           rules,
           through: 0,
           original: scope.configuration,
@@ -430,6 +439,9 @@ it.runIf(
           ? `UPDATE contents SET update_time=update_time+2 WHERE id=${1 + (index % 32)}; UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='${index % 8}'`
           : layoutReplay
             ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'" +
+              (legacy && index === 0
+                ? ";INSERT INTO pomodoro_presets(name,mode,create_time,update_time,deletion_key) VALUES('draft','focus',1,1,'unpublished')"
+                : "") +
               (largeCapture && index === 0
                 ? ";INSERT INTO pomodoro_presets(name,mode,create_time,update_time) SELECT printf('%.*c',720000,column1),'focus',1,1 FROM (VALUES('x'),('y'),('z'))"
                 : "")
@@ -681,6 +693,12 @@ it.runIf(
                     if (
                       layoutReplay &&
                       !report.interrupted &&
+                      (!legacy ||
+                        db
+                          .prepare(
+                            "SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade' AND json_extract(value,'$.replay.segment')=json_extract(value,'$.layout')"
+                          )
+                          .get()) &&
                       ((input.action === "bootstrapStream" &&
                         input.payload?.command === "commit") ||
                         (input.action === "upgrade" &&
@@ -1217,6 +1235,10 @@ it.runIf(
           expect(
             db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
           ).toBe(1 + extraEdits + layoutEdits);
+        if (legacy)
+          expect(
+            db.prepare("SELECT deletion_key FROM pomodoro_presets WHERE name='draft'").pluck().get()
+          ).toBe("unpublished");
         if (largeCapture)
           expect(
             db

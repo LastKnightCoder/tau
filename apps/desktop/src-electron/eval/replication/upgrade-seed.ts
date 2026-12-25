@@ -10,10 +10,17 @@ import { desktopReplicaCodecs } from "../../main/modules/database-replication/co
 import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
 import { expect } from "vitest";
 
-export async function seedOldUpgrade(file: string, rows: number, events: number, pending = false) {
+export async function seedOldUpgrade(
+  file: string,
+  rows: number,
+  events: number,
+  pending = false,
+  beforeDeletionKey = false
+) {
   const driver = new ReplicaDriver({}, file);
   const db = driver.db;
   db.exec(main);
+  if (beforeDeletionKey) db.exec("ALTER TABLE pomodoro_presets DROP COLUMN deletion_key");
   db.exec(
     "DROP INDEX idx_vlr_pending_clip; ALTER TABLE vibe_learning_resources DROP COLUMN markdown_images"
   );
