@@ -496,6 +496,8 @@
   "activity.roundError": "Failed",
   "activity.roundUploaded": "Uploaded {{amount}}",
   "activity.roundDownloaded": "Downloaded {{amount}}",
+  "activity.snapshotReused": "Snapshot reused {{amount}}",
+  "activity.snapshotDownloaded": "Snapshot downloaded {{amount}}",
   "activity.roundUpdated": "Synced",
   "activity.stepStatus.skipped": "Skipped",
   "activity.roundChunks": "Attachment chunks {{amount}}",

@@ -1039,6 +1039,7 @@ async function openMobileReplicaWorker(
       acceptSchema: input => request("acceptSchema", input),
       localSequence: () => request("localSequence", undefined),
       peerPosition: () => request("peerPosition", undefined),
+      rebuildRollupPage: input => request("rebuildRollupPage", input),
       rollupReceipt: options => request("rollupReceipt", options),
       adoptRollup: input => request("adoptRollup", input),
       indexRollupPart: input => request("indexRollupPart", input),

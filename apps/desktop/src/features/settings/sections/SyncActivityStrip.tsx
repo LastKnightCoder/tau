@@ -3,8 +3,10 @@ import {
   formatClock,
   formatDuration,
   formatRoundSummary,
+  formatRoundTrigger,
   type ReplicaActivityProps,
 } from "@tau/database-replication/activity";
+import { formatSpaceBytes } from "@tau/shared/space-optimization";
 import { cn } from "@tau/ui";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import { useState } from "react";
@@ -13,10 +15,12 @@ import { useSyncI18n } from "../sync/i18n";
 export function SyncActivityStrip(props: ReplicaActivityProps) {
   const { t, locale } = useSyncI18n();
   const { view } = props;
+  const formatBytes = (bytes: number) => formatSpaceBytes(bytes, locale);
   const { lead, sub, metric, metricAccent, tone, triggerText, showTrack } = describeReplicaActivity(
     props,
     t,
-    locale
+    locale,
+    formatBytes
   );
   const dotClass =
     tone === "warn"
@@ -178,10 +182,10 @@ export function SyncActivityStrip(props: ReplicaActivityProps) {
                         {formatClock(round.finishedAt, locale) ?? "—"}
                       </span>
                       <span className="border-line-2 bg-surface text-ink-2 shrink-0 rounded-[5px] border px-1 py-[1px] text-[10.5px] font-medium">
-                        {t(`activity.trigger.${round.trigger}`)}
+                        {formatRoundTrigger(round, t)}
                       </span>
                       <span className="text-ink-1 min-w-0 [overflow-wrap:anywhere]">
-                        {round.error || formatRoundSummary(round, t)}
+                        {round.error || formatRoundSummary(round, t, formatBytes)}
                       </span>
                     </div>
                     <span className="text-ink-3 shrink-0">{formatDuration(round.durationMs)}</span>

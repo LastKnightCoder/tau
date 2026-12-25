@@ -25,6 +25,7 @@ export interface ReplicaSyncRoundSummary {
   readonly uploaded: number;
   readonly downloaded: number;
   readonly attachmentChunks: number;
+  readonly rollup?: { readonly downloaded: number; readonly reused: number };
   readonly stages?: readonly ReplicaSyncProgress["stage"][];
   readonly failedStage?: ReplicaSyncProgress["stage"];
   readonly outcome: "ok" | "no-change" | "error";

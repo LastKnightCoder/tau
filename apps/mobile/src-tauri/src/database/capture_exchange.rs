@@ -517,6 +517,11 @@ pub(crate) fn tail(db: &Connection, request: &CaptureTailRequest) -> Result<Capt
     })
 }
 
+// 队列读取只需一致快照，走主库写事务会把正常结束误记为捕获回滚。
+fn capture_read_transaction(db: &Connection) -> Result<rusqlite::Transaction<'_>, String> {
+    db.unchecked_transaction().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn replica_capture_tail(
     app: AppHandle,
@@ -525,11 +530,11 @@ pub async fn replica_capture_tail(
 ) -> Result<CaptureTail, String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut db = super::schema::open_active_replica_database(&app)?;
+        let db = super::schema::open_active_replica_database(&app)?;
         if db.database_name() != payload.scope.database {
             return Err("DATABASE_REPLACED: 捕获资料库已切换".into());
         }
-        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let tx = capture_read_transaction(&db)?;
         tail(&tx, &payload)
     })
     .await
@@ -562,11 +567,11 @@ pub async fn replica_capture_snapshot(
 ) -> Result<CaptureSnapshot, String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut db = super::schema::open_active_replica_database(&app)?;
+        let db = super::schema::open_active_replica_database(&app)?;
         if db.database_name() != payload.database {
             return Err("DATABASE_REPLACED: 捕获资料库已切换".into());
         }
-        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let tx = capture_read_transaction(&db)?;
         verify_configuration(&tx, &payload.configuration)?;
         let pages: i64 = tx
             .pragma_query_value(None, "page_count", |r| r.get(0))
@@ -594,11 +599,11 @@ pub async fn replica_capture_inverse(
 ) -> Result<String, String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let mut db = super::schema::open_active_replica_database(&app)?;
+        let db = super::schema::open_active_replica_database(&app)?;
         if db.database_name() != payload.scope.database {
             return Err("DATABASE_REPLACED: 捕获资料库已切换".into());
         }
-        let tx = db.transaction().map_err(|e| e.to_string())?;
+        let tx = capture_read_transaction(&db)?;
         inverse(&tx, &payload.receipt, &payload.scope).map(|bytes| STANDARD.encode(bytes))
     })
     .await

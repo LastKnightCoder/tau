@@ -23,7 +23,11 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   vi.useRealTimers();
 });
-async function setup(autoSyncEnabled = true, project?: () => void) {
+async function setup(
+  autoSyncEnabled = true,
+  project?: () => void,
+  resources?: ConstructorParameters<typeof AutomaticReplicaSync>[4]
+) {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const options: Parameters<typeof peer>[3] = project
     ? {
@@ -88,7 +92,7 @@ async function setup(autoSyncEnabled = true, project?: () => void) {
     session,
     1,
     undefined,
-    undefined,
+    resources,
     undefined,
     undefined,
     undefined,
@@ -1457,8 +1461,10 @@ it("设备移除等待云端确认时收到本机编辑，确认后自动送达�
   });
 });
 
-it("连续收发先送达两次修改，等空闲才确认最后的设备进度，之前不能授权回收", async () => {
-  const f = await setup();
+async function realtimeWithCursor(
+  resources?: ConstructorParameters<typeof AutomaticReplicaSync>[4]
+) {
+  const f = await setup(true, undefined, resources);
   f.provider.index = async (_scope, cursor) => ({
     binding: "a".repeat(64),
     baseline: !cursor,
@@ -1467,11 +1473,19 @@ it("连续收发先送达两次修改，等空闲才确认最后的设备进度�
   });
   f.state("connected");
   await f.sync.syncNow();
+  return f;
+}
+
+it("连续编辑先送达正文，空闲前合并确认设备水位，冷开不再补发", async () => {
+  const f = await realtimeWithCursor();
   const own = () => f.sync.status.peers?.devices.find(device => device.current)?.watermark;
   const initial = own();
   if (!initial) throw new Error("缺少初始设备水位");
-  // 手机在第一笔上传后的设备回读阻塞第二笔正文，且每次中间确认都会触发对端检查。
-  for (const title of ["first", "second"]) {
+  const uploads = vi.spyOn(f.provider, "putImmutable");
+  const peerUploads = () => uploads.mock.calls.filter(([name]) => name.includes("/peers/"));
+  // 每秒一次的编辑曾导致每笔都发布水位，唤醒其他设备。
+  for (let i = 0; i < 10; i++) {
+    const title = "edit-" + i;
     f.target.write(db => db.prepare("INSERT INTO folders(title)VALUES(?)").run(title));
     await vi.advanceTimersByTimeAsync(200);
     const frame = f.target.frames().at(-1);
@@ -1485,11 +1499,73 @@ it("连续收发先送达两次修改，等空闲才确认最后的设备进度�
     ).toBe(title);
     expect(own()).toEqual(initial);
     expect(f.sync.status.peers?.verified).toBe(false);
+    // 三端同步在合并期提前报空闲，关闭后只能在冷启动时补传设备水位。
+    expect(f.sync.status.phase).not.toBe("idle");
+    await vi.advanceTimersByTimeAsync(800);
+    expect(own()).toEqual(initial);
   }
-  await vi.advanceTimersByTimeAsync(30_000);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(f.sync.status.phase).toBe("idle");
   expect(own()?.applied[f.target.configuration.actor]).toBe(f.target.localSequence());
   expect(f.sync.status.peers?.verified).toBe(true);
+
+  expect(peerUploads()).toHaveLength(1);
+  uploads.mockClear();
+  await f.sync.stop();
+  const reopened = new AutomaticReplicaSync(f.target, f.session, 1);
+  try {
+    await reopened.syncNow();
+    expect(peerUploads()).toEqual([]);
+  } finally {
+    await reopened.stop();
+    uploads.mockRestore();
+  }
 });
+
+it("持续输入期间仍会确认进度，停止编辑后覆盖最后一笔", async () => {
+  const f = await realtimeWithCursor();
+  const actor = f.target.configuration.actor;
+  const confirmed = () =>
+    f.sync.status.peers?.devices.find(device => device.current)?.watermark?.applied[actor] ?? "0";
+  for (let i = 0; i < 16; i++) {
+    f.target.write(db => db.prepare("INSERT INTO folders(title) VALUES(?)").run("long-" + i));
+    await vi.advanceTimersByTimeAsync(1000);
+  }
+  expect(BigInt(confirmed())).toBeGreaterThan(0n);
+  await vi.advanceTimersByTimeAsync(30000);
+  expect(confirmed()).toBe(f.target.localSequence());
+  expect(f.sync.status.phase).toBe("idle");
+});
+
+it.each([true, false])(
+  "附件收尾时进入后台，只在剩余时间允许时补齐合并中的水位（有余量 %s）",
+  async available => {
+    const held = Promise.withResolvers<void>();
+    let block = false;
+    const f = await realtimeWithCursor(async () => {
+      if (block) await held.promise;
+      return { examined: 0, pending: 0, failed: [] };
+    });
+    block = true;
+    f.target.write(db => db.exec("INSERT INTO folders(title) VALUES('background')"));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(f.sync.status.phase).toBe("syncing");
+    expect(f.target.localPending()).toBe(true);
+    f.sync.setBackgroundDeadline(Date.now() + (available ? 15000 : 100));
+    await vi.advanceTimersByTimeAsync(200);
+    held.resolve();
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(f.target.localPending()).toBe(!available);
+    if (available) {
+      expect(f.sync.status.phase).toBe("idle");
+      expect(f.sync.status.peers?.verified).toBe(true);
+    } else {
+      f.sync.setBackgroundDeadline(undefined);
+      await f.sync.syncNow();
+      expect(f.target.localPending()).toBe(false);
+    }
+  }
+);
 
 it("连续写入合并且后续提交不会推迟首笔发布，关闭总闸不建立监听且手动同步仍可完整发布", async () => {
   const f = await setup();

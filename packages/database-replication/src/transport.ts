@@ -58,6 +58,7 @@ import {
   bytesHash,
   libraryObjectRoot,
   replicaObjectExists,
+  ReplicaProviderSessionChanged,
   replicaObjectChallenge,
   schemaHistoryObjectName,
 } from "./objects";
@@ -66,7 +67,11 @@ import type { ReplicaPeerEndpoint, ReplicaPeerView } from "./peers";
 import { replicaReadProtocolEpochs } from "./protocol-epochs";
 import type { PublicationFlushResult } from "./publication-queue";
 import type { ReplicaResourceGcProgress } from "./resource-gc-channel";
-import type { ReplicaRollupEndpoint, ReplicaRollupWitness } from "./rollup-installation";
+import type {
+  ReplicaRollupEndpoint,
+  ReplicaRollupWitness,
+  RollupFrameRequest,
+} from "./rollup-installation";
 import {
   cachedReplicaJoinRead,
   type ReplicaJoinPageCache,
@@ -121,7 +126,7 @@ class RejectedReplicaInput extends Error {
   }
 }
 export class ReplicaProviderCursorExpired extends Error {}
-export class ReplicaProviderSessionChanged extends Error {}
+export { ReplicaProviderSessionChanged };
 
 // 提供方可能返回 HTTP 状态、插件错误码或 fetch 的底层网络错误。未知错误留给整轮处理。
 function transientRollupRead(error: unknown): boolean {
@@ -231,6 +236,9 @@ export interface ReplicaEndpoint
   confirmCheckpointPublication?(receipt: ReplicaCheckpointPublicationReceipt): void | Promise<void>;
   frames(): readonly Uint8Array[] | Promise<readonly Uint8Array[]>;
   framesPage(after?: string): Promise<ReplicaFramePage>;
+  rebuildRollupPage?(
+    input: RollupFrameRequest
+  ): Uint8Array | undefined | Promise<Uint8Array | undefined>;
   prepareLocal?(): Promise<void>;
   prepareTransfer?(): Promise<void>;
   settleLocal?(): Promise<ReplicaLocalSettlement>;
@@ -441,7 +449,7 @@ export class AutomaticReplicaSync {
   #retirement?: Promise<void>;
   #timer: ReturnType<typeof setTimeout> | undefined;
   #maintenancePending = false;
-  #watermarkDue?: number;
+  #pendingWatermark?: { due: number; deadline: number };
   #interruptPeerRead?: () => void;
   #earlyIndex?: {
     receipt: ReplicaTransferReceipt;
@@ -492,6 +500,7 @@ export class AutomaticReplicaSync {
   #roundUploaded = 0;
   #roundDownloaded = 0;
   #roundAttachmentChunks = 0;
+  #roundRollupReused = 0;
   #recentRounds: ReplicaSyncRoundSummary[] = [];
   #quietCheck = false;
   readonly #transfers = new Map<
@@ -632,7 +641,7 @@ export class AutomaticReplicaSync {
       this.#maintenanceGeneration++;
       this.#maintenancePending = false;
       this.#earlyIndex = undefined;
-      this.#watermarkDue = undefined;
+      this.#pendingWatermark = undefined;
       this.#localQueuedAt = this.#pushQueuedAt = undefined;
       clearTimeout(this.#localTimer);
       this.#localTimer = undefined;
@@ -806,7 +815,7 @@ export class AutomaticReplicaSync {
       // 切走前的最后一批写入不再等合并定时器，也不能借切后台跳过原有退避。
       if (
         this.#configuration.autoSyncEnabled &&
-        (this.#pendingLocal || this.#watermarkDue !== undefined) &&
+        (this.#pendingLocal || this.#pendingWatermark !== undefined) &&
         !this.#task &&
         this.#retryAt === undefined
       ) {
@@ -1117,8 +1126,9 @@ export class AutomaticReplicaSync {
     return () => this.#listeners.delete(listener);
   }
   private statusChanged(status: ReplicationStatus): void {
-    // 本机没有待发内容也不能证明被中断的手动检查已经读完远端。
-    if (this.#deferredLocal && status.phase === "idle") status = { ...status, phase: "waiting" };
+    // 发件排空后仍可能有未完成的手动检查或合并中的设备水位。
+    if (status.phase === "idle" && (this.#deferredLocal || this.#pendingWatermark))
+      status = { ...status, phase: "waiting" };
     status = {
       ...status,
       sessionId: this.#session,
@@ -1234,9 +1244,9 @@ export class AutomaticReplicaSync {
         : Math.min(
             delay,
             this.#maintenancePending ? 60_000 : Infinity,
-            this.#watermarkDue === undefined
+            this.#pendingWatermark === undefined
               ? Infinity
-              : Math.max(0, this.#watermarkDue - Date.now())
+              : Math.max(0, this.#pendingWatermark.due - Date.now())
           )
     );
     this.#timer.unref?.();
@@ -1537,6 +1547,13 @@ export class AutomaticReplicaSync {
         if (this.#running) this.statusChanged(this.#status);
       })().finally(() => {
         this.#task = undefined;
+        // 附件收尾时切后台，当前任务已错过水位确认，且后台不再唤醒普通轮询。
+        if (
+          this.#backgroundUntil !== undefined &&
+          this.#pendingWatermark &&
+          this.#retryAt === undefined
+        )
+          this.schedule("local");
         this.armTimer();
         // 探测期间迟到的补片不能随失败轮次的 dirty 标志一起丢失。
         if (this.#replayError) {
@@ -1585,8 +1602,6 @@ export class AutomaticReplicaSync {
         if (this.#maintenanceRebind === this.#providerGeneration) this.resetBinding();
         this.#maintenanceRebind = undefined;
         const started = Date.now();
-        if (this.#watermarkDue !== undefined && started >= this.#watermarkDue)
-          this.#watermarkDue = undefined;
         const timing = this.newTiming();
         this.#timing = timing;
         const trigger = this.#trigger;
@@ -1602,6 +1617,7 @@ export class AutomaticReplicaSync {
         this.#roundUploaded = 0;
         this.#roundDownloaded = 0;
         this.#roundAttachmentChunks = 0;
+        this.#roundRollupReused = 0;
         this.#transfers.clear();
         let roundError: Error | undefined;
         let willRetry = false;
@@ -1754,6 +1770,14 @@ export class AutomaticReplicaSync {
               uploaded: this.#roundUploaded,
               downloaded: this.#roundDownloaded,
               attachmentChunks: this.#roundAttachmentChunks,
+              ...(this.#roundRollupReused || this.#transfers.has("rollup")
+                ? {
+                    rollup: {
+                      downloaded: this.#transfers.get("rollup")?.downloadBytes ?? 0,
+                      reused: this.#roundRollupReused,
+                    },
+                  }
+                : {}),
               stages: [...this.#roundStages],
               failedStage: roundError !== undefined ? this.#lastStage : undefined,
               outcome: roundError !== undefined ? "error" : hasActivity ? "ok" : "no-change",
@@ -1849,7 +1873,7 @@ export class AutomaticReplicaSync {
     this.#receipt = undefined;
     this.#peers?.resetReads();
     this.#earlyIndex = undefined;
-    this.#watermarkDue = undefined;
+    this.#pendingWatermark = undefined;
     this.#resourcePublication = undefined;
     this.#pendingPrune = undefined;
     this.#discovery = undefined;
@@ -2162,7 +2186,10 @@ export class AutomaticReplicaSync {
       if (!match?.[1]) return false;
       hashes.push(match[1]);
     }
-    const local = await this.endpoint.rollupReceipt?.({ requireFrameIndex: true });
+    const local = await this.endpoint.rollupReceipt?.({
+      requireFrameIndex: true,
+      coverageTarget: this.coverageTarget,
+    });
     if (local?.id !== archive.id) return false;
     for (let offset = 0; offset < hashes.length; offset += 512) {
       const batch = hashes.slice(offset, offset + 512);
@@ -2480,6 +2507,10 @@ export class AutomaticReplicaSync {
       this.#discovery = { ...index, pendingPeers };
   }
   private async once(local: boolean): Promise<string | undefined> {
+    const watermarkDue =
+      this.#pendingWatermark !== undefined &&
+      (this.#backgroundUntil !== undefined || Date.now() >= this.#pendingWatermark.due);
+    if (watermarkDue) this.#pendingWatermark = undefined;
     const wakeAtList = this.#remoteWake,
       localAtList = this.#localWake;
     this.#activePhase = "transport";
@@ -2638,7 +2669,10 @@ export class AutomaticReplicaSync {
       !this.#recheckArchive &&
       peerRound?.canPublish !== false
     ) {
-      const localArchive = await this.endpoint.rollupReceipt?.({ requireFrameIndex: true });
+      const localArchive = await this.endpoint.rollupReceipt?.({
+        requireFrameIndex: true,
+        coverageTarget: this.coverageTarget,
+      });
       if (localArchive?.id === archive.id) {
         this.#rollupArchive = localArchive;
         this.#rollupNames = archive.names;
@@ -3008,6 +3042,7 @@ export class AutomaticReplicaSync {
     this.#backlog = await this.observe("backlog", () => this.endpoint.backlog());
     // 自动增量收发可共用一次空闲水位。只延后生成声明，保留耐久待发判断、原件回读和回收屏障。
     const batchWatermark =
+      !watermarkDue &&
       this.#configuration.autoSyncEnabled &&
       this.#backgroundUntil === undefined &&
       this.#watchState === "connected" &&
@@ -3024,8 +3059,12 @@ export class AutomaticReplicaSync {
         this.#activeTrigger === "local" ||
         this.#activeTrigger === "follow-up" ||
         this.#activeTrigger === "poll");
-    if (batchWatermark && (this.#roundUploaded || this.#roundDownloaded))
-      this.#watermarkDue = Date.now() + 12_000;
+    if (batchWatermark && (this.#roundUploaded || this.#roundDownloaded)) {
+      // 短暂停顿仍合并，连续写入也不能无限推迟首批确认。
+      const now = Date.now();
+      const deadline = this.#pendingWatermark?.deadline ?? now + 12_000;
+      this.#pendingWatermark = { due: Math.min(now + 1500, deadline), deadline };
+    }
     if (peerRound?.finish && this.#peers) {
       this.#peerView = {
         ...(await this.observe("peer-view", () => this.#peers!.view())),
@@ -3059,7 +3098,9 @@ export class AutomaticReplicaSync {
     }
     // 发布组未封口、成员尚未到齐或已有下一轮时，暂不发布中间水位，也不授予回收资格。
     const deferWatermark =
-      (batchWatermark && this.#watermarkDue !== undefined && Date.now() < this.#watermarkDue) ||
+      (batchWatermark &&
+        this.#pendingWatermark !== undefined &&
+        Date.now() < this.#pendingWatermark.due) ||
       (this.#recheckArchive && (!!this.#rollupScan || !rollupReady)) ||
       // 已接纳的历史归档本身不要求发布中间水位。缺片补推和刚到的本机编辑优先于本轮确认。
       (this.#dirty &&
@@ -3079,7 +3120,7 @@ export class AutomaticReplicaSync {
           ? { ...(await peers.view()), verified: false }
           : peers.after(publishedThrough, Boolean(index))
       );
-      if (!deferWatermark && publishedThrough !== undefined) this.#watermarkDue = undefined;
+      if (!deferWatermark && publishedThrough !== undefined) this.#pendingWatermark = undefined;
     }
     const transfer =
       index &&
@@ -3312,6 +3353,11 @@ export class AutomaticReplicaSync {
       this.#schemas.add(name);
     }
   }
+  private get coverageTarget() {
+    return this.endpoint.rebuildRollupPage && !this.#recheckArchive
+      ? this.provider.targetIdentity
+      : undefined;
+  }
   private async receiveRollups(
     local: boolean,
     cursor?: string,
@@ -3388,7 +3434,10 @@ export class AutomaticReplicaSync {
     };
     const scope = { ...endpoint.configuration, protocolEpoch };
     if (!this.#recheckArchive && !this.#rollupArchive && this.#rollupNames === undefined) {
-      const receipt = await endpoint.rollupReceipt();
+      const receipt = await endpoint.rollupReceipt({
+        requireFrameIndex: true,
+        coverageTarget: this.coverageTarget,
+      });
       if (receipt) {
         const name = `${replicaRollupObjectRoot(scope)}manifests/${receipt.id}.json`;
         const remote = await this.provider.get(name);
@@ -3508,7 +3557,22 @@ export class AutomaticReplicaSync {
         material,
         revision,
         check,
-        union ? undefined : { provider, progress, confirm },
+        union
+          ? undefined
+          : {
+              provider,
+              progress,
+              confirm,
+              coverageTarget: this.coverageTarget,
+              reportCoverage: stats => {
+                this.#roundRollupReused += stats.reusedBytes;
+                this.diagnostics.emit("transport", "summary", {
+                  step: "rollup-coverage",
+                  eventHash: material.id,
+                  ...stats,
+                });
+              },
+            },
         () => this.reconcileReceived()
       );
     };
@@ -3534,7 +3598,12 @@ export class AutomaticReplicaSync {
       check();
     }
     // 同代升级不改变已接纳的原包。旧规则回执仍不能作为当前规则的裁剪依据。
-    const receipt = rollup && (await endpoint.rollupReceipt({ requireFrameIndex: true }));
+    const receipt =
+      rollup &&
+      (await endpoint.rollupReceipt({
+        requireFrameIndex: true,
+        coverageTarget: this.coverageTarget,
+      }));
     const received = !rollup
       ? undefined
       : receipt?.id === rollup.id && rollup.manifest.protocolEpoch === protocolEpoch
@@ -3792,7 +3861,7 @@ export class AutomaticReplicaSync {
     this.#interruptPeerRead?.();
     this.#peers?.resetReads();
     this.#earlyIndex = undefined;
-    this.#watermarkDue = undefined;
+    this.#pendingWatermark = undefined;
     this.#maintenancePending = false;
     this.#localQueuedAt = this.#pushQueuedAt = undefined;
     this.#publication?.abort();

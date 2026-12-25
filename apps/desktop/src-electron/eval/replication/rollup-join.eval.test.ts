@@ -9,7 +9,10 @@ import {
   listReplicaRollupManifests,
   readReplicaJoinSource,
 } from "@tau/database-replication/rollup-join";
-import { ReplicaRollupMaintenance } from "@tau/database-replication/rollup-maintenance";
+import {
+  buildVerifiedReplicaRollup,
+  ReplicaRollupMaintenance,
+} from "@tau/database-replication/rollup-maintenance";
 import { receiveReplicaRollup } from "@tau/database-replication/rollup-receive";
 import { prepareReplicaRollupSource } from "@tau/database-replication/rollup-state";
 import {
@@ -19,6 +22,7 @@ import {
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
   AutomaticReplicaSync,
+  ReplicaProviderSessionChanged,
   bytesHash,
   schemaHistoryObjectName,
 } from "@tau/database-replication/transport";
@@ -249,6 +253,303 @@ for (const platform of ["node", "wasm"] as const)
       b.close();
     }
   });
+
+it.each(["正常索引", "部分索引损坏且远端缺页", "读索引失败", "写索引失败"] as const)(
+  "云端仅剩归档时，桌面和手机在%s下按已核验的材料确认快照",
+  async fault => {
+    const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+    const policies = { entries: {} };
+    const config = { source: "partial-rollup", epoch: "epoch", actor: "publisher" };
+    const sql = "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)";
+    const source = new ReplicaDriver();
+    source.db.exec(sql);
+    const store = await ReplicaStore.open(
+      source,
+      config,
+      policies,
+      undefined,
+      undefined,
+      {},
+      options
+    );
+    const provider = objects();
+    const sender = new AutomaticReplicaSync(store, provider, 1, 600000);
+    try {
+      const base = store.checkpoint();
+      for (const title of ["one", "two", "three"])
+        store.write(db => db.prepare("INSERT INTO entries(title) VALUES(?)").run(title));
+      await sender.start();
+      await sender.stop();
+      // 强制分三页，避免为了制造缺页引入大数据量。
+      const snapshot = await prepareReplicaRollupSource(store, 1);
+      const frames: Uint8Array[] = [];
+      const write = provider.putImmutable;
+      if (fault === "写索引失败")
+        provider.putImmutable = async (name, bytes) => {
+          if (name.includes("/frame-index/")) throw new Error("index unavailable");
+          await write(name, bytes);
+        };
+      const rollup = await publishReplicaRollup(
+        provider,
+        {
+          ...snapshot,
+          async *pages(kind) {
+            for await (const page of snapshot.pages(kind)) {
+              if (kind !== "frames") yield page;
+              else
+                for (const frame of page) {
+                  frames.push(frame);
+                  yield [frame];
+                }
+            }
+          },
+        },
+        async candidate => {
+          await buildVerifiedReplicaRollup(store, provider, 1, policies, options, candidate);
+        }
+      );
+      const prefix = replicaRollupObjectRoot(rollup.manifest) + "parts/";
+      const pages = rollup.manifest.parts.filter(part => part.kind === "frames");
+      expect(pages).toHaveLength(3);
+      const first = prefix + pages[0].hash + ".bin";
+      const index = provider.values.get(
+        replicaRollupObjectRoot(rollup.manifest) + "frame-index/" + rollup.id + ".bin"
+      );
+      if (fault === "部分索引损坏且远端缺页") {
+        // 第二页才发现索引损坏，第一页虽能本地复用，也须补查云端原件才能给出完整回执。
+        if (!index) throw new Error("未生成索引");
+        index[32] ^= 1;
+        provider.values.delete(first);
+      }
+      if (fault === "写索引失败") expect(index).toBeUndefined();
+      for (const name of provider.values.keys())
+        if (name.includes("/events/")) provider.values.delete(name);
+      const wasm = await WasmReplicaRuntime.create();
+      for (const actor of ["desktop", "phone"]) {
+        const driver = actor === "desktop" ? new ReplicaDriver() : wasm.open();
+        driver.db.exec(sql);
+        const reader = await ReplicaStore.open(
+          driver,
+          { ...config, actor },
+          policies,
+          base,
+          undefined,
+          {},
+          options
+        );
+        const reads: string[] = [];
+        const sync = new AutomaticReplicaSync(
+          reader,
+          {
+            ...provider,
+            targetIdentity: "rollup-partial",
+            async get(name) {
+              if (fault === "读索引失败" && name.includes("/frame-index/"))
+                throw new Error("index unavailable");
+              if (name.startsWith(prefix)) reads.push(name);
+              return provider.get(name);
+            },
+          },
+          1,
+          600000
+        );
+        try {
+          for (const index of [0, 2]) expect(await reader.receive(frames[index])).toBe("known");
+          const coverage = () =>
+            sync.diagnostics.snapshot().recent.find(item => item.step === "rollup-coverage");
+          if (fault === "部分索引损坏且远端缺页") {
+            await expect(sync.start()).rejects.toThrow("REPLICA_ROLLUP_INVALID");
+            expect(coverage()).toMatchObject({ reason: "frame-index-invalid", reusedBytes: 0 });
+            expect(reads).toContain(first);
+            expect(
+              reader.rollupReceipt({ requireFrameIndex: true, coverageTarget: "rollup-partial" })
+            ).toBeUndefined();
+            expect(reader.rollupReceipt()).toBeUndefined();
+            continue;
+          }
+          await sync.start();
+          if (fault === "正常索引") {
+            expect(coverage()).toMatchObject({
+              reusedBytes: pages[0].bytes + pages[2].bytes,
+              missing: 1,
+            });
+            expect(reads).toEqual([prefix + pages[1].hash + ".bin"]);
+            expect(reader.rollupReceipt()).toBeUndefined();
+          } else {
+            expect(reader.rollupReceipt()?.id).toBe(rollup.id);
+            expect(coverage()).toMatchObject({
+              reason: fault === "读索引失败" ? "frame-index-unavailable" : "frame-index-missing",
+              reusedBytes: 0,
+            });
+            expect(reads).toContain(first);
+          }
+          expect(reader.logicalRows()).toEqual(store.logicalRows());
+          expect(
+            reader.rollupReceipt({ requireFrameIndex: true, coverageTarget: "rollup-partial" })?.id
+          ).toBe(rollup.id);
+        } finally {
+          await sync.stop();
+          reader.close();
+        }
+      }
+    } finally {
+      await sender.stop();
+      store.close();
+    }
+  }
+);
+
+it("索引发布遇到取消、目标切换或服务端退避时不得继续封口", async () => {
+  const driver = new ReplicaDriver();
+  driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const config = { source: "rollup-interrupt", epoch: "epoch", actor: "desktop" };
+  const policies = { entries: {} },
+    options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const store = await ReplicaStore.open(
+    driver,
+    config,
+    policies,
+    undefined,
+    undefined,
+    {},
+    options
+  );
+  const provider = objects();
+  const sender = new AutomaticReplicaSync(store, provider);
+  try {
+    store.write(db => db.exec("INSERT INTO entries VALUES(1,'one')"));
+    await sender.start();
+    await sender.stop();
+    for (const failure of [
+      new DOMException("cancelled", "AbortError"),
+      new ReplicaProviderSessionChanged(),
+      new Error("SYNC_HTTP_429: Retry-After=90"),
+      Object.assign(new Error("busy"), { status: 503 }),
+    ]) {
+      const unavailable = {
+        ...provider,
+        async get(name: string) {
+          if (name.includes("/frame-index/")) throw failure;
+          return provider.get(name);
+        },
+      };
+      await expect(
+        buildVerifiedReplicaRollup(store, unavailable, 1, policies, options)
+      ).rejects.toBe(failure);
+      expect(provider.puts.some(name => name.includes("/rollups/manifests/"))).toBe(false);
+    }
+  } finally {
+    await sender.stop();
+    store.close();
+  }
+});
+
+it("手机按清单顺序复用乱序原件，覆盖确认只供已有完整回执的维护端裁剪", async () => {
+  const runtime = await WasmReplicaRuntime.create();
+  const source = new ReplicaDriver(),
+    phone = runtime.open();
+  for (const driver of [source, phone])
+    driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const config = { source: "rollup-index", epoch: "epoch", actor: "desktop" };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const policies = { entries: {} };
+  const a = await ReplicaStore.open(source, config, policies, undefined, undefined, {}, options);
+  const mobile = { ...config, actor: "phone" };
+  const openPhone = async (resume: boolean) =>
+    ReplicaStore.open(
+      phone,
+      mobile,
+      policies,
+      resume ? undefined : a.checkpoint(),
+      undefined,
+      {},
+      resume ? { ...options, initialization: "resume" } : options
+    );
+  let b = await openPhone(false);
+  const provider = objects();
+  const reads: string[] = [];
+  const targetIdentity = "mobile-target";
+  const client = {
+    ...provider,
+    targetIdentity,
+    async get(name: string) {
+      reads.push(name);
+      return provider.get(name);
+    },
+  };
+  const desktop = new AutomaticReplicaSync(a, provider, 1, 600000);
+  let sync = new AutomaticReplicaSync(b, client, 1, 600000);
+  try {
+    for (const title of ["one", "two", "three"])
+      a.write(db => db.prepare("INSERT INTO entries(title) VALUES(?)").run(title));
+    await desktop.start();
+    await desktop.stop();
+    for (const frame of a.frames().reverse()) expect(await b.receive(frame)).toBe("known");
+    b.reconcile();
+    const rollup = await buildVerifiedReplicaRollup(a, provider, 1, policies, options);
+    await receiveReplicaRollup(a, rollup, 1);
+    const witness = { id: rollup.id, manifest: canonicalJson(rollup.manifest) };
+    const receipt = { requireFrameIndex: true, coverageTarget: targetIdentity };
+    const root = replicaRollupObjectRoot(rollup.manifest);
+    expect(() =>
+      b.adoptRollup({ witness, schemaRevision: 1, coverageTarget: targetIdentity })
+    ).toThrow("REPLICA_ROLLUP_WAITING");
+    await sync.start();
+    await sync.stop();
+    expect(b.rollupReceipt(receipt)).toEqual(witness);
+    expect(b.rollupReceipt()).toBeUndefined();
+    expect(b.rollupReceipt({ ...receipt, coverageTarget: "other" })).toBeUndefined();
+    expect(reads.filter(name => name.startsWith(root + "parts/"))).toEqual([]);
+    expect(sync.status.recentRounds?.some(round => round.rollup && round.rollup.reused > 0)).toBe(
+      true
+    );
+    b.close({ keepDatabase: true });
+    b = await openPhone(true);
+    sync = new AutomaticReplicaSync(b, client, 1, 600000);
+    reads.length = 0;
+    await desktop.start();
+    await desktop.stop();
+    await sync.start();
+    await sync.stop();
+    expect(b.rollupReceipt(receipt)).toEqual(witness);
+    expect(
+      reads.filter(
+        name => name.startsWith(root + "parts/") || name.startsWith(root + "frame-index/")
+      )
+    ).toEqual([]);
+    expect(replicaRollupBarrier(witness, rollup.manifest, a.peerView())).toBe(true);
+    expect(replicaRollupBarrier(witness, rollup.manifest, b.peerView())).toBe(false);
+    expect(canonicalJson(b.logicalRows())).toBe(canonicalJson(a.logicalRows()));
+    phone.db.exec("DELETE FROM replica_rollup_frames");
+    expect(b.rollupReceipt(receipt)).toBeUndefined();
+    const part = rollup.manifest.parts.find(part => part.kind === "frames");
+    if (!part) throw new Error("缺少原包");
+    const page = root + "parts/" + part.hash + ".bin";
+    const saved = provider.values.get(page);
+    if (!saved) throw new Error("缺少原包页");
+    const index = provider.values.get(root + "frame-index/" + rollup.id + ".bin");
+    if (!index) throw new Error("缺少事件索引");
+    index.fill(0);
+    provider.values.delete(page);
+    const retry = new AutomaticReplicaSync(b, client, 1, 600000);
+    try {
+      await expect(retry.start()).rejects.toThrow("REPLICA_ROLLUP_INVALID");
+      expect(b.rollupReceipt(receipt)).toBeUndefined();
+      provider.values.set(page, saved);
+      await retry.syncNow();
+      expect(b.rollupReceipt(receipt)).toEqual(witness);
+      expect(reads).toContain(page);
+      expect(b.rollupReceipt()).toEqual(witness);
+    } finally {
+      await retry.stop();
+    }
+  } finally {
+    await sync.stop();
+    await desktop.stop();
+    a.close();
+    b.close();
+  }
+});
 
 it("同代升级复用已接纳清单，缺索引时只补原包，不重发已裁剪事件或为旧规则确认水位", async () => {
   const driver = new ReplicaDriver();

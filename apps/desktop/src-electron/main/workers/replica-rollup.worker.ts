@@ -20,12 +20,15 @@ import type {
 const port = process.parentPort;
 if (!port) throw new Error("REPLICA_ROLLUP_PROCESS_REQUIRED");
 const send = (message: RollupMessage) => port.postMessage(message);
-const pending = new Map<number, (bytes?: Uint8Array) => void>();
+const pending = new Map<number, (reply: Extract<RollupCommand, { kind: "reply" }>) => void>();
 let sequence = 0;
 function request(name: string | readonly string[], bytes?: Uint8Array) {
-  return new Promise<Uint8Array | undefined>(resolve => {
+  return new Promise<Uint8Array | undefined>((resolve, reject) => {
     const id = ++sequence;
-    pending.set(id, resolve);
+    pending.set(id, reply => {
+      if (reply.indexUnavailable) reject(new Error("REPLICA_ROLLUP_INDEX_UNAVAILABLE"));
+      else resolve(reply.bytes);
+    });
     if (typeof name !== "string") send({ kind: "prepare", id, names: name });
     else send(bytes ? { kind: "put", id, name, bytes } : { kind: "get", id, name });
   });
@@ -101,9 +104,9 @@ async function run(job: RollupJob) {
 
 port.on("message", ({ data }: { data: RollupCommand }) => {
   if (data.kind === "reply") {
-    const resolve = pending.get(data.id);
+    const complete = pending.get(data.id);
     pending.delete(data.id);
-    resolve?.(data.bytes);
+    complete?.(data);
     return;
   }
   void run(data.job).then(

@@ -161,6 +161,7 @@ export class ReplicaRollupMaintenance {
   private proof?: { target?: string; value: RollupReplayProof };
   private deletionUnavailable = false;
   private pruned: string | undefined;
+  private takeoverCandidate?: string;
   private inspected = -Infinity;
   private retryAfter = -Infinity;
   private failures = 0;
@@ -287,7 +288,8 @@ export class ReplicaRollupMaintenance {
 
   private async barrier(
     context: ReplicaMaintenanceContext,
-    rollup: VerifiedReplicaRollup
+    rollup: VerifiedReplicaRollup,
+    purpose: "verify" | "prune" = "prune"
   ): Promise<boolean> {
     context.check();
     if (context.shouldYield?.()) return false;
@@ -305,7 +307,8 @@ export class ReplicaRollupMaintenance {
       replicaRollupBarrier(
         { id: rollup.id, manifest: canonicalJson(rollup.manifest) },
         rollup.manifest,
-        peers
+        peers,
+        purpose
       )
     );
   }
@@ -473,6 +476,7 @@ export class ReplicaRollupMaintenance {
       this.verified = undefined;
       this.proof = undefined;
       this.pruned = undefined;
+      this.takeoverCandidate = undefined;
       this.deletionUnavailable = false;
       this.inspected = -Infinity;
       this.belowLimit = undefined;
@@ -497,7 +501,10 @@ export class ReplicaRollupMaintenance {
     this.inspected = now;
     try {
       context.check();
-      const receipt = this.source.rollupReceipt();
+      const receipt = this.source.rollupReceipt({
+        requireFrameIndex: false,
+        coverageTarget: this.provider.targetIdentity,
+      });
       const scope = { ...this.source.configuration, protocolEpoch: this.source.protocolEpoch };
       const manifestName =
         receipt && `${replicaRollupObjectRoot(scope)}manifests/${receipt.id}.json`;
@@ -554,10 +561,16 @@ export class ReplicaRollupMaintenance {
         if (!due && rollup) {
           if (this.deletionUnavailable || !this.provider.deleteObjects) return;
           const existing = rollup;
+          if (!(await this.barrier(context, existing, "verify"))) return deferInspection();
+          // 先给已完整接纳的设备一轮维护机会，避免普通接收刚复用完就重复下载。
           if (
-            !(await this.barrier(context, existing)) ||
-            !(await this.measure("rollup-inventory", () => this.hasPrunable(context, existing)))
-          )
+            this.source.rollupReceipt()?.id !== existing.id &&
+            this.takeoverCandidate !== existing.id
+          ) {
+            this.takeoverCandidate = existing.id;
+            return;
+          }
+          if (!(await this.measure("rollup-inventory", () => this.hasPrunable(context, existing))))
             return deferInspection();
         }
         if (
@@ -565,7 +578,7 @@ export class ReplicaRollupMaintenance {
           due &&
           !merge &&
           rollup.manifest.current.profile === this.source.profile.hash &&
-          !(await this.barrier(context, rollup))
+          !(await this.barrier(context, rollup, "verify"))
         )
           return deferInspection();
         // 建立私有副本时可以让出。已进入发布、接纳或裁剪流程的核验不能中断或省略。
