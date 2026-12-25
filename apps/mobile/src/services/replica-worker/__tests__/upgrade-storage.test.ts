@@ -32,11 +32,21 @@ function stage(values: SqlValue[], corrupt = false) {
 }
 
 it("回放暂存的相同字节按原字段类型分别还原，保留二进制与多字节正文", () => {
-  const text = "编辑🌱".repeat(4096);
+  const text = "编辑🌱".repeat(8192);
   const bytes = new TextEncoder().encode(text);
   const values = [sqlValue(text), sqlValue(bytes), sqlValue(text)];
   const fields = stage(values);
+  const captured = fields.stageRow({
+    table: "notes",
+    operation: "update",
+    indirect: false,
+    primaryKey: [true, false],
+    oldValues: [1n, bytes],
+    newValues: [undefined, text],
+  });
   expect(values).toEqual([sqlValue(text), sqlValue(bytes), sqlValue(text)]);
+  expect(sqlValue(captured.oldValues[1] ?? null)).toEqual(sqlValue(bytes));
+  expect(captured.newValues[1]).toBe(text);
   fields.check();
 });
 

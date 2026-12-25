@@ -251,7 +251,7 @@ export async function upgradeMobileReplica(
         onRewind: (checked, checkedTotal) =>
           progress?.({ stage: "preparing-local", checked, checkedTotal }),
       },
-      () => undefined,
+      () => captureFields.check(),
       transport,
       storage,
       {
@@ -626,7 +626,7 @@ export async function upgradeMobileReplica(
               onRewind: (checked, checkedTotal) =>
                 progress?.({ stage: "preparing-local", checked, checkedTotal }),
             },
-            () => undefined,
+            () => fields.check(),
             transport,
             storage,
             {

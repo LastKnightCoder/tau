@@ -291,11 +291,26 @@ it.runIf(
         event_id: string;
       }[],
     });
+    const sealed =
+      injectFaults && !largeCapture
+        ? canonicalJson({
+            revision,
+            profile: state.profile_hash,
+            policies: profile.definition.policies,
+          })
+        : undefined;
+    const rules = sealed ? createHash("sha256").update(sealed).digest("hex") : undefined;
     if (layoutReplay) {
+      if (sealed)
+        db.prepare("INSERT INTO schema_meta VALUES(?,?,1)").run(
+          "replica:capture-layout:rules:" + rules,
+          sealed
+        );
       db.prepare("INSERT INTO schema_meta VALUES('replica:mobile-pending-upgrade',?,1)").run(
         JSON.stringify({
           id: randomUUID(),
           revision,
+          rules,
           through: 0,
           original: scope.configuration,
           tables: scope.configuration.tables,
@@ -979,6 +994,26 @@ it.runIf(
             upgradeOnly: true as const,
             relayToken: "unused-upgrade-only",
           });
+        if (sealed) {
+          // 即使原规则恰好可编译，也不能在写入代见证损坏时回退并确认该代。
+          const key = "replica:capture-layout:rules:" + rules;
+          const replace = db.prepare("UPDATE schema_meta SET value=? WHERE key=?");
+          const receipt = () =>
+            db
+              .prepare(
+                "SELECT id,transaction_id,payload_hash FROM replica_capture_batches ORDER BY id"
+              )
+              .all();
+          const original = receipt();
+          expect(original.length).toBeGreaterThan(0);
+          replace.run("{}", key);
+          await expect(resume()).rejects.toThrow("REPLICA_PROFILE_MATERIAL_MISSING");
+          const retained = receipt();
+          expect(retained.slice(0, original.length)).toEqual(original);
+          expect(retained.length - original.length).toBe(writeIndex - extraEdits);
+          expect(immutable(db)).toEqual(old);
+          replace.run(sealed, key);
+        }
         await expect(resume()).rejects.toThrow("layout-commit-reply-lost");
         await browser?.close();
         await native.close();
