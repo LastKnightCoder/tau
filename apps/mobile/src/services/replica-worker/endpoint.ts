@@ -667,6 +667,7 @@ async function createWorkerClient(
                       id,
                       offset: Reflect.get(incoming, "offset"),
                       length: Reflect.get(incoming, "length"),
+                      consume: mode === "upgrade" && Reflect.get(incoming, "consume") === true,
                     }
                   : data.command === "replica_snapshot_check"
                     ? {

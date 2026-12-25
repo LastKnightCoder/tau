@@ -153,6 +153,22 @@ done
 
 桌面与移动验收分别生成 `desktop-peer.db` 和 `mobile-peer.db`，已有文件禁止覆盖。第三步在临时副本完成正文历史与资源准备，通过两端生产收件接口逆序、重复交换分叉后的发布帧，重开后核对事件、裁决、布局、正文语义、契约、检查点、字数、更新时间和解码后的历史版本。确认同目录 `convergence.json` 和 `output/multigeneration/` 中的耗时、保存及空间采样后，清理本次隔离目录。此验证覆盖本地双端协议，不包含真实云服务。
 
+### Android 真机资源受限与中断恢复
+
+对已授权的测试设备单独编译移动 Rust 测试程序。按设备 ABI 设置 NDK 工具链及 Cargo 链接器后，使用 `cargo test --manifest-path apps/mobile/src-tauri/Cargo.toml --lib --target aarch64-linux-android --no-run` 构建 arm64 产物。将可执行文件放入 `adb shell` 新建的私有临时目录，设置 `TMPDIR` 为该目录。仅限测试进程使用 `ulimit -d 65536` 约束数据段。测试至少留出 4 GiB 可用空间，避免填满设备、覆盖正式应用或清除其数据。
+
+为本轮生成独立 UUID 并导出为 `TAU_UPGRADE_TRIAL`。每一步以独立进程设置 `TAU_UPGRADE_STEP`，调用同一条命令。
+
+```sh
+./runner --ignored --exact --nocapture database::replica_snapshot::pressure::device_upgrade_recovery
+```
+
+1. `seed` 建立约 1 GiB 的隔离库和首笔待确认编辑。
+2. `full` 限制候选库页数，`memory` 限制 SQLite 堆。两次都须命中预期错误并保留原件。
+3. `limited` 只在子进程中用 `trap '' 25` 和 `ulimit -f 16384` 限制单文件写入，核对未完成的快照已清理。
+4. `interrupt` 在输出 `TAU_UPGRADE_EDIT_COMMITTED` 后仅对本次测试子进程发送 SIGKILL。确认进程已终止，再运行 `recover`。检查两笔编辑的分片摘要、整份快照摘要、主库及重建库完整性和临时快照回收。
+5. 回收本次专用临时目录。此验证覆盖真机原生层。完整 Worker 回放、正文保存和双端对账使用上一节的业务验收库另测。数据段限额不等于 RSS 上限，单文件限额不代表全盘已满。
+
 ## 8. 隔离现场的只读历史审计
 
 停止业务写入后，先导出一致的库副本，运行 `full-receiver-audit/run.mjs --physical` 生成物理对账证明，再把同一对文件与证明交给历史审计。审计前后文件哈希必须一致。

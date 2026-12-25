@@ -18,6 +18,8 @@ pub(crate) mod pages;
 pub(crate) mod receipt;
 
 const PART_BYTES: usize = 512 * 1024;
+const RELEASE_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const FULL: &str = "REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留";
 const FAILURE: &str = "REPLICA_SNAPSHOT_FAILED: 规划快照不可用，原资料与队列保留";
 
 pub(super) fn copy_snapshot_pages(db: &Connection, destination: &Connection) -> Result<(), String> {
@@ -91,12 +93,43 @@ fn copy_pages(
         .map_err(|_| FAILURE)?;
     Ok(())
 }
+// 只回收一次性升级副本。文件系统不支持稀疏区间时保留原占用，空间检查仍生效。
+fn release_extent(file: &File, offset: u64) {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        use rustix::fs::{fallocate, FallocateFlags};
+        let _ = fallocate(
+            file,
+            FallocateFlags::PUNCH_HOLE | FallocateFlags::KEEP_SIZE,
+            offset,
+            RELEASE_BYTES,
+        );
+    }
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        let range = libc::fpunchhole_t {
+            fp_flags: 0,
+            reserved: 0,
+            fp_offset: offset as i64,
+            fp_length: RELEASE_BYTES as i64,
+        };
+        // SAFETY: 文件句柄在调用期间有效，区间参数使用系统声明的布局。
+        unsafe {
+            libc::fcntl(file.as_raw_fd(), libc::F_PUNCHHOLE, &range);
+        }
+    }
+    #[cfg(not(any(target_vendor = "apple", target_os = "android", target_os = "linux")))]
+    let _ = (file, offset);
+}
+
 struct SnapshotFile {
     path: PathBuf,
     file: Option<File>,
     stamp: String,
     bytes: u64,
     sha256: String,
+    streamed: u64,
     replay: Option<super::replica_upgrade::disk::Session>,
 }
 impl Drop for SnapshotFile {
@@ -136,6 +169,7 @@ impl SnapshotFile {
             stamp,
             bytes: 0,
             sha256: String::new(),
+            streamed: 0,
             replay: None,
         };
         {
@@ -150,7 +184,11 @@ impl SnapshotFile {
         if replica_commit::token(db)? != snapshot.stamp {
             return Err(FAILURE.into());
         }
-        let file = File::open(&snapshot.path).map_err(|_| FAILURE)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&snapshot.path)
+            .map_err(|_| FAILURE)?;
         snapshot.bytes = file.metadata().map_err(|_| FAILURE)?.len();
         if snapshot.bytes < 512
             || snapshot.bytes % 512 != 0
@@ -178,6 +216,42 @@ impl SnapshotFile {
         }
         self.sha256 = receipt::hex(hash.finish());
         Ok(())
+    }
+    fn transfer(&mut self, offset: u64, length: usize, consume: bool) -> Result<Vec<u8>, String> {
+        if !consume {
+            if self.streamed != 0 {
+                return Err(FAILURE.into());
+            }
+            return self.read(offset, length);
+        }
+        // 页桥可能在送达后丢失回执，当前分片可由普通命令重读，禁止跳读和回读旧段。
+        let end = offset.checked_add(length as u64).ok_or(FAILURE)?;
+        if self.replay.is_some()
+            || end > self.bytes
+            || !offset.is_multiple_of(PART_BYTES as u64)
+            || (end != self.bytes && length != PART_BYTES)
+            || (offset != self.streamed && end != self.streamed)
+        {
+            return Err(FAILURE.into());
+        }
+        let bytes = self.read(offset, length)?;
+        if offset == self.streamed && offset.is_multiple_of(RELEASE_BYTES) {
+            let file = self.file.as_ref().ok_or(FAILURE)?;
+            #[cfg(unix)]
+            {
+                let disk = rustix::fs::fstatvfs(file).map_err(|_| FULL)?;
+                if disk.f_bavail.saturating_mul(disk.f_frsize)
+                    < super::replica_upgrade::pending::RESERVE + RELEASE_BYTES
+                {
+                    return Err(FULL.into());
+                }
+            }
+            if offset > 0 {
+                release_extent(file, offset - RELEASE_BYTES);
+            }
+        }
+        self.streamed = end;
+        Ok(bytes)
     }
     fn read(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, String> {
         if self.sha256.len() != 64 {
@@ -253,6 +327,8 @@ pub struct ReadRequest {
     id: String,
     offset: u64,
     length: usize,
+    #[serde(default)]
+    consume: bool,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -291,13 +367,19 @@ fn read_owned(input: &ReadRequest) -> Result<Value, String> {
     let file = {
         let state = snapshots()?;
         let owned = state.files.get(&input.id).ok_or(FAILURE)?;
-        if !owns(&owned.scope, &input.scope) {
+        if !owns(&owned.scope, &input.scope)
+            || (input.consume
+                && !matches!(
+                    owned.purpose,
+                    SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+                ))
+        {
             return Err("REPLICA_SNAPSHOT_INVALID: 快照来源不符".into());
         }
         Arc::clone(&owned.snapshot)
     };
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
-    let bytes = snapshot.read(input.offset, input.length)?;
+    let bytes = snapshot.transfer(input.offset, input.length, input.consume)?;
     Ok(json!({"offset":input.offset,"bytes":STANDARD.encode(bytes)}))
 }
 
@@ -319,7 +401,11 @@ pub(crate) fn replay_snapshot<T>(
         (item.snapshot.clone(), item.cancelled.clone())
     };
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
-    if snapshot.sha256.len() != 64 || cancelled.load(Ordering::Relaxed) {
+    if snapshot.streamed != 0
+        || snapshot.file.is_none()
+        || snapshot.sha256.len() != 64
+        || cancelled.load(Ordering::Relaxed)
+    {
         return Err(FAILURE.into());
     }
     let SnapshotFile {
@@ -349,6 +435,8 @@ struct UpgradeChunk {
     id: String,
     offset: u64,
     length: usize,
+    #[serde(default)]
+    consume: bool,
 }
 
 fn read_upgrade_chunk(
@@ -381,17 +469,18 @@ fn read_upgrade_chunk(
     {
         return Err(FAILURE.into());
     }
-    snapshot.read(input.offset, input.length)
+    snapshot.transfer(input.offset, input.length, input.consume)
 }
 
-pub(super) fn copy_for_planning(
+pub(super) fn import_for_planning(
     scope: &CaptureScope,
     id: &str,
     bytes: u64,
     hash: &str,
     target: &mut File,
+    target_path: &Path,
 ) -> Result<(), String> {
-    let snapshot = {
+    let (snapshot, upgrade) = {
         let state = snapshots()?;
         let owned = state.files.get(id).ok_or(FAILURE)?;
         let original = &owned.scope.configuration;
@@ -406,11 +495,38 @@ pub(super) fn copy_for_planning(
         {
             return Err("REPLICA_SNAPSHOT_INVALID".into());
         }
-        Arc::clone(&owned.snapshot)
+        (
+            Arc::clone(&owned.snapshot),
+            matches!(
+                owned.purpose,
+                SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+            ),
+        )
     };
     let mut snapshot = snapshot.lock().map_err(|_| FAILURE)?;
-    if snapshot.sha256 != hash || snapshot.bytes != bytes || hash.len() != 64 {
+    if snapshot.streamed != 0
+        || snapshot.replay.is_some()
+        || snapshot.sha256 != hash
+        || snapshot.bytes != bytes
+        || hash.len() != 64
+    {
         return Err("REPLICA_SNAPSHOT_INVALID".into());
+    }
+    // 原生文件适配器拥有独占空文件，同卷可直接接管。接管后仍由适配器核对全文与文件头。
+    if upgrade {
+        use std::io::Write;
+        if snapshot.file.is_some() && fs::rename(&snapshot.path, target_path).is_ok() {
+            *target = snapshot.file.take().ok_or(FAILURE)?;
+            return Ok(());
+        }
+        for offset in (0..bytes).step_by(PART_BYTES) {
+            let chunk =
+                snapshot.transfer(offset, PART_BYTES.min((bytes - offset) as usize), true)?;
+            target
+                .write_all(&chunk)
+                .map_err(super::replica_storage::io)?;
+        }
+        return Ok(());
     }
     let source = snapshot.file.as_mut().ok_or(FAILURE)?;
     source.rewind().map_err(|_| FAILURE)?;
@@ -495,7 +611,7 @@ fn open_pinned(
         SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
     ) && !super::replica_upgrade::pending::has_space(tx, 3)?
     {
-        return Err("REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留".into());
+        return Err(FULL.into());
     }
     match input.purpose {
         SnapshotPurpose::Bootstrap => {
@@ -814,6 +930,10 @@ pub async fn replica_snapshot_release(
 }
 
 #[cfg(test)]
+#[path = "replica_snapshot_pressure.rs"]
+mod pressure;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
@@ -1034,7 +1154,7 @@ mod tests {
         drop(source);
         fs::remove_dir_all(directory).unwrap();
     }
-    fn scope_fixture() -> (Connection, CaptureScope) {
+    pub(super) fn scope_fixture() -> (Connection, CaptureScope) {
         use super::super::capture::{self, CaptureConfiguration};
         let mut db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!(
@@ -1730,6 +1850,82 @@ mod tests {
     }
 
     #[test]
+    fn streamed_upgrade_only_retries_the_current_part_and_cannot_reenter_planning() {
+        let _registry = SNAPSHOT_TEST_LOCK.lock().unwrap();
+        let (db, scope) = scope_fixture();
+        let directory = std::env::temp_dir().join(format!("tau-transfer-{}", uuid::Uuid::new_v4()));
+        let freeze = |purpose| {
+            let opened = seal(
+                open(
+                    &db,
+                    &OpenRequest {
+                        scope: scope.clone(),
+                        purpose,
+                    },
+                    &directory,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            (
+                opened["id"].as_str().unwrap().to_owned(),
+                opened["bytes"].as_u64().unwrap(),
+                opened["sha256"].as_str().unwrap().to_owned(),
+            )
+        };
+        let (id, bytes, hash) = freeze(SnapshotPurpose::UpgradeCapture);
+        let part = |offset| ReadRequest {
+            scope: scope.clone(),
+            id: id.clone(),
+            offset,
+            length: PART_BYTES,
+            consume: true,
+        };
+        let wrong = freeze(SnapshotPurpose::Capture);
+        assert!(read(
+            &db,
+            &ReadRequest {
+                id: wrong.0,
+                ..part(0)
+            }
+        )
+        .is_err());
+        assert!(read(&db, &part(PART_BYTES as u64)).is_err());
+        let first = read_upgrade_chunk(
+            UpgradeChunk {
+                id: id.clone(),
+                offset: 0,
+                length: PART_BYTES,
+                consume: true,
+            },
+            |_| Ok(()),
+        )
+        .unwrap();
+        let repeated = read(&db, &part(0)).unwrap();
+        assert_eq!(STANDARD.encode(first), repeated["bytes"]);
+        read(&db, &part(PART_BYTES as u64)).unwrap();
+        assert!(read(&db, &part(0)).is_err());
+        let path = directory.join("candidate");
+        let mut target = File::create(&path).unwrap();
+        assert!(import_for_planning(&scope, &id, bytes, &hash, &mut target, &path).is_err());
+        release(&ReleaseRequest {
+            scope: scope.clone(),
+            id: None,
+        })
+        .unwrap();
+        let (fresh, length, digest) = freeze(SnapshotPurpose::UpgradeCapture);
+        assert_eq!(digest, hash);
+        import_for_planning(&scope, &fresh, length, &digest, &mut target, &path).unwrap();
+        release(&ReleaseRequest { scope, id: None }).unwrap();
+        drop(target);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(&path).unwrap())),
+            hash
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
     fn pinned_reader_keeps_original_version_and_rejects_install_after_local_write() {
         let _registry = SNAPSHOT_TEST_LOCK.lock().unwrap();
         let directory = std::env::temp_dir().join(format!("tau-reader-{}", uuid::Uuid::new_v4()));
@@ -1855,7 +2051,8 @@ mod tests {
                 scope: wrong.clone(),
                 id: id.clone(),
                 offset: 0,
-                length: 512
+                length: 512,
+                consume: false,
             }
         )
         .is_err());
@@ -1874,6 +2071,7 @@ mod tests {
                     id: id.clone(),
                     offset,
                     length: PART_BYTES,
+                    consume: false,
                 },
             )
             .unwrap();
@@ -1903,7 +2101,8 @@ mod tests {
                 scope: scope.clone(),
                 id: id.clone(),
                 offset: 0,
-                length: 512
+                length: 512,
+                consume: false,
             }
         )
         .unwrap_err()

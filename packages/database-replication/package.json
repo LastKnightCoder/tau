@@ -50,6 +50,7 @@
     "./row-encoding": "./src/row-encoding.ts",
     "./row-witness": "./src/row-witness.ts",
     "./metadata-maintenance": "./src/metadata-maintenance.ts",
+    "./stored-payload": "./src/stored-payload.ts",
     "./stored-values": "./src/stored-values.ts",
     "./schema-history": "./src/schema-history.ts",
     "./unknown-state": "./src/unknown-state.ts",

@@ -364,7 +364,7 @@ export async function upgradeMobileReplica(
         )
           throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
       }
-      const fields = new ReplayFields(file);
+      const fields = new ReplayFields(file, true);
       const catalog = readReplicationCatalog(driver.db);
       const previousCatalog = previous.definition?.catalog;
       const sameLayout =
