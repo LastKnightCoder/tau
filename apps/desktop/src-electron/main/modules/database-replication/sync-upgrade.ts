@@ -15,6 +15,8 @@ import {
   recoverMainReplicaProfile,
   recoverMainReplicaProfilePath,
 } from "@tau/database-replication/main/profile-material";
+import { readCapturePolicies } from "./capture-layout";
+import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
 import { completeReplicaMetadataStorage } from "@tau/database-replication/metadata-maintenance";
 import { ReplicaStore } from "@tau/database-replication/store";
@@ -156,7 +158,26 @@ async function upgradeOldQueue(driver: ReplicaDriver, job: SyncUpgradeJob, check
     const profile = await recoverMainReplicaProfile(original, boundary.from);
     if (!profile.definition || profile.hash !== boundary.from)
       throw new Error("REPLICA_PROFILE_CHANGED");
-    const policies = profile.definition.policies;
+    const revision = Number(
+      original
+        .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+        .pluck()
+        .get()
+    );
+    const policies =
+      readCapturePolicies(original, profile.hash, revision) ??
+      completeLegacyPolicies(
+        original,
+        profile,
+        JSON.parse(
+          original
+            .prepare(
+              "SELECT json_extract(configuration,'$.tables') FROM replica_capture_batches ORDER BY id LIMIT 1"
+            )
+            .pluck()
+            .get() as string
+        )
+      );
     const capture = {
       ...job.capture,
       profileHash: profile.hash,
@@ -182,6 +203,37 @@ async function upgradeOldQueue(driver: ReplicaDriver, job: SyncUpgradeJob, check
   } finally {
     if (original.open) original.close();
   }
+}
+
+export async function capturePoliciesForWindow(
+  db: Database.Database,
+  window: LayoutWindow,
+  policies: SyncUpgradeJob["policies"]
+) {
+  if (window.active) return policies;
+  const hash = window.configuration.profileHash;
+  const sealed = readCapturePolicies(db, hash, window.revision);
+  if (sealed) return sealed;
+  const historical = await recoverMainReplicaProfile(db, hash);
+  return completeLegacyPolicies(db, historical, window.configuration.tables);
+}
+
+function completeLegacyPolicies(
+  db: Database.Database,
+  historical: Awaited<ReturnType<typeof recoverMainReplicaProfile>>,
+  tables: readonly string[]
+) {
+  if (!Array.isArray(tables) || !historical.definition)
+    throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const prior = { ...historical.definition.policies };
+  // 旧标记只有指纹定义。新增表必须同时不在当时的捕获清单和事实中，才可判定为本机表。
+  for (const table of readReplicationCatalog(db)) {
+    if (Object.hasOwn(prior, table.name)) continue;
+    if (tables.includes(table.name) || historical.tables.some(t => t.name === table.name))
+      throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+    prior[table.name] = { scope: "local" };
+  }
+  return prior;
 }
 
 export async function planSyncUpgrade(
@@ -226,11 +278,7 @@ export async function planSyncUpgrade(
   if (boundary.layout && !archiveOnly) {
     window = prepareLayoutWindow(driver, boundary.layout, capture, create, yieldToWriter);
     target = window.configuration.profileHash;
-    if (target !== job.target) {
-      const historical = await recoverMainReplicaProfile(db, target);
-      if (!historical.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
-      activePolicies = historical.definition.policies;
-    }
+    activePolicies = await capturePoliciesForWindow(db, window, policies);
     if (window.pending) {
       const current = window;
       checkpoint = upgradeCheckpoint(job, db, yieldToWriter, window);

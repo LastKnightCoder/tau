@@ -25,7 +25,7 @@ import {
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type { ensureMainSchema } from "../main-schema";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
-import { activeLayout, sealLayout } from "./capture-layout";
+import { activeLayout, sealLayout, rememberCapturePolicies } from "./capture-layout";
 import { ReplicaDriver } from "./driver";
 
 export const upgradeKey = "replica:pending-upgrade";
@@ -273,6 +273,7 @@ export async function prepareLocalSchema(
           spool?.close();
         }
         rememberMainReplicaProfileStep(db, registration, profile, SCHEMA_REVISION);
+        rememberCapturePolicies(db, profile, SCHEMA_REVISION);
         const layout = seal.install(
           { sourceId, generation, actor, epoch, profileHash: profile.hash, tables },
           SCHEMA_REVISION
@@ -402,6 +403,7 @@ export async function prepareLocalSchema(
       if (stamp !== driver.stamp()) invalid();
       const record = () => {
         check();
+        rememberCapturePolicies(db, current(db).profile, SCHEMA_REVISION);
         db.prepare("INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?)").run(
           upgradeKey,
           canonicalJson(boundary),

@@ -4,6 +4,7 @@ import {
   checkUpgrade,
   type DesktopSyncUpgrade,
 } from "./pending-upgrade";
+import { rememberCapturePolicies } from "./capture-layout";
 import { drainBeforeUpgrade } from "./local-capture";
 import { activationDiagnostics, traceActivation } from "./activation-diagnostics";
 import { runActivationWorker } from "./activation-worker";
@@ -692,6 +693,8 @@ export async function restoreDesktopReplicaRegistration(input: {
     return false;
   input.assertCurrentSchema();
   rememberMainReplicaProfile(database, inspected.profile);
+  if (!input.policies && !pending)
+    rememberCapturePolicies(database, inspected.profile, SCHEMA_REVISION);
   let registration = inspected.registration;
   const current = async () => {
     const saved = await requireCurrentReplicaRegistration(input.registrations, registration);

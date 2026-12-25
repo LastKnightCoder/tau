@@ -7,7 +7,12 @@ import { checkBenchmarkSpace, measureReplay, replayMiB } from "./layout-replay-b
 import { backupDesktopRollup } from "../../main/modules/database-replication/rollup-snapshot";
 import { initializeReplicaMetadata } from "@tau/database-replication/metadata-maintenance";
 import { databaseProfile } from "@tau/database-replication/catalog";
-import { sealLayout } from "../../main/modules/database-replication/capture-layout";
+import { rememberMainReplicaProfile } from "@tau/database-replication/main/profile-material";
+import { capturePoliciesForWindow } from "../../main/modules/database-replication/sync-upgrade";
+import {
+  sealLayout,
+  rememberCapturePolicies,
+} from "../../main/modules/database-replication/capture-layout";
 import { replicaMetadataPolicies } from "@tau/db-schema/replication";
 import { prepareLayoutWindow } from "@tau/database-replication/capture-layout";
 import { installCapture } from "../../main/modules/database-replication/local-capture";
@@ -509,3 +514,68 @@ it("逆放新增列时按封口目录识别新索引和触发器，旧索引的�
     driver.close();
   }
 });
+
+it.for(["初代", "中间代", "旧标记"])(
+  "仅新增本机表不改指纹，按写入代核验旧捕获（再加事实列 %s）",
+  async stage => {
+    const further = stage !== "初代";
+    const driver = new ReplicaDriver();
+    const { db } = driver;
+    try {
+      db.exec(
+        "CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)"
+      );
+      initializeReplicaMetadata(db);
+      const policies = {
+        ...replicaMetadataPolicies,
+        cards: {},
+        schema_meta: { scope: "local" as const },
+      };
+      const old = await databaseProfile(db, policies);
+      rememberMainReplicaProfile(db, old);
+      const config = {
+        sourceId: "source",
+        actor: "writer",
+        generation: "generation",
+        epoch: "epoch",
+        profileHash: old.hash,
+        tables: ["cards"],
+      };
+      db.prepare(
+        "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
+      ).run(JSON.stringify(config));
+      if (!further)
+        capture(driver, config, d => d.exec("INSERT INTO cards VALUES('first','draft')"));
+      const seal = sealLayout(db, config, null, 1);
+      db.exec("CREATE TABLE private_notes(note TEXT PRIMARY KEY NOT NULL)");
+      const current = { ...policies, private_notes: { scope: "local" as const } };
+      const second = await databaseProfile(db, current);
+      expect(second.hash).toBe(old.hash);
+      rememberMainReplicaProfile(db, second);
+      if (stage !== "旧标记") rememberCapturePolicies(db, second, 2);
+      let id = db.transaction(() => seal.install(config, 2))();
+      let writer = config;
+      if (further) {
+        capture(driver, config, d => d.exec("INSERT INTO cards VALUES('second','draft')"), id);
+        const next = sealLayout(db, config, JSON.stringify({ layout: id, through: "0" }), 2);
+        db.exec("ALTER TABLE cards ADD COLUMN body TEXT");
+        writer = { ...config, profileHash: (await databaseProfile(db, current)).hash };
+        id = db.transaction(() => next.install(writer, 3))();
+      }
+      const window = prepareLayoutWindow(
+        driver,
+        id,
+        writer,
+        () => {
+          throw new Error("无后续编辑");
+        },
+        () => undefined
+      );
+      const actual = await capturePoliciesForWindow(db, window, current);
+      expect((await databaseProfile(db, actual)).hash).toEqual(old.hash);
+      expect(actual.private_notes?.scope).toBe(further ? "local" : undefined);
+    } finally {
+      driver.close();
+    }
+  }
+);

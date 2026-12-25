@@ -8,7 +8,7 @@ import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage
 import { readReplicationCatalogTables } from "@tau/database-replication/catalog";
 import { declaredMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import layoutSql from "@tau/db-schema/src/replication/capture-layout.sql?raw";
-import { canonicalJson } from "@tau/db-schema/replication";
+import { canonicalJson, type ReplicationProfile } from "@tau/db-schema/replication";
 import protocol from "@tau/db-schema/schema/replication-version.json";
 import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
@@ -16,6 +16,47 @@ import { createHash } from "node:crypto";
 type Capture = CapturedSourceConfiguration;
 const hash = (input: string) => createHash("sha256").update(input).digest("hex");
 const key = (id: string) => "replica:capture-layout:" + id;
+
+// 本机表不参与同步指纹。同一指纹的原定义仍用于同步历史，离线捕获按写入时的结构版本取声明。
+const rulesKey = (profile: string, revision: number) =>
+  `replica:definition:${profile}:rules:${revision}`;
+const rulesBudget = 4 * 1024 * 1024;
+
+export function rememberCapturePolicies(
+  db: Database.Database,
+  profile: ReplicationProfile,
+  revision: number
+) {
+  if (!profile.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const key = rulesKey(profile.hash, revision);
+  const material = canonicalJson(profile.definition.policies);
+  const value = hash(key + material) + material;
+  if (Buffer.byteLength(value) > rulesBudget) throw new Error("REPLICA_PROFILE_MATERIAL_CAPACITY");
+  const result = db
+    .prepare(
+      "INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING"
+    )
+    .run(key, value, Date.now());
+  if (
+    !result.changes &&
+    !db.prepare("SELECT 1 FROM schema_meta WHERE key=? AND value=?").get(key, value)
+  )
+    throw new Error("REPLICA_PROFILE_MATERIAL_DAMAGED: 同一结构版本的捕获声明不符");
+}
+
+export function readCapturePolicies(db: Database.Database, profile: string, revision: number) {
+  const key = rulesKey(profile, revision);
+  const value = db
+    .prepare(
+      "SELECT CASE WHEN length(CAST(value AS BLOB))<=? THEN value END FROM schema_meta WHERE key=?"
+    )
+    .pluck()
+    .get(rulesBudget, key);
+  if (value === undefined) return;
+  if (typeof value !== "string" || value.slice(0, 64) !== hash(key + value.slice(64)))
+    throw new Error("REPLICA_PROFILE_MATERIAL_DAMAGED");
+  return JSON.parse(value.slice(64)) as NonNullable<ReplicationProfile["definition"]>["policies"];
+}
 
 function invalid(): never {
   throw new Error("REPLICA_UPGRADE_STALE: 写入代与资料库或捕获范围不符，保留原件");
