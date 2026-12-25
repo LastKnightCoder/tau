@@ -40,6 +40,7 @@ interface Layout {
   prior: Table[];
   priorCatalog?: ReplicationCatalogTable[];
   priorViews?: { name: string; sql: string }[];
+  projections?: [string, string[] | null][];
   columns: Table[];
   capture: Capture;
 }
@@ -244,11 +245,13 @@ function projectPrior(db: Database.Database, record: Layout) {
       else if (item.type === "trigger") db.exec("DROP TRIGGER main." + quoteIdentifier(item.name));
       else if (record.priorCatalog) db.exec("DROP INDEX main." + quoteIdentifier(item.name));
     }
+    const projections = new Map(record.projections);
     for (const [name, , fields] of actual) {
       const table = quoteIdentifier(name);
       const older = prior.get(name);
       if (!older) {
-        requireValid(!db.prepare("SELECT 1 FROM " + table + " LIMIT 1").get());
+        if (projections.get(name) !== null)
+          requireValid(!db.prepare("SELECT 1 FROM " + table + " LIMIT 1").get());
         db.exec("DROP TABLE " + table);
         continue;
       }
@@ -260,11 +263,13 @@ function projectPrior(db: Database.Database, record: Layout) {
           initial === null ||
             /^(?:null|[-+]?\d+(?:\.\d+)?|'(?:[^']|'')*'|x'[0-9a-f]*')$/i.test(initial)
         );
-        requireValid(
-          !db
-            .prepare(`SELECT 1 FROM ${table} WHERE ${column} IS NOT ${initial ?? "NULL"} LIMIT 1`)
-            .get()
-        );
+        const derived = projections.get(name);
+        if (derived !== null && !derived?.includes(field))
+          requireValid(
+            !db
+              .prepare(`SELECT 1 FROM ${table} WHERE ${column} IS NOT ${initial ?? "NULL"} LIMIT 1`)
+              .get()
+          );
         if (!record.priorCatalog) {
           // 旧标记没有目录。只移除 SQLite 明确标出的依赖，原指纹仍须通过。
           const indexes = db

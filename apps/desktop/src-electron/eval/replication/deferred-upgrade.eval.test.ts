@@ -519,8 +519,33 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
         })
       ).rejects.toThrow(/REPLICA_UPGRADE_STALE/);
     }
-    const session = await open();
+    const session = await openUpgradeFixture(
+      file,
+      registration,
+      workers.directory,
+      workers,
+      {},
+      (db, options) => {
+        ensureMainSchema(db, {
+          ...options,
+          beforeCommit() {
+            db.exec(
+              "INSERT INTO todo_recurrence_projection_state(todo_item_id,todo_created_at) VALUES(98765,123)"
+            );
+            options?.beforeCommit?.();
+          },
+        });
+      }
+    );
     try {
+      expect(
+        session.db
+          .prepare(
+            "SELECT todo_created_at FROM todo_recurrence_projection_state WHERE todo_item_id=98765"
+          )
+          .pluck()
+          .get()
+      ).toBe(123n);
       const layout = session.pending?.boundary.layout;
       const material = session.db
         .prepare("SELECT value FROM schema_meta WHERE key=?")

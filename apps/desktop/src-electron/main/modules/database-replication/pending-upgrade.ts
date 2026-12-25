@@ -11,7 +11,12 @@ import {
   rememberMainReplicaProfileStep,
 } from "@tau/database-replication/main/profile-material";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
-import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
+import { readVerifiedChanges } from "@tau/database-replication/changeset";
+import { createReplicaChangesetFile } from "./changeset-file";
+import {
+  declaredMainReplicationPolicies,
+  requireMainReplicationPolicies,
+} from "@tau/db-schema/main-replication";
 import {
   canonicalJson,
   compileReplicationProfileSync,
@@ -170,17 +175,41 @@ export async function prepareLocalSchema(
     );
     let installed: PendingUpgrade | undefined;
     check();
-    driver.start(seal.tables);
+    const declared = declaredMainReplicationPolicies();
+    driver.start(seal.tables.filter(name => (declared[name]?.scope ?? "fact") === "fact"));
     try {
       const beforeCommit = () => {
         check();
         if (!db.inTransaction || installed) invalid();
         if (previous) checkUpgrade(db, previous);
-        // 捕获表的业务回填需要专门的逆向材料，仅凭列序不能证明可以还原。
-        driver.writeChanges(() => {
-          throw new Error("REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留");
-        });
         const { profile, tables } = current(db);
+        // 共表投影可重建，行增删或事实列变化则必须保留原库。
+        let spool: ReturnType<typeof createReplicaChangesetFile> | undefined;
+        try {
+          driver.writeChanges(bytes =>
+            (spool ??= createReplicaChangesetFile(tmpdir())).write(bytes)
+          );
+          if (spool)
+            readVerifiedChanges(spool.seal(), read =>
+              driver.visitChanges(read, row => {
+                const table = profile.tables.find(entry => entry.name === row.table);
+                if (
+                  !table ||
+                  row.operation !== "update" ||
+                  row.newValues.length !== table.columns.length ||
+                  row.newValues.some(
+                    (value, index) =>
+                      value !== undefined &&
+                      (row.primaryKey[index] ||
+                        table.columnScopes[table.columns[index].name] !== "projection")
+                  )
+                )
+                  throw new Error("REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留");
+              })
+            );
+        } finally {
+          spool?.close();
+        }
         rememberMainReplicaProfileStep(db, registration, profile, SCHEMA_REVISION);
         const layout = seal.install(
           { sourceId, generation, actor, epoch, profileHash: profile.hash, tables },

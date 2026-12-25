@@ -278,10 +278,42 @@ fn begin_with_budget(
     boundary.rules = Some(hash.clone());
     boundary.revision = migrator::main_schema_version();
     boundary.tables = config.tables.clone();
-    // 未保留旧物理映像时，拒绝旧业务行被迁移过程悄悄回填。
-    let changes = if segmented {
+    // 表与列的例外只从内置规则读取，不能由调用端声明哪些事实可跳过。
+    let facts: std::collections::HashMap<_, _> = baseline["profile"]["tables"]
+        .as_array()
+        .ok_or(STALE)?
+        .iter()
+        .map(|table| Ok((table["name"].as_str().ok_or(STALE)?, table)))
+        .collect::<Result<_, &str>>()?;
+    let projections: Vec<_> = config
+        .tables
+        .iter()
+        .filter_map(|name| {
+            if let Some(table) = facts.get(name.as_str()) {
+                let columns: Vec<_> = table["columnScopes"]
+                    .as_object()?
+                    .iter()
+                    .filter_map(|(name, scope)| (scope == "projection").then_some(name.as_str()))
+                    .collect();
+                (!columns.is_empty()).then_some((name.as_str(), Some(columns)))
+            } else {
+                matches!(
+                    policies[name]["scope"].as_str(),
+                    Some("projection" | "local")
+                )
+                .then_some((name.as_str(), None))
+            }
+        })
+        .collect();
+    let mut changes = if segmented {
         let mut session = rusqlite::session::Session::new(db).map_err(|e| e.to_string())?;
         for name in &current.configuration.tables {
+            if projections
+                .iter()
+                .any(|(table, columns)| table == name && columns.is_none())
+            {
+                continue;
+            }
             session
                 .attach(Some(name.as_str()))
                 .map_err(|e| e.to_string())?;
@@ -321,11 +353,29 @@ fn begin_with_budget(
             },
             |tx| {
                 capture::validate(tx, &config).map_err(|e| e.to_string())?;
-                if changes.as_ref().is_some_and(|session| !session.is_empty()) {
-                    return Err("REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留".into());
+                if let Some(session) = &mut changes {
+                    replica_commit::visit_migration(session, |row| {
+                        let table = facts.get(row.table()).ok_or(STALE)?;
+                        let columns = table["columns"].as_array().ok_or(STALE)?;
+                        if row.operation() != "update"
+                            || row.primary_key().len() != columns.len()
+                            || columns.iter().enumerate().any(|(i, c)| {
+                                row.changes_column(i)
+                                    && (row.primary_key()[i]
+                                        || c["name"].as_str().is_none_or(|name| {
+                                            table["columnScopes"][name] != "projection"
+                                        }))
+                            })
+                        {
+                            return Err(
+                                "REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留".into()
+                            );
+                        }
+                        Ok(())
+                    })?;
                 }
                 if let Some(seal) = seal {
-                    boundary.layout = Some(seal.install(tx, &config)?);
+                    boundary.layout = Some(seal.install(tx, &config, &projections)?);
                 } else {
                     let updated=tx.execute(
                         "UPDATE replica_capture_state SET configuration=?1,schema_cookie=(SELECT schema_version FROM pragma_schema_version) WHERE id='main'",

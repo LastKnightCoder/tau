@@ -189,6 +189,7 @@ impl Seal {
         &self,
         tx: &Connection,
         config: &CaptureConfiguration,
+        projections: &[(&str, Option<Vec<&str>>)],
     ) -> Result<String, String> {
         let after = columns(tx, config)?;
         for (name, _, fields) in &self.prior {
@@ -202,7 +203,7 @@ impl Seal {
         let material = replica_json::canonical_bytes(&json!({
             "version":1,"protocolEpoch":epoch()?,"marker":self.marker,"revision":self.revision,
             "target":migrator::main_schema_version(),"previous":self.previous,"first":self.first,
-            "last":self.last,"prior":self.prior,"priorCatalog":self.prior_catalog,"priorViews":self.prior_views,"capture":config,"columns":after
+            "last":self.last,"prior":self.prior,"priorCatalog":self.prior_catalog,"priorViews":self.prior_views,"projections":projections,"capture":config,"columns":after
         }))?;
         let id = format!("{:x}", Sha256::digest(&material));
         tx.execute(

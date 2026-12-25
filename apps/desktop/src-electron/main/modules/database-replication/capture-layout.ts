@@ -139,6 +139,7 @@ export function sealLayout(
       if (!current || canonicalJson(current[2].slice(0, fields.length)) !== canonicalJson(fields))
         invalid();
     }
+    const policies = declaredMainReplicationPolicies();
     const material = canonicalJson({
       version: 1,
       protocolEpoch: protocol.protocolEpoch,
@@ -151,6 +152,14 @@ export function sealLayout(
       prior,
       priorCatalog,
       priorViews,
+      projections: next.tables.flatMap(name => {
+        const policy = policies[name];
+        const columns = Object.entries(policy?.columnScopes ?? {})
+          .filter(([, scope]) => scope === "projection")
+          .map(([name]) => name);
+        if ((policy?.scope ?? "fact") === "fact" && !columns.length) return [];
+        return [[name, (policy?.scope ?? "fact") === "fact" ? columns : null]];
+      }),
       capture: next,
       columns: after,
     });
