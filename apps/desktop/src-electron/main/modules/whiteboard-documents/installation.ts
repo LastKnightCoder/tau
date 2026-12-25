@@ -61,16 +61,42 @@ export class WhiteboardInstallation {
     name: string,
     documentId: string,
     origin: RoomOrigin,
-    candidate: Uint8Array
+    candidate: Uint8Array,
+    recoveryId?: string
   ) {
     const repo = new WhiteboardDocumentRepository(db, name, this.counts);
     const current = repo.read(documentId);
     if (!current || !this.currentDatabase(db, name)) throw new Error("原白板不可用，保留共享候选");
-    const state = await mergeWhiteboardProjection(
-      originalBytes(origin, current),
-      current.state,
-      candidate
-    );
+    const base = originalBytes(origin, current);
+    if (recoveryId) {
+      if (current.boardId !== null || recoveryId === documentId)
+        throw new Error("独立页归属已变化，保留共享候选");
+      const recovery = await WhiteboardModel.openCheckpoint(candidate);
+      try {
+        if (recovery.doc.share.has("meta")) throw new Error("恢复副本不能带有房间身份");
+        prepareProjection({ documentId: recoveryId, epoch: 0 }, recovery, 0);
+      } finally {
+        recovery.dispose();
+        recovery.doc.destroy();
+      }
+      const resources = await this.prepareResources(db, recoveryId, candidate, {});
+      return async () => {
+        const copy = await WhiteboardModel.openCheckpoint(candidate);
+        try {
+          await replicaDatabaseBatch(db, "whiteboard-checkpoint", () => {
+            if (!this.currentDatabase(db, name)) throw new Error("原稿资料库已切换");
+            const latest = repo.read(documentId);
+            if (!latest || latest.boardId !== null) throw new Error("独立页已变化，保留共享候选");
+            originalBytes(origin, latest);
+            repo.create(recoveryId, copy, "board", resources);
+          });
+        } finally {
+          copy.dispose();
+          copy.doc.destroy();
+        }
+      };
+    }
+    const state = await mergeWhiteboardProjection(base, current.state, candidate);
     const model = await WhiteboardModel.openCheckpoint(state);
     try {
       const revision = current.revision + 1;

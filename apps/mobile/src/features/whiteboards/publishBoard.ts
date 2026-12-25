@@ -8,6 +8,7 @@ import {
 import * as Y from "yjs";
 import { collabResource, uploadResource } from "../../services/tauri";
 import { collaborationManager as manager } from "../collaboration/core/manager";
+import { inkFiles } from "./roomAssets";
 import { activateBinding, bindingForBoard, hash } from "./roomBinding";
 import { createDocument } from "../collaboration/core/rest";
 import { openRoomStore, read } from "./roomJournal";
@@ -86,13 +87,16 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
     const documentId = job.roomId,
       collaboration = { serverUrl, documentId };
     if (!job.state) {
+      const files = inkFiles(job.bundle);
       for (const ref of job.bundle.resources) {
         if (!/^tau-(?:collab-|resource:)/.test(ref) || job.mapping[ref]) continue;
         check();
-        const file = await session.readResource(ref);
+        const file = await session.readResource(ref, undefined, files.has(ref) ? "ink" : undefined);
         if (isVideoResource(file.name, file.mime) || file.size > 25 * 1024 * 1024)
           throw new Error("本机视频或超过 25 MB 的附件无法发布，请调整页面范围");
         const bytes = await file.read(0, file.size);
+        if (files.has(ref) && file.name !== (await hash(bytes)) + ".ink")
+          throw new Error("手写原件无法核对，原稿已保留");
         check();
         job.mapping[ref] = await uploadResource({
           whiteboardUpload: "publication",

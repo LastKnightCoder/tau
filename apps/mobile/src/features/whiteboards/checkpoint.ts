@@ -17,6 +17,7 @@ export interface StoredBoard {
   contentId: number;
   state: string;
   resources: string;
+  legacyDigests?: Record<string, string>;
   standalone: boolean;
 }
 

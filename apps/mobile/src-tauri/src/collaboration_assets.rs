@@ -35,6 +35,8 @@ pub struct AssetContext {
 pub enum AssetAction {
     Prepare,
     Resolve,
+    Describe,
+    Cached,
     Localize,
     Flush,
     Pending,
@@ -691,11 +693,30 @@ async fn upload_file(
     Ok(())
 }
 
+// 原始名称只作元数据，不能拿来拼接缓存路径。
+fn attachment_name(disposition: &str) -> Option<String> {
+    let encoded = disposition
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("filename*=UTF-8''"))?;
+    let name = percent_encoding::percent_decode_str(encoded)
+        .decode_utf8()
+        .ok()?;
+    (!name.is_empty()
+        && name.len() <= 800
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c.is_control() || c == '/' || c == '\\'))
+    .then(|| name.into_owned())
+}
+
 async fn resolve(
     app: &AppHandle,
     context: &AssetContext,
     reference: &str,
     transfer: &Transfer,
+    require_ink_name: bool,
 ) -> Result<PathBuf, String> {
     let (id, local) = if let Some(id) = reference.strip_prefix(ASSET) {
         (id, false)
@@ -708,8 +729,10 @@ async fn resolve(
     let lock = lock_for(format!("resolve:{}:{reference}", context.document_id))?;
     let _guard = lock.lock().await;
     if let Some(resource) = row(app, &context.document_id, id)? {
-        if let Ok(path) = local_path(app, &resource.path) {
-            return Ok(path);
+        if !require_ink_name || resource.name != format!("{id}.bin") {
+            if let Ok(path) = local_path(app, &resource.path) {
+                return Ok(path);
+            }
         }
     }
     if local {
@@ -733,6 +756,11 @@ async fn resolve(
     {
         return Err("协作资源超过 25 MB".into());
     }
+    let original_name = response
+        .headers()
+        .get("content-disposition")
+        .and_then(|v| v.to_str().ok())
+        .and_then(attachment_name);
     let mime = response
         .headers()
         .get("content-type")
@@ -753,8 +781,14 @@ async fn resolve(
     let mime = image_mime(&bytes).unwrap_or(&mime).to_string();
     let directory = cache_directory(app, &context.document_id)?;
     fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
-    let name = format!("{id}.{}", image_extension(&mime));
-    let path = directory.join(&name);
+    let filename = format!("{id}.{}", image_extension(&mime));
+    let path = directory.join(&filename);
+    let name = original_name.unwrap_or(filename);
+    if let Some(hash) = name.strip_suffix(".ink").filter(|hash| hash.len() == 64) {
+        if hash != format!("{:x}", Sha256::digest(&bytes)) {
+            return Err("手写原件摘要不符".into());
+        }
+    }
     let temporary = directory.join(uuid::Uuid::new_v4().to_string());
     fs::write(&temporary, bytes).map_err(|e| e.to_string())?;
     fs::rename(&temporary, &path).map_err(|e| e.to_string())?;
@@ -803,7 +837,7 @@ async fn localize(
     if let Some(saved) = owned(app, &context.document_id, reference)? {
         return Ok(saved);
     }
-    let path = match resolve(app, context, reference, transfer).await {
+    let path = match resolve(app, context, reference, transfer, false).await {
         Ok(path) => path,
         Err(_) if reference.starts_with(LOCAL) => return Ok(reference.into()),
         Err(error) => return Err(error),
@@ -929,9 +963,25 @@ pub async fn collab_resource(
                     &context,
                     payload.references.first().ok_or("缺少资源地址")?,
                     &transfer,
+                    false,
                 )
                 .await?
                 .to_string_lossy())),
+                AssetAction::Describe | AssetAction::Cached => {
+                    let reference = payload.references.first().ok_or("缺少资源地址")?;
+                    let id = reference
+                        .strip_prefix(ASSET)
+                        .or_else(|| reference.strip_prefix(LOCAL))
+                        .ok_or("无效协作附件")?;
+                    uuid::Uuid::parse_str(id).map_err(|_| "无效协作附件")?;
+                    if matches!(payload.action, AssetAction::Describe) {
+                        resolve(&app, &context, reference, &transfer, payload.required).await?;
+                    }
+                    let resource =
+                        row(&app, &context.document_id, id)?.ok_or("本机缺少协作附件")?;
+                    let path = local_path(&app, &resource.path)?;
+                    Ok(json!({"path":path,"name":resource.name,"mime":resource.mime}))
+                }
                 AssetAction::Localize => {
                     let mut mapped = serde_json::Map::new();
                     for reference in payload.references {
@@ -957,6 +1007,20 @@ pub async fn collab_resource(
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    #[test]
+    fn download_keeps_original_name_but_rejects_paths() {
+        let name = format!("{}.ink", "a".repeat(64));
+        let header = |value: &str| format!("attachment; filename*=UTF-8''{}", value);
+        assert_eq!(attachment_name(&header(&name)), Some(name));
+        assert_eq!(
+            attachment_name(&header("%E7%AC%94%20A.pdf")).as_deref(),
+            Some("笔 A.pdf")
+        );
+        for bad in ["..%2Fx", "a%5Cb", "%00", "%FF"] {
+            assert!(attachment_name(&header(bad)).is_none());
+        }
+    }
 
     #[test]
     fn pending_recovery_holds_original_files_and_upload_metadata_until_resolved() {

@@ -7,7 +7,6 @@ private struct BoardPenAction: Decodable {
   let onEvent: Channel?
   let layout: InkLayout?
   let id: Int?
-  let accepted: Bool?
 }
 
 // 仅识别画布中的 Pencil，手指和工具栏仍交给 WKWebView。
@@ -65,7 +64,7 @@ final class InkSurfacePlugin: Plugin {
         self.ink.configure(layout, in: web)
       case "ack":
         guard let id = args.id else { return invoke.reject("笔号无效") }
-        self.ink.acknowledge(id: id, accepted: args.accepted == true)
+        self.ink.acknowledge(id: id)
       default: return invoke.reject("无效的笔输入操作")
       }
       invoke.resolve()

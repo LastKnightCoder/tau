@@ -236,6 +236,20 @@ it("跨页移动保留原笔和离线切口，不能拆开同块的邻笔", asyn
     expect(moved[1]).toEqual(original[1]);
     history.undo();
     expect(local.read(board.read().pages[0].children)).toEqual(moved);
+    board.submit(local.commands([{ type: "remove_nodes", ids: [ids[1]] }]), origin);
+    history.stopCapturing();
+    const visible = local.read(board.read().pages[0].children);
+    const blocks = local.pageMoveTargets(new Set([ids[0]]), visible);
+    if (!blocks) throw Error("剩余笔迹无法跨页");
+    board.submit(
+      blocks.map(id => ({ type: "move_node", id, parent: { kind: "page", id: "b" } })),
+      origin
+    );
+    expect(local.read(board.read().pages[1].children)).toEqual([moved[0]]);
+    history.undo();
+    expect(local.read(board.read().pages[0].children)).toEqual([moved[0]]);
+    history.undo();
+    expect(local.read(board.read().pages[0].children)).toEqual(moved);
   } finally {
     history.destroy();
     for (const model of [board, peer]) {

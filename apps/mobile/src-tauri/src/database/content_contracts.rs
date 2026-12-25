@@ -493,9 +493,7 @@ pub(super) fn adjust_entity_counts(
     deltas: BTreeMap<(String, String, String), i64>,
     now: i64,
 ) -> Result<(), String> {
-    if deltas.values().all(|delta| *delta == 0) {
-        return Ok(());
-    }
+    // 首次写入即使没有实体引用，也要建立资料库来源并校验已有复制材料。
     let source = ensure_source(tx, now)?;
     let mut target_deltas: std::collections::BTreeMap<(String, i64), i64> =
         std::collections::BTreeMap::new();

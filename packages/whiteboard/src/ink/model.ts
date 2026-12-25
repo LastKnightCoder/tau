@@ -374,11 +374,12 @@ export class InkModel {
       if (first.done) break;
       remaining.delete(first.value[0]);
     }
+    const batchSize = this.binding.touchControls ? 160 : 320;
     const take = () => {
       const work: { element: BoardElement; node: Node; input: Packed }[] = [];
       let points = 0;
       // 长笔和短笔的采样量相差很大，同时限制每个任务的笔数和采样量。
-      while (work.length < 320 && points < 20480) {
+      while (work.length < batchSize && points < batchSize * 64) {
         const item = items.next();
         if (item.done) break;
         const [element, node] = item.value;

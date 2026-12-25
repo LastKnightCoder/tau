@@ -198,25 +198,38 @@ export class WhiteboardJournal {
     })();
   }
 
-  retireRoom(name: string, id: string, roomId: string, expected: string) {
+  retireRoom(name: string, id: string, roomId: string, expected: string, personalKey: string) {
+    const [database, sourceId, , documentId] = JSON.parse(personalKey);
+    if (database !== name || documentId !== id || typeof sourceId !== "string") return;
     this.db.transaction(() => {
-      const row = this.db
+      const keys = this.db
         .prepare(
-          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=? AND json_extract(identity,'$.documentId')=? AND json_extract(identity,'$.baselineId')=? ORDER BY json_extract(identity,'$.epoch') DESC LIMIT 1"
+          `SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=?
+         AND json_extract(identity,'$.sourceId')=? AND json_extract(identity,'$.documentId')=?
+         AND json_extract(identity,'$.baselineId')=? ORDER BY json_extract(identity,'$.epoch') DESC`
         )
         .pluck()
-        .get(name, id, "room:" + roomId);
-      if (typeof row !== "string") return;
-      const previous = this.load(row);
-      if (
-        !previous ||
-        previous.hash !== expected ||
-        previous.projectedHash !== expected ||
-        this.hasPendingResources(row)
-      )
-        return;
-      for (const table of ["holds", "updates", "documents"])
-        this.db.prepare(`DELETE FROM ${table} WHERE document_id=?`).run(row);
+        .all(name, sourceId, id, "room:" + roomId) as string[];
+      const reclaim = this.db.prepare(
+        "SELECT 1 FROM checkpoint_reclaims WHERE target_key=? OR source_key=? LIMIT 1"
+      );
+      for (const key of keys) {
+        const version = this.load(key);
+        if (!version || journalKey(version) !== key) return;
+        if (key === keys[0] && version.hash !== expected) return;
+        // 只回收已交接的代次。保留未投影、仍有原件或正在换代的分支。
+        if (
+          version.projectedRevision !== version.revision ||
+          version.projectedHash !== version.hash ||
+          this.hasPendingResources(key) ||
+          reclaim.get(key, key)
+        ) {
+          if (key === keys[0]) return;
+          continue;
+        }
+        for (const table of ["holds", "updates", "documents"])
+          this.db.prepare(`DELETE FROM ${table} WHERE document_id=?`).run(key);
+      }
     })();
   }
   contains(identity: WhiteboardDocumentIdentity): boolean {

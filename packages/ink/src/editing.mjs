@@ -401,7 +401,13 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
   const geometry = strokeGeometry(stroke, filter, config);
   const { rows, bounds } = geometry;
   // 单个圆或直线切口可直接判定整笔是否被覆盖，抗锯齿既可能留下虚边，也可能吃掉细小余量。
-  if (rows && !mask && stroke.cuts.length === 1 && stroke.cuts[0].points.length <= 2) {
+  if (
+    rows &&
+    !mask &&
+    stroke.cuts.length === 1 &&
+    !stroke.cuts[0].transform &&
+    stroke.cuts[0].points.length <= 2
+  ) {
     const { points, radius } = stroke.cuts[0];
     for (let i = 0; i < rows.length; i += 4) {
       if (!insideSegment(rows[i], rows[i + 1], points[0], points.at(-1), radius - rows[i + 2] / 2))
@@ -420,7 +426,7 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
     !mask.transform &&
     !mask.contains &&
     stroke.cuts.length &&
-    (rows || stroke.cuts.every(cut => !cut.transform)) &&
+    stroke.cuts.every(cut => !cut.transform) &&
     alreadyCut(stroke, mask, bounds)
   )
     return false;
@@ -439,7 +445,9 @@ export function touchesStroke(stroke, mask, filter, config, canvas, ctx, region,
       stroke.kind === "fixed"
         ? (!cut.transform && cut.points.length <= 8 && insideCut(cut, px, py, 0.01)) ||
           ctx.isPointInPath(cut.shape, px, py)
-        : insideCut(cut, px, py)
+        : cut.transform
+          ? ctx.isPointInPath(cut.shape, px, py)
+          : insideCut(cut, px, py)
     );
   function visible(px, py) {
     const worldX = px + stroke.dx,

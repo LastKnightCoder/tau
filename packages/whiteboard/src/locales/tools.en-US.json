@@ -82,6 +82,7 @@
   "ink.retry": "Retry",
   "ink.later": "Keep for later",
   "ink.recover": "Recover draft",
+  "ink.legacy": "The original version of this draft is unknown. Export a backup first.",
   "ink.download": "Download draft",
   "ink.volatile": "Draft is only available in this window",
   "ink.thin": "Fine",

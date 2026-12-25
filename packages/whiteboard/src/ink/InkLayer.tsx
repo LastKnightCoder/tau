@@ -24,29 +24,7 @@ import { brushForTool, checkShortLine, usesContour } from "@tau/ink";
 import useTheme from "../hooks/useTheme";
 import { colorOf } from "./preferences";
 
-function stored(key: string, page: string): InkInput[] {
-  try {
-    const drafts = JSON.parse(sessionStorage.getItem(key) ?? "[]") as InkInput[];
-    if (
-      Array.isArray(drafts) &&
-      drafts.every(
-        draft =>
-          draft?.page === page &&
-          draft.id &&
-          draft.origin?.length === 2 &&
-          draft.style &&
-          Array.isArray(draft.rows) &&
-          draft.rows.length &&
-          draft.rows.length % 4 === 0 &&
-          draft.rows.every(Number.isFinite)
-      )
-    )
-      return drafts;
-  } catch {
-    /* 存储不可用时在本次视图保留 */
-  }
-  return [];
-}
+import { failedInputs, stored } from "./failed-inputs";
 function exportDraft(input: InkInput[]) {
   const url = URL.createObjectURL(new Blob([JSON.stringify(input)], { type: "application/json" }));
   const a = document.createElement("a");
@@ -66,7 +44,7 @@ export function InkLayer({ readonly }: { readonly: boolean }) {
   if (!ink) return null;
   return (
     <InkControls
-      key={ink.model.page}
+      key={JSON.stringify([ink.model.binding.options.inkDraftScope, ink.model.page])}
       {...{ ink, board, activeTool, readonly, viewport, children, selection }}
     />
   );
@@ -103,17 +81,19 @@ function InkControls({
   const [feedback] = useState(() => createStore<Feedback>(() => ({})));
   const draw = useCallback((value: Feedback) => feedback.setState(value, true), [feedback]);
   const [error, setError] = useState("");
-  const key = "tau:ink-draft:" + JSON.stringify([model.binding.options.documentId, model.page]);
-  const [drafts, setDrafts] = useState(() =>
-    stored(key, model.page).filter(
-      d =>
-        !model.blocks.hasKey(d.id) &&
-        !model.binding.model.readElementIdentity(d.id, { includeRemoved: true })
-    )
-  );
+  const scope = model.binding.options.inkDraftScope ?? model.binding.options.documentId ?? "";
+  const queue = useMemo(() => failedInputs(scope, model.page), [scope, model.page]);
+  const { drafts, volatile } = useSyncExternalStore(queue.subscribe, queue.current);
   const pending = drafts.length > 0;
   const [later, setLater] = useState(false);
-  const [volatile, setVolatile] = useState(false);
+  const [legacy, setLegacy] = useState(() =>
+    model.binding.model.doc.share.has("meta")
+      ? []
+      : stored(
+          "tau:ink-draft:" + JSON.stringify([model.binding.options.documentId, model.page]),
+          model.page
+        )
+  );
   const { zoom, minX, minY } = viewport;
   const surface = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof installInput> | null>(null);
@@ -174,35 +154,32 @@ function InkControls({
     if (next !== "lasso" || !active) select([]);
     if (!active) board.setActiveTool(HANDWRITE_TOOL_ID);
   }
-  function keep(next: InkInput[]) {
-    setDrafts(next);
-    try {
-      if (next.length) sessionStorage.setItem(key, JSON.stringify(next));
-      else sessionStorage.removeItem(key);
-      setVolatile(false);
-    } catch {
-      setVolatile(!!next.length);
-    }
-  }
-  function failed(reason: unknown, draft?: InkInput) {
-    setError(reason instanceof Error ? reason.message : String(reason));
-    if (!draft) return;
-    setLater(false);
-    keep([...drafts, draft]);
-  }
+  const failed = useCallback(
+    (reason: unknown, draft?: InkInput) => {
+      setError(reason instanceof Error ? reason.message : String(reason));
+      if (!draft) return;
+      setLater(false);
+      queue.append(draft);
+    },
+    [queue]
+  );
   function retry() {
     if (!pending || !board.captureSubmission()()) return;
-    let saved = 0;
+    const saved = new Set<string>();
     try {
-      for (const draft of drafts) {
-        model.save(draft);
-        saved++;
+      for (const draft of queue.current().drafts) {
+        if (
+          !model.blocks.hasKey(draft.id) &&
+          !model.binding.model.readElementIdentity(draft.id, { includeRemoved: true })
+        )
+          model.save(draft);
+        saved.add(draft.id);
       }
       setError("");
     } catch (error) {
       failed(error);
     } finally {
-      keep(drafts.slice(saved));
+      queue.remove(saved);
     }
   }
   const input = {
@@ -250,7 +227,8 @@ function InkControls({
     const page = model.page;
     const rgb = Number.parseInt(colorOf(style.color, isDark).replace("#", ""), 16);
     if (!Number.isFinite(rgb)) return;
-    return ink.attachPen({
+    let start: { minX: number; minY: number; canCommit: () => boolean } | undefined;
+    const release = ink.attachPen({
       element,
       brush,
       zoom,
@@ -258,8 +236,17 @@ function InkControls({
       alpha: style.opacity,
       refine: usesContour(brush.mode, mode),
       checkShortLine: checkShortLine(brush.mode, mode),
-      contact: down => controller.current?.contact(down),
+      contact(down) {
+        if (down) {
+          const { minX, minY } = board.viewPort;
+          start = { minX, minY, canCommit: board.captureWriteSession() };
+        }
+        controller.current?.contact(down);
+      },
       commit(samples) {
+        if (!start) return false;
+        const { minX, minY, canCommit } = start;
+        start = undefined;
         // 只把相对坐标转一次画布位置。保留原始压力与时间，由共享引擎统一结算。
         const x = samples[0],
           y = samples[1];
@@ -278,15 +265,18 @@ function InkControls({
           rows,
         };
         try {
+          if (!canCommit() || page !== model.page) throw new Error("页面或写入权限已变化");
           model.save(draft);
           return true;
         } catch (error) {
-          current.current.failed(error, draft);
+          // 迟到的抬笔只能进落笔时的页面队列。
+          failed(error, draft);
           return false;
         }
       },
     });
-  }, [ink, active, blocked, panel, mode, prefs, model, minX, minY, zoom, isDark]);
+    return release;
+  }, [ink, active, blocked, panel, mode, prefs, model, board, zoom, isDark, failed]);
   useEffect(() => {
     const root = BOARD_TO_CONTAINER.get(board);
     if (!root) return;
@@ -480,6 +470,17 @@ function InkControls({
             ))}
           </g>
         </svg>
+      )}
+      {!pending && !error && legacy.length > 0 && (
+        <div className="ink-notice ink-error" role="status" {...stopCanvasEvents}>
+          {t("ink.legacy")}
+          <button type="button" onClick={() => exportDraft(legacy)}>
+            {t("ink.download")}
+          </button>
+          <button type="button" aria-label={t("ink.close")} onClick={() => setLegacy([])}>
+            <X size={14} />
+          </button>
+        </div>
       )}
       {(pending || error) && (
         <div className="ink-notice ink-error" role="status" {...stopCanvasEvents}>

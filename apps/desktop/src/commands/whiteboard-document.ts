@@ -194,7 +194,7 @@ export const resumeWhiteboardUnshare = (databaseName: string, documentId: string
 export const unshareWhiteboard = (
   leaseId: string,
   request: { operationId: string; mode: "close" | "leave" | "detach" }
-) => call<{ missing: number }>("unshare", leaseId, request);
+) => call<{ missing: number; recovered?: boolean }>("unshare", leaseId, request);
 
 export async function applyWhiteboardAgentOperations(
   leaseId: string,

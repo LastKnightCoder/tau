@@ -215,3 +215,9 @@ export async function finishBoardReturn(
   await save(result);
   await changeBinding(row, undefined);
 }
+
+export async function detachBoard(binding: BoardBinding) {
+  check(binding);
+  if (binding.closing || binding.publishing) throw new Error("原白板仍有交接任务");
+  await changeBinding(binding, undefined);
+}

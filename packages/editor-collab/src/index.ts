@@ -4,6 +4,7 @@ export { withNodeTree } from "./withNodeTree";
 export type { NodeTreeEditor } from "./withNodeTree";
 export { createNodeTreeDocument, applyNodeTreeContent } from "./nodeTreeDocument";
 export {
+  fitsStandalonePage,
   reconcileWhiteboardProjection,
   mergeWhiteboardProjection,
 } from "./reconcileWhiteboardProjection";

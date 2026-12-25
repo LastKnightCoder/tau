@@ -10,13 +10,17 @@ import {
   type DocumentSyncTransport,
 } from "@tau/collaboration";
 import { request } from "../collaboration/core/rest";
+import type { DocumentProtocol } from "@tau/collaboration";
 
 // 合并批次使用冒号，房间操作只接受 URL 安全的身份。保留完整摘要以便重试。
 export function stageBoardUpdate(sync: DocumentSyncSession, batchId: string, update: Uint8Array) {
   return sync.stage(update, undefined, batchId.replace(/^merged:/, "merged-"));
 }
 
-export function boardTransport(serverUrl: string, documentId: string): DocumentSyncTransport {
+export function boardTransport(
+  serverUrl: string,
+  documentId: string
+): DocumentSyncTransport & { peek(): Promise<DocumentProtocol & { sequence: number }> } {
   const root = "/v1/documents/" + encodeURIComponent(documentId);
   // 使用最近一次服务端响应的 Date，与桌面共享同一操作期限语义。
   let timestamp: number | undefined;
@@ -56,7 +60,7 @@ export function boardTransport(serverUrl: string, documentId: string): DocumentS
   };
 }
 
-type RecordValue = { revision: number; state: DocumentSyncState };
+export type RoomRecord = { revision: number; state: DocumentSyncState; generation?: string };
 
 export function read<T>(result: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
@@ -67,16 +71,19 @@ export function read<T>(result: IDBRequest<T>) {
 
 /** 共享提案与本机资料库分开。旧视图的迟到回执不能覆盖下一次打开后新写入的草稿。 */
 export async function openRoomJournal(
-  key: string
+  key: string,
+  generation?: string
 ): Promise<DocumentSyncJournal & { close(): void }> {
   const db = await openRoomStore();
   let revision = 0;
   return {
     close: () => db.close(),
     async load() {
-      const record: RecordValue | undefined = await read(
+      const record: RoomRecord | undefined = await read(
         db.transaction("sessions").objectStore("sessions").get(key)
       );
+      if (generation && record?.generation && record.generation !== generation)
+        throw new Error("白板协作记录来自另一资料库，已保留原稿");
       revision = record?.revision ?? 0;
       return record?.state ?? null;
     },
@@ -101,7 +108,7 @@ export async function openRoomJournal(
             tx.abort();
             return;
           }
-          sessions.put({ revision: revision + 1, state }, key);
+          sessions.put({ revision: revision + 1, state, generation }, key);
           if (receipt) tx.objectStore("receipts").put(receipt, [key, receipt.operationId]);
         };
       });

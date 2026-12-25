@@ -7,6 +7,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import { useCollaborationRuntime } from "../collaboration/hooks/useCollaborationRuntime";
 import { Users, Check, ChevronDown, Ellipsis, X, Redo2, Undo2 } from "lucide-react";
 import { UiProvider } from "@tau/ui";
@@ -270,7 +271,9 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
         editorVersions: builtins.editor,
         ink: createInkWorkspace(wasm, pen.attach),
         touchControls: true,
-        canWriteInkBlocks: () => !readonly && (!room || room.canEdit()),
+        inkDraftScope: whiteboardDraftScope(session.identity),
+        inkDrafts: room || readonly ? undefined : client.inkDrafts,
+        canWriteInkBlocks: () => !readonly && !room && !client.doc.share.has("meta"),
         canWrite: () =>
           !readonly &&
           (!room || room.canEdit()) &&
@@ -615,9 +618,17 @@ export default function WhiteboardPage({ target }: { target: BoardTarget }) {
       <div className="text-ink-2 grid flex-1 place-content-center gap-3 text-center" role="status">
         {t(failed ? "whiteboard.failed" : "whiteboard.opening")}
         {failed && (
-          <button className="text-accent-text min-h-11" onClick={() => setAttempt(v => v + 1)}>
-            {t("whiteboard.retry")}
-          </button>
+          <>
+            <button className="text-accent-text min-h-11" onClick={() => setAttempt(v => v + 1)}>
+              {t("whiteboard.retry")}
+            </button>
+            <button
+              className="text-accent-text min-h-11"
+              onClick={() => nav.push("collaborationCenter")}
+            >
+              {t("whiteboard.checkRecovery")}
+            </button>
+          </>
         )}
       </div>
     </div>

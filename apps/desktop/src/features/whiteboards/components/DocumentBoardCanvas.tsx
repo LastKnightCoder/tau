@@ -1,3 +1,4 @@
+import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import type { BackgroundBoard } from "@/services/whiteboard-documents/background";
 import { useWhiteboardChromeI18n } from "../i18n-chrome";
 import { createViewportMemory } from "../viewportMemory";
@@ -136,7 +137,11 @@ export function DocumentBoardCanvas(props: Props) {
         <div role="alert" className="text-ink-2 p-3">
           {t(session.client ? "chrome.sessionFailed" : "chrome.documentFailed")}
           {error instanceof Error ? error.message : t("chrome.retryHint")}
-          <Button onClick={() => void Promise.allSettled([entry.open(), contracts.refetch()])}>
+          <Button
+            onClick={() =>
+              void Promise.allSettled([entry.open(), contracts.isError && contracts.refetch()])
+            }
+          >
             {t("chrome.retry")}
           </Button>
         </div>
@@ -233,6 +238,7 @@ function BoundDocumentCanvas({
       ink,
       canWriteInkBlocks: () => !client.doc.share.has("meta") && !hasSharedResources(client),
       inkDrafts: client.inkDrafts,
+      inkDraftScope: whiteboardDraftScope(identity),
       createContentCopy: async id => {
         await client.flush();
         if (!client.leaseId) throw new Error("白板会话已关闭");

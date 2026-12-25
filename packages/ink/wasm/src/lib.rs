@@ -1,4 +1,5 @@
 #[cfg(all(target_arch = "wasm32", feature = "lab-transfer"))]
+#[path = "../../validation/transfer.rs"]
 mod transfer;
 
 #[cfg(target_arch = "wasm32")]
@@ -60,12 +61,13 @@ mod web {
         width: f32,
         response: f32,
         scale: f32,
-    ) -> usize {
+    ) -> i32 {
         NIB.with_borrow_mut(|nib| {
             EDGE.with_borrow_mut(|rows| {
                 // 整个短点都可能属于暂态笔头，稳定长度为零是合法返回。
                 nib.apply(rows, stable, reset, width, response, scale)
-                    .unwrap_or(usize::MAX)
+                    .and_then(|n| i32::try_from(n).ok())
+                    .unwrap_or(-1)
             })
         })
     }

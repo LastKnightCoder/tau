@@ -2,13 +2,13 @@ import type { ContentEntityKind, ContentEntityReference } from "@tau/db-schema/c
 import { invoke } from "@tauri-apps/api/core";
 import {
   base64ToBytes,
+  collectWhiteboardDocumentResources,
   isLocalAssetReference,
   LOCAL_ASSET_PREFIX,
   createWhiteboardBaseline,
   mapTransferResources,
   exportWhiteboardTransfer,
   isCollaborationResource,
-  imageMimeFromBytes,
   WhiteboardModel,
 } from "@tau/collaboration";
 import { readResourceAliases, type ResourceAlias } from "@tau/collaboration/replication";
@@ -39,8 +39,13 @@ import {
   readResourceBytes,
   resolveLibraryResource,
 } from "../../services/tauri";
+import { inkFiles, type RoomReader } from "./roomAssets";
 import type { BoardRoom } from "./roomSession";
-import { mergeWhiteboardProjection, reconcileWhiteboardProjection } from "@tau/editor-collab";
+import {
+  fitsStandalonePage,
+  mergeWhiteboardProjection,
+  reconcileWhiteboardProjection,
+} from "@tau/editor-collab";
 import {
   activateBinding,
   bindingForBoard,
@@ -68,7 +73,8 @@ export interface BoardEntry {
   pages: number;
 }
 
-const outbox = new IndexedWhiteboardOutbox();
+export const boardOutbox = new IndexedWhiteboardOutbox();
+const writers = new Map<string, Set<string>>();
 const events = new Set<(event: WhiteboardDocumentEvent) => void>();
 
 async function request<T>(
@@ -111,8 +117,9 @@ async function localizeRoom(
   context: ContentWriteContext,
   state: Uint8Array,
   source: string,
-  resolve: (ref: string) => Promise<string>,
-  existing?: Record<string, string>
+  readFile: RoomReader,
+  existing?: Record<string, string>,
+  missing?: Set<string>
 ) {
   const original = await WhiteboardModel.openCheckpoint(state);
   const bundle = (() => {
@@ -131,6 +138,7 @@ async function localizeRoom(
   })();
   const additions: Record<string, ResourceAlias> = {},
     mapping: Record<string, string> = {};
+  const ink = inkFiles(bundle);
   const inverse = new Map(Object.entries(existing ?? {}).map(([local, remote]) => [remote, local]));
   for (const ref of bundle.resources) {
     const local = inverse.get(ref);
@@ -139,10 +147,16 @@ async function localizeRoom(
       continue;
     }
     if (!isCollaborationResource(ref)) continue;
-    const path = await resolve(ref);
-    const name = path.split("/").pop() || "attachment";
-    const bytes = base64ToBytes(await readResourceBytes(path));
-    const mime = imageMimeFromBytes(bytes) ?? "application/octet-stream";
+    const file = await readFile(ref, ink.has(ref)).catch(error => {
+      if (!missing) throw error;
+      missing.add(ref);
+      return undefined;
+    });
+    if (!file) {
+      mapping[ref] = LOCAL_ASSET_PREFIX + crypto.randomUUID();
+      continue;
+    }
+    const { bytes, name, mime } = file;
     assertContentWriteContext(context);
     const reference = await importMediaOriginal(new File([bytes], name, { type: mime }), context);
     const alias = LOCAL_ASSET_PREFIX + crypto.randomUUID();
@@ -152,25 +166,70 @@ async function localizeRoom(
   return { target: mapTransferResources(bundle, mapping), additions };
 }
 
-export async function keepBoardCopy(
+export async function prepareBoardCopy(
   context: ContentWriteContext,
   state: Uint8Array,
   source: string,
-  resolve: (ref: string) => Promise<string>
+  readFile: RoomReader,
+  missing?: Set<string>
 ) {
-  const { target, additions } = await localizeRoom(context, state, source, resolve);
+  const { target, additions } = await localizeRoom(
+    context,
+    state,
+    source,
+    readFile,
+    undefined,
+    missing
+  );
   const doc = await createWhiteboardBaseline(target);
   const model = new WhiteboardModel(doc);
   const id = crypto.randomUUID();
   try {
-    await request<Version>(context, "whiteboard_save", {
-      payload: { ...projection(model, id), additions },
-    });
-    return id;
+    return { ...projection(model, id), additions };
   } finally {
     model.dispose();
     doc.destroy();
   }
+}
+
+export async function keepBoardCopy(
+  context: ContentWriteContext,
+  state: Uint8Array,
+  source: string,
+  readFile: RoomReader
+) {
+  const payload = await prepareBoardCopy(context, state, source, readFile);
+  await request<Version>(context, "whiteboard_save", { payload });
+  return payload.documentId;
+}
+
+export async function installRecoveredCopy(
+  context: ContentWriteContext,
+  payload: Awaited<ReturnType<typeof prepareBoardCopy>>
+) {
+  const saved = await request<Version>(context, "whiteboard_save", { payload });
+  const row = await readPersonal(context, { kind: "document", id: payload.documentId });
+  if (
+    saved.documentId !== payload.documentId ||
+    row.version.hash !== saved.hash ||
+    row.state !== payload.state
+  )
+    throw new Error("另存白板复核失败，草稿已保留");
+}
+
+export async function verifyRecoveredCopy(context: ContentWriteContext, id: string) {
+  const row = await readPersonal(context, { kind: "document", id });
+  if (row.version.documentId !== id || row.standalone)
+    throw new Error("未找到本机恢复稿，保留草稿");
+}
+export async function verifyPersonalBoard(context: ContentWriteContext, binding: BoardBinding) {
+  const source = await readPersonal(context, { kind: "document", id: binding.identity.documentId });
+  if (
+    whiteboardDraftScope(personalIdentity(context, source)) !==
+      whiteboardDraftScope(binding.identity) ||
+    binding.sourceHash !== (await hash(binding.original))
+  )
+    throw new Error("原白板来源或代次已变化，已保留共享材料");
 }
 
 function personalIdentity(context: ContentWriteContext, row: StoredBoard) {
@@ -241,46 +300,25 @@ function installReturn(context: ContentWriteContext, binding: BoardBinding) {
     });
 }
 
-async function fitsStandalonePage(
-  binding: BoardBinding,
-  target: ReturnType<typeof exportWhiteboardTransfer>
-) {
-  const original = await WhiteboardModel.openCheckpoint(binding.original);
-  try {
-    const scope = new Set(binding.pageIds);
-    const pages = original.readPageHeaders().filter(page => scope.has(page.id));
-    return (
-      original.title.toString() === target.title &&
-      pages.length === target.pages.length &&
-      pages.every(
-        (page, i) => page.id === target.pages[i].id && page.title === target.pages[i].title
-      )
-    );
-  } finally {
-    original.dispose();
-    original.doc.destroy();
-  }
-}
-
 export async function closeBoundRoom(
   context: ContentWriteContext,
   binding: BoardBinding,
   state: Uint8Array,
   revision: string,
-  resolve: (ref: string) => Promise<string>,
+  readFile: RoomReader,
   check: () => void
 ) {
   const { target, additions } = await localizeRoom(
     context,
     state,
     binding.roomId,
-    resolve,
+    readFile,
     binding.mapping
   );
   const source = await readPersonal(context, { kind: "document", id: binding.identity.documentId });
   let recoveryId: string | undefined;
   let candidate: Uint8Array;
-  if (source.standalone && !(await fitsStandalonePage(binding, target))) {
+  if (source.standalone && !(await fitsStandalonePage(binding.original, binding.pageIds, target))) {
     // 其他成员可能已改动页结构。保留原引用，完整结果以同一编号重试落库。
     recoveryId = crypto.randomUUID();
     const local = aliases(source);
@@ -354,6 +392,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   const { documentId, epoch, sourceId, baselineId } = base.version;
   const key = "whiteboard:" + documentId;
   const initial = unpack(context, base);
+  const scope = whiteboardDraftScope(initial.identity);
   let resources = aliases(base);
   type ResourceDraft = PendingWhiteboardUpdate & {
     image?: [string, ResourceAlias];
@@ -364,7 +403,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   // 原件已由资料库接管。把别名和引用它的增量一起写入现有草稿，崩溃后可原子重放。
   const drafts: WhiteboardOutbox = {
     async list(...args) {
-      const records: ResourceDraft[] = await outbox.list(...args);
+      const records: ResourceDraft[] = await boardOutbox.list(...args);
       for (const { image, assets } of records) {
         if (image) staged.set(...image);
         for (const asset of assets ?? []) staged.set(...asset);
@@ -372,10 +411,15 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
       return records;
     },
     put(record: ResourceDraft) {
-      if (staged.size) record.assets = Array.from(staged);
-      return outbox.put(record);
+      // 只把已被文档引用的原件带入草稿。取消的上传不能跟着每一笔写入。
+      if (staged.size && !record.ink && !record.assets) {
+        const used = new Set(collectWhiteboardDocumentResources(client.doc));
+        const assets = Array.from(staged).filter(([ref]) => used.has(ref));
+        if (assets.length) record.assets = assets;
+      }
+      return boardOutbox.put(record);
     },
-    remove: ids => outbox.remove(ids),
+    remove: ids => boardOutbox.remove(ids),
   };
   const latest = async () => {
     const row = await read({ kind: "document", id: documentId });
@@ -408,11 +452,37 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   });
   const backend: WhiteboardLocalBackend = {
     open: async () => initial,
+    draftOwners: async () => Array.from(writers.get(scope) ?? []),
     append: async (_lease, _batch, update, originals) =>
       serializeContentWrite(context, key, async () => {
-        if (originals?.length) throw new Error("存在尚未登记的原件，草稿已保留");
+        // 原笔行已与增量一起落在耐久草稿。封存成功后，别名和检查点在同一受管事务提交。
+        const sealed = new Map<string, ResourceAlias>();
+        for (const { source, bytes, hash: digest } of originals ?? []) {
+          if (!isLocalAssetReference(source) || (await hash(bytes)) !== digest)
+            throw new Error("手写原件无法核对，草稿已保留");
+          const name = digest + ".ink",
+            mime = "application/octet-stream";
+          const reference = await importMediaOriginal(
+            new File([bytes], name, { type: mime }),
+            context
+          );
+          assertContentWriteContext(context);
+          sealed.set(source, { name, mime, reference });
+        }
         for (let attempt = 0; ; attempt++) {
-          const payload = await candidate(base, update, staged);
+          for (const [ref, file] of sealed) {
+            const old = resources[ref] ?? staged.get(ref);
+            if (
+              old &&
+              (old.reference !== file.reference || old.name !== file.name || old.mime !== file.mime)
+            )
+              throw new Error("手写原件与已有记录不一致，草稿已保留");
+          }
+          const payload = await candidate(
+            base,
+            update,
+            sealed.size ? new Map([...staged, ...sealed]) : staged
+          );
           let version: Version;
           try {
             version = await request<Version>(context, "whiteboard_save", { payload });
@@ -456,9 +526,17 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
     backend,
     drafts
   );
+  const owners = writers.get(scope) ?? new Set<string>();
+  owners.add(client.viewId);
+  writers.set(scope, owners);
+  const releaseOwner = () => {
+    owners.delete(client.viewId);
+    if (!owners.size) writers.delete(scope);
+  };
   try {
     await client.ready;
   } catch (error) {
+    releaseOwner();
     client.dispose();
     throw error;
   }
@@ -548,7 +626,11 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
     uploadResource,
     async insertImage(file: File, mime: string, insert: (url: string) => void) {
       const ref = await uploadResource({ name: file.name, mime, blob: file });
-      insert(ref);
+      try {
+        insert(ref);
+      } finally {
+        if (!collectWhiteboardDocumentResources(client.doc).includes(ref)) staged.delete(ref);
+      }
     },
     refresh,
     retryOnRefresh(retry: () => void) {
@@ -558,12 +640,13 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
       };
     },
     resolve: async (ref: string) => (await resolve(ref)).path,
-    async readResource(ref: string) {
+    async readResource(ref: string, expected?: { size: number; hash: string }, purpose?: "ink") {
       const { path, alias } = await resolve(ref);
       const bytes = base64ToBytes(await readResourceBytes(path));
       assertContentWriteContext(context);
+      const digest = purpose === "ink" && !expected && base.legacyDigests?.[ref];
       return {
-        name: alias?.name ?? path.split("/").pop() ?? "",
+        name: digest ? digest + ".ink" : (alias?.name ?? path.split("/").pop() ?? ""),
         mime: alias?.mime ?? "application/octet-stream",
         size: bytes.byteLength,
         async read(offset: number, length: number) {
@@ -583,6 +666,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
         client.dispose();
         throw error;
       } finally {
+        releaseOwner();
         stopWriting();
       }
     },

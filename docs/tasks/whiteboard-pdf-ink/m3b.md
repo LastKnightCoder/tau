@@ -11,7 +11,7 @@
 
 ## 写入与显示
 
-1. **原笔。** [Rust 单笔编解码](/packages/ink/document/src/board.rs)沿用文档模型校验和有界解压。横纵坐标、压力、时间分别在浮点位模式上做可逆差分，按字节排列后压缩，保留笔型、参数、设备来源与原笔标识。[读取器](/apps/desktop/validation/ink-board/original.mjs)识别实验前缀 `ib1:` 和 M3-A 的 `tauink1.`。旧笔打开时保持原样。完整页交换与 M2 本地日志继续使用原有帧。
+1. **原笔。** [Rust 单笔编解码](/packages/ink/validation/document/src/board.rs)沿用文档模型校验和有界解压。横纵坐标、压力、时间分别在浮点位模式上做可逆差分，按字节排列后压缩，保留笔型、参数、设备来源与原笔标识。[读取器](/apps/desktop/validation/ink-board/original.mjs)识别实验前缀 `ib1:` 和 M3-A 的 `tauink1.`。旧笔打开时保持原样。完整页交换与 M2 本地日志继续使用原有帧。
 2. **原子性。** [写入适配](/apps/desktop/validation/ink-board/writer.ts)只接受当前页、本扩展拥有的可编辑契约，跳过锁定目标。首片写入 `data.ink`，续片按 `part-0` 起连续编号，预留键名和命令外壳空间。建笔和续片一起交给 [白板绑定](/packages/whiteboard/src/collaboration/commands.ts)，超批量时走 [模型的隔离候选](/packages/collaboration/src/whiteboard-model.ts)。全部校验成功才产生一次本地更新，整笔共享一次撤销。缺片、截断和非法值拒绝解码。局部切口只保留可能触笔的路径区间，保留中间出界再入的段，避免跨空白连线。整笔删除和套索移动继续由白板处理。
 3. **预览。** [画笔扩展](/apps/desktop/validation/ink-board/extension.tsx)用独立的 Wasm 滤波状态，以免远端笔迹重绘干扰当前输入。压感轮廓沿用移动端的稳定前缀算法，每次只送最近至多四个旧点和新增的滤波点。SVG 将稳定段分块保留，只替换末段。单笔透明度作用于整个预览，荧光笔分段处不叠加透明度。
 4. **重绘。** [几何适配](/apps/desktop/validation/ink-board/geometry.mjs)分开处理采样解码、轮廓、SVG 字符串和命中路径。按需生成，缓存同时受笔数和样本总量约束。SVG 使用 1/1024 画布单位的整数坐标，原始样本与命中几何保持浮点。画布缩放后视觉效果仍需实机复核。

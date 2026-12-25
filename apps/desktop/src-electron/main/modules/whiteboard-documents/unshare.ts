@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { reconcileWhiteboardProjection } from "@tau/editor-collab";
+import { fitsStandalonePage, reconcileWhiteboardProjection } from "@tau/editor-collab";
 import {
   ASSET_PREFIX,
   readDocumentIdentity,
@@ -31,6 +31,7 @@ export interface WhiteboardUnshareJob {
   sourceHash?: string;
   personalKey?: string;
   candidateHash?: string;
+  recoveryId?: string;
   missing: string[];
   /** 服务端已关闭房间或已退出，只能继续本机安装。 */
   remoteDone?: boolean;
@@ -44,6 +45,7 @@ export async function prepareUnshareCandidate(
   input: {
     local: Uint8Array;
     confirmed?: Uint8Array;
+    standaloneCopy?: string;
     original?: { pageIds: string[]; state: Uint8Array; mappings: Record<string, string> };
     documentId: string;
     roomId: string;
@@ -52,7 +54,7 @@ export async function prepareUnshareCandidate(
   },
   assets: CollaborationAssetService,
   resolveResource?: ResolveLibraryAsset
-): Promise<{ candidate: Uint8Array; missing: string[] }> {
+): Promise<{ candidate: Uint8Array; missing: string[]; recoveryId?: string }> {
   const doc = new Y.Doc({ gc: false });
   const model = new WhiteboardModel(doc);
   try {
@@ -75,6 +77,12 @@ export async function prepareUnshareCandidate(
     if (snapshot.recovery.length || snapshot.pages.some(page => page.recovery.length))
       throw new Error("白板恢复区还有待确认归属的元素，请先处理后再结束共享");
     const bundle = exportWhiteboardTransfer(model, input.documentId);
+    const recoveryId =
+      input.original &&
+      input.standaloneCopy &&
+      !(await fitsStandalonePage(input.original.state, input.original.pageIds, bundle))
+        ? input.standaloneCopy
+        : undefined;
     const mappings: Record<string, string> = {},
       missing: string[] = [];
     const previous = new Map(
@@ -83,12 +91,23 @@ export async function prepareUnshareCandidate(
     for (const reference of bundle.resources) {
       const local = previous.get(reference);
       if (local) {
-        mappings[reference] = local;
+        mappings[reference] = recoveryId
+          ? await assets.copyReference("", input.documentId, "", recoveryId, local, resolveResource)
+          : local;
         continue;
       }
       if (!/^tau-(?:collab-|resource:)/.test(reference)) continue;
       if (await resolveResource?.(input.documentId, reference)) {
-        mappings[reference] = reference;
+        mappings[reference] = recoveryId
+          ? await assets.copyReference(
+              "",
+              input.documentId,
+              "",
+              recoveryId,
+              reference,
+              resolveResource
+            )
+          : reference;
         continue;
       }
       const hosted = reference.startsWith(ASSET_PREFIX);
@@ -97,7 +116,7 @@ export async function prepareUnshareCandidate(
           hosted && input.mode !== "detach" ? input.serverUrl : "",
           input.roomId,
           "",
-          input.documentId,
+          recoveryId ?? input.documentId,
           reference
         );
       } catch (error) {
@@ -109,7 +128,7 @@ export async function prepareUnshareCandidate(
       }
     }
     const target = mapTransferResources(bundle, mappings);
-    if (input.original)
+    if (input.original && !recoveryId)
       return {
         candidate: await reconcileWhiteboardProjection(
           input.original.state,
@@ -120,7 +139,7 @@ export async function prepareUnshareCandidate(
       };
     const candidate = await createWhiteboardBaseline(target);
     try {
-      return { candidate: Y.encodeStateAsUpdate(candidate), missing };
+      return { candidate: Y.encodeStateAsUpdate(candidate), missing, recoveryId };
     } finally {
       candidate.destroy();
     }

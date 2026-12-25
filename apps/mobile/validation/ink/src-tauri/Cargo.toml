@@ -19,8 +19,8 @@ tauri = { version = "=2.11.3", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tau-ink-core = { path = "../../../../../packages/ink/core" }
-tau-ink-document = { path = "../../../../../packages/ink/document" }
-tau-ink-store = { path = "../../../../../packages/ink/store" }
+tau-ink-document = { path = "../../../../../packages/ink/validation/document" }
+tau-ink-store = { path = "../../../../../packages/ink/validation/store" }
 tauri-plugin-ink-surface = { path = "plugins/surface" }
 
 [target.'cfg(target_os = "ios")'.dependencies]

@@ -239,23 +239,25 @@ function ConfirmAction({
     const leaseId = client.leaseId;
     if (!leaseId) throw new Error("白板会话已关闭");
     const operationId = (operations.current[action] ??= crypto.randomUUID());
-    const { missing } = await unshareWhiteboard(leaseId, { operationId, mode: action });
-    toast.success(
-      t(
-        missing
-          ? action === "close"
-            ? "chrome.collab.closedMissing"
-            : action === "leave"
-              ? "chrome.collab.leftMissing"
-              : "chrome.collab.detachedMissing"
-          : action === "close"
-            ? "chrome.collab.closed"
-            : action === "leave"
-              ? "chrome.collab.left"
-              : "chrome.collab.detached",
-        { count: missing }
-      )
-    );
+    const { missing, recovered } = await unshareWhiteboard(leaseId, { operationId, mode: action });
+    if (recovered) toast.success(t("chrome.collab.recovered"));
+    if (!recovered || missing)
+      toast.success(
+        t(
+          missing
+            ? action === "close"
+              ? "chrome.collab.closedMissing"
+              : action === "leave"
+                ? "chrome.collab.leftMissing"
+                : "chrome.collab.detachedMissing"
+            : action === "close"
+              ? "chrome.collab.closed"
+              : action === "leave"
+                ? "chrome.collab.left"
+                : "chrome.collab.detached",
+          { count: missing }
+        )
+      );
     delete operations.current[action];
   };
   return (

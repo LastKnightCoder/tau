@@ -674,6 +674,7 @@ export class WhiteboardDocumentsModule {
     const prepared = await prepareUnshareCandidate(
       {
         local: context.source.state,
+        standaloneCopy: origin && original.boardId === null ? randomUUID() : undefined,
         original: origin
           ? {
               pageIds: origin.pageIds,
@@ -700,6 +701,7 @@ export class WhiteboardDocumentsModule {
       personalKey: origin?.key,
       candidateHash: stateHash(prepared.candidate),
       missing: prepared.missing,
+      recoveryId: prepared.recoveryId,
       candidate: Buffer.from(prepared.candidate).toString("base64"),
     };
     store.set(jobKey, preparedJob);
@@ -745,7 +747,8 @@ export class WhiteboardDocumentsModule {
         context.name,
         context.documentId,
         origin,
-        bytes
+        bytes,
+        job.recoveryId
       ));
     if (!job.remoteDone) {
       try {
@@ -808,12 +811,12 @@ export class WhiteboardDocumentsModule {
     })();
     if (job.personalKey && job.sourceHash) {
       try {
-        this.journal.retireRoom(name, documentId, job.roomId, job.sourceHash);
+        this.journal.retireRoom(name, documentId, job.roomId, job.sourceHash, job.personalKey);
       } catch (error) {
         console.warn("白板已恢复，无法清理旧共享日志", error);
       }
     }
-    return { missing: job.missing.length };
+    return { missing: job.missing.length, ...(job.recoveryId ? { recovered: true } : {}) };
   }
 
   private readonly pendingUnshares = new Map<string, Promise<void>>();

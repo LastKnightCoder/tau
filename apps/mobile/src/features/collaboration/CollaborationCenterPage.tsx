@@ -1,6 +1,6 @@
 import { useCollaborationStatusI18n, sessionStatusText } from "./status.i18n";
 // 协作中心：身份卡 + 待审批 + 我发起的 / 我加入的 分组会话列表。
-import { useRef, useState } from "react";
+import { lazy, Suspense, useRef, useState } from "react";
 import { useMobileI18n } from "../../services/i18n-react";
 import { Presentation, FileText, Loader2, Settings, UserPlus } from "lucide-react";
 import { ChevronRight } from "lucide-react";
@@ -17,6 +17,7 @@ import { Avatar, AvatarStack, StatusDot } from "./components/CollaborationUI";
 import { ApprovalRow } from "./components/ApprovalRow";
 import { useRoomI18n, roomTranslator, roomFailureText } from "./room.i18n";
 
+const BoardRecovery = lazy(() => import("../whiteboards/BoardRecovery"));
 function SessionRow(props: { session: CollaborationSession; onOpen: () => void }) {
   const context = useCollaborationStatusI18n();
   const status = sessionStatus(props.session);
@@ -195,6 +196,11 @@ export function CollaborationCenterPage(props: {
           </>
         ) : null}
 
+        {deviceId && status === "ready" && (
+          <Suspense fallback={null}>
+            <BoardRecovery key={JSON.stringify([serverUrl, deviceId])} active={boards} />
+          </Suspense>
+        )}
         {boards.length > 0 && (
           <div className="mt-4">
             <GroupLabel>{label("whiteboard.rooms")}</GroupLabel>

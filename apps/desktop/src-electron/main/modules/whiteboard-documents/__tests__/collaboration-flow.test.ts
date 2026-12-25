@@ -255,7 +255,7 @@ const remoteTitle = (roomId: string) => {
     doc.destroy();
   }
 };
-async function sharedBoard(owner: Side) {
+async function sharedBoard(owner: Side, kind: "board" | "standalone" = "board") {
   const source = new Y.Doc(),
     model = new WhiteboardModel(source);
   model.submit(
@@ -271,7 +271,7 @@ async function sharedBoard(owner: Side) {
     owner.database,
     "board",
     Y.encodeStateAsUpdate(source),
-    "board"
+    kind
   );
   const pageIds = model.read().pages.map(page => page.id);
   model.dispose();
@@ -759,6 +759,55 @@ async function unshare(
   await acknowledgeDrains(target);
   return running;
 }
+
+it("独立页共享时成员新增的页进入完整恢复板，原引用和原稿保持不变", async () => {
+  const owner = await side("作者", 1, "A");
+  const { created, room } = await sharedBoard(owner, "standalone");
+  const original = () =>
+    owner.db
+      .prepare("SELECT state FROM whiteboard_documents WHERE document_id=?")
+      .pluck()
+      .get(created.documentId);
+  const before = original();
+  const lease = await call(owner, "open", "A", created.contentIds[0], "owner-open");
+  await call(owner, "remote-open", lease.leaseId, URL);
+  const { member, lease: memberLease } = await joinMember(owner, room.documentId);
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, call(member, "snapshot", memberLease.leaseId).state);
+  const model = new WhiteboardModel(doc);
+  try {
+    const vector = Y.encodeStateVector(doc);
+    model.submit([{ type: "create_page", title: "成员页" }], null);
+    await call(
+      member,
+      "append",
+      memberLease.leaseId,
+      randomUUID(),
+      Y.encodeStateAsUpdate(doc, vector)
+    );
+    await call(member, "remote-sync", memberLease.leaseId);
+    await expect(unshare(owner, lease.leaseId, "close")).resolves.toMatchObject({
+      recovered: true,
+    });
+    expect(original()).toEqual(before);
+    expect(
+      owner.db
+        .prepare("SELECT content_id FROM whiteboard_document_pages WHERE document_id=?")
+        .pluck()
+        .all(created.documentId)
+    ).toEqual([created.contentIds[0]]);
+    expect(
+      owner.db
+        .prepare(`SELECT c.name FROM whiteboard_documents d JOIN whiteboard_document_pages p USING(document_id)
+    JOIN white_board_contents c ON c.id=p.content_id WHERE d.board_id IS NOT NULL AND p.visible=1 ORDER BY p.page_index`)
+        .pluck()
+        .all()
+    ).toEqual(["第一页", "成员页"]);
+  } finally {
+    model.dispose();
+    doc.destroy();
+  }
+});
 
 it("作者结束共享：房间关闭、本机留下不带共享身份的白板，之后可用新房间再次共享", async () => {
   const owner = await side("作者", 1, "A");

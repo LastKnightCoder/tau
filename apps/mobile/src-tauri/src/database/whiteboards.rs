@@ -70,6 +70,7 @@ pub struct OpenBoard {
     content_id: i64,
     state: String,
     resources: String,
+    legacy_digests: std::collections::BTreeMap<String, String>,
     standalone: bool,
 }
 
@@ -153,6 +154,29 @@ fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
         .optional()
         .map_err(db)?
         .ok_or("白板没有可打开的页面")?;
+    // 旧移动副本只存了缓存文件名。仅从已登记的单块原件清单取独立校验依据。
+    let mut legacy_digests = std::collections::BTreeMap::new();
+    if resources.contains(".bin") {
+        let aliases: std::collections::BTreeMap<String, ResourceAlias> =
+            serde_json::from_str(&resources).map_err(db)?;
+        for (key, alias) in aliases {
+            if alias
+                .name
+                .strip_suffix(".bin")
+                .and_then(|s| uuid::Uuid::parse_str(s).ok())
+                .is_none()
+            {
+                continue;
+            }
+            let Ok(Some(manifest)) = crate::library_resources::read_manifest(&tx, &alias.reference)
+            else {
+                continue;
+            };
+            if let [chunk] = manifest.chunks.as_slice() {
+                legacy_digests.insert(key, chunk.sha256.clone());
+            }
+        }
+    }
     tx.commit().map_err(db)?;
     if version.hash != format!("{:x}", Sha256::digest(&state)) {
         return Err("白板检查点不完整".into());
@@ -163,6 +187,7 @@ fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
         content_id,
         state: STANDARD.encode(state),
         resources,
+        legacy_digests,
         standalone,
     })
 }

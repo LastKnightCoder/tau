@@ -150,9 +150,11 @@ export function renderRows(filter, stroke, config) {
   if (!stroke.cache) stroke.cache = new Map();
   if (!stroke.cache.has(cacheKey)) {
     if (stroke.cache.size >= 3) stroke.cache.clear();
-    const samples = filter(stroke.rows, config);
+    // 整笔重建与预览一样，超长输入不占用常驻实例的线性内存。
+    const compute = stroke.rows.length > 4096 * 4 && filter.fork ? filter.fork() : filter;
+    const samples = compute(stroke.rows, config);
     const rows = usesContour(config.mode, stroke.tool)
-      ? filter.envelope(samples, config.mode, stroke.rows[2] === -1 ? config : undefined)
+      ? compute.envelope(samples, config.mode, stroke.rows[2] === -1 ? config : undefined)
       : samples;
     const bounds = strokeBounds(rows);
     const detailed = fineCoverage(rows, config.mode);

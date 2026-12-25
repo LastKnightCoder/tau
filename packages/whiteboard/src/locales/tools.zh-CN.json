@@ -82,6 +82,7 @@
   "ink.retry": "重试写入",
   "ink.later": "暂存稍后",
   "ink.recover": "取回草稿",
+  "ink.legacy": "旧草稿无法确认所属版本，请先导出备份",
   "ink.download": "导出草稿",
   "ink.volatile": "当前窗口关闭后草稿会丢失",
   "ink.thin": "细",

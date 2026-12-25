@@ -45,6 +45,7 @@
   "chrome.collab.leave": "Leave collaboration",
   "chrome.collab.leaveDescription": "Your changes will sync to the author before you leave. You will stop receiving others’ changes and keep a local whiteboard.",
   "chrome.collab.processing": "Processing…",
+  "chrome.collab.recovered": "The shared page structure changed. The result was saved to Whiteboards. The original page is unchanged.",
   "chrome.collab.closed": "Sharing ended. Whiteboard kept locally.",
   "chrome.collab.left": "Left collaboration. Whiteboard kept locally.",
   "chrome.collab.detached": "Kept as a local whiteboard",

@@ -888,9 +888,10 @@ export class InkBlocks {
     if (!this.hasBlocks || !ordered.some(node => this.entries.has(node.id))) return;
     const targets = new Set(ordered.map(({ id }) => this.entries.get(id)?.block ?? id));
     for (const { block, node, removed } of this.entries.values()) {
-      if (!targets.has(block)) continue;
-      if (removed || !selected.has(node.id) || this.waiting(node.id))
-        throw new Error("无法完整移动手写块，原内容已保留");
+      // 删除标记随物理块保留。仅可见笔参与圈选，不能把同块的未选笔带走。
+      if (!targets.has(block) || removed) continue;
+      if (!selected.has(node.id) || this.waiting(node.id))
+        throw new Error("请选中同一手写块的所有可见笔迹，或复制所选笔迹到目标页");
     }
     return [...targets];
   }

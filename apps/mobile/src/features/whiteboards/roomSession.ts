@@ -1,7 +1,5 @@
 import * as Y from "yjs";
 import {
-  base64ToBytes,
-  imageMimeFromBytes,
   DocumentSyncSession,
   isCollaborationResource,
   WHITEBOARD_DOCUMENT_VERSION,
@@ -9,7 +7,6 @@ import {
   type DocumentSyncState,
   type DocumentProtocol,
 } from "@tau/collaboration";
-import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import {
   WhiteboardDocumentClient,
   whiteboardDraftScope,
@@ -21,7 +18,8 @@ import {
   type ContentWriteContext,
 } from "../../services/content-write-context";
 import { registerContentWriter } from "../../services/contentWriteCoordinator";
-import { collabResource, readResourceBytes, uploadResource } from "../../services/tauri";
+import { roomReader } from "./roomAssets";
+import { collabResource, uploadResource } from "../../services/tauri";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 import { useCollaborationStore } from "../collaboration/core/store";
 import { openRoomJournal, boardTransport, stageBoardUpdate } from "./roomJournal";
@@ -29,9 +27,7 @@ import { connectBoardRoom } from "./roomPresence";
 import { closeDocument, leaveDocument } from "../collaboration/core/rest";
 import { bindingForBoard, type BoardBinding } from "./roomBinding";
 import type { StoredBoard } from "./checkpoint";
-import { closeBoundRoom, keepBoardCopy, type PersonalBoardSession } from "./session";
-
-const outbox = new IndexedWhiteboardOutbox();
+import { boardOutbox, closeBoundRoom, keepBoardCopy, type PersonalBoardSession } from "./session";
 
 type RoomStatus = "connected" | "pending" | "offline" | "blocked";
 function workingCopy({ confirmed, pending }: DocumentSyncState) {
@@ -72,7 +68,7 @@ export async function openBoardRoom(
   const collaboration = { serverUrl, documentId };
   const databaseName = JSON.stringify(["room", context.database, serverUrl, deviceId]);
   const key = JSON.stringify([databaseName, documentId]);
-  const journal = await openRoomJournal(key);
+  const journal = await openRoomJournal(key, context.generation);
   let cleanup = () => journal.close();
   async function open() {
     const sync = await DocumentSyncSession.open(
@@ -222,15 +218,15 @@ export async function openBoardRoom(
     const copied = new Set<string>();
     const client = new WhiteboardDocumentClient({ databaseName, contentId: 0 }, backend, {
       async list(...args) {
-        const records = await outbox.list(...args);
+        const records = await boardOutbox.list(...args);
         return records.filter(
           row => !retained.has(row.scope) || (!filterRecovered && row.scope === currentScope)
         );
       },
       async put(record) {
-        if (!copied.has(record.batchId)) await outbox.put(record);
+        if (!copied.has(record.batchId)) await boardOutbox.put(record);
       },
-      remove: ids => outbox.remove(ids),
+      remove: ids => boardOutbox.remove(ids),
     });
     cleanup = () => {
       disposed = true;
@@ -267,6 +263,7 @@ export async function openBoardRoom(
           () => false
         ),
     });
+    const readFile = roomReader(collaboration, checkAccess);
     const remote = {
       owner,
       bound: Boolean(binding),
@@ -279,7 +276,7 @@ export async function openBoardRoom(
           checkAccess();
         }
         await client.preservePending();
-        const drafts = await outbox.list(databaseName, documentId);
+        const drafts = await boardOutbox.list(databaseName, documentId);
         await sync.recoverWhiteboard(async branch => {
           checkAccess();
           const matching = drafts.filter(row => row.scope === scope(branch.baseline.protocol));
@@ -288,11 +285,11 @@ export async function openBoardRoom(
           const restored = updates.length
             ? Y.mergeUpdates([branch.baseline.state, ...updates])
             : branch.state;
-          await keepBoardCopy(context, restored, documentId, resolve);
+          await keepBoardCopy(context, restored, documentId, readFile);
           checkAccess();
           const ids = matching.map(row => row.batchId);
           if (ids.length) {
-            await outbox.remove(ids);
+            await boardOutbox.remove(ids);
             for (const id of ids) copied.add(id);
           }
         });
@@ -324,7 +321,7 @@ export async function openBoardRoom(
               binding,
               head.state,
               head.protocol.revision,
-              resolve,
+              readFile,
               () => {
                 check();
                 if (
@@ -342,7 +339,7 @@ export async function openBoardRoom(
             manager.changed();
             return id;
           }
-          const id = await keepBoardCopy(context, head.state, documentId, resolve);
+          const id = await keepBoardCopy(context, head.state, documentId, readFile);
           if (exit) {
             check();
             if (
@@ -416,13 +413,11 @@ export async function openBoardRoom(
       async insertImage(file: File, mime: string, insert: (ref: string) => void) {
         insert(await upload({ name: file.name, mime, blob: file }));
       },
-      async readResource(ref: string) {
-        const path = await resolve(ref);
-        const bytes = base64ToBytes(await readResourceBytes(path));
-        checkAccess();
+      async readResource(ref: string, expected?: { size: number; hash: string }, purpose?: "ink") {
+        const { bytes, name, mime } = await readFile(ref, purpose === "ink" && !expected);
         return {
-          name: path.split("/").pop() ?? "",
-          mime: imageMimeFromBytes(bytes) ?? "application/octet-stream",
+          name,
+          mime,
           size: bytes.length,
           async read(offset: number, length: number) {
             return bytes.subarray(offset, offset + length);

@@ -7,51 +7,46 @@ type Contact = {
   epoch: number;
   id: number;
   raw?: number[];
-  samples?: string;
+  rawBytes?: string;
 };
 
 function points(event: Contact) {
-  // Android 将原始点和滤波点按两组小端 Float32 打包。最终笔迹只取原始输入。
-  const bytes = event.samples ? base64ToBytes(event.samples) : undefined;
-  if (bytes && bytes.byteLength % 32) throw new Error("笔迹长度无效");
+  // Android 直接传输原始 Float32 点列，避免逐点序列化。
+  const bytes = event.rawBytes ? base64ToBytes(event.rawBytes) : undefined;
+  if (bytes && bytes.byteLength % 16) throw new Error("笔迹长度无效");
   const rows = bytes
-    ? new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 8)
+    ? new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4)
     : Float32Array.from(event.raw ?? []);
   if (!rows.length || rows.length % 4 || !rows.every(Number.isFinite))
     throw new Error("笔迹采样无效");
   return rows;
 }
 
+const coverSelector = ".chrome-bar,.ink-notice,.selection-attr-bar";
+function controls(element: HTMLElement) {
+  return Array.from(element.parentElement?.querySelectorAll<HTMLElement>(coverSelector) ?? []);
+}
+
 function layout(surface: PenSurface) {
   const { element, zoom, brush, rgb, alpha, refine, checkShortLine } = surface;
   const box = element.getBoundingClientRect();
   if (!box.width || !box.height || !element.isConnected || document.hidden) return;
-  const controls = Array.from(
-    element.parentElement?.querySelectorAll<HTMLElement>(".chrome-bar") ?? []
-  )
-    .map(el => el.getBoundingClientRect())
-    .filter(r => r.width && r.height);
-  const left = Math.min(...controls.map(r => r.left)),
-    top = Math.min(...controls.map(r => r.top));
-  const occlusion = controls.length
-    ? [
-        (left - box.left) / box.width,
-        (top - box.top) / box.height,
-        (Math.max(...controls.map(r => r.right)) - left) / box.width,
-        (Math.max(...controls.map(r => r.bottom)) - top) / box.height,
-      ]
-    : undefined;
+  const occlusion = controls(element).flatMap(control => {
+    const r = control.getBoundingClientRect();
+    if (!r.width || !r.height) return [];
+    return [
+      (r.left - box.left) / box.width,
+      (r.top - box.top) / box.height,
+      r.width / box.width,
+      r.height / box.height,
+    ];
+  });
   return {
     x: box.left / innerWidth,
     y: box.top / innerHeight,
     width: box.width / innerWidth,
     height: box.height / innerHeight,
     units: box.width / zoom,
-    originX: 0,
-    originY: 0,
-    cos: 1,
-    sin: 0,
-    turn: 0,
     occlusion,
     rgb,
     alpha,
@@ -62,16 +57,7 @@ function layout(surface: PenSurface) {
     size: brush.width,
     response: brush.response,
     beta: brush.beta,
-    passFingers: true,
-    penOnly: true,
     enabled: true,
-    erasing: false,
-    pdfPage: false,
-    viewPreview: false,
-    pagePreview: false,
-    tiledPreview: false,
-    directPreview: false,
-    releaseGeometry: false,
   };
 }
 
@@ -177,11 +163,35 @@ export function createBoardPen() {
     attach(surface: PenSurface) {
       mounted = surface;
       const observer = new ResizeObserver(sync);
-      observer.observe(surface.element);
+      const root = surface.element.parentElement;
+      const watch = () => {
+        observer.disconnect();
+        observer.observe(surface.element);
+        for (const item of controls(surface.element)) observer.observe(item);
+      };
+      watch();
+      const overlays = new MutationObserver(records => {
+        if (
+          records.some(row =>
+            [...row.addedNodes, ...row.removedNodes].some(
+              node =>
+                node instanceof HTMLElement &&
+                (node.matches(coverSelector) || node.querySelector(coverSelector))
+            )
+          )
+        ) {
+          watch();
+          sync();
+        }
+      });
+      if (root) overlays.observe(root, { childList: true, subtree: true });
+      root?.addEventListener("transitionend", sync);
       document.addEventListener("visibilitychange", sync);
       window.addEventListener("resize", sync);
       sync();
       return () => {
+        overlays.disconnect();
+        root?.removeEventListener("transitionend", sync);
         observer.disconnect();
         window.removeEventListener("resize", sync);
         document.removeEventListener("visibilitychange", sync);

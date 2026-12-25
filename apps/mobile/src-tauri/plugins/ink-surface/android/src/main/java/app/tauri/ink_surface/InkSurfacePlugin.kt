@@ -15,7 +15,6 @@ class BoardPenAction {
     var onEvent: Channel? = null
     var layout: InkLayout? = null
     var id = 0
-    var accepted = false
 }
 
 @TauriPlugin
@@ -37,7 +36,7 @@ class InkSurfacePlugin(private val host: Activity) : Plugin(host) {
                 when (args.action) {
                     "connect" -> return@runOnUiThread invoke.resolveObject(ink.connect(requireNotNull(args.onEvent)))
                     "layout" -> ink.configure(requireNotNull(args.layout), requireNotNull(web))
-                    "ack" -> ink.acknowledge(args.id, args.accepted)
+                    "ack" -> ink.acknowledge(args.id)
                     else -> return@runOnUiThread invoke.reject("无效的笔输入操作")
                 }
                 invoke.resolve()

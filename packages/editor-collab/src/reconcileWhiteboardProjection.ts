@@ -78,6 +78,28 @@ function edits(
   }
 }
 
+export async function fitsStandalonePage(
+  base: Uint8Array,
+  pageIds: readonly string[],
+  target: WhiteboardTransfer
+) {
+  const original = await WhiteboardModel.openCheckpoint(base);
+  try {
+    const scope = new Set(pageIds);
+    const pages = original.readPageHeaders().filter(page => scope.has(page.id));
+    return (
+      original.title.toString() === target.title &&
+      pages.length === target.pages.length &&
+      pages.every(
+        (page, i) => page.id === target.pages[i].id && page.title === target.pages[i].title
+      )
+    );
+  } finally {
+    original.dispose();
+    original.doc.destroy();
+  }
+}
+
 // 部分页共享时，房间看不到的页面及其演示引用仍归原稿，不能把缺席解释为删除。
 function restorePrivatePages(
   before: WhiteboardTransfer,

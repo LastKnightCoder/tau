@@ -27,6 +27,7 @@ type Lane = {
   worker: Worker;
   idle?: ReturnType<typeof setTimeout>;
   release(): void;
+  started: boolean;
   pending: Array<(result?: Prepared[]) => void>;
 };
 
@@ -86,6 +87,7 @@ function takeWorker() {
 export class InkPreparation {
   private readonly lanes = new Set<Lane>();
   private disabled = false;
+  private failures = 0;
   private active = 0;
   private next?: () => Promise<boolean>;
   get available() {
@@ -119,6 +121,7 @@ export class InkPreparation {
     const worker = takeWorker();
     const lane: Lane = {
       worker,
+      started: false,
       pending: [],
       release: () => {
         clearTimeout(lane.idle);
@@ -128,15 +131,29 @@ export class InkPreparation {
       },
     };
     this.lanes.add(lane);
-    worker.onerror = worker.onmessageerror = () => this.close();
+    worker.onerror = worker.onmessageerror = () => this.fail(lane);
     worker.onmessage = ({ data }: MessageEvent<Prepared[] | null>) => {
       const done = lane.pending.shift();
       if (!done) return;
+      lane.started = true;
+      this.failures = 0;
       done(data ?? undefined);
       if (!lane.pending.length) lane.idle = setTimeout(lane.release, idleMs);
     };
-    worker.postMessage(this.module);
-    return lane;
+    try {
+      worker.postMessage(this.module);
+      return lane;
+    } catch (error) {
+      lane.release();
+      throw error;
+    }
+  }
+
+  private fail(lane?: Lane) {
+    if (this.disabled || (lane && !this.lanes.has(lane))) return;
+    lane?.release();
+    // 只有连续两轮并行任务均无响应时才停止重建，避免单个慢任务拖垮其他线程。
+    if (++this.failures >= parallelism * 2) this.close();
   }
 
   build(pens: Packed[]) {
@@ -147,17 +164,21 @@ export class InkPreparation {
         !least || (least.pending.length && this.lanes.size < parallelism) ? this.start() : least;
       clearTimeout(lane.idle);
       const task = new Promise<Prepared[] | undefined>(resolve => {
-        // 后台无响应时同一画板只等一次，避免后续原件逐批重复超时。
-        const timeout = setTimeout(() => this.close(), 900);
+        // 首批包含模块初始化；后续请求只计计算和排队时间。
+        const timeout = setTimeout(() => this.fail(lane), lane.started ? 900 : 1800);
         lane.pending.push(result => {
           clearTimeout(timeout);
           resolve(result?.length === pens.length ? result : undefined);
         });
       });
-      lane.worker.postMessage(pens);
+      try {
+        lane.worker.postMessage(pens);
+      } catch {
+        this.fail(lane);
+      }
       return task;
     } catch {
-      this.close();
+      this.fail();
     }
   }
 

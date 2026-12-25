@@ -1,16 +1,7 @@
 package app.tauri.ink_surface
 
-import android.os.Build
 import android.view.MotionEvent
 import android.webkit.WebView
-
-internal fun MotionEvent.isPen(index: Int): Boolean {
-    val tool = getToolType(index)
-    return tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
-}
-
-internal fun MotionEvent.cancelledUp(): Boolean =
-    Build.VERSION.SDK_INT >= 33 && (flags and MotionEvent.FLAG_CANCELED) != 0
 
 // WebView 会忽略其他指针按下和抬起时的笔尖位移。混合接触时只把笔尖送到页面。
 internal class WebPen {

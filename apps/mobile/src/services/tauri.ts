@@ -2466,7 +2466,15 @@ export interface CollaborationResourceContext {
 
 export async function collabResource<T>(
   context: CollaborationResourceContext,
-  action: "prepare" | "resolve" | "localize" | "flush" | "pending" | "release",
+  action:
+    | "prepare"
+    | "resolve"
+    | "describe"
+    | "cached"
+    | "localize"
+    | "flush"
+    | "pending"
+    | "release",
   references: string[] = [],
   required = false,
   activeTransferId?: string

@@ -43,4 +43,4 @@ try {
 - 原始点每四个数为横纵坐标、压力和距落笔的毫秒数。压力范围为 0 到 1，缺失用 -1。时间不可倒退。几何把第三项改为直径。原始数组在一次预览期间只能向尾部追加。提交会复制采样，之后按不可变数据处理。
 - `append` 接受累计输入，只处理新增部分。返回的几何自有底层存储。从 `start` 到 `stable` 之前追加到稳定前缀，剩余部分替换暂态笔尾。下标按浮点元素计。重复提交相同长度不重复出墨。错误批次结束该预览，保留原始输入供宿主处理。取消只关闭预览，无文档副作用。
 - 关闭所有会话后用 `releasePreview()` 释放空闲预览实例。切页时清理图层与几何缓存。几何、蒙版、SVG、滤波状态均不能替代原笔或用作持久格式。
-- 默认 Wasm 不含稿件交换、SQLite 或同步功能。只有实验宿主启用 Cargo 特性 `lab-transfer` 并加载 [交换适配](validation/codec.mjs)。应用业务不得依赖 `validation/`。
+- 默认 Cargo 构建只包含 core 和 wasm，Wasm 不含稿件交换、SQLite 或同步功能。[实验文档](validation/document/Cargo.toml)和[实验存储](validation/store/Cargo.toml)由独立 Ink Lab 消费，使用 `cargo test --locked --workspace` 复核实验宿主。只有实验宿主启用 Cargo 特性 `lab-transfer` 并加载 [交换适配](validation/codec.mjs)。应用业务不得依赖 `validation/`。

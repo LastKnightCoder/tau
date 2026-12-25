@@ -45,6 +45,7 @@
   "chrome.collab.leave": "退出協作",
   "chrome.collab.leaveDescription": "退出前會將你在這塊白板上的變更同步給作者。退出後不再收到其他人的變更，白板會留下作為本機白板。",
   "chrome.collab.processing": "正在處理…",
+  "chrome.collab.recovered": "共享頁結構已變更，完整結果已另存到白板列表，原頁保持不變",
   "chrome.collab.closed": "已結束共享，白板留在本機",
   "chrome.collab.left": "已退出協作，白板留在本機",
   "chrome.collab.detached": "已轉為本機白板",
