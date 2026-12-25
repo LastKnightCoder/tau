@@ -14,6 +14,7 @@ import { installCapture } from "../../main/modules/database-replication/local-ca
 import { REPLICA_METADATA } from "@tau/db-schema/replication";
 import Database from "better-sqlite3";
 import { build } from "esbuild";
+import { upgradeWorkers } from "./activation-worker-fixture";
 import { spawnSync } from "node:child_process";
 import {
   mkdirSync,
@@ -362,8 +363,9 @@ it.runIf(mib > 0 || replayMiB > 0)(
 
 it(
   "生产分代目录逐段还原五种列布局，确认后重新取快照只处理剩余原件",
-  async () => {
+  async ({ onTestFinished }) => {
     if (replayMiB) checkBenchmarkSpace(tmpdir());
+    const workers = await upgradeWorkers(onTestFinished);
     await scenario(
       5,
       async (live, segments, root) => {
@@ -380,10 +382,10 @@ it(
         try {
           for (const [index, segment] of segments.entries()) {
             const { file, close } = await backupDesktopRollup(
-              { driver: live },
+              { driver: live, workspace },
               () => undefined,
               true,
-              workspace
+              join(workers.directory, "replica-backup-worker.js")
             );
             meter?.sample();
             const scratch = new ReplicaDriver({}, file);

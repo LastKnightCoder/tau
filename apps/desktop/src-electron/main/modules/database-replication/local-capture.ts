@@ -10,6 +10,7 @@ import { activeLayout, advanceLayout } from "./capture-layout";
 import {
   checkUpgradeSpace,
   checkUpgradeReserve,
+  prepareUpgradeDirectory,
   checkUpgrade,
   upgradeKey,
   type DesktopSyncUpgrade,
@@ -38,7 +39,7 @@ import {
 } from "@tau/database-replication/main/profile-material";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
 import { nativeCommand } from "./native-connection";
-import { backupDesktopRollup, prepareUpgradeDirectory } from "./rollup-snapshot";
+import { backupDesktopRollup } from "./rollup-snapshot";
 import { hasWideReplicaField, runActivationWorker } from "./activation-worker";
 import { desktopMainReplicaStoreOptions } from "./main-storage";
 import { createReplicaChangesetFile } from "./changeset-file";
@@ -457,18 +458,28 @@ export function desktopLocalCapture(
     while (upgrade) {
       const pending: DesktopSyncUpgrade = upgrade;
       let progressed = false;
-      const workspace = pending.boundary.layout ? pending.directory : undefined;
-      if (workspace) await prepareUpgradeDirectory(workspace);
+      const workspace = pending.directory;
+      await prepareUpgradeDirectory(workspace);
       checkUpgradeSpace(store.driver.db, pending.boundary, workspace);
       if (!pending.boundary.layout) checkpoint = startUpgradeCheckpoint(store, file, signal);
+      let nextReserve = 0;
       const guard = () => {
         check();
+        if (performance.now() >= nextReserve) {
+          checkUpgradeReserve(workspace);
+          checkUpgradeReserve(store.driver.db.name);
+          nextReserve = performance.now() + 500;
+        }
         if (store.driver.stamp() !== stamp) throw new Error("REPLICA_PLAN_STALE");
       };
       stamp = store.driver.stamp();
       try {
         await pending.current();
-        const snapshot = await backupDesktopRollup(store, guard, true, workspace);
+        const snapshot = await backupDesktopRollup(
+          { driver: store.driver, workspace },
+          guard,
+          true
+        );
         try {
           const { boundary, directory, target, registration } = pending;
           foreground = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -493,7 +504,7 @@ export function desktopLocalCapture(
               async upgraded(input) {
                 await pending.current();
                 guard();
-                if (workspace) checkUpgradeReserve(workspace);
+                checkUpgradeReserve(workspace);
                 const finished = installUpgrade(
                   store,
                   capture,
