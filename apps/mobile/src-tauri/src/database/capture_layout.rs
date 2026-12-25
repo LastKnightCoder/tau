@@ -376,8 +376,21 @@ pub(crate) fn admit(
         return Err(STALE.into());
     }
     let through = window.through.parse::<i64>().map_err(|_| STALE)?;
-    if through < 0 || head.is_some_and(|id| id > through) {
+    if through < 0 {
         return Err(STALE.into());
+    }
+    // 空末段固定后只允许从已确认位置连续追加。核准不消费这些原件，交接事务会再次验链。
+    if head.is_some_and(|id| id > through) {
+        let confirmed = prefix(db)?;
+        if window.segment != writer
+            || window.through
+                != confirmed
+                    .as_ref()
+                    .map_or("0", |cursor| cursor.last.as_str())
+            || verify_queue(db, writer, &active, &tail)?.is_none()
+        {
+            return Err(STALE.into());
+        }
     }
     let mut chain = std::collections::BTreeSet::new();
     let mut current = tail.clone();

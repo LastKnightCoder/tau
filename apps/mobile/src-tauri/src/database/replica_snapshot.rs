@@ -617,13 +617,6 @@ fn open_pinned(
         return Err("REPLICA_SNAPSHOT_INVALID: 缓存用途不符".into());
     }
     validate_generation(tx, &input.scope)?;
-    if matches!(
-        input.purpose,
-        SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
-    ) && !super::replica_upgrade::pending::has_space(tx, 3)?
-    {
-        return Err(FULL.into());
-    }
     match input.purpose {
         SnapshotPurpose::Bootstrap => {
             if !super::replica_bootstrap::uninitialized(tx, &input.scope.configuration)? {
@@ -702,11 +695,23 @@ fn open_pinned(
                     Connection::open_with_flags(original, OpenFlags::SQLITE_OPEN_READ_ONLY)
                         .map_err(|_| FAILURE)?;
                 let old = archive.unchecked_transaction().map_err(|_| FAILURE)?;
+                // 归档副本还需从主库刷新已确认的复制元数据，按原件实际页数额外预留一份。
+                if !super::replica_upgrade::pending::has_space(&old, 3)? {
+                    return Err(FULL.into());
+                }
                 let mut image = SnapshotFile::freeze(&old, directory, &cancelled)?;
                 boundary.refresh_queue(tx, &image.path)?;
                 image.bytes = fs::metadata(&image.path).map_err(|_| FAILURE)?.len();
                 image
             } else {
+                // 先回收中断残留。导入完成即释放冻结文件，回放日志与导入副本不同时占用第三份。
+                if matches!(
+                    input.purpose,
+                    SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+                ) && !super::replica_upgrade::pending::has_space(tx, 2)?
+                {
+                    return Err(FULL.into());
+                }
                 SnapshotFile::freeze(tx, directory, &cancelled)?
             };
             snapshot.stamp = main_stamp.clone();

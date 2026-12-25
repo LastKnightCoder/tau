@@ -1736,6 +1736,30 @@ mod tests {
         let writer = pending::read(&db).unwrap().unwrap().layout.unwrap();
         let eligible = || capture::layout::replay_window(&db, &writer, &scope.configuration, 45);
         assert!(eligible().unwrap().is_none());
+        // 批次号可能跳号，队首之前的任意编号不能冒充冻结时的确认位置。
+        db.execute(
+            "INSERT INTO sqlite_sequence(name,seq) VALUES('replica_capture_batches',7)",
+            [],
+        )
+        .unwrap();
+        let columns: String = db
+            .query_row(
+                "SELECT json_group_array(json_object('name',name,'type',type,'primaryKey',pk)) FROM pragma_table_info('home_panel_layout')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let profile = json!({"definition":{"catalog":[{
+            "name":"home_panel_layout","columns":serde_json::from_str::<Value>(&columns).unwrap()
+        }]}});
+        let admit = |through: &str| {
+            let window = serde_json::from_value(json!({
+                "writer":writer,"segment":writer,"through":through,
+                "revision":migrator::main_schema_version()
+            }))
+            .unwrap();
+            capture::layout::admit(&db, &writer, &window, &scope.configuration, &profile)
+        };
         for _ in 0..2 {
             let tx = capture::transaction(&db).unwrap();
             tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
@@ -1744,6 +1768,8 @@ mod tests {
         }
         let saved = material(&db);
         assert!(eligible().unwrap().is_some());
+        assert!(admit("0").unwrap().is_some());
+        assert!(matches!(admit("1"), Err(error) if error.contains("REPLICA_UPGRADE_STALE")));
         assert_eq!(material(&db), saved);
         for fault in [
             "DELETE FROM replica_capture_batches WHERE id=(SELECT min(id) FROM replica_capture_batches)",
@@ -1752,6 +1778,7 @@ mod tests {
             let tx=db.unchecked_transaction().unwrap();
             tx.execute(fault,[]).unwrap();
             assert!(!matches!(eligible(),Ok(Some(_))));
+            assert!(matches!(admit("0"), Err(error) if error.contains("REPLICA_UPGRADE_STALE")));
             tx.rollback().unwrap();
         }
         assert_eq!(material(&db), saved);
