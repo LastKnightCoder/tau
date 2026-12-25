@@ -11,7 +11,11 @@ import {
 import { validateBackendManifest } from "./backend-manifest.ts";
 import { readAgentPluginManifest, type AgentPluginManifest } from "./agent-manifest.ts";
 import { readPluginMetadata, readPluginFilePath, readPluginFiles } from "./package-fields.ts";
-import { readPackageTargets, type PackageTargets } from "./package-targets.ts";
+import {
+  assertFlashcardReviewTargets,
+  readPackageTargets,
+  type PackageTargets,
+} from "./package-targets.ts";
 import { comparePluginVersions } from "./version.ts";
 import {
   validateSkillPackageManifest,
@@ -125,6 +129,7 @@ export function validateUnifiedPluginManifest(value: unknown): UnifiedPluginMani
   if (item.profile !== "web-v1" && item.profile !== "desktop-v1" && item.profile !== "agent-v1")
     throw new Error("插件运行配置不兼容");
   const metadata = readPluginMetadata(item);
+  assertFlashcardReviewTargets(header.targets, metadata.permissions);
   const main = readPluginFilePath(item.main, ".js");
   const styles = item.styles === undefined ? undefined : readPluginFilePath(item.styles, ".css");
   const backend = item.backend === undefined ? undefined : validateBackendManifest(item.backend);

@@ -118,11 +118,17 @@
 
 预设与记录通过 `context.events` 在提交后投递对象身份，权限和来源规则与其他业务事件一致。删除预设在原行写入独立同步的 `deletion_key`，列表和新计时排除该行，已开始的异机计时继续引用原预设。插件恢复只清除匹配当次删除的标记，保留原复制身份。记录恢复遇到旧的预设编号时按同一创建时间及操作中的恢复映射核对。删除记录时通过 `plugin_operations` 保存原行、日历片段和关联身份，恢复时核对归属、重映射跨天计划并移交正文持有。无法完整恢复的额外日历关联拒绝删除。作者接口见[番茄专注](/plugins/tau-plugin-template/docs/pomodoro.md)。
 
+## 闪卡复习
+
+两端的 `context.flashcards` 共用复习适配器。插件自行选卡、判分和组织交互。读取题面与进度、查询今日计划和预览四档排期需要 `flashcards:readCards`，提交和撤销评分需要 `flashcards:review`，与卡组查询和创建权限独立。读取结果只交付题目与公开进度，不携带来源正文、调度私有状态或撤销快照。今日队列采用共享计划器，在全库和卡组子树范围应用额度，按计划顺序加载题目。
+
+宿主将标准评分转换为现有评分键，复用桌面受管主库和移动捕获事务。插件可提交出题时的修订，宿主在事务内复核写入前的题目和排期，拒绝暂停卡和过期提交。实际撤销快照按插件激活实例及卡片保存在宿主内存，凭据只能撤销该卡仍有效的最近评分。复习记录和同步规则见[闪卡数据流](/docs/architecture/database-replication.md)，接口见[闪卡](/plugins/tau-plugin-template/docs/flashcards.md)。
+
 ## 移动闪卡接口
 
 `context.flashcards` 支持 listDecks、createDeck、createCard、手动与 AI openCreate、generate 和 generateAndSave。SDK 在查询牌组时要求 flashcards:read，直接创建牌组和闪卡要求 flashcards:write，移动适配器在异步准备参考资料后复验写权限。AI 生成通过 context.ai.requestCapability("flashcardGeneration") 取得宿主能力，沿用逐能力授权与 llmUsageSettings.flashcardGeneration 模型分配；不隐式回退。构建、中心与原生授权存储共用权限范围。
 
-原生 plugin_flashcards 固定工作区 token，核对活动库后复用现有闪卡事务；不新增表，不修改复习调度。正文参考先检查插件读取资格，写入事务再核验创建身份并增持引用；自定义参考资料按正文契约创建独立 contents 行，分组子卡和双向卡按逻辑候选在同一事务内创建，任何参考或子卡失败则整批回滚。窗口内合并原卡也经同一工作区 token 与请求生命周期校验，取消或切库不允许后续写入。返回 SDK 公开字段，不交付复习统计等宿主内部字段。
+原生 plugin_flashcards 固定工作区 token，核对活动库后复用现有闪卡事务。正文参考先检查插件读取资格，写入事务再核验创建身份并增持引用；自定义参考资料按正文契约创建独立 contents 行，分组子卡和双向卡按逻辑候选在同一事务内创建，任何参考或子卡失败则整批回滚。窗口内合并原卡也经同一工作区 token 与请求生命周期校验，取消或切库不允许后续写入。返回 SDK 公开字段，不交付复习统计等宿主内部字段。
 
 手动建卡是独立 pluginFlashcardCreate 页面，复用 CardCreatePage、CardEditPage 和牌组表单，可选择或新建牌组、选择五种题型并修改预填题干。请求固定发起插件与工作区，单会话互斥；保存由用户确认，不要求插件整类闪卡写权限，引用其他正文仍需读取权限。未指定 references 时把输入 content 作为自定义来源；显式空数组不添加来源。保存后返回 completed 与真实卡片，退出返回 cancelled 与已保存卡片；停用或切库撤销请求，旧页面不能继续保存，已经提交的数据不回滚。
 

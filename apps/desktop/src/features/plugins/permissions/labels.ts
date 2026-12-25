@@ -300,6 +300,22 @@ export const PERMISSION_LABELS: Record<PluginPermission, { label: string; detail
       return t("permission.detail.flashcards:write");
     },
   },
+  "flashcards:readCards": {
+    get label() {
+      return t("permission.label.flashcards:readCards");
+    },
+    get detail() {
+      return t("permission.detail.flashcards:readCards");
+    },
+  },
+  "flashcards:review": {
+    get label() {
+      return t("permission.label.flashcards:review");
+    },
+    get detail() {
+      return t("permission.detail.flashcards:review");
+    },
+  },
   "speech:input": {
     get label() {
       return t("permission.label.speech:input");

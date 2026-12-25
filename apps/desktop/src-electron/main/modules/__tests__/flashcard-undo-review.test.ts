@@ -35,6 +35,42 @@ describe("闪卡撤销评分", () => {
       }
     ).n;
 
+  it("插件评分和撤销在事务内拒绝旧修订，不能重复记分或覆盖之后的改期", () => {
+    const card = FlashcardTable.createFlashcard(db, {
+      deckId,
+      type: "qa",
+      prompt: paragraph("百分比") as never,
+      data: { answer: "100%" },
+      tags: ["数学"],
+    });
+    const [read] = FlashcardTable.listPluginCards(db, {
+      deckId,
+      statuses: ["new"],
+      tag: "数学",
+      search: "%",
+    });
+    expect(read.id).toBe(card.id);
+    expect(FlashcardTable.listPluginCards(db, { tag: "数" })).toEqual([]);
+    expect(FlashcardTable.listPluginCards(db, { search: "paragraph" })).toEqual([]);
+    expect(FlashcardTable.listPluginCards(db, { search: "百分" }).map(item => item.id)).toEqual([
+      card.id,
+    ]);
+    const input = {
+      cardId: card.id,
+      deckId,
+      rating: "normal" as const,
+      expectedRevision: read.reviewRevision,
+    };
+    const first = must(FlashcardTable.submitReview(db, input), "plugin review");
+    expect(() => FlashcardTable.submitReview(db, input)).toThrow("FLASHCARD_CONFLICT");
+    expect(reviewCount(card.id)).toBe(1);
+    const undo = { ...first.undo, expectedRevision: first.reviewRevision };
+    FlashcardTable.rescheduleCards(db, { cardIds: [card.id], days: 3 });
+    const changed = FlashcardTable.getFlashcard(db, card.id);
+    expect(() => FlashcardTable.undoReview(db, undo)).toThrow("FLASHCARD_CONFLICT");
+    expect(FlashcardTable.getFlashcard(db, card.id)).toEqual(changed);
+  });
+
   it("改期凭据不能覆盖之后的暂停或搁置", () => {
     const card = FlashcardTable.createFlashcard(db, {
       deckId,

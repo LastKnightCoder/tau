@@ -5,6 +5,7 @@ import {
   type PluginPermission,
   type PluginPermissionState,
 } from "@tau/plugins";
+import { permissionUsageKind } from "@tau/plugins/permission-host";
 import type { PermissionsAdapter, PluginOwner } from "@tau/plugins/host";
 import { off, on } from "@/electron";
 import {
@@ -352,9 +353,8 @@ export class DesktopPermissionBroker implements PermissionsAdapter {
   }
 
   private countUsage(pluginId: string, permission: PluginPermission) {
-    // AI 用量与额度由模型审计记录，不混入业务数据读写次数。
-    if (permission.startsWith("ai:")) return;
-    const kind = permission.split(":")[1] as PluginUsageKind;
+    const kind = permissionUsageKind(permission);
+    if (!kind) return;
     const counts = this.unflushed.get(pluginId) ?? {
       read: 0,
       write: 0,

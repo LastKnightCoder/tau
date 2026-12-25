@@ -254,6 +254,33 @@ it("移动 AI 使用独立版本门槛，已有业务权限可与能力权限共
   }
 });
 
+it.each(["flashcards:readCards", "flashcards:review"])(
+  "单独声明 %s 时逐平台检查复习版本，旧版制卡插件仍可使用",
+  permission => {
+    for (const [platform, previous, minimum] of [
+      ["desktop", "0.78.3", "0.78.4"],
+      ["android", "0.13.2", "0.13.3"],
+      ["ios", "0.13.2", "0.13.3"],
+    ] as const) {
+      const targets = { ...source().targets, [platform]: { minAppVersion: previous } };
+      const legacy = { ...raw(), targets, permissions: ["flashcards:read", "flashcards:write"] };
+      expect(() => validatePortableDistributionManifest(legacy)).not.toThrow();
+      const input = { ...legacy, permissions: [permission, "ai:chat"] };
+      expect(() => validatePortableDistributionManifest(input)).toThrow(minimum);
+      const manifest = validatePortableDistributionManifest({
+        ...input,
+        targets: { ...targets, [platform]: { minAppVersion: minimum } },
+      });
+      expect(() =>
+        assertPortablePluginCompatibility(manifest, { ...host(platform), appVersion: previous })
+      ).toThrow("客户端版本低于");
+      expect(() =>
+        assertPortablePluginCompatibility(manifest, { ...host(platform), appVersion: minimum })
+      ).not.toThrow();
+    }
+  }
+);
+
 it("移动语音输入权限要求对应的最低客户端版本", () => {
   for (const platform of ["android", "ios"] as const) {
     const input = {

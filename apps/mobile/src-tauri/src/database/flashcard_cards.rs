@@ -29,11 +29,18 @@ pub fn flashcard_plan_candidates(
     include_suspended: Option<bool>,
 ) -> Result<Vec<FlashcardPlanCard>, String> {
     let conn = schema::open_active_database(&app)?;
+    plan_candidates(&conn, include_suspended.unwrap_or(false))
+}
+
+pub(super) fn plan_candidates(
+    conn: &rusqlite::Connection,
+    include_suspended: bool,
+) -> Result<Vec<FlashcardPlanCard>, String> {
     let mut stmt = conn.prepare(
         "SELECT id, deck_id, COALESCE(status, 'new'), due_time, memory_stability, create_time, tags, COALESCE(difficulty, 'standard'), data FROM flashcards WHERE (?1 OR COALESCE(status, 'new') != 'suspended')"
     ).map_err(|e| format_db_error("FLASHCARD_QUERY_FAILED", "prepare plan candidates", e))?;
     let rows = stmt
-        .query_map(params![include_suspended.unwrap_or(false)], |row| {
+        .query_map(params![include_suspended], |row| {
             let tags_raw: Option<String> = row.get(6)?;
             let tags: Vec<String> = tags_raw
                 .and_then(|s| serde_json::from_str(&s).ok())

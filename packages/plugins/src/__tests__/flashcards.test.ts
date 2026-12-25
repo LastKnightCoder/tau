@@ -37,7 +37,16 @@ async function setup(
 }
 
 function adapter(overrides: Partial<FlashcardsAdapter> = {}): FlashcardsAdapter {
+  const unexpected = async (): Promise<never> => {
+    throw new Error("未配置闪卡复习适配器");
+  };
   return {
+    listCards: unexpected,
+    getCard: unexpected,
+    getReviewQueue: unexpected,
+    previewReview: unexpected,
+    submitReview: unexpected,
+    undoReview: unexpected,
     listDecks: async () => [],
     createDeck: async (_ctx, input) => ({ ...input, id: 1 }),
     createCard: async (_ctx, input) => ({ ...input, id: 2 }),
@@ -49,7 +58,7 @@ function adapter(overrides: Partial<FlashcardsAdapter> = {}): FlashcardsAdapter 
 }
 
 describe("插件闪卡 API", () => {
-  it("六项能力转发到当前上下文，输入和输出为独立快照", async () => {
+  it("制卡能力转发到当前上下文，输入和输出为独立快照", async () => {
     const createDeck = vi.fn(async (_ctx, input) => ({ ...input, id: 1 }));
     const { host, context } = await setup(adapter({ createDeck }));
     const input = { name: "测试组" };
@@ -109,6 +118,18 @@ describe("插件闪卡 API", () => {
     expect(listDecks).not.toHaveBeenCalled();
     expect(createDeck).not.toHaveBeenCalled();
     expect(await context.flashcards.openCreate()).toEqual({ status: "cancelled", cards: [] });
+    await host.dispose();
+  });
+
+  it("已授权制卡的插件仍须分别申请读题和评分权限", async () => {
+    const { host, context } = await setup(adapter());
+    await expect(context.flashcards.getCard(7)).rejects.toMatchObject({
+      permission: "flashcards:readCards",
+      reason: "undeclared",
+    });
+    await expect(
+      context.flashcards.submitReview({ cardId: 7, rating: "good" })
+    ).rejects.toMatchObject({ permission: "flashcards:review", reason: "undeclared" });
     await host.dispose();
   });
 

@@ -6,6 +6,7 @@ import type { PluginPermission } from "./permissions.ts";
 import type { HostCapability } from "./host-capabilities.ts";
 import { validateBackendManifest, type PluginBackendManifest } from "./backend-manifest.ts";
 import { readPluginMetadata, readPluginFilePath, readPluginFiles } from "./package-fields.ts";
+import { assertFlashcardReviewTargets } from "./package-targets.ts";
 import { validateUnifiedPluginManifest } from "./unified.ts";
 export {
   validateBackendManifest,
@@ -120,6 +121,10 @@ export function validatePluginManifest(value: unknown): PluginManifest {
   if (item.minAppVersion !== undefined) {
     if (typeof item.minAppVersion !== "string") throw new Error("最低客户端版本无效");
     comparePluginVersions(item.minAppVersion, item.minAppVersion);
+    assertFlashcardReviewTargets(
+      { desktop: { minAppVersion: item.minAppVersion } },
+      metadata.permissions
+    );
   }
   const styles = item.styles === undefined ? undefined : readPluginFilePath(item.styles, ".css");
   const files = readPluginFiles(item, [

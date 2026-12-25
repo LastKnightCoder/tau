@@ -36,10 +36,69 @@ pub fn plugin_flashcards(
         }
         plugin_call(&mut conn, &method, payload)
     })?;
-    if method != "listDecks" {
+    if matches!(
+        method.as_str(),
+        "createDeck" | "createCard" | "createCards" | "updateCard"
+    ) {
         crate::database::reconcile::trigger_reconcile(&app, &database);
     }
     Ok(result)
+}
+
+fn plugin_revision(card: &flashcard_types::Flashcard) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    // 来源正文可独立变化，不参与当前题目和排期的修订。
+    let bytes = serde_json::to_vec(&(
+        (card.id, card.deck_id, card.create_time, card.update_time),
+        (
+            &card.card_type,
+            &card.prompt,
+            &card.prompt_contracts,
+            &card.detail,
+            &card.detail_contracts,
+            &card.data,
+            &card.tags,
+            &card.difficulty,
+        ),
+        (
+            &card.status,
+            card.due_time,
+            card.last_review_time,
+            card.review_count,
+            card.memory_stability,
+            card.memory_difficulty,
+        ),
+    ))
+    .map_err(|e| e.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+fn plugin_cards(
+    conn: &rusqlite::Connection,
+    query: &serde_json::Value,
+) -> Result<Vec<serde_json::Value>, String> {
+    use flashcard_common::{parse_card_row, CARD_COLUMNS};
+    let (filter, params) = match query.get("cardIds") {
+        Some(ids) => ("WHERE id IN (SELECT value FROM json_each(?1))", ids),
+        None => (
+            include_str!("../../../../../packages/shared/flashcard-plugin-filter.sql"),
+            query,
+        ),
+    };
+    let mut statement = conn
+        .prepare(&format!("SELECT {CARD_COLUMNS} FROM flashcards {filter}"))
+        .map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([params.to_string()], |row| parse_card_row(row, vec![]))
+        .map_err(|error| error.to_string())?;
+    rows.map(|row| {
+        let card = row.map_err(|error| error.to_string())?;
+        let revision = plugin_revision(&card)?;
+        let mut result = serde_json::to_value(card).map_err(|e| e.to_string())?;
+        result["reviewRevision"] = revision.into();
+        Ok(result)
+    })
+    .collect()
 }
 
 pub(super) fn plugin_call(
@@ -49,6 +108,43 @@ pub(super) fn plugin_call(
 ) -> Result<serde_json::Value, String> {
     match method {
         "listDecks" => serde_json::to_value(flashcard_decks::list_decks(conn)?),
+        "listCards" => return plugin_cards(conn, &payload).map(serde_json::Value::Array),
+        "reviewSchedule" => {
+            return Ok(serde_json::json!({
+                "decks": flashcard_decks::list_decks(conn)?,
+                "config": flashcard_common::read_schedule_config(conn)?,
+            }))
+        }
+        "reviewCandidates" => {
+            return Ok(serde_json::json!({
+                "cards": flashcard_cards::plan_candidates(conn, false)?,
+                "usage": flashcard_review::today_usage(conn, payload.as_i64().ok_or("时间无效")?)?,
+            }))
+        }
+        "submitReview" => {
+            let mut review = submit_review(
+                conn,
+                serde_json::from_value(payload).map_err(|e| e.to_string())?,
+            )?;
+            review.card.references.clear();
+            let revision = plugin_revision(&review.card)?;
+            let mut result = serde_json::to_value(review).map_err(|e| e.to_string())?;
+            result["reviewRevision"] = revision.into();
+            return Ok(result);
+        }
+        "undoReview" => {
+            let mut card = flashcard_review::undo_review_on_conn(
+                conn,
+                serde_json::from_value(payload).map_err(|e| e.to_string())?,
+                flashcard_common::now_millis(),
+            )?
+            .card;
+            card.references.clear();
+            let revision = plugin_revision(&card)?;
+            let mut result = serde_json::to_value(card).map_err(|e| e.to_string())?;
+            result["reviewRevision"] = revision.into();
+            return Ok(result);
+        }
         "createDeck" => serde_json::to_value(flashcard_decks::create_deck(
             conn,
             serde_json::from_value(payload).map_err(|e| e.to_string())?,
@@ -187,6 +283,47 @@ mod plugin_tests {
                 0
             );
         }
+    }
+
+    #[test]
+    fn plugin_rating_rejects_replays_and_undo_restores_progress() {
+        let mut db = database();
+        let deck_id = deck(&mut db);
+        let card = plugin_call(
+            &mut db,
+            "createCard",
+            json!({
+                "deckId":deck_id,"type":"qa","prompt":[],"data":{"answer":"100%"},"tags":["unit"]
+            }),
+        )
+        .unwrap();
+        let cards = plugin_call(
+            &mut db,
+            "listCards",
+            json!({
+                "deckId":deck_id,"search":"%","tag":"unit","statuses":["new"]
+            }),
+        )
+        .unwrap();
+        assert_eq!(cards[0]["id"], card["id"]);
+        let submit = json!({"cardId": card["id"], "deckId":deck_id, "rating":"normal", "expectedRevision": cards[0]["reviewRevision"]});
+        let result = plugin_call(&mut db, "submitReview", submit.clone()).unwrap();
+        assert!(plugin_call(&mut db, "submitReview", submit)
+            .unwrap_err()
+            .contains("FLASHCARD_CONFLICT"));
+        let candidates = plugin_call(
+            &mut db,
+            "reviewCandidates",
+            json!(flashcard_common::now_millis()),
+        )
+        .unwrap();
+        assert_eq!(candidates["usage"]["totalNewStudied"], 1);
+        let mut undo = result["undo"].clone();
+        undo["expectedRevision"] = result["reviewRevision"].clone();
+        let restored = plugin_call(&mut db, "undoReview", undo.clone()).unwrap();
+        assert_eq!(restored["reviewCount"], card["reviewCount"]);
+        assert_eq!(restored["dueTime"], card["dueTime"]);
+        assert!(plugin_call(&mut db, "undoReview", undo).is_err());
     }
 
     #[test]

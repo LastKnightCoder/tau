@@ -28,6 +28,7 @@
     "./flashcard-schedule": "./flashcard-schedule.ts",
     "./flashcard-analytics": "./flashcard-analytics.ts",
     "./flashcard-review-usage": "./flashcard-review-usage.ts",
+    "./flashcard-plugin-filter.sql": "./flashcard-plugin-filter.sql",
     "./flashcard-review-usage.sql": "./flashcard-review-usage.sql",
     "./flashcard-cloze": "./flashcard-cloze.ts",
     "./flashcard-cloze-context": "./flashcard-cloze-context.ts",

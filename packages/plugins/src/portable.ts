@@ -15,6 +15,7 @@ import {
 } from "./host-capabilities.ts";
 import {
   PACKAGE_PLATFORMS,
+  assertFlashcardReviewTargets,
   readPackageTargets,
   type PackagePlatform,
   type PackageTarget,
@@ -22,6 +23,10 @@ import {
 
 import { POMODORO_PERMISSIONS } from "./permissions.ts";
 
+export {
+  DESKTOP_FLASHCARD_REVIEW_MIN_VERSION,
+  MOBILE_FLASHCARD_REVIEW_MIN_VERSION,
+} from "./package-targets.ts";
 export const DESKTOP_POMODORO_MIN_VERSION = "0.78.0";
 export const MOBILE_POMODORO_MIN_VERSION = "0.13.0";
 export const MOBILE_DATA_MIN_VERSION = "0.2.13";
@@ -52,6 +57,8 @@ export const MOBILE_DATA_PERMISSIONS = [
   "calendar:delete",
   "flashcards:read",
   "flashcards:write",
+  "flashcards:readCards",
+  "flashcards:review",
 ] as const;
 /** 语音输入与首页面板随同一客户端版本开放 */
 export const MOBILE_SPEECH_MIN_VERSION = "0.2.16";
@@ -72,6 +79,7 @@ export function assertMobilePermissions(
   manifest: Pick<PortablePluginManifest, "permissions" | "targets">
 ) {
   if (!manifest.permissions?.length) return;
+  assertFlashcardReviewTargets(manifest.targets, manifest.permissions);
   if (
     manifest.permissions.some(permission =>
       (POMODORO_PERMISSIONS as readonly string[]).includes(permission)
@@ -235,6 +243,7 @@ export function validatePortablePluginManifest(value: unknown): PortablePluginMa
   const styles = item.styles === undefined ? undefined : readPluginFilePath(item.styles, ".css");
   const files = readPluginFiles(item, [main, ...(styles ? [styles] : [])]);
   const targets = readPackageTargets(item.targets);
+  assertFlashcardReviewTargets(targets, metadata.permissions);
   const declaredFiles = item.integrity as Record<string, unknown>;
   if (Object.keys(declaredFiles).some(file => !Object.hasOwn(files.integrity, file)))
     throw new Error("跨端包包含未声明文件");
@@ -269,6 +278,7 @@ export function assertPortablePluginCompatibility(
   const target = manifest.targets[platform as PortablePlatform];
   if (!target) throw new Error("插件不支持当前平台");
   if (platform === "android" || platform === "ios") assertMobilePermissions(manifest);
+  else assertFlashcardReviewTargets(manifest.targets, manifest.permissions);
   assertHostCapabilities(requiredHostCapabilities(manifest), host.capabilities);
   if (!meetsPluginAppMinimum(platform, host.appVersion, target.minAppVersion))
     throw new Error("客户端版本低于插件要求");

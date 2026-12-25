@@ -36,6 +36,8 @@ it("KV 固定发起库，保存 null 保留语义，停用后的迟到响应与�
 it("安装先校验兼容和摘要，坏包只取消暂存，不提交或执行代码", async () => {
   vi.stubGlobal("crypto", webcrypto);
   const [artifact] = await portableFixtures();
+  const iosTarget = artifact.manifest.targets.ios;
+  if (!iosTarget) throw new Error("测试清单缺少 iOS 目标");
   const source = {
     id: artifact.manifest.id,
     version: artifact.manifest.version,
@@ -51,13 +53,15 @@ it("安装先校验兼容和摘要，坏包只取消暂存，不提交或执行�
     platform: "ios" as const,
     input: { coarsePointer: true, finePointer: false },
   };
-  await expect(installMobilePlugin(source, environment, "0.2.4")).rejects.toThrow("摘要");
+  await expect(installMobilePlugin(source, environment, iosTarget.minAppVersion)).rejects.toThrow(
+    "摘要"
+  );
   expect(vi.mocked(invoke).mock.calls.map(call => call[0])).toEqual([
     "plugin_stage",
     "plugin_cancel",
   ]);
   vi.mocked(invoke).mockReset().mockResolvedValueOnce({ artifact, sha256: source.sha256 });
-  await installMobilePlugin(source, environment, "0.2.4");
+  await installMobilePlugin(source, environment, iosTarget.minAppVersion);
   expect(invoke).toHaveBeenLastCalledWith("plugin_commit", {
     id: source.id,
     sha256: source.sha256,
@@ -87,6 +91,8 @@ it("开发来源校验身份、版本、体积与 URL，不接受任意远端 HT
 it("安装会话失效后，迟到的暂存包不得提交", async () => {
   const controller = new AbortController();
   const [artifact] = await portableFixtures();
+  const iosTarget = artifact.manifest.targets.ios;
+  if (!iosTarget) throw new Error("测试清单缺少 iOS 目标");
   const source = {
     id: artifact.manifest.id,
     version: artifact.manifest.version,
@@ -105,7 +111,7 @@ it("安装会话失效后，迟到的暂存包不得提交", async () => {
         platform: "ios",
         input: { coarsePointer: true, finePointer: false },
       },
-      "0.2.3",
+      iosTarget.minAppVersion,
       controller.signal
     )
   ).rejects.toThrow();

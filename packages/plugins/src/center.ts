@@ -298,6 +298,8 @@ export function describeCenterPermissions(
     if (permission === "pomodoro-timer:write") label = "控制本机番茄钟，包括你正在进行的专注";
     else if (permission === "pomodoro-sessions:write") label = "修正专注时长和日历时段";
     else if (permission === "pomodoro-sessions:delete") label = "删除专注记录及其日历时段和备注";
+    else if (permission === "flashcards:readCards") label = "读取闪卡题目、答案和复习进度";
+    else if (permission === "flashcards:review") label = "提交和撤销闪卡评分，更新复习排期";
     else if (permission === "todos:write") {
       label = "新建和修改待办及待办项目";
     } else if (permission === "calendar:write") {

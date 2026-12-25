@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { DEFAULT_FLASHCARD_SCHEDULE } from "@tau/shared/flashcard-schedule";
 import { invoke } from "@tauri-apps/api/core";
 import { definePlugin, type PluginContext, type PluginFlashcardDraft } from "@tau/plugins";
 import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
@@ -77,6 +78,74 @@ beforeEach(() => {
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) await cleanup();
   vi.unstubAllGlobals();
+});
+
+it("按今日剩余额度出题，评分预览区分忘记与吃力，撤销凭据不跨插件", async () => {
+  const { service, context } = setup();
+  const api = service.adapter;
+  const card = {
+    ...draft,
+    id: 7,
+    status: "new",
+    dueTime: 0,
+    reviewCount: 0,
+    lastReviewTime: null,
+    memoryStability: null,
+    memoryDifficulty: null,
+    reviewRevision: "before",
+    data: { answer: "答案", srs: { lapses: 0 } },
+  };
+  const schedule = {
+    config: { ...DEFAULT_FLASHCARD_SCHEDULE, dailyNewLimit: 2, learningStepsMinutes: [1, 9] },
+    decks: [{ id: 1 }],
+  };
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(schedule)
+    .mockResolvedValueOnce({
+      cards: [card, { ...card, id: 8 }],
+      usage: { newByDeck: { 1: 1 }, reviewedByDeck: {}, totalNewStudied: 1, totalReviewed: 0 },
+    })
+    .mockImplementationOnce(async (_cmd, args) => {
+      const { cardIds } = (args as { payload: { cardIds: number[] } }).payload;
+      return cardIds.map(id => ({ ...card, id }));
+    });
+  const queue = await api.getReviewQueue(context);
+  expect(queue.map(item => item.id)).toEqual([7]);
+  expect(queue[0].data).not.toHaveProperty("srs");
+  vi.mocked(invoke).mockResolvedValueOnce([card]).mockResolvedValueOnce(schedule);
+  const estimates = await api.previewReview(context, card.id);
+  expect(estimates.again.intervalMs).toBeLessThan(estimates.hard.intervalMs);
+  vi.mocked(invoke)
+    .mockResolvedValueOnce([card])
+    .mockResolvedValueOnce({
+      ...card,
+      reviewRevision: "after",
+      undo: { cardId: 7, reviewId: 12 },
+      reviewCount: 1,
+    });
+  const result = await api.submitReview(context, {
+    cardId: card.id,
+    rating: "hard",
+    expectedRevision: queue[0].revision,
+  });
+  expect(invoke).toHaveBeenLastCalledWith(
+    "plugin_flashcards",
+    expect.objectContaining({
+      method: "submitReview",
+      payload: expect.objectContaining({ rating: "struggle", expectedRevision: "before" }),
+    })
+  );
+  expect(result).not.toHaveProperty("undo");
+  await expect(
+    api.undoReview({ ...context, pluginId: "other" }, result.undoToken)
+  ).rejects.toMatchObject({ name: "PluginConflictError" });
+  vi.mocked(invoke).mockResolvedValueOnce({ ...card, reviewRevision: "restored" });
+  await expect(api.undoReview(context, result.undoToken)).resolves.toMatchObject({
+    reviewCount: 0,
+  });
+  await expect(api.undoReview(context, result.undoToken)).rejects.toMatchObject({
+    name: "PluginConflictError",
+  });
 });
 
 it("牌组查询只返回公开字段，创建固定工作区并刷新", async () => {

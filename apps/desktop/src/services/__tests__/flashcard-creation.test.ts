@@ -20,10 +20,6 @@ vi.mock("@/utils/markdown", () => ({
   getMarkdown: (nodes: { children: { text: string }[] }[]) =>
     nodes.map(node => node.children.map(leaf => leaf.text).join("")).join("\n"),
 }));
-vi.mock("@/constants/prompts", () => ({
-  FLASHCARD_GENERATION_PROMPT: "制卡",
-  FLASHCARD_GENERATION_USER_PROMPT: (text: string) => text,
-}));
 vi.mock("@/services/piLLM", () => ({ piStreamText: vi.fn() }));
 vi.mock("@/commands/flashcard", () => ({
   getFlashcardDeck: vi.fn(async () => ({ id: 1, name: "组" })),

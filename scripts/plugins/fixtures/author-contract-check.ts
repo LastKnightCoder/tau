@@ -449,6 +449,8 @@ export async function checkFlashcardContract(context: PluginContext) {
   await context.permissions.request([
     "flashcards:read",
     "flashcards:write",
+    "flashcards:readCards",
+    "flashcards:review",
     "ai:flashcardGeneration",
   ]);
   const capability = await context.ai.requestCapability("flashcardGeneration");
@@ -457,6 +459,19 @@ export async function checkFlashcardContract(context: PluginContext) {
   const drafts = await context.flashcards.generate({ content: "资料" });
   if (drafts[0]) await context.flashcards.createCard({ ...drafts[0], deckId: deck.id });
   await context.flashcards.openCreate({ mode: "ai", content: "资料" });
+  await context.flashcards.listCards({ deckId: deck.id, statuses: ["new", "review"] });
+  const [next] = await context.flashcards.getReviewQueue({ deckId: deck.id, limit: 1 });
+  if (next) {
+    const card = await context.flashcards.getCard(next.id);
+    if (!card) return;
+    await context.flashcards.previewReview(card.id);
+    const { undoToken } = await context.flashcards.submitReview({
+      cardId: card.id,
+      rating: "good",
+      expectedRevision: card.revision,
+    });
+    await context.flashcards.undoReview(undoToken);
+  }
   const own = await context.entities.create({ kind: "note", key: "flashcard-source" });
   await context.flashcards.generateAndSave({
     deckId: deck.id,
