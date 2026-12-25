@@ -5,6 +5,11 @@
 //! - 元数据、阅读状态、标签、阅读进度与 TXT `parse_options` 变更绝不触碰 `update_time`（原书重载键）；
 //! - 跨表标签改名/删除在单事务内同时改写 `ebooks` 与 `pdfs`。
 
+#[cfg(native_pdf)]
+mod pdf;
+#[cfg(native_pdf)]
+pub use pdf::*;
+
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -455,9 +460,24 @@ fn require_book(conn: &Connection, kind: BookKind, id: i64) -> Result<(), String
 
 fn hash_file_path(path: &Path) -> Result<String, String> {
     let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|e| e.to_string())?;
-    Ok(format!("{:x}", hasher.finalize()))
+    hash_stream(&mut file)
+}
+fn hash_stream(file: &mut impl std::io::Read) -> Result<String, String> {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buf = vec![0; 256 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    Ok(hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 fn resource_scope(context: &DatabaseCommandContext) -> library_resources::ResourceScope {
@@ -2787,24 +2807,37 @@ pub struct BookFileRequest {
     create_time: i64,
 }
 
+fn original_book(
+    app: &AppHandle,
+    context: &DatabaseCommandContext,
+    payload: &BookFileRequest,
+) -> Result<UnifiedBookEntry, String> {
+    let conn = open_scoped_database(app, Some(context))?;
+    let book = get_book_in(&conn, payload.kind, payload.id)?;
+    if book.update_time != payload.update_time
+        || book.create_time != payload.create_time
+        || book.file_path != payload.file_path
+        || book.source_id != payload.source_id
+        || book.remote_url != payload.remote_url
+        || book.content_hash != payload.content_hash
+    {
+        return Err("EBOOK_ORIGINAL_CHANGED".into());
+    }
+    Ok(book)
+}
+
 #[tauri::command]
 pub async fn ebook_read_file_bytes(
     app: AppHandle,
     payload: BookFileRequest,
     context: DatabaseCommandContext,
 ) -> Result<tauri::ipc::Response, String> {
+    #[cfg(native_pdf)]
+    if payload.kind == BookKind::Pdf && pdf_available() {
+        return Err("PDF_SESSION_REQUIRED".into());
+    }
     let read_source = move |app: &AppHandle, context: &DatabaseCommandContext| {
-        let conn = open_scoped_database(app, Some(context))?;
-        let book = get_book_in(&conn, payload.kind, payload.id)?;
-        if book.update_time != payload.update_time
-            || book.create_time != payload.create_time
-            || book.file_path != payload.file_path
-            || book.source_id != payload.source_id
-            || book.remote_url != payload.remote_url
-            || book.content_hash != payload.content_hash
-        {
-            return Err("EBOOK_ORIGINAL_CHANGED".into());
-        }
+        let book = original_book(app, context, &payload)?;
         let key = remote_key(&book);
         Ok::<_, String>((
             book.file_path,

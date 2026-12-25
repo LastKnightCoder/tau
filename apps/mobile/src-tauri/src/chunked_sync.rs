@@ -1,7 +1,7 @@
 use crate::plugin_files::TemporaryFile;
 use crate::plugin_provider::PluginProvider;
+use ring::digest;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -27,7 +27,11 @@ pub(crate) fn protocol() -> &'static Protocol {
     })
 }
 pub(crate) fn hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    digest::digest(&digest::SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 pub(crate) fn resource_prefix() -> String {
     format!("{}/resources/", protocol().namespace)

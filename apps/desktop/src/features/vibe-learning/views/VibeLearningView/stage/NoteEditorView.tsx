@@ -54,6 +54,7 @@ import {
 import { PPTNoteStage } from "./outputs/PPTNoteStage";
 import { ReportNoteStage } from "./outputs/ReportNoteStage";
 
+import { defaultContentEventBus } from "@/utils/event-bus/content-event-bus";
 import { useDatabaseCommands } from "@/hooks/useDatabaseCommands";
 
 const noteCommands = {
@@ -185,31 +186,30 @@ const NoteEditorView = memo((props: NoteEditorViewProps) => {
 
   useEffect(() => {
     const loaded = loadedNoteRef.current;
-    if (
+    const alreadyLoaded =
       note &&
       loaded?.commands === scoped &&
       loaded.note.id === note.id &&
       loaded.note.contentId === note.contentId &&
-      loaded.note.createTime === note.createTime
-    ) {
-      setLoading(false);
-      return;
-    }
-    let cancelled = false;
-    const loadContent = async () => {
+      loaded.note.createTime === note.createTime;
+    let sequence = 0;
+    const loadContent = async (refresh = false) => {
+      const request = ++sequence;
       loadedNoteRef.current = null;
-      setLoading(true);
+      if (!refresh) setLoading(true);
       try {
         if (note) {
-          setTitle(note.title);
-          latestTitleRef.current = note.title;
-          setCurrentNote(note);
-          currentNoteRef.current = note;
-          setContentId(note.contentId);
-          titleChangedRef.current = false;
-          contentDirtyRef.current = false;
+          if (!refresh) {
+            setTitle(note.title);
+            latestTitleRef.current = note.title;
+            setCurrentNote(note);
+            currentNoteRef.current = note;
+            setContentId(note.contentId);
+            titleChangedRef.current = false;
+            contentDirtyRef.current = false;
+          }
           const contentData = await scoped.getContentById(note.contentId);
-          if (cancelled) return;
+          if (request !== sequence) return;
           if (contentData) {
             setContent(contentData.content);
             latestContentRef.current = contentData.content;
@@ -227,16 +227,25 @@ const NoteEditorView = memo((props: NoteEditorViewProps) => {
           latestContentRef.current = DEFAULT_CONTENT;
         }
       } catch (error) {
-        if (cancelled) return;
+        if (request !== sequence) return;
         console.error("Failed to load note content:", error);
         toast.error(t("note.loadFailed"));
       } finally {
-        if (!cancelled) setLoading(false);
+        if (request === sequence) setLoading(false);
       }
     };
-    void loadContent();
+    if (alreadyLoaded) setLoading(false);
+    else void loadContent();
+    // 正文事件没有库标识，按当前笔记绑定的连接重新读取。
+    const unsubscribe =
+      note && getNoteSurface(note.type) === "mindmap"
+        ? defaultContentEventBus.subscribeToContent("content:updated", note.contentId, () => {
+            void loadContent(true);
+          })
+        : undefined;
     return () => {
-      cancelled = true;
+      sequence++;
+      unsubscribe?.();
     };
   }, [mainDbName, note, scoped]);
   useEffect(() => {

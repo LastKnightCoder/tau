@@ -138,6 +138,7 @@ const steps = [
   "rollup-prune",
   "session-files",
   "rollup-read",
+  "rollup-coverage",
   "collection-control",
   "frame-page",
   "refresh",
@@ -211,8 +212,21 @@ export interface ReplicaDiagnosticDetail {
   readonly tables?: readonly string[];
   readonly rowHash?: string;
   readonly documentHash?: string;
+  readonly frames?: number;
+  readonly reused?: number;
+  readonly reusedBytes?: number;
+  readonly pageBytes?: number;
+  readonly indexBytes?: number;
+  readonly missing?: number;
   readonly sqliteCode?: number;
   readonly conflictType?: number;
+  readonly sqliteExtendedCode?: number;
+  readonly operation?: "insert" | "update" | "delete";
+  readonly foreignKeys?: readonly {
+    readonly table: string;
+    readonly parent: string;
+    readonly fkid: number;
+  }[];
   readonly scopeHash?: string;
   readonly commitHash?: string;
   readonly reason?: string;
@@ -609,6 +623,11 @@ export function historyReplayBlocked(code: string) {
 }
 
 const reasons = new Set([
+  "frame-index-verified",
+  "frame-index-missing",
+  "frame-index-invalid",
+  "frame-index-unavailable",
+  "frame-index-skipped",
   "fileExists",
   "downloadFile",
   "listFiles",
@@ -769,6 +788,7 @@ export function replicaDiagnosticReason(value: unknown): string {
 }
 const cloneEvent = (event: ReplicaDiagnosticEvent): ReplicaDiagnosticEvent => ({
   ...event,
+  ...(event.foreignKeys ? { foreignKeys: event.foreignKeys.map(key => ({ ...key })) } : {}),
   ...(event.tables ? { tables: [...event.tables] } : {}),
 });
 export function readReplicaDiagnosticEvent(value: unknown): ReplicaDiagnosticEvent | undefined {
@@ -926,7 +946,10 @@ export function diagnoseReplicaDatabase(
 }
 function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
   if (!input || typeof input !== "object") return {};
-  const result: Record<string, number | string | readonly string[]> = {};
+  const result: Record<
+    string,
+    number | string | readonly string[] | NonNullable<ReplicaDiagnosticDetail["foreignKeys"]>
+  > = {};
   for (const key of [
     "schemaRevision",
     "protocolEpoch",
@@ -948,6 +971,12 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     "waiting",
     "conflicts",
     "conflictType",
+    "frames",
+    "reused",
+    "reusedBytes",
+    "pageBytes",
+    "indexBytes",
+    "missing",
     "applied",
     "durationMs",
     "businessMs",
@@ -1045,6 +1074,29 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
   }
   const tableName = (value: unknown): value is string =>
     typeof value === "string" && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(value);
+  if (input.operation === "insert" || input.operation === "update" || input.operation === "delete")
+    result.operation = input.operation;
+  if (
+    typeof input.sqliteExtendedCode === "number" &&
+    Number.isSafeInteger(input.sqliteExtendedCode) &&
+    input.sqliteExtendedCode > 255 &&
+    input.sqliteExtendedCode <= 0x7fffffff
+  )
+    result.sqliteExtendedCode = input.sqliteExtendedCode;
+  if (Array.isArray(input.foreignKeys)) {
+    const keys = input.foreignKeys.slice(0, 4).flatMap(key => {
+      if (
+        !key ||
+        !tableName(key.table) ||
+        !tableName(key.parent) ||
+        !Number.isSafeInteger(key.fkid) ||
+        key.fkid < 0
+      )
+        return [];
+      return [{ table: key.table, parent: key.parent, fkid: key.fkid }];
+    });
+    if (keys.length) result.foreignKeys = keys;
+  }
   if (tableName(input.table)) result.table = input.table;
   if (Array.isArray(input.tables))
     result.tables = Object.freeze([...new Set(input.tables.filter(tableName))].slice(0, 16));
@@ -1091,6 +1143,23 @@ export function latestReplicaFailure(events: readonly ReplicaDiagnosticEvent[]) 
   }
 }
 
+export function replicaFailureRollback(
+  events: readonly ReplicaDiagnosticEvent[],
+  failure: ReplicaDiagnosticEvent | undefined
+) {
+  if (!failure) return;
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (
+      event.syncRound === failure.syncRound &&
+      event.phase === "commit" &&
+      event.action === "rollback" &&
+      event.sqliteCode !== undefined
+    )
+      return event;
+  }
+}
+
 export function isReplicaRecovery(event: ReplicaDiagnosticEvent) {
   return event.step === "schema-recovery" || event.reason === "history-proof";
 }
@@ -1100,11 +1169,13 @@ export function recentReplicaDiagnostics(events: ReplicaDiagnosticEvent[], limit
   if (events.length <= limit) return events;
   if (limit <= 0) return [];
   const failure = latestReplicaFailure(events);
+  const rollback = replicaFailureRollback(events, failure);
   const recovery = events.filter(isReplicaRecovery).slice(-8);
   let excess = events.length - limit;
   return events
     .filter(event => {
-      if (!excess || event === failure || recovery.includes(event)) return true;
+      if (!excess || event === failure || event === rollback || recovery.includes(event))
+        return true;
       excess--;
       return false;
     })

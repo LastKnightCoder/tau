@@ -41,6 +41,7 @@ export interface ReplicaPeerEndpoint {
     deviceName?: string;
     schemaRevision: number;
     publishedSequence?: string;
+    coverageTarget?: string;
     now: number;
   }): Uint8Array | Promise<Uint8Array>;
   peerView(): ReplicaPeerView | Promise<ReplicaPeerView>;

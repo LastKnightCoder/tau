@@ -6,16 +6,10 @@ import {
   getCommandElementPath,
   type EditorCommand,
 } from "@tau/editor/api";
+import { HIGHLIGHT_COLORS, type Color } from "./variants";
+
 const isType = (ctx: { element: { type?: unknown } }, ...types: readonly string[]) =>
   types.includes(ctx.element.type as string);
-const HIGHLIGHT_COLORS = [
-  { value: "red", label: "红色", hex: "#ef4444" },
-  { value: "orange", label: "橙色", hex: "#f97316" },
-  { value: "yellow", label: "黄色", hex: "#eab308" },
-  { value: "green", label: "绿色", hex: "#22c55e" },
-  { value: "blue", label: "蓝色", hex: "#3b82f6" },
-  { value: "purple", label: "紫色", hex: "#a855f7" },
-] as const;
 const sourceTypes: readonly string[] = ["paragraph", "blockquote", "callout", "detail"];
 export const conversionCommands: EditorCommand[] = [
   {
@@ -33,7 +27,7 @@ export const conversionCommands: EditorCommand[] = [
         editor,
         {
           type: "highlight-block",
-          color: color as "red" | "orange" | "yellow" | "green" | "blue" | "purple",
+          color: color as Color,
         },
         { at: path }
       );

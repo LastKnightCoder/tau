@@ -28,7 +28,10 @@ import type {
   ReplicaResourceGcRequest,
 } from "@tau/database-replication/resource-gc-participant";
 import type { ReplicaRetentionRoots } from "@tau/database-replication/retention-roots";
-import type { ReplicaRollupEndpoint } from "@tau/database-replication/rollup-installation";
+import type {
+  ReplicaRollupEndpoint,
+  RollupFrameRequest,
+} from "@tau/database-replication/rollup-installation";
 import type {
   ReplicaAdmittedPublication,
   ReplicaCommitted,
@@ -173,6 +176,10 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
   };
   schemaMaterial: { input: undefined; output: Uint8Array };
   acceptSchema: { input: ReplicaSchemaAnnouncement; output: void };
+  rebuildRollupPage: {
+    input: RollupFrameRequest;
+    output: Uint8Array | undefined;
+  };
   framesPage: { input: string | undefined; output: ReplicaFramePage };
   knownEncodings: { input: readonly string[]; output: readonly string[] };
   backlog: { input: undefined; output: ReplicaBacklog };

@@ -13,9 +13,9 @@ import { FolderOpen, Loader2, Share2 } from "lucide-react";
 import type { TxtParseOptions } from "@tau/epub-engine/txt";
 import BottomSheet from "../../../components/BottomSheet";
 import { toast } from "../../../components/toast";
-import type { UnifiedBookEntry } from "../../../services/ebooks";
+import { nativePdfEnabled, type UnifiedBookEntry } from "../../../services/ebooks";
 import { useEbooksI18n } from "../i18n";
-import { importBookFromBytes } from "../importBookFile";
+import { importBookFromBytes, importPdfFile } from "../importBookFile";
 import { detectBookKindAndFormat, isSupportedBookFileName } from "../model";
 import { TxtSplitSheet } from "./TxtSplitSheet";
 
@@ -38,6 +38,7 @@ export function EbookImportSheet({
   useEffect(() => () => operation.cancel(), [open, operation]);
   usePageLifecycle({ onPause: () => operation.cancel(), onLeave: () => operation.cancel() });
   const inputRef = useRef<HTMLInputElement>(null);
+  const [percent, setPercent] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingTxt, setPendingTxt] = useState<{
     file: File;
@@ -63,6 +64,18 @@ export function EbookImportSheet({
       for (const file of fileList) {
         assertContentWriteContext(context);
         if (!operation.current(task)) return;
+        if (detectBookKindAndFormat(file.name).format === "pdf" && (await nativePdfEnabled())) {
+          setPercent(0);
+          lastResult = await importPdfFile(file, context, defaultTags, {
+            signal: task.signal,
+            progress: value => {
+              if (operation.current(task)) setPercent(value);
+            },
+          });
+          completed++;
+          setPercent(null);
+          continue;
+        }
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (!operation.current(task)) return;
         assertContentWriteContext(context);
@@ -90,6 +103,7 @@ export function EbookImportSheet({
         onClose();
       }
     } catch (err) {
+      if (!operation.current(task)) return;
       toast.error(
         t("import.failed", {
           count: completed,
@@ -98,6 +112,7 @@ export function EbookImportSheet({
       );
     } finally {
       setImporting(false);
+      setPercent(null);
       if (completed) void refreshBookQueries(client, { queryKey: ebooksQueryKeys.all() });
       if (inputRef.current) inputRef.current.value = "";
     }
@@ -174,6 +189,25 @@ export function EbookImportSheet({
             </div>
           </button>
 
+          {percent !== null && (
+            <div className="flex items-center gap-3 text-[13px]" role="status">
+              {percent < 100 ? (
+                <>
+                  <progress className="min-w-0 flex-1" max={100} value={percent} />
+                  {percent}%
+                  <button
+                    type="button"
+                    className="text-accent-text"
+                    onClick={() => operation.cancel()}
+                  >
+                    {t("reading.cancel")}
+                  </button>
+                </>
+              ) : (
+                t("import.saving")
+              )}
+            </div>
+          )}
           <div className="border-line-1 bg-surface flex items-start gap-2.5 rounded-2xl border p-3.5 text-[12.5px] leading-relaxed">
             <Share2 size={16} className="text-ink-3 mt-0.5 shrink-0" />
             <div className="text-ink-2">{t("import.shareHint")}</div>

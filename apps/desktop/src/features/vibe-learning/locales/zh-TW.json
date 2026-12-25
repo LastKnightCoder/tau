@@ -350,6 +350,8 @@
   "resource.extractFailed": "無法擷取網頁內容",
   "cloze.accuracy": "正確率：{{correct}} / {{total}} ({{percent}}%)",
   "task.generateFailed": "產生失敗",
+  "task.emptyResponse": "模型沒有回傳正文，請重試",
+  "task.invalidMindMap": "產生的心智圖格式無效，請重試",
   "task.saveFailed": "儲存失敗",
   "task.modelMissing": "請先在設定中設定 AI 模型",
   "phase.analyzing": "分析資料",

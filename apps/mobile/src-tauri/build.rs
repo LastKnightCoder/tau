@@ -29,7 +29,57 @@ fn prepare_bundled_plugins() {
     println!("cargo:rustc-env=TAU_BUNDLE_HASH={hash}");
 }
 
+fn pdfium() {
+    println!("cargo:rustc-check-cfg=cfg(native_pdf)");
+    let (platform, abi) = match std::env::var("TARGET").unwrap().as_str() {
+        "aarch64-linux-android" => ("android-arm64", "arm64-v8a"),
+        "armv7-linux-androideabi" => ("android-arm", "armeabi-v7a"),
+        "i686-linux-android" => ("android-x86", "x86"),
+        "x86_64-linux-android" => ("android-x64", "x86_64"),
+        "aarch64-apple-ios" => ("ios-device-arm64", ""),
+        "aarch64-apple-ios-sim" => ("ios-simulator-arm64", ""),
+        "x86_64-apple-ios" => ("ios-simulator-x64", ""),
+        _ => return,
+    };
+    println!("cargo:rustc-cfg=native_pdf");
+    println!("cargo:rerun-if-changed=../scripts/pdfium.mjs");
+    let result = std::process::Command::new("node")
+        .args(["../scripts/pdfium.mjs", platform, abi])
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "PDFium: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let folder = String::from_utf8(result.stdout).unwrap();
+    if abi.is_empty() {
+        println!("cargo:rustc-link-search=framework={folder}/lib");
+        // 静态库由 Xcode 弱链接，Cargo 同时构建的动态库也需要相同的链接参数。
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-weak_framework,pdfium");
+    } else {
+        println!("cargo:rustc-link-search=native={folder}/lib");
+        println!("cargo:rustc-link-lib=dylib=pdfium");
+        println!("cargo:rerun-if-changed=gen/android/app/src/main/jniLibs/{abi}/libpdfium.so");
+        println!("cargo:rerun-if-changed=gen/android/app/src/main/assets/pdfium-notices.txt");
+    }
+    let mut builder = bindgen::Builder::default()
+        .allowlist_function("FPDF.*")
+        .allowlist_var("FPDF.*")
+        .layout_tests(false)
+        .generate_comments(false);
+    for name in ["doc", "edit", "annot", "text", "transformpage"] {
+        builder = builder.header(format!("{folder}/include/fpdf_{name}.h"));
+    }
+    builder
+        .generate()
+        .expect("PDFium headers")
+        .write_to_file(Path::new(&std::env::var("OUT_DIR").unwrap()).join("pdfium.rs"))
+        .unwrap();
+}
+
 fn main() {
+    pdfium();
     println!("cargo:rustc-check-cfg=cfg(tau_mobile_ai)");
     println!("cargo:rerun-if-env-changed=TAU_MOBILE_ENABLE_AI");
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

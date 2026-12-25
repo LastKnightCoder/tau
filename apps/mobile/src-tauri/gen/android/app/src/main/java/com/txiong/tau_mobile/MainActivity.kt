@@ -388,14 +388,15 @@ class MainActivity : TauriActivity() {
             val file = File(directory, "${index}_${name}")
             target = file
             val reported = queryUriSize(uri) ?: 0L
-            val size = if (reported > SHARE_MAX_FILE_BYTES) {
+            val limit = if (name.endsWith(".pdf", ignoreCase = true)) 2L * 1024 * 1024 * 1024 else SHARE_MAX_FILE_BYTES
+            val size = if (reported > limit) {
               file.writeBytes(ByteArray(0))
               reported
             } else {
               val copied = contentResolver.openInputStream(uri)?.use { input ->
-                file.outputStream().use { output -> copyLimitedTo(input, output, SHARE_MAX_FILE_BYTES) }
+                file.outputStream().use { output -> copyLimitedTo(input, output, limit) }
               } ?: throw IllegalStateException("无法读取分享附件")
-              if (copied > SHARE_MAX_FILE_BYTES) file.writeBytes(ByteArray(0))
+              if (copied > limit) file.writeBytes(ByteArray(0))
               max(reported, copied)
             }
             files.put(JSONObject().apply {

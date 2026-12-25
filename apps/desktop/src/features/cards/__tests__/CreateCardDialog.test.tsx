@@ -14,12 +14,29 @@ vi.mock("@/components/ContentEditor", () => ({
   ),
 }));
 vi.mock("@/components/AddTag", () => ({
-  default: ({ tags, addTag }: { tags: string[]; addTag(tag: string): void }) => (
-    <button onClick={() => addTag("新标签")}>标签：{tags.join(",")}</button>
+  default: ({
+    tags,
+    addTag,
+    removeTag,
+  }: {
+    tags: string[];
+    addTag(tag: string): void;
+    removeTag(tag: string): void;
+  }) => (
+    <>
+      <button onClick={() => addTag("新标签")}>标签：{tags.join(",")}</button>
+      {tags.map(tag => (
+        <button key={tag} onClick={() => removeTag(tag)}>
+          移除 {tag}
+        </button>
+      ))}
+    </>
   ),
 }));
 
 import { CreateCardDialog } from "../components/CreateCardDialog";
+
+const draftContent = [{ type: "paragraph", children: [{ type: "formatted", text: "我的草稿" }] }];
 
 const prefill = {
   content: [{ type: "paragraph", children: [{ type: "formatted", text: "插件预填" }] }],
@@ -50,8 +67,7 @@ afterEach(() => {
 });
 
 it("预填模式显示预填内容，保存与取消都不改动跨会话草稿", async () => {
-  const draft = [{ type: "paragraph", children: [{ type: "formatted", text: "我的草稿" }] }];
-  localStorage.setItem("card-edit-content", JSON.stringify(draft));
+  localStorage.setItem("card-edit-content", JSON.stringify(draftContent));
   localStorage.setItem("card-edit-tags", JSON.stringify(["草稿标签"]));
   const onCreated = vi.fn();
   const onClose = vi.fn();
@@ -62,17 +78,38 @@ it("预填模式显示预填内容，保存与取消都不改动跨会话草稿"
   await click("保存");
   expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ tags: ["读书", "新标签"] }));
   expect(onCreated).toHaveBeenCalledWith({ id: 5 });
-  expect(JSON.parse(localStorage.getItem("card-edit-content")!)).toEqual(draft);
+  expect(JSON.parse(localStorage.getItem("card-edit-content")!)).toEqual(draftContent);
   expect(JSON.parse(localStorage.getItem("card-edit-tags")!)).toEqual(["草稿标签"]);
 });
 
+it.each([{ tags: ["工作"] }, { tags: ["工作", "读书/笔记"] }])(
+  "按标签新建时保留草稿标签 $tags，筛选标签只保存一次",
+  async ({ tags }) => {
+    localStorage.setItem("card-edit-content", JSON.stringify(draftContent));
+    localStorage.setItem("card-edit-tags", JSON.stringify(tags));
+    await render(<CreateCardDialog open scopeTag="读书/笔记" onClose={vi.fn()} />);
+    await click("保存");
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({ tags: ["工作", "读书/笔记"] })
+    );
+  }
+);
+
+it("手动移除筛选标签后，继续添加标签不会把它加回来", async () => {
+  localStorage.setItem("card-edit-content", JSON.stringify(draftContent));
+  await render(<CreateCardDialog open scopeTag="读书" onClose={vi.fn()} />);
+  await click("移除 读书");
+  await click("标签：");
+  await click("保存");
+  expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({ tags: ["新标签"] }));
+});
+
 it("不预填时沿用草稿，取消清空草稿", async () => {
-  const draft = [{ type: "paragraph", children: [{ type: "formatted", text: "我的草稿" }] }];
-  localStorage.setItem("card-edit-content", JSON.stringify(draft));
+  localStorage.setItem("card-edit-content", JSON.stringify(draftContent));
   await render(<CreateCardDialog open onClose={vi.fn()} />);
   expect(document.body.textContent).toContain("我的草稿");
   await click("取消");
-  expect(JSON.parse(localStorage.getItem("card-edit-content")!)).not.toEqual(draft);
+  expect(JSON.parse(localStorage.getItem("card-edit-content")!)).not.toEqual(draftContent);
 });
 
 it("切换语言保留预填草稿、标签和编辑器节点，不保存或清空持久草稿", async () => {

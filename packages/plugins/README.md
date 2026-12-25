@@ -72,7 +72,7 @@ Pi 引擎契约从公开 SDK 的 `@tau/plugins/agent-pi` 取得 `piNative`，返
 
 宿主可通过 subscribe/getRevision 响应状态与命令变化，listPlugins/listCommands 供开发台和命令面板使用；这些不是作者的公共业务 API。
 
-C08-A 为 activate 设置 10 秒期限；取消后最多再等 5 秒，不延长原期限。deactivate 和全部逆序资源清理共用 5 秒预算，超时后仍调用其余清理函数。激活超时或清理失败进入 restart-required，普通激活错误且清理成功仍可重试；listPlugins 的 error 保留失败原因。宿主重建时通过内部 restartRequired 集合共享隔离身份，不能通过注销/重新登记绕过；桌面在窗口内保留该集合，并等旧宿主收尾后建立新宿主。提前调用 dispose 的资源仍跟踪其 Promise，不把未决清理当成成功。生命周期与收口语义以 `packages/plugins` 实现为准。
+宿主为定义加载单独设置 30 秒期限。解析器在异步读取后检查取消信号，加载超时后可重新启用，迟到的结果不能创建实例。定义就绪后，实例创建、绑定与 activate 共用 10 秒期限。取消后最多再等 5 秒，不延长原期限。deactivate 和全部逆序资源清理共用 5 秒预算，超时后仍调用其余清理函数。激活超时或清理失败进入 restart-required，普通激活错误且清理成功仍可重试；listPlugins 的 error 保留失败原因。宿主重建时通过内部 restartRequired 集合共享隔离身份，不能通过注销/重新登记绕过；桌面在窗口内保留该集合，并等旧宿主收尾后建立新宿主。提前调用 dispose 的资源仍跟踪其 Promise，不把未决清理当成成功。生命周期与收口语义以 `packages/plugins` 实现为准。
 
 插件只通过注入的 `PluginContext` 注册命令和使用自己的存储。`register` 管理订阅等资源；命令自动登记清理。`deactivate` 用于释放业务资源，调用时 signal 已取消，不能用它进行新的存储写入。应在正常操作期间完成保存。
 

@@ -61,19 +61,23 @@ import type { EbookPageTheme } from "@tau/epub-engine";
 import { cn } from "@tau/ui";
 import type {
   BookAnnotationRecord,
+  BookSource,
   BookHighlightColor,
   BookMarkupStyle,
   UnifiedBookEntry,
 } from "../../../services/ebooks";
 import type { FlattenedTocItem } from "./toc";
 import {
+  nativePdfOverlays,
   buildMobileAnnotationBundle,
   createPdfMarkup,
   pdfOverlayRect,
   isEngineMarkupAnnotation,
   parseStoredPdfAnnotation,
 } from "./pdfAnnotationAdapter";
-import { getMobilePdfEngine } from "./pdfEngine";
+import { NativePdfLinks } from "./NativePdfLinks";
+import { nativePdf } from "./nativePdf";
+import { getMobilePdfEngine, pdfInput } from "./pdfEngine";
 import { PdfTouchSelection, type PdfToolbarPosition } from "./PdfTouchSelection";
 
 export interface PdfSelectionInfo {
@@ -109,11 +113,12 @@ export interface PdfFlowReaderHandle {
 
 interface PdfFlowReaderProps {
   book: UnifiedBookEntry;
-  bytes: Uint8Array;
+  source: BookSource;
   annotations: BookAnnotationRecord[];
   bookmarkedPages: ReadonlySet<number>;
   pageTheme: EbookPageTheme;
   initialPage?: number | null;
+  onUnavailable: (reason: unknown) => void;
   onOutlineLoaded: (toc: FlattenedTocItem[]) => void;
   onZoomChange: (percent: number) => void;
   onSnipEnd: () => void;
@@ -274,7 +279,7 @@ interface InnerStageProps extends PdfFlowReaderProps {
 
 function PdfInnerStage({
   book,
-  bytes,
+  source,
   annotations,
   bookmarkedPages,
   pageTheme,
@@ -313,6 +318,8 @@ function PdfInnerStage({
     state.selected[0] ? annotationKey(state.selected[0].ref) : ""
   );
   const search = useSearch();
+  const findRequest = useRef(new ReaderRequest()).current;
+  useEffect(() => () => findRequest.cancel(), [findRequest]);
   const interaction = useInteraction();
   const renderCap = useRender();
   const [zoomIdx, setZoomIdx] = useState(0);
@@ -393,19 +400,17 @@ function PdfInnerStage({
   useEffect(() => {
     if (!needsFingerprint) return;
     let active = true;
-    const data =
-      bytes.buffer instanceof ArrayBuffer
-        ? (bytes as Uint8Array<ArrayBuffer>)
-        : Uint8Array.from(bytes);
-    void crypto.subtle
-      .digest("SHA-256", data)
-      .then(digest => {
-        if (active)
-          setFingerprint(
-            Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join(
-              ""
+    const fingerprint =
+      source instanceof Uint8Array
+        ? crypto.subtle
+            .digest("SHA-256", Uint8Array.from(source))
+            .then(digest =>
+              Array.from(new Uint8Array(digest), v => v.toString(16).padStart(2, "0")).join("")
             )
-          );
+        : nativePdf(source).call<string>({ kind: "fingerprint" });
+    void fingerprint
+      .then(hash => {
+        if (active) setFingerprint(hash);
       })
       .catch(() => {
         if (active) toast.error(ebooksT("annotation.restoreFailed"));
@@ -413,10 +418,16 @@ function PdfInnerStage({
     return () => {
       active = false;
     };
-  }, [needsFingerprint, bytes]);
+  }, [needsFingerprint, source]);
   const sourceHash = book.contentHash || fingerprint;
+  useLayoutEffect(() => {
+    if (source instanceof Uint8Array) return;
+    const changed = nativePdf(source).setOverlays(nativePdfOverlays(annotations, sourceHash));
+    const affected = changed.filter(index => !!pages[index]);
+    if (affected.length) renderCap.invalidate({ pages: affected });
+  }, [source, annotations, sourceHash, renderCap, pages]);
 
-  const suppressed = useMemo(() => ({ bytes, keys: new Set<string>() }), [bytes]);
+  const suppressed = useMemo(() => ({ source, keys: new Set<string>() }), [source]);
   const nativeRenderers = useMemo<AnnotationRenderer[]>(() => {
     for (const record of annotations)
       for (const key of nativeOverlayKeys(record)) suppressed.keys.add(key);
@@ -686,12 +697,39 @@ function PdfInnerStage({
       return next;
     },
     search: async query => {
+      const task = findRequest.start();
       const q = query.trim();
       if (!q) {
         search.clear();
         return 0;
       }
-      await search.search({ text: q });
+      const result = await search.search({ text: q });
+      if (!findRequest.current(task)) return 0;
+      // 恢复批注会让引擎自动重扫。只有同一查询的最后一次扫描才能决定命中数。
+      if (result.status === "superseded" && search.getStatus() === "searching") {
+        await new Promise<void>(resolve => {
+          const done = () => {
+            for (const off of unsubscribe) off();
+            task.signal.removeEventListener("abort", done);
+            resolve();
+          };
+          const unsubscribe = [
+            search.onCompleted(done),
+            search.onFailed(done),
+            search.onCleared(done),
+            search.onCancelled(({ reason }) => {
+              if (reason !== "superseded") done();
+            }),
+          ];
+          task.signal.addEventListener("abort", done, { once: true });
+        });
+      }
+      if (
+        !findRequest.current(task) ||
+        search.getStatus() !== "complete" ||
+        search.getQuery()?.text !== q
+      )
+        return 0;
       const count = search.getHitCount();
       if (count > 0) search.goToHit(0);
       return count;
@@ -703,6 +741,7 @@ function PdfInnerStage({
       if (search.getHitCount() > 0) search.previousHit();
     },
     clearSearch: () => {
+      findRequest.cancel();
       search.clear();
     },
     clearSelection: () => {
@@ -794,7 +833,17 @@ function PdfInnerStage({
                 <RenderLayer />
               </div>
               <AnnotationLayer renderers={nativeRenderers} />
-              <LinkLayer />
+              {source instanceof Uint8Array ? (
+                <LinkLayer />
+              ) : (
+                !snipping && (
+                  <NativePdfLinks
+                    source={source}
+                    index={pageCtx.pageIndex}
+                    transform={pageCtx.transform}
+                  />
+                )
+              )}
               <SelectionLayer />
               <SearchLayer />
               {annotations
@@ -806,7 +855,7 @@ function PdfInnerStage({
                 .map(record => {
                   const box = pdfOverlayRect(record);
                   if (!box) return null;
-                  const scale = pageCtx.transform.viewScale;
+                  const viewBox = pageCtx.transform.pageToViewRect(box);
                   const margin = record.rowType === "margin";
                   return (
                     <button
@@ -819,11 +868,11 @@ function PdfInnerStage({
                       }
                       style={{
                         left: margin
-                          ? "min(calc(100% - 24px), " + Math.max(0, box.x * scale) + "px)"
-                          : box.x * scale,
-                        top: Math.max(0, box.y * scale),
-                        width: margin ? 22 : box.width * scale,
-                        height: margin ? 22 : box.height * scale,
+                          ? "min(calc(100% - 24px), " + Math.max(0, viewBox.x) + "px)"
+                          : viewBox.x,
+                        top: Math.max(0, viewBox.y),
+                        width: margin ? 22 : viewBox.width,
+                        height: margin ? 22 : viewBox.height,
                       }}
                       aria-label={ebooksT("reader.annotations")}
                       onClick={e => {
@@ -873,6 +922,11 @@ function PdfInnerStage({
 export const PdfFlowReader = forwardRef<PdfFlowReaderHandle, PdfFlowReaderProps>(
   function PdfFlowReader(props, ref) {
     const plugins = useMemo(buildMobilePdfPlugins, []);
+    const onUnavailable = useMemoizedFn(props.onUnavailable);
+    useLayoutEffect(() => {
+      if (props.source instanceof Uint8Array) return;
+      return nativePdf(props.source).onUnavailable(onUnavailable);
+    }, [props.source, onUnavailable]);
     const innerHandleRef = useRef<PdfFlowReaderHandle | null>(null);
     const passwordRef = useRef<string | undefined>(undefined);
 
@@ -900,10 +954,7 @@ export const PdfFlowReader = forwardRef<PdfFlowReaderHandle, PdfFlowReaderProps>
 
     const openDocument = (kernel: Kernel) => {
       void kernel.documents
-        .open(
-          { kind: "bytes", bytes: props.bytes.slice() },
-          { name: props.book.fileName, password: passwordRef.current }
-        )
+        .open(pdfInput(props.source), { name: props.book.fileName, password: passwordRef.current })
         .catch(() => undefined);
     };
 
@@ -911,7 +962,7 @@ export const PdfFlowReader = forwardRef<PdfFlowReaderHandle, PdfFlowReaderProps>
       <div className={cn("bg-surface relative flex min-h-0 min-w-0 flex-1 flex-col")}>
         <Viewer
           key={`pdf-${props.book.id}-${props.book.updateTime}`}
-          engine={getMobilePdfEngine()}
+          engine={getMobilePdfEngine(props.source)}
           plugins={plugins}
           onReady={openDocument}
           identity={PDF_IDENTITY}

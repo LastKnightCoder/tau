@@ -19,6 +19,7 @@ export async function upgradeWorkers(
       baseline: join(__dirname, "../../main/modules/database-replication/isolated-baseline.ts"),
       background: join(__dirname, "background-worker-fixture.ts"),
       "content-edit-worker": join(__dirname, "../../main/workers/content-edit.worker.ts"),
+      "replica-backup-worker": join(__dirname, "../../main/workers/replica-backup.worker.ts"),
       "replica-wal-worker": join(__dirname, "../../main/workers/replica-wal.worker.ts"),
       "replica-incremental-worker": join(
         __dirname,

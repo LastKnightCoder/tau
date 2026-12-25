@@ -465,6 +465,8 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
       return value.localSequence();
     case "peerPosition":
       return value.peerPosition();
+    case "rebuildRollupPage":
+      return value.rebuildRollupPage(request.input);
     case "rollupReceipt":
       return value.rollupReceipt(request.input);
     case "adoptRollup":

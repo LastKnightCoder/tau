@@ -37,6 +37,36 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe("生命周期期限与异常恢复", () => {
+  // Windows 启动时，Pi 扩展等待本地包就耗尽了原本留给 activate 的时间。
+  it("等待定义超过激活期限后，插件仍有独立的执行时间", async () => {
+    const host = new PluginHost({ workspaceId: "A", storage: createMemoryStorage() });
+    const loading = deferred();
+    const activating = deferred();
+    const plugin = definePlugin({
+      id,
+      name: "延迟加载",
+      version: "1.0.0",
+      create: () => ({
+        async activate(ctx) {
+          await activating.promise;
+          ctx.commands.register({ id: "run", title: "执行", run: () => 1 });
+        },
+      }),
+    });
+    host.registerDeferred(plugin, async () => {
+      await loading.promise;
+      return plugin;
+    });
+    const enabling = host.enable(id);
+    await vi.advanceTimersByTimeAsync(12_000);
+    loading.resolve();
+    await vi.advanceTimersByTimeAsync(9_000);
+    activating.resolve();
+    await enabling;
+    expect(await host.executeCommand(id + ":run")).toBe(1);
+    await host.dispose();
+  });
+
   // 播客首次导入历史音频时，单页提交超过了普通激活的期限。
   it("宿主持续准备资源时等待整页提交，提交前不开放命令", async () => {
     const gate = deferred();

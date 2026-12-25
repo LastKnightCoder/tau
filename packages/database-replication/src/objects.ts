@@ -3,6 +3,8 @@ import { Buffer } from "./bytes";
 import { createHash } from "./crypto";
 import { canonicalJson } from "@tau/db-schema/replication";
 
+export class ReplicaProviderSessionChanged extends Error {}
+
 export const bytesHash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 export function replicaObjectChallenge(name: string, bytes: Uint8Array) {
   const nonce = Buffer.from(globalThis.crypto.getRandomValues(new Uint8Array(32))).toString("hex");

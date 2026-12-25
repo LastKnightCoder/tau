@@ -458,5 +458,7 @@
   "activity.roundDownloaded": "Downloaded {{amount}}",
   "activity.roundUpdated": "Synced",
   "activity.stepStatus.skipped": "Skipped",
+  "activity.snapshotReused": "Snapshot reused {{amount}}",
+  "activity.snapshotDownloaded": "Snapshot downloaded {{amount}}",
   "activity.roundChunks": "Attachment chunks {{amount}}"
 }

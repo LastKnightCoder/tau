@@ -9,7 +9,7 @@ import {
   type ReplicaCheckpoint,
 } from "@tau/db-schema/replication";
 import * as encoding from "lib0/encoding";
-import { decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
+import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import {
   publishReplicaFieldClosure,
   receiveReplicaFieldClosure,
@@ -18,7 +18,8 @@ import {
   verifyReplicaFieldClosure,
   type ReplicaFieldObjects,
 } from "./large-field-transport";
-import { bytesHash, libraryObjectRoot } from "./objects";
+import { bytesHash, libraryObjectRoot, ReplicaProviderSessionChanged } from "./objects";
+import { replicaHttpFailure } from "./schedule";
 import { rollupIndexLimit, type PlannedRollupPage, type PageSource } from "./rollup-pages";
 import { decodeStoredPayload, encodeStoredPayload } from "./stored-payload";
 import { decodeStoredNativeValues, StoredValueReader } from "./stored-values";
@@ -89,6 +90,7 @@ export interface VerifiedReplicaRollup {
   parts(
     kind: ReplicaRollupSection,
     options?: {
+      only?: ReadonlySet<string>;
       local?: (part: ReplicaRollupPart) => Promise<Uint8Array | undefined>;
       check?: () => void;
     }
@@ -224,6 +226,46 @@ export function decodeReplicaRollupManifest(
 const root = (header: Pick<ReplicaRollupHeader, "source" | "epoch" | "protocolEpoch">) =>
   `${libraryObjectRoot(header.source, header.epoch)}data/epoch-${header.protocolEpoch}/rollups/`;
 export const replicaRollupObjectRoot = root;
+
+// 索引按清单中原包页的顺序平铺摘要。只能用它找候选，最终仍以清单的整页摘要为准。
+export const frameIndexLimit = 4 * 1024 * 1024;
+export const frameIndexName = (header: ReplicaRollupHeader, id: string) =>
+  `${root(header)}frame-index/${digest(id)}.bin`;
+// 索引是可再生的提示。取消、会话变更和服务端退避仍由外层同步轮次处理。
+export function frameIndexUnavailable(error: unknown): undefined {
+  let cause = error;
+  for (let depth = 0; depth < 4 && cause; depth++) {
+    const http = replicaHttpFailure(cause);
+    const detail =
+      typeof cause === "object"
+        ? (cause as {
+            name?: string;
+            code?: string;
+            status?: number;
+            statusCode?: number;
+            $metadata?: { httpStatusCode?: number };
+            cause?: unknown;
+          })
+        : undefined;
+    const status = Number(
+      detail?.status ?? detail?.statusCode ?? detail?.$metadata?.httpStatusCode ?? http?.status
+    );
+    if (
+      cause instanceof ReplicaProviderSessionChanged ||
+      detail?.name === "AbortError" ||
+      detail?.code === "ABORT_ERR" ||
+      detail?.code === "ERR_CANCELED" ||
+      http?.backoff ||
+      status === 429 ||
+      status === 503 ||
+      status === 401
+    )
+      throw error;
+    cause = detail?.cause;
+  }
+  return undefined;
+}
+
 async function put(provider: ReplicaObjectProvider, name: string, bytes: Uint8Array) {
   let saved = await provider.get(name);
   if (!saved) {
@@ -345,6 +387,20 @@ export async function publishReplicaRollup(
     const reused = new Map<string, ReplicaRollupPart>();
     const sources: PageSource[] = [];
     const batch = new Map<string, Uint8Array>();
+    let frameIndex: Uint8Array[] | undefined = beforeSeal ? [] : undefined;
+    let indexBytes = 0;
+    const indexFrames = (page: readonly Uint8Array[]) => {
+      if (!frameIndex) return;
+      indexBytes += page.length * 32;
+      if (indexBytes > frameIndexLimit) {
+        frameIndex = undefined;
+        return;
+      }
+      const hashes = Buffer.alloc(page.length * 32);
+      for (const [i, frame] of page.entries())
+        hashes.set(Buffer.from(bytesHash(frame), "hex"), i * 32);
+      frameIndex.push(hashes);
+    };
     let bytesCompleted = 0,
       pendingBytes = 0;
     const flush = async () => {
@@ -369,6 +425,7 @@ export async function publishReplicaRollup(
           if (!beforeSeal || plan.prior.kind !== kind) return invalid();
           sources.push(plan.source);
           const part = plan.prior;
+          if (kind === "frames" && frameIndex) indexFrames(plan.materialize());
           parts.push(part);
           reused.set(`${prefix}parts/${part.hash}.bin`, part);
           for (const root of plan.source.roots ?? []) declared.add(root);
@@ -403,6 +460,7 @@ export async function publishReplicaRollup(
           }
           if (plan) sources.push(roots.size ? { ...plan.source, roots: [...roots] } : plan.source);
         }
+        if (kind === "frames") indexFrames(page);
         const { raw, bytes } = encodeReplicaRollupPage(page);
         const hash = bytesHash(bytes);
         if (pendingBytes + bytes.byteLength > TRANSFER_BYTES) await flush();
@@ -450,6 +508,12 @@ export async function publishReplicaRollup(
       await beforeSeal(verified(reader, id, manifest));
     }
     source.check();
+    if (frameIndex?.length) {
+      await put(provider, frameIndexName(manifest, id), Buffer.concat(frameIndex)).catch(
+        frameIndexUnavailable
+      );
+      source.check();
+    }
     await put(provider, `${prefix}manifests/${id}.json`, bytes);
     if (report) {
       const index = sources.length === parts.length ? JSON.stringify(sources) : undefined;
@@ -533,7 +597,9 @@ function verified(
     if (!kinds.includes(kind)) return invalid();
     if (provider.prepareRollup && options && !options.local)
       windows ??= proofWindows(manifest, kind);
-    const selected = manifest.parts.filter(part => part.kind === kind);
+    const selected = manifest.parts.filter(
+      part => part.kind === kind && (!options?.only || options.only.has(part.hash))
+    );
     for (let offset = 0; offset < selected.length;) {
       const window = windows?.get(selected[offset]);
       if (window && window.length > 1 && provider.prepareRollup) {

@@ -3,6 +3,10 @@ use super::*;
 use rusqlite::session::Session;
 
 fn fixture() -> (Connection, CaptureScope, CaptureReceipt) {
+    fixture_for_actor("native")
+}
+
+fn fixture_for_actor(actor: &str) -> (Connection, CaptureScope, CaptureReceipt) {
     let mut db = Connection::open_in_memory().unwrap();
     db.execute_batch(include_str!(
         "../../../../../packages/db-schema/schema/main.sql"
@@ -13,7 +17,7 @@ fn fixture() -> (Connection, CaptureScope, CaptureReceipt) {
         source_id: "source".into(),
         generation: "generation".into(),
         epoch: "epoch".into(),
-        actor: "native".into(),
+        actor: actor.into(),
         profile_hash: "a".repeat(64),
         tables: vec!["facts".into()],
     };
@@ -265,6 +269,28 @@ fn stale_observation_wrong_head_and_business_delta_never_acknowledge_original_ba
         .unwrap_err()
         .contains("不能覆盖业务事实"));
 }
+#[test]
+fn reading_a_capture_does_not_report_a_rollback_but_an_aborted_write_does() {
+    let (db, scope, receipt) = fixture_for_actor("capture-read");
+    let mut db = super::super::main_connection::MainConnection::new(db);
+    let has_rollback = |db: &Connection| {
+        super::super::replica_diagnostics::recent(db)
+            .iter()
+            .any(|event| event["phase"] == "capture" && event["action"] == "rollback")
+    };
+    // 真机读取逆向变更时曾将只读事务结束误报为业务回滚。
+    {
+        let tx = capture_read_transaction(&db).unwrap();
+        inverse(&tx, &receipt, &scope).unwrap();
+    }
+    assert!(!has_rollback(&db));
+    {
+        let tx = db.transaction().unwrap();
+        assert!(tx.execute("UPDATE facts SET label=NULL", []).is_err());
+    }
+    assert!(has_rollback(&db));
+}
+
 #[test]
 fn inverted_batch_restores_original_observation_and_corrupt_parts_are_preserved() {
     let (db, scope, receipt) = fixture();

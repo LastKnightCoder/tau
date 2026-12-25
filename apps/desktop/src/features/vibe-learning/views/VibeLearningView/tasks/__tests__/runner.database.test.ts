@@ -490,3 +490,42 @@ it("编辑报告保留旧稿合法引用但不接受模型新增的范围外定�
     if (taskId) useVLTaskStore.getState().remove(taskId);
   }
 });
+
+it.each([
+  ["highlights", "  ", "task.emptyResponse"],
+  ["mindmap", "我先查看资源列表，并找到这本教材。", "task.invalidMindMap"],
+] as const)("生成 %s 时无效回答 %s 应失败并保留已有正文", async (kind, text, errorCode) => {
+  state.invoke.mockClear();
+  const { taskId } = await startVLTask({
+    kind,
+    projectId: 7,
+    mainDbName: "a",
+    resourceIds: [],
+    resourceNames: [],
+  });
+  finishGeneration(text);
+  await vi.waitFor(() =>
+    expect(useVLTaskStore.getState().tasks[taskId]).toMatchObject({ status: "failed", errorCode })
+  );
+  expect(state.invoke.mock.calls.some(([channel]) => channel === "content:update")).toBe(false);
+  useVLTaskStore.getState().remove(taskId);
+});
+
+it("多个根节点的导图失败后可在原任务重试，单根导图通过校验才写入", async () => {
+  state.invoke.mockClear();
+  const { taskId } = await startVLTask({
+    kind: "mindmap",
+    projectId: 7,
+    mainDbName: "a",
+    resourceIds: [],
+    resourceNames: [],
+  });
+  finishGeneration("- 第一章\n- 第二章");
+  await vi.waitFor(() => expect(useVLTaskStore.getState().tasks[taskId].status).toBe("failed"));
+  expect(state.invoke.mock.calls.some(([channel]) => channel === "content:update")).toBe(false);
+  await retryVLTask(taskId);
+  finishGeneration("- 数学\n  - 第一章\n  - 第二章");
+  await vi.waitFor(() => expect(useVLTaskStore.getState().tasks[taskId].status).toBe("succeeded"));
+  expect(state.invoke.mock.calls.some(([channel]) => channel === "content:update")).toBe(true);
+  useVLTaskStore.getState().remove(taskId);
+});

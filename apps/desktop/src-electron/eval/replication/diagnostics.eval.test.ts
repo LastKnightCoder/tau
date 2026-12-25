@@ -6,6 +6,7 @@ import { type ReplicaSyncProgress } from "@tau/database-replication/progress";
 import { afterEach, expect, it } from "vitest";
 import { canonicalJson } from "@tau/db-schema/replication";
 import {
+  bindReplicaDiagnostics,
   ReplicaDiagnostics,
   readReplicaDiagnosticState,
   sampleReplicaDiagnosticState,
@@ -14,6 +15,7 @@ import {
   replicaDiagnosticError,
   type ReplicaDiagnosticEvent,
 } from "@tau/database-replication/diagnostics";
+import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import type { ReplicaStore } from "@tau/database-replication/store";
 import {
@@ -39,6 +41,73 @@ it("手机历史失败进入诊断摘要后能关联发布阻塞，不保留数�
     errorCode: "CONTENT_HISTORY_INVALID",
   };
   expect(readReplicaDiagnosticEvent({ ...event, message: "private fault" })).toEqual(event);
+});
+
+// 手机白板删除曾只留下 SQLite 19，事务回滚后再检查已看不到孤立关联。
+it("移动回放在回滚前记录外键关系，日志轮转和反馈截短仍保留失败现场", async () => {
+  const driver = (await WasmReplicaRuntime.create()).open();
+  const db = driver.db;
+  const trace = new ReplicaDiagnostics({ ...namespace, actor: "phone" }, () => undefined);
+  bindReplicaDiagnostics(db, trace, "candidate");
+  try {
+    db.exec(`PRAGMA foreign_keys=ON;
+      CREATE TABLE boards(id INTEGER PRIMARY KEY,title TEXT);
+      CREATE TABLE pages(id INTEGER PRIMARY KEY,board INTEGER REFERENCES boards(id) ON DELETE RESTRICT);
+      INSERT INTO boards VALUES(1,'private-title')`);
+    driver.start(["boards"]);
+    db.exec("DELETE FROM boards");
+    const bytes = driver.take();
+    driver.stop();
+    db.exec("INSERT INTO boards VALUES(1,'private-title'); INSERT INTO pages VALUES(1,1)");
+    expect(() => db.transaction(() => driver.apply(bytes))()).toThrow();
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+    trace.emit(
+      "plan",
+      "unconfirmed",
+      { trigger: "retry", step: "reconcile" },
+      new Error("private-title")
+    );
+    for (let count = 0; count < 160; count++) trace.emit("transport", "summary", { count });
+    const snapshot = trace.snapshot();
+    const rollback = snapshot.recent.find(event => event.action === "rollback");
+    expect(rollback?.foreignKeys).toEqual([{ table: "pages", parent: "boards", fkid: 0 }]);
+    expect(
+      readReplicaDiagnosticEvent({
+        ...rollback,
+        foreignKeys: [
+          { table: "pages", parent: "boards", fkid: 0, rowid: 1, body: "private-title" },
+          { table: "private-title", parent: "boards", fkid: 0 },
+        ],
+      })?.foreignKeys
+    ).toEqual(rollback?.foreignKeys);
+    const message = replicaFeedbackMessage(
+      "feedback",
+      {
+        ...snapshot,
+        state: { registered: true, queues: {}, watermarks: [], watermarksTruncated: false },
+      },
+      1500
+    );
+    expect(message).toContain("pages");
+    expect(message).toContain("boards");
+    expect(message).not.toContain("private-title");
+    db.exec("UPDATE boards SET title='other-private-title'");
+    let offset = 0;
+    expect(() =>
+      db.transaction(() =>
+        driver.applyChanges(capacity => {
+          const chunk = bytes.subarray(offset, offset + capacity);
+          offset += chunk.length;
+          return chunk;
+        })
+      )()
+    ).toThrow();
+    const row = trace.snapshot().recent.at(-1);
+    expect(row).toMatchObject({ table: "boards", operation: "delete", action: "rollback" });
+    expect(JSON.stringify(row)).not.toContain("private-title");
+  } finally {
+    driver.close();
+  }
 });
 
 const stores: ReplicaStore[] = [];

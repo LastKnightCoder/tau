@@ -23,7 +23,7 @@ export interface RollupJob {
 
 export type RollupCommand =
   | { kind: "start"; job: RollupJob }
-  | { kind: "reply"; id: number; bytes?: Uint8Array };
+  | { kind: "reply"; id: number; bytes?: Uint8Array; indexUnavailable?: true };
 
 export type RollupMessage =
   | { kind: "prepare"; id: number; names: readonly string[] }

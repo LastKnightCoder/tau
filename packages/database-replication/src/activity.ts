@@ -36,6 +36,8 @@ type ActivityKey =
   | "activity.roundNoChange"
   | "activity.roundUpdated"
   | "activity.roundUploaded"
+  | "activity.snapshotReused"
+  | "activity.snapshotDownloaded"
   | "activity.settled"
   | "activity.slowCheckTitle"
   | "automatic.attachmentsFailed"
@@ -83,15 +85,36 @@ export function formatClock(timestamp: number | undefined, locale: string): stri
   });
 }
 
-export function formatRoundSummary(round: ReplicaSyncRoundSummary, t: Translate): string {
+export function formatRoundTrigger(round: ReplicaSyncRoundSummary, t: Translate): string {
+  return round.trigger === "follow-up" &&
+    (round.rollup || round.stages?.includes("verifying-rollup"))
+    ? t("activity.detail.rollups")
+    : t(`activity.trigger.${round.trigger}`);
+}
+
+export function formatRoundSummary(
+  round: ReplicaSyncRoundSummary,
+  t: Translate,
+  formatBytes: (bytes: number) => string
+): string {
   if (round.outcome === "error") return t("activity.roundError");
-  if (round.outcome === "no-change") return t("activity.roundNoChange");
+  if (round.outcome === "no-change" && !round.rollup) return t("activity.roundNoChange");
   const parts: string[] = [];
   if (round.uploaded > 0) parts.push(t("activity.roundUploaded", { amount: round.uploaded }));
   if (round.downloaded > 0) parts.push(t("activity.roundDownloaded", { amount: round.downloaded }));
   if (round.attachmentChunks > 0)
     parts.push(t("activity.roundChunks", { amount: round.attachmentChunks }));
-  return parts.length > 0 ? parts.join(" · ") : t("activity.roundUpdated");
+  if (round.rollup?.reused)
+    parts.push(t("activity.snapshotReused", { amount: formatBytes(round.rollup.reused) }));
+  if (round.rollup?.downloaded)
+    parts.push(
+      t("activity.snapshotDownloaded", {
+        amount: formatBytes(round.rollup.downloaded),
+      })
+    );
+  return parts.length > 0
+    ? parts.join(" · ")
+    : t(round.outcome === "no-change" ? "activity.roundNoChange" : "activity.roundUpdated");
 }
 
 export interface ReplicaActivityProps {
@@ -114,7 +137,8 @@ export function describeReplicaActivity(
     pendingLocal,
   }: ReplicaActivityProps,
   t: Translate,
-  locale: string
+  locale: string,
+  formatBytes: (bytes: number) => string
 ) {
   const lastCheckedClock = formatClock(lastCheckedAt, locale);
   const lastSyncedClock = formatClock(lastSyncedAt, locale);
@@ -240,7 +264,7 @@ export function describeReplicaActivity(
     if (view.activityMode === "settled" && latestRound) {
       return {
         lead: t("activity.settled"),
-        sub: formatRoundSummary(latestRound, t),
+        sub: formatRoundSummary(latestRound, t, formatBytes),
         metric: t("activity.duration", { time: formatDuration(latestRound.durationMs) }),
         metricAccent: false,
         tone: "ok",
@@ -262,9 +286,9 @@ export function describeReplicaActivity(
       return {
         lead: clock ? `${clock} ${t("automatic.current")}` : t("automatic.current"),
         sub:
-          latestRound.outcome === "no-change"
+          latestRound.outcome === "no-change" && !latestRound.rollup
             ? t("activity.idleNoChange")
-            : formatRoundSummary(latestRound, t),
+            : formatRoundSummary(latestRound, t, formatBytes),
         metric: t("activity.duration", { time: formatDuration(latestRound.durationMs) }),
         metricAccent: false,
         tone: "ok",

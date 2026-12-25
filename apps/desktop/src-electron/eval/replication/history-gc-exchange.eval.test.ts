@@ -38,6 +38,8 @@ import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { desktopLocalCapture } from "../../main/modules/database-replication/local-capture";
+import { desktopIncrementalPlanner } from "../../main/modules/database-replication/incremental-plan";
 import {
   LoopbackReplicaProvider,
   startLocalReplicaRelay,
@@ -280,6 +282,58 @@ for (const backend of ["node", "wasm"] as const)
       );
       expect(source.db.serialize()).toEqual(changedHeader);
       source.db.exec("DROP TRIGGER gc_changed_header");
+      if (backend === "node") {
+        // 桌面队列清空后，核准与封存仍须在回收事务内完成。
+        const file = join(directory, "queued.db");
+        writeFileSync(file, source.db.serialize());
+        const driver = new ReplicaDriver({}, file);
+        driver.db.exec(
+          "CREATE TABLE library_identity(id INTEGER PRIMARY KEY,source_id TEXT NOT NULL)"
+        );
+        driver.db.prepare("INSERT INTO library_identity VALUES(1,?)").run(configuration.source);
+        const policies = { ...rules, library_identity: { scope: "local" as const } };
+        const { signal } = new AbortController();
+        const queued = await ReplicaStore.open(
+          driver,
+          configuration,
+          policies,
+          undefined,
+          undefined,
+          standardReplicaCodecs,
+          {
+            ...options,
+            initialization: "resume",
+            backgroundPlan: prepareBackgroundPlan,
+            incrementalPlanner: desktopIncrementalPlanner(policies, signal),
+          }
+        );
+        try {
+          queued.reconcile();
+          const queue = desktopLocalCapture(queued, "generation", policies, signal);
+          const collect = () =>
+            executeReplicaHistoryGc(queued, authorization, queued.peerView(), 52, local);
+          ready = false;
+          expect(collect).toThrow("REPLICA_HISTORY_GC_PUBLICATION_BLOCKED");
+          expect(queue.pending()).toBe(false);
+          queued.reconcile();
+          ready = true;
+          const result = collect();
+          expect(collect().frame).toEqual(result.frame);
+          expect(queue.pending()).toBe(false);
+          queued.write(db =>
+            db.exec("UPDATE content_history_versions SET sequence=20 WHERE sequence=4")
+          );
+          expect(queue.pending()).toBe(true);
+          expect(() =>
+            queued.write(
+              () => undefined,
+              () => undefined
+            )
+          ).toThrow("REPLICA_CAPTURE_PENDING");
+        } finally {
+          queued.close();
+        }
+      }
       const committed = executeReplicaHistoryGc(a, authorization, a.peerView(), 52, local);
       expect(committed.event).toBe("a#2");
       const after = source.db.serialize();

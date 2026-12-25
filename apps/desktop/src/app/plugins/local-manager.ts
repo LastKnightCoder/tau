@@ -25,7 +25,7 @@ export { localPluginStateKey } from "./content-plugin-state";
 
 interface LocalPluginRecord {
   manifest: DesktopPluginManifest;
-  load(): Promise<DevelopmentPluginPackage>;
+  load(signal: AbortSignal): Promise<DevelopmentPluginPackage>;
 }
 
 export class LocalPluginManager {
@@ -250,17 +250,18 @@ export class LocalPluginManager {
   }
 
   private record(manifest: DesktopPluginManifest): LocalPluginRecord {
-    let snapshot: Promise<DevelopmentPluginPackage> | undefined;
+    let snapshot: DevelopmentPluginPackage | undefined;
     return {
       manifest,
-      load: () => {
-        snapshot ??= pluginWindowPackageKey({ manifest })
-          .then(key => this.loadPackage(manifest.id, key))
-          .catch(error => {
-            snapshot = undefined;
-            throw error;
-          });
-        return snapshot;
+      load: async signal => {
+        if (snapshot) return snapshot;
+        const key = await pluginWindowPackageKey({ manifest });
+        signal.throwIfAborted();
+        const artifact = await this.loadPackage(manifest.id, key);
+        // 超时后允许重新取包，旧请求返回时不能覆盖新快照。
+        signal.throwIfAborted();
+        snapshot = artifact;
+        return artifact;
       },
     };
   }

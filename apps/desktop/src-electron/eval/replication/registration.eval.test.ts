@@ -24,6 +24,7 @@ import {
   desktopRollupProofs,
 } from "../../main/modules/database-replication/registration-storage";
 import { desktopRollupReader } from "../../main/modules/database-replication/rollup-reader";
+import { buildIncrementalReader } from "./fixture";
 import { openDesktopReplicaRollupSnapshot } from "../../main/modules/database-replication/rollup-snapshot";
 import { AutomaticReplicaSync, bytesHash } from "@tau/database-replication/transport";
 import {
@@ -332,8 +333,10 @@ function fixture(persistent?: string) {
   };
 }
 
-it("本机重启复用已核验历史，目标、构建或凭据变化后重新核验", async () => {
+it("本机重启复用已核验历史，目标、构建或凭据变化后重新核验", async ({ onTestFinished }) => {
   const f = fixture();
+  const reader = await buildIncrementalReader();
+  onTestFinished(() => rmSync(reader.directory, { recursive: true, force: true }));
   const file = join(f.directory, "rollup.sqlite");
   const configuration = { source: "persistent-proof", epoch: "epoch", actor: "writer" };
   const objects = new Map<string, Uint8Array>();
@@ -409,7 +412,7 @@ it("本机重启复用已核验历史，目标、构建或凭据变化后重新�
       1,
       policies,
       options,
-      check => openDesktopReplicaRollupSnapshot(source, policies, options, check),
+      check => openDesktopReplicaRollupSnapshot(source, policies, options, check, reader.backup),
       { events: 1, bytes: 1024, intervalMs: 0 },
       desktopRollupProofs(library.generation, configuration, build, local.store),
       target => {

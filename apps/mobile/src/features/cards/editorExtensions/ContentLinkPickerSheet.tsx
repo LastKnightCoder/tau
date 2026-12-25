@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useInfiniteQuery } from "@tanstack/react-query";
 import { useDebounce } from "ahooks";
 import { FileSymlink, SearchX } from "lucide-react";
+import { stripSnippetDirectives } from "@tau/shared/search-snippet";
 import { cn } from "@tau/ui";
 
 import { SnapSheet } from "../../../components/SnapSheet";
@@ -45,7 +46,7 @@ export type ContentLinkPickerResult = ContentLinkTarget & {
 
 type PickerOption = { key: string; result: ContentLinkPickerResult; meta: string };
 
-const firstLine = (text: string | null | undefined) => text?.split("\n")[0]?.trim() ?? "";
+const firstLine = (text: string) => stripSnippetDirectives(text).split("\n")[0].trim();
 
 /** 统一搜索的结果；没有 contentId 的条目（如日记）不能被引用，返回 null */
 export function mapSearchResultToContentLinkResult(

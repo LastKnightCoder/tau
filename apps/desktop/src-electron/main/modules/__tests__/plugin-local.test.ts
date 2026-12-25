@@ -344,6 +344,21 @@ it("使用中的同步插件保留旧会话，允许重启并在启动时切换�
   });
 });
 
+it("扫描后出现未恢复的更新事务时，只阻断对应插件的缓存包加载", async () => {
+  const id = "test.recovery";
+  centerDownload(id)("1.0.0");
+  await invoke("plugin-local:stage-release", "r1");
+  const listed = (await invoke("plugin-local:scan")) as LocalPluginScan;
+  const manifest = listed.entries[0].manifest;
+  if (!manifest) throw new Error("缺少已安装插件清单");
+  const key = await pluginWindowPackageKey({ manifest });
+  const transactions = path.join(mock.root, ".editor/plugin-updates/transactions");
+  await mkdir(path.join(transactions, "test.other"));
+  await expect(invoke("plugin-local:load", id, key)).resolves.toMatchObject({ manifest });
+  await mkdir(path.join(transactions, id));
+  await expect(invoke("plugin-local:load", id, key)).rejects.toThrow("尚未恢复");
+});
+
 it.each([false, true])("中心版本安装即启用，更新保留意图，内容快照=%s", async editor => {
   mock.validationResult = { editor, whiteboard: false, metrics: [] };
   const id = "test.center";

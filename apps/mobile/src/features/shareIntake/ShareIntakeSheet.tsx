@@ -45,7 +45,7 @@ import {
 } from "../../services/content-write-context";
 import * as tauri from "../../services/tauri";
 import type { IncomingShareAttachment, IncomingShareBatch } from "../../types";
-import { readSharedBook } from "../../services/ebooks";
+import { nativePdfEnabled, readSharedBook } from "../../services/ebooks";
 import { useEbooksI18n } from "../ebooks/i18n";
 import { refreshBookQueries, ebooksQueryKeys } from "../ebooks/queries";
 import { useArticleTagsQuery } from "../articles/queries";
@@ -255,7 +255,7 @@ export function ShareIntakeSheet({
   ]);
 
   const oversizedCount = useMemo(
-    () => attachments.filter(item => item.oversized).length,
+    () => attachments.filter(item => item.oversized && !item.bookOnly).length,
     [attachments]
   );
   const validAttachments = useMemo(
@@ -313,7 +313,7 @@ export function ShareIntakeSheet({
   };
 
   const dropOversizedAttachments = () => {
-    setAttachments(prev => prev.filter(item => !item.oversized));
+    setAttachments(prev => prev.filter(item => !item.oversized || item.bookOnly));
   };
 
   const commitValidAttachments = async (
@@ -439,16 +439,26 @@ export function ShareIntakeSheet({
 
   const { t: bookText } = useEbooksI18n();
   const bookAttachments = attachments.filter(
-    item => !item.oversized && /\.(?:epub|pdf|mobi|azw3|txt)$/i.test(item.fileName)
+    item =>
+      (!item.oversized || item.bookOnly) && /\.(?:epub|pdf|mobi|azw3|txt)$/i.test(item.fileName)
   );
   const handleImportAsEbook = useSingleFlight(async () => {
     if (!bookAttachments.length || !beginOperation()) return;
     const completed = new Set<string>();
     try {
       const context = await captureContentWriteContext(database);
-      const { importBookFromBytes } = await import("../ebooks/importBookFile");
+      const { importBookFromBytes, importPdfFile } = await import("../ebooks/importBookFile");
       let last;
       for (const item of bookAttachments) {
+        if (/\.pdf$/i.test(item.fileName) && (await nativePdfEnabled())) {
+          last = await importPdfFile(
+            { batchId: batch.batchId, attachmentId: item.id, name: item.fileName },
+            context,
+            selectedTags
+          );
+          completed.add(item.id);
+          continue;
+        }
         const bytes = await readSharedBook(batch.batchId, item.id, context);
         last = await importBookFromBytes({
           fileName: item.fileName,
@@ -675,7 +685,7 @@ export function ShareIntakeSheet({
                       key={item.id}
                       className={cn(
                         "bg-hover relative aspect-square overflow-hidden rounded-[10px] border",
-                        item.oversized ? "border-danger" : "border-line-1"
+                        item.oversized && !item.bookOnly ? "border-danger" : "border-line-1"
                       )}
                     >
                       {item.previewDataUrl ? (
@@ -706,7 +716,7 @@ export function ShareIntakeSheet({
                         )}
                       >
                         {item.oversized
-                          ? t("file.oversized")
+                          ? t(item.bookOnly ? "file.bookOnly" : "file.oversized")
                           : formatAttachmentFileSize(item.size) || item.fileName}
                       </span>
                     </div>
@@ -745,11 +755,12 @@ export function ShareIntakeSheet({
                 <div className="divide-line-1/60 divide-y">
                   {attachments.map(item => {
                     const classification = classifyAttachmentFile(item.fileName);
-                    const iconBoxClass = item.oversized
-                      ? "bg-danger-soft text-danger"
-                      : classification.tagSlot !== null
-                        ? TAG_SLOT_CLASSES[classification.tagSlot]
-                        : "bg-hover text-ink-2";
+                    const iconBoxClass =
+                      item.oversized && !item.bookOnly
+                        ? "bg-danger-soft text-danger"
+                        : classification.tagSlot !== null
+                          ? TAG_SLOT_CLASSES[classification.tagSlot]
+                          : "bg-hover text-ink-2";
                     const sizeText = formatAttachmentFileSize(item.size);
                     return (
                       <div key={item.id} className="flex items-center gap-3 px-3.5 py-2.5">
@@ -765,7 +776,7 @@ export function ShareIntakeSheet({
                           <div
                             className={cn(
                               "truncate text-[13.5px] font-medium",
-                              item.oversized ? "text-danger" : "text-ink-1"
+                              item.oversized && !item.bookOnly ? "text-danger" : "text-ink-1"
                             )}
                           >
                             {item.fileName}
@@ -773,11 +784,11 @@ export function ShareIntakeSheet({
                           <div
                             className={cn(
                               "truncate text-[11.5px]",
-                              item.oversized ? "text-danger" : "text-ink-3"
+                              item.oversized && !item.bookOnly ? "text-danger" : "text-ink-3"
                             )}
                           >
                             {item.oversized
-                              ? `${t("file.oversized")}${sizeText ? ` · ${sizeText}` : ""}`
+                              ? `${t(item.bookOnly ? "file.bookOnly" : "file.oversized")}${sizeText ? ` · ${sizeText}` : ""}`
                               : sizeText || item.mimeType}
                           </div>
                         </div>

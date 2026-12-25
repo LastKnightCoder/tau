@@ -1440,6 +1440,113 @@ it.each(["node", "wasm"])(
   }
 );
 
+it("本机命中不等远端回收，等长改写后重新核验并从本机分片恢复", async () => {
+  const path = directory("local-read"),
+    store = await peer(join(path, "main.db"), "reader"),
+    remote = memoryProvider(),
+    files = new ReplicaResourceFiles(store, join(path, "files"), remote.provider, undefined, 0);
+  const input = join(path, "input");
+  const bytes = Buffer.from("original");
+  writeFileSync(input, bytes);
+  const reference = await files.importFile(input);
+  const listed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  remote.provider.list = async () => {
+    listed.resolve();
+    await release.promise;
+    return { names: [] };
+  };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const file = await files.resolve(reference);
+    if (!file) throw new Error("本机附件未就绪");
+    await vi.advanceTimersByTimeAsync(2000);
+    await listed.promise;
+    writeFileSync(file, Buffer.alloc(bytes.length, 42));
+    const restored = await files.resolve(reference);
+    if (!restored) throw new Error("恢复失败");
+    expect(readFileSync(restored)).toEqual(bytes);
+    expect(files.retentionPins().ids).toContain(resourceReferenceId(reference));
+  } finally {
+    release.resolve();
+    await files.close();
+    vi.useRealTimers();
+  }
+});
+
+async function cachePair() {
+  const root = directory("cache-reads"),
+    database = join(root, "main.db"),
+    folder = join(root, "files"),
+    store = await peer(database, "cache"),
+    { provider } = memoryProvider(),
+    files = new ReplicaResourceFiles(store, folder, provider, undefined, 0);
+  const refs = new Map<string, Buffer>();
+  for (const name of ["left", "right"]) {
+    const input = join(root, name);
+    const bytes = Buffer.from(name);
+    writeFileSync(input, bytes);
+    const ref = await files.importFile(input);
+    await files.transfer(ref);
+    refs.set(ref, bytes);
+  }
+  // 没有访问记录时按资源 ID 排序，先访问原本会被淘汰的那份。
+  const [first, second] = [...refs.keys()].sort();
+  return { database, folder, store, provider, files, first, second, refs };
+}
+
+it("打开后立即关库，重开回收仍优先保留最后访问的附件", async () => {
+  const { database, folder, store, provider, files, first, second, refs } = await cachePair();
+  const original = refs.get(first);
+  if (!original) throw new Error("缺少最近访问的原件");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await files.resolve(first);
+    await files.close();
+  } finally {
+    vi.useRealTimers();
+  }
+  store.close();
+  const reopened = await peer(database, "cache");
+  const reader = new ReplicaResourceFiles(
+    reopened,
+    folder,
+    provider,
+    undefined,
+    original.length * 2
+  );
+  await reader.trimCache();
+  expect(await reader.resolve(second, undefined, false)).toBeUndefined();
+  const retained = await reader.resolve(first, undefined, false);
+  if (!retained) throw new Error("最近访问的附件被提前回收");
+  expect(readFileSync(retained)).toEqual(original);
+  await reader.close();
+});
+
+it("索引只保护借用的附件，最后一个读取者退出后才可回收", async () => {
+  const { files, first, second } = await cachePair();
+  const firstReader = new AbortController(),
+    secondReader = new AbortController();
+  try {
+    const local = await files.resolve(first, undefined, { localUntil: firstReader.signal });
+    if (!local) throw new Error("缺少索引原件");
+    const bytes = readFileSync(local);
+    await files.resolve(first, undefined, { localUntil: secondReader.signal });
+    firstReader.abort();
+    await files.trimCache();
+    expect(await files.resolve(second, undefined, false)).toBeUndefined();
+    expect(readFileSync(local)).toEqual(bytes);
+    expect(files.retentionPins()).toEqual({ complete: true, ids: [resourceReferenceId(first)] });
+    secondReader.abort();
+    await files.trimCache();
+    expect(await files.resolve(first, undefined, false)).toBeUndefined();
+  } finally {
+    firstReader.abort();
+    secondReader.abort();
+    await files.close();
+  }
+});
+
 it("整批会话读取结束后才回收缓存，未上传原件只核验一次且原字节保留", async () => {
   // 旧库超出配额时，逐片段回收曾让一次会话重建重复请求全部冷候选。
   const path = directory("session-cache-batch"),

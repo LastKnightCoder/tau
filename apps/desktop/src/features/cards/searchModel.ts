@@ -2,6 +2,7 @@
  * 卡片库页内搜索纯模型：本地即时匹配 ∪ 主进程混合召回（FTS + 向量）的合并排序与命中摘录。
  */
 
+import { cleanSnippetText, distinctSnippet } from "@tau/shared/search-snippet";
 import type { ICard } from "@/types";
 import { clampText, richTextPlainText } from "@tau/shared/rich-text-text";
 import type { CardSearchHit } from "./types";
@@ -38,19 +39,7 @@ function matchTextScore(
   return 0;
 }
 
-/** 轻洗 Markdown 语法符号，供卡片底部或列表行的纯文本摘录展示 */
-export function cleanSnippetText(raw: string): string {
-  return raw
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_`~>]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function focusWindow(text: string, query: string): string {
-  const cleaned = cleanSnippetText(text);
+function focusWindow(cleaned: string, query: string): string {
   if (!cleaned) return "";
   const lower = cleaned.toLowerCase();
   const terms = parseSearchTerms(query);
@@ -156,10 +145,11 @@ export function mergeCardSearch(
       if (overflowText && textMatchesAnyTerm(overflowText, terms)) {
         snippet = focusWindow(overflowText, trimmed);
       } else if (remote?.snippet) {
-        const candidate = focusWindow(remote.snippet, trimmed);
-        if (candidate && (!tagHit || textMatchesAnyTerm(candidate, terms))) {
-          snippet = candidate;
-        }
+        const candidate = distinctSnippet(
+          focusWindow(cleanSnippetText(remote.snippet), trimmed),
+          visibleText
+        );
+        if (!tagHit || textMatchesAnyTerm(candidate, terms)) snippet = candidate;
       }
     }
 

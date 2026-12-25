@@ -6,7 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { searchCatalog } from "@/commands/entity";
 import { searchDataTableRows, searchHybridContent } from "@/commands/fts";
 import useSettingStore from "@/stores/useSettingStore";
-import { useSearchContent } from "../queries";
+import { resultDisplay, useSearchContent } from "../queries";
 import type { PaletteSearchType } from "../searchMeta";
 import type { SearchResult } from "@/types";
 import type { CatalogSearchResult } from "@/types/search";
@@ -204,5 +204,38 @@ it("切换语言只更新来源失败提示，不重复查询或替换结果", a
     ]).toEqual(calls);
   } finally {
     await act(async () => desktopLocaleSource.setLocale(originalLocale));
+  }
+});
+
+it("全局搜索先去掉引用定位和容器属性再截取摘要，保留嵌套文字与附件名", () => {
+  const section = {
+    headingPath: "资料",
+    blockStart: 0,
+    blockEnd: 1,
+    chunkIndex: 0,
+    text: [
+      "::::columns",
+      ":::column{width=50}",
+      ':highlight[:pdfref[原文]{pdfId=42 page=5 label="原文"}]{color=yellow}',
+      ':::file-attachment{fileName="工作_计划.pdf" localFilePath="/private/docs" uuid="123"}',
+      ":::",
+      ":::",
+      "::::",
+    ].join("\n"),
+  };
+  const { snippet } = resultDisplay({ ...article, section }, 60, 20);
+  expect(snippet).toContain("原文 工作_计划.pdf");
+  expect(snippet).toContain("资料");
+  expect(snippet).not.toMatch(/:{3}|private|uuid/);
+});
+
+it("章节没有额外正文时不重复标题，也不展示半截节点数据", () => {
+  const section = { headingPath: article.title, blockStart: 0, blockEnd: 0, chunkIndex: 0 };
+  for (const text of [
+    ':chat-ref[年度计划]{session="42"}',
+    'json="{&quot;type&quot;:',
+    ':::video{src="/private/video"\n',
+  ]) {
+    expect(resultDisplay({ ...article, section: { ...section, text } }).snippet).toBe("");
   }
 });

@@ -12,6 +12,9 @@ import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { useMobilePlugins } from "../../../app/plugins/context";
 import { useAppContext } from "../../../app/AppContext";
 import { captureContentWriteContext } from "../../../services/content-write-context";
+import { validateDatabaseName } from "../../../services/database-name";
+import { listDatabases } from "../../../services/tauri";
+import { useDatabaseNameErrorText } from "../../../components/DatabaseNameInput";
 import { mobileReplicaPairings } from "../../../services/replica-registration-storage";
 import { pairMobileReplicaLibrary } from "../../../services/replica-pairing";
 import { toast } from "../../../components/toast";
@@ -59,6 +62,7 @@ export function PairLibraryForm({
   recovery?: RecoveryPairing & { setBusy: (value: boolean) => void };
 }) {
   useSyncI18n();
+  const nameError = useDatabaseNameErrorText();
   const plugins = useMobilePlugins();
   const [operation, setOperation] = useState<ReplicaLibraryPairingOperation>();
   const [loaded, setLoaded] = useState(Boolean(onRejoin));
@@ -160,9 +164,6 @@ export function PairLibraryForm({
         await onRejoin(pairing.trim());
         return;
       }
-      const normalized = name.trim().endsWith(".db") ? name.trim() : `${name.trim()}.db`;
-      if (!pending && (!/^[A-Za-z\d_.-]+$/.test(normalized) || normalized.includes("..")))
-        throw new Error(syncTranslator.t("pair.nameInvalid"));
       if (recovery) {
         await recovery.check();
         check();
@@ -174,14 +175,24 @@ export function PairLibraryForm({
         )
           throw new Error(syncTranslator.t("pair.wrongLibrary"));
       }
-      const request =
-        pending ??
-        (await mobileReplicaPairings.begin({
+      let request = pending;
+      if (!request) {
+        const { databases } = await listDatabases();
+        check();
+        const choice = validateDatabaseName(
+          name,
+          databases.map(item => item.name)
+        );
+        if (!choice.ok) throw new Error(nameError(choice.error));
+        if (!/^[A-Za-z\d_.-]+$/.test(choice.normalized) || choice.normalized.includes(".."))
+          throw new Error(syncTranslator.t("pair.nameInvalid"));
+        request = await mobileReplicaPairings.begin({
           id: crypto.randomUUID(),
-          name: normalized,
+          name: choice.normalized,
           providerId,
           pairing,
-        }));
+        });
+      }
       if (
         request.phase === "requested" &&
         readReplicaPairing(request.request.pairing).schemaRevision > SCHEMA_REVISION
@@ -227,7 +238,9 @@ export function PairLibraryForm({
             ? syncTranslator.t("pair.wrongLibrary")
             : message.includes("REPLICA_PAIRING_INVALID")
               ? syncTranslator.t("pair.qrInvalid")
-              : message
+              : message.includes("REPLICA_PUBLICATION_CONFLICT: 已有同名资料库登记")
+                ? syncTranslator.t("pair.nameTaken")
+                : message
         );
       }
     } finally {

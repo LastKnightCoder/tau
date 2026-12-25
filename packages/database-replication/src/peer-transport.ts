@@ -538,6 +538,7 @@ export class ReplicaPeerChannel {
       const record = await this.endpoint.preparePeerWatermark({
         schemaRevision: this.schemaRevision,
         publishedSequence,
+        coverageTarget: this.endpoint.rebuildRollupPage ? this.provider.targetIdentity : undefined,
         now: Date.now(),
       });
       const confirmed = this.currentDigest === bytesHash(record);

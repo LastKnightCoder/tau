@@ -102,7 +102,7 @@ import {
   replicaDatabaseConnection,
   replicaDatabasePhysicalConnection,
 } from "./managed";
-import { ReplicaResourceFiles } from "./resource-files";
+import { ReplicaResourceFiles, type LocalResourceRead } from "./resource-files";
 import { SessionReceipts } from "./session-receipts";
 import { desktopLocalCapture } from "./local-capture";
 import { desktopIncrementalPlanner } from "./incremental-plan";
@@ -1582,7 +1582,7 @@ export class DesktopReplicaHost {
     name: string,
     reference: string,
     check: () => void = () => undefined,
-    foreground = true
+    foreground: boolean | LocalResourceRead = true
   ): Promise<string | undefined> {
     const session = this.sessions.get(key(name));
     if (!session?.resources) throw new Error("资料库资源同步尚未就绪");
@@ -1613,6 +1613,7 @@ export class DesktopReplicaHost {
         session.confirming?.catch(() => undefined),
         session.sync.stop(),
         session.provider.close(),
+        session.resources?.close(),
         session.drainPlanner?.(),
         session.checkpoints?.drain(),
         session.localCapture?.drain()?.catch(() => undefined),

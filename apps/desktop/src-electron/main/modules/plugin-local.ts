@@ -7,7 +7,7 @@ import {
   assertDesktopPluginCompatibility,
   type DesktopPluginPackage as DevelopmentPluginPackage,
 } from "../../../shared/plugin-package";
-import { isContentPlugin } from "@tau/plugins/package";
+import { assertLocalId, isContentPlugin } from "@tau/plugins/package";
 import { copyJson } from "@tau/plugins/host";
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import { mkdir } from "node:fs/promises";
@@ -90,8 +90,8 @@ import {
   deletePluginComment,
   API_ORIGIN,
 } from "../services/plugin-center";
-import { recordStage } from "./perf-record";
-import type { LocalPluginSource, LocalPluginUpdate } from "@/types/plugin-local";
+import { measureMainPerfStage, recordStage } from "./perf-record";
+import type { LocalPluginSource } from "@/types/plugin-local";
 
 const directory = () => path.join(PathUtil.getAppDir(), "plugins");
 const protectPluginTasks = <T>(id: string, action: () => Promise<T>) =>
@@ -110,14 +110,20 @@ export default {
     const preferences = new LocalPluginPreferences(directory());
     await measureStartup("settings-load", () => userSetting.getSettingSnapshot());
     await measureStartup("preferences-load", () => preferences.load());
-    const readManagedPackage = async (id: string, updateState?: readonly LocalPluginUpdate[]) => {
-      const maintenance = updateState ?? (await updates.list());
-      if (maintenance.some(item => item.id === id && item.blocked))
-        throw new Error("插件更新尚未恢复");
-      const artifact = await packages.load(id);
+    const readManagedPackage = async (id: string, expectedPackageKey?: string) => {
+      assertLocalId(id);
+      const blocked = await measureMainPerfStage(`plugin-local:transaction:${id}`, () =>
+        updates.isBlocked(id)
+      );
+      if (blocked) throw new Error("插件更新尚未恢复");
+      const artifact = await measureMainPerfStage(`plugin-local:package:${id}`, () =>
+        packages.load(id, expectedPackageKey)
+      );
       if (artifact.manifest.platform === "portable" && app.isPackaged) {
-        const source = (await updates.sources([id]))[id];
-        assertDesktopPackageSource(artifact.manifest, source, API_ORIGIN, app.isPackaged);
+        const sources = await measureMainPerfStage(`plugin-local:source:${id}`, () =>
+          updates.sources([id])
+        );
+        assertDesktopPackageSource(artifact.manifest, sources[id], API_ORIGIN, app.isPackaged);
       }
       return artifact;
     };
@@ -556,12 +562,7 @@ export default {
       if (typeof expectedPackageKey !== "string" || !/^[a-f0-9]{64}$/.test(expectedPackageKey))
         throw new Error("插件包身份无效");
       if (!preferences.enabled(id, false)) throw new Error("插件未启用");
-      const maintenance = await updates.list();
-      if (maintenance.some(item => item.id === id && item.blocked))
-        throw new Error("插件更新尚未恢复");
-      const artifact = await packages.load(id, expectedPackageKey);
-      const source = (await updates.sources([id]))[id];
-      assertDesktopPackageSource(artifact.manifest, source, API_ORIGIN, app.isPackaged);
+      const artifact = await readManagedPackage(id, expectedPackageKey);
       if (!preferences.enabled(id, false)) throw new Error("插件未启用");
       return artifact;
     });

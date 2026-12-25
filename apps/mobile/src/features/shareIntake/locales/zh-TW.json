@@ -41,6 +41,7 @@
   "warn.dropOversized": "移除超限",
   "warn.truncated": "本次分享數量超出單批上限，已自動保留前幾項（略過 {{count}} 項）。",
   "warn.allRemoved": "已移除全部附件，可輸入文字說明或取消",
+  "file.bookOnly": "僅可收入書庫",
   "file.oversized": "超出 50 MB 上限",
   "remove.attachment": "移除附件",
   "done.card": "已儲存為卡片",

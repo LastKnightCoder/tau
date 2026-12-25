@@ -16,7 +16,7 @@ import {
   piSessionDispose,
   piSessionPrompt,
 } from "@/commands/piSession";
-import { toPiChatMessages } from "@/services/piLLM";
+import { piTextOf, toPiChatMessages } from "@/services/piLLM";
 import { buildPiPromptPayload } from "./piPromptPayload";
 import { remoteResourceToLocal } from "@/utils/resouce";
 import { getToolRegistryAgentTools } from "@/agent/toolRegistryAgentTools";
@@ -149,14 +149,13 @@ export function runPiAgent(
 
     unsubscribe = onPiSessionEvent(sessionId, event => {
       if (event.type === "message_end" && event.message.role === "assistant") {
-        const message = event.message as unknown as {
-          content: Array<{ type: string; text?: string }>;
-        };
-        const text = message.content
-          .filter(block => block.type === "text")
-          .map(block => block.text ?? "")
-          .join("\n\n");
-        if (text) lastAssistantText = text;
+        // 工具轮的说明和纯思考轮都不能充当最终正文。
+        const message = event.message;
+        lastAssistantText =
+          message.stopReason === "toolUse" ||
+          message.content.some(block => block.type === "toolCall")
+            ? ""
+            : piTextOf(message);
       }
       if (event.type === "agent_settled") settled = true;
       onEvent?.(event);

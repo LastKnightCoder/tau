@@ -26,6 +26,7 @@
   "batch.delete": "刪除",
   "batch.deleteTitle": "確認刪除 {{count}} 本電子書？",
   "batch.deleteDesc": "將同時移除關聯的 {{annotations}} 條劃線批註與 {{bookmarks}} 個書籤。",
+  "import.saving": "正在驗證並儲存 PDF…",
   "import.title": "加入電子書",
   "import.pickLocal": "從本機「檔案」匯入",
   "import.pickLocalDesc": "支援 .epub / .pdf / .mobi / .azw3 / .txt · SHA-256 自動去重",

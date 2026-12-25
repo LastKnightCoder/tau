@@ -38,6 +38,7 @@ import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication"
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { ReplicaStore } from "@tau/database-replication/store";
+import { bytesHash } from "@tau/database-replication/transport";
 import { desktopMainReplicaStoreOptions } from "../../main/modules/database-replication/main-storage";
 import { desktopReplicaCodecs } from "../../main/modules/database-replication/codecs";
 import {
@@ -45,8 +46,186 @@ import {
   type DesktopSyncUpgrade,
 } from "../../main/modules/database-replication/pending-upgrade";
 import { upgradeWorkers } from "./activation-worker-fixture";
+import FlashcardTable from "../../main/modules/tables/flashcard";
+import { prepareFlashcardQuestion } from "./flashcard-fixture";
+import { createOwnedTable, columns } from "./table-reference-fixture";
 
 afterEach(resetAfterEach);
+
+async function capturedLibrary(onTestFinished: Parameters<typeof upgradeWorkers>[0]) {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "projections.db");
+  writeFileSync(file, await projectImage(1));
+  const connect = receiptConnection(file, workers, () => ({ onReconcileNeeded: () => undefined }));
+  return async () => {
+    const session = await connect();
+    const { store } = session;
+    const { policies } = auditMainReplicationCatalog(readReplicationCatalog(store.driver.db));
+    const queue = workers.desktopLocalCapture(
+      store,
+      "generation",
+      policies,
+      session.activation.signal
+    );
+    return {
+      store,
+      queue,
+      db: managedReplicaDatabase(store),
+      async close() {
+        session.activation.abort();
+        await session.close(false);
+      },
+    };
+  };
+}
+
+it.for(["连续确认", "重开恢复"])(
+  "本机队列%s时可新建闪卡、评分和撤销，按重置起点重放",
+  { timeout: 60000 },
+  async (mode, { onTestFinished }) => {
+    const connect = await capturedLibrary(onTestFinished);
+    let session = await connect();
+    const { db } = session;
+    const replica = new Database(":memory:");
+    initializeReplicaMainSchema(replica, "bench");
+    const target = await open(replica, {}, session.store.checkpoint());
+    try {
+      await session.store.reconcileRemote();
+      const deck = FlashcardTable.createDeck(db, { name: "复习" });
+      const [card] = FlashcardTable.createFlashcards(db, {
+        cards: [
+          {
+            deckId: deck.id,
+            type: "qa",
+            ...(await prepareFlashcardQuestion("题目")),
+            data: { answer: "答案" },
+          },
+        ],
+      });
+      const review = () =>
+        FlashcardTable.submitReview(db, {
+          cardId: card.id,
+          deckId: deck.id,
+          rating: "hard",
+        });
+      const read = () => FlashcardTable.getFlashcard(session.db, card.id);
+      const first = review();
+      if (!first) throw new Error("缺少评分结果");
+      expect(read()).toMatchObject({ reviewCount: 1, dueTime: first.dueTime });
+      FlashcardTable.undoReview(db, first.undo);
+      expect(read()).toMatchObject({ reviewCount: 0, dueTime: card.dueTime });
+      review();
+      FlashcardTable.resetCardProgress(db, card.id);
+      const latest = review();
+      if (!latest) throw new Error("缺少重置后的评分");
+      const expected = { reviewCount: 1, dueTime: latest.dueTime, status: latest.status };
+      expect(session.queue.pending()).toBe(true);
+      expect(read()).toMatchObject(expected);
+      // 即使本机缓存仍指向旧的到期日，事实齐备后也应按最后一次重置重新排期。
+      db.prepare("UPDATE flashcards SET due_time=? WHERE id=?").run(card.dueTime, card.id);
+      if (mode === "重开恢复") {
+        await session.close();
+        session = await connect();
+      }
+      const { store, queue } = session;
+      await store.reconcileRemote();
+      expect(queue.pending()).toBe(false);
+      expect(read()).toMatchObject(expected);
+      expect((await store.flushPublicationsRemote()).pending).toBe(false);
+      for (const frame of store.frames()) await target.receive(frame);
+      target.reconcile();
+      const other = managedReplicaDatabase(target);
+      const id = other.prepare("SELECT id FROM flashcards").pluck().get() as number;
+      expect(FlashcardTable.getFlashcard(other, id)).toMatchObject(expected);
+      expect(other.prepare("SELECT count(*) FROM flashcard_reviews").pluck().get()).toBe(2);
+      target.assertOriginalReplay();
+    } finally {
+      target.close();
+      await session.close();
+    }
+  }
+);
+
+it(
+  "无效闪卡排期在入队前整笔回滚，后续正常评分仍能同步",
+  { timeout: 60000 },
+  async ({ onTestFinished }) => {
+    const connect = await capturedLibrary(onTestFinished);
+    const { store, db, queue, close } = await connect();
+    try {
+      await store.reconcileRemote();
+      const deck = FlashcardTable.createDeck(db, { name: "排期校验" });
+      const [card] = FlashcardTable.createFlashcards(db, {
+        cards: [
+          {
+            deckId: deck.id,
+            type: "qa",
+            ...(await prepareFlashcardQuestion("评分")),
+            data: { answer: "答案" },
+          },
+        ],
+      });
+      const review = () =>
+        FlashcardTable.submitReview(db, { deckId: deck.id, cardId: card.id, rating: "normal" });
+      await store.reconcileRemote();
+      // 旧路径先提交并确认了未知版本的评分，直到排期重放才失败。
+      expect(
+        db.transaction(() => {
+          review();
+          db.prepare("UPDATE flashcard_reviews SET schedule_version=99 WHERE card_id=?").run(
+            card.id
+          );
+        })
+      ).toThrow(/算法版本/);
+      expect(FlashcardTable.getFlashcard(db, card.id)?.reviewCount).toBe(0);
+      expect(queue.pending()).toBe(false);
+      review();
+      await store.reconcileRemote();
+      expect(() =>
+        db.prepare("UPDATE flashcards SET schedule_seed='{}' WHERE id=?").run(card.id)
+      ).toThrow(/排期起点/);
+      expect(() =>
+        db.prepare("UPDATE flashcard_reviews SET rating='unknown' WHERE card_id=?").run(card.id)
+      ).toThrow(/评分无效/);
+      // 大事务经临时文件分页，不能只校验内存里的变化集。
+      expect(() =>
+        db
+          .prepare("UPDATE flashcard_reviews SET notes=?,schedule_context=NULL WHERE card_id=?")
+          .run("x".repeat(3 * 1024 * 1024), card.id)
+      ).toThrow(/调度上下文/);
+      expect(queue.pending()).toBe(false);
+      review();
+      await store.reconcileRemote();
+      expect(FlashcardTable.getFlashcard(db, card.id)?.reviewCount).toBe(2);
+      expect(queue.pending()).toBe(false);
+    } finally {
+      await close();
+    }
+  }
+);
+
+it("本机队列中的表格新增正文持有，确认前后均保留项目和表格两份引用", async ({ onTestFinished }) => {
+  const connect = await capturedLibrary(onTestFinished);
+  const { store, db, close } = await connect();
+  try {
+    await store.reconcileRemote();
+    const count = () => db.prepare("SELECT ref_count FROM contents WHERE id=1").pluck().get();
+    expect(count()).toBe(1);
+    db.transaction(() =>
+      createOwnedTable(db, {
+        columns,
+        rows: [{ id: "row", detailContentId: 1 }],
+      })
+    )();
+    expect(count()).toBe(2);
+    db.prepare("UPDATE contents SET update_time=update_time+1 WHERE id=1").run();
+    expect(count()).toBe(2);
+    await store.reconcileRemote();
+    expect(count()).toBe(2);
+  } finally {
+    await close();
+  }
+}, 60000);
 
 it("本机优先提交在开库核验前落盘，写入失败整笔回滚，退出重开后只发布一次", async ({
   onTestFinished,
@@ -226,6 +405,60 @@ it("本机优先连续编辑使旧计划失效，重新转换后接收端与本�
     target.close();
   }
 }, 60000);
+
+// 真机在上一轮水位上传期间继续编辑，迟到的 published 确认曾导致整库回放。
+it.for(["仅回执", "外部提交", "触发器副作用"])(
+  "编辑先于设备水位确认时，只有纯回执可续接本机队列（%s）",
+  { timeout: 60000 },
+  async (scenario, { onTestFinished }) => {
+    const connect = await capturedLibrary(onTestFinished);
+    const { store, db, queue, close } = await connect();
+    try {
+      await store.reconcileRemote();
+      await store.preparePeerHorizon();
+      const record = store.preparePeerWatermark({ schemaRevision: 1, now: 1 });
+      const digest = bytesHash(record);
+      const audits = () =>
+        store.diagnostics
+          .snapshot()
+          .recent.filter(
+            e => e.action === "start" && (e.step === "fact-audit" || e.step === "replay")
+          ).length;
+      const count = () => Number(db.prepare("SELECT count(*) FROM replica_events").pluck().get());
+      const before = count();
+      const opening = audits();
+      db.exec("INSERT INTO home_panel_layout VALUES('local',1,0,1)");
+      if (scenario === "外部提交") {
+        const outside = new Database(store.driver.db.name);
+        try {
+          outside.exec("UPDATE project SET title='outside' WHERE id=1");
+        } finally {
+          outside.close();
+        }
+      } else if (scenario === "触发器副作用") {
+        store.driver.db
+          .exec(`CREATE TEMP TRIGGER edit_on_receipt AFTER UPDATE OF published ON main.replica_peer_records
+          BEGIN UPDATE project SET title='outside' WHERE id=1; END`);
+      }
+      store.confirmPeer(digest);
+      await store.preparePeerHorizon("records");
+      expect(store.knownPeerRecords([digest])[0].published).toBe(1n);
+      expect(() => store.framesPage()).toThrow(/REPLICA_CAPTURE_PENDING/);
+      if (scenario === "仅回执") {
+        await store.reconcileRemote();
+        expect(queue.pending()).toBe(false);
+        expect(count()).toBe(before + 1);
+        expect(audits()).toBe(opening);
+      } else {
+        await expect(store.reconcileRemote()).rejects.toThrow(/REPLICA_UNTRACKED_WRITE/);
+        expect(queue.pending()).toBe(true);
+        expect(count()).toBe(before);
+      }
+    } finally {
+      await close();
+    }
+  }
+);
 
 it("首次核验前修改同一行仍能识别上次退出后的外部改写，本机编辑保留且不误发", async ({
   onTestFinished,

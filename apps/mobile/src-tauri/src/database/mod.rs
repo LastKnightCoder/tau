@@ -30,6 +30,8 @@ pub(crate) mod capture;
 pub(crate) mod capture_registration;
 mod collaboration;
 mod common;
+#[cfg(native_pdf)]
+pub(crate) use common::DatabaseCommandContext;
 mod content_contracts;
 pub(crate) use content_contracts::{ensure_source, entity_reference};
 mod content_intent_history;

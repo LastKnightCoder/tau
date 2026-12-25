@@ -74,6 +74,31 @@ describe("mergeCardSearch", () => {
     expect(result.snippets.has(2)).toBe(false);
   });
 
+  it("搜索摘录保留链接文字，隐藏截断的属性、节点载荷和卡面已有内容", () => {
+    const link = ":content-link[下一次到五星]{refId=1 contentId=6 contentType=article}";
+    const payload = ':tau-node[]{type="tau.contract-payload" json="{&quot;type&quot;:{}}"}';
+    const result = mergeCardSearch(
+      [
+        card(1),
+        card(2),
+        card(3, { content: [paragraph("今天收盘"), paragraph("下一次到五星")] }),
+        card(4),
+      ],
+      "估值",
+      [
+        { id: 1, snippet: link + payload + "，指数是多少" },
+        { id: 2, snippet: ':tau-node[]{type="tau.contract-payload" json="{&quot;type&quot;:' },
+        { id: 3, snippet: "今天收盘 " + link },
+        { id: 4, snippet: ":content-link[中证全指]{refId=1 contentId=6 contentType=a…" },
+      ]
+    );
+
+    expect(result.snippets.get(1)).toBe("下一次到五星，指数是多少");
+    expect(result.snippets.has(2)).toBe(false);
+    expect(result.snippets.has(3)).toBe(false);
+    expect(result.snippets.get(4)).toBe("中证全指");
+  });
+
   it("纯语义召回无字面重合时仍保留主进程排序并清洗 Markdown 摘录", () => {
     const semanticA = card(10, { content: [paragraph("记笔记的长期复利")] });
     const semanticB = card(11, { content: [paragraph("双链与主题整理")] });

@@ -41,6 +41,7 @@
   "warn.dropOversized": "Remove oversized",
   "warn.truncated": "Exceeded batch limit; kept the first items (skipped {{count}}).",
   "warn.allRemoved": "All attachments removed. Add text or cancel.",
+  "file.bookOnly": "Book library only",
   "file.oversized": "Exceeds 50 MB limit",
   "remove.attachment": "Remove attachment",
   "done.card": "Saved as card",

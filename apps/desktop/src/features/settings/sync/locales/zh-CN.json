@@ -455,5 +455,7 @@
   "activity.roundDownloaded": "下载 {{amount}} 条",
   "activity.roundUpdated": "已同步数据",
   "activity.stepStatus.skipped": "已跳过",
+  "activity.snapshotReused": "快照复用 {{amount}}",
+  "activity.snapshotDownloaded": "快照下载 {{amount}}",
   "activity.roundChunks": "附件分片 {{amount}} 个"
 }

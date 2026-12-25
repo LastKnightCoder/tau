@@ -65,7 +65,8 @@ import { toast } from "../../components/toast";
 import { MOBILE_AI_ENABLED } from "../../config/aiFeature";
 import { useWindowClass } from "../../router/windowClass";
 import {
-  readBookFileBytes,
+  loadBookSource,
+  type BookSource,
   uploadBookBinary,
   type BookAnnotationRecord,
   type BookHighlightColor,
@@ -208,8 +209,9 @@ export function EbookDetailPage({
   const pdfRef = useRef<PdfFlowReaderHandle | null>(null);
   const companionRef = useRef<BookCompanionHandle | null>(null);
 
-  // 原书二进制与按需拉取状态
-  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  // 原书来源与按需拉取状态
+  const [source, setSource] = useState<BookSource | null>(null);
+  const bytes = source instanceof Uint8Array ? source : null;
   const [bytesPending, setBytesPending] = useState(false);
   const [bytesLoading, setBytesLoading] = useState(true);
   const [downloading, setDownloading] = useState(false);
@@ -240,7 +242,8 @@ export function EbookDetailPage({
   const [currentSpineIndex, setCurrentSpineIndex] = useState(0);
   const [currentProgress, setCurrentProgress] = useState(0);
   const [pdfPageIndex, setPdfPageIndex] = useState(Math.max(0, (initialPage ?? 1) - 1));
-  const [pdfPageCount, setPdfPageCount] = useState(1);
+  const [renderedPageCount, setPdfPageCount] = useState(0);
+  const pdfPageCount = renderedPageCount || book?.pageCount || 1;
   const [pdfZoomPct, setPdfZoomPct] = useState(100);
   const [pdfSnipActive, setPdfSnipActive] = useState(false);
   const [pdfToolbarPosition, setPdfToolbarPosition] = useState<PdfToolbarPosition>("top");
@@ -308,7 +311,7 @@ export function EbookDetailPage({
     },
     [fileKey]
   );
-  // 加载本地已缓存的原书字节；若未下载则进入 PendingBookView（离线可读同步批注）
+  // 打开本机原书；若未下载则进入 PendingBookView（离线可读同步批注）
   useEffect(() => {
     const book = currentBook.current;
     if (!book) return;
@@ -324,16 +327,16 @@ export function EbookDetailPage({
     setDownloadError(null);
     if (book.filePending) {
       loadedBytesKeyRef.current = "";
-      setBytes(null);
+      setSource(null);
       setBytesPending(true);
       setBytesLoading(false);
       return;
     }
-    void readBookFileBytes(book, { allowDownload: false })
+    void loadBookSource(book, { allowDownload: false })
       .then(data => {
         if (!cancelled) {
           loadedBytesKeyRef.current = identityKey;
-          setBytes(data);
+          setSource(data);
           setBytesPending(false);
           setBytesLoading(false);
         }
@@ -343,7 +346,7 @@ export function EbookDetailPage({
         loadedBytesKeyRef.current = "";
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.includes("RESOURCE_PENDING")) {
-          setBytes(null);
+          setSource(null);
           setBytesPending(true);
         } else {
           setDownloadError(bookErrorMessage(err, ebooksT("reader.downloadFailed")));
@@ -386,10 +389,10 @@ export function EbookDetailPage({
     setDownloading(true);
     setDownloadError(null);
     try {
-      const data = await readBookFileBytes(book, { allowDownload: true });
+      const data = await loadBookSource(book, { allowDownload: true });
       if (token !== requestId.current) return;
       loadedBytesKeyRef.current = fileKey;
-      setBytes(data);
+      setSource(data);
       setBytesPending(false);
       void refetchBook();
       void refreshBookQueries(client, { queryKey: ebooksQueryKeys.list() });
@@ -1381,7 +1384,7 @@ export function EbookDetailPage({
               <Loader2 size={24} className="text-accent animate-spin" />
               <span className="text-ink-2 text-[13px]">{ebooksT("reading.opening")}</span>
             </div>
-          ) : bytesPending || !bytes ? (
+          ) : bytesPending || !source || (kind !== "pdf" && !bytes) ? (
             <PendingBookView
               book={book}
               annotations={annotations}
@@ -1499,11 +1502,23 @@ export function EbookDetailPage({
                     key={fileKey}
                     ref={pdfRef}
                     book={book}
-                    bytes={bytes}
+                    source={source}
                     annotations={annotations}
                     bookmarkedPages={bookmarkedPages}
                     pageTheme={prefs.typography.pageTheme}
                     initialPage={initialPage}
+                    onUnavailable={error => {
+                      if (loadedBytesKeyRef.current !== fileKey) return;
+                      loadedBytesKeyRef.current = "";
+                      setSource(null);
+                      setReady(false);
+                      setBytesPending(true);
+                      setDownloadError(
+                        String(error).includes("RESOURCE_PENDING")
+                          ? null
+                          : bookErrorMessage(error, ebooksT("reader.downloadFailed"))
+                      );
+                    }}
                     onOutlineLoaded={setToc}
                     onZoomChange={setPdfZoomPct}
                     onToolbarPosition={setPdfToolbarPosition}
@@ -1547,7 +1562,7 @@ export function EbookDetailPage({
                       }
                     }}
                   />
-                ) : (
+                ) : bytes ? (
                   <EpubFlowReader
                     key={JSON.stringify([fileKey, book.parseOptions])}
                     ref={epubRef}
@@ -1610,7 +1625,7 @@ export function EbookDetailPage({
                     onImageClick={img => setLightboxImg(img)}
                     onMarginPinsChange={setMarginPins}
                   />
-                )}
+                ) : null}
 
                 {/* iPad 单栏页边批注栏（216px 虚线分隔，优先按正文行纵坐标对齐） */}
                 {showMarginColumn && (
