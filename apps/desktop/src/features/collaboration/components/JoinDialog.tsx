@@ -5,16 +5,18 @@
 
 import { useRef, useState, type ClipboardEvent, type KeyboardEvent } from "react";
 import { Check } from "lucide-react";
+import {
+  JOIN_CODE_LENGTH,
+  isCompleteJoinCode,
+  sanitizeJoinCode,
+} from "@tau/collaboration/src/join-code";
 import { Button, Dialog, DialogBody, Input } from "@tau/ui";
 import { joinCollaboration } from "@/commands";
 import { collaborationFailureText, useCollaborationI18n } from "../i18n";
 
-const SEGMENTS = 3;
 const SEGMENT_LENGTH = 4;
-const CODE_LENGTH = SEGMENTS * SEGMENT_LENGTH;
+const SEGMENTS = JOIN_CODE_LENGTH / SEGMENT_LENGTH;
 const PLACEHOLDERS = ["K7QX", "M3AZ", "9BCD"];
-
-const clean = (value: string) => value.replace(/[^0-9a-z]/gi, "").toUpperCase();
 
 export function JoinDialog({
   open,
@@ -32,9 +34,10 @@ export function JoinDialog({
   const [sent, setSent] = useState(false);
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
   const code = segments.join("");
+  const complete = isCompleteJoinCode(code);
 
   const fill = (raw: string, from: number) => {
-    const text = clean(raw).slice(0, CODE_LENGTH - from * SEGMENT_LENGTH);
+    const text = sanitizeJoinCode(raw);
     setSegments(prev => {
       const next = [...prev];
       for (let i = from; i < SEGMENTS; i++) {
@@ -49,7 +52,7 @@ export function JoinDialog({
   };
 
   const submit = async () => {
-    if (code.length !== CODE_LENGTH || busy) return;
+    if (!complete || busy) return;
     setBusy(true);
     setError(undefined);
     try {
@@ -71,7 +74,7 @@ export function JoinDialog({
     }
   };
   const onPaste = (index: number) => (event: ClipboardEvent<HTMLInputElement>) => {
-    const text = clean(event.clipboardData.getData("text"));
+    const text = sanitizeJoinCode(event.clipboardData.getData("text"));
     if (text.length <= SEGMENT_LENGTH) return;
     event.preventDefault();
     fill(text, index);
@@ -106,7 +109,7 @@ export function JoinDialog({
               variant="primary"
               loading={busy}
               loadingText={t("join.submitting")}
-              disabled={code.length !== CODE_LENGTH}
+              disabled={!complete}
               onClick={() => void submit()}
             >
               {t("join.submit")}

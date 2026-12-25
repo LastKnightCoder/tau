@@ -2,12 +2,13 @@
 import { useEffect, useState } from "react";
 import { ClipboardPaste, Loader2 } from "lucide-react";
 import type { JoinRequestResult } from "@tau/collaboration";
+import { isCompleteJoinCode, parseJoinCode } from "@tau/collaboration/src/join-code";
 import { BottomSheet } from "../../components/BottomSheet";
 import { useNavigator } from "../../router";
 import { useJoinCollaborationI18n, joinFailureText, joinTranslator } from "./join.i18n";
 import { collaborationManager } from "./core/manager";
 import { useCollaborationStore } from "./core/store";
-import { isCompleteJoinCode, JoinCodeInput, sanitizeJoinCode } from "./components/JoinCodeInput";
+import { JoinCodeInput } from "./components/JoinCodeInput";
 
 export function JoinCollabSheet(props: {
   onClose: () => void;
@@ -27,8 +28,8 @@ export function JoinCollabSheet(props: {
     void window.navigator.clipboard
       ?.readText()
       .then(text => {
-        const candidate = sanitizeJoinCode(text ?? "");
-        if (!disposed && isCompleteJoinCode(candidate)) setClipboardCode(candidate);
+        const candidate = parseJoinCode(text ?? "");
+        if (!disposed && candidate) setClipboardCode(candidate);
       })
       .catch(() => {});
     return () => {

@@ -790,6 +790,11 @@ describe("正式 Cloudflare 协作能力", () => {
       ).toBe(200);
       const source = (await admin("export", undefined, "GET")).value;
       source.format = format;
+      source.tables.invitations.push({
+        document_id: id,
+        code_hash: createHash("sha256").update("AB01CDEF2345").digest("hex"),
+        expires_at: Date.now() + 86400000,
+      });
       source.tables.devices.find((device: { id: string }) => device.id === retired.id).banned = 1;
       const merges = [{ source_id: retired.id, target_id: owner.id, created_at: 1 }];
       const migrations = [
@@ -841,6 +846,14 @@ describe("正式 Cloudflare 协作能力", () => {
       expect(metadata.tables.collaboration_migrations).toEqual(
         restored.tables.collaboration_migrations
       );
+      const guest = await register("访客");
+      const join = (code: string) => request("/v1/join-requests", "POST", { code }, guest);
+      expect((await join("ab01-cdef 2345")).value).toMatchObject({
+        status: "pending",
+        documentId: id,
+      });
+      await request(`/v1/documents/${id}/invitation`, "POST", {}, owner);
+      expect((await join("AB01CDEF2345")).value.code).toBe("INVALID_CODE");
     }
   );
 

@@ -1,4 +1,5 @@
 export * from "./protocol";
+export * from "./join-code";
 export { prepareNodeResourceUpdate, prepareNodeMetadataUpdate } from "./node-resource-update";
 export { replaceText } from "./shared-values";
 export {

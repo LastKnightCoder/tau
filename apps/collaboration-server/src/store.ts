@@ -8,6 +8,8 @@ import * as Y from "yjs";
 import {
   ASSET_PREFIX,
   CollaborationError,
+  generateJoinCode,
+  parseJoinCode,
   DocumentProtocolStore,
   DocumentWriteQueue,
   DocumentOperationLedger,
@@ -644,8 +646,7 @@ export class CollaborationStore {
 
   rotateCode(id: string, deviceId: string) {
     this.authorize(id, deviceId, true);
-    const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
-    const code = Array.from(randomBytes(12), value => alphabet[value % alphabet.length]).join("");
+    const code = generateJoinCode();
     const expiresAt = Date.now() + 7 * DAY;
     this.db
       .prepare(
@@ -657,11 +658,11 @@ export class CollaborationStore {
   }
 
   requestJoin(code: string, deviceId: string): JoinRequestResult {
+    const normalized = parseJoinCode(code);
+    if (!normalized) return fail("INVALID_CODE", "协作码无效或已过期", 404);
     const invitation = this.db
       .prepare("SELECT document_id FROM invitations WHERE code_hash = ? AND expires_at > ?")
-      .get(digest(code.replace(/[\s-]/g, "").toUpperCase()), Date.now()) as
-      | { document_id: string }
-      | undefined;
+      .get(digest(normalized), Date.now()) as { document_id: string } | undefined;
     if (!invitation || this.document(invitation.document_id).status !== "active")
       fail("INVALID_CODE", "协作码无效或已过期", 404);
     const documentId = invitation!.document_id;

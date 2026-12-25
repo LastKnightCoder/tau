@@ -3,6 +3,8 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import * as Y from "yjs";
 import {
   CollaborationError,
+  generateJoinCode,
+  parseJoinCode,
   DocumentProtocolStore,
   readDocumentProtocol,
   DocumentWriteQueue,
@@ -835,7 +837,7 @@ export class CollaborationStore {
   rotateCode(id: string, deviceId: string) {
     this.writable();
     this.authorize(id, deviceId, true);
-    const code = randomBytes(6).toString("hex").toUpperCase();
+    const code = generateJoinCode();
     const expiresAt = Date.now() + 7 * DAY;
     this.sql.exec(
       "INSERT INTO invitations VALUES (?,?,?) ON CONFLICT(document_id) DO UPDATE SET code_hash=excluded.code_hash,expires_at=excluded.expires_at",
@@ -849,9 +851,11 @@ export class CollaborationStore {
 
   requestJoin(code: string, deviceId: string) {
     this.writable();
+    const normalized = parseJoinCode(code);
+    if (!normalized) return fail("INVALID_CODE", "协作码无效", 404);
     const invitation = this.one<{ document_id: string }>(
       "SELECT document_id FROM invitations WHERE code_hash=? AND expires_at>?",
-      hash(code.replace(/[\s-]/g, "").toUpperCase()),
+      hash(normalized),
       Date.now()
     );
     if (!invitation) return fail("INVALID_CODE", "协作码无效", 404);
