@@ -58,6 +58,7 @@ import {
   bytesHash,
   libraryObjectRoot,
   replicaObjectExists,
+  ReplicaProviderSessionChanged,
   replicaObjectChallenge,
   schemaHistoryObjectName,
 } from "./objects";
@@ -66,7 +67,11 @@ import type { ReplicaPeerEndpoint, ReplicaPeerView } from "./peers";
 import { replicaReadProtocolEpochs } from "./protocol-epochs";
 import type { PublicationFlushResult } from "./publication-queue";
 import type { ReplicaResourceGcProgress } from "./resource-gc-channel";
-import type { ReplicaRollupEndpoint, ReplicaRollupWitness } from "./rollup-installation";
+import type {
+  ReplicaRollupEndpoint,
+  ReplicaRollupWitness,
+  RollupFrameRequest,
+} from "./rollup-installation";
 import {
   cachedReplicaJoinRead,
   type ReplicaJoinPageCache,
@@ -121,7 +126,7 @@ class RejectedReplicaInput extends Error {
   }
 }
 export class ReplicaProviderCursorExpired extends Error {}
-export class ReplicaProviderSessionChanged extends Error {}
+export { ReplicaProviderSessionChanged };
 
 // 提供方可能返回 HTTP 状态、插件错误码或 fetch 的底层网络错误。未知错误留给整轮处理。
 function transientRollupRead(error: unknown): boolean {
@@ -231,6 +236,9 @@ export interface ReplicaEndpoint
   confirmCheckpointPublication?(receipt: ReplicaCheckpointPublicationReceipt): void | Promise<void>;
   frames(): readonly Uint8Array[] | Promise<readonly Uint8Array[]>;
   framesPage(after?: string): Promise<ReplicaFramePage>;
+  rebuildRollupPage?(
+    input: RollupFrameRequest
+  ): Uint8Array | undefined | Promise<Uint8Array | undefined>;
   prepareLocal?(): Promise<void>;
   prepareTransfer?(): Promise<void>;
   settleLocal?(): Promise<ReplicaLocalSettlement>;
@@ -2162,7 +2170,10 @@ export class AutomaticReplicaSync {
       if (!match?.[1]) return false;
       hashes.push(match[1]);
     }
-    const local = await this.endpoint.rollupReceipt?.({ requireFrameIndex: true });
+    const local = await this.endpoint.rollupReceipt?.({
+      requireFrameIndex: true,
+      coverageTarget: this.coverageTarget,
+    });
     if (local?.id !== archive.id) return false;
     for (let offset = 0; offset < hashes.length; offset += 512) {
       const batch = hashes.slice(offset, offset + 512);
@@ -2638,7 +2649,10 @@ export class AutomaticReplicaSync {
       !this.#recheckArchive &&
       peerRound?.canPublish !== false
     ) {
-      const localArchive = await this.endpoint.rollupReceipt?.({ requireFrameIndex: true });
+      const localArchive = await this.endpoint.rollupReceipt?.({
+        requireFrameIndex: true,
+        coverageTarget: this.coverageTarget,
+      });
       if (localArchive?.id === archive.id) {
         this.#rollupArchive = localArchive;
         this.#rollupNames = archive.names;
@@ -3312,6 +3326,11 @@ export class AutomaticReplicaSync {
       this.#schemas.add(name);
     }
   }
+  private get coverageTarget() {
+    return this.endpoint.rebuildRollupPage && !this.#recheckArchive
+      ? this.provider.targetIdentity
+      : undefined;
+  }
   private async receiveRollups(
     local: boolean,
     cursor?: string,
@@ -3388,7 +3407,10 @@ export class AutomaticReplicaSync {
     };
     const scope = { ...endpoint.configuration, protocolEpoch };
     if (!this.#recheckArchive && !this.#rollupArchive && this.#rollupNames === undefined) {
-      const receipt = await endpoint.rollupReceipt();
+      const receipt = await endpoint.rollupReceipt({
+        requireFrameIndex: true,
+        coverageTarget: this.coverageTarget,
+      });
       if (receipt) {
         const name = `${replicaRollupObjectRoot(scope)}manifests/${receipt.id}.json`;
         const remote = await this.provider.get(name);
@@ -3508,7 +3530,14 @@ export class AutomaticReplicaSync {
         material,
         revision,
         check,
-        union ? undefined : { provider, progress, confirm },
+        union
+          ? undefined
+          : {
+              provider,
+              progress,
+              confirm,
+              coverageTarget: this.coverageTarget,
+            },
         () => this.reconcileReceived()
       );
     };
@@ -3534,7 +3563,12 @@ export class AutomaticReplicaSync {
       check();
     }
     // 同代升级不改变已接纳的原包。旧规则回执仍不能作为当前规则的裁剪依据。
-    const receipt = rollup && (await endpoint.rollupReceipt({ requireFrameIndex: true }));
+    const receipt =
+      rollup &&
+      (await endpoint.rollupReceipt({
+        requireFrameIndex: true,
+        coverageTarget: this.coverageTarget,
+      }));
     const received = !rollup
       ? undefined
       : receipt?.id === rollup.id && rollup.manifest.protocolEpoch === protocolEpoch

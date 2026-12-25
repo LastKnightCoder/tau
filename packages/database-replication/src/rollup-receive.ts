@@ -3,7 +3,7 @@ import {
   readObject,
   readReplicaCheckpointIdentity,
 } from "@tau/db-schema/replication";
-import { decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
+import { Buffer, decodeUtf8, encodeUtf8, isReplicaBytes } from "./bytes";
 import type { ReplicaFieldObjects } from "./large-field-transport";
 import { receiveReplicaFieldClosure } from "./large-field-transport";
 import { intakeBytes, intakeLimit } from "./receive-window";
@@ -12,6 +12,9 @@ import { downloadProgress, type ReplicaProgressListener } from "./progress";
 import type { ReplicaRollupEndpoint, ReplicaRollupWitness } from "./rollup-installation";
 import {
   encodeReplicaRollupPage,
+  frameIndexName,
+  frameIndexUnavailable,
+  frameIndexLimit,
   type ReplicaRollupPart,
   type ConfirmRollupPart,
   readReplicaRollupPage,
@@ -155,6 +158,7 @@ export async function receiveReplicaRollup(
 export type RollupStep = void | "events" | "intake" | "verify";
 
 interface IncrementalReceive {
+  coverageTarget?: string;
   provider: ReplicaObjectProvider;
   progress: ReplicaProgressListener;
   confirm?: (name: string, bytes: Uint8Array) => Promise<boolean>;
@@ -282,12 +286,36 @@ async function* receivePages(
   // 同一份快照导出的规则登记已在隔离库逐项核验，原包仍须在主库补齐并建立索引。
   let schemasRead = !fast && !local;
   if (schemasRead) yield* readSchemas();
+  const coverageTarget = fast && fast.coverageTarget;
+  const indexLength = parts.reduce((sum, part) => sum + part.items * 32, 0);
+  const index =
+    fast &&
+    coverageTarget &&
+    endpoint.rebuildRollupPage &&
+    indexLength > 0 &&
+    indexLength <= frameIndexLimit &&
+    witness.manifest.length <= 128 * 1024
+      ? await fast.provider.get(frameIndexName(manifest, rollup.id)).catch(frameIndexUnavailable)
+      : undefined;
+  check?.();
+  const indexed = index && index.length === indexLength ? index : undefined;
+  let verifiedIndex = indexed !== undefined,
+    checkedOffset = 0;
+  const reusedParts = new Set<string>();
+  let offset = 0;
   const confirm = fast && fast.confirm;
   const candidate = confirm ? localFrameReader(endpoint, parts, check) : undefined;
   const options = {
     check,
-    local:
-      confirm && candidate
+    local: indexed
+      ? async (part: ReplicaRollupPart) => {
+          const hashes = indexed.slice(offset, offset + 32 * part.items);
+          offset += hashes.length;
+          const bytes = await endpoint.rebuildRollupPage?.({ part, hashes });
+          if (bytes) reusedParts.add(part.hash);
+          return bytes;
+        }
+      : confirm && candidate
         ? async (part: ReplicaRollupPart) => {
             const bytes = await candidate(part);
             const name = replicaRollupObjectRoot(manifest) + "parts/" + part.hash + ".bin";
@@ -297,7 +325,19 @@ async function* receivePages(
   };
   for await (const { part, bytes } of rollup.parts("frames", options)) {
     const page = readReplicaRollupPage(bytes, part);
-    const known = new Set(await endpoint.knownEncodings(page.map(bytesHash)));
+    const encodings = page.map(bytesHash);
+    if (indexed && verifiedIndex) {
+      for (const hash of encodings) {
+        if (
+          Buffer.from(indexed.subarray(checkedOffset, checkedOffset + 32)).toString("hex") !== hash
+        ) {
+          verifiedIndex = false;
+          break;
+        }
+        checkedOffset += 32;
+      }
+    }
+    const known = new Set(await endpoint.knownEncodings(encodings));
     check?.();
     const pending: Uint8Array[] = [];
     let size = 0,
@@ -317,10 +357,10 @@ async function* receivePages(
       pending.length = 0;
       size = 0;
     };
-    for (const frame of page) {
+    for (const [position, frame] of page.entries()) {
       check?.();
       await rollup.fields?.(frame, "frames", objects);
-      if (known.has(bytesHash(frame))) continue;
+      if (known.has(encodings[position])) continue;
       if (!schemasRead) {
         const input = readObject(JSON.parse(decodeUtf8(frame)));
         const body = input.kind === "publication" ? readObject(input.event) : input;
@@ -346,7 +386,12 @@ async function* receivePages(
     if (completed < total) yield;
   }
   if (fast && endpoint.receiveBatch) yield "verify";
-  if (confirmRemote && sameProfile) {
+  if (confirmRemote && sameProfile && !verifiedIndex) {
+    // 后续才发现索引不符时，先补查所有仅在本机核验的原包页。完整回执不能依赖本机副本。
+    if (reusedParts.size) {
+      const remote = rollup.parts("frames", { check, only: reusedParts })[Symbol.asyncIterator]();
+      while (!(await remote.next()).done) yield;
+    }
     if (!rollup.confirmRemote) throw new Error("REPLICA_ROLLUP_INVALID: 缺少远端核验");
     yield* rollup.confirmRemote(
       check ?? (() => undefined),
@@ -366,7 +411,11 @@ async function* receivePages(
     try {
       await endpoint.preparePeerHorizon?.();
       check?.();
-      await endpoint.adoptRollup({ witness, schemaRevision });
+      await endpoint.adoptRollup({
+        witness,
+        schemaRevision,
+        ...(verifiedIndex && coverageTarget ? { coverageTarget } : {}),
+      });
       return { witness, adopted: true };
     } catch (error) {
       if (

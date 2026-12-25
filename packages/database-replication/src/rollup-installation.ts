@@ -1,7 +1,12 @@
-import { canonicalJson, replicaVectorCovers } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  replicaVectorCovers,
+  wrapReplicaPublicationFrame,
+} from "@tau/db-schema/replication";
 import type Database from "better-sqlite3";
 import { readReplicaAppliedHorizon } from "./applied-horizon";
-import { decodeUtf8, encodeUtf8 } from "./bytes";
+import { readPacket } from "./packet-storage";
+import { Buffer, decodeUtf8, encodeUtf8 } from "./bytes";
 import { createHash } from "./crypto";
 import {
   readReplicaFieldPage,
@@ -15,23 +20,76 @@ import { replicaReadProtocolEpochs } from "./protocol-epochs";
 import { REPLICA_ROLLUP_METADATA } from "./rollup-state";
 import {
   decodeReplicaRollupManifest,
+  encodeReplicaRollupPage,
   type ReplicaRollupManifest,
   type ReplicaRollupPart,
 } from "./rollup-transfer";
 import { decodeReplicaProfileMaterial } from "./schema-history";
 
+export interface RollupFrameRequest {
+  readonly part: ReplicaRollupPart;
+  readonly hashes: Uint8Array;
+}
+
+// 设备收件顺序可能不同。按索引读出带原发布封套的字节，整页与清单一致才可复用。
+export function rebuildRollupPage(
+  db: Database.Database,
+  input: RollupFrameRequest
+): Uint8Array | undefined {
+  const { part, hashes } = input;
+  if (
+    part.kind !== "frames" ||
+    part.items < 1 ||
+    part.items > 1000 ||
+    hashes.length !== part.items * 32 ||
+    part.rawBytes > 4 * 1024 * 1024 + 4096
+  )
+    return;
+  const read = db.prepare(
+    `SELECT i.payload,p.manifest FROM replica_inbox i
+       LEFT JOIN replica_publication_members m ON m.event_id=i.event_id
+       LEFT JOIN replica_publications p ON p.id=m.publication_id
+       WHERE i.encoding_id=? AND i.status IN ('known','received') AND i.event_id IS NOT NULL
+       AND NOT EXISTS(SELECT 1 FROM replica_publication_pending q WHERE q.event_id=i.event_id)`
+  );
+  const frames: Uint8Array[] = [];
+  let size = 0;
+  for (let offset = 0; offset < hashes.length; offset += 32) {
+    const hash = Buffer.from(hashes.subarray(offset, offset + 32)).toString("hex");
+    const row = read.get(hash) as { payload: Uint8Array; manifest: string | null } | undefined;
+    if (!row) return;
+    const payload = readPacket(db, row.payload);
+    const frame = row.manifest ? wrapReplicaPublicationFrame(payload, row.manifest) : payload;
+    size += frame.length;
+    if (size > part.rawBytes || bytesHash(frame) !== hash) return;
+    frames.push(frame);
+  }
+  const { bytes, raw } = encodeReplicaRollupPage(frames);
+  if (raw.length === part.rawBytes && bytes.length === part.bytes && bytesHash(bytes) === part.hash)
+    return bytes;
+}
+
 export interface ReplicaRollupWitness {
   readonly id: string;
   readonly manifest: string;
 }
+// 区分已应用事件与完整接纳，旧维护端只认原清单摘要，遇到新确认会保留原件。
+export const rollupCoverageId = (id: string) =>
+  bytesHash(encodeUtf8("tau-rollup-coverage-v1\n" + id));
+export interface RollupReceiptOptions {
+  requireFrameIndex: boolean;
+  coverageTarget?: string;
+}
+export interface RollupAdoption {
+  witness: ReplicaRollupWitness;
+  schemaRevision: number;
+  coverageTarget?: string;
+}
 export interface ReplicaRollupEndpoint {
-  rollupReceipt(options?: {
-    requireFrameIndex: boolean;
-  }): ReplicaRollupWitness | undefined | Promise<ReplicaRollupWitness | undefined>;
-  adoptRollup(input: {
-    witness: ReplicaRollupWitness;
-    schemaRevision: number;
-  }): void | Promise<void>;
+  rollupReceipt(
+    options?: RollupReceiptOptions
+  ): ReplicaRollupWitness | undefined | Promise<ReplicaRollupWitness | undefined>;
+  adoptRollup(input: RollupAdoption): void | Promise<void>;
   indexRollupPart(input: {
     witness: ReplicaRollupWitness;
     part: ReplicaRollupPart;
@@ -47,7 +105,8 @@ export interface ReplicaRollupEndpoint {
 export function replicaRollupBarrier(
   witness: ReplicaRollupWitness,
   manifest: ReplicaRollupManifest,
-  peers: ReplicaPeerView
+  peers: ReplicaPeerView,
+  purpose: "verify" | "prune" = "prune"
 ): boolean {
   if (
     witness.manifest !== canonicalJson(manifest) ||
@@ -62,6 +121,7 @@ export function replicaRollupBarrier(
     )
   )
     return false;
+  const coverage = rollupCoverageId(witness.id);
   return peers.devices.every(device => {
     if (device.state === "retired") return true;
     const watermark = device.watermark;
@@ -73,7 +133,8 @@ export function replicaRollupBarrier(
       watermark.profile === manifest.current.profile &&
       watermark.checkpoint === manifest.original.id &&
       watermark.settled &&
-      watermark.rollup === witness.id &&
+      (watermark.rollup === witness.id ||
+        ((!device.current || purpose === "verify") && watermark.rollup === coverage)) &&
       replicaVectorCovers(watermark.applied, manifest.covered)
     );
   });

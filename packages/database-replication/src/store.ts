@@ -210,10 +210,19 @@ import {
   type ReplicaRootContributor,
 } from "./retention-roots";
 import type { RollupReplayPrefix } from "./rollup-replay";
-import { readReplicaRollupWitness, type ReplicaRollupWitness } from "./rollup-installation";
+import {
+  readReplicaRollupWitness,
+  rollupCoverageId,
+  rebuildRollupPage,
+  type RollupFrameRequest,
+  type RollupReceiptOptions,
+  type RollupAdoption,
+  type ReplicaRollupWitness,
+} from "./rollup-installation";
 import {
   decodeReplicaRollupManifest,
   readReplicaRollupPage,
+  type ReplicaRollupManifest,
   type ReplicaRollupPart,
 } from "./rollup-transfer";
 import { decodeStoredRow, type StoredReplicaRow } from "./row-encoding";
@@ -4652,6 +4661,10 @@ export class ReplicaStore {
     }
     return result;
   }
+  rebuildRollupPage(input: RollupFrameRequest) {
+    this.requireCapturedPrefix();
+    return rebuildRollupPage(this.driver.db, input);
+  }
   private storedRollupReceipt() {
     const saved = this.driver.db
       .prepare("SELECT manifest_hash,manifest FROM replica_rollup_state WHERE id='main'")
@@ -4675,21 +4688,65 @@ export class ReplicaStore {
       throw new Error("REPLICA_ROLLUP_INVALID: 本机接纳原基线不符，原材料保留");
     return { id: saved.manifest_hash, manifest, bytes: saved.manifest };
   }
-  rollupReceipt(options?: { requireFrameIndex: boolean }): ReplicaRollupWitness | undefined {
-    const saved = this.storedRollupReceipt();
+  // 轻量确认只对本机、本目标和当前结构有效，不能覆盖用于恢复的完整接纳回执。
+  private coveredRollup(target?: string) {
+    if (!target) return;
+    const checkpoint = this.state().checkpoint;
+    const value = readObject(JSON.parse(decodeUtf8(checkpoint))).rollupCoverage;
+    if (!value || typeof value !== "object") return;
+    const { id, manifest, binding } = value as Record<string, unknown>;
+    if (
+      typeof id !== "string" ||
+      typeof manifest !== "string" ||
+      binding !== bytesHash(encodeUtf8(canonicalJson([target, this.configuration.actor, id])))
+    )
+      return;
+    try {
+      const bytes = encodeUtf8(manifest);
+      const parsed = readReplicaRollupWitness(
+        { id, manifest },
+        { ...this.configuration, profile: this.profile.hash, protocolEpoch: this.protocolEpoch }
+      );
+      if (
+        canonicalJson(parsed.original) !==
+        canonicalJson({ ...readReplicaCheckpointIdentity(checkpoint), rows: [] })
+      )
+        return;
+      return { id, manifest: parsed, bytes };
+    } catch {
+      return;
+    }
+  }
+  private indexedRollup(id: string, manifest: ReplicaRollupManifest) {
+    const expected = manifest.parts.reduce(
+      (sum, part) => (part.kind === "frames" ? sum + part.items : sum),
+      0
+    );
+    const indexed = this.driver.db
+      .prepare("SELECT COUNT(*) FROM replica_rollup_frames WHERE manifest_hash=?")
+      .pluck()
+      .get(Buffer.from(id, "hex"));
+    return Number(indexed) === expected;
+  }
+  private activeCoverage(target?: string) {
+    const covered = this.coveredRollup(target);
+    // 旧版完整接纳后会替换原包索引，但会原样保留它不认识的检查点扩展。
+    if (!covered || !this.indexedRollup(covered.id, covered.manifest)) return;
+    if (
+      this.driver.db
+        .prepare("SELECT 1 FROM replica_rollup_state WHERE id='main' AND manifest_hash=?")
+        .get(covered.id)
+    )
+      return;
+    return covered;
+  }
+  rollupReceipt(options?: RollupReceiptOptions): ReplicaRollupWitness | undefined {
+    const covered = this.activeCoverage(options?.coverageTarget);
+    const saved = covered ?? this.storedRollupReceipt();
     if (!saved || saved.manifest.protocolEpoch !== this.protocolEpoch) return;
     // 加入时导入的回执证明原包已应用，但本机可能尚未建立防止重复上传的索引。
-    if (options?.requireFrameIndex) {
-      const expected = saved.manifest.parts.reduce(
-        (sum, part) => (part.kind === "frames" ? sum + part.items : sum),
-        0
-      );
-      const indexed = this.driver.db
-        .prepare("SELECT COUNT(*) FROM replica_rollup_frames WHERE manifest_hash=?")
-        .pluck()
-        .get(Buffer.from(saved.id, "hex"));
-      if (Number(indexed) !== expected) return;
-    }
+    if (!covered && options?.requireFrameIndex && !this.indexedRollup(saved.id, saved.manifest))
+      return;
     return { id: saved.id, manifest: decodeUtf8(saved.bytes) };
   }
   indexRollupPart(input: {
@@ -4744,7 +4801,7 @@ export class ReplicaStore {
       }[]
     ).map(row => row.hash.toLowerCase());
   }
-  adoptRollup(input: { witness: ReplicaRollupWitness; schemaRevision: number }): void {
+  adoptRollup(input: RollupAdoption): void {
     const { witness, schemaRevision } = input;
     const manifest = readReplicaRollupWitness(witness, {
       ...this.configuration,
@@ -4775,14 +4832,42 @@ export class ReplicaStore {
           if (!position.settled || !replicaVectorCovers(position.applied, manifest.covered))
             throw new Error("REPLICA_ROLLUP_WAITING: 原包尚未连续应用，接纳回执保留原状态");
           const saved = this.storedRollupReceipt();
-          if (saved?.id === witness.id) return;
-          if (saved && !replicaVectorCovers(manifest.covered, saved.manifest.covered))
-            throw new Error("REPLICA_ROLLUP_WAITING: 接纳水位不能倒退或丢失并发输入");
-          this.driver.db
-            .prepare(
-              "INSERT INTO replica_rollup_state VALUES('main',?,?) ON CONFLICT(id) DO UPDATE SET manifest_hash=excluded.manifest_hash,manifest=excluded.manifest"
+          const target = input.coverageTarget;
+          const covered = this.coveredRollup(target);
+          for (const previous of [saved, covered])
+            if (previous && !replicaVectorCovers(manifest.covered, previous.manifest.covered))
+              throw new Error("REPLICA_ROLLUP_WAITING: 接纳水位不能倒退或丢失并发输入");
+          const header = readObject(JSON.parse(decodeUtf8(this.state().checkpoint)));
+          const updateCoverage = !!target || header.rollupCoverage !== undefined;
+          if (target) {
+            if (
+              !Array.isArray(header.rows) ||
+              header.rows.length ||
+              !this.indexedRollup(witness.id, manifest)
             )
-            .run(witness.id, Buffer.from(witness.manifest));
+              throw new Error("REPLICA_ROLLUP_WAITING: 原包索引不完整");
+            if (covered?.id === witness.id) return;
+            header.rollupCoverage = {
+              id: witness.id,
+              manifest: witness.manifest,
+              binding: bytesHash(
+                encodeUtf8(canonicalJson([target, this.configuration.actor, witness.id]))
+              ),
+            };
+          } else {
+            if (saved?.id === witness.id && !header.rollupCoverage) return;
+            delete header.rollupCoverage;
+          }
+          if (updateCoverage)
+            this.driver.db
+              .prepare("UPDATE replica_state SET checkpoint=? WHERE id='main'")
+              .run(encodeUtf8(canonicalJson(header)));
+          if (!target)
+            this.driver.db
+              .prepare(
+                "INSERT INTO replica_rollup_state VALUES('main',?,?) ON CONFLICT(id) DO UPDATE SET manifest_hash=excluded.manifest_hash,manifest=excluded.manifest"
+              )
+              .run(witness.id, Buffer.from(witness.manifest));
           this.driver.db
             .prepare("DELETE FROM replica_rollup_frames WHERE manifest_hash<>?")
             .run(Buffer.from(witness.id, "hex"));
@@ -4914,21 +4999,13 @@ export class ReplicaStore {
     deviceName?: string;
     schemaRevision: number;
     publishedSequence?: string;
+    coverageTarget?: string;
     now: number;
   }): Uint8Array {
     const position = this.peerPosition();
-    const receipt =
-      this.protocolEpoch !== undefined && this.protocolEpoch >= 1
-        ? this.rollupReceipt()
-        : undefined;
-    const manifest = receipt
-      ? (JSON.parse(receipt.manifest) as {
-          current: {
-            profile: string;
-          };
-          covered: Readonly<Record<string, string>>;
-        })
-      : undefined;
+    const covered = this.activeCoverage(input.coverageTarget);
+    const receipt = covered ?? (this.protocolEpoch ? this.storedRollupReceipt() : undefined);
+    const manifest = receipt?.manifest;
     return this.receiptMutation(() =>
       this.peerStore().watermark(
         {
@@ -4940,9 +5017,10 @@ export class ReplicaStore {
           applied: position.applied,
           settled: position.settled && input.publishedSequence === position.localSequence,
           ...(receipt &&
-          manifest?.current.profile === this.profile.hash &&
+          manifest?.protocolEpoch === this.protocolEpoch &&
+          manifest.current.profile === this.profile.hash &&
           replicaVectorCovers(position.applied, manifest.covered)
-            ? { rollup: receipt.id }
+            ? { rollup: covered ? rollupCoverageId(receipt.id) : receipt.id }
             : {}),
         },
         input.now

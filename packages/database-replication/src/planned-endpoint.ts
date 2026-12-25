@@ -68,7 +68,11 @@ import {
   type ReplicaResourceGcTransitionResult,
 } from "./resource-gc-participant";
 import type { ReplicaRootContributor } from "./retention-roots";
-import type { ReplicaRollupWitness } from "./rollup-installation";
+import type {
+  ReplicaRollupWitness,
+  RollupReceiptOptions,
+  RollupAdoption,
+} from "./rollup-installation";
 import type { ReplicaRollupPart } from "./rollup-transfer";
 import { decodeStoredRow, type StoredReplicaRow } from "./row-encoding";
 import { readReplicaRowWitness } from "./row-witness";
@@ -873,7 +877,11 @@ export class PlannedReplicaEndpoint {
   prepareReferenceTarget(target: string) {
     return this.mutate(store => store.prepareReferenceTarget(target));
   }
-  rollupReceipt(options?: { requireFrameIndex: boolean }) {
+  rebuildRollupPage(input: Parameters<ReplicaStore["rebuildRollupPage"]>[0]) {
+    const frozen = structuredClone(input);
+    return this.mutate(store => store.rebuildRollupPage(frozen));
+  }
+  rollupReceipt(options?: RollupReceiptOptions) {
     return this.mutate(store => store.rollupReceipt(options));
   }
   indexRollupPart(input: {
@@ -887,7 +895,7 @@ export class PlannedReplicaEndpoint {
   archivedEncodings(input: { id: string; hashes: readonly string[] }) {
     return this.mutate(store => store.archivedEncodings(input));
   }
-  adoptRollup(input: { witness: ReplicaRollupWitness; schemaRevision: number }) {
+  adoptRollup(input: RollupAdoption) {
     const frozen = structuredClone(input);
     return this.mutate(async store => {
       await store.preparePageFacts();

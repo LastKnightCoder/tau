@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { utilityProcess } from "electron";
+import { frameIndexUnavailable } from "@tau/database-replication/rollup-transfer";
 import { libraryObjectRoot } from "@tau/database-replication/transport";
 import type { TablePolicy } from "@tau/db-schema/replication";
 import type {
@@ -137,26 +138,41 @@ async function execute(
         }
         if (
           !message.name.startsWith(prefix) ||
-          !/^(?:(?:rollups\/parts|fields\/(?:chunks|pages|roots))\/[a-f0-9]{64}\.bin|rollups\/manifests\/[a-f0-9]{64}\.json)$/.test(
+          !/^(?:(?:rollups\/(?:parts|frame-index)|fields\/(?:chunks|pages|roots))\/[a-f0-9]{64}\.bin|rollups\/manifests\/[a-f0-9]{64}\.json)$/.test(
             message.name.slice(prefix.length)
           )
         )
           throw new Error("REPLICA_ROLLUP_INVALID");
         const requested = Date.now();
+        const unavailable = (error: unknown) => {
+          if (!message.name.startsWith(prefix + "rollups/frame-index/")) throw error;
+          frameIndexUnavailable(error);
+          context.check();
+          send({ kind: "reply", id: message.id, indexUnavailable: true });
+        };
         if (message.kind === "put") {
           if (defer()) return;
           publishing = true;
           clearInterval(yieldTimer);
-          await provider.putImmutable(message.name, message.bytes);
+          try {
+            await provider.putImmutable(message.name, message.bytes);
+          } catch (error) {
+            return unavailable(error);
+          }
           io.publicationMs += Date.now() - requested;
           io.uploadBytes += message.bytes.byteLength;
           if (active) context.onRollupUpload?.(message.bytes.byteLength);
           send({ kind: "reply", id: message.id });
         } else {
           let local = 0;
-          const bytes = await read(message.name, size => {
-            local = size;
-          });
+          let bytes: Uint8Array | undefined;
+          try {
+            bytes = await read(message.name, size => {
+              local = size;
+            });
+          } catch (error) {
+            return unavailable(error);
+          }
           io.readMs += Date.now() - requested;
           io.downloadBytes += (bytes?.byteLength ?? 0) - local;
           send({ kind: "reply", id: message.id, bytes });
