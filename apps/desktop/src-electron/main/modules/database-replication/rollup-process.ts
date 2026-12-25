@@ -185,7 +185,8 @@ export async function reserveDesktopRollup(
   policies: Readonly<Record<string, TablePolicy>>,
   schemaRevision: number,
   check: () => void,
-  hasMemory = replicaMemoryAvailable
+  hasMemory = replicaMemoryAvailable,
+  backupWorker?: string
 ): Promise<ReplicaRollupProcess | undefined> {
   if (reserved || replicaPlanningBusy()) return;
   reserved = true;
@@ -201,7 +202,7 @@ export async function reserveDesktopRollup(
     }
     available();
     const history = await source.schemaHistory();
-    const snapshot = await backupDesktopRollup(source, available);
+    const snapshot = await backupDesktopRollup(source, available, false, backupWorker);
     return {
       execute(
         existing,
