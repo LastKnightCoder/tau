@@ -824,6 +824,9 @@ mod tests {
     use std::ffi::{c_char, c_int, c_void, CStr};
 
     fn fixture(old: bool) -> (Connection, CaptureScope) {
+        fixture_with_tables(old, vec!["home_panel_layout".into()])
+    }
+    fn fixture_with_tables(old: bool, tables: Vec<String>) -> (Connection, CaptureScope) {
         let mut db = Connection::open_in_memory().unwrap();
         let sql = include_str!("../../../../../packages/db-schema/schema/main.sql");
         db.execute_batch(sql).unwrap();
@@ -839,7 +842,7 @@ mod tests {
             epoch: "epoch".into(),
             actor: "native".into(),
             profile_hash: "a".repeat(64),
-            tables: vec!["home_panel_layout".into()],
+            tables,
         };
         capture::configure(&mut db, &configuration).unwrap();
         db.execute("INSERT INTO replica_state VALUES('main','source','epoch',?1,'native',1,1,0,x'CAFE',x'BEEF')",[&configuration.profile_hash]).unwrap();
@@ -1615,6 +1618,35 @@ mod tests {
         assert!(has_new_column(&db));
         drop(db);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn takeover_allows_only_local_columns_of_a_fact_row() {
+        let (db, scope) =
+            fixture_with_tables(true, vec!["home_panel_layout".into(), "pdfs".into()]);
+        db.execute_batch("INSERT INTO pdfs(id,create_time,update_time,is_local,title) VALUES(1,1,1,0,'original')").unwrap();
+        let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":0,
+            "original":scope.configuration,"tables":scope.configuration.tables,"archive":null});
+        migrator::set_meta(&db, "replica:mobile-pending-upgrade", &marker.to_string()).unwrap();
+        db.execute_batch("CREATE TEMP TRIGGER backfill AFTER INSERT ON main.schema_meta WHEN NEW.key='main_schema_hash' BEGIN UPDATE pdfs SET page_count=12,title='changed'; END").unwrap();
+        assert!(pending::begin(&db, &scope, vec![], &json!({}))
+            .unwrap_err()
+            .contains("REPLICA_UPGRADE_STALE"));
+        assert!(db
+            .query_row(
+                "SELECT title='original' AND page_count IS NULL FROM pdfs WHERE id=1",
+                [],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap());
+        db.execute_batch("DROP TRIGGER backfill;CREATE TEMP TRIGGER backfill AFTER INSERT ON main.schema_meta WHEN NEW.key='main_schema_hash' BEGIN UPDATE pdfs SET page_count=12; END").unwrap();
+        pending::begin(&db, &scope, vec![], &json!({})).unwrap();
+        assert_eq!(
+            db.query_row("SELECT page_count FROM pdfs WHERE id=1", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            12
+        );
     }
 
     #[test]

@@ -351,6 +351,8 @@ fn begin_with_budget(
         .iter()
         .map(|table| Ok((table["name"].as_str().ok_or(STALE)?, table)))
         .collect::<Result<_, &str>>()?;
+    let non_fact_column =
+        |scope: &serde_json::Value| matches!(scope.as_str(), Some("projection" | "local"));
     let projections: Vec<_> = config
         .tables
         .iter()
@@ -359,7 +361,7 @@ fn begin_with_budget(
                 let columns: Vec<_> = table["columnScopes"]
                     .as_object()?
                     .iter()
-                    .filter_map(|(name, scope)| (scope == "projection").then_some(name.as_str()))
+                    .filter_map(|(name, scope)| non_fact_column(scope).then_some(name.as_str()))
                     .collect();
                 (!columns.is_empty()).then_some((name.as_str(), Some(columns)))
             } else {
@@ -432,7 +434,7 @@ fn begin_with_budget(
                                 row.changes_column(i)
                                     && (row.primary_key()[i]
                                         || c["name"].as_str().is_none_or(|name| {
-                                            table["columnScopes"][name] != "projection"
+                                            !non_fact_column(&table["columnScopes"][name])
                                         }))
                             })
                         {

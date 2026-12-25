@@ -124,7 +124,11 @@ it
   }
 );
 
-async function offlineSeed(file: string, workers: Awaited<ReturnType<typeof upgradeWorkers>>) {
+async function offlineSeed(
+  file: string,
+  workers: Awaited<ReturnType<typeof upgradeWorkers>>,
+  pdf = false
+) {
   const registration = await seedOldUpgrade(file, 12, 3);
   const driver = new ReplicaDriver({}, file);
   const { definition } = await recoverMainReplicaProfile(driver.db, registration.profileHash);
@@ -152,6 +156,12 @@ async function offlineSeed(file: string, workers: Awaited<ReturnType<typeof upgr
       )
     );
     original.write(db => db.exec("INSERT INTO home_panel_layout VALUES('offline',42,0,1)"));
+    if (pdf)
+      original.write(db =>
+        db.exec(
+          "INSERT INTO pdfs(id,create_time,update_time,is_local,remote_url,title) VALUES(1,1,1,0,'https://example.org/book.pdf','original')"
+        )
+      );
     expect(queue.pending()).toBe(true);
   } finally {
     original.close();
@@ -495,7 +505,7 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
     const empty = stage === "旧版刚提交结构";
     const workers = await upgradeWorkers(onTestFinished);
     const file = join(workers.directory, "successive.db");
-    const registration = await offlineSeed(file, workers);
+    const registration = await offlineSeed(file, workers, !empty);
     const original = new Database(file).defaultSafeIntegers(true);
     const { sourceId, generation, epoch, actor, profileHash: from } = registration;
     const recoveredArchive = join(workers.directory, "recovered.db");
@@ -527,7 +537,7 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
           ensureMainSchema(db, {
             ...options,
             beforeCommit() {
-              db.exec("UPDATE home_panel_layout SET sort=100 WHERE panel_id='offline'");
+              db.exec("UPDATE pdfs SET page_count=12,title='changed' WHERE id=1");
               options?.beforeCommit?.();
             },
           });
@@ -544,6 +554,7 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
         ensureMainSchema(db, {
           ...options,
           beforeCommit() {
+            if (!empty) db.exec("UPDATE pdfs SET page_count=12 WHERE id=1");
             db.exec(
               "INSERT INTO todo_recurrence_projection_state(todo_item_id,todo_created_at) VALUES(98765,123)"
             );
@@ -561,6 +572,11 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
           .pluck()
           .get()
       ).toBe(123n);
+      if (!empty)
+        expect(session.db.prepare("SELECT page_count,title FROM pdfs WHERE id=1").get()).toEqual({
+          page_count: 12n,
+          title: "original",
+        });
       const layout = session.pending?.boundary.layout;
       const material = session.db
         .prepare("SELECT value FROM schema_meta WHERE key=?")

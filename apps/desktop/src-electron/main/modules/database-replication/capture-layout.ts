@@ -58,6 +58,9 @@ export function readCapturePolicies(db: Database.Database, profile: string, revi
   return JSON.parse(value.slice(64)) as NonNullable<ReplicationProfile["definition"]>["policies"];
 }
 
+export const isNonFactColumn = (scope: string | undefined) =>
+  scope === "projection" || scope === "local";
+
 function invalid(): never {
   throw new Error("REPLICA_UPGRADE_STALE: 写入代与资料库或捕获范围不符，保留原件");
 }
@@ -196,7 +199,7 @@ export function sealLayout(
       projections: next.tables.flatMap(name => {
         const policy = policies[name];
         const columns = Object.entries(policy?.columnScopes ?? {})
-          .filter(([, scope]) => scope === "projection")
+          .filter(([, scope]) => isNonFactColumn(scope))
           .map(([name]) => name);
         if ((policy?.scope ?? "fact") === "fact" && !columns.length) return [];
         return [[name, (policy?.scope ?? "fact") === "fact" ? columns : null]];

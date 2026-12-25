@@ -25,7 +25,12 @@ import {
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type { ensureMainSchema } from "../main-schema";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
-import { activeLayout, sealLayout, rememberCapturePolicies } from "./capture-layout";
+import {
+  activeLayout,
+  sealLayout,
+  rememberCapturePolicies,
+  isNonFactColumn,
+} from "./capture-layout";
 import { ReplicaDriver } from "./driver";
 
 export const upgradeKey = "replica:pending-upgrade";
@@ -245,7 +250,7 @@ export async function prepareLocalSchema(
         if (!db.inTransaction || installed) invalid();
         if (previous) checkUpgrade(db, previous);
         const { profile, tables } = current(db);
-        // 共表投影可重建，行增删或事实列变化则必须保留原库。
+        // 共表的投影和本机列允许回填，行增删和事实列变化必须保留原库。
         let spool: ReturnType<typeof createReplicaChangesetFile> | undefined;
         try {
           driver.writeChanges(bytes =>
@@ -263,7 +268,7 @@ export async function prepareLocalSchema(
                     (value, index) =>
                       value !== undefined &&
                       (row.primaryKey[index] ||
-                        table.columnScopes[table.columns[index].name] !== "projection")
+                        !isNonFactColumn(table.columnScopes[table.columns[index].name]))
                   )
                 )
                   throw new Error("REPLICA_UPGRADE_STALE: 结构迁移改变了旧业务值，原库保留");
