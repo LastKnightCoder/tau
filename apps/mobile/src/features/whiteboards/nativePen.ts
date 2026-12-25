@@ -26,7 +26,12 @@ function points(event: Exclude<Contact, { kind: "finger" }>) {
 
 const coverSelector = ".chrome-bar,.ink-notice,.selection-attr-bar";
 function controls(element: HTMLElement) {
-  return Array.from(element.parentElement?.querySelectorAll<HTMLElement>(coverSelector) ?? []);
+  const canvas = element.parentElement?.querySelectorAll<HTMLElement>(coverSelector);
+  // 页签和导航在手写层之外，只取当前白板上可命中的胶囊，保留中间的书写空隙。
+  const host = element
+    .closest(".mobile-whiteboard")
+    ?.querySelectorAll<HTMLElement>(".wb-float-pill");
+  return [...(canvas ?? []), ...(host ?? [])];
 }
 
 function layout(surface: PenSurface) {
@@ -189,7 +194,8 @@ export function createBoardPen() {
             [...row.addedNodes, ...row.removedNodes].some(
               node =>
                 node instanceof HTMLElement &&
-                (node.matches(coverSelector) || node.querySelector(coverSelector))
+                (node.matches(coverSelector + ",.wb-float-pill") ||
+                  node.querySelector(coverSelector + ",.wb-float-pill"))
             )
           )
         ) {
@@ -198,6 +204,11 @@ export function createBoardPen() {
         }
       });
       if (root) overlays.observe(root, { childList: true, subtree: true });
+      const screen = surface.element.closest(".mobile-whiteboard");
+      const paper = surface.element.closest(".board-paper");
+      // 不观察整棵画布树，平移和逐笔预览不应触发手写通道重配。
+      if (screen) overlays.observe(screen, { childList: true });
+      if (paper) overlays.observe(paper, { childList: true });
       root?.addEventListener("transitionend", sync);
       document.addEventListener("visibilitychange", sync);
       window.addEventListener("resize", sync);
@@ -221,7 +232,7 @@ export function createBoardPen() {
       sync();
     },
     get busy() {
-      return !!writing && writing === mounted;
+      return !!writing && writing.element === mounted?.element;
     },
   };
 }

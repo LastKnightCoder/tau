@@ -32,6 +32,32 @@ export function ShapeGlyph({ geometryType }: { geometryType: string }) {
   );
 }
 
+export function ShapeChoices({
+  current,
+  onSelect,
+}: {
+  current?: unknown;
+  onSelect(item: GeometryItemConfig): void;
+}) {
+  const { t } = useWhiteboardI18n();
+  return (
+    <>
+      {geometryItems.map(item => (
+        <button
+          key={item.geometryType}
+          className="chrome-btn"
+          type="button"
+          aria-label={geometryLabel(item.geometryType, item.name, t)}
+          aria-pressed={current === item.geometryType}
+          onClick={() => onSelect(item)}
+        >
+          <ShapeGlyph geometryType={item.geometryType} />
+        </button>
+      ))}
+    </>
+  );
+}
+
 /** 形状：点开是形状图块（每行 5 格），选中后在画布上拖出 */
 const Geometry = memo(({ run }: WhiteboardToolProps) => {
   const { t } = useWhiteboardI18n();

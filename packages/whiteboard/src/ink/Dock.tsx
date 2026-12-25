@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import {
   ChevronDown,
   Type,
@@ -11,8 +11,10 @@ import {
   Info,
   Lasso,
   MousePointer2,
+  Network,
   Pencil,
   PenTool,
+  Plus,
   Redo2,
   SlidersHorizontal,
   Trash2,
@@ -21,15 +23,14 @@ import {
 } from "lucide-react";
 import { svgScale, type InkTool } from "@tau/ink";
 import { getThemeColorById, THEME_COLORS } from "../constants/theme-colors";
-import { ShapeGlyph } from "../components/Toolbar/Geometry";
-import { geometryItems } from "../components/Toolbar/Geometry/config";
-import { geometryLabel } from "../tool-i18n";
+import { ShapeChoices, ShapeGlyph } from "../components/Toolbar/Geometry";
 import {
   ARROW_TOOL_ID,
   RICHTEXT_TOOL_ID,
   GEOMETRY_TOOL_ID,
   HAND_TOOL_ID,
   HANDWRITE_TOOL_ID,
+  MIND_TOOL_ID,
   SELECT_TOOL_ID,
 } from "../constants/tools";
 import { useWhiteboardI18n } from "../i18n";
@@ -259,11 +260,31 @@ export function Dock({
     { isDark } = useTheme(),
     { t } = useWhiteboardI18n();
   const [stylus, setStylus] = useState(false);
-  const compact =
-      layout === "compact" ||
-      (model.binding.touchControls === true && board.viewPort.width * board.viewPort.zoom < 600),
-    tablet = layout === "tablet";
+  const tablet = layout === "tablet";
   const touch = model.binding.touchControls;
+  const hostInsert = touch && model.binding.onOpenInsert;
+  // 侧栏只会缩小画布，不能让平板的撤销重做误切到手机底栏。
+  const narrow = useMemo(
+    () =>
+      hostInsert && typeof window.matchMedia === "function"
+        ? window.matchMedia("(max-width: 599.98px)")
+        : null,
+    [hostInsert]
+  );
+  const hostCompact = useSyncExternalStore(
+    useMemo(
+      () => (cb: () => void) => {
+        narrow?.addEventListener("change", cb);
+        return () => narrow?.removeEventListener("change", cb);
+      },
+      [narrow]
+    ),
+    () => narrow?.matches ?? false,
+    () => false
+  );
+  const compact = hostInsert
+    ? hostCompact
+    : layout === "compact" || (touch === true && board.viewPort.width * board.viewPort.zoom < 600);
   const image = touch
     ? board.extensions?.tools.find(tool => tool.id === "tau.image.create")
     : undefined;
@@ -371,6 +392,63 @@ export function Dock({
       </button>
     </>
   );
+  const swatches = drawing && (
+    <div className="quick-swatches">
+      {quickColors(last)
+        .slice(0, compact && !hostInsert ? 3 : 4)
+        .map(id => (
+          <button
+            key={id}
+            type="button"
+            className="quick-hit"
+            aria-pressed={id === pen.color}
+            title={getThemeColorById(id)?.label}
+            aria-label={getThemeColorById(id)?.label}
+            onClick={() => setPen({ color: id })}
+          >
+            <span
+              className={"quick-swatch-btn" + (last === "high" ? " is-highlighter" : "")}
+              aria-pressed={id === pen.color}
+              style={{ background: colorOf(id, isDark) }}
+            />
+          </button>
+        ))}
+    </div>
+  );
+  const widthPickers = (drawing || partialEraser) && (
+    <div className="quick-widths">
+      {measures.map((n, i) => (
+        <button
+          type="button"
+          key={n}
+          className="quick-width-btn"
+          aria-pressed={Math.abs(n - (drawing ? pen.width : diameter)) < 0.55}
+          aria-label={(drawing ? t("ink.width") : t("ink.size")) + " " + n + " px"}
+          title={n + " px"}
+          onClick={() => (drawing ? setPen({ width: n }) : change({ diameter: n }))}
+        >
+          <span
+            className="quick-width-dot"
+            style={{
+              width: 5 + i * 3,
+              height: 5 + i * 3,
+              background: drawing ? "currentColor" : "transparent",
+              border: "1.5px solid currentColor",
+            }}
+          />
+        </button>
+      ))}
+    </div>
+  );
+  const settingsBtn = mode !== "lasso" && (
+    <IconButton
+      label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
+      expanded={panel === "brush" || panel === "eraser"}
+      onClick={() => toggle(drawing ? "brush" : "eraser")}
+    >
+      <SlidersHorizontal />
+    </IconButton>
+  );
   return (
     <>
       {!tablet && (
@@ -380,13 +458,18 @@ export function Dock({
           more={compact && active ? more : undefined}
         />
       )}
-      {tablet ? (
+      {tablet && !hostCompact ? (
         <div
           className="chrome-bar toolbar-primary"
           onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
           {...stopCanvasEvents}
         >
-          {!compact && !prefs.left && history}
+          {!compact && !prefs.left && (
+            <>
+              {history}
+              <span className="chrome-sep" aria-hidden />
+            </>
+          )}
           <IconButton
             label={t("toolbar.select")}
             pressed={board.activeTool === SELECT_TOOL_ID}
@@ -394,7 +477,69 @@ export function Dock({
           >
             <MousePointer2 />
           </IconButton>
-          {active ? (
+          {hostInsert ? (
+            <>
+              <button
+                type="button"
+                className="pen-slot-btn"
+                aria-label={t("toolbar.handwrite")}
+                title={t("toolbar.handwrite")}
+                aria-pressed={active}
+                onClick={() => (active ? board.setActiveTool(SELECT_TOOL_ID) : choose(last))}
+              >
+                <PenTool {...iconProps} />
+                <span
+                  className="pen-ink-indicator"
+                  style={{ backgroundColor: colorOf(pen.color, isDark) }}
+                />
+              </button>
+              <IconButton
+                label={t("toolbar.text")}
+                pressed={board.activeTool === RICHTEXT_TOOL_ID}
+                onClick={() => board.setActiveTool(RICHTEXT_TOOL_ID)}
+              >
+                <Type />
+              </IconButton>
+              <IconButton
+                label={t("toolbar.geometry")}
+                pressed={board.activeTool === GEOMETRY_TOOL_ID}
+                expanded={panel === "geometry"}
+                onClick={() => toggle("geometry")}
+              >
+                <ShapeGlyph
+                  geometryType={String(board.activeToolOptions?.geometryType ?? "rectangle")}
+                />
+              </IconButton>
+              <IconButton
+                label={t("toolbar.arrow")}
+                pressed={board.activeTool === ARROW_TOOL_ID}
+                onClick={() => board.setActiveTool(ARROW_TOOL_ID)}
+              >
+                <MoveUpRight />
+              </IconButton>
+              {board.extensions?.isCommandEnabled("tau.tool.mind") && (
+                <IconButton
+                  label={t("toolbar.mind")}
+                  pressed={board.activeTool === MIND_TOOL_ID}
+                  onClick={() => void board.extensions?.execute("tau.tool.mind")}
+                >
+                  <Network />
+                </IconButton>
+              )}
+              <button
+                type="button"
+                className="chrome-btn insert-accent"
+                aria-label={t("toolbar.insert")}
+                title={t("toolbar.insert")}
+                onClick={() => {
+                  open(null);
+                  hostInsert();
+                }}
+              >
+                <Plus />
+              </button>
+            </>
+          ) : active ? (
             slots
           ) : (
             <>
@@ -439,13 +584,19 @@ export function Dock({
                   </IconButton>
                 </>
               )}
+              {touch && <ExtensionTools />}
+              {more}
             </>
           )}
-          {touch && !active && <ExtensionTools />}
-          {more}
-          {!compact && prefs.left && history}
+          {!compact && prefs.left && (
+            <>
+              <span className="chrome-sep" aria-hidden />
+              {history}
+            </>
+          )}
         </div>
       ) : (
+        !tablet &&
         active && (
           <div
             className="chrome-bar ink-dock-bar"
@@ -457,89 +608,78 @@ export function Dock({
           </div>
         )
       )}
-      {active && !panel && (drawing || partialEraser) && (
+      {tablet && hostInsert && active && !panel ? (
         <div
-          className="chrome-bar ink-options-bar"
-          role="group"
-          aria-label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
+          className={"chrome-bar ink-tray-bar" + (hostCompact ? " is-compact" : "")}
+          role="toolbar"
+          aria-label={t(
+            mode === "lasso" ? "ink.lasso" : drawing ? "ink.detail" : "ink.eraserSettings"
+          )}
           onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
           {...stopCanvasEvents}
         >
-          {drawing && (
-            <div className="quick-swatches">
-              {quickColors(last)
-                .slice(0, compact ? 3 : 4)
-                .map(id => (
-                  <button
-                    key={id}
-                    type="button"
-                    className="quick-hit"
-                    aria-pressed={id === pen.color}
-                    title={getThemeColorById(id)?.label}
-                    aria-label={getThemeColorById(id)?.label}
-                    onClick={() => setPen({ color: id })}
-                  >
-                    <span
-                      className={"quick-swatch-btn" + (last === "high" ? " is-highlighter" : "")}
-                      aria-pressed={id === pen.color}
-                      style={{ background: colorOf(id, isDark) }}
-                    />
-                  </button>
-                ))}
-            </div>
-          )}
-          {(layout === "desktop" || partialEraser) && (
-            <div className="quick-widths">
-              {measures.map((n, i) => (
-                <button
-                  type="button"
-                  key={n}
-                  className="quick-width-btn"
-                  aria-pressed={Math.abs(n - (drawing ? pen.width : diameter)) < 0.55}
-                  aria-label={(drawing ? t("ink.width") : t("ink.size")) + " " + n + " px"}
-                  title={n + " px"}
-                  onClick={() => (drawing ? setPen({ width: n }) : change({ diameter: n }))}
+          {hostCompact ? (
+            <>
+              <div className="ink-tray-row">{slots}</div>
+              <div className="ink-tray-row">
+                {swatches}
+                {drawing && <span className="chrome-sep" aria-hidden />}
+                {widthPickers}
+                {settingsBtn}
+                <IconButton
+                  label={t("ink.close")}
+                  onClick={() => board.setActiveTool(SELECT_TOOL_ID)}
                 >
-                  <span
-                    className="quick-width-dot"
-                    style={{
-                      width: 5 + i * 3,
-                      height: 5 + i * 3,
-                      background: drawing ? "currentColor" : "transparent",
-                      border: "1.5px solid currentColor",
-                    }}
-                  />
-                </button>
-              ))}
-            </div>
-          )}
-          {!tablet && (
-            <IconButton
-              label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
-              onClick={() => toggle(drawing ? "brush" : "eraser")}
-            >
-              <SlidersHorizontal />
-            </IconButton>
+                  <X />
+                </IconButton>
+              </div>
+            </>
+          ) : (
+            <>
+              {slots}
+              {drawing && (
+                <>
+                  <span className="chrome-sep" aria-hidden />
+                  {swatches}
+                </>
+              )}
+              {(drawing || partialEraser) && (
+                <>
+                  <span className="chrome-sep" aria-hidden />
+                  {widthPickers}
+                </>
+              )}
+              {settingsBtn && <span className="chrome-sep" aria-hidden />}
+              {settingsBtn}
+            </>
           )}
         </div>
+      ) : (
+        active &&
+        !panel &&
+        (drawing || partialEraser) && (
+          <div
+            className="chrome-bar ink-options-bar"
+            role="group"
+            aria-label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
+            onPointerDownCapture={e => setStylus(e.pointerType === "pen")}
+            {...stopCanvasEvents}
+          >
+            {swatches}
+            {(layout === "desktop" || partialEraser) && widthPickers}
+            {!tablet && settingsBtn}
+          </div>
+        )
       )}
       {panel === "geometry" && (
         <div className="tau-popover ink-detail touch-shapes" {...stopCanvasEvents}>
-          {geometryItems.map(item => (
-            <button
-              key={item.geometryType}
-              className="chrome-btn"
-              type="button"
-              aria-label={geometryLabel(item.geometryType, item.name, t)}
-              aria-pressed={board.activeToolOptions?.geometryType === item.geometryType}
-              onClick={() => {
-                open(null);
-                board.setActiveTool(GEOMETRY_TOOL_ID, { ...item });
-              }}
-            >
-              <ShapeGlyph geometryType={item.geometryType} />
-            </button>
-          ))}
+          <ShapeChoices
+            current={board.activeToolOptions?.geometryType}
+            onSelect={item => {
+              open(null);
+              board.setActiveTool(GEOMETRY_TOOL_ID, { ...item });
+            }}
+          />
         </div>
       )}
       {(panel === "brush" || panel === "eraser" || panel === "more") && (
@@ -705,12 +845,15 @@ export function SelectionBar({
     top + 178 > height * z
       ? { bottom: "calc(100% + 6px)", top: "auto" }
       : { top: "calc(100% + 6px)" };
+  const clampedTop = tablet
+    ? `clamp(var(--wb-ink-selection-top, ${topSafe}px), ${Math.round(top)}px, calc(100% - var(--wb-ink-selection-bottom, 92px)))`
+    : top;
   return (
     <div
       role="toolbar"
       aria-label={label}
       className="selection-attr-bar"
-      style={{ left, top }}
+      style={{ left, top: clampedTop }}
       {...stopCanvasEvents}
     >
       <span className="sel-count-badge" title={label}>

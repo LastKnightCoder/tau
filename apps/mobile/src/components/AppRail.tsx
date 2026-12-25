@@ -61,7 +61,8 @@ export function AppRail() {
   const [moreBottom, setMoreBottom] = useState(0);
   const topKey = entries[entries.length - 1]?.key ?? "home";
   const showTabletRailInReader = useMobileEbookPrefs(s => s.showTabletRailInReader);
-  const immersiveReader = topKey === "ebookDetail" && !showTabletRailInReader;
+  const immersiveReader =
+    topKey === "whiteboard" || (topKey === "ebookDetail" && !showTabletRailInReader);
   const inAiScreen = MOBILE_AI_ENABLED && AI_PAGE_KEYS.has(topKey);
   const activePin = inAiScreen ? null : resolveActivePin(entries, features, isTabRoot);
   // AI 页面或自选入口打开的页面不归属任何 Tab，此时 Tab 不高亮

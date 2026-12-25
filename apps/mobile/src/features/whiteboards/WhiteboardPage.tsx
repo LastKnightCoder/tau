@@ -9,9 +9,33 @@ import {
 } from "react";
 import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import { useCollaborationRuntime } from "../collaboration/hooks/useCollaborationRuntime";
-import { Users, Check, ChevronDown, Ellipsis, X, Redo2, Undo2 } from "lucide-react";
-import { UiProvider } from "@tau/ui";
-import Whiteboard, { type ViewportMemory, type WhiteboardRef } from "@tau/whiteboard";
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  Ellipsis,
+  ListTree,
+  Maximize2,
+  Minimize2,
+  Minus,
+  MousePointer2,
+  PenTool,
+  Play,
+  Plus,
+  Redo2,
+  Search,
+  Undo2,
+  Users,
+  X,
+} from "lucide-react";
+import { UiProvider, cn } from "@tau/ui";
+import Whiteboard, {
+  HANDWRITE_TOOL_ID,
+  SELECT_TOOL_ID,
+  type BoardElement,
+  type ViewportMemory,
+  type WhiteboardRef,
+} from "@tau/whiteboard";
 import {
   createInkWorkspace,
   createWhiteboardBinding,
@@ -59,6 +83,7 @@ import {
   usePageLifecycle,
   usePageResourceEffect,
 } from "../../router";
+import { useWindowClass } from "../../router/windowClass";
 import { useMobileI18n } from "../../services/i18n-react";
 import { MobileEditorBottomToolbar } from "../cards/editorToolbar/MobileEditorBottomToolbar";
 import { createBoardText, prepareBoardText, useBoardTextToolbar } from "./BoardText";
@@ -69,7 +94,7 @@ import { openBoardSource } from "./boardSource";
 import { toast } from "../../components/toast";
 import { BoardPages } from "./BoardPages";
 import { useBoardKeyboard } from "./useBoardKeyboard";
-import { PageHeader, PageHeaderButton } from "../../components/PageHeader";
+import { PageHeader } from "../../components/PageHeader";
 import { resolveLocalMediaSource } from "../../components/editor/localMedia";
 import { openWhiteboard, type MobileBoardSession } from "./session";
 import { ImageTool } from "./ImageTool";
@@ -204,6 +229,7 @@ function boardExtensions(
 
 const emptySubscribe = () => () => undefined;
 const localStatus = () => undefined;
+
 function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   const runtime = useMobilePlugins();
   const runtimeRef = useRef(runtime);
@@ -236,16 +262,22 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   const { client } = session;
   const { t } = useMobileI18n();
   const nav = useNavigator();
+  const windowClass = useWindowClass();
+  const isPhone = windowClass === "compact";
+
   const control = useRef<WhiteboardRef>(null);
   const capture = useRef<WhiteboardCapture>(null);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [find, setFind] = useState(false);
   const [display, setDisplay] = useState<Display | null>(null);
   const [presenting, setPresenting] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
   const [pen] = useState(createBoardPen);
   const [paused, setPaused] = useState(false);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [page, setPage] = useState(session.pageId);
+  const [boardHud, setBoardHud] = useState({ zoom: 100, tool: SELECT_TOOL_ID });
+
   const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
   const view = useMemo(() => rememberView(session, page), [session, page]);
   const room = session.room;
@@ -256,6 +288,21 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   );
   const readonly = !room && client.doc.share.has("meta");
   const blocked = roomStatus === "blocked";
+
+  const openInsertRef = useRef<(() => void) | null>(null);
+  openInsertRef.current = () => {
+    if (!pen.busy) setPanel("insert");
+  };
+  const togglePropsRef = useRef<(() => void) | null>(null);
+  togglePropsRef.current = () => {
+    if (pen.busy) return;
+    setDisplay(prev => (prev === "properties" ? null : "properties"));
+  };
+  const openSourceRef = useRef<((element: BoardElement) => void) | null>(null);
+  openSourceRef.current = (element: BoardElement) => {
+    void openBoardSource(session, nav, element).catch(() => toast.error(t("whiteboard.missing")));
+  };
+
   const binding = useMemo(
     () =>
       createWhiteboardBinding(client.model, {
@@ -275,6 +322,9 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         editorVersions: builtins.editor,
         ink: createInkWorkspace(wasm, pen.attach),
         touchControls: true,
+        onOpenInsert: () => openInsertRef.current?.(),
+        onToggleProperties: () => togglePropsRef.current?.(),
+        onOpenSource: el => openSourceRef.current?.(el),
         inkDraftScope: whiteboardDraftScope(session.identity),
         inkDrafts: room || readonly ? undefined : client.inkDrafts,
         canWriteInkBlocks: () => !readonly && !room && !client.doc.share.has("meta"),
@@ -293,9 +343,45 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       }),
     [client, session, builtins, wasm, readonly, pen, access, catalog, room]
   );
+
+  // 订阅画布缩放与当前工具，驱动手机底岛与 iPad 缩放胶囊实时刷新
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let raf = 0;
+    const attach = () => {
+      const board = binding.board;
+      if (!board) {
+        raf = window.requestAnimationFrame(attach);
+        return;
+      }
+      const sync = () => {
+        const nextZoom = Math.max(10, Math.round(board.viewPort.zoom * 100));
+        const nextTool = board.activeTool;
+        setBoardHud(prev =>
+          prev.zoom === nextZoom && prev.tool === nextTool
+            ? prev
+            : { zoom: nextZoom, tool: nextTool }
+        );
+      };
+      sync();
+      const unsubscribe = board.subscribe(sync);
+      board.on("active-tool:change", sync);
+      off = () => {
+        board.off("active-tool:change", sync);
+        unsubscribe();
+      };
+    };
+    attach();
+    return () => {
+      window.cancelAnimationFrame(raf);
+      off?.();
+    };
+  }, [binding, page]);
+
   const extensions = useMemo(() => boardExtensions(session, capture), [session]);
   const pages = client.model.read().pages;
-  const current = pages.find(item => item.id === page);
+  const currentIndex = pages.findIndex(item => item.id === page);
+  const current = currentIndex >= 0 ? pages[currentIndex] : undefined;
   const [pageRoot, setPageRoot] = useState<HTMLElement | null>(null);
   const { paper, typing: hasCaret, finish: finishInput } = useBoardKeyboard(binding);
   const { toolbar, setEditor } = useBoardTextToolbar();
@@ -304,8 +390,13 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
     if (toolbar.isToolbarVisible) toolbar.exitEditing();
     finishInput();
   };
+
   useBackHandler(() => {
     if (pagesOpen || panel) return false;
+    if (focusMode) {
+      setFocusMode(false);
+      return true;
+    }
     if (presenting) {
       binding.board?.presentationManager.stopPresentationMode();
       return true;
@@ -330,11 +421,13 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
     }
     return false;
   });
+
   useLayoutEffect(() => {
     if (current || !pages.length || !binding.board) return;
     binding.switchPage(pages[0].id);
     setPage(pages[0].id);
   }, [current, pages, binding]);
+
   const failed = status.phase === "error";
   const save = useCallback(
     () =>
@@ -344,7 +437,19 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       ),
     [client]
   );
+
+  const isInkMode = boardHud.tool === HANDWRITE_TOOL_ID;
+  const dockedOutline = display === "outline" && windowClass === "wide";
+  useLayoutEffect(() => {
+    if (!isInkMode) return;
+    if (display && !dockedOutline) setDisplay(null);
+    if (find) setFind(false);
+  }, [display, dockedOutline, find, isInkMode]);
+
+  // 宽屏大纲已经从画布中分出独立区域，手写层沿用剩余画布的真实边界。
   const nativeAllowed = !(
+    status.frozen ||
+    !current ||
     readonly ||
     blocked ||
     paused ||
@@ -353,27 +458,26 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
     typing ||
     failed ||
     find ||
-    display ||
+    (display && !dockedOutline) ||
     presenting
   );
   useLayoutEffect(() => {
     pen.enable(nativeAllowed);
   }, [pen, nativeAllowed]);
+
   useEffect(() => {
     const board = binding.board;
     if (!board) return;
     const open = (id: string) => {
       const element = board.extensions?.api.getElement(id);
-      if (element)
-        void openBoardSource(session, nav, element).catch(() =>
-          toast.error(t("whiteboard.missing"))
-        );
+      if (element) openSourceRef.current?.(element);
     };
     board.on("tau.document.open", open);
     return () => {
       board.off("tau.document.open", open);
     };
-  }, [binding, session, nav, t]);
+  }, [binding]);
+
   usePageGuard(async () => {
     if (pen.busy) return false;
     if (!blocked) return save();
@@ -382,6 +486,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       () => false
     );
   });
+
   usePageLifecycle({
     onPause: () => {
       setPaused(true);
@@ -393,6 +498,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       void session.refresh().catch(() => undefined);
     },
   });
+
   useLayoutEffect(() => {
     const release = client.retainModel();
     const unregister = client.registerInputFlush(() => binding.flushInputs());
@@ -401,6 +507,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       release();
     };
   }, [binding, client]);
+
   useEffect(() => {
     const hide = () => {
       if (document.hidden) void save();
@@ -412,124 +519,61 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       window.removeEventListener("pagehide", hide);
     };
   }, [save]);
+
+  const canEdit = !readonly && !blocked && !failed && !status.frozen && !!current;
+  const canNavigate = () => !pen.busy && !paused && !client.isDisposed;
+  const boardTitle = client.getSummary().title || t("whiteboard.title");
+  const currentPageTitle = current?.title || boardTitle;
+
+  const toggleDisplay = (next: Display) => {
+    if (pen.busy) return;
+    binding.board?.setActiveTool(SELECT_TOOL_ID);
+    setDisplay(prev => (prev === next ? null : next));
+  };
+
+  const handleRoom = () => {
+    if (!canNavigate()) return;
+    if (blocked) setPanel("menu");
+    else if (roomStatus !== "connected")
+      void session.refresh().catch(() => toast.error(t("whiteboard.actionError")));
+    else nav.push("memberSheet", { documentId: session.identity.documentId });
+  };
+
+  const roomPillTone = blocked
+    ? "bg-danger-soft text-danger"
+    : roomStatus === "connected"
+      ? "bg-ok-soft text-ok"
+      : "bg-warn-soft text-warn";
+
+  const roomPillText = blocked
+    ? t("whiteboard.detail.roomBlockedShort")
+    : roomStatus === "pending"
+      ? t("whiteboard.detail.roomPendingShort")
+      : roomStatus === "connected"
+        ? t("whiteboard.detail.sharedStatus")
+        : t("whiteboard.detail.roomOfflineShort");
+
   return (
     <section
       ref={setPageRoot}
       data-panel={display ?? undefined}
       data-presenting={presenting || undefined}
       data-typing={typing || undefined}
-      className="mobile-whiteboard bg-page text-ink-1 flex h-full min-h-0 flex-col"
+      data-focus={focusMode || undefined}
+      data-finding={find || undefined}
+      className="mobile-whiteboard mobile-kb-screen bg-surface text-ink-1 flex flex-col overflow-hidden"
     >
-      <PageHeader
-        onBack={() => nav.goBack("ui")}
-        title={
-          typing ? null : (
-            <button
-              type="button"
-              aria-label={t("whiteboard.pages")}
-              aria-expanded={pagesOpen}
-              className="flex h-11 max-w-full items-center gap-1"
-              onClick={() => {
-                if (!pen.busy) setPagesOpen(true);
-              }}
-            >
-              <span className="truncate">
-                {current?.title || client.getSummary().title || t("whiteboard.title")}
-              </span>
-              <ChevronDown size={15} />
-            </button>
-          )
-        }
-        actions={
-          <>
-            <span className="sr-only" role="status">
-              {t(
-                failed
-                  ? "whiteboard.error"
-                  : status.phase === "saved"
-                    ? "whiteboard.saved"
-                    : "whiteboard.saving"
-              )}
-            </span>
-            {!typing && room && (
-              <PageHeaderButton
-                icon={<Users size={20} />}
-                aria-label={t("whiteboard.members")}
-                onClick={() => nav.push("memberSheet", { documentId: session.identity.documentId })}
-              />
-            )}
-            {typing && (
-              <PageHeaderButton
-                icon={<Check size={20} />}
-                aria-label={t("whiteboard.done")}
-                onPointerDown={e => e.preventDefault()}
-                onClick={finish}
-              />
-            )}
-            {!typing && !readonly && !blocked && (
-              <div className="board-phone-history">
-                <PageHeaderButton
-                  icon={<Undo2 size={19} />}
-                  aria-label={t("whiteboard.undo")}
-                  disabled={!binding.canUndo() || failed}
-                  onClick={() => binding.board?.undo()}
-                />
-                <PageHeaderButton
-                  icon={<Redo2 size={19} />}
-                  aria-label={t("whiteboard.redo")}
-                  disabled={!binding.canRedo() || failed}
-                  onClick={() => binding.board?.redo()}
-                />
-              </div>
-            )}
-            {!typing && (
-              <PageHeaderButton
-                icon={display || presenting ? <X size={19} /> : <Ellipsis size={20} />}
-                aria-label={t(display || presenting ? "whiteboard.closed" : "whiteboard.actions")}
-                onClick={() => {
-                  if (pen.busy) return;
-                  if (presenting) binding.board?.presentationManager.stopPresentationMode();
-                  else if (display) setDisplay(null);
-                  else setPanel("actions");
-                }}
-              />
-            )}
-          </>
-        }
-      />
-      {room && (
-        <button
-          type="button"
-          className="bg-surface text-ink-2 h-7 shrink-0 truncate px-2 text-xs"
-          disabled={roomStatus === "connected"}
-          onClick={() => {
-            if (blocked) setPanel("actions");
-            else void session.refresh();
-          }}
-        >
-          {t(
-            blocked
-              ? "whiteboard.roomBlocked"
-              : roomStatus === "pending"
-                ? "whiteboard.roomPending"
-                : roomStatus === "connected"
-                  ? "whiteboard.roomConnected"
-                  : "whiteboard.roomOffline"
-          )}
-        </button>
-      )}
-      {find && <BoardFind key={page} binding={binding} close={() => setFind(false)} />}
-      {failed && (
-        <div
-          role="alert"
-          className="bg-surface text-danger flex items-center justify-between px-4 py-2"
-        >
-          {t("whiteboard.error")}
-          <button className="text-accent-text" onClick={() => void save()}>
-            {t("whiteboard.retry")}
-          </button>
-        </div>
-      )}
+      <span className="sr-only" role="status">
+        {t(
+          failed
+            ? "whiteboard.error"
+            : status.phase === "saved"
+              ? "whiteboard.saved"
+              : "whiteboard.saving"
+        )}
+      </span>
+
+      {/* 全画布暖纸主舞台 */}
       <div
         ref={paper}
         data-no-edge-back
@@ -558,12 +602,401 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
             />
           </TextEditorFocusContext>
         </UiProvider>
+
+        {/* 专注画布退出胶囊 */}
+        {focusMode && !typing && !presenting && (
+          <button
+            type="button"
+            onClick={() => setFocusMode(false)}
+            className="wb-float-pill text-ink-2 active:bg-hover absolute top-[calc(var(--mobile-safe-top,0px)+10px)] right-3 z-30 inline-flex h-9 items-center gap-1.5 px-3 text-[12.5px] font-semibold"
+          >
+            <Minimize2 size={15} />
+            <span>{t("whiteboard.detail.exitFocus")}</span>
+          </button>
+        )}
+
+        {/* 悬浮顶栏 HUD（手机双胶囊 · iPad 左/右胶囊与中间 Dock 同一水平线，零双层堆叠） */}
+        {(!focusMode || typing) && !presenting && (
+          <div className="wb-header medium:inset-x-3 pointer-events-none absolute inset-x-2.5 top-[calc(var(--mobile-safe-top,0px)+8px)] z-25 flex items-center justify-between gap-2">
+            {typing ? (
+              <>
+                <div className="wb-float-pill pointer-events-auto flex h-10 items-center px-3 text-[13.5px] font-bold">
+                  {t("whiteboard.detail.editingText")}
+                </div>
+                <div className="wb-float-pill pointer-events-auto flex items-center gap-1 p-1">
+                  <button
+                    type="button"
+                    onPointerDown={e => e.preventDefault()}
+                    onClick={finish}
+                    className="bg-accent text-ink-inverse inline-flex h-8 items-center gap-1 rounded-[10px] px-3 text-[13px] font-bold"
+                  >
+                    <Check size={15} strokeWidth={2.5} />
+                    <span>{t("whiteboard.done")}</span>
+                  </button>
+                </div>
+              </>
+            ) : isPhone ? (
+              <>
+                <div className="wb-float-pill pointer-events-auto flex min-w-0 items-center gap-0.5 p-1">
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.back")}
+                    onClick={() => nav.goBack("ui")}
+                    className="text-ink-2 active:bg-hover grid h-9 w-9 shrink-0 place-items-center rounded-[10px]"
+                  >
+                    <ChevronLeft size={20} strokeWidth={2.3} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.pages")}
+                    aria-expanded={pagesOpen}
+                    onClick={() => {
+                      if (!pen.busy) setPagesOpen(true);
+                    }}
+                    className="text-ink-1 active:bg-hover flex h-9 max-w-[146px] min-w-0 items-center gap-1 rounded-[10px] px-2 text-[13.5px] font-bold"
+                  >
+                    <span className="truncate">{currentPageTitle}</span>
+                    {pages.length > 1 && (
+                      <span className="font-tau-mono text-ink-3 shrink-0 text-[11px] font-semibold">
+                        {currentIndex + 1}/{pages.length}
+                      </span>
+                    )}
+                    <ChevronDown size={13} className="text-ink-3 shrink-0" />
+                  </button>
+                </div>
+
+                <div className="wb-float-pill pointer-events-auto flex shrink-0 items-center gap-0.5 p-1">
+                  {room && (
+                    <button
+                      type="button"
+                      onClick={handleRoom}
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1 rounded-[9px] px-2 text-[11.5px] font-bold",
+                        roomPillTone
+                      )}
+                    >
+                      <i className="h-1.5 w-1.5 rounded-full bg-current" />
+                      <span>{roomPillText}</span>
+                    </button>
+                  )}
+                  {canEdit && (
+                    <>
+                      <button
+                        type="button"
+                        aria-label={t("whiteboard.undo")}
+                        disabled={!binding.canUndo()}
+                        onClick={() => {
+                          if (canNavigate()) binding.board?.undo();
+                        }}
+                        className="text-ink-2 active:bg-hover grid h-9 w-8 place-items-center rounded-[10px] disabled:opacity-35"
+                      >
+                        <Undo2 size={17} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t("whiteboard.redo")}
+                        disabled={!binding.canRedo()}
+                        onClick={() => {
+                          if (canNavigate()) binding.board?.redo();
+                        }}
+                        className="text-ink-2 active:bg-hover grid h-9 w-8 place-items-center rounded-[10px] disabled:opacity-35"
+                      >
+                        <Redo2 size={17} />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t(display ? "whiteboard.detail.closePanel" : "whiteboard.actions")}
+                    onClick={() => {
+                      if (pen.busy) return;
+                      if (display) setDisplay(null);
+                      else setPanel("menu");
+                    }}
+                    className={cn(
+                      "grid h-9 w-9 place-items-center rounded-[10px]",
+                      display ? "bg-accent-soft text-accent-text" : "text-ink-2 active:bg-hover"
+                    )}
+                  >
+                    {display ? <X size={18} /> : <Ellipsis size={19} />}
+                  </button>
+                </div>
+              </>
+            ) : (
+              /* iPad 顶栏左、右两段胶囊（中段由 Dock.tsx 居中对齐呈现） */
+              <>
+                <div className="wb-float-pill pointer-events-auto flex min-w-0 items-center gap-0.5 p-1">
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.back")}
+                    onClick={() => nav.goBack("ui")}
+                    className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px]"
+                  >
+                    <ChevronLeft size={20} strokeWidth={2.2} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.outline")}
+                    aria-pressed={display === "outline"}
+                    onClick={() => toggleDisplay("outline")}
+                    className={cn(
+                      "grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px] transition-colors",
+                      display === "outline"
+                        ? "bg-accent-soft text-accent-text"
+                        : "text-ink-2 hover:bg-hover"
+                    )}
+                  >
+                    <ListTree size={18} />
+                  </button>
+                  <span className="bg-line-1 mx-0.5 h-5 w-px shrink-0" aria-hidden />
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.pages")}
+                    aria-expanded={pagesOpen}
+                    onClick={() => {
+                      if (!pen.busy) setPagesOpen(true);
+                    }}
+                    className="text-ink-1 hover:bg-hover wb-board-title flex h-[38px] min-w-0 items-center gap-1 rounded-[10px] px-2 text-[13.5px] font-bold"
+                  >
+                    <span className="truncate">{boardTitle}</span>
+                    <ChevronDown size={14} className="text-ink-3 shrink-0" />
+                  </button>
+                </div>
+
+                <div className="wb-float-pill pointer-events-auto flex shrink-0 items-center gap-0.5 p-1">
+                  {room ? (
+                    <button
+                      type="button"
+                      onClick={handleRoom}
+                      className={cn(
+                        "inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12px] font-bold",
+                        roomPillTone
+                      )}
+                    >
+                      <i className="h-1.5 w-1.5 rounded-full bg-current" />
+                      <span>{roomPillText}</span>
+                    </button>
+                  ) : (
+                    canEdit && (
+                      <button
+                        type="button"
+                        aria-label={t("whiteboard.publish")}
+                        onClick={() => {
+                          if (!pen.busy) setPanel("publish");
+                        }}
+                        className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] place-items-center rounded-[10px]"
+                      >
+                        <Users size={18} />
+                      </button>
+                    )
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.present")}
+                    onClick={() => {
+                      if (!pen.busy) setPanel("present");
+                    }}
+                    className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] place-items-center rounded-[10px]"
+                  >
+                    <Play size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t("whiteboard.detail.focusMode")}
+                    onClick={() => {
+                      if (pen.busy) return;
+                      setDisplay(null);
+                      setFind(false);
+                      setFocusMode(true);
+                    }}
+                    className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] place-items-center rounded-[10px]"
+                  >
+                    <Maximize2 size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t(display ? "whiteboard.detail.closePanel" : "whiteboard.actions")}
+                    onClick={() => {
+                      if (pen.busy) return;
+                      if (display) setDisplay(null);
+                      else setPanel("menu");
+                    }}
+                    className={cn(
+                      "grid h-[38px] w-[38px] place-items-center rounded-[10px]",
+                      display ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
+                    )}
+                  >
+                    {display ? <X size={18} /> : <Ellipsis size={19} />}
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        {/* 异常保存提示条（仅出错时浮出，不常驻切屏） */}
+        {failed && (
+          <div
+            role="alert"
+            className="wb-float-pill text-danger absolute top-[calc(var(--mobile-safe-top,0px)+60px)] left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 px-3.5 py-2 text-[13px] font-semibold"
+          >
+            <span>{t("whiteboard.error")}</span>
+            <button
+              type="button"
+              onClick={() => void save()}
+              className="text-accent-text font-bold"
+            >
+              {t("whiteboard.retry")}
+            </button>
+          </div>
+        )}
+
+        {find && <BoardFind key={page} binding={binding} close={() => setFind(false)} />}
+
+        {/* 手机底部 5 槽悬浮工具岛（选择 / 手写 / + 插入 / 大纲 / 适配缩放） */}
+        {isPhone && !typing && !presenting && !focusMode && (
+          <div
+            role="toolbar"
+            aria-label={t("whiteboard.actions")}
+            className="wb-float-pill wb-phone-tools absolute bottom-[calc(var(--mobile-screen-safe-bottom,0px)+12px)] left-1/2 z-25 flex -translate-x-1/2 items-center gap-1 rounded-[18px] px-1.5 py-1.5 shadow-[var(--tau-shadow-float)]"
+          >
+            <button
+              type="button"
+              aria-pressed={boardHud.tool === SELECT_TOOL_ID}
+              onClick={() => {
+                if (canNavigate()) binding.board?.setActiveTool(SELECT_TOOL_ID);
+              }}
+              className={cn(
+                "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors",
+                boardHud.tool === SELECT_TOOL_ID
+                  ? "bg-accent-soft text-accent-text"
+                  : "text-ink-2 active:bg-hover"
+              )}
+            >
+              <MousePointer2 size={17} />
+              <span>{t("whiteboard.detail.selectTool")}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canEdit}
+              aria-pressed={isInkMode}
+              onClick={() => {
+                if (!canNavigate()) return;
+                setDisplay(null);
+                setFind(false);
+                if (isInkMode) binding.board?.setActiveTool(SELECT_TOOL_ID);
+                else binding.board?.setActiveTool(HANDWRITE_TOOL_ID);
+              }}
+              className={cn(
+                "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors disabled:opacity-40",
+                isInkMode ? "bg-accent-soft text-accent-text" : "text-ink-2 active:bg-hover"
+              )}
+            >
+              <PenTool size={17} />
+              <span>{t("whiteboard.detail.handwriteTool")}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!canEdit}
+              aria-label={t("whiteboard.insert")}
+              onClick={() => {
+                if (!pen.busy) setPanel("insert");
+              }}
+              className="bg-accent text-ink-inverse shadow-lift grid h-11 w-12 place-items-center rounded-[13px] transition-opacity active:opacity-90 disabled:opacity-40"
+            >
+              <Plus size={21} strokeWidth={2.5} />
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={display === "outline"}
+              onClick={() => toggleDisplay("outline")}
+              className={cn(
+                "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors",
+                display === "outline"
+                  ? "bg-accent-soft text-accent-text"
+                  : "text-ink-2 active:bg-hover"
+              )}
+            >
+              <ListTree size={17} />
+              <span>{t("whiteboard.detail.outlineTool")}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (canNavigate()) control.current?.fitAllElements(32, true);
+              }}
+              className="text-ink-2 active:bg-hover flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold"
+            >
+              <span className="text-[11.5px] font-bold tabular-nums">{boardHud.zoom}%</span>
+              <span>{t("whiteboard.detail.fitTool")}</span>
+            </button>
+          </div>
+        )}
+
+        {/* iPad 右下缩放与本页查找胶囊（展开完整网格状态栏时让位避免重叠） */}
+        {!isPhone && !typing && !presenting && !focusMode && display !== "grid" && (
+          <div className="wb-float-pill absolute right-3.5 bottom-[calc(var(--mobile-screen-safe-bottom,0px)+14px)] z-20 flex items-center gap-0.5 p-1">
+            <button
+              type="button"
+              aria-label={t("whiteboard.zoomOut")}
+              onClick={() => {
+                if (canNavigate()) control.current?.zoomOut();
+              }}
+              className="text-ink-2 hover:bg-hover grid h-8 w-8 place-items-center rounded-[9px]"
+            >
+              <Minus size={15} />
+            </button>
+            <button
+              type="button"
+              aria-label={t("whiteboard.full")}
+              onClick={() => {
+                if (canNavigate()) control.current?.fitAllElements(32, true);
+              }}
+              className="text-ink-2 hover:bg-hover hover:text-ink-1 h-8 rounded-[8px] px-2 text-[12px] font-semibold tabular-nums"
+            >
+              {boardHud.zoom}%
+            </button>
+            <button
+              type="button"
+              aria-label={t("whiteboard.zoomIn")}
+              onClick={() => {
+                if (canNavigate()) control.current?.zoomIn();
+              }}
+              className="text-ink-2 hover:bg-hover grid h-8 w-8 place-items-center rounded-[9px]"
+            >
+              <Plus size={15} />
+            </button>
+            <span className="bg-line-1 mx-0.5 h-5 w-px" aria-hidden />
+            <button
+              type="button"
+              aria-label={t("whiteboard.searchPage")}
+              aria-pressed={find}
+              onClick={() => {
+                if (!canNavigate()) return;
+                binding.board?.setActiveTool(SELECT_TOOL_ID);
+                setFind(prev => !prev);
+              }}
+              className={cn(
+                "grid h-8 w-8 place-items-center rounded-[9px] transition-colors",
+                find ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
+              )}
+            >
+              <Search size={15} />
+            </button>
+          </div>
+        )}
       </div>
+
       <MobileEditorBottomToolbar
         controller={toolbar}
         portalContainer={pageRoot}
         readonly={blocked || readonly || status.frozen || failed || !current || paused}
       />
+
       <BoardActions
         binding={binding}
         session={session}
@@ -572,14 +1005,15 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         panel={panel}
         setPanel={setPanel}
         display={display}
-        toggle={value => {
-          binding.board?.setActiveTool("tau.select");
-          setDisplay(value);
+        toggle={toggleDisplay}
+        find={() => {
+          binding.board?.setActiveTool(SELECT_TOOL_ID);
+          setFind(true);
         }}
-        find={() => setFind(true)}
-        readonly={blocked || readonly || status.frozen || failed}
+        readonly={blocked || readonly || status.frozen || failed || !current}
         select={setPage}
       />
+
       <BoardPages
         binding={binding}
         pages={pages}
@@ -590,8 +1024,12 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
           !blocked && !session.standalone && !readonly && !failed && !status.frozen && !!current
         }
         open={pagesOpen}
+        canNavigate={canNavigate}
+        openManager={() => {
+          if (canNavigate()) setPagesOpen(true);
+        }}
         close={() => setPagesOpen(false)}
-        title={client.getSummary().title || t("feature.whiteboards")}
+        title={boardTitle}
       />
     </section>
   );

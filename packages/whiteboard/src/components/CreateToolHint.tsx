@@ -122,6 +122,7 @@ const CreateToolHint = memo(function CreateToolHint({
   return (
     <div
       ref={hintRef}
+      data-wb-create-hint=""
       role="status"
       style={liftBottom === null ? undefined : { bottom: liftBottom }}
       className={cn(

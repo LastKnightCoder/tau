@@ -31,7 +31,15 @@ export * from "./types/presentation";
 export * from "./types/frame";
 export * from "./types/sketch";
 export * from "./types/column";
-export { SELECT_TOOL_ID } from "./constants/tools";
+export { ShapeChoices } from "./components/Toolbar/Geometry";
+export {
+  ARROW_TOOL_ID,
+  COLUMN_TOOL_ID,
+  GEOMETRY_TOOL_ID,
+  HANDWRITE_TOOL_ID,
+  RICHTEXT_TOOL_ID,
+  SELECT_TOOL_ID,
+} from "./constants/tools";
 export type {
   BoardElement,
   ElementBounds,

@@ -78,6 +78,9 @@ export interface WhiteboardBindingOptions {
   /** 由宿主判断当前文档是否可以写入新的手写块。已有数据的读取不受开关影响。 */
   canWriteInkBlocks?: () => boolean;
   touchControls?: boolean;
+  onOpenInsert?: () => void;
+  onToggleProperties?: () => void;
+  onOpenSource?: (element: import("../types").BoardElement) => void;
   inkDraftScope?: string;
   inkDrafts?: import("@tau/collaboration").InkDrafts;
   ink?: (binding: CanvasBinding) => import("../ink/workspace").InkWorkspace;
@@ -243,6 +246,15 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   }
   get touchControls() {
     return this.options.touchControls === true;
+  }
+  get onOpenInsert() {
+    return this.options.onOpenInsert;
+  }
+  get onToggleProperties() {
+    return this.options.onToggleProperties;
+  }
+  get onOpenSource() {
+    return this.options.onOpenSource;
   }
   get pageId() {
     return this.page;

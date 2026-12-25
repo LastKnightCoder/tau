@@ -740,3 +740,43 @@
   width: max-content;
   padding: 8px;
 }
+
+.wb-ink .chrome-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--tau-line-1);
+  margin: 0 3px;
+  flex: none;
+}
+
+.wb-ink .chrome-btn.insert-accent {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+
+.wb-ink .ink-tray-bar {
+  top: var(--ink-panel-top);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 7px;
+  gap: 3px;
+  border-radius: 15px;
+  box-shadow: var(--tau-shadow-float);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.wb-ink .ink-tray-bar.is-compact {
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 16px;
+}
+
+.wb-ink .ink-tray-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}

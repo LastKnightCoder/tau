@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import {
-  FolderDown,
-  LogOut,
-  Users,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from "react";
+import {
   AudioLines,
   BookOpen,
   ChevronDown,
@@ -12,36 +16,48 @@ import {
   FileDown,
   FileImage,
   FileUp,
+  FolderDown,
   Frame,
   Grid2X2,
+  ImagePlus,
   Link2,
   ListTree,
+  LogOut,
   Maximize,
-  Minus,
   MonitorPlay,
+  MoveUpRight,
   Network,
   PenLine,
   Plus,
   Presentation,
-  Scan,
   Search,
+  Shapes,
   SlidersHorizontal,
+  Sparkles,
   SquareDashedMousePointer,
+  Type,
+  Users,
   Video,
   X,
   type LucideIcon,
 } from "lucide-react";
 import {
+  ARROW_TOOL_ID,
   AudioUtil,
+  COLUMN_TOOL_ID,
+  GEOMETRY_TOOL_ID,
+  ImageUtil,
+  RICHTEXT_TOOL_ID,
+  SELECT_TOOL_ID,
+  ShapeChoices,
   VideoUtil,
   createBoardFindSource,
-  SELECT_TOOL_ID,
-  type WhiteboardRef,
   type BoardFindResults,
+  type WhiteboardRef,
 } from "@tau/whiteboard";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
 import { browserMediaInfo, type WhiteboardCapture } from "@tau/whiteboard/extensions";
-import { bytesToBase64 } from "@tau/collaboration";
+import { bytesToBase64, imageMimeFromBytes } from "@tau/collaboration";
 import { exportShareFile } from "../../services/tauri";
 import { useMobileI18n } from "../../services/i18n-react";
 import { toast } from "../../components/toast";
@@ -53,7 +69,9 @@ import { checkedUrl, openBoardSource } from "./boardSource";
 
 type Binding = ReturnType<typeof createWhiteboardBinding>;
 export type Panel =
-  | "actions"
+  | "insert"
+  | "shapes"
+  | "menu"
   | "link"
   | "docs"
   | "reference"
@@ -63,6 +81,7 @@ export type Panel =
   | "rename"
   | "present";
 export type Display = "outline" | "properties" | "grid";
+
 interface Props {
   binding: Binding;
   session: MobileBoardSession;
@@ -76,6 +95,7 @@ interface Props {
   readonly: boolean;
   select(id: string): void;
 }
+
 export function BoardFind({ binding, close }: { binding: Binding; close: () => void }) {
   const { t } = useMobileI18n();
   const [query, setQuery] = useState("");
@@ -83,6 +103,7 @@ export function BoardFind({ binding, close }: { binding: Binding; close: () => v
   const [count, setCount] = useState(0);
   const results = useRef<BoardFindResults | null>(null);
   const active = useRef(0);
+
   useEffect(() => {
     const api = binding.board?.extensions?.api;
     if (!api || !query.trim()) {
@@ -106,6 +127,7 @@ export function BoardFind({ binding, close }: { binding: Binding; close: () => v
       results.current = null;
     };
   }, [binding, query]);
+
   const jump = (step: number) => {
     if (!count) return;
     const at = (index + step + count) % count;
@@ -113,23 +135,25 @@ export function BoardFind({ binding, close }: { binding: Binding; close: () => v
     active.current = at;
     results.current?.reveal(at, true);
   };
+
   return (
     <form
-      className="board-find bg-surface flex items-center gap-1 px-3 py-1"
+      className="wb-float-pill board-find medium:left-auto absolute top-[calc(var(--mobile-safe-top,0px)+60px)] right-3 left-3 z-30 flex items-center gap-1.5 px-2.5 py-1 shadow-[var(--tau-shadow-float)]"
       onSubmit={e => {
         e.preventDefault();
         jump(1);
       }}
     >
+      <Search size={15} className="text-ink-3 shrink-0" />
       <input
         autoFocus
         type="search"
         value={query}
-        className="bg-page h-10 min-w-0 flex-1 rounded-xl px-3"
+        className="text-ink-1 placeholder:text-ink-3 medium:w-[176px] h-8 min-w-0 flex-1 bg-transparent text-[14px] outline-none"
         placeholder={t("whiteboard.searchPage")}
         onChange={e => setQuery(e.target.value)}
       />
-      <span className="text-ink-2 px-1 text-sm tabular-nums">
+      <span className="text-ink-3 px-1 text-[12px] tabular-nums">
         {count ? index + 1 : 0}/{count}
       </span>
       <button
@@ -138,13 +162,13 @@ export function BoardFind({ binding, close }: { binding: Binding; close: () => v
         aria-label={t("whiteboard.previous")}
         onClick={() => jump(-1)}
       >
-        <ChevronUp />
+        <ChevronUp size={16} />
       </button>
       <button type="submit" disabled={!count} aria-label={t("whiteboard.next")}>
-        <ChevronDown />
+        <ChevronDown size={16} />
       </button>
       <button type="button" aria-label={t("whiteboard.closed")} onClick={close}>
-        <X />
+        <X size={16} />
       </button>
     </form>
   );
@@ -169,22 +193,48 @@ export function BoardActions({
   const [value, setValue] = useState("");
   const [revision, redraw] = useState(0);
   const upload = useRef<HTMLInputElement>(null);
+  const fileReady = useRef<() => boolean>(() => false);
+  const renameFrom = useRef("");
   const [scope, setScope] = useState<string[]>([]);
-  const kind = useRef<"video" | "audio" | "archive">("archive");
+  const kind = useRef<"image" | "video" | "audio" | "archive">("archive");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
+
+  useEffect(() => {
+    if (panel === "publish") {
+      setScope([binding.pageId]);
+    }
+  }, [panel, binding.pageId]);
+
   const close = useCallback(() => {
     setPanel(null);
     setValue("");
   }, [setPanel]);
+
+  const subscribeReady = useCallback(
+    (notify: () => void) => {
+      if (!binding.ink || !panel) return () => {};
+      const { building, blocks } = binding.ink.model;
+      const offBuild = building.subscribe(notify);
+      const offPacks = blocks.packs.subscribe(notify);
+      return () => {
+        offBuild();
+        offPacks();
+      };
+    },
+    [binding, panel]
+  );
+  const blocked = useSyncExternalStore(subscribeReady, () => binding.isBlocked());
   const board = binding.board;
   const runtime = board?.extensions;
   if (!board || !runtime) return null;
+
   const api = runtime.api;
   const selected = board.selection.selectedElements;
   const manager = board.presentationManager;
-  const editable = !readonly && !binding.isBlocked();
+  const editable = !readonly && !blocked;
   const title = session.client.getSummary().title;
+
   const run = async (operation: () => unknown, keep = false) => {
     if (busy) return;
     const controller = new AbortController();
@@ -211,6 +261,7 @@ export function BoardActions({
       setBusy(false);
     }
   };
+
   function action(
     label: string,
     Icon: LucideIcon,
@@ -226,45 +277,68 @@ export function BoardActions({
         aria-pressed={pressed}
         onClick={() => void run(execute)}
       >
-        <Icon size={20} />
-        <span>{label}</span>
+        <Icon size={18} />
+        <span className="truncate">{label}</span>
       </button>
     );
   }
+
+  function insertTile(
+    label: string,
+    Icon: LucideIcon,
+    toneClass: string,
+    onClick: () => void,
+    disabled = false
+  ) {
+    return (
+      <button
+        type="button"
+        disabled={disabled || busy}
+        onClick={onClick}
+        className="border-line-1 bg-surface active:bg-hover flex flex-col items-center gap-1.5 rounded-[14px] border px-2 py-2.5 text-center transition-colors disabled:opacity-40"
+      >
+        <span className={`grid h-9 w-9 place-items-center rounded-[11px] ${toneClass}`}>
+          <Icon size={18} strokeWidth={1.9} />
+        </span>
+        <span className="text-ink-1 text-[12px] font-semibold">{label}</span>
+      </button>
+    );
+  }
+
+  const openFilePicker = (type: typeof kind.current) => {
+    const input = upload.current;
+    if (!input) return;
+    kind.current = type;
+    fileReady.current = api.captureSubmission();
+    if (type === "image") {
+      input.accept = "image/png,image/jpeg,image/gif,image/webp,image/bmp,image/avif";
+    } else if (type === "archive") {
+      input.accept = ".tau-whiteboard,.zip,application/zip,.json,application/json";
+    } else {
+      input.accept = `${type}/*`;
+    }
+    input.click();
+  };
+
   const link = (next: Panel, Icon: LucideIcon, label: string) => (
     <button
       type="button"
       className="board-action"
       disabled={busy}
       onClick={() => {
+        if (next === "rename") renameFrom.current = title;
         setValue(next === "rename" ? title : "");
         setPanel(next);
       }}
     >
-      <Icon size={20} />
-      <span>{label}</span>
+      <Icon size={18} />
+      <span className="truncate">{label}</span>
     </button>
   );
+
   const command = (name: string, label: string, Icon: LucideIcon) =>
     action(label, Icon, () => runtime.execute(name), !runtime.isCommandEnabled(name));
-  const pick = (type: typeof kind.current, label: string, Icon: LucideIcon) => (
-    <button
-      className="board-action"
-      type="button"
-      disabled={busy}
-      onClick={() => {
-        const input = upload.current;
-        if (!input) return;
-        kind.current = type;
-        input.accept =
-          type === "archive" ? ".zip,application/zip,.json,application/json" : type + "/*";
-        input.click();
-      }}
-    >
-      <Icon size={20} />
-      <span>{label}</span>
-    </button>
-  );
+
   async function share(blob: Blob, archive: boolean) {
     const fileName = (title || "whiteboard") + (archive ? ".tau-board.zip" : ".png");
     await exportShareFile({
@@ -274,6 +348,7 @@ export function BoardActions({
       base64Data: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
     });
   }
+
   const png = async (selection: boolean) => {
     const ids = (selection ? selected : api.children).map(item => item.id);
     if (!ids.length || !capture.current || !active.current)
@@ -281,9 +356,24 @@ export function BoardActions({
     const image = await capture.current({ ids }, active.current.signal);
     await share(image.blob, false);
   };
+
   const place = async (file: File) => {
     const type = kind.current;
-    if (!editable) return;
+    const canSubmit = fileReady.current;
+    if (!editable || !canSubmit()) throw new Error(t("whiteboard.pageError"));
+    if (type === "image") {
+      const mime = imageMimeFromBytes(new Uint8Array(await file.slice(0, 32).arrayBuffer()));
+      if (!mime) throw new Error(t("whiteboard.imageError"));
+      const size = await browserMediaInfo.imageInfo(file);
+      if (!size?.height || !size.width || !canSubmit()) throw new Error(t("whiteboard.imageError"));
+      await session.insertImage(file, mime, src => {
+        if (!canSubmit()) throw new Error(t("whiteboard.imageError"));
+        api.setActiveTool(SELECT_TOOL_ID);
+        const id = ImageUtil.placeImage(api, src, size);
+        api.select([id]);
+      });
+      return;
+    }
     if (type === "archive") {
       const ids = await binding.importFile(file, true);
       if (ids.length) {
@@ -301,11 +391,13 @@ export function BoardActions({
     if (type === "video") await VideoUtil.insertVideo(file, api, host);
     else await AudioUtil.insertAudio(file, api, host);
   };
+
   function apply() {
     const text = value.trim();
     if (!text) return;
     if (panel === "rename") {
       const old = session.client.model.read().title;
+      if (old !== renameFrom.current) throw new Error(t("whiteboard.list.changed"));
       binding.submit([{ type: "edit_title", edit: { offset: 0, remove: old.length, text } }]);
     } else if (panel === "link") {
       const url = checkedUrl(text);
@@ -328,6 +420,7 @@ export function BoardActions({
       api.select([id]);
     }
   }
+
   const shape = binding.model.read().pages.find(p => p.id === binding.pageId)?.sketch;
   const frames = api.children.filter(e => e.type === "frame");
   const slide = () => {
@@ -338,33 +431,40 @@ export function BoardActions({
   const current = selected.length === 1 ? selected[0] : null;
   const room = session.room;
   const exitLabel = t(room?.owner ? "whiteboard.endRoom" : "whiteboard.leaveRoom");
+
   const pageTitle =
-    panel === "leave"
-      ? exitLabel
-      : panel === "restore"
-        ? t("whiteboard.restoreRoom")
-        : panel === "publish"
-          ? t("whiteboard.publish")
-          : panel === "present"
-            ? t("whiteboard.present")
-            : panel === "rename"
-              ? t("whiteboard.rename")
-              : panel === "link"
-                ? t("whiteboard.link")
-                : panel === "docs"
-                  ? t("whiteboard.docs")
-                  : panel === "reference"
-                    ? t("whiteboard.reference")
-                    : t("whiteboard.actions");
+    panel === "shapes"
+      ? t("whiteboard.detail.geometry")
+      : panel === "insert"
+        ? t("whiteboard.detail.insertTitle")
+        : panel === "leave"
+          ? exitLabel
+          : panel === "restore"
+            ? t("whiteboard.restoreRoom")
+            : panel === "publish"
+              ? t("whiteboard.publish")
+              : panel === "present"
+                ? t("whiteboard.present")
+                : panel === "rename"
+                  ? t("whiteboard.rename")
+                  : panel === "link"
+                    ? t("whiteboard.link")
+                    : panel === "docs"
+                      ? t("whiteboard.docs")
+                      : panel === "reference"
+                        ? t("whiteboard.reference")
+                        : t("whiteboard.detail.menuTitle");
+
   return (
     <BottomSheet
       open={!!panel}
+      dismissible={!busy}
       onClose={() => {
         if (!busy) close();
       }}
       title={pageTitle}
     >
-      <div className="board-action-sheet overflow-y-auto px-4 pb-5">
+      <div className="board-action-sheet overflow-y-auto px-1 pb-2">
         <input
           type="file"
           hidden
@@ -375,19 +475,102 @@ export function BoardActions({
             if (file) void run(() => place(file));
           }}
         />
-        {busy && (
-          <div role="status" className="text-ink-2 py-2">
+        {(busy || ((panel === "insert" || panel === "shapes") && !editable)) && (
+          <div role="status" className="text-ink-2 py-2 text-[13px]">
             {t("whiteboard.pending")}
           </div>
         )}
-        {panel === "actions" && (
+
+        {/* 统一插入面板（+）：告别双 ⋯ 杂物抽屉 */}
+        {panel === "insert" && editable && (
+          <>
+            <h3>{t("whiteboard.detail.insertThinking")}</h3>
+            <div className="grid grid-cols-3 gap-2">
+              {insertTile(
+                t("whiteboard.detail.textNote"),
+                Type,
+                "bg-accent-soft text-accent-text",
+                () => {
+                  api.setActiveTool(RICHTEXT_TOOL_ID);
+                  close();
+                }
+              )}
+              {insertTile(
+                t("whiteboard.mind"),
+                Network,
+                "bg-tag-1-soft text-tag-1",
+                () => void run(() => runtime.execute("tau.tool.mind")),
+                !runtime.isCommandEnabled("tau.tool.mind")
+              )}
+              {!session.room &&
+                insertTile(t("whiteboard.docs"), BookOpen, "bg-tag-2-soft text-tag-2", () =>
+                  setPanel("docs")
+                )}
+              {!session.room &&
+                insertTile(
+                  t("whiteboard.reference"),
+                  Presentation,
+                  "bg-tag-3-soft text-tag-3",
+                  () => setPanel("reference")
+                )}
+              {insertTile(t("whiteboard.column"), Columns2, "bg-tag-4-soft text-tag-4", () => {
+                api.setActiveTool(COLUMN_TOOL_ID);
+                close();
+              })}
+              {insertTile(
+                t("whiteboard.frame"),
+                Frame,
+                "bg-tag-5-soft text-tag-5",
+                () => void run(() => runtime.execute("tau.tool.frame")),
+                !runtime.isCommandEnabled("tau.tool.frame")
+              )}
+            </div>
+
+            <h3>{t("whiteboard.detail.insertMedia")}</h3>
+            <div className="grid grid-cols-3 gap-2">
+              {insertTile(t("whiteboard.detail.geometry"), Shapes, "bg-hover text-ink-1", () => {
+                setPanel("shapes");
+              })}
+              {insertTile(t("whiteboard.detail.arrow"), MoveUpRight, "bg-hover text-ink-1", () => {
+                api.setActiveTool(ARROW_TOOL_ID);
+                close();
+              })}
+              {insertTile(t("whiteboard.image"), ImagePlus, "bg-tag-1-soft text-tag-1", () =>
+                openFilePicker("image")
+              )}
+              {insertTile(t("whiteboard.web"), Link2, "bg-tag-2-soft text-tag-2", () => {
+                setValue("");
+                setPanel("link");
+              })}
+              {insertTile(t("whiteboard.video"), Video, "bg-tag-3-soft text-tag-3", () =>
+                openFilePicker("video")
+              )}
+              {insertTile(t("whiteboard.audio"), AudioLines, "bg-tag-4-soft text-tag-4", () =>
+                openFilePicker("audio")
+              )}
+            </div>
+          </>
+        )}
+
+        {panel === "shapes" && editable && (
+          <div className="board-shapes grid grid-cols-5 gap-1">
+            <ShapeChoices
+              current={api.activeToolOptions?.geometryType}
+              onSelect={item => {
+                api.setActiveTool(GEOMETRY_TOOL_ID, { ...item });
+                close();
+              }}
+            />
+          </div>
+        )}
+        {panel === "menu" && (
           <>
             <h3>{t("whiteboard.view")}</h3>
             <div className="board-actions">
+              {action(t("whiteboard.searchPage"), Search, find)}
               {action(t("whiteboard.full"), Maximize, () =>
                 control.current?.fitAllElements(32, false)
               )}
-              {action(t("whiteboard.searchPage"), Search, find)}
               {action(
                 t("whiteboard.outline"),
                 ListTree,
@@ -395,9 +578,40 @@ export function BoardActions({
                 false,
                 display === "outline"
               )}
-              {action(t("whiteboard.zoomIn"), Plus, () => control.current?.zoomIn())}
-              {action(t("whiteboard.zoomOut"), Minus, () => control.current?.zoomOut())}
-              {action(t("whiteboard.reset"), Scan, () => control.current?.zoomTo(1))}
+              {editable &&
+                action(
+                  t("whiteboard.properties"),
+                  SlidersHorizontal,
+                  () => toggle("properties"),
+                  false,
+                  display === "properties"
+                )}
+              {editable &&
+                action(
+                  t("whiteboard.sketch"),
+                  Sparkles,
+                  () =>
+                    binding.submit([
+                      {
+                        type: "set_page_sketch",
+                        id: binding.pageId,
+                        sketch: {
+                          mode: shape?.mode === "sketch" ? "normal" : "sketch",
+                          level: shape?.level ?? "natural",
+                        },
+                      },
+                    ]),
+                  false,
+                  shape?.mode === "sketch"
+                )}
+              {link("present", MonitorPlay, t("whiteboard.present"))}
+              {editable &&
+                command(
+                  "tau.selection.select-all",
+                  t("whiteboard.selectAll"),
+                  SquareDashedMousePointer
+                )}
+              {editable && !session.standalone && link("rename", PenLine, t("whiteboard.rename"))}
               {action(
                 t("whiteboard.grid"),
                 Grid2X2,
@@ -405,73 +619,56 @@ export function BoardActions({
                 false,
                 display === "grid"
               )}
-              {link("present", MonitorPlay, t("whiteboard.present"))}
               {current &&
                 (current.entity || current.type === "webview" || current.source?.entity) &&
                 action(t("whiteboard.openSource"), Eye, () =>
                   openBoardSource(session, nav, current)
                 )}
             </div>
-            {editable && (
-              <>
-                <h3>{t("whiteboard.edit")}</h3>
-                <div className="board-actions">
-                  {command(
-                    "tau.selection.select-all",
-                    t("whiteboard.selectAll"),
-                    SquareDashedMousePointer
-                  )}
-                  {action(
-                    t("whiteboard.properties"),
-                    SlidersHorizontal,
-                    () => toggle("properties"),
-                    false,
-                    display === "properties"
-                  )}
-                  {!session.standalone && link("rename", PenLine, t("whiteboard.rename"))}
-                  {action(
-                    t("whiteboard.sketch"),
-                    PenLine,
-                    () =>
-                      binding.submit([
-                        {
-                          type: "set_page_sketch",
-                          id: binding.pageId,
-                          sketch: {
-                            mode: shape?.mode === "sketch" ? "normal" : "sketch",
-                            level: shape?.level ?? "natural",
-                          },
-                        },
-                      ]),
-                    false,
-                    shape?.mode === "sketch"
-                  )}
-                </div>
-                <h3>{t("whiteboard.insert")}</h3>
-                <div className="board-actions">
-                  {!session.room && link("docs", BookOpen, t("whiteboard.docs"))}
-                  {!session.room && link("reference", Presentation, t("whiteboard.reference"))}
-                  {link("link", Link2, t("whiteboard.web"))}
-                  {pick("video", t("whiteboard.video"), Video)}
-                  {pick("audio", t("whiteboard.audio"), AudioLines)}
-                  {command("tau.tool.mind", t("whiteboard.mind"), Network)}
-                  {command("tau.tool.frame", t("whiteboard.frame"), Frame)}
-                  {action(t("whiteboard.column"), Columns2, () =>
-                    api.setActiveTool("tau.column.create")
-                  )}
-                </div>
-              </>
-            )}
+
             <h3>{t("whiteboard.share")}</h3>
+            {room && room.status() !== "connected" && (
+              <p role="status" className="text-ink-2 mb-2 text-[13px]">
+                {t(
+                  room.status() === "blocked"
+                    ? "whiteboard.roomBlocked"
+                    : room.status() === "pending"
+                      ? "whiteboard.roomPending"
+                      : "whiteboard.roomOffline"
+                )}
+              </p>
+            )}
             <div className="board-actions">
+              {editable && !session.room && (
+                <button
+                  type="button"
+                  className="board-action"
+                  disabled={busy}
+                  onClick={() => {
+                    setScope([binding.pageId]);
+                    setPanel("publish");
+                  }}
+                >
+                  <Users size={18} />
+                  <span>{t("whiteboard.publish")}</span>
+                </button>
+              )}
               {action(t("whiteboard.png"), FileImage, () => png(false), !board.children.length)}
               {!!selected.length && action(t("whiteboard.selectedPng"), FileImage, () => png(true))}
               {action(t("whiteboard.archive"), FileDown, async () =>
                 share(await binding.exportFile(), true)
               )}
-              {editable &&
-                !session.standalone &&
-                pick("archive", t("whiteboard.importArchive"), FileUp)}
+              {editable && !session.standalone && (
+                <button
+                  type="button"
+                  className="board-action"
+                  disabled={busy}
+                  onClick={() => openFilePicker("archive")}
+                >
+                  <FileUp size={18} />
+                  <span>{t("whiteboard.importArchive")}</span>
+                </button>
+              )}
               {room &&
                 editable &&
                 action(t("whiteboard.keepCopy"), FolderDown, async () => {
@@ -481,25 +678,13 @@ export function BoardActions({
                 })}
               {room && editable && link("leave", LogOut, exitLabel)}
               {room?.hasRetained() && link("restore", FolderDown, t("whiteboard.restoreRoom"))}
-              {editable && !session.room && (
-                <button
-                  className="board-action"
-                  disabled={busy}
-                  onClick={() => {
-                    setScope([binding.pageId]);
-                    setPanel("publish");
-                  }}
-                >
-                  <Users size={20} />
-                  <span>{t("whiteboard.publish")}</span>
-                </button>
-              )}
             </div>
           </>
         )}
+
         {room && (panel === "leave" || panel === "restore") && (
-          <div className="grid gap-2">
-            <p className="text-ink-2 text-sm">
+          <div className="grid gap-3 pt-1">
+            <p className="text-ink-2 text-[13.5px] leading-relaxed">
               {t(
                 panel === "restore"
                   ? "whiteboard.restoreHint"
@@ -514,7 +699,7 @@ export function BoardActions({
             </p>
             <button
               type="button"
-              className="text-accent-text min-h-11"
+              className="bg-accent text-ink-inverse h-11 rounded-[12px] font-bold"
               disabled={busy}
               onClick={() =>
                 void run(async () => {
@@ -534,29 +719,37 @@ export function BoardActions({
             </button>
           </div>
         )}
+
         {panel === "publish" && (
-          <div className="grid gap-2">
-            <p className="text-ink-2 text-sm">{t("whiteboard.publishHint")}</p>
-            {session.client.model.read().pages.map(item => (
-              <label className="flex min-h-11 items-center gap-3" key={item.id}>
-                <input
-                  type="checkbox"
-                  disabled={busy}
-                  checked={scope.includes(item.id)}
-                  onChange={() =>
-                    setScope(previous =>
-                      previous.includes(item.id)
-                        ? previous.filter(id => id !== item.id)
-                        : [...previous, item.id]
-                    )
-                  }
-                />
-                {item.title || t("whiteboard.title")}
-              </label>
-            ))}
+          <div className="grid gap-2.5 pt-1">
+            <p className="text-ink-2 text-[13px] leading-relaxed">{t("whiteboard.publishHint")}</p>
+            <div className="space-y-1.5">
+              {session.client.model.read().pages.map(item => (
+                <label
+                  className="border-line-1 bg-surface flex min-h-11 items-center gap-3 rounded-[12px] border px-3"
+                  key={item.id}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={busy}
+                    checked={scope.includes(item.id)}
+                    onChange={() =>
+                      setScope(previous =>
+                        previous.includes(item.id)
+                          ? previous.filter(id => id !== item.id)
+                          : [...previous, item.id]
+                      )
+                    }
+                  />
+                  <span className="truncate text-[14px]">
+                    {item.title || t("whiteboard.title")}
+                  </span>
+                </label>
+              ))}
+            </div>
             <button
               type="button"
-              className="text-accent-text min-h-11"
+              className="bg-accent text-ink-inverse mt-1 h-11 rounded-[12px] font-bold disabled:opacity-45"
               disabled={busy || !scope.length || !editable}
               onClick={() =>
                 void run(async () => {
@@ -579,33 +772,40 @@ export function BoardActions({
             </button>
           </div>
         )}
+
         {(panel === "link" || panel === "rename") && (
           <form
-            className="flex gap-2"
+            className="flex gap-2 pt-1"
             onSubmit={e => {
               e.preventDefault();
-              void run(apply);
+              if (editable) void run(apply);
             }}
           >
             <input
               autoFocus
-              className="bg-page h-11 min-w-0 flex-1 rounded-xl px-3"
+              className="border-line-1 bg-surface text-ink-1 focus:border-accent h-11 min-w-0 flex-1 rounded-[12px] border px-3 text-[15px] outline-none"
               type={panel === "link" ? "url" : "text"}
               placeholder={pageTitle}
               aria-label={pageTitle}
               value={value}
               onChange={e => setValue(e.target.value)}
             />
-            <button disabled={busy || !value.trim()} className="text-accent-text px-2">
+            <button
+              type="submit"
+              disabled={busy || !editable || !value.trim()}
+              className="bg-accent text-ink-inverse h-11 shrink-0 rounded-[12px] px-4 text-[14px] font-bold disabled:opacity-45"
+            >
               {t("whiteboard.done")}
             </button>
           </form>
         )}
-        {(panel === "docs" || panel === "reference") && (
+
+        {editable && (panel === "docs" || panel === "reference") && (
           <ReferencePicker api={api} session={session} boards={panel === "reference"} run={run} />
         )}
+
         {panel === "present" && (
-          <div className="grid gap-2" key={revision}>
+          <div className="grid gap-2 pt-1" key={revision}>
             {editable && (
               <div className="board-actions">
                 {action(
@@ -629,23 +829,27 @@ export function BoardActions({
               </div>
             )}
             {!manager.sequences.length && (
-              <div className="text-ink-2 py-4">{t("whiteboard.emptyShow")}</div>
+              <div className="text-ink-2 py-4 text-center text-[13px]">
+                {t("whiteboard.emptyShow")}
+              </div>
             )}
             {manager.sequences.map(sequence => (
               <div className="flex items-center gap-2" key={sequence.id}>
                 <button
+                  type="button"
                   className="board-action min-w-0 flex-1"
                   disabled={busy}
                   onClick={() => void run(() => manager.startPresentationMode(sequence.id))}
                 >
                   <MonitorPlay size={18} />
-                  <span>
+                  <span className="truncate">
                     {sequence.name} · {sequence.frames.length}
                   </span>
                 </button>
                 {editable && (
                   <button
-                    className="text-accent-text min-h-11"
+                    type="button"
+                    className="text-accent-text min-h-11 shrink-0 px-2 text-[13px] font-semibold disabled:opacity-40"
                     disabled={busy || !selected.length}
                     onClick={() =>
                       void run(

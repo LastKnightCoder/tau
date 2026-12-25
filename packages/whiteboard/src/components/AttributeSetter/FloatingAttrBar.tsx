@@ -122,7 +122,16 @@ export default function FloatingAttrBar({
       <ChromeBar
         data-wb-inspector=""
         ref={barRef}
-        style={{ left, top }}
+        style={{
+          left,
+          top: board.document?.touchControls
+            ? "clamp(var(--wb-controls-top, 58px), " +
+              top +
+              "px, calc(100% - var(--wb-controls-bottom, 0px) - " +
+              size.h +
+              "px))"
+            : top,
+        }}
         className={cn(
           "ease-tau-out z-[7] transition-opacity duration-150",
           (isMoving || offscreen || size.w === 0) && "pointer-events-none opacity-0"

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   BringToFront,
+  ExternalLink,
   Plus,
   CornerDownRight,
   Link2,
@@ -11,6 +12,7 @@ import {
   LockOpen,
   Pencil,
   SendToBack,
+  SlidersHorizontal,
   SquareMousePointer,
   Trash2,
   Ungroup,
@@ -47,6 +49,8 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   }
   const first = selected[0],
     single = selected.length === 1;
+  const hasSource =
+    single && Boolean(first.entity || first.source?.entity || first.type === "webview");
   const edit =
     single &&
     (first.type === "richtext" || first.type === "geometry") &&
@@ -54,14 +58,15 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   const mind = single && first.type === "mind-node";
   const unlock = getLockTargets(board, selected).every(isElementLocked);
   const ungroup = runtime.isCommandEnabled("tau.selection.ungroup");
-  const start = compact ? 8 : 76;
-  const end = Math.max(start, height * zoom - (compact ? 144 : 64));
-  const top =
+  const start = compact ? 64 : 76;
+  const end = Math.max(start, height * zoom - (compact ? 148 : 74));
+  const rawTop =
     above - 70 >= start
       ? Math.min(end, above - 70)
       : below + 16 <= end
         ? Math.max(start, below + 16)
         : start;
+  const clampedTop = `clamp(calc(var(--mobile-safe-top, 0px) + ${start}px), ${Math.round(rawTop)}px, calc(100% - var(--mobile-screen-safe-bottom, 0px) - ${compact ? 156 : 76}px))`;
   function action(label: string, Icon: typeof Copy, command: string) {
     if (!runtime?.isCommandEnabled(command)) return null;
     return (
@@ -81,7 +86,7 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   return (
     <div
       className="chrome-bar touch-selection"
-      style={{ top }}
+      style={{ top: clampedTop }}
       role="toolbar"
       aria-label={t("toolbar.selection")}
       {...stopCanvasEvents}
@@ -95,6 +100,26 @@ export function TouchSelection({ compact }: { compact: boolean }) {
       >
         <SquareMousePointer />
       </button>
+      {hasSource && board.document?.onOpenSource && (
+        <button
+          type="button"
+          className="chrome-btn"
+          aria-label={t("toolbar.openSource")}
+          onClick={() => board.document?.onOpenSource?.(first)}
+        >
+          <ExternalLink />
+        </button>
+      )}
+      {board.document?.onToggleProperties && (
+        <button
+          type="button"
+          className="chrome-btn"
+          aria-label={t("toolbar.properties")}
+          onClick={() => board.document?.onToggleProperties?.()}
+        >
+          <SlidersHorizontal />
+        </button>
+      )}
       {edit && (
         <button
           type="button"
