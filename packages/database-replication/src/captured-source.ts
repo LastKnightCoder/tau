@@ -105,6 +105,11 @@ export interface CapturedSourceAccess {
   check(): void;
 }
 export interface CapturedSourceOptions {
+  /** 归档的结构版本只能从本次打开的原件中读取。 */
+  readonly resolveSnapshot?: (
+    db: Database.Database,
+    capture: CapturedSourceConfiguration
+  ) => Pick<CapturedSourceOptions, "policies" | "storeOptions">;
   readonly stageCaptureRow?: (row: CapturedRow) => CapturedRow;
   readonly createCaptureSpool?: () => ReplicaChangesetSpool;
   /** 私有升级快照逆放完成后，先确认规则切换，再按回执水位转换这一段。 */
@@ -438,6 +443,14 @@ async function openObservation(
       canonicalJson(JSON.parse(saved)) !== canonicalJson(configuration)
     )
       throw new Error("原生捕获配置已变化");
+    if (options.resolveSnapshot) {
+      const resolved = options.resolveSnapshot(driver.db, configuration);
+      options = {
+        ...options,
+        policies: resolved.policies,
+        storeOptions: { ...options.storeOptions, ...resolved.storeOptions },
+      };
+    }
     if (!prior) initializeReplicaMetadata(driver.db);
     const needWitness = !driver.db
       .prepare("SELECT 1 FROM replica_schema_versions WHERE profile_hash=?")
@@ -589,6 +602,7 @@ async function openObservation(
     return {
       driver,
       store,
+      policies: options.policies,
       batches,
       after: snapshotLast,
       partition: dependencies?.finish(),
@@ -609,6 +623,7 @@ async function openObservation(
   }
 }
 interface CapturedObservation {
+  readonly policies: CapturedSourceOptions["policies"];
   partition?: ReturnType<CaptureDependencies["finish"]>;
   readonly driver: ReplicaDriver;
   readonly store: ReplicaStore;
@@ -1130,10 +1145,7 @@ export class CapturedSourcePlanner {
           }
           if (repair) return await this.recover();
         }
-        if (
-          !combined &&
-          !replayLocalCapture(store, bytes, this.options.policies, touched, changes)
-        ) {
+        if (!combined && !replayLocalCapture(store, bytes, observed.policies, touched, changes)) {
           localOnly = false;
           await store.preparePageFacts(this.options.storeOptions?.onBootstrapProgress);
           this.check();

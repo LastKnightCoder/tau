@@ -28,10 +28,12 @@ import { chromium } from "@playwright/test";
 import type { WorkerReplicaReply } from "../../../../mobile/src/services/replica-worker/protocol";
 import {
   parseMainReplicaProfilePath,
+  readCapturePolicies,
+  rememberCapturePolicies,
   recoverMainReplicaProfile,
 } from "@tau/database-replication/main/profile-material";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
-import { readReplicationCatalog } from "@tau/database-replication/catalog";
+import { readReplicationCatalog, databaseProfile } from "@tau/database-replication/catalog";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
 import { canonicalJson, canonicalReplicationTable } from "@tau/db-schema/replication";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
@@ -87,6 +89,10 @@ it.runIf(
             process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
           );
     let archive: string | undefined;
+    const reopened =
+      layoutReplay && !businessSource && !replayMiB
+        ? process.env.TAU_MOBILE_REOPEN_LAYOUT
+        : undefined;
     const legacy =
       layoutReplay && !businessSource && !replayMiB && process.env.TAU_MOBILE_LEGACY_LAYOUT === "1";
     if (layoutReplay && !businessSource) {
@@ -94,6 +100,31 @@ it.runIf(
       onTestFinished(() => rmSync(join(source, ".."), { recursive: true, force: true }));
       const registration = await seedOldUpgrade(source, 12, 3, false, legacy);
       const seed = new Database(source);
+      if (reopened) {
+        // 上一次升级只增加了本机表，完成后旧指纹仍只保留初次登记的定义。
+        const key = "replica:definition:" + registration.profileHash;
+        const definition = JSON.parse(
+          seed.prepare("SELECT value FROM schema_meta WHERE key=?").pluck().get(key) as string
+        );
+        if (reopened === "segment")
+          rememberCapturePolicies(
+            seed,
+            await recoverMainReplicaProfile(seed, registration.profileHash),
+            registration.schemaRevision + 1
+          );
+        delete definition.policies.migration_meta;
+        definition.catalog = definition.catalog.filter(
+          (table: { name: string }) => table.name !== "migration_meta"
+        );
+        seed
+          .prepare("UPDATE schema_meta SET value=? WHERE key=?")
+          .run(canonicalJson(definition), key);
+        if (reopened === "segment") {
+          seed.exec(
+            "CREATE TABLE pad(bytes BLOB); INSERT INTO pad VALUES(zeroblob(67108864)); DROP TABLE pad"
+          );
+        }
+      }
       if (replayMiB) archive = fillArchive(seed);
       seed.exec("DELETE FROM replica_capture_state");
       seed
@@ -164,7 +195,7 @@ it.runIf(
       onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     let meter: ReturnType<typeof measureReplay> | undefined;
     const edits: number[] = [];
-    const injectFaults = layoutReplay && !replayMiB && !businessSource;
+    const injectFaults = layoutReplay && !replayMiB && !businessSource && !reopened;
     const largeCapture = injectFaults && process.env.TAU_MOBILE_LARGE_CAPTURE === "1";
     const layoutEdits = businessSource ? 27 : layoutReplay ? (injectFaults ? 4 : 3) : 0;
     const originalHash = await sha256(source);
@@ -269,6 +300,10 @@ it.runIf(
         tables: mainReplicaCaptureTables(profile.definition.policies),
       },
     };
+    if (reopened)
+      db.prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'").run(
+        String(revision + 1)
+      );
     if (legacy) {
       // 已发布客户端先完成结构迁移，仍按原登记捕获，后台尚未安装中间代指纹。
       db.exec("ALTER TABLE pomodoro_presets ADD COLUMN deletion_key TEXT");
@@ -309,7 +344,7 @@ it.runIf(
           })
         : undefined;
     const rules = sealed ? createHash("sha256").update(sealed).digest("hex") : undefined;
-    if (layoutReplay) {
+    if (layoutReplay && !reopened) {
       if (sealed)
         db.prepare("INSERT INTO schema_meta VALUES(?,?,1)").run(
           "replica:capture-layout:rules:" + rules,
@@ -717,8 +752,21 @@ it.runIf(
                       layoutReplay &&
                       input.action === "upgrade" &&
                       input.payload?.command === "begin"
-                    )
+                    ) {
+                      if (reopened) {
+                        const marker = JSON.parse(
+                          db
+                            .prepare(
+                              "SELECT value FROM schema_meta WHERE key='replica:mobile-pending-upgrade'"
+                            )
+                            .pluck()
+                            .get() as string
+                        );
+                        expect(Boolean(marker.layout)).toBe(reopened === "segment");
+                        expect(Boolean(marker.archive)).toBe(reopened === "archive");
+                      }
                       await edit();
+                    }
                     if (
                       layoutReplay &&
                       !report.appended &&
@@ -1012,9 +1060,15 @@ it.runIf(
             upgradeOnly: true as const,
             relayToken: "unused-upgrade-only",
           });
-        if (sealed) {
+        if (sealed || reopened === "segment") {
           // 即使原规则恰好可编译，也不能在写入代见证损坏时回退并确认该代。
-          const key = "replica:capture-layout:rules:" + rules;
+          const key = sealed
+            ? "replica:capture-layout:rules:" + rules
+            : `replica:definition:${state.profile_hash}:rules:${revision + 1}`;
+          const intact = db
+            .prepare("SELECT value FROM schema_meta WHERE key=?")
+            .pluck()
+            .get(key) as string;
           const replace = db.prepare("UPDATE schema_meta SET value=? WHERE key=?");
           const receipt = () =>
             db
@@ -1025,12 +1079,14 @@ it.runIf(
           const original = receipt();
           expect(original.length).toBeGreaterThan(0);
           replace.run("{}", key);
-          await expect(resume()).rejects.toThrow("REPLICA_PROFILE_MATERIAL_MISSING");
+          await expect(resume()).rejects.toThrow(
+            sealed ? "REPLICA_PROFILE_MATERIAL_MISSING" : "REPLICA_PROFILE_MATERIAL_DAMAGED"
+          );
           const retained = receipt();
           expect(retained.slice(0, original.length)).toEqual(original);
           expect(retained.length - original.length).toBe(writeIndex - extraEdits);
           expect(immutable(db)).toEqual(old);
-          replace.run(sealed, key);
+          replace.run(intact, key);
         }
         await expect(resume()).rejects.toThrow("layout-commit-reply-lost");
         await browser?.close();
@@ -1070,11 +1126,27 @@ it.runIf(
           ? { drainResources: true as const, resumeCurrent: true as const }
           : { upgradeOnly: true as const }),
         ...(coldOnly ? { receiveOnly: true as const, coldSource: true as const } : {}),
+        ...(reopened === "archive" ? { resumeCurrent: true as const } : {}),
         ...(currentSchema
           ? { resumeCurrent: true as const, expectedProfileHash: state.profile_hash }
           : {}),
       });
       if (layoutReplay) {
+        if (reopened) {
+          const currentHash = db
+            .prepare("SELECT profile_hash FROM replica_state")
+            .pluck()
+            .get() as string;
+          const currentRevision = Number(
+            db
+              .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+              .pluck()
+              .get()
+          );
+          const installed = readCapturePolicies(db, currentHash, currentRevision);
+          if (!installed) throw new Error("收尾后写入代声明丢失");
+          expect((await databaseProfile(db, installed)).hash).toBe(currentHash);
+        }
         expect(
           db.prepare("SELECT key FROM schema_meta WHERE key='replica:mobile-pending-upgrade'").get()
         ).toBeUndefined();

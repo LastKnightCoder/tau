@@ -8,6 +8,7 @@ import { readPrefix } from "@tau/database-replication/capture-layout";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
   readMainReplicaProfilePath,
+  rememberCapturePolicies,
   rememberMainReplicaProfileStep,
 } from "@tau/database-replication/main/profile-material";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
@@ -25,12 +26,7 @@ import {
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type { ensureMainSchema } from "../main-schema";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
-import {
-  activeLayout,
-  sealLayout,
-  rememberCapturePolicies,
-  isNonFactColumn,
-} from "./capture-layout";
+import { activeLayout, sealLayout, isNonFactColumn } from "./capture-layout";
 import { ReplicaDriver } from "./driver";
 
 export const upgradeKey = "replica:pending-upgrade";

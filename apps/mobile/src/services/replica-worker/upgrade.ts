@@ -15,6 +15,8 @@ import type { ReplicaChangesetSpool } from "@tau/database-replication/changeset"
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import {
   recoverMainReplicaProfile,
+  readCapturePolicies,
+  completeLegacyPolicies,
   recoverMainReplicaProfilePath,
   rememberMainReplicaProfileStep,
 } from "@tau/database-replication/main/profile-material";
@@ -78,10 +80,10 @@ function readSealedRules(
 
 export function originalCaptureOptions(
   previous: ReplicationProfile,
-  previousProfiles: readonly ReplicationProfile[]
+  previousProfiles: readonly ReplicationProfile[],
+  policies = previous.definition?.policies
 ) {
-  if (!previous.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制定义缺失");
-  const policies = previous.definition.policies;
+  if (!policies) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 原复制定义缺失");
   // 旧队列仍需保护待发正文，元数据整理和投影留给后续升级与开库。
   const {
     localScope,
@@ -246,6 +248,18 @@ export async function upgradeMobileReplica(
       scope,
       {
         ...options,
+        resolveSnapshot(db, configuration) {
+          const revision = Number(
+            db
+              .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+              .pluck()
+              .get()
+          );
+          const policies =
+            readCapturePolicies(db, previous.hash, revision) ??
+            completeLegacyPolicies(db, previous, configuration.tables);
+          return originalCaptureOptions(previous, history.previousProfiles, policies);
+        },
         createCaptureSpool: () => tailSpool(batches),
         stageCaptureRow: row => captureFields.stageRow(row),
         storeOptions: { ...options.storeOptions, diagnostics, onBootstrapProgress: progress },
@@ -427,7 +441,9 @@ export async function upgradeMobileReplica(
         ? readSealedRules(driver.db, historical.rules, historical.revision)
         : undefined;
       const policies = historical
-        ? (sealed?.policies ?? previous.definition?.policies)
+        ? (sealed?.policies ??
+          readCapturePolicies(driver.db, previous.hash, historical.revision) ??
+          completeLegacyPolicies(driver.db, previous, historical.configuration.tables))
         : (input.policies ?? requireMainReplicationPolicies(catalog));
       if (!policies || (historical && catalog.some(table => !Object.hasOwn(policies, table.name))))
         throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 历史代规则不完整，保留原件");

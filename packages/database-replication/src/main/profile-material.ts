@@ -16,7 +16,69 @@ import {
   type ReplicaSchemaStep,
 } from "../schema-history";
 import { encodeUtf8 } from "../bytes";
-import { quoteIdentifier } from "../catalog";
+import { quoteIdentifier, readReplicationCatalog } from "../catalog";
+
+const rulesDigest = (key: string, material: string) =>
+  createHash("sha256").update(key).update(material).digest("hex");
+// 本机表不参与同步指纹。同一指纹的原定义仍用于同步历史，离线捕获按写入时的结构版本取声明。
+const rulesKey = (profile: string, revision: number) =>
+  `replica:definition:${profile}:rules:${revision}`;
+const rulesBudget = 4 * 1024 * 1024;
+
+export function rememberCapturePolicies(
+  db: Database.Database,
+  profile: ReplicationProfile,
+  revision: number
+) {
+  if (!profile.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const key = rulesKey(profile.hash, revision);
+  const material = canonicalJson(profile.definition.policies);
+  const value = rulesDigest(key, material) + material;
+  if (encodeUtf8(value).byteLength > rulesBudget)
+    throw new Error("REPLICA_PROFILE_MATERIAL_CAPACITY");
+  const result = db
+    .prepare(
+      "INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING"
+    )
+    .run(key, value, Date.now());
+  if (
+    !result.changes &&
+    !db.prepare("SELECT 1 FROM schema_meta WHERE key=? AND value=?").get(key, value)
+  )
+    throw new Error("REPLICA_PROFILE_MATERIAL_DAMAGED: 同一结构版本的捕获声明不符");
+}
+
+export function readCapturePolicies(db: Database.Database, profile: string, revision: number) {
+  const key = rulesKey(profile, revision);
+  const value = db
+    .prepare(
+      "SELECT CASE WHEN length(CAST(value AS BLOB))<=? THEN value END FROM schema_meta WHERE key=?"
+    )
+    .pluck()
+    .get(rulesBudget, key);
+  if (value === undefined) return;
+  if (typeof value !== "string" || value.slice(0, 64) !== rulesDigest(key, value.slice(64)))
+    throw new Error("REPLICA_PROFILE_MATERIAL_DAMAGED");
+  return JSON.parse(value.slice(64)) as NonNullable<ReplicationProfile["definition"]>["policies"];
+}
+
+export function completeLegacyPolicies(
+  db: Database.Database,
+  historical: ReplicationProfile,
+  tables: readonly string[]
+) {
+  if (!Array.isArray(tables) || !historical.definition)
+    throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const prior = { ...historical.definition.policies };
+  // 旧标记只有指纹定义。新增表必须同时不在当时的捕获清单和事实中，才可判定为本机表。
+  for (const table of readReplicationCatalog(db)) {
+    if (Object.hasOwn(prior, table.name)) continue;
+    if (tables.includes(table.name) || historical.tables.some(t => t.name === table.name))
+      throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+    prior[table.name] = { scope: "local" };
+  }
+  return prior;
+}
 
 const pathKey = "replica:profile-path";
 export type ProfileAnchor = Pick<

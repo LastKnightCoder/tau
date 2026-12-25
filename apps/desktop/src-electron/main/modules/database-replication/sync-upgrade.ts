@@ -12,11 +12,11 @@ import {
 import { rewindUpgradeTail } from "@tau/database-replication/captured-source";
 import {
   readMainReplicaProfilePath,
+  readCapturePolicies,
+  completeLegacyPolicies,
   recoverMainReplicaProfile,
   recoverMainReplicaProfilePath,
 } from "@tau/database-replication/main/profile-material";
-import { readCapturePolicies } from "./capture-layout";
-import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
 import { completeReplicaMetadataStorage } from "@tau/database-replication/metadata-maintenance";
 import { ReplicaStore } from "@tau/database-replication/store";
@@ -216,24 +216,6 @@ export async function capturePoliciesForWindow(
   if (sealed) return sealed;
   const historical = await recoverMainReplicaProfile(db, hash);
   return completeLegacyPolicies(db, historical, window.configuration.tables);
-}
-
-function completeLegacyPolicies(
-  db: Database.Database,
-  historical: Awaited<ReturnType<typeof recoverMainReplicaProfile>>,
-  tables: readonly string[]
-) {
-  if (!Array.isArray(tables) || !historical.definition)
-    throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
-  const prior = { ...historical.definition.policies };
-  // 旧标记只有指纹定义。新增表必须同时不在当时的捕获清单和事实中，才可判定为本机表。
-  for (const table of readReplicationCatalog(db)) {
-    if (Object.hasOwn(prior, table.name)) continue;
-    if (tables.includes(table.name) || historical.tables.some(t => t.name === table.name))
-      throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
-    prior[table.name] = { scope: "local" };
-  }
-  return prior;
 }
 
 export async function planSyncUpgrade(

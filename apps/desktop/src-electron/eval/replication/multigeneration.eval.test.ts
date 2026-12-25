@@ -7,12 +7,12 @@ import { checkBenchmarkSpace, measureReplay, replayMiB } from "./layout-replay-b
 import { backupDesktopRollup } from "../../main/modules/database-replication/rollup-snapshot";
 import { initializeReplicaMetadata } from "@tau/database-replication/metadata-maintenance";
 import { databaseProfile } from "@tau/database-replication/catalog";
-import { rememberMainReplicaProfile } from "@tau/database-replication/main/profile-material";
-import { capturePoliciesForWindow } from "../../main/modules/database-replication/sync-upgrade";
 import {
-  sealLayout,
+  rememberMainReplicaProfile,
   rememberCapturePolicies,
-} from "../../main/modules/database-replication/capture-layout";
+} from "@tau/database-replication/main/profile-material";
+import { capturePoliciesForWindow } from "../../main/modules/database-replication/sync-upgrade";
+import { sealLayout } from "../../main/modules/database-replication/capture-layout";
 import { replicaMetadataPolicies } from "@tau/db-schema/replication";
 import { prepareLayoutWindow } from "@tau/database-replication/capture-layout";
 import { installCapture } from "../../main/modules/database-replication/local-capture";

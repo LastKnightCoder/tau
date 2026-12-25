@@ -3,6 +3,48 @@ use capture::CaptureConfiguration;
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+// 本机表不改变同步指纹。与桌面按同一结构版本和指纹保存捕获声明，原指纹定义仍只写一次。
+pub(super) fn remember_capture_policies(
+    db: &Connection,
+    hash: &str,
+    policies: &Value,
+) -> Result<(), String> {
+    let Some(version) = super::migrator::get_meta(db, "main_schema_version")? else {
+        return Ok(());
+    };
+    let revision = version
+        .parse::<u32>()
+        .map_err(|_| "REPLICA_PROFILE_INVALID: 结构版本无效")?;
+    let key = format!("replica:definition:{hash}:rules:{revision}");
+    let material = super::replica_json::canonical_bytes(policies)?;
+    if material.len() + 64 > 4 * 1024 * 1024 {
+        return Err("REPLICA_PROFILE_MATERIAL_CAPACITY: 捕获声明超过保存预算".into());
+    }
+    let digest = Sha256::new()
+        .chain_update(key.as_bytes())
+        .chain_update(&material)
+        .finalize();
+    let value = format!(
+        "{digest:x}{}",
+        std::str::from_utf8(&material).map_err(|_| "REPLICA_PROFILE_INVALID")?
+    );
+    let inserted=db.execute("INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING",
+        params![key,value,super::common::now_millis()]).map_err(|e|e.to_string())?;
+    if inserted == 0
+        && !db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_meta WHERE key=? AND value=?)",
+                params![key, value],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|e| e.to_string())?
+    {
+        return Err("REPLICA_PROFILE_MATERIAL_DAMAGED: 同一结构版本的捕获声明不符".into());
+    }
+    Ok(())
+}
 
 pub(crate) fn remember_profile(
     db: &Connection,
@@ -69,6 +111,7 @@ pub(crate) fn remember_upgrade_profile(
         {
             return Err("REPLICA_PROFILE_INVALID: 结构与声明见证无效".into());
         }
+        remember_capture_policies(db, &configuration.profile_hash, &definition["policies"])?;
         let material = definition.to_string();
         if material.len() > 64 * 1024 * 1024 {
             return Err(

@@ -477,6 +477,21 @@ fn commit_changes(
             db.execute("UPDATE replica_capture_state SET schema_cookie=(SELECT schema_version FROM pragma_schema_version)WHERE id='main'",[]).map_err(|e|e.to_string())?;
         }
         capture::verify_configuration(db, configuration)?;
+        if let Some(raw) = super::migrator::get_meta(
+            db,
+            &format!("replica:definition:{}", configuration.profile_hash),
+        )? {
+            let definition: serde_json::Value =
+                serde_json::from_str(&raw).map_err(|_| "REPLICA_PROFILE_INVALID")?;
+            if !definition["policies"].is_object() {
+                return Err("REPLICA_PROFILE_INVALID".into());
+            }
+            super::capture_registration::remember_capture_policies(
+                db,
+                &configuration.profile_hash,
+                &definition["policies"],
+            )?;
+        }
         if let Some(witness) = join.and_then(|join| join.rollup.as_ref()) {
             super::replica_rollup::verify(db, witness, configuration)?;
         }

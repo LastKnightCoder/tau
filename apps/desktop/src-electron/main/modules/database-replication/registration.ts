@@ -4,7 +4,6 @@ import {
   checkUpgrade,
   type DesktopSyncUpgrade,
 } from "./pending-upgrade";
-import { rememberCapturePolicies } from "./capture-layout";
 import { drainBeforeUpgrade } from "./local-capture";
 import { activationDiagnostics, traceActivation } from "./activation-diagnostics";
 import { runActivationWorker } from "./activation-worker";
@@ -23,6 +22,7 @@ import {
   describeMainReplicaSchemaHistory,
   initializeMainReplicaProfileHistory,
   readMainReplicaProfilePath,
+  rememberCapturePolicies,
   rebindMainReplicaProfileActor,
   recoverMainReplicaProfilePath,
   rememberMainReplicaProfile,
