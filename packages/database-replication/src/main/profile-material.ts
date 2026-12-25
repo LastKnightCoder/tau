@@ -15,7 +15,9 @@ import {
   encodeReplicaProfileMaterial,
   type ReplicaSchemaStep,
 } from "../schema-history";
-import { encodeUtf8 } from "../bytes";
+import { unzlibSync } from "fflate";
+import { Buffer, decodeUtf8, encodeUtf8 } from "../bytes";
+import legacyUpgrade from "./legacy-upgrade-rules.json";
 import { quoteIdentifier, readReplicationCatalog } from "../catalog";
 
 const rulesDigest = (key: string, material: string) =>
@@ -62,20 +64,31 @@ export function readCapturePolicies(db: Database.Database, profile: string, revi
   return JSON.parse(value.slice(64)) as NonNullable<ReplicationProfile["definition"]>["policies"];
 }
 
-export function completeLegacyPolicies(
-  db: Database.Database,
-  historical: ReplicationProfile,
-  tables: readonly string[]
-) {
-  if (!Array.isArray(tables) || !historical.definition)
-    throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+// 未封存规则的移动端只发布过这一版中间布局，调用方还须用实际目录核对发行指纹。
+export function legacyMobileUpgradeRules(epoch: number, revision: number) {
+  if (legacyUpgrade.protocolEpoch !== epoch || legacyUpgrade.schemaRevision !== revision) return;
+  const raw = unzlibSync(Buffer.from(legacyUpgrade.deflate, "base64"));
+  return {
+    profile: legacyUpgrade.profileHash,
+    policies: JSON.parse(decodeUtf8(raw)) as NonNullable<
+      ReplicationProfile["definition"]
+    >["policies"],
+  };
+}
+
+// 仅用于已知写入指纹的原件。捕获清单也含本机观察表，事实、投影和编号池由重编译后的完整指纹核对。
+export function completeLegacyPolicies(db: Database.Database, historical: ReplicationProfile) {
+  if (!historical.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const names = new Set(readReplicationCatalog(db).map(table => table.name));
   const prior = { ...historical.definition.policies };
-  // 旧标记只有指纹定义。新增表必须同时不在当时的捕获清单和事实中，才可判定为本机表。
-  for (const table of readReplicationCatalog(db)) {
-    if (Object.hasOwn(prior, table.name)) continue;
-    if (tables.includes(table.name) || historical.tables.some(t => t.name === table.name))
+  for (const [name, policy] of Object.entries(prior)) {
+    if (policy.scope === "local" && !names.has(name)) delete prior[name];
+  }
+  for (const name of names) {
+    if (Object.hasOwn(prior, name)) continue;
+    if (historical.tables.some(table => table.name === name))
       throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
-    prior[table.name] = { scope: "local" };
+    prior[name] = { scope: "local" };
   }
   return prior;
 }

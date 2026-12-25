@@ -17,6 +17,7 @@ import {
   recoverMainReplicaProfile,
   readCapturePolicies,
   completeLegacyPolicies,
+  legacyMobileUpgradeRules,
   recoverMainReplicaProfilePath,
   rememberMainReplicaProfileStep,
 } from "@tau/database-replication/main/profile-material";
@@ -204,7 +205,7 @@ export async function upgradeMobileReplica(
   let batchFile: Awaited<ReturnType<typeof storage.overlay>> | undefined;
   let captureFile: Awaited<ReturnType<typeof storage.overlay>> | undefined;
   try {
-    const { previous, history, finalizing } = await step("read-original-profile", () =>
+    const { previous, history } = await step("read-original-profile", () =>
       readPages(async ({ driver: original }) => {
         const hash = original.db
           .prepare("SELECT profile_hash FROM replica_state WHERE id='main'")
@@ -227,15 +228,7 @@ export async function upgradeMobileReplica(
           (!input.boundary?.layout && scope.configuration.profileHash !== previous.hash)
         )
           throw new Error("REPLICA_IDENTITY_CHANGED: 旧队列与原登记不符，原材料保留");
-        // 已核准当前写入代且队列已空时，收尾只需核对目录和确认位置。
-        const finalizing =
-          input.boundary?.layout &&
-          original.db
-            .prepare(
-              "SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade' AND json_extract(value,'$.replay.segment')=? AND NOT EXISTS(SELECT 1 FROM replica_capture_batches)"
-            )
-            .get(input.boundary.layout);
-        return { previous, history, finalizing };
+        return { previous, history };
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
@@ -248,7 +241,7 @@ export async function upgradeMobileReplica(
       scope,
       {
         ...options,
-        resolveSnapshot(db, configuration) {
+        resolveSnapshot(db) {
           const revision = Number(
             db
               .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
@@ -257,7 +250,7 @@ export async function upgradeMobileReplica(
           );
           const policies =
             readCapturePolicies(db, previous.hash, revision) ??
-            completeLegacyPolicies(db, previous, configuration.tables);
+            completeLegacyPolicies(db, previous);
           return originalCaptureOptions(previous, history.previousProfiles, policies);
         },
         createCaptureSpool: () => tailSpool(batches),
@@ -351,19 +344,17 @@ export async function upgradeMobileReplica(
         if (reply?.applied !== false) throw new Error("REPLICA_REPLY_INVALID: 加列回执无效");
       }
     }
-    const prepared = finalizing
-      ? { status: "pages" as const, ...(await openPages()) }
-      : await step("prepare-upgrade-file", () =>
-          observeMobileReplicaFileSnapshot(
-            scope,
-            "upgrade",
-            runtime,
-            () => undefined,
-            transport,
-            (completed, total) => progress?.({ stage: "backing-up", completed, total }),
-            waitForForeground
-          )
-        );
+    const prepared = await step("prepare-upgrade-file", () =>
+      observeMobileReplicaFileSnapshot(
+        scope,
+        "upgrade",
+        runtime,
+        () => undefined,
+        transport,
+        (completed, total) => progress?.({ stage: "backing-up", completed, total }),
+        waitForForeground
+      )
+    );
     if (prepared.status === "ready") throw new Error("REPLICA_REPLY_INVALID: 升级文件预检未打开");
     const { driver, stamp } = prepared;
     let scratch: Awaited<ReturnType<typeof storage.overlay>> | undefined;
@@ -402,12 +393,8 @@ export async function upgradeMobileReplica(
         )
           throw new Error("REPLICA_UPGRADE_STALE");
         admitted = saved.replay;
-        if (
-          prepared.status === "pages" &&
-          (admitted?.segment !== input.boundary.layout ||
-            driver.db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get())
-        )
-          throw new Error("REPLICA_UPGRADE_STALE");
+        // 当前写入代一经核准就交给原生 handoff，迟到的规划不得重复接管。
+        if (admitted?.segment === input.boundary.layout) throw new Error("REPLICA_UPGRADE_STALE");
         window = prepareLayoutWindow(
           driver,
           input.boundary.layout,
@@ -440,12 +427,25 @@ export async function upgradeMobileReplica(
       const sealed = historical?.rules
         ? readSealedRules(driver.db, historical.rules, historical.revision)
         : undefined;
+      const takeover = historical && !sealed && !historical.original && historical.segment === "";
+      const released = takeover
+        ? legacyMobileUpgradeRules(REPLICA_VERSION.protocolEpoch, historical.revision)
+        : undefined;
       const policies = historical
         ? (sealed?.policies ??
+          released?.policies ??
           readCapturePolicies(driver.db, previous.hash, historical.revision) ??
-          completeLegacyPolicies(driver.db, previous, historical.configuration.tables))
+          (takeover ? previous.definition?.policies : completeLegacyPolicies(driver.db, previous)))
         : (input.policies ?? requireMainReplicationPolicies(catalog));
-      if (!policies || (historical && catalog.some(table => !Object.hasOwn(policies, table.name))))
+      if (
+        !policies ||
+        (historical &&
+          catalog.some(
+            table =>
+              !Object.hasOwn(policies, table.name) &&
+              !Object.hasOwn(replicaMetadataPolicies, table.name)
+          ))
+      )
         throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 历史代规则不完整，保留原件");
       let witness = "";
       const profile = await compileReplicationProfile(
@@ -461,9 +461,9 @@ export async function upgradeMobileReplica(
         const compatible = sealed
           ? profile.hash === sealed.profile
           : historical.segment === "" &&
+            (!released || profile.hash === released.profile) &&
             (profile.hash === previous.hash ||
-              (!historical.original &&
-                classifyReplicaSchemaChange(previous, profile).kind === "additive"));
+              (released && classifyReplicaSchemaChange(previous, profile).kind === "additive"));
         if (!compatible) throw new Error("REPLICA_PROFILE_CHANGED: 历史布局与封存规则不符");
       }
       const previousProfiles =
@@ -473,7 +473,7 @@ export async function upgradeMobileReplica(
       const materializingUnknown = driver.db
         .prepare("SELECT 1 FROM replica_unknown_state LIMIT 1")
         .get();
-      if (input.boundary && prepared.status === "snapshot") {
+      if (input.boundary) {
         const { id } = input.boundary;
         const image = window
           ? JSON.stringify([prepared.sha256, window.segment, window.revision, window.through])
@@ -601,17 +601,16 @@ export async function upgradeMobileReplica(
         }
       };
       if (window) {
-        if ((window.original || prepared.status === "pages") && profile.hash !== previous.hash)
+        if (window.original && profile.hash !== previous.hash)
           throw new Error("REPLICA_PROFILE_CHANGED");
         if (window.pending) {
           const through = admitted?.segment === window.segment ? BigInt(admitted.through) : 0n;
           const hasApprovedBatches = through > BigInt(window.prefix?.last ?? "0");
-          const extended = through < BigInt(window.through);
           if (hasApprovedBatches) {
             if (profile.hash !== previous.hash || through > BigInt(window.through))
               throw new Error("REPLICA_PROFILE_CHANGED");
             // 已封口的历史代仍以原核准位置为界。
-            if (extended && !window.active)
+            if (through < BigInt(window.through))
               rewindUpgradeTail(
                 driver,
                 window.configuration,
@@ -641,9 +640,7 @@ export async function upgradeMobileReplica(
                   checkpoint: captureCheckpoint,
                 },
               },
-              // 同代重启后有追加，必须等原生重新核准本次冻结的完整范围，才能复用这份副本。
-              confirmUpgrade:
-                !hasApprovedBatches || (window.active && extended) ? installProfile : undefined,
+              confirmUpgrade: hasApprovedBatches ? undefined : installProfile,
               createCaptureSpool: () => tailSpool(batches),
               stageCaptureRow: row => fields.stageRow(row),
               maxBatches: 24,

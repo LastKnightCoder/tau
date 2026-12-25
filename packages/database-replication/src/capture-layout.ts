@@ -1,5 +1,5 @@
 import type Database from "better-sqlite3";
-import { canonicalJson } from "@tau/db-schema/replication";
+import { canonicalJson, REPLICA_METADATA } from "@tau/db-schema/replication";
 import protocol from "@tau/db-schema/schema/replication-version.json";
 import parentKeysSql from "@tau/db-schema/src/replication/capture-unique-keys.sql?raw";
 import layoutSql from "@tau/db-schema/src/replication/capture-layout.sql?raw";
@@ -10,6 +10,7 @@ import {
   quoteIdentifier,
   type ReplicationCatalogTable,
 } from "./catalog";
+import { initializeReplicaMetadata } from "./metadata-maintenance";
 import { createHash } from "./crypto";
 import { rewindUpgradeTail, type CapturedSourceConfiguration as Capture } from "./captured-source";
 import type { ReplicaDriver } from "./driver";
@@ -255,7 +256,47 @@ function restoreParentKeys(db: Database.Database, record: Layout, kept: Set<stri
   }
 }
 
-function projectPrior(db: Database.Database, record: Layout) {
+const metadata = new Set<string>(REPLICA_METADATA);
+
+// 后增本机子表没有逆向批次。仅在私有副本上先移除它们，避免逆放父行时触发约束或级联。
+function detachNewLocalReferences(db: Database.Database, record: Layout) {
+  if (!record.priorCatalog) return;
+  const retained = new Set([
+    ...metadata,
+    ...record.capture.tables,
+    ...record.priorCatalog.map(table => table.name),
+  ]);
+  const children = db
+    .prepare(
+      "SELECT t.name FROM main.sqlite_schema t WHERE t.type='table' AND EXISTS (SELECT 1 FROM pragma_foreign_key_list(t.name,'main'))"
+    )
+    .pluck()
+    .all() as string[];
+  const detached = children.filter(name => !retained.has(name));
+  if (!detached.length) return;
+  requireValid(!db.inTransaction);
+  db.pragma("foreign_keys=OFF");
+  try {
+    requireValid(Number(db.pragma("foreign_keys", { simple: true })) === 0);
+    db.transaction(() => {
+      for (const name of detached) db.exec("DROP TABLE main." + quoteIdentifier(name));
+      // 只核对剩余表的外键声明，无须为每个中间代扫描全库数据。
+      requireValid(
+        !db
+          .prepare(
+            `SELECT 1 FROM main.sqlite_schema t JOIN pragma_foreign_key_list(t.name,'main') fk
+         WHERE t.type='table' AND fk."table" COLLATE NOCASE IN (SELECT value FROM json_each(?)) LIMIT 1`
+          )
+          .get(JSON.stringify(detached))
+      );
+    })();
+  } finally {
+    db.pragma("foreign_keys=ON");
+  }
+  requireValid(Number(db.pragma("foreign_keys", { simple: true })) === 1);
+}
+
+function projectPrior(db: Database.Database, record: Layout, check: () => void) {
   const prior = new Map(record.prior.map(table => [table[0], table[2]]));
   const actual = JSON.parse(
     db.prepare(layoutSql).pluck().get(JSON.stringify(record.capture.tables)) as string
@@ -281,7 +322,7 @@ function projectPrior(db: Database.Database, record: Layout) {
       .all() as { type: string; name: string; owner: string; sql: string }[];
     const kept = new Set<string>();
     for (const item of objects) {
-      if (!record.priorCatalog) continue;
+      if (!record.priorCatalog || metadata.has(item.owner)) continue;
       if (keep.get(item.type + ":" + item.name) === item.sql) {
         if (item.type === "index") kept.add(item.name);
         continue;
@@ -302,6 +343,7 @@ function projectPrior(db: Database.Database, record: Layout) {
       }
       requireValid(same(fields.slice(0, older.length), older));
       for (const [field, , , initial] of fields.slice(older.length).reverse()) {
+        check();
         const column = quoteIdentifier(field);
         // 只允许 SQLite 可无损逆向的常量默认值，不执行历史记录携带的 SQL。
         requireValid(
@@ -324,6 +366,7 @@ function projectPrior(db: Database.Database, record: Layout) {
             .all(name, field) as { name: string }[];
           for (const index of indexes) db.exec("DROP INDEX main." + quoteIdentifier(index.name));
         }
+        check();
         db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
       }
     }
@@ -399,8 +442,9 @@ export function prepareLayoutWindow(
       );
     if (range === target) break;
     requireValid(range.record);
+    detachNewLocalReferences(db, range.record);
     rewindUpgradeTail(driver, range.capture, range.after, create, check);
-    projectPrior(db, range.record);
+    projectPrior(db, range.record, check);
     priorCatalog = range.record.priorCatalog;
     const marker = range.record.marker && JSON.parse(range.record.marker);
     rules = marker?.rules;
@@ -408,7 +452,11 @@ export function prepareLayoutWindow(
       requireValid(typeof rules === "string" && /^[0-9a-f]{64}$/.test(rules));
   }
   if (priorCatalog) {
-    const historical = resolveReplicationCatalog(priorCatalog);
+    // 复制引擎始终运行当前版本；目录绑定后仍严格核对 schema_version。
+    initializeReplicaMetadata(db);
+    const historical = resolveReplicationCatalog(priorCatalog).filter(
+      table => !metadata.has(table.name)
+    );
     const physical = new Map(
       resolveReplicationCatalog(readReplicationCatalogTables(db)).map(table => [table.name, table])
     );
@@ -424,7 +472,10 @@ export function prepareLayoutWindow(
       captured.delete(table.name);
     }
     requireValid(!captured.size);
-    bindCaptureCatalog(db, historical);
+    bindCaptureCatalog(db, [
+      ...historical,
+      ...[...physical.values()].filter(table => metadata.has(table.name)),
+    ]);
   }
   db.prepare("UPDATE replica_capture_state SET configuration=? WHERE id='main'").run(
     canonicalJson(target.capture)

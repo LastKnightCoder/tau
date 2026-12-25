@@ -15,15 +15,17 @@ export async function seedOldUpgrade(
   rows: number,
   events: number,
   pending = false,
-  beforeDeletionKey = false
+  shape:
+    | "before-deletion-key"
+    | "local-only"
+    | "before-markdown-images"
+    | "before-tables" = "before-markdown-images"
 ) {
   const driver = new ReplicaDriver({}, file);
   const db = driver.db;
   db.exec(main);
-  if (beforeDeletionKey) db.exec("ALTER TABLE pomodoro_presets DROP COLUMN deletion_key");
-  db.exec(
-    "DROP INDEX idx_vlr_pending_clip; ALTER TABLE vibe_learning_resources DROP COLUMN markdown_images"
-  );
+  if (shape === "before-deletion-key")
+    db.exec("ALTER TABLE pomodoro_presets DROP COLUMN deletion_key");
   db.exec(
     "INSERT INTO library_identity VALUES(1,'upgrade-source','base',NULL,1);INSERT INTO schema_meta VALUES('main_schema_version','56',1)"
   );
@@ -34,11 +36,24 @@ export async function seedOldUpgrade(
     for (let i = 0; i < rows; i++) insert.run(String(i), i);
   })();
   const policies = { ...requireMainReplicationPolicies(readReplicationCatalog(db)) };
-  const learning = policies.vibe_learning_resources;
-  const refs = { ...learning.jsonReferences };
-  delete refs.markdown_images;
-  policies.vibe_learning_resources = { ...learning, jsonReferences: refs };
+  if (shape === "local-only") {
+    db.exec("DROP TABLE migration_meta");
+    delete policies.migration_meta;
+  } else if (shape === "before-tables") {
+    db.exec("DROP TABLE workspace_preferences; DROP TABLE todo_recurrence_projection_state");
+    delete policies.workspace_preferences;
+    delete policies.todo_recurrence_projection_state;
+  } else {
+    db.exec(
+      "DROP INDEX idx_vlr_pending_clip; ALTER TABLE vibe_learning_resources DROP COLUMN markdown_images"
+    );
+    const learning = policies.vibe_learning_resources;
+    const refs = { ...learning.jsonReferences };
+    delete refs.markdown_images;
+    policies.vibe_learning_resources = { ...learning, jsonReferences: refs };
+  }
   const configuration = { source: "upgrade-source", epoch: "old-epoch", actor: "original-actor" };
+  const options = desktopMainReplicaStoreOptions(policies);
   const store = await ReplicaStore.open(
     driver,
     configuration,
@@ -46,7 +61,7 @@ export async function seedOldUpgrade(
     undefined,
     undefined,
     desktopReplicaCodecs,
-    desktopMainReplicaStoreOptions(policies)
+    shape === "before-tables" ? { ...options, projector: undefined } : options
   );
   rememberMainReplicaProfile(db, store.profile);
   for (let i = 0; i < events; i++)

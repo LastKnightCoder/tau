@@ -166,18 +166,7 @@ async function upgradeOldQueue(driver: ReplicaDriver, job: SyncUpgradeJob, check
     );
     const policies =
       readCapturePolicies(original, profile.hash, revision) ??
-      completeLegacyPolicies(
-        original,
-        profile,
-        JSON.parse(
-          original
-            .prepare(
-              "SELECT json_extract(configuration,'$.tables') FROM replica_capture_batches ORDER BY id LIMIT 1"
-            )
-            .pluck()
-            .get() as string
-        )
-      );
+      completeLegacyPolicies(original, profile);
     const capture = {
       ...job.capture,
       profileHash: profile.hash,
@@ -215,7 +204,7 @@ export async function capturePoliciesForWindow(
   const sealed = readCapturePolicies(db, hash, window.revision);
   if (sealed) return sealed;
   const historical = await recoverMainReplicaProfile(db, hash);
-  return completeLegacyPolicies(db, historical, window.configuration.tables);
+  return completeLegacyPolicies(db, historical);
 }
 
 export async function planSyncUpgrade(

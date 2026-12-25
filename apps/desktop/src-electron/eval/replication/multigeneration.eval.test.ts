@@ -583,22 +583,22 @@ it.for(["新封口", "旧封口", "WASM"])(
 );
 
 it.for(["初代", "中间代", "旧标记"])(
-  "仅新增本机表不改指纹，按写入代核验旧捕获（再加事实列 %s）",
+  "增删本机表不改指纹，按写入代核验旧捕获（再加事实列 %s）",
   async stage => {
     const further = stage !== "初代";
     const driver = new ReplicaDriver();
     const { db } = driver;
     try {
-      db.exec(
-        "CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)"
-      );
+      db.exec(`CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);
+        CREATE TABLE retired_cache(id TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)`);
       initializeReplicaMetadata(db);
       const policies = {
         ...replicaMetadataPolicies,
         cards: {},
         schema_meta: { scope: "local" as const },
       };
-      const old = await databaseProfile(db, policies);
+      const old = await databaseProfile(db, { ...policies, retired_cache: { scope: "local" } });
       rememberMainReplicaProfile(db, old);
       const config = {
         sourceId: "source",
@@ -614,19 +614,33 @@ it.for(["初代", "中间代", "旧标记"])(
       if (!further)
         capture(driver, config, d => d.exec("INSERT INTO cards VALUES('first','draft')"));
       const seal = sealLayout(db, config, null, 1);
-      db.exec("CREATE TABLE private_notes(note TEXT PRIMARY KEY NOT NULL)");
-      const current = { ...policies, private_notes: { scope: "local" as const } };
+      db.exec(`DROP TABLE retired_cache;
+        CREATE TABLE private_notes(note TEXT PRIMARY KEY NOT NULL);
+        CREATE TABLE task_assistant_content_pin(operation_id TEXT NOT NULL,content_id INTEGER NOT NULL,
+          content_created_at INTEGER NOT NULL,PRIMARY KEY(operation_id,content_id))`);
+      const current = {
+        ...policies,
+        private_notes: { scope: "local" as const },
+        task_assistant_content_pin: { scope: "local" as const },
+      };
       const second = await databaseProfile(db, current);
       expect(second.hash).toBe(old.hash);
       rememberMainReplicaProfile(db, second);
       if (stage !== "旧标记") rememberCapturePolicies(db, second, 2);
-      let id = db.transaction(() => seal.install(config, 2))();
-      let writer = config;
+      let writer = { ...config, tables: ["cards", "task_assistant_content_pin"] };
+      let id = db.transaction(() => seal.install(writer, 2))();
       if (further) {
-        capture(driver, config, d => d.exec("INSERT INTO cards VALUES('second','draft')"), id);
-        const next = sealLayout(db, config, JSON.stringify({ layout: id, through: "0" }), 2);
+        capture(
+          driver,
+          writer,
+          d =>
+            d.exec(`INSERT INTO cards VALUES('second','draft');
+          INSERT INTO task_assistant_content_pin VALUES('pending',1,1)`),
+          id
+        );
+        const next = sealLayout(db, writer, JSON.stringify({ layout: id, through: "0" }), 2);
         db.exec("ALTER TABLE cards ADD COLUMN body TEXT");
-        writer = { ...config, profileHash: (await databaseProfile(db, current)).hash };
+        writer = { ...writer, profileHash: (await databaseProfile(db, current)).hash };
         id = db.transaction(() => next.install(writer, 3))();
       }
       const window = prepareLayoutWindow(
@@ -640,9 +654,135 @@ it.for(["初代", "中间代", "旧标记"])(
       );
       const actual = await capturePoliciesForWindow(db, window, current);
       expect((await databaseProfile(db, actual)).hash).toEqual(old.hash);
+      expect(actual.retired_cache?.scope).toBe(further ? undefined : "local");
       expect(actual.private_notes?.scope).toBe(further ? "local" : undefined);
+      expect(actual.task_assistant_content_pin?.scope).toBe(further ? "local" : undefined);
     } finally {
       driver.close();
     }
+  }
+);
+
+async function startCatalogUpgrade(driver: ReplicaDriver, olderEngine = false) {
+  const { db } = driver;
+  db.exec(`CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL);
+    CREATE TABLE local_links(id TEXT PRIMARY KEY REFERENCES cards(id));
+    CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)`);
+  initializeReplicaMetadata(db);
+  const metadata = { ...replicaMetadataPolicies };
+  if (olderEngine) {
+    db.exec("DROP TABLE replica_unknown_state; DROP INDEX idx_replica_inbox_event");
+    delete metadata.replica_unknown_state;
+  }
+  const policies = {
+    ...metadata,
+    cards: {},
+    local_links: { scope: "local" as const },
+    schema_meta: { scope: "local" as const },
+  };
+  const old = await databaseProfile(db, policies);
+  const config = {
+    sourceId: "source",
+    actor: "writer",
+    generation: "generation",
+    epoch: "epoch",
+    profileHash: old.hash,
+    tables: ["cards"],
+  };
+  db.prepare(
+    "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
+  ).run(JSON.stringify(config));
+  capture(driver, config, d => d.exec("INSERT INTO cards VALUES('first')"));
+  db.exec("INSERT INTO local_links VALUES('first')");
+  return {
+    config,
+    policies: { ...policies, ...replicaMetadataPolicies },
+    seal: sealLayout(db, config, null, 1),
+  };
+}
+
+async function catalogSnapshot(db: Database.Database, runtime: string) {
+  const image = db.serialize();
+  return runtime === "WASM"
+    ? (await WasmReplicaRuntime.create()).open(standaloneImage(image))
+    : new ReplicaDriver({}, new Database(image));
+}
+
+it.for(["桌面", "WASM"])(
+  "逆放业务目录保留新版引擎表、索引与触发器，绑定后拒绝额外结构变化（%s）",
+  async (runtime, { onTestFinished }) => {
+    const live = new ReplicaDriver();
+    onTestFinished(() => live.close());
+    const { config, policies, seal } = await startCatalogUpgrade(live, true);
+    const { db } = live;
+    initializeReplicaMetadata(db);
+    db.exec(`ALTER TABLE cards ADD COLUMN title TEXT;
+      CREATE TRIGGER protect_context BEFORE DELETE ON replica_install_context
+      BEGIN SELECT RAISE(ABORT,'protected'); END`);
+    const next = { ...config, profileHash: (await databaseProfile(db, policies)).hash };
+    const id = db.transaction(() => seal.install(next, 2))();
+    const scratch = await catalogSnapshot(db, runtime);
+    onTestFinished(() => scratch.close());
+    prepareLayoutWindow(
+      scratch,
+      id,
+      next,
+      () => {
+        throw new Error("无后续编辑");
+      },
+      () => undefined
+    );
+    initializeReplicaMetadata(scratch.db);
+    expect((await databaseProfile(scratch.db, policies)).hash).toBe(config.profileHash);
+    expect(() => scratch.db.exec("DELETE FROM replica_install_context")).toThrow(/protected/);
+    scratch.db.exec("ALTER TABLE cards ADD COLUMN unexpected TEXT");
+    await expect(databaseProfile(scratch.db, policies)).rejects.toThrow("REPLICA_UPGRADE_STALE");
+  }
+);
+
+it.for(["桌面", "WASM"])(
+  "后增本机行引用后增事实时仅在私有快照逆放，历史外键仍生效（%s）",
+  async (runtime, { onTestFinished }) => {
+    const live = new ReplicaDriver();
+    onTestFinished(() => live.close());
+    const { config, policies, seal } = await startCatalogUpgrade(live);
+    const { db } = live;
+    db.exec(`CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL);
+      CREATE TABLE local_notes(id TEXT PRIMARY KEY REFERENCES notes(id))`);
+    const profile = await databaseProfile(db, {
+      ...policies,
+      notes: {},
+      local_notes: { scope: "local" },
+    });
+    const next = { ...config, tables: ["cards", "notes"], profileHash: profile.hash };
+    const id = db.transaction(() => seal.install(next, 2))();
+    capture(
+      live,
+      next,
+      d => d.exec("INSERT INTO notes VALUES('saved'); INSERT INTO local_notes VALUES('saved')"),
+      id
+    );
+    const queue = headers(db);
+    const scratch = await catalogSnapshot(db, runtime);
+    onTestFinished(() => scratch.close());
+    const root = mkdtempSync(join(tmpdir(), "replica-catalog-"));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    const window = prepareLayoutWindow(
+      scratch,
+      id,
+      next,
+      () => createReplicaChangesetFile(root),
+      () => undefined
+    );
+    expect(window.configuration).toEqual(config);
+    expect((await databaseProfile(scratch.db, policies)).hash).toBe(config.profileHash);
+    expect(scratch.db.pragma("foreign_key_check")).toEqual([]);
+    expect(scratch.db.prepare("SELECT id FROM local_links").pluck().all()).toEqual(["first"]);
+    expect(() => scratch.db.exec("DELETE FROM cards")).toThrow(/FOREIGN KEY/);
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+    expect(db.prepare("SELECT id FROM local_notes JOIN notes USING(id)").pluck().all()).toEqual([
+      "saved",
+    ]);
+    expect(headers(db)).toEqual(queue);
   }
 );
