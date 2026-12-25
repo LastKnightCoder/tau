@@ -138,6 +138,7 @@ const steps = [
   "rollup-prune",
   "session-files",
   "rollup-read",
+  "rollup-coverage",
   "collection-control",
   "frame-page",
   "refresh",
@@ -211,6 +212,12 @@ export interface ReplicaDiagnosticDetail {
   readonly tables?: readonly string[];
   readonly rowHash?: string;
   readonly documentHash?: string;
+  readonly frames?: number;
+  readonly reused?: number;
+  readonly reusedBytes?: number;
+  readonly pageBytes?: number;
+  readonly indexBytes?: number;
+  readonly missing?: number;
   readonly sqliteCode?: number;
   readonly conflictType?: number;
   readonly sqliteExtendedCode?: number;
@@ -616,6 +623,11 @@ export function historyReplayBlocked(code: string) {
 }
 
 const reasons = new Set([
+  "frame-index-verified",
+  "frame-index-missing",
+  "frame-index-invalid",
+  "frame-index-unavailable",
+  "frame-index-skipped",
   "fileExists",
   "downloadFile",
   "listFiles",
@@ -959,6 +971,12 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     "waiting",
     "conflicts",
     "conflictType",
+    "frames",
+    "reused",
+    "reusedBytes",
+    "pageBytes",
+    "indexBytes",
+    "missing",
     "applied",
     "durationMs",
     "businessMs",

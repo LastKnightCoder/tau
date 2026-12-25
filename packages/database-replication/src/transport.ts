@@ -500,6 +500,7 @@ export class AutomaticReplicaSync {
   #roundUploaded = 0;
   #roundDownloaded = 0;
   #roundAttachmentChunks = 0;
+  #roundRollupReused = 0;
   #recentRounds: ReplicaSyncRoundSummary[] = [];
   #quietCheck = false;
   readonly #transfers = new Map<
@@ -1616,6 +1617,7 @@ export class AutomaticReplicaSync {
         this.#roundUploaded = 0;
         this.#roundDownloaded = 0;
         this.#roundAttachmentChunks = 0;
+        this.#roundRollupReused = 0;
         this.#transfers.clear();
         let roundError: Error | undefined;
         let willRetry = false;
@@ -1768,6 +1770,14 @@ export class AutomaticReplicaSync {
               uploaded: this.#roundUploaded,
               downloaded: this.#roundDownloaded,
               attachmentChunks: this.#roundAttachmentChunks,
+              ...(this.#roundRollupReused || this.#transfers.has("rollup")
+                ? {
+                    rollup: {
+                      downloaded: this.#transfers.get("rollup")?.downloadBytes ?? 0,
+                      reused: this.#roundRollupReused,
+                    },
+                  }
+                : {}),
               stages: [...this.#roundStages],
               failedStage: roundError !== undefined ? this.#lastStage : undefined,
               outcome: roundError !== undefined ? "error" : hasActivity ? "ok" : "no-change",
@@ -3554,6 +3564,14 @@ export class AutomaticReplicaSync {
               progress,
               confirm,
               coverageTarget: this.coverageTarget,
+              reportCoverage: stats => {
+                this.#roundRollupReused += stats.reusedBytes;
+                this.diagnostics.emit("transport", "summary", {
+                  step: "rollup-coverage",
+                  eventHash: material.id,
+                  ...stats,
+                });
+              },
             },
         () => this.reconcileReceived()
       );

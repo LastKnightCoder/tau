@@ -355,8 +355,11 @@ it.each(["正常索引", "部分索引损坏且远端缺页", "读索引失败",
         );
         try {
           for (const index of [0, 2]) expect(await reader.receive(frames[index])).toBe("known");
+          const coverage = () =>
+            sync.diagnostics.snapshot().recent.find(item => item.step === "rollup-coverage");
           if (fault === "部分索引损坏且远端缺页") {
             await expect(sync.start()).rejects.toThrow("REPLICA_ROLLUP_INVALID");
+            expect(coverage()).toMatchObject({ reason: "frame-index-invalid", reusedBytes: 0 });
             expect(reads).toContain(first);
             expect(
               reader.rollupReceipt({ requireFrameIndex: true, coverageTarget: "rollup-partial" })
@@ -366,10 +369,18 @@ it.each(["正常索引", "部分索引损坏且远端缺页", "读索引失败",
           }
           await sync.start();
           if (fault === "正常索引") {
+            expect(coverage()).toMatchObject({
+              reusedBytes: pages[0].bytes + pages[2].bytes,
+              missing: 1,
+            });
             expect(reads).toEqual([prefix + pages[1].hash + ".bin"]);
             expect(reader.rollupReceipt()).toBeUndefined();
           } else {
             expect(reader.rollupReceipt()?.id).toBe(rollup.id);
+            expect(coverage()).toMatchObject({
+              reason: fault === "读索引失败" ? "frame-index-unavailable" : "frame-index-missing",
+              reusedBytes: 0,
+            });
             expect(reads).toContain(first);
           }
           expect(reader.logicalRows()).toEqual(store.logicalRows());
@@ -489,6 +500,9 @@ it("手机按清单顺序复用乱序原件，覆盖确认只供已有完整回�
     expect(b.rollupReceipt()).toBeUndefined();
     expect(b.rollupReceipt({ ...receipt, coverageTarget: "other" })).toBeUndefined();
     expect(reads.filter(name => name.startsWith(root + "parts/"))).toEqual([]);
+    expect(sync.status.recentRounds?.some(round => round.rollup && round.rollup.reused > 0)).toBe(
+      true
+    );
     b.close({ keepDatabase: true });
     b = await openPhone(true);
     sync = new AutomaticReplicaSync(b, client, 1, 600000);

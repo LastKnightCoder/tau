@@ -87,6 +87,7 @@ function fixture(indexed = true, projection = false) {
       try {
         await task.start();
         expect(task.status.phase).toBe("idle");
+        return task.status.recentRounds?.find(round => round.rollup)?.rollup;
       } finally {
         await task.stop();
       }
@@ -559,7 +560,7 @@ describe.runIf(process.env.TAU_ROLLUP_COMPAT === "1")("跨版本快照互通", (
             f.client.transfers.filter(r => r.method === "downloadFile" && r.name.startsWith(parts));
           await producer.sync();
           f.client.transfers.length = 0;
-          await mobile.sync();
+          const mobileRollup = await mobile.sync();
           expect(mobile.receipt()).toEqual(witness);
           if (version === "next") {
             expect(downloaded()).toEqual([]);
@@ -569,10 +570,13 @@ describe.runIf(process.env.TAU_ROLLUP_COMPAT === "1")("跨版本快照互通", (
             expect(mobile.store.rollupReceipt()).toEqual(witness);
           }
           f.client.transfers.length = 0;
-          await reader.sync(true);
+          const desktopRollup = await reader.sync(true);
           expect(reader.receipt()).toEqual(witness);
           if (a === "next" && b === "next") {
             expect(downloaded()).toEqual([]);
+            expect(mobileRollup?.reused).toBeGreaterThan(0);
+            expect(mobileRollup?.downloaded).toBeGreaterThan(0);
+            expect(desktopRollup?.reused).toEqual(mobileRollup?.reused);
             expect(reader.store.rollupReceipt()?.id).not.toBe(witness.id);
           } else {
             expect(reader.store.rollupReceipt()).toEqual(witness);

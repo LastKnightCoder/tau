@@ -3,10 +3,11 @@ import {
   formatClock,
   formatDuration,
   formatRoundSummary,
+  formatRoundTrigger,
   type ReplicaActivityProps,
 } from "@tau/database-replication/activity";
 import { historyReplayBlocked } from "@tau/database-replication/diagnostics";
-import { formatElapsedClock } from "@tau/shared/space-optimization";
+import { formatElapsedClock, formatSpaceBytes } from "@tau/shared/space-optimization";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import { BottomSheet } from "../../../components/BottomSheet";
@@ -16,10 +17,12 @@ import { useSyncI18n } from "./i18n";
 export function SyncActivityStrip(props: ReplicaActivityProps) {
   const { t, locale } = useSyncI18n();
   const { view, errorText } = props;
+  const formatBytes = (bytes: number) => formatSpaceBytes(bytes, locale);
   const { lead, sub, metric, metricAccent, tone, triggerText, showTrack } = describeReplicaActivity(
     props,
     t,
-    locale
+    locale,
+    formatBytes
   );
   const progress =
     view.activityMode === "active" && view.macroStep !== "check" ? view.progress : undefined;
@@ -219,12 +222,12 @@ export function SyncActivityStrip(props: ReplicaActivityProps) {
                         {formatClock(round.finishedAt, locale) ?? "—"}
                       </span>
                       <span className="border-line-2 bg-surface text-ink-2 shrink-0 rounded-[5px] border px-1.5 py-[1px] text-[10.5px] font-medium">
-                        {t(`activity.trigger.${round.trigger}`)}
+                        {formatRoundTrigger(round, t)}
                       </span>
                       <span className="text-ink-1 min-w-0 [overflow-wrap:anywhere]">
                         {round.error && historyReplayBlocked(round.error.split(":", 1)[0])
                           ? t("automatic.historyTitle")
-                          : round.error || formatRoundSummary(round, t)}
+                          : round.error || formatRoundSummary(round, t, formatBytes)}
                       </span>
                     </div>
                     <span className="text-ink-3 shrink-0">{formatDuration(round.durationMs)}</span>

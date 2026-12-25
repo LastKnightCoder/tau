@@ -489,6 +489,8 @@
   "activity.roundError": "同步未完成",
   "activity.roundUploaded": "上传 {{amount}} 条",
   "activity.roundDownloaded": "下载 {{amount}} 条",
+  "activity.snapshotReused": "快照复用 {{amount}}",
+  "activity.snapshotDownloaded": "快照下载 {{amount}}",
   "activity.roundUpdated": "已同步数据",
   "activity.stepStatus.skipped": "已跳过",
   "activity.roundChunks": "附件分片 {{amount}} 个",

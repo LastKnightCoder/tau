@@ -159,6 +159,15 @@ export type RollupStep = void | "events" | "intake" | "verify";
 
 interface IncrementalReceive {
   coverageTarget?: string;
+  reportCoverage?(stats: {
+    reason: string;
+    frames: number;
+    reused: number;
+    reusedBytes: number;
+    pageBytes: number;
+    indexBytes: number;
+    missing: number;
+  }): void;
   provider: ReplicaObjectProvider;
   progress: ReplicaProgressListener;
   confirm?: (name: string, bytes: Uint8Array) => Promise<boolean>;
@@ -288,21 +297,33 @@ async function* receivePages(
   if (schemasRead) yield* readSchemas();
   const coverageTarget = fast && fast.coverageTarget;
   const indexLength = parts.reduce((sum, part) => sum + part.items * 32, 0);
-  const index =
+  let index: Uint8Array | undefined;
+  let indexFallback = "frame-index-skipped";
+  if (
     fast &&
     coverageTarget &&
     endpoint.rebuildRollupPage &&
     indexLength > 0 &&
     indexLength <= frameIndexLimit &&
     witness.manifest.length <= 128 * 1024
-      ? await fast.provider.get(frameIndexName(manifest, rollup.id)).catch(frameIndexUnavailable)
-      : undefined;
+  ) {
+    try {
+      index = await fast.provider.get(frameIndexName(manifest, rollup.id));
+      indexFallback = index ? "frame-index-invalid" : "frame-index-missing";
+    } catch (error) {
+      frameIndexUnavailable(error);
+      indexFallback = "frame-index-unavailable";
+    }
+  }
   check?.();
   const indexed = index && index.length === indexLength ? index : undefined;
   let verifiedIndex = indexed !== undefined,
     checkedOffset = 0;
   const reusedParts = new Set<string>();
-  let offset = 0;
+  let offset = 0,
+    missing = 0,
+    reused = 0,
+    reusedBytes = 0;
   const confirm = fast && fast.confirm;
   const candidate = confirm ? localFrameReader(endpoint, parts, check) : undefined;
   const options = {
@@ -312,7 +333,11 @@ async function* receivePages(
           const hashes = indexed.slice(offset, offset + 32 * part.items);
           offset += hashes.length;
           const bytes = await endpoint.rebuildRollupPage?.({ part, hashes });
-          if (bytes) reusedParts.add(part.hash);
+          if (bytes) {
+            reusedParts.add(part.hash);
+            reused += part.items;
+            reusedBytes += bytes.length;
+          }
           return bytes;
         }
       : confirm && candidate
@@ -338,6 +363,7 @@ async function* receivePages(
       }
     }
     const known = new Set(await endpoint.knownEncodings(encodings));
+    missing += page.length - known.size;
     check?.();
     const pending: Uint8Array[] = [];
     let size = 0,
@@ -386,6 +412,16 @@ async function* receivePages(
     if (completed < total) yield;
   }
   if (fast && endpoint.receiveBatch) yield "verify";
+  if (fast && coverageTarget)
+    fast.reportCoverage?.({
+      reason: verifiedIndex ? "frame-index-verified" : indexFallback,
+      frames: indexLength / 32,
+      reused: verifiedIndex ? reused : 0,
+      reusedBytes: verifiedIndex ? reusedBytes : 0,
+      pageBytes: manifest.parts.reduce((sum, part) => sum + part.bytes, 0),
+      indexBytes: index?.length ?? 0,
+      missing,
+    });
   if (confirmRemote && sameProfile && !verifiedIndex) {
     // 后续才发现索引不符时，先补查所有仅在本机核验的原包页。完整回执不能依赖本机副本。
     if (reusedParts.size) {
