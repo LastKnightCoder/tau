@@ -21,6 +21,7 @@ import Database from "better-sqlite3";
 import { build } from "esbuild";
 import { upgradeWorkers } from "./activation-worker-fixture";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
@@ -461,59 +462,90 @@ it(
   replayMiB ? 900000 : 30000
 );
 
-it("逆放新增列时按封口目录识别新索引和触发器，旧索引的条件字面量不影响规则", async () => {
-  const driver = new ReplicaDriver();
-  const { db } = driver;
-  try {
-    db.exec(`CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);
+it.for([false, true])(
+  "逆放新增列时恢复父键约束并保留含列名字面量的局部索引（旧封口 %s）",
+  async legacy => {
+    const driver = new ReplicaDriver();
+    const { db } = driver;
+    try {
+      db.exec(`CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);
     CREATE INDEX by_status ON cards(status) WHERE status='archived';
     CREATE INDEX old ON cards(status);
+    CREATE UNIQUE INDEX parent_key ON cards(status);
+    CREATE TABLE local_links(id TEXT PRIMARY KEY,status TEXT REFERENCES cards(status));
     CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)`);
-    initializeReplicaMetadata(db);
-    const policies = {
-      ...replicaMetadataPolicies,
-      cards: {},
-      schema_meta: { scope: "local" as const },
-    };
-    const old = await databaseProfile(db, policies);
-    const config = {
-      sourceId: "source",
-      actor: "writer",
-      generation: "generation",
-      epoch: "epoch",
-      profileHash: old.hash,
-      tables: ["cards"],
-    };
-    db.prepare(
-      "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
-    ).run(JSON.stringify(config));
-    capture(driver, config, d => d.exec("INSERT INTO cards VALUES('first','archived')"));
-    const seal = sealLayout(db, config, null, 1);
-    const next = { ...config, profileHash: "a".repeat(64) };
-    const id = db.transaction(() => {
-      db.exec(`ALTER TABLE cards ADD COLUMN archived INT;
+      initializeReplicaMetadata(db);
+      const policies = {
+        ...replicaMetadataPolicies,
+        cards: {},
+        local_links: { scope: "local" as const },
+        schema_meta: { scope: "local" as const },
+      };
+      const old = await databaseProfile(db, policies);
+      const config = {
+        sourceId: "source",
+        actor: "writer",
+        generation: "generation",
+        epoch: "epoch",
+        profileHash: old.hash,
+        tables: ["cards"],
+      };
+      db.prepare(
+        "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
+      ).run(JSON.stringify(config));
+      capture(driver, config, d => d.exec("INSERT INTO cards VALUES('first','archived')"));
+      db.exec("INSERT INTO local_links VALUES('link','archived')");
+      const seal = sealLayout(db, config, null, 1);
+      const next = { ...config, profileHash: "a".repeat(64) };
+      let id = db.transaction(() => {
+        db.exec(`ALTER TABLE cards ADD COLUMN archived INT;
         DROP INDEX old;
+        DROP INDEX parent_key;
+        CREATE UNIQUE INDEX parent_key ON cards(status DESC);
         CREATE INDEX recent ON cards(status);
         CREATE INDEX flags ON cards(archived);
         CREATE TRIGGER mark AFTER UPDATE ON cards BEGIN SELECT NEW.archived; END;
         CREATE VIEW archive_view AS SELECT archived FROM cards`);
-      return seal.install(next, 2);
-    })();
-    prepareLayoutWindow(
-      driver,
-      id,
-      next,
-      () => {
-        throw new Error("无后续编辑");
-      },
-      () => undefined
-    );
-    expect((await databaseProfile(db, policies)).hash).toBe(old.hash);
-    expect(db.prepare("SELECT status FROM cards WHERE id='first'").pluck().get()).toBe("archived");
-  } finally {
-    driver.close();
+        return seal.install(next, 2);
+      })();
+      if (legacy) {
+        // 旧封口只有目录原文，没有索引列清单，仍须保留父键语义。
+        const prefix = "replica:capture-layout:";
+        const old = db
+          .prepare("SELECT json_remove(value,'$.priorUniqueKeys') FROM schema_meta WHERE key=?")
+          .pluck()
+          .get(prefix + id) as string;
+        const priorId = createHash("sha256").update(old).digest("hex");
+        db.prepare("UPDATE schema_meta SET key=?,value=? WHERE key=?").run(
+          prefix + priorId,
+          old,
+          prefix + id
+        );
+        db.prepare(
+          "UPDATE replica_capture_state SET configuration=json_set(configuration,'$.writeLayout.id',?,'$.writeLayout.digest',?)"
+        ).run(priorId, priorId);
+        id = priorId;
+      }
+      prepareLayoutWindow(
+        driver,
+        id,
+        next,
+        () => {
+          throw new Error("无后续编辑");
+        },
+        () => undefined
+      );
+      expect((await databaseProfile(db, policies)).hash).toBe(old.hash);
+      expect(db.pragma("foreign_key_check")).toEqual([]);
+      expect(() => db.exec("INSERT INTO cards VALUES('duplicate','archived')")).toThrow(/UNIQUE/);
+      expect(db.prepare("SELECT status FROM cards WHERE id='first'").pluck().get()).toBe(
+        "archived"
+      );
+    } finally {
+      driver.close();
+    }
   }
-});
+);
 
 it.for(["初代", "中间代", "旧标记"])(
   "仅新增本机表不改指纹，按写入代核验旧捕获（再加事实列 %s）",

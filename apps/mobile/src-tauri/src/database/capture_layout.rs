@@ -127,6 +127,7 @@ pub(crate) struct Seal {
     prior: Vec<(String, String, Vec<Value>)>,
     prior_catalog: Vec<Value>,
     prior_views: Value,
+    prior_unique_keys: Value,
     first: Option<Value>,
     last: Option<Value>,
     through: i64,
@@ -175,6 +176,9 @@ pub(crate) fn seal(
         revision,
         prior: columns(db, config)?,
         prior_catalog: crate::database::replica_registration::catalog(db).map_err(|_| STALE)?,
+        prior_unique_keys: serde_json::from_str(&db.query_row(
+            include_str!("../../../../../packages/db-schema/src/replication/capture-unique-keys.sql"),
+            [], |row|row.get::<_,String>(0)).map_err(|_|STALE)?).map_err(|_|STALE)?,
         prior_views: serde_json::from_str(&db.query_row(
             "SELECT json_group_array(json_object('name',name,'sql',sql)) FROM (SELECT name,sql FROM sqlite_schema WHERE type='view' ORDER BY name)", [],|row|row.get::<_,String>(0)).map_err(|_| STALE)?).map_err(|_| STALE)?,
 
@@ -203,7 +207,7 @@ impl Seal {
         let material = replica_json::canonical_bytes(&json!({
             "version":1,"protocolEpoch":epoch()?,"marker":self.marker,"revision":self.revision,
             "target":migrator::main_schema_version(),"previous":self.previous,"first":self.first,
-            "last":self.last,"prior":self.prior,"priorCatalog":self.prior_catalog,"priorViews":self.prior_views,"projections":projections,"capture":config,"columns":after
+            "last":self.last,"prior":self.prior,"priorCatalog":self.prior_catalog,"priorViews":self.prior_views,"priorUniqueKeys":self.prior_unique_keys,"projections":projections,"capture":config,"columns":after
         }))?;
         let id = format!("{:x}", Sha256::digest(&material));
         tx.execute(

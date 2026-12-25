@@ -40,6 +40,7 @@ interface Layout {
   prior: Table[];
   priorCatalog?: ReplicationCatalogTable[];
   priorViews?: { name: string; sql: string }[];
+  priorUniqueKeys?: [string, string, [string, string, number][]][];
   projections?: [string, string[] | null][];
   columns: Table[];
   capture: Capture;
@@ -215,6 +216,55 @@ export function verifyCaptureTail(
   return cursor.count - (prefix?.id === cursor.id ? prefix.count : 0);
 }
 
+function restoreParentKeys(db: Database.Database, record: Layout, kept: Set<string>) {
+  const catalog = record.priorCatalog;
+  if (!catalog) return;
+  if (record.priorUniqueKeys) {
+    for (const [owner, name, fields] of record.priorUniqueKeys) {
+      if (kept.has(name)) continue;
+      const table = catalog.find(table => table.name === owner);
+      requireValid(table?.indexes.some(index => index.name === name) && fields.length);
+      const columns = fields.map(([column, collation, desc]) => {
+        requireValid(
+          table?.columns.some(field => field.name === column) && (desc === 0 || desc === 1)
+        );
+        return (
+          quoteIdentifier(column) + " COLLATE " + quoteIdentifier(collation) + (desc ? " DESC" : "")
+        );
+      });
+      db.exec(
+        `CREATE UNIQUE INDEX main.${quoteIdentifier(name)} ON ${quoteIdentifier(owner)}(${columns.join(",")})`
+      );
+    }
+    return;
+  }
+  // 旧封口没有索引列清单。仅从外键声明恢复缺失的父键，不执行索引原文。
+  const affected = new Set(
+    catalog.filter(table => table.indexes.some(index => !kept.has(index.name))).map(t => t.name)
+  );
+  if (!affected.size) return;
+  for (const table of resolveReplicationCatalog(catalog)) {
+    for (const { targetTable, targetColumns } of table.foreignKeys) {
+      if (!affected.has(targetTable)) continue;
+      const parent = catalog.find(entry => entry.name === targetTable);
+      requireValid(
+        parent && targetColumns.every(column => parent.columns.some(field => field.name === column))
+      );
+      if (
+        parent.columns.filter(field => Number(field.pk) > 0).length === targetColumns.length &&
+        targetColumns.every((column, i) =>
+          parent.columns.some(field => field.name === column && Number(field.pk) === i + 1)
+        )
+      )
+        continue;
+      const name = "replica_parent_" + hash(canonicalJson([targetTable, targetColumns]));
+      db.exec(
+        `CREATE UNIQUE INDEX IF NOT EXISTS main.${quoteIdentifier(name)} ON ${quoteIdentifier(targetTable)}(${targetColumns.map(quoteIdentifier).join(",")})`
+      );
+    }
+  }
+}
+
 function projectPrior(db: Database.Database, record: Layout) {
   const prior = new Map(record.prior.map(table => [table[0], table[2]]));
   const actual = JSON.parse(
@@ -239,8 +289,13 @@ function projectPrior(db: Database.Database, record: Layout) {
         "SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('trigger','view','index') AND sql IS NOT NULL ORDER BY type='trigger' DESC"
       )
       .all() as { type: string; name: string; sql: string }[];
+    const kept = new Set<string>();
     for (const item of objects) {
-      if (!record.priorCatalog || keep.get(item.type + ":" + item.name) === item.sql) continue;
+      if (!record.priorCatalog) continue;
+      if (keep.get(item.type + ":" + item.name) === item.sql) {
+        if (item.type === "index") kept.add(item.name);
+        continue;
+      }
       if (item.type === "view") db.exec("DROP VIEW main." + quoteIdentifier(item.name));
       else if (item.type === "trigger") db.exec("DROP TRIGGER main." + quoteIdentifier(item.name));
       else if (record.priorCatalog) db.exec("DROP INDEX main." + quoteIdentifier(item.name));
@@ -282,6 +337,7 @@ function projectPrior(db: Database.Database, record: Layout) {
         db.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
       }
     }
+    restoreParentKeys(db, record, kept);
   })();
 }
 

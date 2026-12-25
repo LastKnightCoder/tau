@@ -27,7 +27,7 @@ import { ReplicaDriver, upgradeImageDigest } from "./driver";
 import { desktopReplicaCodecs } from "./codecs";
 import { desktopMainReplicaStoreOptions } from "./main-storage";
 import { createReplicaChangesetFile } from "./changeset-file";
-import { convertCaptureSnapshot } from "./convert-capture";
+import { convertCaptureSnapshot, prepareCaptureSnapshot } from "./convert-capture";
 import { installCapture, type DesktopCaptureCommit, type DesktopCaptureJob } from "./local-capture";
 import {
   checkUpgrade,
@@ -257,8 +257,7 @@ export async function planSyncUpgrade(
     check();
   };
   checkUpgrade(db, boundary);
-  db.pragma("cache_size=-8192");
-  db.pragma("temp_store=FILE");
+  prepareCaptureSnapshot(db);
   await mkdir(job.directory, { recursive: true, mode: 0o700 });
   const create = () => createReplicaChangesetFile(dirname(job.file));
   const archiveOnly = !!(boundary.layout && boundary.archive && !readPrefix(db));
