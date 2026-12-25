@@ -9,9 +9,9 @@ import * as Y from "yjs";
 import { collabResource, uploadResource } from "../../services/tauri";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 import { inkFiles } from "./roomAssets";
-import { activateBinding, bindingForBoard, hash } from "./roomBinding";
+import { activateBinding, bindingForBoard } from "./roomBinding";
 import { createDocument } from "../collaboration/core/rest";
-import { openRoomStore, read } from "./roomJournal";
+import { hash, openRoomStore, read } from "./roomJournal";
 import type { MobileBoardSession } from "./session";
 
 type Publication = {

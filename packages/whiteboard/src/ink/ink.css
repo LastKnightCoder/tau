@@ -25,9 +25,12 @@
     background-color 150ms var(--ease-tau),
     color 150ms var(--ease-tau);
 }
-.wb-ink .chrome-btn:hover:not(:disabled) {
-  background: var(--tau-bg-hover);
-  color: var(--tau-ink-1);
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  .wb-ink .chrome-btn:hover:not(:disabled),
+  .wb-ink .pen-slot-btn:hover {
+    background: var(--tau-bg-hover);
+    color: var(--tau-ink-1);
+  }
 }
 .wb-ink .chrome-btn[aria-pressed="true"],
 .wb-ink .chrome-btn.active {
@@ -87,9 +90,10 @@
     background-color 150ms var(--ease-tau),
     color 150ms var(--ease-tau);
 }
-.wb-ink .pen-slot-btn:hover {
-  background: var(--tau-bg-hover);
-  color: var(--tau-ink-1);
+@media (any-pointer: coarse) {
+  .wb-ink .pen-slot-btn {
+    transition: none;
+  }
 }
 .wb-ink .pen-slot-btn[aria-pressed="true"] {
   background: var(--tau-accent-soft);

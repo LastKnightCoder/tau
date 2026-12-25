@@ -21,6 +21,7 @@ import useEventHandlers from "../hooks/useEventHandlers";
 
 import { createDocumentExtension, createStandardWhiteboardExtensions } from "../extensions";
 import { BOARD_TO_CONTAINER } from "../constants/map";
+import { installTouchNavigation } from "../interactions/touchNavigation";
 import { GEOMETRY_TOOL_ID, HAND_TOOL_ID } from "../constants/tools";
 import type { BoardElement, MindNodeElement } from "../types";
 
@@ -93,6 +94,45 @@ function setup(children: BoardElement[]) {
   const byId = (id: string) => board.children.find(element => element.id === id);
   return { board, press, selectedIds, byId, pointer };
 }
+
+// 白板刚打开时快速划动，首尾坐标不同但中间移动事件可能缺失。
+it("空白处平移结算到抬手位置，取消和残留触点不影响下一次拖动", () => {
+  const { board } = setup([]);
+  const host = containerOf(board);
+  const stage = document.createElement("div");
+  stage.dataset.whiteboardStage = "";
+  host.appendChild(stage);
+  host.hasPointerCapture = () => false;
+  host.setPointerCapture = () => {};
+  const dispose = installTouchNavigation(board, host);
+  const touch = (phase: string, pointerId: number, clientX: number) =>
+    stage.dispatchEvent(
+      Object.assign(new MouseEvent("pointer" + phase, { bubbles: true, clientX, clientY: 120 }), {
+        pointerType: "touch",
+        pointerId,
+        isPrimary: true,
+      })
+    );
+  try {
+    touch("down", 1, 200);
+    touch("up", 1, 140);
+    expect(board.viewPort.minX).toBe(60);
+    touch("down", 2, 200);
+    touch("move", 2, 170);
+    touch("up", 2, 140);
+    expect(board.viewPort.minX).toBe(120);
+    touch("down", 3, 200);
+    touch("cancel", 3, 0);
+    expect(board.viewPort.minX).toBe(120);
+    touch("down", 4, 320);
+    touch("down", 5, 200);
+    touch("up", 5, 140);
+    expect(board.viewPort.minX).toBe(180);
+    expect(board.viewPort.zoom).toBe(1);
+  } finally {
+    dispose();
+  }
+});
 
 const key = (type: "keydown" | "keyup", value: string) =>
   new KeyboardEvent(type, { key: value, cancelable: true });

@@ -734,18 +734,26 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       board.snap.setGridSize(gridVisible ? DEFAULT_GRID_SIZE : null);
     }, [board, gridVisible]);
 
-    useEffect(() => {
+    // 先恢复触屏画布的坐标和命中区域，避免首个手势落到默认视口或被稍后的恢复覆盖。
+    const touchControls = props.document?.touchControls;
+    useLayoutEffect(() => {
       const root = containerRef.current;
-      if (root && props.document?.touchControls && !drawingInk && !isPresentationMode)
+      if (!root) return;
+      BOARD_TO_CONTAINER.set(board, root);
+      if (touchControls) return observeViewport(board, root, props.viewportMemory);
+    }, [board, touchControls, props.viewportMemory]);
+
+    useLayoutEffect(() => {
+      const root = containerRef.current;
+      if (root && touchControls && !drawingInk && !isPresentationMode)
         return installTouchNavigation(board, root);
-    }, [board, props.document, drawingInk, isPresentationMode]);
+    }, [board, touchControls, drawingInk, isPresentationMode]);
 
     // 设置容器，添加和清理事件监听器
     useEffect(() => {
       const container = containerRef.current;
       if (!container) return;
 
-      BOARD_TO_CONTAINER.set(board, container);
       board.setActive(true);
 
       const scopedHandleOnPaste = (event: ClipboardEvent) => {
@@ -873,8 +881,9 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
 
     useEffect(() => {
       const container = containerRef.current;
-      if (container) return observeViewport(board, container, props.viewportMemory);
-    }, [board, props.viewportMemory]);
+      if (container && !touchControls)
+        return observeViewport(board, container, props.viewportMemory);
+    }, [board, touchControls, props.viewportMemory]);
 
     // 演示相关处理函数
     const handleStartPresentation = useMemoizedFn((sequenceId: string) => {
@@ -1006,18 +1015,20 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                               }
                             }}
                           >
-                            <BoardContent
-                              cameraRef={cameraRef}
-                              board={board}
-                              viewPort={viewPort}
-                              centerConnectArrows={centerConnectArrows}
-                              noneCenterConnectArrows={noneCenterConnectArrows}
-                              centerConnectAndSelectedArrows={centerConnectAndSelectedArrows}
-                              isolateStaticSelection={isolateStaticSelection}
-                              gridVisible={gridVisible}
-                              connectPointOverlayRef={connectPointOverlayRef}
-                              peers={peers}
-                            />
+                            {(!touchControls || (viewPort.width > 0 && viewPort.height > 0)) && (
+                              <BoardContent
+                                cameraRef={cameraRef}
+                                board={board}
+                                viewPort={viewPort}
+                                centerConnectArrows={centerConnectArrows}
+                                noneCenterConnectArrows={noneCenterConnectArrows}
+                                centerConnectAndSelectedArrows={centerConnectAndSelectedArrows}
+                                isolateStaticSelection={isolateStaticSelection}
+                                gridVisible={gridVisible}
+                                connectPointOverlayRef={connectPointOverlayRef}
+                                peers={peers}
+                              />
+                            )}
                           </div>
 
                           <CreationPreviewBadge board={board} />

@@ -1,6 +1,7 @@
 import { createLasso, adjustSelection, type InkCut, type InkPoint } from "@tau/ink";
 import { cutMask } from "@tau/ink/canvas";
 import type Board from "../Board";
+import { isTouchWebKit } from "../utils/common";
 import { moveTouches } from "../interactions/touchNavigation";
 import { brushFor, detailLevel, type InkInput, type InkModel, type InkTarget } from "./model";
 import type { Mode, Preferences } from "./preferences";
@@ -28,6 +29,34 @@ export type Feedback = {
   path?: string[];
   move?: Transform;
 };
+export type FingerSample = {
+  phase: "down" | "move" | "up" | "cancel";
+  id: number;
+  x: number;
+  y: number;
+  diameter: number;
+  time: number;
+};
+
+type InkPointer = Pick<
+  PointerEvent,
+  | "pointerId"
+  | "pointerType"
+  | "button"
+  | "buttons"
+  | "width"
+  | "height"
+  | "clientX"
+  | "clientY"
+  | "pressure"
+  | "type"
+  | "timeStamp"
+  | "altKey"
+  | "shiftKey"
+> &
+  Partial<Pick<PointerEvent, "getCoalescedEvents" | "stopPropagation">>;
+
+type FinishReason = "commit" | "cancel" | "takeover";
 type State = {
   prefs: Preferences;
   mode: Mode;
@@ -97,7 +126,7 @@ function appendCut(cuts: InkCut[], { points, radius }: Pick<InkCut, "points" | "
   return next;
 }
 
-function begin(board: Board, model: InkModel, state: State, e: PointerEvent, start: InkPoint) {
+function begin(board: Board, model: InkModel, state: State, e: InkPointer, start: InkPoint) {
   const { mode, prefs, selection } = state;
   const erase =
     mode === "eraser" || (e.pointerType === "pen" && (e.button === 5 || !!(e.buttons & 32)));
@@ -203,7 +232,7 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
       state.draw({ point: outside ? undefined : last, erase, diameter });
     } else state.draw({ trace: points.slice() });
   };
-  function add(p: InkPoint, event: PointerEvent, leaving = false) {
+  function add(p: InkPoint, event: InkPointer, leaving = false) {
     // 橡皮只检测新增轨迹，接上上一帧的末点以免快速移动时漏擦。
     if (erase && !outside && !points.length) points.push(last);
     last = p;
@@ -301,11 +330,11 @@ function begin(board: Board, model: InkModel, state: State, e: PointerEvent, sta
       return last;
     },
     add,
-    finish(cancel: boolean) {
+    finish(reason: FinishReason) {
       cancelAnimationFrame(frame);
       try {
-        if (!cancel) end();
-        else if (draft && e.pointerType !== "touch")
+        if (reason === "commit") end();
+        else if (draft && reason === "cancel" && e.pointerType !== "touch")
           state.failed(new Error("书写中断，原始输入已保留"), draft);
       } catch (error) {
         state.failed(error, draft);
@@ -333,15 +362,18 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       { passive: false, signal }
     );
   }
+  // iPad 普通单指触点直径可超过 60 CSS px。触控笔优先及双指取消仍独立生效。
+  const maxFingerDiameter = model.binding.touchControls && isTouchWebKit ? 80 : 54;
   let nativePen = false;
   const touches = new Map<number, InkPoint>();
-  function finish(cancel: boolean) {
+  function finish(reason: FinishReason) {
     const previous = active;
     active = undefined;
-    previous?.finish(cancel);
-    if (previous && el.hasPointerCapture(previous.id)) el.releasePointerCapture(previous.id);
+    previous?.finish(reason);
+    if (previous && previous.id >= 0 && el.hasPointerCapture(previous.id))
+      el.releasePointerCapture(previous.id);
   }
-  function pos(e: PointerEvent): InkPoint {
+  function pos(e: InkPointer): InkPoint {
     const b = el.getBoundingClientRect();
     return [e.clientX - b.left, e.clientY - b.top];
   }
@@ -349,8 +381,35 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     const v = active?.camera ?? board.viewPort;
     return [v.minX + p[0] / v.zoom, v.minY + p[1] / v.zoom];
   }
-  function navigate(e: PointerEvent) {
+  function navigate(e: InkPointer) {
     moveTouches(board, touches, e.pointerId, pos(e));
+  }
+  function down(e: InkPointer) {
+    const s = current();
+    if (nativePen || s.blocked || !board.captureSubmission()()) return;
+    if (e.pointerType === "touch") {
+      if (active?.pen || touches.size >= 2 || Math.max(e.width, e.height) > maxFingerDiameter)
+        return;
+      if (e.pointerId >= 0) el.setPointerCapture(e.pointerId);
+      touches.set(e.pointerId, pos(e));
+      if (touches.size > 1) {
+        finish("cancel");
+        return;
+      }
+      if (!s.prefs.finger) return;
+    } else if (e.pointerType === "pen") {
+      if (active && !active.pen) finish("cancel");
+      touches.clear();
+    }
+    if (active) return;
+    el.closest<HTMLElement>("[data-whiteboard-root]")?.focus({ preventScroll: true });
+    s.dismiss();
+    if (e.pointerType !== "touch") el.setPointerCapture(e.pointerId);
+    try {
+      active = begin(board, model, s, e, world(pos(e)));
+    } catch (error) {
+      s.failed(error);
+    }
   }
   el.addEventListener(
     "pointerdown",
@@ -358,37 +417,17 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       if (e.button !== 0 && e.button !== 5) return;
       e.preventDefault();
       e.stopPropagation();
-      const s = current();
-      if (nativePen || s.blocked || !board.captureSubmission()()) return;
-      if (e.pointerType === "touch") {
-        if (active?.pen || touches.size >= 2 || Math.max(e.width, e.height) > 54) return;
-        el.setPointerCapture(e.pointerId);
-        touches.set(e.pointerId, pos(e));
-        if (touches.size > 1) {
-          finish(true);
-          return;
-        }
-        if (!s.prefs.finger) return;
-      } else if (e.pointerType === "pen") {
-        if (active && !active.pen) finish(true);
-        touches.clear();
-      }
-      if (active) return;
-      el.closest<HTMLElement>("[data-whiteboard-root]")?.focus({ preventScroll: true });
-      s.dismiss();
-      el.setPointerCapture(e.pointerId);
-      try {
-        active = begin(board, model, s, e, world(pos(e)));
-      } catch (error) {
-        s.failed(error);
-      }
+      down(e);
     },
     { signal }
   );
-  function move(e: PointerEvent) {
+  function move(e: InkPointer) {
     if (active?.id !== e.pointerId) {
-      if (!active && touches.has(e.pointerId)) navigate(e);
-      else if (!active && current().mode === "eraser" && e.pointerType !== "touch") {
+      if (!active && touches.has(e.pointerId)) {
+        // 仅用笔时支撑手和孤立触点不能把画纸推走，双指仍可平移缩放。
+        if (!model.binding.touchControls || touches.size === 2) navigate(e);
+        else touches.set(e.pointerId, pos(e));
+      } else if (!active && current().mode === "eraser" && e.pointerType !== "touch") {
         const s = current(),
           point = world(pos(e)),
           diameter = s.prefs.whole ? 18 : s.prefs.diameter;
@@ -402,13 +441,13 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       }
       return;
     }
-    e.stopPropagation();
+    e.stopPropagation?.();
     if (
       active.camera.zoom !== board.viewPort.zoom ||
       active.camera.minX !== board.viewPort.minX ||
       active.camera.minY !== board.viewPort.minY
     ) {
-      finish(active.erase);
+      finish(active.erase ? "cancel" : "commit");
       return;
     }
     const rect = el.getBoundingClientRect();
@@ -435,32 +474,26 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       }
       active.add(world([x, y]), step, outside);
       if (outside && !active.erase) {
-        finish(false);
+        finish("commit");
         break;
       }
     }
   }
   el.addEventListener("pointermove", move, { signal });
-  el.addEventListener(
-    "pointerup",
-    e => {
-      touches.delete(e.pointerId);
-      if (active?.id === e.pointerId) {
-        move(e);
-        finish(false);
-      }
-    },
-    { signal }
-  );
+  function up(e: InkPointer) {
+    touches.delete(e.pointerId);
+    if (active?.id === e.pointerId) {
+      move(e);
+      finish("commit");
+    }
+  }
+  function cancel(id: number) {
+    touches.delete(id);
+    if (active?.id === id) finish("cancel");
+  }
+  el.addEventListener("pointerup", up, { signal });
   for (const name of ["pointercancel", "lostpointercapture"] as const)
-    el.addEventListener(
-      name,
-      e => {
-        touches.delete(e.pointerId);
-        if (active?.id === e.pointerId) finish(true);
-      },
-      { signal }
-    );
+    el.addEventListener(name, e => cancel(e.pointerId), { signal });
   el.addEventListener(
     "pointerleave",
     () => {
@@ -484,25 +517,48 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
   window.addEventListener(
     "blur",
     () => {
-      finish(true);
+      finish("cancel");
       touches.clear();
     },
     { signal }
   );
   return {
+    finger(sample: FingerSample) {
+      if (sample.phase === "cancel") return cancel(sample.id);
+      const rect = el.getBoundingClientRect();
+      const point: InkPointer = {
+        type: "pointer" + sample.phase,
+        pointerId: sample.id,
+        pointerType: "touch",
+        width: sample.diameter,
+        height: sample.diameter,
+        pressure: 0,
+        timeStamp: sample.time,
+        clientX: rect.left + sample.x * rect.width,
+        clientY: rect.top + sample.y * rect.height,
+        button: 0,
+        buttons: sample.phase === "up" ? 0 : 1,
+        altKey: false,
+        shiftKey: false,
+      };
+      if (sample.phase === "down") down(point);
+      else if (sample.phase === "move") move(point);
+      else up(point);
+    },
     contact(down: boolean) {
       nativePen = down;
       if (down) {
-        finish(true);
+        // Pencil 接管时，之前的手指预览不应成为另一笔。
+        finish("takeover");
         touches.clear();
       }
     },
     cancelErase() {
-      if (active?.erase) finish(true);
+      if (active?.erase) finish("cancel");
     },
     dispose() {
       abort.abort();
-      finish(true);
+      finish("cancel");
     },
   };
 }

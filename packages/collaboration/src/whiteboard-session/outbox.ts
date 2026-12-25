@@ -87,6 +87,9 @@ export class IndexedWhiteboardOutbox implements WhiteboardOutbox {
         },
       });
   }
+  async removeUnchanged(records: readonly PendingWhiteboardUpdate[]) {
+    if (records.length) await this.send({ method: "removeUnchanged", records });
+  }
   async remove(ids: readonly string[]) {
     await this.send({ method: "remove", ids });
   }

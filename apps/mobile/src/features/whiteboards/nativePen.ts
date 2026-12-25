@@ -2,15 +2,17 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type { PenSurface } from "@tau/whiteboard/collaboration";
 import { base64ToBytes } from "@tau/collaboration";
 
-type Contact = {
-  kind: "begin" | "cancel" | "stroke";
-  epoch: number;
-  id: number;
-  raw?: number[];
-  rawBytes?: string;
-};
+type Contact =
+  | (Parameters<PenSurface["finger"]>[0] & { kind: "finger"; epoch: number })
+  | {
+      kind: "begin" | "cancel" | "stroke";
+      epoch: number;
+      id: number;
+      raw?: number[];
+      rawBytes?: string;
+    };
 
-function points(event: Contact) {
+function points(event: Exclude<Contact, { kind: "finger" }>) {
   // Android 直接传输原始 Float32 点列，避免逐点序列化。
   const bytes = event.rawBytes ? base64ToBytes(event.rawBytes) : undefined;
   if (bytes && bytes.byteLength % 16) throw new Error("笔迹长度无效");
@@ -75,6 +77,14 @@ let writing: PenSurface | undefined;
 let previous = 0;
 channel.onmessage = event => {
   const surface = surfaces.get(event.epoch);
+  if (event.kind === "finger") {
+    if (
+      surface &&
+      (surface === owner || surface.element === owner?.element || event.phase === "cancel")
+    )
+      surface.finger(event);
+    return;
+  }
   if (event.kind === "begin") {
     writing = surface;
     surface?.contact(true);
@@ -101,6 +111,7 @@ channel.onmessage = event => {
 
 async function show(surface?: PenSurface) {
   if (!isTauri()) return;
+  let layoutEpoch: number | undefined;
   try {
     if (!connected && !surface) return;
     connected ??= invoke<{ epoch: number }>("board_pen_connect", { onEvent: channel }).then(
@@ -120,6 +131,7 @@ async function show(surface?: PenSurface) {
     )
       return;
     const id = ++epoch;
+    layoutEpoch = id;
     if (frame && surface) {
       latest = frame;
       surfaces.set(id, surface);
@@ -138,6 +150,7 @@ async function show(surface?: PenSurface) {
     }, 1000);
     if (!owner && id === epoch && !writing) latest = undefined;
   } catch {
+    if (surface !== owner || (layoutEpoch !== undefined && layoutEpoch !== epoch)) return;
     connected = undefined;
     latest = undefined;
     writing?.contact(false);

@@ -31,7 +31,7 @@ import { NotePeek } from "./NotePeek";
 import { MindRanges, useMindRanges } from "./MindRanges";
 import { EMarkerType, MindNodeElement } from "../../types";
 import { allowsElementInteraction } from "../../constants/tools";
-import { useTextExtension } from "../../extensions/text";
+import { TextEditorFocusContext, useTextExtension } from "../../extensions/text";
 import { useEditingElementCleanup } from "../../hooks/useEditingElementCleanup";
 type SearchResult = { contentId: number; title: string };
 const EmptySelector = () => null;
@@ -84,6 +84,7 @@ const MindNode = (props: MindNodeProps) => {
   const board = useBoard();
   useEditingElementCleanup(id);
   const textBinding = useTextExtension();
+  const reportFocus = React.useContext(TextEditorFocusContext);
   const isArrowMoving = useArrowMove();
   const activeTool = useActiveTool();
   const isLowZoom = useIsLowZoom();
@@ -227,6 +228,7 @@ const MindNode = (props: MindNodeProps) => {
   }, [handleAutoFocus]);
 
   const handleBlur = useMemoizedFn(() => {
+    reportFocus?.(null);
     board.document?.splitHistory();
     board.isEditingElements = board.isEditingElements.filter(eid => eid !== id);
     handleResize.flush();
@@ -595,6 +597,9 @@ const MindNode = (props: MindNodeProps) => {
                   )}
                   style={editorStyle}
                   onChange={board.document ? undefined : onContentChange}
+                  onFocus={() => {
+                    if (isEditing) reportFocus?.(editorRef.current);
+                  }}
                   onBlur={handleBlur}
                 />
               </EditorThemeOverride>

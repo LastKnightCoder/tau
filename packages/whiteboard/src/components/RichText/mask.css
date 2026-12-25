@@ -1,3 +1,9 @@
+@supports (-webkit-touch-callout: none) {
+  [data-whiteboard-camera] [id^="rich-text-container-"] {
+    isolation: isolate;
+  }
+}
+
 .tau-board-text-scroll {
   overflow: auto;
 }

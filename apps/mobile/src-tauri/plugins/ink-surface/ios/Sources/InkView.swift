@@ -30,13 +30,16 @@ final class InkView: UIView {
   private var spec: InkLayout?
   private var owner: UITouch?
   private var sequence = 0
+  private var fingers: [UITouch: Int] = [:]
+  private var fingerSequence = 0
+  private var lastPencilEnd: TimeInterval = -.infinity
+  private let metrics = InkInputMetrics()
   private var current: InkTrace?
   private var pending: [InkTrace] = []
 
   override init(frame: CGRect) {
     super.init(frame: frame)
     isMultipleTouchEnabled = true
-    isExclusiveTouch = true
     isOpaque = false
     backgroundColor = .clear
     clipsToBounds = true
@@ -52,31 +55,43 @@ final class InkView: UIView {
   func connect(_ next: Channel) -> JsonObject {
     let retired = pending.count
     channel = nil
+    cancelFingers()
     cancel()
     pending.removeAll()
     spec = nil
     isHidden = true
     isUserInteractionEnabled = false
     channel = next
+    metrics.start()
     return ["epoch": lastEpoch, "retired": retired]
   }
 
   func configure(_ layout: InkLayout, in web: WKWebView) {
-    guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
-      return
-    }
     guard layout.epoch > lastEpoch else { return }
     lastEpoch = layout.epoch
+    guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
+      cancelFingers()
+      cancel()
+      isUserInteractionEnabled = false
+      isHidden = true
+      return
+    }
     if superview !== parent { parent.insertSubview(self, aboveSubview: web) }
-    if spec?.epoch != layout.epoch { cancel() }
     let bounds = web.bounds
     let area = CGRect(
       x: layout.x * bounds.width, y: layout.y * bounds.height,
       width: layout.width * bounds.width, height: layout.height * bounds.height)
-    frame = web.convert(area, to: parent)
+    let next = web.convert(area, to: parent)
+    if !layout.enabled || frame != next {
+      cancelFingers()
+      cancel()
+    }
+    frame = next
     spec = layout
-    isUserInteractionEnabled = false
+    // 由 UIKit 在落笔时确定唯一接收视图，WKWebView 的手势不能中途截走移动和抬笔。
+    isUserInteractionEnabled = layout.enabled && channel != nil && !next.isEmpty
     isHidden = !layout.enabled && pending.isEmpty
+    if isUserInteractionEnabled { metrics.count(.layouts) }
     setNeedsDisplay()
   }
 
@@ -88,10 +103,8 @@ final class InkView: UIView {
     }
   }
 
-  func acceptsPencil(_ touch: UITouch) -> Bool {
-    let point = touch.preciseLocation(in: self)
-    return spec?.enabled == true && touch.type == .pencil && bounds.contains(point)
-      && !controls.contains { $0.contains(point) }
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    super.point(inside: point, with: event) && !controls.contains { $0.contains(point) }
   }
 
   override func draw(_ rect: CGRect) {
@@ -105,10 +118,14 @@ final class InkView: UIView {
     current?.draw(ctx, width: bounds.width)
   }
 
-  @objc private func background() { cancel() }
+  @objc private func background() {
+    cancelFingers()
+    cancel()
+  }
 
   private func cancel() {
     guard let trace = current else { return }
+    metrics.count(.cancelled)
     channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
     current = nil
     owner = nil
@@ -139,6 +156,8 @@ final class InkView: UIView {
     trace.finishLine()
     owner = nil
     current = nil
+    metrics.count(.ended)
+    metrics.count(.samples, by: trace.raw.count / 4)
     pending.append(trace)
     setNeedsDisplay()
     channel?.send([
@@ -146,8 +165,9 @@ final class InkView: UIView {
     ] as JsonObject)
   }
 
-  func acknowledge(id: Int) {
+  func acknowledge(id: Int, accepted: Bool) {
     guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
+    metrics.count(accepted ? .accepted : .rejected)
     pending.remove(at: index)
     if spec?.enabled == false && pending.isEmpty { isHidden = true }
     setNeedsDisplay()
@@ -184,28 +204,67 @@ final class InkView: UIView {
     _ = append(rows)
   }
 
+  // 手指沿用白板的无压笔刷、双指导航和命中规则。按触点分配负编号，避开浏览器指针。
+  private func forward(_ touch: UITouch, phase: String) {
+    guard let spec, let id = fingers[touch], bounds.width > 0, bounds.height > 0 else { return }
+    let p = touch.location(in: self)
+    channel?.send([
+      "kind": "finger", "epoch": spec.epoch, "id": id, "phase": phase,
+      "x": p.x / bounds.width, "y": p.y / bounds.height,
+      "diameter": touch.majorRadius * 2, "time": touch.timestamp * 1000,
+    ] as JsonObject)
+  }
+
+  private func cancelFingers() {
+    for touch in fingers.keys { forward(touch, phase: "cancel") }
+    fingers.removeAll()
+  }
+
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard owner == nil, let spec, spec.enabled, let channel,
-          let touch = touches.first(where: acceptsPencil) else { return }
-    sequence += 1
-    owner = touch
-    current = InkTrace(id: sequence, layout: spec, start: touch.timestamp)
-    channel.send(["kind": "begin", "epoch": spec.epoch, "id": sequence] as JsonObject)
-    sample(touch, event: event)
+    guard owner == nil, let spec, spec.enabled, let channel else { return }
+    if let touch = touches.first(where: { $0.type == .pencil }) {
+      cancelFingers()
+      sequence += 1
+      owner = touch
+      current = InkTrace(id: sequence, layout: spec, start: touch.timestamp)
+      metrics.count(.began)
+      channel.send(["kind": "begin", "epoch": spec.epoch, "id": sequence] as JsonObject)
+      sample(touch, event: event)
+      return
+    }
+    for touch in touches where touch.type == .direct && fingers.count < 2 {
+      guard touch.timestamp - lastPencilEnd > 0.25, touch.majorRadius <= 40 else { continue }
+      fingerSequence -= 1
+      fingers[touch] = fingerSequence
+      forward(touch, phase: "down")
+    }
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard let touch = owner, touches.contains(touch) else { return }
-    sample(touch, event: event)
+    if let touch = owner, touches.contains(touch) {
+      metrics.count(.moved)
+      sample(touch, event: event)
+    }
+    for touch in touches where fingers[touch] != nil { forward(touch, phase: "move") }
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-    guard let touch = owner, touches.contains(touch) else { return }
-    sample(touch, event: event)
-    finish()
+    if let touch = owner, touches.contains(touch) {
+      lastPencilEnd = touch.timestamp
+      sample(touch, event: event)
+      finish()
+    }
+    for touch in touches where fingers[touch] != nil {
+      forward(touch, phase: "up")
+      fingers.removeValue(forKey: touch)
+    }
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
     if let touch = owner, touches.contains(touch) { cancel() }
+    for touch in touches where fingers[touch] != nil {
+      forward(touch, phase: "cancel")
+      fingers.removeValue(forKey: touch)
+    }
   }
 }

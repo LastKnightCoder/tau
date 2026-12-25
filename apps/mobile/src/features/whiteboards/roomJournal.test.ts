@@ -13,7 +13,12 @@ import {
   WhiteboardDocumentClient,
   type PendingWhiteboardUpdate,
 } from "@tau/collaboration/whiteboard-session";
-import { boardTransport, stageBoardUpdate } from "./roomJournal";
+import {
+  boardTransport,
+  stageBoardUpdate,
+  drainRecoveredBatches,
+  recoveryBatches,
+} from "./roomJournal";
 
 const gateway = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: gateway }));
@@ -114,4 +119,74 @@ it("移动白板按房间协议读取，连续输入使用服务端期限并能�
     client.dispose();
     docForRead.destroy();
   }
+});
+
+// 同房间曾按当前队列整批删除，恢复之后迟到的抬笔也会被清掉。
+it("清理恢复稿拒绝同代迟到、换代或内容变化的输入，删除中断后可按原回执续做", async () => {
+  const original: PendingWhiteboardUpdate = {
+    batchId: "first",
+    scope: "epoch-1",
+    databaseName: "db",
+    documentId: "board",
+    clientId: "view",
+    sequence: 1,
+    update: new Uint8Array([1]),
+  };
+  const receipt = await recoveryBatches([original]);
+  let queue = [original];
+  const outbox = {
+    async list() {
+      return [...queue];
+    },
+    async removeUnchanged(records: readonly PendingWhiteboardUpdate[]) {
+      queue = queue.filter(row => !records.includes(row));
+    },
+  };
+  const clear = () => drainRecoveredBatches(outbox, "db", "board", receipt, () => undefined);
+  for (const item of [
+    { ...original, batchId: "late" },
+    { ...original, scope: "epoch-2" },
+    { ...original, update: new Uint8Array([2]) },
+  ]) {
+    queue = item.batchId === original.batchId ? [item] : [original, item];
+    const before = [...queue];
+    await expect(clear()).rejects.toThrow();
+    expect(queue).toEqual(before);
+  }
+  queue = [original];
+  const remove = outbox.removeUnchanged;
+  outbox.removeUnchanged = async records => {
+    await remove(records);
+    throw new Error("回执丢失");
+  };
+  await expect(clear()).rejects.toThrow();
+  expect(queue).toEqual([]);
+  await clear();
+});
+
+it("清理期间另一视图补交的批次保留，不能继续清空恢复日志", async () => {
+  const first: PendingWhiteboardUpdate = {
+    batchId: "saved",
+    scope: "epoch",
+    databaseName: "db",
+    documentId: "board",
+    clientId: "one",
+    sequence: 1,
+    update: new Uint8Array([1]),
+  };
+  const late = { ...first, batchId: "late", clientId: "two" };
+  let queue = [first];
+  const outbox = {
+    async list() {
+      return [...queue];
+    },
+    async removeUnchanged(records: readonly PendingWhiteboardUpdate[]) {
+      queue = [...queue, late].filter(row => !records.includes(row));
+    },
+  };
+  const saved = await recoveryBatches([first]);
+  await expect(
+    drainRecoveredBatches(outbox, "db", "board", saved, () => undefined)
+  ).rejects.toThrow();
+  expect(queue).toEqual([late]);
 });

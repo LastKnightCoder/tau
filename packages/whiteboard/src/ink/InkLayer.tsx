@@ -69,11 +69,7 @@ function InkControls({
   const { model } = ink,
     { t } = useWhiteboardI18n();
   const { isDark } = useTheme();
-  const [prefs, setPrefs] = useState(() =>
-    readPreferences(
-      model.binding.touchControls && (viewport.width * viewport.zoom || window.innerWidth) < 600
-    )
-  );
+  const [prefs, setPrefs] = useState(() => readPreferences(model.binding.touchControls));
   const [mode, setMode] = useState<Mode>(prefs.last);
   const [panel, open] = useState<Panel>(null);
   const [append, setAppend] = useState(false);
@@ -236,6 +232,9 @@ function InkControls({
       alpha: style.opacity,
       refine: usesContour(brush.mode, mode),
       checkShortLine: checkShortLine(brush.mode, mode),
+      finger(sample) {
+        controller.current?.finger(sample);
+      },
       contact(down) {
         if (down) {
           const { minX, minY } = board.viewPort;
@@ -251,16 +250,20 @@ function InkControls({
         const x = samples[0],
           y = samples[1];
         const rows = Array.from(samples);
+        let hasPressure = false;
         for (let i = 0; i < rows.length; i += 4) {
           rows[i] -= x;
           rows[i + 1] -= y;
+          // 原生的 -1 表示此点没有压力，文档只接受归一化压力值。
+          if (rows[i + 2] === -1) rows[i + 2] = 0.5;
+          else hasPressure = true;
         }
         const draft: InkInput = {
           id: crypto.randomUUID(),
           page,
           style,
           tool: mode,
-          pen: true,
+          pen: hasPressure,
           origin: [minX + x, minY + y],
           rows,
         };

@@ -68,10 +68,18 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
     const rect = root.getBoundingClientRect();
     return [event.clientX - rect.left, event.clientY - rect.top];
   };
+  const clear = () => {
+    touches.clear();
+    tap = undefined;
+    last = undefined;
+    navigating = false;
+  };
   const down = (event: PointerEvent) => {
     edit = undefined;
+    if (event.pointerType !== "touch") return;
+    // 上一轮的触点可能随卡片卸载而丢失结束通知，新的主触点已经属于下一轮。
+    if (event.isPrimary && touches.size) clear();
     if (
-      event.pointerType !== "touch" ||
       touches.size >= 2 ||
       !(event.target instanceof Element) ||
       !event.target.closest("[data-whiteboard-stage]") ||
@@ -83,8 +91,23 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
     tap = touches.size === 0 ? pos(event) : undefined;
     if (!tap) last = undefined;
     touches.set(event.pointerId, pos(event));
-    if (!navigating && !board.readonly && board.activeTool !== HAND_TOOL_ID && touches.size < 2)
-      return;
+    if (
+      !navigating &&
+      !board.readonly &&
+      board.activeTool === SELECT_TOOL_ID &&
+      touches.size === 1
+    ) {
+      // 选中时保留边框手柄和多选框，空白处的第一指才接管平移。
+      if (
+        board.additiveSelection ||
+        board.selection.selectedElements.length ||
+        board.isEditingElements.length
+      )
+        return;
+      board.invalidateContainerRect();
+      const point = PointUtil.screenToViewPort(board, event.clientX, event.clientY);
+      if (!point || BoardUtil.getHitElements(board, point.x, point.y).length) return;
+    }
     if (!navigating) {
       board.interactions.cancel();
       navigating = true;
@@ -109,18 +132,26 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
     event.preventDefault();
   };
   const end = (event: PointerEvent) => {
-    if (!touches.delete(event.pointerId)) return;
+    const previous = touches.get(event.pointerId);
+    if (!previous) return;
+    if (navigating && event.type === "pointerup") {
+      // 快速划动可能没有中间移动事件，最后一段也要按抬手坐标结算。
+      const point = pos(event);
+      if (
+        (point[0] !== previous[0] || point[1] !== previous[1]) &&
+        (!tap || Math.hypot(point[0] - tap[0], point[1] - tap[1]) > 6)
+      ) {
+        tap = undefined;
+        last = undefined;
+        moveTouches(board, touches, event.pointerId, point);
+      }
+    }
+    touches.delete(event.pointerId);
     if (tap && event.type === "pointerup") pick(event);
     tap = undefined;
     if (!navigating) return;
     if (touches.size === 0) navigating = false;
     event.stopPropagation();
-  };
-  const clear = () => {
-    touches.clear();
-    tap = undefined;
-    last = undefined;
-    navigating = false;
   };
   const controller = new AbortController();
   const options = { capture: true, signal: controller.signal };

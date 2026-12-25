@@ -100,6 +100,36 @@ it("临时地址在写入共享树之前被拒，删除图片后仍可继续编�
   }
 });
 
+it("白板预检后切换段落类型，保留节点身份和文字且另一端能读回新契约", async () => {
+  const { tree, editor, contracts, exchange, dispose } = await setup();
+  try {
+    editor.configureNodeTree({
+      currentContract: type => contracts.find(item => item.contract.type === type)?.id,
+      mutate(write) {
+        const trial = new Y.Doc();
+        Y.applyUpdate(trial, Y.encodeStateAsUpdate(tree.doc));
+        try {
+          write(new NodeTree(trial));
+        } finally {
+          trial.destroy();
+        }
+        write(tree);
+      },
+    });
+    Transforms.setNodes(editor, { type: "header", level: 2 }, { at: [1] });
+    expect(tree.read()[1]).toMatchObject({
+      collabId: "node-1",
+      type: "header",
+      tauContract: contracts[0].id,
+      level: 2,
+      children: [{ text: "乙" }],
+    });
+    await exchange();
+  } finally {
+    dispose();
+  }
+});
+
 describe("跨契约文本合段", () => {
   it.each(["backward", "forward", "range"])(
     "%s 删除可合并标题与段落，保留前块身份、契约和正文",

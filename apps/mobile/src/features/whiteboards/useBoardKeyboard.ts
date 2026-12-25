@@ -26,7 +26,13 @@ export function useBoardKeyboard(binding: ReturnType<typeof createWhiteboardBind
       if (!caret.height || !rect.height) return;
       // 键盘已由壳层扣除。只移动仍被挡住的光标，不能再缩短一次画布。
       const top = Math.max(rect.top, viewportTop) + 12;
-      const bottom = Math.min(rect.bottom, viewportTop + viewportHeight) - 12;
+      const toolbar = host.parentElement?.querySelector("[data-mobile-editor-toolbar]");
+      const bottom =
+        Math.min(
+          rect.bottom,
+          viewportTop + viewportHeight,
+          toolbar?.getBoundingClientRect().top ?? Infinity
+        ) - 12;
       if (bottom - top < caret.height) return;
       const dy = caret.bottom > bottom ? caret.bottom - bottom : Math.min(0, caret.top - top);
       const dx =

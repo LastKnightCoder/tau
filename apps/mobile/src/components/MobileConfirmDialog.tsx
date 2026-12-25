@@ -12,6 +12,7 @@ type MobileConfirmDialogProps = {
   confirmText?: string;
   danger?: boolean;
   loading?: boolean;
+  confirmDisabled?: boolean;
   onCancel: () => void;
   onConfirm: () => void;
 };
@@ -24,6 +25,7 @@ export function MobileConfirmDialog({
   confirmText,
   danger = false,
   loading = false,
+  confirmDisabled = false,
   onCancel,
   onConfirm,
 }: MobileConfirmDialogProps) {
@@ -91,7 +93,7 @@ export function MobileConfirmDialog({
             type="button"
             className={`border-line-1 active:bg-hover border-l border-dashed py-3.5 text-[15px] font-bold transition-colors disabled:opacity-60 ${confirmClass}`}
             onClick={onConfirm}
-            disabled={loading}
+            disabled={loading || confirmDisabled}
           >
             {confirmText ?? t("common.confirm")}
           </button>

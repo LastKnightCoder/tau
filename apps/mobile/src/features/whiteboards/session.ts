@@ -1,7 +1,10 @@
+import type { BoardElement } from "@tau/whiteboard";
+import { writeWhiteboardFile } from "@tau/whiteboard/collaboration";
 import type { ContentEntityKind, ContentEntityReference } from "@tau/db-schema/content-identities";
 import { invoke } from "@tauri-apps/api/core";
 import {
   base64ToBytes,
+  bytesToBase64,
   collectWhiteboardDocumentResources,
   isLocalAssetReference,
   LOCAL_ASSET_PREFIX,
@@ -30,11 +33,15 @@ import {
   type ContentWriteContext,
 } from "../../services/content-write-context";
 import {
+  hasContentWriters,
+  prepareContentWrite,
+  refreshReplicaReaders,
   registerContentWriter,
   registerReplicaReader,
   serializeContentWrite,
 } from "../../services/contentWriteCoordinator";
 import {
+  exportShareFile,
   importMediaOriginal,
   readResourceBytes,
   resolveLibraryResource,
@@ -51,10 +58,11 @@ import {
   bindingForBoard,
   bindingForRoom,
   finishBoardReturn,
-  hash,
+  listBoardBindings,
   type BoardBinding,
   type BoardReturn,
 } from "./roomBinding";
+import { hash } from "./roomJournal";
 import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import type { BoardTarget } from "./target";
 
@@ -65,12 +73,36 @@ type BoardSource = {
   contentId: number | null;
   projectItemType: string | null;
 };
+export interface BoardPageEntry {
+  contentId: number;
+  pageId: string | null;
+  name: string;
+  elementCount: number;
+  sequences: number;
+  updated: number;
+  elements: BoardElement[];
+}
+
 export interface BoardEntry {
+  context: ContentWriteContext;
+  modified: number;
+  revisionHash: string | null;
   boardId: number;
   documentId: string | null;
   title: string;
+  description: string;
+  tags: string[];
+  snapshot: string;
+  created: number;
   updated: number;
-  pages: number;
+  activePageId: number | null;
+  pages: BoardPageEntry[];
+}
+
+export interface WhiteboardInfoInput {
+  title: string;
+  description?: string;
+  tags?: string[];
 }
 
 export const boardOutbox = new IndexedWhiteboardOutbox();
@@ -88,27 +120,183 @@ async function request<T>(
   return result;
 }
 
-export async function listWhiteboards() {
-  return request<BoardEntry[]>(await captureContentWriteContext(), "whiteboard_list");
+export async function listWhiteboards({ previews = true } = {}) {
+  const context = await captureContentWriteContext();
+  const rows = await request<Omit<BoardEntry, "context">[]>(context, "whiteboard_list", {
+    previews,
+  });
+  return rows.map(row => ({ ...row, context }));
 }
 
-export async function createWhiteboard(title: string, page: string) {
+function directoryTarget(board: BoardEntry) {
+  const { boardId, documentId, created, modified, revisionHash, context } = board;
+  assertContentWriteContext(context);
+  return { boardId, documentId, created, modified, revisionHash };
+}
+
+export async function listSharedBoardDocumentIds(context: ContentWriteContext) {
+  assertContentWriteContext(context);
+  const ids = await listBoardBindings(context.database);
+  assertContentWriteContext(context);
+  return ids;
+}
+
+export async function createWhiteboard(titleOrInfo: string | WhiteboardInfoInput, page: string) {
+  const info: WhiteboardInfoInput =
+    typeof titleOrInfo === "string" ? { title: titleOrInfo } : titleOrInfo;
   const context = await captureContentWriteContext();
   const model = new WhiteboardModel(new Y.Doc({ gc: false }));
   const id = crypto.randomUUID();
   try {
     model.submit(
       [
-        { type: "edit_title", edit: { offset: 0, remove: 0, text: title } },
+        { type: "edit_title", edit: { offset: 0, remove: 0, text: info.title } },
         { type: "create_page", title: page },
       ],
       null
     );
-    await request<Version>(context, "whiteboard_save", { payload: projection(model, id) });
+    await request<Version>(context, "whiteboard_save", {
+      payload: {
+        ...projection(model, id),
+        description: info.description?.trim() ?? "",
+        tags: info.tags ?? [],
+      },
+    });
     return id;
   } finally {
     model.dispose();
     model.doc.destroy();
+  }
+}
+
+// 使用列表读取时的资料库和版本。在确认弹窗、文件选择器或草稿冲洗期间不重新认领当前库。
+async function withDirectoryWrite(
+  board: BoardEntry,
+  action: (target: ReturnType<typeof directoryTarget>) => Promise<void>,
+  removing = false
+) {
+  const { context, documentId } = board;
+  const target = directoryTarget(board);
+  if (!documentId) return action(target);
+  const key = "whiteboard:" + documentId;
+  const check = await prepareContentWrite(context.database, key);
+  await serializeContentWrite(context, key, async () => {
+    if ((await listSharedBoardDocumentIds(context)).has(documentId))
+      throw new Error("WHITEBOARD_SHARED");
+    if (
+      (await boardOutbox.list(context.database, documentId)).length ||
+      (removing && hasContentWriters(context.database, key))
+    )
+      throw new Error("WHITEBOARD_PENDING");
+    check();
+    assertContentWriteContext(context);
+    await action(target);
+  });
+}
+
+export async function updateWhiteboardInfo(
+  board: BoardEntry,
+  next: { title: string; description: string; tags: string[] }
+) {
+  const { context, documentId } = board;
+  const title = next.title.trim();
+  const description = next.description.trim();
+  const tags = [...new Set(next.tags.map(t => t.trim()).filter(Boolean))];
+  const meta = {
+    description: description === board.description.trim() ? undefined : description,
+    tags:
+      tags.length === board.tags.length && tags.every((tag, i) => tag === board.tags[i])
+        ? undefined
+        : tags,
+  };
+  if (title === board.title.trim()) {
+    if (meta.description !== undefined || meta.tags)
+      await request<void>(context, "whiteboard_update_meta", {
+        payload: { target: directoryTarget(board), ...meta },
+      });
+    return;
+  }
+  if (!documentId) throw new Error("WHITEBOARD_CHANGED");
+  await withDirectoryWrite(board, async target => {
+    const row = await readPersonal(context, { kind: "document", id: documentId });
+    if (row.standalone || row.version.hash !== board.revisionHash)
+      throw new Error("WHITEBOARD_CHANGED");
+    const model = await WhiteboardModel.openCheckpoint(base64ToBytes(row.state));
+    try {
+      if (model.doc.share.has("meta")) throw new Error("WHITEBOARD_SHARED");
+      const current = model.title.toString();
+      if (board.title !== current) throw new Error("WHITEBOARD_CHANGED");
+      model.submit(
+        [{ type: "edit_title", edit: { offset: 0, remove: current.length, text: title } }],
+        null
+      );
+      // 和画布共用版本化检查点。标题、标签与简介只能同时提交或同时回滚。
+      await request<Version>(context, "whiteboard_save", {
+        payload: {
+          ...projection(model, documentId, row.version),
+          directoryTarget: target,
+          ...meta,
+        },
+      });
+    } finally {
+      model.dispose();
+      model.doc.destroy();
+    }
+  });
+  refreshReplicaReaders(context);
+}
+
+export async function uploadAndSetWhiteboardCover(board: BoardEntry, file: File) {
+  assertContentWriteContext(board.context);
+  const reference = await importMediaOriginal(file, board.context);
+  return updateWhiteboardCover(board, reference);
+}
+
+export async function updateWhiteboardCover(board: BoardEntry, snapshot: string) {
+  await request<void>(board.context, "whiteboard_update_meta", {
+    payload: { target: directoryTarget(board), snapshot },
+  });
+}
+
+export async function getWhiteboardReferences(board: BoardEntry) {
+  return request<string[]>(board.context, "whiteboard_references", {
+    target: directoryTarget(board),
+  });
+}
+
+export async function deleteWhiteboard(board: BoardEntry, confirmed: string[]) {
+  await withDirectoryWrite(
+    board,
+    async target => {
+      await request<void>(board.context, "whiteboard_delete", { target, confirmed });
+    },
+    true
+  );
+}
+
+export async function exportWhiteboardArchive(board: BoardEntry) {
+  if (!board.documentId) throw new Error("旧版白板请先在桌面端升级后再导出");
+  const context = board.context;
+  const shared = await listSharedBoardDocumentIds(context);
+  if (shared.has(board.documentId)) {
+    throw new Error("共享中的白板请在进入画布后导出");
+  }
+  const row = await readPersonal(context, { kind: "document", id: board.documentId });
+  const session = await openPersonalWhiteboard(context, row);
+  try {
+    await session.client.flush();
+    const bundle = exportWhiteboardTransfer(session.client.model, board.documentId);
+    const blob = await writeWhiteboardFile(bundle, session.readResource);
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const safeName = (board.title.trim() || "whiteboard").replace(/[\\/:*?"<>|]/g, "_");
+    assertContentWriteContext(context);
+    await exportShareFile({
+      fileName: `${safeName}.tau-whiteboard`,
+      mimeType: "application/zip",
+      base64Data: bytesToBase64(bytes),
+    });
+  } finally {
+    await session.close();
   }
 }
 

@@ -8,9 +8,10 @@ import {
   useRef,
   useLayoutEffect,
 } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import { BoardElement, Selection, ViewPort } from "../../types";
 import { CULL_CELL_PX, viewportCellStart } from "../../utils/ViewportUtil";
+import { isTouchWebKit } from "../../utils/common";
 import Grid from "../Grid";
 import SelectArea from "../SelectArea";
 import GroupSelectionBounds from "../GroupSelectionBounds";
@@ -57,6 +58,88 @@ const STATIC_LAYER_SELECTION: Selection = {
 
 const EMPTY_PEERS: readonly WhiteboardPeer[] = [];
 
+// WebKit 把 foreignObject 内的定位层画在同一 SVG 的所有路径之上。
+// 每张卡片之后的连续图形共用一个隔离层，保持原有顺序，不为每一笔创建合成层。
+function renderWebKitElements(
+  board: Board,
+  visible: ReturnType<Board["filterElementsInViewport"]>,
+  viewport: ViewPort
+) {
+  const { minX, minY, width, height } = viewport;
+  const layers: ReactNode[] = [];
+  let start = 0;
+  const flush = (end: number) => {
+    if (end <= start) return;
+    const nodes = board.renderVisibleElements(visible.slice(start, end), true);
+    if (!start) {
+      layers.push(...nodes);
+      return;
+    }
+    // WebKit 分块重绘时会裁掉隔离层边界外的路径。让绘制区域覆盖视口和平移余量。
+    layers.push(
+      <foreignObject
+        key={`after:${visible[start - 1].element.id}`}
+        x={minX}
+        y={minY}
+        width={width}
+        height={height}
+        pointerEvents="none"
+      >
+        <div style={{ position: "relative", isolation: "isolate", width: "100%", height: "100%" }}>
+          <svg
+            width="100%"
+            height="100%"
+            viewBox={`${minX} ${minY} ${width} ${height}`}
+            preserveAspectRatio="none"
+            style={{ display: "block" }}
+          >
+            <g pointerEvents="visiblePainted">{nodes}</g>
+          </svg>
+        </div>
+      </foreignObject>
+    );
+  };
+  for (let i = 0; i < visible.length; i++) {
+    if (visible[i].element.type !== "richtext") continue;
+    flush(i);
+    layers.push(...board.renderVisibleElements([visible[i]], true));
+    start = i + 1;
+  }
+  if (!start) return board.renderVisibleElements(visible, true);
+  flush(visible.length);
+  return layers;
+}
+
+// 只保留最近离开视口的少量正文编辑器。按当前根节点顺序复用，删除、换页和对象替换立即生效。
+function retainTextCards(
+  roots: BoardElement[],
+  visible: ReturnType<Board["filterElementsInViewport"]>,
+  previous?: ReadonlySet<BoardElement>
+) {
+  const recent = new Set<BoardElement>();
+  for (const { element } of visible) {
+    if (element.type === "richtext" && !element.children?.length) recent.add(element);
+  }
+  if (!previous?.size) return recent;
+  // 视口内的卡片不占离屏额度。上一帧刚离开的卡片排在更早离开的前面。
+  const keep = new Set<BoardElement>();
+  for (const element of previous) {
+    if (!recent.has(element)) keep.add(element);
+    if (keep.size === 8) break;
+  }
+  if (!keep.size) return recent;
+  let index = 0;
+  for (const element of roots) {
+    if (element === visible[index]?.element) index++;
+    else if (keep.delete(element)) {
+      visible.splice(index++, 0, { element, children: [] });
+      recent.add(element);
+      if (!keep.size) break;
+    }
+  }
+  return recent;
+}
+
 const noSubscription = () => () => undefined;
 const noPacks = () => 0;
 
@@ -82,6 +165,7 @@ function useVisibleLayer(
     roots?: BoardElement[];
     revision: number;
     current: Set<string>;
+    recentText?: ReadonlySet<BoardElement>;
     geometry: boolean;
     richtext: boolean;
     handwrite: boolean;
@@ -157,10 +241,16 @@ function useVisibleLayer(
             viewport
           )
         : null;
+    const recentText =
+      !sheet && mainLayer && visible && stable && board.document?.touchControls
+        ? retainTextCards(candidates, visible, previous?.recentText)
+        : undefined;
     const nodes =
       sheet ??
       (visible ? (
-        stableFrames ? (
+        mainLayer && viewport && isTouchWebKit && board.document?.touchControls ? (
+          renderWebKitElements(board, visible, viewport)
+        ) : stableFrames ? (
           <ElementLayer board={board} elements={visible} liveText={liveText} />
         ) : (
           board.renderVisibleElements(visible, liveText)
@@ -170,6 +260,7 @@ function useVisibleLayer(
       ));
     return {
       current,
+      recentText,
       revision,
       sheet: !!sheet,
       inkBounds: sheet && current.size === elements.length ? inkBounds : undefined,
@@ -289,6 +380,8 @@ const BoardContent = memo(
 
     const svgViewport = cullViewport ?? viewPort;
     const svgSize = cullViewport ? `calc(100% + ${CULL_CELL_PX}px)` : "100%";
+    // WKWebView 的 foreignObject 合成层可能忽略 viewBox 原点。整张 SVG 在同一坐标系平移缩放。
+    const cssCamera = cameraRef && board.document?.touchControls && isTouchWebKit && cullViewport;
     const viewBox = `${svgViewport.minX} ${svgViewport.minY} ${svgViewport.width} ${svgViewport.height}`;
     const [inkFailed, setInkFailed] = useState(false);
     const separateInk = !inkFailed && liveText && !peers.length && typeof Path2D === "function";
@@ -299,15 +392,24 @@ const BoardContent = memo(
         width={cameraRef ? "100%" : svgSize}
         height={cameraRef ? "100%" : svgSize}
         style={
-          cullViewport && !cameraRef
+          cssCamera
             ? {
                 ...svgProps.style,
-                transform: `translate3d(${(left - minX) * zoom}px, ${(top - minY) * zoom}px, 0)`,
+                width: svgViewport.width,
+                height: svgViewport.height,
+                overflow: "visible",
+                transformOrigin: "0 0",
+                transform: `translate(${-left * zoom}px, ${-top * zoom}px) scale(${zoom})`,
               }
-            : svgProps.style
+            : cullViewport && !cameraRef
+              ? {
+                  ...svgProps.style,
+                  transform: `translate3d(${(left - minX) * zoom}px, ${(top - minY) * zoom}px, 0)`,
+                }
+              : svgProps.style
         }
         data-whiteboard-canvas="true"
-        viewBox={viewBox}
+        viewBox={cssCamera ? undefined : viewBox}
       >
         {backgroundColor && (
           <rect x={minX} y={minY} width={width} height={height} fill={backgroundColor} />

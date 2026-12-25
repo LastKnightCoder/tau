@@ -72,7 +72,7 @@ export function ReferencePicker({
     let stale = false;
     async function search(): Promise<Option[]> {
       if (boards)
-        return (await listWhiteboards())
+        return (await listWhiteboards({ previews: false }))
           .filter(
             row =>
               row.documentId &&

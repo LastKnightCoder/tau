@@ -7,7 +7,7 @@ import { getThemeColorById } from "../constants/theme-colors";
 import { InkSheet } from "./Sheet";
 import { InkLayer } from "./InkLayer";
 import { AwaitingStroke, PlacedStroke, unavailableInk } from "./Painted";
-import type { CutPreview } from "./input";
+import type { CutPreview, FingerSample } from "./input";
 
 export interface PenSurface {
   element: HTMLElement;
@@ -17,6 +17,7 @@ export interface PenSurface {
   brush: import("@tau/ink").InkBrush;
   refine: boolean;
   checkShortLine: boolean;
+  finger(sample: FingerSample): void;
   contact(active: boolean): void;
   commit(samples: Float32Array): boolean;
 }

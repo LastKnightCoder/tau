@@ -183,6 +183,12 @@ class InkView(context: Context) : View(context) {
         if (owner >= 0) sample(event, event.findPointerIndex(owner))
     }
 
+    private fun acceptsPenAt(localX: Float, localY: Float): Boolean =
+        localX in 0f..width.toFloat() &&
+            localY in 0f..height.toFloat() &&
+            controls.none { it.contains(localX, localY) }
+
+    // 由父容器分发各指针，笔层不接管 WebView 已开始的触摸序列。
     override fun onTouchEvent(event: MotionEvent): Boolean {
         val layout = spec ?: return false
         if (!layout.enabled || channel == null) return false
@@ -193,7 +199,7 @@ class InkView(context: Context) : View(context) {
                 if (owner >= 0) {
                     sampleOwner(event)
                 } else {
-                    if (!event.isPen(index) || controls.any { it.contains(event.getX(index), event.getY(index)) }) return false
+                    if (!event.isPen(index) || !acceptsPenAt(event.getX(index), event.getY(index))) return false
                     requestUnbufferedDispatch(event)
                     parent.requestDisallowInterceptTouchEvent(true)
                     owner = event.getPointerId(index)

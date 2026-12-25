@@ -9,6 +9,8 @@ import {
   type DocumentSyncState,
   type DocumentSyncTransport,
 } from "@tau/collaboration";
+import type { PendingWhiteboardUpdate } from "@tau/collaboration/whiteboard-session";
+import type { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import { request } from "../collaboration/core/rest";
 import type { DocumentProtocol } from "@tau/collaboration";
 
@@ -60,7 +62,70 @@ export function boardTransport(
   };
 }
 
-export type RoomRecord = { revision: number; state: DocumentSyncState; generation?: string };
+export type RecoveryReceipt = {
+  id: string;
+  copies: { id: string; missing: number; scope: string; digest: string }[];
+  batches: { batchId: string; scope: string; digest: string }[];
+};
+
+export async function hash(value: Uint8Array) {
+  const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(value));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function recoveryBatches(drafts: PendingWhiteboardUpdate[]) {
+  const batches: RecoveryReceipt["batches"] = [];
+  for (const { batchId, scope, update } of drafts)
+    batches.push({ batchId, scope, digest: await hash(update) });
+  return batches;
+}
+
+// 清理中断后允许批次已删除，不允许回执之外的新批次或被替换的内容。
+export async function coveredBatches(
+  saved: RecoveryReceipt["batches"],
+  drafts: PendingWhiteboardUpdate[]
+) {
+  const batches = new Map(saved.map(item => [item.batchId, item]));
+  for (const row of drafts) {
+    const batch = batches.get(row.batchId);
+    if (!batch || row.ink || batch.scope !== row.scope || batch.digest !== (await hash(row.update)))
+      return false;
+  }
+  return true;
+}
+
+export async function drainRecoveredBatches(
+  outbox: Pick<IndexedWhiteboardOutbox, "list" | "removeUnchanged">,
+  databaseName: string,
+  roomId: string,
+  batches: RecoveryReceipt["batches"],
+  check: () => void
+) {
+  const drafts = await outbox.list(databaseName, roomId);
+  if (!(await coveredBatches(batches, drafts))) throw new Error("有新的离线修改，请重新恢复");
+  check();
+  if (drafts.length) await outbox.removeUnchanged(drafts);
+  if ((await outbox.list(databaseName, roomId)).length)
+    throw new Error("有新的离线修改，请重新恢复");
+  check();
+}
+
+export type RoomRecord = {
+  revision: number;
+  state: DocumentSyncState;
+  generation?: string;
+  recovery?: RecoveryReceipt;
+};
+
+interface RoomJournal extends DocumentSyncJournal {
+  readonly recovery?: RecoveryReceipt;
+  saveRecovery(
+    state: DocumentSyncState | null,
+    recovery: RecoveryReceipt | undefined,
+    update: (publications: IDBObjectStore) => void
+  ): Promise<void>;
+  close(): void;
+}
 
 export function read<T>(result: IDBRequest<T>) {
   return new Promise<T>((resolve, reject) => {
@@ -70,13 +135,41 @@ export function read<T>(result: IDBRequest<T>) {
 }
 
 /** 共享提案与本机资料库分开。旧视图的迟到回执不能覆盖下一次打开后新写入的草稿。 */
-export async function openRoomJournal(
-  key: string,
-  generation?: string
-): Promise<DocumentSyncJournal & { close(): void }> {
+export async function openRoomJournal(key: string, generation?: string): Promise<RoomJournal> {
   const db = await openRoomStore();
   let revision = 0;
+  let recovery: RecoveryReceipt | undefined;
+  // 恢复回执只证明这一版日志。解绑、清理对应副本任务与日志换版在同一事务内完成。
+  function commit(
+    state: DocumentSyncState | null,
+    table: "receipts" | "publications",
+    update: (store: IDBObjectStore) => void,
+    next?: RecoveryReceipt
+  ) {
+    return new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(["sessions", table], "readwrite", { durability: "strict" });
+      const sessions = tx.objectStore("sessions");
+      const row = sessions.get(key);
+      tx.onabort = () => reject(tx.error ?? new Error("白板已在另一视图更新，请重新打开"));
+      tx.oncomplete = () => {
+        revision++;
+        recovery = next;
+        resolve();
+      };
+      row.onsuccess = () => {
+        if ((row.result?.revision ?? 0) !== revision || (!state && row.result)) {
+          tx.abort();
+          return;
+        }
+        if (state) sessions.put({ revision: revision + 1, state, generation, recovery: next }, key);
+        update(tx.objectStore(table));
+      };
+    });
+  }
   return {
+    get recovery() {
+      return recovery;
+    },
     close: () => db.close(),
     async load() {
       const record: RoomRecord | undefined = await read(
@@ -85,6 +178,7 @@ export async function openRoomJournal(
       if (generation && record?.generation && record.generation !== generation)
         throw new Error("白板协作记录来自另一资料库，已保留原稿");
       revision = record?.revision ?? 0;
+      recovery = record?.recovery;
       return record?.state ?? null;
     },
     async receipt(operationId) {
@@ -94,24 +188,12 @@ export async function openRoomJournal(
       );
     },
     save(state, receipt) {
-      return new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(["sessions", "receipts"], "readwrite", { durability: "strict" });
-        const sessions = tx.objectStore("sessions");
-        const row = sessions.get(key);
-        tx.onabort = () => reject(tx.error ?? new Error("白板已在另一视图更新，请重新打开"));
-        tx.oncomplete = () => {
-          revision++;
-          resolve();
-        };
-        row.onsuccess = () => {
-          if ((row.result?.revision ?? 0) !== revision) {
-            tx.abort();
-            return;
-          }
-          sessions.put({ revision: revision + 1, state, generation }, key);
-          if (receipt) tx.objectStore("receipts").put(receipt, [key, receipt.operationId]);
-        };
+      return commit(state, "receipts", store => {
+        if (receipt) store.put(receipt, [key, receipt.operationId]);
       });
+    },
+    saveRecovery(state, next, update) {
+      return commit(state, "publications", update, next);
     },
   };
 }

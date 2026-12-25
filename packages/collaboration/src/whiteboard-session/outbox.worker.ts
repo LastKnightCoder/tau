@@ -63,6 +63,38 @@ class DraftDatabase implements WhiteboardOutbox {
   async put(record: PendingWhiteboardUpdate): Promise<void> {
     await this.transaction("readwrite", store => store.put(record));
   }
+  // 恢复确认和实际清理之间可能有另一视图补写。只删除仍与已核验快照相同的普通增量。
+  async removeUnchanged(records: readonly PendingWhiteboardUpdate[]) {
+    if (!records.length) return;
+    await this.transaction("readwrite", store => {
+      const remove = (expected: PendingWhiteboardUpdate) => {
+        const request = store.get(expected.batchId);
+        request.onsuccess = () => {
+          const row: PendingWhiteboardUpdate | undefined = request.result;
+          if (!row) return;
+          if (
+            row.databaseName !== expected.databaseName ||
+            row.documentId !== expected.documentId ||
+            row.scope !== expected.scope ||
+            row.clientId !== expected.clientId ||
+            row.sequence !== expected.sequence ||
+            row.ink ||
+            expected.ink ||
+            row.update.length !== expected.update.length ||
+            !row.update.every((byte, i) => byte === expected.update[i])
+          ) {
+            store.transaction.abort();
+            return;
+          }
+          store.delete(expected.batchId);
+        };
+        return request;
+      };
+      const first = remove(records[0]);
+      for (let i = 1; i < records.length; i++) remove(records[i]);
+      return first;
+    });
+  }
   async remove(batchIds: readonly string[]): Promise<void> {
     if (!batchIds.length) return;
     // 同一耐久回执的草稿一并删除，中断时保留完整的重试批次。
@@ -77,6 +109,7 @@ class DraftDatabase implements WhiteboardOutbox {
 export type DraftCommand =
   | { method: "list"; args: Parameters<WhiteboardOutbox["list"]> }
   | { method: "put"; record: PendingWhiteboardUpdate }
+  | { method: "removeUnchanged"; records: readonly PendingWhiteboardUpdate[] }
   | { method: "remove"; ids: readonly string[] };
 export type DraftResponse =
   | { id: number; records?: PendingWhiteboardUpdate[]; durableAt?: number }
@@ -109,6 +142,7 @@ self.onmessage = async ({
       return;
     }
     if (command.method === "put") await drafts.put(command.record);
+    else if (command.method === "removeUnchanged") await drafts.removeUnchanged(command.records);
     else await drafts.remove(command.ids);
     const receipt = {
       id,

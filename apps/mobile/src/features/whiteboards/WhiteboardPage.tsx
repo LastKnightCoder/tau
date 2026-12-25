@@ -20,7 +20,7 @@ import {
 } from "@tau/whiteboard/collaboration";
 import {
   TextEditorFocusContext,
-  embeddedTextOptions,
+  IWhiteboardRichText,
   createExportExtension,
   createFileImportExtension,
   createPresentationExtension,
@@ -60,8 +60,8 @@ import {
   usePageResourceEffect,
 } from "../../router";
 import { useMobileI18n } from "../../services/i18n-react";
-import type { EditorRef } from "@tau/editor";
-import { TextActions } from "./BoardText";
+import { MobileEditorBottomToolbar } from "../cards/editorToolbar/MobileEditorBottomToolbar";
+import { createBoardText, prepareBoardText, useBoardTextToolbar } from "./BoardText";
 import { createBoardPen } from "./nativePen";
 import { BoardActions, BoardFind, type Panel, type Display } from "./BoardActions";
 import { ReferenceFace } from "./BoardReferences";
@@ -83,22 +83,28 @@ async function prepareCanvas() {
     prepareBuiltinWhiteboardTypes(),
   ]);
   const wasm = await WebAssembly.compile(Uint8Array.from(base64ToBytes(bytes)));
-  const editor = await mobileContentPlugins.prepareEditorContracts(
-    embeddedTextOptions.kit().extensions
-  );
-  const text = await prepareWhiteboardTextContracts(editor.dictionary);
-  return { builtins: { ...builtins, editor, prepared: [...builtins.prepared, ...text] }, wasm };
+  return { builtins, wasm };
 }
 
 let prepared: ReturnType<typeof prepareCanvas> | undefined;
 async function start(target: BoardTarget) {
-  const modules = await (prepared ??= prepareCanvas().catch(error => {
-    prepared = undefined;
-    throw error;
-  }));
-  const catalog = await mobileContentPlugins.prepareWhiteboardContracts();
+  const [{ builtins, wasm }, { kit, editor }, catalog] = await Promise.all([
+    (prepared ??= prepareCanvas().catch(error => {
+      prepared = undefined;
+      throw error;
+    })),
+    prepareBoardText(),
+    mobileContentPlugins.prepareWhiteboardContracts(),
+  ]);
+  const text = await prepareWhiteboardTextContracts(editor.dictionary);
   const session = await openWhiteboard(target);
-  return { session, catalog, ...modules };
+  return {
+    session,
+    catalog,
+    kit,
+    wasm,
+    builtins: { ...builtins, editor, prepared: [...builtins.prepared, ...text] },
+  };
 }
 type Loaded = Awaited<ReturnType<typeof start>>;
 
@@ -198,7 +204,7 @@ function boardExtensions(
 
 const emptySubscribe = () => () => undefined;
 const localStatus = () => undefined;
-function BoardView({ session, builtins, wasm, catalog }: Loaded) {
+function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   const runtime = useMobilePlugins();
   const runtimeRef = useRef(runtime);
   runtimeRef.current = runtime;
@@ -217,12 +223,11 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
     () =>
       createServiceRegistry(register => {
         register(IMediaInfoService, browserMediaInfo);
-        register(IResourceService, {
-          upload: (file: File) =>
-            session.uploadResource({ name: file.name, mime: file.type, blob: file }),
-        });
+        const text = createBoardText(kit, session);
+        register(IResourceService, text.kit().registry.get(IResourceService));
+        register(IWhiteboardRichText, text);
       }),
-    [session]
+    [session, kit]
   );
   const extensionServices = useMemo(
     () => createWhiteboardPluginServices(services, mobileContentPlugins.list(), access),
@@ -237,7 +242,6 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
   const [find, setFind] = useState(false);
   const [display, setDisplay] = useState<Display | null>(null);
   const [presenting, setPresenting] = useState(false);
-  const initialized = useRef(false);
   const [pen] = useState(createBoardPen);
   const [paused, setPaused] = useState(false);
   const [pagesOpen, setPagesOpen] = useState(false);
@@ -292,8 +296,14 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
   const extensions = useMemo(() => boardExtensions(session, capture), [session]);
   const pages = client.model.read().pages;
   const current = pages.find(item => item.id === page);
-  const { paper, typing, finish } = useBoardKeyboard(binding);
-  const [editor, setEditor] = useState<EditorRef | null>(null);
+  const [pageRoot, setPageRoot] = useState<HTMLElement | null>(null);
+  const { paper, typing: hasCaret, finish: finishInput } = useBoardKeyboard(binding);
+  const { toolbar, setEditor } = useBoardTextToolbar();
+  const typing = hasCaret || toolbar.isToolbarVisible;
+  const finish = () => {
+    if (toolbar.isToolbarVisible) toolbar.exitEditing();
+    finishInput();
+  };
   useBackHandler(() => {
     if (pagesOpen || panel) return false;
     if (presenting) {
@@ -384,10 +394,6 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
     },
   });
   useLayoutEffect(() => {
-    if (!initialized.current && binding.board) {
-      binding.board.setActiveTool("tau.hand");
-      initialized.current = true;
-    }
     const release = client.retainModel();
     const unregister = client.registerInputFlush(() => binding.flushInputs());
     return () => {
@@ -408,6 +414,7 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
   }, [save]);
   return (
     <section
+      ref={setPageRoot}
       data-panel={display ?? undefined}
       data-presenting={presenting || undefined}
       data-typing={typing || undefined}
@@ -451,7 +458,6 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
                 onClick={() => nav.push("memberSheet", { documentId: session.identity.documentId })}
               />
             )}
-            {typing && editor && <TextActions editor={editor} />}
             {typing && (
               <PageHeaderButton
                 icon={<Check size={20} />}
@@ -524,7 +530,12 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
           </button>
         </div>
       )}
-      <div ref={paper} className="board-paper relative min-h-0 flex-1 overflow-hidden">
+      <div
+        ref={paper}
+        data-no-edge-back
+        data-no-tab-swipe
+        className="board-paper relative min-h-0 flex-1 overflow-hidden"
+      >
         <UiProvider className="h-full">
           <TextEditorFocusContext value={setEditor}>
             <Whiteboard
@@ -548,6 +559,11 @@ function BoardView({ session, builtins, wasm, catalog }: Loaded) {
           </TextEditorFocusContext>
         </UiProvider>
       </div>
+      <MobileEditorBottomToolbar
+        controller={toolbar}
+        portalContainer={pageRoot}
+        readonly={blocked || readonly || status.frozen || failed || !current || paused}
+      />
       <BoardActions
         binding={binding}
         session={session}

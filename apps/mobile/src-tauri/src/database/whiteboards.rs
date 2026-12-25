@@ -1,12 +1,31 @@
-use super::common::{now_millis, open_scoped_database, DatabaseCommandContext};
+use super::common::{
+    now_millis, open_scoped_database, parse_string_array, write_operation, DatabaseCommandContext,
+};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap};
 use tauri::AppHandle;
+
+mod preview;
+use preview::summarize_page_data;
 
 fn db(error: impl std::fmt::Display) -> String {
     super::common::db_err("WHITEBOARD_DATABASE", "白板读写失败", error)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardPageEntry {
+    content_id: i64,
+    page_id: Option<String>,
+    name: String,
+    element_count: i64,
+    sequences: i64,
+    updated: i64,
+    elements: Value,
 }
 
 #[derive(Serialize)]
@@ -15,31 +34,185 @@ pub struct BoardEntry {
     board_id: i64,
     document_id: Option<String>,
     title: String,
-    pages: i64,
+    description: String,
+    tags: Vec<String>,
+    snapshot: String,
+    created: i64,
+    modified: i64,
+    revision_hash: Option<String>,
     updated: i64,
+    active_page_id: Option<i64>,
+    pages: Vec<BoardPageEntry>,
 }
 
-fn catalog(conn: &Connection) -> Result<Vec<BoardEntry>, String> {
-    let mut statement = conn
+fn normalize_tags(tags: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in tags {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+            out.push(trimmed.to_owned());
+        }
+    }
+    out
+}
+
+fn parse_content_ids(raw: Option<String>) -> Vec<i64> {
+    raw.and_then(|text| serde_json::from_str::<Vec<i64>>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn catalog(conn: &Connection, previews: bool) -> Result<Vec<BoardEntry>, String> {
+    let mut board_stmt = conn
         .prepare(
-            "SELECT b.id, b.document_id, coalesce(b.title,''), count(p.page_id), b.update_time
-         FROM white_boards b LEFT JOIN whiteboard_document_pages p
-           ON b.document_id=p.document_id AND p.visible=1
-         GROUP BY b.id ORDER BY b.update_time DESC,b.id DESC",
+            "SELECT b.id, b.document_id, coalesce(b.title,''), coalesce(b.description,''), b.tags,
+                    CASE WHEN ?1 THEN coalesce(b.snapshot,'') ELSE '' END, b.create_time, b.update_time,
+                    b.white_board_content_ids, b.active_white_board_content_id, d.revision_hash
+             FROM white_boards b LEFT JOIN whiteboard_documents d
+             ON d.document_id=b.document_id AND d.board_id=b.id AND d.board_created_at=b.create_time
+             ORDER BY b.update_time DESC, b.id DESC",
         )
         .map_err(db)?;
-    let rows = statement
-        .query_map([], |r| {
-            Ok(BoardEntry {
+
+    struct RawBoard {
+        board_id: i64,
+        document_id: Option<String>,
+        title: String,
+        description: String,
+        tags: Vec<String>,
+        snapshot: String,
+        created: i64,
+        updated: i64,
+        content_ids: Vec<i64>,
+        revision_hash: Option<String>,
+        active_page_id: Option<i64>,
+    }
+
+    let raw_boards: Vec<RawBoard> = board_stmt
+        .query_map([previews], |r| {
+            Ok(RawBoard {
                 board_id: r.get(0)?,
                 document_id: r.get(1)?,
                 title: r.get(2)?,
-                pages: r.get(3)?,
-                updated: r.get(4)?,
+                description: r.get(3)?,
+                tags: parse_string_array(r.get(4)?),
+                snapshot: r.get(5)?,
+                created: r.get(6)?,
+                updated: r.get(7)?,
+                content_ids: parse_content_ids(r.get(8)?),
+                active_page_id: r.get(9)?,
+                revision_hash: r.get(10)?,
             })
         })
+        .map_err(db)?
+        .collect::<Result<_, _>>()
         .map_err(db)?;
-    rows.collect::<Result<_, _>>().map_err(db)
+
+    // 预加载白板文档可见页映射，保证页顺序与 page_id 与桌面端一致
+    let mut doc_pages: HashMap<String, Vec<(i64, String)>> = HashMap::new();
+    if previews {
+        let mut p_stmt = conn
+            .prepare(
+                "SELECT p.document_id, p.content_id, p.page_id
+                 FROM whiteboard_document_pages p JOIN white_board_contents c
+                   ON c.id=p.content_id AND c.create_time=p.content_created_at
+                     AND c.page_key=json_array(p.document_id,p.page_id)
+                 WHERE p.visible = 1
+                 ORDER BY p.page_index ASC",
+            )
+            .map_err(db)?;
+        let rows = p_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(db)?;
+        for row in rows {
+            let (doc_id, content_id, page_id) = row.map_err(db)?;
+            doc_pages
+                .entry(doc_id)
+                .or_default()
+                .push((content_id, page_id));
+        }
+    }
+
+    let mut page_lookup = conn
+        .prepare("SELECT coalesce(name,''), data, update_time FROM white_board_contents WHERE id=?")
+        .map_err(db)?;
+
+    let mut entries = Vec::with_capacity(raw_boards.len());
+    for board in raw_boards {
+        let ordered_ids: Vec<_> = if !previews {
+            Vec::new()
+        } else if let Some(doc_id) = &board.document_id {
+            doc_pages
+                .remove(doc_id)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(cid, pid)| (cid, Some(pid)))
+                .collect()
+        } else {
+            board
+                .content_ids
+                .into_iter()
+                .map(|cid| (cid, None))
+                .collect()
+        };
+
+        let mut pages = Vec::with_capacity(ordered_ids.len());
+        let mut max_updated = board.updated;
+        for (content_id, page_id) in ordered_ids {
+            let row = page_lookup
+                .query_row([content_id], |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                })
+                .optional()
+                .map_err(db)?;
+            if let Some((name, data, page_updated)) = row {
+                if page_updated > max_updated {
+                    max_updated = page_updated;
+                }
+                let (element_count, sequences, elements) = summarize_page_data(data);
+                pages.push(BoardPageEntry {
+                    content_id,
+                    page_id,
+                    name,
+                    element_count,
+                    sequences,
+                    updated: page_updated,
+                    elements,
+                });
+            }
+        }
+
+        entries.push(BoardEntry {
+            board_id: board.board_id,
+            document_id: board.document_id,
+            title: board.title,
+            description: board.description,
+            tags: board.tags,
+            snapshot: board.snapshot,
+            created: board.created,
+            modified: board.updated,
+            revision_hash: board.revision_hash,
+            updated: max_updated,
+            active_page_id: board.active_page_id,
+            pages,
+        });
+    }
+
+    entries.sort_by(|a, b| {
+        b.updated
+            .cmp(&a.updated)
+            .then_with(|| b.board_id.cmp(&a.board_id))
+    });
+    Ok(entries)
 }
 
 #[derive(Deserialize)]
@@ -206,7 +379,12 @@ struct Page {
 pub struct WriteBoard {
     document_id: String,
     previous: Option<Version>,
+    directory_target: Option<DirectoryTarget>,
     title: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
     state: String,
     contracts: String,
     snapshot: String,
@@ -452,6 +630,12 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
     let tx = super::capture::transaction_with_behavior(conn, TransactionBehavior::Immediate)
         .map_err(db)?;
     let now = now_millis();
+    if let Some(target) = &input.directory_target {
+        if target.document_id.as_ref() != Some(id) || input.previous.is_none() {
+            return Err("白板目录身份不匹配".into());
+        }
+        target.check(&tx)?;
+    }
     // 不能仅凭旧摘要确认重试成功，否则损坏的检查点会导致客户端清掉最后一份草稿。
     let current = tx
         .query_row(CURRENT, [id], |r| {
@@ -488,6 +672,16 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
         project_pages(&tx, &input, now)?;
         merge_resources(&tx, &input)?;
         project_relations(&tx, &input, now)?;
+        if let Some(target) = &input.directory_target {
+            write_info(
+                &tx,
+                target.board_id,
+                input.description.as_deref(),
+                input.tags.as_deref(),
+                None,
+                now,
+            )?;
+        }
         tx.execute("UPDATE whiteboard_documents SET state=?,revision=revision+1,revision_hash=?,contracts=?,snapshot=?,update_time=? WHERE document_id=?",
             params![bytes,hash,input.contracts,input.snapshot,now,id]).map_err(db)?;
     } else {
@@ -495,8 +689,12 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
             return Err("新白板身份无效".into());
         }
         super::ensure_source(&tx, now)?.ok_or("未建立资料库来源")?;
+        let description = input.description.as_deref().unwrap_or("").trim();
+        let tags_json =
+            serde_json::to_string(&normalize_tags(input.tags.as_deref().unwrap_or(&[])))
+                .map_err(db)?;
         tx.execute("INSERT INTO white_boards(create_time,update_time,tags,title,description,snapshot,white_board_content_ids,document_id)
-                   VALUES(?1,?1,'[]',?2,'','','[]',?3)",params![now,input.title,id]).map_err(db)?;
+                   VALUES(?1,?1,?2,?3,?4,'','[]',?5)",params![now,tags_json,input.title,description,id]).map_err(db)?;
         let board = tx.last_insert_rowid();
         tx.execute("INSERT INTO whiteboard_documents(document_id,source_id,baseline_id,epoch,board_id,board_created_at,revision,
             revision_hash,creation_hash,state,contracts,snapshot,create_time,update_time)
@@ -505,6 +703,7 @@ fn save(conn: &Connection, input: WriteBoard) -> Result<Version, String> {
         project_pages(&tx, &input, now)?;
         merge_resources(&tx, &input)?;
         project_relations(&tx, &input, now)?;
+        write_operation(&tx, "whiteboard", "insert", board, now)?;
     }
     let result = tx
         .query_row(CURRENT, [id], |r| version(r, id))
@@ -579,10 +778,14 @@ pub async fn whiteboard_source(
 pub async fn whiteboard_list(
     app: AppHandle,
     context: DatabaseCommandContext,
+    previews: bool,
 ) -> Result<Vec<BoardEntry>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_scoped_database(&app, Some(&context))?;
-        catalog(&conn)
+        let tx = conn.unchecked_transaction().map_err(db)?;
+        let entries = catalog(&tx, previews)?;
+        tx.commit().map_err(db)?;
+        Ok(entries)
     })
     .await
     .map_err(db)?
@@ -602,6 +805,197 @@ pub async fn whiteboard_open(
     .map_err(db)?
 }
 
+// 表单、文件选择器和删除确认可能跨过远端安装。同号的新记录不能承接旧操作。
+#[derive(Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryTarget {
+    board_id: i64,
+    document_id: Option<String>,
+    created: i64,
+    modified: i64,
+    revision_hash: Option<String>,
+}
+
+impl DirectoryTarget {
+    fn check(&self, conn: &Connection) -> Result<(), String> {
+        let valid: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM white_boards b
+              LEFT JOIN whiteboard_documents d ON d.board_id=b.id
+              WHERE b.id=?1 AND b.create_time=?2 AND b.update_time=?3 AND b.document_id IS ?4
+              AND ((?4 IS NULL AND d.document_id IS NULL) OR
+                (d.document_id=?4 AND d.board_created_at=b.create_time AND d.revision_hash=?5
+                AND EXISTS(SELECT 1 FROM library_identity WHERE id=1 AND source_id=d.source_id AND baseline_id=d.baseline_id))))",
+            params![self.board_id,self.created,self.modified,self.document_id,self.revision_hash],
+            |row| row.get(0)
+        ).map_err(db)?;
+        if !valid {
+            return Err("WHITEBOARD_CHANGED".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateBoardMeta {
+    target: DirectoryTarget,
+    description: Option<String>,
+    tags: Option<Vec<String>>,
+    snapshot: Option<String>,
+}
+
+fn write_info(
+    conn: &Connection,
+    board_id: i64,
+    description: Option<&str>,
+    tags: Option<&[String]>,
+    snapshot: Option<&str>,
+    now: i64,
+) -> Result<(), String> {
+    if let Some(reference) = snapshot.filter(|s| !s.is_empty()) {
+        if !reference.starts_with("tau-resource:") {
+            return Err("封面原件无效".into());
+        }
+        crate::library_resources::check_managed_reference(conn, reference)?;
+    }
+    let tags = tags
+        .map(|list| serde_json::to_string(&normalize_tags(list)))
+        .transpose()
+        .map_err(db)?;
+    conn.execute(
+        "UPDATE white_boards SET description=coalesce(?1,description), tags=coalesce(?2,tags),
+          snapshot=coalesce(?3,snapshot), update_time=max(update_time+1,?4) WHERE id=?5",
+        params![description.map(str::trim), tags, snapshot, now, board_id],
+    )
+    .map_err(db)?;
+    write_operation(conn, "whiteboard", "update", board_id, now)
+}
+
+fn update_meta(conn: &Connection, input: UpdateBoardMeta) -> Result<(), String> {
+    let tx = super::capture::transaction_with_behavior(conn, TransactionBehavior::Immediate)
+        .map_err(db)?;
+    input.target.check(&tx)?;
+    write_info(
+        &tx,
+        input.target.board_id,
+        input.description.as_deref(),
+        input.tags.as_deref(),
+        input.snapshot.as_deref(),
+        now_millis(),
+    )?;
+    tx.commit().map_err(db)?;
+    Ok(())
+}
+
+fn references(conn: &Connection, board_id: i64) -> Result<Vec<String>, String> {
+    let mut stmt = conn
+        .prepare("SELECT projects FROM project_item WHERE ref_type='white-board' AND ref_id=?")
+        .map_err(db)?;
+    let project_id_lists: Vec<Option<String>> = stmt
+        .query_map([board_id], |r| r.get(0))
+        .map_err(db)?
+        .collect::<Result<_, _>>()
+        .map_err(db)?;
+    let mut project_ids = BTreeSet::new();
+    for raw in project_id_lists.into_iter().flatten() {
+        if !raw.trim().is_empty() {
+            project_ids.extend(serde_json::from_str::<Vec<i64>>(&raw).map_err(db)?);
+        }
+    }
+    let mut titles = Vec::new();
+    let mut title_stmt = conn
+        .prepare("SELECT title FROM project WHERE id=?")
+        .map_err(db)?;
+    for pid in project_ids {
+        if let Some(title) = title_stmt
+            .query_row([pid], |r| r.get::<_, String>(0))
+            .optional()
+            .map_err(db)?
+        {
+            titles.push(if title.trim().is_empty() {
+                format!("#{pid}")
+            } else {
+                title
+            });
+        }
+    }
+    Ok(titles)
+}
+
+fn delete_board(
+    conn: &Connection,
+    target: &DirectoryTarget,
+    confirmed: &[String],
+) -> Result<(), String> {
+    let tx = super::capture::transaction_with_behavior(conn, TransactionBehavior::Immediate)
+        .map_err(db)?;
+    target.check(&tx)?;
+    let board_id = target.board_id;
+    if references(&tx, board_id)? != confirmed {
+        return Err("WHITEBOARD_CHANGED".into());
+    }
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT white_board_content_ids FROM white_boards WHERE id=?",
+            [board_id],
+            |row| row.get(0),
+        )
+        .map_err(db)?;
+    let ids: Vec<i64> = serde_json::from_str(raw.as_deref().unwrap_or("[]")).map_err(db)?;
+    let mut all_pages = BTreeSet::new();
+    if let Some(doc_id) = &target.document_id {
+        // 只有对应文档的槽位可释放。过时的列表或被复用的本地编号不能扣减其它白板的引用。
+        let mut visible = Vec::new();
+        let mut stmt = tx.prepare("SELECT p.content_id,p.visible,c.id
+            FROM whiteboard_document_pages p LEFT JOIN white_board_contents c
+            ON c.id=p.content_id AND c.create_time=p.content_created_at AND c.page_key=json_array(p.document_id,p.page_id)
+            WHERE p.document_id=? ORDER BY p.page_index").map_err(db)?;
+        let mut rows = stmt.query([doc_id]).map_err(db)?;
+        while let Some(row) = rows.next().map_err(db)? {
+            let id: i64 = row.get(0).map_err(db)?;
+            if row.get::<_, Option<i64>>(2).map_err(db)? != Some(id) {
+                return Err("白板页身份不匹配".into());
+            }
+            if row.get::<_, bool>(1).map_err(db)? {
+                visible.push(id)
+            }
+            all_pages.insert(id);
+        }
+        if visible.is_empty() || visible != ids {
+            return Err("白板目录与页面不一致".into());
+        }
+        tx.execute("UPDATE whiteboard_documents SET board_id=NULL, board_created_at=NULL WHERE document_id=? AND board_id=?",params![doc_id,board_id]).map_err(db)?;
+    } else {
+        all_pages.extend(ids);
+    }
+    let now = now_millis();
+    for content_id in all_pages {
+        let changed = tx.execute(
+            "UPDATE white_board_contents SET ref_count=ref_count-1 WHERE id=? AND ref_count>0 AND (? IS NOT NULL OR page_key IS NULL)",
+            params![content_id,target.document_id],
+        ).map_err(db)?;
+        if changed != 1 {
+            return Err("白板页引用已变化".into());
+        }
+        tx.execute(
+            "INSERT OR IGNORE INTO white_board_content_pending_releases(content_id, released_at)
+            SELECT id,?2 FROM white_board_contents WHERE id=?1 AND ref_count=0",
+            params![content_id, now],
+        )
+        .map_err(db)?;
+    }
+    tx.execute(
+        "UPDATE project_item SET ref_type='', ref_id=0 WHERE ref_type='white-board' AND ref_id=?",
+        [board_id],
+    )
+    .map_err(db)?;
+    tx.execute("DELETE FROM white_boards WHERE id=?", [board_id])
+        .map_err(db)?;
+    write_operation(&tx, "whiteboard", "delete", board_id, now)?;
+    tx.commit().map_err(db)?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn whiteboard_save(
     app: AppHandle,
@@ -611,6 +1005,50 @@ pub async fn whiteboard_save(
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_scoped_database(&app, Some(&context))?;
         save(&conn, payload)
+    })
+    .await
+    .map_err(db)?
+}
+
+#[tauri::command]
+pub async fn whiteboard_update_meta(
+    app: AppHandle,
+    context: DatabaseCommandContext,
+    payload: UpdateBoardMeta,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_scoped_database(&app, Some(&context))?;
+        update_meta(&conn, payload)
+    })
+    .await
+    .map_err(db)?
+}
+
+#[tauri::command]
+pub async fn whiteboard_references(
+    app: AppHandle,
+    context: DatabaseCommandContext,
+    target: DirectoryTarget,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_scoped_database(&app, Some(&context))?;
+        target.check(&conn)?;
+        references(&conn, target.board_id)
+    })
+    .await
+    .map_err(db)?
+}
+
+#[tauri::command]
+pub async fn whiteboard_delete(
+    app: AppHandle,
+    context: DatabaseCommandContext,
+    target: DirectoryTarget,
+    confirmed: Vec<String>,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = open_scoped_database(&app, Some(&context))?;
+        delete_board(&conn, &target, &confirmed)
     })
     .await
     .map_err(db)?
@@ -631,7 +1069,10 @@ mod tests {
         let write = |previous: Option<Version>, value: &str| WriteBoard {
             document_id: document_id.clone(),
             previous,
+            directory_target: None,
             title: "笔记".into(),
+            description: None,
+            tags: None,
             state: STANDARD.encode(value),
             contracts: "{}".into(),
             snapshot: "{}".into(),
@@ -684,7 +1125,17 @@ mod tests {
             entity,
         };
         conn.execute_batch("CREATE TEMP TRIGGER reject_checkpoint BEFORE UPDATE ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'stop after page update'); END;").unwrap();
+        let directory = catalog(&conn, true).unwrap().remove(0);
         let mut interrupted = write(Some(updated.clone()), "partial");
+        interrupted.directory_target = Some(DirectoryTarget {
+            board_id: directory.board_id,
+            document_id: directory.document_id,
+            created: directory.created,
+            modified: directory.modified,
+            revision_hash: directory.revision_hash,
+        });
+        interrupted.title = "改名".into();
+        interrupted.tags = Some(vec!["新标签".into()]);
         interrupted.pages.push(Page {
             page_id: "b".into(),
             title: "二".into(),
@@ -698,6 +1149,9 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+        let rolled_back = catalog(&conn, false).unwrap().remove(0);
+        assert_eq!(rolled_back.title, "笔记");
+        assert!(rolled_back.tags.is_empty());
         let after = open(&conn, target).unwrap();
         assert_eq!(after.version, updated);
         assert_eq!(STANDARD.decode(after.state).unwrap(), b"new");
@@ -739,5 +1193,159 @@ mod tests {
         page_write(hidden, "restored", 1).unwrap();
         assert_eq!(page(), id);
         assert_eq!(open(&conn, Target::Page { id }).unwrap().page_id, "b");
+    }
+
+    #[test]
+    fn catalog_update_meta_references_and_delete_preserve_contracts() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!(
+            "../../../../../packages/db-schema/schema/main.sql"
+        ))
+        .unwrap();
+        let document_id = uuid::Uuid::new_v4().to_string();
+        let page_data = r#"{
+            "presentationSequences": [{"id":"s1"}],
+            "children": [
+                {"id":"img1","type":"image","src":"data:image/png;base64,huge","url":"https://x"},
+                {"id":"ink1","type":"host.whiteboard.ink-block","data":{"s/k1":"[1,10,20,30,40,0,0,0,0]","s/k2":"[1,50,60,20,10,0,0,0,0]","e/k2/remove-1":"1","s/k3":"[1,0,0,10,10,0,0,0,0]","e/k3/geometry":"{\"x\":100,\"y\":200,\"width\":40,\"height\":50,\"rotation\":0}"}}
+            ]
+        }"#;
+        save(
+            &conn,
+            WriteBoard {
+                document_id: document_id.clone(),
+                previous: None,
+                directory_target: None,
+                title: "架构图".into(),
+                description: Some("初始简介".into()),
+                tags: Some(vec![" 架构 ".into(), "架构".into(), "".into()]),
+                state: STANDARD.encode("doc-v1"),
+                contracts: "{}".into(),
+                snapshot: "{}".into(),
+                additions: Default::default(),
+                relations: Vec::new(),
+                pages: vec![Page {
+                    page_id: "p1".into(),
+                    title: "总览".into(),
+                    index: 0,
+                    data: page_data.into(),
+                }],
+            },
+        )
+        .unwrap();
+
+        let listed = catalog(&conn, true).unwrap();
+        assert_eq!(listed.len(), 1);
+        let entry = &listed[0];
+        assert_eq!(entry.title, "架构图");
+        assert_eq!(entry.description, "初始简介");
+        assert_eq!(entry.tags, vec!["架构".to_owned()]);
+        assert_eq!(entry.pages.len(), 1);
+        assert_eq!(entry.pages[0].element_count, 3);
+        assert_eq!(entry.pages[0].sequences, 1);
+        let first_el = &entry.pages[0].elements.as_array().unwrap()[0];
+        assert!(first_el.get("src").is_none() && first_el.get("url").is_none());
+        let ink_data = entry.pages[0].elements.as_array().unwrap()[1]
+            .get("data")
+            .unwrap();
+        assert!(ink_data.get("s/k1").is_none());
+        assert_eq!(ink_data.get("strokeCount").unwrap().as_i64(), Some(2));
+        assert_eq!(
+            ink_data.get("inkBounds").unwrap(),
+            &serde_json::json!([10, 20, 40, 60, 100, 200, 140, 250])
+        );
+
+        let identity = |b: &BoardEntry| DirectoryTarget {
+            board_id: b.board_id,
+            document_id: b.document_id.clone(),
+            created: b.created,
+            modified: b.modified,
+            revision_hash: b.revision_hash.clone(),
+        };
+        // 元数据通道不接受标题写入，必须走白板文档的版本校验。
+        assert!(serde_json::from_value::<UpdateBoardMeta>(serde_json::json!({
+            "target":{"boardId":entry.board_id,"documentId":document_id,"created":entry.created,"modified":entry.modified,"revisionHash":entry.revision_hash},
+            "title":"非法改名"
+        })).is_err());
+        let mut stale = identity(entry);
+        stale.document_id = Some(uuid::Uuid::new_v4().to_string());
+        assert!(delete_board(&conn, &stale, &[]).is_err());
+        assert!(update_meta(
+            &conn,
+            UpdateBoardMeta {
+                target: stale,
+                description: Some("误改".into()),
+                tags: None,
+                snapshot: None
+            }
+        )
+        .is_err());
+        conn.execute(
+            "UPDATE white_boards SET snapshot='existing-cover' WHERE id=?",
+            [entry.board_id],
+        )
+        .unwrap();
+        update_meta(
+            &conn,
+            UpdateBoardMeta {
+                target: identity(entry),
+                description: Some("更新简介".into()),
+                tags: Some(vec!["架构".into(), "评审".into()]),
+                snapshot: None,
+            },
+        )
+        .unwrap();
+        assert!(identity(entry).check(&conn).is_err());
+        let after_meta = &catalog(&conn, true).unwrap()[0];
+        assert_eq!(after_meta.description, "更新简介");
+        assert_eq!(after_meta.tags, vec!["架构", "评审"]);
+        assert_eq!(after_meta.snapshot, "existing-cover");
+
+        // 关联项目引用核验与删除解绑
+        conn.execute(
+            "INSERT INTO project(id,create_time,update_time,title,desc,children) VALUES(7,1,1,'同步项目','','[]')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO project_item(create_time,update_time,title,projects,ref_type,ref_id) VALUES(1,1,'关联节点','[7]','white-board',?)",
+            [entry.board_id],
+        )
+        .unwrap();
+        assert_eq!(references(&conn, entry.board_id).unwrap(), vec!["同步项目"]);
+
+        let target = identity(after_meta);
+        assert!(delete_board(&conn, &target, &[]).is_err());
+        conn.execute(
+            "UPDATE white_boards SET white_board_content_ids='[98765]' WHERE id=?",
+            [entry.board_id],
+        )
+        .unwrap();
+        let refs = vec!["同步项目".to_owned()];
+        assert!(delete_board(&conn, &target, &refs).is_err());
+        conn.execute(
+            "UPDATE white_boards SET white_board_content_ids=? WHERE id=?",
+            params![format!("[{}]", entry.pages[0].content_id), entry.board_id],
+        )
+        .unwrap();
+        delete_board(&conn, &target, &refs).unwrap();
+        assert!(catalog(&conn, true).unwrap().is_empty());
+        let detached: Option<i64> = conn
+            .query_row(
+                "SELECT board_id FROM whiteboard_documents WHERE document_id=?",
+                [&document_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(detached.is_none());
+        let pending_count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM white_board_content_pending_releases WHERE content_id=?",
+                [entry.pages[0].content_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending_count, 1);
+        assert!(references(&conn, entry.board_id).unwrap().is_empty());
     }
 }

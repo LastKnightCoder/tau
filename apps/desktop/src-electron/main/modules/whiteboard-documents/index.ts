@@ -711,7 +711,7 @@ export class WhiteboardDocumentsModule {
   private async completeUnshare(
     context: { db: Database.Database; name: string; documentId: string },
     job: WhiteboardUnshareJob
-  ): Promise<{ missing: number }> {
+  ): Promise<{ missing: number; recovered?: boolean }> {
     const record = this.installation.state.installation(job.operationId);
     if (record?.phase === "COMPLETE") {
       await this.installation.install(context.db, context.name, job.operationId);
@@ -788,7 +788,7 @@ export class WhiteboardDocumentsModule {
     context: { db: Database.Database; name: string; documentId: string },
     job: WhiteboardUnshareJob,
     candidate: Uint8Array
-  ): Promise<{ missing: number }> {
+  ): Promise<{ missing: number; recovered?: boolean }> {
     const original = new WhiteboardDocumentRepository(context.db, context.name).read(
       context.documentId
     );

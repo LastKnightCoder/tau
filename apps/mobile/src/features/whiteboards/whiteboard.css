@@ -1,5 +1,20 @@
 .mobile-whiteboard {
   container-type: inline-size;
+  /* WebKit 长按空白处也可能跨卡片和工具栏创建文字选区。 */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.mobile-whiteboard
+  :is(
+    input,
+    textarea,
+    [contenteditable="true"]:focus-within,
+    [contenteditable="plaintext-only"]:focus-within
+  ) {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
 }
 .board-paper {
   touch-action: none;

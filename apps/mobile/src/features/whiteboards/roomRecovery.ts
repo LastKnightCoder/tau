@@ -12,13 +12,18 @@ import {
 } from "../../services/content-write-context";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 import { roomReader } from "./roomAssets";
-import { bindingForRoom, detachBoard, hash } from "./roomBinding";
+import { bindingForRoom, detachBoard } from "./roomBinding";
 import {
   boardTransport,
+  coveredBatches,
+  drainRecoveredBatches,
+  hash,
+  recoveryBatches,
   openRoomJournal,
   openRoomStore,
   read,
   type RoomRecord,
+  type RecoveryReceipt,
 } from "./roomJournal";
 import {
   boardOutbox,
@@ -57,11 +62,48 @@ async function recoveryContext() {
   return { context, serverUrl, deviceId, databaseName, check };
 }
 
+const LOST_ROOM = /^(?:Error: )?COLLAB_(?:FORBIDDEN|DOCUMENT_CLOSED|NOT_FOUND):/;
+
+async function assertLost(serverUrl: string, roomId: string, check: () => void) {
+  check();
+  if ((await manager.listRooms()).has(roomId)) throw new Error("房间仍可使用，请从协作入口打开");
+  check();
+  // 目录缺项、断网和身份过期均不能作为撤权凭证。
+  try {
+    await boardTransport(serverUrl, roomId).peek();
+  } catch (error) {
+    if (LOST_ROOM.test(String(error))) {
+      check();
+      return;
+    }
+    throw error;
+  }
+  throw new Error("未确认共享已结束");
+}
+
+type Journal = Awaited<ReturnType<typeof openRoomJournal>>;
+type RecoveryContext = Awaited<ReturnType<typeof recoveryContext>>;
+
+function resultFor(receipt: RecoveryReceipt) {
+  const missing = receipt.copies.reduce((n, copy) => n + copy.missing, 0);
+  return { id: receipt.copies.at(-1)?.id, missing, receiptId: missing ? receipt.id : undefined };
+}
+
+async function verifyCopies({ context, check }: RecoveryContext, receipt: RecoveryReceipt) {
+  if (!receipt.copies.length) throw new Error("白板恢复回执不完整");
+  for (const copy of receipt.copies) {
+    check();
+    await verifyRecoveredCopy(context, copy.id);
+  }
+  check();
+}
+
 export async function unavailableBoards() {
   const { context, serverUrl, deviceId, databaseName, check } = await recoveryContext();
   const rooms = await manager.listRooms();
   const db = await openRoomStore();
   const ids = new Set<string>();
+  const linked = new Set<string>();
   try {
     const [keys, links] = await Promise.all(
       ["sessions", "publications"].map(name =>
@@ -79,26 +121,18 @@ export async function unavailableBoards() {
         !rooms.has(key[4])
       ) {
         const binding = await bindingForRoom(context.database, key[4]);
-        if (binding && !binding.publishing && !binding.closing) ids.add(key[4]);
+        if (binding && !binding.publishing && !binding.closing) {
+          ids.add(key[4]);
+          linked.add(key[4]);
+        }
       }
     }
     for (const key of keys) {
       const pair = decodeKey(key);
-      if (!pair || pair[0] !== databaseName || rooms.has(pair[1]) || ids.has(pair[1])) continue;
-      const row: RoomRecord | undefined = await read(
-        db.transaction("sessions").objectStore("sessions").get(key)
-      );
-      if (!row || (row.generation && row.generation !== context.generation)) continue;
-      if (
-        row.state.pending.length ||
-        row.state.rejected.some(b => b.operations.length) ||
-        (await boardOutbox.list(databaseName, pair[1])).length
-      )
-        ids.add(pair[1]);
+      if (pair?.[0] === databaseName && !rooms.has(pair[1])) ids.add(pair[1]);
     }
-    check();
     // 串行解码，不让多个大白板同时驻留，也不因一份损坏的检查点遮住其他稿件。
-    const items: { id: string; title: string }[] = [];
+    const items: { id: string; title: string; receiptId?: string }[] = [];
     for (const id of ids) {
       check();
       const record: RoomRecord | undefined = await read(
@@ -108,11 +142,26 @@ export async function unavailableBoards() {
           .get(JSON.stringify([databaseName, id]))
       );
       if (record?.generation && record.generation !== context.generation) continue;
-      const model = record
-        ? await WhiteboardModel.openCheckpoint(record.state.confirmed.state).catch(() => undefined)
+      const state = record?.state;
+      const drafts = await boardOutbox.list(databaseName, id);
+      if (
+        !linked.has(id) &&
+        !record?.recovery &&
+        !drafts.length &&
+        !state?.pending.length &&
+        !state?.rejected.some(b => b.operations.length || b.reason === "COLLAB_ASSETS_MISSING")
+      )
+        continue;
+      const receipt = record?.recovery;
+      const receiptId =
+        !linked.has(id) && receipt && (await coveredBatches(receipt.batches, drafts))
+          ? resultFor(receipt).receiptId
+          : undefined;
+      const model = state
+        ? await WhiteboardModel.openCheckpoint(state.confirmed.state).catch(() => undefined)
         : undefined;
       try {
-        items.push({ id, title: model?.title.toString() ?? "" });
+        items.push({ id, title: model?.title.toString() ?? "", receiptId });
       } finally {
         model?.dispose();
         model?.doc.destroy();
@@ -166,39 +215,65 @@ async function saveBranch(
   }
 }
 
+// 两个 IndexedDB 库不能共用事务。先排空回执中的批次，最后原子清理日志与精确匹配的任务。
+// 后一步失败时，原回执仍可重试。迟到的输入要求重新恢复，不能沿用上次的删除确认。
+async function finishRecovery(
+  owner: RecoveryContext,
+  roomId: string,
+  journal: Journal,
+  state: DocumentSyncState,
+  receipt: RecoveryReceipt
+) {
+  const { databaseName, context, check } = owner;
+  await drainRecoveredBatches(boardOutbox, databaseName, roomId, receipt.batches, check);
+  await journal.saveRecovery(
+    { ...state, blocked: false, pending: [], rejected: [] },
+    undefined,
+    store => {
+      for (const { id, scope, digest } of receipt.copies) {
+        const key = ["detached", context.generation, scope, digest];
+        const job = store.get(key);
+        job.onsuccess = () => {
+          if (job.result?.id !== id) store.transaction.abort();
+          else store.delete(key);
+        };
+      }
+    }
+  );
+}
+
 export async function recoverUnavailableBoard(roomId: string) {
-  const { context, serverUrl, databaseName, check } = await recoveryContext();
+  const owner = await recoveryContext();
+  const { context, serverUrl, databaseName, check } = owner;
   const link = await bindingForRoom(context.database, roomId);
   if (link?.publishing || link?.closing) throw new Error("请先完成原白板交接");
   if (link) await verifyPersonalBoard(context, link);
-  const assertLost = async () => {
-    check();
-    if ((await manager.listRooms()).has(roomId)) throw new Error("房间仍可使用，请从协作入口打开");
-    check();
-    // 目录缺项、断网和身份过期均不能作为撤权凭证。
-    try {
-      await boardTransport(serverUrl, roomId).peek();
-    } catch (error) {
-      if (/^(?:Error: )?COLLAB_(?:FORBIDDEN|DOCUMENT_CLOSED):/.test(String(error))) {
-        check();
-        return;
-      }
-      throw error;
-    }
-    throw new Error("未确认共享已结束");
-  };
-  await assertLost();
+  await assertLost(serverUrl, roomId, check);
   const key = JSON.stringify([databaseName, roomId]);
   const journal = await openRoomJournal(key, context.generation);
-  const copies: Checkpoint[] = [];
   try {
     const state = await journal.load();
     const drafts = await boardOutbox.list(databaseName, roomId);
+    check();
+    if (!state) {
+      if (!link || drafts.length) throw new Error("离线稿缺少匹配的基线，保留草稿");
+      await journal.saveRecovery(null, undefined, store => detachBoard(link, store));
+      return { id: link.identity.documentId, missing: 0, receiptId: undefined };
+    }
+    const saved = journal.recovery;
+    if (!link && saved && (await coveredBatches(saved.batches, drafts))) {
+      await verifyCopies(owner, saved);
+      const result = resultFor(saved);
+      if (!result.missing) await finishRecovery(owner, roomId, journal, state, saved);
+      return result;
+    }
+    const copies: RecoveryReceipt["copies"] = [];
     const remaining = new Set(drafts.map(r => r.batchId));
-    const branches: Pick<DocumentSyncState["rejected"][number], "baseline" | "operations">[] = state
-      ? [...state.rejected, { baseline: state.confirmed, operations: state.pending }]
-      : [];
-    for (const { baseline, operations } of branches) {
+    const branches = [
+      ...state.rejected,
+      { baseline: state.confirmed, operations: state.pending, reason: "" },
+    ];
+    for (const { baseline, operations, reason } of branches) {
       const { id, version, epoch, baselineId } = baseline.protocol;
       if (id !== roomId || version !== WHITEBOARD_DOCUMENT_VERSION)
         throw new Error("房间日志与当前身份不符");
@@ -210,7 +285,13 @@ export async function recoverUnavailableBoard(roomId: string) {
         baselineId,
       });
       const matching = drafts.filter(row => row.scope === scope);
-      if (!operations.length && !matching.length && (!link || baseline !== state?.confirmed))
+      // 旧版缺件记录可能只有基线，没有待确认操作。先重验副本，不能凭旧标记允许删除。
+      if (
+        !operations.length &&
+        !matching.some(row => remaining.has(row.batchId)) &&
+        !(link && baseline === state.confirmed) &&
+        reason !== "COLLAB_ASSETS_MISSING"
+      )
         continue;
       if (matching.some(row => row.ink)) throw new Error("原笔未登记，保留离线修改");
       const bytes = Y.mergeUpdates([
@@ -231,9 +312,9 @@ export async function recoverUnavailableBoard(roomId: string) {
         model.dispose();
         model.doc.destroy();
       }
-      const jobKey = ["detached", context.generation, scope, await hash(bytes)];
+      const digest = await hash(bytes);
       const result = await saveBranch(
-        jobKey,
+        ["detached", context.generation, scope, digest],
         context,
         async () => {
           const missing = new Set<string>();
@@ -249,40 +330,48 @@ export async function recoverUnavailableBoard(roomId: string) {
         },
         check
       );
-      copies.push(result);
+      copies.push({ ...result, scope, digest });
       for (const row of matching) remaining.delete(row.batchId);
     }
-    if (remaining.size || (!link && !copies.length))
-      throw new Error("离线稿缺少匹配的基线，保留草稿");
-    await assertLost();
-    if (link) {
-      await verifyPersonalBoard(context, link);
-      check();
-      await detachBoard(link);
+    if (remaining.size || !copies.length) throw new Error("离线稿缺少匹配的基线，保留草稿");
+    const receipt = { id: crypto.randomUUID(), batches: await recoveryBatches(drafts), copies };
+    const result = resultFor(receipt);
+    await assertLost(serverUrl, roomId, check);
+    if (link) await verifyPersonalBoard(context, link);
+    const rejected = [...state.rejected];
+    if (state.pending.length || !state.blocked) {
+      rejected.push({
+        baseline: state.confirmed,
+        operations: state.pending,
+        state: Y.mergeUpdates([state.confirmed.state, ...state.pending.map(op => op.update)]),
+        reason: result.missing ? "COLLAB_ASSETS_MISSING" : "COLLAB_RECOVERED",
+      });
     }
-    if (state) {
-      check();
-      if (copies.some(c => c.missing)) {
-        // 缺件时保留离线分支。重新获得权限也不能把已经另存的修改自动发回房间。
-        const rejected = [...state.rejected];
-        if (state.pending.length || !state.blocked) {
-          rejected.push({
-            baseline: state.confirmed,
-            operations: state.pending,
-            state: Y.mergeUpdates([state.confirmed.state, ...state.pending.map(op => op.update)]),
-            reason: "COLLAB_ASSETS_MISSING",
-          });
-        }
-        await journal.save({ ...state, pending: [], rejected, blocked: true });
-      } else {
-        await journal.save({ ...state, blocked: false, pending: [], rejected: [] });
-        if (drafts.length) await boardOutbox.remove(drafts.map(d => d.batchId));
-      }
-    }
-    return {
-      id: copies.at(-1)?.id ?? link?.identity.documentId,
-      missing: copies.reduce((n, c) => n + c.missing, 0),
-    };
+    check();
+    const retained = { ...state, pending: [], rejected, blocked: true };
+    await journal.saveRecovery(retained, receipt, store => {
+      if (link) detachBoard(link, store);
+    });
+    if (!result.missing) await finishRecovery(owner, roomId, journal, retained, receipt);
+    return result;
+  } finally {
+    journal.close();
+  }
+}
+
+export async function discardUnavailableBoard(roomId: string, receiptId: string) {
+  const owner = await recoveryContext();
+  const { context, databaseName, serverUrl, check } = owner;
+  if (await bindingForRoom(context.database, roomId)) throw new Error("原白板尚未解绑");
+  await assertLost(serverUrl, roomId, check);
+  const journal = await openRoomJournal(JSON.stringify([databaseName, roomId]), context.generation);
+  try {
+    const state = await journal.load();
+    const receipt = journal.recovery;
+    if (!state || !receipt || receipt.id !== receiptId || !resultFor(receipt).missing)
+      throw new Error("恢复副本已变化，已保留离线草稿");
+    await verifyCopies(owner, receipt);
+    await finishRecovery(owner, roomId, journal, state, receipt);
   } finally {
     journal.close();
   }
