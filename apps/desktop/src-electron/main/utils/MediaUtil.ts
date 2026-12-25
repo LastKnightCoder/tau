@@ -273,7 +273,7 @@ export default class MediaUtil {
     outputPath: string,
     onProgress?: (progress: number) => void,
     signal?: AbortSignal,
-    options: { hls?: boolean } = {}
+    options: { hls?: boolean; onFailureStderr?: (stderr: string) => void } = {}
   ): Promise<void> {
     signal?.throwIfAborted();
     await FfmpegService.ensureFluentFfmpegPath();
@@ -309,7 +309,10 @@ export default class MediaUtil {
           if (!signal?.aborted && onProgress) onProgress(progress.percent || 0);
         })
         .on("end", () => complete())
-        .on("error", complete)
+        .on("error", (error, _stdout, stderr) => {
+          if (!signal?.aborted && stderr) options.onFailureStderr?.(stderr);
+          complete(error);
+        })
         .output(outputPath)
         .run();
     });

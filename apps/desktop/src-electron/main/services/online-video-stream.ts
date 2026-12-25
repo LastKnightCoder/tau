@@ -42,6 +42,7 @@ export interface OpenVideoStreamOptions {
   mimeType?: string;
   expiresAt?: number;
   refresh?: StreamRefreshFn;
+  onUpstreamStatus?: (status: number) => void;
 }
 
 export interface OpenedVideoStream {
@@ -70,6 +71,7 @@ interface StreamSession {
   mimeType?: string;
   expiresAt?: number;
   refresh?: StreamRefreshFn;
+  onUpstreamStatus?: (status: number) => void;
   refreshInFlight?: Promise<boolean>;
   lastRefreshedAt: number;
   version: number;
@@ -168,6 +170,7 @@ export class OnlineVideoStreamService {
       mimeType: options.mimeType,
       expiresAt: options.expiresAt,
       refresh: options.refresh,
+      onUpstreamStatus: options.onUpstreamStatus,
       lastRefreshedAt: 0,
       version: 0,
       resources: new Map(),
@@ -439,10 +442,9 @@ export class OnlineVideoStreamService {
       const url = await this.resourceUrl(session, entry, req);
       controller.signal.throwIfAborted();
       const version = session.version;
-      return {
-        response: await this.fetchUpstream(session, url, req, controller, playlist),
-        version,
-      };
+      const response = await this.fetchUpstream(session, url, req, controller, playlist);
+      session.onUpstreamStatus?.(response.status);
+      return { response, version };
     };
     let result = await send();
     const status = result.response.status;

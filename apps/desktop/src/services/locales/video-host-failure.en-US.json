@@ -3,6 +3,7 @@
   "failure.variants": "The plugin did not return any quality options",
   "failure.variant": "The quality option returned by the plugin is invalid",
   "failure.playback": "The playback source returned by the plugin is invalid",
+  "failure.audioExtraction": "Could not extract audio from the online video",
   "failure.captions": "The captions returned by the plugin are invalid",
   "failure.captionTime": "The caption timestamps returned by the plugin are invalid",
   "failure.providerDuplicate": "This plugin has already registered a provider",
