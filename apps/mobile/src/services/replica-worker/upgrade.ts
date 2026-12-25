@@ -422,11 +422,10 @@ export async function upgradeMobileReplica(
       }
       const fields = new ReplayFields(file, true);
       const catalog = readReplicationCatalog(driver.db);
-      const historical = window && !window.active;
-      const sealed =
-        historical && window?.rules
-          ? readSealedRules(driver.db, window.rules, window.revision)
-          : undefined;
+      const historical = window?.active === false ? window : undefined;
+      const sealed = historical?.rules
+        ? readSealedRules(driver.db, historical.rules, historical.revision)
+        : undefined;
       const policies = historical
         ? (sealed?.policies ?? previous.definition?.policies)
         : (input.policies ?? requireMainReplicationPolicies(catalog));
@@ -445,9 +444,9 @@ export async function upgradeMobileReplica(
         // 无游标的旧版标记可能已迁移业务表，但尚未将中间代指纹装入 replica_state。
         const compatible = sealed
           ? profile.hash === sealed.profile
-          : window.segment === "" &&
+          : historical.segment === "" &&
             (profile.hash === previous.hash ||
-              (!window.original &&
+              (!historical.original &&
                 classifyReplicaSchemaChange(previous, profile).kind === "additive"));
         if (!compatible) throw new Error("REPLICA_PROFILE_CHANGED: 历史布局与封存规则不符");
       }
