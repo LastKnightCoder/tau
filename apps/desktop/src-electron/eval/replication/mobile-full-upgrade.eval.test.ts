@@ -163,6 +163,7 @@ it.runIf(
     let meter: ReturnType<typeof measureReplay> | undefined;
     const edits: number[] = [];
     const injectFaults = layoutReplay && !replayMiB && !businessSource;
+    const largeCapture = injectFaults && process.env.TAU_MOBILE_LARGE_CAPTURE === "1";
     const layoutEdits = businessSource ? 27 : layoutReplay ? (injectFaults ? 4 : 3) : 0;
     const originalHash = await sha256(source);
     const original = new Database(source, { readonly: true, fileMustExist: true });
@@ -413,7 +414,10 @@ it.runIf(
         sql: businessSource
           ? `UPDATE contents SET update_time=update_time+2 WHERE id=${1 + (index % 32)}; UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='${index % 8}'`
           : layoutReplay
-            ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'"
+            ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'" +
+              (largeCapture && index === 0
+                ? ";INSERT INTO pomodoro_presets(name,mode,create_time,update_time) SELECT printf('%.*c',720000,column1),'focus',1,1 FROM (VALUES('x'),('y'),('z'))"
+                : "")
             : "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
       });
       if (meter) edits.push(performance.now() - started);
@@ -1119,7 +1123,7 @@ it.runIf(
       expect(current.checkpoint).toEqual(old.checkpoint);
       const byId = new Map(current.events.map(event => [event.id, event.payload]));
       for (const event of old.events) expect(byId.get(event.id)).toBe(event.payload);
-      if (fullNetwork) {
+      if (fullNetwork || largeCapture) {
         // 来源索引随原事件保留，发布确认以提供方原字节和冷重开零PUT核验。
         const previousEvents = new Set(old.events.map(event => event.id));
         expect(current.outbox).toEqual(
@@ -1132,6 +1136,13 @@ it.runIf(
             left.event_id < right.event_id ? -1 : left.event_id === right.event_id ? 0 : 1
           )
         );
+      }
+      if (largeCapture) {
+        // 流式批次可以拆成多个事件，每个新事件都须有且只有一条待发原件。
+        expect(current.events.length).toBeGreaterThanOrEqual(
+          old.events.length + originalFactBatches + extraEdits + edited.size + layoutEdits
+        );
+      } else if (fullNetwork) {
         if (coldOnly) {
           expect(current.events).toEqual(old.events);
           expect((report.upgrade as { puts: string[] }).puts).toEqual([]);
@@ -1171,6 +1182,15 @@ it.runIf(
           expect(
             db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
           ).toBe(1 + extraEdits + layoutEdits);
+        if (largeCapture)
+          expect(
+            db
+              .prepare(
+                "SELECT substr(name,1,1) FROM pomodoro_presets WHERE length(name)=720000 AND name=printf('%.*c',720000,substr(name,1,1)) ORDER BY name"
+              )
+              .pluck()
+              .all()
+          ).toEqual(["x", "y", "z"]);
         expect(
           db
             .prepare(

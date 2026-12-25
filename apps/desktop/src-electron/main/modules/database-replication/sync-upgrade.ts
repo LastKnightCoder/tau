@@ -49,21 +49,30 @@ export interface SyncUpgradeResult {
 }
 
 // 前缀只能在同一规则、时间环境和逐页相同的冻结输入上使用。损坏或缺失时完整重验。
-function upgradeCheckpoint(job: SyncUpgradeJob, db: Database.Database, check: () => void) {
+function upgradeCheckpoint(
+  job: SyncUpgradeJob,
+  db: Database.Database,
+  check: () => void,
+  window?: LayoutWindow
+) {
   const image = upgradeImageDigest(db, check);
   const stamp = canonicalJson([
     perfBuildId,
     image,
     job.boundary,
     job.target,
+    window
+      ? [window.segment, window.revision, window.through, window.configuration.profileHash]
+      : null,
     Intl.DateTimeFormat().resolvedOptions().timeZone,
     new Date().toDateString(),
   ]);
   const digest = (value: string) => createHash("sha256").update(stamp).update(value).digest("hex");
+  const limit = (name: string) => (name === "replay.json" ? 4 * 1024 * 1024 : 128 * 1024);
   const read = (name: string): string | undefined => {
     const path = join(job.directory, name);
     try {
-      if (statSync(path).size <= 128 * 1024) {
+      if (statSync(path).size <= limit(name)) {
         const saved = JSON.parse(readFileSync(path, "utf8"));
         if (typeof saved.value === "string" && digest(saved.value) === saved.digest)
           return saved.value;
@@ -77,7 +86,9 @@ function upgradeCheckpoint(job: SyncUpgradeJob, db: Database.Database, check: ()
     const path = join(job.directory, name);
     const next = path + "." + randomUUID();
     try {
-      writeFileSync(next, JSON.stringify({ value, digest: digest(value) }), {
+      const raw = JSON.stringify({ value, digest: digest(value) });
+      if (Buffer.byteLength(raw) > limit(name)) return;
+      writeFileSync(next, raw, {
         mode: 0o600,
         flag: "wx",
       });
@@ -90,8 +101,14 @@ function upgradeCheckpoint(job: SyncUpgradeJob, db: Database.Database, check: ()
   const budget = 32 * 1024 * 1024;
   return {
     facts: { prefix: read("facts.json"), save: (value: string) => save("facts.json", value) },
+    capture: { prefix: read("capture.json"), save: (value: string) => save("capture.json", value) },
+    replay: {
+      prefix: read("replay.json"),
+      save: (value: string) => save("replay.json", value),
+      invalidate: () => save("replay.json", ""),
+    },
     async reuse() {
-      if (job.boundary.archive) return;
+      if (window || job.boundary.archive) return;
       const sha256 = read("ready.json");
       if (!sha256 || !/^[0-9a-f]{64}$/.test(sha256)) return;
       const file = job.file + ".changes";
@@ -107,7 +124,7 @@ function upgradeCheckpoint(job: SyncUpgradeJob, db: Database.Database, check: ()
     },
     async seal(byteLength: number, sha256: string) {
       // 转换旧队列时生成的事件必须与该次前缀确认一同提交，不复用跨轮生成的编号。
-      if (job.boundary.archive || !byteLength || byteLength > budget) return;
+      if (window || job.boundary.archive || !byteLength || byteLength > budget) return;
       const temp = sealed + "." + randomUUID();
       try {
         await copyFile(job.file + ".changes", temp);
@@ -178,7 +195,8 @@ export async function planSyncUpgrade(
   const { capture, boundary, policies } = job;
   let nextSpaceCheck = 0;
   const yieldToWriter = () => {
-    if (boundary.layout && performance.now() >= nextSpaceCheck) {
+    if (performance.now() >= nextSpaceCheck) {
+      checkUpgradeReserve(job.file);
       checkUpgradeReserve(job.directory);
       nextSpaceCheck = performance.now() + 500;
     }
@@ -193,6 +211,7 @@ export async function planSyncUpgrade(
   const create = () => createReplicaChangesetFile(dirname(job.file));
   const archiveOnly = !!(boundary.layout && boundary.archive && !readPrefix(db));
   let window: LayoutWindow | undefined;
+  let checkpoint: ReturnType<typeof upgradeCheckpoint> | undefined;
   let target = job.target;
   let activePolicies = policies;
   const previousProfiles = async (hash: string) => {
@@ -214,6 +233,7 @@ export async function planSyncUpgrade(
     }
     if (window.pending) {
       const current = window;
+      checkpoint = upgradeCheckpoint(job, db, yieldToWriter, window);
       await convertCaptureSnapshot(
         db,
         {
@@ -229,7 +249,8 @@ export async function planSyncUpgrade(
           progress({ stage: "registering", upgrade: "install" });
           await confirm({ window: current, batch, acknowledged: batch.receipts.length });
         },
-        target === boundary.from ? undefined : installProfile
+        target === boundary.from ? undefined : installProfile,
+        checkpoint.capture
       );
       return;
     }
@@ -277,7 +298,7 @@ export async function planSyncUpgrade(
       )
         throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
       check();
-      const checkpoint = window ? undefined : upgradeCheckpoint(job, db, check);
+      checkpoint ??= upgradeCheckpoint(job, db, yieldToWriter, window);
       const staged = await checkpoint?.reuse();
       if (staged) {
         check();
@@ -299,7 +320,8 @@ export async function planSyncUpgrade(
           eventWindow: false,
           diagnosticRole: "candidate",
           yieldUpgrade: async () => yieldToWriter(),
-          upgradeCheckpoint: checkpoint?.facts,
+          upgradeCheckpoint: checkpoint.facts,
+          replayCheckpoint: checkpoint.replay,
           stageReplayFields: input => fields.stage(input),
           stageInstall: driver => fields.install(driver, job.file),
           onUpgradeProgress: p => {

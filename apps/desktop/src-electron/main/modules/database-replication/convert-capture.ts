@@ -15,7 +15,8 @@ export async function convertCaptureSnapshot(
   job: DesktopCaptureJob,
   check: () => void,
   confirm: (input: DesktopCaptureCommit) => Promise<void>,
-  confirmUpgrade?: () => Promise<void>
+  confirmUpgrade?: () => Promise<void>,
+  checkpoint?: import("@tau/database-replication/store").ReplicaStoreOptions["upgradeCheckpoint"]
 ) {
   db.pragma("cache_size=-8192");
   db.pragma("temp_store=FILE");
@@ -70,6 +71,7 @@ export async function convertCaptureSnapshot(
         previousProfiles: job.previousProfiles,
         initialization: "resume",
         onBootstrapProgress: check,
+        fileCapture: checkpoint ? { yieldToHost: async () => check(), checkpoint } : undefined,
       },
       createDriver: unavailable,
       stageCaptureRow: row => fields.stageRow(row),

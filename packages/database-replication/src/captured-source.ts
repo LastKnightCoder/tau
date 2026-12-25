@@ -1078,12 +1078,21 @@ export class CapturedSourcePlanner {
           this.options.createCaptureSpool &&
           this.access.localInverse &&
           !driver.pages &&
-          !recovery &&
           !batch.bytes
         ) {
           if (receipts.length) break;
-          localOnly = false;
+          await store.preparePageFacts(this.options.storeOptions?.onBootstrapProgress);
+          this.check();
+          let needsRecovery = false;
           withCaptureFile(driver, batch, this.options.createCaptureSpool, source => {
+            if (recovery) {
+              visitCapturePages(driver, source, rows => {
+                this.check();
+                if (rows.some(row => recovery.tables.includes(row.table))) needsRecovery = true;
+              });
+              if (needsRecovery) return;
+            }
+            localOnly = false;
             store.applyCapturedStream(
               source,
               table => touched.add(table),
@@ -1091,13 +1100,15 @@ export class CapturedSourcePlanner {
               this.options.stageCaptureRow
             );
           });
-          receipts.push({
-            id: batch.id,
-            transactionId: batch.transactionId,
-            payloadHash: batch.payloadHash,
-          });
-          total += batch.length;
-          break;
+          if (!needsRecovery) {
+            receipts.push({
+              id: batch.id,
+              transactionId: batch.transactionId,
+              payloadHash: batch.payloadHash,
+            });
+            total += batch.length;
+            break;
+          }
         }
         if (batch.length > (this.options.maxBytes ?? maxCaptureBytes))
           throw new Error("单份原生捕获超过本轮转换预算，原批次保留");

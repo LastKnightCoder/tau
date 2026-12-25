@@ -303,15 +303,13 @@ export function* auditStoredReplicaFacts(
       return true;
     };
     // WASM 文件快照也要限制单页解码量，压缩正文展开后会同时持有逻辑值与物理值。
-    const wasmFile =
-      !driver.pages && !driver.db.memory && Reflect.get(driver.db, "betterSqlite3") === false;
-    const pageLimit = wasmFile ? 128 * 1024 : driver.pages || audit ? 512 * 1024 : undefined;
+    const pageLimit = driver.auditPageBytes ?? (driver.pages || audit ? 512 * 1024 : undefined);
     const bindings: IdentityBinding[] = [];
     for (const page of pages ??
       rows.scanCurrentPages(driver.pages ? 32 : 64, bindings, pageLimit, audit?.cursor)) {
       const physical = new PhysicalRows(profile, page, bindings, driver.db, codecs, {
         existingOnly: true,
-        live: audit || wasmFile ? available : undefined,
+        live: audit || driver.auditPageBytes ? available : undefined,
         row: ref => rows.current(ref),
         binding: ref => rows.byReference(ref),
       });

@@ -198,6 +198,8 @@ export async function upgradeMobileReplica(
     }
   };
   const spools = await storage.spools();
+  let batchFile: Awaited<ReturnType<typeof storage.overlay>> | undefined;
+  let captureFile: Awaited<ReturnType<typeof storage.overlay>> | undefined;
   try {
     const { previous, history, finalizing } = await step("read-original-profile", () =>
       readPages(async ({ driver: original }) => {
@@ -234,11 +236,17 @@ export async function upgradeMobileReplica(
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
+    batchFile = await storage.overlay("capture");
+    const batches = batchFile;
+    captureFile = await storage.overlay("capture");
+    const captureFields = new ReplayFields(captureFile, true);
     let useFile = !!input.boundary;
     const capture = await createMobileCapturePlanner(
       scope,
       {
         ...options,
+        createCaptureSpool: () => tailSpool(batches),
+        stageCaptureRow: row => captureFields.stageRow(row),
         storeOptions: { ...options.storeOptions, diagnostics, onBootstrapProgress: progress },
         onRewind: (checked, checkedTotal) =>
           progress?.({ stage: "preparing-local", checked, checkedTotal }),
@@ -287,6 +295,8 @@ export async function upgradeMobileReplica(
       });
     } finally {
       await capture.planner.close();
+      captureFile.close();
+      captureFile = undefined;
     }
     // 旧队尾是冻结时的编号。原件确认完成后，磁盘回放会从新快照复核实际队首。
     if (
@@ -344,6 +354,7 @@ export async function upgradeMobileReplica(
     let scratch: Awaited<ReturnType<typeof storage.overlay>> | undefined;
     let checkpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
     let replayCheckpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
+    let captureCheckpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
     let completed = false;
     let committing = false;
     let proof: ReplicaUpgradeFacts | undefined;
@@ -386,7 +397,7 @@ export async function upgradeMobileReplica(
           driver,
           input.boundary.layout,
           scope.configuration,
-          () => tailSpool(file),
+          () => tailSpool(batches),
           () => undefined
         );
       } else if (input.boundary) {
@@ -396,7 +407,7 @@ export async function upgradeMobileReplica(
           driver,
           scope.configuration,
           BigInt(input.boundary.through),
-          () => tailSpool(file),
+          () => tailSpool(batches),
           () => undefined
         );
         if (
@@ -438,6 +449,16 @@ export async function upgradeMobileReplica(
       const materializingUnknown = driver.db
         .prepare("SELECT 1 FROM replica_unknown_state LIMIT 1")
         .get();
+      if (input.boundary && prepared.status === "snapshot") {
+        const { id } = input.boundary;
+        const image = window
+          ? JSON.stringify([prepared.sha256, window.segment, window.revision, window.through])
+          : prepared.sha256;
+        checkpoint = await auditCheckpoint(id, image, profile.hash, "facts");
+        replayCheckpoint = await auditCheckpoint(id, image, profile.hash, "replay");
+        if (window?.pending)
+          captureCheckpoint = await auditCheckpoint(id + "-capture", image, profile.hash, "facts");
+      }
       const installProfile = async () => {
         let store: ReplicaStore | undefined;
         let spool: ReplicaChangesetSpool | undefined;
@@ -571,7 +592,7 @@ export async function upgradeMobileReplica(
                 driver,
                 window.configuration,
                 through,
-                () => tailSpool(file),
+                () => tailSpool(batches),
                 () => undefined
               );
           }
@@ -583,14 +604,24 @@ export async function upgradeMobileReplica(
             .prepare("UPDATE replica_capture_batches SET configuration=?")
             .run(JSON.stringify(configuration));
           let opened = false;
+          const segmentOptions = originalCaptureOptions(profile, previousProfiles);
           const segment = await createMobileCapturePlanner(
             scope,
             {
-              ...originalCaptureOptions(profile, previousProfiles),
+              ...segmentOptions,
+              storeOptions: {
+                ...segmentOptions.storeOptions,
+                onBootstrapProgress: progress,
+                fileCapture: {
+                  yieldToHost: () => yieldReplicaWorker(waitForForeground),
+                  checkpoint: captureCheckpoint,
+                },
+              },
               // 同代重启后有追加，必须等原生重新核准本次冻结的完整范围，才能复用这份副本。
               confirmUpgrade:
                 !hasApprovedBatches || (window.active && extended) ? installProfile : undefined,
-              createCaptureSpool: () => tailSpool(file),
+              createCaptureSpool: () => tailSpool(batches),
+              stageCaptureRow: row => fields.stageRow(row),
               maxBatches: 24,
               onRewind: (checked, checkedTotal) =>
                 progress?.({ stage: "preparing-local", checked, checkedTotal }),
@@ -612,15 +643,12 @@ export async function upgradeMobileReplica(
           try {
             const status = await drainCapturedChanges(segment.planner, () => undefined);
             if (status === "isolated") throw new Error("REPLICA_CAPTURE_PENDING");
+            completed = true;
           } finally {
             await segment.planner.close();
           }
           return;
         }
-      } else if (input.boundary && prepared.status === "snapshot") {
-        const { id } = input.boundary;
-        checkpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "facts");
-        replayCheckpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "replay");
       }
       await installProfile();
     } catch (error) {
@@ -629,11 +657,14 @@ export async function upgradeMobileReplica(
       throw error;
     } finally {
       scratch?.close();
+      await captureCheckpoint?.close(completed);
       await checkpoint?.close(completed);
       await replayCheckpoint?.close(completed);
       if (driver.db.open) driver.close();
     }
   } finally {
+    captureFile?.close();
+    batchFile?.close();
     await spools.close();
     await runtime.closePlanningFiles();
   }

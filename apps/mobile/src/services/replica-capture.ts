@@ -67,6 +67,13 @@ export async function createMobileCapturePlanner(
   const yieldToHost = () => yieldReplicaWorker(upgrade?.waitForForeground);
   const storeOptions = {
     ...options.storeOptions,
+    fileCapture: {
+      ...options.storeOptions?.fileCapture,
+      async yieldToHost() {
+        await yieldToHost();
+        check();
+      },
+    },
     pageSession: overlay
       ? {
           check,
