@@ -1,9 +1,9 @@
 import { randomUUID, createHash } from "node:crypto";
-import { mkdir, open, readdir, rm, writeFile, lstat } from "node:fs/promises";
+import { mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type Database from "better-sqlite3";
+import Database from "better-sqlite3";
 import { readPrefix } from "@tau/database-replication/capture-layout";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
@@ -31,27 +31,44 @@ import { ReplicaDriver } from "./driver";
 
 export const upgradeKey = "replica:pending-upgrade";
 const upgradeId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const ownerFile = (db: Database.Database, generation: string) =>
-  ".owner-" +
-  createHash("sha256")
-    .update(canonicalJson([db.name, generation]))
-    .digest("hex");
+// 只认登记中属于同一资料库代次的路径，移动资料库后仍能接续原目录。
+function ownerFiles(db: Database.Database, generation: string, historicalFiles: readonly string[]) {
+  return [db.name, ...historicalFiles].map(
+    file =>
+      ".owner-" +
+      createHash("sha256")
+        .update(canonicalJson([file, generation]))
+        .digest("hex")
+  );
+}
 
-// 目录由多个资料库共享。只回收本库上次在结构事务前中断的副本。
-async function discardPreparations(
+// 结构提交之前或最终确认之后都可能强退。仅凭目录名或 PID 无法确认归属。
+export async function discardPreparations(
   db: Database.Database,
   root: string,
   generation: string,
-  check: () => void
+  check: () => void,
+  historicalFiles: readonly string[] = []
 ) {
   const base = join(root, "replica-upgrades");
-  const owner = ownerFile(db, generation);
+  const owners = ownerFiles(db, generation, historicalFiles);
   for (const entry of await readdir(base, { withFileTypes: true }).catch(() => [])) {
     if (!entry.isDirectory() || !upgradeId.test(entry.name)) continue;
     const directory = join(base, entry.name);
-    if (!(await lstat(join(directory, owner)).catch(() => undefined))?.isFile()) continue;
+    const marks = (await readdir(directory, { withFileTypes: true }).catch(() => [])).filter(item =>
+      item.name.startsWith(".owner-")
+    );
+    if (marks.length !== 1 || !marks[0].isFile() || !owners.includes(marks[0].name)) continue;
     check();
-    if (hasPendingUpgrade(db)) invalid();
+    if (!db.open || hasPendingUpgrade(db)) return;
+    const lock = lockUpgradeDirectory(directory);
+    if (!lock) continue;
+    try {
+      // 预备旧副本也持有同一把锁。获得锁后再检查提交结果，目录 ID 不复用。
+      if (hasPendingUpgrade(db)) return;
+    } finally {
+      lock.close();
+    }
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
 }
@@ -93,6 +110,7 @@ export interface PendingUpgrade {
   registration: ReplicaRegistration;
 }
 export interface DesktopSyncUpgrade extends PendingUpgrade {
+  historicalFiles?: readonly string[];
   progress?: import("@tau/database-replication/progress").ReplicaProgressListener;
   current(): Promise<void>;
 }
@@ -141,21 +159,43 @@ function availableSpace(directory: string) {
   return disk.bavail * disk.bsize;
 }
 
-// 强退后只回收本次升级中失去进程的工作目录，原始副本与回放见证由确认事务保留。
-export async function prepareUpgradeDirectory(root: string) {
+// 独立空库只持有操作系统文件锁，进程退出即释放，不阻塞业务库写入。
+function lockUpgradeDirectory(root: string) {
+  const lock = new Database(join(root, "planning.lock"), { timeout: 0 });
+  try {
+    lock.exec("BEGIN IMMEDIATE");
+    return lock;
+  } catch (error) {
+    lock.close();
+    if (error instanceof Error && Reflect.get(error, "code") === "SQLITE_BUSY") return;
+    throw error;
+  }
+}
+
+export async function prepareUpgradeDirectory(
+  root: string,
+  db: Database.Database,
+  generation: string,
+  historicalFiles: readonly string[] = []
+) {
   await mkdir(root, { recursive: true, mode: 0o700 });
-  for (const item of await readdir(root, { withFileTypes: true })) {
-    const match = item.isDirectory() && /^planning-(\d+)-[a-zA-Z0-9]{6}$/.exec(item.name);
-    if (!match) continue;
-    try {
-      process.kill(Number(match[1]), 0);
-    } catch (error) {
-      if (error instanceof Error && Reflect.get(error, "code") === "ESRCH") {
+  const lock = lockUpgradeDirectory(root);
+  if (!lock) throw new Error("REPLICA_CAPTURE_PENDING: 同一资料库正在规划升级");
+  try {
+    const owners = ownerFiles(db, generation, historicalFiles);
+    const entries = await readdir(root, { withFileTypes: true });
+    const marks = entries.filter(item => item.name.startsWith(".owner-"));
+    if (marks.length > 1 || marks.some(item => !item.isFile() || !owners.includes(item.name)))
+      invalid();
+    if (!marks.length) await writeFile(join(root, owners[0]), "", { flag: "wx", mode: 0o600 });
+    for (const item of entries) {
+      if (item.isDirectory() && /^planning-\d+-[a-zA-Z0-9]{6}$/.test(item.name))
         await rm(join(root, item.name), { recursive: true, force: true });
-        continue;
-      }
     }
-    throw new Error("REPLICA_CAPTURE_PENDING: 同一资料库正在规划升级");
+    return () => lock.close();
+  } catch (error) {
+    lock.close();
+    throw error;
   }
 }
 
@@ -196,7 +236,8 @@ export async function prepareLocalSchema(
   from: string,
   root: string,
   migrate: typeof ensureMainSchema,
-  check: () => void
+  check: () => void,
+  historicalFiles: readonly string[] = []
 ): Promise<PendingUpgrade> {
   const driver = new ReplicaDriver({}, db);
   const { sourceId, generation, epoch, actor } = registration;
@@ -362,7 +403,7 @@ export async function prepareLocalSchema(
   } else {
     if (active !== undefined) invalid();
     const stamp = driver.stamp();
-    await discardPreparations(db, root, generation, check);
+    await discardPreparations(db, root, generation, check, historicalFiles);
     if (stamp !== driver.stamp()) invalid();
     const through = String(
       db
@@ -381,14 +422,12 @@ export async function prepareLocalSchema(
     boundary = { ...identity, id, through };
     const directory = folder(id);
     let migrating = false;
+    let release: (() => void) | undefined;
     try {
       if (through !== "0") {
         await mkdir(join(root, "replica-upgrades"), { recursive: true, mode: 0o700 });
         await mkdir(directory, { mode: 0o700 });
-        await writeFile(join(directory, ownerFile(db, generation)), "", {
-          flag: "wx",
-          mode: 0o600,
-        });
+        release = await prepareUpgradeDirectory(directory, db, generation);
         const file = join(directory, "original.db");
         await db.backup(file, {
           progress: ({ totalPages, remainingPages }) => {
@@ -415,6 +454,8 @@ export async function prepareLocalSchema(
       migrate(db, { check, beforeCommit: record });
       if (!read.get(upgradeKey)) db.transaction(record).immediate();
     } catch (error) {
+      release?.();
+      release = undefined;
       if (boundary.through !== "0" && !read.get(upgradeKey)) {
         await rm(directory, { recursive: true, force: true });
         if (
@@ -427,6 +468,8 @@ export async function prepareLocalSchema(
           return resume(null);
       }
       throw error;
+    } finally {
+      release?.();
     }
   }
   check();

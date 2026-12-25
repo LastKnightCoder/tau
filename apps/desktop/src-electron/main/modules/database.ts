@@ -1003,6 +1003,7 @@ class DatabaseModule implements Module {
           assertCurrentSchema: () => assertCurrentMainSchema(database),
           migrateSchema,
           backgroundUpgradeDirectory: app.getPath("userData"),
+          historicalFiles: location.historicalRoots.map(root => join(root, location.name)),
           upgradeVerification: async () => ({
             directory: app.getPath("userData"),
             eventSchema: (await import("./domain-events")).domainEventSchema(database),

@@ -1,8 +1,8 @@
 import { perfBuildId } from "../../../../shared/perf-build";
 import Database from "better-sqlite3";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { copyFile, mkdir, rename, rm } from "node:fs/promises";
-import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   prepareLayoutWindow,
@@ -86,17 +86,19 @@ function upgradeCheckpoint(
   const save = (name: string, value: string) => {
     check();
     const path = join(job.directory, name);
-    const next = path + "." + randomUUID();
+    // 先写同卷的本轮私有规划目录，强退后残件也随快照回收。
+    const next = job.file + "." + name + ".tmp";
     try {
       const raw = JSON.stringify({ value, digest: digest(value) });
       if (Buffer.byteLength(raw) > limit(name)) return;
-      writeFileSync(next, raw, {
-        mode: 0o600,
-        flag: "wx",
-      });
+      writeFileSync(next, raw, { mode: 0o600, flag: "wx" });
       renameSync(next, path);
     } catch {
-      /* 未能保存进度不能代替最终提交。 */
+      try {
+        rmSync(next, { force: true });
+      } catch {
+        /* 随私有快照回收。 */
+      }
     }
   };
   const sealed = join(job.directory, "ready.changes");
@@ -127,12 +129,13 @@ function upgradeCheckpoint(
     async seal(byteLength: number, sha256: string) {
       // 转换旧队列时生成的事件必须与该次前缀确认一同提交，不复用跨轮生成的编号。
       if (window || job.boundary.archive || !byteLength || byteLength > budget) return;
-      const temp = sealed + "." + randomUUID();
+      const temp = job.file + ".ready.tmp";
       try {
         await copyFile(job.file + ".changes", temp);
         await rename(temp, sealed);
         save("ready.json", sha256);
       } catch {
+        await rm(temp, { force: true }).catch(() => undefined);
         check();
       }
     },

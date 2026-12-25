@@ -459,34 +459,41 @@ export function desktopLocalCapture(
       const pending: DesktopSyncUpgrade = upgrade;
       let progressed = false;
       const workspace = pending.directory;
-      if (pending.boundary.archive && pending.boundary.layout) {
-        const prefix = readPrefix(store.driver.db);
-        if (
-          prefix?.id === "" &&
-          prefix.last === pending.boundary.through &&
-          !store.driver.db
-            .prepare(
-              "SELECT 1 FROM replica_capture_batches WHERE id<=? UNION ALL SELECT 1 FROM replica_capture_parts WHERE batch_id<=? LIMIT 1"
-            )
-            .get(BigInt(prefix.last), BigInt(prefix.last))
-        )
-          await rm(join(workspace, "original.db"), { force: true }).catch(() => undefined);
-      }
-      await prepareUpgradeDirectory(workspace);
-      checkUpgradeSpace(store.driver.db, pending.boundary, workspace);
-      if (!pending.boundary.layout) checkpoint = startUpgradeCheckpoint(store, file, signal);
-      let nextReserve = 0;
-      const guard = () => {
-        check();
-        if (performance.now() >= nextReserve) {
-          checkUpgradeReserve(workspace);
-          checkUpgradeReserve(store.driver.db.name);
-          nextReserve = performance.now() + 500;
-        }
-        if (store.driver.stamp() !== stamp) throw new Error("REPLICA_PLAN_STALE");
-      };
-      stamp = store.driver.stamp();
+      const release = await prepareUpgradeDirectory(
+        workspace,
+        store.driver.db,
+        pending.boundary.generation,
+        pending.historicalFiles
+      );
       try {
+        check();
+        checkUpgrade(store.driver.db, pending.boundary);
+        if (pending.boundary.archive && pending.boundary.layout) {
+          const prefix = readPrefix(store.driver.db);
+          if (
+            prefix?.id === "" &&
+            prefix.last === pending.boundary.through &&
+            !store.driver.db
+              .prepare(
+                "SELECT 1 FROM replica_capture_batches WHERE id<=? UNION ALL SELECT 1 FROM replica_capture_parts WHERE batch_id<=? LIMIT 1"
+              )
+              .get(BigInt(prefix.last), BigInt(prefix.last))
+          )
+            await rm(join(workspace, "original.db"), { force: true }).catch(() => undefined);
+        }
+        checkUpgradeSpace(store.driver.db, pending.boundary, workspace);
+        if (!pending.boundary.layout) checkpoint = startUpgradeCheckpoint(store, file, signal);
+        let nextReserve = 0;
+        const guard = () => {
+          check();
+          if (performance.now() >= nextReserve) {
+            checkUpgradeReserve(workspace);
+            checkUpgradeReserve(store.driver.db.name);
+            nextReserve = performance.now() + 500;
+          }
+          if (store.driver.stamp() !== stamp) throw new Error("REPLICA_PLAN_STALE");
+        };
+        stamp = store.driver.stamp();
         await pending.current();
         const snapshot = await backupDesktopRollup(
           { driver: store.driver, workspace },
@@ -537,14 +544,14 @@ export function desktopLocalCapture(
             }
           );
           if (!progressed) throw new Error("REPLICA_UPGRADE_STALE");
-          if (!upgrade)
-            await rm(directory, { recursive: true, force: true }).catch(() => undefined);
         } finally {
           foreground = undefined;
           await snapshot.close();
         }
       } finally {
         stamp = undefined;
+        release();
+        if (!upgrade) await rm(workspace, { recursive: true, force: true }).catch(() => undefined);
       }
       check();
       if (upgrade) await yieldTask();

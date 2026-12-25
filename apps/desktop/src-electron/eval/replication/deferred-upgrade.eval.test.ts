@@ -12,16 +12,29 @@ import {
 } from "./business-layout";
 import { managedReplicaDatabase } from "../../main/modules/database-replication/managed";
 import { ContentDocumentTable } from "../../main/modules/tables/content-document";
-import { fileDigest, upgradeKey } from "../../main/modules/database-replication/pending-upgrade";
+import {
+  discardPreparations,
+  fileDigest,
+  prepareUpgradeDirectory,
+  upgradeKey,
+} from "../../main/modules/database-replication/pending-upgrade";
 import { it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, writeFileSync, readFileSync, renameSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
-import { recoverMainReplicaProfile } from "@tau/database-replication/main/profile-material";
+import {
+  recoverMainReplicaProfile,
+  rememberCapturePolicies,
+  rememberMainReplicaProfileStep,
+} from "@tau/database-replication/main/profile-material";
+import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
+import { sealLayout } from "../../main/modules/database-replication/capture-layout";
+import { capture } from "./multigeneration-fixture";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { requireMainReplicationPolicies } from "@tau/db-schema/main-replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
@@ -200,6 +213,130 @@ function healthy(db: Database.Database) {
   expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
   expect(db.pragma("foreign_key_check")).toEqual([]);
 }
+
+it("回收同一进程号的孤立快照，提交后重开只清理本库本代的无锁目录", async ({ onTestFinished }) => {
+  const base = fs.mkdtempSync(join(tmpdir(), "replica-workspace-"));
+  const file = join(base, "main.db");
+  const db = new Database(file);
+  const other = new Database(join(base, "other.db"));
+  onTestFinished(() => {
+    if (db.open) db.close();
+    other.close();
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+  for (const library of [db, other])
+    library.exec("CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)");
+  const generation = randomUUID();
+  const id = randomUUID();
+  const directory = (id: string) => join(base, "replica-upgrades", id);
+  const root = directory(id);
+  fs.mkdirSync(root, { recursive: true });
+  const archive = join(root, "original.db");
+  writeFileSync(archive, "original");
+  const create = (workspace: string) => {
+    const snapshot = fs.mkdtempSync(join(workspace, `planning-${process.pid}-`));
+    writeFileSync(join(snapshot, "snapshot.db"), "snapshot");
+    return snapshot;
+  };
+  db.prepare("INSERT INTO schema_meta VALUES(?,?,1)").run(
+    upgradeKey,
+    canonicalJson({ generation, id })
+  );
+  const abandonedSnapshot = async (
+    workspace: string,
+    library: Database.Database,
+    owner: string
+  ) => {
+    const unlock = await prepareUpgradeDirectory(workspace, library, owner);
+    try {
+      return create(workspace);
+    } finally {
+      unlock();
+    }
+  };
+  const orphan = await abandonedSnapshot(root, db, generation);
+  await discardPreparations(db, base, generation, () => undefined);
+  expect(readFileSync(join(orphan, "snapshot.db"), "utf8")).toBe("snapshot");
+  const release = await prepareUpgradeDirectory(root, db, generation);
+  let active: string;
+  try {
+    expect(fs.existsSync(orphan)).toBe(false);
+    active = create(root);
+    await expect(prepareUpgradeDirectory(root, db, generation)).rejects.toThrow(
+      "REPLICA_CAPTURE_PENDING"
+    );
+    expect(readFileSync(archive, "utf8")).toBe("original");
+    db.prepare("DELETE FROM schema_meta WHERE key=?").run(upgradeKey);
+    await discardPreparations(db, base, generation, () => undefined);
+    expect(readFileSync(join(active, "snapshot.db"), "utf8")).toBe("snapshot");
+  } finally {
+    // 模拟确认提交后、释放快照前进程退出，只有操作系统锁随进程释放。
+    release();
+  }
+  const previous = directory(randomUUID());
+  await abandonedSnapshot(previous, db, generation);
+  const otherLibrary = await abandonedSnapshot(directory(randomUUID()), other, generation);
+  const otherGeneration = await abandonedSnapshot(directory(randomUUID()), db, randomUUID());
+  db.close();
+  const moved = join(base, "moved", "main.db");
+  fs.mkdirSync(join(base, "moved"));
+  renameSync(file, moved);
+  const reopened = new Database(moved, { fileMustExist: true });
+  try {
+    await expect(prepareUpgradeDirectory(root, reopened, generation)).rejects.toThrow(
+      "REPLICA_UPGRADE_STALE"
+    );
+    await discardPreparations(reopened, base, generation, () => undefined);
+    expect(readFileSync(join(active, "snapshot.db"), "utf8")).toBe("snapshot");
+    expect(fs.existsSync(previous)).toBe(true);
+    const unlock = await prepareUpgradeDirectory(root, reopened, generation, [file]);
+    try {
+      expect(readFileSync(archive, "utf8")).toBe("original");
+      expect(fs.existsSync(active)).toBe(false);
+    } finally {
+      unlock();
+    }
+    await discardPreparations(reopened, base, generation, () => undefined, [file]);
+    expect(fs.existsSync(root)).toBe(false);
+    expect(fs.existsSync(previous)).toBe(false);
+    for (const snapshot of [otherLibrary, otherGeneration])
+      expect(readFileSync(join(snapshot, "snapshot.db"), "utf8")).toBe("snapshot");
+  } finally {
+    reopened.close();
+  }
+});
+
+it("检查点发布失败且主库提交中断时，立即释放临时文件并允许重试", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "checkpoint.db");
+  const registration = await seedOldUpgrade(file, 12, 3);
+  const session = await openUpgradeFixture(file, registration, workers.directory, workers);
+  try {
+    const { db, pending, store } = session;
+    if (!pending) throw new Error("缺少升级标记");
+    const original = history(db);
+    // 同名目录让文件在写出之后发布失败。阻断最终事务，避免整目录清理掩盖残件。
+    const targets = ["facts.json", "ready.changes"];
+    for (const name of targets) fs.mkdirSync(join(pending.directory, name), { recursive: true });
+    db.exec(`CREATE TEMP TRIGGER interrupt BEFORE DELETE ON main.schema_meta
+      WHEN OLD.key='replica:pending-upgrade' BEGIN SELECT RAISE(ABORT,'interrupt commit'); END`);
+    await expect(store.reconcileRemote()).rejects.toThrow("interrupt commit");
+    expect(history(db)).toEqual(original);
+    expect(
+      fs
+        .readdirSync(pending.directory)
+        .filter(file => targets.some(name => file.startsWith(name + ".")))
+    ).toEqual([]);
+    db.exec("DROP TRIGGER interrupt");
+    await store.reconcileRemote();
+    expect(session.queue.pending()).toBe(false);
+    expect(history(db).events).toEqual(original.events);
+    store.assertOriginalReplay();
+    healthy(db);
+  } finally {
+    session.close();
+  }
+}, 60000);
 
 it("主库迁移提交前空间耗尽，重开仍是完整旧库，恢复空间后能接续旧编辑", async ({
   onTestFinished,
@@ -987,13 +1124,21 @@ it.runIf(!!businessSource)(
 );
 
 // 升级时先转换旧端可见的行。提前写入远端字段会破坏新编辑的写前值。
-it.for([false, true])(
-  "远端新增字段与旧端离线编辑在升级和重开后均保留（分段 %s）",
+it.for(["归档", "分段", "三代"])(
+  "远端新增字段与旧端离线编辑在升级和重开后均保留（%s）",
   { timeout: 60000 },
-  async (segmented, { onTestFinished }) => {
+  async (mode, { onTestFinished }) => {
     const workers = await upgradeWorkers(onTestFinished);
     const file = join(workers.directory, "unknown.db");
-    const registration = await seedOldUpgrade(file, 12, 3);
+    const multi = mode === "三代";
+    const revision = multi ? SCHEMA_REVISION - 1 : SCHEMA_REVISION;
+    const registration = await seedOldUpgrade(
+      file,
+      12,
+      3,
+      false,
+      multi ? "before-deletion-key" : undefined
+    );
     const driver = new ReplicaDriver({}, file);
     const { definition } = await recoverMainReplicaProfile(driver.db, registration.profileHash);
     if (!definition) throw new Error("原规则缺失");
@@ -1022,6 +1167,7 @@ it.for([false, true])(
     const peer = new ReplicaDriver();
     const remote = { ...identity, actor: "remote" };
     initializeReplicaMainSchema(peer.db, "remote");
+    if (multi) peer.db.exec("ALTER TABLE pomodoro_presets DROP COLUMN deletion_key");
     const index = peer.db
       .prepare("SELECT sql FROM sqlite_schema WHERE name='idx_vlr_pending_clip'")
       .pluck()
@@ -1058,7 +1204,7 @@ it.for([false, true])(
     try {
       old.acceptSchema({
         protocolEpoch: options.protocolEpoch,
-        schemaRevision: SCHEMA_REVISION,
+        schemaRevision: revision,
         profileHash: source.profile.hash,
         material: await source.schemaMaterial(),
       });
@@ -1078,7 +1224,53 @@ it.for([false, true])(
       source.close();
       old.close();
     }
-    if (segmented)
+    if (multi) {
+      // 中间代已经能识别远端字段，但写入时尚未确认旧原件或物化字段。
+      const middle = new ReplicaDriver({}, file);
+      const { db } = middle;
+      try {
+        const { sourceId, actor, epoch, generation, profileHash: from } = registration;
+        const identity = { sourceId, actor, epoch, generation };
+        const seal = sealLayout(
+          db,
+          { ...identity, profileHash: from },
+          null,
+          registration.schemaRevision
+        );
+        const writer = {
+          ...identity,
+          profileHash: source.profile.hash,
+          tables: mainReplicaCaptureTables(next),
+        };
+        const layout = db.transaction(() => {
+          db.exec("ALTER TABLE vibe_learning_resources ADD COLUMN markdown_images TEXT;" + index);
+          rememberMainReplicaProfileStep(db, registration, source.profile, revision);
+          rememberCapturePolicies(db, source.profile, revision);
+          const layout = seal.install(writer, revision);
+          const marker = { ...identity, id: randomUUID(), from, revision, through: "0", layout };
+          db.prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'").run(
+            String(revision)
+          );
+          db.prepare("INSERT INTO schema_meta VALUES(?,?,1)").run(
+            upgradeKey,
+            canonicalJson(marker)
+          );
+          return layout;
+        })();
+        capture(
+          middle,
+          writer,
+          d => d.exec("UPDATE vibe_learning_resources SET sort_index=17 WHERE name='test'"),
+          layout
+        );
+        expect(
+          db.prepare("SELECT sort_index,markdown_images FROM vibe_learning_resources").get()
+        ).toEqual({ sort_index: 17n, markdown_images: null });
+      } finally {
+        middle.close();
+      }
+    }
+    if (mode === "分段")
       vi.mocked(fs.statfsSync).mockReturnValueOnce({
         ...fs.statfsSync(workers.directory, { bigint: true }),
         bavail: 0n,
@@ -1101,8 +1293,12 @@ it.for([false, true])(
     try {
       await reopened.store.reconcileRemote();
       expect(
-        reopened.db.prepare("SELECT name,markdown_images FROM vibe_learning_resources").all()
-      ).toEqual([{ name: "edited", markdown_images: '{"images":[]}' }]);
+        reopened.db
+          .prepare("SELECT name,sort_index,markdown_images FROM vibe_learning_resources")
+          .all()
+      ).toEqual([
+        { name: "edited", sort_index: multi ? 17n : 0n, markdown_images: '{"images":[]}' },
+      ]);
       expect(
         reopened.db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='1'").pluck().get()
       ).toBe(22n);

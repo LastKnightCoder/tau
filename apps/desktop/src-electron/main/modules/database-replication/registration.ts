@@ -1,4 +1,5 @@
 import {
+  discardPreparations,
   prepareLocalSchema,
   hasPendingUpgrade,
   checkUpgrade,
@@ -540,8 +541,20 @@ async function upgradeDesktopReplicaRegistration(
     state.profileHash === path.steps.at(-1)?.profile &&
     replicaMetadataStorageReady(database) &&
     !hasPendingUpgrade(database)
-  )
+  ) {
+    if (input.backgroundUpgradeDirectory && !input.policies && !database.memory)
+      void discardPreparations(
+        database,
+        input.backgroundUpgradeDirectory,
+        input.generation,
+        () => {
+          input.signal?.throwIfAborted();
+          input.checkCurrent?.();
+        },
+        input.historicalFiles
+      ).catch(() => undefined);
     return;
+  }
   const capture = prepareReplicaDatabaseConnection(database);
   let directory: string | undefined;
   let completed = false;
@@ -557,7 +570,8 @@ async function upgradeDesktopReplicaRegistration(
         state.profileHash,
         input.backgroundUpgradeDirectory,
         input.migrateSchema,
-        check
+        check,
+        input.historicalFiles
       );
       input.assertCurrentSchema();
       completed = true;
@@ -656,6 +670,7 @@ export async function restoreDesktopReplicaRegistration(input: {
   readonly onUpgradeProgress?: ReplicaProgressListener;
   readonly diagnostics?: Parameters<typeof runActivationWorker>[3];
   readonly backgroundUpgradeDirectory?: string;
+  readonly historicalFiles?: readonly string[];
   readonly migrateSchema?: typeof import("../main-schema").ensureMainSchema;
   readonly upgradeVerification?: () => Promise<UpgradeJob["verification"]>;
   readonly policies?: DesktopReplicaRegistration["policies"];
@@ -707,6 +722,7 @@ export async function restoreDesktopReplicaRegistration(input: {
     throw new Error("REPLICA_PROFILE_CHANGED");
   const syncUpgrade: DesktopSyncUpgrade | undefined = pending && {
     ...pending,
+    historicalFiles: input.historicalFiles,
     async current() {
       const expected = registration.intentId;
       const saved = await current();
