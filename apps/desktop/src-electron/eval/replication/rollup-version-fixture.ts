@@ -92,6 +92,16 @@ export async function loadEngine(directory: string, version: Version): Promise<E
     mkdirSync(join(source, "node_modules"));
     symlinkSync(join(source, "packages"), join(source, "node_modules/@tau"), "junction");
   }
+  if (version === "next")
+    await build({
+      entryPoints: [join(root, "apps/desktop/src-electron/main/workers/replica-backup.worker.ts")],
+      outfile: join(directory, "replica-backup-worker.js"),
+      platform: "node",
+      bundle: true,
+      format: "cjs",
+      external: ["better-sqlite3"],
+      logOverride: { "empty-import-meta": "silent" },
+    });
   const outfile = join(directory, version + ".cjs");
   const result = await build({
     absWorkingDir: source,

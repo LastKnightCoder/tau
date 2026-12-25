@@ -143,8 +143,12 @@ export async function buildIncrementalReader() {
     const entry = join(directory, "reader.cjs");
     const { build } = await import("esbuild");
     await build({
-      entryPoints: [join(__dirname, "../../main/workers/replica-incremental.worker.ts")],
-      outfile: entry,
+      entryPoints: {
+        reader: join(__dirname, "../../main/workers/replica-incremental.worker.ts"),
+        backup: join(__dirname, "../../main/workers/replica-backup.worker.ts"),
+      },
+      outdir: directory,
+      outExtension: { ".js": ".cjs" },
       bundle: true,
       platform: "node",
       format: "cjs",
@@ -152,7 +156,7 @@ export async function buildIncrementalReader() {
       loader: { ".sql": "text" },
       logOverride: { "empty-import-meta": "silent" },
     });
-    return { directory, entry };
+    return { directory, entry, backup: join(directory, "backup.cjs") };
   } catch (error) {
     rmSync(directory, { recursive: true, force: true });
     throw error;

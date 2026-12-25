@@ -219,7 +219,7 @@ it.runIf(process.env.TAU_REPLICA_BATCH_LARGE === "1")(
 );
 
 it("另一资料库开始规划时整理让出备份，旧读线程关闭后可重新取得快照", async () => {
-  const { directory, entry } = await buildIncrementalReader();
+  const { directory, entry, backup } = await buildIncrementalReader();
   directories.push(directory);
   const checkpoint = await seed();
   const controller = new AbortController();
@@ -241,7 +241,7 @@ it("另一资料库开始规划时整理让出备份，旧读线程关闭后可�
     },
   };
   const reserve = (check: () => void = () => undefined) =>
-    reserveDesktopRollup(idle, provider, policies, 1, check, async () => true);
+    reserveDesktopRollup(idle, provider, policies, 1, check, async () => true, backup);
   try {
     foreground.reconcile();
     const first = foreground.warmIncrementalPlanner();

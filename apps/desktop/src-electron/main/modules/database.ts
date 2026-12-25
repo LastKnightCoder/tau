@@ -57,7 +57,10 @@ import { OperationCountsService } from "./operation-counts-service";
 import { settleOperationDailyCounts } from "@tau/database-replication/main/operation-counts";
 import { restoreDesktopReplicaRegistration } from "./database-replication/registration";
 import { desktopReplicaRegistrations } from "./database-replication/registration-storage";
-import { ReplicaResourceFiles } from "./database-replication/resource-files";
+import {
+  ReplicaResourceFiles,
+  type LocalResourceRead,
+} from "./database-replication/resource-files";
 import { readReplicaValidation } from "./database-replication/validation";
 import { prepareDurableDocuments, withDurableDocuments } from "./durable-document-lifecycle";
 import mainContentIndexDBManager, {
@@ -557,7 +560,7 @@ class DatabaseModule implements Module {
     name: string,
     reference: string,
     check: () => void = () => undefined,
-    foreground = true
+    foreground: boolean | LocalResourceRead = true
   ) {
     if (this.replicaHost.includes(name, "resource_blobs"))
       return this.replicaHost.resolveResource(name, reference, check, foreground);

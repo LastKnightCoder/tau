@@ -46,7 +46,8 @@ function setup(
   scan: () => Promise<LocalPluginScan>,
   workspaceId = "A",
   remove = vi.fn<(id: string) => Promise<void>>(async () => undefined),
-  storageValues?: PluginStorageValuesAdapter
+  storageValues?: PluginStorageValuesAdapter,
+  load = loadTestPackage
 ) {
   const host = new PluginHost({ workspaceId, storage: createMemoryStorage(), storageValues });
   hosts.push(host);
@@ -75,7 +76,7 @@ function setup(
         })),
       };
     },
-    loadTestPackage,
+    load,
     modules,
     localStorage,
     vi.fn(),
@@ -134,6 +135,36 @@ afterEach(async () => {
   vi.restoreAllMocks();
   managers.splice(0).forEach(manager => manager.cancel());
   await Promise.all(hosts.splice(0).map(host => host.dispose()));
+});
+
+it("取包超时后可重新启用，迟到的旧包不能覆盖新实例或污染后续启用", async () => {
+  const current = artifact();
+  const started = Promise.withResolvers<void>();
+  const stale = Promise.withResolvers<DevelopmentPluginPackage>();
+  const load = vi.fn(loadTestPackage).mockImplementationOnce(() => {
+    started.resolve();
+    return stale.promise;
+  });
+  const { manager, host } = setup(async () => snapshot(current), "A", undefined, undefined, load);
+  const id = current.manifest.id;
+  await manager.refresh();
+  vi.useFakeTimers();
+  try {
+    const failure = expect(manager.enable(id)).rejects.toThrow("加载超时");
+    await started.promise;
+    await vi.advanceTimersByTimeAsync(60_000);
+    await failure;
+    expect(host.getState(id)).toBe("failed");
+    await manager.enable(id);
+    stale.resolve({ ...current, code: "throw new Error('过期的包')" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await host.executeCommand(id + ":run")).toBe("1.0.0");
+    await manager.disable(id);
+    await manager.enable(id);
+    expect(await host.executeCommand(id + ":run")).toBe("1.0.0");
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("窗口缓存不可写时仍按主进程意图启停", async () => {

@@ -35,7 +35,7 @@ export function bindPackageWindows(artifact: DevelopmentPluginPackage) {
 export function registerPluginPackage(
   host: PluginHost,
   metadata: DesktopPluginManifest,
-  loadPackage: () => Promise<DevelopmentPluginPackage>,
+  loadPackage: (signal: AbortSignal) => Promise<DevelopmentPluginPackage>,
   getModules: () => Promise<SharedPluginModules>
 ) {
   const manifest = readDesktopPluginManifest(metadata);
@@ -46,7 +46,7 @@ export function registerPluginPackage(
     async signal => {
       const modules = await getModules();
       signal.throwIfAborted();
-      const artifact = await loadPackage();
+      const artifact = await loadPackage(signal);
       signal.throwIfAborted();
       if (JSON.stringify(readDesktopPluginManifest(artifact.manifest)) !== JSON.stringify(manifest))
         throw new Error("插件包已变化，请刷新后重试");
@@ -86,7 +86,8 @@ export function registerPluginPackage(
         },
       };
     },
-    async (context, definition) => bindPackageWindows(await loadPackage())(context, definition),
+    async (context, definition) =>
+      bindPackageWindows(await loadPackage(context.signal))(context, definition),
     manifest
   );
 }

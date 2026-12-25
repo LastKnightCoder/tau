@@ -1,5 +1,6 @@
 export class LifecycleTimeoutError extends Error {}
 
+export const DEFINITION_TIMEOUT_MS = 30_000;
 export const ACTIVATION_TIMEOUT_MS = 10_000;
 export const CLEANUP_TIMEOUT_MS = 5_000;
 const MIGRATION_IDLE_MS = 120_000;
@@ -61,14 +62,14 @@ export class ActivationMigrations {
 }
 
 /** 只限制异步等待，不能抢占同环境中同步执行的插件代码。 */
-export function waitForLifecycle(
-  operation: () => void | Promise<void>,
+export function waitForLifecycle<T>(
+  operation: () => T | Promise<T>,
   deadline: number,
-  phase: string,
+  phase: "加载" | "激活" | "停用" | "资源清理",
   signal?: AbortSignal,
   migrations?: ActivationMigrations,
   notify?: () => void
-): Promise<void> {
+): Promise<T> {
   return new Promise((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout>;
     let pausedAt: number | undefined;
@@ -96,7 +97,9 @@ export function waitForLifecycle(
         () => {
           const message = migrations?.pending
             ? "插件数据迁移结果未确认，需要重启应用"
-            : `插件${phase}超时，需要重启应用`;
+            : phase === "加载"
+              ? "插件加载超时，请重新启用插件"
+              : `插件${phase}超时，需要重启应用`;
           finish(() => reject(new LifecycleTimeoutError(message)));
         },
         Math.max(0, expires - now)
@@ -118,7 +121,7 @@ export function waitForLifecycle(
     Promise.resolve()
       .then(operation)
       .then(
-        () => finish(resolve),
+        value => finish(() => resolve(value)),
         error => finish(() => reject(error))
       );
   });

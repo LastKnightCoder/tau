@@ -272,8 +272,8 @@ describe("PDF 索引的同步资源读取", () => {
       home: root,
       locationId: "alpha",
     });
-    mockFns.resolveReplicaResource.mockImplementation((_name, reference, check) =>
-      files.resolve(reference, check)
+    mockFns.resolveReplicaResource.mockImplementation((_name, reference, check, request) =>
+      files.resolve(reference, check, request)
     );
     indexed = [];
     vi.spyOn(pdfIndexQueue, "ensureIndex").mockImplementation(
@@ -311,6 +311,7 @@ describe("PDF 索引的同步资源读取", () => {
     rmSync(local);
     await pdfIndexOrchestrator.reconcileReplica("alpha.db");
     expect(indexed).toEqual([]);
+    expect(files.retentionPins().complete).toBe(true);
     let received: Promise<void> | undefined;
     receiptChanged = () => {
       received = pdfIndexOrchestrator.reconcileReplica("alpha.db");
@@ -340,8 +341,8 @@ describe("PDF 索引的同步资源读取", () => {
       let release!: () => void;
       const started = new Promise<void>(resolve => (arrived = resolve));
       const waiting = new Promise<void>(resolve => (release = resolve));
-      mockFns.resolveReplicaResource.mockImplementation(async (_name, value, check) => {
-        const path = await files.resolve(value, check);
+      mockFns.resolveReplicaResource.mockImplementation(async (_name, value, check, request) => {
+        const path = await files.resolve(value, check, request);
         arrived();
         await waiting;
         return path;

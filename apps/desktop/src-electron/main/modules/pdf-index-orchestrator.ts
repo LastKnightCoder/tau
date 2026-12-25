@@ -116,6 +116,7 @@ class PdfIndexOrchestrator implements Module {
     let failed = 0;
 
     for (const pdf of pdfs) {
+      const reading = new AbortController();
       try {
         const check = () => {
           const current = databaseModule.replicaResourceContext(mainDbName);
@@ -129,7 +130,7 @@ class PdfIndexOrchestrator implements Module {
             throw new Error("PDF 索引来源已变化，请重新读取");
         };
         check();
-        const resolvedPath = await this.resolvePdfPath(pdf, mainDbName, check);
+        const resolvedPath = await this.resolvePdfPath(pdf, mainDbName, check, reading.signal);
         if (!resolvedPath) {
           skipped += 1;
           continue;
@@ -151,6 +152,8 @@ class PdfIndexOrchestrator implements Module {
         log.warn(
           `[PdfIndexOrchestrator] ensure index failed: db=${mainDbName}, pdfId=${pdf.id}, fileName=${pdf.fileName}, error=${error}`
         );
+      } finally {
+        reading.abort();
       }
     }
 
@@ -163,7 +166,8 @@ class PdfIndexOrchestrator implements Module {
   private async resolvePdfPath(
     pdf: Pdf,
     mainDbName: string,
-    check: () => void
+    check: () => void,
+    localUntil: AbortSignal
   ): Promise<string | null> {
     const candidatePath = String(pdf.filePath || "").trim();
     if (!candidatePath) {
@@ -178,7 +182,9 @@ class PdfIndexOrchestrator implements Module {
 
     try {
       const resolvedPath = candidatePath.startsWith(RESOURCE_REFERENCE_PREFIX)
-        ? await databaseModule.resolveReplicaResource(mainDbName, candidatePath, check)
+        ? await databaseModule.resolveReplicaResource(mainDbName, candidatePath, check, {
+            localUntil,
+          })
         : localResourcePath(candidatePath, databaseModule.replicaResourceContext(mainDbName));
       check();
       if (!resolvedPath) return null;

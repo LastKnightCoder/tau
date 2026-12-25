@@ -178,6 +178,7 @@ import {
   ActivationMigrations,
   type MigrationProgress,
   CLEANUP_TIMEOUT_MS,
+  DEFINITION_TIMEOUT_MS,
   LifecycleTimeoutError,
   waitForLifecycle,
 } from "./lifecycle";
@@ -1774,7 +1775,7 @@ export class PluginHost {
     this.register(definition, () => snapshot, bindWindows);
   }
 
-  /** 包入口在启用时加载，静态贡献与生命周期统一由宿主处理。 */
+  /** 解析器在异步读取后须检查取消信号，避免超时重试后执行迟到的包。 */
   registerDeferred(
     metadata: PluginMetadata,
     resolveDefinition: DefinitionResolver,
@@ -1875,12 +1876,14 @@ export class PluginHost {
         entry.packageManifest.agent;
       const started = performance.now();
       let stage = "definition";
+      let definitionMs: number | undefined;
       const report = (outcome: "active" | "timeout" | "failed") => {
         if (!agent) return;
         console.info("[agent-extension] activation", {
           pluginId: id,
           stage,
           outcome,
+          definitionMs,
           elapsedMs: Math.round(performance.now() - started),
         });
       };
@@ -1894,10 +1897,17 @@ export class PluginHost {
           beforeActivated: [],
         };
         entry.activation = activation;
+        // 取包等待不占用激活期限，超时的解析结果不能进入实例创建。
+        const definition = await waitForLifecycle(
+          () => entry.resolveDefinition(activation.controller.signal),
+          Date.now() + DEFINITION_TIMEOUT_MS,
+          "加载",
+          activation.controller.signal
+        );
+        definitionMs = Math.round(performance.now() - started);
+        stage = "bind";
         await waitForLifecycle(
           async () => {
-            const definition = await entry.resolveDefinition(activation.controller.signal);
-            stage = "bind";
             this.assertActive(entry, activation);
             if (
               definition.id !== entry.metadata.id ||
@@ -1975,7 +1985,7 @@ export class PluginHost {
         report(error instanceof LifecycleTimeoutError ? "timeout" : "failed");
         const activation = entry.activation;
         if (activation?.migrations.pending) this.restartRequired.set(id, "migration-unconfirmed");
-        else if (error instanceof LifecycleTimeoutError)
+        else if (error instanceof LifecycleTimeoutError && stage !== "definition")
           this.restartRequired.set(id, "activation-timeout");
         if (activation?.migrationFailed) entry.migrationFailure = "migration-failed";
         else if (activation?.migrations.progress)

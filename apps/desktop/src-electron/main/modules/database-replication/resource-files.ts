@@ -17,7 +17,8 @@ import {
 } from "@tau/database-replication/resource-sync-page";
 import Database from "better-sqlite3";
 import { setImmediate as yieldTask } from "node:timers/promises";
-import { lstatSync } from "node:fs";
+import { lstatSync, type BigIntStats } from "node:fs";
+import { recordStage } from "../perf-record";
 import { open, mkdir, lstat, readFile, rename, rm, readdir } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -47,10 +48,43 @@ import type { ReplicaResourceGcInspection } from "@tau/database-replication/reso
 const quarantineApplicationId = 0x54415551; // TAUQ
 const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 type Check = () => void;
+export type LocalResourceRead = { localUntil: AbortSignal };
+
+function fingerprint(info: BigIntStats) {
+  return [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs, info.birthtimeNs].join(":");
+}
+
+async function measureResource<T>(stage: string, run: () => Promise<T>): Promise<T> {
+  const start = performance.now();
+  try {
+    return await run();
+  } finally {
+    const elapsed = performance.now() - start;
+    if (elapsed >= 50) recordStage(`resource:${stage}`, elapsed);
+  }
+}
+
+async function writeAtomic(path: string, bytes: Uint8Array, check: Check) {
+  const temporary = `${path}.${randomUUID()}.tmp`,
+    file = await open(temporary, "wx", 0o600);
+  try {
+    check();
+    await file.writeFile(bytes);
+    await file.sync();
+    await file.close();
+    check();
+    await rename(temporary, path);
+  } finally {
+    await file.close().catch(() => undefined);
+    await rm(temporary, { force: true });
+  }
+}
+
 interface CacheUse {
   readonly pinned: Set<string>;
-  recent?: Promise<Record<string, number>>;
-  saving?: Promise<void>;
+  readonly borrowed: Map<string, number>;
+  recent?: { path: string; times: Promise<Record<string, number>> };
+  readonly verified: Map<string, string>;
   active: number;
   eviction?: Promise<number>;
 }
@@ -87,6 +121,11 @@ export class ReplicaResourceFiles {
   private readonly cacheUse: CacheUse;
   private readBatches = 0;
   private pendingReadTrim = false;
+  private trimTimer?: NodeJS.Timeout;
+  private trimming?: Promise<void>;
+  private pendingAccess?: { timer: NodeJS.Timeout; path: string; recent: Record<string, number> };
+  private saving?: Promise<void>;
+  private closed = false;
   constructor(
     private readonly store: ResourceStore,
     readonly directory: string,
@@ -111,17 +150,38 @@ export class ReplicaResourceFiles {
     }
     let uses = cacheUses.get(this.db);
     if (!uses) cacheUses.set(this.db, (uses = new Map()));
-    const use = uses.get(directory) ?? { pinned: new Set<string>(), active: 0 };
+    const use = uses.get(directory) ?? {
+      pinned: new Set<string>(),
+      borrowed: new Map<string, number>(),
+      verified: new Map<string, string>(),
+      active: 0,
+    };
     uses.set(directory, use);
     this.cacheUse = use;
   }
   private get db(): Database.Database {
     return this.store.driver.db;
   }
+  private isPinned(id: string) {
+    return this.cacheUse.pinned.has(id) || this.cacheUse.borrowed.has(id);
+  }
+  private borrow(id: string, until: AbortSignal) {
+    const { borrowed } = this.cacheUse;
+    borrowed.set(id, (borrowed.get(id) ?? 0) + 1);
+    until.addEventListener(
+      "abort",
+      () => {
+        const count = borrowed.get(id) ?? 0;
+        if (count > 1) borrowed.set(id, count - 1);
+        else borrowed.delete(id);
+      },
+      { once: true }
+    );
+  }
   retentionPins(): { complete: boolean; ids: readonly string[] } {
     return {
       complete: this.cacheUse.active === 0 && !this.cacheUse.eviction,
-      ids: [...this.cacheUse.pinned].sort(),
+      ids: [...new Set([...this.cacheUse.pinned, ...this.cacheUse.borrowed.keys()])].sort(),
     };
   }
   async prepareGcRelease(inspection: ReplicaResourceGcInspection, check: Check): Promise<boolean> {
@@ -134,7 +194,7 @@ export class ReplicaResourceFiles {
   }
   private checked(check: Check) {
     check();
-    if (!this.db.open) throw new Error("资源所属资料库已关闭");
+    if (this.closed || !this.db.open) throw new Error("资源所属资料库已关闭");
   }
   private async directories(check: Check) {
     this.checked(check);
@@ -163,17 +223,22 @@ export class ReplicaResourceFiles {
   }
   private async recentAccess(): Promise<Record<string, number>> {
     if (!this.store.configuration) return {};
-    return (this.cacheUse.recent ??= (async () => {
-      const path = this.accessPath();
+    const path = this.accessPath();
+    if (this.cacheUse.recent?.path === path) return this.cacheUse.recent.times;
+    const times = (async () => {
       const info = await lstat(path);
       if (!info.isFile() || info.size > 2048 * 96) return {};
       return resourceAccessTimes(JSON.parse(await readFile(path, "utf8")));
-    })().catch(() => ({})));
+    })().catch(() => ({}));
+    this.cacheUse.recent = { path, times };
+    return times;
   }
   private async touch(id: string, check: Check) {
     if (!this.store.configuration) return;
+    const path = this.accessPath();
     const recent = await this.recentAccess();
     this.checked(check);
+    if (this.accessPath() !== path) return;
     recent[id] = Date.now();
     const ids = Object.keys(recent);
     if (ids.length > 2048) {
@@ -181,17 +246,48 @@ export class ReplicaResourceFiles {
       delete recent[oldest];
     }
     // 只影响本机清理顺序。缓存写入失败不改变文件保护和已核验的读取结果。
-    const save = async () =>
-      this.atomic(this.accessPath(), Buffer.from(JSON.stringify(recent)), check);
-    this.cacheUse.saving = (this.cacheUse.saving ?? Promise.resolve())
-      .then(save)
-      .catch(() => undefined);
-    await this.cacheUse.saving;
-    this.checked(check);
+    if (this.pendingAccess?.recent === recent) return;
+    clearTimeout(this.pendingAccess?.timer);
+    const timer = setTimeout(() => this.saveAccess(), 250);
+    timer.unref?.();
+    this.pendingAccess = { timer, path, recent };
+  }
+  private saveAccess() {
+    if (!this.pendingAccess) return;
+    const { timer, path, recent } = this.pendingAccess;
+    clearTimeout(timer);
+    this.pendingAccess = undefined;
+    // 关库时只允许已接纳的访问记录写回原作用域，分片仍受关闭检查约束。
+    const check = () => {
+      if (!this.db.open || this.accessPath() !== path)
+        throw new Error("附件访问记录所属资料库已变化");
+    };
+    this.saving = (this.saving ?? Promise.resolve())
+      .then(async () => {
+        check();
+        await measureResource("access-save", () =>
+          writeAtomic(path, Buffer.from(JSON.stringify(recent)), check)
+        );
+      })
+      .catch(error => {
+        if (this.db.open)
+          console.warn("[replica] 本机附件访问记录未保存", {
+            errorName: error instanceof Error ? error.name : "Error",
+          });
+      });
+  }
+  async close() {
+    this.closed = true;
+    clearTimeout(this.trimTimer);
+    this.saveAccess();
+    await Promise.all([this.saving, this.trimming]);
   }
   private async refreshObjects(check: Check, noRemoteCollection = false) {
     if (!this.objects) throw new Error("资源尚未登记同步来源，原文件保留");
-    const changed = await this.objects.refresh(check, noRemoteCollection);
+    const objects = this.objects;
+    const changed = await measureResource("remote-metadata", () =>
+      objects.refresh(check, noRemoteCollection)
+    );
     if (changed || this.publicationTarget !== this.provider?.targetIdentity) {
       this.publicationTarget = this.provider?.targetIdentity;
       this.published = new Set();
@@ -207,20 +303,8 @@ export class ReplicaResourceFiles {
       if (oldest) this.published.delete(oldest);
     }
   }
-  private async atomic(path: string, bytes: Uint8Array, check: Check) {
-    const temporary = `${path}.${randomUUID()}.tmp`,
-      file = await open(temporary, "wx", 0o600);
-    try {
-      this.checked(check);
-      await file.writeFile(bytes);
-      await file.sync();
-      await file.close();
-      this.checked(check);
-      await rename(temporary, path);
-    } finally {
-      await file.close().catch(() => undefined);
-      await rm(temporary, { force: true });
-    }
+  private writeChunk(hash: string, bytes: Uint8Array, check: Check) {
+    return writeAtomic(this.chunkPath(hash), bytes, () => this.checked(check));
   }
   private async readChunkFile(
     path: string,
@@ -363,11 +447,21 @@ export class ReplicaResourceFiles {
     );
     if (result.changes) this.localChanged?.(id);
   }
-  private async verifyFile(manifest: ChunkManifest, check: Check, flat?: string): Promise<boolean> {
+  private async verifyFile(
+    manifest: ChunkManifest,
+    check: Check,
+    flat?: string,
+    reuse = false
+  ): Promise<boolean> {
     const path = flat ?? this.filePath(manifest.rootHash);
     try {
-      const info = await lstat(path);
-      if (!info.isFile() || info.isSymbolicLink() || info.size !== manifest.size) return false;
+      const info = await lstat(path, { bigint: true });
+      if (!info.isFile() || info.isSymbolicLink() || info.size !== BigInt(manifest.size))
+        return false;
+      const key = fingerprint(info);
+      const verified = this.cacheUse.verified;
+      // 仅本机展示复用未变化的私有文件。导入、同步、恢复与淘汰仍按原字节核验。
+      if (reuse && info.ino && verified.get(manifest.rootHash) === key) return true;
       const file = await open(path, "r");
       try {
         let offset = 0;
@@ -383,10 +477,23 @@ export class ReplicaResourceFiles {
           if (digest(bytes) !== chunk.sha256) return false;
           // 覆盖同步只交付整份文件，接管时一并补齐可离线恢复和增量上传的分片。
           if (flat && !(await this.chunk(chunk.sha256, chunk.size, check)))
-            await this.atomic(this.chunkPath(chunk.sha256), bytes, check);
+            await this.writeChunk(chunk.sha256, bytes, check);
           offset += bytes.length;
         }
         this.checked(check);
+        if (
+          fingerprint(await file.stat({ bigint: true })) !== key ||
+          fingerprint(await lstat(path, { bigint: true })) !== key
+        )
+          throw new Error("资源校验期间文件已变化，请重试");
+        this.checked(check);
+        if (reuse && info.ino) {
+          verified.set(manifest.rootHash, key);
+          if (verified.size > 2048) {
+            const oldest = verified.keys().next().value;
+            if (oldest) verified.delete(oldest);
+          }
+        }
         return true;
       } finally {
         await file.close();
@@ -445,7 +552,7 @@ export class ReplicaResourceFiles {
       () => this.checked(check),
       async (hash, bytes) => {
         if (!(await this.chunk(hash, bytes.length, check)))
-          await this.atomic(this.chunkPath(hash), bytes, check);
+          await this.writeChunk(hash, bytes, check);
       }
     );
     if (!(await this.assemble(manifest, check))) throw new Error("资源本机分片不完整");
@@ -464,12 +571,41 @@ export class ReplicaResourceFiles {
       if (!this.readBatches && this.pendingReadTrim) await this.trimAfterRead(check);
     }
   }
-  private async trimAfterRead(check: Check): Promise<void> {
+  private scheduleReadTrim() {
+    if (!this.provider || !this.root || this.closed) return;
     this.pendingReadTrim = true;
-    if (this.readBatches || this.downloads.active) return;
+    if (this.readBatches || this.trimTimer || this.trimming) return;
+    this.trimTimer = setTimeout(() => {
+      this.trimTimer = undefined;
+      if (this.closed || !this.db.open || this.readBatches) return;
+      let target = this.provider?.targetIdentity;
+      const check = () => {
+        // 首次请求可能才建立连接，取得身份后不能沿用上一目标的校验结果。
+        target ??= this.provider?.targetIdentity;
+        if (this.closed || !this.db.open || target !== this.provider?.targetIdentity)
+          throw new Error("资源缓存维护所属会话已变化");
+      };
+      this.trimming = this.trimAfterRead(check)
+        .catch(error => {
+          if (!this.closed && this.db.open) console.warn("[replica] 附件缓存回收等待重试", error);
+        })
+        .finally(() => {
+          this.trimming = undefined;
+          if (this.pendingReadTrim) this.scheduleReadTrim();
+        });
+    }, 1000);
+    this.trimTimer.unref?.();
+  }
+  private async trimAfterRead(check: Check): Promise<void> {
+    clearTimeout(this.trimTimer);
+    this.trimTimer = undefined;
+    if (this.cacheUse.active || this.trimming) {
+      this.scheduleReadTrim();
+      return;
+    }
     this.pendingReadTrim = false;
     if ((await this.inventory(check)).usedBytes <= this.quotaBytes) return;
-    await this.trimCache(check).catch(error => {
+    await measureResource("trim", () => this.trimCache(check)).catch(error => {
       this.checked(check);
       if (this.store.diagnostics) this.store.diagnostics.changed("resource", "apply", {}, error);
       else console.warn("[replica] 附件缓存回收等待重试", error);
@@ -478,21 +614,39 @@ export class ReplicaResourceFiles {
   async resolve(
     reference: string,
     check: Check = () => undefined,
-    foreground: ReplicaResourceRequest = true
+    foreground: ReplicaResourceRequest | LocalResourceRead = true
   ): Promise<string | undefined> {
     if (!foreground) return this.resolveFile(reference, check, false);
-    let path: string | undefined;
-    try {
-      path = await this.downloads.foreground(() => this.resolveFile(reference, check, foreground));
-      return path;
-    } finally {
-      if (path) await this.trimAfterRead(check);
+    if (typeof foreground === "object") {
+      // 读取期间保护分片，文件就绪后索引只占用该原件。
+      const { localUntil } = foreground;
+      const current = () => {
+        localUntil.throwIfAborted();
+        check();
+      };
+      this.cacheUse.active++;
+      try {
+        await this.cacheUse.eviction;
+        this.checked(current);
+        const path = await this.resolveFile(reference, current, false, true);
+        this.checked(current);
+        if (path) this.borrow(resourceReferenceId(reference), localUntil);
+        return path;
+      } finally {
+        this.cacheUse.active--;
+      }
     }
+    const path = await this.downloads.foreground(() =>
+      this.resolveFile(reference, check, foreground)
+    );
+    if (path) this.scheduleReadTrim();
+    return path;
   }
   private async resolveFile(
     reference: string,
     check: Check = () => undefined,
-    foreground: ReplicaResourceRequest = true
+    foreground: ReplicaResourceRequest,
+    localRead = false
   ): Promise<string | undefined> {
     const id = resourceReferenceId(reference),
       manifest = this.manifest(id);
@@ -503,24 +657,29 @@ export class ReplicaResourceFiles {
     if (foreground) this.cacheUse.active++;
     try {
       if (foreground) await this.cacheUse.eviction;
-      await this.directories(check);
-      let verified = await this.verifyFile(manifest, check);
+      await measureResource("directories", () => this.directories(check));
+      let verified = await measureResource("verify", () =>
+        this.verifyFile(manifest, check, undefined, foreground === true || localRead)
+      );
       if (!verified) {
         const flat = join(this.directory, "tau-blob-" + id + ".bin");
         const recovered = await this.verifyFile(manifest, check, flat);
         // 后台上传可直接读取已有分片，避免将已驱逐的文件全部重新组装。
-        if (recovered || foreground) verified = await this.assembleChunks(manifest, check);
+        if (recovered || foreground)
+          verified = await measureResource("assemble", () => this.assembleChunks(manifest, check));
         else await this.forget(id, check);
       }
       if (
         !verified &&
-        (!foreground || !this.provider || !(await this.transfer(reference, check, foreground)))
+        (!foreground ||
+          !this.provider ||
+          !(await measureResource("transfer", () => this.transfer(reference, check, foreground))))
       )
         return;
       this.checked(check);
-      await this.remember(manifest, check);
+      await measureResource("remember", () => this.remember(manifest, check));
       if (foreground) {
-        if (foreground === true) await this.touch(id, check);
+        if (foreground === true) await measureResource("access", () => this.touch(id, check));
         this.cacheUse.pinned.add(id);
       }
       return this.filePath(id);
@@ -652,7 +811,7 @@ export class ReplicaResourceFiles {
         const local = await readLocalFileSlice(ready, offset, part.size);
         if (local && local.length === part.size && digest(local) === part.sha256) {
           bytes = local;
-          await this.atomic(this.chunkPath(part.sha256), bytes, check);
+          await this.writeChunk(part.sha256, bytes, check);
         }
       }
       if (bytes) {
@@ -692,7 +851,7 @@ export class ReplicaResourceFiles {
             : await objects.publish(part, bytes, check, () =>
                 this.uploads.allowWrite(id, manifest.size, !!upload)
               );
-        await this.atomic(this.chunkPath(part.sha256), bytes, check);
+        await this.writeChunk(part.sha256, bytes, check);
         onTransfer?.("download", bytes.length);
         this.store.diagnostics?.emit("resource", "download", {
           bytes: bytes.length,
@@ -745,7 +904,7 @@ export class ReplicaResourceFiles {
               .pluck();
             const read = this.db.prepare("SELECT manifest FROM resource_blobs WHERE id=?").pluck();
             for (const id of oldest.iterate(JSON.stringify(recent)) as Iterable<string>) {
-              if (this.cacheUse.pinned.has(id)) continue;
+              if (this.isPinned(id)) continue;
               const manifest = read.get(id) as string | undefined;
               if (manifest === undefined) continue;
               const material = this.manifest(id, manifest);
@@ -763,11 +922,7 @@ export class ReplicaResourceFiles {
             const ready = this.store.prepareWrite?.();
             if (ready) await ready;
             this.checked(check);
-            if (
-              this.cacheUse.active ||
-              this.cacheUse.pinned.has(id) ||
-              replicaResourceCollectionHeld(this.db)
-            )
+            if (this.cacheUse.active || this.isPinned(id) || replicaResourceCollectionHeld(this.db))
               return 0;
             const manifest = this.manifest(id);
             if (!manifest || isUnavailableResource(manifest)) return 0;
@@ -818,6 +973,7 @@ export class ReplicaResourceFiles {
     check: Check,
     includeOverwrite = false
   ): Promise<ReplicaResourceInventory> {
+    const started = performance.now();
     await this.directories(check);
     let usedBytes = 0;
     const blobs: string[] = [],
@@ -844,6 +1000,7 @@ export class ReplicaResourceFiles {
         if (id && entry.isFile() && !known.has(id)) blobs.push(id);
       }
     }
+    recordStage("resource:inventory", performance.now() - started, blobs.length + chunks.length);
     return { usedBytes, blobs, chunks };
   }
   async sync(

@@ -87,7 +87,8 @@ function storage() {
 async function background(
   store: ReplicaStore,
   directory: string,
-  secrets: ReturnType<typeof storage>
+  secrets: ReturnType<typeof storage>,
+  backupWorker: string
 ) {
   const objects = new Map<string, Uint8Array>();
   const provider = {
@@ -117,7 +118,7 @@ async function background(
     1,
     policies,
     options,
-    check => openDesktopReplicaRollupSnapshot(store, policies, options, check),
+    check => openDesktopReplicaRollupSnapshot(store, policies, options, check, backupWorker),
     { events: 1, bytes: 1024, intervalMs: 0 },
     desktopRollupProofs(generation, config, build, secrets),
     target => {
@@ -283,7 +284,7 @@ it.runIf(process.env.TAU_CHECKPOINT_CONTINUITY === "1").for([3, 65])(
       );
       for (let i = 1; i < 32; i++)
         source.write(db => db.prepare("UPDATE entries SET title=? WHERE id=1").run("title" + i));
-      await background(source, cache, secrets);
+      await background(source, cache, secrets, join(directory, "replica-backup-worker.js"));
       source.reconcile();
     } finally {
       source.close();

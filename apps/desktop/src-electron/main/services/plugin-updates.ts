@@ -343,9 +343,12 @@ export class PluginUpdates {
       await rm(path.join(this.directory, id), { recursive: true, force: true });
     });
   }
+  /** 单包加载只关心该包是否处于未恢复的替换事务中。 */
+  isBlocked(id: string) {
+    return this.serial(() => exists(this.location("transactions", id)));
+  }
   sources(ids: readonly string[]) {
     return this.serial(async () => {
-      await this.setup();
       const result: Record<string, LocalPluginSource> = {};
       for (const id of ids) result[id] = await this.readSource(id);
       return result;
