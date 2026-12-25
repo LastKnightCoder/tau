@@ -193,7 +193,7 @@ export function BoardActions({
     try {
       binding.flushInputs();
       await operation();
-      if (controller.signal.aborted || session.client.isDisposed) return;
+      if (controller.signal.aborted || session.client.isDisposed || panel === "restore") return;
       await session.client.flush();
       if (!keep) close();
       else redraw(v => v + 1);

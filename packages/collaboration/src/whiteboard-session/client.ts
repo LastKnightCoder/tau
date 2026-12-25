@@ -57,14 +57,16 @@ export interface WhiteboardSaveState extends WhiteboardDocumentReceipt {
 }
 type OpenLease = Pick<WhiteboardDocumentOpen, "leaseId" | "pageId" | "identity">;
 
-const scopeOf = (opened: OpenLease) =>
+export const whiteboardDraftScope = (identity: WhiteboardDocumentOpen["identity"]) =>
   JSON.stringify([
-    opened.identity.databaseName,
-    opened.identity.documentId,
-    opened.identity.sourceId,
-    opened.identity.baselineId,
-    opened.identity.epoch,
+    identity.databaseName,
+    identity.documentId,
+    identity.sourceId,
+    identity.baselineId,
+    identity.epoch,
   ]);
+
+const scopeOf = (opened: OpenLease) => whiteboardDraftScope(opened.identity);
 
 function earlierDraft(scope: string, opened: WhiteboardDocumentOpen) {
   try {

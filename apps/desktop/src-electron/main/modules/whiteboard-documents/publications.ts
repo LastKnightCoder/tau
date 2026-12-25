@@ -6,6 +6,7 @@ export interface PublicationJob {
   workspaceId: string;
   documentId: string;
   sourceHash: string;
+  copy?: boolean;
   serverUrl: string;
   pageIds?: string[];
   bundle?: WhiteboardTransfer;

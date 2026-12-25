@@ -177,7 +177,9 @@ export function registerWhiteboardDocumentIpc(
           context.documentId,
           request
         );
-        module().transitionDrains.get(request.operationId)?.commit();
+        const drain = module().transitionDrains.get(request.operationId);
+        if (result.copy) drain?.rollback();
+        else drain?.commit();
         module().clearTransition(request.operationId);
         projected(context.name, context.documentId);
         void collaborationModule.refreshShared?.().catch(() => undefined);
@@ -199,7 +201,9 @@ export function registerWhiteboardDocumentIpc(
     const result = await module()
       .transitions.resumePublication(db, databaseName, operationId)
       .catch(remoteFailure);
-    module().transitionDrains.get(operationId)?.commit();
+    const drain = module().transitionDrains.get(operationId);
+    if (result.copy) drain?.rollback();
+    else drain?.commit();
     module().clearTransition(operationId);
     if (documentId) projected(databaseName, documentId);
     void collaborationModule.refreshShared?.().catch(() => undefined);
@@ -242,6 +246,7 @@ export function registerWhiteboardDocumentIpc(
       const unshare = module().pendingUnshare(databaseName, documentId);
       return {
         ...(unshare ? { unshare: { operationId: unshare.operationId, mode: unshare.mode } } : {}),
+        publishesCopy: databaseModule.replicaIncludes(databaseName, "whiteboard_documents"),
         binding: store().get<WhiteboardShareStatus["binding"]>(bindingKey, null),
         publication,
       };

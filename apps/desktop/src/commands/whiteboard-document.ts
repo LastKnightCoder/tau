@@ -179,9 +179,13 @@ export const copyWhiteboardDocumentContent = (leaseId: string, elementId: string
 export const publishWhiteboard = (
   leaseId: string,
   request: { operationId: string; serverUrl: string; pageIds: string[] }
-) => call<{ documentId: string; serverUrl: string }>("publish", leaseId, request);
+) => call<{ documentId: string; serverUrl: string; copy?: boolean }>("publish", leaseId, request);
 export const resumeWhiteboardPublication = (databaseName: string, operationId: string) =>
-  call<{ documentId: string; serverUrl: string }>("publish-resume", databaseName, operationId);
+  call<{ documentId: string; serverUrl: string; copy?: boolean }>(
+    "publish-resume",
+    databaseName,
+    operationId
+  );
 export const cancelWhiteboardPublication = (databaseName: string, operationId: string) =>
   call<void>("publish-cancel", databaseName, operationId);
 export const resumeWhiteboardUnshare = (databaseName: string, documentId: string) =>

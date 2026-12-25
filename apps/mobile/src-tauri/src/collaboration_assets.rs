@@ -349,6 +349,63 @@ fn session_role(app: &AppHandle, context: &AssetContext) -> Result<Option<String
     })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BoardUpload {
+    Publication,
+    Room,
+}
+
+// 白板房间没有正文 sessions 记录。创建中的房间查所有者回执，已发布房间由服务端验证成员和文档类型。
+pub(crate) async fn validate_board_upload(
+    context: &AssetContext,
+    token: &str,
+    phase: BoardUpload,
+    name: &str,
+    mime: &str,
+) -> Result<(), String> {
+    uuid::Uuid::parse_str(&context.document_id).map_err(|_| "协作白板身份无效")?;
+    if is_video(Path::new(name), mime) {
+        return Err("本机视频不能上传到共享白板".into());
+    }
+    let action = match phase {
+        BoardUpload::Publication => "publication",
+        BoardUpload::Room => "protocol",
+    };
+    let path = format!("/v1/documents/{}/{action}", context.document_id);
+    let (result, _) = crate::collaboration::document_request(
+        &context.server_url,
+        &path,
+        "GET",
+        None,
+        Some(token),
+        3,
+    )
+    .await?;
+    let valid = match phase {
+        BoardUpload::Publication => result["state"] == "PENDING",
+        BoardUpload::Room => result["id"] == context.document_id && result["version"] == 3,
+    };
+    if !valid {
+        return Err("协作白板权限或发布状态已变化".into());
+    }
+    Ok(())
+}
+
+pub(crate) async fn authorize_board_upload(
+    app: &AppHandle,
+    context: &AssetContext,
+    phase: BoardUpload,
+    name: &str,
+    mime: &str,
+) -> Result<(), String> {
+    if session_role(app, context)?.is_some() {
+        return Err("正文会话不能作为白板上传".into());
+    }
+    let token = bearer(app, context).await?;
+    validate_board_upload(context, &token, phase, name, mime).await
+}
+
 pub(crate) fn validate_upload(
     app: &AppHandle,
     context: &AssetContext,

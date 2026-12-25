@@ -88,6 +88,7 @@ pub struct CollabRequestPayload {
     pub path: String,
     pub method: Option<String>,
     pub body: Option<Value>,
+    pub document_version: Option<u8>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -198,6 +199,22 @@ async fn send_json(
     body: Option<&Value>,
     bearer: Option<&str>,
 ) -> Result<Value, String> {
+    Ok(document_request(server_url, path, method, body, bearer, 2)
+        .await?
+        .0)
+}
+
+pub(crate) async fn document_request(
+    server_url: &str,
+    path: &str,
+    method: &str,
+    body: Option<&Value>,
+    bearer: Option<&str>,
+    version: u8,
+) -> Result<(Value, Option<u64>), String> {
+    if !matches!(version, 2 | 3) {
+        return Err("COLLAB_CLIENT_UPGRADE_REQUIRED: 不支持的文档版本".into());
+    }
     let url = format!("{server_url}{path}");
     let mut request = match method.to_ascii_uppercase().as_str() {
         "GET" => client().get(&url),
@@ -206,7 +223,7 @@ async fn send_json(
         "DELETE" => client().delete(&url),
         other => return Err(format!("COLLAB_REQUEST_FAILED: 不支持的请求方法 {other}")),
     };
-    request = request.header("x-tau-document-version", "2");
+    request = request.header("x-tau-document-version", version.to_string());
     if let Some(token) = bearer {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
@@ -221,6 +238,13 @@ async fn send_json(
         }
     })?;
     let status = response.status();
+    let date = response
+        .headers()
+        .get(reqwest::header::DATE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| httpdate::parse_http_date(s).ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64);
     let text = response
         .text()
         .await
@@ -243,7 +267,7 @@ async fn send_json(
             .unwrap_or_else(|| format!("HTTP_{}", status.as_u16()));
         return Err(format!("COLLAB_{code}: {message}"));
     }
-    Ok(parsed)
+    Ok((parsed, date))
 }
 
 /// 取（必要时注册）指定服务器的设备身份。同一服务器的并发请求经缓存锁串行化，
@@ -338,14 +362,21 @@ pub async fn collab_request(
         Some(format!("{}:{}", identity.id, identity.secret))
     };
     let method = payload.method.unwrap_or_else(|| "GET".to_string());
-    send_json(
+    let version = payload.document_version.unwrap_or(2);
+    let (data, server_time) = document_request(
         &server_url,
         &payload.path,
         &method,
         payload.body.as_ref(),
         bearer.as_deref(),
+        version,
     )
-    .await
+    .await?;
+    if version == 3 {
+        Ok(json!({"data":data,"serverTime":server_time}))
+    } else {
+        Ok(data)
+    }
 }
 
 pub(crate) fn session_store(app: &AppHandle) -> Result<rusqlite::Connection, String> {

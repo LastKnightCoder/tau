@@ -18,13 +18,14 @@ type RequestInput = {
   body?: unknown;
 };
 
-export function request<T>(input: RequestInput) {
+export function request<T>(input: RequestInput & { documentVersion?: 3 }) {
   return invoke<T>("collab_request", {
     payload: {
       serverUrl: input.serverUrl,
       path: input.path,
       method: input.method ?? "GET",
       body: input.body ?? null,
+      ...(input.documentVersion ? { documentVersion: input.documentVersion } : {}),
     },
   });
 }

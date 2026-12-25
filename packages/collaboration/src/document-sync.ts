@@ -177,6 +177,20 @@ export class DocumentSyncSession {
     confirmed = this.state.confirmed
   ) {
     if (!this.state.pending.length && !preserveBaseline) return;
+    // 拒绝先到、换代随后到达时，第一次隔离已包含旧基线和所有后继。
+    if (
+      !this.state.pending.length &&
+      this.state.blocked &&
+      this.state.rejected.some(
+        branch =>
+          branch.operations.length &&
+          sameBaseline(branch.baseline.protocol, this.state.confirmed.protocol) &&
+          branch.baseline.protocol.revision === this.state.confirmed.protocol.revision
+      )
+    ) {
+      await this.persist({ ...this.state, confirmed });
+      return;
+    }
     let retained = this.state.confirmed.state;
     try {
       retained = Y.mergeUpdates([retained, ...this.state.pending.map(item => item.update)]);
@@ -244,6 +258,39 @@ export class DocumentSyncSession {
       return structuredClone(this.state.confirmed);
     });
   }
+  hasRetainedWhiteboard() {
+    return this.state.confirmed.protocol.version === 3 && this.state.rejected.length > 0;
+  }
+  /** 每份含编辑的隔离稿须先成功另存。旧日志末项可能只是换代时留下的空操作基线。 */
+  recoverWhiteboard(
+    keep: (branch: DocumentSyncState["rejected"][number]) => Promise<void>
+  ): Promise<void> {
+    return this.queue.run(this.documentId, 0, async () => {
+      if (!this.hasRetainedWhiteboard() || this.state.pending.length)
+        throw new CollaborationError("PENDING_OPERATION", "没有可恢复的白板分支", 409);
+      await this.refresh();
+      const drafts = this.state.rejected.filter(branch => branch.operations.length > 0);
+      const branches = this.state.rejected.filter(
+        branch =>
+          branch.operations.length > 0 ||
+          !drafts.some(
+            draft =>
+              sameBaseline(draft.baseline.protocol, branch.baseline.protocol) &&
+              draft.baseline.protocol.revision === branch.baseline.protocol.revision
+          )
+      );
+      for (const branch of branches) {
+        await keep(structuredClone(branch));
+        if (branch !== branches.at(-1)) {
+          await this.persist({
+            ...this.state,
+            rejected: this.state.rejected.filter(item => item !== branch),
+          });
+        }
+      }
+      await this.persist({ ...this.state, blocked: false, rejected: [] });
+    });
+  }
   /** 宿主已持久安装本代白板后，旧代次的保全材料可由本机离线副本接替。 */
   acknowledgeWhiteboardCheckpoint(installed: DocumentProtocol): Promise<void> {
     return this.queue.run(this.documentId, 0, async () => {
@@ -265,14 +312,16 @@ export class DocumentSyncSession {
       if (this.state.blocked)
         throw new CollaborationError("BRANCH_RETAINED", "请显式从确认快照新建副本后继续", 409);
       let renewed = false;
-      while (this.state.pending.length) {
-        const first = this.state.pending[0];
+      let accepted = 0;
+      while (accepted < this.state.pending.length) {
+        const first = this.state.pending[accepted];
         let operation = await this.transport.receipt(first.request.operationId);
         if (!operation || operation.state === "PENDING")
           operation = await this.transport.submit(first.request, first.update);
         if (
           operation.documentId !== this.documentId ||
           operation.operationId !== first.request.operationId ||
+          operation.version !== first.request.version ||
           operation.epoch !== first.request.epoch ||
           operation.baselineId !== first.request.baselineId ||
           operation.updateHash !== first.request.updateHash
@@ -295,7 +344,8 @@ export class DocumentSyncSession {
               "操作再次过期，保留输入并稍后重试",
               409
             );
-          await this.refresh();
+          const head = await this.transport.peek?.();
+          if (!head || !sameBaseline(this.state.confirmed.protocol, head)) await this.refresh();
           const current = this.state.confirmed.protocol;
           if (
             !this.state.blocked &&
@@ -306,6 +356,7 @@ export class DocumentSyncSession {
             await this.persist({
               ...this.state,
               pending: [
+                ...this.state.pending.slice(0, accepted),
                 {
                   ...first,
                   request: {
@@ -314,7 +365,7 @@ export class DocumentSyncSession {
                     expiresAt: (this.transport.now?.() ?? Date.now()) + 5 * 60_000,
                   },
                 },
-                ...this.state.pending.slice(1),
+                ...this.state.pending.slice(accepted + 1),
               ],
             });
             renewed = true;
@@ -335,19 +386,43 @@ export class DocumentSyncSession {
           !operation.receipt ||
           operation.receipt.documentId !== this.documentId ||
           operation.receipt.epoch !== first.request.epoch ||
-          operation.receipt.baselineId !== first.request.baselineId
+          operation.receipt.baselineId !== first.request.baselineId ||
+          !Number.isSafeInteger(operation.receipt.sequence) ||
+          operation.receipt.sequence < 0
         )
           throw new CollaborationError("OPERATION_IDENTITY_CONFLICT", "缺少匹配的耐久回执", 409);
-        // 先保存终态并移出发送队列；随后读取的快照若已换代，也不会重发已确认内容。
-        await this.persist(
-          {
-            ...this.state,
-            pending: this.state.pending.slice(1),
-          },
-          operation
-        );
+        // 逐个持久化回执。保留原增量直到确认快照覆盖本批，中断后仍按原身份查终态。
+        await this.persist(this.state, operation);
+        accepted++;
         renewed = false;
+        const next = this.state.pending[accepted];
+        if (
+          first.request.version === 3 &&
+          first.request.expectedRevision === undefined &&
+          next &&
+          next.request.version === 3 &&
+          next.request.expectedRevision === undefined &&
+          next.request.epoch === first.request.epoch &&
+          next.request.baselineId === first.request.baselineId
+        )
+          continue;
         await this.refresh();
+        if (this.state.blocked)
+          throw new CollaborationError("BRANCH_RETAINED", "白板已换代，原分支已保留", 409);
+        const head = this.state.confirmed.protocol;
+        if (
+          head.sequence < operation.receipt.sequence ||
+          (head.sequence === operation.receipt.sequence &&
+            head.revision !== operation.receipt.revision)
+        ) {
+          throw new CollaborationError(
+            "BASELINE_CONFLICT",
+            "确认快照尚未覆盖操作回执，保留原输入",
+            409
+          );
+        }
+        await this.persist({ ...this.state, pending: this.state.pending.slice(accepted) });
+        accepted = 0;
       }
     });
   }

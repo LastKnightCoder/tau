@@ -1,30 +1,57 @@
 import {
+  WHITEBOARD_DOCUMENT_VERSION,
   base64ToBytes,
   bytesToBase64,
   type DocumentOperation,
   type DocumentSyncJournal,
+  type DocumentSyncSession,
+  type DocumentStateResponse,
   type DocumentSyncState,
   type DocumentSyncTransport,
 } from "@tau/collaboration";
-import { getDocumentState, request } from "../collaboration/core/rest";
+import { request } from "../collaboration/core/rest";
+
+// 合并批次使用冒号，房间操作只接受 URL 安全的身份。保留完整摘要以便重试。
+export function stageBoardUpdate(sync: DocumentSyncSession, batchId: string, update: Uint8Array) {
+  return sync.stage(update, undefined, batchId.replace(/^merged:/, "merged-"));
+}
 
 export function boardTransport(serverUrl: string, documentId: string): DocumentSyncTransport {
   const root = "/v1/documents/" + encodeURIComponent(documentId);
+  // 使用最近一次服务端响应的 Date，与桌面共享同一操作期限语义。
+  let timestamp: number | undefined;
+  async function send<T>(path: string, body?: unknown): Promise<T> {
+    const result = await request<{ data: T; serverTime: number | null }>({
+      serverUrl,
+      path,
+      method: body === undefined ? "GET" : "POST",
+      body,
+      documentVersion: WHITEBOARD_DOCUMENT_VERSION,
+    });
+    if (
+      result.serverTime !== null &&
+      Number.isSafeInteger(result.serverTime) &&
+      result.serverTime > 0
+    )
+      timestamp = result.serverTime;
+    return result.data;
+  }
   const route = (id: string) => root + "/operations/" + encodeURIComponent(id);
   const post = async (path: string, body: unknown) =>
-    (await request<{ operation: DocumentOperation }>({ serverUrl, path, method: "POST", body }))
-      .operation;
+    (await send<{ operation: DocumentOperation }>(path, body)).operation;
   return {
-    peek: () => request({ serverUrl, path: root + "/protocol" }),
+    now: () => {
+      if (timestamp === undefined) throw new Error("协作响应缺少服务器时间，草稿已保留");
+      return timestamp;
+    },
+    peek: () => send(root + "/protocol"),
     async read() {
-      const { state, protocol } = await getDocumentState(serverUrl, documentId);
+      const { state, protocol } = await send<DocumentStateResponse>(root + "/state");
       return { state: base64ToBytes(state), protocol };
     },
     submit: (operation, update) =>
       post(route(operation.operationId), { ...operation, update: bytesToBase64(update) }),
-    receipt: async id =>
-      (await request<{ operation: DocumentOperation | null }>({ serverUrl, path: route(id) }))
-        .operation,
+    receipt: async id => (await send<{ operation: DocumentOperation | null }>(route(id))).operation,
     cancel: operation => post(route(operation.operationId) + "/cancel", operation),
   };
 }
@@ -61,7 +88,7 @@ export async function openRoomJournal(
     },
     save(state, receipt) {
       return new Promise<void>((resolve, reject) => {
-        const tx = db.transaction(["sessions", "receipts"], "readwrite");
+        const tx = db.transaction(["sessions", "receipts"], "readwrite", { durability: "strict" });
         const sessions = tx.objectStore("sessions");
         const row = sessions.get(key);
         tx.onabort = () => reject(tx.error ?? new Error("白板已在另一视图更新，请重新打开"));

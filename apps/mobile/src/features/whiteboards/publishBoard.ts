@@ -63,7 +63,7 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
     const job = previous ?? { operationId: crypto.randomUUID(), bundle, mapping: {} };
     const save = (remove = false) =>
       new Promise<void>((resolve, reject) => {
-        const tx = db.transaction("publications", "readwrite");
+        const tx = db.transaction("publications", "readwrite", { durability: "strict" });
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(tx.error ?? new Error("请重试发布"));
         const store = tx.objectStore("publications");
@@ -91,6 +91,7 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
         const bytes = await file.read(0, file.size);
         check();
         job.mapping[ref] = await uploadResource({
+          whiteboardUpload: "publication",
           fileName: file.name,
           mimeType: file.mime,
           content: new File([Uint8Array.from(bytes)], file.name, { type: file.mime }),

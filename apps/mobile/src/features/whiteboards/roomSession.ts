@@ -7,10 +7,12 @@ import {
   WHITEBOARD_DOCUMENT_VERSION,
   WhiteboardModel,
   type DocumentSyncState,
+  type DocumentProtocol,
 } from "@tau/collaboration";
 import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import {
   WhiteboardDocumentClient,
+  whiteboardDraftScope,
   type WhiteboardDocumentEvent,
   type WhiteboardLocalBackend,
 } from "@tau/collaboration/whiteboard-session";
@@ -22,10 +24,12 @@ import { registerContentWriter } from "../../services/contentWriteCoordinator";
 import { collabResource, readResourceBytes, uploadResource } from "../../services/tauri";
 import { collaborationManager as manager } from "../collaboration/core/manager";
 import { useCollaborationStore } from "../collaboration/core/store";
-import { openRoomJournal, boardTransport } from "./roomJournal";
+import { openRoomJournal, boardTransport, stageBoardUpdate } from "./roomJournal";
 import { connectBoardRoom } from "./roomPresence";
 import { closeDocument, leaveDocument } from "../collaboration/core/rest";
 import { keepBoardCopy, type PersonalBoardSession } from "./session";
+
+const outbox = new IndexedWhiteboardOutbox();
 
 type RoomStatus = "connected" | "pending" | "offline" | "blocked";
 function workingCopy({ confirmed, pending }: DocumentSyncState) {
@@ -121,7 +125,7 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
       async append(_lease, id, update, originals) {
         check();
         if (originals?.length) throw new Error("共享白板原件未就绪，草稿已保留");
-        await sync.stage(update, undefined, id);
+        await stageBoardUpdate(sync, id, update);
         revision++;
         set("pending");
         schedule();
@@ -188,11 +192,25 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
         void refresh();
       }, delay);
     }
-    const client = new WhiteboardDocumentClient(
-      { databaseName, contentId: 0 },
-      backend,
-      new IndexedWhiteboardOutbox()
-    );
+    // 换代期间尚未进入提案日志的输入只归属原基线，不能先在新画布上重放。
+    const scope = (source: DocumentProtocol) =>
+      whiteboardDraftScope({ ...identity, baselineId: source.baselineId, epoch: source.epoch });
+    const retained = new Set(initial.rejected.map(branch => scope(branch.baseline.protocol)));
+    const { blocked: filterRecovered } = initial;
+    const currentScope = scope(protocol);
+    const copied = new Set<string>();
+    const client = new WhiteboardDocumentClient({ databaseName, contentId: 0 }, backend, {
+      async list(...args) {
+        const records = await outbox.list(...args);
+        return records.filter(
+          row => !retained.has(row.scope) || (!filterRecovered && row.scope === currentScope)
+        );
+      },
+      async put(record) {
+        if (!copied.has(record.batchId)) await outbox.put(record);
+      },
+      remove: ids => outbox.remove(ids),
+    });
     cleanup = () => {
       disposed = true;
       clearTimeout(timer);
@@ -231,15 +249,32 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
     let exiting = false;
     const remote = {
       owner,
-      hasRetained: () => allowed() && status === "blocked" && sync.snapshot().blocked,
+      hasRetained: () => allowed() && sync.hasRetainedWhiteboard(),
       async restore() {
         checkAccess();
-        const snapshot = sync.snapshot();
-        const branch = snapshot.rejected.at(-1);
-        if (!snapshot.blocked || !branch) throw new Error("没有待恢复的分支");
-        await keepBoardCopy(context, branch.state, documentId, resolve);
-        checkAccess();
-        await sync.restartFromConfirmed();
+        if (status !== "blocked") {
+          await client.flush();
+          await sync.flush();
+          checkAccess();
+        }
+        await client.preservePending();
+        const drafts = await outbox.list(databaseName, documentId);
+        await sync.recoverWhiteboard(async branch => {
+          checkAccess();
+          const matching = drafts.filter(row => row.scope === scope(branch.baseline.protocol));
+          if (matching.some(row => row.ink)) throw new Error("手写原件尚未登记，草稿已保留");
+          const updates = [...branch.operations, ...matching].map(item => item.update);
+          const restored = updates.length
+            ? Y.mergeUpdates([branch.baseline.state, ...updates])
+            : branch.state;
+          await keepBoardCopy(context, restored, documentId, resolve);
+          checkAccess();
+          const ids = matching.map(row => row.batchId);
+          if (ids.length) {
+            await outbox.remove(ids);
+            for (const id of ids) copied.add(id);
+          }
+        });
       },
       async keep(exit: boolean) {
         if (exiting) throw new Error("正在保留副本");
@@ -306,6 +341,7 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
     const upload: PersonalBoardSession["uploadResource"] = async ({ name, mime, blob }) => {
       check();
       const ref = await uploadResource({
+        whiteboardUpload: "room",
         fileName: name,
         mimeType: mime,
         content: new File([blob], name, { type: mime }),

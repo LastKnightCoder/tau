@@ -19,6 +19,7 @@ export interface WhiteboardShareCandidate {
 }
 /** 本机白板与共享房间的绑定、未完成的首次发布；不含房间正文。 */
 export interface WhiteboardShareStatus {
+  publishesCopy?: boolean;
   binding: { serverUrl: string; documentId: string } | null;
   publication: { operationId: string; roomCreated: boolean } | null;
   unshare?: { operationId: string; mode: "close" | "leave" | "detach" };

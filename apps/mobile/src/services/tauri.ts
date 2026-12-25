@@ -2041,6 +2041,7 @@ type UploadInput = {
   signal?: AbortSignal;
   transferId?: string;
   collaboration?: CollaborationResourceContext;
+  whiteboardUpload?: "publication" | "room";
 };
 
 export function uploadResource(params: UploadInput) {
@@ -2077,6 +2078,7 @@ async function transferResource(
     mimeType: params.mimeType,
     database: params.database,
     originalGeneration: original?.generation,
+    ...(params.whiteboardUpload ? { whiteboardUpload: params.whiteboardUpload } : {}),
     ...(captureRepair ? { captureRepair } : {}),
     ...(params.collaboration ? { collaboration: params.collaboration } : {}),
   });

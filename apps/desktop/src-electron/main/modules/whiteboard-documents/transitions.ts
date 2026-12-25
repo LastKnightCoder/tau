@@ -18,6 +18,7 @@ import {
   type ResolveLibraryAsset,
 } from "../collaboration/asset-service";
 import { WhiteboardDocumentRepository } from "@tau/database-replication/main/whiteboard-repository";
+import { replicaDatabaseProfile } from "../database-replication/managed";
 import { stateHash } from "./journal";
 import { WhiteboardInstallation } from "./installation";
 
@@ -39,6 +40,22 @@ export class WhiteboardTransitions {
     ) => ReturnType<ResolveLibraryAsset>
   ) {
     this.publications = new WhiteboardPublications(store);
+  }
+  private protectReplica(db: Database.Database, job: PublicationJob) {
+    if (
+      job.copy ||
+      !this.publishesCopy(db) ||
+      this.installation.state.installation(job.operationId)?.decision
+    )
+      return;
+    job.copy = true;
+    this.save(job);
+  }
+  private publishesCopy(db: Database.Database) {
+    return (
+      replicaDatabaseProfile(db)?.tables.some(table => table.name === "whiteboard_documents") ===
+      true
+    );
   }
   private remoteClient() {
     return typeof this.client === "function" ? this.client() : Promise.resolve(this.client);
@@ -133,7 +150,7 @@ export class WhiteboardTransitions {
     if (job?.cancelled) throw new Error("已取消的发布不能复活");
     if (job?.completed) {
       if (!job.roomId) throw new Error("已完成的发布缺少房间号");
-      return { documentId: job.roomId, serverUrl: url };
+      return { documentId: job.roomId, serverUrl: url, ...(job.copy ? { copy: true } : {}) };
     }
     const client = await this.remoteClient();
     if (!job) {
@@ -153,6 +170,7 @@ export class WhiteboardTransitions {
           workspaceId: name,
           documentId,
           sourceHash: source.hash,
+          copy: this.publishesCopy(db),
           serverUrl: url,
           bundle,
           mappings: {},
@@ -165,7 +183,9 @@ export class WhiteboardTransitions {
     }
     if (!job.bundle) throw new Error("发布候选缺失，原记录已保留");
     const record = this.installation.state.installation(job.operationId);
-    if (!record?.decision && repo.read(documentId)?.hash !== job.sourceHash)
+    // 发布期间或重开时可能已接入复制。保留原候选，不把陈旧基线装回个人库。
+    this.protectReplica(db, job);
+    if (!job.copy && !record?.decision && repo.read(documentId)?.hash !== job.sourceHash)
       throw new Error("原白板已变化，发布候选已保留");
     if (!job.roomId) {
       const room = await client.request<{ id: string; status: string }>(
@@ -206,18 +226,19 @@ export class WhiteboardTransitions {
         candidate.destroy();
       }
     }
-    await this.installation.prepare(db, name, {
-      operationId: job.operationId,
-      documentId,
-      candidate: Buffer.from(job.state, "base64"),
-      target: { boardId: source.boardId, pages: [] },
-      publication: { roomId: job.roomId, serverUrl: url },
-      evidence: {
-        publication: job.roomId,
-        sourceHash: job.sourceHash,
-        selectedPages: request.pageIds,
-      },
-    });
+    if (!job.copy)
+      await this.installation.prepare(db, name, {
+        operationId: job.operationId,
+        documentId,
+        candidate: Buffer.from(job.state, "base64"),
+        target: { boardId: source.boardId, pages: [] },
+        publication: { roomId: job.roomId, serverUrl: url },
+        evidence: {
+          publication: job.roomId,
+          sourceHash: job.sourceHash,
+          selectedPages: request.pageIds,
+        },
+      });
     await client.request(url, `/v1/documents/${job.roomId}/publish`, "POST", {
       state: job.state,
     });
@@ -227,9 +248,19 @@ export class WhiteboardTransitions {
     }>(url, `/v1/documents/${job.roomId}/publication`);
     if (
       status.state !== "COMMITTED" ||
-      status.receipt?.candidateHash !== stateHash(Buffer.from(job.state, "base64"))
+      status.receipt?.version !== 3 ||
+      status.receipt.candidateHash !== stateHash(Buffer.from(job.state, "base64"))
     )
       throw new Error("发布结果尚未确认，候选已保留");
+    this.protectReplica(db, job);
+    if (job.copy) {
+      const prepared = this.installation.state.installation(job.operationId);
+      if (prepared && !prepared.decision)
+        this.installation.state.decideLocal(job.operationId, "abort");
+      job.completed = true;
+      this.save(job);
+      return { documentId: job.roomId, serverUrl: url, copy: true };
+    }
     this.store.set(`whiteboard-publication-receipt:${job.operationId}`, status.receipt);
     await this.installation.install(db, name, job.operationId);
     this.store.set(`whiteboard-binding:${name}:${documentId}`, {

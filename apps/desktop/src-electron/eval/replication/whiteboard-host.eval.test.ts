@@ -1,4 +1,12 @@
 // @vitest-environment node
+import { InkBlockWriter, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import { WhiteboardTransitions } from "../../main/modules/whiteboard-documents/transitions";
+import { WhiteboardInstallation } from "../../main/modules/whiteboard-documents/installation";
+import { WhiteboardJournal } from "../../main/modules/whiteboard-documents/journal";
+import { CollaborationLocalStore } from "../../main/modules/collaboration/local-store";
+import { CollaborationClient } from "../../main/modules/collaboration/client";
+import { CollaborationAssetService } from "../../main/modules/collaboration/asset-service";
+import { ContentLocalState } from "../../main/modules/collaboration/content-local-state";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { ReplicaStore as SharedReplicaStore } from "@tau/database-replication/store";
@@ -502,7 +510,7 @@ it.runIf(process.env.TAU_WHITEBOARD_REPLICA_STRESS === "1")(
   120000
 );
 
-it("正式共同装配在移动WASM原位投影白板并保留双端独立编辑与页身份", async () => {
+async function desktopAndMobile() {
   const left = await peer("desktop"),
     wasm = await WasmReplicaRuntime.create(),
     driver = wasm.open();
@@ -520,6 +528,77 @@ it("正式共同装配在移动WASM原位投影白板并保留双端独立编辑
   right.reconcile();
   const created = await create(left.db);
   await exchange(left.store, right);
+  return { left, right, driver, created };
+}
+
+// 同步完成但双端同时丢笔也会“收敛”，必须回查原笔身份。
+it.each([true, false])(
+  "桌面发布副本时移动端离线新增的笔迹仍只属于个人库，桌面先发=%s",
+  async desktopFirst => {
+    const { left, right, driver, created } = await desktopAndMobile();
+    const mobile = board(repository(driver.db).read("document")?.state);
+    const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+    const stroke = new InkBlockWriter(types).append(created.page, undefined, {
+      key: "offline",
+      geometry: { x: 4, y: 8, width: 20, height: 5, rotation: 0 },
+      rows: [0, 0, 0.1, 20, 5, 0.9],
+      brush: null,
+      style: { opacity: 1 },
+    });
+    mobile.submit([stroke.command], "mobile", prepared);
+    right.write(() => update(driver.db, mobile));
+    const root = directory();
+    const cache = new CollaborationLocalStore(root);
+    const journal = new WhiteboardJournal(join(root, "journal.db"));
+    cleanup.push(() => {
+      journal.close();
+      cache.db.close();
+    });
+    const { createServer } = await import("../../../../collaboration-server/src/server");
+    const server = await createServer({ dataDir: join(root, "server"), logger: false });
+    try {
+      const serverUrl = await server.app.listen({ host: "127.0.0.1", port: 0 });
+      const client = new CollaborationClient(cache);
+      client.saveIdentity(serverUrl, server.store.register("owner"));
+      const transitions = new WhiteboardTransitions(
+        new WhiteboardInstallation(new ContentLocalState(cache.db), journal),
+        cache,
+        client,
+        new CollaborationAssetService(cache, root, url => client.identity(url))
+      );
+      const published = await transitions.publish(left.db, "library", "document", {
+        operationId: randomUUID(),
+        serverUrl,
+        pageIds: [created.page, created.second],
+      });
+      const first = desktopFirst ? left.store : right,
+        second = desktopFirst ? right : left.store;
+      await exchange(first, second, true);
+      await exchange(second, first, true);
+      await exchange(first, second);
+      for (const db of [left.db, driver.db]) {
+        const current = board(repository(db).read("document")?.state);
+        expect(current.read().pages[0].children.filter(item => item.id === stroke.id)).toEqual(
+          mobile.read().pages[0].children.filter(item => item.id === stroke.id)
+        );
+        expect(current.elements.has(stroke.id)).toBe(true);
+        expect(current.doc.share.has("meta")).toBe(false);
+      }
+      const shared = server.store.loadDocument(published.documentId);
+      try {
+        expect(shared.getMap("whiteboard:elements").has(created.id)).toBe(true);
+        expect(shared.getMap("whiteboard:elements").has(stroke.id)).toBe(false);
+      } finally {
+        shared.destroy();
+      }
+    } finally {
+      await server.app.close();
+    }
+  }
+);
+
+it("正式共同装配在移动WASM原位投影白板并保留双端独立编辑与页身份", async () => {
+  const { left, right, driver, created } = await desktopAndMobile();
   const pages = driver.db
     .prepare("SELECT page_id,content_id FROM whiteboard_document_pages ORDER BY page_id")
     .all();
