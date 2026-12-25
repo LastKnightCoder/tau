@@ -1,6 +1,6 @@
 export * from "./protocol";
 export { prepareNodeResourceUpdate, prepareNodeMetadataUpdate } from "./node-resource-update";
-export { replaceText } from "./shared-values";
+export { replaceText, sharedValueEquals } from "./shared-values";
 export {
   applyContentTitleIntents,
   type ContentDocumentIntent,

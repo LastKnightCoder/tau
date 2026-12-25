@@ -1,7 +1,10 @@
 import type { WhiteboardTransfer } from "@tau/collaboration";
 import type { CollaborationLocalStore } from "../collaboration/local-store";
 
+import type { RoomOrigin } from "./shared-origin";
+
 export interface PublicationJob {
+  origin?: RoomOrigin;
   operationId: string;
   workspaceId: string;
   documentId: string;
@@ -58,7 +61,7 @@ export class WhiteboardPublications {
   save(job: PublicationJob): void {
     const pageIds = job.pageIds ?? job.bundle?.pages.map(page => page.id);
     const value = job.completed
-      ? { ...job, pageIds, bundle: undefined, state: undefined, mappings: {} }
+      ? { ...job, pageIds, origin: undefined, bundle: undefined, state: undefined, mappings: {} }
       : { ...job, pageIds };
     this.store.db
       .prepare(

@@ -1,0 +1,199 @@
+import {
+  type WhiteboardDocumentIdentity,
+  whiteboardDraftScope,
+} from "@tau/collaboration/whiteboard-session";
+import { bytesToBase64, WHITEBOARD_DOCUMENT_VERSION } from "@tau/collaboration";
+import type { ResourceAlias } from "@tau/collaboration/replication";
+import { openRoomStore, read } from "./roomJournal";
+import { closeDocument, publishDocument, request } from "../collaboration/core/rest";
+import { collaborationManager as manager } from "../collaboration/core/manager";
+
+export interface BoardReturn {
+  revision: string;
+  candidate: Uint8Array;
+  hash: string;
+  additions: Record<string, ResourceAlias>;
+  closed?: boolean;
+}
+
+export interface BoardBinding {
+  identity: WhiteboardDocumentIdentity;
+  pageIds: string[];
+  serverUrl: string;
+  deviceId: string;
+  roomId: string;
+  original: Uint8Array;
+  sourceHash: string;
+  mapping: Record<string, string>;
+  publishing?: { key: string; state: Uint8Array };
+  closing?: BoardReturn;
+}
+
+export async function hash(value: Uint8Array) {
+  const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(value));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const byBoard = (identity: WhiteboardDocumentIdentity) => [
+  "board",
+  identity.databaseName,
+  identity.documentId,
+];
+const byRoom = (database: string, url: string, device: string, room: string) => [
+  "room",
+  database,
+  url,
+  device,
+  room,
+];
+async function load(key: string[]): Promise<BoardBinding | undefined> {
+  const db = await openRoomStore();
+  try {
+    const store = db.transaction("publications").objectStore("publications");
+    const value = await read(store.get(key));
+    if (key[0] !== "room" || !value) return value;
+    const row: BoardBinding | undefined = await read(store.get(value));
+    if (
+      !row ||
+      row.identity.databaseName !== key[1] ||
+      row.roomId !== key[4] ||
+      row.serverUrl !== key[2] ||
+      row.deviceId !== key[3]
+    )
+      throw new Error("共享白板绑定不匹配");
+    return row;
+  } finally {
+    db.close();
+  }
+}
+export async function bindingForBoard(identity: WhiteboardDocumentIdentity) {
+  const binding = await load(byBoard(identity));
+  if (binding && whiteboardDraftScope(binding.identity) !== whiteboardDraftScope(identity))
+    throw new Error("原白板来源或代次已变化，已保留共享材料");
+  return binding;
+}
+export async function bindingForRoom(database: string, id: string) {
+  await manager.whenReady();
+  if (manager.deviceId) return load(byRoom(database, manager.serverUrl, manager.deviceId, id));
+}
+
+function check(binding: BoardBinding) {
+  if (
+    manager.stopped ||
+    manager.deviceId !== binding.deviceId ||
+    manager.serverUrl !== binding.serverUrl
+  )
+    throw new Error("白板仍绑定原协作身份，请恢复该连接");
+}
+
+// 正向记录保存唯一原稿，房间索引与原稿在同一事务内更改。迟到的关房回执不能解绑下一次共享。
+async function changeBinding(previous: BoardBinding | undefined, next: BoardBinding | undefined) {
+  const row = previous ?? next;
+  if (!row) throw new Error("白板绑定无效");
+  const db = await openRoomStore();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("publications", "readwrite", { durability: "strict" });
+      const store = tx.objectStore("publications");
+      const board = byBoard(row.identity),
+        room = byRoom(row.identity.databaseName, row.serverUrl, row.deviceId, row.roomId);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error("共享状态已变化，请重新打开"));
+      const current = store.get(board);
+      current.onsuccess = () => {
+        const saved: BoardBinding | undefined = current.result;
+        if (
+          saved?.serverUrl !== previous?.serverUrl ||
+          saved?.deviceId !== previous?.deviceId ||
+          saved?.roomId !== previous?.roomId ||
+          saved?.publishing?.key !== previous?.publishing?.key ||
+          saved?.closing?.hash !== previous?.closing?.hash ||
+          saved?.closing?.closed !== previous?.closing?.closed ||
+          saved?.closing?.revision !== previous?.closing?.revision ||
+          saved?.sourceHash !== previous?.sourceHash
+        ) {
+          tx.abort();
+          return;
+        }
+        if (next) {
+          store.put(next, board);
+          if (!previous) store.add(board, room);
+          if (previous?.publishing && !next.publishing) store.delete(previous.publishing.key);
+        } else {
+          store.delete(board);
+          store.delete(room);
+          if (previous?.publishing) store.delete(previous.publishing.key);
+        }
+      };
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function activateBinding(binding: BoardBinding, first = false) {
+  const pending = binding.publishing;
+  await manager.whenReady();
+  check(binding);
+  if (!pending) return binding;
+  if (first) await changeBinding(undefined, binding);
+  const path = "/v1/documents/" + encodeURIComponent(binding.roomId) + "/publication";
+  const status = () =>
+    request<{ state: string; receipt?: { version: number; candidateHash: string } }>({
+      serverUrl: binding.serverUrl,
+      path,
+    });
+  let result = first ? undefined : await status();
+  if (!result || result.state === "PENDING") {
+    check(binding);
+    await publishDocument(binding.serverUrl, binding.roomId, bytesToBase64(pending.state));
+    result = await status();
+  }
+  if (result.state === "ABORTED") {
+    await changeBinding(binding, undefined);
+    throw new Error("共享已取消，请重新打开原白板");
+  }
+  if (
+    result.state !== "COMMITTED" ||
+    result.receipt?.version !== WHITEBOARD_DOCUMENT_VERSION ||
+    result.receipt.candidateHash !== (await hash(pending.state))
+  )
+    throw new Error("共享发布结果尚未确认，已保留原稿");
+  const active = { ...binding, publishing: undefined };
+  await changeBinding(binding, active);
+  check(binding);
+  return active;
+}
+
+export async function finishBoardReturn(
+  binding: BoardBinding,
+  save: (result: BoardReturn) => Promise<void>,
+  prepared?: BoardReturn
+) {
+  let row = binding;
+  const result = prepared ?? row.closing;
+  if (!result || result.hash !== (await hash(result.candidate)))
+    throw new Error("白板回写候选缺失或损坏");
+  if (prepared) {
+    check(row);
+    row = { ...row, closing: prepared };
+    await changeBinding(binding, row);
+  }
+  if (!result.closed) {
+    check(row);
+    try {
+      const receipt = await closeDocument(row.serverUrl, row.roomId, result.revision);
+      if (!receipt.ok || receipt.revision !== result.revision)
+        throw new Error("未确认结束共享，原稿与候选已保留");
+    } catch (error) {
+      if (String(error).includes("REVISION_CONFLICT"))
+        await changeBinding(row, { ...row, closing: undefined });
+      throw error;
+    }
+    const closed = { ...row, closing: { ...result, closed: true } };
+    await changeBinding(row, closed);
+    row = closed;
+  }
+  await save(result);
+  await changeBinding(row, undefined);
+}

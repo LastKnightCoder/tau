@@ -7,6 +7,11 @@ import {
   collectWhiteboardRelations,
   validateWhiteboardDocument,
 } from "@tau/collaboration";
+import { mergeWhiteboardProjection } from "@tau/editor-collab";
+import { originalBytes, type RoomOrigin } from "./shared-origin";
+import { prepareProjection } from "@tau/database-replication/main/whiteboard-snapshot";
+import { mergeBoardAliases } from "./resource-references";
+import { replicaDatabaseBatch } from "../database-replication/managed";
 import { canonicalContractJson } from "@tau/db-schema/content-contracts";
 import { ContentLocalState } from "../collaboration/content-local-state";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
@@ -41,7 +46,8 @@ export class WhiteboardInstallation {
     private readonly prepareResources: (
       db: Database.Database,
       id: string,
-      state: Uint8Array
+      state: Uint8Array,
+      pending?: Record<string, ResourceAlias>
     ) => Promise<Record<string, ResourceAlias>> = async () => ({})
   ) {
     this.state.db
@@ -50,6 +56,63 @@ export class WhiteboardInstallation {
       )
       .run();
   }
+  async prepareReturn(
+    db: Database.Database,
+    name: string,
+    documentId: string,
+    origin: RoomOrigin,
+    candidate: Uint8Array
+  ) {
+    const repo = new WhiteboardDocumentRepository(db, name, this.counts);
+    const current = repo.read(documentId);
+    if (!current || !this.currentDatabase(db, name)) throw new Error("原白板不可用，保留共享候选");
+    const state = await mergeWhiteboardProjection(
+      originalBytes(origin, current),
+      current.state,
+      candidate
+    );
+    const model = await WhiteboardModel.openCheckpoint(state);
+    try {
+      const revision = current.revision + 1;
+      const projection = prepareProjection(current, model, revision);
+      const hash = stateHash(projection.state);
+      const resources = await this.prepareResources(db, documentId, projection.state, {});
+      const value = {
+        ...current,
+        state: projection.state,
+        hash,
+        revision,
+        projectedHash: current.hash,
+        projectedRevision: current.revision,
+      };
+      const targets = collectWhiteboardRelations(model, true).map(ref => ref.target);
+      return async () => {
+        await replicaDatabaseBatch(db, "whiteboard-checkpoint", () => {
+          if (!this.currentDatabase(db, name)) throw new Error("白板所属资料库已切换");
+          const latest = repo.read(documentId);
+          if (
+            !latest ||
+            journalKey(current) !== journalKey(latest) ||
+            current.creationHash !== latest.creationHash ||
+            current.hash !== latest.hash ||
+            current.revision !== latest.revision
+          )
+            throw new Error("原稿已有新编辑，重试时将重新合并");
+          if (Object.keys(resources).length) mergeBoardAliases(db, documentId, resources);
+          if (hash !== current.hash) repo.project(value, undefined, projection);
+        });
+        if (!this.currentDatabase(db, name)) throw new Error("原资料库已切换，保留回写候选");
+        this.journal.acceptReturn(
+          hash === current.hash ? { ...value, revision: current.revision } : value,
+          targets
+        );
+      };
+    } finally {
+      model.dispose();
+      model.doc.destroy();
+    }
+  }
+
   private compact(operationId: string) {
     this.state.db
       .prepare(

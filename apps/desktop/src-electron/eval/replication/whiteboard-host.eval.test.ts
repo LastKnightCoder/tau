@@ -1,4 +1,12 @@
 // @vitest-environment node
+import * as Y from "yjs";
+import { WhiteboardDocumentSessions } from "../../main/modules/whiteboard-documents/sessions";
+import { openWhiteboardRemoteSession } from "../../main/modules/whiteboard-documents/remote";
+import {
+  roomOrigin,
+  type BoardBinding,
+} from "../../main/modules/whiteboard-documents/shared-origin";
+import { prepareUnshareCandidate } from "../../main/modules/whiteboard-documents/unshare";
 import { InkBlockWriter, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import { WhiteboardTransitions } from "../../main/modules/whiteboard-documents/transitions";
 import { WhiteboardInstallation } from "../../main/modules/whiteboard-documents/installation";
@@ -533,7 +541,7 @@ async function desktopAndMobile() {
 
 // 同步完成但双端同时丢笔也会“收敛”，必须回查原笔身份。
 it.each([true, false])(
-  "桌面发布副本时移动端离线新增的笔迹仍只属于个人库，桌面先发=%s",
+  "桌面原板共享与结束时移动端离线新增的笔迹仍只属于个人库，桌面先发=%s",
   async desktopFirst => {
     const { left, right, driver, created } = await desktopAndMobile();
     const mobile = board(repository(driver.db).read("document")?.state);
@@ -560,11 +568,12 @@ it.each([true, false])(
       const serverUrl = await server.app.listen({ host: "127.0.0.1", port: 0 });
       const client = new CollaborationClient(cache);
       client.saveIdentity(serverUrl, server.store.register("owner"));
+      const assets = new CollaborationAssetService(cache, root, url => client.identity(url));
       const transitions = new WhiteboardTransitions(
         new WhiteboardInstallation(new ContentLocalState(cache.db), journal),
         cache,
         client,
-        new CollaborationAssetService(cache, root, url => client.identity(url))
+        assets
       );
       const published = await transitions.publish(left.db, "library", "document", {
         operationId: randomUUID(),
@@ -584,12 +593,142 @@ it.each([true, false])(
         expect(current.elements.has(stroke.id)).toBe(true);
         expect(current.doc.share.has("meta")).toBe(false);
       }
+      const binding = cache.get<BoardBinding | null>("whiteboard-binding:library:document", null);
+      if (!binding) throw new Error("原入口未绑定");
+      const origin = roomOrigin(cache, "library", "document", binding);
+      if (!origin) throw new Error("缺少个人原稿");
+      const sessions = new WhiteboardDocumentSessions(
+        journal,
+        () => left.db,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => true,
+        undefined,
+        () => binding
+      );
+      cleanup.push(() => sessions.dispose());
+      const page = left.db
+        .prepare("SELECT content_id FROM whiteboard_document_pages WHERE page_id=?")
+        .get(created.page) as { content_id: number };
+      const lease = await sessions.open("library", Number(page.content_id), 1, "author");
+      const editor = board(lease.state);
+      expect(editor.doc.getMap("meta").get("documentId")).toBe(published.documentId);
+      expect(editor.elements.has(stroke.id)).toBe(false);
+      const vector = Y.encodeStateVector(editor.doc);
+      const sharedStroke = new InkBlockWriter(types).append(created.page, undefined, {
+        key: "shared",
+        geometry: { x: 5, y: 4, width: 40, height: 10, rotation: 0 },
+        rows: [0, 0, 0.1, 40, 10, 0.7],
+        brush: null,
+        style: { opacity: 1 },
+      });
+      editor.submit(
+        [
+          sharedStroke.command,
+          {
+            type: "edit_text",
+            id: created.id,
+            field: null,
+            edit: { offset: 4, remove: 0, text: "·共享" },
+          },
+        ],
+        null,
+        prepared
+      );
+      const delta = Y.encodeStateAsUpdate(editor.doc, vector);
+      await sessions.append(lease.leaseId, 1, "shared", delta);
+      await sessions.release(lease.leaseId, 1);
+      // 资料库切换会释放已投影的个人日志。未交还原稿的房间必须能单独恢复。
+      if (desktopFirst) journal.releaseLibrary("library");
+      const reopened = await sessions.open("library", Number(page.content_id), 1, "reopened");
+      expect(board(reopened.state).elements.has(sharedStroke.id)).toBe(true);
+      await sessions.release(reopened.leaseId, 1);
+      expect(board(repository(left.db).read("document")?.state).elements.has(sharedStroke.id)).toBe(
+        false
+      );
+      const remote = await openWhiteboardRemoteSession(
+        journal,
+        client,
+        serverUrl,
+        published.documentId
+      );
+      await remote.stage(delta);
+      await remote.flush();
+      const head = remote.snapshot().confirmed;
+      const result = await prepareUnshareCandidate(
+        {
+          local: reopened.state,
+          confirmed: head.state,
+          roomId: published.documentId,
+          documentId: "document",
+          mode: "close",
+          serverUrl,
+          original: {
+            pageIds: origin.pageIds,
+            state: Buffer.from(origin.state, "base64"),
+            mappings: origin.mappings,
+          },
+        },
+        assets
+      );
+      const install = () =>
+        transitions.installation.prepareReturn(
+          left.db,
+          "library",
+          "document",
+          origin,
+          result.candidate
+        );
+      const commit = await install();
       const shared = server.store.loadDocument(published.documentId);
       try {
         expect(shared.getMap("whiteboard:elements").has(created.id)).toBe(true);
         expect(shared.getMap("whiteboard:elements").has(stroke.id)).toBe(false);
       } finally {
         shared.destroy();
+      }
+      await client.request(serverUrl, "/v1/documents/" + published.documentId + "/close", "POST", {
+        expectedRevision: head.protocol.revision,
+      });
+      if (desktopFirst) {
+        // 服务器刚关闭时又收到其他设备的修改，禁止使用关闭前准备好的旧修订覆盖。
+        mobile.submit(
+          [
+            {
+              type: "edit_page_title",
+              id: created.second,
+              edit: { offset: 1, remove: 0, text: "·迟到" },
+            },
+          ],
+          null
+        );
+        right.write(() => update(driver.db, mobile));
+        await exchange(right, left.store, true);
+        await expect(commit()).rejects.toThrow("原稿已有新编辑");
+        const retry = await install();
+        await retry();
+      } else await commit();
+      const replay = await install();
+      await replay();
+      await exchange(left.store, right, true);
+      await exchange(right, left.store, true);
+      for (const db of [left.db, driver.db]) {
+        const saved = repository(db).read("document");
+        expect(saved?.epoch).toBe(created.document.epoch);
+        const reopenedBoard = board(saved?.state);
+        expect(reopenedBoard.text(created.id).toString()).toBe("真实白板·共享");
+        expect(reopenedBoard.read().pages[1].title).toBe(desktopFirst ? "二·迟到" : "二");
+        expect(
+          reopenedBoard
+            .read()
+            .pages[0].children.map(item => item.id)
+            .sort()
+        ).toEqual([created.id, stroke.id, sharedStroke.id].sort());
+        expect(reopenedBoard.doc.share.has("meta")).toBe(false);
       }
     } finally {
       await server.app.close();

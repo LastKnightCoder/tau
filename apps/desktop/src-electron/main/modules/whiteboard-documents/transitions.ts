@@ -19,6 +19,7 @@ import {
 } from "../collaboration/asset-service";
 import { WhiteboardDocumentRepository } from "@tau/database-replication/main/whiteboard-repository";
 import { replicaDatabaseProfile } from "../database-replication/managed";
+import { captureOrigin, originalBytes, originKey, roomIdentity, seedRoom } from "./shared-origin";
 import { stateHash } from "./journal";
 import { WhiteboardInstallation } from "./installation";
 
@@ -41,17 +42,19 @@ export class WhiteboardTransitions {
   ) {
     this.publications = new WhiteboardPublications(store);
   }
+  // 旧客户端中断的原位任务没有保存个人基线，进入复制后只能按旧约定保留副本。
   private protectReplica(db: Database.Database, job: PublicationJob) {
     if (
       job.copy ||
-      !this.publishesCopy(db) ||
+      job.origin ||
+      !this.replicatesBoard(db) ||
       this.installation.state.installation(job.operationId)?.decision
     )
       return;
     job.copy = true;
     this.save(job);
   }
-  private publishesCopy(db: Database.Database) {
+  private replicatesBoard(db: Database.Database) {
     return (
       replicaDatabaseProfile(db)?.tables.some(table => table.name === "whiteboard_documents") ===
       true
@@ -161,6 +164,9 @@ export class WhiteboardTransitions {
       Y.applyUpdate(doc, source.state);
       const model = new WhiteboardModel(doc);
       try {
+        const snapshot = model.read();
+        if (snapshot.recovery.length || snapshot.pages.some(page => page.recovery.length))
+          throw new Error("请先处理恢复区再共享白板");
         const bundle = whiteboardPublicationScope(model, documentId, request.pageIds);
         // 保存屏障可能补入预检后的输入，固定任务前再次核验实际候选。
         await this.checkResources(bundle, documentId, db);
@@ -170,7 +176,7 @@ export class WhiteboardTransitions {
           workspaceId: name,
           documentId,
           sourceHash: source.hash,
-          copy: this.publishesCopy(db),
+          origin: captureOrigin(source, request.pageIds),
           serverUrl: url,
           bundle,
           mappings: {},
@@ -185,7 +191,12 @@ export class WhiteboardTransitions {
     const record = this.installation.state.installation(job.operationId);
     // 发布期间或重开时可能已接入复制。保留原候选，不把陈旧基线装回个人库。
     this.protectReplica(db, job);
-    if (!job.copy && !record?.decision && repo.read(documentId)?.hash !== job.sourceHash)
+    if (
+      !job.copy &&
+      !job.origin &&
+      !record?.decision &&
+      repo.read(documentId)?.hash !== job.sourceHash
+    )
       throw new Error("原白板已变化，发布候选已保留");
     if (!job.roomId) {
       const room = await client.request<{ id: string; status: string }>(
@@ -226,7 +237,7 @@ export class WhiteboardTransitions {
         candidate.destroy();
       }
     }
-    if (!job.copy)
+    if (!job.copy && !job.origin)
       await this.installation.prepare(db, name, {
         operationId: job.operationId,
         documentId,
@@ -253,6 +264,27 @@ export class WhiteboardTransitions {
     )
       throw new Error("发布结果尚未确认，候选已保留");
     this.protectReplica(db, job);
+    if (job.origin) {
+      const current = repo.read(documentId);
+      if (!current) throw new Error("白板原稿不存在，发布结果已保留");
+      originalBytes(job.origin, current);
+      const binding = { documentId: job.roomId, serverUrl: url, personalKey: job.origin.key };
+      const key = `whiteboard-binding:${name}:${documentId}`;
+      if (this.store.get(key, null)) throw new Error("白板已绑定其他房间");
+      seedRoom(
+        this.installation.journal,
+        roomIdentity(current, binding),
+        Buffer.from(job.state, "base64")
+      );
+      const origin = { ...job.origin, mappings: job.mappings };
+      const terminal = { ...job, completed: true };
+      this.store.db.transaction(() => {
+        this.store.set(originKey(name, documentId), origin);
+        this.store.set(key, binding);
+        this.save(terminal);
+      })();
+      return { documentId: job.roomId, serverUrl: url };
+    }
     if (job.copy) {
       const prepared = this.installation.state.installation(job.operationId);
       if (prepared && !prepared.decision)

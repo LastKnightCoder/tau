@@ -1,7 +1,6 @@
 import {
   createWhiteboardBaseline,
   isVideoResource,
-  bytesToBase64,
   whiteboardPublicationScope,
   mapTransferResources,
   type WhiteboardTransfer,
@@ -9,7 +8,8 @@ import {
 import * as Y from "yjs";
 import { collabResource, uploadResource } from "../../services/tauri";
 import { collaborationManager as manager } from "../collaboration/core/manager";
-import { createDocument, publishDocument, request } from "../collaboration/core/rest";
+import { activateBinding, bindingForBoard, hash } from "./roomBinding";
+import { createDocument } from "../collaboration/core/rest";
 import { openRoomStore, read } from "./roomJournal";
 import type { MobileBoardSession } from "./session";
 
@@ -20,16 +20,16 @@ type Publication = {
   mapping: Record<string, string>;
   state?: Uint8Array;
 };
-async function hash(value: Uint8Array) {
-  const digest = await crypto.subtle.digest("SHA-256", Uint8Array.from(value));
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-// 共享副本不替换本地资料库。发布应答丢失时按原房间、原候选对账。
 export async function publishBoard(session: MobileBoardSession, pageIds: string[]) {
   if (session.room || session.client.doc.share.has("meta"))
     throw new Error("已共享的白板不能再次发布");
   await session.client.flush();
+  const existing = await bindingForBoard(session.identity);
+  if (existing) return (await activateBinding(existing)).roomId;
+  const snapshot = session.client.model.read();
+  if (snapshot.recovery.length || snapshot.pages.some(page => page.recovery.length))
+    throw new Error("请先处理白板恢复区再发起共享");
+  const original = Y.encodeStateAsUpdate(session.client.doc);
   const bundle = whiteboardPublicationScope(
     session.client.model,
     session.identity.documentId,
@@ -45,7 +45,12 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
   const { serverUrl, deviceId } = manager;
   if (!deviceId || manager.stopped) throw new Error("协作暂不可用");
   function check() {
-    if (session.client.isDisposed || manager.deviceId !== deviceId || manager.stopped)
+    if (
+      session.client.isDisposed ||
+      manager.deviceId !== deviceId ||
+      manager.serverUrl !== serverUrl ||
+      manager.stopped
+    )
       throw new Error("白板已关闭或协作身份已变化");
   }
   check();
@@ -61,14 +66,13 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
       db.transaction("publications").objectStore("publications").get(key)
     );
     const job = previous ?? { operationId: crypto.randomUUID(), bundle, mapping: {} };
-    const save = (remove = false) =>
+    const save = () =>
       new Promise<void>((resolve, reject) => {
         const tx = db.transaction("publications", "readwrite", { durability: "strict" });
         tx.oncomplete = () => resolve();
         tx.onabort = () => reject(tx.error ?? new Error("请重试发布"));
         const store = tx.objectStore("publications");
-        if (remove) store.delete(key);
-        else if (!previous && !job.roomId) store.add(job, key);
+        if (!previous && !job.roomId) store.add(job, key);
         else store.put(job, key);
       });
     if (!previous) await save();
@@ -114,14 +118,20 @@ export async function publishBoard(session: MobileBoardSession, pageIds: string[
       }
     }
     check();
-    await publishDocument(serverUrl, documentId, bytesToBase64(job.state));
-    const result = await request<{ state: string; receipt?: { candidateHash: string } }>({
-      serverUrl,
-      path: "/v1/documents/" + encodeURIComponent(documentId) + "/publication",
-    });
-    if (result.state !== "COMMITTED" || result.receipt?.candidateHash !== (await hash(job.state)))
-      throw new Error("尚未收到共享确认，发布副本已保留");
-    await save(true);
+    await activateBinding(
+      {
+        serverUrl,
+        deviceId,
+        roomId: documentId,
+        identity: session.identity,
+        original,
+        pageIds,
+        sourceHash: await hash(original),
+        mapping: job.mapping,
+        publishing: { key, state: job.state },
+      },
+      true
+    );
     check();
     return documentId;
   } finally {

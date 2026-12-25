@@ -187,7 +187,9 @@ iPhone、iPad（含桌面模式 User-Agent）和其他平台不调用该 Android
 
 [原生笔输入](/apps/mobile/src/features/whiteboards/nativePen.ts)按可见画布、工具与视口配置[移动笔迹插件](/apps/mobile/src-tauri/plugins/ink-surface/src/lib.rs)。iOS 识别 Pencil，Android 识别触控笔。原生只负责采样与当前笔预览，落笔时的页面和画布变换决定提交位置，原始采样经共享手写引擎进入白板文档。手指、套索、橡皮及未加载插件的宿主使用画布输入。页面隐藏、切页和弹层须让出笔输入。Ink Lab 编译同一份采样视图和 Rust 流式处理代码，回放与诊断入口归实验宿主。
 
-[共享白板会话](/apps/mobile/src/features/whiteboards/roomSession.ts)从协作中心或邀请打开，按协作设备、服务器、资料库、房间和基线隔离草稿。沿用协作管理器的身份、票据和连接，网络副本用于成员光标和刷新通知。编辑由白板客户端写入待写队列，再由 DocumentSyncSession 持久化提案、验证回执和确认快照。撤权和代次变化停止写入，保留本机恢复材料。[创建共享副本](/apps/mobile/src/features/whiteboards/publishBoard.ts)只发布勾选页面，复用桌面端的范围提取、资源重映射和新基线生成，核对发布回执后跳转。共享副本不改写原白板的资料库绑定。结束或退出前先把确认版本和所需原件作为新白板提交，创建页面与关系失败则不发出退出请求。仍有权限时可把每份隔离分支另存到资料库。恢复时按原基线合并提案与尚未进入日志的草稿，优先保留有编辑的分支。副本和原件保存成功后才清理对应草稿，全部完成后解除隔离。重新打开使用服务端确认版本。
+[共享白板会话](/apps/mobile/src/features/whiteboards/roomSession.ts)从原白板、协作中心或邀请打开，按协作设备、服务器、资料库、房间和基线隔离草稿。编辑由白板客户端写入待写队列，再由 DocumentSyncSession 持久化提案、验证回执和确认快照。撤权和代次变化停止写入。仍有权限时可把隔离分支与同一基线的待写草稿另存到资料库，保存成功后才清理对应材料。
+
+[发布白板](/apps/mobile/src/features/whiteboards/publishBoard.ts)复用范围提取、资源重映射和房间基线生成。IndexedDB 发布事务按原板和房间双向定位同一绑定，保留原稿和待确认的操作。再次打开时核验资料库、设备和房间身份。作者按[白板共享交接](/docs/architecture/collaboration.md#白板共享交接)结束，确认关闭后经原有移动白板事务保存原稿与附件，再清除绑定。关闭回执已持久化时仅续做本机写入。成员退出和手动另存继续保存独立副本。
 
 ## 协作网络与身份
 

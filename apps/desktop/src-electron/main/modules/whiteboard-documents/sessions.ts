@@ -34,6 +34,7 @@ import {
   WhiteboardDocumentRepository,
   type WhiteboardRelationCounter,
 } from "@tau/database-replication/main/whiteboard-repository";
+import { activeRoom, seedRoom, type BoardBinding } from "./shared-origin";
 import { IdleWhiteboardReclaims } from "./idle-reclaim";
 import {
   loadWhiteboardCheckpoint,
@@ -88,6 +89,7 @@ function resourceVersionReader(db: Database.Database) {
 }
 
 interface Session {
+  personalKey?: string;
   value: JournalDocument;
   needsReclaim: boolean;
   db: Database.Database;
@@ -164,7 +166,8 @@ export class WhiteboardDocumentSessions {
       state: WhiteboardResourceInput,
       pending?: Record<string, ResourceAlias>
     ) => Promise<Record<string, ResourceAlias>> = async () => ({}),
-    private readonly external: (name: string, documentId: string) => boolean = () => false
+    private readonly external: (name: string, documentId: string) => boolean | BoardBinding = () =>
+      false
   ) {
     this.reclaims = new IdleWhiteboardReclaims(
       journal,
@@ -196,6 +199,18 @@ export class WhiteboardDocumentSessions {
   private connection(session: Session) {
     const repo = this.sessionRepository(session);
     const current = repo.read(session.value.documentId, session.value);
+    if (session.personalKey) {
+      const binding = this.external(session.value.databaseName, session.value.documentId);
+      if (
+        !current ||
+        journalKey(current) !== session.personalKey ||
+        typeof binding !== "object" ||
+        binding.personalKey !== session.personalKey ||
+        session.value.baselineId !== "room:" + binding.documentId
+      )
+        throw new Error("原白板共享身份已变化");
+      return { repo, current };
+    }
     if (
       !current ||
       current.sourceId !== session.value.sourceId ||
@@ -215,6 +230,7 @@ export class WhiteboardDocumentSessions {
     };
   }
   private prepareSessionResources(session: Session, state: WhiteboardResourceInput) {
+    if (session.personalKey) return Promise.resolve({});
     return this.prepareResources(
       session.db,
       session.value.documentId,
@@ -232,6 +248,19 @@ export class WhiteboardDocumentSessions {
     try {
       if (session.warmup) await session.warmup;
       const value = session.value;
+      if (session.personalKey) {
+        this.connection(session);
+        if (value.projectedHash !== value.hash || value.projectedRevision !== value.revision) {
+          this.journal.markProjected(value);
+          session.value = {
+            ...value,
+            projectedHash: value.hash,
+            projectedRevision: value.revision,
+          };
+        }
+        session.error = undefined;
+        return;
+      }
       const pending = session.pendingProjection;
       if (pending && pending.value !== value) session.pendingProjection = undefined;
       if (!prepared && pending?.value === value) {
@@ -494,6 +523,15 @@ export class WhiteboardDocumentSessions {
     )
       throw new Error("原白板尚未完成保存确认");
     const { repo, current: stored } = this.connection(session);
+    if (session.personalKey) {
+      const identity = {
+        ...documentIdentity(previous),
+        epoch: this.journal.nextSharedEpoch(previous),
+      };
+      const copy = recovery && repo.create(randomUUID(), recovery, "board");
+      seedRoom(this.journal, identity, Y.encodeStateAsUpdate(confirmed.doc));
+      return copy?.documentId;
+    }
     if (!stored || stored.hash !== previous.hash || stored.revision !== previous.revision)
       throw new Error("原白板保存修订已变化");
     const hash = stateHash(Y.encodeStateAsUpdate(confirmed.doc));
@@ -589,12 +627,19 @@ export class WhiteboardDocumentSessions {
       const mapping = repo.byPage(contentId);
       if (!mapping) throw new Error("白板页面尚未接入文档会话");
       pageId = mapping.pageId;
-      const key = journalKey(mapping.document);
+      const binding = this.external(databaseName, mapping.document.documentId);
+      const room =
+        typeof binding === "object" && binding.personalKey
+          ? activeRoom(this.journal, mapping.document, binding)
+          : undefined;
+      const key = journalKey(room ?? mapping.document);
       session = this.sessions.get(key);
       if (!session) {
         let pending = this.opening.get(key);
         if (!pending) {
-          pending = this.restore(repo, mapping.document, checked);
+          pending = room
+            ? this.restoreRoom(repo, room, journalKey(mapping.document))
+            : this.restore(repo, mapping.document, checked);
           this.opening.set(key, pending);
         }
         try {
@@ -637,6 +682,33 @@ export class WhiteboardDocumentSessions {
       state: new Uint8Array(session.value.state),
       ...this.receipt(session),
     };
+  }
+  private async restoreRoom(
+    repo: WhiteboardDocumentRepository,
+    value: JournalDocument,
+    personalKey: string
+  ): Promise<Session> {
+    if (this.blocked(value.databaseName, value.documentId)) throw new Error("白板共享交接尚未完成");
+    const model = await loadWhiteboardCheckpoint(value.state);
+    try {
+      const identity = readDocumentIdentity(model.doc);
+      if (value.baselineId !== "room:" + identity.documentId) throw new Error("房间日志身份不一致");
+      const session: Session = {
+        value,
+        personalKey,
+        db: repo.db,
+        shared: true,
+        needsReclaim: false,
+      };
+      this.connection(session);
+      await this.project(session);
+      if (session.error) throw new Error(session.error);
+      this.sessions.set(journalKey(value), session);
+      return session;
+    } finally {
+      model.dispose();
+      model.doc.destroy();
+    }
   }
   private async restore(
     repo: WhiteboardDocumentRepository,
@@ -1156,6 +1228,7 @@ export class WhiteboardDocumentSessions {
       !lease.seals.size &&
       !session.uncleanRelease &&
       !this.sessions.has(lease.key) &&
+      !session.personalKey &&
       (!session.shared || confirmed !== undefined) &&
       needsReclaim
     ) {
@@ -1248,13 +1321,20 @@ export class WhiteboardDocumentSessions {
     const repo = this.repository(databaseName),
       stored = repo.read(documentId);
     if (!stored) throw new Error("白板文档已不存在");
-    const key = journalKey(stored);
+    const binding = this.external(databaseName, documentId);
+    const room =
+      typeof binding === "object" && binding.personalKey
+        ? activeRoom(this.journal, stored, binding)
+        : undefined;
+    const key = journalKey(room ?? stored);
     await this.run(key, 0, async () => {
       let session = this.sessions.get(key);
       if (!session) {
         let pending = this.opening.get(key);
         if (!pending) {
-          pending = this.restore(repo, stored);
+          pending = room
+            ? this.restoreRoom(repo, room, journalKey(stored))
+            : this.restore(repo, stored);
           this.opening.set(key, pending);
         }
         try {

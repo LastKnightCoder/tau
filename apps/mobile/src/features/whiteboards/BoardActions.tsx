@@ -193,7 +193,14 @@ export function BoardActions({
     try {
       binding.flushInputs();
       await operation();
-      if (controller.signal.aborted || session.client.isDisposed || panel === "restore") return;
+      if (
+        controller.signal.aborted ||
+        session.client.isDisposed ||
+        panel === "restore" ||
+        panel === "publish" ||
+        panel === "leave"
+      )
+        return;
       await session.client.flush();
       if (!keep) close();
       else redraw(v => v + 1);
@@ -497,7 +504,9 @@ export function BoardActions({
                 panel === "restore"
                   ? "whiteboard.restoreHint"
                   : room.owner
-                    ? "whiteboard.endHint"
+                    ? room.bound
+                      ? "whiteboard.endOriginalHint"
+                      : "whiteboard.endHint"
                     : "whiteboard.leaveHint"
               )}
             </p>
@@ -559,7 +568,7 @@ export function BoardActions({
                   );
                   if (!session.client.isDisposed) {
                     close();
-                    nav.push("whiteboard", { kind: "room", id });
+                    nav.replace("whiteboard", { kind: "room", id });
                   }
                 }, true)
               }

@@ -40,6 +40,17 @@ import {
   resolveLibraryResource,
 } from "../../services/tauri";
 import type { BoardRoom } from "./roomSession";
+import { mergeWhiteboardProjection, reconcileWhiteboardProjection } from "@tau/editor-collab";
+import {
+  activateBinding,
+  bindingForBoard,
+  bindingForRoom,
+  finishBoardReturn,
+  hash,
+  type BoardBinding,
+  type BoardReturn,
+} from "./roomBinding";
+import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import type { BoardTarget } from "./target";
 
 type BoardSource = {
@@ -95,15 +106,22 @@ export async function createWhiteboard(title: string, page: string) {
 }
 
 // 完整候选与附件映射一起提交；失败时不留下只有部分页面的白板。
-export async function keepBoardCopy(
+async function localizeRoom(
   context: ContentWriteContext,
   state: Uint8Array,
   source: string,
-  resolve: (ref: string) => Promise<string>
+  resolve: (ref: string) => Promise<string>,
+  existing?: Record<string, string>
 ) {
   const original = await WhiteboardModel.openCheckpoint(state);
   const bundle = (() => {
     try {
+      const snapshot = original.read();
+      if (
+        existing &&
+        (snapshot.recovery.length || snapshot.pages.some(page => page.recovery.length))
+      )
+        throw new Error("请先处理白板恢复区，已保留房间与草稿");
       return exportWhiteboardTransfer(original, source);
     } finally {
       original.dispose();
@@ -112,7 +130,13 @@ export async function keepBoardCopy(
   })();
   const additions: Record<string, ResourceAlias> = {},
     mapping: Record<string, string> = {};
+  const inverse = new Map(Object.entries(existing ?? {}).map(([local, remote]) => [remote, local]));
   for (const ref of bundle.resources) {
+    const local = inverse.get(ref);
+    if (local) {
+      mapping[ref] = local;
+      continue;
+    }
     if (!isCollaborationResource(ref)) continue;
     const path = await resolve(ref);
     const name = path.split("/").pop() || "attachment";
@@ -124,7 +148,17 @@ export async function keepBoardCopy(
     additions[alias] = { reference, name, mime };
     mapping[ref] = alias;
   }
-  const doc = await createWhiteboardBaseline(mapTransferResources(bundle, mapping));
+  return { target: mapTransferResources(bundle, mapping), additions };
+}
+
+export async function keepBoardCopy(
+  context: ContentWriteContext,
+  state: Uint8Array,
+  source: string,
+  resolve: (ref: string) => Promise<string>
+) {
+  const { target, additions } = await localizeRoom(context, state, source, resolve);
+  const doc = await createWhiteboardBaseline(target);
   const model = new WhiteboardModel(doc);
   const id = crypto.randomUUID();
   try {
@@ -156,18 +190,98 @@ function aliases(row: StoredBoard) {
   return readResourceAliases([{ kind: "text", value: row.resources }]);
 }
 
-export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSession> {
-  if (target.kind === "room") {
-    const { openBoardRoom } = await import("./roomSession");
-    return openBoardRoom(target.id, await captureContentWriteContext());
-  }
-  return openPersonalWhiteboard(target);
+async function readPersonal(context: ContentWriteContext, target: BoardTarget) {
+  return request<StoredBoard>(context, "whiteboard_open", { target });
 }
-async function openPersonalWhiteboard(target: BoardTarget) {
+
+async function returnPayload(
+  context: ContentWriteContext,
+  binding: BoardBinding,
+  result: BoardReturn
+) {
+  const id = binding.identity.documentId;
+  const row = await readPersonal(context, { kind: "document", id });
+  if (
+    whiteboardDraftScope(unpack(context, row).identity) !==
+      whiteboardDraftScope(binding.identity) ||
+    binding.sourceHash !== (await hash(binding.original))
+  )
+    throw new Error("白板资料库或原稿已变化，共享结果已保留");
+  const state = await mergeWhiteboardProjection(
+    binding.original,
+    base64ToBytes(row.state),
+    result.candidate
+  );
+  return candidate(row, state, new Map(Object.entries(result.additions)));
+}
+
+function installReturn(context: ContentWriteContext, binding: BoardBinding) {
+  return (result: BoardReturn) =>
+    serializeContentWrite(context, "whiteboard:" + binding.identity.documentId, async () => {
+      const payload = await returnPayload(context, binding, result);
+      if (payload.previous?.hash !== (await hash(base64ToBytes(payload.state))))
+        await request<Version>(context, "whiteboard_save", { payload });
+    });
+}
+
+export async function closeBoundRoom(
+  context: ContentWriteContext,
+  binding: BoardBinding,
+  state: Uint8Array,
+  revision: string,
+  resolve: (ref: string) => Promise<string>,
+  check: () => void
+) {
+  const { target, additions } = await localizeRoom(
+    context,
+    state,
+    binding.roomId,
+    resolve,
+    binding.mapping
+  );
+  const candidate = await reconcileWhiteboardProjection(binding.original, target, binding.pageIds);
+  const result = { revision, candidate, hash: await hash(candidate), additions };
+  await returnPayload(context, binding, result);
+  assertContentWriteContext(context);
+  check();
+  await finishBoardReturn(binding, installReturn(context, binding), result);
+  return binding.identity.documentId;
+}
+
+export async function openWhiteboard(target: BoardTarget): Promise<MobileBoardSession> {
   const context = await captureContentWriteContext();
-  const read = (target: BoardTarget) =>
-    request<StoredBoard>(context, "whiteboard_open", { target });
-  let base = await read(target);
+  const row = target.kind === "room" ? undefined : await readPersonal(context, target);
+  const link = row
+    ? await bindingForBoard(unpack(context, row).identity)
+    : target.kind === "room"
+      ? await bindingForRoom(context.database, target.id)
+      : undefined;
+  assertContentWriteContext(context);
+  if (link?.closing) {
+    if (!link.closing.closed) {
+      await activateBinding(link);
+      await returnPayload(context, link, link.closing);
+      assertContentWriteContext(context);
+    }
+    await finishBoardReturn(link, installReturn(context, link));
+    const restored = await readPersonal(context, {
+      kind: "document",
+      id: link.identity.documentId,
+    });
+    return openPersonalWhiteboard(context, restored);
+  }
+  if (link || target.kind === "room") {
+    const { openBoardRoom } = await import("./roomSession");
+    const active = link ? await activateBinding(link) : undefined;
+    const id = active?.roomId ?? (target.kind === "room" ? target.id : undefined);
+    if (!id) throw new Error("共享白板不可用");
+    return openBoardRoom(id, context, active, row?.pageId);
+  }
+  if (!row) throw new Error("未找到原白板");
+  return openPersonalWhiteboard(context, row);
+}
+async function openPersonalWhiteboard(context: ContentWriteContext, base: StoredBoard) {
+  const read = (target: BoardTarget) => readPersonal(context, target);
   const { documentId, epoch, sourceId, baselineId } = base.version;
   const key = "whiteboard:" + documentId;
   const initial = unpack(context, base);

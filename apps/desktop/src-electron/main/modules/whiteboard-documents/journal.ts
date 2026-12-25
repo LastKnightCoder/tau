@@ -171,6 +171,54 @@ export class WhiteboardJournal {
         this.db.prepare(`DELETE FROM ${table} WHERE document_id=?`).run(documentId);
     })();
   }
+  /** 仅在原资料库事务已提交后前移缓存，未投影的草稿仍须走正常恢复。 */
+  acceptReturn(document: JournalDocument, targets: readonly ContentEntityReference[]) {
+    const key = journalKey(document);
+    this.db.transaction(() => {
+      const previous = this.load(key);
+      if (!previous) return;
+      if (
+        previous.projectedHash !== previous.hash ||
+        previous.revision !== previous.projectedRevision
+      )
+        throw new Error("原稿仍有未保存的输入，保留共享候选");
+      this.db
+        .prepare(
+          "UPDATE documents SET state=?,revision=?,hash=?,projected_revision=?,projected_hash=? WHERE document_id=?"
+        )
+        .run(
+          Buffer.from(document.state),
+          document.revision,
+          document.hash,
+          document.revision,
+          document.hash,
+          key
+        );
+      this.hold(key, targets);
+    })();
+  }
+
+  retireRoom(name: string, id: string, roomId: string, expected: string) {
+    this.db.transaction(() => {
+      const row = this.db
+        .prepare(
+          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=? AND json_extract(identity,'$.documentId')=? AND json_extract(identity,'$.baselineId')=? ORDER BY json_extract(identity,'$.epoch') DESC LIMIT 1"
+        )
+        .pluck()
+        .get(name, id, "room:" + roomId);
+      if (typeof row !== "string") return;
+      const previous = this.load(row);
+      if (
+        !previous ||
+        previous.hash !== expected ||
+        previous.projectedHash !== expected ||
+        this.hasPendingResources(row)
+      )
+        return;
+      for (const table of ["holds", "updates", "documents"])
+        this.db.prepare(`DELETE FROM ${table} WHERE document_id=?`).run(row);
+    })();
+  }
   contains(identity: WhiteboardDocumentIdentity): boolean {
     return !!this.db
       .prepare("SELECT 1 FROM documents WHERE document_id=?")
@@ -467,7 +515,7 @@ export class WhiteboardJournal {
     return this.db.transaction(() => {
       const rows = this.db
         .prepare(
-          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=?"
+          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=? AND json_extract(identity,'$.baselineId') NOT LIKE 'room:%'"
         )
         .all(databaseName) as { document_id: string }[];
       for (const row of rows) {

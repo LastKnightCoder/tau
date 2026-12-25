@@ -171,7 +171,6 @@ export function WhiteboardShareEntry({
         client={client}
         binding={binding}
         pending={Boolean(pendingKind(share.data))}
-        publishesCopy={share.data.publishesCopy}
         publication={share.data.publication}
         remote={remote}
         onUnshare={setConfirming}
@@ -452,7 +451,6 @@ function WhiteboardShareControl({
   binding,
   pending,
   publication,
-  publishesCopy,
   remote,
   onUnshare,
 }: {
@@ -460,7 +458,6 @@ function WhiteboardShareControl({
   binding: { serverUrl: string; documentId: string } | null;
   /** 首次共享尚未完成：入口隐藏，已打开的对话框保留以显示失败原因。 */
   pending: boolean;
-  publishesCopy?: boolean;
   publication?: WhiteboardShareStatus["publication"];
   remote?: WhiteboardRemoteState;
   onUnshare: (mode: "close" | "leave") => void;
@@ -487,13 +484,7 @@ function WhiteboardShareControl({
             {t("chrome.share.open")}
           </Button>
         )}
-        <ShareDialog
-          open={open}
-          onOpenChange={setOpen}
-          client={client}
-          publication={publication}
-          publishesCopy={publishesCopy}
-        />
+        <ShareDialog open={open} onOpenChange={setOpen} client={client} publication={publication} />
       </>
     );
   const session = room && whiteboardSession(room, remote);
@@ -578,12 +569,10 @@ function ShareDialog({
   onOpenChange,
   client,
   publication,
-  publishesCopy,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   client: WhiteboardDocumentClient;
-  publishesCopy?: boolean;
   publication?: WhiteboardShareStatus["publication"];
 }) {
   const { t } = useWhiteboardChromeI18n();
@@ -593,7 +582,6 @@ function ShareDialog({
   const snapshot = useSyncExternalStore(client.subscribe, client.getSummary, client.getSummary);
   const identity = client.identity;
   const points = [
-    ...(publishesCopy ? [{ key: "copy", icon: Layers, text: t("chrome.share.copyHint") }] : []),
     { key: "code", icon: KeyRound, text: t("chrome.share.codeHint") },
     {
       key: "pages",

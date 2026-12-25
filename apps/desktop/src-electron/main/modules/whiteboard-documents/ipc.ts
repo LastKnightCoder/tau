@@ -225,7 +225,7 @@ export function registerWhiteboardDocumentIpc(
         unshareKey = `whiteboard-unshare:${databaseName}:${documentId}`;
       // 本机替换已装完、只差清除绑定时补完收尾，避免本机文档再去连接已关闭的房间。
       const unshareJob = store().get<WhiteboardUnshareJob | null>(unshareKey, null);
-      if (unshareJob?.remoteDone) {
+      if (unshareJob?.remoteDone && !unshareJob.personalKey) {
         const db = databaseModule.getDatabase(databaseName),
           stored = db && new WhiteboardDocumentRepository(db, databaseName).read(documentId);
         if (stored && !module().installation.pending(databaseName, documentId)) {
@@ -242,12 +242,14 @@ export function registerWhiteboardDocumentIpc(
           doc.destroy();
         }
       }
+      const published = store().get<WhiteboardShareStatus["binding"]>(bindingKey, null);
       const publication = module().transitions.pendingPublication(databaseName, documentId);
       const unshare = module().pendingUnshare(databaseName, documentId);
       return {
         ...(unshare ? { unshare: { operationId: unshare.operationId, mode: unshare.mode } } : {}),
-        publishesCopy: databaseModule.replicaIncludes(databaseName, "whiteboard_documents"),
-        binding: store().get<WhiteboardShareStatus["binding"]>(bindingKey, null),
+        binding: published
+          ? { serverUrl: published.serverUrl, documentId: published.documentId }
+          : null,
         publication,
       };
     }

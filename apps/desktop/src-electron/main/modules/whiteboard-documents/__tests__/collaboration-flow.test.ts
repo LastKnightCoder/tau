@@ -874,21 +874,24 @@ it.each(["command", "reopen"] as const)(
     const lease = await call(owner, "open", "A", created.contentIds[0], "owner-unshare");
     await call(owner, "remote-open", lease.leaseId, URL);
     await edit(owner, lease.leaseId, "·保留");
-    const installation = (
-      owner.module as unknown as {
-        installation: { install(...args: unknown[]): Promise<unknown> };
-      }
-    ).installation;
-    const install = vi.spyOn(installation, "install").mockRejectedValueOnce(new Error("disk full"));
+    owner.db.exec(
+      "CREATE TEMP TRIGGER fail_return BEFORE UPDATE ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'disk full'); END"
+    );
     await expect(unshare(owner, lease.leaseId, "close", "finish-share")).rejects.toThrow(
       "disk full"
     );
     expect(
       server.store.db.prepare("SELECT status FROM documents WHERE id=?").get(room.documentId)
     ).toEqual({ status: "closed" });
-    const candidate = owner.store.db
-      .prepare("SELECT record FROM migrations WHERE operation_id=?")
-      .get("finish-share") as { record: string };
+    const key = `whiteboard-unshare:A:${created.documentId}`;
+    const failed = owner.store.get<{ candidate: string; candidateHash: string } | null>(key, null);
+    if (!failed?.candidate) throw new Error("关房后丢失候选");
+    const expected = new WhiteboardModel(new Y.Doc());
+    Y.applyUpdate(expected.doc, Buffer.from(failed.candidate, "base64"));
+    const title = expected.read().title;
+    expected.dispose();
+    expected.doc.destroy();
+    owner.db.exec("DROP TRIGGER fail_return");
     const later = Date.now() + 20 * 60_000;
     const now = vi.spyOn(Date, "now").mockReturnValue(later);
     try {
@@ -899,19 +902,13 @@ it.each(["command", "reopen"] as const)(
       } else {
         await call(owner, "open", "A", created.contentIds[0], "retry-unshare");
       }
-      const completed = owner.store.db
-        .prepare("SELECT record FROM migrations WHERE operation_id=?")
-        .get("finish-share") as { record: string };
-      expect(JSON.parse(completed.record).plan.fingerprint.candidateHash).toBe(
-        JSON.parse(candidate.record).plan.fingerprint.candidateHash
-      );
-      expect(JSON.parse(completed.record).plan.prepared.candidate).toBe("");
+      expect(owner.store.get(key, null)).toBeNull();
       const opened = await call(owner, "open", "A", created.contentIds[0], "after-unshare");
       expect(isShared(owner, opened.leaseId)).toBe(false);
-      expect(localTitle(owner, opened.leaseId)).toContain("保留");
+      expect(localTitle(owner, opened.leaseId)).toBe(title);
+      expect(title).toContain("保留");
     } finally {
       now.mockRestore();
-      install.mockRestore();
     }
   }
 );
@@ -1052,7 +1049,7 @@ it.each(["resume", "reopen"] as const)(
     await call(owner, "remote-open", lease.leaseId, URL);
     const installation = (owner.module as any).installation;
     const prepare = vi
-      .spyOn(installation, "prepare")
+      .spyOn(installation, "prepareReturn")
       .mockRejectedValueOnce(new Error("disk full before prepare"));
     const closing = call(owner, "unshare", lease.leaseId, {
       operationId: "close-probe",
@@ -1062,9 +1059,9 @@ it.each(["resume", "reopen"] as const)(
     await acknowledgeDrains(owner);
     await failed;
     prepare.mockRestore();
-    expect(server.store.document(room.documentId).status).toBe("closed");
+    expect(server.store.document(room.documentId).status).toBe("active");
     expect(owner.store.get(`whiteboard-unshare:A:${created.documentId}`, null)).toMatchObject({
-      remoteDone: true,
+      operationId: "close-probe",
     });
     await expect(edit(owner, lease.leaseId, "失败后新编辑")).rejects.toThrow();
     expect(call(owner, "share-status", "A", created.documentId).unshare).toMatchObject({

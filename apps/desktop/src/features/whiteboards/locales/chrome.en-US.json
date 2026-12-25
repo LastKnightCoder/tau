@@ -60,7 +60,6 @@
   "chrome.pending.resume": "Continue sharing",
   "chrome.pending.cancel": "Cancel sharing",
   "chrome.pending.cancelled": "Sharing cancelled. Editing resumed.",
-  "chrome.share.copyHint": "Incremental sync is on. A separate copy will be shared. The original will keep syncing across your devices.",
   "chrome.share.copyDone": "Open the new shared copy from Collaboration",
   "chrome.share.shared": "Whiteboard shared",
   "chrome.share.open": "Share",

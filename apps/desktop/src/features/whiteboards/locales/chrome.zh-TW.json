@@ -57,7 +57,6 @@
   "chrome.pending.resume": "繼續共享",
   "chrome.pending.cancel": "取消共享",
   "chrome.pending.cancelled": "已取消共享，白板恢復編輯",
-  "chrome.share.copyHint": "已開啟增量同步。將建立獨立共享副本，原白板繼續在你的裝置間同步。",
   "chrome.share.copyDone": "已建立副本，請從「協作」開啟共享白板",
   "chrome.share.shared": "白板已共享",
   "chrome.share.open": "共享",

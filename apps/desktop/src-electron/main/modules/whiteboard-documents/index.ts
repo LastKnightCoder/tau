@@ -2,6 +2,7 @@ import type { WhiteboardResourceInput } from "./resource-references";
 import { prepareWhiteboardResources, whiteboardResourceFile } from "./resources";
 import { WHITEBOARD_LIMITS } from "@tau/collaboration";
 import { WhiteboardAgentPresence } from "./agent-presence";
+import { roomOrigin, originKey, originalBytes, type BoardBinding } from "./shared-origin";
 import { WhiteboardTransitions } from "./transitions";
 import { WhiteboardInstallation } from "./installation";
 import { CollaborationAssetService } from "../collaboration/asset-service";
@@ -432,7 +433,8 @@ export class WhiteboardDocumentsModule {
       undefined,
       name => databaseModule.replicaIncludes(name, "whiteboard_documents"),
       (db, id, state, pending) => this.prepareResources(db, id, state, { pending }),
-      (name, id) => Boolean(this.store.get(`whiteboard-binding:${name}:${id}`, null))
+      (name, id) =>
+        this.store.get<BoardBinding | null>(`whiteboard-binding:${name}:${id}`, null) ?? false
     );
     const { store, assets } = openWhiteboardState(
       root,
@@ -452,7 +454,7 @@ export class WhiteboardDocumentsModule {
         else WhiteboardContentTable.deleteWhiteboard(db, id);
       },
       (db, name) => db.open && databaseModule.getDatabase(name) === db,
-      (db, id, state) => this.prepareResources(db, id, state)
+      (db, id, state, pending) => this.prepareResources(db, id, state, { pending })
     );
     this.transitions = new WhiteboardTransitions(
       this.installation,
@@ -626,7 +628,7 @@ export class WhiteboardDocumentsModule {
     const store = this.store,
       bindingKey = `whiteboard-binding:${context.name}:${context.documentId}`,
       jobKey = `whiteboard-unshare:${context.name}:${context.documentId}`;
-    const binding = store.get<{ serverUrl: string; documentId: string } | null>(bindingKey, null);
+    const binding = store.get<BoardBinding | null>(bindingKey, null);
     if (!binding) throw new Error("这块白板没有共享");
     const previous = store.get<WhiteboardUnshareJob | null>(jobKey, null);
     if (previous) {
@@ -664,9 +666,21 @@ export class WhiteboardDocumentsModule {
     } catch (error) {
       if (mode !== "detach") throw error;
     }
+    const origin = roomOrigin(store, context.name, context.documentId, binding);
+    const original = new WhiteboardDocumentRepository(context.db, context.name).read(
+      context.documentId
+    );
+    if (!original) throw new Error("白板原稿不可用");
     const prepared = await prepareUnshareCandidate(
       {
         local: context.source.state,
+        original: origin
+          ? {
+              pageIds: origin.pageIds,
+              state: originalBytes(origin, original),
+              mappings: origin.mappings,
+            }
+          : undefined,
         confirmed,
         documentId: context.documentId,
         roomId: job.roomId,
@@ -683,6 +697,8 @@ export class WhiteboardDocumentsModule {
     const preparedJob = {
       ...job,
       sourceHash: stateHash(context.source.state),
+      personalKey: origin?.key,
+      candidateHash: stateHash(prepared.candidate),
       missing: prepared.missing,
       candidate: Buffer.from(prepared.candidate).toString("base64"),
     };
@@ -704,18 +720,51 @@ export class WhiteboardDocumentsModule {
     const current = new WhiteboardDocumentRepository(context.db, context.name).read(
       context.documentId
     );
-    if (!record && (!job.sourceHash || current?.hash !== job.sourceHash))
+    if (!job.personalKey && !record && (!job.sourceHash || current?.hash !== job.sourceHash))
       throw new Error("退出共享的源修订不匹配，不能覆盖当前白板");
     const jobKey = `whiteboard-unshare:${context.name}:${context.documentId}`;
+    const bytes = Buffer.from(candidate, "base64");
+    if (job.candidateHash && stateHash(bytes) !== job.candidateHash)
+      throw new Error("结束共享候选摘要不匹配");
+    const binding = this.store.get<BoardBinding | null>(
+      `whiteboard-binding:${context.name}:${context.documentId}`,
+      null
+    );
+    if (
+      !binding ||
+      binding.documentId !== job.roomId ||
+      binding.serverUrl !== job.serverUrl ||
+      binding.personalKey !== job.personalKey
+    )
+      throw new Error("结束共享时原稿绑定已变化");
+    const origin = roomOrigin(this.store, context.name, context.documentId, binding);
+    const commit =
+      origin &&
+      (await this.installation.prepareReturn(
+        context.db,
+        context.name,
+        context.documentId,
+        origin,
+        bytes
+      ));
     if (!job.remoteDone) {
       try {
         if (job.mode !== "detach") {
           const client = await this.remoteClient();
-          if (job.mode === "close")
-            await client.request(job.serverUrl, `/v1/documents/${job.roomId}/close`, "POST", {
-              expectedRevision: job.revision,
-            });
-          else await client.request(job.serverUrl, `/v1/documents/${job.roomId}/leave`, "POST", {});
+          if (job.mode === "close") {
+            if (!job.revision) throw new Error("白板关房缺少确认修订，保留原稿");
+            const receipt = await client.request<{ ok: boolean; revision: string }>(
+              job.serverUrl,
+              `/v1/documents/${job.roomId}/close`,
+              "POST",
+              {
+                expectedRevision: job.revision,
+              }
+            );
+            if (!receipt.ok || receipt.revision !== job.revision)
+              throw new Error("白板结束共享回执不匹配，保留原稿和候选");
+          } else
+            await client.request(job.serverUrl, `/v1/documents/${job.roomId}/leave`, "POST", {});
         }
       } catch (error) {
         // 明确拒绝关闭时没有远端提交，允许重新取回最新修订生成候选。
@@ -725,7 +774,11 @@ export class WhiteboardDocumentsModule {
       job = { ...job, remoteDone: true };
       this.store.set(jobKey, job);
     }
-    return this.finishUnshare(context, job, Buffer.from(candidate, "base64"));
+    if (commit) {
+      await commit();
+      return this.clearUnshare(context.name, context.documentId, job);
+    }
+    return this.finishUnshare(context, job, bytes);
   }
 
   private async finishUnshare(
@@ -750,8 +803,16 @@ export class WhiteboardDocumentsModule {
   private clearUnshare(name: string, documentId: string, job: WhiteboardUnshareJob) {
     this.store.db.transaction(() => {
       this.store.delete(`whiteboard-binding:${name}:${documentId}`);
+      this.store.delete(originKey(name, documentId));
       this.store.delete(`whiteboard-unshare:${name}:${documentId}`);
     })();
+    if (job.personalKey && job.sourceHash) {
+      try {
+        this.journal.retireRoom(name, documentId, job.roomId, job.sourceHash);
+      } catch (error) {
+        console.warn("白板已恢复，无法清理旧共享日志", error);
+      }
+    }
     return { missing: job.missing.length };
   }
 

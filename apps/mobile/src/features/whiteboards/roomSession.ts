@@ -27,7 +27,8 @@ import { useCollaborationStore } from "../collaboration/core/store";
 import { openRoomJournal, boardTransport, stageBoardUpdate } from "./roomJournal";
 import { connectBoardRoom } from "./roomPresence";
 import { closeDocument, leaveDocument } from "../collaboration/core/rest";
-import { keepBoardCopy, type PersonalBoardSession } from "./session";
+import type { BoardBinding } from "./roomBinding";
+import { closeBoundRoom, keepBoardCopy, type PersonalBoardSession } from "./session";
 
 const outbox = new IndexedWhiteboardOutbox();
 
@@ -38,7 +39,12 @@ function workingCopy({ confirmed, pending }: DocumentSyncState) {
     : confirmed.state;
 }
 
-export async function openBoardRoom(documentId: string, context: ContentWriteContext) {
+export async function openBoardRoom(
+  documentId: string,
+  context: ContentWriteContext,
+  binding?: BoardBinding,
+  preferredPage?: string
+) {
   await manager.whenReady();
   const room = (await manager.listRooms()).get(documentId);
   const { serverUrl, deviceId } = manager;
@@ -51,6 +57,15 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
   )
     throw new Error("共享白板不可用");
   const owner = room.role === "owner";
+  if (
+    binding &&
+    (!owner ||
+      binding.roomId !== documentId ||
+      binding.serverUrl !== serverUrl ||
+      binding.deviceId !== deviceId ||
+      binding.identity.databaseName !== context.database)
+  )
+    throw new Error("白板原稿与共享房间不匹配");
   manager.changed();
   const collaboration = { serverUrl, documentId };
   const databaseName = JSON.stringify(["room", context.database, serverUrl, deviceId]);
@@ -71,7 +86,8 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
     const identity = { databaseName, documentId, sourceId: serverUrl, baselineId, epoch };
     const state = workingCopy(initial);
     const model = await WhiteboardModel.openCheckpoint(state);
-    const pageId = model.read().pages[0]?.id;
+    const pages = model.read().pages;
+    const pageId = pages.find(page => page.id === preferredPage)?.id ?? pages[0]?.id;
     model.dispose();
     model.doc.destroy();
     if (!pageId) throw new Error("共享白板没有可用页面");
@@ -81,6 +97,7 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
         ? "pending"
         : "connected";
     let disposed = false;
+    let exiting = false;
     let revision = 0;
     let confirmed = protocol.revision;
     const listeners = new Set<() => void>(),
@@ -96,6 +113,7 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
         !disposed &&
         !manager.stopped &&
         manager.deviceId === deviceId &&
+        manager.serverUrl === serverUrl &&
         info?.kind === "whiteboard" &&
         info.status === "active" &&
         info.protocolVersion === protocol.version
@@ -124,6 +142,7 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
       }),
       async append(_lease, id, update, originals) {
         check();
+        if (exiting) throw new Error("共享正在交接，输入已保留在本机草稿");
         if (originals?.length) throw new Error("共享白板原件未就绪，草稿已保留");
         await stageBoardUpdate(sync, id, update);
         revision++;
@@ -246,9 +265,9 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
           () => false
         ),
     });
-    let exiting = false;
     const remote = {
       owner,
+      bound: Boolean(binding),
       hasRetained: () => allowed() && sync.hasRetainedWhiteboard(),
       async restore() {
         checkAccess();
@@ -294,8 +313,32 @@ export async function openBoardRoom(documentId: string, context: ContentWriteCon
         )
           throw new Error("共享版本已变化，请重新打开");
         if (client.getSnapshot().phase !== "saved") throw new Error("仍有未保存的输入");
+        if (exiting) throw new Error("共享正在交接");
         exiting = true;
         try {
+          if (exit && binding) {
+            const id = await closeBoundRoom(
+              context,
+              binding,
+              head.state,
+              head.protocol.revision,
+              resolve,
+              () => {
+                check();
+                if (
+                  client.getSnapshot().phase !== "saved" ||
+                  sync.confirmedCheckpoint()?.revision !== head.protocol.revision
+                )
+                  throw new Error("共享白板已有新编辑，请重试");
+              }
+            ).catch(error => {
+              if (!String(error).includes("REVISION_CONFLICT")) set("blocked");
+              throw error;
+            });
+            manager.rooms.delete(documentId);
+            manager.changed();
+            return id;
+          }
           const id = await keepBoardCopy(context, head.state, documentId, resolve);
           if (exit) {
             check();
