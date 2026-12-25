@@ -125,12 +125,15 @@ export async function upgradeMobileReplica(
       throw error;
     }
   };
-  if (
+  const diskReplay =
     input.boundary &&
-    !input.boundary.layout &&
     input.catalog &&
     !input.policies &&
-    !input.boundary.through &&
+    anchor.profileHash === scope.configuration.profileHash &&
+    anchor.schemaRevision + 1 === SCHEMA_REVISION;
+  if (
+    diskReplay &&
+    (input.resumeHistory || (!input.boundary?.layout && !input.boundary?.through)) &&
     (await replayOnDisk(input, transport, diagnostics, waitForForeground, progress))
   )
     return;
@@ -173,7 +176,7 @@ export async function upgradeMobileReplica(
   };
   const spools = await storage.spools();
   try {
-    const { previous, history, finalizing } = await step("read-original-profile", () =>
+    const { previous, history, finalizing, activeHead } = await step("read-original-profile", () =>
       readPages(async ({ driver: original }) => {
         const hash = original.db
           .prepare("SELECT profile_hash FROM replica_state WHERE id='main'")
@@ -204,7 +207,16 @@ export async function upgradeMobileReplica(
               "SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade' AND json_extract(value,'$.replay.segment')=? AND NOT EXISTS(SELECT 1 FROM replica_capture_batches)"
             )
             .get(input.boundary.layout);
-        return { previous, history, finalizing };
+        const activeHead =
+          input.boundary?.layout &&
+          previous.hash === anchor.profileHash &&
+          original.db
+            .prepare(
+              "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_batches ORDER BY id LIMIT 1"
+            )
+            .pluck()
+            .get() === input.boundary.layout;
+        return { previous, history, finalizing, activeHead };
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
@@ -262,6 +274,14 @@ export async function upgradeMobileReplica(
     } finally {
       await capture.planner.close();
     }
+    // 旧队尾是冻结时的编号。原件确认完成后，磁盘回放会从新快照复核实际队首。
+    if (
+      diskReplay &&
+      !input.resumeHistory &&
+      previous.hash === anchor.profileHash &&
+      (input.boundary?.layout ? activeHead : input.boundary?.through)
+    )
+      return "resume-history" as const;
     if (!input.boundary && supportsNullableUpgrade(previous.hash)) {
       // 确认旧队列后重新固定水位。试算只写私有覆盖页，不进入文件快照和跨进程封存。
       const plan = await readPages(async ({ driver, stamp }) => {

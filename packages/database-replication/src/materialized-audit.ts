@@ -302,17 +302,16 @@ export function* auditStoredReplicaFacts(
       }
       return true;
     };
+    // WASM 文件快照也要限制单页解码量，压缩正文展开后会同时持有逻辑值与物理值。
+    const wasmFile =
+      !driver.pages && !driver.db.memory && Reflect.get(driver.db, "betterSqlite3") === false;
+    const pageLimit = wasmFile ? 128 * 1024 : driver.pages || audit ? 512 * 1024 : undefined;
     const bindings: IdentityBinding[] = [];
     for (const page of pages ??
-      rows.scanCurrentPages(
-        driver.pages ? 32 : 64,
-        bindings,
-        driver.pages || audit ? 512 * 1024 : undefined,
-        audit?.cursor
-      )) {
+      rows.scanCurrentPages(driver.pages ? 32 : 64, bindings, pageLimit, audit?.cursor)) {
       const physical = new PhysicalRows(profile, page, bindings, driver.db, codecs, {
         existingOnly: true,
-        live: audit ? available : undefined,
+        live: audit || wasmFile ? available : undefined,
         row: ref => rows.current(ref),
         binding: ref => rows.byReference(ref),
       });
@@ -324,7 +323,7 @@ export function* auditStoredReplicaFacts(
         const actual = read(table, physical.binding(row.ref));
         if (!actual || local.isLocal(table, actual, undefined, true))
           throw untrackedWrite(table.name);
-        const expected = physical.values(row);
+        const expected = physical.values(row, actual);
         if (!sameMaterializedRow(table, codecs, expected, actual)) {
           if (!collect || table.appendOnly) throw untrackedWrite(table.name);
           const fields = table.columns.flatMap(({ name }, index) =>

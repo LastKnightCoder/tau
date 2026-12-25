@@ -829,6 +829,7 @@ export class ReplicaStore {
   #verifiedFactsStamp: string | undefined;
   #factMirror: ReplicaDriver | undefined;
   readonly #pageSession?: PageSession;
+  readonly #fileCaptureSession?: PageSession;
   readonly #pageScope?: string;
   #auditSource?: { token: string; stamp: string; context: string };
   #cleanMetadataStamp?: string;
@@ -903,6 +904,8 @@ export class ReplicaStore {
     if (driver.pages && options.pageSession) {
       this.#pageSession = options.pageSession;
       this.#pageScope = options.pageSession.scope();
+    } else if (!driver.db.memory && options.pageSession) {
+      this.#fileCaptureSession = options.pageSession;
     }
     this.#backgroundPlan = options.backgroundPlan;
     this.#backgroundVerification = options.diagnosticRole
@@ -5546,8 +5549,23 @@ export class ReplicaStore {
   }
   async preparePageFacts(progress?: ReplicaStoreOptions["onBootstrapProgress"]): Promise<void> {
     const session = this.#pageSession;
-    if (!session || (this.#factMirror && this.#verifiedFactsStamp === this.driver.stamp())) return;
+    if (!session && !this.#fileCaptureSession) return;
+    if (this.#factMirror && this.#verifiedFactsStamp === this.driver.stamp()) return;
     if (this.driver.db.inTransaction) throw new Error("分页核验需要空闲连接");
+    if (!session) {
+      // 文件副本没有页租约。首笔捕获前分段核验，让出线程并在恢复时检查取消和水位。
+      const file = this.#fileCaptureSession;
+      if (file)
+        await this.auditOpening(
+          async () => {
+            await file.yieldToHost();
+            file.check();
+          },
+          progress,
+          true
+        );
+      return;
+    }
     const stamp = this.driver.stamp();
     const started = Date.now();
     const beforeReads = session.pageReads?.(this.driver);

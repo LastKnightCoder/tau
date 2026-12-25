@@ -354,7 +354,8 @@ export class PhysicalRows {
     primary: number,
     existing: IdentityBinding | undefined,
     visiting: Set<string>,
-    current?: LogicalRow
+    current?: LogicalRow,
+    stored?: NativeScalar
   ): SqlValue {
     if (existing && primary >= 0) {
       const value = existing.local[primary];
@@ -459,11 +460,15 @@ export class PhysicalRows {
         sql.length === 1 &&
         sql[0]?.kind === "blob"
       ) {
-        const original = physicalStatement(
-          this.localDatabase,
-          `SELECT ${quoteIdentifier(column)} FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(key => quoteIdentifier(key) + " IS ?").join(" AND ")}`,
-          "value"
-        ).get(...existing.local.map(bindValue)) as NativeScalar | undefined;
+        // 审计已读取同一行，复用原件以免大字段再次跨过 WASM 边界。
+        const original =
+          stored !== undefined
+            ? stored
+            : (physicalStatement(
+                this.localDatabase,
+                `SELECT ${quoteIdentifier(column)} FROM ${quoteIdentifier(table.name)} WHERE ${table.primaryKey.map(key => quoteIdentifier(key) + " IS ?").join(" AND ")}`,
+                "value"
+              ).get(...existing.local.map(bindValue)) as NativeScalar | undefined);
         if (isReplicaBytes(original)) {
           const unpacked = codec.unpackStoredBlob(original);
           if (unpacked !== original) {
@@ -520,7 +525,7 @@ export class PhysicalRows {
     }
     return resolved;
   }
-  values(row: LogicalRow): NativeScalar[] {
+  values(row: LogicalRow, stored?: Readonly<Record<string, NativeScalar>>): NativeScalar[] {
     const table = replicationTable(this.profile, row.ref.table);
     const binding = this.knownBinding(row.ref);
     const current = this.knownRow(row.ref);
@@ -536,7 +541,8 @@ export class PhysicalRows {
           table.primaryKey.indexOf(name),
           binding,
           visiting,
-          current
+          current,
+          stored?.[name]
         )
       )
     );

@@ -117,6 +117,7 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
     input: {
       scope: MobileCaptureScope;
       anchor: ProfileAnchor;
+      resumeHistory?: boolean;
       catalog?: readonly import("@tau/database-replication/catalog").ReplicationCatalogTable[];
       boundary?: {
         id: string;
@@ -127,7 +128,7 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
       };
       policies?: Readonly<Record<string, import("@tau/db-schema/replication").TablePolicy>>;
     };
-    output: "active-window" | void;
+    output: "active-window" | "resume-history" | void;
   };
   bootstrap: {
     input: {

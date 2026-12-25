@@ -463,6 +463,90 @@ pub(crate) fn admit(
     Ok(None)
 }
 
+// 按写前游标核对当前代的全部原件，跨多层布局仍交给分代规划器。
+pub(crate) fn replay_window(
+    db: &Connection,
+    writer: &str,
+    config: &CaptureConfiguration,
+    revision: i64,
+) -> Result<Option<Window>, String> {
+    verify(db, writer, config)?;
+    let raw = migrator::get_meta(db, &key(writer))?.ok_or(STALE)?;
+    let record: Value = serde_json::from_str(&raw).map_err(|_| STALE)?;
+    let (previous, parent) = parse(record["previous"].as_str().ok_or(STALE)?)?;
+    if parent.is_some() || previous != *config || record["revision"] != revision {
+        return Ok(None);
+    }
+    let (_, cursor) = parse(&state(db)?)?;
+    let tail = cursor.ok_or(STALE)?;
+    let start = prefix(db)?;
+    match &start {
+        Some(old)
+            if old.id.is_empty()
+                && record["last"]["id"] == old.last
+                && record["last"]["digest"] == old.digest => {}
+        None if record["last"].is_null() => {}
+        _ => return Ok(None),
+    }
+    if tail.count == 0 {
+        return Ok(None);
+    }
+    let mut statement = db.prepare("SELECT CAST(id AS TEXT),transaction_id,payload_hash,configuration FROM replica_capture_batches ORDER BY id").map_err(|_|STALE)?;
+    let mut rows = statement.query([]).map_err(|_| STALE)?;
+    let mut expected = Cursor {
+        id: writer.to_owned(),
+        count: 0,
+        last: start.map_or_else(|| "0".into(), |c| c.last),
+        digest: writer.to_owned(),
+    };
+    while let Some(row) = rows.next().map_err(|_| STALE)? {
+        let receipt = crate::database::capture_exchange::CaptureReceipt {
+            id: row.get(0).map_err(|_| STALE)?,
+            transaction_id: row.get(1).map_err(|_| STALE)?,
+            payload_hash: row.get(2).map_err(|_| STALE)?,
+        };
+        let id = receipt.id.parse::<i64>().map_err(|_| STALE)?;
+        let (actual, before) = parse(
+            row.get_ref(3)
+                .map_err(|_| STALE)?
+                .as_str()
+                .map_err(|_| STALE)?,
+        )?;
+        if actual != *config
+            || before.as_ref() != Some(&expected)
+            || id <= expected.last.parse::<i64>().map_err(|_| STALE)?
+        {
+            return Ok(None);
+        }
+        advance_cursor(&mut expected, &receipt)?;
+    }
+    if expected != tail {
+        return Err(STALE.into());
+    }
+    Ok(Some(Window {
+        writer: writer.into(),
+        segment: writer.into(),
+        through: tail.last,
+        revision: migrator::main_schema_version(),
+    }))
+}
+
+fn advance_cursor(
+    current: &mut Cursor,
+    receipt: &crate::database::capture_exchange::CaptureReceipt,
+) -> Result<(), String> {
+    current.digest = replica_json::canonical_hash(&json!([
+        current.id,
+        current.digest,
+        receipt.id,
+        receipt.transaction_id,
+        receipt.payload_hash
+    ]))?;
+    current.last = receipt.id.clone();
+    current.count = current.count.checked_add(1).ok_or(STALE)?;
+    Ok(())
+}
+
 pub(crate) fn confirm(
     db: &Connection,
     receipts: &[crate::database::capture_exchange::CaptureReceipt],
@@ -494,18 +578,12 @@ pub(crate) fn confirm(
             {
                 return Err(STALE.into());
             }
-            current.digest = replica_json::canonical_hash(&json!([
-                current.id,
-                current.digest,
-                receipt.id,
-                receipt.transaction_id,
-                receipt.payload_hash
-            ]))?;
+            advance_cursor(&mut current, receipt)?;
         } else {
             current.digest = receipt.payload_hash.clone();
+            current.last = receipt.id.clone();
+            current.count = current.count.checked_add(1).ok_or(STALE)?;
         }
-        current.last = receipt.id.clone();
-        current.count = current.count.checked_add(1).ok_or(STALE)?;
         prior = Some(current);
     }
     save_prefix(db, &prior.ok_or(STALE)?)

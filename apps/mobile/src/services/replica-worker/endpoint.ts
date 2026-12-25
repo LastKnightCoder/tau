@@ -1176,25 +1176,35 @@ export async function upgradeMobileReplicaWorker(
   signal?: AbortSignal,
   catalog?: WorkerReplicaCalls["upgrade"]["input"]["catalog"]
 ): Promise<WorkerReplicaCalls["upgrade"]["output"]> {
-  const client = await createWorkerClient(
-    "upgrade",
-    scope,
-    { policies: {} },
-    check,
-    transport,
-    signal
-  );
-  try {
-    return await client.request("upgrade", {
-      scope: client.scope,
-      anchor: structuredClone(anchor),
-      policies,
-      boundary,
-      catalog,
-    });
-  } finally {
-    await client.close();
-  }
+  const run = async (resumeHistory: boolean) => {
+    const client = await createWorkerClient(
+      "upgrade",
+      scope,
+      { policies: {} },
+      check,
+      transport,
+      signal
+    );
+    try {
+      return await client.request("upgrade", {
+        scope: client.scope,
+        anchor: structuredClone(anchor),
+        policies,
+        boundary,
+        catalog,
+        resumeHistory,
+      });
+    } finally {
+      await client.close();
+    }
+  };
+  const result = await run(false);
+  if (result !== "resume-history") return result;
+  // 先关闭旧队列的 WASM 与页缓存，再为历史回放分配独立工作线程。
+  check();
+  const resumed = await run(true);
+  if (resumed === "resume-history") throw new Error("REPLICA_REPLY_INVALID");
+  return resumed;
 }
 
 export async function previewMobileRepairWorker(

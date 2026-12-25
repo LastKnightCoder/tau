@@ -126,7 +126,7 @@ impl Boundary {
     pub fn cleanup(&self, db: &Connection) {
         if self.archive.is_some() {
             if let Ok(path) = self.file(db) {
-                let _ = fs::remove_file(path);
+                replica_snapshot::discard_private_snapshot(&path);
             }
         }
     }

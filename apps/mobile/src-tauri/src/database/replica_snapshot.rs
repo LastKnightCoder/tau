@@ -136,14 +136,20 @@ impl Drop for SnapshotFile {
     fn drop(&mut self) {
         drop(self.replay.take());
         drop(self.file.take());
-        let _ = fs::remove_file(&self.path);
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = self.path.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            let _ = fs::remove_file(PathBuf::from(sidecar));
-        }
+        discard_private_snapshot(&self.path);
     }
 }
+
+// 只读打开 WAL 模式的留底也可能生成共享内存和日志文件。
+pub(super) fn discard_private_snapshot(path: &Path) {
+    let _ = fs::remove_file(path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let _ = fs::remove_file(PathBuf::from(sidecar));
+    }
+}
+
 impl SnapshotFile {
     fn freeze(db: &Connection, directory: &Path, cancelled: &AtomicBool) -> Result<Self, String> {
         if db.is_autocommit() {
@@ -402,23 +408,28 @@ pub(crate) fn replay_snapshot<T>(
     };
     let mut snapshot = file.lock().map_err(|_| FAILURE)?;
     if snapshot.streamed != 0
-        || snapshot.file.is_none()
+        || (snapshot.file.is_none() && snapshot.replay.is_none())
         || snapshot.sha256.len() != 64
         || cancelled.load(Ordering::Relaxed)
     {
         return Err(FAILURE.into());
     }
+    // 磁盘回放独占私有快照。逆放开始后即使校验失败，也不能再按原摘要交给其他读者。
+    drop(snapshot.file.take());
     let SnapshotFile {
         path,
         stamp,
         replay,
         ..
     } = &mut *snapshot;
-    let result = apply(path, stamp, replay)?;
+    let result = apply(path, stamp, replay);
+    if result.is_err() {
+        drop(replay.take());
+    }
     if cancelled.load(Ordering::Relaxed) {
         return Err(FAILURE.into());
     }
-    Ok(result)
+    result
 }
 
 pub(crate) fn validate_active_scope(app: &AppHandle, scope: &CaptureScope) -> Result<(), String> {

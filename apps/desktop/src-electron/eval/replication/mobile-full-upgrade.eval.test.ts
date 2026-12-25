@@ -667,8 +667,13 @@ it.runIf(
                     if (
                       layoutReplay &&
                       !report.interrupted &&
-                      input.action === "bootstrapStream" &&
-                      input.payload?.command === "commit" &&
+                      ((input.action === "bootstrapStream" &&
+                        input.payload?.command === "commit") ||
+                        (input.action === "upgrade" &&
+                          input.payload?.command === "replay" &&
+                          result !== null &&
+                          typeof result === "object" &&
+                          Reflect.get(result, "status") === "installed")) &&
                       db.prepare("SELECT profile_hash FROM replica_state").pluck().get() !==
                         state.profile_hash
                     ) {

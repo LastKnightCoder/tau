@@ -6,58 +6,42 @@ use crate::database::{
 };
 use ring::digest::{Context, SHA256};
 use rusqlite::{params, types::ValueRef, Connection, OptionalExtension};
-use std::{
-    collections::BTreeMap,
-    fs,
-    path::{Path, PathBuf},
-};
-
-pub(super) struct RewindFile(PathBuf);
-impl Drop for RewindFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-        for extension in ["db-wal", "db-shm", "db-journal"] {
-            let _ = fs::remove_file(self.0.with_extension(extension));
-        }
-    }
-}
+use std::{collections::BTreeMap, fs, path::Path};
 
 pub(super) fn original(
     reader: Connection,
     scope: &CaptureScope,
     frozen: &Path,
-) -> Result<(Connection, Option<RewindFile>), String> {
+    window: Option<&super::layout::Window>,
+    profile: &serde_json::Value,
+) -> Result<Connection, String> {
     let total: i64 = reader
         .query_row("SELECT count(*) FROM replica_capture_batches", [], |r| {
             r.get(0)
         })
         .map_err(sql)?;
     if total == 0 {
-        return Ok((reader, None));
+        return Ok(reader);
     }
     let too_large:bool=reader.query_row("SELECT EXISTS(SELECT 1 FROM replica_capture_batches WHERE byte_length>4194304 OR byte_length<1)",[],|r|r.get(0)).map_err(sql)?;
     if too_large {
         return Err(FALLBACK.into());
     }
-    // Android 的匿名 SQLite 库可能完全驻留内存。只从封存文件流式复制，沿用冻结目录的崩溃清理。
-    let path = frozen
-        .parent()
-        .ok_or(INVALID)?
-        .join(format!("frozen-{}.db", uuid::Uuid::new_v4()));
-    let mut destination = fs::File::create_new(&path).map_err(|e| e.to_string())?;
-    let copy = RewindFile(path);
-    let mut source = fs::File::open(frozen).map_err(|e| e.to_string())?;
-    let length = source.metadata().map_err(|e| e.to_string())?.len();
-    if std::io::copy(&mut source, &mut destination).map_err(|e| e.to_string())? != length {
-        return Err(INVALID.into());
-    }
-    drop(destination);
+    // 回放专用快照用完即弃，直接逆放，不再复制一份整库。
+    drop(reader);
     let candidate =
-        Connection::open_with_flags(&copy.0, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+        Connection::open_with_flags(frozen, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(sql)?;
     candidate.execute_batch("PRAGMA cache_size=-2048;PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA foreign_keys=ON;PRAGMA temp_store=FILE").map_err(sql)?;
+    if let Some(window) = window {
+        let mut next = scope.configuration.clone();
+        next.profile_hash = profile["hash"].as_str().ok_or(INVALID)?.to_owned();
+        if super::pending::install_window(&candidate, window, &next, profile)? {
+            return Err(INVALID.into());
+        }
+    }
     // 只逆放私有副本；原批次和原生提交两端都要核验实际影响范围。
-    let mut query=reader.prepare("SELECT CAST(id AS TEXT),transaction_id,payload_hash FROM replica_capture_batches ORDER BY id DESC").map_err(sql)?;
+    let mut query=candidate.prepare("SELECT CAST(id AS TEXT),transaction_id,payload_hash FROM replica_capture_batches ORDER BY id DESC").map_err(sql)?;
     let items = query
         .query_map([], |r| {
             Ok(CaptureReceipt {
@@ -68,7 +52,7 @@ pub(super) fn original(
         })
         .map_err(sql)?;
     for input in items {
-        let raw = capture_exchange::inverse(&reader, &input.map_err(sql)?, scope)?;
+        let raw = capture_exchange::inverse(&candidate, &input.map_err(sql)?, scope)?;
         let prepared = replica_commit::PreparedFlat::prepare(&raw, |row| {
             if !scope.configuration.tables.iter().any(|t| t == row.table()) {
                 return Err(INVALID.into());
@@ -81,10 +65,11 @@ pub(super) fn original(
         prepared.apply_in_transaction(&tx, &BTreeMap::new(), &scope.configuration.tables)?;
         tx.commit().map_err(sql)?;
     }
+    drop(query);
     candidate
         .execute_batch("DELETE FROM replica_capture_batches;PRAGMA query_only=ON")
         .map_err(sql)?;
-    Ok((candidate, Some(copy)))
+    Ok(candidate)
 }
 
 fn part(hash: &mut Context, bytes: &[u8]) {

@@ -954,6 +954,23 @@ mod tests {
         assert_eq!(material(&db), before);
         assert!(!has_new_column(&db));
         drop(copy);
+        // 逆放可能在私有副本已变化后失败，旧摘要不能再用于导入。
+        let id = prepared["id"].as_str().unwrap();
+        let read =
+            serde_json::from_value(json!({"scope":raw_scope,"id":id,"offset":0,"length":100}))
+                .unwrap();
+        snapshots::read(&db, &read).unwrap();
+        let failure = snapshots::replay_snapshot(&scope, id, |path, _, _| {
+            Connection::open(path)
+                .unwrap()
+                .execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            Err::<(), _>("interrupted".to_owned())
+        });
+        assert_eq!(failure.unwrap_err(), "interrupted");
+        assert!(snapshots::read(&db, &read).is_err());
+        assert!(snapshots::replay_snapshot(&scope, id, |_, _, _| Ok(())).is_err());
+        assert_eq!(material(&db), before);
         let release =
             serde_json::from_value(json!({"scope":raw_scope,"id":prepared["id"]})).unwrap();
         snapshots::release(&release).unwrap();
@@ -1640,6 +1657,37 @@ mod tests {
         assert!(ready(&db, &scope).is_err());
         assert_eq!(frozen, material(&db));
         assert_eq!(capture::pending_for_test(&db), 3);
+    }
+
+    #[test]
+    fn disk_replay_requires_contiguous_current_generation_and_does_not_acknowledge_edits() {
+        let (db, scope) = fixture(true);
+        let marker = json!({"id":uuid::Uuid::new_v4().to_string(),"revision":45,"through":0,
+            "original":scope.configuration,"tables":scope.configuration.tables,"archive":null});
+        migrator::set_meta(&db, "replica:mobile-pending-upgrade", &marker.to_string()).unwrap();
+        pending::begin(&db, &scope, vec![]).unwrap();
+        let writer = pending::read(&db).unwrap().unwrap().layout.unwrap();
+        let eligible = || capture::layout::replay_window(&db, &writer, &scope.configuration, 45);
+        assert!(eligible().unwrap().is_none());
+        for _ in 0..2 {
+            let tx = capture::transaction(&db).unwrap();
+            tx.execute("UPDATE home_panel_layout SET hidden=1-hidden", [])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+        let saved = material(&db);
+        assert!(eligible().unwrap().is_some());
+        assert_eq!(material(&db), saved);
+        for fault in [
+            "DELETE FROM replica_capture_batches WHERE id=(SELECT min(id) FROM replica_capture_batches)",
+            "UPDATE replica_capture_batches SET transaction_id='changed' WHERE id=(SELECT max(id) FROM replica_capture_batches)"
+        ] {
+            let tx=db.unchecked_transaction().unwrap();
+            tx.execute(fault,[]).unwrap();
+            assert!(!matches!(eligible(),Ok(Some(_))));
+            tx.rollback().unwrap();
+        }
+        assert_eq!(material(&db), saved);
     }
 
     unsafe extern "C" fn deny_commit(
