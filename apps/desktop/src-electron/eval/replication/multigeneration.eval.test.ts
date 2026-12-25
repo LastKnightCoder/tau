@@ -6,6 +6,8 @@ import {
 import { checkBenchmarkSpace, measureReplay, replayMiB } from "./layout-replay-benchmark";
 import { backupDesktopRollup } from "../../main/modules/database-replication/rollup-snapshot";
 import { initializeReplicaMetadata } from "@tau/database-replication/metadata-maintenance";
+import { standaloneImage } from "@tau/database-replication/physical";
+import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { databaseProfile } from "@tau/database-replication/catalog";
 import {
   rememberMainReplicaProfile,
@@ -462,16 +464,23 @@ it(
   replayMiB ? 900000 : 30000
 );
 
-it.for([false, true])(
-  "逆放新增列时恢复父键约束并保留含列名字面量的局部索引（旧封口 %s）",
-  async legacy => {
+it.for(["新封口", "旧封口", "WASM"])(
+  "逆放只补齐物理外键依赖的唯一父键，不复活本机与投影约束（%s）",
+  async mode => {
     const driver = new ReplicaDriver();
     const { db } = driver;
+    let copy: ReturnType<WasmReplicaRuntime["open"]> | undefined;
     try {
       db.exec(`CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL,status TEXT);
     CREATE INDEX by_status ON cards(status) WHERE status='archived';
     CREATE INDEX old ON cards(status);
     CREATE UNIQUE INDEX parent_key ON cards(status);
+    CREATE UNIQUE INDEX wrong_collation ON cards(status COLLATE NOCASE);
+    CREATE TABLE local_old(code TEXT);
+    CREATE UNIQUE INDEX retired_unique ON local_old(code);
+    CREATE TABLE local_child(code TEXT REFERENCES local_old(code));
+    CREATE TABLE cache(id TEXT PRIMARY KEY, slot TEXT);
+    CREATE UNIQUE INDEX cache_slot ON cache(slot);
     CREATE TABLE local_links(id TEXT PRIMARY KEY,status TEXT REFERENCES cards(status));
     CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER)`);
       initializeReplicaMetadata(db);
@@ -479,6 +488,9 @@ it.for([false, true])(
         ...replicaMetadataPolicies,
         cards: {},
         local_links: { scope: "local" as const },
+        local_old: { scope: "local" as const },
+        local_child: { scope: "local" as const },
+        cache: { scope: "projection" as const },
         schema_meta: { scope: "local" as const },
       };
       const old = await databaseProfile(db, policies);
@@ -488,7 +500,7 @@ it.for([false, true])(
         generation: "generation",
         epoch: "epoch",
         profileHash: old.hash,
-        tables: ["cards"],
+        tables: ["cache", "cards"],
       };
       db.prepare(
         "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
@@ -499,6 +511,10 @@ it.for([false, true])(
       const next = { ...config, profileHash: "a".repeat(64) };
       let id = db.transaction(() => {
         db.exec(`ALTER TABLE cards ADD COLUMN archived INT;
+        DROP TABLE local_child;
+        DROP TABLE local_old;
+        DROP INDEX cache_slot;
+        INSERT INTO cache VALUES('a','same'),('b','same');
         DROP INDEX old;
         DROP INDEX parent_key;
         CREATE UNIQUE INDEX parent_key ON cards(status DESC);
@@ -508,13 +524,23 @@ it.for([false, true])(
         CREATE VIEW archive_view AS SELECT archived FROM cards`);
         return seal.install(next, 2);
       })();
-      if (legacy) {
-        // 旧封口只有目录原文，没有索引列清单，仍须保留父键语义。
+      if (mode === "旧封口") {
+        // 旧客户端封存了所有普通唯一索引，包含后续不再有效的缓存和本机表约束。
         const prefix = "replica:capture-layout:";
         const old = db
-          .prepare("SELECT json_remove(value,'$.priorUniqueKeys') FROM schema_meta WHERE key=?")
+          .prepare(
+            "SELECT json_set(value,'$.priorUniqueKeys',json(?)) FROM schema_meta WHERE key=?"
+          )
           .pluck()
-          .get(prefix + id) as string;
+          .get(
+            JSON.stringify([
+              ["cache", "cache_slot", [["slot", "BINARY", 0]]],
+              ["local_old", "retired_unique", [["code", "BINARY", 0]]],
+              ["cards", "parent_key", [["status", "BINARY", 0]]],
+              ["cards", "wrong_collation", [["status", "NOCASE", 0]]],
+            ]),
+            prefix + id
+          ) as string;
         const priorId = createHash("sha256").update(old).digest("hex");
         db.prepare("UPDATE schema_meta SET key=?,value=? WHERE key=?").run(
           prefix + priorId,
@@ -526,8 +552,11 @@ it.for([false, true])(
         ).run(priorId, priorId);
         id = priorId;
       }
+      if (mode === "WASM")
+        copy = (await WasmReplicaRuntime.create()).open(standaloneImage(db.serialize()));
+      const replayed = copy?.db ?? db;
       prepareLayoutWindow(
-        driver,
+        copy ?? driver,
         id,
         next,
         () => {
@@ -535,13 +564,19 @@ it.for([false, true])(
         },
         () => undefined
       );
-      expect((await databaseProfile(db, policies)).hash).toBe(old.hash);
-      expect(db.pragma("foreign_key_check")).toEqual([]);
-      expect(() => db.exec("INSERT INTO cards VALUES('duplicate','archived')")).toThrow(/UNIQUE/);
-      expect(db.prepare("SELECT status FROM cards WHERE id='first'").pluck().get()).toBe(
+      expect((await databaseProfile(replayed, policies)).hash).toBe(old.hash);
+      expect(
+        replayed.prepare("SELECT id FROM cache WHERE slot='same' ORDER BY id").pluck().all()
+      ).toEqual(["a", "b"]);
+      expect(replayed.pragma("foreign_key_check")).toEqual([]);
+      expect(() => replayed.exec("INSERT INTO cards VALUES('duplicate','archived')")).toThrow(
+        /UNIQUE/
+      );
+      expect(replayed.prepare("SELECT status FROM cards WHERE id='first'").pluck().get()).toBe(
         "archived"
       );
     } finally {
+      copy?.close();
       driver.close();
     }
   }

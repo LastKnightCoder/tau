@@ -7,7 +7,6 @@ import type { CapturedSourceConfiguration } from "@tau/database-replication/capt
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
 import { readReplicationCatalogTables } from "@tau/database-replication/catalog";
 import { declaredMainReplicationPolicies } from "@tau/db-schema/main-replication";
-import uniqueKeysSql from "@tau/db-schema/src/replication/capture-unique-keys.sql?raw";
 import layoutSql from "@tau/db-schema/src/replication/capture-layout.sql?raw";
 import { canonicalJson } from "@tau/db-schema/replication";
 import protocol from "@tau/db-schema/schema/replication-version.json";
@@ -124,7 +123,6 @@ export function sealLayout(
     : previous.tables;
   const prior = columns(db, tables);
   const priorCatalog = readReplicationCatalogTables(db);
-  const priorUniqueKeys = JSON.parse(db.prepare(uniqueKeysSql).pluck().get() as string);
   const priorViews = db
     .prepare("SELECT name,sql FROM sqlite_schema WHERE type='view' ORDER BY name")
     .all();
@@ -157,7 +155,6 @@ export function sealLayout(
       prior,
       priorCatalog,
       priorViews,
-      priorUniqueKeys,
       projections: next.tables.flatMap(name => {
         const policy = policies[name];
         const columns = Object.entries(policy?.columnScopes ?? {})

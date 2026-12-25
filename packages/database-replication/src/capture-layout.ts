@@ -1,6 +1,7 @@
 import type Database from "better-sqlite3";
 import { canonicalJson } from "@tau/db-schema/replication";
 import protocol from "@tau/db-schema/schema/replication-version.json";
+import parentKeysSql from "@tau/db-schema/src/replication/capture-unique-keys.sql?raw";
 import layoutSql from "@tau/db-schema/src/replication/capture-layout.sql?raw";
 import {
   bindCaptureCatalog,
@@ -40,7 +41,6 @@ interface Layout {
   prior: Table[];
   priorCatalog?: ReplicationCatalogTable[];
   priorViews?: { name: string; sql: string }[];
-  priorUniqueKeys?: [string, string, [string, string, number][]][];
   projections?: [string, string[] | null][];
   columns: Table[];
   capture: Capture;
@@ -216,52 +216,42 @@ export function verifyCaptureTail(
   return cursor.count - (prefix?.id === cursor.id ? prefix.count : 0);
 }
 
+// 非事实行不会随业务原件逆放。旧封口即使带完整索引清单，也不能再向这些行施加旧约束。
 function restoreParentKeys(db: Database.Database, record: Layout, kept: Set<string>) {
-  const catalog = record.priorCatalog;
-  if (!catalog) return;
-  if (record.priorUniqueKeys) {
-    for (const [owner, name, fields] of record.priorUniqueKeys) {
-      if (kept.has(name)) continue;
-      const table = catalog.find(table => table.name === owner);
-      requireValid(table?.indexes.some(index => index.name === name) && fields.length);
-      const columns = fields.map(([column, collation, desc]) => {
-        requireValid(
-          table?.columns.some(field => field.name === column) && (desc === 0 || desc === 1)
-        );
-        return (
-          quoteIdentifier(column) + " COLLATE " + quoteIdentifier(collation) + (desc ? " DESC" : "")
-        );
-      });
-      db.exec(
-        `CREATE UNIQUE INDEX main.${quoteIdentifier(name)} ON ${quoteIdentifier(owner)}(${columns.join(",")})`
-      );
-    }
-    return;
-  }
-  // 旧封口没有索引列清单。仅从外键声明恢复缺失的父键，不执行索引原文。
-  const affected = new Set(
-    catalog.filter(table => table.indexes.some(index => !kept.has(index.name))).map(t => t.name)
-  );
-  if (!affected.size) return;
-  for (const table of resolveReplicationCatalog(catalog)) {
-    for (const { targetTable, targetColumns } of table.foreignKeys) {
-      if (!affected.has(targetTable)) continue;
-      const parent = catalog.find(entry => entry.name === targetTable);
-      requireValid(
-        parent && targetColumns.every(column => parent.columns.some(field => field.name === column))
-      );
-      if (
-        parent.columns.filter(field => Number(field.pk) > 0).length === targetColumns.length &&
-        targetColumns.every((column, i) =>
-          parent.columns.some(field => field.name === column && Number(field.pk) === i + 1)
-        )
-      )
+  const captured = new Set(record.capture.tables);
+  const affected = record.priorCatalog
+    ?.filter(
+      table => captured.has(table.name) && table.indexes.some(index => !kept.has(index.name))
+    )
+    .map(table => table.name);
+  if (!affected?.length) return;
+  const candidates = db.prepare(parentKeysSql).all(JSON.stringify(affected)) as {
+    child: string;
+    owner: string;
+    fields: string;
+    indexed: number | bigint;
+  }[];
+  for (const { child, owner, fields, indexed } of candidates) {
+    if (indexed) {
+      // 同列的唯一索引可能采用不同校对规则。让 SQLite 编译外键检查，不扫描业务行。
+      try {
+        db.prepare(`EXPLAIN PRAGMA main.foreign_key_check(${quoteIdentifier(child)})`).get();
         continue;
-      const name = "replica_parent_" + hash(canonicalJson([targetTable, targetColumns]));
-      db.exec(
-        `CREATE UNIQUE INDEX IF NOT EXISTS main.${quoteIdentifier(name)} ON ${quoteIdentifier(targetTable)}(${targetColumns.map(quoteIdentifier).join(",")})`
-      );
+      } catch (error) {
+        if (
+          !(error instanceof Error) ||
+          !error.message.includes("foreign key mismatch") ||
+          !error.message.includes(`referencing "${owner}"`)
+        )
+          throw error;
+      }
     }
+    const columns = JSON.parse(fields) as string[];
+    const name = "replica_parent_" + hash(canonicalJson([owner, columns]));
+    // 继承父列的默认校对规则，不执行目录里的 SQL。
+    db.exec(
+      `CREATE UNIQUE INDEX main.${quoteIdentifier(name)} ON ${quoteIdentifier(owner)}(${columns.map(quoteIdentifier).join(",")})`
+    );
   }
 }
 
@@ -286,9 +276,9 @@ function projectPrior(db: Database.Database, record: Layout) {
     for (const view of record.priorViews ?? []) keep.set("view:" + view.name, view.sql);
     const objects = db
       .prepare(
-        "SELECT type,name,sql FROM main.sqlite_schema WHERE type IN ('trigger','view','index') AND sql IS NOT NULL ORDER BY type='trigger' DESC"
+        "SELECT type,name,tbl_name AS owner,sql FROM main.sqlite_schema WHERE type IN ('trigger','view','index') AND sql IS NOT NULL ORDER BY type='trigger' DESC"
       )
-      .all() as { type: string; name: string; sql: string }[];
+      .all() as { type: string; name: string; owner: string; sql: string }[];
     const kept = new Set<string>();
     for (const item of objects) {
       if (!record.priorCatalog) continue;
@@ -298,7 +288,7 @@ function projectPrior(db: Database.Database, record: Layout) {
       }
       if (item.type === "view") db.exec("DROP VIEW main." + quoteIdentifier(item.name));
       else if (item.type === "trigger") db.exec("DROP TRIGGER main." + quoteIdentifier(item.name));
-      else if (record.priorCatalog) db.exec("DROP INDEX main." + quoteIdentifier(item.name));
+      else if (prior.has(item.owner)) db.exec("DROP INDEX main." + quoteIdentifier(item.name));
     }
     const projections = new Map(record.projections);
     for (const [name, , fields] of actual) {
