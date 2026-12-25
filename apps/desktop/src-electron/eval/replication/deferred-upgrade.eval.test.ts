@@ -1,8 +1,18 @@
 // @vitest-environment node
+import { desktopContentMetrics } from "../../../shared/content-metrics";
 import { archiveHash, fillArchive, measureReplay, replayMiB } from "./layout-replay-benchmark";
 import { canonicalJson } from "@tau/db-schema/replication";
 import { createHash, randomUUID } from "node:crypto";
-import { upgradeKey } from "../../main/modules/database-replication/pending-upgrade";
+import {
+  businessSource,
+  businessFiles,
+  savePeer,
+  registrationFor,
+  digestRows,
+} from "./business-layout";
+import { managedReplicaDatabase } from "../../main/modules/database-replication/managed";
+import { ContentDocumentTable } from "../../main/modules/tables/content-document";
+import { fileDigest, upgradeKey } from "../../main/modules/database-replication/pending-upgrade";
 import { it, expect, vi } from "vitest";
 import * as fs from "node:fs";
 import { createRequire } from "node:module";
@@ -767,5 +777,152 @@ it.runIf(replayMiB > 0).for(["steady", "crash"])(
     } finally {
       session.close();
     }
+  }
+);
+
+it.runIf(!!businessSource)(
+  "业务大库追赶期间持续保存，部分确认后重启保持旧事件和新正文",
+  { timeout: 1800000 },
+  async ({ onTestFinished }) => {
+    const { source, desktop } = businessFiles();
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "business.db");
+    const sourceHash = await fileDigest(source, () => undefined);
+    fs.copyFileSync(source, file, fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE);
+    const driver = new ReplicaDriver({}, file);
+    const seed = driver.db;
+    expect(seed.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get()).toBe(0n);
+    expect(seed.prepare("SELECT count(*) FROM contents").pluck().get()).toBeGreaterThan(1000n);
+    const base = registrationFor(seed);
+    const historySQL = "SELECT id,payload FROM replica_events WHERE actor=? ORDER BY sequence";
+    const oldEvents = () => digestRows(seed, historySQL, base.actor);
+    const original = oldEvents();
+    expect(original.count).toBeGreaterThan(5600);
+    // 只在隔离副本派生另一台设备，原有事件及其作者保持不变。
+    seed
+      .prepare("UPDATE replica_state SET actor_id=?,next_sequence=0 WHERE id='main'")
+      .run(randomUUID());
+    const registration = registrationFor(seed);
+    const profile = await recoverMainReplicaProfile(seed, base.profileHash);
+    if (!profile.definition) throw new Error("旧规则缺失");
+    const policies = profile.definition.policies;
+    const prior = await ReplicaStore.open(
+      driver,
+      { source: base.sourceId, actor: registration.actor, epoch: base.epoch },
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(policies),
+        initialization: "resume",
+        backgroundPlan: workers.desktopBackgroundPlan(
+          policies,
+          () => undefined,
+          new AbortController().signal
+        ),
+      }
+    );
+    const saves: number[] = [];
+    const documents = new Map<number, string>();
+    const edit = (store: ReplicaStore, first: number, count: number) => {
+      const db = managedReplicaDatabase(store);
+      for (let i = first; i < first + count; i++) {
+        const start = performance.now();
+        db.transaction(() => {
+          const id = 1 + (i % 32);
+          db.prepare("UPDATE contents SET update_time=update_time+1 WHERE id=?").run(id);
+          db.prepare("UPDATE home_panel_layout SET sort=sort+3 WHERE panel_id=?").run(
+            String(i % 8)
+          );
+          if (i % 16 === 0) {
+            const contentId = 41 + i / 16;
+            const value = ContentDocumentTable.read(db, contentId);
+            if (!value) throw new Error("缺少正文");
+            const leaf = value.content[0]?.children?.[0];
+            if (typeof leaf?.text !== "string") throw new Error("缺少段落");
+            leaf.text = "desktop-" + i + "-" + leaf.text;
+            ContentDocumentTable.commit(db, contentId, value, {
+              expectedRevision: value.revision,
+              count: desktopContentMetrics.count(value.content),
+            });
+            documents.set(contentId, leaf.text);
+          }
+        })();
+        saves.push(performance.now() - start);
+      }
+    };
+    try {
+      workers.desktopLocalCapture(
+        prior,
+        registration.generation,
+        policies,
+        new AbortController().signal
+      );
+      edit(prior, 0, 48);
+    } finally {
+      prior.close();
+    }
+    vi.mocked(fs.statfsSync).mockReturnValueOnce({
+      ...fs.statfsSync(workers.directory, { bigint: true }),
+      bavail: 0n,
+    });
+    let appended = false;
+    const session = await openUpgradeFixture(file, registration, workers.directory, workers, {
+      async current() {
+        if (
+          !appended &&
+          session.db.prepare("SELECT 1 FROM schema_meta WHERE key='replica:layout-prefix'").get()
+        ) {
+          appended = true;
+          edit(session.store, 112, 16);
+          throw new Error("interrupt-confirmed-prefix");
+        }
+      },
+    });
+    const directory = session.pending?.directory;
+    if (!directory) throw new Error("缺少升级目录");
+    let prefix, remaining;
+    const meter = measureReplay(file, [directory]);
+    try {
+      edit(session.store, 48, 64);
+      await expect(session.store.reconcileRemote()).rejects.toThrow("interrupt-confirmed-prefix");
+      prefix = digestRows(session.db, historySQL, registration.actor);
+      remaining = digestRows(
+        session.db,
+        "SELECT id,payload_hash FROM replica_capture_batches ORDER BY id"
+      );
+      expect(prefix.count).toBeGreaterThan(0);
+      expect(prefix.count + remaining.count).toBe(saves.length);
+    } finally {
+      session.close();
+      meter.finish("business-desktop-interrupted", { saves });
+    }
+    const next = await openUpgradeFixture(file, registration, workers.directory, workers);
+    const restart = measureReplay(file, [directory]);
+    try {
+      expect(digestRows(next.db, historySQL, registration.actor)).toEqual(prefix);
+      expect(
+        digestRows(next.db, "SELECT id,payload_hash FROM replica_capture_batches ORDER BY id")
+      ).toEqual(remaining);
+      edit(next.store, 128, 16);
+      await next.store.reconcileRemote();
+      // 正文历史由两端正常的发布准备流程处理，跨端验收时再核对全部发布回执。
+      expect(next.queue.pending()).toBe(false);
+      expect(digestRows(next.db, historySQL, base.actor)).toEqual(original);
+      expect(digestRows(next.db, historySQL, registration.actor).count).toBe(saves.length);
+      for (const [id, text] of documents)
+        expect(
+          ContentDocumentTable.read(managedReplicaDatabase(next.store), id)?.content[0]
+            ?.children?.[0]?.text === text
+        ).toBe(true);
+      healthy(next.db);
+      expect(fs.existsSync(directory)).toBe(false);
+    } finally {
+      next.close();
+      restart.finish("business-desktop-resume", { saves, prefix, remaining });
+    }
+    expect(await fileDigest(source, () => undefined)).toBe(sourceHash);
+    savePeer(file, desktop);
   }
 );

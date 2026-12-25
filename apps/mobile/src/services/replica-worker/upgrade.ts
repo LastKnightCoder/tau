@@ -521,12 +521,13 @@ export async function upgradeMobileReplica(
           throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段须先核验");
         if (window.pending) {
           const through = admitted?.segment === window.segment ? BigInt(admitted.through) : 0n;
-          const resumed = through > BigInt(window.prefix?.last ?? "0");
-          if (resumed) {
+          const hasApprovedBatches = through > BigInt(window.prefix?.last ?? "0");
+          const extended = through < BigInt(window.through);
+          if (hasApprovedBatches) {
             if (profile.hash !== previous.hash || through > BigInt(window.through))
               throw new Error("REPLICA_PROFILE_CHANGED");
-            // 中断后仅处理已核准的前缀，晚于该水位的追加留在主库。
-            if (through < BigInt(window.through))
+            // 已封口的历史代仍以原核准位置为界。
+            if (extended && !window.active)
               rewindUpgradeTail(
                 driver,
                 window.configuration,
@@ -547,7 +548,9 @@ export async function upgradeMobileReplica(
             scope,
             {
               ...originalCaptureOptions(profile, previousProfiles),
-              confirmUpgrade: resumed ? undefined : installProfile,
+              // 同代重启后有追加，必须等原生重新核准本次冻结的完整范围，才能复用这份副本。
+              confirmUpgrade:
+                !hasApprovedBatches || (window.active && extended) ? installProfile : undefined,
               createCaptureSpool: () => tailSpool(file),
               maxBatches: 24,
               onRewind: (checked, checkedTotal) =>

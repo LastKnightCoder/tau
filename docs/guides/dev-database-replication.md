@@ -137,6 +137,22 @@ TAU_LAYOUT_REPLAY_MIB=1024 TAU_MOBILE_LAYOUT_REPLAY=1 pnpm --filter desktop exec
 
 结果写入 `output/multigeneration/`。对比相同样本和传输方式下的整库快照次数、累计快照字节、额外磁盘峰值和耗时。峰值按工作文件、主库日志及移动端规划存储采样，可能漏掉短时尖峰。累计快照字节不包含文件中转和日志写入。主库大样本使用本机留底分片，五代对照使用本机填充表，改写大表产生的 WAL 单独测量。移动端默认使用原生页桥，加 `TAU_FACT_PAGE_BENCH=0` 验证分片传输。去掉容量变量可在小样本中额外注入空间不足和收尾并发编辑。
 
+### 业务大库的密集编辑与双端收敛
+
+在 `output/replica-business/` 下新建独立目录，放入已关库、WAL 已合并的隔离验收副本。使用保留原始登记材料的结构 58 样本，库大小至少 1 GiB，捕获队列为空。参考样本包含 1,780 份段落文档和同一设备的 5,695 个已应用事件及发件记录。正文编号 1 到 49 和主页布局键 0 到 7 须存在。将 `TAU_LAYOUT_BUSINESS_DB` 设为副本的绝对路径，按顺序运行。
+
+```sh
+: "${TAU_LAYOUT_BUSINESS_DB:?请先指定隔离验收副本的绝对路径}"
+export TAU_LAYOUT_BUSINESS_DB
+cd apps/desktop
+for suite in deferred-upgrade mobile-full-upgrade business-layout
+do
+  pnpm exec vitest run --config vitest.eval.config.ts "src-electron/eval/replication/$suite.eval.test.ts" -t '业务大库追赶|分代回放通过生产|分代升级后两台设备' || exit 1
+done
+```
+
+桌面与移动验收分别生成 `desktop-peer.db` 和 `mobile-peer.db`，已有文件禁止覆盖。第三步在临时副本完成正文历史与资源准备，通过两端生产收件接口逆序、重复交换分叉后的发布帧，重开后核对事件、裁决、布局、正文语义、契约、检查点、字数、更新时间和解码后的历史版本。确认同目录 `convergence.json` 和 `output/multigeneration/` 中的耗时、保存及空间采样后，清理本次隔离目录。此验证覆盖本地双端协议，不包含真实云服务。
+
 ## 8. 隔离现场的只读历史审计
 
 停止业务写入后，先导出一致的库副本，运行 `full-receiver-audit/run.mjs --physical` 生成物理对账证明，再把同一对文件与证明交给历史审计。审计前后文件哈希必须一致。

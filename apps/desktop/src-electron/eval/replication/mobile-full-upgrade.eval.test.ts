@@ -1,5 +1,7 @@
 // @vitest-environment node
+import { mobileContentMetrics } from "../../../../mobile/src/app/plugins/content";
 import { archiveHash, fillArchive, measureReplay, replayMiB } from "./layout-replay-benchmark";
+import { businessSource, businessFiles, savePeer } from "./business-layout";
 import { seedOldUpgrade } from "./upgrade-seed";
 import { mountStorage, restrictWorker } from "./native-storage-validation";
 import { expect, it } from "vitest";
@@ -63,7 +65,7 @@ function assertPlanningFilesReleased(file: string) {
 }
 
 const pageBridge = process.env.TAU_FACT_PAGE_BENCH !== "0";
-const layoutReplay = process.env.TAU_MOBILE_LAYOUT_REPLAY === "1";
+const layoutReplay = !!businessSource || process.env.TAU_MOBILE_LAYOUT_REPLAY === "1";
 const coldOnly = !!process.env.TAU_MOBILE_FULL_COLD_DB;
 if (coldOnly && process.env.TAU_MOBILE_FULL_UPGRADE_DB)
   throw new Error("queue upgrade and confirmed cold recovery require separate runs");
@@ -77,13 +79,15 @@ it.runIf(
       ? "真实全库已确认来源以当前生产构建冷恢复，原状态与资源零重传"
       : "真实全库的既有发件经生产Worker文件升级保全，并先确认真实原生捕获",
   async ({ onTestFinished }) => {
-    const source = layoutReplay
-      ? resolve("../../output/replica-business", randomUUID(), "source.db")
-      : resolve(
-          process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
-        );
+    const source = businessSource
+      ? businessFiles().source
+      : layoutReplay
+        ? resolve("../../output/replica-business", randomUUID(), "source.db")
+        : resolve(
+            process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
+          );
     let archive: string | undefined;
-    if (layoutReplay) {
+    if (layoutReplay && !businessSource) {
       mkdirSync(join(source, ".."), { recursive: true });
       onTestFinished(() => rmSync(join(source, ".."), { recursive: true, force: true }));
       const registration = await seedOldUpgrade(source, 12, 3);
@@ -108,6 +112,16 @@ it.runIf(
       );
     }
     const localFirst = process.env.TAU_MOBILE_UPGRADE_EDITS === "1";
+    if (
+      businessSource &&
+      (fullNetwork ||
+        coldOnly ||
+        localFirst ||
+        resumedUpgrade ||
+        replayMiB ||
+        process.env.TAU_MOBILE_FULL_UPGRADE_IDLE)
+    )
+      throw new Error("业务大库仅在独立的本地回放验收中使用");
     const damagedReplay = localFirst && process.env.TAU_MOBILE_BREAK_REPLAY === "damaged";
     const restartReplay =
       damagedReplay || (localFirst && process.env.TAU_MOBILE_BREAK_REPLAY === "1");
@@ -121,7 +135,13 @@ it.runIf(
     const addTransaction = !coldOnly && !resumedUpgrade && !localFirst;
     const idle = process.env.TAU_MOBILE_FULL_UPGRADE_IDLE;
     const currentSchema = idle === "current";
-    const extraEdits = currentSchema ? 330 : layoutReplay ? 32 : Number(addTransaction);
+    const extraEdits = businessSource
+      ? 48
+      : currentSchema
+        ? 330
+        : layoutReplay
+          ? 32
+          : Number(addTransaction);
     const interruptIdle = idle === "resume" || idle === "stale-prefix";
     if (
       idle &&
@@ -138,11 +158,12 @@ it.runIf(
     const root = resolve("../../output/replica-business/mobile-full-upgrade", randomUUID());
     mkdirSync(root, { recursive: true });
     const file = join(root, "main.db");
-    if (archive) onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    if (archive || businessSource)
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
     let meter: ReturnType<typeof measureReplay> | undefined;
     const edits: number[] = [];
-    const injectFaults = layoutReplay && !replayMiB;
-    const layoutEdits = layoutReplay ? (injectFaults ? 4 : 3) : 0;
+    const injectFaults = layoutReplay && !replayMiB && !businessSource;
+    const layoutEdits = businessSource ? 27 : layoutReplay ? (injectFaults ? 4 : 3) : 0;
     const originalHash = await sha256(source);
     const original = new Database(source, { readonly: true, fileMustExist: true });
     const sourceCookie = Number(original.pragma("schema_version", { simple: true }));
@@ -288,7 +309,7 @@ it.runIf(
     }
     expect(old.outbox.length).toBeGreaterThan(0);
     const rows = Number(db.prepare("SELECT count(*) FROM replica_rows").pluck().get());
-    if (localFirst) {
+    if (localFirst || businessSource) {
       expect(statSync(source).size).toBeGreaterThan(1024 ** 3);
       expect(rows).toBeGreaterThan(18000);
       expect(old.events.length).toBeGreaterThan(5600);
@@ -375,21 +396,25 @@ it.runIf(
         test: "database::capture::tests::native_capture_ports",
         environment: {
           TAU_NATIVE_CAPTURE_DB: file,
-          ...(localFirst || (layoutReplay && replayMiB && pageBridge)
+          ...(localFirst || (layoutReplay && (businessSource || replayMiB) && pageBridge)
             ? { TAU_FACT_PAGE_BENCH: "1" }
             : {}),
         },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
     let native = startNative();
+    let writeIndex = 0;
     const edit = async () => {
+      const index = writeIndex++;
       const started = performance.now();
       const result = await native.request({
         action: "business",
         kind: "transaction",
-        sql: layoutReplay
-          ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'"
-          : "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
+        sql: businessSource
+          ? `UPDATE contents SET update_time=update_time+2 WHERE id=${1 + (index % 32)}; UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='${index % 8}'`
+          : layoutReplay
+            ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'"
+            : "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
       });
       if (meter) edits.push(performance.now() - started);
       return result;
@@ -449,7 +474,7 @@ it.runIf(
           expectedSourceId: state.source_id,
           expectedDatabaseName: "library",
           expectedGeneration: generation,
-          count: 0,
+          count: mobileContentMetrics.count(content),
         };
         const write = performance.now();
         await native.request({ action: "updateContent", payload });
@@ -647,6 +672,7 @@ it.runIf(
                       db.prepare("SELECT profile_hash FROM replica_state").pluck().get() !==
                         state.profile_hash
                     ) {
+                      await editing;
                       report.interrupted = true;
                       throw new Error("layout-commit-reply-lost");
                     }
@@ -664,6 +690,13 @@ it.runIf(
                     ) {
                       report.appended = true;
                       await edit();
+                      if (businessSource) {
+                        editing = (async () => {
+                          for (let i = 0; i < 24; i++) await edit();
+                          await saveParagraphs();
+                        })();
+                        void editing.catch(() => undefined);
+                      }
                     }
                     if (
                       input.action === "upgrade" &&
@@ -842,7 +875,7 @@ it.runIf(
       }
       sample();
       phase = "upgrade";
-      if (archive)
+      if (archive || businessSource)
         meter = measureReplay(file, [
           join(root, "main.planning-snapshots"),
           join(root, "main.planning-changes"),
@@ -978,13 +1011,18 @@ it.runIf(
       });
       report.upgradeElapsedMs = performance.now() - started;
       if (meter) {
-        meter.finish(pageBridge ? "mobile-bridge" : "mobile-restart", {
-          edits,
-          requests: commands.filter(c => c.command === "snapshotOpen" && c.purpose === "upgrade")
-            .length,
-        });
+        meter.finish(
+          businessSource ? "business-mobile" : pageBridge ? "mobile-bridge" : "mobile-restart",
+          {
+            edits,
+            saves,
+            reads,
+            requests: commands.filter(c => c.command === "snapshotOpen" && c.purpose === "upgrade")
+              .length,
+          }
+        );
         meter = undefined;
-        expect(archiveHash(db)).toBe(archive);
+        if (archive) expect(archiveHash(db)).toBe(archive);
       }
       if (restartReplay) {
         const resumed = readFileSync(join(root, "worker-diagnostics.log"), "utf8")
@@ -1095,9 +1133,17 @@ it.runIf(
         );
       }
       if (layoutReplay) {
-        expect(
-          db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
-        ).toBe(1 + extraEdits + layoutEdits);
+        if (businessSource) {
+          await editing;
+          expect(edited.size).toBe(25);
+          for (const [id, text] of edited)
+            expect(
+              ContentDocumentTable.read(db, id)?.content[0]?.children?.[0]?.text === text
+            ).toBe(true);
+        } else
+          expect(
+            db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
+          ).toBe(1 + extraEdits + layoutEdits);
         expect(
           db
             .prepare(
@@ -1172,6 +1218,7 @@ it.runIf(
       report.commands = commands;
       writeFileSync(join(root, "summary.json"), JSON.stringify(report, null, 2));
       expect(report.sourceUnchanged).toBe(true);
+      if (businessSource && report.passed) savePeer(file, businessFiles().mobile);
       console.info("[mobile-full-upgrade]", root);
     }
   },
