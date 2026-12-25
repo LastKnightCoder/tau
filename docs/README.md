@@ -47,6 +47,8 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 | 开发接入   | [桌面插件窗口](./guides/plugin-windows.md)                     |
 | 开发接入   | [跨端 SDK 与模板验证](./guides/plugin-portability-sdk.md)      |
 | 开发接入   | [跨端真实宿主校验](./guides/plugin-portability-hosts.md)       |
+| 质量与验证 | [复杂功能交付与验收](./guides/dev-feature-delivery.md)         |
+| 质量与验证 | [审查与复验](./guides/dev-review.md)                           |
 | 质量与验证 | [代码检查与格式化](./guides/development-quality.md)            |
 | 质量与验证 | [导入回归与容量](./guides/dev-import-validation.md)            |
 | 质量与验证 | [正文回归与容量](./guides/dev-content-verification.md)         |
