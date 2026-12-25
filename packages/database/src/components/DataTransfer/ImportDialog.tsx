@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ArrowRight, FileSpreadsheet, TriangleAlert } from "lucide-react";
-import { Button, Checkbox, Dialog, Select, cn } from "@tau/ui";
+import { Button, Checkbox, Dialog, DialogBody, Select, cn } from "@tau/ui";
 import type PluginManager from "../../PluginManager";
 import type { ColumnDef } from "../../types";
 import type { ImportFile } from "../../DataTransferHostContext";
@@ -238,7 +238,7 @@ const ImportDialog = ({
         </div>
       }
     >
-      <div className="flex flex-col gap-4 px-6 pt-2 pb-4">
+      <DialogBody className="space-y-4 pb-4">
         <div className="flex flex-wrap items-center gap-3">
           <span className="bg-tag-1-soft text-tag-1 grid size-8 place-items-center rounded-lg">
             <FileSpreadsheet className="size-4" />
@@ -389,7 +389,7 @@ const ImportDialog = ({
             )}
           </div>
         )}
-      </div>
+      </DialogBody>
     </Dialog>
   );
 };
