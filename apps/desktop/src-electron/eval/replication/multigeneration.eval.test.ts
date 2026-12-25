@@ -3,6 +3,8 @@ import {
   readSmallCaptureBatches,
   rewindUpgradeTail,
 } from "@tau/database-replication/captured-source";
+import { checkBenchmarkSpace, measureReplay, replayMiB } from "./layout-replay-benchmark";
+import { backupDesktopRollup } from "../../main/modules/database-replication/rollup-snapshot";
 import { prepareLayoutWindow } from "@tau/database-replication/capture-layout";
 import { installCapture } from "../../main/modules/database-replication/local-capture";
 import { REPLICA_METADATA } from "@tau/db-schema/replication";
@@ -303,9 +305,10 @@ it.runIf(process.env.TAU_DESKTOP_UPGRADE_CRASH === "1")(
   90000
 );
 
-it.runIf(mib > 0)(
+it.runIf(mib > 0 || replayMiB > 0)(
   "大表新列曾经写入又恢复默认值后，记录逆迁移 WAL 并核对旧正文",
   () => {
+    if (replayMiB) checkBenchmarkSpace(tmpdir());
     const root = mkdtempSync(join(tmpdir(), "replica-hot-"));
     const results = [];
     try {
@@ -315,99 +318,134 @@ it.runIf(mib > 0)(
         const { db } = driver;
         try {
           db.exec("CREATE TABLE cards(id INTEGER PRIMARY KEY, body BLOB NOT NULL)");
+          const pageSize = Number(db.pragma("page_size", { simple: true }));
+          const count = replayMiB ? Math.ceil((replayMiB * 1048576) / pageSize) : 32768;
           const insert = db.prepare("INSERT INTO cards(body) VALUES(zeroblob(3000))");
           db.transaction(() => {
-            for (let i = 0; i < 32768; i++) insert.run();
+            for (let i = 0; i < count; i++) insert.run();
           })();
           db.pragma("journal_mode=WAL");
           db.exec("ALTER TABLE cards ADD COLUMN tag TEXT");
           if (changed) db.exec("UPDATE cards SET tag='new';UPDATE cards SET tag=NULL");
           db.pragma("wal_checkpoint(TRUNCATE)");
           const before = statSync(file).size;
+          const started = performance.now();
           db.exec("ALTER TABLE cards DROP COLUMN tag");
+          const elapsedMs = performance.now() - started;
           const wal = statSync(file + "-wal").size;
           expect(db.pragma("integrity_check", { simple: true })).toBe("ok");
           const rows = db
             .prepare("SELECT count(*) FROM cards WHERE body=zeroblob(3000)")
             .pluck()
             .get();
-          expect(rows).toBe(32768n);
-          results.push({ changed, before, after: statSync(file).size, wal });
+          expect(rows).toBe(BigInt(count));
+          results.push({ changed, before, after: statSync(file).size, wal, elapsedMs });
         } finally {
           driver.close();
         }
       }
       mkdirSync(output, { recursive: true });
-      writeFileSync(join(output, "hot.json"), JSON.stringify(results, null, 2));
+      writeFileSync(
+        join(output, replayMiB ? `hot-${replayMiB}.json` : "hot.json"),
+        JSON.stringify(results, null, 2)
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   },
-  60000
+  replayMiB ? 900000 : 60000
 );
 
-it("生产分代目录逐段还原五种列布局，确认后重新取快照只处理剩余原件", async () => {
-  await scenario(
-    5,
-    async (live, segments, root) => {
-      const latest = segments[segments.length - 1];
-      const layout = live.db
-        .prepare("SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_state")
-        .pluck()
-        .get() as string;
-      for (const [index, segment] of segments.entries()) {
-        const file = join(root, "planning.db");
-        await live.db.backup(file);
-        const scratch = new ReplicaDriver({}, file);
-        const spool = () => createReplicaChangesetFile(root);
-        const check = () => undefined;
+it(
+  "生产分代目录逐段还原五种列布局，确认后重新取快照只处理剩余原件",
+  async () => {
+    if (replayMiB) checkBenchmarkSpace(tmpdir());
+    await scenario(
+      5,
+      async (live, segments, root) => {
+        const latest = segments[segments.length - 1];
+        const layout = live.db
+          .prepare(
+            "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_state"
+          )
+          .pluck()
+          .get() as string;
+        const workspace = join(root, "planning");
+        mkdirSync(workspace);
+        const meter = replayMiB ? measureReplay(live.db.name, [workspace]) : undefined;
         try {
-          const window = prepareLayoutWindow(scratch, layout, latest.configuration, spool, check);
-          expect(window.configuration).toEqual(segment.configuration);
-          expect(physical(scratch.db)).toEqual(segment.afterEdits);
-          const receipts = headers(scratch.db);
-          const inputs = scratch.db.transaction(() => readSmallCaptureBatches(scratch, receipts))();
-          rewindUpgradeTail(scratch, window.configuration, 0n, spool, check);
-          expect(physical(scratch.db)).toEqual(segment.before);
-          scratch.startDelta(
-            REPLICA_METADATA.filter(
-              name => !name.startsWith("replica_capture_") && name !== "replica_install_context"
-            )
-          );
-          const store = await openStore(scratch, segments.slice(0, index));
-          try {
-            for (const bytes of inputs) store.applyCaptured(bytes);
-            store.reconcile();
-            expect(evidence(store)).toEqual(segment.expected);
-            installCapture(
+          for (const [index, segment] of segments.entries()) {
+            const { file, close } = await backupDesktopRollup(
               { driver: live },
-              latest.configuration,
-              { receipts, bytes: scratch.takeDelta() },
-              file,
-              check,
-              window
+              () => undefined,
+              true,
+              workspace
             );
-          } finally {
-            scratch.stopDelta();
-            store.close({ keepDatabase: true });
+            meter?.sample();
+            const scratch = new ReplicaDriver({}, file);
+            const spool = () => createReplicaChangesetFile(root);
+            const check = () => undefined;
+            try {
+              const window = prepareLayoutWindow(
+                scratch,
+                layout,
+                latest.configuration,
+                spool,
+                check
+              );
+              expect(window.configuration).toEqual(segment.configuration);
+              expect(physical(scratch.db)).toEqual(segment.afterEdits);
+              const receipts = headers(scratch.db);
+              const inputs = scratch.db.transaction(() =>
+                readSmallCaptureBatches(scratch, receipts)
+              )();
+              rewindUpgradeTail(scratch, window.configuration, 0n, spool, check);
+              expect(physical(scratch.db)).toEqual(segment.before);
+              scratch.startDelta(
+                REPLICA_METADATA.filter(
+                  name => !name.startsWith("replica_capture_") && name !== "replica_install_context"
+                )
+              );
+              const store = await openStore(scratch, segments.slice(0, index));
+              try {
+                for (const bytes of inputs) store.applyCaptured(bytes);
+                store.reconcile();
+                expect(evidence(store)).toEqual(segment.expected);
+                installCapture(
+                  { driver: live },
+                  latest.configuration,
+                  { receipts, bytes: scratch.takeDelta() },
+                  file,
+                  check,
+                  window
+                );
+              } finally {
+                scratch.stopDelta();
+                store.close({ keepDatabase: true });
+              }
+              expect(physical(live.db)).toEqual(latest.afterEdits);
+            } finally {
+              meter?.sample();
+              scratch.close();
+              await close();
+            }
           }
-          expect(physical(live.db)).toEqual(latest.afterEdits);
         } finally {
-          scratch.close();
-          rmSync(file);
+          meter?.finish("desktop-five");
         }
-      }
-      expect(headers(live.db)).toEqual([]);
-      const store = await openStore(live, segments.slice(0, -1));
-      try {
-        store.assertOriginalReplay();
-        expect(evidence(store)).toEqual(latest.expected);
-      } finally {
-        store.close({ keepDatabase: true });
-      }
-    },
-    0,
-    undefined,
-    true
-  );
-}, 30000);
+        expect(headers(live.db)).toEqual([]);
+        const store = await openStore(live, segments.slice(0, -1));
+        try {
+          store.assertOriginalReplay();
+          expect(evidence(store)).toEqual(latest.expected);
+        } finally {
+          store.close({ keepDatabase: true });
+        }
+      },
+      replayMiB,
+      undefined,
+      true
+    );
+  },
+  replayMiB ? 900000 : 30000
+);

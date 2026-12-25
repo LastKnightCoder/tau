@@ -107,6 +107,8 @@ export interface CapturedSourceAccess {
 export interface CapturedSourceOptions {
   readonly stageCaptureRow?: (row: CapturedRow) => CapturedRow;
   readonly createCaptureSpool?: () => ReplicaChangesetSpool;
+  /** 私有升级快照逆放完成后，先确认规则切换，再按回执水位转换这一段。 */
+  readonly confirmUpgrade?: (stamp: string) => Promise<string>;
   readonly onRewind?: (completed: number, total: number) => void;
   readonly recovery?: {
     readonly tables: readonly string[];
@@ -549,6 +551,14 @@ async function openObservation(
           : [];
     }
     if (total) options.onRewind?.(rewound, total);
+    if (options.confirmUpgrade) {
+      if (prior || recoveryTables || driver.pages || !access.localInverse || !rewound)
+        throw new Error("REPLICA_UPGRADE_STALE");
+      stamp = await options.confirmUpgrade(stamp);
+      access.check();
+      if (typeof stamp !== "string" || !stamp || stamp.length > 1024)
+        throw new Error("REPLICA_UPGRADE_STALE");
+    }
     const invertedAt = Date.now();
     if (!recoveryTables) driver.startDelta(metadata);
     store = await ReplicaStore.open(

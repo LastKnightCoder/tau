@@ -172,9 +172,8 @@ export async function upgradeMobileReplica(
     }
   };
   const spools = await storage.spools();
-  let spool: ReplicaChangesetSpool | undefined;
   try {
-    const { previous, history } = await step("read-original-profile", () =>
+    const { previous, history, finalizing } = await step("read-original-profile", () =>
       readPages(async ({ driver: original }) => {
         const hash = original.db
           .prepare("SELECT profile_hash FROM replica_state WHERE id='main'")
@@ -197,7 +196,15 @@ export async function upgradeMobileReplica(
           (!input.boundary?.layout && scope.configuration.profileHash !== previous.hash)
         )
           throw new Error("REPLICA_IDENTITY_CHANGED: 旧队列与原登记不符，原材料保留");
-        return { previous, history };
+        // 已核准当前写入代且队列已空时，收尾只需核对目录和确认位置。
+        const finalizing =
+          input.boundary?.layout &&
+          original.db
+            .prepare(
+              "SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade' AND json_extract(value,'$.replay.segment')=? AND NOT EXISTS(SELECT 1 FROM replica_capture_batches)"
+            )
+            .get(input.boundary.layout);
+        return { previous, history, finalizing };
       })
     );
     const options = originalCaptureOptions(previous, history.previousProfiles);
@@ -275,25 +282,26 @@ export async function upgradeMobileReplica(
         if (reply?.applied !== false) throw new Error("REPLICA_REPLY_INVALID: 加列回执无效");
       }
     }
-    const prepared = await step("prepare-upgrade-file", () =>
-      observeMobileReplicaFileSnapshot(
-        scope,
-        "upgrade",
-        runtime,
-        () => undefined,
-        transport,
-        (completed, total) => progress?.({ stage: "backing-up", completed, total }),
-        waitForForeground
-      )
-    );
-    if (prepared.status !== "snapshot")
-      throw new Error("REPLICA_REPLY_INVALID: 升级文件预检未打开");
-    const driver = prepared.driver;
-    let store: ReplicaStore | undefined;
+    const prepared = finalizing
+      ? { status: "pages" as const, ...(await openPages()) }
+      : await step("prepare-upgrade-file", () =>
+          observeMobileReplicaFileSnapshot(
+            scope,
+            "upgrade",
+            runtime,
+            () => undefined,
+            transport,
+            (completed, total) => progress?.({ stage: "backing-up", completed, total }),
+            waitForForeground
+          )
+        );
+    if (prepared.status === "ready") throw new Error("REPLICA_REPLY_INVALID: 升级文件预检未打开");
+    const { driver, stamp } = prepared;
     let scratch: Awaited<ReturnType<typeof storage.overlay>> | undefined;
     let checkpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
     let replayCheckpoint: Awaited<ReturnType<typeof auditCheckpoint>>;
     let completed = false;
+    let committing = false;
     let proof: ReplicaUpgradeFacts | undefined;
     const summarizeRows = () => {
       const { payloads: count, witnesses: applied } = replicaMetadataPayloadCounts(driver.db);
@@ -324,6 +332,12 @@ export async function upgradeMobileReplica(
         )
           throw new Error("REPLICA_UPGRADE_STALE");
         admitted = saved.replay;
+        if (
+          prepared.status === "pages" &&
+          (admitted?.segment !== input.boundary.layout ||
+            driver.db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get())
+        )
+          throw new Error("REPLICA_UPGRADE_STALE");
         window = prepareLayoutWindow(
           driver,
           input.boundary.layout,
@@ -378,22 +392,149 @@ export async function upgradeMobileReplica(
           return bytesHash(bytes);
         }
       );
-      if (window) {
-        if (
-          window.pending &&
-          admitted?.segment === window.segment &&
-          BigInt(admitted.through) > BigInt(window.prefix?.last ?? "0")
-        ) {
-          // 规则核准后仍可继续写入。只回放核准时冻结的前缀，之后的编辑留待下一轮。
-          if (BigInt(admitted.through) < BigInt(window.through))
-            rewindUpgradeTail(
+      const previousProfiles =
+        profile.hash === previous.hash
+          ? history.previousProfiles
+          : [...history.previousProfiles, previous];
+      const materializingUnknown = driver.db
+        .prepare("SELECT 1 FROM replica_unknown_state LIMIT 1")
+        .get();
+      const installProfile = async () => {
+        let store: ReplicaStore | undefined;
+        let spool: ReplicaChangesetSpool | undefined;
+        try {
+          // 捕获完整变化，确保意外业务写入仍由原生拒绝。
+          driver.startDelta([
+            ...profile.tables.map(table => table.name),
+            ...REPLICA_METADATA,
+            "schema_meta",
+          ]);
+          rememberMainReplicaProfileStep(
+            driver.db,
+            anchor,
+            profile,
+            window?.revision ?? SCHEMA_REVISION
+          );
+          const expandUnknownForInstall = retainNativeUpgradeUnknownRows(driver.db);
+          const options = mainReplicaStoreOptions(policies, {
+            content: mobileContentReplicaProjection,
+          });
+          // 纯元数据升级不能夹带本机投影修复，留给正常开库刷新。
+          store = await step("logical-storage-and-profile", () =>
+            ReplicaStore.open(
               driver,
-              window.configuration,
-              BigInt(admitted.through),
-              () => tailSpool(file),
-              () => undefined
-            );
-          if (profile.hash !== previous.hash) throw new Error("REPLICA_PROFILE_CHANGED");
+              { source: anchor.sourceId, epoch: anchor.epoch, actor: anchor.actor },
+              policies,
+              undefined,
+              undefined,
+              mobileReplicaCodecs,
+              {
+                initialization: "resume",
+                upgradeOnly: true,
+                eventWindow: false,
+                stageReplayFields: input => fields.stage(input),
+                upgradeCheckpoint: checkpoint,
+                replayCheckpoint,
+                onUpgradeVerified: value => {
+                  if (input.boundary && !window && !materializingUnknown) proof = value;
+                },
+                yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
+                onUpgradeProgress: progress,
+                previousProfiles,
+                protocolEpoch: REPLICA_VERSION.protocolEpoch,
+                ...options,
+                projector: materializingUnknown ? options.projector : undefined,
+              }
+            )
+          );
+          fields.check();
+          summarizeRows();
+          await step("complete-storage", () =>
+            driver.db.transaction(() => completeReplicaMetadataStorage(driver.db)).immediate()
+          );
+          summarizeRows();
+          expandUnknownForInstall();
+          const output = await spools.create();
+          spool = output;
+          await step("export-upgrade-changes", () => {
+            let completed = 0;
+            driver.writeDelta(bytes => {
+              output.write(bytes);
+              completed += bytes.length;
+              progress?.({ stage: "building", completed });
+            });
+          });
+          const changes = output.seal();
+          const next = {
+            ...scope.configuration,
+            profileHash: profile.hash,
+            tables: [
+              ...new Set([...scope.configuration.tables, ...mainReplicaCaptureTables(policies)]),
+            ].sort(),
+          };
+          committing = true;
+          const token = await step("commit-upgrade-changes", () =>
+            transferMobileReplicaChanges(
+              scope,
+              {
+                expected: stamp,
+                changes,
+                target: {
+                  kind: "upgrade",
+                  proof,
+                  plan: {
+                    ...(window && input.boundary?.layout
+                      ? {
+                          layout: {
+                            writer: input.boundary.layout,
+                            segment: window.segment,
+                            through: window.through,
+                            revision: window.revision,
+                          },
+                        }
+                      : {}),
+                    next,
+                    profile,
+                    witness,
+                    protocolEpoch: REPLICA_VERSION.protocolEpoch,
+                  },
+                },
+              },
+              transport,
+              (completed, total) => progress?.({ stage: "installing", completed, total })
+            )
+          );
+          if (typeof token !== "string" || !token)
+            throw new Error("REPLICA_REPLY_INVALID: 升级回执无效，原材料保留");
+          completed = true;
+          return token;
+        } finally {
+          spool?.close();
+          if (driver.db.open) driver.stopDelta();
+          store?.close({ keepDatabase: true });
+        }
+      };
+      if (window) {
+        if ((window.original || prepared.status === "pages") && profile.hash !== previous.hash)
+          throw new Error("REPLICA_PROFILE_CHANGED");
+        if (materializingUnknown)
+          throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段须先核验");
+        if (window.pending) {
+          const through = admitted?.segment === window.segment ? BigInt(admitted.through) : 0n;
+          const resumed = through > BigInt(window.prefix?.last ?? "0");
+          if (resumed) {
+            if (profile.hash !== previous.hash || through > BigInt(window.through))
+              throw new Error("REPLICA_PROFILE_CHANGED");
+            // 中断后仅处理已核准的前缀，晚于该水位的追加留在主库。
+            if (through < BigInt(window.through))
+              rewindUpgradeTail(
+                driver,
+                window.configuration,
+                through,
+                () => tailSpool(file),
+                () => undefined
+              );
+          }
           const configuration = { ...window.configuration, profileHash: profile.hash };
           driver.db
             .prepare("UPDATE replica_capture_state SET configuration=? WHERE id='main'")
@@ -405,7 +546,8 @@ export async function upgradeMobileReplica(
           const segment = await createMobileCapturePlanner(
             scope,
             {
-              ...originalCaptureOptions(previous, history.previousProfiles),
+              ...originalCaptureOptions(profile, previousProfiles),
+              confirmUpgrade: resumed ? undefined : installProfile,
               createCaptureSpool: () => tailSpool(file),
               maxBatches: 24,
               onRewind: (checked, checkedTotal) =>
@@ -416,7 +558,7 @@ export async function upgradeMobileReplica(
             storage,
             {
               original: configuration,
-              frozenStamp: prepared.stamp,
+              frozenStamp: stamp,
               waitForForeground,
               async openSnapshot() {
                 if (opened) throw new Error("REPLICA_UPGRADE_STALE");
@@ -431,145 +573,25 @@ export async function upgradeMobileReplica(
           } finally {
             await segment.planner.close();
           }
-          return;
+          return window.active ? ("active-window" as const) : undefined;
         }
-        if (window.original && profile.hash !== previous.hash)
-          throw new Error("REPLICA_PROFILE_CHANGED");
-        rewindUpgradeTail(
-          driver,
-          window.configuration,
-          0n,
-          () => tailSpool(file),
-          () => undefined
-        );
-        if (driver.db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get())
-          throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段须先核验");
-      } else if (input.boundary) {
+      } else if (input.boundary && prepared.status === "snapshot") {
         const { id } = input.boundary;
         checkpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "facts");
         replayCheckpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "replay");
       }
-      const previousProfiles =
-        profile.hash === previous.hash
-          ? history.previousProfiles
-          : [...history.previousProfiles, previous];
-      const materializingUnknown = driver.db
-        .prepare("SELECT 1 FROM replica_unknown_state LIMIT 1")
-        .get();
-      // 捕获完整变化，确保意外业务写入仍由原生拒绝。
-      driver.startDelta([
-        ...profile.tables.map(table => table.name),
-        ...REPLICA_METADATA,
-        "schema_meta",
-      ]);
-      rememberMainReplicaProfileStep(
-        driver.db,
-        anchor,
-        profile,
-        window?.revision ?? SCHEMA_REVISION
-      );
-      const expandUnknownForInstall = retainNativeUpgradeUnknownRows(driver.db);
-      const options = mainReplicaStoreOptions(policies, {
-        content: mobileContentReplicaProjection,
-      });
-      // 纯元数据升级不能夹带本机投影修复，留给正常开库刷新。
-      store = await step("logical-storage-and-profile", () =>
-        ReplicaStore.open(
-          driver,
-          { source: anchor.sourceId, epoch: anchor.epoch, actor: anchor.actor },
-          policies,
-          undefined,
-          undefined,
-          mobileReplicaCodecs,
-          {
-            initialization: "resume",
-            upgradeOnly: true,
-            eventWindow: false,
-            stageReplayFields: input => fields.stage(input),
-            upgradeCheckpoint: checkpoint,
-            replayCheckpoint,
-            onUpgradeVerified: value => {
-              if (input.boundary && !window && !materializingUnknown) proof = value;
-            },
-            yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
-            onUpgradeProgress: progress,
-            previousProfiles,
-            protocolEpoch: REPLICA_VERSION.protocolEpoch,
-            ...options,
-            projector: materializingUnknown ? options.projector : undefined,
-          }
-        )
-      );
-      fields.check();
-      summarizeRows();
-      await step("complete-storage", () =>
-        driver.db.transaction(() => completeReplicaMetadataStorage(driver.db)).immediate()
-      );
-      summarizeRows();
-      expandUnknownForInstall();
-      const output = await spools.create();
-      spool = output;
-      await step("export-upgrade-changes", () => {
-        let completed = 0;
-        driver.writeDelta(bytes => {
-          output.write(bytes);
-          completed += bytes.length;
-          progress?.({ stage: "building", completed });
-        });
-      });
-      const changes = output.seal();
-      const next = {
-        ...scope.configuration,
-        profileHash: profile.hash,
-        tables: [
-          ...new Set([...scope.configuration.tables, ...mainReplicaCaptureTables(policies)]),
-        ].sort(),
-      };
-      const token = await step("commit-upgrade-changes", () =>
-        transferMobileReplicaChanges(
-          scope,
-          {
-            expected: prepared.stamp,
-            changes,
-            target: {
-              kind: "upgrade",
-              proof,
-              plan: {
-                ...(window && input.boundary?.layout
-                  ? {
-                      layout: {
-                        writer: input.boundary.layout,
-                        segment: window.segment,
-                        through: window.through,
-                        revision: window.revision,
-                      },
-                    }
-                  : {}),
-                next,
-                profile,
-                witness,
-                protocolEpoch: REPLICA_VERSION.protocolEpoch,
-              },
-            },
-          },
-          transport,
-          (completed, total) => progress?.({ stage: "installing", completed, total })
-        )
-      );
-      if (typeof token !== "string" || !token)
-        throw new Error("REPLICA_REPLY_INVALID: 升级回执无效，原材料保留");
-      completed = true;
-      if (window?.active && window.pending) return "active-window" as const;
+      await installProfile();
+    } catch (error) {
+      if (!committing && driver.pages?.failure?.()?.message === "REPLICA_PAGES_STALE")
+        throw new Error("REPLICA_UPGRADE_STALE", { cause: error });
+      throw error;
     } finally {
       scratch?.close();
       await checkpoint?.close(completed);
       await replayCheckpoint?.close(completed);
-      if (driver.db.open) driver.stopDelta();
-      if (store) store.close();
-      else if (driver.db.open) driver.close();
+      if (driver.db.open) driver.close();
     }
   } finally {
-    spool?.close();
     await spools.close();
     await runtime.closePlanningFiles();
   }

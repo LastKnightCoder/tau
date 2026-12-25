@@ -212,7 +212,12 @@ export async function planSyncUpgrade(
       if (!historical.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
       activePolicies = historical.definition.policies;
     }
-    if (window.pending && target === boundary.from) {
+    if (
+      (!window.pending || target !== boundary.from) &&
+      db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get()
+    )
+      throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段需要单独核验，原件保留");
+    if (window.pending) {
       const current = window;
       await convertCaptureSnapshot(
         db,
@@ -228,120 +233,123 @@ export async function planSyncUpgrade(
         async batch => {
           progress({ stage: "registering", upgrade: "install" });
           await confirm({ window: current, batch, acknowledged: batch.receipts.length });
-        }
+        },
+        target === boundary.from ? undefined : installProfile
       );
       return;
     }
-    if (db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get())
-      throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段需要单独核验，原件保留");
-    rewindUpgradeTail(driver, window.configuration, 0n, create, yieldToWriter);
   } else if (!archiveOnly)
     rewindUpgradeTail(driver, capture, BigInt(boundary.through), create, yieldToWriter);
-  const facts = Object.keys(activePolicies).filter(
-    name => (activePolicies[name].scope ?? "fact") === "fact"
-  );
-  const metadata = REPLICA_METADATA.filter(
-    table => !table.startsWith("replica_capture_") && table !== "replica_install_context"
-  );
-  const fields = new ReplayFields(job.file + ".fields");
-  driver.startDelta([...new Set([...metadata, ...facts])]);
-  try {
-    const acknowledged = window ? 0 : await upgradeOldQueue(driver, job, check);
-    if (archiveOnly) {
-      const output = createReplicaChangesetFile(dirname(job.file), job.file + ".changes");
-      try {
-        driver.writeDelta(part => {
-          yieldToWriter();
-          output.write(part);
-        });
-        const { byteLength, sha256 } = output.seal();
-        if (!acknowledged) throw new Error("REPLICA_UPGRADE_STALE");
-        await confirm({
-          archiveOnly,
-          acknowledged,
-          stream: byteLength ? { byteLength, sha256 } : undefined,
-        });
-      } finally {
-        output.close();
-      }
-      return;
-    }
-    if (
-      db
-        .prepare(
-          "SELECT 1 FROM replica_capture_batches UNION ALL SELECT 1 FROM replica_capture_parts LIMIT 1"
-        )
-        .get()
-    )
-      throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
-    check();
-    const checkpoint = window ? undefined : upgradeCheckpoint(job, db, check);
-    const staged = await checkpoint?.reuse();
-    if (staged) {
-      check();
-      progress({ stage: "registering", upgrade: "install" });
-      await confirm({ acknowledged, stream: staged });
-      return;
-    }
-    const store = await ReplicaStore.open(
-      driver,
-      { source: capture.sourceId, actor: capture.actor, epoch: capture.epoch },
-      activePolicies,
-      undefined,
-      undefined,
-      desktopReplicaCodecs,
-      {
-        ...desktopMainReplicaStoreOptions(activePolicies),
-        initialization: "resume",
-        upgradeOnly: true,
-        eventWindow: false,
-        diagnosticRole: "candidate",
-        yieldUpgrade: async () => yieldToWriter(),
-        upgradeCheckpoint: checkpoint?.facts,
-        stageReplayFields: input => fields.stage(input),
-        stageInstall: driver => fields.install(driver, job.file),
-        onUpgradeProgress: p => {
-          yieldToWriter();
-          progress({ ...p, upgrade: "preflight" });
-        },
-        resolvePreviousProfiles: async (_, profile) => {
-          if (profile.hash !== target) throw new Error("REPLICA_PROFILE_CHANGED");
-          if (window) return previousProfiles(profile.hash);
-          return (
-            await recoverMainReplicaProfilePath(db, job.registration, profile, SCHEMA_REVISION)
-          ).previousProfiles;
-        },
-      }
+  return installProfile();
+
+  async function installProfile() {
+    const facts = Object.keys(activePolicies).filter(
+      name => (activePolicies[name].scope ?? "fact") === "fact"
     );
+    const metadata = REPLICA_METADATA.filter(
+      table => !table.startsWith("replica_capture_") && table !== "replica_install_context"
+    );
+    const fields = new ReplayFields(job.file + ".fields");
+    driver.startDelta([...new Set([...metadata, ...facts])]);
     try {
+      const acknowledged = window ? 0 : await upgradeOldQueue(driver, job, check);
+      if (archiveOnly) {
+        const output = createReplicaChangesetFile(dirname(job.file), job.file + ".changes");
+        try {
+          driver.writeDelta(part => {
+            yieldToWriter();
+            output.write(part);
+          });
+          const { byteLength, sha256 } = output.seal();
+          if (!acknowledged) throw new Error("REPLICA_UPGRADE_STALE");
+          await confirm({
+            archiveOnly,
+            acknowledged,
+            stream: byteLength ? { byteLength, sha256 } : undefined,
+          });
+        } finally {
+          output.close();
+        }
+        return;
+      }
+      if (
+        !window?.pending &&
+        db
+          .prepare(
+            "SELECT 1 FROM replica_capture_batches UNION ALL SELECT 1 FROM replica_capture_parts LIMIT 1"
+          )
+          .get()
+      )
+        throw new Error("REPLICA_CAPTURE_CONFLICT: 升级前原件不完整");
       check();
-      db.transaction(() => completeReplicaMetadataStorage(db)).immediate();
-      fields.check();
-      if (db.prepare("PRAGMA foreign_key_check").get())
-        throw new Error("REPLICA_UPGRADE_STALE: 外键核验失败");
-      const output = createReplicaChangesetFile(dirname(job.file), job.file + ".changes");
+      const checkpoint = window ? undefined : upgradeCheckpoint(job, db, check);
+      const staged = await checkpoint?.reuse();
+      if (staged) {
+        check();
+        progress({ stage: "registering", upgrade: "install" });
+        await confirm({ acknowledged, stream: staged });
+        return;
+      }
+      const store = await ReplicaStore.open(
+        driver,
+        { source: capture.sourceId, actor: capture.actor, epoch: capture.epoch },
+        activePolicies,
+        undefined,
+        undefined,
+        desktopReplicaCodecs,
+        {
+          ...desktopMainReplicaStoreOptions(activePolicies),
+          initialization: "resume",
+          upgradeOnly: true,
+          eventWindow: false,
+          diagnosticRole: "candidate",
+          yieldUpgrade: async () => yieldToWriter(),
+          upgradeCheckpoint: checkpoint?.facts,
+          stageReplayFields: input => fields.stage(input),
+          stageInstall: driver => fields.install(driver, job.file),
+          onUpgradeProgress: p => {
+            yieldToWriter();
+            progress({ ...p, upgrade: "preflight" });
+          },
+          resolvePreviousProfiles: async (_, profile) => {
+            if (profile.hash !== target) throw new Error("REPLICA_PROFILE_CHANGED");
+            if (window) return previousProfiles(profile.hash);
+            return (
+              await recoverMainReplicaProfilePath(db, job.registration, profile, SCHEMA_REVISION)
+            ).previousProfiles;
+          },
+        }
+      );
       try {
-        driver.writeDelta(part => {
+        check();
+        db.transaction(() => completeReplicaMetadataStorage(db)).immediate();
+        fields.check();
+        if (db.prepare("PRAGMA foreign_key_check").get())
+          throw new Error("REPLICA_UPGRADE_STALE: 外键核验失败");
+        const output = createReplicaChangesetFile(dirname(job.file), job.file + ".changes");
+        try {
+          driver.writeDelta(part => {
+            check();
+            output.write(part);
+          });
+          const { byteLength, sha256 } = output.seal();
           check();
-          output.write(part);
-        });
-        const { byteLength, sha256 } = output.seal();
-        check();
-        await checkpoint?.seal(byteLength, sha256);
-        check();
-        await confirm({
-          window,
-          acknowledged,
-          stream: byteLength ? { byteLength, sha256 } : undefined,
-        });
+          await checkpoint?.seal(byteLength, sha256);
+          check();
+          await confirm({
+            window,
+            acknowledged,
+            stream: byteLength ? { byteLength, sha256 } : undefined,
+          });
+        } finally {
+          output.close();
+        }
       } finally {
-        output.close();
+        store.close({ keepDatabase: true });
       }
     } finally {
-      store.close({ keepDatabase: true });
+      driver.stopDelta();
+      fields.close();
     }
-  } finally {
-    driver.stopDelta();
-    fields.close();
   }
 }

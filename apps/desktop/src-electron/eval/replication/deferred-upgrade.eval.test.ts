@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { archiveHash, fillArchive, measureReplay, replayMiB } from "./layout-replay-benchmark";
 import { canonicalJson } from "@tau/db-schema/replication";
 import { createHash, randomUUID } from "node:crypto";
 import { upgradeKey } from "../../main/modules/database-replication/pending-upgrade";
@@ -630,14 +631,16 @@ it("已确认的旧段在重开后不重发，规划期间追加的编辑仍可�
   } finally {
     session.close();
   }
-  let activeChecks = 0;
+  let appended = false;
   const next = await openUpgradeFixture(file, registration, workers.directory, workers, {
     async current() {
       if (
         next.db.prepare("SELECT profile_hash FROM replica_state").pluck().get() ===
           next.store.profile.hash &&
-        ++activeChecks === 2
+        !appended &&
+        next.queue.pending()
       ) {
+        appended = true;
         next.store.write(db =>
           db.exec("UPDATE home_panel_layout SET sort=82 WHERE panel_id='offline'")
         );
@@ -680,3 +683,89 @@ it("已确认的旧段在重开后不重发，规划期间追加的编辑仍可�
     next.close();
   }
 }, 60000);
+
+it.runIf(replayMiB > 0).for(["steady", "crash"])(
+  "大库分代回放 %s 期间允许追加，确认和清理均可恢复",
+  { timeout: 900000 },
+  async (mode, { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished, mode === "crash");
+    const root = workers.directory;
+    const file = join(root, "source.db");
+    const registration = await offlineSeed(file, workers);
+    const seed = new Database(file);
+    const archive = fillArchive(seed);
+    const before = history(seed);
+    seed.close();
+    vi.mocked(fs.statfsSync).mockReturnValueOnce({
+      ...fs.statfsSync(root, { bigint: true }),
+      bavail: 0n,
+    });
+    const initial = await openUpgradeFixture(file, registration, root, workers);
+    const directory = initial.pending?.directory;
+    if (!directory) throw new Error("缺少升级工作目录");
+    initial.store.write(db =>
+      db.exec("UPDATE home_panel_layout SET sort=80 WHERE panel_id='offline'")
+    );
+    initial.close();
+    let abandoned = 0;
+    if (mode === "crash") {
+      writeFileSync(join(root, "test-registration.json"), JSON.stringify(registration));
+      const child = spawnSync(process.execPath, [join(root, "upgrade-crash.js"), "upgrade-tx"], {
+        timeout: 300000,
+        encoding: "utf8",
+        env: { ...process.env, TMPDIR: root, TEMP: root, TMP: root },
+      });
+      expect(child.error, child.stderr).toBeUndefined();
+      expect(readFileSync(join(root, "interrupted"), "utf8")).toBe("upgrade-tx");
+      for (const item of fs.readdirSync(directory)) {
+        const snapshot = fs.statSync(join(directory, item, "snapshot.db"), {
+          throwIfNoEntry: false,
+        });
+        if (snapshot) abandoned += snapshot.size;
+      }
+      expect(abandoned).toBeGreaterThan(0);
+    }
+    let editMs: number | undefined;
+    const session = await openUpgradeFixture(file, registration, root, workers, {
+      async current() {
+        meter.sample();
+        if (
+          editMs !== undefined ||
+          !fs.readdirSync(directory).some(name => name.startsWith("planning-"))
+        )
+          return;
+        const start = performance.now();
+        session.store.write(db =>
+          db.exec("UPDATE home_panel_layout SET sort=85 WHERE panel_id='offline'")
+        );
+        editMs = performance.now() - start;
+      },
+    });
+    const meter = measureReplay(file, [directory]);
+    try {
+      try {
+        await session.store.reconcileRemote();
+      } finally {
+        meter.finish("desktop-" + mode, { editMs, abandoned });
+      }
+      const after = history(session.db);
+      expect(after.batches).toEqual([]);
+      expect(after.events).toEqual(expect.arrayContaining(before.events));
+      expect(after.events).toHaveLength(
+        before.events.length + before.batches.length + 2 + Number(mode === "crash")
+      );
+      expect(
+        session.db
+          .prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'")
+          .pluck()
+          .get()
+      ).toBe(85n);
+      expect(fs.existsSync(directory)).toBe(false);
+      expect(archiveHash(session.db)).toBe(archive);
+      session.store.assertOriginalReplay();
+      healthy(session.db);
+    } finally {
+      session.close();
+    }
+  }
+);

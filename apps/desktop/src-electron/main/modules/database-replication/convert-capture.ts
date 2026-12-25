@@ -14,7 +14,8 @@ export async function convertCaptureSnapshot(
   db: Database.Database,
   job: DesktopCaptureJob,
   check: () => void,
-  confirm: (input: DesktopCaptureCommit) => Promise<void>
+  confirm: (input: DesktopCaptureCommit) => Promise<void>,
+  confirmUpgrade?: () => Promise<void>
 ) {
   db.pragma("cache_size=-8192");
   db.pragma("temp_store=FILE");
@@ -55,6 +56,12 @@ export async function convertCaptureSnapshot(
       },
     },
     {
+      confirmUpgrade:
+        confirmUpgrade &&
+        (async stamp => {
+          await confirmUpgrade();
+          return stamp;
+        }),
       configuration: job.capture,
       policies: job.policies,
       codecs: desktopReplicaCodecs,

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { archiveHash, fillArchive, measureReplay, replayMiB } from "./layout-replay-benchmark";
 import { seedOldUpgrade } from "./upgrade-seed";
 import { mountStorage, restrictWorker } from "./native-storage-validation";
 import { expect, it } from "vitest";
@@ -61,6 +62,7 @@ function assertPlanningFilesReleased(file: string) {
   }
 }
 
+const pageBridge = process.env.TAU_FACT_PAGE_BENCH !== "0";
 const layoutReplay = process.env.TAU_MOBILE_LAYOUT_REPLAY === "1";
 const coldOnly = !!process.env.TAU_MOBILE_FULL_COLD_DB;
 if (coldOnly && process.env.TAU_MOBILE_FULL_UPGRADE_DB)
@@ -80,11 +82,13 @@ it.runIf(
       : resolve(
           process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
         );
+    let archive: string | undefined;
     if (layoutReplay) {
       mkdirSync(join(source, ".."), { recursive: true });
       onTestFinished(() => rmSync(join(source, ".."), { recursive: true, force: true }));
       const registration = await seedOldUpgrade(source, 12, 3);
       const seed = new Database(source);
+      if (replayMiB) archive = fillArchive(seed);
       seed.exec("DELETE FROM replica_capture_state");
       seed
         .prepare("INSERT INTO schema_meta VALUES('local_generation',?,1)")
@@ -134,6 +138,11 @@ it.runIf(
     const root = resolve("../../output/replica-business/mobile-full-upgrade", randomUUID());
     mkdirSync(root, { recursive: true });
     const file = join(root, "main.db");
+    if (archive) onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    let meter: ReturnType<typeof measureReplay> | undefined;
+    const edits: number[] = [];
+    const injectFaults = layoutReplay && !replayMiB;
+    const layoutEdits = layoutReplay ? (injectFaults ? 4 : 3) : 0;
     const originalHash = await sha256(source);
     const original = new Database(source, { readonly: true, fileMustExist: true });
     const sourceCookie = Number(original.pragma("schema_version", { simple: true }));
@@ -366,19 +375,25 @@ it.runIf(
         test: "database::capture::tests::native_capture_ports",
         environment: {
           TAU_NATIVE_CAPTURE_DB: file,
-          ...(localFirst ? { TAU_FACT_PAGE_BENCH: "1" } : {}),
+          ...(localFirst || (layoutReplay && replayMiB && pageBridge)
+            ? { TAU_FACT_PAGE_BENCH: "1" }
+            : {}),
         },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
     let native = startNative();
-    const edit = () =>
-      native.request({
+    const edit = async () => {
+      const started = performance.now();
+      const result = await native.request({
         action: "business",
         kind: "transaction",
         sql: layoutReplay
           ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'"
           : "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
       });
+      if (meter) edits.push(performance.now() - started);
+      return result;
+    };
     let browser: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
     let server: Awaited<ReturnType<typeof createServer>> | undefined;
     let relay: Awaited<ReturnType<typeof startLocalReplicaRelay>> | undefined;
@@ -601,7 +616,29 @@ it.runIf(
                         ? { bytes: input.payload.bytes }
                         : {}),
                     });
+                    if (injectFaults && report.interrupted) {
+                      if (
+                        !report.storageFull &&
+                        input.action === "snapshotOpen" &&
+                        input.payload?.purpose === "upgrade"
+                      ) {
+                        report.storageFull = true;
+                        throw new Error("REPLICA_STORAGE_FULL");
+                      }
+                      if (
+                        !report.finalEdit &&
+                        input.action === "bootstrapStream" &&
+                        input.payload?.command === "commit" &&
+                        !db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get()
+                      ) {
+                        // 收尾快照已经读到空队列，主库必须拒绝越过刚保存的编辑。
+                        await edit();
+                        report.finalEdit = true;
+                      }
+                    }
                     const result = await native.request(input);
+                    if (input.action === "snapshotOpen" || input.action === "snapshotRelease")
+                      meter?.sample();
                     if (
                       layoutReplay &&
                       !report.interrupted &&
@@ -805,6 +842,13 @@ it.runIf(
       }
       sample();
       phase = "upgrade";
+      if (archive)
+        meter = measureReplay(file, [
+          join(root, "main.planning-snapshots"),
+          join(root, "main.planning-changes"),
+          join(root, "browser-profile/Default/File System"),
+          join(root, "browser-profile/Default/WebStorage"),
+        ]);
       started = performance.now();
       expect(report.validationTimedOut).not.toBe(true);
       if (restartReplay) {
@@ -891,20 +935,34 @@ it.runIf(
         await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
       }
       if (layoutReplay) {
-        await expect(
+        const resume = () =>
           page.evaluate(input => window.runReplicationUpgrade(input), {
             registration,
             localFirst: true,
             upgradeOnly: true as const,
             relayToken: "unused-upgrade-only",
-          })
-        ).rejects.toThrow("layout-commit-reply-lost");
+          });
+        await expect(resume()).rejects.toThrow("layout-commit-reply-lost");
         await browser?.close();
         await native.close();
         native = startNative();
         await edit();
         page = await openBrowser();
         await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
+        if (injectFaults) {
+          const queue = () =>
+            db
+              .prepare(
+                "SELECT id,transaction_id,payload_hash FROM replica_capture_batches ORDER BY id"
+              )
+              .all();
+          const pending = queue();
+          expect(pending.length).toBeGreaterThan(0);
+          await expect(resume()).rejects.toThrow("REPLICA_STORAGE_FULL");
+          expect(queue()).toEqual(pending);
+          await expect(resume()).rejects.toThrow("REPLICA_UPGRADE_STALE");
+          expect(queue()).toHaveLength(1);
+        }
       }
       report.upgrade = await page.evaluate(input => window.runReplicationUpgrade(input), {
         registration,
@@ -919,6 +977,15 @@ it.runIf(
           : {}),
       });
       report.upgradeElapsedMs = performance.now() - started;
+      if (meter) {
+        meter.finish(pageBridge ? "mobile-bridge" : "mobile-restart", {
+          edits,
+          requests: commands.filter(c => c.command === "snapshotOpen" && c.purpose === "upgrade")
+            .length,
+        });
+        meter = undefined;
+        expect(archiveHash(db)).toBe(archive);
+      }
       if (restartReplay) {
         const resumed = readFileSync(join(root, "worker-diagnostics.log"), "utf8")
           .split("\n")
@@ -1021,24 +1088,16 @@ it.runIf(
         const outbox = new Set(current.outbox.map(event => event.event_id));
         for (const event of old.outbox) expect(outbox.has(event.event_id)).toBe(true);
         expect(current.events.length).toBe(
-          old.events.length +
-            originalFactBatches +
-            extraEdits +
-            edited.size +
-            (layoutReplay ? 3 : 0)
+          old.events.length + originalFactBatches + extraEdits + edited.size + layoutEdits
         );
         expect(current.outbox.length).toBe(
-          old.outbox.length +
-            originalFactBatches +
-            extraEdits +
-            edited.size +
-            (layoutReplay ? 3 : 0)
+          old.outbox.length + originalFactBatches + extraEdits + edited.size + layoutEdits
         );
       }
       if (layoutReplay) {
         expect(
           db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
-        ).toBe(4 + extraEdits);
+        ).toBe(1 + extraEdits + layoutEdits);
         expect(
           db
             .prepare(
@@ -1079,6 +1138,7 @@ it.runIf(
       report.passed = true;
       report.retainedSourceRecords = current.outbox.length;
     } finally {
+      meter?.finish("mobile-interrupted", { edits });
       clearTimeout(deadline);
       clearInterval(sampling);
       sample();

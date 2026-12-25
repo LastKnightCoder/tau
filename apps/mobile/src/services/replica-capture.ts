@@ -198,9 +198,18 @@ export async function createMobileCapturePlanner(
       }).then(accept),
     check,
   };
+  const { confirmUpgrade } = options;
   const planner = new CapturedSourcePlanner(access, {
     ...options,
     storeOptions,
+    confirmUpgrade:
+      confirmUpgrade &&
+      (async stamp => {
+        if (stamp !== frozenStamp) throw new Error("REPLICA_UPGRADE_STALE");
+        const token = await confirmUpgrade(stamp);
+        accept(token);
+        return token;
+      }),
     recovery: frozenStamp ? undefined : inlineCaptureRecovery,
     configuration: upgrade?.original ?? frozen.configuration,
     createDriver: image => runtime.open(image),

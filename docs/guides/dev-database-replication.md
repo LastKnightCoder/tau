@@ -126,6 +126,17 @@ pnpm check:docs
 
 改动捕获、规划、准入或会话准备时运行 `pnpm check:sync-performance`。在隔离夹具中对比不同规模的无关数据，核对访问行与页、依赖范围、旧候选拒绝和完整重放结果。平台专属的移动页桥、原生捕获与存储降级评测单独执行。
 
+### 分代回放的容量与恢复验证
+
+在仓库根目录运行下列命令。桌面端需要可供 Node 加载的 SQLite 原生依赖，移动端联调需要 Chrome 和移动 Rust 测试端口。两端各自生成隔离样本，按顺序运行以减少磁盘竞争。每增加 1 GiB 样本需有至少 8 GiB 可用空间，另留 2 GiB 余量。
+
+```sh
+TAU_LAYOUT_REPLAY_MIB=1024 pnpm --filter desktop exec vitest run --config vitest.eval.config.ts --maxWorkers=1 --no-file-parallelism src-electron/eval/replication/{deferred-upgrade,multigeneration}.eval.test.ts -t '大库分代回放|生产分代目录|大表新列'
+TAU_LAYOUT_REPLAY_MIB=1024 TAU_MOBILE_LAYOUT_REPLAY=1 pnpm --filter desktop exec vitest run --config vitest.eval.config.ts src-electron/eval/replication/mobile-full-upgrade.eval.test.ts
+```
+
+结果写入 `output/multigeneration/`。对比相同样本和传输方式下的整库快照次数、累计快照字节、额外磁盘峰值和耗时。峰值按工作文件、主库日志及移动端规划存储采样，可能漏掉短时尖峰。累计快照字节不包含文件中转和日志写入。主库大样本使用本机留底分片，五代对照使用本机填充表，改写大表产生的 WAL 单独测量。移动端默认使用原生页桥，加 `TAU_FACT_PAGE_BENCH=0` 验证分片传输。去掉容量变量可在小样本中额外注入空间不足和收尾并发编辑。
+
 ## 8. 隔离现场的只读历史审计
 
 停止业务写入后，先导出一致的库副本，运行 `full-receiver-audit/run.mjs --physical` 生成物理对账证明，再把同一对文件与证明交给历史审计。审计前后文件哈希必须一致。
