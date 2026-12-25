@@ -221,6 +221,7 @@ export type MobileChangesetTarget =
         profile: import("@tau/db-schema/replication").ReplicationProfile;
         witness: string;
         protocolEpoch?: number;
+        layout?: { writer: string; segment: string; through: string; revision: number };
       };
     };
 

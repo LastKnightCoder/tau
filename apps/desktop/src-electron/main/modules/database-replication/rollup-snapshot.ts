@@ -1,19 +1,41 @@
 import Database from "better-sqlite3";
-import { mkdtemp, rm } from "node:fs/promises";
+import { checkUpgradeReserve } from "./pending-upgrade";
+import { mkdir, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import type { ReplicaRollupSnapshot } from "@tau/database-replication/rollup-maintenance";
 import type { TablePolicy } from "@tau/db-schema/replication";
 
+// 强退后只回收本次升级中失去进程的工作目录，原始副本与回放见证由确认事务保留。
+export async function prepareUpgradeDirectory(root: string) {
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  for (const item of await readdir(root, { withFileTypes: true })) {
+    const match = item.isDirectory() && /^planning-(\d+)-[a-zA-Z0-9]{6}$/.exec(item.name);
+    if (!match) continue;
+    try {
+      process.kill(Number(match[1]), 0);
+    } catch (error) {
+      if (error instanceof Error && Reflect.get(error, "code") === "ESRCH") {
+        await rm(join(root, item.name), { recursive: true, force: true });
+        continue;
+      }
+    }
+    throw new Error("REPLICA_CAPTURE_PENDING: 同一资料库正在规划升级");
+  }
+}
+
 /** 升级在独立只读连接上固定快照，允许受管编辑继续追加。普通整理仍拒绝任何并发提交。 */
 export async function backupDesktopRollup(
   source: Pick<ReplicaStore, "driver">,
   check: () => void,
-  pin = false
+  pin = false,
+  workspace?: string
 ) {
   check();
-  const directory = await mkdtemp(join(tmpdir(), "tau-replica-rollup-"));
+  const directory = await mkdtemp(
+    workspace ? join(workspace, `planning-${process.pid}-`) : join(tmpdir(), "tau-replica-rollup-")
+  );
   const close = () => rm(directory, { recursive: true, force: true });
   try {
     check();
@@ -29,8 +51,10 @@ export async function backupDesktopRollup(
         check();
       }
       await (reader ?? source.driver.db).backup(file, {
-        progress() {
+        progress({ totalPages, remainingPages }) {
           check();
+          if (workspace && (totalPages - remainingPages) % 8192 < 64)
+            checkUpgradeReserve(directory);
           return 64;
         },
       });

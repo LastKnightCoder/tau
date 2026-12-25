@@ -12,7 +12,7 @@ const STALE: &str = "REPLICA_UPGRADE_STALE: 写入代与资料库或捕获范围
 const VERSION: &str =
     include_str!("../../../../../packages/db-schema/schema/replication-version.json");
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Cursor {
     id: String,
@@ -152,13 +152,18 @@ pub(crate) fn seal(
     };
     let first = edge("ASC")?;
     let last = edge("DESC")?;
-    let through = last.as_ref().map_or(Ok(0), |v| {
-        v["id"]
+    // 上一段确认和最终清理之间可能再次升级，空队列也要延续已确认的批次号。
+    let through = match &last {
+        Some(v) => v["id"]
             .as_str()
             .ok_or(STALE)?
             .parse::<i64>()
-            .map_err(|_| STALE)
-    })?;
+            .map_err(|_| STALE)?,
+        None if head.is_some() => {
+            prefix(db)?.map_or(Ok(0), |p| p.last.parse::<i64>().map_err(|_| STALE))?
+        }
+        None => 0,
+    };
     if head.is_some_and(|c| c.last != through.to_string()) {
         return Err(STALE.into());
     }
@@ -247,4 +252,261 @@ pub(super) fn advance(
     head.count = head.count.checked_add(1).ok_or(STALE)?;
     if db.execute("UPDATE replica_capture_state SET configuration=?1 WHERE id='main' AND configuration=?2",params![encoded(&config,head)?,raw]).map_err(|e|e.to_string())?!=1{return Err(STALE.into());}
     Ok(())
+}
+
+const PREFIX: &str = "replica:layout-prefix";
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Window {
+    writer: String,
+    segment: String,
+    through: String,
+    revision: i64,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Replay {
+    pub segment: String,
+    pub profile: String,
+    through: String,
+    configuration: CaptureConfiguration,
+}
+
+fn prefix(db: &Connection) -> Result<Option<Cursor>, String> {
+    migrator::get_meta(db, PREFIX)?
+        .map(|s| serde_json::from_str(&s).map_err(|_| STALE.into()))
+        .transpose()
+}
+
+fn save_prefix(db: &Connection, cursor: &Cursor) -> Result<(), String> {
+    db.execute("INSERT INTO schema_meta(key,value,updated_at) VALUES(?1,?2,?3) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+        params![PREFIX,json!(cursor).to_string(),crate::database::common::now_millis()]).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+fn header(db: &Connection, id: i64) -> Result<(CaptureConfiguration, Option<Cursor>), String> {
+    let raw: String = db
+        .query_row(
+            "SELECT configuration FROM replica_capture_batches WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .map_err(|_| STALE)?;
+    parse(&raw)
+}
+
+impl Replay {
+    pub fn verify_batch(&self, raw: &str, id: i64) -> Result<(), String> {
+        let (configuration, cursor) = parse(raw)?;
+        if configuration != self.configuration
+            || cursor.as_ref().map_or("", |c| c.id.as_str()) != self.segment
+            || id > self.through.parse::<i64>().map_err(|_| STALE)?
+        {
+            return Err(STALE.into());
+        }
+        Ok(())
+    }
+}
+
+// 快照固定后用户还会保存，提交前重新核对本机写入的保留空间。
+fn check_reserve(db: &Connection) -> Result<(), String> {
+    if !crate::database::replica_upgrade::pending::has_space(db, 0)? {
+        return Err("REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留".into());
+    }
+    Ok(())
+}
+
+// 依赖实际队首和本机封口材料判定段归属，不能仅凭 Worker 传来的规则版本删除原件。
+pub(crate) fn admit(
+    db: &Connection,
+    writer: &str,
+    window: &Window,
+    next: &CaptureConfiguration,
+    profile: &Value,
+) -> Result<Option<Replay>, String> {
+    check_reserve(db)?;
+    let (active, tail) = parse(&state(db)?)?;
+    let tail = tail.ok_or(STALE)?;
+    if window.writer != writer || writer != tail.id || next.tables != active.tables {
+        return Err(STALE.into());
+    }
+    let head: Option<i64> = db
+        .query_row("SELECT min(id) FROM replica_capture_batches", [], |r| {
+            r.get(0)
+        })
+        .map_err(|_| STALE)?;
+    let (configuration, cursor) = match head {
+        Some(id) => header(db, id)?,
+        None => (active.clone(), Some(tail.clone())),
+    };
+    if cursor.as_ref().map_or("", |c| c.id.as_str()) != window.segment {
+        return Err(STALE.into());
+    }
+    let through = window.through.parse::<i64>().map_err(|_| STALE)?;
+    if through < 0 || head.is_some_and(|id| id > through) {
+        return Err(STALE.into());
+    }
+    let mut chain = std::collections::BTreeSet::new();
+    let mut current = tail.clone();
+    let mut expected = active;
+    let (revision, layout) = loop {
+        if !chain.insert(current.id.clone()) {
+            return Err(STALE.into());
+        }
+        let text = migrator::get_meta(db, &key(&current.id))?.ok_or(STALE)?;
+        if format!("{:x}", Sha256::digest(text.as_bytes())) != current.id {
+            return Err(STALE.into());
+        }
+        let record: Value = serde_json::from_str(&text).map_err(|_| STALE)?;
+        if record["capture"] != json!(expected)
+            || record["protocolEpoch"] != epoch()?
+            || record["version"] != 1
+        {
+            return Err(STALE.into());
+        }
+        if current.id == window.segment {
+            if configuration != expected
+                || through > current.last.parse::<i64>().map_err(|_| STALE)?
+                || (current.id != writer && window.through != current.last)
+            {
+                return Err(STALE.into());
+            }
+            break (record["target"].clone(), record["columns"].clone());
+        }
+        let (prior, parent) = parse(record["previous"].as_str().ok_or(STALE)?)?;
+        let marker = record["marker"]
+            .as_str()
+            .map(serde_json::from_str::<Value>)
+            .transpose()
+            .map_err(|_| STALE)?;
+        if marker.as_ref().and_then(|m| m["layout"].as_str())
+            != parent.as_ref().map(|c| c.id.as_str())
+            || prior.source_id != expected.source_id
+            || prior.epoch != expected.epoch
+            || prior.actor != expected.actor
+            || prior.generation != expected.generation
+        {
+            return Err(STALE.into());
+        }
+        if let Some(parent) = parent {
+            current = parent;
+            expected = prior;
+        } else {
+            if !window.segment.is_empty()
+                || prior != configuration
+                || record["last"]["id"] != window.through
+            {
+                return Err(STALE.into());
+            }
+            break (record["revision"].clone(), record["prior"].clone());
+        }
+    };
+    if revision != window.revision {
+        return Err(STALE.into());
+    }
+    let catalog = profile["definition"]["catalog"].as_array().ok_or(STALE)?;
+    for table in layout.as_array().ok_or(STALE)? {
+        let columns = catalog
+            .iter()
+            .find(|t| t["name"] == table[0])
+            .and_then(|t| t["columns"].as_array())
+            .ok_or(STALE)?;
+        let fields = table[2].as_array().ok_or(STALE)?;
+        if columns.len() != fields.len()
+            || columns.iter().zip(fields).any(|(col, field)| {
+                col["name"] != field[0] || col["type"] != field[1] || col["primaryKey"] != field[4]
+            })
+        {
+            return Err(STALE.into());
+        }
+    }
+    if head.is_some() {
+        return Ok(Some(Replay {
+            profile: next.profile_hash.clone(),
+            configuration,
+            segment: window.segment.clone(),
+            through: window.through.clone(),
+        }));
+    }
+    if window.segment != writer
+        || window.through != tail.last
+        || (tail.count > 0 && prefix(db)?.as_ref() != Some(&tail))
+        || db
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM replica_capture_parts)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .map_err(|_| STALE)?
+    {
+        return Err(STALE.into());
+    }
+    // 只有当前写入代整段确认，才允许退出分代捕获。
+    let mut id = Some(writer.to_string());
+    while let Some(layout) = id {
+        let raw = migrator::get_meta(db, &key(&layout))?.ok_or(STALE)?;
+        if format!("{:x}", Sha256::digest(raw.as_bytes())) != layout {
+            return Err(STALE.into());
+        }
+        let record: Value = serde_json::from_str(&raw).map_err(|_| STALE)?;
+        id = record["previous"]
+            .as_str()
+            .map(parse)
+            .transpose()?
+            .and_then(|(_, c)| c.map(|c| c.id));
+        db.execute("DELETE FROM schema_meta WHERE key=?1", [key(&layout)])
+            .map_err(|e| e.to_string())?;
+    }
+    db.execute("DELETE FROM schema_meta WHERE key=?1", [PREFIX])
+        .map_err(|e| e.to_string())?;
+    Ok(None)
+}
+
+pub(crate) fn confirm(
+    db: &Connection,
+    receipts: &[crate::database::capture_exchange::CaptureReceipt],
+) -> Result<(), String> {
+    check_reserve(db)?;
+    let mut prior = prefix(db)?;
+    for receipt in receipts {
+        let batch = receipt.id.parse::<i64>().map_err(|_| STALE)?;
+        let (_, cursor) = header(db, batch)?;
+        let mut current = cursor.unwrap_or_else(|| Cursor {
+            id: String::new(),
+            count: prior.as_ref().map_or(0, |c| c.count),
+            last: "0".into(),
+            digest: String::new(),
+        });
+        if let Some(old) = &prior {
+            if batch <= old.last.parse().map_err(|_| STALE)? {
+                return Err(STALE.into());
+            }
+        }
+        if !current.id.is_empty() {
+            if prior.as_ref().is_some_and(|p| p.id == current.id) {
+                if prior.as_ref() != Some(&current) {
+                    return Err(STALE.into());
+                }
+            } else if current.count != 0
+                || current.id != current.digest
+                || prior.as_ref().is_some_and(|p| p.last != current.last)
+            {
+                return Err(STALE.into());
+            }
+            current.digest = replica_json::canonical_hash(&json!([
+                current.id,
+                current.digest,
+                receipt.id,
+                receipt.transaction_id,
+                receipt.payload_hash
+            ]))?;
+        } else {
+            current.digest = receipt.payload_hash.clone();
+        }
+        current.last = receipt.id.clone();
+        current.count = current.count.checked_add(1).ok_or(STALE)?;
+        prior = Some(current);
+    }
+    save_prefix(db, &prior.ok_or(STALE)?)
 }

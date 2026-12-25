@@ -1,4 +1,5 @@
 import { replayOnDisk } from "./disk-replay";
+import { prepareLayoutWindow, type LayoutWindow } from "@tau/database-replication/capture-layout";
 import { rewindUpgradeTail } from "@tau/database-replication/captured-source";
 import { auditCheckpoint, ReplayFields, tailSpool } from "./upgrade-storage";
 import {
@@ -126,6 +127,7 @@ export async function upgradeMobileReplica(
   };
   if (
     input.boundary &&
+    !input.boundary.layout &&
     input.catalog &&
     !input.policies &&
     !input.boundary.through &&
@@ -192,7 +194,7 @@ export async function upgradeMobileReplica(
           scope.configuration.generation !== anchor.generation ||
           scope.configuration.epoch !== anchor.epoch ||
           scope.configuration.actor !== anchor.actor ||
-          scope.configuration.profileHash !== previous.hash
+          (!input.boundary?.layout && scope.configuration.profileHash !== previous.hash)
         )
           throw new Error("REPLICA_IDENTITY_CHANGED: 旧队列与原登记不符，原材料保留");
         return { previous, history };
@@ -306,7 +308,30 @@ export async function upgradeMobileReplica(
     try {
       scratch = await storage.overlay("capture");
       const file = scratch;
-      if (input.boundary) {
+      let window: LayoutWindow | undefined;
+      let admitted: { segment: string; through: string } | undefined;
+      if (input.boundary?.layout) {
+        const raw = driver.db
+          .prepare("SELECT value FROM schema_meta WHERE key='replica:mobile-pending-upgrade'")
+          .pluck()
+          .get();
+        if (typeof raw !== "string") throw new Error("REPLICA_UPGRADE_STALE");
+        const saved = JSON.parse(raw);
+        if (
+          saved.id !== input.boundary.id ||
+          saved.layout !== input.boundary.layout ||
+          (saved.replay?.profile ?? scope.configuration.profileHash) !== previous.hash
+        )
+          throw new Error("REPLICA_UPGRADE_STALE");
+        admitted = saved.replay;
+        window = prepareLayoutWindow(
+          driver,
+          input.boundary.layout,
+          scope.configuration,
+          () => tailSpool(file),
+          () => undefined
+        );
+      } else if (input.boundary) {
         if (!Number.isSafeInteger(input.boundary.through) || input.boundary.through < 0)
           throw new Error("REPLICA_UPGRADE_STALE");
         rewindUpgradeTail(
@@ -327,7 +352,23 @@ export async function upgradeMobileReplica(
       }
       const fields = new ReplayFields(file);
       const catalog = readReplicationCatalog(driver.db);
-      const policies = input.policies ?? requireMainReplicationPolicies(catalog);
+      const previousCatalog = previous.definition?.catalog;
+      const sameLayout =
+        window &&
+        !window.active &&
+        previousCatalog &&
+        previousCatalog.every(prior => {
+          const table = catalog.find(item => item.name === prior.name);
+          return (
+            table &&
+            table.columns.length === prior.columns.length &&
+            table.columns.every((column, i) => column.name === prior.columns[i].name)
+          );
+        });
+      const policies =
+        (sameLayout && previous.definition?.policies) ||
+        input.policies ||
+        requireMainReplicationPolicies(catalog);
       let witness = "";
       const profile = await compileReplicationProfile(
         catalog,
@@ -337,7 +378,73 @@ export async function upgradeMobileReplica(
           return bytesHash(bytes);
         }
       );
-      if (input.boundary) {
+      if (window) {
+        if (
+          window.pending &&
+          admitted?.segment === window.segment &&
+          BigInt(admitted.through) > BigInt(window.prefix?.last ?? "0")
+        ) {
+          // 规则核准后仍可继续写入。只回放核准时冻结的前缀，之后的编辑留待下一轮。
+          if (BigInt(admitted.through) < BigInt(window.through))
+            rewindUpgradeTail(
+              driver,
+              window.configuration,
+              BigInt(admitted.through),
+              () => tailSpool(file),
+              () => undefined
+            );
+          if (profile.hash !== previous.hash) throw new Error("REPLICA_PROFILE_CHANGED");
+          const configuration = { ...window.configuration, profileHash: profile.hash };
+          driver.db
+            .prepare("UPDATE replica_capture_state SET configuration=? WHERE id='main'")
+            .run(JSON.stringify(configuration));
+          driver.db
+            .prepare("UPDATE replica_capture_batches SET configuration=?")
+            .run(JSON.stringify(configuration));
+          let opened = false;
+          const segment = await createMobileCapturePlanner(
+            scope,
+            {
+              ...originalCaptureOptions(previous, history.previousProfiles),
+              createCaptureSpool: () => tailSpool(file),
+              maxBatches: 24,
+              onRewind: (checked, checkedTotal) =>
+                progress?.({ stage: "preparing-local", checked, checkedTotal }),
+            },
+            () => undefined,
+            transport,
+            storage,
+            {
+              original: configuration,
+              frozenStamp: prepared.stamp,
+              waitForForeground,
+              async openSnapshot() {
+                if (opened) throw new Error("REPLICA_UPGRADE_STALE");
+                opened = true;
+                return prepared;
+              },
+            }
+          );
+          try {
+            const status = await drainCapturedChanges(segment.planner, () => undefined);
+            if (status === "isolated") throw new Error("REPLICA_CAPTURE_PENDING");
+          } finally {
+            await segment.planner.close();
+          }
+          return;
+        }
+        if (window.original && profile.hash !== previous.hash)
+          throw new Error("REPLICA_PROFILE_CHANGED");
+        rewindUpgradeTail(
+          driver,
+          window.configuration,
+          0n,
+          () => tailSpool(file),
+          () => undefined
+        );
+        if (driver.db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get())
+          throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段须先核验");
+      } else if (input.boundary) {
         const { id } = input.boundary;
         checkpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "facts");
         replayCheckpoint = await auditCheckpoint(id, prepared.sha256, profile.hash, "replay");
@@ -355,7 +462,12 @@ export async function upgradeMobileReplica(
         ...REPLICA_METADATA,
         "schema_meta",
       ]);
-      rememberMainReplicaProfileStep(driver.db, anchor, profile, SCHEMA_REVISION);
+      rememberMainReplicaProfileStep(
+        driver.db,
+        anchor,
+        profile,
+        window?.revision ?? SCHEMA_REVISION
+      );
       const expandUnknownForInstall = retainNativeUpgradeUnknownRows(driver.db);
       const options = mainReplicaStoreOptions(policies, {
         content: mobileContentReplicaProjection,
@@ -377,7 +489,7 @@ export async function upgradeMobileReplica(
             upgradeCheckpoint: checkpoint,
             replayCheckpoint,
             onUpgradeVerified: value => {
-              if (input.boundary && !materializingUnknown) proof = value;
+              if (input.boundary && !window && !materializingUnknown) proof = value;
             },
             yieldUpgrade: () => yieldReplicaWorker(waitForForeground),
             onUpgradeProgress: progress,
@@ -423,6 +535,16 @@ export async function upgradeMobileReplica(
               kind: "upgrade",
               proof,
               plan: {
+                ...(window && input.boundary?.layout
+                  ? {
+                      layout: {
+                        writer: input.boundary.layout,
+                        segment: window.segment,
+                        through: window.through,
+                        revision: window.revision,
+                      },
+                    }
+                  : {}),
                 next,
                 profile,
                 witness,
@@ -437,6 +559,7 @@ export async function upgradeMobileReplica(
       if (typeof token !== "string" || !token)
         throw new Error("REPLICA_REPLY_INVALID: 升级回执无效，原材料保留");
       completed = true;
+      if (window?.active && window.pending) return "active-window" as const;
     } finally {
       scratch?.close();
       await checkpoint?.close(completed);

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { seedOldUpgrade } from "./upgrade-seed";
 import { mountStorage, restrictWorker } from "./native-storage-validation";
 import { expect, it } from "vitest";
 import Database from "better-sqlite3";
@@ -60,18 +61,36 @@ function assertPlanningFilesReleased(file: string) {
   }
 }
 
+const layoutReplay = process.env.TAU_MOBILE_LAYOUT_REPLAY === "1";
 const coldOnly = !!process.env.TAU_MOBILE_FULL_COLD_DB;
 if (coldOnly && process.env.TAU_MOBILE_FULL_UPGRADE_DB)
   throw new Error("queue upgrade and confirmed cold recovery require separate runs");
 
-it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FULL_COLD_DB))(
-  coldOnly
-    ? "真实全库已确认来源以当前生产构建冷恢复，原状态与资源零重传"
-    : "真实全库的既有发件经生产Worker文件升级保全，并先确认真实原生捕获",
-  async () => {
-    const source = resolve(
-      process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
-    );
+it.runIf(
+  layoutReplay || !!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FULL_COLD_DB)
+)(
+  layoutReplay
+    ? "分代回放通过生产 Worker 与 Rust 端口确认并发追加的离线编辑"
+    : coldOnly
+      ? "真实全库已确认来源以当前生产构建冷恢复，原状态与资源零重传"
+      : "真实全库的既有发件经生产Worker文件升级保全，并先确认真实原生捕获",
+  async ({ onTestFinished }) => {
+    const source = layoutReplay
+      ? resolve("../../output/replica-business", randomUUID(), "source.db")
+      : resolve(
+          process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
+        );
+    if (layoutReplay) {
+      mkdirSync(join(source, ".."), { recursive: true });
+      onTestFinished(() => rmSync(join(source, ".."), { recursive: true, force: true }));
+      const registration = await seedOldUpgrade(source, 12, 3);
+      const seed = new Database(source);
+      seed.exec("DELETE FROM replica_capture_state");
+      seed
+        .prepare("INSERT INTO schema_meta VALUES('local_generation',?,1)")
+        .run(registration.generation);
+      seed.close();
+    }
     const fullNetwork = process.env.TAU_MOBILE_FULL_NETWORK === "1";
     const resumedUpgrade = process.env.TAU_MOBILE_FULL_UPGRADE_RESUME;
     if (resumedUpgrade) {
@@ -98,7 +117,7 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
     const addTransaction = !coldOnly && !resumedUpgrade && !localFirst;
     const idle = process.env.TAU_MOBILE_FULL_UPGRADE_IDLE;
     const currentSchema = idle === "current";
-    const extraEdits = currentSchema ? 330 : Number(addTransaction);
+    const extraEdits = currentSchema ? 330 : layoutReplay ? 32 : Number(addTransaction);
     const interruptIdle = idle === "resume" || idle === "stale-prefix";
     if (
       idle &&
@@ -241,6 +260,18 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         event_id: string;
       }[],
     });
+    if (layoutReplay) {
+      db.prepare("INSERT INTO schema_meta VALUES('replica:mobile-pending-upgrade',?,1)").run(
+        JSON.stringify({
+          id: randomUUID(),
+          revision,
+          through: 0,
+          original: scope.configuration,
+          tables: scope.configuration.tables,
+          archive: null,
+        })
+      );
+    }
     const old = immutable(db);
     if (coldOnly) {
       expect(existingBatches).toBe(0);
@@ -252,7 +283,7 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       expect(statSync(source).size).toBeGreaterThan(1024 ** 3);
       expect(rows).toBeGreaterThan(18000);
       expect(old.events.length).toBeGreaterThan(5600);
-    } else expect(rows).toBeGreaterThan(600000);
+    } else if (!layoutReplay) expect(rows).toBeGreaterThan(600000);
     const audit = auditMainReplicationCatalog(readReplicationCatalog(db));
     const inspector = new ReplicaDriver();
     let originalBatchesPrivate = true;
@@ -344,7 +375,9 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       native.request({
         action: "business",
         kind: "transaction",
-        sql: "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
+        sql: layoutReplay
+          ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'"
+          : "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
       });
     let browser: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
     let server: Awaited<ReturnType<typeof createServer>> | undefined;
@@ -569,6 +602,32 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
                         : {}),
                     });
                     const result = await native.request(input);
+                    if (
+                      layoutReplay &&
+                      !report.interrupted &&
+                      input.action === "bootstrapStream" &&
+                      input.payload?.command === "commit" &&
+                      db.prepare("SELECT profile_hash FROM replica_state").pluck().get() !==
+                        state.profile_hash
+                    ) {
+                      report.interrupted = true;
+                      throw new Error("layout-commit-reply-lost");
+                    }
+                    if (
+                      layoutReplay &&
+                      input.action === "upgrade" &&
+                      input.payload?.command === "begin"
+                    )
+                      await edit();
+                    if (
+                      layoutReplay &&
+                      !report.appended &&
+                      input.action === "snapshotOpen" &&
+                      input.payload?.purpose === "upgrade"
+                    ) {
+                      report.appended = true;
+                      await edit();
+                    }
                     if (
                       input.action === "upgrade" &&
                       input.payload?.command === "replay" &&
@@ -831,9 +890,25 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         restarting = false;
         await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
       }
+      if (layoutReplay) {
+        await expect(
+          page.evaluate(input => window.runReplicationUpgrade(input), {
+            registration,
+            localFirst: true,
+            upgradeOnly: true as const,
+            relayToken: "unused-upgrade-only",
+          })
+        ).rejects.toThrow("layout-commit-reply-lost");
+        await browser?.close();
+        await native.close();
+        native = startNative();
+        await edit();
+        page = await openBrowser();
+        await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
+      }
       report.upgrade = await page.evaluate(input => window.runReplicationUpgrade(input), {
         registration,
-        ...(localFirst ? { localFirst: true } : { policies: audit.policies }),
+        ...(localFirst || layoutReplay ? { localFirst: true } : { policies: audit.policies }),
         relayToken: relay?.token ?? "unused-upgrade-only",
         ...(fullNetwork
           ? { drainResources: true as const, resumeCurrent: true as const }
@@ -946,11 +1021,31 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         const outbox = new Set(current.outbox.map(event => event.event_id));
         for (const event of old.outbox) expect(outbox.has(event.event_id)).toBe(true);
         expect(current.events.length).toBe(
-          old.events.length + originalFactBatches + extraEdits + edited.size
+          old.events.length +
+            originalFactBatches +
+            extraEdits +
+            edited.size +
+            (layoutReplay ? 3 : 0)
         );
         expect(current.outbox.length).toBe(
-          old.outbox.length + originalFactBatches + extraEdits + edited.size
+          old.outbox.length +
+            originalFactBatches +
+            extraEdits +
+            edited.size +
+            (layoutReplay ? 3 : 0)
         );
+      }
+      if (layoutReplay) {
+        expect(
+          db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
+        ).toBe(4 + extraEdits);
+        expect(
+          db
+            .prepare(
+              "SELECT key FROM schema_meta WHERE key='replica:layout-prefix' OR key GLOB 'replica:capture-layout:*'"
+            )
+            .all()
+        ).toEqual([]);
       }
       expect(Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())).toBe(
         0

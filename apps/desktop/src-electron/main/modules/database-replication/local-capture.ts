@@ -1,6 +1,14 @@
+import {
+  nextLayoutCursor,
+  prefixKey,
+  readPrefix,
+  type LayoutCursor,
+  type LayoutWindow,
+} from "@tau/database-replication/capture-layout";
 import { activeLayout, advanceLayout } from "./capture-layout";
 import {
   checkUpgradeSpace,
+  checkUpgradeReserve,
   checkUpgrade,
   upgradeKey,
   type DesktopSyncUpgrade,
@@ -29,7 +37,7 @@ import {
 } from "@tau/database-replication/main/profile-material";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
 import { nativeCommand } from "./native-connection";
-import { backupDesktopRollup } from "./rollup-snapshot";
+import { backupDesktopRollup, prepareUpgradeDirectory } from "./rollup-snapshot";
 import { hasWideReplicaField, runActivationWorker } from "./activation-worker";
 import { desktopMainReplicaStoreOptions } from "./main-storage";
 import { createReplicaChangesetFile } from "./changeset-file";
@@ -187,7 +195,8 @@ export function installCapture(
   capture: CapturedSourceConfiguration,
   input: DesktopCaptureCommit,
   file: string,
-  check: () => void
+  check: () => void,
+  window?: LayoutWindow
 ) {
   const { driver } = store,
     { db } = driver;
@@ -216,7 +225,7 @@ export function installCapture(
         part_count: bigint;
         configuration: string;
       }[];
-      const encoded = canonicalJson(capture);
+      const encoded = canonicalJson(window?.configuration ?? capture);
       if (
         current.length !== receipts.length ||
         current.some(
@@ -224,10 +233,51 @@ export function installCapture(
             String(row.id) !== receipts[i].id ||
             row.transaction_id !== receipts[i].transactionId ||
             row.payload_hash !== receipts[i].payloadHash ||
-            row.configuration !== encoded
+            (!window && row.configuration !== encoded)
         )
       )
         throw new Error("REPLICA_PLAN_STALE");
+      if (window) {
+        let prefix = readPrefix(db);
+        for (const row of current) {
+          if (row.id > BigInt(window.through)) throw new Error("REPLICA_PLAN_STALE");
+          const { writeLayout, ...config } = JSON.parse(row.configuration);
+          if (
+            canonicalJson(config) !== encoded ||
+            (writeLayout?.id ?? "") !== window.segment ||
+            (prefix && row.id <= BigInt(prefix.last))
+          )
+            throw new Error("REPLICA_PLAN_STALE");
+          if (writeLayout) {
+            if (
+              !window.ids.includes(writeLayout.id) ||
+              (prefix?.id === writeLayout.id
+                ? canonicalJson(prefix) !== canonicalJson(writeLayout)
+                : writeLayout.count !== 0 ||
+                  writeLayout.digest !== writeLayout.id ||
+                  (prefix && writeLayout.last !== prefix.last))
+            )
+              throw new Error("REPLICA_PLAN_STALE");
+            prefix = nextLayoutCursor(
+              writeLayout,
+              String(row.id),
+              row.transaction_id,
+              row.payload_hash
+            );
+          } else
+            prefix = {
+              id: "",
+              count: (prefix?.count ?? 0) + 1,
+              last: String(row.id),
+              digest: row.payload_hash,
+            };
+        }
+        if (!prefix) throw new Error("REPLICA_PLAN_STALE");
+        const total = db.prepare("SELECT total_changes()").safeIntegers().pluck();
+        const before = total.get() as bigint;
+        savePrefix(db, prefix);
+        if (total.get() !== before + 1n) throw new Error("REPLICA_LOCAL_CAPTURE_SIDE_EFFECT");
+      }
       if (bytes?.length) {
         const rows = driver.inspect(bytes);
         rows.forEach(validate);
@@ -403,10 +453,15 @@ export function desktopLocalCapture(
   async function prepare() {
     check();
     started = true;
-    if (upgrade) {
-      const pending = upgrade;
-      checkUpgradeSpace(store.driver.db, pending.boundary);
-      checkpoint = startUpgradeCheckpoint(store, file, signal);
+    let activePasses = 0;
+    while (upgrade) {
+      const pending: DesktopSyncUpgrade = upgrade;
+      let progressed = false;
+      const workspace = pending.boundary.layout ? pending.directory : undefined;
+      if (workspace) await prepareUpgradeDirectory(workspace);
+      checkUpgradeSpace(store.driver.db, pending.boundary, workspace);
+      let activeCapture = false;
+      if (!pending.boundary.layout) checkpoint = startUpgradeCheckpoint(store, file, signal);
       const guard = () => {
         check();
         if (store.driver.stamp() !== stamp) throw new Error("REPLICA_PLAN_STALE");
@@ -414,7 +469,7 @@ export function desktopLocalCapture(
       stamp = store.driver.stamp();
       try {
         await pending.current();
-        const snapshot = await backupDesktopRollup(store, guard, true);
+        const snapshot = await backupDesktopRollup(store, guard, true, workspace);
         try {
           const { boundary, directory, target, registration } = pending;
           foreground = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -439,16 +494,29 @@ export function desktopLocalCapture(
               async upgraded(input) {
                 await pending.current();
                 guard();
-                installUpgrade(store, capture, pending, input, snapshot.file, guard);
-                upgrade = undefined;
-                queue = journal(store, capture);
-                store.finishLocalUpgrade();
+                if (workspace) checkUpgradeReserve(workspace);
+                const finished = installUpgrade(
+                  store,
+                  capture,
+                  pending,
+                  input,
+                  snapshot.file,
+                  guard
+                );
+                progressed = true;
+                activeCapture ||= !!(input.batch && input.window?.active);
+                if (finished) {
+                  upgrade = undefined;
+                  queue = journal(store, capture);
+                  store.finishLocalUpgrade();
+                }
                 stamp = store.driver.stamp();
               },
             }
           );
-          if (upgrade) throw new Error("REPLICA_UPGRADE_STALE");
-          await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+          if (!progressed) throw new Error("REPLICA_UPGRADE_STALE");
+          if (!upgrade)
+            await rm(directory, { recursive: true, force: true }).catch(() => undefined);
         } finally {
           foreground = undefined;
           await snapshot.close();
@@ -457,6 +525,9 @@ export function desktopLocalCapture(
         stamp = undefined;
       }
       check();
+      if (upgrade && activeCapture && ++activePasses >= 2)
+        throw new Error("REPLICA_CAPTURE_PENDING: 新编辑已保留，下一轮继续确认");
+      if (upgrade) await yieldTask();
     }
     if (queue.pending()) {
       const short = smallCaptureBatches(store.driver, capture);
@@ -608,6 +679,12 @@ export async function drainBeforeUpgrade(
     throw new Error("REPLICA_CAPTURE_MIGRATION_REQUIRED: 升级前有未确认的编辑");
 }
 
+function savePrefix(db: import("better-sqlite3").Database, cursor: LayoutCursor) {
+  db.prepare(
+    "INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at"
+  ).run(prefixKey, canonicalJson(cursor), Date.now());
+}
+
 // 只提交同步元数据，结构升级以后的业务行和新队列始终留在原库。
 function installUpgrade(
   store: ReplicaStore,
@@ -619,56 +696,125 @@ function installUpgrade(
 ) {
   const { driver } = store;
   const { db } = driver;
+  const { window, archiveOnly, batch } = result;
   const through = BigInt(pending.boundary.through);
-  db.transaction(() => {
-    check();
-    if (
-      db.pragma("foreign_keys", { simple: true }) !== 1n ||
-      pending.target !== capture.profileHash
-    )
-      throw new Error("REPLICA_UPGRADE_STALE");
-    if (result.stream) {
-      const source = openCaptureStream(file, result.stream);
-      try {
-        applyVerifiedChanges(
-          driver,
-          source,
-          [...new Set([...REPLICA_METADATA, ...capture.tables])],
-          () => createReplicaChangesetFile(dirname(file)),
-          row => {
-            if (!allowed.has(row.table))
-              throw new Error(
-                "REPLICA_PROFILE_UPGRADE_CONFLICT: 升级候选需要修改本机业务数据，保留原件"
-              );
-          }
-        );
-      } finally {
-        source.close();
+  const expected = archiveOnly
+    ? pending.boundary.from
+    : (window?.configuration.profileHash ?? capture.profileHash);
+  const done = db
+    .transaction(() => {
+      check();
+      if (
+        db.pragma("foreign_keys", { simple: true }) !== 1n ||
+        pending.target !== capture.profileHash
+      )
+        throw new Error("REPLICA_UPGRADE_STALE");
+      if (
+        !!pending.boundary.layout !== !!(window || archiveOnly) ||
+        (archiveOnly && readPrefix(db))
+      )
+        throw new Error("REPLICA_UPGRADE_STALE");
+      if (batch) {
+        if (!window || expected !== pending.boundary.from) throw new Error("REPLICA_UPGRADE_STALE");
+        installCapture(store, capture, batch, file, check, window);
+      } else if (result.stream) {
+        const source = openCaptureStream(file, result.stream);
+        try {
+          applyVerifiedChanges(
+            driver,
+            source,
+            [...new Set([...REPLICA_METADATA, ...capture.tables])],
+            () => createReplicaChangesetFile(dirname(file)),
+            row => {
+              if (!allowed.has(row.table))
+                throw new Error(
+                  "REPLICA_PROFILE_UPGRADE_CONFLICT: 升级候选需要修改本机业务数据，保留原件"
+                );
+            }
+          );
+        } finally {
+          source.close();
+        }
       }
-    }
-    if (
-      !db
-        .prepare(
-          "SELECT 1 FROM replica_state WHERE id='main' AND source_id=? AND actor_id=? AND epoch=? AND profile_hash=?"
+      if (
+        !db
+          .prepare(
+            "SELECT 1 FROM replica_state WHERE id='main' AND source_id=? AND actor_id=? AND epoch=? AND profile_hash=?"
+          )
+          .get(capture.sourceId, capture.actor, capture.epoch, expected)
+      )
+        throw new Error("REPLICA_UPGRADE_STALE");
+      const changes = db.prepare("SELECT total_changes()").safeIntegers().pluck();
+      const before = changes.get() as bigint;
+      if (window) {
+        let writes = before;
+        if (expected !== pending.boundary.from) {
+          const updated = { ...pending.boundary, from: expected };
+          writes++;
+          if (
+            db
+              .prepare("UPDATE schema_meta SET value=? WHERE key=? AND value=?")
+              .run(canonicalJson(updated), upgradeKey, canonicalJson(pending.boundary)).changes !==
+              1 ||
+            changes.get() !== writes
+          )
+            throw new Error("REPLICA_UPGRADE_STALE");
+        }
+        if (!window.active || db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get())
+          return false;
+        if (
+          expected !== capture.profileHash ||
+          !pending.boundary.layout ||
+          db.prepare("SELECT 1 FROM replica_capture_parts LIMIT 1").get()
         )
-        .get(capture.sourceId, capture.actor, capture.epoch, capture.profileHash)
-    )
-      throw new Error("REPLICA_UPGRADE_STALE");
-    const changes = db.prepare("SELECT total_changes()").safeIntegers().pluck();
-    const before = changes.get() as bigint;
-    const parts = db
-      .prepare("SELECT coalesce(sum(part_count),0) FROM replica_capture_batches WHERE id<=?")
-      .safeIntegers()
-      .pluck()
-      .get(through) as bigint;
-    const removed = db.prepare("DELETE FROM replica_capture_batches WHERE id<=?").run(through);
-    if (
-      removed.changes !== result.acknowledged ||
-      db
-        .prepare("DELETE FROM schema_meta WHERE key=? AND value=?")
-        .run(upgradeKey, canonicalJson(pending.boundary)).changes !== 1 ||
-      changes.get() !== before + parts + BigInt(removed.changes) + 1n
-    )
-      throw new Error("REPLICA_UPGRADE_STALE");
-  }).immediate();
+          throw new Error("REPLICA_UPGRADE_STALE");
+        const { cursor, raw } = activeLayout(db, pending.boundary.layout, capture);
+        const prefix = readPrefix(db);
+        if (cursor.count && canonicalJson(prefix ?? null) !== canonicalJson(cursor))
+          throw new Error("REPLICA_UPGRADE_STALE");
+        if (
+          db
+            .prepare(
+              "UPDATE replica_capture_state SET configuration=? WHERE id='main' AND configuration=?"
+            )
+            .run(canonicalJson(capture), raw).changes !== 1
+        )
+          throw new Error("REPLICA_UPGRADE_STALE");
+        const remove = db.prepare("DELETE FROM schema_meta WHERE key=?");
+        for (const id of window.ids)
+          if (remove.run("replica:capture-layout:" + id).changes !== 1)
+            throw new Error("REPLICA_UPGRADE_STALE");
+        writes += BigInt(window.ids.length + 2 + remove.run(prefixKey).changes);
+        if (remove.run(upgradeKey).changes !== 1 || changes.get() !== writes)
+          throw new Error("REPLICA_UPGRADE_STALE");
+        return true;
+      }
+      const parts = db
+        .prepare("SELECT coalesce(sum(part_count),0) FROM replica_capture_batches WHERE id<=?")
+        .safeIntegers()
+        .pluck()
+        .get(through) as bigint;
+      if (archiveOnly) {
+        const digest = db
+          .prepare("SELECT payload_hash FROM replica_capture_batches WHERE id=?")
+          .pluck()
+          .get(through);
+        if (typeof digest !== "string") throw new Error("REPLICA_UPGRADE_STALE");
+        savePrefix(db, { id: "", count: result.acknowledged, last: String(through), digest });
+      }
+      const removed = db.prepare("DELETE FROM replica_capture_batches WHERE id<=?").run(through);
+      if (
+        removed.changes !== result.acknowledged ||
+        (!archiveOnly &&
+          db
+            .prepare("DELETE FROM schema_meta WHERE key=? AND value=?")
+            .run(upgradeKey, canonicalJson(pending.boundary)).changes !== 1) ||
+        changes.get() !== before + parts + BigInt(removed.changes) + 1n
+      )
+        throw new Error("REPLICA_UPGRADE_STALE");
+      return !archiveOnly;
+    })
+    .immediate();
+  pending.boundary.from = expected;
+  return done;
 }

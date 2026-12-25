@@ -1174,7 +1174,7 @@ export async function upgradeMobileReplicaWorker(
   boundary?: WorkerReplicaCalls["upgrade"]["input"]["boundary"],
   signal?: AbortSignal,
   catalog?: WorkerReplicaCalls["upgrade"]["input"]["catalog"]
-): Promise<void> {
+): Promise<WorkerReplicaCalls["upgrade"]["output"]> {
   const client = await createWorkerClient(
     "upgrade",
     scope,
@@ -1184,7 +1184,7 @@ export async function upgradeMobileReplicaWorker(
     signal
   );
   try {
-    await client.request("upgrade", {
+    return await client.request("upgrade", {
       scope: client.scope,
       anchor: structuredClone(anchor),
       policies,

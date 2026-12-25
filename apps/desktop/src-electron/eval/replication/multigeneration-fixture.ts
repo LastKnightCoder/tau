@@ -14,6 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect } from "vitest";
 import { createReplicaChangesetFile } from "../../main/modules/database-replication/changeset-file";
+import {
+  activeLayout,
+  advanceLayout,
+  sealLayout,
+} from "../../main/modules/database-replication/capture-layout";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { installCapture } from "../../main/modules/database-replication/local-capture";
 
@@ -21,12 +26,14 @@ const identity = { source: "offline-upgrade", epoch: "epoch", actor: "desktop" }
 const policies: Record<string, TablePolicy> = {
   cards: { identity: "natural" },
   history: { identity: "natural", appendOnly: true, rowSnapshot: "immutable-physical@1" },
+  schema_meta: { scope: "local" },
   layouts: { scope: "local" },
   padding: { scope: "local" },
 };
 const schema = `
 CREATE TABLE history(id TEXT PRIMARY KEY NOT NULL, body BLOB NOT NULL);
 CREATE TABLE cards(id TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL REFERENCES history(id));
+CREATE TABLE schema_meta(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL,updated_at INTEGER NOT NULL);
 CREATE TABLE layouts(ordinal INTEGER PRIMARY KEY, after_id INTEGER NOT NULL, configuration TEXT NOT NULL);
 CREATE TABLE padding(id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
 INSERT INTO history VALUES('base',X'00ff80');
@@ -134,7 +141,8 @@ export function openStore(driver: ReplicaDriver, previous: Segment[], init = fal
 export function capture(
   driver: ReplicaDriver,
   config: CapturedSourceConfiguration,
-  write: (db: Database.Database) => void
+  write: (db: Database.Database) => void,
+  layout?: string
 ) {
   const { db } = driver;
   db.transaction(() => {
@@ -147,13 +155,15 @@ export function capture(
       driver.stop();
     }
     const size = 512 * 1024;
+    const tx = randomUUID();
+    const prior = layout ? activeLayout(db, layout, config) : undefined;
     const id = db
       .prepare(
         "INSERT INTO replica_capture_batches(transaction_id,configuration,byte_length,part_count,payload_hash) VALUES(?,?,?,?,?)"
       )
       .run(
-        randomUUID(),
-        canonicalJson(config),
+        tx,
+        prior?.raw ?? canonicalJson(config),
         bytes.length,
         Math.ceil(bytes.length / size),
         hash(bytes)
@@ -167,6 +177,7 @@ export function capture(
         hash(part)
       );
     }
+    if (prior) advanceLayout(db, config, prior, BigInt(id), tx, hash(bytes));
   })();
 }
 
@@ -183,8 +194,10 @@ export async function scenario(
   count: number,
   test: (live: ReplicaDriver, segments: Segment[], root: string) => Promise<void>,
   mib = 0,
-  sample?: Sample
+  sample?: Sample,
+  segmented = false
 ) {
+  let layout: string | undefined;
   const root = mkdtempSync(join(tmpdir(), "replica-generations-"));
   const file = join(root, "live.db");
   const control = new ReplicaDriver();
@@ -221,8 +234,22 @@ export async function scenario(
         };
         const after = (ordinal * 15) / count,
           through = ((ordinal + 1) * 15) / count;
+        const seal =
+          segmented && ordinal > 0
+            ? sealLayout(
+                db,
+                segments[ordinal - 1].configuration,
+                layout ? JSON.stringify({ layout, through: "0" }) : null,
+                ordinal
+              )
+            : undefined;
         db.transaction(() => {
+          if (segmented && ordinal === 0)
+            db.prepare(
+              "INSERT INTO replica_capture_state VALUES('main',?,(SELECT schema_version FROM pragma_schema_version))"
+            ).run(canonicalJson(configuration));
           if (ordinal) extend(db, version, next);
+          if (seal) layout = seal.install(configuration, ordinal + 1);
           db.prepare("INSERT INTO layouts VALUES(?,?,?)").run(
             ordinal,
             after,
@@ -233,7 +260,7 @@ export async function scenario(
         expect(physical(db)).toEqual(before);
         for (let index = after; index < through; index++) {
           store.write(db => edit(db, index));
-          capture(live, configuration, db => edit(db, index));
+          capture(live, configuration, db => edit(db, index), layout);
         }
         store.reconcile();
         const afterEdits = physical(control.db);

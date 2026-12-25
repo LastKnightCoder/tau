@@ -1,3 +1,8 @@
+import {
+  nextLayoutCursor,
+  readPrefix,
+  type LayoutCursor as Cursor,
+} from "@tau/database-replication/capture-layout";
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
 import { declaredMainReplicationPolicies } from "@tau/db-schema/main-replication";
@@ -8,12 +13,6 @@ import type Database from "better-sqlite3";
 import { createHash } from "node:crypto";
 
 type Capture = CapturedSourceConfiguration;
-interface Cursor {
-  id: string;
-  last: string;
-  count: number;
-  digest: string;
-}
 const hash = (input: string) => createHash("sha256").update(input).digest("hex");
 const key = (id: string) => "replica:capture-layout:" + id;
 
@@ -92,12 +91,12 @@ export function sealLayout(
   const edge = (order: "ASC" | "DESC") =>
     db
       .prepare(
-        `SELECT CAST(id AS TEXT) AS id,transaction_id AS tx,payload_hash AS digest FROM replica_capture_batches ORDER BY id ${order} LIMIT 1`
+        `SELECT CAST(id AS TEXT) AS id,transaction_id AS tx,payload_hash AS digest FROM replica_capture_batches ORDER BY replica_capture_batches.id ${order} LIMIT 1`
       )
       .get() as { id: string } | undefined;
   const first = edge("ASC") ?? null,
     last = edge("DESC") ?? null;
-  const through = BigInt(last?.id ?? "0");
+  const through = BigInt(last?.id ?? (writeLayout && readPrefix(db)?.last) ?? "0");
   // 旧版可能在迁移提交后、首次配置捕获前退出。只有边界后没有任何编辑时才能接管空段。
   const empty = pending && !pending.layout && through === BigInt(pending.through);
   if (writeLayout?.id !== pending?.layout || (!empty && !state?.current)) invalid();
@@ -183,13 +182,7 @@ export function advanceLayout(
   payload: string
 ) {
   const { cursor, raw } = prior;
-  if (batch <= BigInt(cursor.last)) invalid();
-  const writeLayout: Cursor = {
-    id: cursor.id,
-    count: cursor.count + 1,
-    last: String(batch),
-    digest: hash(JSON.stringify([cursor.id, cursor.digest, String(batch), transaction, payload])),
-  };
+  const writeLayout = nextLayoutCursor(cursor, String(batch), transaction, payload);
   if (
     db
       .prepare(

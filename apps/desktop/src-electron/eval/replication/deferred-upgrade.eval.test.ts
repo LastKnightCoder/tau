@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { canonicalJson } from "@tau/db-schema/replication";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { upgradeKey } from "../../main/modules/database-replication/pending-upgrade";
 import { it, expect, vi } from "vitest";
 import * as fs from "node:fs";
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, writeFileSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
@@ -471,6 +472,8 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
     const registration = await offlineSeed(file, workers);
     const original = new Database(file).defaultSafeIntegers(true);
     const { sourceId, generation, epoch, actor, profileHash: from } = registration;
+    const recoveredArchive = join(workers.directory, "recovered.db");
+    if (empty) await original.backup(recoveredArchive);
     const marker = canonicalJson({
       id: randomUUID(),
       sourceId,
@@ -480,7 +483,9 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
       from,
       revision: SCHEMA_REVISION - 1,
       through: empty ? "2" : "1",
-      archive: "b".repeat(64),
+      archive: empty
+        ? createHash("sha256").update(readFileSync(recoveredArchive)).digest("hex")
+        : "b".repeat(64),
     });
     original
       .prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'")
@@ -550,6 +555,13 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
       expect(final.batches.slice(0, before.batches.length)).toEqual(before.batches);
       expect(final.parts.slice(0, before.parts.length)).toEqual(before.parts);
       expect(final.events).toEqual(before.events);
+      if (empty && next.pending) {
+        copyFileSync(recoveredArchive, join(next.pending.directory, "original.db"));
+        await next.store.reconcileRemote();
+        expect(next.queue.pending()).toBe(false);
+        expect(history(next.db).events).toEqual(expect.arrayContaining(before.events));
+        next.store.assertOriginalReplay();
+      }
       healthy(next.db);
     } finally {
       next.close();
@@ -558,7 +570,7 @@ it.for(["旧版刚提交结构", "旧版已有编辑"])(
 );
 
 it.for(["复制前", "复制途中"])(
-  "%s空间不足时保留原件并允许新编辑，后台不启动旧转换",
+  "%s空间不足时保留原件并允许新编辑，恢复空间后逐段确认",
   { timeout: 60000 },
   async (stage, { onTestFinished }) => {
     const workers = await upgradeWorkers(onTestFinished);
@@ -575,10 +587,96 @@ it.for(["复制前", "复制途中"])(
       const before = history(db);
       store.write(db => db.exec("UPDATE home_panel_layout SET sort=77 WHERE panel_id='offline'"));
       expect(history(db).batches.length).toBeGreaterThan(before.batches.length);
-      await expect(store.reconcileRemote()).rejects.toThrow("REPLICA_UPGRADE_PENDING");
+      await store.reconcileRemote();
+      expect(session.queue.pending()).toBe(false);
+      expect(
+        db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'").pluck().get()
+      ).toBe(77n);
+      store.assertOriginalReplay();
       healthy(db);
     } finally {
       session.close();
     }
   }
 );
+
+it("已确认的旧段在重开后不重发，规划期间追加的编辑仍可接续", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "continue-layout.db");
+  const registration = await offlineSeed(file, workers);
+  vi.mocked(fs.statfsSync).mockReturnValueOnce({
+    ...fs.statfsSync(workers.directory, { bigint: true }),
+    bavail: 0n,
+  });
+  const session = await openUpgradeFixture(file, registration, workers.directory, workers);
+  let confirmed;
+  try {
+    const { db, store } = session;
+    store.write(db => db.exec("UPDATE home_panel_layout SET sort=80 WHERE panel_id='offline'"));
+    db.exec(
+      "CREATE TEMP TRIGGER interrupt_switch BEFORE UPDATE OF value ON main.schema_meta WHEN NEW.key='replica:pending-upgrade' BEGIN SELECT RAISE(ABORT,'interrupt switch'); END"
+    );
+    await expect(store.reconcileRemote()).rejects.toThrow("interrupt switch");
+    confirmed = history(db);
+    expect(confirmed.batches).toHaveLength(1);
+    const last = db
+      .prepare(
+        "SELECT json_extract(value,'$.last') FROM schema_meta WHERE key='replica:layout-prefix'"
+      )
+      .pluck()
+      .get();
+    expect(BigInt(String(last))).toBeLessThan(BigInt((confirmed.batches[0] as { id: bigint }).id));
+    store.write(db => db.exec("UPDATE home_panel_layout SET sort=81 WHERE panel_id='offline'"));
+  } finally {
+    session.close();
+  }
+  let activeChecks = 0;
+  const next = await openUpgradeFixture(file, registration, workers.directory, workers, {
+    async current() {
+      if (
+        next.db.prepare("SELECT profile_hash FROM replica_state").pluck().get() ===
+          next.store.profile.hash &&
+        ++activeChecks === 2
+      ) {
+        next.store.write(db =>
+          db.exec("UPDATE home_panel_layout SET sort=82 WHERE panel_id='offline'")
+        );
+      }
+    },
+  });
+  try {
+    const paused = history(next.db);
+    // 后台宿主由 CommonJS 入口加载，磁盘读数来自原生模块。
+    const native = createRequire(import.meta.url)("node:fs") as typeof fs;
+    const space = native.statfsSync(workers.directory, { bigint: true });
+    const disk = vi.spyOn(native, "statfsSync").mockReturnValue({ ...space, bavail: 0n });
+    try {
+      await expect(next.store.reconcileRemote()).rejects.toThrow("REPLICA_STORAGE_FULL");
+    } finally {
+      disk.mockRestore();
+    }
+    expect(history(next.db)).toEqual(paused);
+    next.store.write(db =>
+      db.exec("UPDATE home_panel_layout SET sort=83 WHERE panel_id='offline'")
+    );
+    await next.store.reconcileRemote();
+    expect(next.queue.pending()).toBe(false);
+    expect(
+      next.db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='offline'").pluck().get()
+    ).toBe(82n);
+    const after = history(next.db);
+    expect(after.events).toEqual(expect.arrayContaining(confirmed.events));
+    expect(after.batches).toEqual([]);
+    expect(
+      next.db
+        .prepare(
+          "SELECT key FROM schema_meta WHERE key GLOB 'replica:capture-layout:*' OR key='replica:layout-prefix'"
+        )
+        .all()
+    ).toEqual([]);
+    next.store.assertOriginalReplay();
+    healthy(next.db);
+  } finally {
+    next.close();
+  }
+}, 60000);

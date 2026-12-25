@@ -3,6 +3,9 @@ import {
   readSmallCaptureBatches,
   rewindUpgradeTail,
 } from "@tau/database-replication/captured-source";
+import { prepareLayoutWindow } from "@tau/database-replication/capture-layout";
+import { installCapture } from "../../main/modules/database-replication/local-capture";
+import { REPLICA_METADATA } from "@tau/db-schema/replication";
 import Database from "better-sqlite3";
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
@@ -342,3 +345,69 @@ it.runIf(mib > 0)(
   },
   60000
 );
+
+it("生产分代目录逐段还原五种列布局，确认后重新取快照只处理剩余原件", async () => {
+  await scenario(
+    5,
+    async (live, segments, root) => {
+      const latest = segments[segments.length - 1];
+      const layout = live.db
+        .prepare("SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_state")
+        .pluck()
+        .get() as string;
+      for (const [index, segment] of segments.entries()) {
+        const file = join(root, "planning.db");
+        await live.db.backup(file);
+        const scratch = new ReplicaDriver({}, file);
+        const spool = () => createReplicaChangesetFile(root);
+        const check = () => undefined;
+        try {
+          const window = prepareLayoutWindow(scratch, layout, latest.configuration, spool, check);
+          expect(window.configuration).toEqual(segment.configuration);
+          expect(physical(scratch.db)).toEqual(segment.afterEdits);
+          const receipts = headers(scratch.db);
+          const inputs = scratch.db.transaction(() => readSmallCaptureBatches(scratch, receipts))();
+          rewindUpgradeTail(scratch, window.configuration, 0n, spool, check);
+          expect(physical(scratch.db)).toEqual(segment.before);
+          scratch.startDelta(
+            REPLICA_METADATA.filter(
+              name => !name.startsWith("replica_capture_") && name !== "replica_install_context"
+            )
+          );
+          const store = await openStore(scratch, segments.slice(0, index));
+          try {
+            for (const bytes of inputs) store.applyCaptured(bytes);
+            store.reconcile();
+            expect(evidence(store)).toEqual(segment.expected);
+            installCapture(
+              { driver: live },
+              latest.configuration,
+              { receipts, bytes: scratch.takeDelta() },
+              file,
+              check,
+              window
+            );
+          } finally {
+            scratch.stopDelta();
+            store.close({ keepDatabase: true });
+          }
+          expect(physical(live.db)).toEqual(latest.afterEdits);
+        } finally {
+          scratch.close();
+          rmSync(file);
+        }
+      }
+      expect(headers(live.db)).toEqual([]);
+      const store = await openStore(live, segments.slice(0, -1));
+      try {
+        store.assertOriginalReplay();
+        expect(evidence(store)).toEqual(latest.expected);
+      } finally {
+        store.close({ keepDatabase: true });
+      }
+    },
+    0,
+    undefined,
+    true
+  );
+}, 30000);

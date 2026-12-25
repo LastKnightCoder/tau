@@ -62,6 +62,19 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
     Ok(false)
 }
 
+pub(crate) fn ready_for_window(db: &Connection, scope: &CaptureScope) -> Result<(), String> {
+    if let Some(boundary) = pending::read(db)? {
+        if boundary.layout.is_some() {
+            boundary.check_writer(&scope.configuration)?;
+            if boundary.has_originals(db)? {
+                return Err("REPLICA_CAPTURE_PENDING: 旧副本仍有未确认编辑".into());
+            }
+            return capture::verify_configuration(db, &scope.configuration);
+        }
+    }
+    ready(db, scope)
+}
+
 pub(crate) fn ready(db: &Connection, scope: &CaptureScope) -> Result<(), String> {
     let current = capture_registration::inspect(db, &scope.configuration)?;
     let blocked = if let Some(boundary) = pending::read(db)? {
@@ -197,6 +210,8 @@ pub(crate) fn materials(
 pub struct UpgradeCommit {
     #[serde(default)]
     pub protocol_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<capture::layout::Window>,
     pub scope: CaptureScope,
     pub next: capture::CaptureConfiguration,
     pub expected: String,
@@ -210,6 +225,8 @@ pub struct UpgradeCommit {
 pub struct UpgradePlan {
     #[serde(rename = "protocolEpoch", default)]
     pub protocol_epoch: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) layout: Option<capture::layout::Window>,
     pub next: capture::CaptureConfiguration,
     pub profile: Value,
     pub witness: String,
@@ -235,6 +252,7 @@ pub(crate) fn commit_stream(
 ) -> Result<String, String> {
     let request = UpgradeCommit {
         protocol_epoch: plan.protocol_epoch,
+        layout: plan.layout.clone(),
 
         scope: scope.clone(),
         expected: expected.into(),
@@ -596,8 +614,13 @@ fn commit_changes(
         None
     };
     let boundary = pending::read(db)?;
+    let complete = std::cell::Cell::new(true);
     let before = |tx: &Connection| {
-        ready(tx, &request.scope)?;
+        if request.layout.is_some() {
+            ready_for_window(tx, &request.scope)?;
+        } else {
+            ready(tx, &request.scope)?;
+        }
         pending::check_stamp(tx, &request.expected, !materializing_unknown).map(|_| ())
     };
     let install = |tx: &Connection| {
@@ -635,6 +658,12 @@ fn commit_changes(
             return Err("REPLICA_UPGRADE_INVALID: 升级后的复制身份不符".into());
         }
         capture::validate(tx, next).map_err(|e| e.to_string())?;
+        if let Some(window) = &request.layout {
+            complete.set(pending::install_window(tx, window, next, &request.profile)?);
+            if !complete.get() {
+                return Ok(());
+            }
+        }
         let cookie: i64 = tx
             .pragma_query_value(None, "schema_version", |row| row.get(0))
             .map_err(|e| e.to_string())?;
@@ -655,7 +684,9 @@ fn commit_changes(
         before(&tx)?;
         install(&tx)?;
         tx.commit().map_err(|e| e.to_string())?;
-        boundary.cleanup(db);
+        if complete.get() {
+            boundary.cleanup(db);
+        }
     } else {
         migrator::upgrade_main_schema(db, before, install)?;
     }
@@ -964,6 +995,7 @@ mod tests {
         session.changeset_strm(&mut bytes).unwrap();
         UpgradeCommit {
             protocol_epoch: None,
+            layout: None,
 
             scope,
             next,
@@ -1243,6 +1275,7 @@ mod tests {
                 &input.expected,
                 &UpgradePlan {
                     protocol_epoch: input.protocol_epoch,
+                    layout: input.layout.clone(),
 
                     next: input.next.clone(),
                     profile: input.profile.clone(),
@@ -1645,6 +1678,7 @@ mod tests {
                     &input.expected,
                     &UpgradePlan {
                         protocol_epoch: None,
+                        layout: None,
 
                         next: input.next.clone(),
                         profile: input.profile.clone(),
@@ -1808,6 +1842,7 @@ mod tests {
             &input.expected,
             &UpgradePlan {
                 protocol_epoch: None,
+                layout: None,
                 next: input.next,
                 profile: input.profile,
                 witness: input.witness,

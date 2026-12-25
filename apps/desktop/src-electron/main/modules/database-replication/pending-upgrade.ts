@@ -4,6 +4,7 @@ import { statfsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type Database from "better-sqlite3";
+import { readPrefix } from "@tau/database-replication/capture-layout";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
   readMainReplicaProfilePath,
@@ -80,23 +81,32 @@ export function checkUpgrade(db: Database.Database, boundary: Boundary) {
 }
 
 // 规划工作库和逆向改写的 WAL 可能同时达到整库量级。旧副本转换还需要一份私有输入。
-function upgradeSpace(db: Database.Database, directory: string, copies: number) {
+function availableSpace(directory: string) {
   let disk;
   try {
     disk = statfsSync(directory, { bigint: true });
   } catch {
-    return false;
+    return 0n;
   }
+  return disk.bavail * disk.bsize;
+}
+
+const reserve = 64n * 1024n * 1024n;
+function workspaceSize(db: Database.Database, copies: number) {
   const size =
     BigInt(db.pragma("page_count", { simple: true }) as bigint) *
     BigInt(db.pragma("page_size", { simple: true }) as bigint);
-  return disk.bavail * disk.bsize >= size * BigInt(copies) + 64n * 1024n * 1024n;
+  return size * BigInt(copies);
 }
 
-export function checkUpgradeSpace(db: Database.Database, boundary: Boundary) {
-  if (boundary.layout)
-    throw new Error("REPLICA_UPGRADE_PENDING: 多代原件已保存在本机，等待分代回放");
-  if (!upgradeSpace(db, tmpdir(), boundary.archive ? 3 : 2) || !upgradeSpace(db, db.name, 0))
+export function checkUpgradeSpace(db: Database.Database, boundary: Boundary, workspace?: string) {
+  const archive = boundary.archive && !(boundary.layout && readPrefix(db));
+  checkUpgradeReserve(workspace ?? tmpdir(), workspaceSize(db, archive ? 3 : 2));
+  checkUpgradeReserve(db.name);
+}
+
+export function checkUpgradeReserve(directory: string, required = 0n) {
+  if (availableSpace(directory) < required + reserve)
     throw new Error("REPLICA_STORAGE_FULL: 后台升级空间不足，已保存的本机编辑保留");
 }
 
@@ -268,7 +278,8 @@ export async function prepareLocalSchema(
     );
     if (through === "0" && db.prepare("SELECT 1 FROM replica_capture_parts LIMIT 1").get())
       invalid();
-    if (through !== "0" && !upgradeSpace(db, root, 1)) return resume(null);
+    if (through !== "0" && availableSpace(root) < workspaceSize(db, 1) + reserve)
+      return resume(null);
     const id = randomUUID();
     boundary = { ...identity, id, through };
     const directory = folder(id);
@@ -281,7 +292,7 @@ export async function prepareLocalSchema(
         await db.backup(file, {
           progress: ({ totalPages, remainingPages }) => {
             check();
-            if ((totalPages - remainingPages) % 8192 < 128 && !upgradeSpace(db, directory, 0))
+            if ((totalPages - remainingPages) % 8192 < 128 && availableSpace(directory) < reserve)
               throw new Error("REPLICA_STORAGE_FULL");
             return 128;
           },

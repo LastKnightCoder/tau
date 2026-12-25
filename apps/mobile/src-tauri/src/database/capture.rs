@@ -273,6 +273,7 @@ fn replica_writes_allowed_for(
     }) {
         return Ok(false);
     }
+    let profile = super::replica_upgrade::pending::applied_profile(db, configuration)?;
     let allowed = if replicated {
         "SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)"
     } else {
@@ -284,7 +285,7 @@ fn replica_writes_allowed_for(
             configuration.source_id,
             configuration.epoch,
             configuration.actor,
-            configuration.profile_hash
+            profile
         ],
         |row| row.get(0),
     )

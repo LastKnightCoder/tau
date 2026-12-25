@@ -510,7 +510,7 @@ fn open_pinned(
         SnapshotPurpose::Receive => {
             super::replica_exchange::validate_transport(tx, &input.scope, true)?
         }
-        SnapshotPurpose::Upgrade => super::replica_upgrade::ready(tx, &input.scope)?,
+        SnapshotPurpose::Upgrade => super::replica_upgrade::ready_for_window(tx, &input.scope)?,
         SnapshotPurpose::Retention => {
             super::replica_exchange::validate_state(tx, &input.scope)?;
             if cache.is_none() {
@@ -566,7 +566,10 @@ fn open_pinned(
                 None
             };
             let mut snapshot = if let Some(boundary) = boundary {
-                boundary.check(&input.scope.configuration)?;
+                boundary.check_writer(&input.scope.configuration)?;
+                if !boundary.has_originals(tx)? {
+                    return Err(FAILURE.into());
+                }
                 let original = boundary.original_file(tx)?;
                 let archive =
                     Connection::open_with_flags(original, OpenFlags::SQLITE_OPEN_READ_ONLY)

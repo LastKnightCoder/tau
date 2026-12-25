@@ -108,9 +108,14 @@ pub(crate) fn inspect(
     if !compatible(&previous, next) {
         return Err("REPLICA_CAPTURE_MIGRATION_REQUIRED: 捕获身份、profile或既有范围不匹配，原配置和队列保留".into());
     }
+    let applied = if raw.contains("\"writeLayout\":") {
+        super::replica_upgrade::pending::applied_profile(db, next)?
+    } else {
+        next.profile_hash.clone()
+    };
     let valid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)",
-        params![next.source_id, next.epoch, next.actor, next.profile_hash], |row| row.get(0)
+        params![next.source_id, next.epoch, next.actor, applied], |row| row.get(0)
     ).map_err(|e| e.to_string())?;
     if !valid {
         return Err("REPLICA_CAPTURE_MIGRATION_REQUIRED: 复制日志身份尚未接管，原材料保留".into());

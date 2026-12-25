@@ -48,7 +48,11 @@ export async function prepareActiveMobileReplicaUpgrade(
   )
     throw new Error("DATABASE_REPLACED");
   const capture = observation.capture;
-  if (!capture || !observation.state || observation.state.profileHash !== capture.profileHash)
+  if (
+    !capture ||
+    !observation.state ||
+    observation.state.profileHash !== (boundary?.replay?.profile ?? capture.profileHash)
+  )
     throw new Error("REPLICA_REGISTRATION_MIGRATION_REQUIRED: 原捕获与资料库不符，原材料保留");
   if (input.localOnly) {
     const policies =
@@ -68,8 +72,6 @@ export async function prepareActiveMobileReplicaUpgrade(
     return;
   }
   if (input.context && !boundary) return;
-  if (boundary?.layout)
-    throw new Error("REPLICA_UPGRADE_PENDING: 多代原件已保存在本机，等待分代回放");
   await confirmMobileReplicaActor({
     database,
     observation,
@@ -105,17 +107,37 @@ export async function prepareActiveMobileReplicaUpgrade(
   if (typeof result?.resumed !== "boolean")
     throw new Error("REPLICA_REPLY_INVALID: 升级续接回执无效，原材料保留");
   check();
-  if (!result.resumed)
-    await upgradeMobileReplicaWorker(
-      { database, configuration: capture },
-      registration,
-      check,
-      transport,
-      input.policies?.(resolveReplicationCatalog(observation.catalog)),
-      boundary,
-      input.signal,
-      boundary ? observation.catalog : undefined
-    );
+  if (!result.resumed) {
+    let activePasses = 0;
+    for (;;) {
+      check();
+      const step = await upgradeMobileReplicaWorker(
+        { database, configuration: capture },
+        registration,
+        check,
+        transport,
+        input.policies?.(resolveReplicationCatalog(observation.catalog)),
+        boundary,
+        input.signal,
+        boundary ? observation.catalog : undefined
+      );
+      if (!boundary?.layout) break;
+      check();
+      await requireCurrentReplicaRegistration(registrations, registration);
+      const remaining = await trackLibraryRequest(
+        transport<{ database: string; pending: boolean }>("replica_upgrade", {
+          payload: { command: "pending" },
+        }),
+        "replica_upgrade"
+      );
+      if (remaining.database !== database || typeof remaining.pending !== "boolean")
+        throw new Error("DATABASE_REPLACED");
+      if (!remaining.pending) break;
+      // 固定的历史段可一次追完，当前代持续有新编辑时把已核准的下一段留给调度器。
+      if (step === "active-window" && ++activePasses > 2)
+        throw new Error("REPLICA_CAPTURE_PENDING: 新编辑已保留，下一轮继续确认");
+    }
+  }
   await requireCurrentReplicaRegistration(registrations, registration);
 }
 

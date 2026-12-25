@@ -22,6 +22,8 @@ pub(crate) struct Boundary {
     archive: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) layout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) replay: Option<capture::layout::Replay>,
 }
 
 pub(crate) fn read(db: &Connection) -> Result<Option<Boundary>, String> {
@@ -64,7 +66,7 @@ pub(crate) fn read(db: &Connection) -> Result<Option<Boundary>, String> {
     let writer:Option<String>=db.query_row(
         "SELECT json_extract(configuration,'$.writeLayout.id') FROM replica_capture_state WHERE id='main'",
         [],|r|r.get(0)).optional().map_err(|_|STALE)?.flatten();
-    if writer != value.layout {
+    if writer != value.layout || (value.replay.is_some() && writer.is_none()) {
         return Err(STALE.into());
     }
     Ok(Some(value))
@@ -85,10 +87,18 @@ impl Boundary {
         }
         Ok(())
     }
+    pub fn profile(&self) -> &str {
+        self.replay
+            .as_ref()
+            .map_or(&self.original.profile_hash, |r| &r.profile)
+    }
     pub fn check(&self, config: &CaptureConfiguration) -> Result<(), String> {
         if self.layout.is_some() {
             return Err("REPLICA_UPGRADE_PENDING: 多代原件已保存在本机，等待分代回放".into());
         }
+        self.check_writer(config)
+    }
+    pub fn check_writer(&self, config: &CaptureConfiguration) -> Result<(), String> {
         if self.revision != migrator::main_schema_version() || &self.configuration() != config {
             return Err(STALE.into());
         }
@@ -217,6 +227,7 @@ fn begin_with_budget(
         tables: config.tables.clone(),
         archive: None,
         layout: None,
+        replay: None,
     });
     let seal = if segmented {
         let revision = migrator::get_meta(db, "main_schema_version")?
@@ -329,6 +340,56 @@ fn begin_with_budget(
         }
     }
     result
+}
+
+pub(crate) fn applied_profile(
+    db: &Connection,
+    configuration: &CaptureConfiguration,
+) -> Result<String, String> {
+    if let Some(saved) = read(db)? {
+        if saved.layout.is_some() {
+            if saved.configuration() != *configuration {
+                return Err(STALE.into());
+            }
+            return Ok(saved.profile().to_owned());
+        }
+    }
+    Ok(configuration.profile_hash.clone())
+}
+
+pub(super) fn install_window(
+    tx: &Connection,
+    window: &capture::layout::Window,
+    next: &CaptureConfiguration,
+    profile: &serde_json::Value,
+) -> Result<bool, String> {
+    let mut boundary = read(tx)?.ok_or(STALE)?;
+    let writer = boundary.layout.as_deref().ok_or(STALE)?;
+    let replay = capture::layout::admit(tx, writer, window, next, profile)?;
+    if let Some(replay) = replay {
+        boundary.replay = Some(replay);
+        let value = serde_json::to_string(&boundary).map_err(|_| STALE)?;
+        if value.len() > 65536
+            || tx
+                .execute(
+                    "UPDATE schema_meta SET value=?2,updated_at=?3 WHERE key=?1",
+                    params![KEY, value, crate::database::common::now_millis()],
+                )
+                .map_err(|e| e.to_string())?
+                != 1
+        {
+            return Err(STALE.into());
+        }
+        return Ok(false);
+    }
+    if tx
+        .execute("DELETE FROM schema_meta WHERE key=?1", [KEY])
+        .map_err(|e| e.to_string())?
+        != 1
+    {
+        return Err(STALE.into());
+    }
+    Ok(true)
 }
 
 // 只允许同一连接上逐笔可追溯的本机捕获跨过快照。不明写入、重开或未知列回填均要求重新规划。
