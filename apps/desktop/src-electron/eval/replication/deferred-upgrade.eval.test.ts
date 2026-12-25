@@ -926,3 +926,132 @@ it.runIf(!!businessSource)(
     savePeer(file, desktop);
   }
 );
+
+// 升级时先转换旧端可见的行。提前写入远端字段会破坏新编辑的写前值。
+it.for([false, true])(
+  "远端新增字段与旧端离线编辑在升级和重开后均保留（分段 %s）",
+  { timeout: 60000 },
+  async (segmented, { onTestFinished }) => {
+    const workers = await upgradeWorkers(onTestFinished);
+    const file = join(workers.directory, "unknown.db");
+    const registration = await seedOldUpgrade(file, 12, 3);
+    const driver = new ReplicaDriver({}, file);
+    const { definition } = await recoverMainReplicaProfile(driver.db, registration.profileHash);
+    if (!definition) throw new Error("原规则缺失");
+    const { policies } = definition;
+    const signal = new AbortController().signal;
+    const identity = {
+      source: registration.sourceId,
+      epoch: registration.epoch,
+      actor: registration.actor,
+    };
+    const options = desktopMainReplicaStoreOptions(policies);
+    if (options.protocolEpoch === undefined) throw new Error("缺少复制协议代次");
+    const old = await ReplicaStore.open(
+      driver,
+      identity,
+      policies,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...options,
+        initialization: "resume",
+        backgroundPlan: workers.desktopBackgroundPlan(policies, () => undefined, signal),
+      }
+    );
+    const peer = new ReplicaDriver();
+    const remote = { ...identity, actor: "remote" };
+    initializeReplicaMainSchema(peer.db, "remote");
+    const index = peer.db
+      .prepare("SELECT sql FROM sqlite_schema WHERE name='idx_vlr_pending_clip'")
+      .pluck()
+      .get();
+    if (typeof index !== "string") throw new Error("升级索引缺失");
+    peer.db.exec(
+      "DROP INDEX idx_vlr_pending_clip;ALTER TABLE vibe_learning_resources DROP COLUMN markdown_images"
+    );
+    const joined = await ReplicaStore.open(
+      peer,
+      remote,
+      policies,
+      old.checkpoint(),
+      undefined,
+      desktopReplicaCodecs,
+      { ...options, initialization: "create" }
+    );
+    joined.close({ keepDatabase: true });
+    peer.db.exec("ALTER TABLE vibe_learning_resources ADD COLUMN markdown_images TEXT;" + index);
+    const next = requireMainReplicationPolicies(readReplicationCatalog(peer.db));
+    const source = await ReplicaStore.open(
+      peer,
+      remote,
+      next,
+      undefined,
+      undefined,
+      desktopReplicaCodecs,
+      {
+        ...desktopMainReplicaStoreOptions(next),
+        initialization: "resume",
+        previousProfiles: [old.profile],
+      }
+    );
+    try {
+      old.acceptSchema({
+        protocolEpoch: options.protocolEpoch,
+        schemaRevision: SCHEMA_REVISION,
+        profileHash: source.profile.hash,
+        material: await source.schemaMaterial(),
+      });
+      source.write(db =>
+        db.exec(`INSERT INTO vibe_learning_project(create_time,update_time,title,desc) VALUES(1,1,'project','[]');
+        INSERT INTO vibe_learning_resources(project_id,create_time,update_time,name,original_path,resource_type,source_type,markdown_images)
+        VALUES(last_insert_rowid(),1,1,'test','https://example.com/test','txt','remote','{"images":[]}')`)
+      );
+      for (const frame of source.frames()) await old.receive(frame);
+      old.reconcile();
+      expect(driver.db.prepare("SELECT field_id FROM replica_unknown_state").pluck().all()).toEqual(
+        ["markdown_images"]
+      );
+      workers.desktopLocalCapture(old, registration.generation, policies, signal);
+      old.write(db => db.exec("UPDATE home_panel_layout SET sort=22 WHERE panel_id='1'"));
+    } finally {
+      source.close();
+      old.close();
+    }
+    if (segmented)
+      vi.mocked(fs.statfsSync).mockReturnValueOnce({
+        ...fs.statfsSync(workers.directory, { bigint: true }),
+        bavail: 0n,
+      });
+    const opening = await openUpgradeFixture(file, registration, workers.directory, workers);
+    try {
+      opening.store.write(db =>
+        db.exec("UPDATE vibe_learning_resources SET name='edited' WHERE name='test'")
+      );
+      await opening.store.reconcileRemote();
+      expect(opening.queue.pending()).toBe(false);
+      expect(
+        opening.db.prepare("SELECT markdown_images FROM vibe_learning_resources").pluck().get()
+      ).toBe('{"images":[]}');
+      expect(opening.db.prepare("SELECT field_id FROM replica_unknown_state").all()).toEqual([]);
+    } finally {
+      opening.close();
+    }
+    const reopened = await openUpgradeFixture(file, registration, workers.directory, workers);
+    try {
+      await reopened.store.reconcileRemote();
+      expect(
+        reopened.db.prepare("SELECT name,markdown_images FROM vibe_learning_resources").all()
+      ).toEqual([{ name: "edited", markdown_images: '{"images":[]}' }]);
+      expect(
+        reopened.db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='1'").pluck().get()
+      ).toBe(22n);
+      expect(reopened.db.prepare("SELECT * FROM replica_unknown_state").all()).toEqual([]);
+      reopened.store.assertOriginalReplay();
+      healthy(reopened.db);
+    } finally {
+      reopened.close();
+    }
+  }
+);

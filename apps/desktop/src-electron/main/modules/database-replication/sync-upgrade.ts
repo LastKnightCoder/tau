@@ -212,11 +212,6 @@ export async function planSyncUpgrade(
       if (!historical.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
       activePolicies = historical.definition.policies;
     }
-    if (
-      (!window.pending || target !== boundary.from) &&
-      db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get()
-    )
-      throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段需要单独核验，原件保留");
     if (window.pending) {
       const current = window;
       await convertCaptureSnapshot(
@@ -300,7 +295,7 @@ export async function planSyncUpgrade(
         {
           ...desktopMainReplicaStoreOptions(activePolicies),
           initialization: "resume",
-          upgradeOnly: true,
+          upgradeOnly: "metadata",
           eventWindow: false,
           diagnosticRole: "candidate",
           yieldUpgrade: async () => yieldToWriter(),

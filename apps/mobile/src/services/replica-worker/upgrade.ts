@@ -435,7 +435,9 @@ export async function upgradeMobileReplica(
             profile,
             window?.revision ?? SCHEMA_REVISION
           );
-          const expandUnknownForInstall = retainNativeUpgradeUnknownRows(driver.db);
+          const expandUnknownForInstall = input.boundary
+            ? undefined
+            : retainNativeUpgradeUnknownRows(driver.db);
           const options = mainReplicaStoreOptions(policies, {
             content: mobileContentReplicaProjection,
           });
@@ -450,7 +452,7 @@ export async function upgradeMobileReplica(
               mobileReplicaCodecs,
               {
                 initialization: "resume",
-                upgradeOnly: true,
+                upgradeOnly: input.boundary ? "metadata" : true,
                 eventWindow: false,
                 stageReplayFields: input => fields.stage(input),
                 upgradeCheckpoint: checkpoint,
@@ -473,7 +475,7 @@ export async function upgradeMobileReplica(
             driver.db.transaction(() => completeReplicaMetadataStorage(driver.db)).immediate()
           );
           summarizeRows();
-          expandUnknownForInstall();
+          expandUnknownForInstall?.();
           const output = await spools.create();
           spool = output;
           await step("export-upgrade-changes", () => {
@@ -537,8 +539,6 @@ export async function upgradeMobileReplica(
       if (window) {
         if ((window.original || prepared.status === "pages") && profile.hash !== previous.hash)
           throw new Error("REPLICA_PROFILE_CHANGED");
-        if (materializingUnknown)
-          throw new Error("REPLICA_PROFILE_UPGRADE_CONFLICT: 未知字段须先核验");
         if (window.pending) {
           const through = admitted?.segment === window.segment ? BigInt(admitted.through) : 0n;
           const hasApprovedBatches = through > BigInt(window.prefix?.last ?? "0");

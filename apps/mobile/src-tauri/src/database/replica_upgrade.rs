@@ -579,7 +579,9 @@ fn commit_changes(
         readable_epochs.extend(previous.iter().cloned());
     }
     let readable_epochs = serde_json::to_string(&readable_epochs).map_err(|e| e.to_string())?;
-    let materializing_unknown = request.protocol_epoch == epoch["protocolEpoch"].as_u64()
+    // 分代捕获完成前仅切换元数据。原件仍由收件事务核验并物化。
+    let boundary = pending::read(db)?;
+    let materializing_unknown = boundary.is_none() && request.protocol_epoch == epoch["protocolEpoch"].as_u64()
         && request.protocol_epoch.is_some()
         && has_unknown
         && db.query_row("SELECT EXISTS(SELECT 1 FROM replica_unknown_state) AND NOT EXISTS(SELECT 1 FROM replica_schema_versions WHERE protocol_epoch NOT IN(SELECT value FROM json_each(?1)))", [readable_epochs], |row| row.get::<_, bool>(0))
@@ -613,7 +615,6 @@ fn commit_changes(
     } else {
         None
     };
-    let boundary = pending::read(db)?;
     let complete = std::cell::Cell::new(true);
     let before = |tx: &Connection| {
         if request.layout.is_some() {

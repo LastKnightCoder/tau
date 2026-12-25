@@ -439,7 +439,7 @@ export interface ReplicaStoreOptions {
   readonly pageSession?: PageSession;
   readonly onBootstrapProgress?: import("./progress").ReplicaProgressListener;
   /** 升级阶段只提交规则迁移，待收事件留给正式开库。 */
-  readonly upgradeOnly?: boolean;
+  readonly upgradeOnly?: boolean | "metadata";
   /** 结构已就绪，旧同步状态由宿主在隔离副本中升级。此连接须先绑定耐久捕获。 */
   readonly deferUpgradeFrom?: string;
   readonly replayCheckpoint?: ReplayCheckpoint;
@@ -1227,7 +1227,8 @@ export class ReplicaStore {
               options.yieldUpgrade,
               true,
               options.upgradeCheckpoint,
-              options.onUpgradeVerified
+              options.onUpgradeVerified,
+              options.upgradeOnly === "metadata"
             );
             // 交接证明只供原连接首次开库使用，升级连接不能代替普通接收。
             store.#reconciledStamp = undefined;
@@ -5696,7 +5697,8 @@ export class ReplicaStore {
     yieldToHost?: () => Promise<void>,
     recheckContext = true,
     checkpoint?: ReplicaStoreOptions["upgradeCheckpoint"],
-    verified?: ReplicaStoreOptions["onUpgradeVerified"]
+    verified?: ReplicaStoreOptions["onUpgradeVerified"],
+    metadataOnly = false
   ): Promise<void> {
     const saved = session && upgradePlans.get(session);
     if (session) upgradePlans.delete(session);
@@ -5767,7 +5769,30 @@ export class ReplicaStore {
       this.#prepared.delete(token);
       this.#verifiedFactsStamp = undefined;
       this.#replayCheckpoint = undefined;
-      return this.commitUpgrade(undefined, yieldToHost, false, undefined, verified);
+      return this.commitUpgrade(undefined, yieldToHost, false, undefined, verified, metadataOnly);
+    }
+    // 未知字段的写前值仍是旧端可见的默认值。先保留该值和原包，等本机捕获排空后再统一裁决。
+    if (metadataOnly && this.#unknownState?.materializable) {
+      this.#prepared.delete(token);
+      if (!data || data.adoption || data.windowed || session || contextChanged)
+        throw new Error("REPLICA_UPGRADE_STALE");
+      this.driver.db
+        .transaction(() => {
+          if (this.driver.stamp() !== stamp || data.stamp !== stamp || !this.#factMirror)
+            throw new Error("REPLICA_UPGRADE_STALE");
+          for (const page of this.upgradePages(data.upgradeRows)) this.rowStorage.save(page);
+          this.driver.db
+            .prepare("UPDATE replica_state SET profile_hash=?,revision=? WHERE id='main'")
+            .run(this.profile.hash, increment(data.revision));
+          this.#materializedProfile = this.profile.hash;
+          this.#referenceIndex?.ensure(
+            () => this.rowStorage.currentPages(500),
+            this.#history.hasFutureSchema
+          );
+        })
+        .immediate();
+      this.invalidatePlanning();
+      return;
     }
     if (
       ((session || yieldToHost) && (this.driver.stamp() !== stamp || contextChanged)) ||
@@ -6755,6 +6780,7 @@ export class ReplicaStore {
           : undefined,
         forceFull ||
           state.profile_hash !== this.profile.hash ||
+          !!this.#unknownState?.materializable ||
           (hasPublications && this.#publicationReplayRequired),
         this.#verifiedFactsStamp === before
           ? (id, recheckDeferred) => {
