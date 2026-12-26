@@ -1,6 +1,7 @@
 import { packetLengthSql } from "./packet-storage";
 import { canonicalJson, replicaVectorCovers, type TablePolicy } from "@tau/db-schema/replication";
 import { readReplicationCatalog } from "./catalog";
+import { publishPeerBundle } from "./peer-bundle";
 import { readReplicaCheckpointPartNames } from "./checkpoint-transfer";
 import { encodeUtf8 } from "./bytes";
 import { deleteReplicaObjects, replicaDeletionUnavailable } from "./object-deletion";
@@ -165,6 +166,7 @@ export class ReplicaRollupMaintenance {
   private proof?: { target?: string; value: RollupReplayProof };
   private deletionUnavailable = false;
   private pruned: string | undefined;
+  private peerBundle?: string;
   private takeoverCandidate?: string;
   private inspected = -Infinity;
   private retryAfter = -Infinity;
@@ -506,6 +508,7 @@ export class ReplicaRollupMaintenance {
   async run(context: ReplicaMaintenanceContext): Promise<void> {
     if (this.generation !== context.generation) {
       this.generation = context.generation;
+      this.peerBundle = undefined;
       this.verified = undefined;
       this.proof = undefined;
       this.pruned = undefined;
@@ -532,6 +535,26 @@ export class ReplicaRollupMaintenance {
     const position = this.source.peerPosition();
     if (!position.settled) return;
     this.inspected = now;
+    if (this.provider.proveObjects && this.provider.targetIdentity) {
+      const target = this.provider.targetIdentity;
+      try {
+        this.peerBundle = await publishPeerBundle(
+          this.source.driver.db,
+          this.source.configuration,
+          this.provider,
+          () => {
+            context.check();
+            if (context.shouldYield?.() || target !== this.provider.targetIdentity)
+              throw new DOMException("设备副本已让出", "AbortError");
+          },
+          this.peerBundle
+        );
+      } catch {
+        // 可选副本不可用时，原声明与滚动检查点仍可独立核验。
+      }
+      context.check();
+      if (context.shouldYield?.() || target !== this.provider.targetIdentity) return;
+    }
     try {
       context.check();
       const receipt = this.source.rollupReceipt({

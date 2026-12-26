@@ -1,5 +1,6 @@
 import { replicaDeviceRetired } from "./progress";
 import { canonicalJson, decodeReplicaPeerRecord } from "@tau/db-schema/replication";
+import { PeerBundle, peerBundleName } from "./peer-bundle";
 import { classifyPeer } from "./peer-evidence";
 import { Buffer } from "./bytes";
 import { bytesHash } from "./objects";
@@ -202,7 +203,8 @@ export class ReplicaPeerChannel {
   private async prefetch(
     names: readonly string[],
     target: string | undefined,
-    interrupted: () => boolean
+    interrupted: () => boolean,
+    bundle?: PeerBundle
   ) {
     if (!target || !this.provider.getListed || this.reads || names.length < 128) return;
     const candidates = names.slice(0, 4096).flatMap(name => {
@@ -237,6 +239,8 @@ export class ReplicaPeerChannel {
         throw new ReplicaProviderSessionChanged("设备预读已结束");
     };
     const load = async () => {
+      if (await bundle?.load()) return;
+      check();
       const reads = receiveWindow(
         missing,
         async item => {
@@ -261,7 +265,8 @@ export class ReplicaPeerChannel {
   private async receive(
     names: readonly string[],
     interrupted?: () => boolean | void,
-    wake?: Promise<void>
+    wake?: Promise<void>,
+    bundle?: PeerBundle
   ) {
     const identity = this.provider.targetIdentity;
     const checkTarget = () => {
@@ -309,14 +314,27 @@ export class ReplicaPeerChannel {
       if (this.reads?.target !== identity) this.resetReads();
       if (wake && identity) this.reads ??= new PeerReads(identity);
       const cache = this.reads;
-      const read = (item: (typeof missing)[number]) =>
-        cache
+      let proven: Map<string, Uint8Array> | undefined;
+      if (bundle && missing.length >= peerIntakeLimit) {
+        let cancelled = false;
+        const verifying = bundle.verify(missing, checkTarget, () => cancelled || !!interrupted?.());
+        const result = await (wake ? Promise.race([verifying, wake]) : verifying);
+        cancelled = true;
+        if (!result || interrupted?.()) return false;
+        checkTarget();
+        proven = result;
+      }
+      const read = (item: (typeof missing)[number]) => {
+        const verified = proven?.get(item.name);
+        if (verified) return Promise.resolve(verified);
+        return cache
           ? cache.read(item, this.provider, () => {
               if (stopped || this.reads !== cache)
                 throw new ReplicaProviderSessionChanged("设备声明接收已结束");
               checkTarget();
             })
           : (this.provider.getListed?.(item.name) ?? this.provider.get(item.name));
+      };
       const pending = new Map<number, ReturnType<typeof read>>();
       let next = 0,
         active = 0,
@@ -480,6 +498,11 @@ export class ReplicaPeerChannel {
       inspection?.names ??
       (await this.names(this.root));
     const listed = new Set(names);
+    const name = peerBundleName(this.libraryRoot, names.length);
+    const bundle =
+      name && target && this.provider.proveObjects && !this.inspectedNames
+        ? new PeerBundle(this.provider, name)
+        : undefined;
     if (
       !verifyBeforePublish &&
       deferOthers &&
@@ -487,7 +510,12 @@ export class ReplicaPeerChannel {
     ) {
       // 退役记录按被退役设备归档。只有已确认的本机才能先传业务，完整目录到齐前不能签发水位或回收。
       const own = this.root + this.actorHash + "/";
-      await this.receive(names.filter(name => name.startsWith(own)));
+      await this.receive(
+        names.filter(name => name.startsWith(own)),
+        undefined,
+        undefined,
+        bundle
+      );
       const current = (await this.view()).devices.find(device => device.current);
       if (
         this.healthy &&
@@ -501,14 +529,14 @@ export class ReplicaPeerChannel {
         return {
           ...position,
           complete: false,
-          prefetch: () => this.prefetch(others, target, deferOthers).catch(() => undefined),
+          prefetch: () => this.prefetch(others, target, deferOthers, bundle).catch(() => undefined),
           finish: async wake => {
             if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false) {
               this.resetReads();
               throw new ReplicaProviderSessionChanged("设备声明所属的同步目标已变化");
             }
             this.healthy = true;
-            if (!(await this.receive(others, deferOthers, wake))) {
+            if (!(await this.receive(others, deferOthers, wake, bundle))) {
               this.healthy = false;
               return;
             }
@@ -526,8 +554,13 @@ export class ReplicaPeerChannel {
           },
         };
       }
-      await this.receive(names.filter(name => !name.startsWith(own)));
-    } else await this.receive(names, inspection?.check);
+      await this.receive(
+        names.filter(name => !name.startsWith(own)),
+        undefined,
+        undefined,
+        bundle
+      );
+    } else await this.receive(names, inspection?.check, undefined, bundle);
     return this.confirm(Boolean(changes), listed, inspection?.check);
   }
 
