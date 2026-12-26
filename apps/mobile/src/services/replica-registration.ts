@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { canKeepTableResource } from "@tau/collaboration";
 import { isResourceAppearanceLiteral, mediaSourceLocation } from "@tau/collaboration/replication";
@@ -824,7 +825,8 @@ export async function installMobileReplicaLibrary(
   if (typeof lease !== "string" || !lease || lease.length > 256)
     throw new Error("REPLICA_REPLY_INVALID: 候选租约回执无效");
   let result: { ok: true; value: typeof prepared } | { ok: false; error: unknown };
-  const listCheckpointObjects = input.checkpointProvider.list?.bind(input.checkpointProvider);
+  const listCheckpointObjects =
+    input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
   try {
     check();
     const transport: ReplicaInvoke = async <T>(

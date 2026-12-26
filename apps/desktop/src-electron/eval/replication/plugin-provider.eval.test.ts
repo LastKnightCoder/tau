@@ -14,10 +14,12 @@ import { RendererSyncRegistry } from "@tau/plugins/provider-host";
 import type { SyncProvider, RemoteFileInfo } from "@tau/plugins/sync";
 import {
   AutomaticReplicaSync,
+  ReplicaProviderSessionChanged,
   bytesHash,
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
 import { replicaResourceGcNames } from "@tau/database-replication/resource-gc-control";
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import { recentReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
@@ -542,8 +544,9 @@ it("按完整对象路径补拉，排序与续读不混淆不同目录的同名�
   expect(await provider.get(`${root}data/z/item.bin`)).toEqual(new Uint8Array([7]));
 });
 
-it("旧插件的完整目录可被整理端口连续读完", async () => {
+it("整理端口读完多页分片时只向旧插件列举一次目录", async () => {
   const storage = new ObjectStorage(),
+    listings = vi.spyOn(storage, "listFiles"),
     { provider } = await plugin(storage),
     prefix = root + "resources/chunks/";
   const paths = Array.from(
@@ -554,8 +557,97 @@ it("旧插件的完整目录可被整理端口连续读完", async () => {
     .reverse()
     .map(path => ({ path, name: path.slice(prefix.length), size: 1 }));
   const result: string[] = [];
-  for await (const name of replicaResourceGcNames(provider, prefix, () => {})) result.push(name);
+  for await (const name of replicaResourceGcNames(provider, prefix, () => undefined))
+    result.push(name);
   expect(result).toEqual(paths);
+  expect(listings).toHaveBeenCalledTimes(1);
+});
+
+it("宿主交错转发同一目录的两轮扫描时各自续读，窗口释放后不再交付余页", async () => {
+  const storage = new ObjectStorage(),
+    { provider, sessions } = await plugin(storage),
+    list = createReplicaList(provider),
+    prefix = root + "data/epoch-1/rollups/manifests/";
+  const path = (index: number) => prefix + index.toString(16).padStart(64, "0") + ".json";
+  const shared = Array.from({ length: 256 }, (_, index) => path(index));
+  for (const name of [...shared, path(256)]) storage.objects.set(name, Uint8Array.of(1));
+  const first = await list(prefix);
+  storage.objects.delete(path(256));
+  storage.objects.set(path(257), Uint8Array.of(2));
+  const second = await list(prefix);
+  for (const page of [first, second]) {
+    expect(page.names).toEqual(shared);
+    expect(page.next).toBeTypeOf("string");
+  }
+  expect(await list(prefix, second.next)).toEqual({ names: [path(257)] });
+  expect(await list(prefix, first.next)).toEqual({ names: [path(256)] });
+  const pending = await list(prefix);
+  sessions.releaseOwner(10);
+  await expect(list(prefix, pending.next)).rejects.toThrow();
+});
+
+it.each(["本地续页", "并发读取"])(
+  "%s 发现会话失效时下轮可直接重试，同目标重绑也拒绝旧页",
+  async trigger => {
+    const storage = new ObjectStorage(),
+      first = await plugin(storage, 10),
+      replacement = await plugin(new ObjectStorage(), 20),
+      prefix = root + "resources/chunks/";
+    for (let index = 0; index < 257; index++)
+      storage.objects.set(prefix + index + ".bin", Uint8Array.of(1));
+    let current = first.provider;
+    const session = new ReplicaProviderSession(async () => current);
+    const list = createReplicaList(session);
+    try {
+      await session.beginRound(async () => undefined);
+      const pending = await list(prefix);
+      const concurrent = await list(prefix);
+      first.sessions.releaseOwner(10);
+      current = replacement.provider;
+      await expect(
+        trigger === "本地续页" ? list(prefix, pending.next) : session.get(prefix + "0.bin")
+      ).rejects.toBeInstanceOf(ReplicaProviderSessionChanged);
+      await session.beginRound(async () => undefined);
+      expect((await list(prefix)).names).toEqual([]);
+      await expect(list(prefix, concurrent.next)).rejects.toBeInstanceOf(
+        ReplicaProviderSessionChanged
+      );
+    } finally {
+      await session.close();
+    }
+  }
+);
+
+it("提供方没有完整目录时按原生游标续读，空目录或列举失败均不另开分页", async () => {
+  const prefix = root + "resources/chunks/";
+  const session = new ReplicaProviderSession(async () => ({
+    async get() {
+      return undefined;
+    },
+    async putImmutable() {
+      throw new Error("列举不能写入");
+    },
+    async list(_prefix, after) {
+      if (after === undefined) return { names: [prefix + "a"], next: "opaque/+==" };
+      if (after === "opaque/+==") return { names: [prefix + "b"] };
+      throw new Error("无效游标");
+    },
+  }));
+  const scan = async () => {
+    const names: string[] = [];
+    for await (const name of replicaResourceGcNames(session, prefix, () => undefined))
+      names.push(name);
+    return names;
+  };
+  try {
+    expect(await scan()).toEqual([prefix + "a", prefix + "b"]);
+    const failure = new Error("offline");
+    vi.spyOn(session, "listAll").mockResolvedValueOnce([]).mockRejectedValueOnce(failure);
+    expect(await scan()).toEqual([]);
+    await expect(scan()).rejects.toBe(failure);
+  } finally {
+    await session.close();
+  }
 });
 
 it("远端重复路径、穿越路径和跨资料库列表不能作为成功补拉", async () => {

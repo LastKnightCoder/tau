@@ -7,6 +7,7 @@ import {
   replicaObjectChallenge,
   replicaObjectExists,
 } from "./objects";
+import { createReplicaList } from "./object-listing";
 import { classifyPeer } from "./peer-evidence";
 import { smallPeerBytes } from "./receive-window";
 import { decodeStoredPayload, encodeStoredPayload } from "./stored-payload";
@@ -56,11 +57,10 @@ export async function publishPeerBundle(
   let after: string | undefined;
   let scanned = 0;
   let entries = 0;
-  check();
-  const all = await provider.listAll?.(prefix);
+  const list = createReplicaList(provider);
   scan: do {
     check();
-    const page = all ? { names: all, next: undefined } : await provider.list(prefix, after);
+    const page = await list(prefix, after);
     check();
     for (const path of page.names) {
       if (++scanned > maxEntries) break scan;

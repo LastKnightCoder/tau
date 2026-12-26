@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { prepareDriverReplicaJoin } from "@tau/database-replication/bootstrap-driver";
 import {
@@ -160,7 +161,8 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
           },
           async checkpoint(profile) {
             await current();
-            const list = input.checkpointProvider.list?.bind(input.checkpointProvider);
+            const list =
+              input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
             return readReplicaJoinSource(
               {
                 async get(name) {

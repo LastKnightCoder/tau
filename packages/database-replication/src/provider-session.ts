@@ -221,6 +221,13 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
   listAll(prefix: string) {
     return this.request(async provider => provider.listAll?.(prefix));
   }
+  captureListingCheck() {
+    const owner = this.provider;
+    return () =>
+      this.request(async provider => {
+        if (provider !== owner) throw new ReplicaProviderSessionChanged("列举期间会话已重绑");
+      });
+  }
   list(prefix: string, after?: string) {
     return this.request(provider => provider.list(prefix, after));
   }

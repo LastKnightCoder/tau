@@ -7,6 +7,7 @@ import {
 import { canonicalJson, readObject, readReplicaAppliedVector } from "@tau/db-schema/replication";
 import { CHUNK_BYTES } from "@tau/db-schema/sync-protocol";
 import { encodeUtf8 } from "./bytes";
+import { createReplicaList } from "./object-listing";
 import { bytesHash, libraryObjectRoot } from "./objects";
 import {
   readReplicaResourceGcScope,
@@ -188,10 +189,11 @@ export async function* replicaResourceGcNames(
 ) {
   const cursors = new Set<string>(),
     seen = new Set<string>();
+  const list = createReplicaList(provider);
   let after: string | undefined;
   do {
     check();
-    const page = await provider.list(prefix, after);
+    const page = await list(prefix, after);
     check();
     if (
       !page ||

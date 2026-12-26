@@ -4,6 +4,7 @@ import { readReplicationCatalog } from "./catalog";
 import { publishPeerBundle } from "./peer-bundle";
 import { readReplicaCheckpointPartNames } from "./checkpoint-transfer";
 import { encodeUtf8 } from "./bytes";
+import { createReplicaList } from "./object-listing";
 import { deleteReplicaObjects, replicaDeletionUnavailable } from "./object-deletion";
 import { importReplicaRollup } from "./rollup-import";
 import {
@@ -456,11 +457,12 @@ export class ReplicaRollupMaintenance {
     context: ReplicaMaintenanceContext,
     root: string
   ): AsyncGenerator<readonly string[]> {
+    const list = createReplicaList(this.provider);
     let after: string | undefined;
     const cursors = new Set<string>();
     do {
       context.check();
-      const page = await this.provider.list(root, after);
+      const page = await list(root, after);
       context.check();
       if (
         !Array.isArray(page.names) ||
@@ -689,7 +691,7 @@ export class ReplicaRollupMaintenance {
             rollup = await buildVerifiedReplicaRollup(
               snapshot.store,
               {
-                list: this.provider.list.bind(this.provider),
+                list: createReplicaList(this.provider),
                 get: read,
                 prepareRollup: read.prepareRollup,
                 putImmutable: async (name, bytes) => {

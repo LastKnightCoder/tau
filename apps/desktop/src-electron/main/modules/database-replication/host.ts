@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { runActivationWorker } from "./activation-worker";
 import { recordReplicaPerformance } from "./write-diagnostics";
 import { observeResourceWork, recordRetry, type ResourceWork } from "./resource-diagnostics";
@@ -694,7 +695,7 @@ export class DesktopReplicaHost {
               pages
                 ? {
                     get: cachedReplicaJoinRead(name => provider.get(name), pages),
-                    list: provider.list.bind(provider),
+                    list: createReplicaList(provider),
                   }
                 : provider,
               origin,

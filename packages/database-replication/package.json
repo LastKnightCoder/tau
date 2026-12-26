@@ -119,6 +119,7 @@
     "./main/whiteboard-types": "./src/main/whiteboard-types.ts",
     "./diagnostics": "./src/diagnostics.ts",
     "./resource-cache": "./src/resource-cache.ts",
+    "./object-listing": "./src/object-listing.ts",
     "./object-deletion": "./src/object-deletion.ts",
     "./rollup-transfer": "./src/rollup-transfer.ts",
     "./rollup-state": "./src/rollup-state.ts",

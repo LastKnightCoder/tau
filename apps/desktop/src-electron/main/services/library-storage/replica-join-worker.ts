@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { join } from "node:path";
 import { Worker, type MessagePort } from "node:worker_threads";
 import type { ReplicaSyncProgress } from "@tau/database-replication/progress";
@@ -31,6 +32,7 @@ export type JoinMessage =
 
 export function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () => void) {
   const { id, name, profileDirectory, enrollment, checkpointProvider, registrations } = input;
+  const list = createReplicaList(checkpointProvider);
   const pairing = readReplicaPairing(enrollment.pairing);
   const scope = { sourceId: pairing.sourceId, generation: id };
   const root = libraryObjectRoot(pairing.sourceId, pairing.epoch);
@@ -57,7 +59,7 @@ export function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () => voi
         break;
       case "list":
         if (request.prefix.startsWith(root) && checkpointProvider.list)
-          return checkpointProvider.list(request.prefix, request.after);
+          return list(request.prefix, request.after);
         break;
       case "read":
         return registrations.read(scope);

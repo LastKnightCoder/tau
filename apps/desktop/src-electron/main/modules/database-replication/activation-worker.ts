@@ -1,3 +1,7 @@
+import {
+  createReplicaList,
+  type ReplicaListingProvider,
+} from "@tau/database-replication/object-listing";
 import type { SyncUpgradeJob, SyncUpgradeResult } from "./sync-upgrade";
 import type { DesktopCaptureJob, DesktopCaptureCommit } from "./local-capture";
 import type { FactRepair } from "./fact-repair";
@@ -155,7 +159,7 @@ export function runActivationWorker(
   diagnostics?: Pick<ReplicaStore["diagnostics"], "forward">,
   confirm?: (step: UpgradeStep) => Promise<void>,
   handlers?: {
-    join?: Pick<ReplicaObjectProvider, "get" | "list">;
+    join?: Pick<ReplicaObjectProvider, "get" | "list"> & ReplicaListingProvider;
     installation?: (step: InstallationStep) => void;
     references?: () => void;
     capture?: (commit: DesktopCaptureCommit) => void;
@@ -186,6 +190,7 @@ export function runActivationWorker(
     });
     worker.once("exit", beginReplicaPlanning());
     const { threadId } = worker;
+    const list = handlers?.join && createReplicaList(handlers.join);
     const root =
       job.kind === "join"
         ? libraryObjectRoot(job.configuration.source, job.configuration.epoch)
@@ -211,12 +216,12 @@ export function runActivationWorker(
             if (
               !root ||
               !handlers?.join ||
+              !list ||
               !name.startsWith(root) ||
               name.split("/").includes("..")
             )
               throw new Error("REPLICA_JOIN_INVALID: 读取超出配对范围");
-            const value =
-              op === "list" ? await handlers.join.list(name, after) : await handlers.join.get(name);
+            const value = op === "list" ? await list(name, after) : await handlers.join.get(name);
             signal?.throwIfAborted();
             worker.postMessage({ id, value } satisfies JoinReply);
           } catch (error) {

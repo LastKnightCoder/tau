@@ -1,3 +1,4 @@
+import { createReplicaList } from "./object-listing";
 import { frameLimit, receiveWindow } from "./receive-window";
 import type { ReplicaIndex, ReplicaIndexCursor, ReplicaTransferReceipt } from "./transfer-receipt";
 export type { ReplicaTransferReceipt } from "./transfer-receipt";
@@ -193,6 +194,8 @@ export interface ReplicaObjectProvider {
   putImmutable(name: string, bytes: Uint8Array): Promise<void>;
   /** 已在存储端完成分页的提供方可一次交付完整目录。 */
   listAll?(prefix: string): Promise<readonly string[] | undefined>;
+  /** 续读本地目录也要检查原会话归属，即使重绑到了相同目标。 */
+  captureListingCheck?(): () => Promise<void>;
   list(
     prefix: string,
     after?: string
@@ -1424,15 +1427,13 @@ export class AutomaticReplicaSync {
         // 无增量游标时必须精确识别重复对象，并保留本轮目录供跨轨道查重。
         const names = new Set<string>();
         const cursors = new Set<string>();
-        const all = await this.provider.listAll?.(prefix);
+        const list = createReplicaList(this.provider);
         const { check } = this.maintenanceContext();
         let after: string | undefined;
         let units = 0;
         let duplicate = false;
         do {
-          const page: { names: readonly string[]; next?: string } = all
-            ? { names: all }
-            : await this.provider.list(prefix, after);
+          const page = await list(prefix, after);
           if (page.next && (cursors.has(page.next) || !page.names.length))
             throw new Error("同步对象分页没有前进");
           if (page.next) cursors.add(page.next);

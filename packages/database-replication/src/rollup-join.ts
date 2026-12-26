@@ -10,6 +10,7 @@ import {
 import type { ReplicaBootstrapJoinSource } from "./bootstrap";
 import { decodeUtf8 } from "./bytes";
 import { readReplicaJoinCheckpoint, type ReplicaJoinOrigin } from "./checkpoint-transfer";
+import { createReplicaList, type ReplicaListingProvider } from "./object-listing";
 import { bytesHash, libraryObjectRoot } from "./objects";
 import { replicaReadProtocolEpochs } from "./protocol-epochs";
 import {
@@ -19,12 +20,11 @@ import {
 } from "./rollup-transfer";
 import type { ReplicaObjectProvider } from "./transport";
 
-export type ReplicaJoinObjectProvider = Pick<ReplicaObjectProvider, "get"> &
-  Partial<Pick<ReplicaObjectProvider, "list">>;
+export type ReplicaJoinObjectProvider = Pick<ReplicaObjectProvider, "get"> & ReplicaListingProvider;
 type RollupScope = { source: string; epoch: string; protocolEpoch: number };
 
 export async function readReplicaRollupListPage(
-  provider: ReplicaJoinObjectProvider,
+  provider: Pick<ReplicaJoinObjectProvider, "list">,
   scope: RollupScope,
   after?: string
 ) {
@@ -58,11 +58,12 @@ export async function* scanReplicaRollupNames(
   provider: ReplicaJoinObjectProvider,
   scope: RollupScope
 ): AsyncGenerator<void, readonly string[]> {
+  const reader = { list: provider.list && createReplicaList(provider) };
   const names = new Set<string>(),
     cursors = new Set<string>();
   let after: string | undefined;
   do {
-    const page = await readReplicaRollupListPage(provider, scope, after);
+    const page = await readReplicaRollupListPage(reader, scope, after);
     for (const name of page.names) {
       if (names.has(name)) throw new Error("REPLICA_ROLLUP_INVALID: 滚动列举重复");
       names.add(name);
@@ -135,6 +136,7 @@ export async function assertReplicaJoinSchema(
   compatibleReadEpochs: readonly number[] = []
 ): Promise<void> {
   if (!provider.list) throw new Error("REPLICA_ROLLUP_DISCOVERY_UNAVAILABLE");
+  const list = createReplicaList(provider);
   const prefix = `${libraryObjectRoot(origin.sourceId, origin.epoch)}schema/`;
   const cursors = new Set<string>();
   const dataScope = origin.dataScope ?? {
@@ -143,7 +145,7 @@ export async function assertReplicaJoinSchema(
   };
   let after: string | undefined;
   do {
-    const page = await provider.list(prefix, after);
+    const page = await list(prefix, after);
     if (!Array.isArray(page.names) || page.names.length > 256)
       throw new Error("REPLICA_JOIN_SCHEMA_INVALID");
     for (const name of page.names) {

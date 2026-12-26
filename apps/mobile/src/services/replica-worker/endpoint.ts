@@ -1,3 +1,4 @@
+import { createReplicaList } from "@tau/database-replication/object-listing";
 import { needsOriginalVerification } from "./protocol";
 import { recordReplicaStage } from "../replica-work";
 import { observeMobileLifecycle, isMobileForeground } from "../mobile-lifecycle";
@@ -114,6 +115,7 @@ async function createWorkerClient(
       frozenOptions.schemaRevision < 1)
   )
     throw new Error("REPLICA_JOIN_REQUIRED: 首次加入缺少检查点字节端口或结构版本");
+  const rollupReader = { list: checkpointProvider?.list && createReplicaList(checkpointProvider) };
   let captureScope = frozen;
   const worker = new Worker(new URL("./runtime.worker.ts", import.meta.url), { type: "module" });
   const visibility = (foreground: boolean) => {
@@ -383,7 +385,7 @@ async function createWorkerClient(
           const value =
             data.type === "rollups"
               ? await trackLibraryRequest(
-                  readReplicaRollupListPage(checkpointProvider, scope, data.after),
+                  readReplicaRollupListPage(rollupReader, scope, data.after),
                   "replica_rollup_list"
                 )
               : await trackLibraryRequest(
