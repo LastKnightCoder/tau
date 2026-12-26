@@ -12,7 +12,11 @@ import {
 } from "@tau/db-schema/replication";
 import type { ReplicaBootstrapJoinSource } from "./bootstrap";
 import { decodeUtf8 } from "./bytes";
-import { readReplicaJoinCheckpoint, type ReplicaJoinOrigin } from "./checkpoint-transfer";
+import {
+  readReplicaJoinHistory,
+  readReplicaJoinCheckpoint,
+  type ReplicaJoinOrigin,
+} from "./checkpoint-transfer";
 import { createReplicaList, type ReplicaListingProvider } from "./object-listing";
 import { bytesHash, libraryObjectRoot } from "./objects";
 import { replicaReadProtocolEpochs } from "./protocol-epochs";
@@ -299,13 +303,14 @@ export async function readReplicaJoinSource(
       return state.committed;
     };
     const { task, root } = await read("read");
+    const history = await readReplicaJoinHistory(provider, origin, current, schemaRevision);
+    const rollup = await openReplicaArchive(provider, task, root, async actor => {
+      await read("read", actor);
+    });
+    if (history.first.profile.hash !== rollup.manifest.profiles[0])
+      throw new Error("REPLICA_SCHEMA_HISTORY_INVALID: 归档起点与配对规则不符");
     await read("register", origin.actor);
-    return {
-      rollup: await openReplicaArchive(provider, task, root, async actor => {
-        await read("read", actor);
-      }),
-      schemaRevision,
-    };
+    return { rollup, schemaRevision, profileHistory: history.profileHistory };
   }
   if (protocolEpoch !== undefined && protocolEpoch >= 1)
     await (verifySchema

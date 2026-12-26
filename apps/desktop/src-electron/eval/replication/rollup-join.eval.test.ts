@@ -7,6 +7,7 @@ import { resumeReplicaArchive } from "@tau/database-replication/archive-resume";
 import {
   readReplicaArchiveState,
   type ReplicaArchiveTask,
+  type ReplicaArchiveCommand,
 } from "@tau/database-replication/archive-coordinator";
 import { receiveReplicaCheckpointRow } from "@tau/database-replication/large-field-transport";
 import { standaloneImage } from "@tau/database-replication/physical";
@@ -28,7 +29,11 @@ import {
   publishReplicaRollup,
   replicaRollupObjectRoot,
 } from "@tau/database-replication/rollup-transfer";
-import { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
+import {
+  initializeMainReplicaProfileHistory,
+  recoverMainReplicaProfilePath,
+} from "@tau/database-replication/main/profile-material";
 import {
   AutomaticReplicaSync,
   ReplicaProviderSessionChanged,
@@ -1908,6 +1913,195 @@ it("桌面普通宿主从已裁剪原基线分片的滚动材料首次加入，�
     if (target.db.open) target.close();
   }
 });
+
+for (const platform of ["node", "wasm"] as const)
+  it(`${platform}历史规则归档仅凭正式根和配对路径恢复，缺失或错库的路径不登记新设备`, async ({
+    onTestFinished,
+  }) => {
+    const runtime = platform === "wasm" ? await WasmReplicaRuntime.create() : undefined;
+    const create = () => {
+      const driver = runtime ? runtime.open() : new ReplicaDriver();
+      driver.db.exec(
+        "CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER NOT NULL);CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)"
+      );
+      onTestFinished(() => {
+        if (driver.db.open) driver.close();
+      });
+      return driver;
+    };
+    const source = create(),
+      target = create();
+    const config = { source: "history-" + platform, epoch: "one", actor: "writer" };
+    const recipient = { ...config, actor: "new" };
+    const policies = { entries: {}, schema_meta: { scope: "local" as const } };
+    const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+    const old = await ReplicaStore.open(
+      source,
+      config,
+      policies,
+      undefined,
+      undefined,
+      {},
+      options
+    );
+    old.write(db => db.exec("INSERT INTO entries(title) VALUES('original')"));
+    const initial = old.profile,
+      checkpoint = old.publicationCheckpointHeader().id;
+    old.close({ keepDatabase: true });
+    for (const driver of [source, target])
+      driver.db.exec("ALTER TABLE entries ADD COLUMN extra TEXT");
+    const writer = await ReplicaStore.open(
+      source,
+      config,
+      policies,
+      undefined,
+      undefined,
+      {},
+      { ...options, previousProfiles: [initial] }
+    );
+    onTestFinished(() => writer.close());
+    writer.write(db => db.exec("UPDATE entries SET extra='after'"));
+    const report = writer.preparePeerWatermark({
+      schemaRevision: 2,
+      publishedSequence: writer.localSequence(),
+      now: 1,
+    });
+    writer.confirmPeer(bytesHash(report));
+    const cloud = objects();
+    const task: ReplicaArchiveTask = {
+      source: config.source,
+      epoch: config.epoch,
+      checkpoint,
+      profile: writer.profile.hash,
+      protocolEpoch: 1,
+      schemaRevision: 2,
+      target: "a".repeat(64),
+      parent: checkpoint,
+      owner: config.actor,
+      round: randomUUID(),
+      revision: 1,
+      members: [config.actor],
+      candidate: { writer: "1" },
+      covered: {},
+    };
+    const root = await buildReplicaArchive({
+      store: writer,
+      task,
+      provider: cloud,
+      policies,
+      options,
+      schemaRevision: 2,
+      check: () => undefined,
+    });
+    if (!root) throw new Error("升级后的库无法发布独立归档");
+    const steps = [
+      { profile: initial, schemaRevision: 1 },
+      { profile: writer.profile, schemaRevision: 2 },
+    ];
+    const history = await encodeReplicaSchemaHistory({ ...config, steps });
+    const wrong = await encodeReplicaSchemaHistory({ ...config, source: "another", steps });
+    const path = (hash: string) => schemaHistoryObjectName(config.source, config.epoch, hash);
+    const anchor = {
+      sourceId: config.source,
+      epoch: config.epoch,
+      generation: "new-generation",
+      actor: recipient.actor,
+      schemaRevision: 2,
+      profileHash: writer.profile.hash,
+      dataScope: { schemaRevision: 1, profile: initial.hash },
+      schemaHistory: history.hash,
+      archive: { root, target: task.target, checkpoint },
+    };
+    let registered = false;
+    const provider = {
+      async archive(command: ReplicaArchiveCommand) {
+        if (command.command === "register") registered = true;
+        else if (command.command !== "read") throw new Error("加入请求越界");
+        return {
+          ...task,
+          parent: root,
+          covered: task.candidate,
+          committed: { task, root },
+          since: 1,
+          ...(registered ? { revision: 2, members: ["new", "writer"] } : {}),
+        };
+      },
+      async get(name: string) {
+        if (
+          !name.includes("/archive-v1/") &&
+          name !== path(history.hash) &&
+          name !== path(wrong.hash)
+        )
+          throw new Error("加入依赖已清理的前代");
+        return cloud.get(name);
+      },
+      async list(): Promise<never> {
+        throw new Error("加入不能依赖旧目录");
+      },
+    };
+    const read = (origin = anchor) => readReplicaJoinSource(provider, origin, writer.profile, 2);
+    await expect(read()).rejects.toThrow("REPLICA_SCHEMA_HISTORY_MISSING");
+    expect(registered).toBe(false);
+    cloud.values.set(path(wrong.hash), wrong.bytes);
+    await expect(read({ ...anchor, schemaHistory: wrong.hash })).rejects.toThrow(
+      "REPLICA_SCHEMA_HISTORY_INVALID"
+    );
+    expect(registered).toBe(false);
+    cloud.values.set(path(history.hash), history.bytes);
+    await expect(
+      readReplicaJoinSource(
+        provider,
+        { ...anchor, dataScope: undefined, schemaHistory: undefined },
+        writer.profile,
+        2
+      )
+    ).rejects.toThrow("REPLICA_SCHEMA_HISTORY_");
+    expect(registered).toBe(false);
+    const selected = await read();
+    if (!("rollup" in selected)) throw new Error("未读取正式根");
+    const resolvePreviousProfiles: ReplicaStoreOptions["resolvePreviousProfiles"] = async (
+      db,
+      current,
+      input
+    ) =>
+      input?.profileHistory
+        ? initializeMainReplicaProfileHistory(db, anchor, current, 2, input)
+        : (await recoverMainReplicaProfilePath(db, anchor, current, 2)).previousProfiles;
+    const joined = await importReplicaRollup({
+      driver: target,
+      configuration: recipient,
+      policies,
+      options: { ...options, resolvePreviousProfiles },
+      ...selected,
+    });
+    joined.close({ keepDatabase: true });
+    cloud.values.clear();
+    const restored = await ReplicaStore.open(
+      target,
+      recipient,
+      policies,
+      undefined,
+      undefined,
+      {},
+      { ...options, initialization: "resume", resolvePreviousProfiles }
+    );
+    onTestFinished(() => restored.close());
+    restored.assertOriginalReplay();
+    expect(restored.replayDiagnostics.events).toBe(1);
+    expect(restored.publicationCheckpointHeader()).toMatchObject({
+      id: checkpoint,
+      profile: writer.profile.hash,
+    });
+    expect(restored.previousProfiles.map(profile => profile.hash)).toEqual([initial.hash]);
+    expect(target.db.prepare("SELECT title,extra FROM entries").get()).toEqual({
+      title: "original",
+      extra: "after",
+    });
+    restored.write(db => db.exec("UPDATE entries SET extra='returned'"));
+    for (const frame of restored.frames()) expect(await writer.receive(frame)).toBe("known");
+    writer.reconcile();
+    expect(canonicalJson(writer.logicalRows())).toEqual(canonicalJson(restored.logicalRows()));
+  });
 
 for (const platform of ["node", "wasm"] as const)
   it(`${platform}配对设备跳过中间版本时仍能安装逐版升级的滚动快照并重开`, async () => {

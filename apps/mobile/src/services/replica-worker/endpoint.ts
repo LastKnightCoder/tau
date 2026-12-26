@@ -153,6 +153,7 @@ async function createWorkerClient(
   const joinTarget = checkpointProvider?.targetIdentity;
   let archiveTarget = archivePin?.target;
   let checkpoint = archivePin?.checkpoint;
+  let verifiedHead = false;
   let registered = false;
   const checkArchiveTarget = () => {
     active();
@@ -463,6 +464,7 @@ async function createWorkerClient(
             ((registered || data.command === "register") && !value.members.includes(actor))
           )
             throw new Error("REPLICA_ARCHIVE_INVALID: 归档与当前配对或登记不符");
+          verifiedHead = true;
           archiveTarget = value.target;
           checkpoint = value.checkpoint;
           registered ||= data.command === "register";
@@ -531,16 +533,29 @@ async function createWorkerClient(
             typeof data.name !== "string"
           )
             throw new Error("REPLICA_REQUEST_INVALID: 工作线程未登记检查点读取");
+          const anchor = frozenOptions.profileAnchor;
+          const history =
+            anchor?.schemaHistory &&
+            data.name ===
+              schemaHistoryObjectName(
+                frozen.configuration.sourceId,
+                frozen.configuration.epoch,
+                anchor.schemaHistory
+              );
           if (archivePin) {
             checkArchiveTarget();
+            if (!verifiedHead) throw new Error("REPLICA_REQUEST_INVALID");
+          }
+          if (archivePin && !history) {
             const scope = {
               source: frozen.configuration.sourceId,
               epoch: frozen.configuration.epoch,
             };
             assertArchiveObject(scope, data.name);
             if (
-              !registered ||
-              (data.name.includes("/roots/") && !data.name.endsWith("/" + archivePin.root + ".bin"))
+              data.name.includes("/roots/")
+                ? !data.name.endsWith("/" + archivePin.root + ".bin")
+                : !registered
             )
               throw new Error("REPLICA_REQUEST_INVALID");
             const value = await trackLibraryRequest(
@@ -552,7 +567,6 @@ async function createWorkerClient(
             reply({ type: "nativeReply", id: data.id, ok: true, value });
             return;
           }
-          const anchor = frozenOptions.profileAnchor;
           const origin = anchor?.dataScope ?? {
             schemaRevision: anchor?.schemaRevision ?? frozenOptions.schemaRevision,
             profile: anchor?.profileHash ?? frozen.configuration.profileHash,
@@ -570,14 +584,6 @@ async function createWorkerClient(
           const field =
             data.name.startsWith(fieldPrefix) &&
             /^(?:chunks|pages|roots)\/[a-f0-9]{64}\.bin$/.test(data.name.slice(fieldPrefix.length));
-          const history =
-            anchor?.schemaHistory &&
-            data.name ===
-              schemaHistoryObjectName(
-                frozen.configuration.sourceId,
-                frozen.configuration.epoch,
-                anchor.schemaHistory
-              );
           const rollupPrefix = replicaJoinRollupEpochs(
             frozenOptions.protocolEpoch,
             frozenOptions.compatibleReadEpochs
@@ -610,7 +616,8 @@ async function createWorkerClient(
             checkpointProvider.get(data.name),
             "replica_checkpoint_read"
           );
-          active();
+          if (archivePin) checkArchiveTarget();
+          else active();
           if (
             value !== undefined &&
             (!(value instanceof Uint8Array) ||

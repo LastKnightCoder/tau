@@ -62,8 +62,9 @@ impl Proof {
         match (row.table(), row.operation()) {
             ("replica_state", "update") => {
                 row.text_key(0) == Some("main")
-                    && (1..row.primary_key().len())
-                        .all(|i| i == 7 || i == 8 || !row.changes_column(i))
+                    && (1..row.primary_key().len()).all(|i| {
+                        i == 7 || i == 8 || (i == 9 && !self.collect) || !row.changes_column(i)
+                    })
             }
             (
                 "replica_payload_chunks" | "replica_field_objects" | "replica_row_origins",
@@ -199,7 +200,8 @@ impl Proof {
                     .as_str()
                     .and_then(counter)
                     .ok_or(INVALID)?;
-                if revision.checked_add(1) != Some(next_revision)
+                if !super::super::replica_reference_storage::archived(db)?
+                    || revision.checked_add(1) != Some(next_revision)
                     || (self.collect && old != header)
                     || (!self.collect && boundary.get("cleaned").is_some())
                     || seq != next_sequence

@@ -236,7 +236,7 @@ impl Session {
         }
         let (revision,total,sequence,clock):(i64,i64,i64,i64)=reader.query_row(
        "SELECT revision,(SELECT count(*) FROM replica_events),next_sequence,lamport FROM replica_state
-        WHERE id='main' AND source_id=? AND epoch=? AND actor_id=? AND profile_hash=? AND materialized=CAST('replica-rows-v3' AS BLOB)",
+        WHERE id='main' AND source_id=? AND epoch=? AND actor_id=? AND profile_hash=? AND materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB))",
        params![c.source_id,c.epoch,c.actor,c.profile_hash],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(sql)?;
         if total < 1 || total != sequence || clock != total {
             return Err(FALLBACK.into());

@@ -283,6 +283,9 @@ fn verify_archive(
     let header = &value["header"];
     let pages = &value["pages"];
     let cut = counter(&value["clock"])?;
+    if !super::replica_reference_storage::archived(db)? {
+        return Err(invalid());
+    }
     if witness.manifest.len() > 256 * 1024
         || !hash(&witness.id)
         || format!("{:x}", Sha256::digest(witness.manifest.as_bytes())) != witness.id

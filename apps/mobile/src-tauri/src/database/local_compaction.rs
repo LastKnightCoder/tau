@@ -481,7 +481,7 @@ fn run_batch(app: tauri::AppHandle, payload: Request, epoch: u64) -> Result<&'st
         .map_err(|e| e.to_string())?;
     db.execute_batch("PRAGMA foreign_keys=ON")
         .map_err(|e| e.to_string())?;
-    let revision:Option<i64>=db.query_row("SELECT revision FROM replica_state WHERE id='main' AND materialized=CAST('replica-rows-v3' AS BLOB)
+    let revision:Option<i64>=db.query_row("SELECT revision FROM replica_state WHERE id='main' AND materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB))
         AND EXISTS(SELECT 1 FROM sqlite_schema WHERE name='replica_payload_chunks')",[],|row|row.get(0)).optional().map_err(|e|e.to_string())?;
     let Some(revision) = revision else {
         return Ok("defer");

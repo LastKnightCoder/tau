@@ -43,7 +43,7 @@ import {
 } from "./rollup-transfer";
 import { encodeStoredRow } from "./row-encoding";
 import { ReplicaRowRecords } from "./row-records";
-import { ReplicaRows } from "./rows";
+import { ARCHIVE_ROW_STORAGE_FORMAT, ROW_STORAGE_FORMAT, ReplicaRows } from "./rows";
 import { decodeReplicaProfileMaterial } from "./schema-history";
 import { ReplicaStore, type ReplicaConfiguration, type ReplicaStoreOptions } from "./store";
 import { decodeStoredNativeValues } from "./stored-values";
@@ -436,7 +436,11 @@ export async function importReplicaRollup(
     if (!anchor) invalid();
     const checkpoint: ReplicaCheckpointSource = {
       header: manifest.current,
-      origin: manifest.original,
+      // 规则路径从最初的配对目录开始，物化行和持久化头仍使用新基线的规则。
+      origin:
+        archive && input.profileHistory?.[0]
+          ? { ...manifest.original, profile: input.profileHistory[0].profile.hash }
+          : manifest.original,
       rowCount: manifest.currentRowCount,
       profileHistory: input.profileHistory,
       pages: (async function* () {
@@ -523,14 +527,15 @@ export async function importReplicaRollup(
       .get(configuration.actor);
     driver.db
       .prepare(
-        "UPDATE replica_state SET checkpoint=?,lamport=?,next_sequence=?,revision=revision+1 WHERE id='main'"
+        "UPDATE replica_state SET checkpoint=?,lamport=?,next_sequence=?,materialized=?,revision=revision+1 WHERE id='main'"
       )
       .run(
         archive
           ? Buffer.from(canonicalJson({ ...manifest.original, archive: archive.boundary }))
           : Buffer.from(anchor),
         BigInt(manifest.clock),
-        own
+        own,
+        archive ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT
       );
     if (archive) {
       const insert = driver.db.prepare("INSERT INTO replica_rollup_frames VALUES(?,?)");

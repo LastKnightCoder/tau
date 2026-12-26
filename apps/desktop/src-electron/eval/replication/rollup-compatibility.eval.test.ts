@@ -4,7 +4,15 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore } from "@tau/database-replication/store";
+import {
+  buildReplicaArchive,
+  openReplicaArchive,
+} from "@tau/database-replication/archive-baseline";
+import { readReplicaArchiveState } from "@tau/database-replication/archive-coordinator";
+import { resumeReplicaArchive } from "@tau/database-replication/archive-resume";
+import { importReplicaRollup } from "@tau/database-replication/rollup-import";
+import { standaloneImage } from "@tau/database-replication/physical";
 import type { ReplicaCheckpoint } from "@tau/db-schema/replication";
 import {
   loadEngine,
@@ -161,13 +169,250 @@ describe.runIf(process.env.TAU_ROLLUP_COMPAT === "1")("跨版本快照互通", (
   beforeAll(async () => {
     directory = mkdtempSync(join(tmpdir(), "tau-mixed-rollup-"));
     server = await startVersionServer(directory);
-    for (const version of ["desktop", "phone", "patched", "next"] as const)
+    for (const version of [
+      "desktop",
+      "phone",
+      "patched",
+      "releasedDesktop",
+      "releasedPhone",
+      "next",
+    ] as const)
       engines.set(version, await loadEngine(directory, version));
   }, 90000);
   afterAll(async () => {
     await server?.stop();
     rmSync(directory, { recursive: true, force: true });
   });
+  it.each(["desktop", "phone"] as const)(
+    "v0.78.4 与 mobile-v0.13.3 从 %s 起逐台升级，待发和离线删改在重开后恰好收发一次",
+    async first => {
+      const f = fixture(first === "desktop");
+      try {
+        const desktop = await f.open("releasedDesktop", "desktop");
+        const phone = await f.open("releasedPhone", "phone", desktop.store.checkpoint());
+        const peers = { desktop, phone };
+        const second = first === "desktop" ? "phone" : "desktop";
+        const state = (actor: keyof typeof peers) => {
+          const { store, api } = peers[actor];
+          return {
+            configuration: store.configuration,
+            checkpoint: store.checkpointSource().header.id,
+            ownSequence: store.localSequence(),
+            outbox: store.driver.db
+              .prepare("SELECT event_id FROM replica_outbox ORDER BY event_id")
+              .pluck()
+              .all(),
+            frames: store.frames().map(api.bytesHash).sort(),
+          };
+        };
+        const upgrade = async (actor: keyof typeof peers) => {
+          const original = state(actor);
+          const old = peers[actor];
+          const image = actor === "phone" ? old.store.driver.db.serialize() : undefined;
+          old.close();
+          peers[actor] = await f.open("next", actor, undefined, image);
+          expect(state(actor)).toEqual(original);
+          peers[actor].store.assertOriginalReplay();
+        };
+        desktop.write("shared");
+        await desktop.sync();
+        await phone.sync();
+        await desktop.sync();
+        const { witness } = await desktop.publish();
+        await desktop.sync();
+        await phone.sync();
+        const backup = phone.store.driver.db.serialize();
+        peers[first].write("queued");
+        expect(state(first).outbox).toContain(first + "#" + state(first).ownSequence);
+        await upgrade(first);
+        const upgraded = peers[first],
+          legacy = peers[second];
+        upgraded.store.write(db => db.exec("DELETE FROM entries WHERE title='shared'"));
+        legacy.store.write(db => db.exec("UPDATE entries SET title='late' WHERE title='shared'"));
+        upgraded.write("upgraded");
+        legacy.write("legacy");
+        await upgraded.sync();
+        await legacy.sync();
+        await upgraded.sync();
+        const titles = ["queued", "upgraded", "legacy"];
+        for (const peer of [upgraded, legacy]) {
+          audit(peer.store, titles);
+          expect(peer.receipt()?.id).toBe(witness.id);
+        }
+        const shared = state(first).frames;
+        expect(shared).toEqual(state(second).frames);
+        const cache = await upgraded.store.buildLocalReplayBaseline();
+        expect(upgraded.store.assertLocalReplay(cache)).toBe(true);
+        expect(upgraded.store.replayDiagnostics.events).toBeLessThan(shared.length);
+        expect(state(first).frames).toEqual(shared);
+        legacy.write("last-offline");
+        expect(state(second).outbox).toContain(second + "#" + state(second).ownSequence);
+        await upgrade(second);
+        peers[second].write("both-current");
+        await peers[second].sync();
+        await peers[first].sync();
+        await peers[second].sync();
+        const expected = [...titles, "last-offline", "both-current"];
+        for (const actor of [first, second] as const) {
+          await upgrade(actor);
+          audit(peers[actor].store, expected);
+        }
+        const latest = state("phone");
+        peers.phone.close();
+        peers.phone = await f.open("next", "phone", undefined, backup);
+        await peers.phone.sync();
+        audit(peers.phone.store, expected);
+        expect(state("phone").frames).toEqual(latest.frames);
+        expect(state("phone").ownSequence).toBe(latest.ownSequence);
+        peers.phone.write("after-backup");
+        expect(BigInt(state("phone").ownSequence)).toBe(BigInt(latest.ownSequence) + 1n);
+        await peers.phone.sync();
+        await peers.desktop.sync();
+        audit(peers.desktop.store, [...expected, "after-backup"]);
+        expect(peers.desktop.store.logicalRows()).toEqual(peers.phone.store.logicalRows());
+        expect(state("phone").frames).toEqual(state("desktop").frames);
+      } finally {
+        f.close();
+      }
+    },
+    30000
+  );
+  it.each(["releasedDesktop", "releasedPhone"] as const)(
+    "%s 不能把已压实库当原始全史打开，新版可接管早期归档后继续写入",
+    async version => {
+      const f = fixture();
+      try {
+        const writer = await f.open("next", "desktop");
+        writer.write("covered");
+        writer.write("tail");
+        await writer.sync();
+        const { store } = writer;
+        const checkpoint = store.publicationCheckpointHeader().id;
+        const task = {
+          ...f.scope,
+          profile: store.profile.hash,
+          schemaRevision: revision,
+          protocolEpoch: 1,
+          checkpoint,
+          target: "b".repeat(64),
+          parent: checkpoint,
+          owner: "desktop",
+          round: randomUUID(),
+          revision: 1,
+          members: ["desktop"],
+          candidate: { desktop: "1" },
+          covered: {},
+        };
+        const cloud = new Map<string, Uint8Array>();
+        const provider = {
+          get: async (name: string) => cloud.get(name)?.slice(),
+          putImmutable: async (name: string, bytes: Uint8Array) => {
+            cloud.set(name, bytes.slice());
+          },
+        };
+        const check = () => undefined;
+        const root = await buildReplicaArchive({
+          store,
+          provider,
+          task,
+          schemaRevision: revision,
+          policies,
+          options,
+          check,
+        });
+        if (!root) throw new Error("未发布正式根");
+        const state = readReplicaArchiveState(
+          { ...task, since: 1, parent: root, covered: task.candidate, committed: { task, root } },
+          task
+        );
+        const released = engine(version);
+        const copy = async (api: Engine, db: ReplicaStore["driver"]["db"]) => {
+          const bytes = standaloneImage(db.serialize());
+          return version === "releasedPhone"
+            ? (await api.WasmReplicaRuntime.create()).open(bytes)
+            : new api.ReplicaDriver({}, bytes);
+        };
+        const rejectDowngrade = async (active: ReplicaStore) => {
+          const driver = await copy(released, active.driver.db);
+          try {
+            const opened = await released.ReplicaStore.open(
+              driver,
+              active.configuration,
+              policies,
+              undefined,
+              undefined,
+              {},
+              { ...options, initialization: "resume" }
+            ).then(
+              previous => {
+                previous.close({ keepDatabase: true });
+                return "accepted";
+              },
+              error => String(error)
+            );
+            expect(opened).toContain("REPLICA_STORAGE_DAMAGED");
+            expect(
+              driver.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()
+            ).toEqual(
+              active.driver.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()
+            );
+          } finally {
+            if (driver.db.open) driver.close();
+          }
+        };
+        const current = engine("next");
+        const driver =
+          version === "releasedPhone"
+            ? (await current.WasmReplicaRuntime.create()).open()
+            : new current.ReplicaDriver();
+        driver.db.exec(sql);
+        const joined = await importReplicaRollup({
+          driver,
+          configuration: { ...f.scope, actor: "joined" },
+          policies,
+          options,
+          schemaRevision: revision,
+          rollup: await openReplicaArchive(provider, task, root),
+        });
+        try {
+          await rejectDowngrade(joined);
+        } finally {
+          joined.close();
+        }
+        expect(await resumeReplicaArchive({ store, state, provider, check })).toBe(true);
+        await rejectDowngrade(store);
+        writer.write("after");
+        await rejectDowngrade(store);
+        const early = await copy(current, store.driver.db);
+        // 最早一批测试归档已有边界，仅缺能让旧版停止的本机标记。
+        early.db.exec("UPDATE replica_state SET materialized=CAST('replica-rows-v3' AS BLOB)");
+        const upgraded = await ReplicaStore.open(
+          early,
+          store.configuration,
+          policies,
+          undefined,
+          undefined,
+          {},
+          { ...options, initialization: "resume" }
+        );
+        try {
+          upgraded.assertOriginalReplay();
+          expect(upgraded.replayDiagnostics.events).toBe(2);
+          expect(upgraded.archiveStart()).toMatchObject({ root, covered: task.candidate });
+          audit(upgraded, ["covered", "tail", "after"]);
+          await rejectDowngrade(upgraded);
+          upgraded.write(db => db.exec("INSERT INTO entries(title) VALUES('continued')"));
+          expect(upgraded.localSequence()).toBe("4");
+          await rejectDowngrade(upgraded);
+        } finally {
+          upgraded.close();
+        }
+      } finally {
+        f.close();
+      }
+    },
+    30000
+  );
   for (const indexed of [true, false])
     it.each(combinations)(
       `%s 桌面与 %s 手机通过${indexed ? "增量游标" : "普通列举"}归档、冷开和双向离线编辑均收敛`,

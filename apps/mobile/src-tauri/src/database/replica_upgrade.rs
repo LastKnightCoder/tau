@@ -52,7 +52,7 @@ pub(crate) fn required(db: &Connection) -> Result<bool, String> {
                 return Ok(true);
             }
             if table == "replica_state" {
-                let ready:bool = db.query_row("SELECT materialized=CAST('replica-rows-v3' AS BLOB) FROM replica_state WHERE id='main'",[],|row|row.get(0)).map_err(|e|e.to_string())?;
+                let ready:bool = db.query_row("SELECT materialized IN (CAST('replica-rows-v3' AS BLOB), CAST('replica-rows-v3-archive-v1' AS BLOB)) FROM replica_state WHERE id='main'",[],|row|row.get(0)).map_err(|e|e.to_string())?;
                 if !ready || !super::replica_reference_storage::completed(db)? {
                     return Ok(true);
                 }

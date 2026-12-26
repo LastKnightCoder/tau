@@ -1,3 +1,4 @@
+import { ARCHIVE_ROW_STORAGE_FORMAT } from "@tau/database-replication/rows";
 import { REPLICA_ARCHIVE_COLLECTION_TABLES } from "@tau/database-replication/archive-collection";
 import {
   checkArchiveDeletion,
@@ -366,7 +367,7 @@ async function installDesktopArchive(
             collect ? REPLICA_ARCHIVE_COLLECTION_TABLES : REPLICA_ARCHIVE_INSTALL_TABLES
           );
           const readHeader = db
-            .prepare("SELECT checkpoint,revision FROM replica_state WHERE id='main'")
+            .prepare("SELECT checkpoint,revision,materialized FROM replica_state WHERE id='main'")
             .safeIntegers();
           const before = readHeader.get() as { checkpoint: Buffer; revision: bigint };
           const expected = JSON.parse(before.checkpoint.toString("utf8"));
@@ -401,14 +402,22 @@ async function installDesktopArchive(
                 !tables.has(row.table) ||
                 (row.table === "replica_state" &&
                   (row.operation !== "update" ||
-                    row.newValues.some((value, i) => value !== undefined && i !== 7 && i !== 8)))
+                    row.newValues.some(
+                      (value, i) =>
+                        value !== undefined && i !== 7 && i !== 8 && (collect || i !== 9)
+                    )))
               )
                 throw new Error("REPLICA_ARCHIVE_INVALID");
             }
           );
-          const after = readHeader.get() as { checkpoint: Buffer; revision: bigint };
+          const after = readHeader.get() as {
+            materialized: Buffer;
+            checkpoint: Buffer;
+            revision: bigint;
+          };
           const header = JSON.parse(after.checkpoint.toString("utf8"));
           if (
+            !ARCHIVE_ROW_STORAGE_FORMAT.equals(after.materialized) ||
             after.revision !== before.revision + 1n ||
             (collect
               ? canonicalJson(header) !== canonicalJson(expected)

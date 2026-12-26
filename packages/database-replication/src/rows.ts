@@ -30,6 +30,8 @@ import { decodeStoredKey } from "./stored-values";
 import { storedPayloadSizeSql } from "./stored-payload";
 
 export const ROW_STORAGE_FORMAT = Buffer.from("replica-rows-v3");
+// 旧版只理解完整历史，不能让它把截断的后续事件从原点再执行一遍。
+export const ARCHIVE_ROW_STORAGE_FORMAT = Buffer.from("replica-rows-v3-archive-v1");
 /** 先读取长度再取载荷，行数相同的大历史页不能突破原生传输预算。 */
 export function replicaRowsPageSql(
   projection: "baseline" | "COALESCE(materialized,baseline)" | "materialized",

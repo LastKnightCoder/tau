@@ -16,6 +16,7 @@ import { Buffer, encodeUtf8 } from "./bytes";
 import { bytesHash } from "./objects";
 import { readPacket } from "./packet-storage";
 import { encodeStoredRow } from "./row-encoding";
+import { ARCHIVE_ROW_STORAGE_FORMAT } from "./rows";
 import { ReplicaRowRecords } from "./row-records";
 import type { ReplicaStore } from "./store";
 import type { ReplicaObjectProvider } from "./transport";
@@ -213,8 +214,11 @@ export async function resumeReplicaArchive(input: {
     db.transaction(() => {
       advanceRows(store, cut.changes);
       retirePrefix(store, cut.clock, root, task.compact);
-      db.prepare("UPDATE replica_state SET checkpoint=?,revision=revision+1 WHERE id='main'").run(
-        Buffer.from(canonicalJson({ ...header.current, archive: boundary }))
+      db.prepare(
+        "UPDATE replica_state SET checkpoint=?,materialized=?,revision=revision+1 WHERE id='main'"
+      ).run(
+        Buffer.from(canonicalJson({ ...header.current, archive: boundary })),
+        ARCHIVE_ROW_STORAGE_FORMAT
       );
       store.refreshArchiveBoundary();
       store.assertOriginalReplay();

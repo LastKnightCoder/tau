@@ -237,7 +237,7 @@ import {
 } from "./rollup-transfer";
 import { decodeStoredRow, type StoredReplicaRow } from "./row-encoding";
 import { ReplicaRowWitnesses, bindReplicaRowWitnesses, replicaRowWitnesses } from "./row-witness";
-import { ROW_STORAGE_FORMAT, ReplicaRows } from "./rows";
+import { ARCHIVE_ROW_STORAGE_FORMAT, ROW_STORAGE_FORMAT, ReplicaRows } from "./rows";
 import { encodeReplicaProfileMaterial } from "./schema-history";
 import { replicaSqlEncoding } from "./sql-fields";
 import {
@@ -1231,13 +1231,29 @@ export class ReplicaStore {
         existing.actor_id !== configuration.actor
       )
         throw new Error("复制身份或结构不匹配，必须先完成显式迁移或分支初始化");
+      const archived = store.archiveStart() !== undefined;
+      const format = archived ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT;
+      if (
+        archived &&
+        !reader &&
+        !driver.db.readonly &&
+        sameBytes(existing.materialized, ROW_STORAGE_FORMAT)
+      ) {
+        const updated = driver.db
+          .prepare(
+            "UPDATE replica_state SET materialized=? WHERE id='main' AND checkpoint=? AND revision=? AND materialized=?"
+          )
+          .run(format, existing.checkpoint, existing.revision, ROW_STORAGE_FORMAT);
+        if (updated.changes !== 1) throw new Error("REPLICA_PLAN_STALE");
+        existing.materialized = format;
+      }
       if (options.deferUpgradeFrom !== undefined) {
         if (
           reader ||
           !options.backgroundPlan ||
           options.initialization !== "resume" ||
           existing.profile_hash !== options.deferUpgradeFrom ||
-          !sameBytes(existing.materialized, ROW_STORAGE_FORMAT)
+          !sameBytes(existing.materialized, format)
         )
           throw new Error("REPLICA_PROFILE_CHANGED");
         store.#deferredUpgrade = true;
@@ -1245,7 +1261,7 @@ export class ReplicaStore {
       }
       if (existing.profile_hash !== profile.hash) {
         if (reader) throw new Error("REPLICA_PROFILE_CHANGED");
-        if (!sameBytes(existing.materialized, ROW_STORAGE_FORMAT))
+        if (!sameBytes(existing.materialized, format))
           throw new Error(
             "REPLICA_PROFILE_MIGRATION_REQUIRED: 先沿原profile完成旧行存储接管，原材料保留"
           );
@@ -1279,7 +1295,7 @@ export class ReplicaStore {
         }
         return store;
       }
-      if (!sameBytes(existing.materialized, ROW_STORAGE_FORMAT))
+      if (!sameBytes(existing.materialized, format))
         throw new Error("REPLICA_STORAGE_DAMAGED: 不支持开发期同步行格式，原资料保留");
       return store;
     }
@@ -2983,10 +2999,8 @@ export class ReplicaStore {
         previousPart
       );
       this.driver.db
-        .prepare(
-          "UPDATE replica_state SET next_sequence=?,lamport=?,revision=?,materialized=? WHERE id='main'"
-        )
-        .run(sequence, clock, increment(state.revision), ROW_STORAGE_FORMAT);
+        .prepare("UPDATE replica_state SET next_sequence=?,lamport=?,revision=? WHERE id='main'")
+        .run(sequence, clock, increment(state.revision));
       timing.scopeCount = publication?.scopeCount ?? 0;
       return {
         event,
@@ -3082,7 +3096,10 @@ export class ReplicaStore {
       state.epoch !== this.configuration.epoch ||
       state.source_id !== this.configuration.source ||
       state.profile_hash !== this.profile.hash ||
-      !sameBytes(state.materialized, ROW_STORAGE_FORMAT)
+      !sameBytes(
+        state.materialized,
+        candidate.archiveStart() ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT
+      )
     )
       throw new Error("REPLICA_PROFILE_CHANGED");
     if (state.revision !== revision) return;
@@ -3285,7 +3302,10 @@ export class ReplicaStore {
             current.source_id !== this.configuration.source ||
             current.epoch !== this.configuration.epoch ||
             current.profile_hash !== this.profile.hash ||
-            !sameBytes(current.materialized, ROW_STORAGE_FORMAT) ||
+            !sameBytes(
+              current.materialized,
+              writer.archiveStart() ? ARCHIVE_ROW_STORAGE_FORMAT : ROW_STORAGE_FORMAT
+            ) ||
             db
               .prepare("SELECT active FROM replica_install_context WHERE id='main'")
               .pluck()
