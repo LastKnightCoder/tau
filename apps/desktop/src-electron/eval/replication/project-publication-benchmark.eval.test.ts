@@ -24,6 +24,7 @@ import { managedReplicaDatabase } from "../../main/modules/database-replication/
 import {
   canonicalJson,
   encodeReplicaEvent,
+  readReplicaPublicationFrame,
   wrapReplicaPublicationFrame,
   referenceKey,
   sqlValue,
@@ -1269,8 +1270,10 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
     }
     expect(BigInt(changed.store.localSequence())).toBe(BigInt(before) + 1n);
     const store = changed.store;
+    const visit = configuration.actor + "#" + store.localSequence();
     const beforePublication = store.frames();
     store.write(db => db.exec("UPDATE project_item SET update_time=4 WHERE id=4"));
+    const item = configuration.actor + "#" + store.localSequence();
     const inflight = store.flushPublicationsRemote();
     store.write(db =>
       db.exec(
@@ -1278,10 +1281,24 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
       )
     );
     expect((await inflight).pending).toBe(true);
-    expect((await store.flushPublicationsRemote()).waiting).toContain(
-      "desktop#" + store.localSequence()
-    );
-    expectSameFrames(store, beforePublication);
+    expect((await store.flushPublicationsRemote()).waiting).toContain(item);
+    const expectNext = (previous: readonly Uint8Array[], id: string, table: string) => {
+      const frames = store.frames();
+      expect(frames).toHaveLength(previous.length + 1);
+      previous.forEach((bytes, index) => expect(Buffer.compare(bytes, frames[index])).toBe(0));
+      const next = readReplicaPublicationFrame(
+        frames[previous.length],
+        store.profile,
+        store.limits
+      );
+      expect(next).toMatchObject({
+        group: { events: [id] },
+        event: { id, mutations: [{ kind: "update", row: { table } }] },
+      });
+      return { frames, dependencies: next?.event.dependencies };
+    };
+    // 项目浏览记录是本次正文修改的前置，正文尚未就绪时只允许它单独发出。
+    const published = expectNext(beforePublication, visit, "project");
     expect(
       events.some(
         event =>
@@ -1293,7 +1310,7 @@ it("关库与重开的页核验只在隔离线程执行，水位变化拒用旧�
     ).toBe(true);
     store.write(db => db.exec("DELETE FROM content_document_intents WHERE intent_id='editing'"));
     expect((await store.flushPublicationsRemote()).pending).toBe(false);
-    expect(store.frames().length).toBeGreaterThan(beforePublication.length);
+    expect(expectNext(published.frames, item, "project_item").dependencies).toContain(visit);
     expect(changed.store.driver.db.pragma("foreign_key_check")).toEqual([]);
   } finally {
     await changed.close();

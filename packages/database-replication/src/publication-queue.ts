@@ -1,4 +1,11 @@
 import {
+  publicationSchedule,
+  waitingForPublication,
+  type PublicationComponent,
+  atomicPart,
+  directedLinks,
+} from "./publication-schedule";
+import {
   ReplicaDiagnostics,
   replicaDiagnosticId,
   type ReplicaDiagnosticDetail,
@@ -223,12 +230,6 @@ export interface PublicationPlan {
   readonly checkedScopes: number;
 }
 
-interface DiscoveryBudget {
-  members: number;
-  links: number;
-  bytes: number;
-}
-
 /** 等待、依赖和范围与原事件同事务保存；内存仅保留公平轮询位置。 */
 export class ReplicaPublicationQueue {
   private after = "";
@@ -245,7 +246,8 @@ export class ReplicaPublicationQueue {
   capture(
     event: ReplicaEvent,
     current: (ref: RowReference) => LogicalRow | undefined,
-    index = new PublicationReferences()
+    index = new PublicationReferences(),
+    previousPart?: string
   ) {
     if (!this.db.inTransaction) throw new Error("待发布事件必须与业务修改同事务保存");
     // 更新使用前值，新增使用本次写入值，下一笔读取不得继承本次事件的旧边。
@@ -265,59 +267,17 @@ export class ReplicaPublicationQueue {
       "INSERT INTO replica_publication_links(event_id,kind,link_key) VALUES(?,?,?)"
     );
     for (const scope of scopes) insert.run(event.id, "scope", scope);
-    if (event.dependencies.length) {
+    insert.run(event.id, "dependency", directedLinks);
+    if (previousPart) insert.run(event.id, "dependency", atomicPart + previousPart);
+    const links = event.dependencies;
+    if (links.length) {
       const dependencies = this.db.prepare(
         "INSERT INTO replica_publication_links(event_id,kind,link_key) SELECT ?,'dependency',value FROM json_each(?)"
       );
-      for (let offset = 0; offset < event.dependencies.length; offset += 256)
-        dependencies.run(event.id, JSON.stringify(event.dependencies.slice(offset, offset + 256)));
+      for (let offset = 0; offset < links.length; offset += 256)
+        dependencies.run(event.id, JSON.stringify(links.slice(offset, offset + 256)));
     }
     return { eventId: event.id, metadataOnly: metadata, scopeCount: scopes.length };
-  }
-
-  private component(seed: string, budget?: DiscoveryBudget) {
-    const queue = [seed],
-      enqueued = new Set([seed]),
-      members: string[] = [],
-      scopes = new Set<string>();
-    const enqueue = (event: string) => {
-      if (!enqueued.has(event)) {
-        enqueued.add(event);
-        queue.push(event);
-      }
-    };
-    const spend = (value: string) =>
-      !budget || (--budget.links >= 0 && (budget.bytes -= value.length * 2) >= 0);
-    const pending = this.db.prepare("SELECT 1 FROM replica_publication_pending WHERE event_id=?");
-    const links = this.db.prepare(
-      `SELECT kind,link_key FROM replica_publication_links WHERE event_id=?`
-    );
-    const reverse = this.db
-      .prepare("SELECT event_id FROM replica_publication_links WHERE kind=? AND link_key=?")
-      .pluck();
-    for (let at = 0; at < queue.length; at++) {
-      const event = queue[at];
-      if (!event || !pending.get(event)) continue;
-      if (budget && --budget.members < 0) return;
-      members.push(event);
-      for (const link of links.iterate(event) as Iterable<{ kind: string; link_key: string }>) {
-        if (!spend(link.link_key)) return;
-        if (link.kind === "scope") {
-          if (!scopes.has(link.link_key)) {
-            scopes.add(link.link_key);
-            for (const id of reverse.iterate("scope", link.link_key) as Iterable<string>) {
-              if (!spend(id)) return;
-              enqueue(id);
-            }
-          }
-        } else enqueue(link.link_key);
-      }
-      for (const id of reverse.iterate("dependency", event) as Iterable<string>) {
-        if (!spend(id)) return;
-        enqueue(id);
-      }
-    }
-    return { members: members.sort(), scopes: [...scopes].sort() };
   }
 
   get cursor() {
@@ -345,28 +305,27 @@ export class ReplicaPublicationQueue {
     const ready: ReplicaPublicationGroup[] = [],
       waiting: string[] = [],
       failed: PublicationPlan["failed"] = [],
-      seen = new Set<string>();
+      seen = new Set<string>(),
+      preparing = new Set<string>();
     let checkedScopes = 0;
-    for (const seed of page.slice(0, limit)) {
-      if (seen.has(seed.event_id)) continue;
-      const component =
-        foreground === "metadata" && freshEvent?.scopeCount
-          ? undefined
-          : this.component(seed.event_id, budget);
-      // 超限分量整体留给传输轮次，不拿不完整的边集作封存依据。
-      if (!component || (foreground === "metadata" && component.scopes.length)) {
-        waiting.push(seed.event_id);
-        break;
-      }
+    let resume = !freshEvent && page.length > limit ? page[limit - 1].event_id : "";
+    const check = (component: PublicationComponent, seed: string) => {
       for (const member of component.members) seen.add(member);
-      if (!component.members.length) continue;
+      if (!component.members.length) return;
+      if (
+        component.predecessors.some(id => !preparing.has(id)) ||
+        (foreground === "metadata" && component.scopes.length)
+      ) {
+        for (const id of component.members) waiting.push(id);
+        return;
+      }
       try {
         const blocked = component.scopes.find(scope => {
           checkedScopes++;
           return !this.policy.ready(scope, committedChanges);
         });
         if (blocked !== undefined) {
-          waiting.push(...component.members);
+          for (const id of component.members) waiting.push(id);
           let scopeDetail: ReplicaDiagnosticDetail = {};
           try {
             scopeDetail = this.policy.diagnosticScope?.(blocked) ?? {};
@@ -374,29 +333,43 @@ export class ReplicaPublicationQueue {
             /* 诊断不能改变封存结果。 */
           }
           this.diagnostics?.changed("capture", "publication", {
-            eventHash: replicaDiagnosticId(seed.event_id),
+            eventHash: replicaDiagnosticId(seed),
             scopeHash: replicaDiagnosticId(blocked),
             reason: "scope",
             ...scopeDetail,
             pending: component.members.length,
           });
-          continue;
+          return;
         }
         const group: ReplicaPublicationGroup = {
           id: `publication:${createHash("sha256").update(canonicalJson(component.members)).digest("hex")}`,
           events: component.members,
         };
         ready.push(group);
+        for (const member of component.members) preparing.add(member);
       } catch (error) {
         failed.push({
-          event: seed.event_id,
+          event: seed,
           error: error instanceof Error ? error.message : String(error),
           members: component.members,
         });
       }
+    };
+    for (const seed of page.slice(0, limit)) {
+      if (seen.has(seed.event_id)) continue;
+      const components =
+        foreground === "metadata" && freshEvent?.scopeCount
+          ? undefined
+          : publicationSchedule(this.db, seed.event_id, seen, budget);
+      if (!components) {
+        waiting.push(seed.event_id);
+        if (!freshEvent && seed !== page.at(-1)) resume = seed.event_id;
+        break;
+      }
+      for (const component of components) check(component, component.members[0]);
     }
     return {
-      after: !freshEvent && page.length > limit ? page[limit - 1].event_id : "",
+      after: resume,
       ready,
       waiting,
       failed,
@@ -411,6 +384,7 @@ export class ReplicaPublicationQueue {
   install(plan: PublicationPlan, freshEvent?: CapturedPublication) {
     if (!this.db.inTransaction) throw new Error("复制发布封存必须在原事务中执行");
     const sealed: string[] = [],
+      waiting = [...plan.waiting],
       failed: { event: string; error: string }[] = [];
     const recordFailure = (event: string, error: string, members: readonly string[]) => {
       this.db
@@ -423,6 +397,10 @@ export class ReplicaPublicationQueue {
     for (const item of plan.failed) recordFailure(item.event, item.error, item.members);
     for (const group of plan.ready) {
       try {
+        if (waitingForPublication(this.db, group.events)) {
+          for (const id of group.events) waiting.push(id);
+          continue;
+        }
         this.db.transaction(() => {
           this.seal(group, freshEvent);
           this.db
@@ -446,7 +424,7 @@ export class ReplicaPublicationQueue {
     );
     return {
       sealed,
-      waiting: plan.waiting,
+      waiting,
       failed,
       hasMore: !!plan.after,
       pending,

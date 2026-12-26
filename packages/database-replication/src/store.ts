@@ -204,6 +204,7 @@ import {
   type PublicationPlan,
   type ReplicaPublicationPolicy,
 } from "./publication-queue";
+import { publicationConstraints } from "./publication-constraints";
 import { ReplicaReferenceIndex } from "./reference-index";
 import { completeReplicaReferenceStorage, writeReplicaReferenceBasis } from "./reference-storage";
 import {
@@ -868,6 +869,7 @@ export class ReplicaStore {
   #eventWindow: ReplicaEventWindow | undefined;
   #publicationReplayRequired = true;
   readonly #publicationQueue: ReplicaPublicationQueue | undefined;
+  readonly #publicationConstraints?: ReturnType<typeof publicationConstraints>;
   #captureReferences?: { stamp: string; index: PublicationReferences };
   readonly #publicationPolicy: ReplicaPublicationPolicy | undefined;
   readonly #chunkedBlobs: ChunkedBlobVerifier;
@@ -1086,6 +1088,10 @@ export class ReplicaStore {
       options.publicationPolicy?.(driver.db, profile, codecs)
     );
     this.#publicationPolicy = publicationPolicy;
+    if (publicationPolicy)
+      this.#publicationConstraints = publicationConstraints(driver.db, profile, bytes =>
+        this.replayEvent(bytes, true)
+      );
     this.#publicationQueue =
       publicationPolicy &&
       new ReplicaPublicationQueue(
@@ -2941,11 +2947,19 @@ export class ReplicaStore {
               dependencies: [...captured.event.dependencies, previousPart].sort(),
             }
           : captured.event;
-      const event = validateCapturedEvent(input, this.profile, this.limits);
+      let event = validateCapturedEvent(input, this.profile, this.limits);
+      const rows = appendLocalReplicaEvent(this.profile, captured.observedRows, event, this.codecs);
+      const observed = new Map(captured.observedRows.map(row => [referenceKey(row.ref), row]));
+      const ordered = this.#publicationConstraints?.(event, observed, rows, ref =>
+        this.rowStorage.current(ref)
+      );
+      if (ordered && ordered !== event) {
+        event = validateCapturedEvent(ordered, this.profile, this.limits);
+        timing.dependencyCount = event.dependencies.length;
+      }
       const payload = encodeCapturedPacket(event, replicaFieldStorage(this.driver.db).put);
       if (payload.length > this.limits.maxBytes) throw new Error("复制包超出接纳预算");
       timing.encodeMs = lap();
-      const rows = appendLocalReplicaEvent(this.profile, captured.observedRows, event, this.codecs);
 
       this.driver.db
         .prepare("INSERT INTO replica_events(id,actor,sequence,lamport,payload) VALUES(?,?,?,?,?)")
@@ -2957,7 +2971,6 @@ export class ReplicaStore {
       persistBindings(this.driver.db, captured.bindings, this.profile);
       this.rowStorage.save(rows, event.id);
       this.#referenceIndex?.update(rows);
-      const observed = new Map(captured.observedRows.map(row => [referenceKey(row.ref), row]));
       // 更新仍以旧行追溯原引用；新增行直接复用同一事务刚保存的事实。
       for (const row of rows) {
         const key = referenceKey(row.ref);
@@ -2966,7 +2979,8 @@ export class ReplicaStore {
       const publication = this.#publicationQueue?.capture(
         event,
         ref => observed.get(referenceKey(ref)) ?? this.rowStorage.current(ref),
-        references
+        references,
+        previousPart
       );
       this.driver.db
         .prepare(
