@@ -102,8 +102,6 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 [通用数据库增量同步](./tasks/database-sync/README.md) 收敛通用存储契约、存量库改造、跨端驱动与原位更新的实施方案。
 
-[增量同步长期存储治理](./tasks/replication-retention/README.md) 说明如何按日常共同进度并行归档、在手机上独立恢复和安全回收旧日志，按六个里程碑列出提交与验收条件。
-
 [WebSocket 实时同步插件设计与验收](./tasks/database-sync/websocket-push-proposal.md) 记录初始调研、已确认可选契约、实时调度与防漏方案、演进层次对比和机器验收边界。
 [每库数据目录与安全迁移](./tasks/library-data-directories/README.md) 记录首次建库、库作用域资源与模型、旧数据提取、失败恢复以及合成和真实库副本验证。
 

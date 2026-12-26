@@ -12,7 +12,12 @@ import { archiveRetirements } from "./archive-retirement";
 import { archiveBasis } from "./archive-basis";
 import { archiveInstallations } from "./archive-boundary";
 import { type ReplicaArchiveTask } from "./archive-coordinator";
-import { invalidArchive } from "./archive-pages";
+import {
+  archiveDirectory,
+  invalidArchive,
+  readArchiveDirectory,
+  writeArchiveDirectory,
+} from "./archive-pages";
 import {
   archivePageReader,
   archiveRoot,
@@ -81,15 +86,20 @@ export async function openReplicaArchive(
   provider: Pick<ReplicaObjectProvider, "get">,
   task: ReplicaArchiveTask,
   id: string,
-  check: (actor?: string) => Promise<void> = async () => undefined
+  check: (actor?: string) => Promise<void> = async () => undefined,
+  beforeFiles?: () => Promise<void>
 ): Promise<VerifiedReplicaRollup> {
   if (!hashPattern.test(id) || !hashPattern.test(task.target)) invalidArchive();
   await check();
   const root = archiveRoot(task);
   const bytes = await provider.get(root + "roots/" + id + ".bin");
   if (!bytes || bytes.length > maxRoot || bytesHash(bytes) !== id) invalidArchive();
-  const { header, pages, clock } = decodeArchiveRoot(bytes, task);
-  const reader = archivePageReader(provider, root, pages);
+  const { header, reader, clock, payload } = await readArchiveRoot(
+    provider,
+    bytes,
+    task,
+    beforeFiles
+  );
   const rollup: VerifiedReplicaRollup = {
     id,
     manifest: { ...header, parts: [] },
@@ -99,6 +109,7 @@ export async function openReplicaArchive(
   };
   archiveInstallations.set(rollup, {
     manifest: decodeUtf8(bytes),
+    payload,
     check,
     reader,
     boundary: { root: id, target: task.target, clock, covered: task.candidate },
@@ -206,20 +217,48 @@ export async function buildReplicaArchive(input: {
         has: (hash: string) => !!query.get(root, Buffer.from(hash, "hex")),
       };
     }
-    const pages = await publishArchivePages(scoped, source, check, previousFrames);
+    const prefix = archiveRoot(task);
+    const names = new Set<string>();
+    // 已存在的大字段只会被读取，和新上传的文件一样属于本代。
+    const track = (name: string) => {
+      if (!name.startsWith(prefix)) invalidArchive();
+      names.add(name.slice(prefix.length));
+      return name;
+    };
+    const files: typeof scoped = {
+      get: name => scoped.get(track(name)),
+      putImmutable: (name, data) => scoped.putImmutable(track(name), data),
+    };
+    const pages = await publishArchivePages(
+      task.objects ? files : scoped,
+      source,
+      check,
+      previousFrames
+    );
     source.check();
     const basis = await archiveBasis(store, cut.changes, retired);
-    const bytes = encodeUtf8(
-      canonicalJson({
-        basis,
-        format: "tau-replica-archive",
-        version: 1,
-        task,
-        header: source.header,
-        clock: cut.clock.toString(),
-        pages,
-      })
-    );
+    const content = { basis, header: source.header, pages };
+    const identity = { format: "tau-replica-archive", task, clock: cut.clock.toString() };
+    let bytes: Uint8Array;
+    if (task.objects) {
+      const body = encodeUtf8(canonicalJson(content));
+      if (body.length > maxRoot) invalidArchive();
+      const payload = bytesHash(body);
+      await files.putImmutable(prefix + "pages/" + payload + ".bin", body);
+      const directory = await writeArchiveDirectory(scoped, prefix, "files", [...names].sort());
+      bytes = encodeUtf8(
+        canonicalJson({
+          ...identity,
+          version: 2,
+          payload,
+          files: directory,
+          frames: pages.frames,
+          covered: source.header.covered,
+        })
+      );
+    } else {
+      bytes = encodeUtf8(canonicalJson({ ...identity, version: 1, ...content }));
+    }
     if (bytes.length > maxRoot) invalidArchive();
     const root = bytesHash(bytes);
     await scoped.putImmutable(archiveRoot(task) + "roots/" + root + ".bin", bytes);
@@ -282,4 +321,83 @@ export function decodeArchiveRoot(bytes: Uint8Array, task: ReplicaArchiveTask) {
   )
     invalidArchive();
   return { header, pages, clock, basis };
+}
+
+// 试恢复、加入和跨代接续共用同一读取边界，不允许从清单外借用尚未清理的旧页。
+export async function readArchiveRoot(
+  provider: Pick<ReplicaObjectProvider, "get">,
+  bytes: Uint8Array,
+  task: ReplicaArchiveTask,
+  beforeFiles?: () => Promise<void>
+) {
+  const prefix = archiveRoot(task);
+  if (!task.objects) {
+    const decoded = decodeArchiveRoot(bytes, task);
+    return {
+      ...decoded,
+      reader: archivePageReader(provider, prefix, decoded.pages),
+      payload: undefined,
+    };
+  }
+  if (bytes.length > maxRoot) invalidArchive();
+  const text = decodeUtf8(bytes);
+  const value = readObject(JSON.parse(text));
+  const { payload, clock } = value;
+  if (typeof payload !== "string" || !hashPattern.test(payload)) invalidArchive();
+  assertCounter(clock, true);
+  const files = archiveDirectory(value.files);
+  const frames = archiveDirectory(value.frames);
+  const covered = readReplicaAppliedVector(value.covered);
+  if (
+    canonicalJson({
+      format: "tau-replica-archive",
+      version: 2,
+      task,
+      clock,
+      files,
+      frames,
+      covered,
+      payload,
+    }) !== text
+  )
+    invalidArchive();
+  // 手机在确认配对根并登记之前只允许读取根文件。
+  await beforeFiles?.();
+  const names = new Set<string>();
+  let last = "";
+  for await (const name of readArchiveDirectory(provider, prefix, "files", files)) {
+    if (name <= last) invalidArchive();
+    last = name;
+    names.add(prefix + name);
+  }
+  const scoped = {
+    get(name: string) {
+      if (!names.has(name)) invalidArchive();
+      return provider.get(name);
+    },
+  };
+  const body = await scoped.get(prefix + "pages/" + payload + ".bin");
+  if (!body || body.length > maxRoot || bytesHash(body) !== payload) invalidArchive();
+  const content = decodeUtf8(body);
+  const data = readObject(JSON.parse(content));
+  const header = headerFor(data.header, task);
+  const pages = readArchivePages(data.pages);
+  const basis = data.basis;
+  if (
+    typeof basis !== "string" ||
+    !hashPattern.test(basis) ||
+    canonicalJson({ basis, header, pages }) !== content ||
+    canonicalJson(pages.frames) !== canonicalJson(frames) ||
+    canonicalJson(header.covered) !== canonicalJson(covered) ||
+    BigInt(clock) > BigInt(header.clock)
+  )
+    invalidArchive();
+  return {
+    header,
+    pages,
+    clock,
+    basis,
+    payload: content,
+    reader: archivePageReader(scoped, prefix, pages),
+  };
 }

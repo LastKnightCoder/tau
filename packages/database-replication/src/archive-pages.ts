@@ -8,7 +8,7 @@ export interface ArchiveDirectory {
   readonly count: number;
   readonly height: number;
 }
-type Kind = "parts" | "frames" | "fields";
+type Kind = "parts" | "frames" | "fields" | "files";
 type Writer = Pick<ReplicaObjectProvider, "putImmutable">;
 type Reader = Pick<ReplicaObjectProvider, "get">;
 const pageLimit = 256 * 1024;
@@ -44,7 +44,9 @@ function entry(kind: Kind, value: unknown): string {
     !value ||
     value.length > 4096 ||
     encodeUtf8(value).length > 4096 ||
-    (kind !== "parts" && !hashPattern.test(value))
+    (kind === "files"
+      ? !/^(pages|directories)\/[a-f0-9]{64}\.bin$/.test(value)
+      : kind !== "parts" && !hashPattern.test(value))
   )
     invalidArchive();
   return value;

@@ -15,12 +15,13 @@ const allocatedArchiveKey = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9
 
 export function archiveIdentityFilter(
   store: ReplicaStore,
-  covered: Readonly<Record<string, string>>
+  covered: Readonly<Record<string, string>>,
+  profile = store.profile
 ) {
   const allocated = new Set<string>();
   const keyed = new Set<string>();
   const restore = new Set<string>();
-  for (const table of store.profile.tables) {
+  for (const table of profile.tables) {
     for (const field of table.fields) {
       const codec = field.codec ? store.codecs[field.codec] : undefined;
       if (!codec?.restoresSql) continue;
@@ -38,7 +39,7 @@ export function archiveIdentityFilter(
       table.fields.some(field => field.reference && table.keyFields.includes(field.id));
     if (
       needsMapping &&
-      store.profile.tables.some(source =>
+      profile.tables.some(source =>
         source.fields.some(
           field =>
             replicaFieldReferencesTarget(field, table.name) &&
@@ -80,6 +81,39 @@ export function archiveRetirements(
   if (ahead.size > 1) return new Set<string>();
   const tables = new Map(store.profile.tables.map(table => [table.name, table]));
   const eligible = archiveIdentityFilter(store, covered);
+  // 接续时旧根可能已按当时的规则释放身份。核对原始删除事件，不能据此发布新的删除。
+  const previous = new Map<string, ReturnType<typeof archiveIdentityFilter>>();
+  const oldDeletion = store.driver.db
+    .prepare("SELECT payload FROM replica_events WHERE id=? AND equivocated=0")
+    .pluck();
+  const releasedBeforeUpgrade = (row: LogicalRow) => {
+    if (
+      publishing ||
+      !store.previousProfiles.length ||
+      !row.deleted ||
+      row.ref.birth !== "keyed" ||
+      !coveredEvent(covered, row.lifecycleEvent)
+    )
+      return false;
+    const raw = oldDeletion.get(row.lifecycleEvent);
+    if (!(raw instanceof Uint8Array)) return false;
+    const packet = readPacket(store.driver.db, raw);
+    const profile = store.frameProfile(packet);
+    if (!store.previousProfiles.some(prior => prior.hash === profile.hash)) return false;
+    let accepts = previous.get(profile.hash);
+    if (!accepts) {
+      accepts = archiveIdentityFilter(store, covered, profile);
+      previous.set(profile.hash, accepts);
+    }
+    if (!accepts(row.ref)) return false;
+    const event = store.readStoredEvent(packet, profile);
+    return (
+      event.id === row.lifecycleEvent &&
+      event.mutations.some(
+        m => m.kind === "delete" && referenceKey(m.row) === referenceKey(row.ref)
+      )
+    );
+  };
   const targets = new Set<string>();
   const candidates = new Map<string, string[]>();
   const lifetimes = new Map<string, string>();
@@ -101,7 +135,7 @@ export function archiveRetirements(
         if (!extra) return new Set<string>();
         for (const target of extra) references.push(referenceKey(target));
       }
-      if (eligible(ref)) {
+      if (eligible(ref) || releasedBeforeUpgrade(row)) {
         if (ref.birth !== "keyed") {
           const other = lifetimes.get(ref.key);
           if (other) {

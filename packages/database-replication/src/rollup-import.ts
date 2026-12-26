@@ -466,7 +466,11 @@ export async function importReplicaRollup(
       beforeCheckpointInstall: undefined,
       previousProfiles: undefined,
       resolvePreviousProfiles: async (db, current, source) => {
-        if (current.hash !== manifest.current.profile) invalid();
+        const target =
+          archive && input.profileHistory
+            ? input.profileHistory.at(-1)?.profile.hash
+            : manifest.current.profile;
+        if (current.hash !== target) invalid();
         const supplied = resolve ? await resolve(db, current, source) : options.previousProfiles;
         const previous = input.profileHistory
           ? input.profileHistory.slice(0, -1).map(step => step.profile)
@@ -504,8 +508,19 @@ export async function importReplicaRollup(
     restoreOrigins(driver, pages, original, manifest.original.id, spool.db);
     restoreMetadata(driver, pages);
     const schemas = readReplicaRollupSchemas(driver.db, manifest.protocolEpoch, previousEpochs);
-    if (input.profileHistory)
-      verifyRollupHistory(driver.db, input.profileHistory, profiles, manifest.protocolEpoch);
+    if (input.profileHistory) {
+      // 归档按发布时的规则解码，导入端的新增字段由后续已核验的升级路径补齐。
+      const end = archive
+        ? input.profileHistory.findIndex(step => step.profile.hash === manifest.current.profile) + 1
+        : input.profileHistory.length;
+      if (!end) invalid();
+      verifyRollupHistory(
+        driver.db,
+        input.profileHistory.slice(0, end),
+        profiles,
+        manifest.protocolEpoch
+      );
+    }
     verifyOriginals(
       store,
       [...new Map([...profiles, ...schemas].map(profile => [profile.hash, profile])).values()],

@@ -50,6 +50,7 @@ export const archiveInstallations = new WeakMap<
   VerifiedReplicaRollup,
   {
     manifest: string;
+    payload?: string;
     boundary: ArchiveBoundary;
     reader: ReturnType<typeof archivePageReader>;
     check(actor?: string): Promise<void>;

@@ -15,7 +15,22 @@ import { openMobileReplicaProvider } from "../../../../mobile/src/app/plugins/re
 import { setMobileSettingSnapshot } from "../../../../mobile/src/services/mobileSettingsBridge";
 import { createReplicaDeviceCredential } from "@tau/database-replication/registration";
 import { PluginSyncSessions } from "../../main/services/plugin-sync";
-import type { ReplicaArchiveScope } from "@tau/database-replication/archive-coordinator";
+import { canonicalJson } from "@tau/db-schema/replication";
+import {
+  readReplicaArchive,
+  type ReplicaArchiveScope,
+  type ReplicaArchiveTask,
+} from "@tau/database-replication/archive-coordinator";
+import {
+  bytesHash,
+  libraryObjectRoot,
+  schemaHistoryObjectName,
+  type ReplicaObjectProvider,
+} from "@tau/database-replication/transport";
+import {
+  readArchiveDirectory,
+  writeArchiveDirectory,
+} from "@tau/database-replication/archive-pages";
 import { bindVersionModules, loadEngine } from "./rollup-version-fixture";
 import type { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 
@@ -84,15 +99,89 @@ export async function releasedArchiveEngine(onTestFinished: Cleanup) {
   return loadEngine(directory, "releasedDesktop");
 }
 
+// 和移动宿主一致，登记前只允许读取配对指定的根和规则见证。
+export function mobileArchiveJoin(
+  provider: PluginReplicaProvider,
+  scope: Pick<ReplicaArchiveScope, "source" | "epoch">,
+  root: string,
+  proof: { history: string } | { profile: string },
+  substitute?: Uint8Array
+): import("@tau/database-replication/rollup-join").ReplicaJoinObjectProvider {
+  const prefix = libraryObjectRoot(scope.source, scope.epoch);
+  const historyPath =
+    "history" in proof
+      ? schemaHistoryObjectName(scope.source, scope.epoch, proof.history)
+      : prefix + "profiles/" + proof.profile + ".bin";
+  const pin = prefix + "archive-v1/roots/" + root + ".bin";
+  let registered = false;
+  return {
+    listAll: provider.listAll.bind(provider),
+    targetIdentity: provider.targetIdentity,
+    isCurrent: () => provider.isCurrent(),
+    async archive(command) {
+      const reply = await provider.archive?.(command);
+      if (command.command === "register") registered = true;
+      return reply;
+    },
+    async get(name) {
+      if (!registered && name !== historyPath && name !== pin)
+        throw new Error("登记前尝试读取归档数据页");
+      if (name === historyPath && substitute) return substitute;
+      return provider.get(name);
+    },
+  };
+}
+
+export async function verifyIncompleteArchive(
+  provider: ReplicaObjectProvider,
+  scope: ReplicaArchiveScope,
+  task: ReplicaArchiveTask,
+  id: string
+) {
+  const prefix = libraryObjectRoot(scope.source, scope.epoch) + "archive-v1/";
+  const data = await provider.get(prefix + "roots/" + id + ".bin");
+  if (!data || !provider.archive) throw new Error("缺少本次归档");
+  const valid = JSON.parse(Buffer.from(data).toString());
+  const refuse = async (value: unknown) => {
+    const raw = Buffer.from(canonicalJson(value));
+    const hash = bytesHash(raw);
+    await provider.putImmutable(prefix + "roots/" + hash + ".bin", raw);
+    await expect(
+      provider.archive?.({ command: "commit", scope, task, root: hash })
+    ).rejects.toThrow();
+    const state = await readReplicaArchive(provider, scope);
+    expect(state?.parent).toBe(task.parent);
+    expect(state?.task).toEqual(task);
+  };
+  if (valid.version === 1) {
+    valid.header.currentRowCount++;
+    return refuse(valid);
+  }
+  const entries = [];
+  for await (const name of readArchiveDirectory(provider, prefix, "files", valid.files))
+    entries.push(name);
+  const payload = "pages/" + valid.payload + ".bin";
+  expect(entries).toContain(payload);
+  const missing = "pages/" + bytesHash(Buffer.from("not uploaded")) + ".bin";
+  expect(await provider.get(prefix + missing)).toBeUndefined();
+  await expect(
+    provider.putImmutable(prefix + missing, Buffer.from("wrong digest"))
+  ).rejects.toThrow();
+  for (const names of [entries.filter(name => name !== payload), [...entries, missing].sort()]) {
+    const files = await writeArchiveDirectory(provider, prefix, "files", names);
+    await refuse({ ...valid, files });
+  }
+}
+
 export async function startArchiveProvider(
   scope: ReplicaArchiveScope,
   onTestFinished: Cleanup,
-  versions: boolean | "shared" = false,
+  versions: boolean | "shared" | "released" = false,
   backend: ArchiveBackend = "Go"
 ) {
   const directory = mkdtempSync(join(tmpdir(), "tau-archive-provider-"));
   const data = join(directory, "data");
-  const shared = versions === "shared";
+  const shared = typeof versions === "string";
   let worker: WorkerRuntime | undefined;
   const stores = new Map<string, Map<string, string>>();
   const credentials = (actor: string) => {
@@ -160,9 +249,11 @@ export async function startArchiveProvider(
       "git",
       [
         "archive",
-        shared
-          ? "c49aea23a77c5c2b42444f8cfce76ed1152084a7"
-          : "cdaa714c007ca23ac38404cffc90b05e7b41e892",
+        versions === "released"
+          ? "v0.3.0"
+          : shared
+            ? "c49aea23a77c5c2b42444f8cfce76ed1152084a7"
+            : "cdaa714c007ca23ac38404cffc90b05e7b41e892",
         "src",
         ...(backend === "Go" ? ["server"] : []),
         "manifest.json",
@@ -173,7 +264,12 @@ export async function startArchiveProvider(
     if (backend === "Cloudflare") {
       const workerSource = execFileSync(
         "git",
-        ["archive", "b922be8", "cloudflare/src", "cloudflare/test/worker.ts"],
+        [
+          "archive",
+          versions === "released" ? "v0.3.0" : "b922be8",
+          "cloudflare/src",
+          "cloudflare/test/worker.ts",
+        ],
         { cwd: plugin, maxBuffer: 32 * 1024 * 1024 }
       );
       execFileSync("tar", ["-xf", "-", "-C", old], { input: workerSource });

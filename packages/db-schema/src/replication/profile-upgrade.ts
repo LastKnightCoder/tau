@@ -192,21 +192,70 @@ export function replicaProfileUpgrade(
       (additions.get(table.name) ?? []).map(field => [field.id, initialize(table, field, origin)])
     );
   };
+  const creationBeforeDelete = (row: LogicalRow) => {
+    if (row.ref.birth !== "keyed")
+      return Object.values(row.fields).find(field => field.event === row.ref.birth);
+    // 删除替换了生命期时钟。同一代自然键的各身份列必须仍指向同一笔完整创建。
+    const { keyFields, groups } = replicationTable(previous, row.ref.table);
+    if (
+      groups.some(
+        group =>
+          group.some(id => keyFields.includes(id)) && group.some(id => !keyFields.includes(id))
+      )
+    )
+      return;
+    const keys = keyFields.map(id => row.fields[id]);
+    const first = keys[0];
+    return first &&
+      keys.every(
+        field =>
+          field &&
+          !field.sources &&
+          field.event === first.event &&
+          canonicalJson(field.stamp) === canonicalJson(first.stamp)
+      )
+      ? first
+      : undefined;
+  };
   const decodedRows = (input: readonly LogicalRow[], checkpoint: string): LogicalRow[] => {
-    const stamp = { clock: "0", actor: "seed", sequence: "0" };
-    const event = readText(checkpoint);
+    const seed = {
+      stamp: { clock: "0", actor: "seed", sequence: "0" },
+      event: readText(checkpoint),
+    };
     return readLogicalRows(
-      input.map(row => ({
-        ...row,
-        fields: {
-          ...row.fields,
-          ...Object.fromEntries(
-            Object.entries(fields({ row: row.ref, stamp, event })).map(
-              ([id, value]): [string, VersionedField] => [id, { value, stamp, event }]
-            )
-          ),
-        },
-      })),
+      input.map(row => {
+        // 归档中的行可以由事件创建。补列必须沿用创建时的来源，否则计数等合并类型会改变起点。
+        const added = additions.get(row.ref.table);
+        if (!added?.length) return row;
+        const created = row.deleted
+          ? creationBeforeDelete(row)
+          : { stamp: row.lifecycle, event: row.lifecycleEvent };
+        const origin =
+          created &&
+          created.stamp.clock !== "0" &&
+          created.event === created.stamp.actor + "#" + created.stamp.sequence
+            ? created
+            : seed;
+        const { stamp, event } = origin;
+        const values = fields({ row: row.ref, stamp, event });
+        return {
+          ...row,
+          fields: {
+            ...row.fields,
+            ...Object.fromEntries(
+              added.map(({ id, codec }): [string, VersionedField] => [
+                id,
+                {
+                  value: values[id],
+                  stamp,
+                  event,
+                  ...(codec && origin !== seed ? { sources: [event] } : {}),
+                },
+              ])
+            ),
+          },
+        };
+      }),
       next
     );
   };

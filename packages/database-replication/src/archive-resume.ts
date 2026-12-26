@@ -10,9 +10,9 @@ import {
   type LogicalRow,
 } from "@tau/db-schema/replication";
 import { archiveBasis, downloadArchiveBasis } from "./archive-basis";
-import { decodeArchiveRoot } from "./archive-baseline";
+import { readArchiveRoot } from "./archive-baseline";
 import { readReplicaArchiveState, type ReplicaArchiveState } from "./archive-coordinator";
-import { archiveRoot, archivePageReader } from "./archive-transfer";
+import { archiveRoot } from "./archive-transfer";
 import { invalidArchive } from "./archive-pages";
 import { Buffer, encodeUtf8 } from "./bytes";
 import { bytesHash } from "./objects";
@@ -123,7 +123,8 @@ function advanceRows(
   store: ReplicaStore,
   cut: { clock: bigint; changes: ReadonlyMap<string, LogicalRow | null> },
   retired: ReadonlySet<string>,
-  covered: ReplicaArchiveState["covered"]
+  covered: ReplicaArchiveState["covered"],
+  normalize?: (row: LogicalRow) => LogicalRow
 ) {
   const db = store.driver.db;
   const records = new ReplicaRowRecords(db);
@@ -135,6 +136,9 @@ function advanceRows(
   );
   const set = db.prepare(
     "UPDATE replica_rows SET baseline=?,materialized=COALESCE(materialized,baseline),baseline_order=CASE WHEN ? IS NULL THEN NULL ELSE COALESCE(baseline_order,?) END WHERE id=?"
+  );
+  const upgraded = db.prepare(
+    "UPDATE replica_rows SET baseline=?, materialized=?, baseline_order=COALESCE(baseline_order,?) WHERE id=?"
   );
   const { changes } = cut;
   const detached = new Map<string, bigint>();
@@ -175,7 +179,7 @@ function advanceRows(
           continue;
         }
         // 正式根发布以后本机可能新写了弱引用，继续保留它使用的本地编号。
-        if (pinned.has(referenceKey(ref))) detach.run(id);
+        if (!eligible(ref) || pinned.has(referenceKey(ref))) detach.run(id);
         else remove.push(id);
         continue;
       }
@@ -183,7 +187,15 @@ function advanceRows(
         retain(row);
         if (value) retain(value);
       }
-      if (value === undefined) {
+      if (normalize && value !== null) {
+        const base = normalize(value ?? row);
+        upgraded.run(
+          encodeStoredRow(base, dictionary),
+          value ? encodeStoredRow(normalize(row), dictionary) : null,
+          next++,
+          id
+        );
+      } else if (value === undefined) {
         if (pair.materialized === null && original.profile === store.profile.hash) continue;
         promote.run(pair.materialized ?? encodeStoredRow(row, dictionary), next++, id);
       } else {
@@ -273,7 +285,9 @@ export async function resumeReplicaArchive(input: {
     source,
     epoch,
     protocolEpoch: store.protocolEpoch ?? 1,
-    profile: store.profile.hash,
+    profile:
+      store.previousProfiles.find(profile => profile.hash === input.state.profile)?.hash ??
+      store.profile.hash,
     checkpoint: store.publicationCheckpointHeader().id,
     schemaRevision: input.state.schemaRevision,
   });
@@ -299,7 +313,7 @@ export async function resumeReplicaArchive(input: {
   check();
   const bytes = await provider.get(archiveRoot(task) + "roots/" + root + ".bin");
   if (!bytes || bytesHash(bytes) !== root) invalidArchive();
-  const { header, clock, basis, pages } = decodeArchiveRoot(bytes, task);
+  const { header, clock, basis, reader } = await readArchiveRoot(provider, bytes, task);
   const cut = await store.archiveReplayRows(state.covered);
   if (!cut) return false;
   if (cut.clock.toString() !== clock) invalidArchive();
@@ -310,33 +324,49 @@ export async function resumeReplicaArchive(input: {
   const retired = difference ? archiveRetirements(store, state.covered, cut) : new Set<string>();
   if (difference > retired.size) invalidArchive();
   // 跳过多代时，当前根可能仍保留部分有并发尾段的删除身份。只按正式页核对差集。
-  const expected =
-    !basis || difference !== retired.size
-      ? await downloadArchiveBasis(
-          store,
-          archivePageReader(provider, archiveRoot(task), pages),
-          header.baselineRowCount,
-          check,
-          retired
-        )
-      : basis;
-  if (
-    (basis && basis !== expected) ||
-    retired.size !== difference ||
-    (await archiveBasis(store, cut.changes, retired)) !== expected
-  )
+  const upgrading = task.profile !== store.profile.hash;
+  if (upgrading && !store.previousProfiles.some(profile => profile.hash === task.profile))
     invalidArchive();
+  const localDigest =
+    !upgrading && basis && difference === retired.size
+      ? await archiveBasis(store, cut.changes, retired)
+      : undefined;
+  let normalize: ((row: LogicalRow) => LogicalRow) | undefined;
+  if (!basis || localDigest !== basis) {
+    const proof = await downloadArchiveBasis(
+      store,
+      reader,
+      header.baselineRowCount,
+      check,
+      retired,
+      {
+        profile: task.profile,
+        checkpoint: task.checkpoint,
+        basis,
+        covered: state.covered,
+        changes: cut.changes,
+      }
+    );
+    normalize = proof.normalize;
+    if (
+      retired.size !== difference ||
+      (await archiveBasis(store, cut.changes, retired, normalize)) !== proof.digest
+    )
+      invalidArchive();
+  }
   const boundary = { root, target: state.target, clock, covered: state.covered };
   check();
   if (stamp !== store.driver.stamp()) return false;
   try {
     db.transaction(() => {
-      advanceRows(store, cut, retired, state.covered);
+      advanceRows(store, cut, retired, state.covered, normalize);
       retirePrefix(store, cut.clock, root, task.compact);
       db.prepare(
         "UPDATE replica_state SET checkpoint=?,materialized=?,revision=revision+1 WHERE id='main'"
       ).run(
-        Buffer.from(canonicalJson({ ...header.current, archive: boundary })),
+        Buffer.from(
+          canonicalJson({ ...header.current, profile: store.profile.hash, archive: boundary })
+        ),
         ARCHIVE_ROW_STORAGE_FORMAT
       );
       store.refreshArchiveBoundary();

@@ -536,14 +536,21 @@ async function createWorkerClient(
           )
             throw new Error("REPLICA_REQUEST_INVALID: 工作线程未登记检查点读取");
           const anchor = frozenOptions.profileAnchor;
-          const history =
-            anchor?.schemaHistory &&
-            data.name ===
+          const libraryRoot = libraryObjectRoot(
+            frozen.configuration.sourceId,
+            frozen.configuration.epoch
+          );
+          const history = anchor?.schemaHistory
+            ? data.name ===
               schemaHistoryObjectName(
                 frozen.configuration.sourceId,
                 frozen.configuration.epoch,
                 anchor.schemaHistory
-              );
+              )
+            : archivePin &&
+              anchor &&
+              anchor.profileHash !== frozen.configuration.profileHash &&
+              data.name === libraryRoot + "profiles/" + anchor.profileHash + ".bin";
           if (archivePin) {
             checkArchiveTarget();
             if (!verifiedHead) throw new Error("REPLICA_REQUEST_INVALID");
@@ -573,10 +580,7 @@ async function createWorkerClient(
             schemaRevision: anchor?.schemaRevision ?? frozenOptions.schemaRevision,
             profile: anchor?.profileHash ?? frozen.configuration.profileHash,
           };
-          const libraryRoot = libraryObjectRoot(
-            frozen.configuration.sourceId,
-            frozen.configuration.epoch
-          );
+
           const prefixes = [
             replicaCheckpointPrefix(libraryRoot, origin, frozenOptions.protocolEpoch ?? 1),
           ];

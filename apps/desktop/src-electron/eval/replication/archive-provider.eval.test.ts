@@ -3,7 +3,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { canonicalJson } from "@tau/db-schema/replication";
-import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
+import { standardReplicaCodecs } from "@tau/collaboration/replication";
+import {
+  buildReplicaArchive,
+  openReplicaArchive,
+} from "@tau/database-replication/archive-baseline";
 import {
   readReplicaArchive,
   runReplicaArchive,
@@ -19,15 +23,18 @@ import {
   schemaHistoryObjectName,
 } from "@tau/database-replication/transport";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
-import { readArchiveDirectory } from "@tau/database-replication/archive-pages";
+import {
+  readArchiveDirectory,
+  writeArchiveDirectory,
+} from "@tau/database-replication/archive-pages";
 import { encodeReplicaSchemaHistory } from "@tau/database-replication/schema-history";
 import { ReplicaStore } from "@tau/database-replication/store";
 import type { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { importReplicaRollup } from "@tau/database-replication/rollup-import";
 import { readReplicaJoinSource } from "@tau/database-replication/rollup-join";
-import { startArchiveProvider } from "./archive-provider-fixture";
-import { namespace, peer, policies, schema } from "./fixture";
+import { startArchiveProvider, verifyIncompleteArchive } from "./archive-provider-fixture";
+import { exchange, namespace, peer, policies, schema } from "./fixture";
 
 vi.mock("electron", () => ({ app: { getVersion: () => "0.78.4" } }));
 const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
@@ -59,7 +66,6 @@ async function publish(
   provider: PluginReplicaProvider | ReplicaProviderSession,
   checkInvalid = false
 ) {
-  const root = libraryObjectRoot(scope.source, scope.epoch);
   const result = await runReplicaArchive({
     scope,
     provider,
@@ -82,20 +88,7 @@ async function publish(
         check,
       });
       if (!id) throw new Error("未能构建正式基线");
-      if (checkInvalid) {
-        const path = root + "archive-v1/roots/";
-        const data = await provider.get(path + id + ".bin");
-        if (!data) throw new Error("缺少本次归档");
-        const invalid = JSON.parse(Buffer.from(data).toString());
-        invalid.header.currentRowCount++;
-        const raw = Buffer.from(canonicalJson(invalid));
-        const hash = bytesHash(raw);
-        await provider.putImmutable(path + hash + ".bin", raw);
-        await expect(
-          provider.archive?.({ command: "commit", scope, task, root: hash })
-        ).rejects.toThrow();
-        expect((await readReplicaArchive(provider, scope))?.parent).toBe(task.parent);
-      }
+      if (checkInvalid) await verifyIncompleteArchive(provider, scope, task, id);
       return id;
     },
   });
@@ -104,6 +97,330 @@ async function publish(
   expect(state.parent).toBe(result);
   return state;
 }
+
+function archiveObjects() {
+  const objects = new Map<string, Uint8Array>();
+  const provider = {
+    get: async (name: string) => objects.get(name),
+    async putImmutable(name: string, bytes: Uint8Array) {
+      objects.set(name, bytes.slice());
+    },
+  };
+  return { objects, provider };
+}
+
+it("文件清单漏掉归档正文页时，即使远端仍有原件也不能绕过清单恢复", async ({ onTestFinished }) => {
+  const writer = await peer(undefined, ":memory:", "desktop", { storeOptions: options });
+  onTestFinished(() => writer.close());
+  const checkpoint = writer.checkpoint().id;
+  const { objects, provider } = archiveObjects();
+  writer.write(db => db.exec("INSERT INTO notes(title,body) VALUES('saved','retained')"));
+  writer.confirmPeer(
+    bytesHash(writer.preparePeerWatermark({ now: 1, schemaRevision: 1, publishedSequence: "1" }))
+  );
+  const task = {
+    ...namespace,
+    checkpoint,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+    profile: writer.profile.hash,
+    target: bytesHash(Buffer.from("target")),
+    parent: checkpoint,
+    revision: 1,
+    members: ["desktop"],
+    owner: "desktop",
+    round: randomUUID(),
+    covered: {},
+    candidate: { desktop: "1" },
+    objects: true as const,
+  };
+  const id = await buildReplicaArchive({
+    store: writer,
+    provider,
+    task,
+    policies,
+    options,
+    schemaRevision: 1,
+    check,
+  });
+  const prefix = libraryObjectRoot(namespace.source, namespace.epoch) + "archive-v1/";
+  const read = (path: string) => {
+    const bytes = objects.get(prefix + path);
+    if (!bytes) throw new Error("缺少测试归档材料");
+    return JSON.parse(Buffer.from(bytes).toString());
+  };
+  const manifest = read("roots/" + id + ".bin");
+  const payload = read("pages/" + manifest.payload + ".bin");
+  const current = await readArchiveDirectory(
+    provider,
+    prefix,
+    "parts",
+    payload.pages.sections.current
+  ).next();
+  if (current.done) throw new Error("未找到正文页");
+  const omitted = "pages/" + JSON.parse(current.value).hash + ".bin";
+  const files = [];
+  for await (const name of readArchiveDirectory(provider, prefix, "files", manifest.files))
+    files.push(name);
+  expect(files).toContain(omitted);
+  const directory = await writeArchiveDirectory(
+    provider,
+    prefix,
+    "files",
+    files.filter(name => name !== omitted)
+  );
+  const raw = Buffer.from(canonicalJson({ ...manifest, files: directory }));
+  const root = bytesHash(raw);
+  await provider.putImmutable(prefix + "roots/" + root + ".bin", raw);
+  const restore = async () => {
+    const archive = await openReplicaArchive(provider, task, root);
+    for await (const page of archive.pages("current")) expect(page.length).toBeGreaterThan(0);
+  };
+  await expect(restore()).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  expect(objects.has(prefix + omitted)).toBe(true);
+});
+
+async function publishPair(
+  provider: ReturnType<typeof archiveObjects>["provider"],
+  writer: ReplicaStore,
+  phone: ReplicaStore,
+  rules: typeof policies,
+  prior?: ReplicaArchiveState
+): Promise<ReplicaArchiveState> {
+  const schemaRevision = prior ? 2 : 1;
+  const checkpoint = writer.publicationCheckpointHeader();
+  await exchange(writer, phone);
+  for (const store of [writer, phone]) {
+    const bytes = store.preparePeerWatermark({
+      schemaRevision,
+      now: schemaRevision,
+      publishedSequence: store.localSequence(),
+    });
+    store.confirmPeer(bytesHash(bytes));
+    (store === writer ? phone : writer).receivePeer(bytes);
+  }
+  const task = {
+    ...namespace,
+    protocolEpoch: 1,
+    checkpoint: checkpoint.id,
+    profile: writer.profile.hash,
+    schemaRevision,
+    target: bytesHash(Buffer.from("target")),
+    parent: prior?.parent ?? checkpoint.id,
+    members: ["desktop", "phone"],
+    revision: schemaRevision,
+    covered: prior?.covered ?? {},
+    owner: "desktop",
+    round: randomUUID(),
+    candidate: { desktop: writer.localSequence(), phone: phone.localSequence() },
+    objects: true as const,
+  };
+  const root = await buildReplicaArchive({
+    store: writer,
+    provider,
+    task,
+    policies: rules,
+    schemaRevision,
+    options: { ...options, previousProfiles: writer.previousProfiles },
+    check,
+  });
+  if (!root) throw new Error("未能从共同进度发布新基线");
+  return {
+    ...task,
+    parent: root,
+    since: 1,
+    covered: task.candidate,
+    committed: { root, task },
+  };
+}
+
+it.each(["接续前", "接续后"])(
+  "旧根已释放的自然键在升级后%s重建，新规则下删除的计数仍保留",
+  async when => {
+    const original: typeof policies = {
+      ...policies,
+      ratings: { identity: "natural" },
+      stats: { identity: "natural", codecs: { highest: "max-integer@1" } },
+    };
+    const rules: typeof policies = {
+      ...policies,
+      ratings: { identity: "natural", codecs: { extra: "max-integer@1" } },
+      stats: {
+        identity: "natural",
+        codecs: { highest: "max-integer@1", visits: "counter-zero@1" },
+      },
+    };
+    const setup = {
+      policies: original,
+      codecs: standardReplicaCodecs,
+      storeOptions: options,
+      initialize: (db: import("better-sqlite3").Database) =>
+        db.exec(`CREATE TABLE ratings(id TEXT NOT NULL PRIMARY KEY,body TEXT NOT NULL);
+          CREATE TABLE stats(id TEXT NOT NULL PRIMARY KEY, highest INTEGER NOT NULL)`),
+    };
+    let writer = await peer(undefined, ":memory:", "desktop", setup);
+    let phone = await peer(writer.checkpoint(), ":memory:", "phone", {
+      ...setup,
+      driver: (await WasmReplicaRuntime.create()).open(),
+    });
+    const { provider } = archiveObjects();
+    const upgrade = async (store: ReplicaStore) => {
+      const { driver, configuration, profile } = store;
+      store.close({ keepDatabase: true });
+      driver.db.exec(`ALTER TABLE ratings ADD COLUMN extra INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE stats ADD COLUMN visits INTEGER NOT NULL DEFAULT 0`);
+      return ReplicaStore.open(
+        driver,
+        configuration,
+        rules,
+        undefined,
+        undefined,
+        standardReplicaCodecs,
+        {
+          ...options,
+          initialization: "resume",
+          previousProfiles: [profile],
+        }
+      );
+    };
+    try {
+      writer.write(db =>
+        db.exec(
+          "INSERT INTO ratings VALUES('one','before'),('two','other'); INSERT INTO stats VALUES('old',7)"
+        )
+      );
+      writer.write(db => db.exec("DELETE FROM ratings WHERE id='one'; DELETE FROM stats"));
+      const retained = writer.logicalRows().find(row => row.ref.table === "stats");
+      if (!retained?.deleted) throw new Error("缺少删除见证");
+      const a = await publishPair(provider, writer, phone, original);
+      expect(await resumeReplicaArchive({ store: writer, state: a, provider, check })).toBe(true);
+      expect(writer.logicalRows().filter(row => row.deleted)).toEqual([retained]);
+      writer = await upgrade(writer);
+      phone = await upgrade(phone);
+      const recreate = () =>
+        phone.write(db => db.exec("INSERT INTO ratings VALUES('one','after',4)"));
+      if (when === "接续前") recreate();
+      expect(await resumeReplicaArchive({ store: phone, state: a, provider, check })).toBe(true);
+      phone.assertOriginalReplay();
+      if (when === "接续后") recreate();
+      await exchange(phone, writer);
+      writer.write(db => db.exec("UPDATE ratings SET extra=9 WHERE id='two'"));
+      writer.write(db => db.exec("DELETE FROM ratings WHERE id='two'"));
+      const b = await publishPair(provider, writer, phone, rules, a);
+      for (const store of [writer, phone]) {
+        expect(await resumeReplicaArchive({ store, state: b, provider, check })).toBe(true);
+        store.assertOriginalReplay();
+        expect(
+          store.driver.db.prepare("SELECT id,body,extra FROM ratings").safeIntegers().all()
+        ).toEqual([{ id: "one", body: "after", extra: 4n }]);
+        const deleted = store.logicalRows().filter(row => row.deleted);
+        expect(deleted.map(row => row.ref.table).sort()).toEqual(["ratings", "stats"]);
+        expect(deleted.find(row => row.ref.table === "stats")).toMatchObject({
+          ref: retained.ref,
+          lifecycleEvent: retained.lifecycleEvent,
+          fields: { highest: retained.fields.highest },
+        });
+        expect(deleted.find(row => row.ref.table === "ratings")?.fields.extra.value).toEqual({
+          kind: "values",
+          values: [{ kind: "integer", value: "9" }],
+        });
+      }
+      expect(new Set(phone.logicalRows())).toEqual(new Set(writer.logicalRows()));
+    } finally {
+      writer.driver.close();
+      phone.driver.close();
+    }
+  }
+);
+
+it.each(
+  ["desktop", "phone"].flatMap(installed =>
+    ["普通字段", "累计计数"].map(kind => ({ installed, kind }))
+  )
+)(
+  "仅 $installed 安装旧根，另一端跨代接续时未改行的新增字段版本完全相同（$kind）",
+  async ({ installed, kind }) => {
+    const count = kind === "累计计数";
+    const rules = count
+      ? { ...policies, notes: { ...policies.notes, codecs: { visits: "counter-zero@1" } } }
+      : policies;
+    let writer = await peer(undefined, ":memory:", "desktop", { storeOptions: options });
+    const checkpoint = writer.checkpoint();
+    let phone = await peer(checkpoint, ":memory:", "phone", {
+      driver: (await WasmReplicaRuntime.create()).open(),
+      storeOptions: options,
+    });
+    const { provider } = archiveObjects();
+    const upgrade = async (store: ReplicaStore) => {
+      const { driver, configuration, profile } = store;
+      store.close({ keepDatabase: true });
+      driver.db.exec("ALTER TABLE notes ADD COLUMN extra TEXT NOT NULL DEFAULT 'seed'");
+      if (count) driver.db.exec("ALTER TABLE notes ADD COLUMN visits INTEGER NOT NULL DEFAULT 0");
+      return ReplicaStore.open(
+        driver,
+        configuration,
+        rules,
+        undefined,
+        undefined,
+        standardReplicaCodecs,
+        {
+          ...options,
+          initialization: "resume",
+          previousProfiles: [profile],
+        }
+      );
+    };
+    try {
+      writer.write(db =>
+        db.exec("INSERT INTO notes(title,body) VALUES('edit','one'),('keep','two')")
+      );
+      const a = await publishPair(provider, writer, phone, policies);
+      expect(
+        await resumeReplicaArchive({
+          store: installed === "desktop" ? writer : phone,
+          state: a,
+          provider,
+          check,
+        })
+      ).toBe(true);
+      writer = await upgrade(writer);
+      phone = await upgrade(phone);
+      writer.write(db => db.exec("UPDATE notes SET extra='changed' WHERE title='edit'"));
+      const b = await publishPair(provider, writer, phone, rules, a);
+      for (const store of [writer, phone]) {
+        expect(await resumeReplicaArchive({ store, state: b, provider, check })).toBe(true);
+        store.assertOriginalReplay();
+        expect(
+          store.driver.db.prepare("SELECT title,extra FROM notes ORDER BY title").all()
+        ).toEqual([
+          { title: "edit", extra: "changed" },
+          { title: "keep", extra: "seed" },
+        ]);
+      }
+      expect(new Set(phone.logicalRows())).toEqual(new Set(writer.logicalRows()));
+      if (count) {
+        writer.write(db => db.exec("UPDATE notes SET visits=visits+1 WHERE title='keep'"));
+        phone.write(db => db.exec("UPDATE notes SET visits=visits+2 WHERE title='keep'"));
+        await exchange(writer, phone);
+        await exchange(phone, writer);
+        for (const store of [phone, writer]) {
+          store.assertOriginalReplay();
+          expect(
+            store.driver.db
+              .prepare("SELECT visits FROM notes WHERE title='keep'")
+              .safeIntegers()
+              .pluck()
+              .get()
+          ).toBe(3n);
+        }
+        expect(new Set(phone.logicalRows())).toEqual(new Set(writer.logicalRows()));
+      }
+    } finally {
+      phone.driver.close();
+      writer.driver.close();
+    }
+  }
+);
 
 it.each(["desktop", "wasm"])(
   "%s 已归档后拒绝改变原子组，增材升级和重开保留旧根、离线原包与后续序号",
@@ -114,13 +431,7 @@ it.each(["desktop", "wasm"])(
     });
     const { driver, configuration, profile } = writer;
     const checkpoint = writer.checkpoint().id;
-    const objects = new Map<string, Uint8Array>();
-    const provider = {
-      get: async (name: string) => objects.get(name),
-      async putImmutable(name: string, bytes: Uint8Array) {
-        objects.set(name, bytes.slice());
-      },
-    };
+    const { provider } = archiveObjects();
     const open = (source: typeof driver, rules = policies) =>
       ReplicaStore.open(
         source,
@@ -293,14 +604,24 @@ it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1")(
     const archive = root + "archive-v1/";
     const metadata = await owner.get(archive + "roots/" + first.parent + ".bin");
     if (!metadata) throw new Error("缺少正式根");
-    const directory = JSON.parse(Buffer.from(metadata).toString()).pages.fields;
+    const manifest = JSON.parse(Buffer.from(metadata).toString());
+    const payload =
+      manifest.version === 1
+        ? metadata
+        : await owner.get(archive + "pages/" + manifest.payload + ".bin");
+    if (!payload) throw new Error("归档载荷缺失");
+    const directory = JSON.parse(Buffer.from(payload).toString()).pages.fields;
     const field = await readArchiveDirectory(owner, archive, "fields", directory).next();
     if (field.done) throw new Error("后段大字段未入归档");
-    for (const name of ["directories/*.bin", "pages/*.bin", "pages/" + field.value + ".bin"]) {
+    const primary =
+      manifest.version === 1
+        ? ["directories/*.bin", "pages/*.bin"]
+        : ["directories/" + manifest.files.hash + ".bin", "pages/" + manifest.payload + ".bin"];
+    for (const name of [...primary, "pages/" + field.value + ".bin"]) {
       const [path] = f.files(archive + name);
       const original = readFileSync(path);
       try {
-        if (name.includes("*")) writeFileSync(path, Buffer.alloc(original.length));
+        if (primary.includes(name)) writeFileSync(path, Buffer.alloc(original.length));
         else rmSync(path);
         await expect(collect(first)).rejects.toThrow();
         expect((await read()).reclaimed).toBe(false);
@@ -635,7 +956,7 @@ it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1")(
     if (!raw) throw new Error("旧候选丢失");
     // 仅提升声明的覆盖序号仍然缺少该帧的原件见证。
     const incomplete = JSON.parse(Buffer.from(raw).toString());
-    incomplete.header.covered.phone = "1";
+    (incomplete.version === 1 ? incomplete.header.covered : incomplete.covered).phone = "1";
     const modified = Buffer.from(canonicalJson(incomplete));
     await owner.putImmutable(path + bytesHash(modified) + ".bin", modified);
     for (const digest of [id, bytesHash(modified)]) {

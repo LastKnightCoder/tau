@@ -179,7 +179,7 @@ export async function requestMainReplicaRegistrationObservation(
         throw new Error(
           "REPLICA_PROFILE_CHANGED: 两端的资料库结构版本相同，但同步规则不一致。请更新两端 Tau 后重新获取配对码。若仍失败，请发送错误反馈。原资料已保留。"
         );
-      if (!pairing.schemaHistory)
+      if (!pairing.schemaHistory && !pairing.archive)
         throw new Error(
           "REPLICA_SCHEMA_HISTORY_MISSING: 旧配对码缺少升级记录。请在另一台设备更新 Tau，打开原资料库完成同步，再用新配对码加入。原资料已保留。"
         );

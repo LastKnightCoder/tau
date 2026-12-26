@@ -133,7 +133,9 @@ export async function collectReplicaArchive({
     source,
     epoch,
     protocolEpoch: store.protocolEpoch ?? 1,
-    profile: store.profile.hash,
+    profile:
+      store.previousProfiles.find(profile => profile.hash === state.profile)?.hash ??
+      store.profile.hash,
     checkpoint: store.publicationCheckpointHeader().id,
     schemaRevision: state.schemaRevision,
   });

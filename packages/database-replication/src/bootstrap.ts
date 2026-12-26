@@ -248,6 +248,7 @@ export async function prepareReplicaBootstrap(
               ? {
                   rollup: {
                     id: checkpoint.rollup.id,
+                    ...(archive?.payload ? { payload: archive.payload } : {}),
                     manifest: archive?.manifest ?? canonicalJson(checkpoint.rollup.manifest),
                   },
                 }

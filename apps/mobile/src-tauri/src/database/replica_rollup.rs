@@ -22,6 +22,7 @@ pub(super) const INSTALL_METADATA: &[&str] = &[
 pub struct RollupWitness {
     pub id: String,
     pub manifest: String,
+    pub payload: Option<String>,
 }
 fn invalid() -> String {
     "REPLICA_ROLLUP_INVALID: 滚动见证与实际安装不符，原材料保留".into()
@@ -225,6 +226,9 @@ fn verify_readable(
     if value["format"] == "tau-replica-archive" {
         return verify_archive(db, witness, configuration, current, &value);
     }
+    if witness.payload.is_some() {
+        return Err(invalid());
+    }
     let epoch = value["protocolEpoch"].as_u64().ok_or_else(invalid)?;
     if epoch != current
         && !(version["compatibleReadEpochs"]
@@ -272,6 +276,52 @@ fn verify_for_epoch(
     )
 }
 
+fn verify_archive_profile(
+    db: &Connection,
+    task: &Value,
+    configuration: &CaptureConfiguration,
+) -> Result<(), String> {
+    if task["profile"] == configuration.profile_hash {
+        return Ok(());
+    }
+    let raw = super::migrator::get_meta(db, "replica:profile-path")?.ok_or_else(invalid)?;
+    if raw.len() > 65536 {
+        return Err(invalid());
+    }
+    let path: Value = serde_json::from_str(&raw).map_err(|_| invalid())?;
+    let steps = path["steps"].as_array().ok_or_else(invalid)?;
+    if path["version"] != 1
+        || path["sourceId"] != configuration.source_id
+        || path["generation"] != configuration.generation
+        || path["actor"] != configuration.actor
+        || path["epoch"] != configuration.epoch
+        || !steps
+            .last()
+            .is_some_and(|v| v["profile"] == configuration.profile_hash)
+    {
+        return Err(invalid());
+    }
+    let mut previous = 0;
+    let mut seen = BTreeSet::new();
+    for step in steps {
+        let revision = step["schemaRevision"].as_u64().ok_or_else(invalid)?;
+        let key = step["profile"].as_str().ok_or_else(invalid)?;
+        if revision <= previous
+            || !hash(key)
+            || !seen.insert(key)
+            || (step["profile"] == task["profile"]
+                && revision > task["schemaRevision"].as_u64().ok_or_else(invalid)?)
+        {
+            return Err(invalid());
+        }
+        previous = revision;
+    }
+    if !seen.contains(task["profile"].as_str().ok_or_else(invalid)?) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
 fn verify_archive(
     db: &Connection,
     witness: &RollupWitness,
@@ -280,8 +330,26 @@ fn verify_archive(
     value: &Value,
 ) -> Result<(), String> {
     let task = &value["task"];
-    let header = &value["header"];
-    let pages = &value["pages"];
+    let body;
+    let content = match (&witness.payload, value["version"].as_u64()) {
+        (None, Some(1)) if task.get("objects").is_none() => value,
+        (Some(raw), Some(2)) if task["objects"] == true && raw.len() <= 256 * 1024 => {
+            body = serde_json::from_str::<Value>(raw).map_err(|_| invalid())?;
+            if value["payload"] != format!("{:x}", Sha256::digest(raw.as_bytes()))
+                || value["payload"] != super::replica_json::canonical_hash(&body)?
+                || value["frames"] != body["pages"]["frames"]
+                || value["covered"] != body["header"]["covered"]
+                || !body["basis"].as_str().is_some_and(hash)
+                || !value["files"]["hash"].as_str().is_some_and(hash)
+            {
+                return Err(invalid());
+            }
+            &body
+        }
+        _ => return Err(invalid()),
+    };
+    let header = &content["header"];
+    let pages = &content["pages"];
     let cut = counter(&value["clock"])?;
     if !super::replica_reference_storage::archived(db)? {
         return Err(invalid());
@@ -290,12 +358,10 @@ fn verify_archive(
         || !hash(&witness.id)
         || format!("{:x}", Sha256::digest(witness.manifest.as_bytes())) != witness.id
         || super::replica_json::canonical_hash(value)? != witness.id
-        || value["version"] != 1
         || epoch != 1
         || task["protocolEpoch"] != epoch
         || task["source"] != configuration.source_id
         || task["epoch"] != configuration.epoch
-        || task["profile"] != configuration.profile_hash
         || !task["target"].as_str().is_some_and(hash)
         || task["checkpoint"] != header["original"]["id"]
         || header["source"] != task["source"]
@@ -305,13 +371,14 @@ fn verify_archive(
         || header["original"] != header["current"]
         || header["original"]["source"] != configuration.source_id
         || header["original"]["epoch"] != configuration.epoch
-        || header["original"]["profile"] != configuration.profile_hash
+        || header["original"]["profile"] != task["profile"]
         || header["profiles"].as_array().and_then(|v| v.last()) != Some(&task["profile"])
         || cut == 0
         || cut > counter(&header["clock"])?
     {
         return Err(invalid());
     }
+    verify_archive_profile(db, task, configuration)?;
     let frames: u64 = pages["frames"]["count"].as_u64().ok_or_else(invalid)?;
     let count: u64 = db
         .query_row("SELECT count(*) FROM replica_rollup_frames", [], |row| {
@@ -478,6 +545,75 @@ mod tests {
     }
 
     #[test]
+    fn archive_install_requires_the_exact_payload_bound_to_the_root() {
+        use super::super::replica_json::{canonical_bytes, canonical_hash};
+        use serde_json::json;
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(include_str!(
+            "../../../../../packages/db-schema/schema/main/54_replication.sql"
+        ))
+        .unwrap();
+        let configuration = CaptureConfiguration {
+            source_id: "library".into(),
+            generation: "generation".into(),
+            epoch: "epoch".into(),
+            actor: "joined".into(),
+            profile_hash: "a".repeat(64),
+            tables: vec!["facts".into()],
+        };
+        let mut anchor = json!({
+            "protocol":1,"source":"library","epoch":"epoch","profile":configuration.profile_hash,
+            "id":"original-baseline","rows":[]
+        });
+        let target = "b".repeat(64);
+        let covered = json!({"writer":"1"});
+        let frames = json!({"count":1,"height":0,"hash":"c".repeat(64)});
+        let mut payload = json!({
+            "basis":"d".repeat(64),
+            "header":{
+                "format":"tau-replica-rollup","version":1,"protocolEpoch":1,
+                "source":"library","epoch":"epoch","schemaRevision":52,"clock":"1",
+                "original":anchor,"current":anchor,"profiles":[configuration.profile_hash],
+                "covered":covered,"currentRowCount":0,"baselineRowCount":0
+            },
+            "pages":{"frames":frames,"fields":{"height":0,"count":0,"hash":"e".repeat(64)}}
+        });
+        let root = json!({
+            "format":"tau-replica-archive","version":2,"clock":"1","covered":covered,
+            "frames":frames,"files":{"height":0,"count":3,"hash":"f".repeat(64)},
+            "payload":canonical_hash(&payload).unwrap(),
+            "task":{
+                "source":"library","epoch":"epoch","profile":configuration.profile_hash,
+                "schemaRevision":52,"protocolEpoch":1,"target":target,"candidate":covered,
+                "objects":true,"checkpoint":"original-baseline"
+            }
+        });
+        let mut witness = RollupWitness {
+            id: canonical_hash(&root).unwrap(),
+            manifest: String::from_utf8(canonical_bytes(&root).unwrap()).unwrap(),
+            payload: Some(String::from_utf8(canonical_bytes(&payload).unwrap()).unwrap()),
+        };
+        anchor["archive"] =
+            json!({"root":witness.id,"target":target,"clock":"1","covered":covered});
+        db.execute(
+            "INSERT INTO replica_state VALUES('main','library','epoch',?1,'joined',0,1,0,?2,CAST('replica-rows-v3-archive-v1' AS BLOB))",
+            params![configuration.profile_hash, canonical_bytes(&anchor).unwrap()],
+        ).unwrap();
+        db.execute(
+            "INSERT INTO replica_rollup_frames VALUES(unhex(?1),zeroblob(32))",
+            [&witness.id],
+        )
+        .unwrap();
+        verify(&db, &witness, &configuration).unwrap();
+        // 正文结构和行数仍相同，仅替换边界摘要也必须拒绝。
+        payload["basis"] = json!("a".repeat(64));
+        witness.payload = Some(String::from_utf8(canonical_bytes(&payload).unwrap()).unwrap());
+        assert!(verify(&db, &witness, &configuration).is_err());
+        witness.payload = None;
+        assert!(verify(&db, &witness, &configuration).is_err());
+    }
+
+    #[test]
     fn rollup_witness_requires_explicit_epoch_and_exact_installed_originals() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(include_str!(
@@ -498,6 +634,7 @@ mod tests {
         let witness = RollupWitness {
             id: format!("{:x}", Sha256::digest(text.as_bytes())),
             manifest: text,
+            payload: None,
         };
         db.execute(
             "INSERT INTO replica_rollup_state VALUES('main',?1,?2)",

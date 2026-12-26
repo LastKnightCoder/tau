@@ -1,9 +1,11 @@
 import { readReplicaArchiveState } from "./archive-coordinator";
 import { openReplicaArchive } from "./archive-baseline";
+import { decodeReplicaProfileMaterial } from "./schema-history";
 import { invalidArchive } from "./archive-pages";
 import { type ReplicaProgressListener } from "./progress";
 import {
   canonicalJson,
+  classifyReplicaSchemaChange,
   readObject,
   readReplicaAppliedVector,
   replicaVectorCovers,
@@ -303,14 +305,68 @@ export async function readReplicaJoinSource(
       return state.committed;
     };
     const { task, root } = await read("read");
-    const history = await readReplicaJoinHistory(provider, origin, current, schemaRevision);
-    const rollup = await openReplicaArchive(provider, task, root, async actor => {
-      await read("read", actor);
-    });
-    if (history.first.profile.hash !== rollup.manifest.profiles[0])
+    // 第一代配对没有历史链。只接纳正式根和配对同时指定的同一份起点规则。
+    const single = !origin.schemaHistory && origin.profileHash !== current.hash;
+    let path;
+    if (single) {
+      const first = origin.dataScope ?? {
+        schemaRevision: origin.schemaRevision,
+        profile: origin.profileHash,
+      };
+      if (
+        origin.profileHash !== task.profile ||
+        first.profile !== task.profile ||
+        origin.schemaRevision >= schemaRevision ||
+        first.schemaRevision > task.schemaRevision
+      )
+        invalidArchive();
+      const material = await provider.get(
+        libraryObjectRoot(task.source, task.epoch) + "profiles/" + task.profile + ".bin"
+      );
+      if (!material) throw new Error("REPLICA_SCHEMA_HISTORY_MISSING");
+      path = [
+        {
+          schemaRevision: first.schemaRevision,
+          profile: decodeReplicaProfileMaterial(material, task.profile),
+          material,
+        },
+        { schemaRevision, profile: current },
+      ];
+    } else {
+      path = (await readReplicaJoinHistory(provider, origin, current, schemaRevision))
+        .profileHistory;
+    }
+    const published = path.find(step => step.profile.hash === task.profile);
+    if (
+      !published ||
+      published.schemaRevision > task.schemaRevision ||
+      task.schemaRevision > schemaRevision ||
+      path.some(
+        (step, index) =>
+          index > 0 &&
+          classifyReplicaSchemaChange(path[index - 1].profile, step.profile).kind !== "additive"
+      )
+    )
+      throw new Error("REPLICA_SCHEMA_HISTORY_INVALID: 归档与配对规则不符");
+    const register = async () => {
+      await read("register", origin.actor);
+    };
+    const rollup = await openReplicaArchive(
+      provider,
+      task,
+      root,
+      async actor => {
+        await read("read", actor);
+      },
+      register
+    );
+    if (
+      path[0]?.profile.hash !== rollup.manifest.profiles[0] ||
+      (single && rollup.manifest.profiles.length !== 1)
+    )
       throw new Error("REPLICA_SCHEMA_HISTORY_INVALID: 归档起点与配对规则不符");
-    await read("register", origin.actor);
-    return { rollup, schemaRevision, profileHistory: history.profileHistory };
+    if (!task.objects) await register();
+    return { rollup, schemaRevision, profileHistory: path };
   }
   if (protocolEpoch !== undefined && protocolEpoch >= 1)
     await (verifySchema

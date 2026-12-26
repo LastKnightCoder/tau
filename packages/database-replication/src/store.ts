@@ -8529,6 +8529,10 @@ export class ReplicaStore {
       this.#archive = archiveBoundary(this.state().checkpoint) ?? null;
     return this.#archive ?? undefined;
   }
+  upgradeArchiveRow(row: unknown, profile: string, checkpoint: string) {
+    if (!this.#history.accepts(profile)) throw new Error("REPLICA_SCHEMA_HISTORY_INVALID");
+    return this.#history.rows([row], profile, checkpoint)[0];
+  }
   async archiveReplayRows(candidate: Readonly<Record<string, string>>) {
     this.requireLocalPlanning();
     const stamp = this.driver.stamp();
