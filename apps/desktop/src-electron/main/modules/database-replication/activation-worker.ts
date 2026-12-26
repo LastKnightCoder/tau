@@ -44,15 +44,21 @@ export interface JoinJob {
   inode: bigint;
   configuration: ReplicaConfiguration;
   anchor: ProfileAnchor;
+  archiveAvailable?: boolean;
   profileHash: string;
   schemaRevision: number;
   policies: Readonly<Record<string, TablePolicy>>;
 }
-export type JoinRequest = { id: number; op: "get" | "list"; name: string; after?: string };
+export type JoinRequest = {
+  id: number;
+  op: "get" | "list" | "read" | "register";
+  name: string;
+  after?: string;
+};
 export type JoinReply =
   | {
       id: number;
-      value: Uint8Array | Awaited<ReturnType<ReplicaObjectProvider["list"]>> | undefined;
+      value: unknown;
     }
   | { cancelled: true };
 
@@ -160,7 +166,7 @@ export function runActivationWorker(
   diagnostics?: Pick<ReplicaStore["diagnostics"], "forward">,
   confirm?: (step: UpgradeStep) => Promise<void>,
   handlers?: {
-    join?: Pick<ReplicaObjectProvider, "get" | "list"> & ReplicaListingProvider;
+    join?: Pick<ReplicaObjectProvider, "get" | "list" | "archive"> & ReplicaListingProvider;
     installation?: (step: InstallationStep) => void;
     references?: () => void;
     capture?: (commit: DesktopCaptureCommit) => void;
@@ -222,7 +228,26 @@ export function runActivationWorker(
               name.split("/").includes("..")
             )
               throw new Error("REPLICA_JOIN_INVALID: 读取超出配对范围");
-            const value = op === "list" ? await list(name, after) : await handlers.join.get(name);
+            let value: unknown;
+            if (op === "read" || op === "register") {
+              if (job.kind !== "join" || !after || !handlers.join.archive || name !== root)
+                throw new Error("REPLICA_JOIN_INVALID");
+              const pin = job.anchor.archive;
+              value = await handlers.join.archive({
+                command: op,
+                scope: {
+                  source: job.configuration.source,
+                  epoch: job.configuration.epoch,
+                  protocolEpoch: 1,
+                  profile: job.profileHash,
+                  schemaRevision: job.schemaRevision,
+                  checkpoint: pin?.checkpoint ?? after,
+                },
+                ...(op === "register" && pin
+                  ? { pin: { target: pin.target, root: pin.root } }
+                  : {}),
+              });
+            } else value = op === "list" ? await list(name, after) : await handlers.join.get(name);
             signal?.throwIfAborted();
             worker.postMessage({ id, value } satisfies JoinReply);
           } catch (error) {

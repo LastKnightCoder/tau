@@ -1,3 +1,4 @@
+import { mobileArchivePairing } from "./replica-background";
 import { createReplicaList } from "@tau/database-replication/object-listing";
 import type { ReplicaProgressListener } from "@tau/database-replication/progress";
 import { canKeepTableResource } from "@tau/collaboration";
@@ -213,7 +214,17 @@ export async function describeMobileReplicaLibrary(input: ObservationInput) {
   input.check();
   assertContentWriteContext(input.context);
   const original = inspected.dataScope;
+  const archive = await mobileArchivePairing(input.context);
+  input.check();
+  if (
+    registration.archive &&
+    (!archive ||
+      registration.archive.target !== archive.target ||
+      registration.archive.checkpoint !== archive.checkpoint)
+  )
+    throw new Error("REPLICA_PAIRING_NOT_READY");
   return replicaPairing(registration, {
+    archive,
     profileHash: inspected.profile.hash,
     schemaRevision: SCHEMA_REVISION,
     ...(original &&
@@ -787,8 +798,11 @@ export async function installMobileReplicaLibrary(
       provider: ReplicaObjectProvider;
       retired: { actor: string; digest: string };
     };
-    readonly checkpointProvider: Pick<ReplicaObjectProvider, "get"> &
-      Partial<Pick<ReplicaObjectProvider, "list">>;
+    readonly checkpointProvider: Pick<
+      ReplicaObjectProvider,
+      "get" | "archive" | "targetIdentity" | "isCurrent"
+    > &
+      Partial<Pick<ReplicaObjectProvider, "list">> & { ensureConnected?(): Promise<void> };
     readonly signal?: AbortSignal;
   }
 ) {
@@ -888,6 +902,7 @@ export async function installMobileReplicaLibrary(
       if (!cleanup) await current();
       return value;
     };
+    await input.checkpointProvider.ensureConnected?.();
     await bootstrapMobileReplicaWorker(
       { database: prepared.candidate.name, configuration },
       {
@@ -899,6 +914,22 @@ export async function installMobileReplicaLibrary(
       check,
       transport,
       {
+        ...(input.checkpointProvider.archive
+          ? {
+              get targetIdentity() {
+                return input.checkpointProvider.targetIdentity;
+              },
+              isCurrent: () => input.checkpointProvider.isCurrent?.() !== false,
+              archive: async (
+                command: import("@tau/database-replication/archive-coordinator").ReplicaArchiveCommand
+              ) => {
+                await current();
+                const result = await input.checkpointProvider.archive?.(command);
+                await current();
+                return result;
+              },
+            }
+          : {}),
         ...(listCheckpointObjects
           ? {
               async list(prefix: string, after?: string) {
@@ -1138,6 +1169,7 @@ export async function restoreMobileReplicaRegistration(input: {
           schemaRevision: registration.schemaRevision,
           dataScope: registration.dataScope,
           schemaHistory: registration.schemaHistory,
+          archive: registration.archive,
         },
         ...(!inspected.initialized
           ? registration.initialization === "join"

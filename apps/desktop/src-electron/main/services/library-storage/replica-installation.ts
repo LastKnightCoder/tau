@@ -161,10 +161,16 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
           },
           async checkpoint(profile) {
             await current();
+            await input.checkpointProvider.ensureConnected?.();
             const list =
               input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
             return readReplicaJoinSource(
               {
+                get targetIdentity() {
+                  return input.checkpointProvider.targetIdentity;
+                },
+                isCurrent: () => input.checkpointProvider.isCurrent?.() !== false,
+                archive: input.checkpointProvider.archive?.bind(input.checkpointProvider),
                 async get(name) {
                   await current();
                   const value = await cacheRead(name);

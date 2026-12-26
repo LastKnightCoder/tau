@@ -1,3 +1,5 @@
+import type { ReplicaArchiveState } from "./archive-coordinator";
+import { inspectReplicaArchiveSource } from "./archive-inspection";
 import type { ReplicaProgressListener } from "./progress";
 import {
   intakeLimit,
@@ -165,6 +167,10 @@ export class PlannedReplicaEndpoint {
   #listeners = new Set<(change: ReplicaCommitted) => void>();
   profile!: ReplicationProfile;
   #checkpoint!: ReplicaCheckpoint;
+  #archive?: import("./archive-boundary").ArchiveBoundary;
+  archiveStart() {
+    return this.#archive;
+  }
   #history!: ReplicaProfileHistory;
   #cache: NativePlanningCache | undefined;
   #snapshots = 0;
@@ -193,6 +199,7 @@ export class PlannedReplicaEndpoint {
       async store => {
         this.profile = store.profile;
         this.#checkpoint = store.publicationCheckpointHeader();
+        this.#archive = store.archiveStart();
         this.#history = new ReplicaProfileHistory(
           store.driver,
           store.profile,
@@ -909,6 +916,16 @@ export class PlannedReplicaEndpoint {
       return store.preparePeerWatermark(input);
     });
   }
+  inspectArchive(state: ReplicaArchiveState) {
+    return this.mutate(
+      async store => {
+        await this.preparePageRead(store, "peers");
+        await this.preparePageRead(store, "horizon");
+        return inspectReplicaArchiveSource(store, state);
+      },
+      { verifyOnly: true }
+    );
+  }
   peerView(mode?: "maintenance") {
     return this.mutate(async store => {
       await this.preparePageRead(store, "peers");
@@ -1224,8 +1241,12 @@ export class PlannedReplicaEndpoint {
     const known: string[] = [];
     for (let offset = 0; offset < unique.length; offset += 256) {
       const page = unique.slice(offset, offset + 256);
+      const archived = this.#archive
+        ? ` UNION SELECT lower(hex(encoding_hash)) AS encoding_id FROM replica_rollup_frames WHERE manifest_hash=x'${this.#archive.root}' AND encoding_hash IN(${page.map(hash => `x'${hash}'`).join(",")})`
+        : "";
       const rows = await this.query(
-        `SELECT encoding_id FROM replica_inbox WHERE encoding_id IN(${page.map(hash => `'${hash}'`).join(",")})`
+        `SELECT encoding_id FROM replica_inbox WHERE encoding_id IN(${page.map(hash => `'${hash}'`).join(",")})` +
+          archived
       );
       for (const row of rows) {
         if (typeof row.encoding_id !== "string") throw new Error("手机收件身份损坏");

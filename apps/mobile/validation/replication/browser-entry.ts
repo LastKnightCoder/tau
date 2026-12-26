@@ -12,6 +12,8 @@ import type { CapturedSourceConfiguration } from "@tau/database-replication/capt
 import { createMobileCapturePlanner, type ReplicaInvoke } from "../../src/services/replica-capture";
 import {
   buildMobileLocalReplay,
+  bootstrapMobileReplicaWorker,
+  mobileReplicaArchive,
   createMobileReplicaWorker,
   prepareOfflineCaptures,
 } from "../../src/services/replica-worker/endpoint";
@@ -46,6 +48,115 @@ export interface BrowserReplicaFixture {
   schema: string;
   relayToken: string;
 }
+export async function runMobileArchive(fixture: BrowserReplicaFixture) {
+  const { native, transport } = browserNativePort();
+  const scope = { database: "library", configuration: fixture.configuration };
+  const options = { policies: fixture.policies };
+  setActiveDatabase(scope.database);
+  const worker = await createMobileReplicaWorker(
+    scope,
+    { ...options, bootstrap: "create" },
+    () => undefined,
+    transport
+  );
+  let sync: AutomaticReplicaSync | undefined;
+  try {
+    const actor = scope.configuration.actor;
+    const token = await window.openArchiveRelay();
+    const provider = new HttpReplicaProvider(location.origin, fixture.relayToken, {
+      archive: { actor, token },
+    });
+    const write = () =>
+      native({ action: "write", sql: "UPDATE browser_facts SET score=score+1 WHERE id=1" });
+    await write();
+    await write();
+    sync = new AutomaticReplicaSync(
+      worker.endpoint,
+      provider,
+      SCHEMA_REVISION,
+      60000,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "idle",
+      mobileReplicaArchive(
+        scope,
+        options,
+        worker,
+        provider,
+        SCHEMA_REVISION,
+        new AbortController().signal,
+        undefined,
+        transport
+      )
+    );
+    await sync.start();
+    await window.waitForArchive();
+    await write();
+    await sync.flush();
+    return (await worker.endpoint.peerPosition?.())?.applied[actor];
+  } finally {
+    await sync?.stop();
+    await worker.close();
+    setActiveDatabase("");
+  }
+}
+
+export async function joinMobileArchive(input: {
+  fixture: BrowserReplicaFixture;
+  token: string;
+  archive?: ReplicaRegistration["archive"];
+}) {
+  const { native, transport } = browserNativePort();
+  const { fixture, archive, token } = input;
+  const { configuration, policies } = fixture;
+  const scope = { database: "library", configuration };
+  const provider = new HttpReplicaProvider(location.origin, fixture.relayToken, {
+    archive: { actor: configuration.actor, token },
+  });
+  const profileAnchor = { ...configuration, archive, schemaRevision: SCHEMA_REVISION };
+  setActiveDatabase(scope.database);
+  try {
+    await bootstrapMobileReplicaWorker(
+      scope,
+      { policies, bootstrap: "join", schemaRevision: SCHEMA_REVISION, profileAnchor },
+      () => undefined,
+      transport,
+      provider
+    );
+    await native({ action: "reopen" });
+    const worker = await createMobileReplicaWorker(
+      scope,
+      { policies, profileAnchor },
+      () => undefined,
+      transport
+    );
+    const sync = new AutomaticReplicaSync(worker.endpoint, provider, SCHEMA_REVISION, 60000);
+    try {
+      const before = await worker.endpoint.peerPosition?.();
+      await sync.start();
+      const through = await worker.endpoint.peerPosition?.();
+      await native({ action: "write", sql: "UPDATE browser_facts SET score=score+7 WHERE id=1" });
+      await sync.flush();
+      return {
+        before: before?.applied,
+        through: through?.applied,
+        sequence: await worker.endpoint.localSequence?.(),
+      };
+    } finally {
+      await sync.stop();
+      await worker.close();
+    }
+  } finally {
+    setActiveDatabase("");
+  }
+}
+
 export async function runMobileLocalReplay(fixture: BrowserReplicaFixture) {
   const { native, transport } = browserNativePort();
   const scope = { database: "library", configuration: fixture.configuration };
@@ -1683,12 +1794,18 @@ export async function runReplicationBrowser(fixture: BrowserReplicaFixture) {
 
 declare global {
   interface Window {
+    openArchiveRelay(): Promise<string>;
+    waitForArchive(): Promise<void>;
+    joinMobileArchive: typeof joinMobileArchive;
+    runMobileArchive: typeof runMobileArchive;
     runMobileLocalReplay: typeof runMobileLocalReplay;
     runReplicationBrowser: typeof runReplicationBrowser;
     runReplicaFilePlanning: typeof runReplicaFilePlanning;
     runReplicationUpgrade: typeof runReplicationUpgrade;
   }
 }
+window.joinMobileArchive = joinMobileArchive;
+window.runMobileArchive = runMobileArchive;
 window.runMobileLocalReplay = runMobileLocalReplay;
 window.runReplicationBrowser = runReplicationBrowser;
 window.runReplicationUpgrade = runReplicationUpgrade;

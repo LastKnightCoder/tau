@@ -1,4 +1,7 @@
 // @vitest-environment node
+import { fork } from "node:child_process";
+import { build } from "esbuild";
+import { desktopReplicaArchive } from "../../main/modules/database-replication/rollup-process";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,11 +14,13 @@ import {
   type ReplicaArchiveScope,
   type ReplicaArchiveTask,
 } from "@tau/database-replication/archive-coordinator";
+import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
 import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
 import {
   AutomaticReplicaSync,
   bytesHash,
   libraryObjectRoot,
+  pullReplicaRejoin,
 } from "@tau/database-replication/transport";
 import {
   canonicalJson,
@@ -24,7 +29,9 @@ import {
 } from "@tau/db-schema/replication";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { inspectArchiveProgress } from "../../../../../packages/database-replication/src/archive-progress";
-import { peer } from "./fixture";
+import { readReplicaJoinSource } from "@tau/database-replication/rollup-join";
+import { importReplicaRollup } from "@tau/database-replication/rollup-import";
+import { peer, buildIncrementalReader, policies, schema } from "./fixture";
 import { startLocalReplicaRelay } from "../../main/modules/database-replication/local-relay";
 
 const day = 24 * 60 * 60 * 1000;
@@ -103,14 +110,51 @@ async function environment(members = ["desktop", "phone"], library?: ReplicaArch
   const started: ReplicaArchiveTask[] = [];
   const upload = async (task: ReplicaArchiveTask) => {
     started.push(task);
+    // 协调用例只构造完整的提交描述符，独立恢复用例另行核验实际分片。
+    const { source, epoch, checkpoint: id, profile, schemaRevision, protocolEpoch } = scope;
+    const current = { protocol: 1, source, epoch, id, profile, rows: [] };
+    const clock = Object.values(task.candidate)
+      .reduce((n, value) => n + BigInt(value), 0n)
+      .toString();
+    const directory = (count: number) => ({
+      hash: bytesHash(Buffer.from(String(count))),
+      height: count > 2048 ? 1 : 0,
+      count,
+    });
+    const empty = directory(0);
     const bytes = Buffer.from(
       canonicalJson({
         format: "tau-replica-archive",
         version: 1,
         task,
-        header: {},
-        clock: "1",
-        pages: {},
+        header: {
+          format: "tau-replica-rollup",
+          version: 1,
+          protocolEpoch,
+          schemaRevision,
+          source,
+          epoch,
+          original: current,
+          current,
+          profiles: [profile],
+          covered: task.candidate,
+          clock,
+          currentRowCount: 0,
+          baselineRowCount: 0,
+        },
+        clock,
+        pages: {
+          sections: {
+            anchor: directory(1),
+            profiles: directory(1),
+            current: empty,
+            origins: empty,
+            metadata: empty,
+            frames: empty,
+          },
+          fields: empty,
+          frames: directory(Number(clock)),
+        },
       })
     );
     const hash = bytesHash(bytes);
@@ -274,6 +318,18 @@ it("上传缺件不得提交，原负责人重开只续做原范围，旧任务�
     root: superseded,
   };
   await expect(f.connect().archive?.(stale)).rejects.toThrow();
+  const incomplete = Buffer.from(
+    canonicalJson({
+      format: "tau-replica-archive",
+      version: 1,
+      task: pending.task,
+      header: {},
+      pages: {},
+    })
+  );
+  const root = bytesHash(incomplete);
+  await f.connect().putImmutable(f.root + "archive-v1/roots/" + root + ".bin", incomplete);
+  await expect(f.connect().archive?.({ ...stale, root })).rejects.toThrow();
   expect(await f.read()).toEqual(pending);
   await f.restart();
   await f.run("desktop", "6000");
@@ -347,7 +403,8 @@ it.for([
 it("只有手机时，正常同步触发到期归档，归档未完成时仍能发出后续编辑", async () => {
   const runtime = await WasmReplicaRuntime.create();
   const phone = await peer(undefined, ":memory:", "phone", { driver: runtime.open() });
-  const { source, epoch, id: checkpoint, profile } = phone.checkpoint();
+  const original = phone.checkpoint();
+  const { source, epoch, id: checkpoint, profile } = original;
   const f = await environment(["phone"], {
     source,
     epoch,
@@ -396,6 +453,17 @@ it("只有手机时，正常同步触发到期归档，归档未完成时仍能�
     const tail = phone.frames()[1];
     expect(await provider.get(sync.eventsRoot + bytesHash(tail) + ".bin")).toEqual(tail);
     expect((await f.read()).committed).toBeUndefined();
+    const backup = await peer(original, ":memory:", "phone");
+    try {
+      backup.write(db => db.exec("INSERT INTO folders(title) VALUES('other')"));
+      expect(backup.localSequence()).toBe("1");
+      const fork = backup.frames()[0];
+      const path = sync.eventsRoot + bytesHash(fork) + ".bin";
+      await expect(provider.putImmutable(path, fork)).rejects.toThrow();
+      expect(await provider.get(path)).toBeUndefined();
+    } finally {
+      backup.close();
+    }
     waiting.resolve();
     await vi.waitFor(async () => expect((await f.read()).committed?.task).toEqual(frozen[0]));
     expect(frozen).toHaveLength(1);
@@ -406,3 +474,245 @@ it("只有手机时，正常同步触发到期归档，归档未完成时仍能�
     phone.close();
   }
 });
+
+// 只替换 Electron 进程消息边界，子进程执行实际归档、分页上传及恢复核验。
+let archiveWorker: string;
+vi.mock("electron", () => ({
+  utilityProcess: {
+    fork() {
+      const child = fork(archiveWorker, [], { execArgv: [], serialization: "advanced" });
+      return Object.assign(child, { postMessage: (value: object) => child.send(value) });
+    },
+  },
+}));
+
+it("桌面自动封存共同进度，手机凭正式根加入后可以继续双向收发", async () => {
+  const { directory, backup } = await buildIncrementalReader();
+  cleanup.push(async () => rmSync(directory, { recursive: true, force: true }));
+  archiveWorker = join(directory, "archive-worker.cjs");
+  await build({
+    entryPoints: [join(__dirname, "../../main/workers/replica-rollup.worker.ts")],
+    outfile: archiveWorker,
+    platform: "node",
+    format: "cjs",
+    bundle: true,
+    external: ["electron", "better-sqlite3", "electron-log", "sqlite-vec"],
+    loader: { ".sql": "text" },
+    logOverride: { "empty-import-meta": "silent" },
+    banner: {
+      js: "process.parentPort = {on: (event,fn) => process.on(event,data=>fn({data})), postMessage: value=>process.send(value)};",
+    },
+  });
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const writer = await peer(undefined, join(directory, "source.db"), "desktop", {
+    storeOptions: options,
+  });
+  const checkpoint = writer.checkpoint();
+  const phone = await peer(checkpoint, ":memory:", "phone", { storeOptions: options });
+  const f = await environment(["desktop"], {
+    source: checkpoint.source,
+    epoch: checkpoint.epoch,
+    checkpoint: checkpoint.id,
+    profile: writer.profile.hash,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+  });
+  const owner = f.connect();
+  const initial = new AutomaticReplicaSync(writer, owner, 1, 60000);
+  const slow = new AutomaticReplicaSync(phone, f.connect("phone"), 1, 60000);
+  const sync = new AutomaticReplicaSync(
+    writer,
+    owner,
+    1,
+    60000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "idle",
+    desktopReplicaArchive(writer, owner, policies, 1, backup)
+  );
+  cleanup.unshift(async () => {
+    await Promise.all([initial.stop(), slow.stop(), sync.stop()]);
+    writer.close();
+    phone.close();
+  });
+  const edit = (title: string) =>
+    writer.write(db => db.prepare("UPDATE folders SET title=?").run(title));
+  writer.write(db => db.exec("INSERT INTO folders(title) VALUES('one')"));
+  edit("two");
+  edit("three");
+  await initial.start();
+  await initial.stop();
+  const origin = {
+    sourceId: checkpoint.source,
+    epoch: checkpoint.epoch,
+    profileHash: writer.profile.hash,
+    schemaRevision: 1,
+  };
+  const first = new ReplicaProviderSession(async () => f.connect("phone"));
+  cleanup.unshift(() => first.close());
+  expect((await f.read()).members).toEqual(["desktop"]);
+  const before = await readReplicaJoinSource(
+    first,
+    { ...origin, actor: "phone" },
+    writer.profile,
+    1,
+    1
+  );
+  expect("header" in before && before.header.id).toBe(checkpoint.id);
+  expect((await f.read()).members).toEqual(["desktop", "phone"]);
+  await expect(
+    readReplicaJoinSource(first, { ...origin, actor: "unknown" }, writer.profile, 1, 1)
+  ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  await slow.start();
+  await slow.stop();
+  expect(phone.peerPosition().applied.desktop).toBe("3");
+  const rejectOldBackup = async () => {
+    // 从未发件的手机也可能回到旧备份，不能只核对该手机自己的序号。
+    const restoredPhone = await peer(checkpoint, ":memory:", "phone", { storeOptions: options });
+    try {
+      restoredPhone.write(db => db.exec("INSERT INTO folders(title) VALUES('late')"));
+      expect(restoredPhone.localSequence()).toBe("1");
+      const late = restoredPhone.frames()[0];
+      const path = slow.eventsRoot + bytesHash(late) + ".bin";
+      await expect(f.connect("phone").putImmutable(path, late)).rejects.toThrow();
+      expect(await owner.get(path)).toBeUndefined();
+    } finally {
+      restoredPhone.close();
+    }
+  };
+  await rejectOldBackup();
+  edit("four");
+  edit("five");
+  await sync.start();
+  await vi.waitFor(
+    async () => expect((await f.read()).committed?.task.candidate.desktop).toBe("3"),
+    { timeout: 15000 }
+  );
+  const state = await f.read();
+  if (!state.committed) throw new Error("未正式发布");
+  expect(state.committed.task.owner).toBe("desktop");
+  await rejectOldBackup();
+  const pin = { target: state.target, root: state.committed.root, checkpoint: checkpoint.id };
+  const joiner = f.connect("new");
+  const requests: string[] = [];
+  const outbound: string[] = [];
+  const provider = {
+    archive: joiner.archive,
+    async get(name: string) {
+      requests.push(name);
+      return joiner.get(name);
+    },
+    async list(prefix: string, after?: string) {
+      requests.push(prefix);
+      return joiner.list(prefix, after);
+    },
+    async putImmutable(name: string, bytes: Uint8Array) {
+      outbound.push(name);
+      await joiner.putImmutable(name, bytes);
+    },
+  };
+  const session = new ReplicaProviderSession(async () => provider);
+  cleanup.unshift(() => session.close());
+  const open = (archive = pin) =>
+    readReplicaJoinSource(session, { ...origin, archive, actor: "new" }, writer.profile, 1, 1);
+  await expect(readReplicaJoinSource(joiner, origin, writer.profile, 1, 1)).rejects.toThrow(
+    "REPLICA_ARCHIVE_INVALID"
+  );
+  await expect(open({ ...pin, root: "e".repeat(64) })).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  await expect(open({ ...pin, target: "f".repeat(64) })).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  await expect(
+    joiner.archive?.({
+      command: "register",
+      scope: f.scope,
+      pin: { target: pin.target, root: "e".repeat(64) },
+    })
+  ).rejects.toThrow();
+  expect((await f.read()).members).toEqual(["desktop", "phone"]);
+  expect(requests).toEqual([]);
+  const current = await open();
+  if (!("rollup" in current)) throw new Error("加入路径未使用正式根");
+  expect((await f.read()).members).toContain("new");
+  const runtime = await WasmReplicaRuntime.create();
+  const driver = runtime.open();
+  driver.db.exec(schema);
+  await expect(
+    importReplicaRollup({
+      driver,
+      configuration: { ...writer.configuration, actor: "unknown" },
+      rollup: current.rollup,
+      schemaRevision: 1,
+      policies,
+      options,
+    })
+  ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  const fresh = await importReplicaRollup({
+    driver,
+    configuration: { ...writer.configuration, actor: "new" },
+    rollup: current.rollup,
+    schemaRevision: 1,
+    policies,
+    options,
+  });
+  const next = new AutomaticReplicaSync(fresh, provider, 1, 60000);
+  cleanup.unshift(async () => {
+    await next.stop();
+    fresh.close();
+  });
+  expect(requests.every(name => name.startsWith(f.root + "archive-v1/"))).toBe(true);
+  const title = () => driver.db.prepare("SELECT title FROM folders").pluck().get();
+  expect(title()).toBe("five");
+  expect(fresh.replayDiagnostics.events).toBe(2);
+  edit("six");
+  edit("seven");
+  await sync.flush();
+  await sync.retireDevice("phone");
+  const digest = writer.peerView().retirementDigests?.[0];
+  if (!digest) throw new Error("未取得旧手机移除记录");
+  const fork = "c".repeat(64);
+  const head = await readReplicaArchive(joiner, f.scope);
+  if (!head?.committed) throw new Error("移除手机后正式根丢失");
+  const changed = { ...head, parent: fork, committed: { ...head.committed, root: fork } };
+  await expect(
+    pullReplicaRejoin(
+      fresh,
+      { ...provider, archive: async () => changed },
+      1,
+      undefined,
+      () => undefined,
+      { actor: "phone", digest }
+    )
+  ).rejects.toThrow();
+  expect(title()).toBe("five");
+  await pullReplicaRejoin(fresh, provider, 1, undefined, () => undefined, {
+    actor: "phone",
+    digest,
+  });
+  expect(title()).toBe("seven");
+  expect(outbound).toEqual([]);
+  await next.start();
+  await next.flush();
+  expect(title()).toBe("seven");
+  expect(fresh.peerPosition()).toMatchObject({ applied: { desktop: "7" }, settled: true });
+  expect(
+    outbound.filter(name => name.includes("/events/") || name.includes("/checkpoints/"))
+  ).toEqual([]);
+  fresh.write(db => db.exec("UPDATE folders SET title='newcomer'"));
+  await next.flush();
+  await sync.flush();
+  expect(writer.driver.db.prepare("SELECT title FROM folders").pluck().get()).toBe("newcomer");
+  expect(canonicalJson(fresh.logicalRows())).toEqual(canonicalJson(writer.logicalRows()));
+  writer.assertOriginalReplay();
+  fresh.assertOriginalReplay();
+  expect(fresh.replayDiagnostics.events).toBe(5);
+  const sent = outbound.filter(name => name.includes("/events/"));
+  expect(sent).toHaveLength(1);
+  await next.flush();
+  expect(outbound.filter(name => name.includes("/checkpoints/"))).toEqual([]);
+  expect(outbound.filter(name => name.includes("/events/"))).toEqual(sent);
+}, 30000);

@@ -61,6 +61,24 @@ export interface ReplicaRollupProcess {
   close(): Promise<void>;
 }
 
+export function createRollupVerificationTables(
+  snapshot: ReplicaStore,
+  driver: ReplicaStore["driver"]
+) {
+  const catalog = readReplicationCatalog(snapshot.driver.db);
+  for (const table of catalog) driver.db.exec(table.sql);
+  // 正文投影和业务触发器读取的视图不在复制表清单内。
+  const views = snapshot.driver.db
+    .prepare("SELECT sql FROM sqlite_schema WHERE type='view' AND sql IS NOT NULL ORDER BY name")
+    .pluck()
+    .all() as string[];
+  for (const sql of views) driver.db.exec(sql);
+  for (const table of catalog) {
+    for (const index of table.indexes) driver.db.exec(index.sql);
+    for (const trigger of table.triggers) driver.db.exec(trigger.sql);
+  }
+}
+
 /** 封口前必须在空库恢复并核对原检查点，只有本机已核验的历史前缀可复用。 */
 export async function buildVerifiedReplicaRollup(
   snapshot: ReplicaStore,
@@ -96,20 +114,7 @@ export async function buildVerifiedReplicaRollup(
     const driver = snapshot.driver.scratch();
     let imported: ReplicaStore | undefined;
     try {
-      const catalog = readReplicationCatalog(snapshot.driver.db);
-      for (const table of catalog) driver.db.exec(table.sql);
-      // 正文投影和业务触发器读取的视图不在复制表清单内。
-      const views = snapshot.driver.db
-        .prepare(
-          "SELECT sql FROM sqlite_schema WHERE type='view' AND sql IS NOT NULL ORDER BY name"
-        )
-        .pluck()
-        .all() as string[];
-      for (const sql of views) driver.db.exec(sql);
-      for (const table of catalog) {
-        for (const index of table.indexes) driver.db.exec(index.sql);
-        for (const trigger of table.triggers) driver.db.exec(trigger.sql);
-      }
+      createRollupVerificationTables(snapshot, driver);
       imported = await importReplicaRollup(
         {
           driver,

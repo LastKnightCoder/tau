@@ -1,3 +1,4 @@
+import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import Database from "better-sqlite3";
 import { constants, setPriority } from "node:os";
 import { replicaDiagnosticError } from "@tau/database-replication/diagnostics";
@@ -76,6 +77,18 @@ async function run(job: RollupJob) {
     );
     if (store.profile.hash !== job.profileHash || store.protocolEpoch !== job.protocolEpoch)
       throw new Error("REPLICA_PROFILE_CHANGED");
+    if (job.archive) {
+      const digest = await buildReplicaArchive({
+        store,
+        provider,
+        task: job.archive,
+        schemaRevision: job.schemaRevision,
+        policies: job.policies,
+        options,
+        check: () => undefined,
+      });
+      return { digest, verification: {} };
+    }
     const existing = job.existing
       ? await readReplicaRollup(provider, {
           ...job.configuration,

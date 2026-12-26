@@ -35,7 +35,11 @@ export interface ReplicaArchiveState extends ArchiveParent {
   readonly committed?: { readonly task: ReplicaArchiveTask; readonly root: string };
 }
 export type ReplicaArchiveCommand =
-  | { command: "read" | "register"; scope: ReplicaArchiveScope }
+  | {
+      command: "read" | "register";
+      scope: ReplicaArchiveScope;
+      pin?: { target: string; root: string };
+    }
   | { command: "claim"; scope: ReplicaArchiveScope; task: ReplicaArchiveTask }
   | { command: "commit"; scope: ReplicaArchiveScope; task: ReplicaArchiveTask; root: string };
 
@@ -167,6 +171,21 @@ export async function readReplicaArchive(
   return readReplicaArchiveState(result, expected);
 }
 
+export function replicaArchiveDue(
+  state: ReplicaArchiveState,
+  candidate: Vector,
+  bytes: () => number,
+  now = Date.now()
+) {
+  if (!replicaVectorCovers(candidate, state.covered)) return false;
+  if (state.task) return replicaVectorCovers(candidate, state.task.candidate);
+  const count = advances(candidate, state.covered);
+  return (
+    count > 0n &&
+    (count >= 5000n || now - state.since >= 30 * 86400000 || bytes() >= 32 * 1024 * 1024)
+  );
+}
+
 const active = new Set<string>();
 export async function runReplicaArchive(input: ReplicaArchiveRun): Promise<string | undefined> {
   const { provider, actor } = input;
@@ -216,16 +235,8 @@ export async function runReplicaArchive(input: ReplicaArchiveRun): Promise<strin
     const candidate = readReplicaAppliedVector(inspection.candidate);
     let task = state.task;
     if (!task) {
-      if (!replicaVectorCovers(candidate, state.covered)) return;
-      const count = advances(candidate, state.covered);
       valid(Number.isSafeInteger(inspection.bytes) && inspection.bytes >= 0);
-      if (
-        !count ||
-        (count < 5000n &&
-          inspection.bytes < 32 * 1024 * 1024 &&
-          (input.now?.() ?? Date.now()) - state.since < 30 * 86400000)
-      )
-        return;
+      if (!replicaArchiveDue(state, candidate, () => inspection.bytes, input.now?.())) return;
       task = { ...parent(state), owner: actor, round: crypto.randomUUID(), candidate };
       const claimed = await write({ command: "claim", scope, task });
       if (!claimed?.task || claimed.blocked || !same(claimed.task, task)) return;
@@ -235,9 +246,29 @@ export async function runReplicaArchive(input: ReplicaArchiveRun): Promise<strin
     valid(digest(root) && root !== task.parent);
     const current = await read();
     if (!current?.task || current.blocked || !same(current.task, task)) return;
+    // 副本构建期间，迟到的旧输入可能改变原来的可封存边界。
+    const latest = await input.inspect(structuredClone(current));
+    if (
+      !latest ||
+      !same([...latest.members].sort(), task.members) ||
+      !replicaVectorCovers(latest.candidate, task.candidate)
+    )
+      return;
     const saved = await write({ command: "commit", scope, task, root });
     if (saved?.committed?.root === root && same(saved.committed.task, task)) return root;
   } finally {
     active.delete(key);
   }
+}
+
+/** 只有配对时由正在同步的设备提供的最新承诺，才能选择独立归档。 */
+export async function replicaArchivePin(
+  provider: ReplicaObjectProvider,
+  scope: ReplicaArchiveScope
+) {
+  if (!provider.archive) return;
+  const state = await readReplicaArchive(provider, scope);
+  if (!state) throw new Error("REPLICA_ARCHIVE_INVALID");
+  if (!state.committed) return;
+  return { checkpoint: scope.checkpoint, target: state.target, root: state.committed.root };
 }

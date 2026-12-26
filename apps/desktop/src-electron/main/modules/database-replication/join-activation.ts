@@ -1,3 +1,4 @@
+import { libraryObjectRoot } from "@tau/database-replication/transport";
 import type Database from "better-sqlite3";
 import { statSync } from "node:fs";
 import { parentPort } from "node:worker_threads";
@@ -84,7 +85,19 @@ export async function joinDesktopReplica(
       send({ join: { id, op, name, after } });
     });
   };
-  const provider: Pick<ReplicaObjectProvider, "get" | "list"> = {
+  const provider: Pick<ReplicaObjectProvider, "get" | "list" | "archive"> = {
+    archive:
+      job.archiveAvailable || anchor.archive
+        ? async input => {
+            if (input.command !== "read" && input.command !== "register")
+              throw new Error("REPLICA_JOIN_INVALID");
+            return request(
+              input.command,
+              libraryObjectRoot(configuration.source, configuration.epoch),
+              input.scope.checkpoint
+            );
+          }
+        : undefined,
     get: name => request("get", name),
     list: (name, after) => request("list", name, after),
   };

@@ -104,6 +104,7 @@ export type ProfileAnchor = Pick<
   | "profileHash"
   | "dataScope"
   | "schemaHistory"
+  | "archive"
 >;
 interface ProfilePath {
   readonly version: 1;

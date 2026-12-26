@@ -5,6 +5,9 @@
   "type": "module",
   "exports": {
     "./archive-coordinator": "./src/archive-coordinator.ts",
+    "./archive-baseline": "./src/archive-baseline.ts",
+    "./archive-inspection": "./src/archive-inspection.ts",
+    "./archive-progress": "./src/archive-progress.ts",
     "./bootstrap": "./src/bootstrap.ts",
     "./bootstrap-driver": "./src/bootstrap-driver.ts",
     "./backlog": "./src/backlog.ts",

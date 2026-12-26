@@ -10,6 +10,7 @@ import { bytesHash } from "@tau/database-replication/transport";
 const planning = vi.hoisted(() => ({ open: vi.fn(), prepareOffline: vi.fn() }));
 vi.mock("../replica-worker/endpoint", () => ({
   createMobileReplicaWorker: planning.open,
+  mobileReplicaArchive: () => undefined,
   prepareOfflineCaptures: planning.prepareOffline,
 }));
 import { defaultReplicaSyncConfiguration } from "@tau/database-replication/schedule";

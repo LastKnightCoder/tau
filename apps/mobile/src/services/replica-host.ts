@@ -1,3 +1,7 @@
+import {
+  replicaArchivePin,
+  replicaArchiveScope,
+} from "@tau/database-replication/archive-coordinator";
 import { assertReplicaRejoinPairing } from "@tau/database-replication/registration";
 import { replicaDeviceRetired } from "@tau/database-replication/progress";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
@@ -35,6 +39,7 @@ import { MobileReplicaResources } from "./replica-resources";
 import { mobilePdfSessionSync, type SessionObservations } from "./replica-session-preparation";
 import {
   buildMobileLocalReplay,
+  mobileReplicaArchive,
   createMobileReplicaWorker,
   prepareOfflineCaptures,
 } from "./replica-worker/endpoint";
@@ -198,6 +203,19 @@ export class MobileReplicaHost {
       !this.session.suspended &&
       (this.configuration.autoSyncEnabled || this.session.sync.status.activeTrigger === "manual")
     );
+  }
+  async archivePairing() {
+    const session = this.session;
+    if (!session?.provider.archive) return;
+    const peer = session.sync.status.peers?.devices.find(device => device.current);
+    if (peer?.state !== "active" || !peer.watermark?.settled || this.pairingRequired)
+      throw new Error("REPLICA_PAIRING_NOT_READY");
+    const scope = replicaArchiveScope(peer.watermark);
+    const pin = await replicaArchivePin(session.provider, scope);
+    this.check();
+    if (session !== this.session || session.closing || this.pairingRequired)
+      throw new Error("REPLICA_PAIRING_NOT_READY");
+    return pin;
   }
   get status() {
     const collection = this.session?.collection;
@@ -462,6 +480,7 @@ export class MobileReplicaHost {
       status.phase !== "idle" ||
       status.pendingLocal ||
       !status.peers?.verified ||
+      this.session?.provider.archive ||
       (worker.endpoint.protocolEpoch ?? 1) >= 2 ||
       this.session?.worker !== worker ||
       this.replayTask ||
@@ -944,7 +963,18 @@ export class MobileReplicaHost {
             }),
           this.configuration,
           undefined,
-          worker.rollupPages
+          worker.rollupPages,
+          "after-transfer",
+          mobileReplicaArchive(
+            this.registration.scope,
+            options,
+            worker,
+            provider,
+            this.registration.schemaRevision,
+            controller.signal,
+            this.diagnostics,
+            this.transport
+          )
         );
         if (this.retryState) sync.restoreRetryState(this.retryState);
         this.initialized = true;

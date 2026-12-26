@@ -1,3 +1,4 @@
+import { replicaArchivePin } from "@tau/database-replication/archive-coordinator";
 import { createReplicaList } from "@tau/database-replication/object-listing";
 import { runActivationWorker } from "./activation-worker";
 import { recordReplicaPerformance } from "./write-diagnostics";
@@ -119,7 +120,7 @@ import {
   desktopReconcileScheduler,
   desktopImageCheckpoints,
 } from "./background-plan";
-import { reserveDesktopRollup } from "./rollup-process";
+import { desktopReplicaArchive, reserveDesktopRollup } from "./rollup-process";
 import {
   desktopRollupPageKey,
   desktopRollupProofs,
@@ -256,6 +257,23 @@ export class DesktopReplicaHost {
       this.preparation.delete(key(name));
     }
     this.notifyProgress?.(name, progress);
+  }
+  async archivePin(name: string) {
+    const session = this.sessions.get(key(name));
+    const registration = this.registrations.get(key(name));
+    if (!session || !registration || session.closing || !session.provider.archive) return;
+    const { store, provider } = session;
+    const pin = await replicaArchivePin(provider, {
+      source: store.configuration.source,
+      epoch: store.configuration.epoch,
+      protocolEpoch: store.protocolEpoch,
+      schemaRevision: registration.schemaRevision,
+      profile: store.profile.hash,
+      checkpoint: store.publicationCheckpointHeader().id,
+    });
+    if (this.sessions.get(key(name)) !== session || session.closing)
+      throw new Error("REPLICA_CLOSED");
+    return pin;
   }
   status(name: string): ReplicationStatus & { readonly validationTables?: readonly string[] } {
     const session = this.sessions.get(key(name));
@@ -646,13 +664,17 @@ export class DesktopReplicaHost {
         registration.join && database.name && database.name !== ":memory:"
           ? desktopReplicaJoinPages(database.name + ".replica-join-pages")
           : undefined;
-      const origin = registration.joinOrigin ?? {
+      const origin: ReplicaJoinOrigin = registration.joinOrigin ?? {
         sourceId: registration.configuration.source,
         epoch: registration.configuration.epoch,
         profileHash: profile.hash,
         schemaRevision: registration.schemaRevision,
         dataScope: registration.dataScope,
       };
+      if (joining) {
+        await provider.ensureConnected();
+        check();
+      }
       const protocolEpoch = storeOptions.protocolEpoch;
       const initialOptions =
         joining && protocolEpoch !== undefined && protocolEpoch >= 1
@@ -681,6 +703,7 @@ export class DesktopReplicaHost {
         await runActivationWorker(
           {
             kind: "join",
+            archiveAvailable: !!provider.archive,
             file: database.name,
             device: file.dev,
             inode: file.ino,
@@ -692,6 +715,7 @@ export class DesktopReplicaHost {
               schemaRevision,
               dataScope,
               schemaHistory,
+              ...(origin.archive ? { archive: origin.archive } : {}),
               generation: joinGeneration,
               actor: registration.configuration.actor,
             },
@@ -719,11 +743,12 @@ export class DesktopReplicaHost {
           ? await readReplicaJoinSource(
               pages
                 ? {
+                    archive: provider.archive?.bind(provider),
                     get: cachedReplicaJoinRead(name => provider.get(name), pages),
                     list: createReplicaList(provider),
                   }
                 : provider,
-              origin,
+              { ...origin, actor: registration.configuration.actor },
               profile,
               registration.schemaRevision,
               storeOptions.protocolEpoch,
@@ -1119,7 +1144,8 @@ export class DesktopReplicaHost {
           database.name && database.name !== ":memory:"
             ? desktopReplicaJoinPages(database.name + ".replica-rollup-pages")
             : undefined,
-          "idle"
+          "idle",
+          desktopReplicaArchive(activeStore, provider, policies, registration.schemaRevision)
         ));
       };
       let activationError: Error | undefined;

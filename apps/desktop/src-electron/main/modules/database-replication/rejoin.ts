@@ -162,7 +162,7 @@ export async function downloadDesktopRejoin(
     const compatible = source.compatibleReadEpochs;
     const checkpoint = await readReplicaJoinSource(
       provider,
-      origin,
+      { ...origin, actor: intent.actor },
       source.profile,
       schemaRevision,
       epoch,

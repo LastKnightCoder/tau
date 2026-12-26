@@ -1,3 +1,4 @@
+import { archiveInstallations, type ArchiveBoundary } from "./archive-boundary";
 import {
   canonicalJson,
   classifyReplicaSchemaChange,
@@ -107,7 +108,8 @@ function verifyOriginals(
   pages: Pages,
   covered: Readonly<Record<string, string>>,
   clock: string,
-  prior?: { clock: bigint; touched: Set<string> }
+  prior?: { clock: bigint; touched: Set<string> },
+  archive?: ArchiveBoundary
 ) {
   const db = store.driver.db;
   const publicationManifest = db
@@ -152,6 +154,9 @@ function verifyOriginals(
     if (prior && item.lamport <= prior.clock)
       for (const mutation of value.event.mutations) prior.touched.add(referenceKey(mutation.row));
     if (
+      (archive &&
+        (item.lamport <= BigInt(archive.clock) ||
+          item.sequence <= BigInt(archive.covered[item.actor] ?? "0"))) ||
       value.grouped ||
       value.event.id !== item.id ||
       value.event.actor !== item.actor ||
@@ -229,7 +234,7 @@ function verifyOriginals(
   )
     invalid();
   for (const page of pages("frames")) for (const bytes of page) known(bytes);
-  const horizon = readReplicaAppliedHorizon(db);
+  const horizon = readReplicaAppliedHorizon(db, archive?.covered);
   if (
     !horizon.complete ||
     !replicaVectorCovers(horizon.applied, covered) ||
@@ -334,6 +339,12 @@ export async function importReplicaRollup(
     )
       throw new Error("REPLICA_ROLLUP_TARGET_NOT_EMPTY: 仅允许空隔离候选，原资料与队列保留");
   }
+  const archive = archiveInstallations.get(rollup);
+  if (archive) {
+    if (verification || BigInt(archive.boundary.covered[configuration.actor] ?? "0") > 0n)
+      invalid();
+    await archive.check(configuration.actor);
+  }
   const spool = driver.scratch();
   let store: ReplicaStore | undefined;
   let active = false;
@@ -342,6 +353,12 @@ export async function importReplicaRollup(
       "CREATE TABLE pages(position INTEGER PRIMARY KEY,kind TEXT NOT NULL,part TEXT NOT NULL,payload BLOB NOT NULL);CREATE TABLE origins(row_key TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID"
     );
     const fields = createReplicaRollupFields(spool.db);
+    if (archive) {
+      await archive.reader.fields(fields);
+      spool.db.exec("CREATE TABLE encodings(hash BLOB PRIMARY KEY) WITHOUT ROWID");
+      const record = spool.db.prepare("INSERT OR IGNORE INTO encodings VALUES(?)");
+      for await (const hash of archive.reader.frames()) record.run(Buffer.from(hash, "hex"));
+    }
     const prior = verification?.prior;
     const touched = new Set<string>();
     const currentPages = new Map<string, bigint | number>();
@@ -491,7 +508,8 @@ export async function importReplicaRollup(
       pages,
       manifest.covered,
       manifest.clock,
-      prior && { clock: BigInt(prior.material.manifest.clock), touched }
+      prior && { clock: BigInt(prior.material.manifest.clock), touched },
+      archive?.boundary
     );
     const rows = new ReplicaRows(driver.db, original);
     if (
@@ -507,12 +525,25 @@ export async function importReplicaRollup(
       .prepare(
         "UPDATE replica_state SET checkpoint=?,lamport=?,next_sequence=?,revision=revision+1 WHERE id='main'"
       )
-      .run(Buffer.from(anchor), BigInt(manifest.clock), own);
-    const witness = { id: rollup.id, manifest: canonicalJson(manifest) };
-    driver.db
-      .prepare("INSERT INTO replica_rollup_state VALUES('main',?,?)")
-      .run(witness.id, Buffer.from(witness.manifest));
-    assertReplicaRollupInstallation(driver.db, witness, manifest, previousEpochs);
+      .run(
+        archive
+          ? Buffer.from(canonicalJson({ ...manifest.original, archive: archive.boundary }))
+          : Buffer.from(anchor),
+        BigInt(manifest.clock),
+        own
+      );
+    if (archive) {
+      const insert = driver.db.prepare("INSERT INTO replica_rollup_frames VALUES(?,?)");
+      const root = Buffer.from(rollup.id, "hex");
+      for (const hash of spool.db.prepare("SELECT hash FROM encodings").pluck().iterate())
+        insert.run(root, hash);
+    } else {
+      const witness = { id: rollup.id, manifest: canonicalJson(manifest) };
+      driver.db
+        .prepare("INSERT INTO replica_rollup_state VALUES('main',?,?)")
+        .run(witness.id, Buffer.from(witness.manifest));
+      assertReplicaRollupInstallation(driver.db, witness, manifest, previousEpochs);
+    }
     if ((driver.db.pragma("foreign_key_check") as unknown[]).length) invalid();
     store.close({ keepDatabase: true });
     store = undefined;
@@ -558,6 +589,10 @@ export async function importReplicaRollup(
       verification.session.reused = prefix?.applied.size ?? 0;
     } else store.assertOriginalReplay();
     options.checkBootstrap?.();
+    if (archive) {
+      await archive.check(configuration.actor);
+      options.checkBootstrap?.();
+    }
     driver.db.exec("RELEASE replica_rollup_import");
     active = false;
     return store;

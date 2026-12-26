@@ -42,6 +42,17 @@ void installOwnedDesktopReplicaLibrary({
     update: expected => request({ kind: "activate", expected }),
   },
   checkpointProvider: {
+    archive: job.archive
+      ? async input => {
+          if (input.command !== "read" && input.command !== "register")
+            throw new Error("REPLICA_SCOPE_INVALID");
+          return request({
+            kind: "archive",
+            command: input.command,
+            checkpoint: input.scope.checkpoint,
+          });
+        }
+      : undefined,
     get: name => request({ kind: "get", name }),
     list: job.canList ? (prefix, after) => request({ kind: "list", prefix, after }) : undefined,
   },

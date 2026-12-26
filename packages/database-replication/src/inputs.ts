@@ -1,3 +1,4 @@
+import { coveredEvent } from "./archive-boundary";
 import { bytesHash } from "./objects";
 import { affectedEvents } from "./affected-events";
 import { replicaWork } from "./diagnostics";
@@ -370,7 +371,8 @@ export function readReplicaInputs(
   stableScopes = false,
   reload = decode,
   staged = false,
-  afterClock?: bigint
+  afterClock?: bigint,
+  archived?: Readonly<Record<string, string>>
 ) {
   // 已决定完整重放时只读取一次全部原件，避免同时保有待接纳输入的第二份解码结果。
   const allEvents = (reason: string) => {
@@ -392,11 +394,15 @@ export function readReplicaInputs(
       if (row.equivocated) quarantined.push(event.id);
     }
     const knownApplied = new Set<string>();
-    if (afterClock !== undefined) {
+    if (afterClock !== undefined || archived) {
       // 只携带尾段实际引用的已应用依赖，不在内存中展开整段旧历史。
       const prior = db.prepare("SELECT 1 FROM replica_events WHERE id=? AND lamport<=?");
       for (const id of replayDependencies(decoded, references).keys())
-        if (prior.get(id, afterClock)) knownApplied.add(id);
+        if (
+          (afterClock !== undefined && prior.get(id, afterClock)) ||
+          (archived && coveredEvent(archived, id))
+        )
+          knownApplied.add(id);
     }
     return {
       decoded,
@@ -604,6 +610,7 @@ export function readReplicaInputs(
        CROSS JOIN replica_events e ON e.id=a.event_id WHERE a.status='applied'`
     );
     const ids = [...dependencies.keys()].filter(id => !selected.has(id));
+    if (archived) for (const id of ids) if (coveredEvent(archived, id)) knownApplied.add(id);
     if (suffix?.blocked && ids.some(id => suffix.blocked?.has(id)))
       return allEvents("dependency-clock");
     for (let offset = 0; offset < ids.length; offset += 256) {

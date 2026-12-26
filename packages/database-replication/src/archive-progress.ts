@@ -120,9 +120,19 @@ export async function inspectArchiveProgress(
     members: bigint | null;
   };
   const remaining = new Map<string, bigint>();
-  const current = new Map<string, bigint>();
+  const previous = store.archiveStart?.();
+  if (
+    previous &&
+    Object.entries(previous.covered).some(
+      ([actor, floor]) => BigInt(progress.common[actor] ?? "0") < BigInt(floor)
+    )
+  )
+    return blocked("gap");
+  const current = new Map<string, bigint>(
+    Object.entries(previous?.covered ?? {}).map(([actor, value]) => [actor, BigInt(value)])
+  );
   const changed = new Set<string>();
-  const candidate = { ...zero };
+  const candidate = { ...zero, ...previous?.covered };
   const close = () => {
     if (remaining.size) return;
     for (const actor of changed) candidate[actor] = String(current.get(actor) ?? 0n);

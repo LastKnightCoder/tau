@@ -1,3 +1,4 @@
+import { archiveInstallations } from "./archive-boundary";
 import { isReplicaBytes } from "./bytes";
 import type Database from "better-sqlite3";
 import {
@@ -25,6 +26,10 @@ import {
   type ReplicaChangesetSpool,
 } from "./changeset";
 
+export const archiveJoins = new WeakMap<
+  ReplicaRollupWitness,
+  NonNullable<ReturnType<typeof archiveInstallations.get>>
+>();
 export type ReplicaBootstrapObservation =
   | { readonly status: "ready" }
   | { readonly status: "snapshot"; readonly stamp: string; readonly image: Uint8Array };
@@ -228,6 +233,10 @@ export async function prepareReplicaBootstrap(
             "INSERT INTO replica_capture_state(id,configuration,schema_cookie) VALUES('main',?,?)"
           )
           .run(canonicalJson(configuration), driver.db.pragma("schema_version", { simple: true }));
+        const archive =
+          checkpoint && "rollup" in checkpoint
+            ? archiveInstallations.get(checkpoint.rollup)
+            : undefined;
         if (checkpoint) {
           if (profileMaterial === undefined)
             throw new Error("REPLICA_BOOTSTRAP_INVALID: 加入缺少结构见证");
@@ -239,12 +248,13 @@ export async function prepareReplicaBootstrap(
               ? {
                   rollup: {
                     id: checkpoint.rollup.id,
-                    manifest: canonicalJson(checkpoint.rollup.manifest),
+                    manifest: archive?.manifest ?? canonicalJson(checkpoint.rollup.manifest),
                   },
                 }
               : {}),
           };
         }
+        if (archive && join?.rollup) archiveJoins.set(join.rollup, archive);
         const validate = (row: CapturedRow) => {
           if (
             row.table === "schema_meta"
@@ -252,6 +262,7 @@ export async function prepareReplicaBootstrap(
               : (join && row.operation !== "insert") ||
                 (!metadata.some(name => name === row.table) &&
                   !(join?.rollup && REPLICA_ROLLUP_INSTALL_METADATA.includes(row.table)) &&
+                  !(archive && row.table === "replica_rollup_frames") &&
                   !(join && configuration.tables.includes(row.table)) &&
                   !(!join && access.preparation?.tables.includes(row.table)))
           )

@@ -1,3 +1,4 @@
+import { archiveBoundary, coveredEvent, type ArchiveBoundary } from "./archive-boundary";
 export { localReplayLimit } from "./local-replay";
 import { inspectArchiveProgress } from "./archive-progress";
 import {
@@ -3928,6 +3929,19 @@ export class ReplicaStore {
         encoding_id: string;
       }[];
       known.push(...rows.map(row => row.encoding_id));
+      const archive = this.archiveStart();
+      if (archive) {
+        const hashes = this.driver.db
+          .prepare(
+            `SELECT lower(hex(encoding_hash)) FROM replica_rollup_frames WHERE manifest_hash=? AND encoding_hash IN(${page.map(() => "?").join(",")})`
+          )
+          .pluck()
+          .all(
+            Buffer.from(archive.root, "hex"),
+            ...page.map(hash => Buffer.from(hash, "hex"))
+          ) as string[];
+        for (const hash of hashes) if (!known.includes(hash)) known.push(hash);
+      }
     }
     return known;
   }
@@ -4261,7 +4275,9 @@ export class ReplicaStore {
 
   planPeerHorizon(input: { revision: bigint; horizon: boolean; records: boolean }) {
     return this.readPlanningSnapshot(input.revision, () => ({
-      position: input.horizon ? readReplicaAppliedHorizon(this.driver.db) : undefined,
+      position: input.horizon
+        ? readReplicaAppliedHorizon(this.driver.db, this.archiveStart()?.covered)
+        : undefined,
       records: input.records ? this.peerStore().readSelection() : undefined,
     }));
   }
@@ -4419,6 +4435,15 @@ export class ReplicaStore {
     input: ReturnType<ReplicaStore["decodeReceipt"]>
   ) {
     const { status, detail, event, originalEvent, eventPayload, group } = input;
+    const archive = this.archiveStart();
+    if (archive && event) {
+      if (coveredEvent(archive.covered, event.id) || BigInt(event.clock) <= BigInt(archive.clock)) {
+        if (this.knownEncodings([encoding]).length) return { status };
+        throw new Error("REPLICA_ARCHIVE_INVALID: 输入早于已核验基线");
+      }
+      if (group?.events.some(id => coveredEvent(archive.covered, id)))
+        throw new Error("REPLICA_ARCHIVE_INVALID: 发布组跨越归档边界");
+    }
     this.driver.db
       .prepare(
         "INSERT OR IGNORE INTO replica_inbox(encoding_id,payload,event_id,status,detail) VALUES(?,?,?,?,?)"
@@ -4958,6 +4983,7 @@ export class ReplicaStore {
   }
   async preparePageHorizon(read: Parameters<typeof readCompletePageHorizon>[2]): Promise<void> {
     if (!this.#pageSession || !this.driver.pages) return;
+    if (this.archiveStart()) return;
     const stamp = this.driver.stamp();
     const { revision, profile_hash: profile } = this.state();
     if (
@@ -4986,7 +5012,7 @@ export class ReplicaStore {
         stamp,
         revision: state.revision,
         profile: state.profile_hash,
-        value: readReplicaAppliedHorizon(this.driver.db),
+        value: readReplicaAppliedHorizon(this.driver.db, this.archiveStart()?.covered),
       };
       if (!this.driver.db.inTransaction && this.driver.stamp() === stamp)
         this.#peerHorizon = horizon;
@@ -6844,7 +6870,11 @@ export class ReplicaStore {
     beforeFull?: () => void,
     pendingRepairEvents?: ReadonlySet<string>,
     prefix?: RollupReplayPrefix | LocalReplayPrefix,
-    build?: { clock: bigint; cache?: string }
+    build?: {
+      clock: bigint;
+      cache?: string;
+      capture?: (rows: readonly LogicalRow[], current: readonly LogicalRow[]) => void;
+    }
   ): PreparedReplicaPlan {
     const local = prefix && "clock" in prefix ? prefix : undefined;
     const started = Date.now();
@@ -6965,7 +6995,8 @@ export class ReplicaStore {
         !checkScopes,
         bytes => this.replayEvent(bytes),
         !!this.#stageReplayFields,
-        local?.clock
+        local?.clock,
+        this.archiveStart()?.covered
       );
       if (pendingRepairEvents)
         inputs.decoded = inputs.decoded.filter(event => !pendingRepairEvents.has(event.id));
@@ -7504,14 +7535,16 @@ export class ReplicaStore {
         plan.outcomes.length === decoded.length &&
         plan.outcomes.every(outcome => outcome.status === "applied")
       )
-        build.cache = encodeLocalReplay(
-          this,
-          build.clock,
-          plan.rows,
-          relevant.baseline,
-          current,
-          settlementVersion(!!this.#replayByRow)
-        );
+        if (build.capture) build.capture(plan.rows, current);
+        else
+          build.cache = encodeLocalReplay(
+            this,
+            build.clock,
+            plan.rows,
+            relevant.baseline,
+            current,
+            settlementVersion(!!this.#replayByRow)
+          );
       let unchangedAdmissions: PreparedData["unchangedAdmissions"];
       if (!rowsChanged && !outcomesChanged && !adoption && !this.#admissions.snapshot()) {
         unchangedAdmissions = planner.admissionSnapshot();
@@ -8383,25 +8416,65 @@ export class ReplicaStore {
       if (!released) db.exec("ROLLBACK TO preview_repair; RELEASE preview_repair");
     }
   }
+  #archive?: ArchiveBoundary | null;
+  archiveStart() {
+    if (this.#archive === undefined)
+      this.#archive = archiveBoundary(this.state().checkpoint) ?? null;
+    return this.#archive ?? undefined;
+  }
+  async archiveReplayRows(candidate: Readonly<Record<string, string>>) {
+    this.requireLocalPlanning();
+    const stamp = this.driver.stamp();
+    const { candidate: fixed } = await inspectArchiveProgress(this, {
+      common: candidate,
+      waiting: [],
+    });
+    if (canonicalJson(candidate) !== canonicalJson(fixed)) return;
+    const clock = this.archiveClock(candidate);
+    if (!clock || this.driver.stamp() !== stamp || this.verifyReplay()) return;
+    let changes: Map<string, LogicalRow | null> | undefined;
+    const token = this.prepareOnce(false, undefined, true, undefined, undefined, undefined, {
+      clock,
+      capture(rows, current) {
+        const result = new Map(rows.map(row => [referenceKey(row.ref), row]));
+        changes = new Map();
+        for (const row of current) {
+          const key = referenceKey(row.ref),
+            at = result.get(key);
+          if (!at || !sameLogicalRow(at, row)) changes.set(key, at ?? null);
+          result.delete(key);
+        }
+        if (result.size) throw new Error("REPLICA_ARCHIVE_INVALID");
+      },
+    });
+    this.#prepared.delete(token);
+    if (changes && stamp === this.driver.stamp()) return { clock, changes };
+  }
+  private archiveClock(candidate: Readonly<Record<string, string>>) {
+    if (this.protocolEpoch >= 2 || !settledReplay(this) || this.#history.hasFutureSchema) return;
+    const previous = this.archiveStart();
+    if (previous && !replicaVectorCovers(candidate, previous.covered)) return;
+    let clock = 0n;
+    const read = this.driver.db
+      .prepare("SELECT lamport FROM replica_events WHERE actor=? AND sequence=?")
+      .safeIntegers()
+      .pluck();
+    for (const [actor, sequence] of Object.entries(candidate)) {
+      if (sequence === "0" || previous?.covered[actor] === sequence) continue;
+      const last = read.get(actor, BigInt(sequence)) as bigint | undefined;
+      if (!last) return;
+      if (last > clock) clock = last;
+    }
+    return clock;
+  }
   /** 只在固定的本机副本上生成。完整历史、前段和尾段三份规划都不安装。 */
   async buildLocalReplayBaseline(): Promise<string | undefined> {
     this.requireLocalPlanning();
     const stamp = this.driver.stamp();
     if (this.protocolEpoch >= 2) return;
     const progress = await inspectArchiveProgress(this);
-    if (stamp !== this.driver.stamp() || !settledReplay(this) || this.#history.hasFutureSchema)
-      return;
-    let clock = 0n;
-    const read = this.driver.db
-      .prepare("SELECT lamport FROM replica_events WHERE actor=? AND sequence=?")
-      .safeIntegers()
-      .pluck();
-    for (const [actor, sequence] of Object.entries(progress.candidate)) {
-      if (sequence === "0") continue;
-      const last = read.get(actor, BigInt(sequence)) as bigint | undefined;
-      if (!last) return;
-      if (last > clock) clock = last;
-    }
+    if (stamp !== this.driver.stamp()) return;
+    const clock = this.archiveClock(progress.candidate);
     if (!clock) return;
     // 曾经排队重试的发布组可能被后到的首轮创建抢占唯一键。
     const reordered = this.verifyReplay();

@@ -14,7 +14,13 @@ export interface ReplicaRegistrationScope {
   readonly sourceId: string;
   readonly generation: string;
 }
+export interface ReplicaArchivePin {
+  readonly target: string;
+  readonly root: string;
+  readonly checkpoint: string;
+}
 export interface ReplicaSchemaBinding {
+  readonly archive?: ReplicaArchivePin;
   readonly dataScope?: ReplicaDataScope;
   readonly schemaHistory?: string;
 }
@@ -58,7 +64,9 @@ export function readReplicaPairing(value: string): ReplicaPairing {
       typeof data !== "object" ||
       Array.isArray(data) ||
       keys.some(key => !Object.hasOwn(data, key)) ||
-      Object.keys(data).some(key => ![...keys, "dataScope", "schemaHistory"].includes(key)) ||
+      Object.keys(data).some(
+        key => ![...keys, "dataScope", "schemaHistory", "archive"].includes(key)
+      ) ||
       data.format !== "tau-replica-pairing" ||
       data.version !== 1 ||
       !identifier(data.sourceId) ||
@@ -93,7 +101,7 @@ export function replicaPairing(
   registration: ReplicaRegistration,
   current: Pick<
     ReplicaPairing,
-    "profileHash" | "schemaRevision" | "dataScope" | "schemaHistory"
+    "profileHash" | "schemaRevision" | "dataScope" | "schemaHistory" | "archive"
   > = registration
 ): string {
   if (registration.phase !== "active")
@@ -108,6 +116,7 @@ export function replicaPairing(
         profileHash: current.profileHash,
         schemaRevision: current.schemaRevision,
         ...(current.dataScope ? { dataScope: current.dataScope } : {}),
+        ...(current.archive ? { archive: current.archive } : {}),
         ...(current.schemaHistory ? { schemaHistory: current.schemaHistory } : {}),
       })
     )
@@ -137,6 +146,18 @@ function validSchemaBinding(
   value: ReplicaSchemaBinding & { schemaRevision: number; profileHash: string }
 ): boolean {
   try {
+    if (value.archive !== undefined) {
+      const pin = value.archive;
+      if (
+        !pin ||
+        Object.keys(pin).length !== 3 ||
+        !identifier(pin.checkpoint) ||
+        ![pin.target, pin.root].every(
+          hash => typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash)
+        )
+      )
+        return false;
+    }
     if (value.dataScope === undefined) return value.schemaHistory === undefined;
     const scope = readObject(value.dataScope);
     return (
@@ -158,7 +179,8 @@ function validSchemaBinding(
 function sameSchemaBinding(left: ReplicaSchemaBinding, right: ReplicaSchemaBinding): boolean {
   return (
     canonicalJson(left.dataScope ?? null) === canonicalJson(right.dataScope ?? null) &&
-    left.schemaHistory === right.schemaHistory
+    left.schemaHistory === right.schemaHistory &&
+    canonicalJson(left.archive ?? null) === canonicalJson(right.archive ?? null)
   );
 }
 const migration = () =>
@@ -209,7 +231,9 @@ export function readReplicaRegistration(
       typeof data !== "object" ||
       Array.isArray(data) ||
       fields.some(key => !Object.hasOwn(data, key)) ||
-      Object.keys(data).some(key => ![...fields, "dataScope", "schemaHistory"].includes(key)) ||
+      Object.keys(data).some(
+        key => ![...fields, "dataScope", "schemaHistory", "archive"].includes(key)
+      ) ||
       data.format !== "tau-replica-registration" ||
       data.version !== 1 ||
       ![
@@ -376,6 +400,7 @@ export class ReplicaRegistrations {
       readonly providerId: string;
       readonly initialization: "create" | "join";
       readonly epoch?: string;
+      readonly archive?: ReplicaArchivePin;
       readonly dataScope?: ReplicaDataScope;
       readonly schemaHistory?: string;
     }
@@ -422,6 +447,7 @@ export class ReplicaRegistrations {
             profileHash: library.profileHash,
             schemaRevision: library.schemaRevision,
             ...(input.dataScope ? { dataScope: input.dataScope } : {}),
+            ...(input.archive ? { archive: input.archive } : {}),
             ...(input.schemaHistory ? { schemaHistory: input.schemaHistory } : {}),
             providerId: input.providerId,
             initialization: input.initialization,

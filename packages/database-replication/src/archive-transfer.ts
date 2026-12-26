@@ -63,7 +63,7 @@ export async function publishArchivePages(
   provider: Writer,
   source: ReplicaRollupSource<PlannedRollupPage>,
   check: () => void,
-  previousFrames?: Iterable<string>
+  previousFrames?: { hashes: Iterable<string>; has(hash: string): boolean }
 ): Promise<ArchivePages> {
   const root = archiveRoot(source.header);
   const frames = new ArchiveDirectoryWriter(provider, root, "frames");
@@ -74,7 +74,7 @@ export async function publishArchivePages(
     putImmutable: (name: string, bytes: Uint8Array) =>
       provider.putImmutable(fieldName(root, name), bytes),
   };
-  if (previousFrames) for (const hash of previousFrames) await frames.add(hash);
+  if (previousFrames) for (const hash of previousFrames.hashes) await frames.add(hash);
   for (const kind of REPLICA_ROLLUP_SECTIONS) {
     const directory = new ArchiveDirectoryWriter(provider, root, "parts");
     for await (const plan of source.pages(kind)) {
@@ -83,7 +83,10 @@ export async function publishArchivePages(
       const page = plan.materialize();
       if (kind === "frames") {
         // 尾段原件已在元数据页，兼容旧目录去重只需要编码摘要。
-        for (const item of page) await frames.add(bytesHash(item));
+        for (const item of page) {
+          const hash = bytesHash(item);
+          if (!previousFrames?.has(hash)) await frames.add(hash);
+        }
         continue;
       }
       const roots = new Set<string>();

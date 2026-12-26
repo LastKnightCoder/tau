@@ -1,7 +1,8 @@
+import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
 import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
 import type { ReplicaBootstrapObservation } from "@tau/database-replication/bootstrap";
-import { prepareReplicaBootstrap } from "@tau/database-replication/bootstrap";
+import { archiveJoins, prepareReplicaBootstrap } from "@tau/database-replication/bootstrap";
 import { Buffer } from "@tau/database-replication/bytes";
 import {
   drainCapturedChanges,
@@ -113,7 +114,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
   if (
     request.method === "open" ||
     request.method === "bootstrap" ||
-    request.method === "buildLocalReplay" ||
+    request.method === "buildArchive" ||
     request.method === "prepareCaptured"
   ) {
     if (endpoint) throw new Error("REPLICA_OPEN: 工作线程已经持有资料库");
@@ -195,10 +196,10 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
       scope,
       transport,
       diagnostics,
-      request.method === "buildLocalReplay"
+      request.method === "buildArchive"
     );
     const planningRuntime = storage.runtime;
-    if (request.method === "buildLocalReplay") {
+    if (request.method === "buildArchive") {
       try {
         const frozen = await observeMobileReplicaFileSnapshot(
           scope,
@@ -228,7 +229,22 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
           if (store.profile.hash !== profileHash) throw new Error("REPLICA_PROFILE_CHANGED");
           if (!store.peerPosition().settled || store.peerView("maintenance").localPending)
             throw new Error("REPLICA_PLAN_STALE: 有尚未结算的本机输入");
-          return await store.buildLocalReplayBaseline();
+          const { task } = request.input;
+          if (!task) return await store.buildLocalReplayBaseline();
+          return await buildReplicaArchive({
+            store,
+            task,
+            schemaRevision: task.schemaRevision,
+            policies: capturedOptions.policies,
+            options: capturedOptions.storeOptions,
+            check: checkVerification,
+            provider: {
+              get: name =>
+                boundary<Uint8Array | undefined>(id => ({ type: "archiveObject", id, name })),
+              putImmutable: (name, bytes) =>
+                boundary<void>(id => ({ type: "archiveObject", id, name, bytes })),
+            },
+          });
         } finally {
           if (store) store.close();
           else frozen.driver.close();
@@ -285,10 +301,18 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
     if (options.bootstrap === "create" || options.bootstrap === "join") {
       const changes = await storage.spools();
       const cache =
-        options.bootstrap === "join" ? await storage.pages().catch(() => undefined) : undefined;
+        options.bootstrap === "join" && !profileAnchor?.archive
+          ? await storage.pages().catch(() => undefined)
+          : undefined;
       const fetchJoinObject = (name: string) =>
         boundary<Uint8Array | undefined>(id => ({ type: "checkpoint", id, name }));
-      const verifyJoin = () => boundary<void>(id => ({ type: "joinSchema", id }));
+      let registeredCheckpoint: string | undefined;
+      const verifyJoin = async () => {
+        await boundary<void>(id => ({ type: "joinSchema", id }));
+        const checkpoint = registeredCheckpoint;
+        if (checkpoint)
+          await boundary(id => ({ type: "joinArchive", id, command: "read", checkpoint }));
+      };
       try {
         await prepareReplicaBootstrap(
           { ...capturedOptions, configuration: scope.configuration },
@@ -307,7 +331,11 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
               create: changes.create,
               commit: async input => {
                 post({ type: "progress", progress: { stage: "installing" } });
-                if (input.join && (capturedOptions.storeOptions.protocolEpoch ?? 1) >= 1)
+                if (input.join && profileAnchor?.archive) {
+                  const archive = input.join.rollup && archiveJoins.get(input.join.rollup);
+                  if (!archive) throw new Error("REPLICA_ARCHIVE_INVALID");
+                  await archive.check(scope.configuration.actor);
+                } else if (input.join && (capturedOptions.storeOptions.protocolEpoch ?? 1) >= 1)
                   await verifyJoin();
                 return commitMobileBootstrapChanges(scope, input, transport);
               },
@@ -325,6 +353,20 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
                   checkpoint: (profile: import("@tau/db-schema/replication").ReplicationProfile) =>
                     readReplicaJoinSource(
                       {
+                        archive: options.archiveJoin
+                          ? request => {
+                              const { command, scope } = request;
+                              if (command !== "read" && command !== "register")
+                                throw new Error("REPLICA_REQUEST_INVALID");
+                              if (command === "register") registeredCheckpoint = scope.checkpoint;
+                              return boundary(id => ({
+                                type: "joinArchive",
+                                id,
+                                command,
+                                checkpoint: scope.checkpoint,
+                              }));
+                            }
+                          : undefined,
                         get: cache
                           ? cachedReplicaJoinRead(fetchJoinObject, cache)
                           : fetchJoinObject,
@@ -435,6 +477,8 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
   const historyCollection = () =>
     new ReplicaHistoryGcEndpoint(value.collection.bind(value), SCHEMA_REVISION);
   switch (request.method) {
+    case "inspectArchive":
+      return value.inspectArchive(request.input);
     case "setLocalReplay":
       localReplay = request.input;
       return;
@@ -518,6 +562,8 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
       return value.peerPosition();
     case "rebuildRollupPage":
       return value.rebuildRollupPage(request.input);
+    case "archiveStart":
+      return value.archiveStart();
     case "rollupReceipt":
       return value.rollupReceipt(request.input);
     case "adoptRollup":

@@ -1,3 +1,8 @@
+import type {
+  ReplicaArchiveInspection,
+  ReplicaArchiveState,
+  ReplicaArchiveTask,
+} from "@tau/database-replication/archive-coordinator";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import type {
   ReplicaLocalSettlement,
@@ -36,6 +41,7 @@ import type {
   ReplicaAdmittedPublication,
   ReplicaCommitted,
   ReplicaConfiguration,
+  ReplicaStore,
   ReplicaStoreOptions,
 } from "@tau/database-replication/store";
 import type { ReplicaSchemaAnnouncement } from "@tau/database-replication/unknown-state";
@@ -97,7 +103,11 @@ export type WorkerReplicaOptions = Pick<
     readonly profileAnchor?: ProfileAnchor;
   } & (
     | { readonly bootstrap?: "create" }
-    | { readonly bootstrap: "join"; readonly schemaRevision: number }
+    | {
+        readonly bootstrap: "join";
+        readonly schemaRevision: number;
+        readonly archiveJoin?: boolean;
+      }
   );
 export type WorkerReplicaDiagnostics = Awaited<
   ReturnType<typeof createMobileReplicaEndpoint>
@@ -109,6 +119,7 @@ type HistoryGcCalls = {
   };
 };
 export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
+  archiveStart: { input: undefined; output: ReturnType<ReplicaStore["archiveStart"]> };
   localSequence: { input: undefined; output: string };
   diagnosticRound: { input: string; output: void };
   flushPageReceipt: { input: "idle" | "suspend"; output: void };
@@ -140,8 +151,9 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
     };
     output: void;
   };
-  buildLocalReplay: {
-    input: { scope: MobileCaptureScope; options: WorkerReplicaOptions };
+  inspectArchive: { input: ReplicaArchiveState; output: ReplicaArchiveInspection | undefined };
+  buildArchive: {
+    input: { scope: MobileCaptureScope; options: WorkerReplicaOptions; task?: ReplicaArchiveTask };
     output: string | undefined;
   };
   setLocalReplay: { input: string; output: void };
@@ -275,6 +287,8 @@ export type WorkerReplicaReply =
       | { ok: false; error: string; historyTarget?: HistoryTarget }
     ))
   | { type: "native"; id: number; command: string; args: { payload: unknown } }
+  | { type: "archiveObject"; id: number; name: string; bytes?: Uint8Array }
+  | { type: "joinArchive"; id: number; command: "read" | "register"; checkpoint: string }
   | { type: "checkpoint"; id: number; name: string }
   | { type: "rollups"; id: number; after?: string; protocolEpoch?: number }
   | { type: "joinSchema"; id: number }

@@ -193,6 +193,9 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
       provider.index?.(scope, receipt, prefixes, archivedDeletes)
     );
   }
+  async ensureConnected(): Promise<void> {
+    await this.request(async () => undefined);
+  }
   get archive(): ReplicaObjectProvider["archive"] {
     return this.provider?.archive
       ? command => this.request(async provider => provider.archive?.(command))

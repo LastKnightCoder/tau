@@ -396,7 +396,8 @@ fn commit_changes(
             } else {
                 !BASELINE_METADATA.contains(&row.table())
                     && !(join.is_some_and(|join| join.rollup.is_some())
-                        && super::replica_rollup::INSTALL_METADATA.contains(&row.table()))
+                        && (super::replica_rollup::INSTALL_METADATA.contains(&row.table())
+                            || row.table() == "replica_rollup_frames"))
                     && !prepared_tables.iter().any(|table| table == row.table())
                     && !(join.is_some()
                         && configuration
@@ -494,6 +495,8 @@ fn commit_changes(
         }
         if let Some(witness) = join.and_then(|join| join.rollup.as_ref()) {
             super::replica_rollup::verify(db, witness, configuration)?;
+        } else if db.query_row("SELECT CASE WHEN json_valid(CAST(checkpoint AS TEXT)) THEN json_type(CAST(checkpoint AS TEXT),'$.archive') IS NOT NULL ELSE 0 END FROM replica_state WHERE id='main'", [], |row|row.get::<_,bool>(0)).map_err(|_|"REPLICA_BOOTSTRAP_INVALID")? {
+            return Err("REPLICA_BOOTSTRAP_INVALID: 缺少归档见证".into());
         }
         if join.is_some() {
             crate::database::plugin_events::reset(db)?;

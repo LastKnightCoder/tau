@@ -1,3 +1,4 @@
+import { decodeArchiveRoot } from "@tau/database-replication/archive-baseline";
 import type { IncomingMessage } from "node:http";
 import type Database from "better-sqlite3";
 import {
@@ -11,6 +12,7 @@ import { bytesHash, libraryObjectRoot } from "@tau/database-replication/transpor
 import {
   assertCounter,
   canonicalJson,
+  readReplicaPublicationGroup,
   decodeReplicaPeerRecord,
   readObject,
   readText,
@@ -24,11 +26,13 @@ export interface LocalArchiveOptions {
   readonly tokens: Readonly<Record<string, string>>;
 }
 interface Report {
+  readonly clock?: string;
   readonly sequence: string;
   readonly applied: Readonly<Record<string, string>>;
   readonly settled: boolean;
 }
 interface Ledger {
+  readonly clock?: string;
   readonly head: ReplicaArchiveState;
   readonly credentials: Readonly<Record<string, string>>;
   readonly retired: readonly string[];
@@ -81,6 +85,23 @@ export function localReplicaArchive(
     },
     scope
   );
+  // 只索引未封存的尾段。原包重传已在对象层按同名同内容确认。
+  db.exec(`CREATE TABLE IF NOT EXISTS archive_tail(
+    actor TEXT NOT NULL, sequence INTEGER NOT NULL, clock INTEGER NOT NULL,
+    PRIMARY KEY(actor,sequence)) WITHOUT ROWID`);
+  const append = db.prepare("INSERT INTO archive_tail VALUES(?,?,?)");
+  const observed = db
+    .prepare("SELECT clock FROM archive_tail WHERE actor=? AND sequence=?")
+    .safeIntegers()
+    .pluck();
+  function settledClock(ledger: Ledger, last: Report | undefined, applied: Report["applied"]) {
+    let clock = BigInt(last?.clock ?? ledger.clock ?? "0");
+    for (const [actor, sequence] of Object.entries(applied)) {
+      const value = observed.get(actor, BigInt(sequence)) as bigint | undefined;
+      if (value !== undefined && value > clock) clock = value;
+    }
+    return clock.toString();
+  }
   const save = db.prepare("INSERT OR REPLACE INTO relay_meta(key,value) VALUES(?,?)");
   const object = db
     .prepare("SELECT bytes FROM objects WHERE name=? AND length(bytes)<=4194304")
@@ -141,6 +162,9 @@ export function localReplicaArchive(
               ...reports,
               [issuer]: {
                 sequence: record.sequence,
+                clock: record.settled
+                  ? settledClock(ledger, last, record.applied)
+                  : (last?.clock ?? "0"),
                 applied: record.applied,
                 settled: record.settled,
               },
@@ -175,6 +199,30 @@ export function localReplicaArchive(
       requireArchive(
         event.actor === issuer && event.source === scope.source && event.epoch === scope.epoch
       );
+      assertCounter(event.sequence);
+      assertCounter(event.clock);
+      const report = Object.hasOwn(reports, issuer) ? reports[issuer] : undefined;
+      const boundary = head.task?.candidate ?? head.covered;
+      const floor = BigInt(Object.hasOwn(boundary, issuer) ? boundary[issuer] : "0");
+      requireArchive(
+        event.id === issuer + "#" + event.sequence &&
+          BigInt(event.sequence) > floor &&
+          BigInt(event.clock) > BigInt(ledger.clock ?? "0") &&
+          BigInt(event.clock) > BigInt(report?.clock ?? "0") &&
+          (!report?.settled ||
+            !Object.hasOwn(report.applied, issuer) ||
+            BigInt(event.sequence) > BigInt(report.applied[issuer]))
+      );
+      if (frame.kind === "publication") {
+        const group = readReplicaPublicationGroup(frame.group, Number.MAX_SAFE_INTEGER);
+        requireArchive(
+          group.events.includes(event.id) &&
+            group.events.every(
+              id => id.startsWith(issuer + "#") && BigInt(id.slice(issuer.length + 1)) > floor
+            )
+        );
+      }
+      append.run(issuer, BigInt(event.sequence), BigInt(event.clock));
     }
   }
 
@@ -182,29 +230,30 @@ export function localReplicaArchive(
     requireArchive(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest));
     const bytes = object.get(archive + "roots/" + digest + ".bin") as Buffer | undefined;
     requireArchive(bytes && bytesHash(bytes) === digest);
-    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    const value = readObject(JSON.parse(text));
-    assertCounter(value.clock);
-    const header = readObject(value.header),
-      pages = readObject(value.pages);
-    requireArchive(
-      text ===
-        canonicalJson({
-          format: "tau-replica-archive",
-          version: 1,
-          task,
-          header,
-          clock: value.clock,
-          pages,
-        })
-    );
-    return digest;
+    const { clock } = decodeArchiveRoot(bytes, task);
+    // 构建期间回来的低时钟旧备份也必须纳入核对，不能让新旧设备对尾段产生不同解释。
+    const rows = db
+      .prepare("SELECT actor,MAX(sequence) AS last FROM archive_tail WHERE clock<=? GROUP BY actor")
+      .safeIntegers()
+      .iterate(BigInt(clock)) as Iterable<{ actor: string; last: bigint }>;
+    for (const { actor, last } of rows)
+      requireArchive(Object.hasOwn(task.candidate, actor) && last <= BigInt(task.candidate[actor]));
+    db.prepare("DELETE FROM archive_tail WHERE clock<=?").run(BigInt(clock));
+    return { root: digest, clock };
   }
 
   const apply = db.transaction((issuer: string, value: unknown) => {
     const request = readObject(value);
     requireArchive(same(request.scope, scope));
     let ledger = load();
+    if (request.command === "register" && (ledger.head.committed || request.pin !== undefined)) {
+      const pin = readObject(request.pin);
+      requireArchive(
+        pin.target === ledger.head.target &&
+          ledger.head.committed &&
+          pin.root === ledger.head.committed.root
+      );
+    }
     if (request.command === "register" && !ledger.head.members.includes(issuer)) {
       requireArchive(!ledger.retired.includes(issuer));
       ledger = members(ledger, [...ledger.head.members, issuer]);
@@ -226,7 +275,8 @@ export function localReplicaArchive(
     } else if (request.command === "commit") {
       const { task, ...base } = head;
       requireArchive(task && task.owner === issuer && same(task, request.task) && covers(task));
-      const root = verifyRoot(task, request.root);
+      const { root, clock } = verifyRoot(task, request.root);
+      requireArchive(BigInt(clock) > BigInt(ledger.clock ?? "0"));
       const next = readReplicaArchiveState(
         {
           ...base,
@@ -237,7 +287,7 @@ export function localReplicaArchive(
         },
         scope
       );
-      save.run(key, canonicalJson({ ...ledger, head: next }));
+      save.run(key, canonicalJson({ ...ledger, head: next, clock }));
     } else requireArchive(request.command === "claim");
     return {};
   });

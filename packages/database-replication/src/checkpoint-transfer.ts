@@ -25,7 +25,13 @@ import type { ReplicaObjectProvider } from "./transport";
 
 export type ReplicaJoinOrigin = Pick<
   ReplicaRegistration,
-  "sourceId" | "epoch" | "profileHash" | "schemaRevision" | "dataScope" | "schemaHistory"
+  | "sourceId"
+  | "epoch"
+  | "profileHash"
+  | "schemaRevision"
+  | "dataScope"
+  | "schemaHistory"
+  | "archive"
 >;
 
 export function replicaCheckpointPrefix(

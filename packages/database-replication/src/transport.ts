@@ -1,5 +1,7 @@
 import {
+  readReplicaArchive,
   runReplicaArchive,
+  replicaArchiveScope,
   type ReplicaArchiveCommand,
   type ReplicaArchiveTask,
   type ReplicaArchiveInspection,
@@ -238,6 +240,10 @@ export interface ReplicaEndpoint
   readonly configuration: ReplicaConfiguration;
   readonly profile: ReplicationProfile;
   schemaHistory?(): Promise<Uint8Array | undefined>;
+  archiveStart?():
+    | import("./archive-boundary").ArchiveBoundary
+    | undefined
+    | Promise<import("./archive-boundary").ArchiveBoundary | undefined>;
   checkpointSource(): ReplicaCheckpointSource | Promise<ReplicaCheckpointSource>;
   publicationCheckpointSource?(): ReplicaCheckpointSource | Promise<ReplicaCheckpointSource>;
   transferReceipt?():
@@ -291,7 +297,7 @@ export interface ReplicaDataScope {
   readonly profile: string;
 }
 export interface ReplicaArchiveMaintenance {
-  readonly scope: ReplicaArchiveScope;
+  readonly scope?: ReplicaArchiveScope;
   inspect(
     state: ReplicaArchiveState,
     context: ReplicaMaintenanceContext
@@ -1030,44 +1036,39 @@ export class AutomaticReplicaSync {
   private startIdleMaintenance(): void {
     if (this.#idleMaintenance) return;
     const archive = this.provider.archive && this.archive;
-    const legacy =
-      !this.#maintenancePending && this.maintenanceSchedule === "idle"
-        ? this.maintenance
-        : undefined;
     const run = async (context: ReplicaMaintenanceContext) => {
-      try {
-        if (!archive) return;
-        const { source, epoch, actor } = this.endpoint.configuration;
-        const scope = archive.scope;
-        const peer = this.#peerView?.devices.find(d => d.current);
-        if (
-          !this.#peerView?.verified ||
-          this.#peerView.localPending ||
-          peer?.state !== "active" ||
-          !peer.watermark?.settled ||
-          peer.actor !== actor ||
-          source !== scope.source ||
-          epoch !== scope.epoch ||
-          this.endpoint.protocolEpoch !== scope.protocolEpoch ||
-          this.schemaRevision !== scope.schemaRevision ||
-          this.endpoint.profile.hash !== scope.profile ||
-          peer.watermark.checkpoint !== scope.checkpoint
-        )
-          return;
-        await runReplicaArchive({
-          provider: this.provider,
-          scope,
-          actor,
-          check: context.check,
-          inspect: state => archive.inspect(state, context),
-          build: (task, check) => archive.build(task, check, context),
-        });
-      } finally {
-        if (legacy) {
-          context.check();
-          await legacy(context);
-        }
-      }
+      if (!archive) return this.maintenance?.(context);
+      const { source, epoch, actor } = this.endpoint.configuration;
+      const peer = this.#peerView?.devices.find(d => d.current);
+      if (
+        !this.#peerView?.verified ||
+        this.#peerView.localPending ||
+        peer?.state !== "active" ||
+        !peer.watermark?.settled ||
+        peer.actor !== actor
+      )
+        return;
+      const scope = archive.scope ?? replicaArchiveScope(peer.watermark);
+      if (
+        source !== scope.source ||
+        epoch !== scope.epoch ||
+        this.endpoint.protocolEpoch !== scope.protocolEpoch ||
+        this.schemaRevision !== scope.schemaRevision ||
+        this.endpoint.profile.hash !== scope.profile ||
+        peer.watermark.checkpoint !== scope.checkpoint
+      )
+        return;
+      await runReplicaArchive({
+        provider: this.provider,
+        scope,
+        actor,
+        check: context.check,
+        inspect: async state => {
+          await context.yieldToSync?.();
+          return archive.inspect(state, context);
+        },
+        build: (task, check) => archive.build(task, check, context),
+      });
     };
     const context = this.maintenanceContext();
     const generation = this.#maintenanceGeneration;
@@ -2719,6 +2720,29 @@ export class AutomaticReplicaSync {
       await this.observe("schema-check", () => this.checkSchema());
     }
     if (this.#deferredLocal) return;
+    if (!this.#checkpointUploaded && this.endpoint.archiveStart) {
+      const installed = await this.endpoint.archiveStart();
+      if (installed) {
+        const header = (await this.endpoint.checkpointSource()).header;
+        const state = await readReplicaArchive(this.provider, {
+          source: header.source,
+          epoch: header.epoch,
+          checkpoint: header.id,
+          schemaRevision: this.schemaRevision,
+          protocolEpoch: this.endpoint.protocolEpoch ?? 1,
+          profile: this.endpoint.profile.hash,
+        });
+        if (
+          !state?.committed ||
+          state.target !== installed.target ||
+          !replicaVectorCovers(state.covered, installed.covered) ||
+          (replicaVectorCovers(installed.covered, state.covered) &&
+            state.committed.root !== installed.root)
+        )
+          throw new Error("REPLICA_ARCHIVE_INVALID: 当前目标尚不能接续已安装的归档");
+        this.#checkpointUploaded = true;
+      }
+    }
     const checkpoint = !this.#checkpointUploaded
       ? await this.observe(
           "checkpoint",
@@ -3324,7 +3348,12 @@ export class AutomaticReplicaSync {
           (this.maintenanceSchedule === "idle" && !this.#maintenancePending))
       )
         this.startIdleMaintenance();
-      if (this.maintenanceSchedule === "idle" || !this.maintenance) return publishedThrough;
+      if (
+        (this.archive && this.provider.archive) ||
+        this.maintenanceSchedule === "idle" ||
+        !this.maintenance
+      )
+        return publishedThrough;
       await this.observe("maintenance", () =>
         this.maintenance?.({
           ...this.maintenanceContext(),
@@ -3472,6 +3501,7 @@ export class AutomaticReplicaSync {
     cursor?: string,
     beforeMerge?: () => boolean
   ): Promise<void> {
+    if (this.provider.archive || (await this.endpoint.archiveStart?.())) return;
     const endpoint = this.endpoint;
     if (
       endpoint.protocolEpoch === undefined ||
@@ -4008,6 +4038,16 @@ export class AutomaticReplicaSync {
 
 // 新库确认接替原库前，不能在目标上留下新身份、进度或修复写入。
 class RejoinReader implements ReplicaObjectProvider {
+  get archive(): ReplicaObjectProvider["archive"] {
+    if (!this.source.archive) return;
+    return async input => {
+      this.check();
+      if (input.command !== "read") throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING");
+      const state = await this.source.archive?.(input);
+      this.check();
+      return state;
+    };
+  }
   private readonly scan: ReplicaObjectProvider["list"];
   constructor(
     private readonly source: ReplicaObjectProvider,

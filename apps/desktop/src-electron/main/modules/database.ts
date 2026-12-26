@@ -431,6 +431,9 @@ class DatabaseModule implements Module {
     );
   }
 
+  replicaArchivePin(name: string) {
+    return this.replicaHost.archivePin(name);
+  }
   isReplicaSyncing(name: string): boolean {
     return this.replicaHost.status(name).phase === "syncing";
   }

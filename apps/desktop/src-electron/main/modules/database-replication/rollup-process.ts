@@ -1,3 +1,8 @@
+import {
+  assertArchiveObject,
+  inspectReplicaArchiveSource,
+} from "@tau/database-replication/archive-inspection";
+import type { ReplicaArchiveTask } from "@tau/database-replication/archive-coordinator";
 import { join } from "node:path";
 import { setImmediate as yieldTask } from "node:timers/promises";
 import { utilityProcess } from "electron";
@@ -11,6 +16,7 @@ import type {
 } from "@tau/database-replication/rollup-maintenance";
 import type { ReplicaStore } from "@tau/database-replication/store";
 import type {
+  ReplicaArchiveMaintenance,
   ReplicaMaintenanceContext,
   ReplicaObjectProvider,
 } from "@tau/database-replication/transport";
@@ -139,7 +145,13 @@ async function execute(
           send({ kind: "reply", id: message.id });
           return;
         }
-        if (
+        if (job.archive) {
+          assertArchiveObject(
+            job.archive,
+            message.name,
+            message.kind === "put" ? message.bytes : undefined
+          );
+        } else if (
           !message.name.startsWith(prefix) ||
           !/^(?:(?:rollups\/(?:parts|frame-index)|fields\/(?:chunks|pages|roots))\/[a-f0-9]{64}\.bin|rollups\/manifests\/[a-f0-9]{64}\.json)$/.test(
             message.name.slice(prefix.length)
@@ -177,6 +189,7 @@ async function execute(
           } catch (error) {
             return unavailable(error);
           }
+          if (job.archive) assertArchiveObject(job.archive, message.name, bytes);
           io.readMs += Date.now() - requested;
           io.downloadBytes += (bytes?.byteLength ?? 0) - local;
           send({ kind: "reply", id: message.id, bytes });
@@ -206,7 +219,8 @@ export async function reserveDesktopRollup(
   check: () => void,
   hasMemory = replicaMemoryAvailable,
   backupWorker?: string,
-  cache?: { save(cache: string): Promise<void> }
+  cache?: { save(cache: string): Promise<void> },
+  archive?: ReplicaArchiveTask
 ): Promise<ReplicaRollupProcess | undefined> {
   if (reserved || replicaPlanningBusy()) return;
   reserved = true;
@@ -236,6 +250,7 @@ export async function reserveDesktopRollup(
         return execute(
           {
             existing,
+            archive,
             buildLocalReplay: !!cache && !existing && protocolEpoch < 2,
             batchProofs: !existing && !!read.prepareRollup,
             previous: verification.previous,
@@ -271,4 +286,44 @@ export async function reserveDesktopRollup(
     if (error === defer) return;
     throw error;
   }
+}
+
+export function desktopReplicaArchive(
+  source: ReplicaStore,
+  provider: ReplicaObjectProvider,
+  policies: Readonly<Record<string, TablePolicy>>,
+  schemaRevision: number,
+  backupWorker?: string
+): ReplicaArchiveMaintenance {
+  return {
+    async inspect(state, context) {
+      if (!state.task && (reserved || replicaPlanningBusy() || !(await replicaMemoryAvailable())))
+        return;
+      context.check();
+      return inspectReplicaArchiveSource(
+        source,
+        state,
+        state.task ? undefined : context.shouldYield
+      );
+    },
+    async build(task, check, context) {
+      const process = await reserveDesktopRollup(
+        source,
+        provider,
+        policies,
+        schemaRevision,
+        check,
+        undefined,
+        backupWorker,
+        undefined,
+        task
+      );
+      if (!process) return;
+      try {
+        return await process.execute(undefined, { ...context, check }, {});
+      } finally {
+        await process.close();
+      }
+    },
+  };
 }

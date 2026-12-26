@@ -1,3 +1,14 @@
+import { readReplicaArchiveState } from "@tau/database-replication/archive-coordinator";
+import { assertArchiveObject } from "@tau/database-replication/archive-inspection";
+import type {
+  ReplicaArchiveTask,
+  ReplicaArchiveState,
+} from "@tau/database-replication/archive-coordinator";
+import type {
+  ReplicaArchiveMaintenance,
+  ReplicaMaintenanceContext,
+  ReplicaObjectProvider,
+} from "@tau/database-replication/transport";
 import { createReplicaList } from "@tau/database-replication/object-listing";
 import { needsOriginalVerification } from "./protocol";
 import { recordReplicaStage } from "../replica-work";
@@ -82,6 +93,11 @@ export async function removeReplicaWorkerDirectory(
 }
 
 /** 线程只持有规划副本；原生请求由当前WebView核验作用域并纳入切库排空。 */
+interface ArchivePublication {
+  readonly task: ReplicaArchiveTask;
+  readonly provider: ReplicaObjectProvider;
+  readonly context: ReplicaMaintenanceContext;
+}
 async function createWorkerClient(
   mode: "open" | "bootstrap" | "upgrade",
   scope: MobileCaptureScope,
@@ -99,12 +115,17 @@ async function createWorkerClient(
     ? reportUpgradeProgress
     : undefined,
   waitForContent?: () => Promise<boolean>,
-  archiveOnly = false
+  archiveOnly = false,
+  publication?: ArchivePublication
 ) {
   check();
   if (signal?.aborted) throw new Error("REPLICA_CLOSED: 规划工作线程已取消");
   const frozen = structuredClone(scope);
-  const frozenOptions = structuredClone({ ...options, ...mainReplicaProtocolOptions() });
+  const frozenOptions = structuredClone({
+    ...options,
+    ...mainReplicaProtocolOptions(),
+    archiveJoin: false,
+  });
   if (mode === "bootstrap" && frozenOptions.bootstrap !== "join")
     throw new Error("REPLICA_JOIN_REQUIRED: 独立候选只接受加入基线");
   if (mode !== "upgrade")
@@ -116,6 +137,29 @@ async function createWorkerClient(
       frozenOptions.schemaRevision < 1)
   )
     throw new Error("REPLICA_JOIN_REQUIRED: 首次加入缺少检查点字节端口或结构版本");
+  if (frozenOptions.bootstrap === "join") {
+    // 惰性会话在首次连接后才知道提供方是否支持受控归档。
+    await checkpointProvider?.ensureConnected?.();
+    check();
+    signal?.throwIfAborted();
+    frozenOptions.archiveJoin = !!checkpointProvider?.archive;
+  }
+  const archivePin =
+    frozenOptions.bootstrap === "join" ? frozenOptions.profileAnchor?.archive : undefined;
+  const joinTarget = checkpointProvider?.targetIdentity;
+  let archiveTarget = archivePin?.target;
+  let checkpoint = archivePin?.checkpoint;
+  let registered = false;
+  const checkArchiveTarget = () => {
+    active();
+    if (
+      !frozenOptions.archiveJoin ||
+      !checkpointProvider?.archive ||
+      checkpointProvider.isCurrent?.() === false ||
+      checkpointProvider.targetIdentity !== joinTarget
+    )
+      throw new Error("REPLICA_ARCHIVE_INVALID: 归档目标已更换");
+  };
   const rollupReader = { list: checkpointProvider?.list && createReplicaList(checkpointProvider) };
   let captureScope = frozen;
   const worker = new Worker(new URL("./runtime.worker.ts", import.meta.url), { type: "module" });
@@ -331,6 +375,23 @@ async function createWorkerClient(
     const operation = (async () => {
       try {
         active();
+        if (data.type === "archiveObject") {
+          if (!archiveOnly || !publication)
+            throw new Error("REPLICA_REQUEST_INVALID: 未取得归档任务");
+          const { provider, task, context } = publication;
+          assertArchiveObject(task, data.name, data.bytes);
+          await context.yieldToSync?.();
+          active();
+          const value =
+            data.bytes === undefined
+              ? await provider.get(data.name)
+              : await provider.putImmutable(data.name, data.bytes);
+          active();
+          if (value) assertArchiveObject(task, data.name, value);
+          if (data.bytes) context.onRollupUpload?.(data.bytes.byteLength);
+          reply({ type: "nativeReply", id: data.id, ok: true, value });
+          return;
+        }
         if (data.type === "retentionLive" || data.type === "retentionPins") {
           if (mode !== "open" || archiveOnly)
             throw new Error("REPLICA_REQUEST_INVALID: 候选线程不能请求资源保留见证");
@@ -352,6 +413,54 @@ async function createWorkerClient(
                   "library_resource"
                 );
           active();
+          reply({ type: "nativeReply", id: data.id, ok: true, value });
+          return;
+        }
+        if (data.type === "joinArchive") {
+          if (
+            !frozenOptions.archiveJoin ||
+            frozenOptions.bootstrap !== "join" ||
+            typeof data.checkpoint !== "string" ||
+            !data.checkpoint ||
+            data.checkpoint.length > 4096 ||
+            (checkpoint !== undefined && data.checkpoint !== checkpoint) ||
+            !checkpointProvider?.archive ||
+            (data.command !== "read" && data.command !== "register")
+          )
+            throw new Error("REPLICA_REQUEST_INVALID");
+          checkArchiveTarget();
+          const { sourceId, epoch, actor, profileHash } = frozen.configuration;
+          const scope = {
+            source: sourceId,
+            epoch,
+            profile: profileHash,
+            checkpoint: data.checkpoint,
+            protocolEpoch: frozenOptions.protocolEpoch,
+            schemaRevision: frozenOptions.schemaRevision,
+          };
+          const value = readReplicaArchiveState(
+            await trackLibraryRequest(
+              checkpointProvider.archive({
+                command: data.command,
+                scope,
+                ...(archivePin && data.command === "register"
+                  ? { pin: { target: archivePin.target, root: archivePin.root } }
+                  : {}),
+              }),
+              "replica_checkpoint_read"
+            ),
+            scope
+          );
+          checkArchiveTarget();
+          if (
+            (archiveTarget !== undefined && value.target !== archiveTarget) ||
+            value.committed?.root !== archivePin?.root ||
+            ((registered || data.command === "register") && !value.members.includes(actor))
+          )
+            throw new Error("REPLICA_ARCHIVE_INVALID: 归档与当前配对或登记不符");
+          archiveTarget = value.target;
+          checkpoint = value.checkpoint;
+          registered ||= data.command === "register";
           reply({ type: "nativeReply", id: data.id, ok: true, value });
           return;
         }
@@ -417,6 +526,27 @@ async function createWorkerClient(
             typeof data.name !== "string"
           )
             throw new Error("REPLICA_REQUEST_INVALID: 工作线程未登记检查点读取");
+          if (archivePin) {
+            checkArchiveTarget();
+            const scope = {
+              source: frozen.configuration.sourceId,
+              epoch: frozen.configuration.epoch,
+            };
+            assertArchiveObject(scope, data.name);
+            if (
+              !registered ||
+              (data.name.includes("/roots/") && !data.name.endsWith("/" + archivePin.root + ".bin"))
+            )
+              throw new Error("REPLICA_REQUEST_INVALID");
+            const value = await trackLibraryRequest(
+              checkpointProvider.get(data.name),
+              "replica_checkpoint_read"
+            );
+            checkArchiveTarget();
+            assertArchiveObject(scope, data.name, value);
+            reply({ type: "nativeReply", id: data.id, ok: true, value });
+            return;
+          }
           const anchor = frozenOptions.profileAnchor;
           const origin = anchor?.dataScope ?? {
             schemaRevision: anchor?.schemaRevision ?? frozenOptions.schemaRevision,
@@ -566,7 +696,8 @@ async function createWorkerClient(
           throw new Error("REPLICA_REQUEST_INVALID: 普通恢复不能重新登记基线");
         if (
           data.command === "replica_bootstrap_commit" &&
-          (frozenOptions.bootstrap === "join") !== Object.hasOwn(incoming, "join")
+          ((frozenOptions.bootstrap === "join") !== Object.hasOwn(incoming, "join") ||
+            (frozenOptions.archiveJoin && !registered))
         )
           throw new Error("REPLICA_REQUEST_INVALID: 基线候选与登记模式不符");
         let uploadScope: MobileCaptureScope | undefined;
@@ -587,7 +718,8 @@ async function createWorkerClient(
               throw new Error("REPLICA_REQUEST_INVALID: 变化流用途越出线程范围");
             if (
               bootstrap &&
-              (frozenOptions.bootstrap === "join") !== Object.hasOwn(target as object, "join")
+              ((frozenOptions.bootstrap === "join") !== Object.hasOwn(target as object, "join") ||
+                (frozenOptions.archiveJoin && !registered))
             )
               throw new Error("REPLICA_REQUEST_INVALID: 变化流与登记模式不符");
             uploadScope = capture ? captureScope : frozen;
@@ -979,6 +1111,60 @@ export async function createMobileReplicaWorker(
   );
 }
 
+export function mobileReplicaArchive(
+  scope: MobileCaptureScope,
+  options: WorkerReplicaOptions,
+  worker: Awaited<ReturnType<typeof createMobileReplicaWorker>>,
+  provider: ReplicaObjectProvider,
+  schemaRevision: number,
+  signal: AbortSignal,
+  diagnostics?: ReplicaDiagnostics,
+  transport: ReplicaInvoke = invoke
+): ReplicaArchiveMaintenance {
+  const active = () => {
+    signal.throwIfAborted();
+    if (worker.closed || !isMobileForeground()) throw new DOMException("归档已暂停", "AbortError");
+  };
+  return {
+    async inspect(state, context) {
+      active();
+      context.check();
+      if (!state.task && localReplayTasks.has(replicaPlanningDirectory(scope, true))) return;
+      const inspection = await worker.inspectArchive(state);
+      if (inspection && !state.task && state.members.length > 1) {
+        // 给同时在线的电脑先领取的机会，手机单独使用或恢复已有任务无需等待。
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        active();
+        context.check();
+      }
+      return inspection;
+    },
+    async build(task, check, context) {
+      const { sourceId, epoch, actor, profileHash } = scope.configuration;
+      if (
+        task.source !== sourceId ||
+        task.epoch !== epoch ||
+        task.profile !== profileHash ||
+        task.owner !== actor ||
+        task.schemaRevision !== schemaRevision
+      )
+        return;
+      return buildMobileReplicaSnapshot(
+        scope,
+        options,
+        () => {
+          active();
+          check();
+        },
+        signal,
+        diagnostics,
+        transport,
+        { task, provider, context }
+      );
+    },
+  };
+}
+
 const localReplayTasks = new Set<string>();
 export async function buildMobileLocalReplay(
   scope: MobileCaptureScope,
@@ -987,6 +1173,18 @@ export async function buildMobileLocalReplay(
   signal: AbortSignal,
   diagnostics?: ReplicaDiagnostics,
   transport: ReplicaInvoke = invoke
+): Promise<string | undefined> {
+  return buildMobileReplicaSnapshot(scope, options, check, signal, diagnostics, transport);
+}
+
+async function buildMobileReplicaSnapshot(
+  scope: MobileCaptureScope,
+  options: WorkerReplicaOptions,
+  check: () => void,
+  signal: AbortSignal,
+  diagnostics: ReplicaDiagnostics | undefined,
+  transport: ReplicaInvoke,
+  publication?: ArchivePublication
 ): Promise<string | undefined> {
   if (mainReplicaProtocolOptions().protocolEpoch >= 2) return;
   const directory = replicaPlanningDirectory(scope, true);
@@ -1004,12 +1202,14 @@ export async function buildMobileLocalReplay(
       diagnostics,
       undefined,
       undefined,
-      true
+      true,
+      publication
     );
     try {
-      return await client.request("buildLocalReplay", {
+      return await client.request("buildArchive", {
         scope: client.scope,
         options: client.options,
+        task: publication?.task,
       });
     } finally {
       await client.close();
@@ -1128,6 +1328,7 @@ async function openMobileReplicaWorker(
       localSequence: () => request("localSequence", undefined),
       peerPosition: () => request("peerPosition", undefined),
       rebuildRollupPage: input => request("rebuildRollupPage", input),
+      archiveStart: () => request("archiveStart", undefined),
       rollupReceipt: options => request("rollupReceipt", options),
       adoptRollup: input => request("adoptRollup", input),
       indexRollupPart: input => request("indexRollupPart", input),
@@ -1178,6 +1379,7 @@ async function openMobileReplicaWorker(
       flushPageReceipt: (reason: WorkerReplicaCalls["flushPageReceipt"]["input"]) =>
         request("flushPageReceipt", reason),
       verifyLocal: client.verifyLocal,
+      inspectArchive: (state: ReplicaArchiveState) => request("inspectArchive", state),
       setLocalReplay: (cache: string) => request("setLocalReplay", cache),
       diagnostics: () => request("diagnostics", undefined),
       close,
