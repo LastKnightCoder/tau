@@ -368,7 +368,7 @@ pub(crate) fn evict(
     Ok(freed)
 }
 
-fn safe_root(root: &Path) -> Result<(), String> {
+pub(crate) fn safe_root(root: &Path) -> Result<(), String> {
     for path in [root.to_owned(), root.join("blobs"), root.join("chunks")] {
         match fs::symlink_metadata(path) {
             Ok(info) if info.is_dir() && !info.file_type().is_symlink() => {}

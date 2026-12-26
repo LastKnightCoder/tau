@@ -186,10 +186,7 @@ export class MobileReplicaResources {
     }
   }
   private async collectionHeld() {
-    return (await this.readSyncState()).held;
-  }
-  private async readSyncState(id = "") {
-    const value = await this.request<unknown>("readSyncState", id);
+    const value = await this.request<unknown>("readSyncState");
     if (
       !value ||
       typeof value !== "object" ||
@@ -197,7 +194,7 @@ export class MobileReplicaResources {
       typeof Reflect.get(value, "evicted") !== "boolean"
     )
       throw new Error("RESOURCE_INVALID: 原生资源状态回执无效");
-    return value as { held: boolean; evicted: boolean };
+    return Reflect.get(value, "held") as boolean;
   }
   private async refreshObjects(noRemoteCollection = false) {
     const changed = await this.objects.refresh(this.check, noRemoteCollection);
@@ -221,7 +218,6 @@ export class MobileReplicaResources {
     shouldYield?: ReplicaResourceSyncContext["shouldYield"],
     proofs?: ResourceProofs
   ): Promise<boolean> {
-    if (!requested && (await this.readSyncState(id)).evicted) return true;
     await refresh();
     const publication = this.published;
     if (!requested && manifest.chunks.some(part => this.objects.marked(part.sha256))) {
@@ -250,6 +246,11 @@ export class MobileReplicaResources {
       const value = await this.request<unknown>("readSyncInput", id, readFirst ? 0 : undefined);
       if (!value || typeof value !== "object" || !("path" in value) || !("chunk" in value))
         throw new Error("RESOURCE_INVALID: 原生资源同步回执无效");
+      if ("evicted" in value) {
+        if (value.evicted !== true || value.path !== null || value.chunk !== null)
+          throw new Error("RESOURCE_INVALID: 原生资源清理状态无效");
+        return true;
+      }
       input = value;
     }
     const read = this.objects.fileReader(requested === true, check);

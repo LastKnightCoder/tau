@@ -96,6 +96,36 @@ it("附件分页之间不反复检查云端，新写入在下一页之前发布"
   expect(f.sync.status.resources?.pending).toBe(0);
 });
 
+it("带原生收尾的附件续页忽略本机回执唤醒，先发布新增编辑再继续", async () => {
+  // iPad 重开后旧原件会触发本机通知，逐个抢占会重建队列，全部忽略又会堵住新笔。
+  let remaining = 4;
+  const directories: number[] = [];
+  const published: boolean[] = [];
+  const f = await fixture(config(), undefined, async () => {
+    directories.push(f.lists.length);
+    published.push(f.puts.some(name => name.includes("/events/")));
+    if (remaining === 4) f.sync.localCommitted();
+    if (remaining === 3) {
+      f.store.write(db => db.exec("INSERT INTO folders(title)VALUES('edit')"));
+      f.sync.localCommitted();
+    }
+    return { examined: 1, pending: --remaining, failed: [] };
+  });
+  Object.assign(f.store, {
+    async settleLocal() {
+      return {
+        pending: f.store.localPending(),
+        sequence: f.store.localSequence(),
+        backlog: f.store.backlog(),
+      };
+    },
+  });
+  await f.sync.start();
+  expect(directories[1]).toBe(directories[0]);
+  expect(published).toEqual([false, false, true, true]);
+  expect(f.sync.status.resources?.pending).toBe(0);
+});
+
 it("切到后台会发送非实时提供方积压，遵守离线退避且空闲时不再轮询", async () => {
   const f = await fixture(config({ syncOnForeground: false }), 5000);
   await f.sync.start();

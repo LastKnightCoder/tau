@@ -51,6 +51,67 @@ fn check_sync_input(request: &ResourceRequest) -> Result<(), String> {
     Ok(())
 }
 
+// 后台发布只消费已校验的字节。iOS 覆盖安装会更换容器前缀，不能为核对旧原件逐条重写本机路径。
+pub(crate) enum SyncInput {
+    Evicted,
+    Recorded,
+    Resolve,
+}
+
+impl SyncInput {
+    pub(crate) fn inspect(db: &Connection, request: &ResourceRequest) -> Result<Self, String> {
+        if !matches!(request.action, ResourceAction::ReadSyncInput) || !request.background {
+            return Ok(Self::Resolve);
+        }
+        check_sync_input(request)?;
+        let id = files::id(&request.reference)?;
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM replica_resource_cache WHERE blob_id=?1 AND evicted=1),
+                    EXISTS(SELECT 1 FROM resource_local_files WHERE blob_id=?1)",
+            [id],
+            |row| {
+                Ok(if row.get::<_, bool>(0)? {
+                    Self::Evicted
+                } else if row.get::<_, bool>(1)? {
+                    Self::Recorded
+                } else {
+                    Self::Resolve
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn ready(
+        self,
+        request: &ResourceRequest,
+        root: &Path,
+        manifest: &Manifest,
+    ) -> Result<Option<Value>, String> {
+        match self {
+            Self::Evicted => return Ok(Some(json!({"evicted":true,"path":null,"chunk":null}))),
+            Self::Recorded if manifest.size <= 64 * 1024 && manifest.chunks.len() == 1 => {}
+            _ => return Ok(None),
+        }
+        // 仅在来源检查之间做有界只读核验。缺件和损坏都交回带逐步检查的原装配流程。
+        crate::replica_resource_cache::safe_root(root)?;
+        if !files::verify(root, manifest, &|| Ok(()))? {
+            return Ok(None);
+        }
+        let chunk = if request.chunk.is_some() {
+            let Some(bytes) = files::read_chunk(root, &manifest.chunks[0], &|| Ok(()))? else {
+                return Ok(None);
+            };
+            Some(STANDARD.encode(bytes))
+        } else {
+            None
+        };
+        Ok(Some(
+            json!({"path":files::file_path(root, manifest), "chunk":chunk}),
+        ))
+    }
+}
+
 pub(crate) fn read_sync_input(
     request: &ResourceRequest,
     mut read: impl FnMut(&ResourceRequest) -> Result<Value, String>,
@@ -814,8 +875,11 @@ fn process_resource(
             crate::replica_resource_cache::retention_pins(db, &pinned)
         });
     }
-    let manifest = with_active(app, &request.scope, &source, token, |db| {
-        read_manifest(db, &request.reference)
+    let (manifest, input) = with_active(app, &request.scope, &source, token, |db| {
+        Ok((
+            read_manifest(db, &request.reference)?,
+            SyncInput::inspect(db, request)?,
+        ))
     })?;
     let Some(manifest) = manifest else {
         return if matches!(request.action, ResourceAction::ReadSyncInput) {
@@ -824,6 +888,10 @@ fn process_resource(
             Ok(Value::Null)
         };
     };
+    if let Some(value) = input.ready(request, &root, &manifest)? {
+        check()?;
+        return Ok(value);
+    }
     let mut execute = |request: &ResourceRequest| -> Result<Value, String> {
         match request.action {
             ResourceAction::Resolve | ResourceAction::ResolveSession => {

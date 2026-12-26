@@ -176,6 +176,15 @@ export class ReplicaResourceUploads {
         if (!candidates.has(id) || !isLargeResourceFile(size, threshold)) this.waiting.delete(id);
         else candidates.delete(id);
       }
+      // rowid 只用于安排次序。旧库重开时从两端交替取件，新原件无需等整库核验，旧件也会前进。
+      if (candidates.size > REPLICA_RESOURCE_PAGE_LIMIT) {
+        const entries = Array.from(candidates);
+        candidates.clear();
+        for (let first = 0, last = entries.length - 1; first <= last;) {
+          candidates.set(...entries[last--]);
+          if (first <= last) candidates.set(...entries[first++]);
+        }
+      }
       queue = {
         candidates,
         reserved: new Set(),

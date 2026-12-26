@@ -449,6 +449,59 @@ fn db() -> (Connection, ResourceScope) {
 }
 
 #[test]
+fn background_verification_uses_the_current_container_without_rewriting_or_trusting_old_paths() {
+    let directory = Directory::new();
+    let root = directory.0.join("cache");
+    let input = directory.0.join("original");
+    let bytes = b"local stroke";
+    fs::write(&input, bytes).unwrap();
+    let manifest = import(&root, &input, &check).unwrap();
+    let (mut db, scope) = db();
+    // 覆盖安装改变绝对路径，旧回执不应逐件制造新的提交。
+    let old = file_path(&directory.0.join("old"), &manifest);
+    library_resources::remember(&mut db, &scope, "library", &manifest, &old, true).unwrap();
+    let request = library_resources::ResourceRequest {
+        scope,
+        action: library_resources::ResourceAction::ReadSyncInput,
+        reference: format!("tau-resource:{}", manifest.root_hash),
+        chunk: Some(0),
+        bytes: None,
+        background: true,
+    };
+    let inspect = || {
+        library_resources::SyncInput::inspect(&db, &request)
+            .unwrap()
+            .ready(&request, &root, &manifest)
+            .unwrap()
+    };
+    let before = db.total_changes();
+    let proof = inspect().unwrap();
+    assert_eq!(proof["path"], json!(file_path(&root, &manifest)));
+    assert_eq!(
+        proof["chunk"],
+        json!(base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            bytes
+        ))
+    );
+    assert_eq!(db.total_changes(), before);
+    fs::write(file_path(&root, &manifest), vec![0; bytes.len()]).unwrap();
+    assert!(inspect().is_none());
+    fs::write(file_path(&root, &manifest), bytes).unwrap();
+    fs::remove_file(chunk_path(&root, &manifest.chunks[0].sha256)).unwrap();
+    assert!(inspect().is_none());
+    db.execute(
+        "INSERT OR REPLACE INTO replica_resource_cache(blob_id,last_access,evicted) VALUES(?1,0,1)",
+        [&manifest.root_hash],
+    )
+    .unwrap();
+    assert_eq!(
+        inspect().unwrap(),
+        json!({"evicted":true,"path":null,"chunk":null})
+    );
+}
+
+#[test]
 fn recovery_copy_keeps_downloaded_files_even_if_created_after_eviction_inventory() {
     use crate::replica_resource_cache as cache;
     let directory = Directory::new();
@@ -1247,6 +1300,11 @@ fn native_resource_ports() {
                 bytes: input["bytes"].as_str().map(str::to_owned),
                 background: input["background"] == true,
             };
+            if let Some(value) = library_resources::SyncInput::inspect(&db, &request)?
+                .ready(&request, &root, &manifest)?
+            {
+                return Ok(value);
+            }
             let mut execute = |request: &ResourceRequest| -> Result<serde_json::Value, String> {
                 library_resources::scope(&db, &request.scope)?;
                 match request.action {

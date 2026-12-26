@@ -1631,6 +1631,11 @@ fn native_capture_ports() {
                 let manifest = library_resources::read_manifest(&db, &request.reference)?
                     .ok_or("RESOURCE_PENDING: fixture manifest absent")?;
                 let check = || Ok(());
+                if let Some(value) = library_resources::SyncInput::inspect(&db, &request)?
+                    .ready(&request, &root, &manifest)?
+                {
+                    return Ok(value);
+                }
                 let mut execute = |request: &ResourceRequest| -> Result<serde_json::Value, String> {
                     library_resources::scope(&db, &request.scope)?;
                     match request.action {
