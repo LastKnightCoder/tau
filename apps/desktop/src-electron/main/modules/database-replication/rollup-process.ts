@@ -1,3 +1,4 @@
+import { REPLICA_ARCHIVE_COLLECTION_TABLES } from "@tau/database-replication/archive-collection";
 import {
   checkArchiveDeletion,
   REPLICA_ARCHIVE_INSTALL_TABLES,
@@ -239,7 +240,8 @@ export async function reserveDesktopRollup(
   backupWorker?: string,
   cache?: { save(cache: string): Promise<void> },
   archive?: ReplicaArchiveTask,
-  resume?: ReplicaArchiveState
+  resume?: ReplicaArchiveState,
+  collect = false
 ): Promise<ReplicaRollupProcess | undefined> {
   if (reserved || replicaPlanningBusy()) return;
   reserved = true;
@@ -272,6 +274,7 @@ export async function reserveDesktopRollup(
             existing,
             archive,
             resume,
+            collect,
             buildLocalReplay: !!cache && !existing && protocolEpoch < 2,
             batchProofs: !existing && !!read.prepareRollup,
             previous: verification.previous,
@@ -294,7 +297,16 @@ export async function reserveDesktopRollup(
           cache,
           resume
             ? stream =>
-                installDesktopArchive(source, provider, resume, context, snapshot, stamp, stream)
+                installDesktopArchive(
+                  source,
+                  provider,
+                  resume,
+                  context,
+                  snapshot,
+                  stamp,
+                  stream,
+                  collect
+                )
             : undefined
         );
       },
@@ -320,7 +332,8 @@ async function installDesktopArchive(
   context: ReplicaMaintenanceContext,
   snapshot: Awaited<ReturnType<typeof pinDesktopRollup>>,
   stamp: string,
-  stream: { byteLength: number; sha256: string }
+  stream: { byteLength: number; sha256: string },
+  collect: boolean
 ) {
   await context.yieldToSync?.();
   snapshot.checkSource();
@@ -349,7 +362,18 @@ async function installDesktopArchive(
             db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get()
           )
             return false;
-          const tables = new Set<string>(REPLICA_ARCHIVE_INSTALL_TABLES);
+          const tables = new Set<string>(
+            collect ? REPLICA_ARCHIVE_COLLECTION_TABLES : REPLICA_ARCHIVE_INSTALL_TABLES
+          );
+          const readHeader = db
+            .prepare("SELECT checkpoint,revision FROM replica_state WHERE id='main'")
+            .safeIntegers();
+          const before = readHeader.get() as { checkpoint: Buffer; revision: bigint };
+          const expected = JSON.parse(before.checkpoint.toString("utf8"));
+          if (collect) {
+            if (expected.archive?.root !== state.parent || expected.archive.cleaned) return false;
+            expected.archive.cleaned = true;
+          }
           applyVerifiedChanges(
             driver,
             input,
@@ -363,7 +387,16 @@ async function installDesktopArchive(
             ],
             () => createReplicaChangesetFile(dirname(snapshot.file)),
             row => {
-              checkArchiveDeletion(row, state);
+              if (collect) {
+                if (
+                  (row.table !== "replica_state" && row.operation !== "delete") ||
+                  (row.table === "replica_peer_records" &&
+                    (row.oldValues[2] !== "known" ||
+                      row.oldValues[6] !== "watermark" ||
+                      Number(row.oldValues[7]) !== 1))
+                )
+                  throw new Error("REPLICA_ARCHIVE_INVALID");
+              } else checkArchiveDeletion(row, state);
               if (
                 !tables.has(row.table) ||
                 (row.table === "replica_state" &&
@@ -373,12 +406,13 @@ async function installDesktopArchive(
                 throw new Error("REPLICA_ARCHIVE_INVALID");
             }
           );
-          const publicState = db
-            .prepare("SELECT checkpoint FROM replica_state WHERE id='main'")
-            .pluck()
-            .get() as Uint8Array;
-          const header = JSON.parse(Buffer.from(publicState).toString("utf8"));
+          const after = readHeader.get() as { checkpoint: Buffer; revision: bigint };
+          const header = JSON.parse(after.checkpoint.toString("utf8"));
           if (
+            after.revision !== before.revision + 1n ||
+            (collect
+              ? canonicalJson(header) !== canonicalJson(expected)
+              : header.archive?.cleaned !== undefined) ||
             header.id !== state.checkpoint ||
             header.archive?.root !== state.parent ||
             header.archive?.target !== state.target ||
@@ -405,34 +439,48 @@ export function desktopReplicaArchive(
   schemaRevision: number,
   backupWorker?: string
 ): ReplicaArchiveMaintenance {
+  const install = async (
+    state: ReplicaArchiveState,
+    context: ReplicaMaintenanceContext,
+    collect: boolean
+  ) => {
+    await context.yieldToSync?.();
+    context.check();
+    const prior = source.archiveStart();
+    if (
+      !state.committed ||
+      (collect ? prior?.root !== state.parent || prior.cleaned : prior?.root === state.parent)
+    )
+      return;
+    const target = provider.targetIdentity;
+    const check = () => {
+      context.check();
+      if (provider.isCurrent?.() === false || provider.targetIdentity !== target)
+        throw new Error("REPLICA_ARCHIVE_CHANGED");
+    };
+    const process = await reserveDesktopRollup(
+      source,
+      provider,
+      policies,
+      schemaRevision,
+      check,
+      undefined,
+      backupWorker,
+      undefined,
+      state.committed.task,
+      state,
+      collect
+    );
+    if (!process) return;
+    try {
+      await process.execute(undefined, { ...context, check }, {});
+    } finally {
+      await process.close();
+    }
+  };
   return {
-    async resume(state, context) {
-      if (!state.committed || source.archiveStart()?.root === state.parent) return;
-      const target = provider.targetIdentity;
-      const check = () => {
-        context.check();
-        if (provider.isCurrent?.() === false || provider.targetIdentity !== target)
-          throw new Error("REPLICA_ARCHIVE_CHANGED");
-      };
-      const process = await reserveDesktopRollup(
-        source,
-        provider,
-        policies,
-        schemaRevision,
-        check,
-        undefined,
-        backupWorker,
-        undefined,
-        state.committed.task,
-        state
-      );
-      if (!process) return;
-      try {
-        await process.execute(undefined, { ...context, check }, {});
-      } finally {
-        await process.close();
-      }
-    },
+    resume: (state, context) => install(state, context, false),
+    collect: (state, context) => install(state, context, true),
     async inspect(state, context) {
       if (!state.task && (reserved || replicaPlanningBusy() || !(await replicaMemoryAvailable())))
         return;

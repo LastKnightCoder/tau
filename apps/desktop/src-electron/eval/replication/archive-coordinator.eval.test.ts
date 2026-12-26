@@ -605,6 +605,25 @@ it("桌面自动封存共同进度，手机凭正式根加入后可以继续双�
   ).toEqual(["desktop#4", "desktop#5"]);
   writer.assertOriginalReplay();
   expect(writer.replayDiagnostics.events).toBe(2);
+  const watermarks = () =>
+    writer.driver.db
+      .prepare(
+        "SELECT sequence FROM replica_peer_records WHERE issuer_id='desktop' AND kind='watermark' AND published=1 ORDER BY sequence"
+      )
+      .pluck()
+      .all();
+  const published = watermarks();
+  expect(published.length).toBeGreaterThan(1);
+  await sync.flush();
+  await vi.waitFor(() => expect(writer.archiveStart()?.cleaned).toBe(true), { timeout: 15000 });
+  expect(watermarks()).not.toContain(published[0]);
+  const own = writer.peerView().devices.find(device => device.current)?.watermark;
+  expect(own).toMatchObject({ settled: true, applied: { desktop: "5" } });
+  expect(watermarks().map(String)).toContain(own?.sequence);
+  expect(Number(own?.sequence)).toBeGreaterThanOrEqual(Number(published.at(-1)));
+  expect(phone.archiveStart()).toBeUndefined();
+  phone.assertOriginalReplay();
+  expect(phone.replayDiagnostics.events).toBe(3);
   await rejectOldBackup();
   const pin = { target: state.target, root: state.committed.root, checkpoint: checkpoint.id };
   const joiner = f.connect("new");

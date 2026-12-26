@@ -97,7 +97,7 @@ export async function removeReplicaWorkerDirectory(
 
 /** 线程只持有规划副本；原生请求由当前WebView核验作用域并纳入切库排空。 */
 interface ArchivePublication {
-  readonly resume?: { state: ReplicaArchiveState; reset(): Promise<void> };
+  readonly resume?: { state: ReplicaArchiveState; collect: boolean; reset(): Promise<void> };
   readonly task: ReplicaArchiveTask;
   readonly provider: ReplicaObjectProvider;
   readonly context: ReplicaMaintenanceContext;
@@ -736,7 +736,7 @@ async function createWorkerClient(
                 target: {
                   kind: "archive",
                   job: archiveTask,
-                  proof: { root, target, checkpoint, covered },
+                  proof: { root, target, checkpoint, covered, collect: publication.resume.collect },
                 },
               };
               uploadScopes.set(archiveTask, frozen);
@@ -1200,23 +1200,38 @@ export function mobileReplicaArchive(
     signal.throwIfAborted();
     if (worker.closed || !isMobileForeground()) throw new DOMException("归档已暂停", "AbortError");
   };
+  const install = async (
+    state: ReplicaArchiveState,
+    context: ReplicaMaintenanceContext,
+    collect: boolean
+  ) => {
+    await context.yieldToSync?.();
+    active();
+    context.check();
+    const prior = await worker.endpoint.archiveStart?.();
+    if (
+      !state.committed ||
+      state.schemaRevision !== schemaRevision ||
+      (collect ? prior?.root !== state.parent || prior.cleaned : prior?.root === state.parent)
+    )
+      return;
+    const target = provider.targetIdentity;
+    const check = () => {
+      active();
+      context.check();
+      if (provider.targetIdentity !== target || provider.isCurrent?.() === false)
+        throw new Error("REPLICA_ARCHIVE_CHANGED");
+    };
+    await buildMobileReplicaSnapshot(scope, options, check, signal, diagnostics, transport, {
+      task: state.committed.task,
+      provider,
+      context,
+      resume: { state, collect, reset: worker.resetArchivePlanning },
+    });
+  };
   return {
-    async resume(state, context) {
-      if (!state.committed || state.schemaRevision !== schemaRevision) return;
-      const target = provider.targetIdentity;
-      const check = () => {
-        active();
-        context.check();
-        if (provider.targetIdentity !== target || provider.isCurrent?.() === false)
-          throw new Error("REPLICA_ARCHIVE_CHANGED");
-      };
-      await buildMobileReplicaSnapshot(scope, options, check, signal, diagnostics, transport, {
-        task: state.committed.task,
-        provider,
-        context,
-        resume: { state, reset: worker.resetArchivePlanning },
-      });
-    },
+    resume: (state, context) => install(state, context, false),
+    collect: (state, context) => install(state, context, true),
     async inspect(state, context) {
       active();
       context.check();
@@ -1302,6 +1317,7 @@ async function buildMobileReplicaSnapshot(
         options: client.options,
         task: publication?.task,
         resume: publication?.resume?.state,
+        collect: publication?.resume?.collect,
       });
     } finally {
       await client.close();

@@ -8,13 +8,15 @@ export interface ArchiveBoundary {
   root: string;
   target: string;
   clock: string;
+  cleaned?: true;
   covered: Readonly<Record<string, string>>;
 }
 export function archiveBoundary(bytes: Uint8Array): ArchiveBoundary | undefined {
   const raw = readObject(JSON.parse(decodeUtf8(bytes))).archive;
   if (raw === undefined) return;
-  const { root, target, clock, covered } = readObject(raw);
+  const { root, target, clock, covered, cleaned } = readObject(raw);
   if (
+    (cleaned !== undefined && cleaned !== true) ||
     typeof root !== "string" ||
     !/^[0-9a-f]{64}$/.test(root) ||
     typeof target !== "string" ||
@@ -22,7 +24,13 @@ export function archiveBoundary(bytes: Uint8Array): ArchiveBoundary | undefined 
   )
     invalidArchive();
   assertCounter(clock, true);
-  return { root, target, clock, covered: readReplicaAppliedVector(covered) };
+  return {
+    root,
+    target,
+    clock,
+    ...(cleaned ? { cleaned: true as const } : {}),
+    covered: readReplicaAppliedVector(covered),
+  };
 }
 
 export function coveredEvent(covered: ArchiveBoundary["covered"], id: string) {

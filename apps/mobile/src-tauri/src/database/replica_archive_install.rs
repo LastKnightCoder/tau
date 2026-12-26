@@ -10,6 +10,8 @@ const INVALID: &str = "REPLICA_ARCHIVE_INVALID: 原资料与归档范围不符";
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Proof {
+    #[serde(default)]
+    collect: bool,
     root: String,
     target: String,
     checkpoint: String,
@@ -63,6 +65,14 @@ impl Proof {
                     && (1..row.primary_key().len())
                         .all(|i| i == 7 || i == 8 || !row.changes_column(i))
             }
+            (
+                "replica_payload_chunks" | "replica_field_objects" | "replica_row_origins",
+                "delete",
+            ) if self.collect => true,
+            ("replica_peer_records", "delete") if self.collect => {
+                row.old_text(2) == Some("known") && row.old_text(6) == Some("watermark")
+            }
+            _ if self.collect => false,
             ("replica_rows", "update")
             | ("replica_row_origins", "insert" | "delete")
             | ("replica_rollup_state", "delete")
@@ -103,7 +113,21 @@ impl Proof {
             return Ok(None);
         }
         self.validate(db, scope)?;
+        let mut superseded=db.prepare_cached(
+            "SELECT 1 FROM replica_peer_records p WHERE p.digest=?1 AND p.published=1
+               AND EXISTS(SELECT 1 FROM replica_peer_records n WHERE n.issuer_id=p.issuer_id AND n.status='known'
+                 AND n.published=1 AND n.kind='watermark' AND n.sequence>p.sequence)
+               AND NOT EXISTS(SELECT 1 FROM replica_peer_records f WHERE f.issuer_id=p.issuer_id AND f.status='known'
+                 AND f.sequence=p.sequence AND f.digest<>p.digest)"
+        ).map_err(|_|INVALID)?;
         let prepared = replica_commit::Changes::Stream(changes).prepare(|row| {
+            if row.table() == "replica_peer_records"
+                && !superseded
+                    .exists([row.text_key(0).ok_or(INVALID)?])
+                    .map_err(|_| INVALID)?
+            {
+                return Err(INVALID.into());
+            }
             if self.allowed(row) {
                 Ok(())
             } else {
@@ -111,7 +135,13 @@ impl Proof {
             }
         })?;
         let state = || -> Result<(i64, i64, i64, Value), String> {
-            let (revision,seq,clock,raw):(i64,i64,i64,Vec<u8>)=db.query_row("SELECT revision,next_sequence,lamport,checkpoint FROM replica_state WHERE id='main'",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).map_err(|_|INVALID)?;
+            let (revision,seq,clock,raw):(i64,i64,i64,Vec<u8>)=db
+                .query_row(
+                   "SELECT revision,next_sequence,lamport,checkpoint FROM replica_state WHERE id='main'",
+                   [],
+                   |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)),
+                 )
+                .map_err(|_|INVALID)?;
             let header: Value = serde_json::from_slice(&raw).map_err(|_| INVALID)?;
             if header["id"] != self.checkpoint
                 || header["source"] != scope.configuration.source_id
@@ -121,8 +151,19 @@ impl Proof {
             }
             Ok((revision, seq, clock, header))
         };
-        let (revision, seq, clock, old) = state()?;
-        if let Some(prior) = old.get("archive") {
+        drop(superseded);
+        let (revision, seq, clock, mut old) = state()?;
+        if self.collect {
+            let prior = old.get("archive").ok_or(INVALID)?;
+            if prior["root"] != self.root
+                || prior["target"] != self.target
+                || prior["covered"] != serde_json::json!(self.covered)
+                || prior.get("cleaned").is_some()
+            {
+                return Err(INVALID.into());
+            }
+            old["archive"]["cleaned"] = Value::Bool(true);
+        } else if let Some(prior) = old.get("archive") {
             if prior["target"] != self.target
                 || prior["root"] == self.root
                 || prior["covered"]
@@ -159,6 +200,8 @@ impl Proof {
                     .and_then(counter)
                     .ok_or(INVALID)?;
                 if revision.checked_add(1) != Some(next_revision)
+                    || (self.collect && old != header)
+                    || (!self.collect && boundary.get("cleaned").is_some())
                     || seq != next_sequence
                     || clock != next_clock
                     || cut <= 0

@@ -159,6 +159,7 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
       options: WorkerReplicaOptions;
       task?: ReplicaArchiveTask;
       resume?: ReplicaArchiveState;
+      collect?: boolean;
     };
     output: string | undefined;
   };

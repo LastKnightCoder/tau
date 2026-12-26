@@ -1,4 +1,8 @@
 import {
+  REPLICA_ARCHIVE_COLLECTION_TABLES,
+  collectReplicaArchive,
+} from "@tau/database-replication/archive-collection";
+import {
   REPLICA_ARCHIVE_INSTALL_TABLES,
   resumeReplicaArchive,
 } from "@tau/database-replication/archive-resume";
@@ -84,14 +88,14 @@ async function run(job: RollupJob) {
     if (store.profile.hash !== job.profileHash || store.protocolEpoch !== job.protocolEpoch)
       throw new Error("REPLICA_PROFILE_CHANGED");
     if (job.resume) {
-      driver.startDelta(REPLICA_ARCHIVE_INSTALL_TABLES);
+      driver.startDelta(
+        job.collect ? REPLICA_ARCHIVE_COLLECTION_TABLES : REPLICA_ARCHIVE_INSTALL_TABLES
+      );
       try {
-        const changed = await resumeReplicaArchive({
-          store,
-          state: job.resume,
-          provider,
-          check: () => undefined,
-        });
+        const plan = { store, state: job.resume, check: () => undefined };
+        const changed = job.collect
+          ? await collectReplicaArchive(plan)
+          : await resumeReplicaArchive({ ...plan, provider });
         if (!changed) return { verification: {} };
         const spool = createReplicaChangesetFile(dirname(job.file), job.file + ".changes", true);
         try {

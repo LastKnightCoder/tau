@@ -13,6 +13,7 @@ import type { TablePolicy } from "@tau/db-schema/replication";
 export interface RollupJob {
   archive?: ReplicaArchiveTask;
   resume?: ReplicaArchiveState;
+  collect?: boolean;
   buildLocalReplay?: boolean;
   batchProofs?: boolean;
   file: string;

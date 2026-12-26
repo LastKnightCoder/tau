@@ -1,3 +1,9 @@
+import { collectReplicaArchive } from "@tau/database-replication/archive-collection";
+import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
+import { readReplicaArchiveState } from "@tau/database-replication/archive-coordinator";
+import { resumeReplicaArchive } from "@tau/database-replication/archive-resume";
+import { standaloneImage } from "@tau/database-replication/physical";
+import { compactLocalReplica } from "@tau/database-replication/local-compaction";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
 import { importReplicaRollup } from "@tau/database-replication/rollup-import";
@@ -23,7 +29,12 @@ import {
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
-import { canonicalJson, wrapReplicaPublicationFrame } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  decodeReplicaPeerRecord,
+  encodeReplicaPeerRecord,
+  wrapReplicaPublicationFrame,
+} from "@tau/db-schema/replication";
 import replicaMetadataSql from "@tau/db-schema/schema/main/54_replication.sql?raw";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
@@ -35,6 +46,201 @@ import {
 } from "../../../../../packages/database-replication/src/rollup-pages";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { openDesktopReplicaRollupSnapshot } from "../../main/modules/database-replication/rollup-snapshot";
+
+it("仅本机安装后才回收独占压缩包与字段，尾部共享分片、退役和旧分叉证据仍可读", async ({
+  onTestFinished,
+}) => {
+  const driver = new ReplicaDriver();
+  const { db } = driver;
+  db.exec(`CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT,body TEXT);
+           CREATE TABLE history(key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+           INSERT INTO history VALUES('one','visible');
+           CREATE TABLE schema_meta(key TEXT PRIMARY KEY,value TEXT,updated_at INTEGER);
+           CREATE TABLE content_document_intents(id INTEGER);
+           INSERT INTO entries(title,body) VALUES('initial','initial')`);
+  const configuration = { source: "local-archive", epoch: "one", actor: "desktop" };
+  const policies = {
+    entries: {},
+    history: {
+      identity: "natural" as const,
+      appendOnly: true,
+      rowSnapshot: "immutable-physical@1" as const,
+    },
+    schema_meta: { scope: "local" as const },
+    content_document_intents: { scope: "local" as const },
+  };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [], metadataStorage: 2 as const };
+  const store = await ReplicaStore.open(
+    driver,
+    configuration,
+    policies,
+    undefined,
+    undefined,
+    {},
+    options
+  );
+  onTestFinished(() => store.close());
+  const publish = (name: string, endpoint = store) => {
+    const bytes = endpoint.preparePeerWatermark({
+      deviceName: name,
+      schemaRevision: 1,
+      now: 1,
+      publishedSequence: endpoint.localSequence(),
+    });
+    endpoint.confirmPeer(bytesHash(bytes));
+    return bytes;
+  };
+  const write = (title: string, body: string) =>
+    store.write(db => db.prepare("UPDATE entries SET title=?,body=? WHERE id=1").run(title, body));
+  const inventory = () => ({
+    fields: db
+      .prepare("SELECT kind||':'||lower(hex(hash)) FROM replica_field_objects ORDER BY kind,hash")
+      .pluck()
+      .all() as string[],
+    packets: db
+      .prepare("SELECT hex(hash) FROM replica_payload_chunks ORDER BY hash")
+      .pluck()
+      .all() as string[],
+    peers: db
+      .prepare("SELECT digest FROM replica_peer_records ORDER BY digest")
+      .pluck()
+      .all() as string[],
+  });
+  const versions = () =>
+    db.prepare("SELECT event_id FROM replica_row_origins ORDER BY id").pluck().all();
+  const retained = versions();
+  expect(retained.length).toBeGreaterThan(0);
+  db.prepare(
+    "INSERT INTO replica_row_origins(profile_hash,event_id,actor,clock,sequence) VALUES(?,'removed#1','removed','1','1')"
+  ).run(store.profile.hash);
+  const shared = "x".repeat(1024 * 1024);
+  write(shared + "old", "a".repeat(8192));
+  const early = publish("early");
+  const record = decodeReplicaPeerRecord(early);
+  if (record.kind !== "watermark") throw new Error("缺少首次水位");
+  const first = inventory();
+  expect(first.fields.some(key => key.startsWith("roots:"))).toBe(true);
+  const tablet = encodeReplicaPeerRecord({
+    ...record,
+    actor: "tablet",
+    issuer: "tablet",
+    applied: {},
+  });
+  expect(store.receivePeer(tablet)).toBe("known");
+  const retirement = store.retirePeer("tablet");
+  store.confirmPeer(bytesHash(retirement));
+  write("baseline", "b".repeat(8192));
+  const previous = publish("second");
+  write(shared + "tail", "c".repeat(8192));
+  const latest = publish("latest");
+  expect(compactLocalReplica(db)).toBe("more");
+  const original = store.frames().map(bytesHash);
+  const before = inventory();
+  expect(before.packets.length).toBeGreaterThan(1);
+  const objects = new Map<string, Uint8Array>();
+  const provider = {
+    async get(name: string) {
+      return objects.get(name)?.slice();
+    },
+    async putImmutable(name: string, bytes: Uint8Array) {
+      objects.set(name, bytes.slice());
+    },
+  };
+  const id = store.publicationCheckpointHeader().id;
+  const task = {
+    source: configuration.source,
+    epoch: configuration.epoch,
+    owner: configuration.actor,
+    profile: store.profile.hash,
+    schemaRevision: 1,
+    protocolEpoch: 1,
+    checkpoint: id,
+    parent: id,
+    target: "a".repeat(64),
+    round: randomUUID(),
+    revision: 1,
+    members: [configuration.actor],
+    candidate: { desktop: "2" },
+    covered: {},
+  };
+  const check = () => undefined;
+  const root = await buildReplicaArchive({
+    store,
+    task,
+    provider,
+    schemaRevision: 1,
+    policies,
+    options,
+    check,
+  });
+  if (!root) throw new Error("未能封存本机前两条输入");
+  const state = readReplicaArchiveState(
+    { ...task, parent: root, covered: task.candidate, since: 1, committed: { root, task } },
+    task
+  );
+  const collect = () => collectReplicaArchive({ store, state, check });
+  expect(await collect()).toBe(false);
+  expect(inventory()).toEqual(before);
+  expect(await resumeReplicaArchive({ store, state, provider, check })).toBe(true);
+  const removed = readReplicaArchiveState({ ...state, revision: 2, members: ["other"] }, task);
+  expect(await collectReplicaArchive({ store, state: removed, check })).toBe(false);
+  expect(inventory()).toEqual(before);
+  db.exec(`CREATE TEMP TRIGGER interrupted_collect BEFORE DELETE ON replica_field_objects
+    BEGIN SELECT RAISE(ABORT,'collection interrupted'); END`);
+  await expect(collect()).rejects.toThrow("collection interrupted");
+  db.exec("DROP TRIGGER interrupted_collect");
+  expect(db.inTransaction).toBe(false);
+  expect(store.frames().map(bytesHash)).toEqual(original.slice(2));
+  store.assertOriginalReplay();
+  const interrupted = standaloneImage(db.serialize());
+  expect(await collect()).toBe(true);
+  const after = inventory();
+  expect(versions()).toEqual(retained);
+  expect(after.packets.length).toBeLessThan(before.packets.length);
+  expect(after.packets.length).toBeGreaterThan(0);
+  expect(
+    first.fields.filter(key => key.startsWith("roots:") && after.fields.includes(key))
+  ).toEqual([]);
+  expect(first.fields.some(key => key.startsWith("chunks:") && after.fields.includes(key))).toBe(
+    true
+  );
+  expect(after.peers).not.toContain(bytesHash(early));
+  expect(after.peers).not.toContain(bytesHash(previous));
+  expect(after.peers).toEqual(expect.arrayContaining([bytesHash(retirement), bytesHash(latest)]));
+  expect(store.peerView().devices.find(device => device.actor === "tablet")?.state).toBe("retired");
+  expect(store.frames().map(bytesHash)).toEqual(original.slice(2));
+  store.assertOriginalReplay();
+  expect(store.replayDiagnostics.events).toBe(1);
+  expect(db.prepare("SELECT title,body FROM entries").get()).toEqual({
+    title: shared + "tail",
+    body: "c".repeat(8192),
+  });
+  expect(await collect()).toBe(false);
+  // 清理中断后另一份旧水位出现分叉。即使已有后继水位也须保留双方。
+  const copy = await ReplicaStore.open(
+    new ReplicaDriver({}, interrupted),
+    configuration,
+    policies,
+    undefined,
+    undefined,
+    {},
+    { ...options, initialization: "resume" }
+  );
+  onTestFinished(() => copy.close());
+  const next = publish("renamed", copy);
+  const confirmed = decodeReplicaPeerRecord(latest);
+  if (confirmed.kind !== "watermark") throw new Error("缺少后继水位");
+  const fork = encodeReplicaPeerRecord({ ...confirmed, name: "different" });
+  expect(copy.receivePeer(fork)).toBe("known");
+  expect(copy.peerView().issue).toBe("fork");
+  expect(await collectReplicaArchive({ store: copy, state, check })).toBe(true);
+  expect(copy.driver.db.prepare("SELECT digest FROM replica_peer_records").pluck().all()).toEqual(
+    expect.arrayContaining([latest, fork, next, retirement].map(bytesHash))
+  );
+  expect(copy.peerView().issue).toBe("fork");
+  copy.assertOriginalReplay();
+  expect(db.pragma("foreign_key_check")).toEqual([]);
+});
 
 it("桌面自动滚动先验证完整恢复，慢移动端确认后才裁剪；丢删除回执重试不重发原件且保留新封套", async () => {
   const left = new ReplicaDriver(),

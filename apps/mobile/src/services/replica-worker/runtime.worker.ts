@@ -1,4 +1,8 @@
 import {
+  REPLICA_ARCHIVE_COLLECTION_TABLES,
+  collectReplicaArchive,
+} from "@tau/database-replication/archive-collection";
+import {
   REPLICA_ARCHIVE_INSTALL_TABLES,
   resumeReplicaArchive,
 } from "@tau/database-replication/archive-resume";
@@ -237,20 +241,27 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
           if (store.profile.hash !== profileHash) throw new Error("REPLICA_PROFILE_CHANGED");
           if (!store.peerPosition().settled || store.peerView("maintenance").localPending)
             throw new Error("REPLICA_PLAN_STALE: 有尚未结算的本机输入");
-          const { task, resume } = request.input;
+          const { task, resume, collect } = request.input;
           if (resume) {
             const { driver } = frozen;
-            driver.startDelta(REPLICA_ARCHIVE_INSTALL_TABLES);
+            driver.startDelta(
+              collect ? REPLICA_ARCHIVE_COLLECTION_TABLES : REPLICA_ARCHIVE_INSTALL_TABLES
+            );
             try {
-              const changed = await resumeReplicaArchive({
-                store,
-                state: resume,
-                check: checkVerification,
-                provider: {
-                  get: name =>
-                    boundary<Uint8Array | undefined>(id => ({ type: "archiveObject", id, name })),
-                },
-              });
+              const plan = { store, state: resume, check: checkVerification };
+              const changed = collect
+                ? await collectReplicaArchive(plan)
+                : await resumeReplicaArchive({
+                    ...plan,
+                    provider: {
+                      get: name =>
+                        boundary<Uint8Array | undefined>(id => ({
+                          type: "archiveObject",
+                          id,
+                          name,
+                        })),
+                    },
+                  });
               if (!changed) return;
               const { spool, release } = await createMobileDeltaSpool(storage.spools);
               try {

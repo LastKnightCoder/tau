@@ -298,6 +298,7 @@ export interface ReplicaDataScope {
 }
 export interface ReplicaArchiveMaintenance {
   resume?(state: ReplicaArchiveState, context: ReplicaMaintenanceContext): Promise<void>;
+  collect?(state: ReplicaArchiveState, context: ReplicaMaintenanceContext): Promise<void>;
   readonly scope?: ReplicaArchiveScope;
   inspect(
     state: ReplicaArchiveState,
@@ -1059,16 +1060,17 @@ export class AutomaticReplicaSync {
         peer.watermark.checkpoint !== scope.checkpoint
       )
         return;
+      let cleanup: ReplicaArchiveState | undefined;
       const resume = async () => {
         if (!archive.resume) return false;
         const current = await readReplicaArchive(this.provider, scope);
         context.check();
-        if (
-          !current?.committed ||
-          !current.members.includes(actor) ||
-          (await this.endpoint.archiveStart?.())?.root === current.parent
-        )
+        if (!current?.committed || !current.members.includes(actor)) return false;
+        const installed = await this.endpoint.archiveStart?.();
+        if (installed?.root === current.parent) {
+          if (!installed.cleaned && !current.task) cleanup = current;
           return false;
+        }
         try {
           await archive.resume(current, context);
         } finally {
@@ -1090,6 +1092,7 @@ export class AutomaticReplicaSync {
         build: (task, check) => archive.build(task, check, context),
       });
       if (published) await resume();
+      else if (cleanup) await archive.collect?.(cleanup, context);
     };
     const context = this.maintenanceContext();
     const generation = this.#maintenanceGeneration;

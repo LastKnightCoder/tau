@@ -88,6 +88,9 @@ function assemble(info: ReturnType<typeof manifest>, read: (hash: string) => unk
   if (offset !== info.length || bytesHash(bytes) !== info.hash) throw damagedReplicaStorage();
   return bytes;
 }
+export function packetChunks(input: Uint8Array): readonly string[] {
+  return packedPacket(input) ? manifest(input).hashes : [];
+}
 export function readPacket(db: Database.Database, input: Uint8Array): Uint8Array {
   if (!packedPacket(input)) return input;
   const get = db.prepare("SELECT bytes FROM replica_payload_chunks WHERE hash=?").pluck();
