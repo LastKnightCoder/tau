@@ -5,6 +5,7 @@ import { bindMobileReplicaWork } from "../replica-work";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileReplicaHost } from "../replica-host";
 import { peer } from "../../../../desktop/src-electron/eval/replication/fixture";
+import { replicaDeviceUnregistered } from "@tau/database-replication/progress";
 import { bytesHash } from "@tau/database-replication/transport";
 
 const planning = vi.hoisted(() => ({ open: vi.fn(), prepareOffline: vi.fn() }));
@@ -211,6 +212,91 @@ it.each(["REPLICA_CAPTURE_PENDING", "REPLICA_STORAGE_FULL"])(
     }
   }
 );
+
+it("未登记旧设备停用网络、系统刷新和手动重配，仍保留本机新旧编辑", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const store = await peer();
+  store.write(db => db.exec("INSERT INTO folders(title)VALUES('before')"));
+  planning.open.mockResolvedValueOnce({
+    endpoint: store,
+    closed: false,
+    close: async () => undefined,
+    flushPageReceipt: async () => undefined,
+  });
+  let opened = 0,
+    closed = 0,
+    puts = 0;
+  const host = new MobileReplicaHost(
+    {
+      scope: {
+        database: "library",
+        configuration: {
+          sourceId: store.configuration.source,
+          epoch: store.configuration.epoch,
+          actor: store.configuration.actor,
+          generation: "current",
+          profileHash: store.profile.hash,
+          tables: ["folders"],
+        },
+      },
+      schemaRevision: 1,
+      options: { policies: { folders: {} } },
+      supportsBackground: () => true,
+      rejoin: async () => {
+        throw new Error("unexpected replacement");
+      },
+      provider: async () => {
+        opened++;
+        return {
+          async prepareArchiveActor() {
+            throw new Error(replicaDeviceUnregistered);
+          },
+          get: async () => undefined,
+          list: async () => ({ names: [] }),
+          putImmutable: async () => {
+            puts++;
+          },
+          close: async () => {
+            closed++;
+          },
+        };
+      },
+    },
+    () => undefined
+  );
+  const view = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", view);
+  try {
+    await expect(host.resume()).rejects.toThrow("REPLICA_ARCHIVE_DEVICE_UNREGISTERED");
+    await vi.waitFor(() => expect(closed).toBe(1));
+    expect(host.systemWorkEnabled).toBe(false);
+    expect(host.status.phase).toBe("error");
+    expect(host.status.retryAt).toBeUndefined();
+    view.visibilityState = "hidden";
+    expect(await host.runSystemWork(true, 30000, new AbortController().signal, "work")).toBe(
+      "stale"
+    );
+    view.visibilityState = "visible";
+    store.write(db => db.exec("INSERT INTO folders(title)VALUES('after')"));
+    await host.pause();
+    await host.resume();
+    await expect(host.syncNow()).rejects.toThrow("REPLICA_ARCHIVE_DEVICE_UNREGISTERED");
+    await expect(host.rejoin("", () => undefined)).rejects.toThrow("REPLICA_PEER_UNAVAILABLE");
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(host.status.error).toContain("REPLICA_ARCHIVE_DEVICE_UNREGISTERED");
+    expect(opened).toBe(1);
+    expect(puts).toBe(0);
+    expect(store.driver.db.prepare("SELECT title FROM folders ORDER BY id").pluck().all()).toEqual([
+      "before",
+      "after",
+    ]);
+    expect(store.driver.db.prepare("SELECT count(*) FROM replica_outbox").pluck().get()).toBe(2n);
+  } finally {
+    await host.close();
+    store.close();
+    vi.unstubAllGlobals();
+  }
+});
 
 it("关闭自动同步后本机整理不联网，切后台撤销在途整理，回来后仍保留待办与配置", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

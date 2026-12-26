@@ -29,7 +29,7 @@ import type { ReplicaObjectProvider } from "./transport";
 
 export type ReplicaJoinObjectProvider = Pick<
   ReplicaObjectProvider,
-  "get" | "archive" | "targetIdentity" | "isCurrent"
+  "get" | "archive" | "guardArchiveJoin" | "targetIdentity" | "isCurrent"
 > &
   ReplicaListingProvider & { ensureConnected?(): Promise<void> };
 type RollupScope = { source: string; epoch: string; protocolEpoch: number };

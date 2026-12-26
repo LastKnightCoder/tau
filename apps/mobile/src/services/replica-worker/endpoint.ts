@@ -195,6 +195,7 @@ async function createWorkerClient(
   let archiveStamp: string | undefined;
   const snapshotScopes = new Map<string, { scope: MobileCaptureScope; purpose: string }>();
   const uploadScopes = new Map<string, MobileCaptureScope>();
+  const joinUploads = new Set<string>();
   let closing: Promise<void> | undefined;
   const listeners = new Set<(change: ReplicaCommitted) => void>();
   const active = () => {
@@ -718,6 +719,7 @@ async function createWorkerClient(
         )
           throw new Error("REPLICA_REQUEST_INVALID: 基线候选与登记模式不符");
         let uploadScope: MobileCaptureScope | undefined;
+        let joinUpload = false;
         let archiveUpload: unknown;
         if (data.command === "replica_changeset_transfer") {
           const command = Reflect.get(incoming, "command");
@@ -763,6 +765,7 @@ async function createWorkerClient(
             )
               throw new Error("REPLICA_REQUEST_INVALID: 变化流与登记模式不符");
             uploadScope = capture ? captureScope : frozen;
+            joinUpload = bootstrap && frozenOptions.bootstrap === "join";
           } else {
             const id = Reflect.get(incoming, "id");
             if (typeof id !== "string" || !uploadScopes.has(id))
@@ -929,6 +932,16 @@ async function createWorkerClient(
         const trackCommit =
           data.command === "replica_changeset_transfer" &&
           Reflect.get(incoming, "command") === "commit";
+        // 普通配对下载期间服务可能已切换，直接提交和分块提交都须在安装前复核。
+        if (
+          frozenOptions.bootstrap === "join" &&
+          !frozenOptions.archiveJoin &&
+          (data.command === "replica_bootstrap_commit" ||
+            (trackCommit && joinUploads.has(Reflect.get(incoming, "id"))))
+        ) {
+          await checkpointProvider?.guardArchiveJoin?.();
+          active();
+        }
         const invokeRequest = () =>
           trackLibraryRequest(transport<unknown>(data.command, { payload }), data.command);
         let value: unknown;
@@ -1009,8 +1022,12 @@ async function createWorkerClient(
             )
               throw new Error("REPLICA_REPLY_INVALID: 变化流暂存身份无效");
             uploadScopes.set(id, structuredClone(uploadScope));
-          } else if (Reflect.get(incoming, "command") === "release")
-            uploadScopes.delete(String(Reflect.get(incoming, "id")));
+            if (joinUpload) joinUploads.add(id);
+          } else if (Reflect.get(incoming, "command") === "release") {
+            const id = String(Reflect.get(incoming, "id"));
+            uploadScopes.delete(id);
+            joinUploads.delete(id);
+          }
         }
         if (
           data.command === "replica_snapshot_open" &&

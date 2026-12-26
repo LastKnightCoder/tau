@@ -34,7 +34,12 @@ import {
   assertReplicaRejoinPairing,
   readReplicaPairing,
 } from "@tau/database-replication/registration";
-import { replicaDeviceRetired, throttleReplicaProgress } from "@tau/database-replication/progress";
+import {
+  isReplicaDeviceUnregistered,
+  replicaDeviceRetired,
+  replicaDeviceUnregistered,
+  throttleReplicaProgress,
+} from "@tau/database-replication/progress";
 import {
   completeReplicaMetadataStorage,
   packReplicaMetadata,
@@ -186,6 +191,7 @@ interface Session {
   stopStatus: () => void;
   recovering?: Promise<void>;
   pairingRequired?: boolean;
+  deviceUnregistered?: boolean;
   verification?: ReplicationStatus["progress"];
   activationError?: Error;
   confirming?: Promise<void>;
@@ -261,6 +267,7 @@ export class DesktopReplicaHost {
   async archivePin(name: string) {
     const session = this.sessions.get(key(name));
     const registration = this.registrations.get(key(name));
+    if (session?.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
     if (!session || !registration || session.closing || !session.provider.archive) return;
     const { store, provider } = session;
     const pin = await replicaArchivePin(provider, {
@@ -273,10 +280,12 @@ export class DesktopReplicaHost {
     });
     if (this.sessions.get(key(name)) !== session || session.closing)
       throw new Error("REPLICA_CLOSED");
+    if (session.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
     return pin;
   }
   status(name: string): ReplicationStatus & { readonly validationTables?: readonly string[] } {
     const session = this.sessions.get(key(name));
+    const canMaintain = !!session?.wanted && !session.closing && !session.deviceUnregistered;
     return session
       ? {
           ...session.sync.status,
@@ -287,9 +296,8 @@ export class DesktopReplicaHost {
           ...(session.historyCollection
             ? {
                 historyCollection: {
-                  canPlan: session.wanted && !session.closing && session.historyCollection.canPlan,
-                  canExecute:
-                    session.wanted && !session.closing && session.historyCollection.canPlan,
+                  canPlan: canMaintain && session.historyCollection.canPlan,
+                  canExecute: canMaintain && session.historyCollection.canPlan,
                   plans: session.historyCollection.status,
                 },
               }
@@ -297,8 +305,8 @@ export class DesktopReplicaHost {
           ...(session.collection
             ? {
                 collection: {
-                  canPlan: session.wanted && !session.closing && session.collection.canPlan,
-                  canExecute: session.wanted && !session.closing && session.collection.canExecute,
+                  canPlan: canMaintain && session.collection.canPlan,
+                  canExecute: canMaintain && session.collection.canExecute,
                   plans: session.collection.status,
                 },
               }
@@ -307,6 +315,14 @@ export class DesktopReplicaHost {
             ? {
                 phase: "error" as const,
                 error: session.activationError?.message ?? replicaDeviceRetired,
+              }
+            : {}),
+          ...(session.deviceUnregistered
+            ? {
+                phase: "error" as const,
+                error: replicaDeviceUnregistered,
+                retryAt: undefined,
+                retryError: undefined,
               }
             : {}),
           validationTables: session.validationTables,
@@ -676,6 +692,7 @@ export class DesktopReplicaHost {
         check();
       }
       const protocolEpoch = storeOptions.protocolEpoch;
+      const ordinaryJoin = joining && !provider.archive;
       const initialOptions =
         joining && protocolEpoch !== undefined && protocolEpoch >= 1
           ? {
@@ -690,6 +707,7 @@ export class DesktopReplicaHost {
                   protocolEpoch,
                   storeOptions.compatibleReadEpochs
                 );
+                if (ordinaryJoin) await provider.guardArchiveJoin();
                 check();
               },
             }
@@ -1339,6 +1357,7 @@ export class DesktopReplicaHost {
     const session = this.sessions.get(key(name));
     if (!session || session.closing) throw new Error("REPLICA_CLOSED");
     if (this.openings.has(key(name))) throw new Error("REPLICA_CONNECTION_OPENING");
+    if (session.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
     if (approved.length) {
       if (!session.resources) throw new Error("REPLICA_CLOSED");
       await session.resources.approveLargeUploads(approved, () => {
@@ -1357,6 +1376,7 @@ export class DesktopReplicaHost {
       if (this.sessions.get(key(name)) !== session || session.closing)
         throw new Error("DATABASE_REPLACED");
       if (session.pairingRequired) throw new Error(replicaDeviceRetired);
+      if (session.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
       await session.provider.resume();
       await session.sync.start({ foreground: false });
       await session.sync.syncNow();
@@ -1368,7 +1388,11 @@ export class DesktopReplicaHost {
     await Promise.all(
       [...this.sessions]
         .filter(
-          ([id, session]) => (!name || id === key(name)) && session.wanted && !session.closing
+          ([id, session]) =>
+            (!name || id === key(name)) &&
+            session.wanted &&
+            !session.closing &&
+            !session.deviceUnregistered
         )
         .map(([, session]) => session.sync.foreground())
     );
@@ -1417,6 +1441,10 @@ export class DesktopReplicaHost {
     if (this.optimizing.has(key(name))) throw Error("SPACE_BUSY");
     if (!session) return;
     if (this.openings.has(key(name))) throw new Error("REPLICA_CONNECTION_OPENING");
+    if (session.deviceUnregistered) {
+      if (options.explicit) throw new Error(replicaDeviceUnregistered);
+      return;
+    }
     if (session.activationError) {
       if (!options.explicit && !(await this.registrations.get(key(name))?.enabled?.())) return;
       await this.retryActivation(name);
@@ -1424,7 +1452,11 @@ export class DesktopReplicaHost {
     }
     session.wanted = true;
     const generation = ++session.generation;
-    const wanted = () => session.wanted && session.generation === generation && !session.closing;
+    const wanted = () =>
+      session.wanted &&
+      session.generation === generation &&
+      !session.closing &&
+      !session.deviceUnregistered;
     const registration = this.registrations.get(key(name));
     if (session.pairingRequired) throw new Error(replicaDeviceRetired);
     if (registration?.enabled && !(await registration.enabled())) {
@@ -1489,8 +1521,11 @@ export class DesktopReplicaHost {
         quietCheck,
         checkObservation,
       });
-      if (status.phase !== "error" || !status.error?.includes("REPLICA_DEVICE_RETIRED")) return;
-      session.pairingRequired = true;
+      if (status.phase !== "error") return;
+      // 缺少设备登记不证明已被移除，不能进入会替换原库的重新配对流程。
+      if (isReplicaDeviceUnregistered(status.error)) session.deviceUnregistered = true;
+      else if (status.error?.includes("REPLICA_DEVICE_RETIRED")) session.pairingRequired = true;
+      else return;
       void session.provider
         .pause()
         .catch(error => session.store.diagnostics.changed("lifecycle", "stop", {}, error));

@@ -8,6 +8,7 @@ import {
   type ReplicaArchiveScope,
   type ReplicaArchiveState,
 } from "./archive-coordinator";
+import { repairReplicaArchiveInputs } from "./archive-repair";
 import { createReplicaList } from "./object-listing";
 import { commonReplicaProgress, type ArchiveProgress } from "./archive-progress";
 import { frameLimit, receiveWindow } from "./receive-window";
@@ -21,6 +22,8 @@ export type {
 } from "./progress";
 import {
   replicaDeviceRetired,
+  replicaDeviceUnregistered,
+  isReplicaDeviceUnregistered,
   throttleReplicaProgress,
   type ReplicaProgressListener,
   type ReplicaSyncProgress,
@@ -33,6 +36,7 @@ import {
   decodeReplicaEvent,
   replicaVectorCovers,
   decodeReplicaPeerRecord,
+  encodeReplicaPeerRecord,
   readObject,
   readReplicaPublicationFrame,
 } from "@tau/db-schema/replication";
@@ -176,7 +180,21 @@ function transientRollupRead(error: unknown): boolean {
 }
 
 export type ReplicaWatchState = "connected" | "reconnecting" | "disconnected" | "unsupported";
+export interface ReplicaArchiveEnrollment {
+  scope: ReplicaArchiveScope;
+  actor: string;
+  digest: string;
+  members: string[];
+  dataScope: ReplicaDataScope;
+  schemaHistory?: string;
+}
 export interface ReplicaObjectProvider {
+  guardArchiveJoin?(): Promise<void>;
+  prepareArchiveActor?(actor: string): Promise<void>;
+  enrollArchive?(
+    input: ReplicaArchiveEnrollment
+  ): Promise<{ active: boolean; repair?: true; rollup?: string }>;
+
   /** 仅显式支持成员撤权与父根条件提交的目标提供。 */
   acknowledgeArchive?(request: {
     command: "ack";
@@ -464,6 +482,8 @@ export class AutomaticReplicaSync {
   #checkpointUploaded = false;
   #publication?: AbortController;
   #schemaHistoryUploaded = false;
+  #schemaHistoryDigest?: string;
+  #repair?: { scope: ReplicaArchiveScope; rollup?: string };
   #recovery = new ReplicaSchemaRecovery();
   #rollupUnion: Readonly<Record<string, string>> | undefined;
   #rollupNames: string | undefined;
@@ -1041,11 +1061,75 @@ export class AutomaticReplicaSync {
       },
     };
   }
+  private async enrollArchive() {
+    const peers = this.#peerView;
+    const own = peers?.devices.find(device => device.current);
+    if (
+      !this.provider.enrollArchive ||
+      !peers?.verified ||
+      peers.localPending ||
+      own?.state !== "active" ||
+      !own.watermark?.settled ||
+      this.#repair ||
+      this.#rollupScan ||
+      this.#receivingCoverage ||
+      this.#rollupPending ||
+      this.#idleMaintenance
+    )
+      return;
+    const scope = replicaArchiveScope(own.watermark);
+    if (
+      scope.profile !== this.endpoint.profile.hash ||
+      scope.schemaRevision !== this.schemaRevision ||
+      scope.protocolEpoch !== 1 ||
+      own.actor !== this.endpoint.configuration.actor
+    )
+      return;
+    if (scope.profile !== this.dataScope.profile && !this.#schemaHistoryDigest) {
+      const history = await this.endpoint.schemaHistory?.();
+      if (!history) return;
+      this.#schemaHistoryDigest = bytesHash(history);
+    }
+    const { check } = this.maintenanceContext();
+    const result = await this.provider.enrollArchive({
+      scope,
+      actor: own.actor,
+      digest: bytesHash(encodeReplicaPeerRecord(own.watermark)),
+      members: peers.devices
+        .filter(device => device.state === "active")
+        .map(device => device.actor)
+        .sort(),
+      dataScope: this.dataScope,
+      ...(this.#schemaHistoryDigest ? { schemaHistory: this.#schemaHistoryDigest } : {}),
+    });
+    check();
+    if (result.active) {
+      this.resetBinding();
+      this.#dirty = true;
+    } else if (result.repair) this.#repair = { scope, rollup: result.rollup };
+  }
   private startIdleMaintenance(): void {
     if (this.#idleMaintenance) return;
     const archive = this.provider.archive && this.archive;
     const run = async (context: ReplicaMaintenanceContext) => {
-      if (!archive) return this.maintenance?.(context);
+      if (this.#repair && !this.provider.archive) {
+        const repair = this.#repair;
+        try {
+          await repairReplicaArchiveInputs({
+            ...repair,
+            provider: this.provider,
+            endpoint: this.endpoint,
+            dataScope: this.dataScope,
+            check: context.check,
+          });
+          context.check();
+          this.schedule("push");
+        } finally {
+          if (this.#repair === repair) this.#repair = undefined;
+        }
+        return;
+      }
+      if (!archive) return this.provider.archive ? undefined : this.maintenance?.(context);
       const { source, epoch, actor } = this.endpoint.configuration;
       const peer = this.#peerView?.devices.find(d => d.current);
       if (
@@ -1277,10 +1361,28 @@ export class AutomaticReplicaSync {
           this.diagnostics.emit("transport", "summary", { step: "maintenance", durationMs });
       });
   }
+  private async verifyDeviceForMaintenance<T>(operation: () => Promise<T>): Promise<T> {
+    const { check } = this.maintenanceContext();
+    check();
+    try {
+      const active = !!this.provider.archive;
+      await this.provider.prepareArchiveActor?.(this.endpoint.configuration.actor);
+      check();
+      if (!active && this.provider.archive) this.resetBinding();
+      return await operation();
+    } catch (error) {
+      if (isReplicaDeviceUnregistered(error)) {
+        this.halt();
+        this.statusChanged({ phase: "error", error: replicaDeviceUnregistered });
+      } else if (String(error).includes("REPLICA_DEVICE_RETIRED")) {
+        this.halt();
+        this.statusChanged({ phase: "error", error: replicaDeviceRetired });
+      }
+      throw error;
+    }
+  }
   async maintain<T>(operation: (context: ReplicaMaintenanceContext) => Promise<T>): Promise<T> {
-    const context = this.maintenanceContext();
-    context.check();
-    return operation(context);
+    return this.verifyDeviceForMaintenance(() => operation(this.maintenanceContext()));
   }
   onStatus(listener: (status: ReplicationStatus) => void): () => void {
     this.#listeners.add(listener);
@@ -1356,12 +1458,9 @@ export class AutomaticReplicaSync {
       if (this.#task) await this.#task.catch(() => undefined);
       await this.#maintenanceStep?.catch(() => undefined);
       validate();
-      const view = await peers.retire(actor, validate).catch(error => {
-        if (String(error).includes("REPLICA_DEVICE_RETIRED")) {
-          this.halt();
-          this.statusChanged({ phase: "error", error: replicaDeviceRetired });
-        }
-        throw error;
+      const view = await this.verifyDeviceForMaintenance(() => {
+        validate();
+        return peers.retire(actor, validate);
       });
       validate();
       this.#peerView = view;
@@ -1660,6 +1759,10 @@ export class AutomaticReplicaSync {
             return;
           }
           if (this.#status.phase === "error") {
+            if (isReplicaDeviceUnregistered(this.#status.error)) {
+              this.halt();
+              throw new Error(replicaDeviceUnregistered);
+            }
             if (this.#status.error?.includes("REPLICA_DEVICE_RETIRED")) {
               this.halt();
               throw new Error(replicaDeviceRetired);
@@ -2052,6 +2155,8 @@ export class AutomaticReplicaSync {
       this.#peerView = undefined;
       this.#deleteForbidden = false;
       this.#schemaHistoryUploaded = false;
+      this.#schemaHistoryDigest = undefined;
+      this.#repair = undefined;
       this.#schemas.clear();
       this.#recovery = new ReplicaSchemaRecovery();
     }
@@ -2151,6 +2256,7 @@ export class AutomaticReplicaSync {
           origin: this.dataScope,
           target: { schemaRevision: this.schemaRevision, profile: this.endpoint.profile.hash },
         });
+        this.#schemaHistoryDigest = hash;
         const name = schemaHistoryObjectName(
           this.endpoint.configuration.source,
           this.endpoint.configuration.epoch,
@@ -2687,6 +2793,9 @@ export class AutomaticReplicaSync {
     try {
       if (!this.#captureFailure) {
         this.progress({ stage: "checking-remote", detail: "list-remote" });
+        const active = !!this.provider.archive;
+        await this.provider.prepareArchiveActor?.(this.endpoint.configuration.actor);
+        if (!active && this.provider.archive) this.resetBinding();
         index = await this.observe("list", () => this.remoteIndex());
       }
     } finally {
@@ -3406,6 +3515,24 @@ export class AutomaticReplicaSync {
       this.#receipt = receipt;
       this.#discovery = undefined;
     }
+    if (
+      this.#running &&
+      this.#peers &&
+      !deferWatermark &&
+      publishedThrough !== undefined &&
+      fieldsReady &&
+      rollupReady &&
+      !this.#dirty &&
+      this.#backgroundUntil === undefined &&
+      this.provider.enrollArchive
+    ) {
+      await this.enrollArchive();
+      if (this.#repair) {
+        this.startIdleMaintenance();
+        return publishedThrough;
+      }
+    }
+    if (this.provider.archive && !this.archive) return publishedThrough;
     if (
       this.#running &&
       this.#peers &&

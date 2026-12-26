@@ -137,6 +137,8 @@ export async function joinDesktopReplica(
           protocolEpoch,
           compatibleReadEpochs
         );
+        if (!provider.archive)
+          await request("guardJoin", libraryObjectRoot(configuration.source, configuration.epoch));
         checkTarget();
       },
     };

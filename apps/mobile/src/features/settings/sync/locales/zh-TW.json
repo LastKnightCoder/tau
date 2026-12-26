@@ -407,6 +407,7 @@
   "automatic.httpUnavailable": "同步服務暫時無法使用（HTTP 503）。請稍後再試，若持續發生，請檢查服務狀態。",
   "automatic.httpConflict": "同步路徑或檔案衝突（HTTP 409）。請檢查遠端目錄是否可寫入，以及是否有同名檔案佔用目錄路徑。請保留現有檔案。",
   "automatic.httpStorage": "遠端儲存空間不足（HTTP 507）。請檢查可用空間和帳號配額。",
+  "automatic.deviceUnregistered": "同步服務無法確認這台裝置，已停止同步。本機資料仍可編輯。請先另存尚未同步的修改，再用其他正常同步裝置上的配對碼下載一份新資料庫。",
   "automatic.httpAccess": "同步服務拒絕存取（HTTP {{status}}）。請檢查帳號、應用程式密碼和目錄權限。",
   "automatic.httpFailure": "同步請求失敗（HTTP {{status}}）。請檢查同步服務和儲存位址。",
   "automatic.backupFailed": "無法建立本機安全備份，未啟用增量同步。請檢查可用空間和寫入權限後重試。",

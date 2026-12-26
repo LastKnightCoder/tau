@@ -1,5 +1,6 @@
 import {
   describeReplicaProgress,
+  isReplicaDeviceUnregistered,
   type ReplicaCheckDetail,
   type ReplicaSyncProgress,
   type ReplicaSyncRoundSummary,
@@ -57,6 +58,7 @@ type ActivityKey =
   | "automatic.httpUnavailable"
   | "automatic.httpConflict"
   | "automatic.httpStorage"
+  | "automatic.deviceUnregistered"
   | "automatic.httpAccess"
   | "automatic.httpFailure"
   | "automatic.manualClosedDesc"
@@ -112,6 +114,7 @@ export function formatReplicaWaitingDevices(
 }
 
 export function describeReplicaHttpError(error: unknown, t: Translate) {
+  if (isReplicaDeviceUnregistered(error)) return t("automatic.deviceUnregistered");
   const http = replicaHttpFailure(error);
   if (!http) return;
   const { status } = http;

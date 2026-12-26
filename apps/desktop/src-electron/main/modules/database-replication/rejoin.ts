@@ -170,6 +170,7 @@ export async function downloadDesktopRejoin(
       compatible
     );
     const target = provider.targetIdentity;
+    const ordinaryJoin = !provider.archive;
     const verify = () => {
       check();
       if (provider.isCurrent?.() === false || provider.targetIdentity !== target)
@@ -247,6 +248,7 @@ export async function downloadDesktopRejoin(
     }
     await documents?.prepare();
     await beforeInstall();
+    if (ordinaryJoin) await provider.guardArchiveJoin?.();
     verify();
     install(source, file, sessions, documents, stamp, saved, intent, verify);
   } finally {

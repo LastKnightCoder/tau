@@ -18,6 +18,7 @@ export type JoinJob = Pick<
 };
 export type JoinRequest =
   | { kind: "archive"; command: "read" | "register"; checkpoint: string }
+  | { kind: "guardJoin" }
   | { kind: "get"; name: string }
   | { kind: "list"; prefix: string; after?: string }
   | { kind: "read" }
@@ -66,6 +67,9 @@ export async function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () 
   const handle = async (request: JoinRequest) => {
     check();
     switch (request.kind) {
+      case "guardJoin":
+        if (!job.archive) return checkpointProvider.guardArchiveJoin?.();
+        break;
       case "archive": {
         if (request.command !== "read" && request.command !== "register") break;
         await checkpointProvider.ensureConnected?.();

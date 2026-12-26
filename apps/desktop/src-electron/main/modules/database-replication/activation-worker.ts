@@ -53,7 +53,7 @@ export interface JoinJob {
 }
 export type JoinRequest = {
   id: number;
-  op: "get" | "list" | "read" | "register";
+  op: "get" | "list" | "read" | "register" | "guardJoin";
   name: string;
   after?: string;
 };
@@ -174,7 +174,8 @@ export function runActivationWorker(
   diagnostics?: Pick<ReplicaStore["diagnostics"], "forward">,
   confirm?: (step: UpgradeStep) => Promise<void>,
   handlers?: {
-    join?: Pick<ReplicaObjectProvider, "get" | "list" | "archive"> & ReplicaListingProvider;
+    join?: Pick<ReplicaObjectProvider, "get" | "list" | "archive" | "guardArchiveJoin"> &
+      ReplicaListingProvider;
     installation?: (step: InstallationStep) => void;
     installationNotice?: (notice: InstallationNotice) => void;
     references?: () => void;
@@ -245,7 +246,16 @@ export function runActivationWorker(
             )
               throw new Error("REPLICA_JOIN_INVALID: 读取超出配对范围");
             let value: unknown;
-            if (op === "read" || op === "register") {
+            if (op === "guardJoin") {
+              if (
+                job.kind !== "join" ||
+                job.archiveAvailable ||
+                job.anchor.archive ||
+                name !== root
+              )
+                throw new Error("REPLICA_JOIN_INVALID");
+              await handlers.join.guardArchiveJoin?.();
+            } else if (op === "read" || op === "register") {
               if (job.kind !== "join" || !after || !handlers.join.archive || name !== root)
                 throw new Error("REPLICA_JOIN_INVALID");
               const pin = job.anchor.archive;

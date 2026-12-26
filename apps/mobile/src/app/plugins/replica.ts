@@ -26,7 +26,12 @@ export async function openMobileReplicaProvider(
   registration: Pick<ReplicaRegistration, "providerId" | "sourceId" | "epoch">,
   signal: AbortSignal,
   check: () => void,
-  task?: { workId?: string }
+  task?: { workId?: string },
+  deviceCredential: (target: string, actor: string) => Promise<string> = async (target, actor) => {
+    const { mobileReplicaDeviceCredential } =
+      await import("../../services/replica-registration-storage");
+    return mobileReplicaDeviceCredential(target, actor);
+  }
 ): Promise<PluginReplicaProvider> {
   check();
   signal.throwIfAborted();
@@ -118,6 +123,7 @@ export async function openMobileReplicaProvider(
         void registry.execute({ kind: "unwatch", session, subscription }).catch(() => undefined);
       };
     },
-    { pluginId: registration.providerId, config }
+    { pluginId: registration.providerId, config },
+    deviceCredential
   ).negotiateArchive();
 }

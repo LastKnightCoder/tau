@@ -13,6 +13,7 @@ import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
 import { RendererSyncRegistry } from "@tau/plugins/provider-host";
 import { openMobileReplicaProvider } from "../../../../mobile/src/app/plugins/replica";
 import { setMobileSettingSnapshot } from "../../../../mobile/src/services/mobileSettingsBridge";
+import { createReplicaDeviceCredential } from "@tau/database-replication/registration";
 import { PluginSyncSessions } from "../../main/services/plugin-sync";
 import type { ReplicaArchiveScope } from "@tau/database-replication/archive-coordinator";
 import { bindVersionModules, loadEngine } from "./rollup-version-fixture";
@@ -38,6 +39,19 @@ export async function startArchiveProvider(
   const directory = mkdtempSync(join(tmpdir(), "tau-archive-provider-"));
   const data = join(directory, "data");
   const shared = versions === "shared";
+  const stores = new Map<string, Map<string, string>>();
+  const credentials = (actor: string) => {
+    const records = stores.get(actor) ?? new Map<string, string>();
+    stores.set(actor, records);
+    return createReplicaDeviceCredential({
+      read: async key => records.get(key),
+      async compare(key, expected, value) {
+        if (records.get(key) !== expected) return false;
+        records.set(key, value);
+        return true;
+      },
+    });
+  };
   const providers: PluginReplicaProvider[] = [];
   const hosts: PluginHost[] = [];
   let server: ReturnType<typeof spawn> | undefined;
@@ -109,8 +123,8 @@ export async function startArchiveProvider(
   const url = "http://" + host + "/";
   const desktop = randomUUID(),
     phone = randomUUID(),
-    invite = randomUUID(),
-    ordinary = randomUUID();
+    invite = randomUUID();
+  let ordinary = randomUUID();
   const start = async (
     mode: "old" | "disabled" | "available" | "import" | "invalid" = "available",
     history?: {
@@ -157,14 +171,51 @@ export async function startArchiveProvider(
       timeout: 10000,
     });
   };
-  const connect = async (actor: "desktop" | "phone" | "new" | "ordinary", old = false) => {
+  const network = {
+    dropActivation: false,
+    dropped: false,
+    probedWithDevice: false,
+    commands: [] as string[],
+    repairRequested: false,
+    writes: 0,
+  };
+  const tracked: typeof fetch = async (input, init) => {
+    const endpoint = new URL(String(input));
+    const control =
+      endpoint.pathname === "/v1/archive" && typeof init?.body === "string"
+        ? JSON.parse(init.body)
+        : undefined;
+    if (control) {
+      network.commands.push(control.command);
+      if (control.command === "capability" && new Headers(init?.headers).has("X-Tau-Device"))
+        network.probedWithDevice = true;
+    }
+    if (init?.method === "PUT") network.writes++;
+    const response = await fetch(input, init);
+    if (control?.command === "enroll" && response.ok) {
+      const result = await response.clone().json();
+      if (result.repair && result.rollup) network.repairRequested = true;
+      if (network.dropActivation && result.active) {
+        network.dropped = true;
+        network.dropActivation = false;
+        await response.body?.cancel();
+        throw new Error("lost enrollment response");
+      }
+    }
+    return response;
+  };
+  const connect = async (
+    actor: "desktop" | "phone" | "new" | "ordinary",
+    old = false,
+    library: Pick<ReplicaArchiveScope, "source" | "epoch"> = scope
+  ) => {
     const { definition } = old ? previous : await current();
     const registry = new RendererSyncRegistry();
     const host = new PluginHost({
       workspaceId: actor,
       storage: createMemoryStorage(),
       sync: registry,
-      fetch,
+      fetch: shared ? tracked : fetch,
       settings: { register: (_, { id }) => ({ id, open: async () => undefined, dispose: check }) },
     });
     hosts.push(host);
@@ -177,7 +228,9 @@ export async function startArchiveProvider(
     };
     const sessions = new PluginSyncSessions(
       async () => undefined,
-      (_, request) => registry.execute(request)
+      (_, request) => registry.execute(request),
+      undefined,
+      credentials(actor)
     );
     const mobile = async () => {
       setMobileSettingSnapshot({
@@ -190,15 +243,17 @@ export async function startArchiveProvider(
       });
       return openMobileReplicaProvider(
         registry,
-        { sourceId: scope.source, epoch: scope.epoch, providerId: definition.id },
+        { sourceId: library.source, epoch: library.epoch, providerId: definition.id },
         new AbortController().signal,
-        check
+        check,
+        undefined,
+        credentials(actor)
       );
     };
     const provider =
       actor === "phone"
         ? await mobile()
-        : await sessions.openReplica(1, definition.id, config, scope);
+        : await sessions.openReplica(1, definition.id, config, library);
     providers.push(provider);
     return provider;
   };
@@ -215,5 +270,13 @@ export async function startArchiveProvider(
     }
   };
   await start(versions ? "old" : "disabled");
-  return { connect, start, files };
+  return {
+    connect,
+    start,
+    files,
+    network,
+    rotateBearer() {
+      ordinary = randomUUID();
+    },
+  };
 }

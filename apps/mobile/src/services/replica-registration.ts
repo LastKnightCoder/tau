@@ -800,7 +800,7 @@ export async function installMobileReplicaLibrary(
     };
     readonly checkpointProvider: Pick<
       ReplicaObjectProvider,
-      "get" | "archive" | "targetIdentity" | "isCurrent"
+      "get" | "archive" | "guardArchiveJoin" | "targetIdentity" | "isCurrent"
     > &
       Partial<Pick<ReplicaObjectProvider, "list">> & { ensureConnected?(): Promise<void> };
     readonly signal?: AbortSignal;
@@ -914,6 +914,11 @@ export async function installMobileReplicaLibrary(
       check,
       transport,
       {
+        async guardArchiveJoin() {
+          await current();
+          await input.checkpointProvider.guardArchiveJoin?.();
+          await current();
+        },
         ...(input.checkpointProvider.archive
           ? {
               get targetIdentity() {

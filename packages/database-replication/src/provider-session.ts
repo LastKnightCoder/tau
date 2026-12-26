@@ -196,6 +196,24 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
   async ensureConnected(): Promise<void> {
     await this.request(async () => undefined);
   }
+  async guardArchiveJoin() {
+    await this.request(async provider => {
+      if (provider.archive) throw new ReplicaProviderSessionChanged();
+      await provider.guardArchiveJoin?.();
+    });
+  }
+  async prepareArchiveActor(actor: string) {
+    await this.request(async provider => provider.prepareArchiveActor?.(actor));
+  }
+  get enrollArchive(): ReplicaObjectProvider["enrollArchive"] {
+    return this.provider?.enrollArchive
+      ? input =>
+          this.request(async provider => {
+            if (!provider.enrollArchive) throw new ReplicaProviderSessionChanged();
+            return provider.enrollArchive(input);
+          })
+      : undefined;
+  }
   get acknowledgeArchive(): ReplicaObjectProvider["acknowledgeArchive"] {
     return this.provider?.acknowledgeArchive
       ? input => this.request(async provider => provider.acknowledgeArchive?.(input))

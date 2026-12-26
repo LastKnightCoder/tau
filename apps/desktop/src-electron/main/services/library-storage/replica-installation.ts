@@ -104,6 +104,7 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
     const pages = desktopReplicaJoinPages(pageDirectory);
     const cacheRead = cachedReplicaJoinRead(name => input.checkpointProvider.get(name), pages);
     let planningDirectory: string | undefined;
+    let ordinaryJoin = false;
     try {
       await prepareDriverReplicaJoin(
         new ReplicaDriver({}, db),
@@ -146,6 +147,7 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
                 storeOptions.protocolEpoch,
                 storeOptions.compatibleReadEpochs
               );
+            if (ordinaryJoin) await input.checkpointProvider.guardArchiveJoin?.();
             await current();
           },
           async createDriver(image) {
@@ -162,6 +164,7 @@ export async function installOwnedDesktopReplicaLibrary(input: DesktopReplicaJoi
           async checkpoint(profile) {
             await current();
             await input.checkpointProvider.ensureConnected?.();
+            ordinaryJoin = !input.checkpointProvider.archive;
             const list =
               input.checkpointProvider.list && createReplicaList(input.checkpointProvider);
             return readReplicaJoinSource(

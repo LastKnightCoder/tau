@@ -407,6 +407,7 @@
   "automatic.httpUnavailable": "同步服务暂不可用（HTTP 503）。请稍后再试，若持续出现，请检查服务状态。",
   "automatic.httpConflict": "同步路径或文件冲突（HTTP 409）。请检查远端目录是否可写、是否有同名文件占用目录路径。请保留现有文件。",
   "automatic.httpStorage": "远端存储空间不足（HTTP 507）。请检查可用空间和账号配额。",
+  "automatic.deviceUnregistered": "同步服务无法确认这台设备，已停止同步。本机资料仍可编辑。请先另存未同步的修改，再用其他正常同步设备上的配对码下载一份新资料库。",
   "automatic.httpAccess": "同步服务拒绝访问（HTTP {{status}}）。请检查账号、应用密码和目录权限。",
   "automatic.httpFailure": "同步请求失败（HTTP {{status}}）。请检查同步服务和存储地址。",
   "automatic.backupFailed": "无法创建本地安全备份，未启用增量同步。请检查可用空间和写入权限后重试。",

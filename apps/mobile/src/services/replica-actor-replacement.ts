@@ -111,6 +111,7 @@ export async function rejoinMobileReplicaActor(input: {
     check();
   }
   const provider = await input.provider();
+  const ordinaryJoin = !provider.archive;
   const active = () => {
     check();
     if (provider.isCurrent?.() === false || target() !== destination)
@@ -133,6 +134,8 @@ export async function rejoinMobileReplicaActor(input: {
     const next = prepared.registration;
     const schedule = await registrations.readSyncConfiguration(registration.generation);
     await registrations.writeSyncConfiguration(next.generation, schedule, active);
+    // 释放配对会话、关闭原库前，给追赶尾部后的安装重新留出时间。
+    if (ordinaryJoin) await provider.guardArchiveJoin?.();
     active();
     return {
       registration: next,

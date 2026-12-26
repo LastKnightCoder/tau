@@ -42,6 +42,7 @@ void installOwnedDesktopReplicaLibrary({
     update: expected => request({ kind: "activate", expected }),
   },
   checkpointProvider: {
+    guardArchiveJoin: () => request({ kind: "guardJoin" }),
     archive: job.archive
       ? async input => {
           if (input.command !== "read" && input.command !== "register")

@@ -1,3 +1,4 @@
+import { replicaDeviceRetired, replicaDeviceUnregistered } from "./progress";
 import { canonicalJson } from "@tau/db-schema/replication";
 import { createHash } from "./crypto";
 import type { ReplicaIndex, ReplicaIndexCursor } from "./transfer-receipt";
@@ -11,6 +12,7 @@ import { replicaDeletionNames, deleteReplicaObjects } from "./object-deletion";
 type Call = (
   method:
     | "archive"
+    | "bindArchiveDevice"
     | "fileExists"
     | "downloadFile"
     | "proveObject"
@@ -25,6 +27,14 @@ type Call = (
 export class PluginReplicaProvider implements ReplicaObjectProvider {
   #closed = false;
   #supportsArchive = false;
+  #automatic = false;
+  #actor?: string;
+  #target?: string;
+  #deviceBinding?: string;
+  readonly #pluginId?: string;
+  guardArchiveJoin?: ReplicaObjectProvider["guardArchiveJoin"];
+  prepareArchiveActor?: ReplicaObjectProvider["prepareArchiveActor"];
+  enrollArchive?: ReplicaObjectProvider["enrollArchive"];
   archive?: ReplicaObjectProvider["archive"];
   acknowledgeArchive?: ReplicaObjectProvider["acknowledgeArchive"];
   #closing: Promise<void> | undefined;
@@ -44,7 +54,8 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
     private readonly current: () => boolean = () => true,
     capabilities?: unknown,
     watcher?: ReplicaObjectProvider["watch"],
-    target?: { pluginId: string; config: unknown }
+    target?: { pluginId: string; config: unknown },
+    private readonly credential?: (target: string, actor: string) => Promise<string>
   ) {
     if (!/^tau-replica-v1\/[a-f0-9]{64}\/$/.test(root)) throw new Error("插件复制资料库范围无效");
     if (!Number.isSafeInteger(maxObjectBytes) || maxObjectBytes < 1)
@@ -55,12 +66,17 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       Reflect.get(capabilities, "deleteObjects") === true
     )
       this.deleteObjects = names => this.remove(names);
+    this.#pluginId = target?.pluginId;
     if (target)
       this.targetIdentity = createHash("sha256")
         .update(canonicalJson([root, target.pluginId, target.config]))
         .digest("hex");
     if (capabilities && typeof capabilities === "object") {
       this.#supportsArchive = Reflect.get(capabilities, "archive") === true;
+      this.#automatic =
+        !!credential &&
+        !!this.targetIdentity &&
+        Reflect.get(capabilities, "archiveDevice") === true;
       if (Reflect.get(capabilities, "proveObject") === true)
         this.proveObject = async (name, nonce) => {
           this.name(name);
@@ -117,27 +133,118 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         };
     }
   }
+  private async bindDevice(actor: string) {
+    if (this.#actor === actor) return;
+    if (!this.#deviceBinding || !this.credential || !actor)
+      throw new Error("REPLICA_SCOPE_INVALID");
+    try {
+      const value = await this.credential(this.#deviceBinding, actor);
+      if ((await this.request("bindArchiveDevice", [value])) !== true) throw new Error();
+      this.#actor = actor;
+    } catch {
+      throw new Error("REPLICA_DEVICE_CREDENTIAL_UNAVAILABLE");
+    }
+  }
+  private enableArchive() {
+    this.enrollArchive = undefined;
+    this.archive = async input => {
+      if (libraryObjectRoot(input.scope.source, input.scope.epoch) !== this.root)
+        throw new Error("REPLICA_SCOPE_INVALID");
+      if (this.#target && input.command === "register") {
+        if (!input.actor) throw new Error("REPLICA_SCOPE_INVALID");
+        await this.bindDevice(input.actor);
+      }
+      return this.request("archive", [input]);
+    };
+  }
+  private automaticArchive(target: unknown, deviceScope: unknown) {
+    if (!this.#automatic || typeof target !== "string" || !/^[a-f0-9]{64}$/.test(target))
+      throw new Error("REPLICA_ARCHIVE_INVALID");
+    if (!this.#pluginId || typeof deviceScope !== "string" || !deviceScope)
+      throw new Error("REPLICA_ARCHIVE_INVALID");
+    this.#target = target;
+    // 传输缓存跟随完整配置失效，轮换共享令牌时应继续使用原设备凭据。
+    this.#deviceBinding = createHash("sha256")
+      .update(canonicalJson([this.#pluginId, deviceScope, this.root, target]))
+      .digest("hex");
+    this.guardArchiveJoin = async () => {
+      const result = await this.request("archive", [
+        { command: "joining", root: this.root, target },
+      ]);
+      if (!result || typeof result !== "object" || Reflect.get(result, "accepted") !== true)
+        throw new Error("REPLICA_ARCHIVE_INVALID: 同步期间资料库已切换，请重新获取配对码");
+    };
+    this.prepareArchiveActor = async actor => {
+      try {
+        await this.bindDevice(actor);
+      } catch (error) {
+        if (this.archive) throw error;
+        return;
+      }
+      const state = await this.request("archive", [
+        { command: "status", root: this.root, target, actor },
+      ]).catch(error => {
+        if (String(error).includes("REPLICA_ARCHIVE_DEVICE_UNREGISTERED"))
+          throw new Error(replicaDeviceUnregistered);
+        throw error;
+      });
+      if (!state || typeof state !== "object" || typeof Reflect.get(state, "active") !== "boolean")
+        throw new Error("REPLICA_ARCHIVE_INVALID");
+      if (Reflect.get(state, "retired") === true) throw new Error(replicaDeviceRetired);
+      if (Reflect.get(state, "active")) this.enableArchive();
+      else if (this.archive) throw new Error("REPLICA_ARCHIVE_INVALID");
+    };
+    this.enrollArchive = async input => {
+      if (libraryObjectRoot(input.scope.source, input.scope.epoch) !== this.root)
+        throw new Error("REPLICA_SCOPE_INVALID");
+      if (input.actor !== this.#actor) return { active: false };
+      const reply = await this.request("archive", [{ ...input, command: "enroll", target }]);
+      if (
+        !reply ||
+        typeof reply !== "object" ||
+        typeof Reflect.get(reply, "active") !== "boolean" ||
+        typeof Reflect.get(reply, "accepted") !== "boolean"
+      )
+        throw new Error("REPLICA_ARCHIVE_INVALID");
+      if (!Reflect.get(reply, "accepted")) return { active: false };
+      if (Reflect.get(reply, "active")) {
+        this.enableArchive();
+        return { active: true };
+      }
+      if (Reflect.get(reply, "repair") !== true) return { active: false };
+      const rollup = Reflect.get(reply, "rollup");
+      if (rollup !== undefined && (typeof rollup !== "string" || !/^[a-f0-9]{64}$/.test(rollup)))
+        throw new Error("REPLICA_ARCHIVE_INVALID");
+      return { active: false, repair: true, rollup };
+    };
+  }
   async negotiateArchive(): Promise<this> {
     if (!this.#supportsArchive || this.archive) return this;
     try {
-      const reply = await this.request("archive", [{ command: "capability", root: this.root }]);
+      const reply = await this.request("archive", [
+        { command: "capability", root: this.root, ...(this.#automatic ? { auto: 1 } : {}) },
+      ]);
       if (!reply || typeof reply !== "object") throw new Error("REPLICA_ARCHIVE_INVALID");
       const supported = Reflect.get(reply, "archive");
+      if (Reflect.get(reply, "automatic") === true)
+        this.automaticArchive(Reflect.get(reply, "target"), Reflect.get(reply, "deviceScope"));
+      else if (supported === 0 && this.#automatic) {
+        // 服务可以在客户端保持打开时升级，旧服务无需每轮探测。
+        const retryAt = Date.now() + 5 * 60_000;
+        this.prepareArchiveActor = async actor => {
+          if (Date.now() < retryAt) return;
+          await this.negotiateArchive();
+          if (this.#target) await this.prepareArchiveActor?.(actor);
+        };
+      }
       if (supported === 0) return this;
       if (supported !== 1) throw new Error("REPLICA_ARCHIVE_INVALID");
-      const send = (
-        input:
-          | Parameters<NonNullable<ReplicaObjectProvider["archive"]>>[0]
-          | Parameters<NonNullable<ReplicaObjectProvider["acknowledgeArchive"]>>[0]
-      ) => {
-        if (libraryObjectRoot(input.scope.source, input.scope.epoch) !== this.root)
-          throw new Error("REPLICA_SCOPE_INVALID");
-        return this.request("archive", [input]);
-      };
-      this.archive = send;
+      this.enableArchive();
       if (Reflect.get(reply, "requiresAck") === true)
         this.acknowledgeArchive = async input => {
-          const result = await send(input);
+          if (libraryObjectRoot(input.scope.source, input.scope.epoch) !== this.root)
+            throw new Error("REPLICA_SCOPE_INVALID");
+          const result = await this.request("archive", [input]);
           if (!result || typeof result !== "object" || Reflect.get(result, "accepted") !== true)
             throw new Error("REPLICA_ARCHIVE_INVALID");
           this.acknowledgeArchive = undefined;

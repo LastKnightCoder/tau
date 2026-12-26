@@ -32,7 +32,15 @@ export class PluginSyncSessions {
   constructor(
     private readonly validate: (id: string) => Promise<void>,
     private readonly send: Send,
-    private readonly assertRendererReady: (owner: number) => void = () => undefined
+    private readonly assertRendererReady: (owner: number) => void = () => undefined,
+    private readonly deviceCredential: (target: string, actor: string) => Promise<string> = async (
+      target,
+      actor
+    ) => {
+      const { desktopReplicaDeviceCredential } =
+        await import("../modules/database-replication/registration-storage");
+      return desktopReplicaDeviceCredential(target, actor);
+    }
   ) {}
   get busy() {
     return this.sessions.size > 0;
@@ -86,7 +94,8 @@ export class PluginSyncSessions {
           if (event.type === "change") changed();
           else state?.(event.state);
         }),
-      { pluginId, config }
+      { pluginId, config },
+      this.deviceCredential
     ).negotiateArchive();
   }
   acceptEvent(owner: number, event: SyncRendererEvent): void {

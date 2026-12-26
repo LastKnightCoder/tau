@@ -3,7 +3,11 @@ import {
   replicaArchiveScope,
 } from "@tau/database-replication/archive-coordinator";
 import { assertReplicaRejoinPairing } from "@tau/database-replication/registration";
-import { replicaDeviceRetired } from "@tau/database-replication/progress";
+import {
+  isReplicaDeviceUnregistered,
+  replicaDeviceRetired,
+  replicaDeviceUnregistered,
+} from "@tau/database-replication/progress";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { ReplicaFactGcChannel } from "@tau/database-replication/fact-gc-channel";
 import { replicaHistoryGcPorts } from "@tau/database-replication/main/history-gc-endpoint";
@@ -105,6 +109,7 @@ export class MobileReplicaHost {
   private registration: MobileReplicaRegistration;
   private recovering?: Promise<unknown>;
   private pairingRequired: boolean;
+  private deviceUnregistered = false;
   private recoveryTimer?: ReturnType<typeof setTimeout>;
   private localTimer?: ReturnType<typeof setTimeout>;
   private localReplay?: string;
@@ -158,6 +163,7 @@ export class MobileReplicaHost {
       this.configuration.autoSyncEnabled &&
       !this.closed &&
       !this.pairingRequired &&
+      !this.deviceUnregistered &&
       !this.optimizing
     );
   }
@@ -194,6 +200,7 @@ export class MobileReplicaHost {
   get canPrepareInBackground(): boolean {
     return (
       this.supportsBackground &&
+      !this.deviceUnregistered &&
       !!this.background &&
       Date.now() < this.background.until &&
       this.wanted &&
@@ -205,6 +212,7 @@ export class MobileReplicaHost {
     );
   }
   async archivePairing() {
+    if (this.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
     const session = this.session;
     if (!session?.provider.archive) return;
     const peer = session.sync.status.peers?.devices.find(device => device.current);
@@ -215,6 +223,7 @@ export class MobileReplicaHost {
     this.check();
     if (session !== this.session || session.closing || this.pairingRequired)
       throw new Error("REPLICA_PAIRING_NOT_READY");
+    if (this.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
     return pin;
   }
   get status() {
@@ -222,6 +231,14 @@ export class MobileReplicaHost {
     return {
       ...this.state,
       ...(this.pairingRequired ? { phase: "error" as const, error: replicaDeviceRetired } : {}),
+      ...(this.deviceUnregistered
+        ? {
+            phase: "error" as const,
+            error: replicaDeviceUnregistered,
+            retryAt: undefined,
+            retryError: undefined,
+          }
+        : {}),
       pendingLargeUploads: this.session?.resources?.pendingLargeUploads,
       ...(this.session?.historyCollection
         ? {
@@ -313,6 +330,17 @@ export class MobileReplicaHost {
     };
   }
   private publish(status: ReplicationStatus) {
+    // 暂停提供方和系统唤醒，保留本机队列，不把未登记设备当成已移除的设备。
+    if (
+      !this.deviceUnregistered &&
+      status.phase === "error" &&
+      isReplicaDeviceUnregistered(status.error)
+    ) {
+      this.deviceUnregistered = true;
+      void this.session?.provider
+        .pause()
+        .catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
+    }
     // 暂停后状态不再包含附件进度，保留本轮尚未收尾的信号。
     if (status.phase !== "stopped" && this.session)
       this.transferPending =
@@ -620,6 +648,7 @@ export class MobileReplicaHost {
     const generation = this.generation;
     const checkStart = () => {
       this.check();
+      if (this.deviceUnregistered) throw new Error(replicaDeviceUnregistered);
       if (!isMobileForeground() || this.background || generation !== this.generation || this.closed)
         throw new DOMException("手动同步尚未启动，请回到前台重试", "AbortError");
     };
@@ -764,7 +793,7 @@ export class MobileReplicaHost {
       }
       if (!this.wanted || this.closed || generation !== this.generation) return;
       if (manual && (this.background || !isMobileForeground())) return;
-      if (this.pairingRequired) return;
+      if (this.pairingRequired || this.deviceUnregistered) return;
       if (
         !manual &&
         (!this.configuration.autoSyncEnabled ||
@@ -782,7 +811,7 @@ export class MobileReplicaHost {
         this.session = undefined;
       }
       if (this.session) {
-        if (this.pairingRequired) return;
+        if (this.pairingRequired || this.deviceUnregistered) return;
         const session = this.session;
         if (session.suspended) {
           const suspended = session.suspended;
@@ -1189,7 +1218,13 @@ export class MobileReplicaHost {
     if (!this.supportsBackground) return this.pause();
     const session = this.session;
     const opening = this.opening;
-    if ((!session && !opening) || session?.closing || this.pairingRequired || this.recovering)
+    if (
+      (!session && !opening) ||
+      session?.closing ||
+      this.pairingRequired ||
+      this.deviceUnregistered ||
+      this.recovering
+    )
       return this.pause();
     const period = this.startBackgroundPeriod();
     if (Date.now() >= period.until) return this.pause();
