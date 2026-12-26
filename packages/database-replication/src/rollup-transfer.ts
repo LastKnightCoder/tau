@@ -276,7 +276,7 @@ async function put(provider: ReplicaObjectProvider, name: string, bytes: Uint8Ar
   if (!saved || saved.byteLength !== bytes.byteLength || bytesHash(saved) !== bytesHash(bytes))
     return invalid();
 }
-function fieldPayload(item: Uint8Array, kind: ReplicaRollupSection) {
+export function fieldPayload(item: Uint8Array, kind: ReplicaRollupSection) {
   if (kind === "frames" && item.byteLength > 16 * 1024 * 1024) return invalid();
   if (kind === "current" || kind === "frames") return item;
   if (kind === "origins") {

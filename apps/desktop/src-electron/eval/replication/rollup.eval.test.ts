@@ -1,4 +1,8 @@
 // @vitest-environment node
+import {
+  writeArchiveDirectory,
+  readArchiveDirectory,
+} from "../../../../../packages/database-replication/src/archive-pages";
 import { standaloneImage } from "@tau/database-replication/physical";
 import { ReplicaStore } from "@tau/database-replication/store";
 import { AutomaticReplicaSync, bytesHash } from "@tau/database-replication/transport";
@@ -20,6 +24,168 @@ const policies = {
 };
 // 正式主库会启用元数据压页，滚动恢复不能在安装事务中执行 VACUUM。
 const releaseOptions = { protocolEpoch: 1, compatibleReadEpochs: [], metadataStorage: 2 as const };
+
+const directoryRoot = "test/archives/";
+const hashAt = (n: number) => n.toString(16).padStart(64, "0");
+
+function immutableObjects() {
+  const objects = new Map<string, Uint8Array>();
+  const reads: string[] = [],
+    puts: string[] = [];
+  const provider = {
+    async get(name: string) {
+      reads.push(name);
+      return objects.get(name)?.slice();
+    },
+    async putImmutable(name: string, bytes: Uint8Array) {
+      const saved = objects.get(name);
+      if (saved && bytesHash(saved) !== bytesHash(bytes)) throw new Error("immutable conflict");
+      puts.push(name);
+      objects.set(name, bytes.slice());
+    },
+    async list(prefix: string) {
+      return { names: [...objects.keys()].filter(name => name.startsWith(prefix)) };
+    },
+  };
+  return { objects, reads, puts, provider };
+}
+
+it("归档目录保留跨页原序与重复引用，逐页读取且拒绝丢失、置换或被篡改的页", async () => {
+  const { objects, reads, provider } = immutableObjects();
+  const entries = Array.from({ length: 8193 }, (_, i) => hashAt((8192 - i) % 4096));
+  const directory = await writeArchiveDirectory(provider, directoryRoot, "frames", entries);
+  reads.length = 0;
+  const restored: string[] = [];
+  for await (const item of readArchiveDirectory(provider, directoryRoot, "frames", directory)) {
+    restored.push(item);
+    if (restored.length === 1) expect(new Set(reads).size).toBeLessThan(objects.size);
+  }
+  expect(restored).toEqual(entries);
+  const read = (value = directory, kind: "fields" | "frames" = "frames") =>
+    Array.fromAsync(readArchiveDirectory(provider, directoryRoot, kind, value));
+  for (const value of [
+    { ...directory, count: directory.count + 1 },
+    { ...directory, count: directory.count - 1 },
+    { ...directory, height: directory.height + 1 },
+    { ...directory, height: 9 },
+    { ...directory, hash: hashAt(5).slice(1) },
+  ])
+    await expect(read(value)).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  await expect(read(directory, "fields")).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  await expect(
+    Array.fromAsync(readArchiveDirectory(provider, "other/", "frames", directory))
+  ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  // 仅替换子目录并重新计算父摘要，仍必须核对每个子页原有的位置。
+  const path = reads[0];
+  const top = objects.get(path);
+  if (!top) throw new Error("缺少根目录");
+  const valid = JSON.parse(new TextDecoder().decode(top));
+  for (const items of [[...valid.items].reverse(), [null]]) {
+    const bytes = new TextEncoder().encode(canonicalJson({ ...valid, items }));
+    const hash = bytesHash(bytes);
+    objects.set(path.replace(directory.hash, hash), bytes);
+    await expect(read({ ...directory, hash })).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  }
+  const [left, right] = objects.keys();
+  if (!left || !right) throw new Error("缺少可置换的两份目录页");
+  const original = objects.get(left),
+    other = objects.get(right);
+  if (!original || !other) throw new Error("目录页缺失");
+  objects.delete(left);
+  await expect(read()).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  objects.set(left, other);
+  await expect(read()).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  original[Math.floor(original.length / 2)] ^= 1;
+  objects.set(left, original);
+  await expect(read()).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+});
+
+it("目录按 UTF-8 字节限制单项，空目录可独立回读，字段和帧不接纳非法摘要", async () => {
+  const { provider } = immutableObjects();
+  const blank = await writeArchiveDirectory(provider, directoryRoot, "fields", []);
+  expect(
+    await Array.fromAsync(readArchiveDirectory(provider, directoryRoot, "fields", blank))
+  ).toEqual([]);
+  const max = "页".repeat(1365) + "a";
+  const items = [max, "a", max];
+  const parts = await writeArchiveDirectory(provider, directoryRoot, "parts", items);
+  expect(
+    await Array.fromAsync(readArchiveDirectory(provider, directoryRoot, "parts", parts))
+  ).toEqual(items);
+  await expect(
+    writeArchiveDirectory(provider, directoryRoot, "parts", [max + "a"])
+  ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  for (const kind of ["fields", "frames"] as const) {
+    for (const value of ["0".repeat(63), "g".repeat(64), "a".repeat(65)]) {
+      await expect(writeArchiveDirectory(provider, directoryRoot, kind, [value])).rejects.toThrow(
+        "REPLICA_ARCHIVE_INVALID"
+      );
+    }
+  }
+});
+
+it.runIf(process.env.TAU_ARCHIVE_DIRECTORY === "1")(
+  "旧清单和帧索引上限外的分片、字段与原包目录仍可流式恢复",
+  async () => {
+    for (const kind of ["parts", "fields", "frames"] as const) {
+      const { objects, provider } = immutableObjects();
+      const total = kind === "parts" ? 40000 : 131073;
+      const value = (index: number) =>
+        kind === "parts"
+          ? canonicalJson({
+              kind: "current",
+              hash: hashAt(index),
+              items: 1,
+              rawBytes: 64,
+              bytes: 64,
+            })
+          : hashAt(index);
+      const legacyBytes =
+        kind === "frames"
+          ? total * 32
+          : (Buffer.byteLength(value(0)) + (kind === "parts" ? 1 : 3)) * total + 1;
+      expect(legacyBytes).toBeGreaterThan(4 * 1024 * 1024);
+      let produced = 0;
+      const entries = async function* () {
+        for (let i = 0; i < total; i++) {
+          produced++;
+          yield value(i);
+        }
+      };
+      let firstUpload: number | undefined;
+      const directory = await writeArchiveDirectory(
+        {
+          ...provider,
+          async putImmutable(name: string, bytes: Uint8Array) {
+            firstUpload ??= produced;
+            await provider.putImmutable(name, bytes);
+          },
+        },
+        directoryRoot,
+        kind,
+        entries()
+      );
+      expect(firstUpload).toBeLessThan(total);
+      expect(directory.count).toBe(total);
+      const peak = Math.max(...[...objects.values()].map(b => b.byteLength));
+      expect(peak).toBeLessThanOrEqual(256 * 1024);
+      let restored = 0;
+      for await (const item of readArchiveDirectory(provider, directoryRoot, kind, directory)) {
+        if (item !== value(restored)) throw new Error(kind + " 目录次序不符 " + restored);
+        restored++;
+      }
+      expect(restored).toBe(total);
+      console.info("归档目录", {
+        kind,
+        restored,
+        legacyBytes,
+        pages: objects.size,
+        maxBytes: peak,
+      });
+    }
+  },
+  60000
+);
 
 async function rollupTransferFixture() {
   const { canonicalJson, sqlValue } = await import("@tau/db-schema/replication");
@@ -92,24 +258,62 @@ async function rollupTransferFixture() {
       if (driver.stamp() !== token) throw new Error("REPLICA_ROLLUP_SOURCE_CHANGED");
     },
   };
-  const objects = new Map<string, Uint8Array>(),
-    puts: string[] = [];
-  const provider = {
-    async get(name: string) {
-      return objects.get(name)?.slice();
-    },
-    async putImmutable(name: string, bytes: Uint8Array) {
-      const saved = objects.get(name);
-      if (saved && bytesHash(saved) !== bytesHash(bytes)) throw new Error("immutable conflict");
-      puts.push(name);
-      objects.set(name, bytes.slice());
-    },
-    async list(prefix: string) {
-      return { names: [...objects.keys()].filter(name => name.startsWith(prefix)) };
-    },
-  };
+  const { objects, puts, provider } = immutableObjects();
   return { driver, store, source, sections, objects, puts, provider, canonicalJson };
 }
+
+it("WASM 单凭归档目录恢复原包索引和大字段，缺失分片可补齐后继续核验", async () => {
+  const { archivePageReader, archiveRoot, publishArchivePages, readArchivePages } =
+    await import("../../../../../packages/database-replication/src/archive-transfer");
+  const { prepareRollupPages, createReplicaRollupFields } =
+    await import("@tau/database-replication/rollup-state");
+  const { inflateReplicaFields } = await import("@tau/database-replication/large-field");
+  const runtime = await WasmReplicaRuntime.create();
+  const target = runtime.open();
+  const local = createReplicaRollupFields(target.db);
+  const { store, objects, provider } = await rollupTransferFixture();
+  try {
+    store.write(db => db.prepare("UPDATE entries SET title=?").run("归档".repeat(200000)));
+    const record = store.preparePeerWatermark({
+      now: 1,
+      schemaRevision: 1,
+      publishedSequence: store.localSequence(),
+    });
+    store.confirmPeer(bytesHash(record));
+    const source = await prepareRollupPages(store, 1);
+    const pages = await publishArchivePages(provider, source, () => undefined).finally(() =>
+      source.close?.()
+    );
+    const root = archiveRoot(store.configuration);
+    expect([...objects.keys()].every(key => key.startsWith(root))).toBe(true);
+    const reader = archivePageReader(
+      provider,
+      root,
+      readArchivePages(JSON.parse(canonicalJson(pages)))
+    );
+    expect(await Array.fromAsync(reader.frames())).toEqual(store.frames().map(bytesHash));
+    const chunk = store.driver.db
+      .prepare("SELECT lower(hex(hash)) FROM replica_field_objects WHERE kind='chunks' LIMIT 1")
+      .pluck()
+      .get();
+    if (typeof chunk !== "string") throw new Error("缺少大字段原件");
+    const name = [...objects.keys()].find(key => key.includes(chunk));
+    const bytes = name && objects.get(name);
+    if (!name || !bytes) throw new Error("未归档字段分片");
+    objects.delete(name);
+    await expect(reader.fields(local)).rejects.toThrow("REPLICA_FIELD_WAITING");
+    objects.set(name, bytes);
+    await reader.fields(local);
+    const received: unknown[] = [];
+    for await (const page of reader.pages("current"))
+      for (const row of page)
+        received.push(JSON.parse(new TextDecoder().decode(inflateReplicaFields(row, local.get))));
+    expect(canonicalJson(received)).toEqual(canonicalJson(store.logicalRows()));
+  } finally {
+    target.close();
+    store.close();
+  }
+});
 
 it("分页滚动材料规范往返保留基线差异及原始输入，重复发布0 PUT且普通事实与队列不变", async () => {
   const { publishReplicaRollup, readReplicaRollup } =
