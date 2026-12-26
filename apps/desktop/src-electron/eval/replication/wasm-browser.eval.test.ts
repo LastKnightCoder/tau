@@ -647,6 +647,10 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
             { timeout: 30000 }
           );
         });
+        const remote = new LoopbackReplicaProvider(relay.url, relay.token, {
+          archive: { actor: "reader", token: extra },
+        });
+        const pages: { name: string; bytes: Uint8Array }[] = [];
         await page.exposeFunction("waitForLocalCollection", async () => {
           await vi.waitFor(
             () =>
@@ -663,6 +667,29 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
           const latest = watermarks();
           expect(latest.length).toBeGreaterThan(0);
           expect(latest).not.toContain(firstSequence);
+          // 只供第二个独立空白目标使用，正式目标回收后不得再读原基线。
+          const prefix = replicaCheckpointPrefix(
+            libraryObjectRoot(configuration.sourceId, configuration.epoch),
+            { schemaRevision: SCHEMA_REVISION, profile: profile.hash }
+          );
+          const original = await remote.list(prefix);
+          if (!original.names.length || original.next)
+            throw new Error("测试原始基线缺失或超出单页");
+          pages.push(
+            ...(await Promise.all(
+              original.names.map(async name => {
+                const bytes = await remote.get(name);
+                if (!bytes) throw new Error("测试原始基线缺件");
+                return { name, bytes };
+              })
+            ))
+          );
+        });
+        await page.exposeFunction("waitForRemoteCollection", async () => {
+          await vi.waitFor(async () => expect((await head())?.reclaimed).toBe(true), {
+            timeout: 30000,
+          });
+          for (const { name } of pages) expect(await remote.get(name)).toBeUndefined();
         });
         const through = await page.evaluate(value => window.runMobileArchive(value), fixture);
         expect(through).toBe("3");
@@ -674,9 +701,6 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         const state = await head();
         if (!state?.committed) throw new Error("手机未提交正式基线");
         expect(state.committed.task.owner).toBe(actor);
-        const remote = new LoopbackReplicaProvider(relay.url, relay.token, {
-          archive: { actor: "reader", token: extra },
-        });
         const material = await readReplicaJoinSource(
           remote,
           {
@@ -751,6 +775,12 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
           const { empty, input } = await preparePhone("new-generation");
           await expect(
             page.evaluate(value => window.joinMobileArchive(value), input)
+          ).rejects.toThrow("检查点清单缺失");
+          await expect(
+            page.evaluate(value => window.joinMobileArchive(value), {
+              ...input,
+              archive: { target: state.target, root: "f".repeat(64), checkpoint: checkpointId() },
+            })
           ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
           expect((await head())?.members).not.toContain("phone-new");
           const received = await page.evaluate(value => window.joinMobileArchive(value), {
@@ -782,20 +812,6 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
           }
           await receiving.stop();
           // 首代发布前只有原始 checkpoint 的目标也必须先登记再允许新手机写入。
-          const prefix = replicaCheckpointPrefix(
-            libraryObjectRoot(configuration.sourceId, configuration.epoch),
-            { schemaRevision: SCHEMA_REVISION, profile: profile.hash }
-          );
-          const original = await remote.list(prefix);
-          if (!original.names.length || original.next)
-            throw new Error("测试原始基线缺失或超出单页");
-          const pages = await Promise.all(
-            original.names.map(async name => {
-              const bytes = await remote.get(name);
-              if (!bytes) throw new Error("测试原始基线缺件");
-              return { name, bytes };
-            })
-          );
           await startArchiveRelay("first.db");
           const first = await preparePhone("first-generation");
           const source = new LoopbackReplicaProvider(relay.url, relay.token, {

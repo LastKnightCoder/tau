@@ -1068,6 +1068,35 @@ export class AutomaticReplicaSync {
         if (!current?.committed || !current.members.includes(actor)) return false;
         const installed = await this.endpoint.archiveStart?.();
         if (installed?.root === current.parent) {
+          if (installed.target !== current.target) throw new Error("REPLICA_ARCHIVE_INVALID");
+          if (
+            !current.task &&
+            !current.blocked &&
+            current.reclaimed === false &&
+            !context.noRemoteCollection &&
+            installed.cleaned
+          ) {
+            context.check();
+            try {
+              const result = await this.provider.archive?.({
+                command: "collect",
+                scope: replicaArchiveScope(current),
+                root: current.parent,
+                target: current.target,
+                revision: current.revision,
+              });
+              const receipt = readObject(result);
+              for (const value of [receipt.deleted, receipt.bytes])
+                if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
+                  throw new Error("REPLICA_ARCHIVE_INVALID");
+              context.onDeletePermission?.(false);
+              return true;
+            } catch (error) {
+              if (!(error instanceof Error && error.message === "REPLICA_DELETE_FORBIDDEN"))
+                throw error;
+              context.onDeletePermission?.(true);
+            }
+          }
           if (!installed.cleaned && !current.task) cleanup = current;
           return false;
         }
@@ -2744,11 +2773,13 @@ export class AutomaticReplicaSync {
       await this.observe("schema-check", () => this.checkSchema());
     }
     if (this.#deferredLocal) return;
-    if (!this.#checkpointUploaded && this.endpoint.archiveStart) {
-      const installed = await this.endpoint.archiveStart();
-      if (installed) {
+    // 旧起点重开时，先读正式边界。即使本机尚未安装，也不再补传已封存的检查点和原件。
+    let remoteArchive: ReplicaArchiveState | undefined;
+    if (this.provider.archive || (!this.#checkpointUploaded && this.endpoint.archiveStart)) {
+      const installed = await this.endpoint.archiveStart?.();
+      if (installed || this.provider.archive) {
         const header = (await this.endpoint.checkpointSource()).header;
-        const state = await readReplicaArchive(this.provider, {
+        remoteArchive = await readReplicaArchive(this.provider, {
           source: header.source,
           epoch: header.epoch,
           checkpoint: header.id,
@@ -2757,14 +2788,15 @@ export class AutomaticReplicaSync {
           profile: this.endpoint.profile.hash,
         });
         if (
-          !state?.committed ||
-          state.target !== installed.target ||
-          !replicaVectorCovers(state.covered, installed.covered) ||
-          (replicaVectorCovers(installed.covered, state.covered) &&
-            state.committed.root !== installed.root)
+          installed &&
+          (!remoteArchive?.committed ||
+            remoteArchive.target !== installed.target ||
+            !replicaVectorCovers(remoteArchive.covered, installed.covered) ||
+            (replicaVectorCovers(installed.covered, remoteArchive.covered) &&
+              remoteArchive.committed.root !== installed.root))
         )
           throw new Error("REPLICA_ARCHIVE_INVALID: 当前目标尚不能接续已安装的归档");
-        this.#checkpointUploaded = true;
+        if (remoteArchive?.committed) this.#checkpointUploaded = true;
       }
     }
     const checkpoint = !this.#checkpointUploaded
@@ -3017,15 +3049,37 @@ export class AutomaticReplicaSync {
                 return;
               }
               // 未建完索引前只暂缓覆盖范围内的原包，不记为已发布，完成后按精确摘要重查。
-              if (this.#receivingCoverage) {
+              if (
+                this.#receivingCoverage ||
+                remoteArchive?.committed ||
+                (remoteArchive && replicaFieldRoots(frame).length)
+              ) {
                 const input = readObject(JSON.parse(decodeUtf8(frame)));
                 const event = input.kind === "publication" ? readObject(input.event) : input;
                 if (
                   typeof event.actor === "string" &&
                   typeof event.sequence === "string" &&
-                  BigInt(event.sequence) <= BigInt(this.#receivingCoverage[event.actor] ?? "0")
+                  (BigInt(event.sequence) <=
+                    BigInt(this.#receivingCoverage?.[event.actor] ?? "0") ||
+                    (remoteArchive?.committed &&
+                      Object.hasOwn(remoteArchive.covered, event.actor) &&
+                      BigInt(event.sequence) <= BigInt(remoteArchive.covered[event.actor])))
                 )
                   return;
+                if (remoteArchive && replicaFieldRoots(frame).length) {
+                  if (typeof event.actor !== "string" || typeof event.sequence !== "string")
+                    throw new Error("REPLICA_ARCHIVE_INVALID");
+                  await this.provider.archive?.({
+                    command: "stage",
+                    scope: replicaArchiveScope(remoteArchive),
+                    frame: hash,
+                    actor: event.actor,
+                    sequence: event.sequence,
+                    target: remoteArchive.target,
+                    parent: remoteArchive.parent,
+                    revision: remoteArchive.revision,
+                  });
+                }
               }
               await this.fieldClosure(frame, "publish");
               if (

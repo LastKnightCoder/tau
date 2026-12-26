@@ -100,6 +100,8 @@ export async function runMobileArchive(fixture: BrowserReplicaFixture) {
     await write();
     await sync.flush();
     await window.waitForLocalCollection();
+    await sync.flush();
+    await window.waitForRemoteCollection();
     return (await worker.endpoint.peerPosition?.())?.applied[actor];
   } finally {
     await sync?.stop();
@@ -1798,6 +1800,7 @@ declare global {
     openArchiveRelay(): Promise<string>;
     waitForArchive(): Promise<void>;
     waitForLocalCollection(): Promise<void>;
+    waitForRemoteCollection(): Promise<void>;
     joinMobileArchive: typeof joinMobileArchive;
     runMobileArchive: typeof runMobileArchive;
     runMobileLocalReplay: typeof runMobileLocalReplay;

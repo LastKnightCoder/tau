@@ -24,11 +24,13 @@ interface ArchiveParent extends ReplicaArchiveScope {
   readonly covered: Vector;
 }
 export interface ReplicaArchiveTask extends ArchiveParent {
+  readonly compact?: true;
   readonly owner: string;
   readonly round: string;
   readonly candidate: Vector;
 }
 export interface ReplicaArchiveState extends ArchiveParent {
+  readonly reclaimed?: boolean;
   readonly since: number;
   readonly blocked?: boolean;
   readonly task?: ReplicaArchiveTask;
@@ -39,6 +41,23 @@ export type ReplicaArchiveCommand =
       command: "read" | "register";
       scope: ReplicaArchiveScope;
       pin?: { target: string; root: string };
+    }
+  | {
+      command: "collect";
+      scope: ReplicaArchiveScope;
+      root: string;
+      target: string;
+      revision: number;
+    }
+  | {
+      command: "stage";
+      scope: ReplicaArchiveScope;
+      frame: string;
+      target: string;
+      parent: string;
+      revision: number;
+      actor: string;
+      sequence: string;
     }
   | { command: "claim"; scope: ReplicaArchiveScope; task: ReplicaArchiveTask }
   | { command: "commit"; scope: ReplicaArchiveScope; task: ReplicaArchiveTask; root: string };
@@ -119,7 +138,14 @@ function checkedTask(task: ReplicaArchiveTask) {
       /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(task.round)
   );
   valid(advances(candidate, base.covered) > 0n);
-  return { ...base, owner: task.owner, round: task.round, candidate };
+  valid(task.compact === undefined || task.compact === true);
+  return {
+    ...base,
+    owner: task.owner,
+    round: task.round,
+    candidate,
+    ...(task.compact ? { compact: true as const } : {}),
+  };
 }
 
 export function readReplicaArchiveState(
@@ -154,6 +180,7 @@ export function readReplicaArchiveState(
   return {
     ...base,
     since: state.since,
+    ...(committed && typeof state.reclaimed === "boolean" ? { reclaimed: state.reclaimed } : {}),
     ...(state.blocked ? { blocked: true } : {}),
     ...(task ? { task } : {}),
     ...(committed ? { committed } : {}),
@@ -237,7 +264,13 @@ export async function runReplicaArchive(input: ReplicaArchiveRun): Promise<strin
     if (!task) {
       valid(Number.isSafeInteger(inspection.bytes) && inspection.bytes >= 0);
       if (!replicaArchiveDue(state, candidate, () => inspection.bytes, input.now?.())) return;
-      task = { ...parent(state), owner: actor, round: crypto.randomUUID(), candidate };
+      task = {
+        ...parent(state),
+        owner: actor,
+        round: crypto.randomUUID(),
+        candidate,
+        ...(state.reclaimed ? { compact: true } : {}),
+      };
       const claimed = await write({ command: "claim", scope, task });
       if (!claimed?.task || claimed.blocked || !same(claimed.task, task)) return;
     } else if (!replicaVectorCovers(candidate, task.candidate)) return;

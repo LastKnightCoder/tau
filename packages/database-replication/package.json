@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     "./archive-coordinator": "./src/archive-coordinator.ts",
+    "./archive-transfer": "./src/archive-transfer.ts",
+    "./archive-pages": "./src/archive-pages.ts",
     "./archive-collection": "./src/archive-collection.ts",
     "./archive-resume": "./src/archive-resume.ts",
     "./archive-baseline": "./src/archive-baseline.ts",

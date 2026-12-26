@@ -183,7 +183,7 @@ export async function buildReplicaArchive(input: {
   };
   try {
     let previousFrames;
-    if (prior) {
+    if (prior && !task.compact) {
       const db = store.driver.db;
       const root = Buffer.from(prior.root, "hex");
       const query = db.prepare(

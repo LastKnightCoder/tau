@@ -662,6 +662,14 @@ it("桌面自动封存共同进度，手机凭正式根加入后可以继续双�
   ).rejects.toThrow();
   expect((await f.read()).members).toEqual(["desktop", "phone"]);
   expect(requests).toEqual([]);
+  await sync.flush();
+  await vi.waitFor(async () => expect((await f.read()).reclaimed).toBe(true), { timeout: 15000 });
+  expect((await owner.list(sync.eventsRoot)).names).toEqual(
+    writer
+      .frames()
+      .map(frame => sync.eventsRoot + bytesHash(frame) + ".bin")
+      .sort()
+  );
   const current = await open();
   if (!("rollup" in current)) throw new Error("加入路径未使用正式根");
   expect((await f.read()).members).toContain("new");

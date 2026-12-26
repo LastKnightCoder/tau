@@ -67,6 +67,8 @@ export class HttpReplicaProvider implements ReplicaObjectProvider {
             body: JSON.stringify(command),
           },
           async response => {
+            if (response.status === 403 && command.command === "collect")
+              throw new Error("REPLICA_DELETE_FORBIDDEN");
             if (response.status === 404) return undefined;
             if (!response.ok) throw new Error(`REPLICA_HTTP_${response.status}: 归档协调失败`);
             return responseJson(response);

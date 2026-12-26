@@ -1,3 +1,5 @@
+import { verifyArchiveClosure } from "./local-archive-closure";
+import { sweepArchive, verifyEventFields } from "./local-archive-collection";
 import { decodeArchiveRoot } from "@tau/database-replication/archive-baseline";
 import type { IncomingMessage } from "node:http";
 import type Database from "better-sqlite3";
@@ -22,11 +24,13 @@ import {
 export interface LocalArchiveOptions {
   readonly scope: ReplicaArchiveScope;
   readonly members: readonly string[];
+  readonly allowCollection?: boolean;
   readonly since: number;
   readonly tokens: Readonly<Record<string, string>>;
 }
 interface Report {
   readonly clock?: string;
+  readonly watermark?: string;
   readonly sequence: string;
   readonly applied: Readonly<Record<string, string>>;
   readonly settled: boolean;
@@ -58,6 +62,7 @@ export function localReplicaArchive(
     return;
   }
   const scope = replicaArchiveScope(options.scope);
+  const canCollect = options.allowCollection !== false;
   const root = libraryObjectRoot(scope.source, scope.epoch);
   const archive = root + "archive-v1/";
   const events = root + "data/epoch-" + scope.protocolEpoch + "/events/";
@@ -89,6 +94,10 @@ export function localReplicaArchive(
   db.exec(`CREATE TABLE IF NOT EXISTS archive_tail(
     actor TEXT NOT NULL, sequence INTEGER NOT NULL, clock INTEGER NOT NULL,
     PRIMARY KEY(actor,sequence)) WITHOUT ROWID`);
+  db.exec(`CREATE TABLE IF NOT EXISTS archive_holds(
+    actor TEXT NOT NULL, object TEXT NOT NULL, PRIMARY KEY(actor,object)) WITHOUT ROWID`);
+  const hold = db.prepare("INSERT OR IGNORE INTO archive_holds VALUES(?,?)");
+  const release = db.prepare("DELETE FROM archive_holds WHERE object=?");
   const append = db.prepare("INSERT INTO archive_tail VALUES(?,?,?)");
   const observed = db
     .prepare("SELECT clock FROM archive_tail WHERE actor=? AND sequence=?")
@@ -132,8 +141,17 @@ export function localReplicaArchive(
   }
   function members(ledger: Ledger, members: string[]) {
     const head = { ...ledger.head };
+    const abandoned = head.task && head.reclaimed;
     delete head.task;
-    return { ...ledger, head: { ...head, members: members.sort(), revision: head.revision + 1 } };
+    return {
+      ...ledger,
+      head: {
+        ...head,
+        ...(abandoned ? { reclaimed: false } : {}),
+        members: members.sort(),
+        revision: head.revision + 1,
+      },
+    };
   }
   function publish(issuer: string, name: string, bytes: Buffer) {
     const ledger = load();
@@ -150,6 +168,8 @@ export function localReplicaArchive(
           BigInt(record.sequence) > BigInt(last?.sequence ?? "0")
       );
       if (record.kind === "watermark") {
+        if (record.settled)
+          db.prepare("DELETE FROM archive_holds WHERE actor=? AND object='join'").run(issuer);
         requireArchive(
           same(replicaArchiveScope(record), scope) &&
             (!last || replicaVectorCovers(record.applied, last.applied))
@@ -162,6 +182,7 @@ export function localReplicaArchive(
               ...reports,
               [issuer]: {
                 sequence: record.sequence,
+                watermark: bytesHash(bytes),
                 clock: record.settled
                   ? settledClock(ledger, last, record.applied)
                   : (last?.clock ?? "0"),
@@ -173,6 +194,7 @@ export function localReplicaArchive(
         );
       } else {
         requireArchive(last && issuer !== record.actor && head.members.includes(record.actor));
+        db.prepare("DELETE FROM archive_holds WHERE actor=?").run(record.actor);
         const next = members(
           ledger,
           head.members.filter(actor => actor !== record.actor)
@@ -222,7 +244,24 @@ export function localReplicaArchive(
             )
         );
       }
+      verifyEventFields(db, head, bytes);
+      release.run(bytesHash(bytes));
       append.run(issuer, BigInt(event.sequence), BigInt(event.clock));
+    } else if (
+      head.committed &&
+      name.startsWith(root + "data/epoch-" + scope.protocolEpoch + "/fields/")
+    ) {
+      requireArchive(
+        db
+          .prepare("SELECT 1 FROM archive_holds WHERE actor=? AND object<>'join' LIMIT 1")
+          .get(issuer) && name.endsWith("/" + bytesHash(bytes) + ".bin")
+      );
+    } else if (
+      head.committed &&
+      name.startsWith(root + "data/") &&
+      /\/(checkpoints|rollups)\//.test(name)
+    ) {
+      requireArchive(false);
     }
   }
 
@@ -260,9 +299,34 @@ export function localReplicaArchive(
       save.run(key, canonicalJson(ledger));
     }
     const { head, reports } = ledger;
-    const blocked = head.members.some(
-      actor => !Object.hasOwn(reports, actor) || !reports[actor].settled
-    );
+    if (request.command === "stage") {
+      requireArchive(
+        head.members.includes(issuer) &&
+          request.target === head.target &&
+          request.parent === head.parent &&
+          request.revision === head.revision &&
+          typeof request.frame === "string" &&
+          /^[a-f0-9]{64}$/.test(request.frame)
+      );
+      assertCounter(request.sequence);
+      if (!db.prepare("SELECT 1 FROM objects WHERE name=?").get(events + request.frame + ".bin")) {
+        const floor = head.task?.candidate ?? head.covered;
+        const last = Object.hasOwn(reports, issuer) ? reports[issuer] : undefined;
+        requireArchive(
+          request.actor === issuer &&
+            BigInt(request.sequence) > BigInt(Object.hasOwn(floor, issuer) ? floor[issuer] : "0") &&
+            (!last?.settled ||
+              !Object.hasOwn(last.applied, issuer) ||
+              BigInt(request.sequence) > BigInt(last.applied[issuer]))
+        );
+        hold.run(issuer, request.frame);
+      }
+      return {};
+    }
+    if (request.command === "register") hold.run(issuer, "join");
+    const blocked =
+      !!db.prepare("SELECT 1 FROM archive_holds WHERE object='join' LIMIT 1").get() ||
+      head.members.some(actor => !Object.hasOwn(reports, actor) || !reports[actor].settled);
     const covers = (task: ReplicaArchiveTask) =>
       head.members.every(actor => replicaVectorCovers(reports[actor].applied, task.candidate));
     if (request.command === "read" || request.command === "register")
@@ -270,7 +334,12 @@ export function localReplicaArchive(
     requireArchive(head.members.includes(issuer) && !blocked);
     if (request.command === "claim" && !head.task) {
       const next = readReplicaArchiveState({ ...head, task: request.task }, scope);
-      requireArchive(next.task && next.task.owner === issuer && covers(next.task));
+      requireArchive(
+        next.task &&
+          (!next.task.compact || head.reclaimed) &&
+          next.task.owner === issuer &&
+          covers(next.task)
+      );
       save.run(key, canonicalJson({ ...ledger, head: next }));
     } else if (request.command === "commit") {
       const { task, ...base } = head;
@@ -280,6 +349,7 @@ export function localReplicaArchive(
       const next = readReplicaArchiveState(
         {
           ...base,
+          reclaimed: false,
           parent: root,
           covered: task.candidate,
           committed: { task, root },
@@ -291,14 +361,66 @@ export function localReplicaArchive(
     } else requireArchive(request.command === "claim");
     return {};
   });
+  async function collect(issuer: string, request: Record<string, unknown>) {
+    function current() {
+      const ledger = load();
+      const { head } = ledger;
+      requireArchive(
+        same(request.scope, scope) &&
+          head.committed &&
+          !head.task &&
+          head.members.includes(issuer) &&
+          head.target === request.target &&
+          head.parent === request.root &&
+          head.revision === request.revision
+      );
+      return ledger;
+    }
+    if (!canCollect) throw new Error("REPLICA_DELETE_FORBIDDEN");
+    const before = current();
+    if (before.head.reclaimed) return { deleted: 0, bytes: 0 };
+    const committed = before.head.committed;
+    requireArchive(committed);
+    const version = () => db.pragma("data_version", { simple: true });
+    const stamp = version();
+    const get = db.prepare("SELECT bytes FROM objects WHERE name=?").pluck();
+    const live = await verifyArchiveClosure(
+      { get: async name => get.get(name) as Buffer | undefined },
+      committed.task,
+      committed.root
+    );
+    return db
+      .transaction(() => {
+        const ledger = current();
+        if (ledger.head.reclaimed) return { deleted: 0, bytes: 0 };
+        requireArchive(
+          version() === stamp && !db.prepare("SELECT 1 FROM archive_holds LIMIT 1").get()
+        );
+        const result = sweepArchive(db, ledger.head, live, ledger.reports);
+        save.run(key, canonicalJson({ ...ledger, head: { ...ledger.head, reclaimed: true } }));
+        return result;
+      })
+      .immediate();
+  }
   return {
-    run: (request: IncomingMessage, value: unknown) => apply.immediate(identity(request), value),
+    run: (request: IncomingMessage, value: unknown) => {
+      const issuer = identity(request);
+      const command = readObject(value);
+      return command.command === "collect"
+        ? collect(issuer, command)
+        : apply.immediate(issuer, value);
+    },
     publish: (request: IncomingMessage, name: string, bytes: Buffer) =>
       publish(identity(request), name, bytes),
     remove: (request: IncomingMessage, names: string[]) => {
       requireArchive(
         load().head.members.includes(identity(request)) &&
-          !names.some(name => name.startsWith(archive) || name.startsWith(root + "peers/"))
+          !names.some(
+            name =>
+              name.startsWith(archive) ||
+              name.startsWith(root + "peers/") ||
+              name.startsWith(root + "data/")
+          )
       );
     },
   };

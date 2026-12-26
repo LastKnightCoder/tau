@@ -95,13 +95,13 @@ function advanceRows(store: ReplicaStore, changes: ReadonlyMap<string, LogicalRo
     }
 }
 
-function retirePrefix(store: ReplicaStore, clock: bigint, root: string) {
+function retirePrefix(store: ReplicaStore, clock: bigint, root: string, compact = false) {
   const db = store.driver.db;
   const key = Buffer.from(root, "hex");
   // 仅承认本机实际核验的前缀。归档还可能包含本机从未收到的尾段。
   const known = db.prepare("INSERT OR IGNORE INTO replica_rollup_frames VALUES(?,?)");
   const previous = store.archiveStart();
-  if (previous)
+  if (previous && !compact)
     db.prepare(
       "INSERT OR IGNORE INTO replica_rollup_frames SELECT ?,encoding_hash FROM replica_rollup_frames WHERE manifest_hash=?"
     ).run(key, Buffer.from(previous.root, "hex"));
@@ -212,7 +212,7 @@ export async function resumeReplicaArchive(input: {
   try {
     db.transaction(() => {
       advanceRows(store, cut.changes);
-      retirePrefix(store, cut.clock, root);
+      retirePrefix(store, cut.clock, root, task.compact);
       db.prepare("UPDATE replica_state SET checkpoint=?,revision=revision+1 WHERE id='main'").run(
         Buffer.from(canonicalJson({ ...header.current, archive: boundary }))
       );

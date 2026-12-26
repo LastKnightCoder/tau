@@ -36,6 +36,8 @@ function prefixEnd(prefix: string): string | undefined {
 export async function startLocalReplicaRelay(options: LocalRelayOptions) {
   const token = options.token ?? randomBytes(32).toString("hex");
   const db = new Database(options.database);
+  if (options.archive && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get())
+    db.pragma("auto_vacuum=INCREMENTAL");
   db.pragma("journal_mode=WAL");
   db.exec(
     "CREATE TABLE IF NOT EXISTS objects(name TEXT PRIMARY KEY NOT NULL,hash TEXT NOT NULL,bytes BLOB NOT NULL)"
@@ -64,6 +66,32 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
     db.close();
     throw error;
   }
+  // 回收结果已经耐久，压页不占用提交请求，也不能让调用者误以为删除失败。
+  let trimming = false;
+  const trim = () => {
+    if (!archive || trimming || !db.open) return;
+    const step = () => {
+      if (!db.open) return;
+      try {
+        const free = () => Number(db.pragma("freelist_count", { simple: true }));
+        const before = free();
+        if (before && db.pragma("auto_vacuum", { simple: true }) === 2) {
+          db.exec("PRAGMA incremental_vacuum(128)");
+          if (free() < before) {
+            setImmediate(step);
+            return;
+          }
+        }
+        if (!free()) db.pragma("wal_checkpoint(PASSIVE)");
+      } catch {
+        // 下次启动或回收时重试，剩余页仍可原位复用。
+      }
+      trimming = false;
+    };
+    trimming = true;
+    setImmediate(step);
+  };
+  trim();
   const maxBytes = options.maxObjectBytes ?? 128 * 1024 * 1024;
   const authorized = (request: IncomingMessage) => {
     const given = Buffer.from(request.headers.authorization ?? "");
@@ -74,7 +102,8 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
   const server = createServer((request, response) => {
     void handle(request, response).catch(error => {
       if (!response.headersSent) {
-        response.writeHead(400, { "content-type": "application/json" });
+        const forbidden = error instanceof Error && error.message === "REPLICA_DELETE_FORBIDDEN";
+        response.writeHead(forbidden ? 403 : 400, { "content-type": "application/json" });
         response.end(
           JSON.stringify({ error: error instanceof Error ? error.message : "relay error" })
         );
@@ -104,7 +133,9 @@ export async function startLocalReplicaRelay(options: LocalRelayOptions) {
       }
       const value: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       if (archive && url.pathname === "/archive") {
-        const state = archive.run(request, value);
+        const state = await archive.run(request, value);
+        if (value && typeof value === "object" && Reflect.get(value, "command") === "collect")
+          trim();
         response.writeHead(200, {
           "content-type": "application/json",
           "cache-control": "no-store",
