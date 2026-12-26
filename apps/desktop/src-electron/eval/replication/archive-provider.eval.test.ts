@@ -105,6 +105,124 @@ async function publish(
   return state;
 }
 
+it.each(["desktop", "wasm"])(
+  "%s 已归档后拒绝改变原子组，增材升级和重开保留旧根、离线原包与后续序号",
+  async platform => {
+    const writer = await peer(undefined, ":memory:", "desktop", {
+      storeOptions: options,
+      driver: platform === "wasm" ? (await WasmReplicaRuntime.create()).open() : undefined,
+    });
+    const { driver, configuration, profile } = writer;
+    const checkpoint = writer.checkpoint().id;
+    const objects = new Map<string, Uint8Array>();
+    const provider = {
+      get: async (name: string) => objects.get(name),
+      async putImmutable(name: string, bytes: Uint8Array) {
+        objects.set(name, bytes.slice());
+      },
+    };
+    const open = (source: typeof driver, rules = policies) =>
+      ReplicaStore.open(
+        source,
+        configuration,
+        rules,
+        undefined,
+        undefined,
+        {},
+        {
+          ...options,
+          initialization: "resume",
+          previousProfiles: [profile],
+        }
+      );
+    let full: typeof driver | undefined;
+    try {
+      writer.write(db => db.exec("INSERT INTO notes(title,body) VALUES('note','old')"));
+      const report = writer.preparePeerWatermark({
+        now: 1,
+        schemaRevision: 1,
+        publishedSequence: "1",
+      });
+      writer.confirmPeer(bytesHash(report));
+      const task = {
+        ...namespace,
+        checkpoint,
+        protocolEpoch: 1,
+        schemaRevision: 1,
+        profile: profile.hash,
+        target: bytesHash(Buffer.from("target")),
+        parent: checkpoint,
+        revision: 1,
+        members: ["desktop"],
+        owner: "desktop",
+        round: randomUUID(),
+        covered: {},
+        candidate: { desktop: "1" },
+      };
+      const root = await buildReplicaArchive({
+        store: writer,
+        provider,
+        task,
+        policies,
+        options,
+        schemaRevision: 1,
+        check,
+      });
+      if (!root) throw new Error("缺少已核验的基线");
+      const state = {
+        ...task,
+        since: 1,
+        parent: root,
+        covered: task.candidate,
+        committed: { root, task },
+      };
+      writer.write(db => db.exec("UPDATE notes SET body='offline'"));
+      full = driver.fork(driver.db.serialize());
+      await resumeReplicaArchive({ store: writer, state, provider, check });
+      const boundary = writer.archiveStart();
+      expect(boundary).toMatchObject({ root, covered: { desktop: "1" } });
+      const pending = writer.frames();
+      expect(pending.map(frame => writer.readStoredFrame(frame).event.id)).toEqual(["desktop#2"]);
+      writer.close({ keepDatabase: true });
+      const stateRow = () => driver.db.prepare("SELECT * FROM replica_state").get();
+      const before = stateRow();
+      await expect(open(driver, {})).rejects.toThrow("REPLICA_PROFILE_MIGRATION_REQUIRED");
+      expect(stateRow()).toEqual(before);
+
+      for (const source of [full, driver]) {
+        source.db.exec("ALTER TABLE notes ADD COLUMN extra TEXT NOT NULL DEFAULT 'new'");
+        const migrated = await open(source);
+        migrated.assertOriginalReplay();
+        expect(source.db.prepare("SELECT body,extra FROM notes").get()).toEqual({
+          body: "offline",
+          extra: "new",
+        });
+        if (source === driver) {
+          expect(migrated.archiveStart()).toEqual(boundary);
+          expect(migrated.frames()).toEqual(pending);
+        }
+        migrated.write(db => db.exec("UPDATE notes SET extra='updated'"));
+        migrated.close({ keepDatabase: true });
+      }
+      const reference = await open(full);
+      const resumed = await open(driver);
+      resumed.assertOriginalReplay();
+      reference.assertOriginalReplay();
+      expect(resumed.replayDiagnostics.events).toBe(2);
+      expect(reference.replayDiagnostics.events).toBe(3);
+      expect(resumed.archiveStart()).toEqual(boundary);
+      expect(resumed.logicalRows()).toEqual(reference.logicalRows());
+      expect(resumed.peerPosition()).toEqual(reference.peerPosition());
+      expect(
+        driver.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all()
+      ).toEqual(["desktop#2", "desktop#3"]);
+    } finally {
+      full?.close();
+      driver.close();
+    }
+  }
+);
+
 it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1")(
   "真实插件与服务按目录开放归档，校验原件后回收，旧设备和空库仍能接续",
   async ({ onTestFinished }) => {
