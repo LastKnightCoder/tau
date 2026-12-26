@@ -5,6 +5,7 @@ import "../queries";
 
 const events = vi.hoisted(() => new EventTarget());
 vi.mock("@/electron", () => ({
+  platform: "web",
   on: (channel: string, listener: (event: Event, payload: unknown) => void) => {
     events.addEventListener(channel, event => listener(event, (event as CustomEvent).detail));
   },

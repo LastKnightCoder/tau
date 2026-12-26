@@ -35,7 +35,9 @@ export const getAllWhiteboards = async (): Promise<Whiteboard[]> => {
 /** 只改白板元信息（不回写子白板）；字段缺省 = 不改，空值 = 清空 */
 export const updateWhiteboardMeta = async (
   id: number,
-  patch: Partial<Pick<Whiteboard, "title" | "description" | "tags" | "snapshot">>
+  patch: Partial<Pick<Whiteboard, "title" | "description" | "tags" | "snapshot">> & {
+    expectedCover?: Pick<Whiteboard, "createTime" | "snapshot">;
+  }
 ): Promise<Whiteboard> => {
   return invoke("update-white-board-meta", id, patch);
 };

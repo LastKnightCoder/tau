@@ -81,7 +81,7 @@ CREATE TABLE IF NOT EXISTS white_boards (
             title TEXT,
             description TEXT,
             snapshot TEXT
-        , white_board_content_ids TEXT DEFAULT '[]', active_white_board_content_id INTEGER DEFAULT NULL, document_id TEXT REFERENCES whiteboard_documents(document_id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED);
+        , white_board_content_ids TEXT DEFAULT '[]', active_white_board_content_id INTEGER DEFAULT NULL, document_id TEXT REFERENCES whiteboard_documents(document_id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED, cover_ref TEXT, imported_cover_ref TEXT);
 CREATE TABLE IF NOT EXISTS cards (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             create_time INTEGER NOT NULL,

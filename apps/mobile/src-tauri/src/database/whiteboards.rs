@@ -61,11 +61,55 @@ fn parse_content_ids(raw: Option<String>) -> Vec<i64> {
         .unwrap_or_default()
 }
 
+// 旧移动端只允许从资料库原件设置封面。清单未到齐时保留原值，不能写入删除标记。
+pub(super) fn import_legacy_covers(conn: &Connection) -> Result<(), String> {
+    let mut cursor = 0_i64;
+    let mut candidates = conn
+        .prepare(
+            "SELECT id,create_time,snapshot FROM white_boards
+          WHERE id>? AND cover_ref IS NULL AND imported_cover_ref IS NULL
+            AND snapshot GLOB 'tau-resource:*' AND length(snapshot)=77
+            AND EXISTS(SELECT 1 FROM resource_blobs WHERE id=substr(white_boards.snapshot,14))
+          ORDER BY id LIMIT 64",
+        )
+        .map_err(db)?;
+    loop {
+        let batch = candidates
+            .query_map([cursor], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })
+            .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
+            .map_err(db)?;
+        let Some(last) = batch.last() else {
+            return Ok(());
+        };
+        cursor = last.0;
+        let tx = super::capture::transaction_with_behavior(conn, TransactionBehavior::Immediate)
+            .map_err(db)?;
+        for (id, created, source) in batch {
+            if crate::library_resources::check_managed_reference(&tx, &source).is_err() {
+                continue;
+            }
+            tx.execute(
+                "UPDATE white_boards SET imported_cover_ref=?1 WHERE id=?2 AND create_time=?3
+                 AND snapshot=?1 AND cover_ref IS NULL AND imported_cover_ref IS NULL",
+                params![source, id, created],
+            )
+            .map_err(db)?;
+        }
+        tx.commit().map_err(db)?;
+    }
+}
+
 fn catalog(conn: &Connection, previews: bool) -> Result<Vec<BoardEntry>, String> {
     let mut board_stmt = conn
         .prepare(
             "SELECT b.id, b.document_id, coalesce(b.title,''), coalesce(b.description,''), b.tags,
-                    CASE WHEN ?1 THEN coalesce(b.snapshot,'') ELSE '' END, b.create_time, b.update_time,
+                    CASE WHEN ?1 THEN coalesce(b.cover_ref,b.imported_cover_ref,b.snapshot,'') ELSE '' END, b.create_time, b.update_time,
                     b.white_board_content_ids, b.active_white_board_content_id, d.revision_hash
              FROM white_boards b LEFT JOIN whiteboard_documents d
              ON d.document_id=b.document_id AND d.board_id=b.id AND d.board_created_at=b.create_time
@@ -882,7 +926,9 @@ fn write_info(
         .map_err(db)?;
     conn.execute(
         "UPDATE white_boards SET description=coalesce(?1,description), tags=coalesce(?2,tags),
-          snapshot=coalesce(?3,snapshot), update_time=max(update_time+1,?4) WHERE id=?5",
+          cover_ref=coalesce(?3,cover_ref),
+          imported_cover_ref=CASE WHEN ?3 IS NULL THEN imported_cover_ref END,
+          update_time=max(update_time+1,?4) WHERE id=?5",
         params![description.map(str::trim), tags, snapshot, now, board_id],
     )
     .map_err(db)?;
@@ -1272,6 +1318,68 @@ mod tests {
                 .page_id,
             "b"
         );
+    }
+
+    #[test]
+    fn late_cover_import_preserves_explicit_removal_and_does_not_rewrite_the_board() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(include_str!(
+            "../../../../../packages/db-schema/schema/main.sql"
+        ))
+        .unwrap();
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&root).unwrap();
+        let file = root.join("cover");
+        std::fs::write(&file, b"cover image").unwrap();
+        let manifest =
+            crate::replica_resource_files::import(&root.join("library"), &file, &|| Ok(()))
+                .unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let reference = format!("tau-resource:{}", manifest.root_hash);
+        conn.execute(
+            "INSERT INTO white_boards(id,create_time,update_time,snapshot) VALUES(1,1,7,?)",
+            [&reference],
+        )
+        .unwrap();
+        import_legacy_covers(&conn).unwrap();
+        let imported = || {
+            conn.query_row(
+                "SELECT imported_cover_ref FROM white_boards WHERE id=1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(imported(), None);
+        conn.execute(
+            "INSERT INTO resource_blobs(id,manifest) VALUES(?1,?2)",
+            params![
+                manifest.root_hash,
+                serde_json::to_string(&manifest).unwrap()
+            ],
+        )
+        .unwrap();
+        import_legacy_covers(&conn).unwrap();
+        assert_eq!(imported().as_deref(), Some(reference.as_str()));
+        let version = conn.total_changes();
+        import_legacy_covers(&conn).unwrap();
+        assert_eq!(conn.total_changes(), version);
+        assert_eq!(catalog(&conn, true).unwrap()[0].modified, 7);
+        conn.execute(
+            "UPDATE white_boards SET cover_ref='https://img.example.org/cover.webp'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            catalog(&conn, true).unwrap()[0].snapshot,
+            "https://img.example.org/cover.webp"
+        );
+        write_info(&conn, 1, None, None, Some(""), 8).unwrap();
+        import_legacy_covers(&conn).unwrap();
+        assert_eq!(catalog(&conn, true).unwrap()[0].snapshot, "");
+        write_info(&conn, 1, None, None, Some(&reference), 9).unwrap();
+        assert_eq!(catalog(&conn, true).unwrap()[0].snapshot, reference);
+        assert_eq!(catalog(&conn, false).unwrap()[0].snapshot, "");
     }
 
     #[test]

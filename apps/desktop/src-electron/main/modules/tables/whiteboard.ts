@@ -2,6 +2,7 @@ import {
   createEmptyWhiteboardDocument,
   isEmptyWhiteboardPage,
 } from "../whiteboard-documents/create";
+import { checkedCover } from "../whiteboard-documents/covers";
 import { assertLegacyWhiteboard, assertLegacyWhiteboardPage } from "../whiteboard-document-guard";
 import { summarizeInkBlock } from "@tau/whiteboard/contracts";
 import Database from "better-sqlite3";
@@ -110,7 +111,10 @@ export default class WhiteboardTable {
       updateTime: whiteboard.update_time as number,
       title: whiteboard.title as string,
       description: whiteboard.description as string,
-      snapshot: whiteboard.snapshot as string,
+      snapshot: (whiteboard.cover_ref ??
+        whiteboard.imported_cover_ref ??
+        whiteboard.snapshot ??
+        "") as string,
     };
   }
 
@@ -134,6 +138,7 @@ export default class WhiteboardTable {
       whiteboardContentList?: Pick<WhiteboardContent, "data" | "name">[];
     }
   ): Whiteboard {
+    const cover = whiteboard.snapshot ? checkedCover(db, whiteboard.snapshot) : null;
     const pages = whiteboard.whiteboardContentList?.length
       ? whiteboard.whiteboardContentList
       : [{ name: whiteboard.title || "未命名", data: { children: [] } }];
@@ -142,10 +147,10 @@ export default class WhiteboardTable {
         const created = createEmptyWhiteboardDocument(db, whiteboard.title, pages, "board");
         if (created.boardId === null)
           throw new Error(`以 board 身份创建白板文档却缺 boardId：${created.documentId}`);
-        db.prepare("UPDATE white_boards SET description=?,tags=?,snapshot=? WHERE id=?").run(
+        db.prepare("UPDATE white_boards SET description=?,tags=?,cover_ref=? WHERE id=?").run(
           whiteboard.description,
           JSON.stringify(whiteboard.tags ?? []),
-          whiteboard.snapshot ?? "",
+          cover,
           created.boardId
         );
         Operation.insertOperation(db, "whiteboard", "insert", created.boardId, Date.now());
@@ -174,7 +179,7 @@ export default class WhiteboardTable {
         active_white_board_content_id,
         create_time,
         update_time,
-        snapshot,
+        cover_ref,
         tags
       )
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -189,7 +194,7 @@ export default class WhiteboardTable {
       activeWhiteboardContentId,
       now,
       now,
-      whiteboard.snapshot || "",
+      cover,
       JSON.stringify(whiteboard.tags ?? [])
     );
 
@@ -360,7 +365,7 @@ export default class WhiteboardTable {
         white_board_content_ids = ?,
         active_white_board_content_id = ?,
         update_time = ?,
-        snapshot = ?
+        cover_ref = coalesce(?,cover_ref)
       WHERE id = ?
     `);
 
@@ -372,7 +377,9 @@ export default class WhiteboardTable {
         JSON.stringify(newContentIds),
         activeWhiteboardContentId,
         now,
-        whiteboard.snapshot || currentWhiteboard.snapshot,
+        whiteboard.snapshot && whiteboard.snapshot !== currentWhiteboard.snapshot
+          ? checkedCover(db, whiteboard.snapshot)
+          : null,
         whiteboard.id
       );
 
@@ -395,18 +402,28 @@ export default class WhiteboardTable {
       description?: string;
       tags?: string[];
       snapshot?: string;
+      expectedCover?: Pick<Whiteboard, "createTime" | "snapshot">;
     }
   ): Whiteboard {
     const current = this.getWhiteboard(db, id);
+    if (
+      patch.expectedCover &&
+      (patch.expectedCover.createTime !== current.createTime ||
+        patch.expectedCover.snapshot !== current.snapshot)
+    )
+      throw new Error("封面已变化，请重新选择");
     if (patch.title !== undefined && patch.title !== current.title) assertLegacyWhiteboard(db, id);
-    const now = Date.now();
+    const now = Math.max(Date.now(), current.updateTime + 1);
+    const cover = patch.snapshot === undefined ? null : checkedCover(db, patch.snapshot);
     db.prepare(
-      `UPDATE white_boards SET title = ?, description = ?, tags = ?, snapshot = ?, update_time = ? WHERE id = ?`
+      `UPDATE white_boards SET title = ?, description = ?, tags = ?, cover_ref = coalesce(?,cover_ref),
+        imported_cover_ref = CASE WHEN ? IS NULL THEN imported_cover_ref END, update_time = ? WHERE id = ?`
     ).run(
       patch.title ?? current.title,
       patch.description ?? current.description,
       JSON.stringify(patch.tags ?? current.tags ?? []),
-      patch.snapshot ?? current.snapshot,
+      cover,
+      cover,
       now,
       id
     );

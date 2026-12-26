@@ -20,6 +20,7 @@ import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { ReplicaStore as SharedReplicaStore } from "@tau/database-replication/store";
 import { mobileReplicaCodecs } from "../../../../mobile/src/services/replica-codecs";
 import { mobileContentReplicaProjection } from "../../../../mobile/src/services/replica-content-projection";
+import { importWhiteboardCovers } from "../../main/modules/whiteboard-documents/covers";
 import { cleanup } from "./whiteboard-host-fixture";
 import { afterEach, expect, it } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -216,6 +217,8 @@ it.runIf(process.env.TAU_REPLICA_MOBILE_PEER === "1")(
       baseline = left.store.checkpoint(),
       f = await create(left.db),
       nativePath = join(path, "native");
+    const cover = "https://img.example.org/cover.webp";
+    left.db.prepare("UPDATE white_boards SET cover_ref=?").run(cover);
     mkdirSync(nativePath);
     const native = await openRustReplicaPeer(nativePath, fullLibrary ? replicaSchema : schema);
     let phone: NativeReplicaEndpoint | undefined;
@@ -251,8 +254,11 @@ it.runIf(process.env.TAU_REPLICA_MOBILE_PEER === "1")(
       update(left.db, f.model);
       for (const frame of left.store.frames()) await phone.receive(frame);
       await phone.reconcile();
-      expect(await phone.rows("SELECT title FROM white_boards")).toEqual([{ title: "电脑新标题" }]);
+      expect(await phone.rows("SELECT title,cover_ref FROM white_boards")).toEqual([
+        { title: "电脑新标题", cover_ref: cover },
+      ]);
       await phone.write(db => {
+        db.prepare("UPDATE white_boards SET cover_ref=''").run();
         const stored = repository(db).read("document");
         if (!stored) throw new Error("原生白板缺失");
         const model = board(stored.state);
@@ -272,6 +278,7 @@ it.runIf(process.env.TAU_REPLICA_MOBILE_PEER === "1")(
       });
       for (const frame of await phone.frames()) await left.store.receive(frame);
       left.store.reconcile();
+      expect(left.db.prepare("SELECT cover_ref FROM white_boards").pluck().get()).toBe("");
       expect(
         board(repository(left.db).read("document")?.state).read().pages[0].children[0].body
       ).toBe("真实白板原生写入");
@@ -538,6 +545,39 @@ async function desktopAndMobile() {
   await exchange(left.store, right);
   return { left, right, driver, created };
 }
+
+it("白板旧封面只补录一次，移动端新封面可反向同步，离线迟到的旧图不能撤销移除", async () => {
+  const { left, right, driver } = await desktopAndMobile();
+  const old = "https://img.example.org/old.jpg";
+  const original = repository(left.db).read("document");
+  left.db.prepare("UPDATE white_boards SET snapshot=?").run(old);
+  await importWhiteboardCovers(left.db, "desktop");
+  const frames = left.store.frames();
+  await importWhiteboardCovers(left.db, "desktop");
+  expect(left.store.frames()).toEqual(frames);
+  await exchange(left.store, right, true);
+  expect(driver.db.prepare("SELECT imported_cover_ref FROM white_boards").pluck().get()).toBe(old);
+  const phoneCover = "https://img.example.org/new.jpg";
+  right.write(() => {
+    driver.db
+      .prepare("UPDATE white_boards SET cover_ref=?,imported_cover_ref=NULL")
+      .run(phoneCover);
+  });
+  await exchange(right, left.store, true);
+  expect(left.db.prepare("SELECT cover_ref FROM white_boards").pluck().get()).toBe(phoneCover);
+  left.db.prepare("UPDATE white_boards SET cover_ref=''").run();
+  right.write(() => {
+    driver.db.prepare("UPDATE white_boards SET imported_cover_ref=?").run(old);
+  });
+  await exchange(left.store, right, true);
+  await exchange(right, left.store, true);
+  await importWhiteboardCovers(left.db, "desktop");
+  for (const db of [left.db, driver.db]) {
+    expect(db.prepare("SELECT cover_ref FROM white_boards").pluck().get()).toBe("");
+  }
+  expect(repository(left.db).read("document")).toEqual(original);
+  expect(left.store.logicalRows()).toEqual(right.logicalRows());
+});
 
 // 同步完成但双端同时丢笔也会“收敛”，必须回查原笔身份。
 it.each([true, false])(

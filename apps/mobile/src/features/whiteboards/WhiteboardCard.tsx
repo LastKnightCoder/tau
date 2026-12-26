@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Ellipsis, Play, Presentation } from "lucide-react";
 import {
@@ -7,7 +7,8 @@ import {
 } from "@tau/whiteboard/collaboration";
 import { cn } from "@tau/ui";
 import { mobileContentPlugins } from "../../app/plugins/content";
-import { resolveLocalMediaSource } from "../../components/editor/localMedia";
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
+import LocalImage from "../../components/editor/LocalImage";
 import { BatchSelectIndicator } from "../../components/batch/BatchSelectIndicator";
 import { useLibraryItemPress } from "../../components/batch/useLibraryItemPress";
 import { useMobileI18n } from "../../services/i18n-react";
@@ -25,26 +26,13 @@ const CANVAS_DOT_BG =
 const COMPACT_DOT_BG =
   "bg-surface-hover bg-[radial-gradient(color-mix(in_srgb,var(--tau-ink-1)_12%,transparent)_1px,transparent_1.1px)] bg-[length:10px_10px]";
 
-function useResolvedCover(snapshot: string) {
-  const [resolved, setResolved] = useState<{ source: string; url: string }>();
+function useCover(snapshot: string) {
+  const [failed, setFailed] = useState("");
   const source = snapshot.trim();
-  useEffect(() => {
-    let active = true;
-    if (!source || /^https?:/i.test(source)) return;
-    void resolveLocalMediaSource(source, { thumbnail: true })
-      .then(url => {
-        if (active) setResolved({ source, url });
-      })
-      .catch(() => {
-        if (active) setResolved(undefined);
-      });
-    return () => {
-      active = false;
-    };
-  }, [source]);
+  const allowed = !/^https?:/i.test(source) || isPersistentResourceUrl(source);
   return {
-    url: resolved?.source === source ? resolved.url : "",
-    onError: () => setResolved(undefined),
+    url: allowed && source !== failed ? source : "",
+    onError: () => setFailed(source),
   };
 }
 
@@ -104,12 +92,13 @@ export function PageThumbVisual({
   const { t } = useMobileI18n();
   if (coverUrl) {
     return (
-      <img
+      <LocalImage
         key={coverUrl}
-        src={coverUrl}
+        url={coverUrl}
+        thumbnail
         alt=""
         loading="lazy"
-        onError={onCoverError}
+        onLoadError={onCoverError}
         className="absolute inset-0 h-full w-full object-cover"
       />
     );
@@ -161,7 +150,7 @@ export function WhiteboardGalleryCard({
   const baseIndex = activePageIndex(board);
   const shownIndex = activeScrub ?? baseIndex;
   const shownPage = board.pages[shownIndex] ?? board.pages[0];
-  const cover = useResolvedCover(board.snapshot);
+  const cover = useCover(board.snapshot);
   const showCover = Boolean(cover.url) && activeScrub === null;
   const totalElements = boardElementCount(board);
   const sequences = boardSequenceCount(board);
@@ -342,7 +331,7 @@ export function WhiteboardListRow({
   const { t, locale } = useMobileI18n();
   const isLegacy = board.documentId === null;
   const shownPage = board.pages[activePageIndex(board)] ?? board.pages[0];
-  const cover = useResolvedCover(board.snapshot);
+  const cover = useCover(board.snapshot);
   const totalElements = boardElementCount(board);
   const sequences = boardSequenceCount(board);
   const displayTitle = board.title.trim() || t("whiteboard.title");

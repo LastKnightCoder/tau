@@ -25,6 +25,9 @@ import {
   updateWhiteboardMeta,
 } from "@/commands";
 import useUploadResource from "@/hooks/useUploadResource";
+import { captureLibraryFiles } from "@/services/library-files";
+import { copyFileToLocal } from "@/utils/resouce";
+import { isPersistentResourceUrl } from "@tau/db-schema/content-resources";
 import {
   onWhiteboardDocumentProjected,
   readWhiteboardShareStatus,
@@ -184,7 +187,7 @@ export function useWhiteboardMutations() {
   const client = useQueryClient();
   const uploadResource = useUploadResource();
   const database = useSettingStore(state => state.setting.database.active);
-  const { commands } = useDatabaseCommands(infoCommands, database);
+  const { commands, connectionId } = useDatabaseCommands(infoCommands, database);
 
   return useMemo(() => {
     const patchItem = (board: Whiteboard) => {
@@ -195,10 +198,7 @@ export function useWhiteboardMutations() {
       client.setQueryData(detailKey(database, board.id), board);
       void client.invalidateQueries({ queryKey: directoryKey(database) });
     };
-    const updateMeta = async (
-      id: number,
-      patch: Partial<Pick<Whiteboard, "title" | "description" | "tags" | "snapshot">>
-    ) => {
+    const updateMeta = async (id: number, patch: Parameters<typeof updateWhiteboardMeta>[1]) => {
       const board = await commands.updateWhiteboardMeta(id, patch);
       patchItem(board);
       return board;
@@ -228,7 +228,10 @@ export function useWhiteboardMutations() {
       },
 
       /** 选本地图片作封面；取消选择返回 false */
-      async pickCover(id: number): Promise<boolean> {
+      async pickCover({ id, createTime, snapshot }: WhiteboardItem): Promise<boolean> {
+        const { context } = await captureLibraryFiles();
+        if (context.databaseName !== database || context.connectionId !== connectionId)
+          throw new Error("资料库已切换，请重新选择封面");
         const paths = await selectFile({
           properties: ["openFile"],
           filters: [{ name: "Image", extensions: ["jpg", "jpeg", "png", "gif", "bmp", "webp"] }],
@@ -236,14 +239,20 @@ export function useWhiteboardMutations() {
         const path = Array.isArray(paths) ? paths[0] : paths;
         if (!path) return false;
         const data = (await readBinaryFile(path)) as Uint8Array<ArrayBuffer>;
-        const url = await uploadResource(new File([data], await getFileBaseName(path)));
-        if (!url) throw new Error("封面上传失败");
-        await updateMeta(id, { snapshot: url });
+        const file = new File([data], await getFileBaseName(path));
+        const uploaded = await uploadResource(file, undefined, context);
+        if (!uploaded) throw new Error("封面上传失败");
+        // 图床的临时授权地址不能同步，直接保存用户选择的原件。
+        const url =
+          uploaded.startsWith("tau-resource:") || isPersistentResourceUrl(uploaded)
+            ? uploaded
+            : await copyFileToLocal(file, context);
+        await updateMeta(id, { snapshot: url, expectedCover: { createTime, snapshot } });
         return true;
       },
 
-      removeCover(id: number) {
-        return updateMeta(id, { snapshot: "" });
+      removeCover({ id, createTime, snapshot }: WhiteboardItem) {
+        return updateMeta(id, { snapshot: "", expectedCover: { createTime, snapshot } });
       },
 
       async remove(item: WhiteboardItem) {
@@ -262,7 +271,7 @@ export function useWhiteboardMutations() {
         }
       },
     };
-  }, [client, uploadResource, database, commands]);
+  }, [client, uploadResource, database, commands, connectionId]);
 }
 
 /* ───────── 详情（多页） ───────── */

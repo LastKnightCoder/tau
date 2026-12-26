@@ -221,7 +221,9 @@ export function isBoardMetadata(change: CapturedRow, profile: ReplicationProfile
     change.newValues.every(
       (value, index) =>
         value === undefined ||
-        ["update_time", "description", "tags"].includes(table.columns[index]?.name ?? "")
+        ["update_time", "description", "tags", "cover_ref", "imported_cover_ref"].includes(
+          table.columns[index]?.name ?? ""
+        )
     )
   );
 }

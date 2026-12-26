@@ -552,7 +552,7 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 
 ### `white_boards`
 
-部分索引 `idx_white_boards_unbound(id)` 只包含尚未绑定协同文档的旧白板。
+部分索引 `idx_white_boards_unbound(id)` 只包含尚未绑定协同文档的旧白板。自定义封面按 `COALESCE(cover_ref, imported_cover_ref, snapshot)` 读取。空字符串表示已移除，旧封面补录只写 `imported_cover_ref`。
 
 | 字段                            | SQLite 定义                                                                                          |
 | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
@@ -566,6 +566,8 @@ SELECT e.id, e.title, e.start_date, c.title AS calendar_title FROM calendar_even
 | `white_board_content_ids`       | `TEXT DEFAULT '[]'`                                                                                  |
 | `active_white_board_content_id` | `INTEGER DEFAULT NULL`                                                                               |
 | `document_id`                   | `TEXT REFERENCES whiteboard_documents(document_id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED` |
+| `cover_ref`                     | `TEXT`                                                                                               |
+| `imported_cover_ref`            | `TEXT`                                                                                               |
 
 ### `cards`
 

@@ -59,6 +59,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  rmSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -79,6 +80,8 @@ import {
   LoopbackReplicaProvider,
 } from "../../main/modules/database-replication/local-relay";
 import { type ReplicaObjectProvider } from "@tau/database-replication/transport";
+import { importWhiteboardCovers } from "../../main/modules/whiteboard-documents/covers";
+import WhiteboardTable from "../../main/modules/tables/whiteboard";
 import CardTable from "../../main/modules/tables/card";
 import { contentResourceFixture } from "./content-resource-fixture";
 import { HistoryResourceSets } from "../../main/modules/content-runtime/history-resources";
@@ -109,6 +112,67 @@ const { peer, create, documentId, localContent, hash } = contentResourceFixture(
   cleanup,
   includeHistory,
   fullLibrary
+);
+
+it.runIf(fullLibrary)(
+  "旧白板库内封面补传原件，两端换图及删除不要求重写正文",
+  async () => {
+    const path = resolve("../../output/replica-business/content-resource-runtime", randomUUID());
+    mkdirSync(path, { recursive: true });
+    cleanup.push(() => rmSync(path, { recursive: true, force: true }));
+    const relay = await startLocalReplicaRelay({ database: join(path, "relay.db") });
+    cleanup.push(() => relay.close());
+    const provider = new LoopbackReplicaProvider(relay.url, relay.token);
+    const left = await peer(path, "left", provider);
+    const right = await peer(path, "right", provider, left.store.checkpoint());
+    const board = WhiteboardTable.createWhiteboard(left.db, { title: "白板", description: "" });
+    const missing = WhiteboardTable.createWhiteboard(left.db, {
+      title: "缺失原图",
+      description: "",
+    });
+    const missingFile = "~/.editor/resources/missing.jpg";
+    left.db.prepare("UPDATE white_boards SET snapshot=? WHERE id=?").run(missingFile, missing.id);
+    const original = join(left.directory, "resources", "legacy.jpg");
+    const bytes = Buffer.from("original image");
+    writeFileSync(original, bytes);
+    left.db
+      .prepare("UPDATE white_boards SET snapshot=? WHERE id=?")
+      .run("~/.editor/resources/legacy.jpg", board.id);
+    await importWhiteboardCovers(left.db, left.name);
+    expect(WhiteboardTable.getWhiteboard(left.db, missing.id).snapshot).toBe(missingFile);
+    const source = WhiteboardTable.getWhiteboard(left.db, board.id).snapshot;
+    resourceReferenceId(source);
+    await left.sync.start();
+    await right.sync.start();
+    await left.sync.flush();
+    await right.sync.flush();
+    const mobile = WhiteboardTable.getAllWhiteboards(right.db).find(item => item.title === "白板");
+    if (!mobile) throw new Error("接收端白板缺失");
+    expect(mobile.snapshot).toBe(source);
+    expect(
+      WhiteboardTable.getAllWhiteboards(right.db).find(item => item.title === "缺失原图")?.snapshot
+    ).toBe("");
+    const received = await right.files.resolve(source);
+    if (!received) throw new Error("接收端缺少封面原件");
+    expect(readFileSync(received)).toEqual(bytes);
+    const file = join(right.directory, "resources", "next.jpg");
+    const changed = Buffer.from("updated image");
+    writeFileSync(file, changed);
+    const next = await right.files.importFile(file);
+    WhiteboardTable.updateWhiteboardMeta(right.db, mobile.id, { snapshot: next });
+    await right.sync.flush();
+    await left.sync.flush();
+    expect(WhiteboardTable.getWhiteboard(left.db, board.id).snapshot).toBe(next);
+    const replacement = await left.files.resolve(next);
+    if (!replacement) throw new Error("替换后的封面原件未到齐");
+    expect(readFileSync(replacement)).toEqual(changed);
+    WhiteboardTable.updateWhiteboardMeta(left.db, board.id, { snapshot: "" });
+    await left.sync.flush();
+    await right.sync.flush();
+    expect(WhiteboardTable.getWhiteboard(right.db, mobile.id).snapshot).toBe("");
+    expect(left.store.logicalRows()).toEqual(right.store.logicalRows());
+  },
+  30000
 );
 
 it("原正文队列保全资源后自动发布，附件迟到时保留原视图及引用，补齐后本机可读且继续合并", async () => {

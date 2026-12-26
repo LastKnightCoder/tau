@@ -156,9 +156,13 @@ export const whiteboardDirectoryReplicationPolicy = {
     tags: "set@1",
     title: "whiteboard-directory-value@1",
     snapshot: "whiteboard-directory-value@1",
+    cover_ref: "resource-appearance@1",
+    imported_cover_ref: "resource-appearance@1",
     white_board_content_ids: "whiteboard-directory-pages@1",
   },
   codecReferences: {
+    cover_ref: [{ targetTable: "resource_blobs", required: true }],
+    imported_cover_ref: [{ targetTable: "resource_blobs", required: true }],
     white_board_content_ids: [
       { targetTable: "white_board_contents", required: true, retains: true },
     ],

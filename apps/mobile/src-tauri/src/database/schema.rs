@@ -60,7 +60,14 @@ pub fn open_database_by_name(app: &AppHandle, db_name: &str) -> Result<MainConne
     let connection =
         MainConnection::open_existing(path).map_err(|e| format!("DB_OPEN_FAILED: {e}"))?;
     bind_capture_wakeup(&connection, app, db_name)?;
+    import_legacy_covers(&connection);
     Ok(connection)
+}
+
+fn import_legacy_covers(connection: &Connection) {
+    if let Err(error) = super::whiteboards::import_legacy_covers(connection) {
+        eprintln!("[whiteboard] 旧封面补录未完成，原图保留: {error}");
+    }
 }
 
 fn bind_capture_wakeup(
@@ -105,6 +112,7 @@ fn open_active_connection(app: &AppHandle, replica: bool) -> Result<ActiveConnec
             super::replica_metadata_pack::pack(&cached.conn, false)?;
             if !replica && !cached.prepared {
                 ensure_database_file(app, &db_name)?;
+                import_legacy_covers(&cached.conn);
                 cached.prepared = true;
             }
             return Ok(ActiveConnection { _guard: guard });

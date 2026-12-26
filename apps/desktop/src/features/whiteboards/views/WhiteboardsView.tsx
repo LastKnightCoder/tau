@@ -233,13 +233,13 @@ export function WhiteboardsView() {
                   onEdit={it => setDialog({ mode: "edit", item: it })}
                   onPickCover={it =>
                     void mutations
-                      .pickCover(it.id)
+                      .pickCover(it)
                       .then(done => done && toast.success(whiteboardTranslator.t("cover.updated")))
                       .catch(() => toast.error(whiteboardTranslator.t("cover.failed")))
                   }
                   onRemoveCover={it =>
                     void mutations
-                      .removeCover(it.id)
+                      .removeCover(it)
                       .then(() => toast.success(whiteboardTranslator.t("cover.thumbnail")))
                       .catch(() => toast.error(whiteboardTranslator.t("operationFailed")))
                   }
