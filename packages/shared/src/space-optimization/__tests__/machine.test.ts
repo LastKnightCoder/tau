@@ -277,7 +277,7 @@ async function recoverySession() {
   };
 }
 
-it("延迟检查活动库，忙时自动重试，无法确认时只提示并保留未确认状态", async () => {
+it("延迟检查活动库，忙时自动重试，无法确认清理时不弹窗也不报告成功", async () => {
   const { watch, info, recover, run, inspect, state, key } = await recoverySession();
   info.busy = true;
   recover.mockResolvedValueOnce("deferred").mockResolvedValueOnce("attention");
@@ -293,16 +293,10 @@ it("延迟检查活动库，忙时自动重试，无法确认时只提示并保�
   expect(state()).toMatchObject({
     dialogOpen: false,
     completed: null,
-    exception: {
-      reason: "interrupted",
-      bannerDismissed: false,
-      receipt: {
-        databaseSafetyConfirmed: false,
-        optimizationSucceededConfirmed: false,
-        syncRecoveryConfirmed: false,
-      },
-    },
+    phase: "idle",
+    exception: null,
   });
+  expect(recover).toHaveBeenCalledTimes(2);
   recover.mockImplementationOnce(async () => {
     info.currentBytes = 2300;
     return "recovered";
@@ -335,7 +329,8 @@ it("输入中止核验，后台不重启，回到前台后只接收下一轮结�
   hidden.mockReturnValue(false);
   document.dispatchEvent(new Event("visibilitychange"));
   await vi.advanceTimersToNextTimerAsync();
-  expect(state().exception?.reason).toBe("interrupted");
+  expect(recover).toHaveBeenCalledTimes(2);
+  expect(state()).toMatchObject({ phase: "idle", dialogOpen: false, exception: null });
 });
 
 it("同名库重新打开后，旧核验和摘要迟到都不能覆盖新库", async () => {
@@ -407,20 +402,24 @@ it("手动预检打开时暂停后台任务，收起后可继续自动恢复", a
   expect(run).not.toHaveBeenCalled();
 });
 
-it("风险和暂忙同时出现时先提醒并继续重试，暂忙解除后仍保留未解决的提醒", async () => {
+it("保留不确定的副本时仍静默重试暂忙项，两次检查都只更新占用", async () => {
   const { watch, info, recover, state } = await recoverySession();
   recover.mockResolvedValueOnce("attention-retry").mockResolvedValueOnce("attention");
   watch();
   await vi.advanceTimersToNextTimerAsync();
   expect(state()).toMatchObject({
     dialogOpen: false,
-    exception: { reason: "interrupted", bannerDismissed: false },
+    phase: "idle",
+    exception: null,
+    summary: { currentBytes: info.currentBytes },
   });
   info.currentBytes = 3600;
   await vi.advanceTimersToNextTimerAsync();
   expect(state()).toMatchObject({
     dialogOpen: false,
     summary: { currentBytes: 3600 },
-    exception: { reason: "interrupted", receipt: { databaseSafetyConfirmed: false } },
+    phase: "idle",
+    completed: null,
+    exception: null,
   });
 });

@@ -6,8 +6,6 @@ import {
   cancelStopSpaceOptimization,
   collapseSpaceOptimizationDialog,
   confirmStopSpaceOptimization,
-  dismissSpaceOptimizationBanner,
-  expandSpaceOptimizationDialog,
   openSpaceOptimizationPrecheck,
   retrySpaceOptimizationSync,
   startSpaceOptimization,
@@ -39,21 +37,6 @@ export function SpaceOptimizationSheet({ database }: { database: string }) {
   const state = useSpaceOptimization(database);
   useEffect(() => watchSpaceRecovery(database), [database]);
   const [retryingSync, setRetryingSync] = useState(false);
-
-  const needsAttention =
-    state.exception?.reason === "interrupted" && !state.exception.bannerDismissed;
-  useEffect(() => {
-    if (!database || !needsAttention) return;
-    return toast({
-      type: "warning",
-      text: t("ex.interrupted.title"),
-      duration: 8000,
-      action: {
-        label: t("action.viewDetail"),
-        onClick: () => expandSpaceOptimizationDialog(database),
-      },
-    });
-  }, [database, needsAttention, t]);
 
   if (!database || state.phase === "idle") return null;
 
@@ -173,17 +156,7 @@ export function SpaceOptimizationSheet({ database }: { database: string }) {
   } else if (state.phase === "exception" && state.exception) {
     const reason = state.exception.reason;
 
-    if (reason === "interrupted") {
-      footerNode = (
-        <button
-          type="button"
-          className={PRIMARY_BTN}
-          onClick={() => dismissSpaceOptimizationBanner(database)}
-        >
-          {t("action.gotIt")}
-        </button>
-      );
-    } else if (reason === "no-need" || reason === "user-stopped") {
+    if (reason === "no-need" || reason === "user-stopped") {
       footerNode = (
         <button type="button" className={PRIMARY_BTN} onClick={collapse}>
           {reason === "no-need" ? t("action.gotIt") : t("action.done")}

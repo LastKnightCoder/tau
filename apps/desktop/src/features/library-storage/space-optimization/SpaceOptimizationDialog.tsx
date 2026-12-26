@@ -8,7 +8,6 @@ import {
   cancelStopSpaceOptimization,
   collapseSpaceOptimizationDialog,
   confirmStopSpaceOptimization,
-  dismissSpaceOptimizationBanner,
   openSpaceOptimizationPrecheck,
   retrySpaceOptimizationSync,
   startSpaceOptimization,
@@ -165,13 +164,7 @@ export function SpaceOptimizationDialog() {
   } else if (state.phase === "exception" && state.exception) {
     const reason = state.exception.reason;
 
-    if (reason === "interrupted") {
-      footer = (
-        <Button variant="primary" onClick={() => dismissSpaceOptimizationBanner(active)}>
-          {t("action.gotIt")}
-        </Button>
-      );
-    } else if (reason === "no-need" || reason === "user-stopped") {
+    if (reason === "no-need" || reason === "user-stopped") {
       footer = (
         <Button variant="primary" onClick={() => collapseSpaceOptimizationDialog(active)}>
           {reason === "no-need" ? t("action.gotIt") : t("action.done")}

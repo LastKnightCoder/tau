@@ -71,10 +71,8 @@ export interface SpaceOptimizationExceptionView {
   pendingSyncCount?: number;
   requiredTempBytes?: number;
   availableDiskBytes?: number;
-  interruptedStage?: SpaceOptimizationStageIndex;
   diagnosticCode?: string;
   receipt: SpaceOptimizationReceipt;
-  bannerDismissed: boolean;
   result?: SpaceOptimizationCompletedView;
 }
 
@@ -151,7 +149,6 @@ export function applyPrecheckOutcome(
       requiredTempBytes: outcome.requiredTempBytes,
       availableDiskBytes: outcome.availableDiskBytes,
       receipt: outcome.receipt,
-      bannerDismissed: false,
     },
   };
 }
@@ -333,7 +330,6 @@ export function applyTerminalEvent(
           reason: "unconfirmed",
           beforeBytes: event.beforeBytes,
           receipt: UNCONFIRMED_RECEIPT,
-          bannerDismissed: false,
         },
       };
     }
@@ -356,7 +352,6 @@ export function applyTerminalEvent(
           afterBytes: event.afterBytes,
           reclaimedBytes: event.reclaimedBytes,
           receipt,
-          bannerDismissed: false,
         },
       };
     }
@@ -392,10 +387,8 @@ export function applyTerminalEvent(
       beforeBytes: event.beforeBytes,
       afterBytes: event.afterBytes,
       reclaimedBytes: event.reclaimedBytes,
-      interruptedStage: event.interruptedStage,
       diagnosticCode: event.diagnosticCode,
       receipt: event.receipt ?? UNCONFIRMED_RECEIPT,
-      bannerDismissed: false,
     },
   };
 }

@@ -17,6 +17,7 @@ import {
 } from "./machine";
 import {
   UNCONFIRMED_RECEIPT,
+  type SpaceInspection,
   type SpaceOptimizationAdapter,
   type SpaceRequest,
   type SpaceOptimizationTerminalEvent,
@@ -89,6 +90,14 @@ function unconfirmed(state: SpaceOptimizationState, code: string): SpaceOptimiza
     Date.now()
   );
 }
+// 后台检查只更新占用统计，提示和结果回执由用户发起的任务管理。
+function updateSummary(key: string, { currentBytes, lastOptimizedAt }: SpaceInspection) {
+  update(key, prev => ({
+    ...prev,
+    summary: { databaseName: key, currentBytes, lastOptimizedAt },
+  }));
+}
+
 export function watchSpaceRecovery(key: string) {
   const recover = adapter?.recover;
   if (!key || !recover) return () => {};
@@ -113,30 +122,7 @@ export function watchSpaceRecovery(key: string) {
     const current = result === "none" ? info : await waitForReply(adapter.inspect(key, false));
     if (!ready() || current.token !== info.token) return "deferred";
     pending.delete(key);
-    update(key, prev => {
-      const state = {
-        ...createInitialOptimizationState(key),
-        summary: {
-          databaseName: key,
-          currentBytes: current.currentBytes,
-          lastOptimizedAt: current.lastOptimizedAt,
-        },
-      };
-      if (result !== "attention" && result !== "attention-retry") {
-        return prev.exception?.reason === "interrupted"
-          ? state
-          : { ...prev, summary: state.summary };
-      }
-      const next = unconfirmed(state, "SPACE_INTERRUPTED");
-      return {
-        ...next,
-        exception: {
-          ...next.exception!,
-          reason: "interrupted",
-          bannerDismissed: prev.exception?.bannerDismissed ?? false,
-        },
-      };
-    });
+    updateSummary(key, current);
     return result;
   });
   recoveries.set(key, job);
@@ -157,19 +143,7 @@ export async function refreshSpaceOptimizationSummary(key: string) {
   try {
     const data = await adapter.inspect(key, false);
     if (pending.get(key) !== ticket) return;
-    update(key, prev => {
-      const state = {
-        ...prev,
-        summary: {
-          databaseName: key,
-          currentBytes: data.currentBytes,
-          lastOptimizedAt: data.lastOptimizedAt,
-        },
-      };
-      if (adapter.recover || !data.interrupted || prev.phase !== "idle") return state;
-      const next = unconfirmed(state, "SPACE_INTERRUPTED");
-      return { ...next, exception: { ...next.exception!, reason: "interrupted" } };
-    });
+    updateSummary(key, data);
   } catch {
     /* 尚未接通当前库时不填充估算值。 */
   } finally {
@@ -293,13 +267,6 @@ export function collapseSpaceOptimizationDialog(key: string) {
 }
 export function expandSpaceOptimizationDialog(key: string) {
   update(key, s => ({ ...s, dialogOpen: true }));
-}
-export function dismissSpaceOptimizationBanner(key: string) {
-  update(key, s => ({
-    ...s,
-    dialogOpen: false,
-    exception: s.exception ? { ...s.exception, bannerDismissed: true } : null,
-  }));
 }
 export async function retrySpaceOptimizationSync(key: string) {
   const previous = getSpaceOptimizationState(key);

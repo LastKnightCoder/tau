@@ -1,6 +1,5 @@
 import { ChevronRight, LoaderCircle, TriangleAlert } from "lucide-react";
 import {
-  dismissSpaceOptimizationBanner,
   expandSpaceOptimizationDialog,
   isOptimizationBusy,
   openSpaceOptimizationPrecheck,
@@ -17,47 +16,30 @@ import {
 } from "./i18n";
 import { MobileProgressTrack } from "./SpaceOptimizationParts";
 
-/** 数据库页顶部的异常中断恢复 / 同步待恢复横幅（常态零占位）。 */
+/** 手动优化后同步尚未恢复时，在数据库页显示操作入口。 */
 export function MobileOptimizationBanner({ database }: { database: string }) {
   const { t } = useMobileSpaceOptimizationI18n();
   const state = useSpaceOptimization(database);
-  const ex = state.phase === "exception" ? state.exception : null;
+  if (!database || state.exception?.reason !== "sync-pending") return null;
 
-  if (!database || !ex || ex.bannerDismissed) return null;
-  if (ex.reason !== "interrupted" && ex.reason !== "sync-pending") return null;
-
-  const isInterrupted = ex.reason === "interrupted";
   return (
     <div className="bg-warn-soft border-warn/25 mb-3 flex items-start justify-between gap-2.5 rounded-[14px] border p-3">
       <div className="flex min-w-0 items-start gap-2.5">
         <TriangleAlert size={16} strokeWidth={2} className="text-warn mt-0.5 shrink-0" />
         <div className="min-w-0">
-          <div className="text-ink-1 text-[13px] font-semibold">
-            {t(isInterrupted ? "ex.interrupted.title" : "ex.sync-pending.title")}
-          </div>
+          <div className="text-ink-1 text-[13px] font-semibold">{t("ex.sync-pending.title")}</div>
           <div className="text-ink-2 mt-0.5 text-[11.5px] leading-snug">
-            {t(isInterrupted ? "ex.interrupted.bannerBody" : "ex.sync-pending.bannerBody")}
+            {t("ex.sync-pending.bannerBody")}
           </div>
         </div>
       </div>
-      <div className="flex shrink-0 flex-col items-end gap-1">
-        <button
-          type="button"
-          onClick={() => expandSpaceOptimizationDialog(database)}
-          className="bg-surface border-line-1 text-ink-1 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold"
-        >
-          {t("action.viewDetail")}
-        </button>
-        {isInterrupted && (
-          <button
-            type="button"
-            onClick={() => dismissSpaceOptimizationBanner(database)}
-            className="text-ink-3 px-1.5 text-[11px]"
-          >
-            {t("action.gotIt")}
-          </button>
-        )}
-      </div>
+      <button
+        type="button"
+        onClick={() => expandSpaceOptimizationDialog(database)}
+        className="bg-surface border-line-1 text-ink-1 shrink-0 rounded-full border px-2.5 py-1 text-[11.5px] font-semibold"
+      >
+        {t("action.viewDetail")}
+      </button>
     </div>
   );
 }

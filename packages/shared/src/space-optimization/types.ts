@@ -49,7 +49,6 @@ export type SpaceOptimizationExceptionKind =
   | "disk-full"
   | "unconfirmed"
   | "user-stopped"
-  | "interrupted"
   | "integrity-failed"
   | "sync-pending";
 
@@ -119,7 +118,6 @@ export type SpaceOptimizationTerminalEvent =
       beforeBytes: number;
       afterBytes?: number;
       reclaimedBytes?: number;
-      interruptedStage?: SpaceOptimizationStageIndex;
       diagnosticCode?: string;
       receipt: SpaceOptimizationReceipt;
     };

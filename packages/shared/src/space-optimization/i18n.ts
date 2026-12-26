@@ -31,7 +31,7 @@ export function describeExceptionCopy(
     verified &&
     ((ex.reason === "user-stopped" && ex.receipt.syncRecoveryConfirmed === true) ||
       (ex.reason === "sync-pending" && ex.receipt.optimizationSucceededConfirmed === true));
-  if (!confirmed && !precheck && ex.reason !== "interrupted")
+  if (!confirmed && !precheck)
     return {
       badge: t("ex.unconfirmed.badge"),
       title: t("ex.unconfirmed.title"),
