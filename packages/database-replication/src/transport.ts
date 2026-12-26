@@ -291,6 +291,8 @@ export interface ReplicaMaintenanceContext {
   readonly eventRoots: readonly string[];
   check(): void;
   peers(): Promise<ReplicaPeerView>;
+  peersInExclusive?(): Promise<ReplicaPeerView>;
+  onRollupWait?(peers: ReplicaPeerView, actors: readonly string[]): void;
   publishAdmitted?(request: unknown): Promise<string>;
 }
 type Trigger = NonNullable<ReplicaDiagnosticDetail["trigger"]>;
@@ -352,6 +354,7 @@ export type ReplicationStatus = {
     readonly plans: readonly ReplicaResourceGcProgress[];
   };
   readonly peers?: ReplicaPeerView;
+  readonly rollupWaitingActors?: readonly string[];
   readonly phase: "stopped" | "idle" | "syncing" | "waiting" | "error";
   readonly error?: string;
   readonly backlog?: ReplicaBacklog;
@@ -933,9 +936,7 @@ export class AutomaticReplicaSync {
       peers: async () => {
         check();
         if (!this.#peers) throw new Error("REPLICA_PEER_UNAVAILABLE");
-        await this.#peers.before();
-        check();
-        return this.#peers.view();
+        return this.#peers.inspect(await this.names(this.libraryRoot + "peers/"), check);
       },
       publishAdmitted: async input => {
         check();
@@ -1021,6 +1022,13 @@ export class AutomaticReplicaSync {
       this.#remoteWake !== wake ||
       this.#pendingLocal ||
       !this.#running;
+    const inspectPeers = (names: readonly string[]) => {
+      if (!this.#peers) throw new Error("REPLICA_PEER_UNAVAILABLE");
+      return this.#peers.inspect(names, () => {
+        check();
+        if (shouldYield()) throw new DOMException("设备核验已让出", "AbortError");
+      });
+    };
     const started = Date.now();
     this.#idleMaintenance = Promise.resolve()
       .then(async () => {
@@ -1079,17 +1087,21 @@ export class AutomaticReplicaSync {
           peers: async () => {
             check();
             const names = await this.names(this.libraryRoot + "peers/");
-            return exclusive(async () => {
-              const checkPeers = () => {
-                check();
-                if (shouldYield()) throw new DOMException("设备核验已让出", "AbortError");
-              };
-              if (!this.#peers) throw new Error("REPLICA_PEER_UNAVAILABLE");
-              checkPeers();
-              await this.#peers.before(undefined, undefined, { names, check: checkPeers });
-              check();
-              return this.#peers.view();
-            });
+            return exclusive(() => inspectPeers(names));
+          },
+          onRollupWait: (peers, actors) => {
+            check();
+            if (
+              !this.#task &&
+              !shouldYield() &&
+              this.#peerView &&
+              canonicalJson(this.#peerView) === canonicalJson(peers)
+            )
+              this.statusChanged({ ...this.#status, rollupWaitingActors: actors });
+          },
+          peersInExclusive: async () => {
+            check();
+            return inspectPeers(await this.names(this.libraryRoot + "peers/"));
           },
         });
       })
@@ -1151,7 +1163,9 @@ export class AutomaticReplicaSync {
       lastCheckedAt: this.#lastCheckedAt,
       ...(this.#lastSyncedAt !== undefined ? { lastSyncedAt: this.#lastSyncedAt } : {}),
     };
-    if (this.#peerView) status = { ...status, peers: this.#peerView };
+    if (status.phase !== "idle" || status.peers !== this.#peerView)
+      status = { ...status, rollupWaitingActors: undefined };
+    status = { ...status, peers: this.#peerView };
     this.#status = status;
     if (status.phase !== "syncing")
       this.diagnostics.changed(
@@ -1197,7 +1211,7 @@ export class AutomaticReplicaSync {
       });
       validate();
       this.#peerView = view;
-      this.statusChanged(this.#status);
+      this.statusChanged({ ...this.#status, rollupWaitingActors: undefined });
     })().finally(() => {
       this.#retirement = undefined;
     });
@@ -1882,6 +1896,7 @@ export class AutomaticReplicaSync {
     this.#restoreReceipt = false;
     this.#providerGeneration++;
     if (providerChanged) {
+      this.#peerView = undefined;
       this.#deleteForbidden = false;
       this.#schemaHistoryUploaded = false;
       this.#schemas.clear();
@@ -3089,6 +3104,8 @@ export class AutomaticReplicaSync {
         return;
       }
       peerRound.complete = finished.complete;
+      peerRound.canPublish = finished.canPublish;
+      this.#waitingForPreparation ||= !finished.canPublish;
     }
     if (index && peerRound?.complete !== false && peerRound?.canPublish !== false) {
       // 设备清单已全部核验，归档续页只需重查原游标之后的设备变化。

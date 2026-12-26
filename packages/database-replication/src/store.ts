@@ -5054,8 +5054,8 @@ export class ReplicaStore {
       )
     );
   }
-  peerView(): ReplicaPeerView {
-    return this.peerStore().view();
+  peerView(mode?: "maintenance"): ReplicaPeerView {
+    return this.peerStore().view(mode);
   }
   peerRecords(): readonly Uint8Array[] {
     return this.peerStore().outgoing();

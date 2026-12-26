@@ -478,7 +478,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
     case "preparePeerWatermark":
       return value.preparePeerWatermark(request.input);
     case "peerView":
-      return value.peerView();
+      return value.peerView(request.input);
     case "peerRecords":
       return value.peerRecords();
     case "knownPeerRecords":

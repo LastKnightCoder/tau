@@ -5,7 +5,11 @@ import { readReplicaCheckpointPartNames } from "./checkpoint-transfer";
 import { encodeUtf8 } from "./bytes";
 import { deleteReplicaObjects, replicaDeletionUnavailable } from "./object-deletion";
 import { importReplicaRollup } from "./rollup-import";
-import { replicaRollupBarrier, type ReplicaRollupWitness } from "./rollup-installation";
+import {
+  replicaRollupBarrier,
+  rollupCoverageId,
+  type ReplicaRollupWitness,
+} from "./rollup-installation";
 import { receiveReplicaRollup } from "./rollup-receive";
 import { baselineDigest, type RollupReplayProof, type RollupVerification } from "./rollup-replay";
 import { prepareRollupPages } from "./rollup-state";
@@ -296,21 +300,41 @@ export class ReplicaRollupMaintenance {
     const peers = await this.measure("rollup-peers", () => context.peers());
     context.check();
     if (context.shouldYield?.()) return false;
+    const stamp = this.source.driver.stamp();
     await this.source.preparePeerHorizon();
     context.check();
+    if (stamp !== this.source.driver.stamp() || context.shouldYield?.()) return false;
     const position = this.source.peerPosition();
     const own = peers.devices.find(device => device.current)?.watermark;
-    return (
+    const ready =
       position.settled &&
       own?.applied[this.source.configuration.actor] === position.localSequence &&
-      replicaVectorCovers(position.applied, rollup.manifest.covered) &&
+      replicaVectorCovers(position.applied, rollup.manifest.covered);
+    const permitted =
+      ready &&
       replicaRollupBarrier(
         { id: rollup.id, manifest: canonicalJson(rollup.manifest) },
         rollup.manifest,
         peers,
         purpose
-      )
-    );
+      );
+    if (ready && !permitted && peers.verified && context.onRollupWait) {
+      const coverage = rollupCoverageId(rollup.id);
+      const waiting = peers.devices.filter(
+        device =>
+          !device.current &&
+          device.state === "active" &&
+          device.watermark &&
+          device.watermark.rollup !== rollup.id &&
+          device.watermark.rollup !== coverage
+      );
+      if (waiting.length)
+        context.onRollupWait(
+          peers,
+          waiting.map(device => device.actor)
+        );
+    }
+    return permitted;
   }
 
   private async remove(
@@ -319,17 +343,26 @@ export class ReplicaRollupMaintenance {
     names: readonly string[]
   ): Promise<boolean> {
     if (!names.length) return true;
-    if (!this.provider.deleteObjects || !(await this.barrier(context, rollup))) return false;
+    if (!this.provider.deleteObjects) return false;
     context.check();
+    const stamp = this.source.driver.stamp();
     let confirm: (() => Promise<void>) | undefined;
     const remove = async () => {
       context.check();
+      // 排队期间成员可能变化。持锁后重新核验，不能借普通设备查询再次申请同一把锁。
+      const inspect = context.exclusive ? context.peersInExclusive : context.peers;
       if (
+        !inspect ||
+        this.source.driver.stamp() !== stamp ||
         context.shouldYield?.() ||
+        !(await this.barrier({ ...context, peers: inspect }, rollup)) ||
+        this.source.driver.stamp() !== stamp ||
         this.source.rollupReceipt()?.id !== rollup.id ||
         !this.provider.deleteObjects
       )
         return false;
+      context.check();
+      if (context.shouldYield?.() || this.source.driver.stamp() !== stamp) return false;
       const receipt = await deleteReplicaObjects(
         this.provider.deleteObjects.bind(this.provider),
         names

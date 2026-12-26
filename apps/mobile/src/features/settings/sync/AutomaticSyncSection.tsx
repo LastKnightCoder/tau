@@ -1,4 +1,8 @@
-import { describeReplicaHttpError } from "@tau/database-replication/activity";
+import {
+  describeReplicaCollectionWait,
+  describeReplicaHttpError,
+  type ReplicaCollectionProgress,
+} from "@tau/database-replication/activity";
 import { replicaSyncState } from "@tau/database-replication/progress";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import {
@@ -495,6 +499,33 @@ export function AutomaticSyncSection(props: {
       );
   };
 
+  const collectionDetails = (plan: ReplicaCollectionProgress) => {
+    const detail = describeReplicaCollectionWait(plan, runtime, locale, syncTranslator.t);
+    if (!detail) return null;
+    return (
+      <details className="text-ink-2 text-[13px] leading-relaxed">
+        <summary className="py-2">{syncTranslator.t("automatic.collection.details")}</summary>
+        <p className="[overflow-wrap:anywhere]">{detail}</p>
+        {runtime?.peers?.issue && props.onSyncNow && registration.phase === "active" && (
+          <button
+            type="button"
+            disabled={
+              props.busy ||
+              props.loading ||
+              !props.ready ||
+              !registration.enabled ||
+              props.syncingNow
+            }
+            onClick={runSyncNow}
+            className={`${HERO_SUBTLE_BTN} mt-2`}
+          >
+            {syncTranslator.t("automatic.syncNow")}
+          </button>
+        )}
+      </details>
+    );
+  };
+
   const moreItems: ActionSheetItem[] = [
     registration.enabled
       ? {
@@ -927,6 +958,7 @@ export function AutomaticSyncSection(props: {
                             : "",
                       })}
                     </p>
+                    {collectionDetails(plan)}
                     {props.onCancelCollection && (
                       <button
                         type="button"

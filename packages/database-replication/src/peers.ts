@@ -1,3 +1,4 @@
+import { classifyPeer, confirmedRetirements, inspectInvalidPeers } from "./peer-evidence";
 import { replicaDeviceRetired } from "./progress";
 import { replicaEventActors } from "./applied-horizon";
 import type { ReplicaDriver } from "./driver";
@@ -23,6 +24,11 @@ export interface ReplicaPeerDevice {
 export interface ReplicaPeerView {
   readonly devices: readonly ReplicaPeerDevice[];
   readonly verified: boolean;
+  readonly issue?: "unreadable" | "invalid" | "fork" | "unconfirmed" | "retirement-pending";
+  readonly retirementDigests?: readonly string[];
+  readonly forkDigests?: readonly string[];
+  readonly recovered?: boolean;
+  readonly localPending?: boolean;
 }
 export interface ReplicaPeerPosition {
   readonly localSequence: string;
@@ -44,7 +50,7 @@ export interface ReplicaPeerEndpoint {
     coverageTarget?: string;
     now: number;
   }): Uint8Array | Promise<Uint8Array>;
-  peerView(): ReplicaPeerView | Promise<ReplicaPeerView>;
+  peerView(mode?: "maintenance"): ReplicaPeerView | Promise<ReplicaPeerView>;
   peerRecords(): readonly Uint8Array[] | Promise<readonly Uint8Array[]>;
   knownPeerRecords(
     hashes: readonly string[]
@@ -75,6 +81,7 @@ interface PeerSelection {
   keys: PeerKey[];
   forks?: Set<string>;
   invalid?: boolean;
+  historyVerified?: boolean;
 }
 const peerRecordsSql =
   "WITH latest AS (SELECT issuer_id,MAX(sequence) AS watermark FROM replica_peer_records WHERE status='known' AND kind='watermark' GROUP BY issuer_id) SELECT digest,payload,actor_id,issuer_id,sequence,kind,published FROM replica_peer_records LEFT JOIN latest USING(issuer_id) WHERE status='known' AND (kind='retirement' OR sequence=watermark) ORDER BY issuer_id,sequence,digest";
@@ -200,9 +207,18 @@ export class ReplicaPeers {
     published = false
   ): void {
     const digest = bytesHash(bytes);
-    this.db
+    // 旧读取器可能不认识当前版本。仅允许同一原件在重新接收后补齐空投影。
+    const saved = this.db
       .prepare(
-        "INSERT INTO replica_peer_records(digest,payload,status,actor_id,issuer_id,sequence,kind,published) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO UPDATE SET published=max(published,excluded.published)"
+        `INSERT INTO replica_peer_records(digest,payload,status,actor_id,issuer_id,sequence,kind,published)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(digest) DO UPDATE SET
+          published=max(published,excluded.published), status=excluded.status,
+          actor_id=excluded.actor_id, issuer_id=excluded.issuer_id, sequence=excluded.sequence, kind=excluded.kind
+        WHERE payload=excluded.payload AND (
+          (status='invalid' AND actor_id IS NULL AND issuer_id IS NULL AND sequence IS NULL AND kind IS NULL
+            AND (excluded.status='invalid' OR excluded.published=1))
+          OR (status=excluded.status AND actor_id=excluded.actor_id AND issuer_id=excluded.issuer_id
+            AND sequence=excluded.sequence AND kind=excluded.kind))`
       )
       .run(
         digest,
@@ -214,6 +230,7 @@ export class ReplicaPeers {
         value?.kind ?? null,
         Number(published)
       );
+    if (!saved.changes) throw new Error("REPLICA_PEER_INVALID: 设备原件与已有记录不符");
     if (value?.issuer === this.configuration.actor)
       this.db
         .prepare(
@@ -225,6 +242,7 @@ export class ReplicaPeers {
       selection.invalid = true;
       return;
     }
+    if (selection.invalid) selection.invalid = undefined;
     const sequence = BigInt(value.sequence);
     // 更旧的分叉仍撤销安全资格，即使分叉两边都已被后继水位覆盖。
     if (
@@ -247,19 +265,47 @@ export class ReplicaPeers {
 
   receive(bytes: Uint8Array): "known" | "invalid" {
     if (bytes.byteLength > 1024 * 1024) throw new Error("REPLICA_PEER_CAPACITY");
-    let value: ReplicaPeerRecord | undefined;
-    try {
-      value = decodeReplicaPeerRecord(bytes);
-      if (value.source !== this.configuration.source || value.epoch !== this.configuration.epoch)
-        value = undefined;
-    } catch {
-      value = undefined;
-    }
+    const evidence = classifyPeer(bytes, this.configuration);
+    const value = evidence.kind === "known" ? evidence.record : undefined;
     this.write(selection => this.record(selection, bytes, value, true));
     return value ? "known" : "invalid";
   }
 
-  private records(): { record: ReplicaPeerRecord; confirmed: boolean }[] {
+  private readRow(row: PeerRow) {
+    if (bytesHash(row.payload) !== row.digest)
+      throw new Error("REPLICA_PEER_INVALID: 本机设备记录损坏，原材料保留");
+    const record = decodeReplicaPeerRecord(row.payload);
+    if (record.source !== this.configuration.source || record.epoch !== this.configuration.epoch)
+      throw new Error("REPLICA_PEER_INVALID");
+    if (
+      record.actor !== row.actor_id ||
+      record.issuer !== row.issuer_id ||
+      BigInt(record.sequence) !== row.sequence ||
+      record.kind !== row.kind
+    )
+      throw new Error("REPLICA_PEER_INVALID: 设备投影与原包不符");
+    return { record, digest: row.digest, confirmed: row.published === 1n };
+  }
+
+  private watermarkFork(issuer: string): string[] | undefined {
+    const rows = this.db
+      .prepare(
+        `SELECT digest,payload,actor_id,issuer_id,sequence,kind,published FROM replica_peer_records
+      WHERE status='known' AND issuer_id=? AND sequence IN (
+        SELECT sequence FROM replica_peer_records WHERE status='known' AND issuer_id=?
+        GROUP BY sequence HAVING count(*)>1)`
+      )
+      .iterate(issuer, issuer) as Iterable<PeerRow>;
+    const digests: string[] = [];
+    for (const row of rows) {
+      const { record, confirmed } = this.readRow(row);
+      if (!confirmed || record.kind !== "watermark") return;
+      digests.push(row.digest);
+    }
+    return digests.length >= 2 ? digests : undefined;
+  }
+
+  private records() {
     const stamp = this.driver.stamp();
     if (this.#page?.stamp !== stamp) this.#page = undefined;
     const page = this.#page;
@@ -274,21 +320,7 @@ export class ReplicaPeers {
             .all(JSON.stringify(selection.keys.map(key => key.digest)))
         : this.db.prepare(peerRecordsSql).all()) as PeerRow[]);
     if (selection && rows.length !== selection.keys.length) throw new Error("REPLICA_PEER_INVALID");
-    const result = rows.map(row => {
-      if (bytesHash(row.payload) !== row.digest)
-        throw new Error("REPLICA_PEER_INVALID: 本机设备记录损坏，原材料保留");
-      const record = decodeReplicaPeerRecord(row.payload);
-      if (record.source !== this.configuration.source || record.epoch !== this.configuration.epoch)
-        throw new Error("REPLICA_PEER_INVALID");
-      if (
-        record.actor !== row.actor_id ||
-        record.issuer !== row.issuer_id ||
-        BigInt(record.sequence) !== row.sequence ||
-        record.kind !== row.kind
-      )
-        throw new Error("REPLICA_PEER_INVALID: 设备投影与原包不符");
-      return { record, confirmed: row.published === 1n };
-    });
+    const result = rows.map(row => this.readRow(row));
     if (!selection && !this.db.inTransaction && this.driver.stamp() === stamp) {
       this.#selection = {
         stamp,
@@ -305,7 +337,24 @@ export class ReplicaPeers {
     return result;
   }
 
-  view(): ReplicaPeerView {
+  private verifyHistory() {
+    const stamp = this.driver.stamp();
+    if (this.selection(stamp)?.historyVerified) return;
+    // 错误的历史投影能隐藏同序分叉。按连接快照流式核对，普通设备展示不扫描历史。
+    const rows = this.db
+      .prepare(
+        "SELECT digest,payload,actor_id,issuer_id,sequence,kind,published FROM replica_peer_records WHERE status='known'"
+      )
+      .iterate() as Iterable<PeerRow>;
+    for (const row of rows) this.readRow(row);
+    const selection = this.readSelection();
+    if (stamp !== this.driver.stamp()) throw new Error("REPLICA_PLAN_STALE");
+    this.#page = undefined;
+    this.#selection = { stamp, ...selection, historyVerified: true };
+  }
+
+  view(mode?: "maintenance"): ReplicaPeerView {
+    if (mode === "maintenance") this.verifyHistory();
     const envelopes = this.records();
     const selection = this.selection(this.driver.stamp());
     const forks =
@@ -322,30 +371,43 @@ export class ReplicaPeers {
       selection.forks = forks;
       selection.invalid = invalid;
     }
+    const unresolved = invalid ? inspectInvalidPeers(this.db, this.configuration) : undefined;
     const actors = new Set<string>([this.configuration.actor]);
     const sources = this.db
       .prepare(`${replicaEventActors} SELECT actor FROM sources WHERE actor IS NOT NULL`)
       .pluck();
     for (const actor of sources.iterate() as Iterable<string>) actors.add(actor);
     const watermarks = new Map<string, ReplicaPeerWatermark>();
-    const retired = new Set<string>();
-    const uncertain = new Set(forks);
-    for (const { record, confirmed } of envelopes) {
+    const pending = new Set<string>();
+    if (unresolved?.localPending) pending.add(this.configuration.actor);
+    const retirements: ReplicaPeerRecord[] = [];
+    const retirementDigests: string[] = [];
+    for (const { record, confirmed, digest } of envelopes) {
       actors.add(record.actor);
       actors.add(record.issuer);
+      if (!confirmed) pending.add(record.actor);
       if (record.kind === "watermark") watermarks.set(record.actor, record);
-      else retired.add(record.actor);
-      if (!confirmed || forks.has(record.issuer)) uncertain.add(record.actor);
+      else {
+        retirements.push(record);
+        if (confirmed) retirementDigests.push(digest);
+      }
     }
+    const retired = confirmedRetirements(new Set(watermarks.keys()), retirements, forks, pending);
+    const forkDigests: string[] = [];
+    for (const issuer of forks) {
+      if (!retired.has(issuer)) continue;
+      const digests = this.watermarkFork(issuer);
+      if (!digests) retired.delete(issuer);
+      else for (const digest of digests) forkDigests.push(digest);
+    }
+    const targets = new Set(retirements.map(record => record.actor));
     const devices = [...actors].sort().map(actor => {
       const watermark = watermarks.get(actor);
-      const state = uncertain.has(actor)
-        ? ("unconfirmed" as const)
-        : retired.has(actor)
-          ? ("retired" as const)
-          : watermark
-            ? ("active" as const)
-            : ("unconfirmed" as const);
+      const state = retired.has(actor)
+        ? ("retired" as const)
+        : watermark && !targets.has(actor) && !pending.has(actor) && !forks.has(actor)
+          ? ("active" as const)
+          : ("unconfirmed" as const);
       return {
         actor,
         name: watermark?.name ?? "Tau",
@@ -354,9 +416,24 @@ export class ReplicaPeers {
         ...(watermark ? { watermark } : {}),
       };
     });
+    const issue =
+      unresolved && !unresolved.isolated
+        ? "invalid"
+        : retirements.some(record => pending.has(record.actor))
+          ? "retirement-pending"
+          : devices.some(device => device.state === "unconfirmed")
+            ? forks.size
+              ? "fork"
+              : "unconfirmed"
+            : undefined;
     return {
       devices,
-      verified: !forks.size && !invalid && devices.every(device => device.state !== "unconfirmed"),
+      verified: !issue,
+      ...(issue ? { issue } : {}),
+      ...(unresolved?.localPending ? { localPending: true } : {}),
+      ...(retirementDigests.length ? { retirementDigests: retirementDigests.sort() } : {}),
+      ...(forkDigests.length ? { forkDigests: forkDigests.sort() } : {}),
+      ...(invalid || forks.size ? { recovered: true } : {}),
     };
   }
 
@@ -410,6 +487,11 @@ export class ReplicaPeers {
       )
     )
       throw new Error(replicaDeviceRetired);
+    const invalid =
+      this.selection(this.driver.stamp())?.invalid ??
+      Boolean(this.db.prepare(invalidPeerSql).get());
+    if (invalid && inspectInvalidPeers(this.db, this.configuration).localPending)
+      throw new Error("REPLICA_PEER_INVALID: 本机设备原件尚未核实");
     return records;
   }
 
@@ -456,9 +538,21 @@ export class ReplicaPeers {
     const view = this.view();
     if (!view.devices.some(device => device.actor === actor))
       throw new Error("REPLICA_PEER_UNKNOWN");
-    const previous = this.recordsForIssue()
-      .map(item => item.record)
-      .find(record => record.kind === "retirement" && record.actor === actor);
+    const records = this.recordsForIssue();
+    if (actor === this.configuration.actor) throw new Error("REPLICA_PEER_INVALID");
+    const retired = view.devices.some(
+      device => device.actor === actor && device.state === "retired"
+    );
+    const previous = records.find(
+      ({ record }) =>
+        record.kind === "retirement" &&
+        record.actor === actor &&
+        (record.issuer === this.configuration.actor ||
+          (retired &&
+            view.devices.some(
+              device => device.actor === record.issuer && device.state === "active"
+            )))
+    )?.record;
     if (previous) return encodeReplicaPeerRecord(previous);
     return this.allocate(sequence => ({
       format: "tau-replica-peer",

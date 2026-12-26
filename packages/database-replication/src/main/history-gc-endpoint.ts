@@ -113,12 +113,14 @@ export class ReplicaHistoryGcEndpoint {
       return { inspection, valid: transition.applied, transition };
     });
   }
-  execute(input: ReplicaFactGcAuthorization) {
+  execute(input: ReplicaFactGcAuthorization, check?: () => void) {
+    if (!input.probe) return changed();
     const authorization = structuredClone(input);
     return this.collect(async (store, proof) => {
       await store.reconcileRemote();
       await store.preparePeerHorizon();
       await valid(proof);
+      check?.();
       const result = executeReplicaHistoryGc(
         store,
         authorization,
@@ -194,7 +196,7 @@ export function replicaHistoryGcPorts(
     participate: request => endpoint.participate(request),
     restore: request => endpoint.restore(request),
     committed: request => endpoint.committed(request),
-    execute: request => endpoint.execute(request),
+    execute: (request, check) => endpoint.execute(request, check),
     accept: request => endpoint.accept(request),
     publication: (authorization, frame) => ({ handler: "history-payload@1", authorization, frame }),
   };

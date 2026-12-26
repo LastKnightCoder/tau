@@ -1,4 +1,9 @@
-import { describeReplicaHttpError } from "@tau/database-replication/activity";
+import {
+  describeReplicaCollectionWait,
+  describeReplicaHttpError,
+  formatReplicaWaitingDevices,
+  type ReplicaCollectionProgress,
+} from "@tau/database-replication/activity";
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import type { ReplicaDiagnosticSummary } from "@tau/database-replication/diagnostics";
 import { openFeedbackWindow } from "@/commands/feedback";
@@ -471,6 +476,35 @@ export function AutomaticSyncSection({
           : t("automatic.triggerInterval", { minutes: intervalMin });
 
   const orderedDevices = deviceName && !devices[0]?.current ? [undefined, ...devices] : devices;
+  const rollupDevices = formatReplicaWaitingDevices(
+    status?.runtime.rollupWaitingActors,
+    status?.runtime,
+    locale,
+    t
+  );
+  const hasMaintenance = Boolean((hasCollections && onCollection) || rollupDevices);
+
+  const collectionDetails = (plan: ReplicaCollectionProgress) => {
+    const detail = describeReplicaCollectionWait(plan, status?.runtime, locale, t);
+    if (!detail) return null;
+    return (
+      <details className="text-tau-sm text-ink-2 min-w-0 basis-full">
+        <summary className="cursor-pointer">{t("automatic.collection.details")}</summary>
+        <p className="mt-1 [overflow-wrap:anywhere]">{detail}</p>
+        {status?.runtime.peers?.issue && onSyncNow && registration.phase === "active" && (
+          <Button
+            variant="ghost"
+            size="sm"
+            icon={RefreshCw}
+            disabled={collectionDisabled || syncingNow}
+            onClick={() => void onSyncNow()}
+          >
+            {t("automatic.syncNow")}
+          </Button>
+        )}
+      </details>
+    );
+  };
 
   const heroIcon = (() => {
     if (presentation.healthMode === "error")
@@ -956,7 +990,7 @@ export function AutomaticSyncSection({
       )}
 
       {/* 5. 云端空间维护与诊断（常态克制折叠，诊断工具安静收纳于此） */}
-      {((hasCollections && onCollection) || onDiagnostics) && (
+      {(hasMaintenance || onDiagnostics) && (
         <SettingsGroup
           title={
             <span className="inline-flex items-center gap-1.5">
@@ -965,8 +999,7 @@ export function AutomaticSyncSection({
             </span>
           }
           action={
-            hasCollections &&
-            onCollection &&
+            hasMaintenance &&
             !hasVisiblePlans && (
               <Button
                 size="sm"
@@ -983,6 +1016,14 @@ export function AutomaticSyncSection({
             <p role="status" className="text-tau-sm text-ink-1 px-3 py-2.5">
               {t("automatic.collection.deleteForbidden")}
             </p>
+          )}
+          {rollupDevices && (maintenanceExpanded || hasVisiblePlans) && (
+            <details className="text-tau-sm text-ink-2 px-3 py-2.5">
+              <summary className="cursor-pointer">{t("maintenance.snapshotDetails")}</summary>
+              <p className="mt-1 [overflow-wrap:anywhere]">
+                {t("maintenance.snapshotWaiting", { devices: rollupDevices })}
+              </p>
+            </details>
           )}
           {hasCollections &&
             onCollection &&
@@ -1056,6 +1097,7 @@ export function AutomaticSyncSection({
                                   </Button>
                                 )}
                               </div>
+                              {collectionDetails(plan)}
                             </li>
                           ))}
                         </ul>

@@ -1050,7 +1050,7 @@ async function openMobileReplicaWorker(
           ...input,
           deviceName: mobileDeviceName(getMobileSettingSnapshot()),
         }),
-      peerView: () => request("peerView", undefined),
+      peerView: mode => request("peerView", mode),
       peerRecords: () => request("peerRecords", undefined),
       knownPeerRecords: hashes => request("knownPeerRecords", hashes),
       receivePeerBatch: bytes => request("receivePeerBatch", bytes),

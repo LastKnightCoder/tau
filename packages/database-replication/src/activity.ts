@@ -7,6 +7,7 @@ import {
 } from "./progress";
 import { replicaHttpFailure } from "./schedule";
 import type { ReplicaPresentationView } from "./presentation";
+import type { ReplicationStatus } from "./transport";
 
 type ActivityKey =
   | `activity.trigger.${ReplicaSyncTrigger}`
@@ -42,6 +43,14 @@ type ActivityKey =
   | "activity.slowCheckTitle"
   | "automatic.attachmentsFailed"
   | "automatic.attachmentsPending"
+  | "automatic.thisDevice"
+  | "automatic.collection.wait.devices"
+  | "automatic.collection.wait.cutover"
+  | "automatic.collection.wait.unreadable"
+  | "automatic.collection.wait.invalid"
+  | "automatic.collection.wait.fork"
+  | "automatic.collection.wait.unconfirmed"
+  | "automatic.collection.wait.retirement-pending"
   | "automatic.current"
   | "automatic.error"
   | "automatic.httpRateLimit"
@@ -59,6 +68,48 @@ type ActivityKey =
   | "progress.remaining"
   | "progress.saved";
 type Translate = (key: ActivityKey, values?: Readonly<Record<string, string | number>>) => string;
+
+export type ReplicaCollectionProgress = NonNullable<
+  ReplicationStatus["collection" | "historyCollection"]
+>["plans"][number];
+
+export function describeReplicaCollectionWait(
+  plan: ReplicaCollectionProgress,
+  runtime: ReplicationStatus | undefined,
+  locale: string,
+  t: Translate
+) {
+  if (plan.phase !== "waiting" && plan.phase !== "quarantine") return;
+  if (!runtime || runtime.phase === "stopped") return;
+  if (
+    [runtime.error, runtime.retryError].some(message =>
+      message?.includes("REPLICA_CUTOVER_UNVERIFIED")
+    )
+  )
+    return t("automatic.collection.wait.cutover");
+  if (runtime.peers?.issue) return t(`automatic.collection.wait.${runtime.peers.issue}`);
+  const devices = formatReplicaWaitingDevices(plan.waitingActors, runtime, locale, t);
+  if (devices) return t("automatic.collection.wait.devices", { devices });
+}
+
+export function formatReplicaWaitingDevices(
+  actors: readonly string[] | undefined,
+  runtime: ReplicationStatus | undefined,
+  locale: string,
+  t: Translate
+) {
+  if (!actors?.length || !runtime?.peers?.verified || runtime.phase === "stopped") return;
+  // 只展示本轮缺少的回执，不能用设备水位的更新时间推测离线状态。
+  const waiting = new Set(actors);
+  const labels = runtime.peers.devices
+    .filter(device => device.state === "active" && waiting.has(device.actor))
+    .map(
+      device =>
+        `${device.current ? t("automatic.thisDevice") : device.name} · ${device.actor.slice(0, 8)}`
+    );
+  if (labels.length !== waiting.size) return;
+  return new Intl.ListFormat(locale).format(labels);
+}
 
 export function describeReplicaHttpError(error: unknown, t: Translate) {
   const http = replicaHttpFailure(error);

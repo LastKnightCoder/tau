@@ -909,10 +909,10 @@ export class PlannedReplicaEndpoint {
       return store.preparePeerWatermark(input);
     });
   }
-  peerView() {
+  peerView(mode?: "maintenance") {
     return this.mutate(async store => {
       await this.preparePageRead(store, "peers");
-      return store.peerView();
+      return store.peerView(mode);
     });
   }
   peerRecords() {

@@ -55,7 +55,9 @@ export function encodeReplicaPeerRecord(record: ReplicaPeerRecord): Uint8Array {
 
 export function decodeReplicaPeerRecord(bytes: Uint8Array): ReplicaPeerRecord {
   if (bytes.byteLength > 1024 * 1024) throw new Error("REPLICA_PEER_CAPACITY");
-  const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  // 不剥离 BOM，否则重新编码转发会在同一序号生成第二份原件。
+  const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (text.charCodeAt(0) === 0xfeff) throw new Error("REPLICA_PEER_INVALID: 非规范设备记录");
   const input = readObject(JSON.parse(text));
   if (
     input.format !== "tau-replica-peer" ||

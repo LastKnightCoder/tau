@@ -6,9 +6,98 @@ import {
   replicaVectorCovers,
 } from "@tau/db-schema/replication";
 import { decodeUtf8, encodeUtf8 } from "./bytes";
+import { randomUUID } from "./crypto";
 import { bytesHash } from "./objects";
-import type { ReplicaPeerPosition } from "./peers";
+import type { ReplicaPeerPosition, ReplicaPeerView } from "./peers";
+import {
+  readReplicaResourceGcScope,
+  replicaResourceGcMembership,
+  type ReplicaResourceGcScope,
+} from "./resource-gc";
 import type { ReplicaObjectProvider } from "./transport";
+
+type GcKind = "resource" | "fact";
+
+// 取消先撤销本机提交资格，不能等到远端目录能列出 abort 后才生效。
+export class ReplicaGcCancellations {
+  private readonly requests = new Map<string, Promise<void>>();
+
+  has(id: string) {
+    return this.requests.has(id);
+  }
+  clear() {
+    this.requests.clear();
+  }
+  async request(id: string, publish: () => Promise<void>) {
+    const existing = this.requests.get(id);
+    if (existing) return existing;
+    const pending = Promise.resolve().then(publish);
+    this.requests.set(id, pending);
+    try {
+      await pending;
+    } catch (error) {
+      if (this.requests.get(id) === pending) this.requests.delete(id);
+      throw error;
+    }
+  }
+}
+
+interface GcMembership {
+  readonly scope: ReplicaResourceGcScope;
+  readonly actors: readonly string[];
+  readonly horizon: Readonly<Record<string, string>>;
+  readonly nonce: string;
+}
+
+// 保留既有随机身份和隔离前缀，Mark 仍引用整份探测原件的摘要。
+function membershipPrefix(
+  kind: GcKind,
+  scope: ReplicaResourceGcScope,
+  actors: readonly string[],
+  peers: ReplicaPeerView
+) {
+  const digest = bytesHash(
+    encodeUtf8(
+      canonicalJson([
+        "gc-membership-v1",
+        kind,
+        readReplicaResourceGcScope(scope),
+        actors,
+        peers.retirementDigests ?? [],
+      ])
+    )
+  );
+  return (kind === "resource" ? "q1-m1-" : "f1-m1-") + digest + "-";
+}
+export function replicaGcNonce(
+  kind: GcKind,
+  scope: ReplicaResourceGcScope,
+  actors: readonly string[],
+  peers: ReplicaPeerView
+) {
+  return membershipPrefix(kind, scope, actors, peers) + randomUUID();
+}
+
+export function matchesReplicaGcMembership(
+  kind: GcKind,
+  probe: GcMembership,
+  peers: ReplicaPeerView
+) {
+  const membership = replicaResourceGcMembership(peers, probe.scope);
+  if (
+    !membership ||
+    canonicalJson(membership.actors) !== canonicalJson(probe.actors) ||
+    !replicaVectorCovers(membership.horizon, probe.horizon)
+  )
+    return false;
+  const prefix = membershipPrefix(kind, probe.scope, membership.actors, peers);
+  const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  if (probe.nonce.startsWith(prefix)) return uuid.test(probe.nonce.slice(prefix.length));
+  // 旧请求不含退役依据，不能跨越异常恢复或成员移除继续授权。
+  if (peers.recovered || peers.retirementDigests?.length) return false;
+  const legacy = kind === "resource" ? "q1-" : "";
+  return probe.nonce.startsWith(legacy) && uuid.test(probe.nonce.slice(legacy.length));
+}
 
 export interface ReplicaGcMaterial<T> {
   readonly id: string;
@@ -47,6 +136,17 @@ export type ReplicaGcControl =
   | ReplicaGcQuarantine
   | ReplicaGcAbort
   | ReplicaGcDone;
+export function missingReplicaGcReplies(
+  records: readonly ReplicaGcMaterial<{ kind: string } | ReplicaGcReply>[],
+  phase: ReplicaGcReply["phase"],
+  actors: readonly string[]
+) {
+  const received = new Set<string>();
+  for (const { value } of records)
+    if (value.kind === "reply" && "phase" in value && value.phase === phase)
+      received.add(value.actor);
+  return actors.filter(actor => !received.has(actor));
+}
 const invalid = (): never => {
   throw new Error("REPLICA_GC_CONTROL_INVALID: 共同控制材料无效，原件保留");
 };
