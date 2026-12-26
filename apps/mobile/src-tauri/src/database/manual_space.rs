@@ -16,6 +16,7 @@ use std::{
 
 const FAILED: &str = "SPACE_CHECK_FAILED";
 const STAMP: &str = "local:space-optimization";
+const OWNER: &[u8] = b"tau-space-v1";
 const STOPPED: u8 = 1;
 const COMMITTING: u8 = 2;
 type Result<T> = std::result::Result<T, String>;
@@ -32,6 +33,13 @@ fn check(ok: bool) -> Result<()> {
 fn number(db: &Connection, key: &str) -> Result<u64> {
     sql(db.pragma_query_value(None, key, |r| r.get(0)))
 }
+fn owned_snapshot(dir: &Path) -> bool {
+    let marker = dir.join("owner");
+    fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+        && fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file() && m.len() == OWNER.len() as u64)
+        && fs::read(marker).is_ok_and(|bytes| bytes == OWNER)
+}
+
 fn size(path: &str) -> Result<u64> {
     let mut n = fs::metadata(path).map_err(|_| FAILED)?.len();
     for ext in ["-wal", "-shm"] {
@@ -39,6 +47,31 @@ fn size(path: &str) -> Result<u64> {
             Ok(v) => n += v.len(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return Err(FAILED.into()),
+        }
+    }
+    // 重试后仍会保留不同版本的副本，前后都要计入，不能把移动目录当作释放空间。
+    let file = Path::new(path);
+    let name = file.file_name().and_then(|s| s.to_str()).ok_or(FAILED)?;
+    let current = format!("{name}.tau-space");
+    let recovery = format!("{current}.recovery-");
+    for entry in fs::read_dir(file.parent().ok_or(FAILED)?).map_err(|_| FAILED)? {
+        let entry = entry.map_err(|_| FAILED)?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name != current
+            && !name
+                .strip_prefix(&recovery)
+                .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+        {
+            continue;
+        }
+        let dir = entry.path();
+        if owned_snapshot(&dir) {
+            if let Ok(meta) = fs::symlink_metadata(dir.join("snapshot.db")) {
+                if meta.is_file() {
+                    n = n.saturating_add(meta.len());
+                }
+            }
         }
     }
     Ok(n)
@@ -56,10 +89,19 @@ fn eligible(db: &Connection) -> Result<bool> {
     Ok(local::safe(db)? && (revision(db)?.is_none() || (super::replica_reference_storage::completed(db)? && super::capture::replica_writes_allowed(db,&["content_history_versions","content_document_states"])?)) &&
  !sql(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND tbl_name IN ('content_history_versions','schema_meta','replica_capture_state')").and_then(|mut s|s.exists([])))?)
 }
-fn space(db: &Connection) -> Result<(u64, u64)> {
-    let required = number(db, "page_count")?
-        .saturating_mul(number(db, "page_size")?)
+fn space(db: &Connection) -> Result<(u64, u64, u64)> {
+    let bytes = number(db, "page_count")?.saturating_mul(number(db, "page_size")?);
+    let dir = PathBuf::from(format!("{}.tau-space", db.path().ok_or(FAILED)?));
+    let older = if owned_snapshot(&dir) {
+        sealed_size(&dir).unwrap_or(0)
+    } else {
+        0
+    };
+    // 新副本已落盘时，旧副本缩页还可能为每页写入 WAL 帧。主库整理在这一步之后。
+    let recovery = bytes.saturating_add(older).saturating_add(older / 8);
+    let required = bytes
         .saturating_mul(3)
+        .max(recovery)
         .saturating_add(64 * 1024 * 1024);
     #[cfg(unix)]
     let available = {
@@ -68,7 +110,7 @@ fn space(db: &Connection) -> Result<(u64, u64)> {
     };
     #[cfg(not(unix))]
     let available = 0u64;
-    Ok((required, available))
+    Ok((required, available, older))
 }
 fn integrity(db: &Connection) -> Result<u64> {
     let status: String = sql(db.query_row("PRAGMA integrity_check", [], |r| r.get(0)))?;
@@ -143,17 +185,45 @@ fn cleanup_snapshot(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn sealed_digest(dir: &Path) -> Result<Vec<u8>> {
-    use std::io::Read;
-    for name in ["snapshot.db-journal", "snapshot.db-wal"] {
+fn sealed_size(dir: &Path) -> Result<u64> {
+    let mut len = None;
+    for name in [
+        "snapshot.db",
+        "snapshot.db-shm",
+        "snapshot.db-wal",
+        "snapshot.db-journal",
+    ] {
         match fs::symlink_metadata(dir.join(name)) {
-            Ok(m) => check(m.is_file() && m.len() == 0)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            _ => return Err(FAILED.into()),
+            Ok(meta) => {
+                check(meta.is_file())?;
+                match name {
+                    "snapshot.db" => len = Some(meta.len()),
+                    "snapshot.db-shm" => {}
+                    _ => check(meta.len() == 0)?,
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    check(meta.nlink() == 1)?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && name != "snapshot.db" => {}
+            Err(_) => return Err(FAILED.into()),
         }
     }
+    len.ok_or_else(|| FAILED.into())
+}
+
+fn same_snapshot(older: &Path, current: &Path) -> Result<bool> {
+    if sealed_size(older)? != sealed_size(current)? {
+        return Ok(false);
+    }
+    Ok(snapshot_digest(older)? == snapshot_digest(current)?)
+}
+
+fn snapshot_digest(dir: &Path) -> Result<Vec<u8>> {
+    use std::io::Read;
     let path = dir.join("snapshot.db");
-    check(fs::symlink_metadata(&path).map_err(|_| FAILED)?.is_file())?;
     let mut file = fs::File::open(path).map_err(|_| FAILED)?;
     let mut hash = Sha256::new();
     let mut buffer = vec![0; 256 * 1024];
@@ -165,6 +235,47 @@ fn sealed_digest(dir: &Path) -> Result<Vec<u8>> {
         hash.update(&buffer[..n]);
     }
     Ok(hash.finalize().to_vec())
+}
+
+// 不同版本的恢复副本必须保留。只允许 SQLite 在同代、无待合入日志的副本中回收空闲页。
+fn trim_recovery(dir: &Path, source: &Connection, control: &AtomicU8) -> Result<()> {
+    let path = dir.join("snapshot.db");
+    let mut backup = sql(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    ))?;
+    sql(backup.busy_timeout(std::time::Duration::ZERO))?;
+    sql(backup.execute_batch("PRAGMA synchronous=FULL"))?;
+    let tx = sql(backup.transaction_with_behavior(TransactionBehavior::Immediate))?;
+    if number(&tx, "auto_vacuum")? != 2 || number(&tx, "freelist_count")? == 0 {
+        return Ok(());
+    }
+    let generation = |db: &Connection| {
+        sql(db.query_row(
+            "SELECT value FROM schema_meta WHERE key='local_generation'",
+            [],
+            |r| r.get::<_, String>(0),
+        ))
+    };
+    let actual = generation(&tx)?;
+    check(!actual.is_empty() && actual == generation(source)?)?;
+    let cookie = number(&tx, "schema_version")?;
+    let tables = integrity(&tx)?;
+    let before = evidence(&tx, control)?;
+    {
+        let mut statement = sql(tx.prepare("PRAGMA main.incremental_vacuum"))?;
+        let mut pages = sql(statement.query([]))?;
+        while sql(pages.next())?.is_some() {
+            check(control.load(Ordering::Acquire) != STOPPED)?;
+        }
+    }
+    check(
+        number(&tx, "schema_version")? == cookie
+            && integrity(&tx)? == tables
+            && evidence(&tx, control)? == before
+            && control.load(Ordering::Acquire) != STOPPED,
+    )?;
+    sql(tx.commit())
 }
 
 fn stage(name: &str, task: &str) -> Value {
@@ -182,7 +293,7 @@ fn optimize(
     let before = size(file)?;
     let dir = PathBuf::from(format!("{file}.tau-space"));
     let copy = dir.join("snapshot.db");
-    let (required, available) = space(db)?;
+    let (required, available, _) = space(db)?;
     let mode: String = sql(db.pragma_query_value(None, "journal_mode", |r| r.get(0)))?;
     check(
         available >= required
@@ -209,11 +320,7 @@ fn optimize(
         }
         let marker = dir.join("owner");
         let previous = if dir.try_exists().map_err(|_| FAILED)? {
-            check(
-                fs::symlink_metadata(&dir).map_err(|_| FAILED)?.is_dir()
-                    && fs::symlink_metadata(&marker).map_err(|_| FAILED)?.is_file()
-                    && fs::read(&marker).map_err(|_| FAILED)? == b"tau-space-v1",
-            )?;
+            check(owned_snapshot(&dir))?;
             integrity(db)?;
             let older = PathBuf::from(format!(
                 "{file}.tau-space.recovery-{}",
@@ -226,7 +333,7 @@ fn optimize(
         };
         options.create(&dir).map_err(|_| FAILED)?;
         created = true;
-        fs::write(marker, b"tau-space-v1").map_err(|_| FAILED)?;
+        fs::write(marker, OWNER).map_err(|_| FAILED)?;
         snapshot(file, &copy)?;
         let expected = {
             let backup = sql(Connection::open_with_flags(
@@ -238,10 +345,14 @@ fn optimize(
         };
         // 旧副本仅在与新核验副本逐字节一致、双方没有未合入日志时清理。
         if let Some(previous) = previous {
-            if let (Ok(a), Ok(b)) = (sealed_digest(&previous), sealed_digest(&dir)) {
-                if a == b {
-                    cleanup_snapshot(&previous)?
+            match same_snapshot(&previous, &dir) {
+                Ok(true) => cleanup_snapshot(&previous)?,
+                Ok(false) => {
+                    if trim_recovery(&previous, db, control).is_err() {
+                        eprintln!("[space] 未整理旧恢复副本，保留原件");
+                    }
                 }
+                Err(_) => eprintln!("[space] 旧副本未封存，保留恢复材料"),
             }
         }
         progress(stage("compact-content", "compacting-records"));
@@ -291,18 +402,26 @@ fn optimize(
         committed = true;
         verify()?;
         check(eligible(db)? && number(db, "data_version")? == version)?;
+        // 压页和最终检查点都需要等已开始的只读查询释放 WAL。
+        sql(db.busy_timeout(std::time::Duration::from_secs(2)))?;
         if number(db, "freelist_count")? > 0 {
             check(replica_metadata_pack::pack(db, true)?)?
         }
+        // VACUUM 必须在事务外执行。重新取得写锁，让最终核验和完成记录看到同一份数据。
+        let finish = sql(rusqlite::Transaction::new_unchecked(
+            db,
+            TransactionBehavior::Immediate,
+        ))?;
         progress(stage("restore-access", "restoring-readwrite"));
         verify()?;
         check(
-            eligible(db)?
-                && integrity(db)? == tables
-                && evidence(db, control)? == expected
-                && number(db, "data_version")? == version,
+            number(&finish, "data_version")? == version
+                && eligible(&finish)?
+                && integrity(&finish)? == tables
+                && evidence(&finish, control)? == expected,
         )?;
-        sql(db.execute("INSERT INTO schema_meta(key,value,updated_at) VALUES(?1,'1',?2) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at",rusqlite::params![STAMP,super::common::now_millis()]))?;
+        sql(finish.execute("INSERT INTO schema_meta(key,value,updated_at) VALUES(?1,'1',?2) ON CONFLICT(key) DO UPDATE SET updated_at=excluded.updated_at",rusqlite::params![STAMP,super::common::now_millis()]))?;
+        sql(finish.commit())?;
         check(
             sql(db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
                 r.get::<_, i64>(0)
@@ -374,8 +493,8 @@ pub async fn space_inspect(
         let file = db.path().ok_or(FAILED)?;
         let token:Option<String> = sql(db.query_row("SELECT value FROM schema_meta WHERE key='local_generation'", [], |r| r.get(0)).optional())?;
         let last:Option<i64> = sql(db.query_row("SELECT updated_at FROM schema_meta WHERE key=?1",[STAMP],|r|r.get(0)).optional())?;
-        let (required,available) = if precheck {space(&db)?}else{(0,0)};
-        let reclaimable = if precheck {number(&db,"page_size")?*number(&db,"freelist_count")?}else{0};
+        let (required,available,older) = if precheck {space(&db)?}else{(0,0,0)};
+        let reclaimable = if precheck {(number(&db,"page_size")?*number(&db,"freelist_count")?).saturating_add(older)}else{0};
         // 空闲接收租约可由暂停同步释放，真正写入前仍须确认接收租约已全部退出。
         let busy = precheck && (token.as_deref().is_none_or(|generation|
             replica_snapshot::pages::planning(&database, generation))
@@ -454,6 +573,77 @@ pub async fn space_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    // 压页结束时，插件和同步恢复可从另一条连接尝试写入。
+    #[test]
+    fn final_validation_excludes_writers_and_preserves_distinct_recovery() {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("tau-space-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&root).unwrap();
+        let file = root.join("main.db");
+        let db = Connection::open(&file).unwrap();
+        super::super::migrator::initialize_replica_schema(&db, "initial").unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE notes(id INTEGER PRIMARY KEY, body BLOB);
+            INSERT INTO notes VALUES(17,'before'),(42,zeroblob(131072)); DELETE FROM notes WHERE id=42;").unwrap();
+        let dir = root.join("main.db.tau-space");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("owner"), b"tau-space-v1").unwrap();
+        snapshot(file.to_str().unwrap(), &dir.join("snapshot.db")).unwrap();
+        db.execute_batch("UPDATE notes SET body='after' WHERE id=17")
+            .unwrap();
+        let writer = Connection::open(&file).unwrap();
+        writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let contested = std::cell::Cell::new(false);
+        let result = optimize(
+            &db,
+            &AtomicU8::new(0),
+            |event| {
+                if event["stage"] == "restore-access" {
+                    let attempt = writer.execute("UPDATE notes SET body='racing' WHERE id=17", []);
+                    contested.set(matches!(attempt, Err(rusqlite::Error::SqliteFailure(e, _))
+                    if e.code == rusqlite::ErrorCode::DatabaseBusy));
+                }
+            },
+            || Ok(()),
+        );
+        let outcome = result.unwrap();
+        assert!(contested.get());
+        assert_eq!(outcome["kind"], "completed");
+        assert!(!dir.exists());
+        let previous = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(|item| item.ok())
+            .find(|f| {
+                f.file_name()
+                    .to_string_lossy()
+                    .starts_with("main.db.tau-space.recovery-")
+            })
+            .unwrap()
+            .path()
+            .join("snapshot.db");
+        let old = Connection::open_with_flags(previous, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let retained = number(&old, "page_count").unwrap() * number(&old, "page_size").unwrap();
+        let active = number(&db, "page_count").unwrap() * number(&db, "page_size").unwrap();
+        assert!(outcome["afterBytes"].as_u64().unwrap() >= active + retained);
+        assert!(outcome["reclaimedBytes"].as_u64().unwrap() > 0);
+        let body = |db: &Connection| {
+            db.query_row("SELECT body FROM notes WHERE id=17", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(body(&old), "before");
+        assert_eq!(body(&db), "after");
+        assert_eq!(number(&old, "freelist_count").unwrap(), 0);
+        writer
+            .execute("UPDATE notes SET body='later' WHERE id=17", [])
+            .unwrap();
+        assert_eq!(body(&db), "later");
+        drop((old, writer, db));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     #[ignore = "requires TAU_SPACE_PROBE_DIR isolated library"]
     fn isolated_manual_optimization() {
