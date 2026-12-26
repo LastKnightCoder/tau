@@ -140,8 +140,13 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
     };
     output: void;
   };
-  open: {
+  buildLocalReplay: {
     input: { scope: MobileCaptureScope; options: WorkerReplicaOptions };
+    output: string | undefined;
+  };
+  setLocalReplay: { input: string; output: void };
+  open: {
+    input: { scope: MobileCaptureScope; options: WorkerReplicaOptions; localReplay?: string };
     output: {
       configuration: ReplicaConfiguration;
       profile: ReplicationProfile;

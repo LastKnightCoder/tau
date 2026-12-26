@@ -217,7 +217,8 @@ export function desktopBackgroundPlan(
   signal: AbortSignal,
   reportVerification?: (
     value: import("@tau/database-replication/progress").ReplicaSyncProgress | undefined
-  ) => void
+  ) => void,
+  localReplay?: { read(): Promise<string | undefined> }
 ): NonNullable<ReplicaStoreOptions["backgroundPlan"]> {
   return async (source, verified, progress, request) => {
     const started = Date.now();
@@ -244,6 +245,9 @@ export function desktopBackgroundPlan(
           mode: ReplicaBackgroundPlan["mode"];
         }
       | undefined;
+    const frozenStamp = source.driver.stamp();
+    let cached: string | undefined;
+    let installing = false;
     const snapshot = await backupDesktopRollup(source, check);
     const mirrorFile = request?.workerMirror ? undefined : snapshot.file + ".facts";
     const workerStart = Date.now();
@@ -256,9 +260,19 @@ export function desktopBackgroundPlan(
     try {
       if (appendStamp !== undefined && source.driver.stamp() !== appendStamp)
         throw new Error("REPLICA_PLAN_STALE");
+      if (
+        localReplay &&
+        source.protocolEpoch < 2 &&
+        !request?.maintenance &&
+        appendStamp === undefined &&
+        db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get()
+      )
+        cached = await localReplay.read().catch(() => undefined);
+      check();
       const result = await runActivationWorker(
         {
           kind: "plan",
+          localReplay: cached,
           localFirst: !!source.prepareTransfer,
           wide: !!source.prepareTransfer && hasWideReplicaField(db),
           appendRevision: request?.appendRevision,
@@ -278,6 +292,7 @@ export function desktopBackgroundPlan(
         undefined,
         {
           installation(step) {
+            installing = true;
             if (step.phase === "committed") request?.committed?.(step.notice);
             check();
             if (!target || !request?.beforeInstall || replicaEventSchema(db) !== target.eventSchema)
@@ -320,6 +335,24 @@ export function desktopBackgroundPlan(
       };
     } catch (error) {
       await snapshot.close();
+      // 内存不足退出的私有副本可能留有未完成的字段文件。安装前才允许以干净副本重试一次。
+      if (
+        cached &&
+        !installing &&
+        error instanceof Error &&
+        "code" in error &&
+        error.code === "ERR_WORKER_OUT_OF_MEMORY" &&
+        source.driver.stamp() === frozenStamp
+      ) {
+        check();
+        signal.throwIfAborted();
+        return desktopBackgroundPlan(policies, check, signal, reportVerification)(
+          source,
+          verified,
+          progress,
+          request
+        );
+      }
       throw error;
     } finally {
       report?.(undefined);

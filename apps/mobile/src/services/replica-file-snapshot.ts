@@ -12,8 +12,8 @@ import type {
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { trackLibraryRequest } from "./ipc-requests";
 
-export const replicaPlanningDirectory = (scope: MobileCaptureScope) =>
-  `tau-replica-plan-${replicaDiagnosticId(JSON.stringify([scope.database, scope.configuration.generation]))}`;
+export const replicaPlanningDirectory = (scope: MobileCaptureScope, archiveOnly = false) =>
+  `tau-replica-plan-${replicaDiagnosticId(JSON.stringify([scope.database, scope.configuration.generation]))}${archiveOnly ? "ac" : ""}`;
 
 type ReceiptPort = (
   expected: string,

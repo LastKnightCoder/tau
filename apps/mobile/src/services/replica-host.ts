@@ -33,7 +33,11 @@ import { bindMobileReplicaWork, type ReplicaWorkOutcome } from "./replica-work";
 import type { MobileCaptureScope, ReplicaInvoke } from "./replica-capture";
 import { MobileReplicaResources } from "./replica-resources";
 import { mobilePdfSessionSync, type SessionObservations } from "./replica-session-preparation";
-import { createMobileReplicaWorker, prepareOfflineCaptures } from "./replica-worker/endpoint";
+import {
+  buildMobileLocalReplay,
+  createMobileReplicaWorker,
+  prepareOfflineCaptures,
+} from "./replica-worker/endpoint";
 import type { WorkerReplicaOptions } from "./replica-worker/protocol";
 
 type MobileReplicaProvider = ReplicaObjectProvider & { close?(): Promise<void> };
@@ -98,6 +102,10 @@ export class MobileReplicaHost {
   private pairingRequired: boolean;
   private recoveryTimer?: ReturnType<typeof setTimeout>;
   private localTimer?: ReturnType<typeof setTimeout>;
+  private localReplay?: string;
+  private replayCheckedThrough = 0n;
+  private replayRetryAfter = 0;
+  private replayTask?: Promise<void>;
   private localController?: AbortController;
   private sessionObservations: SessionObservations = { persistent: true };
   private background?: ReturnType<typeof startBackgroundTask> & {
@@ -441,6 +449,79 @@ export class MobileReplicaHost {
     if (!this.closed && !this.background && this.wanted)
       void this.session?.sync.preparingLocalCommit().catch(() => undefined);
   }
+  private scheduleLocalReplay(
+    status: ReplicationStatus,
+    worker: Session["worker"],
+    check: () => void,
+    signal: AbortSignal
+  ) {
+    const progress = status.archiveProgress;
+    if (
+      !progress ||
+      progress.reason ||
+      status.phase !== "idle" ||
+      status.pendingLocal ||
+      !status.peers?.verified ||
+      (worker.endpoint.protocolEpoch ?? 1) >= 2 ||
+      this.session?.worker !== worker ||
+      this.replayTask ||
+      performance.now() < this.replayRetryAfter ||
+      this.background ||
+      this.pairingRequired ||
+      !isMobileForeground()
+    )
+      return;
+    const through = Object.values(progress.candidate ?? progress.common).reduce(
+      (sum, sequence) => sum + BigInt(sequence),
+      0n
+    );
+    if (through - this.replayCheckedThrough < 5000n) return;
+    const active = () => {
+      check();
+      if (
+        this.session?.worker !== worker ||
+        worker.closed ||
+        this.background ||
+        this.pairingRequired ||
+        !this.wanted ||
+        !isMobileForeground()
+      )
+        throw new DOMException("本机归档已暂停", "AbortError");
+    };
+    // 普通库的核验可以直接沿用当前事实，只有发布组会要求从历史重放。
+    this.replayTask = worker.endpoint
+      .rows("SELECT 1 AS present FROM replica_publications LIMIT 1")
+      .then(async rows => {
+        active();
+        if (!rows.length) return;
+        return buildMobileLocalReplay(
+          this.registration.scope,
+          this.registration.options,
+          active,
+          signal,
+          this.diagnostics,
+          this.transport
+        );
+      })
+      .then(async cache => {
+        active();
+        if (cache) {
+          await worker.setLocalReplay(cache);
+          active();
+          this.localReplay = cache;
+        }
+        // 完成检查但没有可用收益时，不为同一水位反复复制整库。暂时性失败仍可重试。
+        this.replayCheckedThrough = through;
+      })
+      .catch(error => {
+        if (!signal.aborted) this.diagnostics.changed("plan", "summary", {}, error);
+      })
+      .finally(() => {
+        this.replayTask = undefined;
+        if (!signal.aborted)
+          this.replayRetryAfter = performance.now() + this.configuration.pollIntervalMs;
+      });
+  }
   private cancelLocalPreparation() {
     clearTimeout(this.localTimer);
     this.localController?.abort();
@@ -748,7 +829,8 @@ export class MobileReplicaHost {
             if (this.state.phase === "syncing" && progress.stage === "verifying-facts")
               this.publish({ ...this.state, quietCheck: undefined, progress });
           },
-          () => this.waitForContent(controller.signal)
+          () => this.waitForContent(controller.signal),
+          this.localReplay
         );
         check();
         await this.registration.ready?.();
@@ -883,6 +965,7 @@ export class MobileReplicaHost {
                 .catch(error => this.diagnostics.changed("lifecycle", "stop", {}, error));
             }
             this.publish(status);
+            this.scheduleLocalReplay(status, planning, check, controller.signal);
           }
         });
         this.session = {
@@ -937,6 +1020,7 @@ export class MobileReplicaHost {
       const results = await Promise.allSettled([
         session.sync.stop(),
         session.worker.close(),
+        this.replayTask,
         session.provider.close?.(),
       ]);
       const failed = results.find(result => result.status === "rejected");
@@ -1146,6 +1230,7 @@ export class MobileReplicaHost {
       await this.pause();
       this.diagnostics.emit("lifecycle", "stop", { state: "closed" });
     } finally {
+      this.localReplay = undefined;
       this.listeners.clear();
     }
   }

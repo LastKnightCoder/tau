@@ -115,6 +115,7 @@ export type ActivationJob =
       | { kind: "references"; targetIndex: string | boolean; device: bigint; inode: bigint }
       | {
           kind: "plan";
+          localReplay?: string;
           localFirst?: boolean;
           wide?: boolean;
           verified: boolean;

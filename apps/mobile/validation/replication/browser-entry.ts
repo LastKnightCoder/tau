@@ -1,6 +1,6 @@
 import { deliverBusinessChanges } from "./deliver-business";
 import type { FilePlanningFixture } from "./file-planning.worker";
-import "./actor-rejoin-entry";
+import { browserNativePort } from "./actor-rejoin-entry";
 import {
   ReplicaDiagnostics,
   type ReplicaDiagnosticEvent,
@@ -11,6 +11,7 @@ import { mainReplicaProtocolOptions } from "@tau/database-replication/main/stora
 import type { CapturedSourceConfiguration } from "@tau/database-replication/captured-source";
 import { createMobileCapturePlanner, type ReplicaInvoke } from "../../src/services/replica-capture";
 import {
+  buildMobileLocalReplay,
   createMobileReplicaWorker,
   prepareOfflineCaptures,
 } from "../../src/services/replica-worker/endpoint";
@@ -29,7 +30,12 @@ import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
 import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import { Buffer } from "@tau/database-replication/bytes";
-import { canonicalJson, type TablePolicy } from "@tau/db-schema/replication";
+import {
+  canonicalJson,
+  encodeReplicaPeerRecord,
+  wrapReplicaPublicationFrame,
+  type TablePolicy,
+} from "@tau/db-schema/replication";
 
 const assert = (condition: unknown, message: string): void => {
   if (!condition) throw new Error(message);
@@ -40,6 +46,120 @@ export interface BrowserReplicaFixture {
   schema: string;
   relayToken: string;
 }
+export async function runMobileLocalReplay(fixture: BrowserReplicaFixture) {
+  const { native, transport } = browserNativePort();
+  const scope = { database: "library", configuration: fixture.configuration };
+  const options = { policies: fixture.policies };
+  const check = () => undefined;
+  const { signal } = new AbortController();
+  setActiveDatabase(scope.database);
+  let worker: Awaited<ReturnType<typeof createMobileReplicaWorker>> | undefined;
+  try {
+    worker = await createMobileReplicaWorker(
+      scope,
+      { ...options, bootstrap: "create" },
+      check,
+      transport
+    );
+    for (let i = 1; i <= 4; i++)
+      await native({ action: "write", sql: "UPDATE browser_facts SET score=score+1 WHERE id=1" });
+    const sync = new AutomaticReplicaSync(
+      worker.endpoint,
+      new HttpReplicaProvider(location.origin, fixture.relayToken),
+      SCHEMA_REVISION,
+      60000
+    );
+    try {
+      await sync.start();
+      await sync.flush();
+    } finally {
+      await sync.stop();
+    }
+    const current = (await worker.endpoint.peerView?.())?.devices.find(d => d.current)?.watermark;
+    if (!current || !current.settled || current.applied[current.actor] !== "4")
+      throw new Error("本机未确认四笔编辑");
+    // 无发布组的连续历史可直接接续。补入完整组后冷启动才需要重新核对旧裁决。
+    const manifest = canonicalJson({
+      id: "group",
+      events: [current.actor + "#1", current.actor + "#2"],
+    });
+    for (const frame of (await worker.endpoint.frames()).slice(0, 2))
+      await worker.endpoint.receive(wrapReplicaPublicationFrame(frame, manifest));
+    await worker.endpoint.reconcile();
+    const partial = encodeReplicaPeerRecord({
+      ...current,
+      actor: "slow",
+      issuer: "slow",
+      applied: { [current.actor]: "2" },
+    });
+    assert((await worker.endpoint.receivePeer?.(partial)) === "known", "慢端进度未被接纳");
+    const groups = await worker.endpoint.rows(
+      "SELECT 1 AS present FROM replica_publications LIMIT 1"
+    );
+    assert(groups.length > 0, "手机未识别需要重放的发布组");
+    const inventory = () => native<number>({ action: "snapshotInventory" });
+    const active = await inventory();
+    assert(active > 0, "前台未持有收件快照");
+    let dropped = false;
+    const loseArchiveReply: ReplicaInvoke = async <T>(
+      command: string,
+      args: { payload: unknown }
+    ) => {
+      const result = await transport<T>(command, args);
+      if (command === "replica_snapshot_open") {
+        const { purpose } = args.payload as { purpose: { archive: string } };
+        assert(
+          typeof purpose.archive === "string" && (result as { id?: string }).id === purpose.archive,
+          "归档租约回执不匹配"
+        );
+        assert((await inventory()) === active + 1, "原生归档快照未创建");
+        dropped = true;
+        throw new Error("injected lost archive open reply");
+      }
+      return result;
+    };
+    await buildMobileLocalReplay(scope, options, check, signal, undefined, loseArchiveReply).then(
+      () => {
+        throw new Error("没有归档租约回执却完成构建");
+      },
+      () => assert(dropped, "归档未到达回执丢失点")
+    );
+    assert((await inventory()) === active, "归档回执丢失后仍有孤立文件或误关前台租约");
+    assert((await worker.endpoint.peerPosition?.())?.localSequence === "4", "前台输入无法继续读取");
+    const cache = await buildMobileLocalReplay(scope, options, check, signal, undefined, transport);
+    if (!cache) throw new Error("归档未生成独立本机基线");
+    await worker.setLocalReplay(cache);
+    await worker.close();
+    const verify = async (value: string) => {
+      await native({ action: "reopen" });
+      worker = await createMobileReplicaWorker(
+        scope,
+        options,
+        check,
+        transport,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        value
+      );
+      try {
+        await worker.endpoint.reconcile();
+        return (await worker.diagnostics()).replay?.events;
+      } finally {
+        await worker.close();
+      }
+    };
+    const hit = await verify(cache);
+    const fallback = await verify(cache.slice(0, -1));
+    return { hit, fallback };
+  } finally {
+    await worker?.close();
+    setActiveDatabase("");
+  }
+}
+
 export async function runReplicationBrowser(fixture: BrowserReplicaFixture) {
   let closed = false,
     writes = 0,
@@ -1563,11 +1683,13 @@ export async function runReplicationBrowser(fixture: BrowserReplicaFixture) {
 
 declare global {
   interface Window {
+    runMobileLocalReplay: typeof runMobileLocalReplay;
     runReplicationBrowser: typeof runReplicationBrowser;
     runReplicaFilePlanning: typeof runReplicaFilePlanning;
     runReplicationUpgrade: typeof runReplicationUpgrade;
   }
 }
+window.runMobileLocalReplay = runMobileLocalReplay;
 window.runReplicationBrowser = runReplicationBrowser;
 window.runReplicationUpgrade = runReplicationUpgrade;
 

@@ -133,6 +133,7 @@ pub fn run() {
                     database::release_pdf_sessions();
                 }
                 database::replica_snapshot::pages::release_window(window.label());
+                database::replica_snapshot::release_window(window.label());
                 let owner = window.label().to_owned();
                 let destroyed = std::time::Instant::now();
                 tauri::async_runtime::spawn_blocking(move || {

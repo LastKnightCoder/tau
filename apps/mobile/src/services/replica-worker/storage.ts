@@ -190,7 +190,8 @@ function verify(runtime: WasmReplicaRuntime) {
 export async function openPlanningStorage(
   scope: MobileCaptureScope,
   transport: ReplicaInvoke,
-  diagnostics: ReplicaDiagnostics
+  diagnostics: ReplicaDiagnostics,
+  archiveOnly = false
 ): Promise<MobilePlanningStorage> {
   if (typeof document !== "undefined") throw new Error("REPLICA_WORKER_REQUIRED");
   let stage: Stage = "directory";
@@ -203,7 +204,7 @@ export async function openPlanningStorage(
     stage = "vfs";
     runtime = await WasmReplicaRuntime.create({
       wasmUrl,
-      planningDirectory: replicaPlanningDirectory(scope),
+      planningDirectory: replicaPlanningDirectory(scope, archiveOnly),
       diagnostics,
     });
     verify(runtime);

@@ -193,6 +193,8 @@ async function run() {
         initialization: job.kind === "baseline" ? "create" : "resume",
         diagnostics: new ReplicaDiagnostics(job.configuration, diagnostic => send({ diagnostic })),
         diagnosticRole: "candidate",
+        localReplayBaseline:
+          job.kind === "plan" && job.localReplay ? () => job.localReplay : undefined,
         stageReplayFields: fields && (input => fields.stage(input)),
         stageInstall:
           fields && job.kind === "plan" && job.target && !job.maintenance

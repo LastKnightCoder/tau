@@ -324,6 +324,36 @@ function waitingRemainsBlocked(
     .get(ids, ids);
 }
 
+function replayDependencies(
+  decoded: readonly ReplicaEvent[],
+  references?: ReadonlyMap<ReplicaEvent, ReplicaReferenceInput>
+) {
+  const dependencies = new Map<string, bigint>();
+  let clock = 0n;
+  const add = (id: string) => {
+    if ((dependencies.get(id) ?? clock) >= clock) dependencies.set(id, clock);
+  };
+  const reference = (ref: RowReference) => {
+    if (ref.birth !== "keyed") add(ref.birth);
+  };
+  for (const item of decoded) {
+    clock = BigInt(item.clock);
+    const event = references?.get(item) ?? item;
+    for (const dependency of event.dependencies) add(dependency);
+    for (const mutation of event.mutations) {
+      reference(mutation.row);
+      if (mutation.kind === "restore") {
+        if (mutation.previous) reference(mutation.previous);
+        if (mutation.deletedBy) add(mutation.deletedBy);
+      }
+      if (mutation.kind !== "delete")
+        for (const field of Object.values(mutation.fields))
+          for (const item of valueReferences(field)) reference(item.target);
+    }
+  }
+  return dependencies;
+}
+
 /** 追加必须证明旧裁决不变，无法确定重算边界时读取全部原件。 */
 export function readReplicaInputs(
   db: Database.Database,
@@ -339,7 +369,8 @@ export function readReplicaInputs(
   ledger?: InputLedger,
   stableScopes = false,
   reload = decode,
-  staged = false
+  staged = false,
+  afterClock?: bigint
 ) {
   // 已决定完整重放时只读取一次全部原件，避免同时保有待接纳输入的第二份解码结果。
   const allEvents = (reason: string) => {
@@ -348,13 +379,24 @@ export function readReplicaInputs(
     const references = new Map<ReplicaEvent, ReplicaReferenceInput>();
     const decoded: ReplicaEvent[] = [],
       quarantined: string[] = [];
-    for (const row of db
-      .prepare("SELECT payload,equivocated FROM replica_events")
-      .iterate() as Iterable<StoredEvent>) {
+    const records =
+      afterClock === undefined
+        ? db.prepare("SELECT payload,equivocated FROM replica_events").iterate()
+        : db
+            .prepare("SELECT payload,equivocated FROM replica_events WHERE lamport>?")
+            .iterate(afterClock);
+    for (const row of records as Iterable<StoredEvent>) {
       const bytes = readPacket(db, row.payload);
       const event = bodies.retain(decode(bytes, staged), bytes, decoded, references);
       decoded.push(event);
       if (row.equivocated) quarantined.push(event.id);
+    }
+    const knownApplied = new Set<string>();
+    if (afterClock !== undefined) {
+      // 只携带尾段实际引用的已应用依赖，不在内存中展开整段旧历史。
+      const prior = db.prepare("SELECT 1 FROM replica_events WHERE id=? AND lamport<=?");
+      for (const id of replayDependencies(decoded, references).keys())
+        if (prior.get(id, afterClock)) knownApplied.add(id);
     }
     return {
       decoded,
@@ -362,7 +404,7 @@ export function readReplicaInputs(
       quarantined,
       incremental: false,
       appendOnly: false,
-      knownApplied: new Set<string>(),
+      knownApplied,
       window: undefined,
     };
   };
@@ -553,28 +595,7 @@ export function readReplicaInputs(
   const knownApplied = new Set<string>();
   if (incremental || window) {
     const selected = new Set(decoded.map(event => event.id));
-    const dependencies = new Map<string, bigint>();
-    let clock = 0n;
-    const add = (id: string) => {
-      if ((dependencies.get(id) ?? clock) >= clock) dependencies.set(id, clock);
-    };
-    const reference = (ref: RowReference) => {
-      if (ref.birth !== "keyed") add(ref.birth);
-    };
-    for (const event of decoded) {
-      clock = BigInt(event.clock);
-      for (const dependency of event.dependencies) add(dependency);
-      for (const mutation of event.mutations) {
-        reference(mutation.row);
-        if (mutation.kind === "restore") {
-          if (mutation.previous) reference(mutation.previous);
-          if (mutation.deletedBy) add(mutation.deletedBy);
-        }
-        if (mutation.kind !== "delete")
-          for (const field of Object.values(mutation.fields))
-            for (const item of valueReferences(field)) reference(item.target);
-      }
-    }
+    const dependencies = replayDependencies(decoded);
     // 普通追加只需确认原件存在并已应用。迟到窗口还须逐条核对时钟。
     const clocks = !!selection || (!!window && !window.sparse);
     const status = db.prepare(

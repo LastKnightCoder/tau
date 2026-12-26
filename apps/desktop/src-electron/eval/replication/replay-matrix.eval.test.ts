@@ -11,7 +11,7 @@ import {
 import { measureReplicaWork, ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { readReplicaAppliedHorizon } from "@tau/database-replication/applied-horizon";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
-import type { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore } from "@tau/database-replication/store";
 import { AutomaticReplicaSync, bytesHash } from "@tau/database-replication/transport";
 import {
   LoopbackReplicaProvider,
@@ -124,6 +124,163 @@ function state(store: ReplicaStore) {
     horizon: readReplicaAppliedHorizon(store.driver.db),
   };
 }
+
+function confirmedProgress(store: ReplicaStore) {
+  const record = store.preparePeerWatermark({
+    schemaRevision: 1,
+    now: 1,
+    publishedSequence: store.localSequence(),
+  });
+  store.confirmPeer(bytesHash(record));
+  return record;
+}
+
+it("本机基线只推进到共同进度，重开核验仅重放尾部且保留全部旧材料", async ({ onTestFinished }) => {
+  const directory = mkdtempSync(join(tmpdir(), "tau-local-replay-"));
+  const file = join(directory, "writer.db");
+  let writer = await peer(undefined, file, "writer");
+  const checkpoint = writer.checkpoint();
+  const phone = await peer(checkpoint, ":memory:", "phone", {
+    storeOptions: { eventWindow: false },
+  });
+  onTestFinished(() => {
+    writer.close();
+    phone.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  writer.write(db => db.exec("INSERT INTO notes(title,body) VALUES('note','first')"));
+  for (let i = 2; i <= 500; i++)
+    writer.write(db =>
+      db
+        .prepare("UPDATE notes SET body=?,done=?,completed_at=?")
+        .run(String(i), i % 2, i % 2 ? i : null)
+    );
+  await receive(phone, writer.frames().slice(0, 299));
+  phone.reconcile();
+  expect(await writer.buildLocalReplayBaseline()).toBeUndefined();
+  // 较早的日常回执尚未见到随后抵达的整组声明，不能单独封存第 299 条。
+  const previous = confirmedProgress(phone);
+  writer.registerPublication({ id: "at-boundary", events: ["writer#299", "writer#300"] });
+  const originals = writer.frames();
+  confirmedProgress(writer);
+  expect(writer.receivePeer(previous)).toBe("known");
+  const grouped = await writer.buildLocalReplayBaseline();
+  if (!grouped) throw new Error("未能退到完整发布组之前的共同进度");
+  expect(writer.assertLocalReplay(grouped)).toBe(true);
+  expect(writer.replayDiagnostics.events).toBe(202);
+  await receive(phone, originals.slice(298, 300));
+  phone.reconcile();
+  expect(writer.receivePeer(confirmedProgress(phone))).toBe("known");
+  const queue = () =>
+    writer.driver.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all();
+  const pending = queue();
+  expect(pending).toContain("writer#500");
+  const cache = await writer.buildLocalReplayBaseline();
+  if (!cache) throw new Error("共同进度 300 未生成本机基线");
+  writer.close();
+  writer = await peer(undefined, file, "writer", {
+    storeOptions: { initialization: "resume", localReplayBaseline: () => cache },
+  });
+  writer.reconcile();
+  expect(writer.replayDiagnostics.events).toBe(200);
+  const work = measureReplicaWork(writer.driver.db);
+  expect(writer.assertLocalReplay(cache)).toBe(true);
+  expect(work().decodedEvents).toBe(200);
+  expect(writer.replayDiagnostics.events).toBe(200);
+  await receive(phone, originals.slice(300));
+  phone.reconcile();
+  phone.assertOriginalReplay();
+  expect(phone.replayDiagnostics.events).toBe(500);
+  expect(state(writer)).toEqual(state(phone));
+  const index = Math.floor(cache.length / 2);
+  const flipped =
+    cache.slice(0, index) +
+    String.fromCharCode(cache.charCodeAt(index) ^ 1) +
+    cache.slice(index + 1);
+  expect(writer.assertLocalReplay(flipped)).toBe(false);
+  expect(writer.replayDiagnostics.events).toBe(500);
+  expect(writer.assertLocalReplay(cache.slice(0, -1))).toBe(false);
+  expect(writer.replayDiagnostics.events).toBe(500);
+  writer.assertOriginalReplay();
+  expect(writer.replayDiagnostics.events).toBe(500);
+  expect(writer.checkpoint()).toEqual(checkpoint);
+  expect(writer.frames().map(bytesHash)).toEqual(originals.map(bytesHash));
+  expect(queue()).toEqual(pending);
+  writer.write(db => db.exec("UPDATE notes SET body='after'"));
+  expect(writer.localSequence()).toBe("501");
+  expect(queue()).toContain("writer#501");
+}, 60000);
+
+it("同一终值的异包前缀和迟到删除不能复用本机基线", async ({ onTestFinished }) => {
+  const writer = await peer(undefined, ":memory:", "writer", {
+    initialize: db => db.exec("INSERT INTO notes(title,body) VALUES('note','base')"),
+  });
+  const checkpoint = writer.checkpoint();
+  const fork = await peer(checkpoint, ":memory:", "writer");
+  const late = await peer(checkpoint, ":memory:", "offline");
+  onTestFinished(() => {
+    writer.close();
+    fork.close();
+    late.close();
+  });
+  for (const store of [writer, fork]) {
+    store.write(db =>
+      db.prepare("UPDATE notes SET body=?").run(store === writer ? "first" : "other")
+    );
+    store.write(db => db.exec("UPDATE notes SET body='same'"));
+    confirmedProgress(store);
+  }
+  const cache = await writer.buildLocalReplayBaseline();
+  if (!cache) throw new Error("已确认的完整历史未生成本机基线");
+  expect(writer.assertLocalReplay(cache)).toBe(true);
+  expect(writer.replayDiagnostics.events).toBe(0);
+  expect(state(fork)).toEqual(state(writer));
+  expect(fork.assertLocalReplay(cache)).toBe(false);
+  expect(fork.replayDiagnostics.events).toBe(2);
+  const forkCache = await fork.buildLocalReplayBaseline();
+  if (!forkCache) throw new Error("独立分支未生成本机基线");
+  fork.driver.db.exec("UPDATE replica_applications SET detail='{}' WHERE event_id='writer#1'");
+  expect(() => fork.assertLocalReplay(forkCache)).toThrow("REPLICA_ROLLUP_INVALID");
+  expect(() => fork.assertOriginalReplay()).toThrow("REPLICA_ROLLUP_INVALID");
+  late.write(db => db.exec("DELETE FROM notes"));
+  await receive(writer, late.frames());
+  writer.reconcile();
+  expect(writer.assertLocalReplay(cache)).toBe(false);
+  expect(writer.replayDiagnostics.events).toBe(3);
+  writer.assertOriginalReplay();
+  expect(writer.driver.db.prepare("SELECT * FROM notes").all()).toEqual([]);
+  expect(writer.logicalRows().some(row => row.deleted)).toBe(true);
+});
+
+it("规则升级后旧本机基线不再适用，完整重放能保留旧输入", async ({ onTestFinished }) => {
+  let writer = await peer(undefined, ":memory:", "writer");
+  onTestFinished(() => writer.close());
+  const original = writer.profile;
+  writer.write(db => db.exec("INSERT INTO notes(title,body) VALUES('note','before-upgrade')"));
+  confirmedProgress(writer);
+  const cache = await writer.buildLocalReplayBaseline();
+  if (!cache) throw new Error("升级前未生成本机基线");
+  writer.close({ keepDatabase: true });
+  writer.driver.db.exec("ALTER TABLE notes ADD COLUMN extra TEXT NOT NULL DEFAULT 'legacy'");
+  writer = await ReplicaStore.open(
+    writer.driver,
+    writer.configuration,
+    policies,
+    undefined,
+    undefined,
+    undefined,
+    {
+      initialization: "resume",
+      previousProfiles: [original],
+    }
+  );
+  expect(writer.assertLocalReplay(cache)).toBe(false);
+  expect(writer.replayDiagnostics.events).toBe(1);
+  expect(writer.driver.db.prepare("SELECT body,extra FROM notes").get()).toEqual({
+    body: "before-upgrade",
+    extra: "legacy",
+  });
+});
 
 interface Scenario {
   name: string;

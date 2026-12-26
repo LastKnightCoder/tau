@@ -7,6 +7,7 @@ import type { ReplicaSyncProgress } from "@tau/database-replication/progress";
 import type { TablePolicy } from "@tau/db-schema/replication";
 
 export interface RollupJob {
+  buildLocalReplay?: boolean;
   batchProofs?: boolean;
   file: string;
   existing?: string;
@@ -30,5 +31,5 @@ export type RollupMessage =
   | { kind: "get"; id: number; name: string }
   | { kind: "put"; id: number; name: string; bytes: Uint8Array }
   | { kind: "progress"; progress: ReplicaSyncProgress }
-  | { kind: "done"; digest: string; verification: RollupVerification }
+  | { kind: "done"; digest: string; localReplay?: string; verification: RollupVerification }
   | { kind: "failed"; code: string };

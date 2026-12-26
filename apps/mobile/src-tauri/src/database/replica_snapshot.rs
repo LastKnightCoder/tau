@@ -9,7 +9,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[path = "replica_pages.rs"]
@@ -285,6 +285,7 @@ impl SnapshotFile {
 }
 
 struct OwnedSnapshot {
+    archive_window: Option<Weak<()>>,
     scope: CaptureScope,
     purpose: SnapshotPurpose,
     snapshot: Arc<Mutex<SnapshotFile>>,
@@ -299,7 +300,8 @@ impl Drop for OwnedSnapshot {
 }
 #[derive(Default)]
 struct Snapshots {
-    freezing: BTreeMap<String, (CaptureScope, Arc<AtomicBool>)>,
+    archive_windows: BTreeMap<String, Arc<()>>,
+    freezing: BTreeMap<String, (CaptureScope, SnapshotPurpose, Arc<AtomicBool>)>,
     files: BTreeMap<String, OwnedSnapshot>,
     roots: HashSet<PathBuf>,
 }
@@ -327,8 +329,16 @@ pub enum SnapshotPurpose {
     UpgradeCapture,
     Receive,
     Upgrade,
-    Archive,
+    Archive(#[serde(deserialize_with = "archive_task")] uuid::Uuid),
     Retention,
+}
+fn archive_task<'de, D: serde::Deserializer<'de>>(input: D) -> Result<uuid::Uuid, D::Error> {
+    let task = String::deserialize(input)?;
+    let id = uuid::Uuid::parse_str(&task).map_err(serde::de::Error::custom)?;
+    if id.to_string() != task || id.get_version_num() != 4 {
+        return Err(serde::de::Error::custom("REPLICA_SNAPSHOT_INVALID"));
+    }
+    Ok(id)
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -558,6 +568,18 @@ pub(super) fn import_for_planning(
     Ok(())
 }
 
+pub(crate) fn release_window(owner: &str) {
+    if let Ok(mut state) = snapshots() {
+        state.archive_windows.remove(owner);
+        state.files.retain(|_, file| {
+            !file
+                .archive_window
+                .as_ref()
+                .is_some_and(|token| token.upgrade().is_none())
+        });
+    }
+}
+
 pub(crate) fn release(input: &ReleaseRequest) -> Result<(), String> {
     pages::release(input)?;
     let mut state = snapshots()?;
@@ -569,16 +591,26 @@ pub(crate) fn release(input: &ReleaseRequest) -> Result<(), String> {
         {
             return Err("REPLICA_SNAPSHOT_INVALID: 快照来源不符".into());
         }
+        if let Some((scope, _, cancelled)) = state.freezing.get(id) {
+            if !owns(scope, &input.scope) {
+                return Err("REPLICA_SNAPSHOT_INVALID: 快照来源不符".into());
+            }
+            cancelled.store(true, Ordering::Relaxed);
+        }
         state.files.remove(id);
     } else {
-        for (scope, cancelled) in state.freezing.values() {
-            if owns(scope, &input.scope) {
+        // 并行归档只按任务 ID 清理，前台会话退出不得回收它的独立快照。
+        let release_scope = |scope: &CaptureScope, purpose: SnapshotPurpose| {
+            !matches!(purpose, SnapshotPurpose::Archive(_)) && owns(scope, &input.scope)
+        };
+        for (scope, purpose, cancelled) in state.freezing.values() {
+            if release_scope(scope, *purpose) {
                 cancelled.store(true, Ordering::Relaxed);
             }
         }
         state
             .files
-            .retain(|_, owned| !owns(&owned.scope, &input.scope));
+            .retain(|_, owned| !release_scope(&owned.scope, owned.purpose));
     }
     Ok(())
 }
@@ -641,7 +673,7 @@ fn open_pinned(
             super::replica_exchange::validate_transport(tx, &input.scope, true)?
         }
         SnapshotPurpose::Upgrade => super::replica_upgrade::ready_for_window(tx, &input.scope)?,
-        SnapshotPurpose::Archive => super::replica_exchange::validate_state(tx, &input.scope)?,
+        SnapshotPurpose::Archive(_) => super::replica_exchange::validate_state(tx, &input.scope)?,
         SnapshotPurpose::Retention => {
             super::replica_exchange::validate_state(tx, &input.scope)?;
             if cache.is_none() {
@@ -675,11 +707,19 @@ fn open_pinned(
         }
         state.roots.insert(directory.to_owned());
     }
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = match input.purpose {
+        SnapshotPurpose::Archive(task) => task,
+        _ => uuid::Uuid::new_v4(),
+    }
+    .to_string();
+    if state.freezing.contains_key(&id) || state.files.contains_key(&id) {
+        return Err("REPLICA_SNAPSHOT_INVALID: 快照已打开".into());
+    }
     let cancelled = Arc::new(AtomicBool::new(false));
-    state
-        .freezing
-        .insert(id.clone(), (input.scope.clone(), Arc::clone(&cancelled)));
+    state.freezing.insert(
+        id.clone(),
+        (input.scope.clone(), input.purpose, Arc::clone(&cancelled)),
+    );
     drop(state);
     // 占用容量但不持有登记锁，关闭同一作用域可中止正在复制的文件。
     let frozen = (|| {
@@ -718,7 +758,9 @@ fn open_pinned(
                 // 先回收中断残留。导入完成即释放冻结文件，回放日志与导入副本不同时占用第三份。
                 if matches!(
                     input.purpose,
-                    SnapshotPurpose::Upgrade | SnapshotPurpose::UpgradeCapture
+                    SnapshotPurpose::Upgrade
+                        | SnapshotPurpose::UpgradeCapture
+                        | SnapshotPurpose::Archive(_)
                 ) && !super::replica_upgrade::pending::has_space(tx, 2)?
                 {
                     return Err(FULL.into());
@@ -739,6 +781,7 @@ fn open_pinned(
     state.files.insert(
         id,
         OwnedSnapshot {
+            archive_window: None,
             scope: input.scope.clone(),
             purpose: input.purpose,
             snapshot: Arc::new(Mutex::new(snapshot)),
@@ -870,6 +913,17 @@ pub async fn replica_snapshot_open(
     payload: OpenRequest,
 ) -> Result<Value, String> {
     crate::plugin_transport::window_allowed(&window)?;
+    // 窗口同名重建也不能接管已销毁窗口的归档任务。
+    let archive_window = if matches!(payload.purpose, SnapshotPurpose::Archive(_)) {
+        Some(Arc::downgrade(
+            snapshots()?
+                .archive_windows
+                .entry(window.label().to_owned())
+                .or_default(),
+        ))
+    } else {
+        None
+    };
     tauri::async_runtime::spawn_blocking(move || {
         let directory = app
             .path()
@@ -908,6 +962,15 @@ pub async fn replica_snapshot_open(
             drop(db);
             open_pinned(&tx, &payload, &directory, cache, stamp, || drop(cache_lock))?
         };
+        if let Some(token) = archive_window {
+            let id = result["id"].as_str().ok_or(FAILURE)?;
+            let mut state = snapshots()?;
+            if token.upgrade().is_none() {
+                state.files.remove(id);
+                return Err("REPLICA_SNAPSHOT_CANCELLED: 归档窗口已关闭".into());
+            }
+            state.files.get_mut(id).ok_or(FAILURE)?.archive_window = Some(token);
+        }
         seal(result)
     })
     .await
@@ -1959,7 +2022,7 @@ mod tests {
 
     #[test]
     fn pinned_archive_keeps_original_version_after_local_write_and_rejects_unprepared_input() {
-        check_pinned_reader(SnapshotPurpose::Archive);
+        check_pinned_reader(SnapshotPurpose::Archive(uuid::Uuid::new_v4()));
     }
 
     fn check_pinned_reader(purpose: SnapshotPurpose) {
@@ -2001,7 +2064,19 @@ mod tests {
             .unwrap()
             .path
             .clone();
-        if matches!(purpose, SnapshotPurpose::Archive) {
+        if let SnapshotPurpose::Archive(job) = purpose {
+            assert_eq!(id, job.to_string());
+            let duplicate = OpenRequest {
+                scope: scope.clone(),
+                purpose,
+            };
+            assert!(open(&fixture, &duplicate, &directory).is_err());
+            // 前台线程按作用域扫尾时，归档副本应继续可读。
+            release(&ReleaseRequest {
+                scope: scope.clone(),
+                id: None,
+            })
+            .unwrap();
             let mut request = ReadRequest {
                 scope: scope.clone(),
                 id: id.clone(),
@@ -2020,7 +2095,7 @@ mod tests {
                 &active,
                 &OpenRequest {
                     scope: scope.clone(),
-                    purpose,
+                    purpose: SnapshotPurpose::Archive(uuid::Uuid::new_v4()),
                 },
                 &directory,
             );

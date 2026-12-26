@@ -29,7 +29,7 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) {
+export function browserNativePort() {
   const native = async <T>(input: unknown): Promise<T> => {
     const response = await fetch("/replica-native", {
       method: "POST",
@@ -50,6 +50,8 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
       replica_snapshot_open: "snapshotOpen",
       replica_snapshot_read: "snapshotRead",
       replica_snapshot_release: "snapshotRelease",
+      replica_snapshot_receipt: "snapshotReceipt",
+      replica_storage: "storage",
       replica_endpoint: "endpoint",
     };
     if (direct[command]) return native<T>({ action: direct[command], payload });
@@ -78,6 +80,11 @@ export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) 
             }
     );
   };
+  return { native, transport };
+}
+
+export async function runReplicationActorRejoin(fixture: BrowserReplicaFixture) {
+  const { native, transport } = browserNativePort();
   const original: ReplicaRegistration = {
     format: "tau-replica-registration",
     version: 1,

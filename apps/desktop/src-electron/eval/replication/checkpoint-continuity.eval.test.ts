@@ -2,7 +2,16 @@
 import assert from "node:assert/strict";
 import { createDecipheriv, createHash } from "node:crypto";
 import { join } from "node:path";
-import { copyFileSync, cpSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import {
+  copyFileSync,
+  cpSync,
+  mkdtempSync,
+  rmSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import Database from "better-sqlite3";
 import { it, vi } from "vitest";
 import {
@@ -30,6 +39,7 @@ import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replicatio
 import { AutomaticReplicaSync } from "@tau/database-replication/transport";
 import { recoverReplayPrefix } from "../../../../../packages/database-replication/src/rollup-replay";
 import {
+  desktopLocalReplayCache,
   desktopRollupPageKey,
   desktopRollupProofs,
 } from "../../main/modules/database-replication/registration-storage";
@@ -235,6 +245,63 @@ function audit(store: ReplicaStore) {
     facts: db.prepare("SELECT * FROM entries ORDER BY id").all(),
   };
 }
+
+it("桌面本机基线重开时只接受原库、原代次和同一密钥的完整副本", async ({ onTestFinished }) => {
+  const directory = mkdtempSync(join(tmpdir(), "tau-local-baseline-"));
+  const path = join(directory, "local.cache");
+  const secrets = storage();
+  const driver = new ReplicaDriver();
+  driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL)");
+  const store = await ReplicaStore.open(
+    driver,
+    config,
+    { entries: {} },
+    undefined,
+    undefined,
+    {},
+    options
+  );
+  onTestFinished(() => {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.write(db => db.exec("INSERT INTO entries(title) VALUES('note')"));
+  const watermark = store.preparePeerWatermark({
+    schemaRevision: 1,
+    now: 1,
+    publishedSequence: "1",
+  });
+  store.confirmPeer(createHash("sha256").update(watermark).digest("hex"));
+  const baseline = await store.buildLocalReplayBaseline();
+  assert(baseline);
+  const original = audit(store);
+  const open = (scope = config, library = generation, version = build, credentials = secrets) =>
+    desktopLocalReplayCache(path, library, scope, version, credentials);
+  const cache = open();
+  assert(cache);
+  await cache.save(baseline);
+  const reopened = open();
+  assert(reopened);
+  assert.equal(store.assertLocalReplay(await reopened.read()), true);
+  assert.equal(store.replayDiagnostics.events, 0);
+  for (const foreign of [
+    open({ ...config, source: "another" }),
+    open({ ...config, actor: "another" }),
+    open({ ...config, epoch: "another" }),
+    open(config, "another"),
+    open(config, generation, "another-build"),
+    open(config, generation, build, storage()),
+  ])
+    assert.equal(await foreign?.read(), undefined);
+  assert.equal(await reopened.read(), baseline);
+  const bytes = readFileSync(path);
+  assert.equal(bytes.includes(Buffer.from(baseline)), false);
+  bytes[Math.floor(bytes.length / 2)] ^= 1;
+  writeFileSync(path, bytes);
+  assert.equal(store.assertLocalReplay(await reopened.read()), false);
+  assert.equal(store.replayDiagnostics.events, 1);
+  assert.deepEqual(audit(store), original);
+});
 
 it.runIf(process.env.TAU_CHECKPOINT_CONTINUITY === "1").for([3, 65])(
   "后台归档离线恢复与受管提交证明只在同一已核验切点接续（%i 笔本机提交）",

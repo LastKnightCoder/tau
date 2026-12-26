@@ -120,7 +120,11 @@ import {
   desktopImageCheckpoints,
 } from "./background-plan";
 import { reserveDesktopRollup } from "./rollup-process";
-import { desktopRollupPageKey, desktopRollupProofs } from "./registration-storage";
+import {
+  desktopRollupPageKey,
+  desktopRollupProofs,
+  desktopLocalReplayCache,
+} from "./registration-storage";
 import { desktopRollupReader } from "./rollup-reader";
 import { perfBuildId } from "../../../../shared/perf-build";
 
@@ -566,6 +570,15 @@ export class DesktopReplicaHost {
         registration.storeOptions?.initialization
           ? desktopIncrementalPlanner(policies, opening.planning.signal)
           : undefined;
+      const localReplay =
+        database.name && !database.memory
+          ? desktopLocalReplayCache(
+              database.name + ".replica-replay",
+              registration.joinGeneration,
+              registration.configuration,
+              perfBuildId
+            )
+          : undefined;
       const storeOptions = {
         diagnostics,
         onBootstrapProgress: throttleReplicaProgress(progress =>
@@ -594,7 +607,8 @@ export class DesktopReplicaHost {
                   } catch (error) {
                     diagnostics.changed("plan", "state", { step: "write-verification" }, error);
                   }
-                }
+                },
+                localReplay
               ),
               onReconcileNeeded: scheduleReconcile,
             }
@@ -866,7 +880,10 @@ export class DesktopReplicaHost {
               provider,
               policies,
               registration.schemaRevision,
-              check
+              check,
+              undefined,
+              undefined,
+              localReplay
             ),
           undefined,
           desktopRollupProofs(registration.joinGeneration, activeStore.configuration, perfBuildId),

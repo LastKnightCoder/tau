@@ -1,3 +1,11 @@
+export { localReplayLimit } from "./local-replay";
+import { inspectArchiveProgress } from "./archive-progress";
+import {
+  encodeLocalReplay,
+  readLocalReplay,
+  settledReplay,
+  type LocalReplayPrefix,
+} from "./local-replay";
 import { replayJournal, type ReplayCheckpoint } from "./replay-checkpoint";
 import { readPacket, packetLengthSql } from "./packet-storage";
 import type {
@@ -455,6 +463,7 @@ export interface ReplicaStoreOptions {
   readonly upgradeOnly?: boolean | "metadata";
   /** 结构已就绪，旧同步状态由宿主在隔离副本中升级。此连接须先绑定耐久捕获。 */
   readonly deferUpgradeFrom?: string;
+  readonly localReplayBaseline?: () => string | undefined;
   readonly replayCheckpoint?: ReplayCheckpoint;
   readonly onUpgradeVerified?: (proof: ReplicaUpgradeFacts) => void;
   readonly upgradeCheckpoint?: { prefix?: string; save(prefix: string): void };
@@ -850,6 +859,7 @@ export class ReplicaStore {
   #privateCandidates?: PrivateCandidates;
   #pageLocalTables?: ReadonlySet<string>;
   readonly #lateEventPolicy: LateEventPolicy | undefined;
+  readonly #localReplayBaseline: ReplicaStoreOptions["localReplayBaseline"];
   #replayCheckpoint?: ReplayCheckpoint;
   readonly #stageInstall: ReplicaStoreOptions["stageInstall"];
   readonly #stageReplayFields: ReplicaStoreOptions["stageReplayFields"];
@@ -939,6 +949,7 @@ export class ReplicaStore {
     this.#localRoots = options.localRoots;
     this.diagnostics = options.diagnostics ?? new ReplicaDiagnostics(configuration);
     this.#stageInstall = options.stageInstall;
+    this.#localReplayBaseline = options.localReplayBaseline;
     this.#stageReplayFields = options.stageReplayFields;
     this.#diagnosticRole = options.diagnosticRole ?? "source";
     this.#verificationScope = options.verificationScope;
@@ -5181,6 +5192,23 @@ export class ReplicaStore {
   prepare(beforeFull?: () => void): PreparedReplicaPlan {
     this.requireLocalPlanning();
     if (!this.driver.db.readonly) this.ensureReferenceIndex();
+    if (
+      !beforeFull &&
+      this.#localReplayBaseline &&
+      this.#publicationReplayRequired &&
+      this.driver.db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get() &&
+      !this.#applyingMaintenance &&
+      !this.#upgradeProgress
+    ) {
+      let cache: string | undefined;
+      try {
+        cache = this.#localReplayBaseline();
+      } catch {
+        /* 缓存不可读时保留原路径。 */
+      }
+      const token = cache && this.localReplayPlan(cache);
+      if (token) return token;
+    }
     const prepare = () => {
       try {
         return this.prepareOnce(true, undefined, false, beforeFull);
@@ -6815,8 +6843,10 @@ export class ReplicaStore {
     forceFull = false,
     beforeFull?: () => void,
     pendingRepairEvents?: ReadonlySet<string>,
-    prefix?: RollupReplayPrefix
+    prefix?: RollupReplayPrefix | LocalReplayPrefix,
+    build?: { clock: bigint; cache?: string }
   ): PreparedReplicaPlan {
+    const local = prefix && "clock" in prefix ? prefix : undefined;
     const started = Date.now();
     if (
       this.driver.db.inTransaction &&
@@ -6934,19 +6964,25 @@ export class ReplicaStore {
         verified && this.#ledger?.stamp === before ? this.#ledger : undefined,
         !checkScopes,
         bytes => this.replayEvent(bytes),
-        !!this.#stageReplayFields
+        !!this.#stageReplayFields,
+        local?.clock
       );
       if (pendingRepairEvents)
         inputs.decoded = inputs.decoded.filter(event => !pendingRepairEvents.has(event.id));
       inputsAt = Date.now();
       const publications =
-        inputs.incremental || inputs.window
+        inputs.incremental || inputs.window || local
           ? this.publicationsFor(inputs.decoded)
           : this.publications();
       const references = inputs.references;
       // 冻结升级副本在整个规划期间只读，可在安装核对时逐行取回当前值。
       const deferredCurrent =
-        this.#stageReplayFields && !inputs.incremental && !inputs.window && !prefix && !adoption
+        this.#stageReplayFields &&
+        !inputs.incremental &&
+        !inputs.window &&
+        !prefix &&
+        !build &&
+        !adoption
           ? new Set<string>()
           : undefined;
       const relevant = this.rowStorage.relevant(
@@ -6955,7 +6991,7 @@ export class ReplicaStore {
           : inputs.decoded,
         state.profile_hash !== this.profile.hash
           ? this.rowStorage.modifiedRows()
-          : inputs.window?.previousRows,
+          : (local?.rows.values() ?? inputs.window?.previousRows),
         this.#admissions,
         verified &&
           inputs.incremental &&
@@ -6975,15 +7011,24 @@ export class ReplicaStore {
         this.#stageReplayFields,
         deferredCurrent
       );
+      if (build)
+        inputs.decoded = inputs.decoded.filter(event => BigInt(event.clock) <= build.clock);
       if (prefix) {
-        // 保留全部历史的核对范围，只有合并起点和待执行的事件集合可以前移。
+        // 本机证明已绑定旧行与裁决。远端滚动材料仍核对全部历史。
         const rows = new Map(relevant.baseline.map(row => [referenceKey(row.ref), row]));
+        if (local)
+          for (const row of relevant.current) {
+            const key = referenceKey(row.ref);
+            if (local.current.has(key)) rows.set(key, row);
+          }
         for (const [key, row] of prefix.rows) rows.set(key, row);
         relevant.baseline = [...rows.values()].sort((a, b) =>
           compareText(referenceKey(a.ref), referenceKey(b.ref))
         );
-        inputs.decoded = inputs.decoded.filter(event => !prefix.applied.has(event.id));
-        inputs.knownApplied = new Set(prefix.applied);
+        if ("applied" in prefix) {
+          inputs.decoded = inputs.decoded.filter(event => !prefix.applied.has(event.id));
+          inputs.knownApplied = new Set(prefix.applied);
+        }
       }
       const current = new Map<string, LogicalRow>();
       if (checkScopes) for (const row of relevant.current) current.set(referenceKey(row.ref), row);
@@ -7033,9 +7078,11 @@ export class ReplicaStore {
         ...inputs,
         relevant,
         deferredCurrent,
-        publications: prefix
-          ? publications.filter(group => group.events.every(id => !prefix.applied.has(id)))
-          : publications,
+        publications: build
+          ? this.publicationsFor(inputs.decoded)
+          : prefix && "applied" in prefix
+            ? publications.filter(group => group.events.every(id => !prefix.applied.has(id)))
+            : publications,
         hasPublications,
         deferredEvents,
       };
@@ -7450,6 +7497,21 @@ export class ReplicaStore {
         outcomesChanged ||= changed;
         return changed || !pending || retainUnknown || pending.get(value.event);
       });
+      if (
+        build &&
+        !plan.reordered &&
+        !outcomesChanged &&
+        plan.outcomes.length === decoded.length &&
+        plan.outcomes.every(outcome => outcome.status === "applied")
+      )
+        build.cache = encodeLocalReplay(
+          this,
+          build.clock,
+          plan.rows,
+          relevant.baseline,
+          current,
+          settlementVersion(!!this.#replayByRow)
+        );
       let unchangedAdmissions: PreparedData["unchangedAdmissions"];
       if (!rowsChanged && !outcomesChanged && !adoption && !this.#admissions.snapshot()) {
         unchangedAdmissions = planner.admissionSnapshot();
@@ -8321,6 +8383,76 @@ export class ReplicaStore {
       if (!released) db.exec("ROLLBACK TO preview_repair; RELEASE preview_repair");
     }
   }
+  /** 只在固定的本机副本上生成。完整历史、前段和尾段三份规划都不安装。 */
+  async buildLocalReplayBaseline(): Promise<string | undefined> {
+    this.requireLocalPlanning();
+    const stamp = this.driver.stamp();
+    if (this.protocolEpoch >= 2) return;
+    const progress = await inspectArchiveProgress(this);
+    if (stamp !== this.driver.stamp() || !settledReplay(this) || this.#history.hasFutureSchema)
+      return;
+    let clock = 0n;
+    const read = this.driver.db
+      .prepare("SELECT lamport FROM replica_events WHERE actor=? AND sequence=?")
+      .safeIntegers()
+      .pluck();
+    for (const [actor, sequence] of Object.entries(progress.candidate)) {
+      if (sequence === "0") continue;
+      const last = read.get(actor, BigInt(sequence)) as bigint | undefined;
+      if (!last) return;
+      if (last > clock) clock = last;
+    }
+    if (!clock) return;
+    // 曾经排队重试的发布组可能被后到的首轮创建抢占唯一键。
+    const reordered = this.verifyReplay();
+    if (reordered) return;
+    const build: { clock: bigint; cache?: string } = { clock };
+    const token = this.prepareOnce(false, undefined, true, undefined, undefined, undefined, build);
+    this.#prepared.delete(token);
+    if (!build.cache || this.driver.stamp() !== stamp) return;
+    const proof = this.localReplayPlan(build.cache);
+    if (!proof) return;
+    this.#prepared.delete(proof);
+    if (this.driver.stamp() === stamp) return build.cache;
+  }
+  private localReplayPlan(cache: string) {
+    if (
+      this.protocolEpoch >= 2 ||
+      this.#history.hasFutureSchema ||
+      this.state().profile_hash !== this.profile.hash
+    )
+      return;
+    try {
+      const stamp = this.driver.stamp();
+      const prefix = readLocalReplay(this, cache, settlementVersion(!!this.#replayByRow));
+      if (!prefix || stamp !== this.driver.stamp()) return;
+      const token = this.prepareOnce(false, undefined, true, undefined, undefined, prefix);
+      const plan = this.#prepared.get(token);
+      if (
+        plan &&
+        !plan.rowsChanged &&
+        !plan.outcomesChanged &&
+        !plan.adoption &&
+        !plan.reordered &&
+        plan.stamp === stamp &&
+        stamp === this.driver.stamp()
+      )
+        return token;
+      this.#prepared.delete(token);
+    } catch {
+      // 可丢弃证明损坏或无法接续，仍须由原路径独立核验。
+    }
+  }
+  assertLocalReplay(cache?: string): boolean {
+    this.requireLocalPlanning();
+    const token = cache && this.localReplayPlan(cache);
+    if (!token) {
+      this.assertOriginalReplay();
+      return false;
+    }
+    this.#prepared.delete(token);
+    return true;
+  }
   assertOriginalReplay(prefix?: RollupReplayPrefix): void {
     this.requireLocalPlanning();
     this.verifyReplay(undefined, prefix);
@@ -8331,6 +8463,7 @@ export class ReplicaStore {
     this.#prepared.delete(token);
     if (!prepared || prepared.rowsChanged || prepared.outcomesChanged)
       throw new Error("REPLICA_ROLLUP_INVALID: 当前状态与原基线完整重放不符，原材料保留");
+    return !!prepared.reordered;
   }
   private refreshStoredProjections(mode: "day" | "all", previousDay?: string): readonly string[] {
     const projected =

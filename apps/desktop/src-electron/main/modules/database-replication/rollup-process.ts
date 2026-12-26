@@ -27,7 +27,8 @@ async function execute(
   diagnostics: ReplicaStore["diagnostics"],
   verification: RollupVerification,
   read: RollupObjectRead,
-  checkSource: () => void
+  checkSource: () => void,
+  cache?: { save(cache: string): Promise<void> }
 ) {
   context.check();
   checkSource();
@@ -95,6 +96,15 @@ async function execute(
         if (message.kind === "failed") return reject(new Error(message.code));
         if (message.kind === "done") {
           checkSource();
+          if (message.localReplay && cache) {
+            context.checkArchive?.();
+            await cache
+              .save(message.localReplay)
+              .catch(error =>
+                diagnostics.changed("plan", "state", { step: "rollup-replay" }, error)
+              );
+            context.check();
+          }
           verification.restoredId = message.verification.restoredId;
           verification.confirmed = message.verification.confirmed;
           verification.replayed = message.verification.replayed;
@@ -195,7 +205,8 @@ export async function reserveDesktopRollup(
   schemaRevision: number,
   check: () => void,
   hasMemory = replicaMemoryAvailable,
-  backupWorker?: string
+  backupWorker?: string,
+  cache?: { save(cache: string): Promise<void> }
 ): Promise<ReplicaRollupProcess | undefined> {
   if (reserved || replicaPlanningBusy()) return;
   reserved = true;
@@ -225,6 +236,7 @@ export async function reserveDesktopRollup(
         return execute(
           {
             existing,
+            buildLocalReplay: !!cache && !existing && protocolEpoch < 2,
             batchProofs: !existing && !!read.prepareRollup,
             previous: verification.previous,
             file: snapshot.file,
@@ -242,7 +254,8 @@ export async function reserveDesktopRollup(
           source.diagnostics,
           verification,
           read,
-          snapshot.checkSource
+          snapshot.checkSource,
+          cache
         );
       },
       async close() {

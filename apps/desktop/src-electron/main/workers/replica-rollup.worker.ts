@@ -95,7 +95,11 @@ async function run(job: RollupJob) {
       verification
     );
     delete verification.previous;
-    return { digest: result.id, verification };
+    // 本机加速失败不影响已经独立恢复核验的兼容快照。
+    const localReplay = job.buildLocalReplay
+      ? await store.buildLocalReplayBaseline().catch(() => undefined)
+      : undefined;
+    return { digest: result.id, verification, localReplay };
   } finally {
     if (store) store.close();
     else if (driver.db.open) driver.close();

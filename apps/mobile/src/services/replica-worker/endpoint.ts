@@ -98,7 +98,8 @@ async function createWorkerClient(
   onProgress: ReplicaProgressListener | undefined = mode === "upgrade"
     ? reportUpgradeProgress
     : undefined,
-  waitForContent?: () => Promise<boolean>
+  waitForContent?: () => Promise<boolean>,
+  archiveOnly = false
 ) {
   check();
   if (signal?.aborted) throw new Error("REPLICA_CLOSED: 规划工作线程已取消");
@@ -141,6 +142,7 @@ async function createWorkerClient(
   let captureTotal: number | undefined;
   const native = new Set<Promise<unknown>>();
   let storageTask: string | undefined;
+  let archiveTask: string | undefined;
   const snapshotScopes = new Map<string, { scope: MobileCaptureScope; purpose: string }>();
   const uploadScopes = new Map<string, MobileCaptureScope>();
   let closing: Promise<void> | undefined;
@@ -330,7 +332,7 @@ async function createWorkerClient(
       try {
         active();
         if (data.type === "retentionLive" || data.type === "retentionPins") {
-          if (mode !== "open")
+          if (mode !== "open" || archiveOnly)
             throw new Error("REPLICA_REQUEST_INVALID: 候选线程不能请求资源保留见证");
           const value =
             data.type === "retentionLive"
@@ -502,7 +504,7 @@ async function createWorkerClient(
               payload: {
                 scope: frozen,
                 task: storageTask,
-                command: "open",
+                command: archiveOnly ? "archive" : "open",
                 protocol: frozenOptions.protocolEpoch ?? 1,
               },
             }),
@@ -519,6 +521,8 @@ async function createWorkerClient(
           });
           return;
         }
+        if (archiveOnly && !snapshotCommands.has(data.command))
+          throw new Error("REPLICA_REQUEST_INVALID: 归档线程只允许读取独立快照");
         if (!nativeCommands.has(data.command))
           throw new Error("REPLICA_REQUEST_INVALID: 工作线程原生命令无效");
         if (
@@ -630,6 +634,7 @@ async function createWorkerClient(
                 "retention",
               ].includes(purpose) ||
               ((purpose === "retention" || purpose === "archive") && mode !== "open") ||
+              archiveOnly !== (purpose === "archive") ||
               ((purpose === "upgrade" || purpose === "upgradeCapture") && mode !== "upgrade") ||
               (purpose === "bootstrap" && !frozenOptions.bootstrap) ||
               (mode === "bootstrap" && purpose !== "bootstrap") ||
@@ -637,7 +642,13 @@ async function createWorkerClient(
             )
               throw new Error("REPLICA_REQUEST_INVALID: 快照用途越出线程范围");
             snapshotScope = purpose === "capture" ? captureScope : frozen;
-            snapshotPayload = { scope: snapshotScope, purpose };
+            if (archiveOnly) {
+              if (archiveTask) throw new Error("REPLICA_SNAPSHOT_INVALID");
+              // 先记录私有租约，原生已创建但回执丢失时也能单独清理。
+              archiveTask = crypto.randomUUID();
+              snapshotScopes.set(archiveTask, { scope: frozen, purpose });
+              snapshotPayload = { scope: frozen, purpose: { archive: archiveTask } };
+            } else snapshotPayload = { scope: snapshotScope, purpose };
           } else {
             const lease = typeof id === "string" ? snapshotScopes.get(id) : undefined;
             if (!lease) throw new Error("REPLICA_REQUEST_INVALID: 快照不属于当前线程");
@@ -805,7 +816,11 @@ async function createWorkerClient(
           ["snapshot", "pages"].includes(Reflect.get(value, "status"))
         ) {
           const id = Reflect.get(value, "id");
-          if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
+          if (
+            typeof id !== "string" ||
+            !/^[a-f0-9-]{36}$/.test(id) ||
+            (archiveOnly && id !== archiveTask)
+          )
             throw new Error("REPLICA_REPLY_INVALID: 快照身份无效");
           snapshotScopes.set(id, {
             scope: structuredClone(snapshotScope),
@@ -874,24 +889,31 @@ async function createWorkerClient(
               ),
             ]
           : []),
-        ...[...owners.values()].flatMap(owner => [
-          trackLibraryRequest(
-            transport("replica_snapshot_release", { payload: { scope: owner } }),
-            "replica_snapshot_release"
-          ),
-          ...(frozenOptions.bootstrap ||
-          mode === "upgrade" ||
-          (frozenOptions.protocolEpoch ?? 1) >= 1
-            ? [
-                trackLibraryRequest(
-                  transport("replica_changeset_transfer", {
-                    payload: { command: "release", scope: owner },
-                  }),
-                  "replica_changeset_transfer"
-                ),
-              ]
-            : []),
-        ]),
+        ...(archiveOnly
+          ? Array.from(snapshotScopes, ([id, lease]) =>
+              trackLibraryRequest(
+                transport("replica_snapshot_release", { payload: { scope: lease.scope, id } }),
+                "replica_snapshot_release"
+              )
+            )
+          : [...owners.values()].flatMap(owner => [
+              trackLibraryRequest(
+                transport("replica_snapshot_release", { payload: { scope: owner } }),
+                "replica_snapshot_release"
+              ),
+              ...(frozenOptions.bootstrap ||
+              mode === "upgrade" ||
+              (frozenOptions.protocolEpoch ?? 1) >= 1
+                ? [
+                    trackLibraryRequest(
+                      transport("replica_changeset_transfer", {
+                        payload: { command: "release", scope: owner },
+                      }),
+                      "replica_changeset_transfer"
+                    ),
+                  ]
+                : []),
+            ])),
       ]);
       for (const result of released) if (result.status === "rejected") throw result.reason;
       snapshotScopes.clear();
@@ -903,11 +925,13 @@ async function createWorkerClient(
       if (typeof navigator !== "undefined" && navigator.storage?.getDirectory) {
         try {
           const root = await navigator.storage.getDirectory();
-          for (const directory of [
-            replicaPlanningDirectory(frozen),
-            replicaPlanningDirectory(frozen) + "-pages",
-            replicaChangesDirectory(frozen),
-          ]) {
+          for (const directory of archiveOnly
+            ? [replicaPlanningDirectory(frozen, true)]
+            : [
+                replicaPlanningDirectory(frozen),
+                replicaPlanningDirectory(frozen) + "-pages",
+                replicaChangesDirectory(frozen),
+              ]) {
             await removeReplicaWorkerDirectory(root, directory);
           }
         } catch (error) {
@@ -955,6 +979,46 @@ export async function createMobileReplicaWorker(
   );
 }
 
+const localReplayTasks = new Set<string>();
+export async function buildMobileLocalReplay(
+  scope: MobileCaptureScope,
+  options: WorkerReplicaOptions,
+  check: () => void,
+  signal: AbortSignal,
+  diagnostics?: ReplicaDiagnostics,
+  transport: ReplicaInvoke = invoke
+): Promise<string | undefined> {
+  if (mainReplicaProtocolOptions().protocolEpoch >= 2) return;
+  const directory = replicaPlanningDirectory(scope, true);
+  if (localReplayTasks.has(directory)) throw new Error("REPLICA_STORAGE_BUSY");
+  localReplayTasks.add(directory);
+  try {
+    const client = await createWorkerClient(
+      "open",
+      scope,
+      { ...options, bootstrap: undefined },
+      check,
+      transport,
+      signal,
+      undefined,
+      diagnostics,
+      undefined,
+      undefined,
+      true
+    );
+    try {
+      return await client.request("buildLocalReplay", {
+        scope: client.scope,
+        options: client.options,
+      });
+    } finally {
+      await client.close();
+    }
+  } finally {
+    localReplayTasks.delete(directory);
+  }
+}
+
 async function openMobileReplicaWorker(
   scope: MobileCaptureScope,
   options: WorkerReplicaOptions,
@@ -968,7 +1032,8 @@ async function openMobileReplicaWorker(
     actor: scope.configuration.actor,
   }),
   onProgress?: ReplicaProgressListener,
-  waitForContent?: () => Promise<boolean>
+  waitForContent?: () => Promise<boolean>,
+  localReplay?: string
 ) {
   const client = await createWorkerClient(
     "open",
@@ -984,7 +1049,11 @@ async function openMobileReplicaWorker(
   );
   const { request, close, active, listeners } = client;
   try {
-    const opened = await request("open", { scope: client.scope, options: client.options });
+    const opened = await request("open", {
+      scope: client.scope,
+      options: client.options,
+      localReplay,
+    });
     const checkpointSource = async (
       kind: WorkerReplicaCalls["checkpointDescribe"]["input"]
     ): Promise<ReplicaCheckpointSource> => {
@@ -1109,6 +1178,7 @@ async function openMobileReplicaWorker(
       flushPageReceipt: (reason: WorkerReplicaCalls["flushPageReceipt"]["input"]) =>
         request("flushPageReceipt", reason),
       verifyLocal: client.verifyLocal,
+      setLocalReplay: (cache: string) => request("setLocalReplay", cache),
       diagnostics: () => request("diagnostics", undefined),
       close,
     };

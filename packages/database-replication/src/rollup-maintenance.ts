@@ -51,7 +51,7 @@ export type RollupObjectRead = ((
   };
 
 export interface ReplicaRollupProcess {
-  /** 仅在尚未开始发布时允许让出，未完成的副本不能用于接纳或裁剪。 */
+  /** 普通收发可在网络批次间先行，未完成的副本不能用于接纳或裁剪。 */
   execute(
     existing: string | undefined,
     context: ReplicaMaintenanceContext,

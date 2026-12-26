@@ -22,7 +22,7 @@ import {
   replicaJoinRollupEpochs,
 } from "@tau/database-replication/rollup-join";
 import { replicaRollupObjectRoot } from "@tau/database-replication/rollup-transfer";
-import type { ReplicaStoreOptions } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { canonicalJson, type LogicalRow } from "@tau/db-schema/replication";
 import SCHEMA_REVISION from "@tau/db-schema/schema/main-version.json";
@@ -87,6 +87,7 @@ const upgradeTransport: ReplicaInvoke = async <T>(command: string, args: { paylo
   await waitForForeground();
   return transport<T>(command, args);
 };
+let localReplay: string | undefined;
 let verificationGeneration = 0;
 let activeVerification: number | undefined;
 function checkVerification() {
@@ -112,6 +113,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
   if (
     request.method === "open" ||
     request.method === "bootstrap" ||
+    request.method === "buildLocalReplay" ||
     request.method === "prepareCaptured"
   ) {
     if (endpoint) throw new Error("REPLICA_OPEN: 工作线程已经持有资料库");
@@ -161,6 +163,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
       : undefined;
     if (request.method === "bootstrap" && options.bootstrap !== "join")
       throw new Error("REPLICA_JOIN_REQUIRED: 独立候选只接受加入基线");
+    if (request.method === "open") localReplay = request.input.localReplay;
     const capturedOptions = {
       policies: options.policies,
       maxBatches: options.maxBatches,
@@ -172,6 +175,7 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
         ),
         diagnostics,
         eventWindow: options.eventWindow,
+        ...(request.method === "open" ? { localReplayBaseline: () => localReplay } : {}),
         schemaHistory,
         ...(resolveHistory
           ? {
@@ -187,8 +191,52 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
           : {}),
       },
     };
-    const storage = await openPlanningStorage(scope, transport, diagnostics);
+    const storage = await openPlanningStorage(
+      scope,
+      transport,
+      diagnostics,
+      request.method === "buildLocalReplay"
+    );
     const planningRuntime = storage.runtime;
+    if (request.method === "buildLocalReplay") {
+      try {
+        const frozen = await observeMobileReplicaFileSnapshot(
+          scope,
+          "archive",
+          planningRuntime,
+          checkVerification,
+          transport
+        );
+        if (frozen.status !== "snapshot") throw new Error("REPLICA_SNAPSHOT_INVALID");
+        let store: ReplicaStore | undefined;
+        try {
+          const { sourceId, epoch, actor, profileHash } = scope.configuration;
+          store = await ReplicaStore.open(
+            frozen.driver,
+            { source: sourceId, epoch, actor },
+            capturedOptions.policies,
+            undefined,
+            undefined,
+            capturedOptions.codecs,
+            {
+              ...capturedOptions.storeOptions,
+              initialization: "resume",
+              diagnosticRole: "candidate",
+              eventWindow: false,
+            }
+          );
+          if (store.profile.hash !== profileHash) throw new Error("REPLICA_PROFILE_CHANGED");
+          if (!store.peerPosition().settled || store.peerView("maintenance").localPending)
+            throw new Error("REPLICA_PLAN_STALE: 有尚未结算的本机输入");
+          return await store.buildLocalReplayBaseline();
+        } finally {
+          if (store) store.close();
+          else frozen.driver.close();
+        }
+      } finally {
+        await planningRuntime.closePlanningFiles();
+      }
+    }
     if (request.method === "prepareCaptured") {
       // 只用当前登记的本地页租约。没有可安装的收件，也不启动提供方。
       try {
@@ -387,6 +435,9 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
   const historyCollection = () =>
     new ReplicaHistoryGcEndpoint(value.collection.bind(value), SCHEMA_REVISION);
   switch (request.method) {
+    case "setLocalReplay":
+      localReplay = request.input;
+      return;
     case "historyGcPropose":
       return historyCollection().propose(request.input);
     case "historyGcProbe":

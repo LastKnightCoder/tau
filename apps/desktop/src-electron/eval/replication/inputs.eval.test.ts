@@ -3,7 +3,8 @@ import {
   replicaDiagnosticId,
   ReplicaDiagnostics,
 } from "@tau/database-replication/diagnostics";
-import type { ReplicaStore, ReplicaStoreOptions } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
+import { bytesHash } from "@tau/database-replication/transport";
 import {
   canonicalJson,
   decodeReplicaEvent,
@@ -587,32 +588,86 @@ it("旧唯一冲突不挡后续独立输入，落选行的依赖保持等待，�
   target.assertOriginalReplay();
 });
 
-it("发布组使依赖者延至第二轮才安装时，后到的首轮创建仍可占用同一唯一键", async () => {
-  const source = await peer(undefined, ":memory:", "grouped");
-  const checkpoint = source.checkpoint();
-  const target = await peer(checkpoint);
-  const other = await peer(checkpoint, ":memory:", "other");
-  stores.push(source, target, other);
-  source.write(db => db.exec("INSERT INTO folders(title) VALUES('parent')"));
-  source.write(db =>
-    db.exec("INSERT INTO notes(folder_id,title,body) VALUES(1,'same','dependent')")
+function confirmProgress(store: ReplicaStore) {
+  const record = store.preparePeerWatermark({
+    schemaRevision: 1,
+    now: 1,
+    publishedSequence: store.localSequence(),
+  });
+  store.confirmPeer(bytesHash(record));
+  return record;
+}
+
+it.for(["检查点来源", "原包读取预算"])("本机基线覆盖所有事件后仍核对%s", async mode => {
+  const writer = await peer();
+  stores.push(writer);
+  writer.write(db => db.exec("INSERT INTO folders(title) VALUES('parent')"));
+  confirmProgress(writer);
+  const cache = await writer.buildLocalReplayBaseline();
+  expect(writer.assertLocalReplay(cache)).toBe(true);
+  expect(writer.replayDiagnostics.events).toBe(0);
+  const { driver, configuration, limits } = writer;
+  writer.close({ keepDatabase: true });
+  if (mode === "检查点来源")
+    driver.db.exec(
+      "UPDATE replica_state SET checkpoint=CAST(json_set(CAST(checkpoint AS TEXT),'$.source','other') AS BLOB)"
+    );
+  const reopened = await ReplicaStore.open(
+    driver,
+    configuration,
+    policies,
+    undefined,
+    mode === "原包读取预算" ? { ...limits, maxBytes: 8 } : limits,
+    undefined,
+    { initialization: "resume" }
   );
-  source.write(db => db.exec("INSERT INTO opaque(wide) VALUES(7)"));
-  source.registerPublication({ id: "parent", events: ["grouped#1", "grouped#3"] });
-  await receive(target, source.frames());
-  const read = target.driver.db.prepare("SELECT body FROM notes WHERE title='same'").pluck();
-  expect(read.get()).toBe("dependent");
-  other.write(db => db.exec("INSERT INTO notes(title,body) VALUES('same','independent')"));
-  const [original] = other.frames();
-  if (!original) throw new Error("缺少并发创建");
-  const event = decodeReplicaEvent(original, other.profile, other.limits);
-  await receive(target, [encodeReplicaEvent({ ...event, clock: "4" })]);
-  expect(read.get()).toBe("independent");
-  expect(target.outcomes()).toContainEqual(
-    expect.objectContaining({ event: "grouped#2", status: "conflict" })
-  );
-  target.assertOriginalReplay();
+  stores.push(reopened);
+  expect(() => reopened.assertOriginalReplay()).toThrow();
+  expect(() => reopened.assertLocalReplay(cache)).toThrow();
 });
+
+it.for(["普通接收", "本机基线重开"])(
+  "%s时发布组使依赖者延至第二轮才安装，后到的首轮创建仍可占用同一唯一键",
+  async mode => {
+    const source = await peer(undefined, ":memory:", "grouped");
+    const checkpoint = source.checkpoint();
+    let target = await peer(checkpoint);
+    const other = await peer(checkpoint, ":memory:", "other");
+    stores.push(source, target, other);
+    source.write(db => db.exec("INSERT INTO folders(title) VALUES('parent')"));
+    source.write(db =>
+      db.exec("INSERT INTO notes(folder_id,title,body) VALUES(1,'same','dependent')")
+    );
+    source.write(db => db.exec("INSERT INTO opaque(wide) VALUES(7)"));
+    source.registerPublication({ id: "parent", events: ["grouped#1", "grouped#3"] });
+    await receive(target, source.frames());
+    const read = target.driver.db.prepare("SELECT body FROM notes WHERE title='same'").pluck();
+    expect(read.get()).toBe("dependent");
+    if (mode === "本机基线重开") {
+      expect(target.receivePeer(confirmProgress(source))).toBe("known");
+      confirmProgress(target);
+      const cache = await target.buildLocalReplayBaseline();
+      const { driver, configuration } = target;
+      target.close({ keepDatabase: true });
+      target = await peer(undefined, ":memory:", configuration.actor, {
+        driver,
+        storeOptions: { initialization: "resume", localReplayBaseline: () => cache },
+      });
+      stores.push(target);
+      target.reconcile();
+    }
+    other.write(db => db.exec("INSERT INTO notes(title,body) VALUES('same','independent')"));
+    const [original] = other.frames();
+    if (!original) throw new Error("缺少并发创建");
+    const event = decodeReplicaEvent(original, other.profile, other.limits);
+    await receive(target, [encodeReplicaEvent({ ...event, clock: "4" })]);
+    expect(read.get()).toBe("independent");
+    expect(target.outcomes()).toContainEqual(
+      expect.objectContaining({ event: "grouped#2", status: "conflict" })
+    );
+    target.assertOriginalReplay();
+  }
+);
 
 it("倒序补入等待链时遇到时钟倒退不能提前放行后继，修正前沿后仍与原件一致", async () => {
   const source = await peer(undefined, ":memory:", "edits", {

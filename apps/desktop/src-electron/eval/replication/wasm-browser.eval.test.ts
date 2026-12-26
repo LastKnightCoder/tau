@@ -306,11 +306,13 @@ it.runIf(process.env.TAU_JOIN_CACHE_BROWSER === "1")(
 );
 
 it.runIf(process.env.TAU_WASM_BROWSER === "1")(
-  process.env.TAU_REPLICA_ACTOR_REJOIN === "1"
-    ? "旧版手机重配断电后升级，原库可编辑且未完成身份不能发布"
-    : process.env.TAU_STORAGE_ACTIVATION === "1"
-      ? "独立新库启用后真实主库已登记且快照与变化流已释放"
-      : "实际Chromium运行WASM规划器并确认Rust原生捕获，三端HTTP和完整重放保留并发输入",
+  process.env.TAU_WASM_LOCAL_REPLAY === "1"
+    ? "手机独立归档和重开仅重放共同进度后的尾部，副本损坏回退完整历史"
+    : process.env.TAU_REPLICA_ACTOR_REJOIN === "1"
+      ? "旧版手机重配断电后升级，原库可编辑且未完成身份不能发布"
+      : process.env.TAU_STORAGE_ACTIVATION === "1"
+        ? "独立新库启用后真实主库已登记且快照与变化流已释放"
+        : "实际Chromium运行WASM规划器并确认Rust原生捕获，三端HTTP和完整重放保留并发输入",
   async () => {
     const directory = resolve("../../output/replica-business/wasm-browser", randomUUID());
     mkdirSync(directory, { recursive: true });
@@ -542,6 +544,15 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         schema: ownedSchema,
         relayToken: relay.token,
       };
+      if (process.env.TAU_WASM_LOCAL_REPLAY === "1") {
+        const result = await page.evaluate(value => window.runMobileLocalReplay(value), fixture);
+        expect(result).toEqual({ hit: 2, fallback: 4 });
+        expect(db.prepare("SELECT score FROM browser_facts WHERE id=1").pluck().get()).toBe(4n);
+        expect(db.prepare("SELECT count(*) FROM replica_events").pluck().get()).toBe(4n);
+        expect(await port.request<number>({ action: "snapshotInventory" })).toBe(0);
+        expect(errors).toEqual([]);
+        return;
+      }
       if (process.env.TAU_REPLICA_ACTOR_REJOIN === "1") {
         const result = await page.evaluate(
           value => window.runReplicationActorRejoin(value),
