@@ -168,11 +168,7 @@ async function compilePlugin(item, temp, destination, appVersion, locales) {
         name: "mobile-shared-modules",
         setup(builder) {
           builder.onResolve({ filter: /.*/ }, dep => {
-            if (
-              dep.kind !== "require-call" ||
-              !PORTABLE_SHARED_MODULES.includes(dep.path) ||
-              dep.path === "@tau/plugins/whiteboard"
-            )
+            if (dep.kind !== "require-call" || !PORTABLE_SHARED_MODULES.includes(dep.path))
               throw new Error("移动端不支持依赖 " + dep.path);
             return { path: dep.path, external: true };
           });

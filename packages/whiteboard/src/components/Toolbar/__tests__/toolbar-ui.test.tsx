@@ -1,5 +1,13 @@
 import { hostWhiteboardExtensions } from "../../../extensions/authorApi";
 import { useEffect } from "react";
+import { attributeMessages } from "../../../attributes-i18n";
+import { DOMSizeMeasurer } from "../../../extensions/DOMSizeMeasurer";
+import { buildRichTextElement } from "../../../extensions/creators/text";
+import { embeddedTextOptions } from "../../../extensions/text";
+import { TouchSelection } from "../TouchSelection";
+import { touchSelectionStoreOf } from "../touch/touchSelectionState";
+import { buildMindRootElement } from "../../../extensions/creators/mind";
+import { createStandardWhiteboardExtensions } from "../../../extensions/builtins";
 import { defineWhiteboardExtension as defineAuthorExtension } from "../../../author";
 /**
  * @vitest-environment jsdom
@@ -86,12 +94,18 @@ const extToolsCard = () =>
   )!;
 
 async function mountBoard(extensions: readonly WhiteboardExtension[], runtime?: I18nRuntime) {
+  const observers = new Map<Element, () => void>();
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      constructor(private readonly change: () => void) {}
+      observe(target: Element) {
+        observers.set(target, this.change);
+      }
       disconnect() {}
-      unobserve() {}
+      unobserve(target: Element) {
+        observers.delete(target);
+      }
     }
   );
   let board!: Board;
@@ -124,13 +138,14 @@ async function mountBoard(extensions: readonly WhiteboardExtension[], runtime?: 
       </I18nRuntimeProvider>
     );
   });
-  return { board, host, root };
+  return { board, host, root, resized: (target: Element) => observers.get(target)?.() };
 }
 
 afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
   for (const runtime of runtimes.splice(0)) runtime.dispose();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
@@ -354,7 +369,7 @@ it("箭头只展开模式菜单，选中后主按钮能从绘图工具切回该�
 
 describe("滑动激活指示块", () => {
   it("激活不同工具时指示块 left 随之变化（jsdom 下 mock offsetLeft）", async () => {
-    const { board, host } = await mountBoard([
+    const { board, host, resized } = await mountBoard([
       createInteractionExtension(),
       createGeometryExtension(),
     ]);
@@ -366,6 +381,10 @@ describe("滑动激活指示块", () => {
     Object.defineProperty(selectSpan, "offsetWidth", { value: 30, configurable: true });
     Object.defineProperty(geometrySpan, "offsetLeft", { value: 42, configurable: true });
     Object.defineProperty(geometrySpan, "offsetWidth", { value: 30, configurable: true });
+    // jsdom 不会在模拟布局变化后通知工具栏刷新尺寸。
+    await act(async () => {
+      resized(geometrySpan);
+    });
 
     const indicator = host.querySelector<HTMLElement>(".bg-accent-soft")!;
     expect(indicator.getAttribute("aria-hidden")).toBe("true");
@@ -626,4 +645,129 @@ it("公开作者声明的name getter保原receiver，换语不重新创建扩展
   if (!back) throw new Error("面板返回入口未挂载");
   await act(async () => back.click());
   expect(document.body.textContent).toContain(declaration.id + ":" + source.getSnapshot());
+});
+
+function mountTouchBoard(compact = false) {
+  return mountBoard([
+    ...createStandardWhiteboardExtensions(),
+    defineWhiteboardExtension({
+      id: "test.touch",
+      create: () => ({
+        layers: [
+          {
+            id: "test.touch.selection",
+            position: "canvas",
+            component: () => <TouchSelection compact={compact} />,
+          },
+        ],
+      }),
+    }),
+  ]);
+}
+
+// 移动样式面板曾丢失内容框尺寸操作。只替代无布局环境下的 DOM 测量。
+it("触屏调整高度保持宽度，调整宽度后重新排版，两次操作可分别撤销", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { board, host } = await mountTouchBoard(true);
+  const text = await buildRichTextElement(50, 60, embeddedTextOptions, board);
+  const node = {
+    ...text,
+    autoFocus: false,
+    width: 360,
+    height: 40,
+    maxWidth: 360,
+    maxHeight: 40,
+    resized: true,
+  };
+  await act(async () => {
+    board.apply({ type: "insert_node", path: [0], node });
+    board.extensions?.api.select([node.id]);
+  });
+  const style = [...host.querySelectorAll("button")].find(
+    button => button.textContent === whiteboardT(board, "touch.style")
+  );
+  if (!style) throw new Error("内容框未提供样式入口");
+  await act(async () => style.click());
+  const { t } = standaloneWhiteboardI18n.get(attributeMessages);
+  const fit = async (axis: "attributes.fitHeight" | "attributes.fitWidth") => {
+    // 独立画布会把一秒内的操作并入同一个撤销步骤。
+    vi.setSystemTime(Date.now() + 1500);
+    const action = [...host.querySelectorAll("button")].find(
+      button => button.textContent === t(axis)
+    );
+    if (!action) throw new Error("缺少尺寸调整操作 " + axis);
+    await act(async () => action.click());
+  };
+  vi.spyOn(DOMSizeMeasurer.prototype, "measureRichTextWidth").mockResolvedValue(140);
+  const height = vi
+    .spyOn(DOMSizeMeasurer.prototype, "measureRichTextHeight")
+    .mockImplementation(async (_, __, width) => (width === 360 ? 72 : 120));
+  await fit("attributes.fitHeight");
+  expect(board.children[0]).toMatchObject({ width: 360, height: 72, maxHeight: 72 });
+  await fit("attributes.fitWidth");
+  expect(board.children[0].width).toBeLessThan(360);
+  expect(board.children[0]).toMatchObject({
+    height: 120,
+    maxWidth: board.children[0].width,
+    resized: false,
+  });
+  await act(async () => board.undo());
+  expect(board.children[0]).toMatchObject({ width: 360, height: 72, resized: true });
+  await act(async () => board.undo());
+  expect(board.children[0]).toMatchObject({ width: 360, height: 40 });
+
+  let measured!: (height: number) => void;
+  height.mockReturnValueOnce(
+    new Promise(resolve => {
+      measured = resolve;
+    })
+  );
+  await fit("attributes.fitHeight");
+  await act(async () => board.extensions?.api.select([]));
+  await act(async () => measured(500));
+  expect(board.selection.selectedElements).toEqual([]);
+  expect(board.children[0].height).toBe(40);
+});
+
+// 直接切换两棵导图时旧预览曾留在画布上，面板卸载还会改写刚锁定的导图。
+it("关闭预览只结算原导图，目标已锁定时丢弃草稿", async () => {
+  const { board, host } = await mountTouchBoard();
+  const runtime = board.extensions;
+  if (!runtime) throw new Error("白板扩展未挂载");
+  const store = touchSelectionStoreOf(board);
+  await act(async () => {
+    for (const id of ["first", "second"])
+      board.apply({
+        type: "insert_node",
+        path: [board.children.length],
+        node: { ...buildMindRootElement(100, 120, 16), id, defaultFocus: false },
+      });
+    runtime.api.select(["first"]);
+  });
+  await act(async () => {
+    store.getState().setPanel("mind-layout");
+  });
+  const preview = async (id: string) => {
+    const layout = host.querySelector<HTMLButtonElement>(
+      '[role="dialog"] [role="group"] button[aria-pressed="false"]'
+    );
+    if (!layout) throw new Error("找不到可切换布局");
+    await act(async () => layout.click());
+    const pending = board.mindThemePreviewStore.getState().layouts[id];
+    expect(pending.layout).not.toEqual(board.children.find(n => n.id === id)?.layout);
+    return pending.layout;
+  };
+  const next = await preview("first");
+  await act(async () => {
+    runtime.api.select(["second"]);
+  });
+  expect(board.children[0].layout).toBe(next);
+  expect(board.mindThemePreviewStore.getState().layouts).toEqual({});
+  const original = board.children[1].layout;
+  await preview("second");
+  await act(async () => {
+    await runtime.execute("tau.selection.toggle-lock");
+  });
+  expect(board.children[1]).toMatchObject({ locked: true, layout: original });
+  expect(board.mindThemePreviewStore.getState().layouts).toEqual({});
 });

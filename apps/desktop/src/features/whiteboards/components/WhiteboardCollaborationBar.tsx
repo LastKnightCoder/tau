@@ -239,23 +239,25 @@ function ConfirmAction({
     const leaseId = client.leaseId;
     if (!leaseId) throw new Error("白板会话已关闭");
     const operationId = (operations.current[action] ??= crypto.randomUUID());
-    const { missing } = await unshareWhiteboard(leaseId, { operationId, mode: action });
-    toast.success(
-      t(
-        missing
-          ? action === "close"
-            ? "chrome.collab.closedMissing"
-            : action === "leave"
-              ? "chrome.collab.leftMissing"
-              : "chrome.collab.detachedMissing"
-          : action === "close"
-            ? "chrome.collab.closed"
-            : action === "leave"
-              ? "chrome.collab.left"
-              : "chrome.collab.detached",
-        { count: missing }
-      )
-    );
+    const { missing, recovered } = await unshareWhiteboard(leaseId, { operationId, mode: action });
+    if (recovered) toast.success(t("chrome.collab.recovered"));
+    if (!recovered || missing)
+      toast.success(
+        t(
+          missing
+            ? action === "close"
+              ? "chrome.collab.closedMissing"
+              : action === "leave"
+                ? "chrome.collab.leftMissing"
+                : "chrome.collab.detachedMissing"
+            : action === "close"
+              ? "chrome.collab.closed"
+              : action === "leave"
+                ? "chrome.collab.left"
+                : "chrome.collab.detached",
+          { count: missing }
+        )
+      );
     delete operations.current[action];
   };
   return (
@@ -406,8 +408,8 @@ export function PublicationRecovery({
     setBusy(kind);
     try {
       if (kind === "resume") {
-        await resumeWhiteboardPublication(databaseName, operationId);
-        toast.success(t("chrome.share.shared"));
+        const result = await resumeWhiteboardPublication(databaseName, operationId);
+        toast.success(t(result?.copy ? "chrome.share.copyDone" : "chrome.share.shared"));
       } else {
         await cancelWhiteboardPublication(databaseName, operationId);
         toast.success(t("chrome.pending.cancelled"));
@@ -595,8 +597,8 @@ function ShareDialog({
     setBusy(true);
     setFailure(undefined);
     try {
-      await publishWhiteboardClient(client);
-      toast.success(t("chrome.share.shared"));
+      const result = await publishWhiteboardClient(client);
+      toast.success(t(result?.copy ? "chrome.share.copyDone" : "chrome.share.shared"));
       onOpenChange(false);
     } catch (failure) {
       setFailure({ cause: failure });

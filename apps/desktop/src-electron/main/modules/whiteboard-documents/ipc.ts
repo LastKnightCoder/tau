@@ -1,6 +1,7 @@
 import { prepareReplicaContentInput } from "../content-runtime/resource-input";
 import {
   prepareWhiteboardResources,
+  incomingInk,
   stageWhiteboardResource,
   whiteboardResourceFile,
   whiteboardResourceAlias,
@@ -176,7 +177,9 @@ export function registerWhiteboardDocumentIpc(
           context.documentId,
           request
         );
-        module().transitionDrains.get(request.operationId)?.commit();
+        const drain = module().transitionDrains.get(request.operationId);
+        if (result.copy) drain?.rollback();
+        else drain?.commit();
         module().clearTransition(request.operationId);
         projected(context.name, context.documentId);
         void collaborationModule.refreshShared?.().catch(() => undefined);
@@ -198,7 +201,9 @@ export function registerWhiteboardDocumentIpc(
     const result = await module()
       .transitions.resumePublication(db, databaseName, operationId)
       .catch(remoteFailure);
-    module().transitionDrains.get(operationId)?.commit();
+    const drain = module().transitionDrains.get(operationId);
+    if (result.copy) drain?.rollback();
+    else drain?.commit();
     module().clearTransition(operationId);
     if (documentId) projected(databaseName, documentId);
     void collaborationModule.refreshShared?.().catch(() => undefined);
@@ -220,7 +225,7 @@ export function registerWhiteboardDocumentIpc(
         unshareKey = `whiteboard-unshare:${databaseName}:${documentId}`;
       // 本机替换已装完、只差清除绑定时补完收尾，避免本机文档再去连接已关闭的房间。
       const unshareJob = store().get<WhiteboardUnshareJob | null>(unshareKey, null);
-      if (unshareJob?.remoteDone) {
+      if (unshareJob?.remoteDone && !unshareJob.personalKey) {
         const db = databaseModule.getDatabase(databaseName),
           stored = db && new WhiteboardDocumentRepository(db, databaseName).read(documentId);
         if (stored && !module().installation.pending(databaseName, documentId)) {
@@ -237,11 +242,14 @@ export function registerWhiteboardDocumentIpc(
           doc.destroy();
         }
       }
+      const published = store().get<WhiteboardShareStatus["binding"]>(bindingKey, null);
       const publication = module().transitions.pendingPublication(databaseName, documentId);
       const unshare = module().pendingUnshare(databaseName, documentId);
       return {
         ...(unshare ? { unshare: { operationId: unshare.operationId, mode: unshare.mode } } : {}),
-        binding: store().get<WhiteboardShareStatus["binding"]>(bindingKey, null),
+        binding: published
+          ? { serverUrl: published.serverUrl, documentId: published.documentId }
+          : null,
         publication,
       };
     }
@@ -365,10 +373,11 @@ export function registerWhiteboardDocumentIpc(
   const boardResourcePattern =
     /^(?:tau-collab-(?:asset|local):[a-f0-9-]{36}|tau-resource:[a-f0-9]{64})$/;
   const resourceContext = (event: IpcMainInvokeEvent, leaseId: string) => {
-    const owner = module().leaseOwner(event, leaseId),
-      identity = module().sessions.resourceIdentity(leaseId, owner);
-    module().assertOpenAllowed(owner, identity.databaseName, identity.documentId);
-    const key = module().remoteViews.get(leaseId)?.key;
+    const service = module();
+    const owner = service.leaseOwner(event, leaseId),
+      identity = service.sessions.resourceIdentity(leaseId, owner);
+    service.assertOpenAllowed(owner, identity.databaseName, identity.documentId);
+    const key = service.remoteViews.get(leaseId)?.key;
     const binding = store().get<{ serverUrl: string; documentId: string } | null>(
       `whiteboard-binding:${identity.databaseName}:${identity.documentId}`,
       null
@@ -379,17 +388,18 @@ export function registerWhiteboardDocumentIpc(
     const db = databaseModule.getDatabase(identity.databaseName);
     if (!db) throw new Error("白板资源所属资料库未连接");
     const check = () => {
-      module().assertOpenAllowed(owner, identity.databaseName, identity.documentId);
-      const current = module().sessions.resourceIdentity(leaseId, owner);
+      if (module() !== service) throw new Error("白板资源所属会话已变化");
+      service.assertOpenAllowed(owner, identity.databaseName, identity.documentId);
+      const current = service.sessions.resourceIdentity(leaseId, owner);
       if (
         databaseModule.getDatabase(identity.databaseName) !== db ||
-        module().leaseOwner(event, leaseId) !== owner ||
-        module().remoteViews.get(leaseId)?.key !== key ||
+        service.leaseOwner(event, leaseId) !== owner ||
+        service.remoteViews.get(leaseId)?.key !== key ||
         journalKey(current) !== scope
       )
         throw new Error("白板资源所属会话已变化");
     };
-    const journal = module().sessions.journal;
+    const journal = service.sessions.journal;
     const scope = journalKey(identity);
     const pending = (reference: string) => journal.pendingResource(scope, reference);
     return {
@@ -493,20 +503,31 @@ export function registerWhiteboardDocumentIpc(
       event,
       leaseId: string,
       reference: string,
-      range: import("@tau/collaboration").WhiteboardResourceRange
+      range: import("@tau/collaboration").WhiteboardResourceRange | "byFile"
     ) => {
       const context = resourceContext(event, leaseId);
       await resourceAccess(context.key);
-      const bytes = await module().assets.readTransferChunk(
-        context.url,
-        context.documentId,
-        reference,
-        range,
-        context.resolve
-      );
-      resourceContext(event, leaseId);
+      const assets = module().assets;
+      const alias = range === "byFile" ? context.alias(reference) : undefined;
+      const result =
+        range === "byFile"
+          ? await assets.readInkPack(context.url, context.documentId, reference, context.resolve)
+          : await assets.readTransferChunk(
+              context.url,
+              context.documentId,
+              reference,
+              range,
+              context.resolve
+            );
+      context.check();
       await resourceAccess(context.key);
-      return bytes;
+      context.check();
+      if (range === "byFile") {
+        const current = context.alias(reference);
+        if (current?.reference !== alias?.reference || current?.name !== alias?.name)
+          throw new Error("手写原件映射已变化");
+      }
+      return result;
     }
   );
   handle(
@@ -778,17 +799,30 @@ export function registerWhiteboardDocumentIpc(
       }
     }
   );
-  handle("append", async (event, leaseId: string, batchId: string, update: Uint8Array) => {
-    const receipt = await module().sessions.append(
-      leaseId,
-      module().leaseOwner(event, leaseId),
-      batchId,
-      update,
-      "renderer"
-    );
-    if (!receipt.error) publishSaved(leaseId);
-    return receipt;
-  });
+  handle("draft-owners", (event, leaseId: string) =>
+    module().sessions.draftOwners(leaseId, module().leaseOwner(event, leaseId))
+  );
+  handle(
+    "append",
+    async (
+      event,
+      leaseId: string,
+      batchId: string,
+      update: Uint8Array,
+      originals?: import("@tau/collaboration").InkOriginal[]
+    ) => {
+      const receipt = await module().sessions.append(
+        leaseId,
+        module().leaseOwner(event, leaseId),
+        batchId,
+        update,
+        "renderer",
+        originals === undefined ? undefined : incomingInk(originals)
+      );
+      if (!receipt.error) publishSaved(leaseId);
+      return receipt;
+    }
+  );
   handle("snapshot", (event, leaseId: string) =>
     module().sessions.snapshot(leaseId, module().leaseOwner(event, leaseId))
   );

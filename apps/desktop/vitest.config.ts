@@ -1,12 +1,14 @@
 import { configDefaults, defineConfig } from "vitest/config";
 import { createRequire } from "node:module";
 import path from "path";
+import { inkWasmPlugin } from "../../scripts/vite-ink-wasm.mjs";
 
 const emojiPicker = createRequire(
   path.resolve(__dirname, "../../packages/editor/package.json")
 ).resolve("@emoji-mart/react");
 
 export default defineConfig({
+  plugins: [inkWasmPlugin()],
   test: {
     environment: "jsdom",
     environmentMatchGlobs: [["src-electron/main/modules/__tests__/pi-*.test.ts", "node"]],

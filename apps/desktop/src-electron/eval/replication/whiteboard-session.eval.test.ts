@@ -1,9 +1,10 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { MessagePort, Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
-import { existsSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
@@ -441,24 +442,90 @@ it("重基日志已落盘但主库确认失败时，重开保留日志并合入�
   expect(existsSync(discarded) ? readdirSync(discarded) : []).toEqual([]);
 });
 
+async function prepareAppendWorker(path: string) {
+  const { build } = await import("esbuild");
+  // 临时线程内的数据库构造器和原生句柄都要从同一个包实例取得连接标识。
+  const sqlite = createRequire(import.meta.url).resolve("better-sqlite3/package.json");
+  const modules = join(path, "node_modules");
+  mkdirSync(modules, { recursive: true });
+  symlinkSync(dirname(sqlite), join(modules, "better-sqlite3"), "junction");
+  appendWorkerPath = join(path, "whiteboard-append-worker.cjs");
+  await build({
+    entryPoints: [join(__dirname, "../../main/workers/whiteboard-append.worker.ts")],
+    outfile: appendWorkerPath,
+    bundle: true,
+    platform: "node",
+    format: "cjs",
+    external: ["better-sqlite3"],
+    loader: { ".sql": "text" },
+  });
+}
+
+// 保留真实线程、SQLite 和重试链路，只把旧端口的关闭推迟到重试请求已经发出。
+function delayCloseUntilRetry() {
+  const close = MessagePort.prototype.close;
+  vi.spyOn(MessagePort.prototype, "close").mockImplementationOnce(function (this: MessagePort) {
+    const release = close.bind(this);
+    const send = Worker.prototype.postMessage;
+    vi.spyOn(Worker.prototype, "postMessage").mockImplementationOnce(function (
+      this: Worker,
+      ...args
+    ) {
+      send.apply(this, args);
+      release();
+    });
+  });
+}
+
+it("旧写入计划撤销后立即重试，原会话可继续写入且每次输入只提交一次", async () => {
+  const path = directory();
+  await prepareAppendWorker(path);
+  const target = await peer("target", undefined, join(path, "target.db"));
+  const content = await create(target.db);
+  const host = runtime(target, join(path, "journal.db"));
+  const page = Number(
+    target.db
+      .prepare("SELECT content_id FROM whiteboard_document_pages WHERE page_id=?")
+      .pluck()
+      .get(content.page)
+  );
+  const opened = await host.sessions.open("library", page, 7, "view");
+  const view = board(opened.state);
+  const isolated = target.store.isolatedWrite.bind(target.store);
+  let stale = true;
+  vi.spyOn(target.store, "isolatedWrite").mockImplementation(run =>
+    isolated((snapshot, before, committed) =>
+      run(
+        snapshot,
+        () => {
+          if (stale) {
+            stale = false;
+            delayCloseUntilRetry();
+            throw new Error("REPLICA_PLAN_STALE");
+          }
+          before();
+        },
+        committed
+      )
+    )
+  );
+  for (const mark of ["-第一笔", "-第二笔"]) {
+    const receipt = await append(host, opened, view, content.id, mark);
+    expect(receipt.error).toBeUndefined();
+    expect(receipt.projectedRevision).toBe(receipt.revision);
+  }
+  expect(stale).toBe(false);
+  const stored = repository(target.db).read("document");
+  if (!stored) throw new Error("白板丢失");
+  expect(text(board(stored.state), content.id)).toBe("真实白板-第一笔-第二笔");
+});
+
 it.runIf(process.env.TAU_WHITEBOARD_SESSION_STRESS === "1")(
   "持久白板会话多轮离线并发、仅删除、日志失败及原视图恢复后收敛",
   async () => {
     const path = resolve("../../output/replica-business/whiteboard-session-pressure", randomUUID());
     mkdirSync(path, { recursive: true });
-    const { build } = await import("esbuild");
-    const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");
-    appendWorkerPath = join(path, "whiteboard-append-worker.cjs");
-    await build({
-      entryPoints: [join(__dirname, "../../main/workers/whiteboard-append.worker.ts")],
-      outfile: appendWorkerPath,
-      bundle: true,
-      platform: "node",
-      format: "cjs",
-      alias: { "better-sqlite3": sqlite },
-      external: [sqlite],
-      loader: { ".sql": "text" },
-    });
+    await prepareAppendWorker(path);
     const seed = await peer("seed", undefined, join(path, "seed.db")),
       content = await create(seed.db),
       baseline = seed.store.checkpoint(),

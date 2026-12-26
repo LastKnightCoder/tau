@@ -1,3 +1,4 @@
+import { whiteboardDraftScope } from "@tau/collaboration/whiteboard-session";
 import type { BackgroundBoard } from "@/services/whiteboard-documents/background";
 import { useWhiteboardChromeI18n } from "../i18n-chrome";
 import { createViewportMemory } from "../viewportMemory";
@@ -7,7 +8,6 @@ import {
 } from "@/services/whiteboard-documents/agent-scope";
 import { whiteboardAgentTools } from "@/services/whiteboard-documents/agent-tools";
 import { getWhiteboardBodyKit } from "@/features/shared/whiteboard/editorKit";
-import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import {
   referenceWhiteboardEntity,
   resolveWhiteboardEntity,
@@ -34,8 +34,10 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import { Button, Loading } from "@tau/ui";
 import {
+  createInkWorkspace,
   createWhiteboardBinding,
   prepareBuiltinWhiteboardTypes,
+  prepareWhiteboardTextContracts,
 } from "@tau/whiteboard/collaboration";
 import type { WhiteboardExtension } from "@tau/whiteboard";
 import type { WhiteboardCapture } from "@tau/whiteboard/extensions";
@@ -55,6 +57,15 @@ import {
   WhiteboardShareEntry,
 } from "./WhiteboardCollaborationBar";
 import { usePageOptional } from "@/page/PageProvider";
+
+async function prepareInk() {
+  const { default: base64 } = await import("virtual:tau-ink-wasm");
+  const bytes =
+    typeof Uint8Array.fromBase64 === "function"
+      ? Uint8Array.fromBase64(base64)
+      : Uint8Array.from(atob(base64), c => c.charCodeAt(0));
+  return createInkWorkspace(await WebAssembly.compile(bytes));
+}
 
 interface Props {
   background?: BackgroundBoard;
@@ -83,25 +94,16 @@ export function DocumentBoardCanvas(props: Props) {
   const contracts = useQuery({
     queryKey: ["whiteboard-plugin-contracts", pluginRevision],
     queryFn: async () => {
-      const catalog = await desktopContentPlugins.prepareWhiteboardContracts(),
-        builtins = await prepareBuiltinWhiteboardTypes();
+      const [catalog, builtins, ink] = await Promise.all([
+        desktopContentPlugins.prepareWhiteboardContracts(),
+        prepareBuiltinWhiteboardTypes(),
+        prepareInk(),
+      ]);
       const editor = await desktopContentPlugins.prepareEditorContracts(
         getWhiteboardBodyKit().extensions
       );
-      const prepared = await Promise.all(
-        Object.values(editor.dictionary).map(contract => {
-          if (contract.domain !== "editor-node") throw new Error("正文契约领域不符");
-          return prepareContentContract(contract.owner, {
-            type: contract.type,
-            dataVersion: contract.dataVersion,
-            kind: contract.kind,
-            isVoid: contract.isVoid,
-            collaboration: { textFields: contract.textFields },
-            resources: contract.resources,
-          });
-        })
-      );
-      return { catalog, builtins, editor, prepared };
+      const prepared = await prepareWhiteboardTextContracts(editor.dictionary);
+      return { catalog, builtins, editor, prepared, ink };
     },
     staleTime: Infinity,
   });
@@ -135,7 +137,11 @@ export function DocumentBoardCanvas(props: Props) {
         <div role="alert" className="text-ink-2 p-3">
           {t(session.client ? "chrome.sessionFailed" : "chrome.documentFailed")}
           {error instanceof Error ? error.message : t("chrome.retryHint")}
-          <Button onClick={() => void Promise.allSettled([entry.open(), contracts.refetch()])}>
+          <Button
+            onClick={() =>
+              void Promise.allSettled([entry.open(), contracts.isError && contracts.refetch()])
+            }
+          >
             {t("chrome.retry")}
           </Button>
         </div>
@@ -159,6 +165,7 @@ export function DocumentBoardCanvas(props: Props) {
           {...props}
           client={session.client}
           catalog={contracts.data.catalog}
+          ink={contracts.data.ink}
           builtins={contracts.data.builtins}
           editor={contracts.data.editor}
           editorPrepared={contracts.data.prepared}
@@ -175,10 +182,11 @@ function hasSharedResources(client: WhiteboardDocumentClient) {
 function BoundDocumentCanvas({
   client,
   catalog,
+  ink,
   builtins,
   editor,
   editorPrepared,
-  pageId,
+  pageId: requestedPage,
   documentId,
   standalone,
   readonly: externalReadonlyProp,
@@ -192,9 +200,10 @@ function BoundDocumentCanvas({
 }: Props & {
   client: WhiteboardDocumentClient;
   catalog: WhiteboardContractCatalog;
+  ink: ReturnType<typeof createInkWorkspace>;
   builtins: Awaited<ReturnType<typeof prepareBuiltinWhiteboardTypes>>;
   editor: Awaited<ReturnType<typeof desktopContentPlugins.prepareEditorContracts>>;
-  editorPrepared: Awaited<ReturnType<typeof prepareContentContract>>[];
+  editorPrepared: Awaited<ReturnType<typeof prepareWhiteboardTextContracts>>;
 }) {
   const pluginRuntime = useDesktopPlugins(),
     runtimeRef = useRef(pluginRuntime);
@@ -207,6 +216,12 @@ function BoundDocumentCanvas({
   const readonly = externalReadonly || sessionReadonly;
   useInsertionEffect(() => client.retainModel(), [client]);
   const registerLeaveGuard = usePageOptional()?.registerLeaveGuard;
+  // 已绑定的房间可能早已删除个人库上次停留的页面。
+  const pageId = useMemo(() => {
+    if (!client.doc.share.has("meta")) return requestedPage;
+    const pages = client.model.readPageHeaders();
+    return pages.find(page => page.id === requestedPage)?.id ?? pages[0]?.id ?? requestedPage;
+  }, [client, requestedPage]);
   const initialPage = useRef(pageId);
   const viewportMemory = useMemo(
     () =>
@@ -220,14 +235,18 @@ function BoundDocumentCanvas({
     return createWhiteboardBinding(client.model, {
       pageId: initialPage.current,
       documentId: identity.documentId,
+      ink,
+      canWriteInkBlocks: () => !client.doc.share.has("meta") && !hasSharedResources(client),
+      inkDrafts: client.inkDrafts,
+      inkDraftScope: whiteboardDraftScope(identity),
       createContentCopy: async id => {
         await client.flush();
         if (!client.leaseId) throw new Error("白板会话已关闭");
         return copyWhiteboardDocumentContent(client.leaseId, id);
       },
-      readResource: reference => {
+      readResource: (...args) => {
         if (!client.leaseId) throw new Error("白板会话已关闭");
-        return readWhiteboardDocumentResource(client.leaseId, reference);
+        return readWhiteboardDocumentResource(client.leaseId, ...args);
       },
       uploadResource: file => {
         return uploadWhiteboardResource(
@@ -268,7 +287,7 @@ function BoundDocumentCanvas({
         !client.getSnapshot().frozen &&
         client.getSnapshot().phase !== "error",
     });
-  }, [client, catalog, builtins, editor, editorPrepared]);
+  }, [client, catalog, builtins, editor, editorPrepared, ink]);
   useInsertionEffect(
     () => client.registerInputFlush(() => binding.flushInputs()),
     [client, binding]

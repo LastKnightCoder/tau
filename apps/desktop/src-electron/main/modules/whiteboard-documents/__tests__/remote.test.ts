@@ -15,6 +15,7 @@ import {
 import { WhiteboardRemoteJournal } from "../remote";
 import { WhiteboardJournal } from "../journal";
 import { CollaborationStore } from "../../../../../../collaboration-server/src/store";
+import { replaceStoredBaseline } from "../../../../../../collaboration-server/src/testing/replace-baseline";
 import { loadConfig } from "../../../../../../collaboration-server/src/config";
 import { must } from "../../../test-support";
 const cleanup: (() => void)[] = [];
@@ -275,6 +276,65 @@ it("损坏的分支日志备份后按服务器确认快照重建", async () => {
   expect(
     JSON.parse(readFileSync(join(dirname(f.journal.db.name), "discarded", backup), "utf8"))
   ).toMatchObject({ value: "broken" });
+});
+
+it("先收到旧代拒绝再刷新，副本落盘失败仍能在重开后找回离线修改", async () => {
+  const f = await fixture();
+  await f.session.stage(f.update("旧稿"));
+  const next = new Y.Doc({ gc: false });
+  try {
+    Y.applyUpdate(next, f.session.snapshot().confirmed.state);
+    next.getMap("meta").set("epoch", 1);
+    next.getMap("meta").set("baselineId", "next");
+    replaceStoredBaseline(f.store, f.room.id, next);
+    await expect(f.session.flush()).rejects.toMatchObject({ code: "BRANCH_RETAINED" });
+    await expect(
+      f.session.recoverWhiteboard(async () => {
+        throw new Error("disk full");
+      })
+    ).rejects.toThrow("disk full");
+    const restored = await DocumentSyncSession.open(f.room.id, f.remote, f.transport);
+    expect(restored.snapshot().blocked).toBe(true);
+    const copies: string[] = [];
+    await restored.recoverWhiteboard(async branch => {
+      const copy = await WhiteboardModel.openCheckpoint(branch.state);
+      try {
+        copies.push(copy.read().title);
+      } finally {
+        copy.dispose();
+        copy.doc.destroy();
+      }
+    });
+    expect(copies).toEqual(["旧稿"]);
+    expect(restored.confirmedCheckpoint()?.baselineId).toBe("next");
+  } finally {
+    next.destroy();
+  }
+});
+
+it("连续回执只在批尾下载状态，读取中断后沿原身份追平且不重复发送", async () => {
+  const f = await fixture();
+  const ids = [];
+  for (const part of ["甲", "乙", "丙"]) ids.push(await f.session.stage(f.update(part)));
+  // 服务端已经确认，但此时本机还拿不到覆盖这批操作的检查点。
+  const read = vi.spyOn(f.transport, "read").mockRejectedValueOnce(new Error("lost state"));
+  await expect(f.session.flush()).rejects.toThrow("lost state");
+  for (const id of ids)
+    expect(await f.remote.receipt(id)).toMatchObject({ operationId: id, state: "COMMITTED" });
+  const restored = await DocumentSyncSession.open(f.room.id, f.remote, f.transport);
+  expect(restored.snapshot().pending.map(item => item.request.operationId)).toEqual(ids);
+  const sequence = f.store.operations.sequence(f.room.id);
+  await restored.flush();
+  expect(f.store.operations.sequence(f.room.id)).toBe(sequence);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(restored.snapshot().pending).toEqual([]);
+  const model = await WhiteboardModel.openCheckpoint(restored.snapshot().confirmed.state);
+  try {
+    expect(model.read().title).toBe("甲乙丙");
+  } finally {
+    model.dispose();
+    model.doc.destroy();
+  }
 });
 
 it("旧日志实例不能覆盖另一实例的待确认操作，落盘失败也不推进读取修订", async () => {

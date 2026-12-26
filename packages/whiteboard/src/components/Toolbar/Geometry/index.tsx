@@ -12,7 +12,7 @@ import { ChromeButton, panelEvents } from "../../../chrome";
 import { GEOMETRY_TOOL_ID } from "../../../constants/tools";
 
 /** 当前形状的小图（按 Lucide 24×24 坐标内缩 3px，与相邻工具图标保持统一光学尺度与描边粗细） */
-function ShapeGlyph({ geometryType }: { geometryType: string }) {
+export function ShapeGlyph({ geometryType }: { geometryType: string }) {
   const item = geometryItems.find(entry => entry.geometryType === geometryType) ?? geometryItems[0];
   return (
     <svg width={24} height={24} viewBox="0 0 24 24" className="overflow-visible">
@@ -29,6 +29,32 @@ function ShapeGlyph({ geometryType }: { geometryType: string }) {
         ))}
       </g>
     </svg>
+  );
+}
+
+export function ShapeChoices({
+  current,
+  onSelect,
+}: {
+  current?: unknown;
+  onSelect(item: GeometryItemConfig): void;
+}) {
+  const { t } = useWhiteboardI18n();
+  return (
+    <>
+      {geometryItems.map(item => (
+        <button
+          key={item.geometryType}
+          className="chrome-btn"
+          type="button"
+          aria-label={geometryLabel(item.geometryType, item.name, t)}
+          aria-pressed={current === item.geometryType}
+          onClick={() => onSelect(item)}
+        >
+          <ShapeGlyph geometryType={item.geometryType} />
+        </button>
+      ))}
+    </>
   );
 }
 

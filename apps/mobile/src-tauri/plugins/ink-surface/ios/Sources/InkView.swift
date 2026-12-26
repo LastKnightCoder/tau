@@ -1,0 +1,318 @@
+import Tauri
+import UIKit
+import WebKit
+
+struct InkLayout: Decodable {
+  let epoch: Int
+  let occlusion: [CGFloat]?
+  let x, y, width, height, units: CGFloat
+  let mode, curve: UInt32
+  let size, response, beta: Float
+  let rgb: Int
+  let alpha: CGFloat
+  let refine, checkShortLine: Bool
+  let enabled: Bool
+}
+
+private extension InkTrace {
+  func displayRect(width: CGFloat) -> CGRect {
+    let box = strokeArea
+    guard !box.isNull else { return .null }
+    let scale = width / spec.units
+    return box.applying(CGAffineTransform(scaleX: scale, y: scale))
+      .insetBy(dx: -2, dy: -2).integral
+  }
+
+  func draw(_ ctx: CGContext, width: CGFloat) {
+    ctx.saveGState()
+    let ratio = width / spec.units
+    ctx.scaleBy(x: ratio, y: ratio)
+    fill(ctx)
+    ctx.restoreGState()
+  }
+}
+
+final class InkView: UIView {
+  private var channel: Channel?
+  private var lastEpoch = -1
+  private var spec: InkLayout?
+  private var owner: UITouch?
+  private var sequence = 0
+  private var fingers: [UITouch: Int] = [:]
+  private var fingerSequence = 0
+  private let maxFingerRadius: CGFloat = 40
+  private let metrics = InkInputMetrics()
+  private var preparedFill = false
+  private var current: InkTrace?
+  private var pending: [InkTrace] = []
+
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isMultipleTouchEnabled = true
+    isOpaque = false
+    backgroundColor = .clear
+    clipsToBounds = true
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(background),
+      name: UIApplication.willResignActiveNotification, object: nil)
+  }
+
+  required init?(coder: NSCoder) { nil }
+
+  deinit { NotificationCenter.default.removeObserver(self) }
+
+  func connect(_ next: Channel) -> JsonObject {
+    let retired = pending.count
+    channel = nil
+    cancelFingers()
+    cancel()
+    pending.removeAll()
+    spec = nil
+    isHidden = true
+    isUserInteractionEnabled = false
+    channel = next
+    metrics.start()
+    return ["epoch": lastEpoch, "retired": retired]
+  }
+
+  func configure(_ layout: InkLayout, in web: WKWebView) {
+    guard layout.epoch > lastEpoch else { return }
+    lastEpoch = layout.epoch
+    guard let parent = web.superview, layout.units > 0, layout.width > 0, layout.height > 0 else {
+      cancelFingers()
+      cancel()
+      isUserInteractionEnabled = false
+      isHidden = true
+      return
+    }
+    if superview !== parent { parent.insertSubview(self, aboveSubview: web) }
+    let bounds = web.bounds
+    let area = CGRect(
+      x: layout.x * bounds.width, y: layout.y * bounds.height,
+      width: layout.width * bounds.width, height: layout.height * bounds.height)
+    let next = web.convert(area, to: parent)
+    if !layout.enabled || frame != next {
+      cancelFingers()
+      cancel()
+    }
+    frame = next
+    spec = layout
+    // 由 UIKit 在落笔时确定唯一接收视图，WKWebView 的手势不能中途截走移动和抬笔。
+    isUserInteractionEnabled = layout.enabled && channel != nil && !next.isEmpty
+    isHidden = !layout.enabled && pending.isEmpty
+    if isUserInteractionEnabled { metrics.count(.layouts) }
+    setNeedsDisplay()
+  }
+
+  private var controls: [CGRect] {
+    guard let boxes = spec?.occlusion, boxes.count.isMultiple(of: 4) else { return [] }
+    return stride(from: 0, to: boxes.count, by: 4).map { i in
+      CGRect(x: boxes[i] * bounds.width, y: boxes[i+1] * bounds.height,
+             width: boxes[i+2] * bounds.width, height: boxes[i+3] * bounds.height)
+    }
+  }
+
+  override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+    super.point(inside: point, with: event) && !controls.contains { $0.contains(point) }
+  }
+
+  override func draw(_ rect: CGRect) {
+    guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    if !preparedFill {
+      preparedFill = true
+      // 首次路径填充会触发图形后端初始化，利用工具切换时的空帧完成。
+      if current == nil && pending.isEmpty {
+        let box = CGRect(x: 1, y: 1, width: 2, height: 2)
+        ctx.addEllipse(in: box)
+        ctx.fillPath()
+        ctx.clear(box.insetBy(dx: -1, dy: -1))
+        return
+      }
+    }
+    for control in controls where control.intersects(rect) {
+      ctx.addRect(bounds)
+      ctx.addRect(control)
+      ctx.clip(using: .evenOdd)
+    }
+    for stroke in pending where stroke.displayRect(width: bounds.width).intersects(rect) {
+      stroke.draw(ctx, width: bounds.width)
+    }
+    if let current, current.displayRect(width: bounds.width).intersects(rect) {
+      current.draw(ctx, width: bounds.width)
+    }
+  }
+
+  private func invalidate(_ trace: InkTrace) {
+    var rect = trace.displayRect(width: bounds.width).intersection(bounds)
+    guard !rect.isEmpty else { return }
+    // 在笔画中间裁切会改变边缘抗锯齿，重画与脏区相交的完整笔画。
+    var previous: CGRect
+    repeat {
+      previous = rect
+      if let current {
+        let box = current.displayRect(width: bounds.width)
+        if rect.intersects(box) { rect = rect.union(box) }
+      }
+      for stroke in pending {
+        let box = stroke.displayRect(width: bounds.width)
+        if rect.intersects(box) { rect = rect.union(box) }
+      }
+      rect = rect.intersection(bounds)
+    } while rect != previous
+    setNeedsDisplay(rect)
+  }
+
+  @objc private func background() {
+    cancelFingers()
+    cancel()
+  }
+
+  private func cancel() {
+    guard let trace = current else { return }
+    metrics.count(.cancelled)
+    channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
+    current = nil
+    owner = nil
+    invalidate(trace)
+  }
+
+  private func append(_ rows: [Float]) -> Bool {
+    guard let trace = current else { return false }
+    guard trace.append(rows) else {
+      cancel()
+      channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
+      return false
+    }
+    invalidate(trace)
+    return true
+  }
+
+  private func finish() {
+    guard let trace = current, !trace.raw.isEmpty else {
+      cancel()
+      return
+    }
+    trace.finishLine()
+    owner = nil
+    current = nil
+    metrics.count(.ended)
+    metrics.count(.samples, by: trace.raw.count / 4)
+    pending.append(trace)
+    invalidate(trace)
+    let bytes = trace.raw.withUnsafeBytes { Data($0).base64EncodedString() }
+    channel?.send([
+      "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id, "rawBytes": bytes
+    ] as JsonObject)
+  }
+
+  func acknowledge(id: Int, accepted: Bool) {
+    guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
+    metrics.count(accepted ? .accepted : .rejected)
+    let trace = pending.remove(at: index)
+    if spec?.enabled == false && pending.isEmpty { isHidden = true }
+    invalidate(trace)
+  }
+
+  private func sample(_ touch: UITouch, event: UIEvent?) {
+    guard let trace = current, bounds.width > 0 else { return }
+    let ratio = trace.spec.units / bounds.width
+    let batch = event?.coalescedTouches(for: touch) ?? []
+    var rows: [Float] = []
+    func collect(_ sample: UITouch) {
+      let point = sample.preciseLocation(in: self)
+      let p =
+        sample.type == .pencil && sample.maximumPossibleForce > 0
+        ? min(1, max(0, Float(sample.force / sample.maximumPossibleForce))) : -1
+      let elapsed = max(0, Float((sample.timestamp - trace.start) * 1000))
+      let x = Float(point.x * ratio)
+      let y = Float(point.y * ratio)
+      let last = rows.isEmpty ? trace.raw : rows
+      if let time = last.last {
+        if elapsed < time {
+          return
+        }
+        if time == elapsed && last[last.count - 4] == x && last[last.count - 3] == y
+          && last[last.count - 2] == p
+        {
+          return
+        }
+      }
+      rows.append(contentsOf: [x, y, p, elapsed])
+    }
+    for item in batch { collect(item) }
+    collect(touch)
+    _ = append(rows)
+  }
+
+  // 手指由白板统一仲裁。按触点分配负编号，避开浏览器指针。
+  private func forward(_ touch: UITouch, phase: String) {
+    guard let spec, let id = fingers[touch], bounds.width > 0, bounds.height > 0 else { return }
+    let p = touch.location(in: self)
+    channel?.send([
+      "kind": "finger", "epoch": spec.epoch, "id": id, "phase": phase,
+      "x": p.x / bounds.width, "y": p.y / bounds.height,
+      "diameter": touch.majorRadius * 2, "time": touch.timestamp * 1000,
+    ] as JsonObject)
+  }
+
+  private func cancelFingers() {
+    for touch in fingers.keys { forward(touch, phase: "cancel") }
+    fingers.removeAll()
+  }
+
+  override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    guard owner == nil, let spec, spec.enabled, let channel else { return }
+    if let touch = touches.first(where: { $0.type == .pencil }) {
+      cancelFingers()
+      sequence += 1
+      owner = touch
+      current = InkTrace(id: sequence, layout: spec, start: touch.timestamp)
+      metrics.count(.began)
+      channel.send(["kind": "begin", "epoch": spec.epoch, "id": sequence] as JsonObject)
+      sample(touch, event: event)
+      return
+    }
+    for touch in touches where touch.type == .direct && fingers.count < 2 {
+      guard touch.majorRadius <= maxFingerRadius else { continue }
+      fingerSequence -= 1
+      fingers[touch] = fingerSequence
+      forward(touch, phase: "down")
+    }
+  }
+
+  override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = owner, touches.contains(touch) {
+      metrics.count(.moved)
+      sample(touch, event: event)
+      return
+    }
+    for touch in touches where fingers[touch] != nil {
+      // 手掌边缘初次接触可能很小，识别后撤销预览并立即腾出手势名额。
+      if touch.majorRadius > maxFingerRadius {
+        forward(touch, phase: "cancel")
+        fingers.removeValue(forKey: touch)
+      } else {
+        forward(touch, phase: "move")
+      }
+    }
+  }
+
+  override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = owner, touches.contains(touch) {
+      sample(touch, event: event)
+      finish()
+    }
+    for touch in touches where fingers[touch] != nil {
+      forward(touch, phase: "up")
+      fingers.removeValue(forKey: touch)
+    }
+  }
+
+  override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = owner, touches.contains(touch) { cancel() }
+    for touch in touches where fingers[touch] != nil {
+      forward(touch, phase: "cancel")
+      fingers.removeValue(forKey: touch)
+    }
+  }
+}

@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
 import { exportWhiteboardTransfer, prepareWhiteboardTransfer } from "@tau/collaboration";
+import { InkBlockWriter, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import { cleanups, cleanupClients, edit, fixture, applyUnstagedBatch } from "./client-fixture";
 
 afterEach(() => {
@@ -244,4 +245,43 @@ it("读取补齐快照期间继续输入，保存也排空晚到的内容", asyn
   expect(reopened.model.text(id, "source").toString()).toBe("数据治理·先·后");
   expect(reopened.model.text(f.id, "source").toString()).toBe("独立修改");
   expect(f.outbox.records.size).toBe(0);
+});
+
+it("另一个窗口不提前封存仍在追加的原笔，原窗口异常退出后拒绝发布损坏的草稿", async () => {
+  const f = await fixture();
+  const a = await f.open(1);
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const writer = new InkBlockWriter(types);
+  const { id, command, draft } = writer.append(
+    f.page,
+    undefined,
+    {
+      key: "pen",
+      geometry: { x: 0, y: 3, width: 20, height: 15, rotation: 0 },
+      style: {},
+      brush: null,
+      rows: [0, 3, 0.2, 20, 18, 0.8],
+    },
+    a.inkDrafts
+  );
+  if (!draft) throw Error("未生成原笔");
+  vi.useFakeTimers();
+  try {
+    a.inkDrafts.submit(draft, () => a.model.submit([command], null, prepared));
+    await a.preservePending();
+    const other = f.backend(2);
+    other.api.draftOwners = async lease => f.sessions.draftOwners(lease, 2);
+    const b = await f.open(2, other.api);
+    expect(b.model.readElementIdentity(id)).toBeUndefined();
+    const record = [...f.outbox.records.values()].find(item => item.ink?.source === draft.source);
+    if (!record?.ink) throw Error("未保留原窗口草稿");
+    a.dispose();
+    f.sessions.abandon(1);
+    record.ink.row[1] = record.ink.row[1].slice(0, -8);
+    await expect(f.open(3)).rejects.toThrow();
+    expect(f.outbox.records.has(record.batchId)).toBe(true);
+    expect(f.sessions.snapshot(b.leaseId ?? "", 2).revision).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

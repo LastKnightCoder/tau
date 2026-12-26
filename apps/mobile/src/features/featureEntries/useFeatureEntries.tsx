@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import {
   Article,
   BookOpen,
+  ChalkboardSimple,
   Cards,
   FilmSlate,
   FolderOpen,
@@ -59,6 +60,14 @@ const BUILTINS: readonly BuiltinSpec[] = [
     icon: Article,
     tone: "var(--tau-accent)",
     soft: "var(--tau-accent-soft)",
+  },
+  {
+    key: "whiteboards",
+    page: "whiteboards",
+    labelKey: "feature.whiteboards",
+    icon: ChalkboardSimple,
+    tone: "var(--tau-tag-3)",
+    soft: "var(--tau-tag-3-soft)",
   },
   {
     key: "ebooks",
@@ -134,6 +143,7 @@ export function useFeatureEntries(): FeatureEntry[] {
       owns: entry =>
         entry.key === spec.page ||
         (spec.key === "mediaNotes" && entry.key === "mediaNoteDetail") ||
+        (spec.key === "whiteboards" && entry.key === "whiteboard") ||
         (spec.key === "ebooks" && entry.key === "ebookDetail"),
       open: () => {
         if (spec.key === "todo") {

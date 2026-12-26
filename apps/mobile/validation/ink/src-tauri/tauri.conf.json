@@ -1,0 +1,17 @@
+{
+  "productName": "Tau Ink Lab",
+  "identifier": "com.txiong.tau.inklab",
+  "version": "0.1.0",
+  "build": { "frontendDist": "../dist" },
+  "app": {
+    "windows": [{ "title": "Tau Ink Lab" }],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; script-src 'self' 'wasm-unsafe-eval'"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "iOS": { "minimumSystemVersion": "15.0" },
+    "android": { "minSdkVersion": 24 }
+  }
+}

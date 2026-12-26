@@ -117,6 +117,8 @@ Notebook 阅读、跨资料检索、摘录与测验导入闪卡的契约见[桌�
 
 [在当前白板与 Agent 共同编辑](./tasks/whiteboard-agent/README.md) 记录当前页 MCP 工具、协作身份、实时提交与压测验收计划。
 
+[白板与 PDF 手写](./tasks/whiteboard-pdf-ink/README.md) 记录平板书写方案、笔迹数据与权限归属、增量同步和白板协作接入、阶段交接、真机验证与压力测试。
+
 [白板通用编辑与功能补齐](./tasks/whiteboard-editing/README.md) 记录相对专业白板的功能缺口与优先级、旋转 / 组合 / 锁定等通用编辑的交互规格、待决项与设计稿位置。
 
 [白板标签插件](./tasks/whiteboard-tag-plugin/README.md) 记录标签插件的数据模型、为它补的 SDK 通用倾斜与元素文字输入、设计稿位置与验收清单。

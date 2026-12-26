@@ -90,7 +90,11 @@ export class SelectingState implements InteractionState {
       state.hitElements.length === 0 &&
       isPointInAnySelectedGroupBounds(board, selectedElements, startPoint.x, startPoint.y);
     state.hitSelectedGroupBounds = isHitSelectedGroupBounds;
-    if (e.shiftKey && !state.hitElements.length && !isHitSelectedGroupBounds) {
+    if (
+      (e.shiftKey || board.additiveSelection) &&
+      !state.hitElements.length &&
+      !isHitSelectedGroupBounds
+    ) {
       for (const element of selectedElements) state.initialIds.add(element.id);
     }
 
@@ -158,7 +162,7 @@ export class SelectingState implements InteractionState {
 
     let selectedElements: BoardElement[] = board.selection.selectedElements;
 
-    const isMultiSelect = e.ctrlKey || e.metaKey;
+    const isMultiSelect = board.additiveSelection || e.ctrlKey || e.metaKey;
     const hitElements = this.lockedHit && !this.moved ? [this.lockedHit] : this.hitElements;
 
     if (!this.hitSelectedGroupBounds && !this.moved && hitElements && hitElements.length > 0) {

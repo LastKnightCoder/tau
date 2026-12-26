@@ -64,6 +64,7 @@ import CreateToolHint from "./components/CreateToolHint";
 import HandwriteToolBar from "./components/HandwriteToolBar";
 import ReadonlyNotice from "./components/ReadonlyNotice";
 import AttributeSetter from "./components/AttributeSetter";
+import { TouchInspectorDock } from "./components/Toolbar/TouchSelection";
 import PresentationCreator from "./components/PresentationCreator";
 import PresentationMode from "./components/PresentationMode";
 import StatusBar from "./components/StatusBar";
@@ -81,6 +82,8 @@ import {
   usePreventTextSelection,
   useCreateToolCursor,
 } from "./hooks";
+import { RICHTEXT_TOOL_ID } from "./constants/tools";
+import { installTouchNavigation } from "./interactions/touchNavigation";
 import ContextMenuLayer, {
   type ContextMenuItem,
   type BuildMenuItemsParams,
@@ -134,6 +137,8 @@ export interface WhiteboardProps {
   showSidebar?: boolean;
   showToolbar?: boolean;
   showAttributeSetter?: boolean;
+  showInspectorDock?: boolean;
+  onCloseInspectorDock?: () => void;
   showStatusBar?: boolean;
   /** 宿主追加在右下状态栏末尾的控件（如协作入口），演示模式下随状态栏隐藏 */
   statusBarEnd?: React.ReactNode;
@@ -281,6 +286,8 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       showSidebar = false,
       showToolbar,
       showAttributeSetter,
+      showInspectorDock = false,
+      onCloseInspectorDock,
       showStatusBar = true,
       statusBarEnd,
       onPresentationModeChange,
@@ -290,6 +297,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
     // 文档版本过高时强制只读：工具栏/属性条一律隐藏，只留只读提示条
     const documentVersion = version ?? 1;
     const documentTooNew = !isDocumentVersionSupported(documentVersion);
+    const ink = props.document?.ink;
     const toolbarVisible = !documentTooNew && (showToolbar ?? !readonly);
     const attributeSetterVisible = !documentTooNew && (showAttributeSetter ?? !readonly);
 
@@ -532,7 +540,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       noneCenterConnectArrows,
       centerConnectAndSelectedArrows,
       isolateStaticSelection,
-    } = useElementsSorting(filteredChildren, selection);
+    } = useElementsSorting(filteredChildren, selection, filteredChildren === ink?.model.plainLayer);
 
     // 获取视口控制函数
     const { handleZoomIn, handleZoomOut, handleZoomTo, handleFitAll, handleFitSelection } =
@@ -621,7 +629,16 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
         if (!ownsBoardEvent(board, event.nativeEvent)) return;
         if (!claimBoardPointer(board, event.nativeEvent)) return;
         // 必须最先同步置位，拦截随后触发的 selectstart，防止拖拽/框选时误选 HTML 文字
-        if (!isEditableTarget(event.target)) containerRef.current?.focus({ preventScroll: true });
+        if (!isEditableTarget(event.target)) {
+          // 触摸创建正文框后，兼容鼠标事件会把已打开的键盘焦点抢回画布。
+          if (
+            board.document?.touchControls &&
+            event.pointerType === "touch" &&
+            board.activeTool === RICHTEXT_TOOL_ID
+          )
+            event.preventDefault();
+          containerRef.current?.focus({ preventScroll: true });
+        }
         markInteracting(event.target);
         cancelPointerMove();
         setPointerViewport(event);
@@ -722,12 +739,26 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       board.snap.setGridSize(gridVisible ? DEFAULT_GRID_SIZE : null);
     }, [board, gridVisible]);
 
+    // 先恢复触屏画布的坐标和命中区域，避免首个手势落到默认视口或被稍后的恢复覆盖。
+    const touchControls = props.document?.touchControls;
+    useLayoutEffect(() => {
+      const root = containerRef.current;
+      if (!root) return;
+      BOARD_TO_CONTAINER.set(board, root);
+      if (touchControls) return observeViewport(board, root, props.viewportMemory);
+    }, [board, touchControls, props.viewportMemory]);
+
+    useLayoutEffect(() => {
+      const root = containerRef.current;
+      if (root && touchControls && !drawingInk && !isPresentationMode)
+        return installTouchNavigation(board, root);
+    }, [board, touchControls, drawingInk, isPresentationMode]);
+
     // 设置容器，添加和清理事件监听器
     useEffect(() => {
       const container = containerRef.current;
       if (!container) return;
 
-      BOARD_TO_CONTAINER.set(board, container);
       board.setActive(true);
 
       const scopedHandleOnPaste = (event: ClipboardEvent) => {
@@ -855,8 +886,9 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
 
     useEffect(() => {
       const container = containerRef.current;
-      if (container) return observeViewport(board, container, props.viewportMemory);
-    }, [board, props.viewportMemory]);
+      if (container && !touchControls)
+        return observeViewport(board, container, props.viewportMemory);
+    }, [board, touchControls, props.viewportMemory]);
 
     // 演示相关处理函数
     const handleStartPresentation = useMemoizedFn((sequenceId: string) => {
@@ -893,7 +925,7 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                         tabIndex={0}
                         className={cn(
                           "[:fullscreen]:w-screen [:fullscreen]:h-screen [:fullscreen]:bg-surface relative h-full min-w-0 flex-1",
-                          !isPresentationMode && createToolCursor,
+                          !isPresentationMode && !(ink && drawingInk) && createToolCursor,
                           className
                         )}
                         style={style}
@@ -935,15 +967,19 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                         onDragLeave={handleOnDragLeave}
                       >
                         <div className="relative h-full w-full">
-                          {toolbarVisible ? (
+                          {toolbarVisible && !ink ? (
                             <Toolbar />
                           ) : documentTooNew ? (
                             <ReadonlyNotice onUpgradeApp={props.onUpgradeApp} />
                           ) : null}
-                          {toolbarVisible && (
+                          {toolbarVisible && !(ink && drawingInk) && (
                             <CreateToolHint visible={toolbarVisible} avoidRef={statusBarRef} />
                           )}
-                          {toolbarVisible && <HandwriteToolBar />}
+                          {toolbarVisible && !ink && <HandwriteToolBar />}
+                          {ink &&
+                            !isPresentationMode &&
+                            !documentTooNew &&
+                            showToolbar !== false && <ink.Layer readonly={!!readonly} />}
 
                           {/* 只裁剪平移余量，避免浏览器为显示文字光标滚动舞台，导致指针与画面错位。 */}
                           <div
@@ -984,23 +1020,33 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                               }
                             }}
                           >
-                            <BoardContent
-                              cameraRef={cameraRef}
-                              board={board}
-                              viewPort={viewPort}
-                              centerConnectArrows={centerConnectArrows}
-                              noneCenterConnectArrows={noneCenterConnectArrows}
-                              centerConnectAndSelectedArrows={centerConnectAndSelectedArrows}
-                              isolateStaticSelection={isolateStaticSelection}
-                              gridVisible={gridVisible}
-                              connectPointOverlayRef={connectPointOverlayRef}
-                              peers={peers}
-                            />
+                            {(!touchControls || (viewPort.width > 0 && viewPort.height > 0)) && (
+                              <BoardContent
+                                cameraRef={cameraRef}
+                                board={board}
+                                viewPort={viewPort}
+                                centerConnectArrows={centerConnectArrows}
+                                noneCenterConnectArrows={noneCenterConnectArrows}
+                                centerConnectAndSelectedArrows={centerConnectAndSelectedArrows}
+                                isolateStaticSelection={isolateStaticSelection}
+                                gridVisible={gridVisible}
+                                connectPointOverlayRef={connectPointOverlayRef}
+                                peers={peers}
+                              />
+                            )}
                           </div>
 
                           <CreationPreviewBadge board={board} />
 
-                          {attributeSetterVisible && <AttributeSetter />}
+                          {attributeSetterVisible &&
+                            !(
+                              ink &&
+                              (drawingInk ||
+                                (selection.selectedElements.length > 0 &&
+                                  selection.selectedElements.every(
+                                    n => n.type === "handwrite" && !n.locked && !n.groupId
+                                  )))
+                            ) && <AttributeSetter />}
                         </div>
 
                         <PresentationCreator />
@@ -1033,6 +1079,10 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                         />
                         {extensionsRuntime.renderLayers("canvas")}
                       </div>
+
+                      {showInspectorDock && !isPresentationMode && !readonly && (
+                        <TouchInspectorDock onClose={() => onCloseInspectorDock?.()} />
+                      )}
 
                       {extensionsRuntime.renderLayers("outside")}
                     </div>

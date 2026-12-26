@@ -488,6 +488,79 @@ pub(crate) fn ensure_source(tx: &rusqlite::Connection, now: i64) -> Result<Optio
 }
 
 /// 契约、正文关系和引用差集由调用方的同一主库事务提交。
+pub(super) fn adjust_entity_counts(
+    tx: &Transaction,
+    deltas: BTreeMap<(String, String, String), i64>,
+    now: i64,
+) -> Result<(), String> {
+    // 首次写入即使没有实体引用，也要建立资料库来源并校验已有复制材料。
+    let source = ensure_source(tx, now)?;
+    let mut target_deltas: std::collections::BTreeMap<(String, i64), i64> =
+        std::collections::BTreeMap::new();
+    for ((origin, kind, entity), delta) in deltas {
+        if delta == 0 || source.as_ref() != Some(&origin) {
+            continue;
+        }
+        let table = match kind.as_str() {
+            "data-table" => "data_tables",
+            "whiteboard-content" => "white_board_contents",
+            _ => continue,
+        };
+        let target: Option<(i64, i64)> = tx.query_row(&format!("SELECT e.local_id,coalesce(t.ref_count,0) FROM entity_identities e JOIN {table} t ON t.id=e.local_id AND t.create_time=e.created_at WHERE e.entity_kind=?1 AND e.entity_id=?2 AND e.retired_at IS NULL"), params![kind, entity], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(|e| fail(&e.to_string()))?;
+        let Some((id, _)) = target else {
+            continue;
+        };
+        let entry = target_deltas.entry((kind, id)).or_default();
+        *entry = entry
+            .checked_add(delta)
+            .ok_or_else(|| fail("实体引用数无效"))?;
+    }
+    for ((kind, id), delta) in target_deltas {
+        if delta == 0 {
+            continue;
+        }
+        let (table, pending, key) = if kind == "data-table" {
+            ("data_tables", "data_table_pending_releases", "table_id")
+        } else {
+            (
+                "white_board_contents",
+                "white_board_content_pending_releases",
+                "content_id",
+            )
+        };
+        let before: i64 = tx
+            .query_row(
+                &format!("SELECT coalesce(ref_count,0) FROM {table} WHERE id=?1"),
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|e| fail(&e.to_string()))?;
+        let after = before
+            .checked_add(delta)
+            .filter(|value| *value >= 0)
+            .ok_or_else(|| fail("实体引用数无效"))?;
+        tx.execute(
+            &format!("UPDATE {table} SET ref_count=?1 WHERE id=?2"),
+            params![after, id],
+        )
+        .map_err(|e| fail(&e.to_string()))?;
+        if kind == "data-table" && (before == 0) != (after == 0) {
+            table_contents(tx, id, if after == 0 { -1 } else { 1 }, now)?;
+        }
+        if after == 0 {
+            tx.execute(
+                &format!("INSERT OR IGNORE INTO {pending}({key},released_at) VALUES (?1,?2)"),
+                params![id, now],
+            )
+            .map_err(|e| fail(&e.to_string()))?;
+        } else {
+            tx.execute(&format!("DELETE FROM {pending} WHERE {key}=?1"), [id])
+                .map_err(|e| fail(&e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn write(
     tx: &Transaction,
     content_id: i64,
@@ -607,70 +680,7 @@ pub(super) fn write(
             .entry((source.clone(), kind.clone(), entity.clone()))
             .or_default() += 1;
     }
-    let source = ensure_source(tx, now)?;
-    let mut target_deltas: std::collections::BTreeMap<(String, i64), i64> =
-        std::collections::BTreeMap::new();
-    for ((origin, kind, entity), delta) in deltas {
-        if delta == 0 || source.as_ref() != Some(&origin) {
-            continue;
-        }
-        let table = match kind.as_str() {
-            "data-table" => "data_tables",
-            "whiteboard-content" => "white_board_contents",
-            _ => continue,
-        };
-        let target: Option<(i64, i64)> = tx.query_row(&format!("SELECT e.local_id,coalesce(t.ref_count,0) FROM entity_identities e JOIN {table} t ON t.id=e.local_id AND t.create_time=e.created_at WHERE e.entity_kind=?1 AND e.entity_id=?2 AND e.retired_at IS NULL"), params![kind, entity], |row| Ok((row.get(0)?, row.get(1)?))).optional().map_err(|e| fail(&e.to_string()))?;
-        let Some((id, _)) = target else {
-            continue;
-        };
-        let entry = target_deltas.entry((kind, id)).or_default();
-        *entry = entry
-            .checked_add(delta)
-            .ok_or_else(|| fail("实体引用数无效"))?;
-    }
-    for ((kind, id), delta) in target_deltas {
-        if delta == 0 {
-            continue;
-        }
-        let (table, pending, key) = if kind == "data-table" {
-            ("data_tables", "data_table_pending_releases", "table_id")
-        } else {
-            (
-                "white_board_contents",
-                "white_board_content_pending_releases",
-                "content_id",
-            )
-        };
-        let before: i64 = tx
-            .query_row(
-                &format!("SELECT coalesce(ref_count,0) FROM {table} WHERE id=?1"),
-                [id],
-                |row| row.get(0),
-            )
-            .map_err(|e| fail(&e.to_string()))?;
-        let after = before
-            .checked_add(delta)
-            .filter(|value| *value >= 0)
-            .ok_or_else(|| fail("实体引用数无效"))?;
-        tx.execute(
-            &format!("UPDATE {table} SET ref_count=?1 WHERE id=?2"),
-            params![after, id],
-        )
-        .map_err(|e| fail(&e.to_string()))?;
-        if kind == "data-table" && (before == 0) != (after == 0) {
-            table_contents(tx, id, if after == 0 { -1 } else { 1 }, now)?;
-        }
-        if after == 0 {
-            tx.execute(
-                &format!("INSERT OR IGNORE INTO {pending}({key},released_at) VALUES (?1,?2)"),
-                params![id, now],
-            )
-            .map_err(|e| fail(&e.to_string()))?;
-        } else {
-            tx.execute(&format!("DELETE FROM {pending} WHERE {key}=?1"), [id])
-                .map_err(|e| fail(&e.to_string()))?;
-        }
-    }
+    adjust_entity_counts(tx, deltas, now)?;
     let content_json = serialized(content)?;
     let contracts_json = serialized(contracts)?;
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);

@@ -1,9 +1,9 @@
 {
   "protocolEpoch": 1,
-  "schemaRevision": 59,
+  "schemaRevision": 60,
   "profile": {
     "version": 1,
-    "hash": "be5edecf932a222253047a7669e2280f9950af0f567ff3fe505bd15a00eab495",
+    "hash": "f45b982bc90b6238754631e354d3704c4eed8d87c25b81ecafd535775fbcb15d",
     "tables": [
       {
         "name": "articles",
@@ -12231,7 +12231,7 @@
       },
       {
         "name": "white_boards",
-        "sql": "CREATE TABLE white_boards (\n            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,\n            create_time INTEGER NOT NULL,\n            update_time INTEGER NOT NULL,\n            tags TEXT,\n            title TEXT,\n            description TEXT,\n            snapshot TEXT\n        , white_board_content_ids TEXT DEFAULT '[]', active_white_board_content_id INTEGER DEFAULT NULL, document_id TEXT REFERENCES whiteboard_documents(document_id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED)",
+        "sql": "CREATE TABLE white_boards (\n            id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,\n            create_time INTEGER NOT NULL,\n            update_time INTEGER NOT NULL,\n            tags TEXT,\n            title TEXT,\n            description TEXT,\n            snapshot TEXT\n        , white_board_content_ids TEXT DEFAULT '[]', active_white_board_content_id INTEGER DEFAULT NULL, document_id TEXT REFERENCES whiteboard_documents(document_id) ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED, cover_ref TEXT, imported_cover_ref TEXT)",
         "columns": [
           {
             "name": "id",
@@ -12302,6 +12302,20 @@
             "notNull": false,
             "primaryKey": 0,
             "defaultValue": null
+          },
+          {
+            "name": "cover_ref",
+            "type": "TEXT",
+            "notNull": false,
+            "primaryKey": 0,
+            "defaultValue": null
+          },
+          {
+            "name": "imported_cover_ref",
+            "type": "TEXT",
+            "notNull": false,
+            "primaryKey": 0,
+            "defaultValue": null
           }
         ],
         "foreignKeys": [
@@ -12341,8 +12355,20 @@
               "emptyValues": [[{ "kind": "null" }]]
             }
           },
+          {
+            "id": "cover_ref",
+            "columns": ["cover_ref"],
+            "codec": "resource-appearance@1",
+            "codecReferences": [{ "targetTable": "resource_blobs", "required": true }]
+          },
           { "id": "create_time", "columns": ["create_time"] },
           { "id": "description", "columns": ["description"] },
+          {
+            "id": "imported_cover_ref",
+            "columns": ["imported_cover_ref"],
+            "codec": "resource-appearance@1",
+            "codecReferences": [{ "targetTable": "resource_blobs", "required": true }]
+          },
           { "id": "snapshot", "columns": ["snapshot"], "codec": "whiteboard-directory-value@1" },
           { "id": "tags", "columns": ["tags"], "codec": "set@1" },
           { "id": "title", "columns": ["title"], "codec": "whiteboard-directory-value@1" },
@@ -12358,8 +12384,10 @@
         ],
         "groups": [
           ["$ref:[\"document_id\"]"],
+          ["cover_ref"],
           ["create_time"],
           ["description"],
+          ["imported_cover_ref"],
           ["snapshot"],
           ["tags"],
           ["title"],
@@ -12579,23 +12607,11 @@
     ]
   },
   "source": {
-    "sql": "571f9f06dec3305a39d45bfe6444fbd6d1ed8c06",
-    "replicaSql": "dcb0caec1e7d402a6fc32d1092c191175057c52a",
-    "material": "fab2811f3efdf0545a1d6c9ee9854b782f9ef788c2bbd62dd667a023bf270dc0",
-    "migrations": "826f62af0feb14d2c50dc89b279fad0201f87135f4aeceb8dca277b0325c99dd",
-    "desktopMigrations": "5058944593c469c37a314eaa826af418b8dc3973e03863b2f3dcd37835fa740d"
-  },
-  "previous": {
-    "protocolEpoch": 1,
-    "revision": 58,
-    "profile": "a4ce4e5247d46110fb944d69cf39258a82c8723450cc238e0794f75af723be26",
-    "sql": "58302a48e062e0b3bf70fe2f3fa10388dd8f54b4",
-    "replicaSql": "d9e3367f37ba5c646f00d611af78991d04afe3e7",
-    "material": "7e4a480d5190feee0fb48cfccb429021f75ca84af4d6cfc420e285883df09740",
-    "migrations": "826f62af0feb14d2c50dc89b279fad0201f87135f4aeceb8dca277b0325c99dd",
-    "desktopMigrations": "5058944593c469c37a314eaa826af418b8dc3973e03863b2f3dcd37835fa740d",
-    "table": "pomodoro_presets",
-    "definition": "CREATE TABLE pomodoro_presets (\n        id INTEGER PRIMARY KEY AUTOINCREMENT,\n        name TEXT NOT NULL,\n        mode TEXT NOT NULL,\n        duration_min INTEGER NOT NULL DEFAULT 25,\n        sort_order INTEGER NOT NULL DEFAULT 0,\n        archived INTEGER NOT NULL DEFAULT 0,\n        create_time INTEGER NOT NULL,\n        update_time INTEGER NOT NULL\n      , rounds INTEGER NOT NULL DEFAULT 1, break_min INTEGER NOT NULL DEFAULT 5, long_break_min INTEGER NOT NULL DEFAULT 15, auto_advance INTEGER NOT NULL DEFAULT 1)"
+    "sql": "0d9897081c0b70e48ce9d883655f2026522eb9ad",
+    "replicaSql": "9cdf27d0a27b81ec73fb36777b754e2f732eb97b",
+    "material": "508be7d401027dce4ba2b290d528d6497ec4e49872af7f4ffe9417d7015a92cc",
+    "migrations": "dc535beb10ad8592ed628d1d3fe6d3f01fc35f0c7d70d35836951aa3b7f9149c",
+    "desktopMigrations": "a2a7e59ca9c7ee0e84064652618d592d58e2e77d6b6e83719ba153afb4a8a81b"
   },
   "nullableColumns": [
     {

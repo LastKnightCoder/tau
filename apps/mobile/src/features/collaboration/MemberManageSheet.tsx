@@ -37,8 +37,11 @@ export function MemberManageSheet(props: {
   const context = useCollaborationStatusI18n();
   const roomContext = useRoomI18n();
   const { t, locale } = roomContext;
-  const session = useCollaborationStore(state =>
-    state.sessions.find(item => item.id === props.documentId)
+  const board = useCollaborationStore(state =>
+    state.boards.find(item => item.id === props.documentId)
+  );
+  const session = useCollaborationStore(
+    state => board ?? state.sessions.find(item => item.id === props.documentId)
   );
   const requests = useCollaborationStore(state =>
     state.requests.filter(request => request.documentId === props.documentId)
@@ -213,51 +216,53 @@ export function MemberManageSheet(props: {
           ))}
         </div>
 
-        <div className="divide-line-2 border-line-2 mt-4 divide-y border-t">
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={() => {
-                setConfirming({
-                  kind: "leave",
-                  owner: true,
-                  action: async () => {
-                    await runLeaveCollab(
-                      documentId => collaborationManager.leave(documentId),
-                      props.documentId,
-                      true
-                    );
-                    props.onExit();
-                  },
-                });
-              }}
-              className="text-tag-5 flex w-full items-center justify-center gap-2 py-3.5 text-[14px] font-bold"
-            >
-              <Trash2 size={16} /> {t("leave.owner.label")}
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => {
-                setConfirming({
-                  kind: "leave",
-                  owner: false,
-                  action: async () => {
-                    await runLeaveCollab(
-                      documentId => collaborationManager.leave(documentId),
-                      props.documentId,
-                      false
-                    );
-                    props.onExit();
-                  },
-                });
-              }}
-              className="text-tag-5 flex w-full items-center justify-center gap-2 py-3.5 text-[14px] font-bold"
-            >
-              <LogOut size={16} /> {t("leave.member.confirm")}
-            </button>
-          )}
-        </div>
+        {!board && (
+          <div className="divide-line-2 border-line-2 mt-4 divide-y border-t">
+            {isOwner ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirming({
+                    kind: "leave",
+                    owner: true,
+                    action: async () => {
+                      await runLeaveCollab(
+                        documentId => collaborationManager.leave(documentId),
+                        props.documentId,
+                        true
+                      );
+                      props.onExit();
+                    },
+                  });
+                }}
+                className="text-tag-5 flex w-full items-center justify-center gap-2 py-3.5 text-[14px] font-bold"
+              >
+                <Trash2 size={16} /> {t("leave.owner.label")}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirming({
+                    kind: "leave",
+                    owner: false,
+                    action: async () => {
+                      await runLeaveCollab(
+                        documentId => collaborationManager.leave(documentId),
+                        props.documentId,
+                        false
+                      );
+                      props.onExit();
+                    },
+                  });
+                }}
+                className="text-tag-5 flex w-full items-center justify-center gap-2 py-3.5 text-[14px] font-bold"
+              >
+                <LogOut size={16} /> {t("leave.member.confirm")}
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <MobileConfirmDialog

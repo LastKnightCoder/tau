@@ -86,7 +86,7 @@ describe("WhiteboardTable 元信息", () => {
       title: "规划",
       description: "季度目标",
       tags: ["工作"],
-      snapshot: "/cover.png",
+      snapshot: "https://img.example.org/cover.png",
       whiteboardContentList: [
         { name: "第一页", data: pageData("a") },
         { name: "第二页", data: pageData("b") },
@@ -98,6 +98,15 @@ describe("WhiteboardTable 元信息", () => {
 
     expect(updated.title).toBe("Q4 规划");
     expect(updated.description).toBe("季度目标");
+    expect(updated.snapshot).toBe("https://img.example.org/cover.png");
+    for (const snapshot of [
+      "/cover.png",
+      "https://img.example.org/c.png?token=temp",
+      "tau-resource:" + "a".repeat(64),
+    ]) {
+      expect(() => WhiteboardTable.updateWhiteboardMeta(db, board.id, { snapshot })).toThrow();
+      expect(WhiteboardTable.getWhiteboard(db, board.id).snapshot).toBe(updated.snapshot);
+    }
     expect(updated.tags).toEqual(["工作"]);
     expect(updated.whiteboardContentIds).toEqual(board.whiteboardContentIds);
     expect(updated.whiteboardContentList).toEqual(before);
@@ -108,7 +117,7 @@ describe("WhiteboardTable 元信息", () => {
       title: "灵感",
       description: "京都",
       tags: ["生活", "旅行"],
-      snapshot: "/cover.png",
+      snapshot: "https://img.example.org/cover.png",
       whiteboardContentList: [{ name: "灵感板", data: pageData("a") }],
     });
 
@@ -121,6 +130,14 @@ describe("WhiteboardTable 元信息", () => {
     expect(updated.title).toBe("灵感");
     expect(updated.description).toBe("");
     expect(updated.snapshot).toBe("");
+    // 旧窗口还在上传时，另一设备已经移除了封面。
+    expect(() =>
+      WhiteboardTable.updateWhiteboardMeta(db, board.id, {
+        expectedCover: { createTime: board.createTime, snapshot: board.snapshot },
+        snapshot: "https://img.example.org/late.png",
+      })
+    ).toThrow();
+    expect(WhiteboardTable.getWhiteboard(db, board.id).snapshot).toBe("");
     expect(updated.tags).toEqual([]);
     expect(updated.whiteboardContentList).toHaveLength(1);
   });

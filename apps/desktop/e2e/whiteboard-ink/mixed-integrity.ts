@@ -66,6 +66,7 @@ export interface InkPoint {
   x: number;
   y: number;
   pressure: number;
+  time: number;
 }
 
 function verifyPageProjection(record: Record<string, unknown>, node: WhiteboardElementSnapshot) {
@@ -83,15 +84,18 @@ export function verifyMixedDocument(
   directory: string,
   before: WhiteboardSnapshot,
   after: WhiteboardSnapshot,
-  expected: InkPoint[][]
+  expected: InkPoint[][],
+  origins: { x: number; y: number }[],
+  logical: readonly WhiteboardElementSnapshot[]
 ) {
   assert.deepEqual(
     after.pages.map(page => page.id),
     before.pages.map(page => page.id)
   );
-  const original = before.pages.find(p => p.id === "p")!,
-    page = after.pages.find(p => p.id === "p")!;
-  const fresh = page.children.slice(original.children.length);
+  const original = before.pages.find(p => p.id === "p"),
+    page = after.pages.find(p => p.id === "p");
+  assert.ok(original && page, "混排稿重开前后必须保留书写页");
+  const fresh = logical.slice(original.children.length);
   assert.deepEqual({ ...after, pages: [] }, { ...before, pages: [] });
   assert.deepEqual(
     after.pages.find(p => p.id === "reference"),
@@ -103,9 +107,10 @@ export function verifyMixedDocument(
     assert.deepEqual(page.children[i], node, `历史元素 ${node.id}`)
   );
   fresh.forEach((stroke, index) => {
-    const samples = stroke.children.flatMap(
-      segment => segment.data.points as unknown as InkPoint[]
-    );
+    const origin = origins[index];
+    const samples = stroke.children
+      .flatMap(segment => segment.data.points as unknown as InkPoint[])
+      .map(p => ({ ...p, x: p.x + origin.x, y: p.y + origin.y }));
     assert.equal(stroke.type, "handwrite");
     const input = expected[index];
     if (samples.length !== input.length) {
@@ -123,6 +128,8 @@ export function verifyMixedDocument(
     }
     samples.forEach((point, i) => {
       const target = expected[index][i];
+      // 笔速取决于相邻采样时间，坐标和压力相同也可能重建出不同的笔锋。
+      assert.equal(point.time, target.time, `笔 ${index} 点 ${i} 的相对时间`);
       for (const key of ["x", "y", "pressure"] as const)
         assert.ok(
           Math.abs(point[key] - target[key]) < 0.001,
@@ -138,7 +145,8 @@ export function verifyMixedDocument(
       .prepare(
         "SELECT snapshot,state,revision_hash,revision FROM whiteboard_documents WHERE document_id=?"
       )
-      .get("ink-bench")!;
+      .get("ink-bench");
+    assert.ok(row, "混排稿缺少落盘检查点");
     assert.deepEqual(JSON.parse(String(row.snapshot)), after);
     assert.equal(
       createHash("sha256")

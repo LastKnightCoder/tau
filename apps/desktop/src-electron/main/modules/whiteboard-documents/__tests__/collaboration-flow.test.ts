@@ -255,7 +255,7 @@ const remoteTitle = (roomId: string) => {
     doc.destroy();
   }
 };
-async function sharedBoard(owner: Side) {
+async function sharedBoard(owner: Side, kind: "board" | "standalone" = "board") {
   const source = new Y.Doc(),
     model = new WhiteboardModel(source);
   model.submit(
@@ -271,7 +271,7 @@ async function sharedBoard(owner: Side) {
     owner.database,
     "board",
     Y.encodeStateAsUpdate(source),
-    "board"
+    kind
   );
   const pageIds = model.read().pages.map(page => page.id);
   model.dispose();
@@ -760,6 +760,55 @@ async function unshare(
   return running;
 }
 
+it("独立页共享时成员新增的页进入完整恢复板，原引用和原稿保持不变", async () => {
+  const owner = await side("作者", 1, "A");
+  const { created, room } = await sharedBoard(owner, "standalone");
+  const original = () =>
+    owner.db
+      .prepare("SELECT state FROM whiteboard_documents WHERE document_id=?")
+      .pluck()
+      .get(created.documentId);
+  const before = original();
+  const lease = await call(owner, "open", "A", created.contentIds[0], "owner-open");
+  await call(owner, "remote-open", lease.leaseId, URL);
+  const { member, lease: memberLease } = await joinMember(owner, room.documentId);
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, call(member, "snapshot", memberLease.leaseId).state);
+  const model = new WhiteboardModel(doc);
+  try {
+    const vector = Y.encodeStateVector(doc);
+    model.submit([{ type: "create_page", title: "成员页" }], null);
+    await call(
+      member,
+      "append",
+      memberLease.leaseId,
+      randomUUID(),
+      Y.encodeStateAsUpdate(doc, vector)
+    );
+    await call(member, "remote-sync", memberLease.leaseId);
+    await expect(unshare(owner, lease.leaseId, "close")).resolves.toMatchObject({
+      recovered: true,
+    });
+    expect(original()).toEqual(before);
+    expect(
+      owner.db
+        .prepare("SELECT content_id FROM whiteboard_document_pages WHERE document_id=?")
+        .pluck()
+        .all(created.documentId)
+    ).toEqual([created.contentIds[0]]);
+    expect(
+      owner.db
+        .prepare(`SELECT c.name FROM whiteboard_documents d JOIN whiteboard_document_pages p USING(document_id)
+    JOIN white_board_contents c ON c.id=p.content_id WHERE d.board_id IS NOT NULL AND p.visible=1 ORDER BY p.page_index`)
+        .pluck()
+        .all()
+    ).toEqual(["第一页", "成员页"]);
+  } finally {
+    model.dispose();
+    doc.destroy();
+  }
+});
+
 it("作者结束共享：房间关闭、本机留下不带共享身份的白板，之后可用新房间再次共享", async () => {
   const owner = await side("作者", 1, "A");
   const { created, pageIds, room } = await sharedBoard(owner);
@@ -874,21 +923,24 @@ it.each(["command", "reopen"] as const)(
     const lease = await call(owner, "open", "A", created.contentIds[0], "owner-unshare");
     await call(owner, "remote-open", lease.leaseId, URL);
     await edit(owner, lease.leaseId, "·保留");
-    const installation = (
-      owner.module as unknown as {
-        installation: { install(...args: unknown[]): Promise<unknown> };
-      }
-    ).installation;
-    const install = vi.spyOn(installation, "install").mockRejectedValueOnce(new Error("disk full"));
+    owner.db.exec(
+      "CREATE TEMP TRIGGER fail_return BEFORE UPDATE ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'disk full'); END"
+    );
     await expect(unshare(owner, lease.leaseId, "close", "finish-share")).rejects.toThrow(
       "disk full"
     );
     expect(
       server.store.db.prepare("SELECT status FROM documents WHERE id=?").get(room.documentId)
     ).toEqual({ status: "closed" });
-    const candidate = owner.store.db
-      .prepare("SELECT record FROM migrations WHERE operation_id=?")
-      .get("finish-share") as { record: string };
+    const key = `whiteboard-unshare:A:${created.documentId}`;
+    const failed = owner.store.get<{ candidate: string; candidateHash: string } | null>(key, null);
+    if (!failed?.candidate) throw new Error("关房后丢失候选");
+    const expected = new WhiteboardModel(new Y.Doc());
+    Y.applyUpdate(expected.doc, Buffer.from(failed.candidate, "base64"));
+    const title = expected.read().title;
+    expected.dispose();
+    expected.doc.destroy();
+    owner.db.exec("DROP TRIGGER fail_return");
     const later = Date.now() + 20 * 60_000;
     const now = vi.spyOn(Date, "now").mockReturnValue(later);
     try {
@@ -899,19 +951,13 @@ it.each(["command", "reopen"] as const)(
       } else {
         await call(owner, "open", "A", created.contentIds[0], "retry-unshare");
       }
-      const completed = owner.store.db
-        .prepare("SELECT record FROM migrations WHERE operation_id=?")
-        .get("finish-share") as { record: string };
-      expect(JSON.parse(completed.record).plan.fingerprint.candidateHash).toBe(
-        JSON.parse(candidate.record).plan.fingerprint.candidateHash
-      );
-      expect(JSON.parse(completed.record).plan.prepared.candidate).toBe("");
+      expect(owner.store.get(key, null)).toBeNull();
       const opened = await call(owner, "open", "A", created.contentIds[0], "after-unshare");
       expect(isShared(owner, opened.leaseId)).toBe(false);
-      expect(localTitle(owner, opened.leaseId)).toContain("保留");
+      expect(localTitle(owner, opened.leaseId)).toBe(title);
+      expect(title).toContain("保留");
     } finally {
       now.mockRestore();
-      install.mockRestore();
     }
   }
 );
@@ -1052,7 +1098,7 @@ it.each(["resume", "reopen"] as const)(
     await call(owner, "remote-open", lease.leaseId, URL);
     const installation = (owner.module as any).installation;
     const prepare = vi
-      .spyOn(installation, "prepare")
+      .spyOn(installation, "prepareReturn")
       .mockRejectedValueOnce(new Error("disk full before prepare"));
     const closing = call(owner, "unshare", lease.leaseId, {
       operationId: "close-probe",
@@ -1062,9 +1108,9 @@ it.each(["resume", "reopen"] as const)(
     await acknowledgeDrains(owner);
     await failed;
     prepare.mockRestore();
-    expect(server.store.document(room.documentId).status).toBe("closed");
+    expect(server.store.document(room.documentId).status).toBe("active");
     expect(owner.store.get(`whiteboard-unshare:A:${created.documentId}`, null)).toMatchObject({
-      remoteDone: true,
+      operationId: "close-probe",
     });
     await expect(edit(owner, lease.leaseId, "失败后新编辑")).rejects.toThrow();
     expect(call(owner, "share-status", "A", created.documentId).unshare).toMatchObject({

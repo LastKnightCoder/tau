@@ -1,6 +1,6 @@
 import { queryClient } from "@/queryClient";
 import { WhiteboardDocumentClient } from "./client";
-import { IndexedWhiteboardOutbox } from "./outbox";
+import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import { WhiteboardRemoteSync } from "./remote";
 import { whiteboardShareStatusKey } from "./keys";
 import {
@@ -9,7 +9,10 @@ import {
   whiteboardRemoteBackend,
 } from "@/commands/whiteboard-document";
 import type { WhiteboardDocumentTarget } from "@/types/whiteboard-document";
-const outbox = new IndexedWhiteboardOutbox();
+const outbox = new IndexedWhiteboardOutbox(import.meta.env.MODE === "whiteboard-benchmark");
+export function prepareWhiteboardWriter() {
+  outbox.prepare();
+}
 // 未提交的 React 渲染也会查询入口，不能只依赖挂载后的 release 清理注册表。
 const entries = new Map<string, WeakRef<WhiteboardDocumentEntry>>();
 const retiredEntries = new FinalizationRegistry<string>(key => {

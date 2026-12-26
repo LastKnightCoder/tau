@@ -184,7 +184,7 @@ pub fn plugin_pomodoro(
         }
         drop(conn);
         let result = match action {
-            "active" => pomodoro_get_active_session(app, time_zone, Some(context)),
+            "active" => read_active_session(app, time_zone, Some(context)),
             "pause" => pomodoro_pause_session(app, time_zone, Some(context)),
             "resume" => pomodoro_resume_session(app, time_zone, Some(context)),
             "skipBreak" => pomodoro_skip_break(app, time_zone, Some(context)),

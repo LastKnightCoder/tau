@@ -219,8 +219,14 @@ export class NodeTreeHistory extends Y.UndoManager {
     )
       return true;
     // 旧值因远端竞争无法恢复时，不能再删掉当前值使必需属性变成缺失。
-    for (let previous = item.left; previous; previous = previous.left)
-      if (Y.isDeleted(source.deletions, previous.id)) return false;
+    for (let previous = item.left; previous; previous = previous.left) {
+      // 同一撤销步中写入又被替换的中间值不会恢复，不能将它当成原有属性。
+      if (
+        Y.isDeleted(source.deletions, previous.id) &&
+        !Y.isDeleted(source.insertions, previous.id)
+      )
+        return false;
+    }
     return true;
   }
   override stopCapturing(): void {

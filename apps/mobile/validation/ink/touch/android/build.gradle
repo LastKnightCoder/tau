@@ -1,0 +1,16 @@
+buildscript {
+    repositories { google(); mavenCentral() }
+    dependencies { classpath "com.android.tools.build:gradle:8.11.0" }
+}
+
+apply plugin: "com.android.application"
+repositories { google(); mavenCentral() }
+
+android {
+    namespace "com.txiong.tau.inklab.touch"
+    compileSdk 36
+    defaultConfig {
+        minSdk 33
+        targetSdk 36
+    }
+}

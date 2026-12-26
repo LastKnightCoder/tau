@@ -66,6 +66,15 @@ export class RichTextPlugin extends CommonPlugin {
     this.onResize = this.onResize.bind(this);
   }
 
+  private measurerFor(board: Board) {
+    let measurer = this.measurers.get(board);
+    if (!measurer) {
+      measurer = new DOMSizeMeasurer(board, this.text.kit);
+      this.measurers.set(board, measurer);
+    }
+    return measurer;
+  }
+
   getCapabilities(): IElementCapabilities {
     return {
       snap: { behavior: SnapBehavior.Normal },
@@ -81,14 +90,21 @@ export class RichTextPlugin extends CommonPlugin {
       },
       refLine: { participatesInRefLines: true },
       measurement: {
-        measureHeightForWidth: async (element, targetWidth, board) => {
+        measureNaturalWidth: (element, board) => {
           const richText = element as RichTextElement;
-          let measurer = this.measurers.get(board);
-          if (!measurer) {
-            measurer = new DOMSizeMeasurer(board, this.text.kit);
-            this.measurers.set(board, measurer);
-          }
-          return measurer.measureRichTextHeight(
+          return this.measurerFor(board).measureRichTextWidth(
+            richText.id,
+            richText.content,
+            getTextBoxPadding(resolveTextStyle(richText)),
+            richText.contentId,
+            handTextClass(resolveSketch(board.sketch, richText)),
+            richText.fontScale,
+            richText.fontFamily
+          );
+        },
+        measureHeightForWidth: (element, targetWidth, board) => {
+          const richText = element as RichTextElement;
+          return this.measurerFor(board).measureRichTextHeight(
             richText.id,
             richText.content,
             targetWidth,

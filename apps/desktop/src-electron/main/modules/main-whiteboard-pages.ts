@@ -16,6 +16,9 @@ export function upgradeWhiteboardPageKeys(db: Database.Database): void {
     db.exec(directory);
     if (documents.some(column => column.name === "board_id")) db.exec(bindings);
   }
+  for (const name of ["cover_ref", "imported_cover_ref"])
+    if (boards.length && !boards.some(column => column.name === name))
+      db.exec(`ALTER TABLE white_boards ADD COLUMN ${name} TEXT`);
   if (!columns.some(column => column.name === "page_key"))
     db.exec("ALTER TABLE white_board_contents ADD COLUMN page_key TEXT");
   const createIndex = () =>

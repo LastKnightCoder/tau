@@ -11,7 +11,7 @@ import {
   Hand,
   Shapes,
   ArrowUpRight,
-  PenLine,
+  PenTool,
   Network,
   Frame as FrameIcon,
   Columns3,
@@ -341,7 +341,7 @@ export function createHandwriteExtension() {
         order: 30,
         group: "drawing",
         label: "手写",
-        icon: PenLine,
+        icon: PenTool,
         component: HandwriteTool,
       },
     ],
@@ -700,7 +700,17 @@ export function createVideoExtension(options: MediaFactoryOptions & ReferencedEl
   const media = lazyMediaCapabilities(actions);
   return builtin(
     "tau.video",
-    (_board, api) => [withBody(new VideoPlugin({ ...media(api), videoSources }), Body)],
+    (_board, api) => {
+      const plugin = withBody(new VideoPlugin({ ...media(api), videoSources }), Body);
+      const render = plugin.render?.bind(plugin);
+      if (render && options.resolveUrl)
+        plugin.render = (board, props) => (
+          <MediaExtensionContext value={{ resolveUrl: options.resolveUrl }}>
+            {render(board, props)}
+          </MediaExtensionContext>
+        );
+      return [plugin];
+    },
     {
       tools: [
         tool(
@@ -1011,11 +1021,17 @@ export function createMediaUrlExtension() {
   });
 }
 
-export function createStandardWhiteboardExtensions(): WhiteboardExtension[] {
+export function createStandardWhiteboardExtensions(
+  options: {
+    handwriteSurface?: import("../plugins/HandwritePlugin").HandwriteSurface;
+  } = {}
+): WhiteboardExtension[] {
   return [
     createArrowExtension(),
     createGeometryExtension(),
-    createHandwriteExtension(),
+    options.handwriteSurface
+      ? builtin("tau.handwrite", () => [new HandwritePlugin(options.handwriteSurface)])
+      : createHandwriteExtension(),
     createRichTextExtension(),
     createImageExtension(),
     createVideoExtension(),

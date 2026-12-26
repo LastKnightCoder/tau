@@ -341,6 +341,17 @@ test("白板与正文生产 IPC 往返保留富文本身份、引用计数及共
     expect(refCount(secondId)).toBe(2);
 
     await boardCall(page, "release", local.leaseId);
+    const privateHead = () =>
+      db
+        .prepare(
+          "SELECT baseline_id, epoch, creation_hash, revision_hash FROM whiteboard_documents WHERE document_id=?"
+        )
+        .get(board.documentId);
+    const original = privateHead();
+    expect(original).toMatchObject({
+      baseline_id: local.identity.baselineId,
+      epoch: local.identity.epoch,
+    });
     await acknowledgeBoardDrain(page, moved.leaseId);
     const room = await boardCall<{ documentId: string; serverUrl: string }>(
       page,
@@ -372,9 +383,9 @@ test("白板与正文生产 IPC 往返保留富文本身份、引用计数及共
     const shared = await openBoard(restarted.page, name, secondId, "restarted-board");
     expect(shared.identity).toMatchObject({
       documentId: board.documentId,
-      baselineId: local.identity.baselineId,
-      epoch: local.identity.epoch + 1,
+      baselineId: "room:" + room.documentId,
     });
+    expect(privateHead()).toEqual(original);
     expect(
       withModel(Uint8Array.from(shared.state), (_model, doc) => doc.getMap("meta").toJSON())
     ).toEqual(remoteIdentity);
@@ -417,7 +428,19 @@ test("白板与正文生产 IPC 往返保留富文本身份、引用计数及共
     expect(refCount(referencedPage)).toBe(3);
     expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
     expect(db.prepare("PRAGMA quick_check").get()).toEqual({ quick_check: "ok" });
-    await boardCall(restarted.page, "release", shared.leaseId);
+    await acknowledgeBoardDrain(restarted.page, shared.leaseId);
+    expect(
+      await boardCall(restarted.page, "unshare", shared.leaseId, {
+        operationId: "board-roundtrip-close",
+        mode: "close",
+      })
+    ).toEqual({ missing: 0 });
+    const restored = await openBoard(restarted.page, name, secondId, "returned-board");
+    expect(restored.identity).toEqual(local.identity);
+    expect(inspectBoard(restored)).toEqual(after);
+    expect(refCount(referencedPage)).toBe(3);
+    expect(db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+    await boardCall(restarted.page, "release", restored.leaseId);
     await close(restarted.app);
     running = undefined;
     expect(await artifactHash()).toBe(artifactSha256);

@@ -12,7 +12,9 @@
     "./testing": "./src/testing.ts",
     "./tokens.css": "./src/tokens.css",
     "./scale.css": "./src/scale.css",
-    "./tailwind.css": "./src/tailwind.css"
+    "./tailwind.css": "./src/tailwind.css",
+    "./hand-font.css": "./src/fonts/hand/hand-font.css",
+    "./hand-font.json": "./src/fonts/hand/hand-font.json"
   },
   "scripts": {
     "test": "vitest run",

@@ -1,0 +1,4 @@
+/ios/InkABI/
+/ios/Sources/InkTrace.swift
+/android/src/main/java/app/tauri/ink_surface/InkTrace.kt
+/android/src/main/java/app/tauri/ink_surface/PenMotion.kt

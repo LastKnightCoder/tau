@@ -279,8 +279,18 @@ export function useBoardCapture(
       if (options.aspect) viewPort = expandToAspect(viewPort, options.aspect);
     }
 
+    const version = board.getElementVersion();
+    const check = () => {
+      options.signal?.throwIfAborted();
+      if (board.isDestroyed || board.getElementVersion() !== version)
+        throw new Error("导出期间画布已变化，请重试");
+    };
+    let release: (() => void) | undefined;
     runningRef.current = true;
     try {
+      const ink = board.document?.ink?.model;
+      if (ink?.blocks.active) release = await ink.prepareCapture(elements, check);
+      check();
       const isolateSelection = Boolean(options.isolateSelection);
       const selectedIds = isolateSelection
         ? new Set<string>()
@@ -308,15 +318,18 @@ export function useBoardCapture(
         await waitForMediaRender(captureTarget);
       }
 
+      check();
+      if (captureTarget.querySelector("[data-ink-unavailable]"))
+        throw new Error("手写原件未能完整读取，已停止导出");
       if (!options.allowPlaceholders && captureTarget.querySelector("[data-unknown-element]"))
         throw new Error("存在无法完整渲染的元素，未生成不完整图片");
       await prepareCaptureNode(captureTarget, options.allowPlaceholders);
       await waitDoubleRaf();
 
-      options.signal?.throwIfAborted();
+      check();
       if (options.frame) preserveSingleLineLabels(captureTarget);
       const ratio = typeof dpr === "function" ? dpr(viewPort) : dpr;
-      return await captureBlob(captureTarget, {
+      const blob = await captureBlob(captureTarget, {
         dpr: ratio > 0 ? ratio : 1,
         type,
         quality,
@@ -325,7 +338,10 @@ export function useBoardCapture(
         },
         filterMode: "hide",
       });
+      check();
+      return blob;
     } finally {
+      release?.();
       setState(null);
       runningRef.current = false;
     }

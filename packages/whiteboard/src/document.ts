@@ -6,6 +6,12 @@ import type { Operation } from "./types/operation";
 
 /** 文档绑定只接管内容与历史；视口和选区仍由画布本机实例管理。 */
 export interface WhiteboardDocumentBinding {
+  readonly canLinkEntities?: boolean;
+  readonly touchControls?: boolean;
+  onOpenInsert?(): void;
+  onToggleProperties?(): void;
+  onOpenSource?(element: import("./types/element").BoardElement): void;
+  readonly ink?: import("./ink/workspace").InkWorkspace;
   presenceVersion?(): string | undefined;
   hasPresenceVersion?(version: string): boolean;
   isRealtimeGesture?(): boolean;

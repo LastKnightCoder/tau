@@ -3,6 +3,11 @@ export type { ContentCollaborationBinding } from "./types";
 export { withNodeTree } from "./withNodeTree";
 export type { NodeTreeEditor } from "./withNodeTree";
 export { createNodeTreeDocument, applyNodeTreeContent } from "./nodeTreeDocument";
+export {
+  fitsStandalonePage,
+  reconcileWhiteboardProjection,
+  mergeWhiteboardProjection,
+} from "./reconcileWhiteboardProjection";
 export { reconcileContentProjection } from "./reconcileContentProjection";
 export { replayContentDocumentIntents } from "./replayContentDocumentIntents";
 export type { NodeTreeDocumentOptions } from "./nodeTreeDocument";

@@ -99,7 +99,18 @@ pub(super) fn settle_active_at(
 // ── 会话命令 ──
 
 #[tauri::command]
-pub fn pomodoro_get_active_session(
+pub async fn pomodoro_get_active_session(
+    app: AppHandle,
+    time_zone: CalendarTimeZone,
+    context: Option<PomodoroCommandContext>,
+) -> Result<Option<PomodoroSession>, String> {
+    // 前台轮询会校验库代次，不能在窗口线程等待写入或增量捕获释放连接。
+    tauri::async_runtime::spawn_blocking(move || read_active_session(app, time_zone, context))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+pub(super) fn read_active_session(
     app: AppHandle,
     time_zone: CalendarTimeZone,
     context: Option<PomodoroCommandContext>,

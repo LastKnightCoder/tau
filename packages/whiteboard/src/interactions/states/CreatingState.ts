@@ -561,7 +561,8 @@ export class CreatingState implements InteractionState {
       throw error;
     }
 
-    if (!this.spec.stay) board.setActiveTool(SELECT_TOOL_ID);
+    if (!this.spec.stay || (board.document?.touchControls && this.toolId === RICHTEXT_TOOL_ID))
+      board.setActiveTool(SELECT_TOOL_ID);
   }
 
   /**

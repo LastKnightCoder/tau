@@ -12,7 +12,7 @@ import { whiteboardDocumentEntry } from "./registry";
  */
 export async function publishWhiteboardClient(
   client: WhiteboardDocumentClient
-): Promise<{ documentId: string; serverUrl: string }> {
+): Promise<{ documentId: string; serverUrl: string; copy?: boolean }> {
   if (client.isDisposed || client.needsReopen || !client.leaseId || !client.identity)
     throw new Error("白板会话已关闭");
   try {

@@ -1,7 +1,8 @@
 import { useCollaborationStatusI18n, sessionStatusText } from "./status.i18n";
 // 协作中心：身份卡 + 待审批 + 我发起的 / 我加入的 分组会话列表。
-import { useRef, useState } from "react";
-import { FileText, Loader2, Settings, UserPlus } from "lucide-react";
+import { lazy, Suspense, useRef, useState } from "react";
+import { useMobileI18n } from "../../services/i18n-react";
+import { Presentation, FileText, Loader2, Settings, UserPlus } from "lucide-react";
 import { ChevronRight } from "lucide-react";
 import type { CollaborationSession } from "@tau/collaboration";
 import { GroupLabel } from "../../components/GroupLabel";
@@ -16,6 +17,7 @@ import { Avatar, AvatarStack, StatusDot } from "./components/CollaborationUI";
 import { ApprovalRow } from "./components/ApprovalRow";
 import { useRoomI18n, roomTranslator, roomFailureText } from "./room.i18n";
 
+const BoardRecovery = lazy(() => import("../whiteboards/BoardRecovery"));
 function SessionRow(props: { session: CollaborationSession; onOpen: () => void }) {
   const context = useCollaborationStatusI18n();
   const status = sessionStatus(props.session);
@@ -82,6 +84,8 @@ export function CollaborationCenterPage(props: {
   const navigator = useNavigator();
   const scrollRef = useRef<HTMLDivElement>(null);
   useEdgeFade(scrollRef);
+  const boards = useCollaborationStore(state => state.boards);
+  const { t: label } = useMobileI18n();
   const sessions = useCollaborationStore(state => state.sessions);
   const requests = useCollaborationStore(state => state.requests);
   const serverUrl = useCollaborationStore(state => state.serverUrl);
@@ -192,7 +196,33 @@ export function CollaborationCenterPage(props: {
           </>
         ) : null}
 
-        {sessions.length === 0 ? (
+        {deviceId && status === "ready" && (
+          <Suspense fallback={null}>
+            <BoardRecovery key={JSON.stringify([serverUrl, deviceId])} active={boards} />
+          </Suspense>
+        )}
+        {boards.length > 0 && (
+          <div className="mt-4">
+            <GroupLabel>{label("whiteboard.rooms")}</GroupLabel>
+            <div className="bg-surface divide-border divide-y rounded-[18px]">
+              {boards.map(board => (
+                <button
+                  key={board.id}
+                  type="button"
+                  className="flex min-h-14 w-full items-center gap-3 px-4 text-left text-sm"
+                  onClick={() => navigator.push("whiteboard", { kind: "room", id: board.id })}
+                >
+                  <Presentation size={18} />
+                  <span className="min-w-0 flex-1 truncate">
+                    {board.title || label("whiteboard.title")}
+                  </span>
+                  <ChevronRight size={16} />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {sessions.length === 0 && boards.length === 0 ? (
           <div className="flex flex-col items-center px-10 pt-14 text-center">
             <span className="bg-accent-soft text-accent grid h-[64px] w-[64px] place-items-center rounded-[22px]">
               <UserPlus size={28} strokeWidth={1.8} />

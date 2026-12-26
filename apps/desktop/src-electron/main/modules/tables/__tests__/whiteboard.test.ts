@@ -144,6 +144,38 @@ describe("白板列表数据投影", () => {
     expect(after.whiteboardContentList.map(page => [page.id, page.name])).toEqual([[kept, "11"]]);
   });
 
+  it("手写块的两次并发删除只扣掉一笔，预览不带原笔或切口，完整读取仍保留历史", () => {
+    const data = {
+      "s/a": JSON.stringify([0, -8000, 0, 90, 3, 1, {}, null, "removed"]),
+      "s/b": JSON.stringify([1, 0, 0, 20, 10, 1, {}, null, "original"]),
+      "s/c": "c",
+      "e/b/geometry": JSON.stringify({ x: 90, y: 40, width: 20, height: 10, rotation: 90 }),
+      "e/a/remove-one": "1",
+      "e/a/remove-two": "1",
+      "e/b/cut-mask": "cut",
+    };
+    const board = WhiteboardTable.createWhiteboard(db, {
+      title: "手写",
+      description: "",
+      whiteboardContentList: [
+        {
+          name: "笔记",
+          data: pageData([{ type: "host.whiteboard.ink-block", id: "block", data }]),
+        },
+      ],
+    });
+    const [listing] = WhiteboardTable.getAllWhiteboards(db);
+    for (const preview of [listing, WhiteboardTable.getWhiteboard(db, board.id, "preview")]) {
+      expect(preview.whiteboardContentList[0].data.children[0].data).toEqual({
+        strokeCount: 2,
+        inkBounds: [95, 35, 105, 55],
+      });
+    }
+    expect(
+      WhiteboardTable.getWhiteboard(db, board.id).whiteboardContentList[0].data.children[0].data
+    ).toEqual(data);
+  });
+
   it("列表剔除媒体地址与选区，保留示意图所需结构；单块查询保持全量", () => {
     const board = WhiteboardTable.createWhiteboard(db, {
       title: "投影",

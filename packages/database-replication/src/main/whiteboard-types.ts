@@ -1,10 +1,5 @@
-export interface WhiteboardDocumentIdentity {
-  databaseName: string;
-  documentId: string;
-  sourceId: string;
-  baselineId: string;
-  epoch: number;
-}
+import type { WhiteboardDocumentIdentity } from "@tau/collaboration/whiteboard-session";
+export type { WhiteboardDocumentIdentity } from "@tau/collaboration/whiteboard-session";
 export interface WhiteboardCheckpoint extends WhiteboardDocumentIdentity {
   revision: number;
   hash: string;

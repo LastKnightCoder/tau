@@ -12,6 +12,7 @@ import {
 } from "../extensions";
 import { createRemovalFixture } from "../collaboration/__tests__/removal-fixture";
 import { FrameUtil } from "../utils/FrameUtil";
+import { BoardUtil } from "../utils/BoardUtil";
 import { ColumnUtil } from "../utils/ColumnUtil";
 import { DocumentPlugin } from "../plugins/DocumentPlugin";
 import { MindUtil } from "../utils/MindUtil";
@@ -21,6 +22,7 @@ import useEventHandlers from "../hooks/useEventHandlers";
 
 import { createDocumentExtension, createStandardWhiteboardExtensions } from "../extensions";
 import { BOARD_TO_CONTAINER } from "../constants/map";
+import { installTouchNavigation } from "../interactions/touchNavigation";
 import { GEOMETRY_TOOL_ID, HAND_TOOL_ID } from "../constants/tools";
 import type { BoardElement, MindNodeElement } from "../types";
 
@@ -93,6 +95,45 @@ function setup(children: BoardElement[]) {
   const byId = (id: string) => board.children.find(element => element.id === id);
   return { board, press, selectedIds, byId, pointer };
 }
+
+// 白板刚打开时快速划动，首尾坐标不同但中间移动事件可能缺失。
+it("空白处平移结算到抬手位置，取消和残留触点不影响下一次拖动", () => {
+  const { board } = setup([]);
+  const host = containerOf(board);
+  const stage = document.createElement("div");
+  stage.dataset.whiteboardStage = "";
+  host.appendChild(stage);
+  host.hasPointerCapture = () => false;
+  host.setPointerCapture = () => {};
+  const dispose = installTouchNavigation(board, host);
+  const touch = (phase: string, pointerId: number, clientX: number) =>
+    stage.dispatchEvent(
+      Object.assign(new MouseEvent("pointer" + phase, { bubbles: true, clientX, clientY: 120 }), {
+        pointerType: "touch",
+        pointerId,
+        isPrimary: true,
+      })
+    );
+  try {
+    touch("down", 1, 200);
+    touch("up", 1, 140);
+    expect(board.viewPort.minX).toBe(60);
+    touch("down", 2, 200);
+    touch("move", 2, 170);
+    touch("up", 2, 140);
+    expect(board.viewPort.minX).toBe(120);
+    touch("down", 3, 200);
+    touch("cancel", 3, 0);
+    expect(board.viewPort.minX).toBe(120);
+    touch("down", 4, 320);
+    touch("down", 5, 200);
+    touch("up", 5, 140);
+    expect(board.viewPort.minX).toBe(180);
+    expect(board.viewPort.zoom).toBe(1);
+  } finally {
+    dispose();
+  }
+});
 
 const key = (type: "keydown" | "keyup", value: string) =>
   new KeyboardEvent(type, { key: value, cancelable: true });
@@ -868,4 +909,47 @@ it("切页后退出组，即使两页保留了相同的组标识", async () => {
   board.interactions.routePointerUp(pointer);
   board.interactions.routeGlobalPointerUp(pointer);
   expect(board.selection.selectedElements.map(node => node.id).sort()).toEqual(["c", "d"]);
+});
+
+// 折叠卡片曾在空白处留下可点的圆圈，导致批量删除不可见的内容。
+it("视口候选遵守折叠状态，展开后随画布版本更新", () => {
+  const column = ColumnUtil.layoutColumn({
+    ...ColumnUtil.createColumn(10, 10, 300),
+    id: "column",
+    collapsed: true,
+    children: [card("hidden", 20, 120)],
+  });
+  const { board } = setup([column, card("distant", 5000, 100)]);
+  const visible = (minX: number) =>
+    BoardUtil.viewportCandidates(board, { ...board.viewPort, minX }).map(n => n.id);
+  expect(visible(0)).toEqual(["column"]);
+  expect(visible(4900)).toEqual(["distant"]);
+  ColumnUtil.toggleCollapsed(board, column);
+  expect(visible(0)).toContain("hidden");
+});
+
+it("概要与外框只对同一父节点下连续同侧的分支启用", () => {
+  const root = (id: string) =>
+    MindUtil.layout({
+      ...buildMindRootElement(100, 100, 13),
+      id,
+      defaultFocus: false,
+      children: ["a", "b", "c"].map(suffix => ({
+        ...buildMindRootElement(0, 0, 13),
+        id: id + suffix,
+        level: 2,
+        direction: "right" as const,
+        defaultFocus: false,
+      })),
+    });
+  const { board } = setup([root("one"), root("two")]);
+  const runtime = extensionsOf(board);
+  for (const command of ["tau.mind.multi.mod-shift-s", "tau.mind.multi.mod-shift-b"]) {
+    runtime.api.select(["onea", "oneb"]);
+    expect(runtime.isCommandEnabled(command)).toBe(true);
+    runtime.api.select(["onea", "onec"]);
+    expect(runtime.isCommandEnabled(command)).toBe(false);
+    runtime.api.select(["onea", "twoa"]);
+    expect(runtime.isCommandEnabled(command)).toBe(false);
+  }
 });

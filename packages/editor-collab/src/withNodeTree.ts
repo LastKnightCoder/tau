@@ -589,6 +589,8 @@ export function withNodeTree<T extends Editor>(
       };
     })();
     const writeOrigin = repairing ? repairOrigin : origin;
+    // 宿主可能先预检再写入。回填给 Slate 的版本与身份不能变成下一次写入的属性补丁。
+    let projectedOperation: Operation | undefined;
     const write = (tree: NodeTree) => {
       if (textEdit) {
         const { nodeId, offset, text, marks } = textEdit;
@@ -600,7 +602,6 @@ export function withNodeTree<T extends Editor>(
         const location = context(operation.path);
         const node = operation.node;
         tree.insertNode(node as ContentNode, location.parent, location.offset, writeOrigin, true);
-        operation = { ...operation, node };
       } else if (operation.type === "move_node") {
         const move = operation;
         const node = Node.get(editor, move.path);
@@ -667,7 +668,7 @@ export function withNodeTree<T extends Editor>(
               if (!target) throw new Error("目标节点版本不可用");
               const previous = (node as unknown as Record<string, unknown>)[NODE_CONTRACT_PROPERTY];
               tree.convertNode(requireIdentity(node), target, changes, writeOrigin);
-              operation = {
+              projectedOperation = {
                 ...operation,
                 properties: { ...operation.properties, [NODE_CONTRACT_PROPERTY]: previous },
                 newProperties: { ...operation.newProperties, [NODE_CONTRACT_PROPERTY]: target },
@@ -691,7 +692,7 @@ export function withNodeTree<T extends Editor>(
             .slice(0, operation.position)
             .reduce((sum, child) => sum + width(child), 0);
           tree.splitNode(requireIdentity(node), offset, next, writeOrigin);
-          operation = {
+          projectedOperation = {
             ...operation,
             properties: { ...operation.properties, collabId: id },
           } as unknown as Operation;
@@ -737,11 +738,11 @@ export function withNodeTree<T extends Editor>(
       if (structural) checkOrder(tree, editor, operation, paths);
       const trial = (candidate: NodeTree) => {
         write(candidate);
-        if (!structural || operation.type === "set_selection") return;
+        if (!structural) return;
         // 只应用这一条 Slate 操作，不运行规范化或改变真实选区。
         const view = createEditor();
         view.children = editor.children;
-        Transforms.transform(view, operation);
+        Transforms.transform(view, projectedOperation ?? operation);
         const affected = paths.map(path => Path.transform(path, operation) ?? path);
         if (operation.type === "split_node")
           affected.push(operation.path, Path.next(operation.path));
@@ -775,7 +776,7 @@ export function withNodeTree<T extends Editor>(
       } else if (structural) tree.commitCheckedStructure(trial, writeOrigin);
       else write(tree);
     }
-    apply(operation);
+    apply(projectedOperation ?? operation);
     rememberSelection();
   };
 

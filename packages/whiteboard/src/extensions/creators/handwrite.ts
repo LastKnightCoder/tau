@@ -61,6 +61,7 @@ export const handwriteCreateGesture: CustomCreateGesture = {
       { x: ctx.point.x, y: ctx.point.y, pressure: normalizePressure(ctx.pressure) },
     ];
     const document = tryResolveBoardAccess(ctx.api)?.document;
+    if (document?.ink) return null;
     let committed = 0;
     let elementId: string | null = null;
     const flush = () => {

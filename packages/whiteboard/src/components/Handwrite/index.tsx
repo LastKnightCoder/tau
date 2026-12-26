@@ -17,8 +17,21 @@ import { denormalizeOutline, outlineToSvgPath, PointUtil } from "../../utils";
 import { useBoard, useDropArrow, useSelectState } from "../../hooks";
 import { handwriteFill } from "../../utils/HandwriteUtil";
 import useTheme from "../../hooks/useTheme";
-import type { HandwriteElement } from "../../plugins/HandwritePlugin";
+import type { HandwriteElement, HandwriteSurface } from "../../plugins/HandwritePlugin";
 const styles = { container: "", strokePath: "[pointer-events:visiblePainted]" };
+
+export function ProjectedInk({
+  surface,
+  element,
+}: {
+  surface: HandwriteSurface;
+  element: HandwriteElement;
+}) {
+  const { isDark } = useTheme();
+  const flip = flipTransform(element, element);
+  const stroke = surface.render(element, isDark);
+  return flip ? <g transform={flip}>{stroke}</g> : stroke;
+}
 
 interface HandwriteProps {
   element: HandwriteElement;

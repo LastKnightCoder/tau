@@ -15,6 +15,8 @@ export interface ViewportPosition {
 
 /** 宿主按页提供稳定实例，切换实例时恢复该页视角。 */
 export interface ViewportMemory {
+  /** 转屏或分屏时保持原画布中心，默认沿用左上角。 */
+  resizeAnchor?: "center" | "top-left";
   read(): ViewportPosition | undefined;
   write(position: ViewportPosition): void;
 }

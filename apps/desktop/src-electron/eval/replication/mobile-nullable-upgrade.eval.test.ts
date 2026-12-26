@@ -47,10 +47,11 @@ import { desktopReplicaCodecs } from "../../main/modules/database-replication/co
 
 // 58 → 59 是已验证的正式迁移。后续评测跟随构建产物，预设仍用于检查跨表数据和事件保全。
 const upgradeTest = it.runIf(revision === 59 || !!nullableUpgradeStep);
+type PreviousSchema = NonNullable<typeof nullableUpgradeStep>["from"] & { definition: string };
 function requireStep() {
   if (nullableUpgradeStep) return nullableUpgradeStep;
-  // 迁移器变化会关闭局部升级，仍从冻结基线重建已发布的旧库并验证完整升级。
-  const previous = baseline.previous;
+  // 只有单列升级的冻结基线才带有旧表定义。
+  const previous = (baseline as { previous?: PreviousSchema }).previous;
   const field = baseline.nullableColumns.find(item => item.previousSql === previous?.definition);
   if (revision !== 59 || !previous || !field) throw new Error("缺少旧库加列定义");
   return {

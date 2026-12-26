@@ -6,7 +6,7 @@
 @import "@fontsource-variable/noto-sans-sc";
 @import "@fontsource-variable/jetbrains-mono";
 /* 白板手绘字体（Shantell Sans + 小赖 SC，OFL），与桌面端同一份 */
-@import "../../desktop/src/assets/fonts/hand/hand-font.css";
+@import "@tau/themes/hand-font.css";
 
 @source "./";
 @source "../../../packages/ui/src";

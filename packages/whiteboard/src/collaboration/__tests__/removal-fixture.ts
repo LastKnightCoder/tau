@@ -45,3 +45,16 @@ export async function createRemovalFixture(state?: Uint8Array) {
     board.apply({ type: "insert_node", path: [board.children.length], node });
   return { doc, model, board, binding, schema, stroke, insert, dispose };
 }
+
+export function cutToClipboard(board: Board) {
+  const clipboard = new Map<string, string>();
+  const event = new Event("cut", { cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      setData: (type: string, value: string) => clipboard.set(type, value),
+      getData: (type: string) => clipboard.get(type) ?? "",
+    },
+  });
+  board.onCut(event as ClipboardEvent);
+  return clipboard;
+}

@@ -1,5 +1,4 @@
-import { canonicalContractJson, type DataContract } from "@tau/db-schema/content-contracts";
-import { canUpgradeColumnContract } from "@tau/collaboration";
+import { canReadPreviousBuiltin } from "./builtins";
 // 白板画布与协同模型的绑定门面：字段、生命周期装配与同步透传存根；
 // 实现按域拆在 collaboration/ 各文件，跨域调用一律经 binding 派发（保持方法解析经过实例）。
 import * as Y from "yjs";
@@ -17,6 +16,7 @@ import type { WhiteboardAuthorBridge } from "../extensions/authorTypes";
 import { resolveBoardAccess } from "../extensions/access";
 import type Board from "../Board";
 import { BoardUtil } from "../utils/BoardUtil";
+import { isLockedOnBoard } from "../utils/ElementEditUtil";
 import BoardOperations from "../utils/BoardOperations";
 import { PathUtil } from "../utils/PathUtil";
 import { matchesCanvasContract } from "./types";
@@ -74,39 +74,31 @@ import type { WhiteboardCanvasType } from "./types";
 import type { TransferResourceReader, TransferResourceFile } from "./transfer-file";
 export type { WhiteboardCanvasType } from "./types";
 
-// 旧摘录没有图片槽，继续按原契约读写；新增截图使用带资源声明的新契约。
-function canReadPreviousExcerpt(
-  from: DataContract | undefined,
-  to: DataContract | undefined
-): boolean {
-  if (
-    !from ||
-    !to ||
-    from.domain !== "whiteboard-element" ||
-    to.domain !== "whiteboard-element" ||
-    from.owner !== "host.whiteboard" ||
-    to.owner !== from.owner ||
-    from.type !== "excerpt" ||
-    to.type !== from.type ||
-    from.dataVersion !== 1 ||
-    to.dataVersion !== 2 ||
-    from.resources.length !== 0 ||
-    to.resources.length !== 1 ||
-    to.resources[0].path !== "imageUrl" ||
-    to.resources[0].kind !== "image"
-  )
-    return false;
-  return (
-    canonicalContractJson({ ...from, dataVersion: 2, resources: to.resources }) ===
-    canonicalContractJson(to)
-  );
-}
-
 export interface WhiteboardBindingOptions {
+  /** 由宿主判断当前文档是否可以写入新的手写块。已有数据的读取不受开关影响。 */
+  canWriteInkBlocks?: () => boolean;
+  touchControls?: boolean;
+  onOpenInsert?: () => void;
+  onToggleProperties?: () => void;
+  onOpenSource?: (element: import("../types").BoardElement) => void;
+  inkDraftScope?: string;
+  inkDrafts?: import("@tau/collaboration").InkDrafts;
+  inkInlineLimit?: number;
+  ink?: (binding: CanvasBinding) => import("../ink/workspace").InkWorkspace;
+  /** 宿主可在文档边界还原旧手写；读取失败时保留原始记录，由宿主处理不可用状态。 */
+  readHandwrite?: (
+    node: import("@tau/collaboration").WhiteboardElementSnapshot
+  ) =>
+    | Pick<import("../plugins/HandwritePlugin").HandwriteElement, "points" | "outline">
+    | undefined;
   pageId: string;
   documentId?: string;
   createContentCopy?: (elementId: string) => Promise<number>;
-  readResource?: (reference: string) => Promise<TransferResourceReader>;
+  readResource?: (
+    reference: string,
+    original?: { size: number; hash: string },
+    purpose?: "ink"
+  ) => Promise<TransferResourceReader>;
   uploadResource?: (file: TransferResourceFile) => Promise<string>;
   importResource?: (reference: string, sourceDocumentId: string) => Promise<string>;
   flushFragmentWrites?: NodeTreeDocumentOptions["flushFragmentWrites"];
@@ -143,6 +135,7 @@ export function createWhiteboardBinding(model: WhiteboardModel, options: Whitebo
 }
 
 export class CanvasBinding implements WhiteboardDocumentBinding {
+  readonly ink?: import("../ink/workspace").InkWorkspace;
   presenceVersion(): string | undefined {
     const encoded = bytesToBase64(Y.encodeStateVector(this.model.doc));
     return encoded.length <= 4096 ? encoded : undefined;
@@ -202,11 +195,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
         const previous =
           model.contracts.get(previousId) ??
           options.preparedContracts?.find(entry => entry.id === previousId)?.contract;
-        if (
-          !canUpgradeColumnContract(previous, contract) &&
-          !canReadPreviousExcerpt(previous, contract)
-        )
-          throw new Error("画布旧契约映射不受支持");
+        if (!canReadPreviousBuiltin(previous, contract)) throw new Error("画布旧契约映射不受支持");
       }
       const fields = [
         ...(codec?.dataProperties ?? []),
@@ -240,6 +229,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
       ),
     };
     this.page = options.pageId;
+    this.ink = options.ink?.(this);
+    if (this.ink) this.options.readHandwrite = this.ink.model.project;
     this.history = model.createUndoManager({
       trackedOrigins: new Set([this.origin]),
       beforeChange: (history, direction) => {
@@ -253,6 +244,21 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   }
   isBlocked(): boolean {
     return isBlocked(this);
+  }
+  get touchControls() {
+    return this.options.touchControls === true;
+  }
+  get onOpenInsert() {
+    return this.options.onOpenInsert;
+  }
+  get onToggleProperties() {
+    return this.options.onToggleProperties;
+  }
+  get canLinkEntities() {
+    return !!this.options.referenceEntity;
+  }
+  get onOpenSource() {
+    return this.options.onOpenSource;
   }
   get pageId() {
     return this.page;
@@ -297,6 +303,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   private readonly disconnect = () => {
     if (this.closed) return;
     this.closed = true;
+    this.ink?.model.close();
     this.cancelGeometryWarmup?.();
     this.cancelGeometryWarmup = undefined;
     this.board?.interactions.cancel();
@@ -483,6 +490,8 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
       const stroke = incremental.pages.find(entry => entry.id === this.page)?.children[index];
       if (stroke?.id !== id || stroke.children.at(-1)?.id !== segmentId) return false;
       rendered[index] = project(this, stroke);
+      const next = incremental.pages.find(p => p.id === this.page);
+      if (created && next) this.ink?.model.space.append(page.children, next.children, stroke);
       this.snapshot = incremental;
     } else {
       const stroke = this.model.readAppendedStroke(id, segmentId, old?.children ?? []);
@@ -515,6 +524,11 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
       } finally {
         this.receiving = false;
       }
+    }
+    if (transaction.origin === this.history && this.ink?.model.plainLayer) {
+      // 撤销和重做返回前等本轮事务清理结束，让画布与下一笔的结构索引共享稳定快照。
+      this.model.doc.once("afterAllTransactions", () => refresh(this));
+      return;
     }
     refresh(this);
   };
@@ -551,7 +565,7 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
     allPages = false,
     destinations?: readonly import("../utils/ElementDropUtil").ElementDropDestination[]
   ): Promise<readonly string[]> {
-    return importTransfer(this, bundle, allPages, undefined, undefined, destinations);
+    return importTransfer(this, bundle, allPages, destinations);
   }
   linkEntity(
     id: string,
@@ -628,9 +642,14 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   moveToPage(ids: readonly string[], pageId: string): void {
     this.flushInputs();
     const board = assertWritable(this);
-    if (ids.some(id => !flatten(board.children).some(node => node.id === id)))
-      throw new Error("跨页目标已失效");
-    this.submit(ids.map(id => ({ type: "move_node", id, parent: { kind: "page", id: pageId } })));
+    const selected = new Set(ids);
+    const nodes = flatten(board.children).filter(node => selected.has(node.id));
+    if (nodes.length !== selected.size || nodes.some(node => isLockedOnBoard(board, node)))
+      throw new Error("跨页目标已失效或锁定");
+    const targets = this.ink?.model.blocks.pageMoveTargets(selected, nodes) ?? ids;
+    this.submit(
+      targets.map(id => ({ type: "move_node", id, parent: { kind: "page", id: pageId } }))
+    );
   }
   previewFramePosition(id: string, x: number, y: number) {
     return previewFramePosition(this, id, x, y);

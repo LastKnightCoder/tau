@@ -1,4 +1,5 @@
 @import "./components/RichText/mask.css";
+@import "./ink/ink.css";
 
 /* 手写、平移和整框移动只读画布坐标，让命中检测停在舞台表面，避免逐条测试 SVG 轮廓。 */
 [data-whiteboard-stage][data-handwrite]::after,
@@ -11,6 +12,11 @@
   touch-action: none;
 }
 
+/* 光标只需覆盖命中面，避免切到手写时让整棵笔迹树重新继承光标。 */
+[data-whiteboard-stage][data-handwrite]::after {
+  cursor: crosshair;
+}
+
 [data-whiteboard-root][data-panning] > div > [data-whiteboard-stage]::after {
   cursor: grabbing;
 }
@@ -19,7 +25,8 @@
   cursor: move;
 }
 
-::highlight(tau-global-find) {
+/* SVG 路径不承载文字，密集画布挂载时无需逐条计算查找高亮。 */
+:where(:not(path))::highlight(tau-global-find) {
   background-color: color-mix(in srgb, var(--tau-accent) 22%, transparent);
   color: inherit;
   text-decoration-line: underline;
@@ -29,7 +36,7 @@
   text-underline-offset: 2px;
 }
 
-::highlight(tau-global-find-current) {
+:where(:not(path))::highlight(tau-global-find-current) {
   background-color: var(--tau-accent);
   color: var(--tau-ink-inverse);
 }

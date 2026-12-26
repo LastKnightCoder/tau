@@ -24,7 +24,11 @@ export const onWhiteboardDocumentProjected = (
 
 export const whiteboardDocumentBackend: WhiteboardDocumentBackend = {
   open: (target, viewId) => call("open", target.databaseName, target.contentId, viewId),
-  append: (lease, batch, update) => call("append", lease, batch, update),
+  append: (lease, batch, update, originals) =>
+    originals
+      ? call("append", lease, batch, update, originals)
+      : call("append", lease, batch, update),
+  draftOwners: lease => call("draft-owners", lease),
   snapshot: lease => call("snapshot", lease),
   flush: lease => call("flush", lease),
   release: (lease, draftsDrained) => call("release", lease, draftsDrained),
@@ -127,12 +131,38 @@ export const importWhiteboardDocumentResource = (
   sourceDocumentId: string,
   reference: string
 ) => call<string>("resource-import", leaseId, sourceDocumentId, reference);
-export const readWhiteboardDocumentResource = async (leaseId: string, reference: string) => {
-  const file = await call<import("@tau/collaboration").WhiteboardResourceFile>(
-    "resource-info",
-    leaseId,
-    reference
-  );
+export const readWhiteboardDocumentResource = async (
+  leaseId: string,
+  reference: string,
+  original?: { size: number; hash: string },
+  purpose?: "ink"
+) => {
+  if (purpose === "ink" && !original) {
+    const { bytes, hash } = await call<
+      Pick<import("@tau/collaboration").InkOriginal, "bytes" | "hash">
+    >("resource-read", leaseId, reference, "byFile");
+    return {
+      name: hash + ".ink",
+      mime: "application/octet-stream",
+      size: bytes.byteLength,
+      read: async (offset: number, length: number) => {
+        if (offset !== 0 || length !== bytes.byteLength) throw new Error("原件读取范围无效");
+        return bytes;
+      },
+    };
+  }
+  const file = original
+    ? {
+        name: original.hash + ".ink",
+        mime: "application/octet-stream",
+        size: original.size,
+        version: "sha256:" + original.hash,
+      }
+    : await call<import("@tau/collaboration").WhiteboardResourceFile>(
+        "resource-info",
+        leaseId,
+        reference
+      );
   return {
     ...file,
     read: (offset: number, length: number) =>
@@ -149,9 +179,13 @@ export const copyWhiteboardDocumentContent = (leaseId: string, elementId: string
 export const publishWhiteboard = (
   leaseId: string,
   request: { operationId: string; serverUrl: string; pageIds: string[] }
-) => call<{ documentId: string; serverUrl: string }>("publish", leaseId, request);
+) => call<{ documentId: string; serverUrl: string; copy?: boolean }>("publish", leaseId, request);
 export const resumeWhiteboardPublication = (databaseName: string, operationId: string) =>
-  call<{ documentId: string; serverUrl: string }>("publish-resume", databaseName, operationId);
+  call<{ documentId: string; serverUrl: string; copy?: boolean }>(
+    "publish-resume",
+    databaseName,
+    operationId
+  );
 export const cancelWhiteboardPublication = (databaseName: string, operationId: string) =>
   call<void>("publish-cancel", databaseName, operationId);
 export const resumeWhiteboardUnshare = (databaseName: string, documentId: string) =>
@@ -160,7 +194,7 @@ export const resumeWhiteboardUnshare = (databaseName: string, documentId: string
 export const unshareWhiteboard = (
   leaseId: string,
   request: { operationId: string; mode: "close" | "leave" | "detach" }
-) => call<{ missing: number }>("unshare", leaseId, request);
+) => call<{ missing: number; recovered?: boolean }>("unshare", leaseId, request);
 
 export async function applyWhiteboardAgentOperations(
   leaseId: string,

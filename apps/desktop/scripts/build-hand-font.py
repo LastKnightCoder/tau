@@ -5,7 +5,7 @@
 - 小赖 SC：按《通用规范汉字表》8105 字 + 中文标点 + 全角字符子集化，再按 unicode-range
   切片（每片约 SLICE_SIZE 个字），浏览器只加载页面用到的片；snapdom 导出时也只内嵌命中的片。
 
-产物写到 src/assets/fonts/hand/（woff2 + hand-font.css + OFL 许可），提交进仓库，
+产物写到 packages/themes/src/fonts/hand/（woff2 + hand-font.css + OFL 许可），提交进仓库，
 构建期不重新切片。字体或字表升级时重跑：
 
   pip install --user fonttools brotli
@@ -30,7 +30,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
-OUT = Path(__file__).resolve().parent.parent / "src" / "assets" / "fonts" / "hand"
+OUT = Path(__file__).resolve().parents[3] / "packages" / "themes" / "src" / "fonts" / "hand"
 SLICE_SIZE = 220
 
 # Shantell Sans 负责的拉丁与符号区段；其余字符回落到小赖

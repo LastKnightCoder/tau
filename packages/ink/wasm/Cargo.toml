@@ -1,0 +1,19 @@
+[package]
+name = "tau-ink-wasm"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+lab-transfer = ["dep:tau-ink-document", "dep:base64", "dep:serde", "dep:serde_json", "dep:sha2"]
+
+[dependencies]
+tau-ink-core = { path = "../core" }
+tau-ink-document = { path = "../validation/document", optional = true }
+base64 = { version = "0.22", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }

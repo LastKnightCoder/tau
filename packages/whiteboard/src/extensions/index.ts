@@ -22,7 +22,12 @@ export type {
   WhiteboardTextEditorProps,
   WhiteboardRichTextService,
 } from "./text";
-export { embeddedTextOptions, IWhiteboardRichText, createEmbeddedRichTextService } from "./text";
+export {
+  TextEditorFocusContext,
+  embeddedTextOptions,
+  IWhiteboardRichText,
+  createEmbeddedRichTextService,
+} from "./text";
 export type { MediaCapabilities, MediaExtensionOptions, VideoSourceEntry } from "./media";
 export { browserMediaInfo } from "./media";
 // 宿主与扩展作者只依赖白板包即可构建服务注册表与声明服务标识
@@ -34,3 +39,8 @@ export { IWhiteboardAuthorPermission } from "./authorAccess";
 export { IElementTextField } from "./elementTextFieldService";
 export { ElementFieldInput } from "../components/ElementFieldInput";
 export { measureBoardLabels, type BoardLabel } from "./DOMSizeMeasurer";
+export { createWhiteboardInk, inkDetailLevel, inkSvgScale } from "./creators/ink";
+
+export { createHandwriteReader, toHandwriteLocal } from "./creators/handwriteSource";
+export type { HandwriteSurface } from "../plugins/HandwritePlugin";
+export { InkPath } from "../ink/InkPath";

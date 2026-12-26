@@ -37,61 +37,52 @@ export class ImageUtil {
     const canSubmit = board.captureSubmission();
     if (!canSubmit()) return;
     const info = await media.imageInfo(file);
-    const { minX, minY, width, height } = board.viewPort;
-    const center = {
-      x: minX + width / 2,
-      y: minY + height / 2,
-    };
-
-    const ops: Operation[] = [];
-
-    let naturalWidth = 100;
-    let naturalHeight = 100;
-    if (info && info.width && info.height) {
-      naturalWidth = info.width;
-      naturalHeight = info.height;
-    }
-
-    // 计算显示尺寸，保持宽高比
-    let imageWidth = naturalWidth;
-    let imageHeight = naturalHeight;
-    const ratio = naturalWidth / naturalHeight;
-    if (imageWidth > 300) {
-      imageWidth = 300;
-      imageHeight = imageWidth / ratio;
-    }
-
     const imagePath = await media.upload?.(file);
+    if (!imagePath || !canSubmit()) return;
+    this.placeImage(board, imagePath, info);
+  }
 
-    if (imagePath) {
-      ops.push({
-        type: "insert_node",
-        path: [board.children.length],
-        node: {
-          id: getUuid(),
-          type: "image",
-          src: imagePath,
-          x: center.x - imageWidth / 2,
-          y: center.y - imageHeight / 2,
-          width: imageWidth,
-          height: imageHeight,
-          naturalWidth,
-          naturalHeight,
-          description: DEFAULT_DESCRIPTION,
-          descriptionPosition: DEFAULT_DESCRIPTION_POSITION,
-          descriptionAlignment: DEFAULT_DESCRIPTION_ALIGNMENT,
-          descriptionStyle: {
-            fontSize: DEFAULT_DESCRIPTION_FONT_SIZE,
-          },
-          ...this.getPrevImageStyle(),
+  static placeImage(
+    board: Board,
+    imagePath: string,
+    info: { width: number; height: number } | null,
+    fitViewport = false
+  ) {
+    const { minX, minY, width, height } = board.viewPort;
+    const naturalWidth = info?.width || 100;
+    const naturalHeight = info?.height || 100;
+    const scale = Math.min(
+      1,
+      300 / naturalWidth,
+      fitViewport ? (width * 0.8) / naturalWidth : Infinity,
+      fitViewport ? (height * 0.65) / naturalHeight : Infinity
+    );
+    const imageWidth = naturalWidth * scale;
+    const imageHeight = naturalHeight * scale;
+    const id = getUuid();
+    board.apply({
+      type: "insert_node",
+      path: [board.children.length],
+      node: {
+        id,
+        type: "image",
+        src: imagePath,
+        x: minX + (width - imageWidth) / 2,
+        y: minY + (height - imageHeight) / 2,
+        width: imageWidth,
+        height: imageHeight,
+        naturalWidth,
+        naturalHeight,
+        description: DEFAULT_DESCRIPTION,
+        descriptionPosition: DEFAULT_DESCRIPTION_POSITION,
+        descriptionAlignment: DEFAULT_DESCRIPTION_ALIGNMENT,
+        descriptionStyle: {
+          fontSize: DEFAULT_DESCRIPTION_FONT_SIZE,
         },
-      });
-    }
-
-    if (ops.length > 0) {
-      if (!canSubmit()) return;
-      board.apply(ops);
-    }
+        ...this.getPrevImageStyle(),
+      },
+    });
+    return id;
   }
 
   private static async getImageSizeFromUrl(

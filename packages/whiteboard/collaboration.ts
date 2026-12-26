@@ -5,4 +5,13 @@ export type { WhiteboardContractEntry } from "./src/collaboration/catalog";
 export { hostWhiteboardExtensions } from "./src/extensions/authorApi";
 export { assertWhiteboardElementVersions } from "./src/extensions/versions";
 
-export { prepareBuiltinWhiteboardTypes } from "./src/collaboration/builtins";
+export {
+  prepareBuiltinWhiteboardTypes,
+  prepareWhiteboardTextContracts,
+} from "./src/collaboration/builtins";
+export { prepareInkWorkers } from "./src/ink/prepare";
+export type { PenSurface, AttachPen } from "./src/ink/workspace";
+export { createInkWorkspace } from "./src/ink/workspace";
+
+export { DocumentPageSchematic } from "./src/schematic/DocumentPageSchematic";
+export { writeWhiteboardFile } from "./src/collaboration/transfer-file";

@@ -65,9 +65,14 @@ describe("ViewportUtil", () => {
       expect(board.viewPort.minX).toBeLessThanOrEqual(-1200);
       expect(board.viewPort.minX + board.viewPort.width).toBeGreaterThanOrEqual(1900);
       ViewPortTransforms.moveViewPort(board, 5000, 5000);
-      Object.defineProperty(container, "clientWidth", { value: 900 });
+      Object.defineProperty(container, "clientWidth", { value: 900, configurable: true });
       resize();
       expect(board.viewPort.minX).toBe(5000);
+      // 平板收窄分屏后仍能看见原先居中的书写点。
+      const center = board.viewPort.minX + board.viewPort.width / 2;
+      Object.defineProperty(container, "clientWidth", { value: 343 });
+      ViewPortTransforms.onContainerResize(board, "center");
+      expect(board.viewPort.minX + board.viewPort.width / 2).toBeCloseTo(center);
     } finally {
       stop();
       BOARD_TO_CONTAINER.delete(board);

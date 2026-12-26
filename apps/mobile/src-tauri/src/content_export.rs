@@ -43,6 +43,7 @@ fn validate_share_mime(mime: &str) -> Result<&'static str, String> {
         "text/markdown" => Ok("md"),
         "text/plain" => Ok("txt"),
         "image/png" => Ok("png"),
+        "application/zip" => Ok("zip"),
         other => Err(format!("EXPORT_INVALID_MIME: 不支持的导出类型 {other}")),
     }
 }

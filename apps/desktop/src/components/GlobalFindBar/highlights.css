@@ -16,7 +16,8 @@
   }
 }
 
-::highlight(tau-global-find) {
+/* SVG 路径不承载文字，密集画布挂载时无需逐条计算查找高亮。 */
+:where(:not(path))::highlight(tau-global-find) {
   background-color: color-mix(in srgb, var(--tau-accent) var(--find-bg-mix), transparent);
   color: inherit;
   text-decoration-line: underline;
@@ -26,7 +27,7 @@
   text-underline-offset: 2px;
 }
 
-::highlight(tau-global-find-current) {
+:where(:not(path))::highlight(tau-global-find-current) {
   background-color: var(--tau-accent);
   color: var(--tau-ink-inverse);
 }

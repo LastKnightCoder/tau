@@ -7,7 +7,7 @@ import {
 } from "@tau/collaboration";
 import { getDefaultHandwriteStyle } from "../../utils/HandwriteUtil";
 import { deleteBoardElements } from "../../utils/SelectionActionUtil";
-import { createRemovalFixture } from "./removal-fixture";
+import { createRemovalFixture, cutToClipboard } from "./removal-fixture";
 import type { MindNodeElement } from "../../types";
 
 const cleanup: (() => void)[] = [];
@@ -223,12 +223,7 @@ it.skipIf(!enabled)(
         },
         false
       );
-      const event = new Event("cut", { cancelable: true });
-      const clipboard = new Map<string, string>();
-      Object.defineProperty(event, "clipboardData", {
-        value: { setData: (type: string, value: string) => clipboard.set(type, value) },
-      });
-      f.board.onCut(event as ClipboardEvent);
+      const clipboard = cutToClipboard(f.board);
       expect(f.board.children).toEqual([]);
       expect(f.model.read().pages[0].recovery).toEqual([]);
       const payload = clipboard.get("application/json");

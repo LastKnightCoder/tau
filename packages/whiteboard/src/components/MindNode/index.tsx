@@ -31,7 +31,7 @@ import { NotePeek } from "./NotePeek";
 import { MindRanges, useMindRanges } from "./MindRanges";
 import { EMarkerType, MindNodeElement } from "../../types";
 import { allowsElementInteraction } from "../../constants/tools";
-import { useTextExtension } from "../../extensions/text";
+import { TextEditorFocusContext, useTextExtension } from "../../extensions/text";
 import { useEditingElementCleanup } from "../../hooks/useEditingElementCleanup";
 type SearchResult = { contentId: number; title: string };
 const EmptySelector = () => null;
@@ -84,6 +84,7 @@ const MindNode = (props: MindNodeProps) => {
   const board = useBoard();
   useEditingElementCleanup(id);
   const textBinding = useTextExtension();
+  const reportFocus = React.useContext(TextEditorFocusContext);
   const isArrowMoving = useArrowMove();
   const activeTool = useActiveTool();
   const isLowZoom = useIsLowZoom();
@@ -115,6 +116,7 @@ const MindNode = (props: MindNodeProps) => {
       : undefined;
 
   const background = nodeStyle.background;
+  const inset = nodeStyle.borderWidth / 2;
   const textColor = nodeStyle.textColor;
   const editorTheme = nodeStyle.editorTheme;
 
@@ -141,9 +143,11 @@ const MindNode = (props: MindNodeProps) => {
       color: textColor,
       borderRadius: 4,
       width: "fit-content",
+      minWidth: width,
+      minHeight: height,
       pointerEvents: "auto",
     } as React.CSSProperties;
-  }, [textColor]);
+  }, [textColor, width, height]);
 
   const handleEditorResize = useMemoizedFn((width: number, height: number) => {
     if (board.document) {
@@ -227,6 +231,7 @@ const MindNode = (props: MindNodeProps) => {
   }, [handleAutoFocus]);
 
   const handleBlur = useMemoizedFn(() => {
+    reportFocus?.(null);
     board.document?.splitHistory();
     board.isEditingElements = board.isEditingElements.filter(eid => eid !== id);
     handleResize.flush();
@@ -436,12 +441,12 @@ const MindNode = (props: MindNodeProps) => {
   // 监听右键菜单 / 属性条触发的「新建笔记」「选择笔记」事件，仅当前节点响应
   useEffect(() => {
     const handleSelectNote = (nodeId: string) => {
-      if (nodeId === element.id) {
+      if (nodeId === element.id && ContentSelectorModal !== EmptySelector) {
         setContentSelectorOpen(true);
       }
     };
     const handleCreateNoteEvent = (nodeId: string) => {
-      if (nodeId === element.id) {
+      if (nodeId === element.id && textBinding.create) {
         handleCreateNote();
       }
     };
@@ -451,7 +456,7 @@ const MindNode = (props: MindNodeProps) => {
       board.off("tau.mind.select-note", handleSelectNote);
       board.off("tau.mind.create-note", handleCreateNoteEvent);
     };
-  }, [board, element.id, handleCreateNote]);
+  }, [board, element.id, handleCreateNote, ContentSelectorModal, textBinding.create]);
 
   // 连线与折叠按钮：按布局计算，单向布局只有一组子节点
   const placed = (child: MindNodeElement) => previewNodes?.get(child.id) ?? child;
@@ -501,7 +506,7 @@ const MindNode = (props: MindNodeProps) => {
           />
         </If>
         {/* 手绘：底色与外框由墨迹框承担，放在文字之下；无边框的实色节点只留淡涂，不描同色轮廓 */}
-        {sketch.enabled && (
+        {sketch.enabled ? (
           <SketchRect
             x={x}
             y={y}
@@ -515,23 +520,24 @@ const MindNode = (props: MindNodeProps) => {
             level={sketch.level}
             seed={sketch.seed}
           />
+        ) : (
+          // WebKit 会丢失 foreignObject 内的负层级底色。与低缩放共用 SVG 底板，描边保持在节点内。
+          <rect
+            x={x + inset}
+            y={y + inset}
+            width={Math.max(0, width - nodeStyle.borderWidth)}
+            height={Math.max(0, height - nodeStyle.borderWidth)}
+            rx={nodeStyle.borderRadius - inset}
+            fill={background}
+            stroke={nodeStyle.borderWidth > 0 ? nodeStyle.borderColor : "none"}
+            strokeWidth={nodeStyle.borderWidth}
+            pointerEvents={useSimplifiedRender ? undefined : "none"}
+            className="cursor-move"
+          />
         )}
-        {/* 低缩放 LOD：仅画纯 SVG 节点块与文字骨架，避免挂载 foreignObject + Slate 编辑器 */}
+        {/* 低缩放只画文字骨架，避免挂载 foreignObject 和 Slate 编辑器 */}
         {useSimplifiedRender ? (
           <g className="cursor-move">
-            {!sketch.enabled && (
-              <rect
-                x={x}
-                y={y}
-                width={width}
-                height={height}
-                rx={nodeStyle.borderRadius}
-                ry={nodeStyle.borderRadius}
-                fill={background || "transparent"}
-                stroke={nodeStyle.borderWidth > 0 ? nodeStyle.borderColor : "none"}
-                strokeWidth={nodeStyle.borderWidth}
-              />
-            )}
             {width > 24 && height > 20 && (
               <rect
                 x={x + 14}
@@ -563,18 +569,6 @@ const MindNode = (props: MindNodeProps) => {
               onPointerDown={handlePointerDown}
               onKeyDown={isEditing ? handleEditingKeyDown : undefined}
             >
-              <div
-                className="absolute top-0 left-0 z-[-1] box-border"
-                style={{
-                  background: (!sketch.enabled && background) || "transparent",
-                  border: sketch.enabled
-                    ? "none"
-                    : `${nodeStyle.borderWidth}px solid ${nodeStyle.borderColor}`,
-                  borderRadius: nodeStyle.borderRadius,
-                  width,
-                  height,
-                }}
-              />
               <EditorThemeOverride mode={editorTheme}>
                 <Editor
                   document={collaborativeDocument}
@@ -595,6 +589,9 @@ const MindNode = (props: MindNodeProps) => {
                   )}
                   style={editorStyle}
                   onChange={board.document ? undefined : onContentChange}
+                  onFocus={() => {
+                    if (isEditing) reportFocus?.(editorRef.current);
+                  }}
                   onBlur={handleBlur}
                 />
               </EditorThemeOverride>
@@ -606,10 +603,14 @@ const MindNode = (props: MindNodeProps) => {
                   color={nodeStyle.accent}
                   style={{ left: width - 30, top: 16 }}
                   onOpen={() =>
-                    board.emit("tau.note.open", element.contentId, element.contentTitle ?? "")
+                    board.document?.touchControls && board.document.onOpenSource
+                      ? board.document.onOpenSource(element)
+                      : board.emit("tau.note.open", element.contentId, element.contentTitle ?? "")
                   }
                   onUnlink={
-                    board.readonly
+                    board.readonly ||
+                    root?.locked ||
+                    (board.document?.touchControls && !board.document.canLinkEntities)
                       ? undefined
                       : () => board.emit("tau.mind.confirm-unlink-note", element.id)
                   }

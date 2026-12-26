@@ -3509,7 +3509,7 @@ export class AutomaticReplicaSync {
     if (this.#deferredLocal) return;
     const runResources = !this.#dirty;
     if (runResources && this.syncResources)
-      await this.observe("resource-sync", () => this.drainResources());
+      await this.observe("resource-sync", () => this.drainResources(publishedThrough, localAtList));
     this.#backlog = await this.observe("backlog", () => this.endpoint.backlog());
     if ((this.#backlog.incompatible || this.#backlog.invalid) && recovered && this.#recovery.more) {
       this.#dirty = true;
@@ -3631,7 +3631,7 @@ export class AutomaticReplicaSync {
         ),
       });
   }
-  private async drainResources(): Promise<void> {
+  private async drainResources(publishedThrough: string | undefined, wake: number): Promise<void> {
     if (!this.#running || !this.syncResources) return;
     this.progress({ stage: "syncing-resources" });
     this.#activePhase = "resource";
@@ -3689,6 +3689,21 @@ export class AutomaticReplicaSync {
       // 分页是附件的让出点。仅在有新改动、失败或本页无法推进时交还调度。
       if (this.#dirty || !examined || !pending || pending >= previousPending || failed.length)
         return;
+      // 资源回执也会唤醒本机。只有新增可发布的序号才中断续页，避免每个回执都重扫库存。
+      if (
+        this.#configuration.autoSyncEnabled &&
+        this.endpoint.settleLocal &&
+        publishedThrough !== undefined &&
+        wake !== this.#localWake
+      ) {
+        const checked = await this.observe("capture-queue", () => this.checkCapturedWork());
+        if (!checked || !this.#running || this.#dirty) return;
+        wake = checked.wake;
+        if (checked.state.pending && BigInt(checked.state.sequence) > BigInt(publishedThrough)) {
+          this.queueLocal();
+          return;
+        }
+      }
       previousPending = pending;
     }
   }

@@ -7,6 +7,8 @@
  * 点卡片进入白板详情（whiteboard-detail）；多页白板悬停扫到哪页就打开哪页。
  */
 
+import { prepareInkWorkers } from "@tau/whiteboard/collaboration";
+import { prepareWhiteboardWriter } from "@/services/whiteboard-documents/registry";
 import { displayTitle } from "../format";
 import { useWhiteboardI18n, whiteboardTranslator } from "../i18n";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -49,6 +51,7 @@ export function WhiteboardsView() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
+  useEffect(prepareWhiteboardWriter, []);
   // 相对时间每分钟刷新一次
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now()), 60_000);
@@ -82,6 +85,8 @@ export function WhiteboardsView() {
         toast.error(whiteboardTranslator.t("list.noPage"));
         return;
       }
+      const page = item.pages.find(candidate => candidate.id === target);
+      if (page) prepareInkWorkers(page.elements);
       navigator.push("whiteboard-detail", { id: item.id, page: target });
     },
     [navigator]
@@ -228,13 +233,13 @@ export function WhiteboardsView() {
                   onEdit={it => setDialog({ mode: "edit", item: it })}
                   onPickCover={it =>
                     void mutations
-                      .pickCover(it.id)
+                      .pickCover(it)
                       .then(done => done && toast.success(whiteboardTranslator.t("cover.updated")))
                       .catch(() => toast.error(whiteboardTranslator.t("cover.failed")))
                   }
                   onRemoveCover={it =>
                     void mutations
-                      .removeCover(it.id)
+                      .removeCover(it)
                       .then(() => toast.success(whiteboardTranslator.t("cover.thumbnail")))
                       .catch(() => toast.error(whiteboardTranslator.t("operationFailed")))
                   }

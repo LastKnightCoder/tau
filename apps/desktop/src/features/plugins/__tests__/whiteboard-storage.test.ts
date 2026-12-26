@@ -5,7 +5,7 @@ import { definePlugin, type PluginStorage } from "@tau/plugins";
 import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
 import { IPluginStorage, defineWhiteboardExtension } from "@tau/plugins/whiteboard";
 import { createServiceRegistry } from "@tau/shared/service-registry";
-import { createWhiteboardPluginServices } from "@/app/plugins/whiteboard-services";
+import { createWhiteboardPluginServices } from "@tau/plugins/whiteboard-services";
 
 it("私有存储随插件与工作区隔离，重建恢复，旧画布不会接管新激活实例", async () => {
   const adapter = createMemoryStorage();

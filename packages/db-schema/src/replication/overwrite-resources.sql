@@ -37,6 +37,7 @@ refs(reference) AS (
   UNION ALL SELECT file_path FROM ebooks
   UNION ALL SELECT remote_url FROM ebooks
   UNION ALL SELECT banner_bg FROM articles
+  UNION ALL SELECT coalesce(cover_ref,imported_cover_ref,snapshot) FROM white_boards
   UNION ALL SELECT cover_path FROM video_notes
   UNION ALL SELECT source_path FROM transcriptions
   UNION ALL SELECT original_path FROM vibe_learning_resources

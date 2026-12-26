@@ -579,8 +579,15 @@ export function patch(
   }
   if (node.type === "arrow" && Object.hasOwn(data, "points"))
     shell.geometry = canvasGeometry({ ...node, points: data.points });
-  if (node.type === "handwrite" && node.data?.segmented === true && Object.hasOwn(data, "points"))
-    data.segmented = false;
+  if (node.type === "handwrite") {
+    // 粘贴样式等通用操作可能重拟合旧笔，不能让投影覆盖原始样本或断开分段。
+    if (
+      binding.options.readHandwrite &&
+      ["points", "outline", "segmented"].some(key => Object.hasOwn(data, key) || unset.has(key))
+    )
+      throw new Error("固定轮廓请使用笔迹编辑工具修改");
+    if (node.data?.segmented === true && Object.hasOwn(data, "points")) data.segmented = false;
+  }
   if (Object.keys(shell).length) commands.push({ type: "set_node", id: node.id, patch: shell });
   if (Object.keys(data).length || unset.size)
     commands.push({

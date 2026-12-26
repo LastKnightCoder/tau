@@ -44,8 +44,10 @@ dependencies = [
  "sqlite-vec",
  "swift-rs",
  "symphonia",
+ "tau-ink-core",
  "tauri",
  "tauri-build",
+ "tauri-plugin-ink-surface",
  "tauri-plugin-local-notify",
  "tauri-plugin-native-record",
  "tauri-plugin-native-speech",
@@ -4880,6 +4882,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
+name = "tau-ink-core"
+version = "0.0.0"
+
+[[package]]
 name = "tauri"
 version = "2.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5008,6 +5014,16 @@ dependencies = [
  "tauri-utils",
  "toml 0.9.12+spec-1.1.0",
  "walkdir",
+]
+
+[[package]]
+name = "tauri-plugin-ink-surface"
+version = "0.1.0"
+dependencies = [
+ "objc2",
+ "serde_json",
+ "tauri",
+ "tauri-plugin",
 ]
 
 [[package]]

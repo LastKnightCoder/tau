@@ -1,6 +1,6 @@
 import { unflipPoint } from "../utils/tilt";
 import { menuText } from "../menu-i18n";
-import { Gauge, Minus, PenLine, Plus, Sparkles } from "lucide-react";
+import { Gauge, Minus, PenTool, Plus, Sparkles } from "lucide-react";
 import {
   Board,
   ContextMenuContext,
@@ -15,7 +15,7 @@ import {
   MovementBehavior,
   SnapBehavior,
 } from "../types/capabilities";
-import Handwrite from "../components/Handwrite";
+import Handwrite, { ProjectedInk } from "../components/Handwrite";
 import { CommonElement, CommonPlugin } from "./CommonPlugin";
 import {
   CanvasUtil,
@@ -37,7 +37,16 @@ export interface HandwriteElement extends CommonElement {
   style: HandwriteStyle;
 }
 
+export interface HandwriteSurface {
+  render(element: HandwriteElement, dark: boolean): React.ReactElement;
+  hit(element: HandwriteElement, x: number, y: number): boolean;
+}
+
 export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
+  constructor(private readonly surface?: HandwriteSurface) {
+    super();
+  }
+
   name = "handwrite";
 
   getCapabilities(): IElementCapabilities {
@@ -101,6 +110,7 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
   }
 
   getContextMenu(context: ContextMenuContext): PluginContextMenuItem[] {
+    if (this.surface || context.board.document?.ink) return [];
     const { targetElements } = context;
     const items: PluginContextMenuItem[] = [];
 
@@ -108,7 +118,7 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
       items.push({
         key: "create-handwrite",
         ...menuText(context.board, "menus.handwrite"),
-        icon: <PenLine size={14} />,
+        icon: <PenTool size={14} />,
         priority: 115,
         onSelect: (ctx: ContextMenuContext) => {
           ctx.board.setActiveTool(HANDWRITE_TOOL_ID);
@@ -170,6 +180,8 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
 
   isHit(_board: Board, element: HandwriteElement, x: number, y: number) {
     const local = unflipPoint(element, element, CommonPlugin.toLocal(element, x, y));
+    const surface = _board.document?.ink?.surface ?? this.surface;
+    if (surface) return surface.hit(element, local.x - element.x, local.y - element.y);
     const outlinePoints = denormalizeOutline(element.outline, {
       x: element.x,
       y: element.y,
@@ -189,6 +201,8 @@ export class HandwritePlugin extends CommonPlugin implements IBoardPlugin {
   }
 
   render(_board: Board, { element }: { element: HandwriteElement }) {
+    const surface = _board.document?.ink?.surface ?? this.surface;
+    if (surface) return <ProjectedInk key={element.id} surface={surface} element={element} />;
     return (
       <Handwrite
         key={element.id}

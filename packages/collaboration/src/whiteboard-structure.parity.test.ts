@@ -536,6 +536,43 @@ describe("白板结构增量与完整模型对账", () => {
     history.destroy();
   });
 
+  it("撤销后追加标量编辑，清空重做栈不应使已核对的结构失效", async () => {
+    const { board, page, shape } = await fixture();
+    board.doc.gc = false;
+    const id = create(board, shape, pageParent(page));
+    const origin = {};
+    const history = board.createUndoManager({
+      trackedOrigins: new Set([origin]),
+      captureTimeout: 0,
+    });
+    try {
+      const edit = (label: string) => {
+        board.prepareLocalTranslations();
+        return board.tryLocalStructure([{ type: "set_data", id, patch: { label } }], origin);
+      };
+      const before = board.read();
+      edit("first");
+      history.undo();
+      expect(board.read()).toEqual(before);
+      expect(history.canRedo()).toBe(true);
+      // 撤销后第一个新命令会引发清理历史的后续事务，不能覆盖本次写集的校验结果。
+      expect(edit("second")).toMatchObject({ isolated: true });
+      expect(history.canRedo()).toBe(false);
+      expect(board.readIncrementalSnapshot()).toEqual(
+        model(Y.encodeStateAsUpdate(board.doc)).read()
+      );
+      history.undo();
+      expect(board.read()).toEqual(before);
+
+      board.doc.once("update", () => board.title.insert(0, "观察者"));
+      expect(edit("third")).toMatchObject({ isolated: false });
+      expect(board.readIncrementalSnapshot()).toBeUndefined();
+      expect(board.read()).toEqual(model(Y.encodeStateAsUpdate(board.doc)).read());
+    } finally {
+      history.destroy();
+    }
+  });
+
   it("结构变更观察者附加写入后放弃增量证明，后续读取包含真实变化", async () => {
     const { board, page, secondPage, container } = await fixture();
     board.doc.gc = false;

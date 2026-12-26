@@ -127,7 +127,7 @@ describe("白板跨存储迁移恢复", () => {
 });
 
 describe("净化首次发布与恢复", () => {
-  async function publication() {
+  async function publication(previousPages?: string[]) {
     const f = await fixture();
     const { CollaborationStore } = await import("../../../../../../collaboration-server/src/store");
     const { loadConfig } = await import("../../../../../../collaboration-server/src/config");
@@ -174,6 +174,18 @@ describe("净化首次发布与恢复", () => {
       client as never,
       assets as never
     );
+    if (previousPages) {
+      // 升级前已固定候选的原位任务必须按旧约定续装。
+      transitions.publications.save({
+        operationId: "publish",
+        workspaceId: "A",
+        documentId: "local",
+        serverUrl: "https://test.invalid",
+        sourceHash: f.original.hash,
+        bundle: whiteboardPublicationScope(f.model, "local", previousPages),
+        mappings: {},
+      });
+    }
     return {
       ...f,
       server,
@@ -184,8 +196,8 @@ describe("净化首次发布与恢复", () => {
       },
     };
   }
-  it("发布响应丢失不换候选，不提前本机安装，重启式续做只建立一个房间", async () => {
-    const f = await publication();
+  it("旧任务发布响应丢失不换候选，不提前本机安装，重启式续做只建立一个房间", async () => {
+    const f = await publication(["visible", "hidden"]);
     await expect(
       f.transitions.publish(f.db, "A", "local", {
         operationId: "publish",
@@ -209,8 +221,8 @@ describe("净化首次发布与恢复", () => {
     await expect(f.transitions.resumePublication(f.db, "A", "publish")).resolves.toEqual(result);
     await expect(f.transitions.cancelPublication("A", "publish")).rejects.toThrow("已激活");
   });
-  it("服务端激活后主库安装失败，凭原回执继续安装", async () => {
-    const f = await publication();
+  it("旧任务服务端激活后主库安装失败，凭原回执继续安装", async () => {
+    const f = await publication(["visible"]);
     await expect(
       f.transitions.publish(f.db, "A", "local", {
         operationId: "publish",

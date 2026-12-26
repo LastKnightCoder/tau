@@ -53,6 +53,76 @@ const audit = {
 };
 globalThis.__tauContentProductionAudit = audit;
 
+// 原件探针只统计已完成的真实读取。故障只作用于隔离进程返回的副本，原件保持不变。
+if (process.env.TAU_INK_PACK_AUDIT === "1") {
+  audit.inkReads = {
+    count: 0,
+    bytes: 0,
+    failed: 0,
+    fault: process.env.TAU_INK_PACK_FAULT || "",
+    infoRequests: 0,
+    spanMs: 0,
+    busyMs: 0,
+    longestMs: 0,
+  };
+  let first,
+    active = 0,
+    start = 0;
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, listener) => {
+    if (channel === "whiteboard-document:append")
+      return handle(channel, async (...args) => {
+        if (audit.holdInk && args[4]?.length) {
+          audit.holdInk = false;
+          await new Promise(resolve => {
+            audit.resumeInk = resolve;
+          });
+        }
+        return listener(...args);
+      });
+    if (channel === "whiteboard-document:resource-info")
+      return handle(channel, (...args) => {
+        first ??= performance.now();
+        audit.inkReads.infoRequests++;
+        return listener(...args);
+      });
+    if (channel !== "whiteboard-document:resource-read") return handle(channel, listener);
+    return handle(channel, async (...args) => {
+      const info = audit.inkReads;
+      if (info.fault === "missing") {
+        info.failed++;
+        throw Error("隔离验证缺失原件");
+      }
+      // 多份原件并发读取时，只累计主进程至少有一次请求在途的区间。
+      const begin = performance.now();
+      first ??= begin;
+      if (active++ === 0) start = begin;
+      let result;
+      try {
+        result = await listener(...args);
+      } finally {
+        const end = performance.now();
+        // 首屏从首次查询信息或读原件起算，包含两次请求间的调度空档。
+        info.spanMs = end - first;
+        info.longestMs = Math.max(info.longestMs, end - begin);
+        info.busyMs += end - start;
+        start = end;
+        active--;
+      }
+      const bytes = result.bytes ?? result;
+      if (info.fault === "corrupt") {
+        info.failed++;
+        const copy = new Uint8Array(bytes);
+        copy[0] ^= 1;
+        return result.bytes ? { ...result, bytes: copy } : copy;
+      }
+      info.count++;
+      info.bytes += bytes.byteLength;
+      return result;
+    });
+  };
+}
+
 // 仅在隔离测试中观察真实 SQLite 事务返回，应用代码尚未开始下一步会话日志写入。
 const Sqlite = createRequire(path.join(application, "package.json"))("better-sqlite3");
 if (process.env.TAU_REPLICA_VALIDATION === "1") {
@@ -92,7 +162,7 @@ if (process.env.TAU_REPLICA_VALIDATION === "1") {
       event.preventDefault();
       window.setTitle("Tau 本机隔离复制验证");
     });
-    if (process.env.TAU_MIND_DESKTOP !== "1") window.on("show", () => window.hide());
+    if (process.env.TAU_WHITEBOARD_DESKTOP !== "1") window.on("show", () => window.hide());
   });
 }
 const transaction = Sqlite.prototype.transaction;

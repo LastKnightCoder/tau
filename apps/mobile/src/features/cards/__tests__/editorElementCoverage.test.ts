@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { CONTENT_ELEMENT_TYPES } from "@tau/shared";
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { BUILTIN_CONTENT_RESOURCES } from "@tau/db-schema/content-resources";
+import { prepareBoardText } from "../../whiteboards/BoardText";
 import { mobileContentPlugins } from "../../../app/plugins/content";
 import { getMobileContentKit, getMobileFlashcardKit } from "../../../services/editorKit";
 
@@ -41,6 +42,40 @@ describe("mobile content 场景的元素覆盖", () => {
       expect(current, `${type} 缺少版本契约`).toBeDefined();
       expect(catalog.resolve({ type, tauContract: current?.id })).toBe(current);
     }
+  });
+
+  it("白板可编辑桌面保存的列表、图片与新版代码块，旧代码保留只读能力", async () => {
+    const { editor: catalog } = await prepareBoardText();
+    const body = await mobileContentPlugins.prepareEditorContracts(
+      getMobileContentKit().extensions
+    );
+    for (const type of [
+      "bulleted-list",
+      "numbered-list",
+      "list-item",
+      "image",
+      "underline",
+      "divide-line",
+      "code-step",
+    ]) {
+      const node = { type, tauContract: body.current(type)?.id };
+      expect(catalog.resolve(node)?.access, type).toBe("edit");
+    }
+    const previous = await prepareContentContract("tau.code-block", {
+      type: "code-block",
+      kind: "block",
+      dataVersion: 1,
+      isVoid: true,
+      collaboration: { textFields: ["code"] },
+    });
+    expect(catalog.resolve({ type: "code-block", tauContract: previous.id })?.access).toBe("read");
+    const current = await prepareContentContract("tau.code-block", {
+      type: "code-block",
+      kind: "block",
+      dataVersion: 2,
+      isVoid: true,
+    });
+    expect(catalog.resolve({ type: "code-block", tauContract: current.id })?.access).toBe("edit");
   });
 
   it.each([

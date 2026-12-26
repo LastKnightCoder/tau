@@ -5,7 +5,8 @@ import { HTML5Backend } from "react-dnd-html5-backend";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { WhiteboardModel } from "@tau/collaboration";
+import { createWhiteboardDocument, WhiteboardModel } from "@tau/collaboration";
+import { useBoardSheets } from "../useBoardSheets";
 import { FrameUtil } from "@tau/whiteboard";
 import type { createWhiteboardBinding } from "@tau/whiteboard/collaboration";
 import { EProjectItemType } from "@/types";
@@ -139,7 +140,7 @@ vi.mock("@/commands/whiteboard-document", () => ({
     drained: async () => {},
   },
 }));
-vi.mock("@/services/whiteboard-documents/outbox", () => ({
+vi.mock("@tau/collaboration/whiteboard-outbox", () => ({
   IndexedWhiteboardOutbox: class {
     async list() {
       return [];
@@ -528,6 +529,90 @@ it("切页立即记住各页视角，窗口改变后保留中心，重新进入�
     height.mockRestore();
     model.dispose();
   }
+});
+
+it("共享房间新增页不依赖个人库行号，分屏跟随页名和删页且共用租约", async () => {
+  const doc = await createWhiteboardDocument(
+    { documentId: "room", baselineId: "shared", epoch: 0 },
+    mocks.state
+  );
+  const room = new WhiteboardModel(doc);
+  const second = room.read().pages[1].id;
+  room.submit([{ type: "remove_page", id: mocks.pageId, observedElementIds: [] }], null);
+  mocks.open.mockResolvedValue({ ...(await mocks.open()), state: Y.encodeStateAsUpdate(doc) });
+  mocks.open.mockClear();
+  room.dispose();
+  doc.destroy();
+  const board = {
+    id: 1,
+    title: "原稿",
+    description: "",
+    tags: [],
+    updateTime: 0,
+    whiteboardContentIds: [1],
+    activeWhiteboardContentId: 1,
+    whiteboardContentList: [
+      {
+        id: 1,
+        name: "甲",
+        data: { documentKind: "whiteboard", documentId: mocks.docId, pageId: mocks.pageId },
+      },
+    ],
+  };
+  const ref = createRef<BoardCanvasHandle>();
+  const views = new Map<string, ReturnType<typeof useBoardSheets>>();
+  function View({ name, selected }: { name: string; selected?: string }) {
+    const sheets = useBoardSheets(board, "A", selected);
+    views.set(name, sheets);
+    return name === "main" ? (
+      <DocumentBoardCanvas
+        ref={ref}
+        contentId={1}
+        documentId={mocks.docId}
+        pageId={sheets.header?.data.pageId ?? mocks.pageId}
+        standalone
+      />
+    ) : null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const localRoot = createRoot(container);
+  root = localRoot;
+  const render = (selected?: string) =>
+    act(async () =>
+      localRoot.render(
+        <QueryClientProvider client={queryClient}>
+          <DndProvider backend={HTML5Backend}>
+            <View name="main" selected={selected} />
+            <View name="dock" />
+          </DndProvider>
+        </QueryClientProvider>
+      )
+    );
+  await render();
+  await vi.waitFor(() => expect(ref.current?.document?.snapshot().pages[0]?.id).toBe(second));
+  expect(views.get("main")?.activeId).toBe(second);
+  const api = ref.current?.document;
+  if (!api) throw new Error("画布未就绪");
+  let added = "";
+  await act(async () => {
+    added = (await api.submit([{ type: "create_page", title: "丙" }])).createdIds[0];
+  });
+  await render(added);
+  expect((mocks.binding as { pageId: string }).pageId).toBe(added);
+  expect(views.get("dock")?.activeId).toBe(second);
+  await act(async () => {
+    await api.submit([
+      { type: "move_page", id: added, beforeId: second },
+      { type: "edit_page_title", id: added, edit: { offset: 1, remove: 0, text: "页" } },
+    ]);
+  });
+  expect(views.get("dock")?.pages.map(p => p.name)).toEqual(["丙页", "乙"]);
+  await act(async () => {
+    await api.submit([{ type: "remove_page", id: added, observedElementIds: [] }]);
+  });
+  expect((mocks.binding as { pageId: string }).pageId).toBe(second);
+  expect(mocks.open).toHaveBeenCalledTimes(1);
 });
 
 it("同一白板切页保持绑定与历史，不重复建立主进程租约", async () => {

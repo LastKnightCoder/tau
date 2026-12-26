@@ -177,7 +177,13 @@ export function stop(manager: CollaborationManager) {
   }
   // stop 绕过 changed() 直写 store：同步失效广播摘要，避免重启后误判「无变化」跳过广播
   manager.broadcastSummary = "";
-  setCollaborationState({ status: "idle", sessions: [], requests: [], error: undefined });
+  setCollaborationState({
+    status: "idle",
+    sessions: [],
+    boards: [],
+    requests: [],
+    error: undefined,
+  });
 }
 
 /** 等待进行中的启动完成：挂载即触发的操作（发起共享 / 打开文档）与运行时

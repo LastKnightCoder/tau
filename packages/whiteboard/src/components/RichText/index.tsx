@@ -1,11 +1,12 @@
 import { nodeMessages, useNodeI18n } from "../../nodes-i18n";
 import { whiteboardRuntime } from "../../i18n-runtime";
+import { flushSync } from "react-dom";
 import React, { useState, useRef, useEffect, useMemo } from "react";
 import { Descendant } from "slate";
 import { useMemoizedFn } from "ahooks";
 import { EditorRef } from "@tau/editor";
 import { TextEditor as Editor } from "../../extensions/text";
-import { useTextExtension } from "../../extensions/text";
+import { TextEditorFocusContext, useTextExtension } from "../../extensions/text";
 import { useEditingElementCleanup } from "../../hooks/useEditingElementCleanup";
 import { bindTextContent } from "../../extensions/textBinding";
 import { If as If } from "@tau/ui";
@@ -164,6 +165,7 @@ const Richtext = (props: RichTextProps) => {
   const board = useBoard();
   useEditingElementCleanup(elementId);
   const text = useTextExtension();
+  const reportFocus = React.useContext(TextEditorFocusContext);
   const collaborativeDocument = board.document?.textDocument(elementId);
   const editingContext = useMemo(
     () => ({ entityType: "whiteboard", entityId: elementId }),
@@ -178,9 +180,25 @@ const Richtext = (props: RichTextProps) => {
   const textMode = activeTool === RICHTEXT_TOOL_ID;
   const { isSelected: selected, isSelecting } = useSelectState(elementId);
   const isSelected = selected && !textMode;
+  const [focusPreview, setFocusPreview] = useState(false);
+  const selectByTouch =
+    board.document?.touchControls && !textMode && !focus && !focusPreview && !autoFocus;
   const shouldInert =
     isArrowMoving || isMoving || isSelecting || isSelected || !allowsElementInteraction(activeTool);
-  const [focusPreview, setFocusPreview] = useState(false);
+  useEffect(() => {
+    const edit = (id: string) => {
+      if (id !== elementId || readonly || board.readonly) return;
+      flushSync(() => {
+        board.extensions?.api.select([]);
+        setFocusPreview(true);
+      });
+      editorRef.current?.getEditableElement()?.focus({ preventScroll: true });
+    };
+    board.on("internal:edit-text", edit);
+    return () => {
+      board.off("internal:edit-text", edit);
+    };
+  }, [board, elementId, readonly]);
   const showConnectionPoints = !focus && !autoFocus && !focusPreview;
 
   useInertControl(containerRef, shouldInert);
@@ -262,6 +280,7 @@ const Richtext = (props: RichTextProps) => {
   const handleFocus = useMemoizedFn(() => {
     board.document?.splitHistory();
     if (readonly) return;
+    reportFocus?.(editorRef.current);
     setFocus(true);
     void ensureContentId().catch(error => {
       console.error("Failed to ensure content id for rich text:", error);
@@ -275,6 +294,7 @@ const Richtext = (props: RichTextProps) => {
   });
 
   const handleBlur = useMemoizedFn(() => {
+    reportFocus?.(null);
     board.document?.splitHistory();
     board.isEditingElements = board.isEditingElements.filter(eid => eid !== elementId);
     if (readonly) return;
@@ -363,7 +383,7 @@ const Richtext = (props: RichTextProps) => {
     observer?.observe(container, { childList: true, subtree: true });
     return () => observer?.disconnect();
   }, []);
-  const { scrolled, canScrollDown } = useScrollState(editorEl);
+  const { scrolled, canScrollDown } = useScrollState(selectByTouch ? null : editorEl);
 
   // 底板实时跟住编辑器盒子：写回元素尺寸带防抖，打字时底板会慢半拍。
   // 这里直接改 DOM，不走 state，避免每帧重渲染；编辑器卸载时还原成元素上存的尺寸
@@ -426,14 +446,14 @@ const Richtext = (props: RichTextProps) => {
     () =>
       ({
         ...editorStyle,
-        pointerEvents: textMode ? "auto" : undefined,
+        pointerEvents: selectByTouch ? "none" : textMode ? "auto" : undefined,
         "--gap-top": `${padding.top}px`,
         "--gap-bottom": `${padding.bottom}px`,
         "--fade-size": `${EDGE_FADE_SIZE}px`,
         "--edge-top-on": Number(scrolled),
         "--edge-bottom-on": Number(canScrollDown),
       }) as React.CSSProperties,
-    [editorStyle, textMode, padding, scrolled, canScrollDown]
+    [editorStyle, textMode, selectByTouch, padding, scrolled, canScrollDown]
   );
 
   useEffect(() => {
@@ -457,7 +477,10 @@ const Richtext = (props: RichTextProps) => {
         width={!useSimplifiedRender && !autoHeight && !resized ? maxWidth : width}
         height={autoHeight ? height : focus && !resized ? maxHeight : height}
         className="border-none"
-        style={{ overflow: "visible", pointerEvents: textMode && focus ? "none" : undefined }}
+        style={{
+          overflow: "visible",
+          pointerEvents: selectByTouch || (textMode && focus) ? "none" : undefined,
+        }}
       >
         <div
           id={`rich-text-container-${elementId}`}
@@ -544,7 +567,7 @@ const Richtext = (props: RichTextProps) => {
                 className={cn(
                   styles.editor,
                   !autoHeight && "tau-board-text-scroll",
-                  (scrolled || canScrollDown) && "tau-board-text-mask"
+                  !selectByTouch && (scrolled || canScrollDown) && "tau-board-text-mask"
                 )}
                 initValue={collaborativeDocument ? undefined : initValue}
                 onChange={handleOnContentChange}

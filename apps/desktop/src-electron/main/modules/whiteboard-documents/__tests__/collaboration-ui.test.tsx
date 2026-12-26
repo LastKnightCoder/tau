@@ -243,7 +243,7 @@ vi.mock("@/electron", () => ({
 vi.mock("@/commands/module-init", () => ({
   withModule: (_name: string, run: () => unknown) => run(),
 }));
-vi.mock("@/services/whiteboard-documents/outbox", () => ({
+vi.mock("@tau/collaboration/whiteboard-outbox", () => ({
   IndexedWhiteboardOutbox: class {
     private rows = new Map<string, any>();
     async list() {

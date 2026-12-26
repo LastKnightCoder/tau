@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>自然书写对照 · Tau Ink Lab</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f4f1ea;
+        color: #362e29;
+        font:
+          15px/1.55 -apple-system,
+          BlinkMacSystemFont,
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+      }
+      main {
+        max-width: 1150px;
+        margin: auto;
+        padding: 30px 34px;
+      }
+      header,
+      nav,
+      aside {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      header,
+      aside {
+        justify-content: space-between;
+      }
+      h1 {
+        font:
+          600 27px/1.4 "Songti SC",
+          serif;
+        margin: 0;
+      }
+      small {
+        font:
+          600 12px/2 ui-monospace,
+          monospace;
+        letter-spacing: 0.13em;
+        color: #a44b2f;
+      }
+      button,
+      select {
+        color: inherit;
+        cursor: pointer;
+        background: #fffdf9;
+        border: 1px solid #dcd5ca;
+        border-radius: 9px;
+        font: inherit;
+        padding: 8px 14px;
+      }
+      button[aria-pressed="true"] {
+        background: #256451;
+        border-color: #256451;
+        color: white;
+      }
+      button[aria-pressed="true"]::before {
+        content: "✓  ";
+      }
+      section {
+        background: #fffefa;
+        border: 1px solid #e4ded5;
+        border-radius: 16px;
+        margin-top: 22px;
+        overflow: hidden;
+      }
+      article {
+        padding: 14px 26px 10px;
+      }
+      article + article,
+      aside {
+        border-top: 1px solid #ece6db;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 0;
+      }
+      span {
+        font-size: 13px;
+        font-weight: 400;
+        color: #786e65;
+        margin-left: 12px;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+      }
+      aside {
+        padding: 13px 26px 0;
+      }
+      #pair {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+      }
+      figure {
+        margin: 10px 0 18px;
+        text-align: center;
+        color: #786e65;
+        font-size: 13px;
+      }
+      figure + figure {
+        box-shadow: inset 1px 0 #ece6db;
+      }
+      footer {
+        color: #766c62;
+        margin-top: 14px;
+        font-size: 13px;
+      }
+      @media (max-width: 600px) {
+        main {
+          padding: 18px 12px;
+        }
+        article,
+        aside {
+          padding: 13px 12px;
+        }
+        h1 {
+          font-size: 23px;
+        }
+        h2 {
+          font-size: 14px;
+        }
+        section {
+          margin-top: 12px;
+        }
+        button,
+        select {
+          font-size: 14px;
+          padding: 6px 10px;
+        }
+        span {
+          margin-left: 6px;
+        }
+        #pair {
+          grid-template-columns: 1fr;
+        }
+        figure + figure {
+          box-shadow: none;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <div>
+          <small>TAU INK LAB　/　M1-A</small>
+          <h1>自然书写对照</h1>
+        </div>
+        <nav aria-label="对照项">
+          <button id="smooth" aria-pressed="true">位置平滑</button>
+          <button id="pressure" aria-pressed="true">压感与笔锋</button>
+          <button id="outline" aria-pressed="true">轮廓细化</button>
+        </nav>
+      </header>
+      <section>
+        <article>
+          <h2>上一版<span>位置平滑 · 压感与笔锋</span></h2>
+          <canvas id="before" aria-label="上一版笔迹"></canvas>
+        </article>
+        <article>
+          <h2>当前对照<span id="current" aria-live="polite"></span></h2>
+          <canvas id="after" aria-label="所选笔迹"></canvas>
+        </article>
+        <aside>
+          <h2>局部放大</h2>
+          <select aria-label="放大区域" id="detail">
+            <option>永 · 提钩</option>
+            <option selected>ink · 连笔</option>
+            <option>上标与交叉点</option>
+            <option>波形 · 笔身</option>
+            <option>波形 · 收锋</option>
+          </select>
+        </aside>
+        <div id="pair">
+          <figure>
+            <canvas id="left" aria-label="上一版局部"></canvas>
+            <figcaption>上一版</figcaption>
+          </figure>
+          <figure>
+            <canvas id="right" aria-label="所选局部"></canvas>
+            <figcaption>当前对照</figcaption>
+          </figure>
+        </div>
+      </section>
+      <footer>
+        两行使用相同的合成采样、时间和压力。单独关闭轮廓细化可还原上一版。开启轮廓细化时会同时开启位置平滑。局部按选定区域重新绘制。
+      </footer>
+    </main>
+    <script type="module">
+      /* EMBED_JS */
+    </script>
+  </body>
+</html>

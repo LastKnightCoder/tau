@@ -1,9 +1,12 @@
+import { BoardUtil } from "../utils/BoardUtil";
+import { isLockedOnBoard } from "../utils/ElementEditUtil";
 import * as Y from "yjs";
 import { buildHandwriteElement } from "../extensions/creators/handwrite";
 import type { WhiteboardModelCommand, WhiteboardData } from "@tau/collaboration";
 import { contentResourceSlots, contentResourceValues } from "@tau/db-schema/content-resources";
 import { isSafeResource, WHITEBOARD_LIMITS } from "@tau/collaboration";
-import { flattenModel, flatten, authorElement, refresh } from "./projection";
+import { flattenModel, authorElement, refresh } from "./projection";
+import { prepareInkEdit, type InkEdit } from "../ink/edits";
 import { assertWritable, canEditElement } from "./element-access";
 import type { CanvasBinding } from "./binding";
 
@@ -27,13 +30,13 @@ export function submit(
   )[] = []
 ) {
   assertWritable(binding, false);
+  const translated = binding.ink?.model.blocks.commands(commands);
+  if (translated && commands.length && !translated.length) return { createdIds: [] };
+  commands = translated ?? commands;
   if (binding.gesture && !binding.streamingGesture) {
     binding.board?.interactions.cancel();
     binding.endGesture(false);
   }
-  const chunked =
-    commands.length > WHITEBOARD_LIMITS.commandsPerBatch ||
-    new TextEncoder().encode(JSON.stringify(commands)).length > WHITEBOARD_LIMITS.batchBytes;
   const origin = (binding.streamingGesture && binding.gestureHistory) || binding.origin;
   const bodyContracts = new Set<string>();
   const collect = (nodes: readonly import("@tau/collaboration").ContentNode[]) => {
@@ -72,9 +75,13 @@ export function submit(
         Object.keys(command.patch).length === 1 &&
         command.patch.geometry !== undefined
     );
+  const inkEdit = prepareInkEdit(binding, commands, id => authorElement(binding, id));
+  let committedEdit: InkEdit | undefined;
   const validate = commands.some(
     command =>
-      command.type === "create" || command.type === "set_data" || command.type === "patch_records"
+      command.type === "create" ||
+      (command.type === "set_data" && !inkEdit) ||
+      command.type === "patch_records"
   )
     ? (candidate: typeof binding.model, created: readonly string[]) => {
         binding.validating = true;
@@ -119,13 +126,20 @@ export function submit(
       }
     }
     const structural = binding.model.tryLocalStructure(commands, origin, prepared, validate);
-    if (structural) return structural;
+    if (structural) {
+      if (structural.isolated) committedEdit = inkEdit;
+      return structural;
+    }
+    // 增量预检已按精确字节分批，只有走完整预演时才需要在绑定层另判一次。
+    const chunked =
+      commands.length > WHITEBOARD_LIMITS.commandsPerBatch ||
+      new TextEncoder().encode(JSON.stringify(commands)).length > WHITEBOARD_LIMITS.batchBytes;
     return chunked
       ? binding.model.submitChunks(commands, origin, prepared, [], validate)
       : binding.model.submit(commands, origin, prepared, validate);
   } finally {
     binding.writing = false;
-    refresh(binding);
+    refresh(binding, committedEdit);
   }
 }
 
@@ -141,7 +155,6 @@ export function appendStroke(
     contractId = binding.options.types.handwrite?.contractId,
     segmentContract = binding.options.types["host.whiteboard.stroke-segment"]?.contractId;
   if (!contractId || !segmentContract) throw new Error("笔迹契约未就绪");
-  const before = binding.readSnapshot();
   const all = [
     ...((parent && authorElement(binding, id))?.children.flatMap(
       segment =>
@@ -184,7 +197,30 @@ export function appendStroke(
     geometry,
     parent: { kind: "element", id },
   });
-  enterGroup(binding, `stroke:${id}`);
+  submitStroke(binding, id, commands);
+}
+
+/** 内置手写的父笔与采样段共用文档原有的单笔校验、投影和撤销组。 */
+export function submitStroke(
+  binding: CanvasBinding,
+  id: string,
+  commands: readonly WhiteboardModelCommand[]
+): void {
+  const group = `stroke:${id}`;
+  if (
+    binding.gesture ||
+    commands.length > WHITEBOARD_LIMITS.commandsPerBatch ||
+    new TextEncoder().encode(JSON.stringify(commands)).length > WHITEBOARD_LIMITS.batchBytes
+  ) {
+    binding.submit(commands, group);
+    return;
+  }
+  assertWritable(binding);
+  const before = binding.readSnapshot();
+  const contractId = binding.options.types.handwrite.contractId;
+  const segmentContract = binding.options.types["host.whiteboard.stroke-segment"].contractId;
+  const created = commands[0].type === "create";
+  enterGroup(binding, group);
   binding.writing = true;
   let projected = false;
   try {
@@ -196,8 +232,13 @@ export function appendStroke(
       )
     );
     binding.writing = false;
-    if (result.isolatedStroke)
-      projected = binding.publishStroke(before, id, result.createdIds.at(-1)!, !parent);
+    const segmentId = result.createdIds.at(-1);
+    if (
+      segmentId &&
+      result.isolatedStroke &&
+      (commands.length <= 3 || binding.model.readIncrementalSnapshot())
+    )
+      projected = binding.publishStroke(before, id, segmentId, created);
   } finally {
     binding.writing = false;
     if (!projected) refresh(binding);
@@ -227,30 +268,32 @@ export function cancelStroke(binding: CanvasBinding, id: string): void {
   }
 }
 
+function editableLinkTarget(binding: CanvasBinding, id: string) {
+  const board = assertWritable(binding);
+  const node = BoardUtil.getElementById(board, id);
+  if (!node || isLockedOnBoard(board, node) || !canEditElement(binding, id))
+    throw new Error("引用目标不可编辑");
+  return board.captureSubmission(node);
+}
+
 export async function linkEntity(
   binding: CanvasBinding,
   id: string,
   kind: import("@tau/db-schema/content-identities").ContentEntityKind,
   localId: number
 ): Promise<boolean> {
-  const board = assertWritable(binding),
-    valid = board.captureSubmission(flatten(board.children).find(node => node.id === id));
-  if (!canEditElement(binding, id) || !binding.options.referenceEntity)
-    throw new Error("此元素不能建立外部引用");
+  const valid = editableLinkTarget(binding, id);
+  if (!binding.options.referenceEntity) throw new Error("此元素不能建立外部引用");
   const before = JSON.stringify(authorElement(binding, id)?.entity);
   const entity = await binding.options.referenceEntity(kind, localId);
-  if (
-    !valid() ||
-    !canEditElement(binding, id) ||
-    JSON.stringify(authorElement(binding, id)?.entity) !== before
-  )
-    return false;
+  if (!valid() || JSON.stringify(authorElement(binding, id)?.entity) !== before) return false;
+  editableLinkTarget(binding, id);
   binding.submit([{ type: "set_entity", id, entity }]);
   return true;
 }
 
 export function unlinkEntity(binding: CanvasBinding, id: string): void {
-  if (!canEditElement(binding, id)) throw new Error("引用目标不可编辑");
+  editableLinkTarget(binding, id);
   binding.submit([{ type: "set_entity", id, entity: null }]);
 }
 

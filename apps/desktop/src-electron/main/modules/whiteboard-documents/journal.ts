@@ -62,16 +62,18 @@ export class WhiteboardJournal {
     `);
   }
   /** 渲染端草稿可能比主库更早引用文件，重启后仍须按原文档代次解析。 */
-  stageResource(key: string, resource: ResourceAlias): string {
+  stageResource(key: string, resource: ResourceAlias, reserved?: string): string {
     const { reference, name, mime } = resource;
-    const existing = this.db
-      .prepare(
-        "SELECT alias FROM pending_resources WHERE document_id=? AND reference=? AND name=? AND mime=?"
-      )
-      .pluck()
-      .get(key, reference, name, mime);
+    const existing = reserved
+      ? undefined
+      : this.db
+          .prepare(
+            "SELECT alias FROM pending_resources WHERE document_id=? AND reference=? AND name=? AND mime=?"
+          )
+          .pluck()
+          .get(key, reference, name, mime);
     if (typeof existing === "string") return existing;
-    const alias = LOCAL_ASSET_PREFIX + randomUUID();
+    const alias = reserved ?? LOCAL_ASSET_PREFIX + randomUUID();
     this.db
       .prepare("INSERT INTO pending_resources VALUES(?,?,?,?,?)")
       .run(key, alias, reference, name, mime);
@@ -167,6 +169,67 @@ export class WhiteboardJournal {
     this.db.transaction(() => {
       for (const table of ["pending_resources", "holds", "updates", "documents"])
         this.db.prepare(`DELETE FROM ${table} WHERE document_id=?`).run(documentId);
+    })();
+  }
+  /** 仅在原资料库事务已提交后前移缓存，未投影的草稿仍须走正常恢复。 */
+  acceptReturn(document: JournalDocument, targets: readonly ContentEntityReference[]) {
+    const key = journalKey(document);
+    this.db.transaction(() => {
+      const previous = this.load(key);
+      if (!previous) return;
+      if (
+        previous.projectedHash !== previous.hash ||
+        previous.revision !== previous.projectedRevision
+      )
+        throw new Error("原稿仍有未保存的输入，保留共享候选");
+      this.db
+        .prepare(
+          "UPDATE documents SET state=?,revision=?,hash=?,projected_revision=?,projected_hash=? WHERE document_id=?"
+        )
+        .run(
+          Buffer.from(document.state),
+          document.revision,
+          document.hash,
+          document.revision,
+          document.hash,
+          key
+        );
+      this.hold(key, targets);
+    })();
+  }
+
+  retireRoom(name: string, id: string, roomId: string, expected: string, personalKey: string) {
+    const [database, sourceId, , documentId] = JSON.parse(personalKey);
+    if (database !== name || documentId !== id || typeof sourceId !== "string") return;
+    this.db.transaction(() => {
+      const keys = this.db
+        .prepare(
+          `SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=?
+         AND json_extract(identity,'$.sourceId')=? AND json_extract(identity,'$.documentId')=?
+         AND json_extract(identity,'$.baselineId')=? ORDER BY json_extract(identity,'$.epoch') DESC`
+        )
+        .pluck()
+        .all(name, sourceId, id, "room:" + roomId) as string[];
+      const reclaim = this.db.prepare(
+        "SELECT 1 FROM checkpoint_reclaims WHERE target_key=? OR source_key=? LIMIT 1"
+      );
+      for (const key of keys) {
+        const version = this.load(key);
+        if (!version || journalKey(version) !== key) return;
+        if (key === keys[0] && version.hash !== expected) return;
+        // 只回收已交接的代次。保留未投影、仍有原件或正在换代的分支。
+        if (
+          version.projectedRevision !== version.revision ||
+          version.projectedHash !== version.hash ||
+          this.hasPendingResources(key) ||
+          reclaim.get(key, key)
+        ) {
+          if (key === keys[0]) return;
+          continue;
+        }
+        for (const table of ["holds", "updates", "documents"])
+          this.db.prepare(`DELETE FROM ${table} WHERE document_id=?`).run(key);
+      }
     })();
   }
   contains(identity: WhiteboardDocumentIdentity): boolean {
@@ -465,7 +528,7 @@ export class WhiteboardJournal {
     return this.db.transaction(() => {
       const rows = this.db
         .prepare(
-          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=?"
+          "SELECT document_id FROM documents WHERE json_extract(identity,'$.databaseName')=? AND json_extract(identity,'$.baselineId') NOT LIKE 'room:%'"
         )
         .all(databaseName) as { document_id: string }[];
       for (const row of rows) {

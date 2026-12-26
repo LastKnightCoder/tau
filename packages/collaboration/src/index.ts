@@ -1,7 +1,7 @@
 export * from "./protocol";
 export * from "./join-code";
 export { prepareNodeResourceUpdate, prepareNodeMetadataUpdate } from "./node-resource-update";
-export { replaceText } from "./shared-values";
+export { replaceText, sharedValueEquals } from "./shared-values";
 export {
   applyContentTitleIntents,
   type ContentDocumentIntent,
@@ -32,6 +32,8 @@ export {
   waitForDocumentInput,
 } from "./remote-updates";
 export * from "./whiteboard-types";
+export * from "./whiteboard-ink-drafts";
+export { encodeWhiteboardSamples, decodeWhiteboardSamples } from "./whiteboard-samples";
 export * from "./whiteboard-editing";
 export * from "./whiteboard-model";
 export * from "./whiteboard-relations";

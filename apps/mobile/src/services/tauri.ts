@@ -932,12 +932,15 @@ export function deleteCard(id: number, context?: ContentWriteContext) {
   );
 }
 
-export async function createContent(params: {
-  content: unknown[];
-  count?: number;
-  contracts?: ContentContractDictionary;
-}) {
-  const document = await prepareCreatedContent(params.content, params.contracts);
+export async function createContent(
+  params: {
+    content: unknown[];
+    count?: number;
+    contracts?: ContentContractDictionary;
+  },
+  context?: ContentWriteContext
+) {
+  const document = await prepareCreatedContent(params.content, params.contracts, context);
   return trackedInvoke<number>("create_content", {
     payload: { ...params, ...document, count: mobileContentMetrics.count(document.content) },
   });
@@ -1920,7 +1923,7 @@ export function resourceSyncRefresh() {
 
 export interface ExportShareFilePayload {
   fileName: string;
-  mimeType: "text/markdown" | "text/plain" | "image/png";
+  mimeType: "text/markdown" | "text/plain" | "image/png" | "application/zip";
   title?: string;
   text?: string;
   base64Data?: string;
@@ -2060,6 +2063,7 @@ type UploadInput = {
   signal?: AbortSignal;
   transferId?: string;
   collaboration?: CollaborationResourceContext;
+  whiteboardUpload?: "publication" | "room";
 };
 
 export function uploadResource(params: UploadInput) {
@@ -2107,6 +2111,7 @@ async function transferResource(
     mimeType: params.mimeType,
     database: params.database,
     originalGeneration: original?.generation,
+    ...(params.whiteboardUpload ? { whiteboardUpload: params.whiteboardUpload } : {}),
     ...(captureRepair ? { captureRepair } : {}),
     ...(params.collaboration ? { collaboration: params.collaboration } : {}),
   });
@@ -2500,7 +2505,15 @@ export interface CollaborationResourceContext {
 
 export async function collabResource<T>(
   context: CollaborationResourceContext,
-  action: "prepare" | "resolve" | "localize" | "flush" | "pending" | "release",
+  action:
+    | "prepare"
+    | "resolve"
+    | "describe"
+    | "cached"
+    | "localize"
+    | "flush"
+    | "pending"
+    | "release",
   references: string[] = [],
   required = false,
   activeTransferId?: string

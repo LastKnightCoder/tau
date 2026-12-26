@@ -1,14 +1,48 @@
+import {
+  WHITEBOARD_FILE_LIMITS,
+  WHITEBOARD_LIMITS,
+  type WhiteboardTransfer,
+  type TransferElement,
+} from "@tau/collaboration";
 import { Board, BoardElement, Point } from "../types";
 import { isValid } from "./common";
 import { sanitizeOrthogonalWaypoints } from "./orthogonalWaypoints";
 
 const CLIPBOARD_SOURCE = "editor-white-board";
 
-export const buildClipboardPayload = (board: Board, elements: BoardElement[]): string | null => {
-  if (!elements || elements.length === 0) return null;
+// 剪切只检查选区自身能否装进空白板。目标文档剩余额度仍在粘贴时核验。
+function canCutTransfer(bundle: WhiteboardTransfer, ids: readonly string[]) {
+  const missing = new Set(ids);
+  let count = bundle.presentations.reduce((n, s) => n + 1 + s.frames.length, 0);
+  function visit(node: TransferElement): boolean {
+    if (++count > WHITEBOARD_LIMITS.elements) return false;
+    missing.delete(node.id);
+    return node.children.every(visit);
+  }
+  return bundle.pages.every(page => page.elements.every(visit)) && !missing.size;
+}
 
-  if (board.document?.exportTransfer)
-    return JSON.stringify(board.document.exportTransfer(elements.map(element => element.id)));
+export function exceedsClipboardBudget(text: string) {
+  const limit = WHITEBOARD_FILE_LIMITS.data;
+  return (
+    text.length > limit ||
+    (text.length * 3 > limit && new TextEncoder().encode(text).byteLength > limit)
+  );
+}
+
+export const buildClipboardPayload = (
+  board: Board,
+  elements: BoardElement[],
+  action: "copy" | "cut" = "copy"
+): string | null => {
+  if (!elements.length) return null;
+
+  if (board.document?.exportTransfer) {
+    const ids = elements.map(element => element.id);
+    const bundle = board.document.exportTransfer(ids);
+    if (action === "cut" && !canCutTransfer(bundle, ids)) return null;
+    return JSON.stringify(bundle);
+  }
 
   const clonedElements: BoardElement[] = JSON.parse(JSON.stringify(elements));
 
@@ -35,13 +69,36 @@ export const buildClipboardPayload = (board: Board, elements: BoardElement[]): s
     })
     .filter(isValid);
 
-  if (processedElements.length === 0) return null;
+  if (
+    !processedElements.length ||
+    (action === "cut" && processedElements.length !== elements.length)
+  )
+    return null;
 
   return JSON.stringify({
     source: CLIPBOARD_SOURCE,
     elements: processedElements,
   });
 };
+
+// 事件数据存储可能缺失、只读或静默忽略写入。单独的文本摘要不能还原结构。
+export function writeClipboardEvent(
+  event: ClipboardEvent,
+  payload: string,
+  plainText: string | null
+): boolean {
+  const data = event.clipboardData;
+  if (!data || !event.cancelable || event.defaultPrevented) return false;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  try {
+    data.setData("application/json", payload);
+    data.setData("text/plain", plainText ?? payload);
+    return data.getData("application/json") === payload || data.getData("text/plain") === payload;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * plainText 缺省时纯文本也写白板 JSON。只能写一种格式的兜底通道（writeText）
@@ -88,36 +145,17 @@ export const writeClipboardPayload = async (
     return false;
   }
 
-  return new Promise(resolve => {
-    let resolved = false;
-    const cleanup = (result: boolean) => {
-      if (resolved) return;
-      resolved = true;
-      document.removeEventListener("copy", handleCopy, true);
-      resolve(result);
-    };
-
-    const handleCopy = (event: ClipboardEvent) => {
-      event.clipboardData?.setData("application/json", payload);
-      event.clipboardData?.setData("text/plain", text);
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      cleanup(true);
-    };
-
-    document.addEventListener("copy", handleCopy, true);
-
-    let success = false;
-    try {
-      success = document.execCommand("copy");
-    } catch (error) {
-      console.warn("execCommand copy failed", error);
-    }
-
-    if (!success) {
-      cleanup(false);
-    } else {
-      setTimeout(() => cleanup(false), 100);
-    }
-  });
+  // execCommand 的返回值只表示命令执行，仍须确认这次 copy 事件接收了白板包。
+  let written = false;
+  const handleCopy = (event: ClipboardEvent) => {
+    written = writeClipboardEvent(event, payload, text);
+  };
+  document.addEventListener("copy", handleCopy, true);
+  try {
+    return document.execCommand("copy") && written;
+  } catch {
+    return false;
+  } finally {
+    document.removeEventListener("copy", handleCopy, true);
+  }
 };

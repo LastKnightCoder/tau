@@ -7,6 +7,7 @@ import {
   replicaResourcePrefetchSql,
   ReplicaResourceDownloads,
   ReplicaResourceUploads,
+  REPLICA_RESOURCE_PAGE_LIMIT,
 } from "@tau/database-replication/resource-sync-page";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
@@ -1008,6 +1009,49 @@ it("配置缺字段、未知字段与非法下载模式均拒绝，本机存储�
     resourceDownloadMode: "idle-prefetch" as const,
   };
   expect(readReplicaSyncConfiguration(JSON.parse(JSON.stringify(config)))).toEqual(config);
+});
+
+it("重开积压跨页时首批包含新旧原件，抢占后每件仍要核验一次", async () => {
+  const db = new Database(":memory:");
+  cleanup.push(() => {
+    db.close();
+  });
+  db.exec(schema);
+  const blobs = Array.from({ length: REPLICA_RESOURCE_PAGE_LIMIT * 2 + 1 }, (_, i) =>
+    i.toString(16).padStart(64, "0")
+  );
+  const insert = db.prepare("INSERT INTO resource_blobs VALUES(?,?)");
+  for (const id of blobs) insert.run(id, JSON.stringify({ rootHash: id, size: 1, chunks: [] }));
+  const uploads = new ReplicaResourceUploads();
+  const drain = {};
+  const page = (continuation: boolean) =>
+    uploads.page(
+      REPLICA_RESOURCE_PAGE_LIMIT,
+      {
+        drain,
+        continuation,
+        configuration: defaultReplicaSyncConfiguration,
+        canIdlePrefetch: () => false,
+      },
+      async () => ({ usedBytes: blobs.length, blobs, chunks: [] }),
+      "1",
+      async sql => db.prepare(sql).all() as Record<string, unknown>[]
+    );
+  const first = await page(false);
+  expect(first.ids).toEqual(expect.arrayContaining([blobs[0], blobs.at(-1)]));
+  await first.upload(first.ids[0], async () => false);
+  const verified: string[] = [];
+  while (verified.length < blobs.length) {
+    const next = await page(true);
+    expect(next.ids.length).toBeGreaterThan(0);
+    for (const id of next.ids)
+      await next.upload(id, async progress => {
+        progress.confirmed(1);
+        verified.push(id);
+        return true;
+      });
+  }
+  expect(verified.sort()).toEqual(blobs);
 });
 
 it("上传被抢占后只保留一份空间估算，失效候选退出进度，续页不重读库存", async () => {

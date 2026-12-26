@@ -1,4 +1,8 @@
-import { NODE_DOCUMENT_VERSION } from "@tau/collaboration";
+import {
+  NODE_DOCUMENT_VERSION,
+  WHITEBOARD_DOCUMENT_VERSION,
+  type CollaborationSession,
+} from "@tau/collaboration";
 import { setCollaborationState } from "./store";
 import type { CollaborationManager } from "./manager";
 
@@ -10,7 +14,23 @@ export function changed(manager: CollaborationManager) {
   // 主动 stop 经 teardown 清空 error，仍落到 idle
   const status = manager.error ? "error" : manager.stopped ? "idle" : "ready";
   const sessions = [...manager.sessions.values()].map(session => ({ ...session.info }));
+  const boards: CollaborationSession[] = [];
   for (const room of manager.rooms.values()) {
+    if (
+      room.kind === "whiteboard" &&
+      room.protocolVersion === WHITEBOARD_DOCUMENT_VERSION &&
+      room.status === "active"
+    ) {
+      boards.push({
+        ...room,
+        serverUrl: manager.serverUrl,
+        mode: "shared",
+        connection: "idle",
+        pending: false,
+        leaving: false,
+      });
+      continue;
+    }
     if (
       room.kind !== "content" ||
       room.protocolVersion !== NODE_DOCUMENT_VERSION ||
@@ -26,12 +46,14 @@ export function changed(manager: CollaborationManager) {
       leaving: false,
     });
   }
+  boards.sort((a, b) => b.updatedAt - a.updatedAt);
   sessions.sort((a, b) => b.updatedAt - a.updatedAt);
   const summary = JSON.stringify([
     manager.serverUrl,
     manager.nickname,
     manager.deviceId,
     sessions,
+    boards,
     manager.requests,
     manager.error,
     status,
@@ -43,6 +65,7 @@ export function changed(manager: CollaborationManager) {
     nickname: manager.nickname,
     deviceId: manager.deviceId,
     sessions,
+    boards,
     requests: manager.requests,
     error: manager.error,
     status,

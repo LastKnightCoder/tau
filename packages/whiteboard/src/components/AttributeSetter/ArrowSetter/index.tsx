@@ -1,6 +1,7 @@
+import { produce } from "immer";
 import { attributeColor } from "../../../attribute-labels";
 import { useAttributeI18n, type AttributeTranslate } from "../../../attributes-i18n";
-import { produce } from "immer";
+
 import { RotateCcw, Waves } from "lucide-react";
 
 import useTheme from "../../../hooks/useTheme";
@@ -8,7 +9,7 @@ import Arrow from "../../Arrow";
 import { ArrowMarkerSvg } from "../../ArrowMarkers";
 import { ArrowElement, EArrowLineType, EMarkerType } from "../../../types";
 import { getArrowDisplayColor } from "../../../utils/color";
-import { saveArrowStylePresetFromElement } from "../../../utils";
+import { arrowStyleEditor } from "../elementActions";
 import { THEME_COLORS, DEFAULT_ARROW_COLOR_ID } from "../../../constants/theme-colors";
 import {
   AttrAction,
@@ -152,11 +153,7 @@ const gridValue = (options: OptionItem<string>[], value: number): string | null 
 const ArrowSetter = ({ element, onChange }: ArrowSetterProps) => {
   const { t } = useAttributeI18n();
   const { isDark } = useTheme();
-  const set = (recipe: (draft: ArrowElement) => void) => {
-    const next = produce(element, recipe);
-    saveArrowStylePresetFromElement(next);
-    onChange(next);
-  };
+  const set = arrowStyleEditor(element, onChange);
 
   const color = getArrowDisplayColor(element, isDark);
   const lineWidth = element.lineWidth || 2;

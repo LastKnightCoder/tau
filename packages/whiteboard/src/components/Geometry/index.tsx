@@ -1,9 +1,10 @@
+import { flushSync } from "react-dom";
 import { geometryPaint } from "../../utils/drawingColor";
 import useTheme from "../../hooks/useTheme";
 import { flipTransform } from "../../utils/tilt";
-import { useTextExtension } from "../../extensions/text";
+import { TextEditorFocusContext, useTextExtension } from "../../extensions/text";
 import { useEditingElementCleanup } from "../../hooks/useEditingElementCleanup";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { useMemoizedFn } from "ahooks";
 import { Descendant, Element as SlateElement, Text as SlateText } from "slate";
@@ -96,6 +97,7 @@ const Geometry = memo((props: GeometryProps) => {
   const collaborativeDocument = showEditor ? board.document?.textDocument(element.id) : undefined;
   useEditingElementCleanup(id);
   const textBinding = useTextExtension();
+  const reportFocus = useContext(TextEditorFocusContext);
   const sketch = useSketch(element);
   const geometryRef = useRef<SVGGElement>(null);
   const textRef = useRef<EditorRef>(null);
@@ -165,12 +167,14 @@ const Geometry = memo((props: GeometryProps) => {
   });
 
   const handleOnFocus = useMemoizedFn(() => {
+    reportFocus?.(textRef.current);
     board.document?.splitHistory();
     setIsEditing(true);
     addEditingElement();
   });
 
   const handleOnBlur = useMemoizedFn(() => {
+    reportFocus?.(null);
     board.document?.splitHistory();
     // 延迟设为 readonly
     setTimeout(() => {
@@ -180,10 +184,19 @@ const Geometry = memo((props: GeometryProps) => {
     }, 100);
   });
 
-  const handleDbClick = useMemoizedFn((e: MouseEvent) => {
+  const handleDbClick = useMemoizedFn((e?: MouseEvent) => {
     // 锁定的形状不进入文字编辑，双击交给画布（如进入组）
-    if (element.locked) return;
-    e.stopPropagation();
+    if (element.locked || board.readonly) return;
+    e?.stopPropagation();
+    if (board.document?.touchControls) {
+      flushSync(() => {
+        setIsEditing(true);
+        board.extensions?.api.select([]);
+      });
+      textRef.current?.getEditableElement()?.focus({ preventScroll: true });
+      textRef.current?.focus();
+      return;
+    }
     setIsEditing(true);
     addEditingElement();
     setTimeout(() => {
@@ -254,16 +267,21 @@ const Geometry = memo((props: GeometryProps) => {
     const container = geometryRef.current;
     if (!container) return;
 
+    const edit = (target: string) => {
+      if (target === id) handleDbClick();
+    };
+    board.on("internal:edit-text", edit);
     container.addEventListener("dblclick", handleDbClick);
     container.addEventListener("pointerdown", handlePointerDown);
 
     return () => {
       if (container) {
+        board.off("internal:edit-text", edit);
         container.removeEventListener("dblclick", handleDbClick);
         container.removeEventListener("pointerdown", handlePointerDown);
       }
     };
-  }, [handleDbClick, handlePointerDown]);
+  }, [board, id, handleDbClick, handlePointerDown]);
 
   return (
     <g ref={geometryRef}>

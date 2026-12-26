@@ -127,6 +127,38 @@ describe("W4 渲染会话与耐久待发送队列", () => {
     expect(f.journal.db.prepare("SELECT COUNT(*) AS n FROM updates").get()).toEqual({ n: 1 });
     expect(client.getSnapshot().phase).toBe("saved");
   });
+  it("持续输入在合并上限提交，停笔和离页保留各自最后一次编辑", async () => {
+    const f = await fixture();
+    const { api } = f.backend(1);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const client = await f.open(1, {
+        ...api,
+        open: async (...args) => ({ ...(await api.open(...args)), coalesceUpdates: true }),
+        checkpointWindow: { idleMs: 100, maxMs: 250 },
+      });
+      // 密集白板不能随每笔重写整板，也不能被不断到达的新笔无限推迟。
+      for (const ch of "甲乙丙") {
+        edit(client, f.id, ch);
+        await vi.advanceTimersByTimeAsync(80);
+      }
+      expect(f.outbox.records.size).toBe(3);
+      expect(client.getSnapshot()).toMatchObject({ phase: "saving", revision: 0 });
+      await vi.advanceTimersByTimeAsync(10);
+      await vi.waitFor(() => expect(client.getSnapshot().phase).toBe("saved"));
+      expect(f.outbox.records.size).toBe(0);
+      edit(client, f.id, "丁");
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.waitFor(() => expect(client.getSnapshot().phase).toBe("saved"));
+      edit(client, f.id, "戊");
+      await client.release();
+      const reopened = await f.open(2);
+      expect(reopened.model.text(f.id, "source").toString()).toBe("甲乙丙丁戊");
+      expect(f.outbox.records.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it("离页与后台批次重叠时同时排空后续输入，不会因上一批成功提前释放", async () => {
     const f = await fixture();
     const { api } = f.backend(1);

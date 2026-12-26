@@ -1,0 +1,402 @@
+@import "@tau/themes/hand-font.css";
+
+/* 画布按白板坐标排版，不能继承移动端界面放大的正文字号。 */
+.board-paper [data-whiteboard-root] {
+  font-size: 14px;
+}
+
+.mobile-whiteboard {
+  container-type: inline-size;
+  /* WebKit 长按空白处也可能跨卡片和工具栏创建文字选区。 */
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.mobile-whiteboard
+  :is(
+    input,
+    textarea,
+    [contenteditable="true"]:focus-within,
+    [contenteditable="plaintext-only"]:focus-within
+  ) {
+  -webkit-touch-callout: default;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.board-paper {
+  --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 70px);
+  --wb-controls-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 64px);
+  --wb-ink-selection-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 116px);
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+
+.wb-ipad-top-tile {
+  min-width: 44px;
+  height: 46px;
+  padding: 2px 6px;
+  border-radius: 11px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* ── 统一悬浮暖纸胶囊 Chrome ── */
+.wb-float-pill {
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  box-shadow: var(--tau-shadow-lift);
+  border-radius: 14px;
+}
+
+/* 两侧胶囊为居中工具栏各留出一半空间，标题随可用宽度截断。 */
+.mobile-whiteboard .wb-header {
+  padding-left: var(--mobile-safe-left, 0px);
+  padding-right: var(--mobile-safe-right, 0px);
+}
+
+.mobile-whiteboard .wb-board-title {
+  max-width: clamp(112px, 50cqw - 356px - var(--mobile-safe-left, 0px), 228px);
+}
+
+.board-shapes button {
+  display: grid;
+  place-items: center;
+  min-height: 44px;
+  border-radius: 10px;
+}
+
+.board-shapes button:is(:active, [aria-pressed="true"]) {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+}
+.board-paper .wb-ink.tablet {
+  --wb-ink-selection-top: calc(var(--ink-panel-top) + 60px);
+  --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 70px);
+}
+
+.board-paper .wb-ink .ink-readonly,
+.board-paper .wb-ink .ink-error {
+  top: calc(var(--mobile-safe-top, 0px) + 70px);
+}
+
+.board-paper .wb-ink.tablet .toolbar-primary {
+  top: calc(var(--mobile-safe-top, 0px) + 8px);
+  border-radius: 14px;
+  padding: 4px 5px;
+  gap: 2px;
+}
+
+.board-paper .wb-ink.tablet .toolbar-primary :is(.chrome-btn, .pen-slot-btn) {
+  min-width: 45px;
+  height: 46px;
+  border-radius: 11px;
+}
+
+.board-paper .wb-ink.tablet .ink-tray-bar {
+  top: calc(var(--mobile-safe-top, 0px) + 70px);
+}
+
+.board-paper .wb-ink.tablet .ink-tray-bar :is(.chrome-btn, .pen-slot-btn) {
+  min-width: 46px;
+  height: 44px;
+}
+
+.board-paper .wb-ink.tablet .ink-tray-bar .quick-hit {
+  width: 30px;
+  height: 32px;
+}
+
+.board-paper .wb-ink.tablet .ink-tray-bar .quick-width-btn {
+  width: 30px;
+  height: 32px;
+}
+
+/* 平板竖屏、窄横屏或左右停靠栏开启时，中段主工具栏自动沉降一行避免与左右顶栏胶囊碰撞。 */
+@container (600px <= width < 1020px) {
+  .board-paper {
+    --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
+  .mobile-whiteboard .wb-board-title {
+    max-width: clamp(
+      140px,
+      100cqw - 396px - var(--mobile-safe-left, 0px) - var(--mobile-safe-right, 0px),
+      280px
+    );
+  }
+
+  .board-paper .wb-ink.tablet {
+    --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
+  .board-paper .wb-ink.tablet .toolbar-primary {
+    top: calc(var(--mobile-safe-top, 0px) + 66px);
+    padding: 3px 4px;
+    gap: 1px;
+  }
+
+  .board-paper .wb-ink.tablet .toolbar-primary :is(.chrome-btn, .pen-slot-btn) {
+    min-width: 42px;
+    height: 44px;
+    padding-inline: 4px;
+  }
+
+  .board-paper .wb-ink.tablet .ink-tray-bar {
+    top: var(--ink-panel-top);
+  }
+}
+
+@container (width >= 600px) {
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"]) .wb-board-title {
+    max-width: clamp(
+      140px,
+      100cqw - 396px - var(--mobile-safe-left, 0px) - var(--mobile-safe-right, 0px),
+      280px
+    );
+  }
+
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"]) .board-paper {
+    --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"])
+    .board-paper
+    .wb-ink.tablet {
+    --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"])
+    .board-paper
+    .wb-ink.tablet
+    .toolbar-primary {
+    top: calc(var(--mobile-safe-top, 0px) + 66px);
+  }
+
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"])
+    .board-paper
+    .wb-ink.tablet
+    .ink-tray-bar {
+    top: var(--ink-panel-top);
+  }
+}
+
+/* ── 大纲侧栏与停靠属性栏避让顶栏与底栏；手机端以暖纸抽屉浮层展开，不挤压画布视口 ── */
+.mobile-whiteboard .board-paper aside[aria-label] {
+  background: var(--tau-bg-surface);
+  padding-top: calc(var(--mobile-safe-top, 0px) + 66px);
+  padding-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 12px);
+}
+
+.mobile-whiteboard [data-wb-create-hint] {
+  bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 18px);
+}
+
+/* ── 手机紧凑端（<600px）：底岛上方承载手写托盘与笔刷弹层 ── */
+@container (width < 600px) {
+  .board-paper .wb-ink.tablet {
+    --wb-ink-selection-top: var(--wb-controls-top);
+    --wb-ink-selection-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 236px);
+  }
+
+  .board-paper {
+    --wb-controls-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 80px);
+  }
+
+  .mobile-whiteboard .board-paper aside[aria-label] {
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: 22;
+    max-width: min(84vw, 300px);
+    padding-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 78px);
+    box-shadow: var(--tau-shadow-float);
+  }
+
+  .mobile-whiteboard [data-wb-create-hint] {
+    bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 76px);
+  }
+
+  .board-paper .wb-ink .ink-loading {
+    bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 80px);
+  }
+
+  .board-paper .wb-ink.tablet .ink-tray-bar.is-compact {
+    top: auto;
+    bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 76px);
+    max-width: calc(100% - 16px);
+  }
+
+  .board-paper .wb-ink.tablet :is(.ink-options-bar, .ink-detail, .touch-shapes) {
+    top: auto;
+    bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 76px);
+    max-width: calc(100% - 16px);
+    max-height: calc(
+      100% - var(--mobile-safe-top, 0px) - var(--mobile-screen-safe-bottom, 0px) - 140px
+    );
+    overflow: auto;
+  }
+
+  .board-paper .wb-ink.tablet .ink-tray-bar.is-compact :is(.chrome-btn, .pen-slot-btn) {
+    min-width: 46px;
+    height: 44px;
+  }
+}
+
+@container (width < 370px) {
+  .board-paper .wb-ink.tablet .ink-tray-bar.is-compact :is(.quick-hit, .quick-width-btn) {
+    width: 7.5cqw;
+  }
+
+  .board-paper .wb-ink.tablet .ink-tray-row {
+    gap: 2px;
+  }
+}
+
+/* 专注、输入和演示时只隐藏控件，保留手写输入层。 */
+.mobile-whiteboard[data-typing]
+  :is(
+    .board-tabs,
+    .wb-ink .toolbar-primary,
+    .wb-ink .ink-tray-bar,
+    .wb-ink .touch-selection,
+    .wb-ink .touch-subpanel,
+    .wb-ink .touch-additive-layer
+  ) {
+  display: none;
+}
+
+.mobile-whiteboard[data-focus]
+  :is(
+    .board-tabs,
+    .wb-ink .chrome-bar,
+    .wb-ink .touch-phone-sel-dock,
+    .wb-ink .touch-subpanel,
+    .wb-ink .touch-additive-layer,
+    .wb-ink .ink-detail,
+    [data-wb-create-hint]
+  ),
+.mobile-whiteboard[data-finding] .wb-ink :is(.toolbar-primary, .touch-selection, .touch-subpanel),
+.mobile-whiteboard[data-panel="grid"] :is(.board-tabs, .wb-phone-tools) {
+  display: none;
+}
+
+.mobile-whiteboard[data-panel="outline"] .board-tabs,
+.mobile-whiteboard[data-panel="grid"] .toolbar-primary,
+.mobile-whiteboard[data-presenting] .board-tabs {
+  display: none;
+}
+
+/* ── iPad 底部悬浮多页签条（SheetBar 风格，单页时不渲染） ── */
+.board-tabs {
+  display: none;
+  scrollbar-width: none;
+}
+
+@container (width >= 600px) {
+  .board-tabs {
+    display: inline-flex;
+  }
+}
+
+/* ── 面板内暖纸操作项（纸内禁止使用 --tau-bg-page 凹槽底） ── */
+.board-action-sheet h3 {
+  margin: 12px 2px 7px;
+  color: var(--tau-ink-3);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.board-action-sheet h3:first-child {
+  margin-top: 2px;
+}
+
+.board-actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(9.5rem, 100%), 1fr));
+  gap: 8px;
+}
+
+.board-action {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  min-height: 44px;
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: start;
+  border-radius: 12px;
+  background-color: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  color: var(--tau-ink-1);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease;
+}
+
+.board-action svg {
+  flex: none;
+  color: var(--tau-ink-2);
+}
+
+.board-action:active,
+.board-action[aria-pressed="true"] {
+  background-color: var(--tau-accent-soft);
+  border-color: color-mix(in srgb, var(--tau-accent) 36%, transparent);
+  color: var(--tau-accent-text);
+}
+
+.board-action[aria-pressed="true"] svg {
+  color: var(--tau-accent-text);
+}
+
+.board-action:disabled {
+  opacity: 0.42;
+}
+
+.board-find button {
+  height: 34px;
+  width: 32px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--tau-ink-2);
+}
+
+.board-find button:active {
+  background: var(--tau-bg-hover);
+}
+
+.board-find button:disabled {
+  opacity: 0.35;
+}
+
+.mobile-whiteboard [data-wb-inspector] {
+  max-width: calc(100% - 16px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobile-whiteboard [data-wb-inspector] > * {
+  flex-shrink: 0;
+}
+
+.mobile-whiteboard [data-wb-inspector] button {
+  min-width: 38px;
+  min-height: 40px;
+}
+
+.mobile-whiteboard .wb-status {
+  bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 12px);
+  max-width: calc(100% - 24px);
+  overflow-x: auto;
+}

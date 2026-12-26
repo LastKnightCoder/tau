@@ -111,7 +111,8 @@ export async function refreshRooms(manager: CollaborationManager) {
     const rooms = await manager.listRooms();
     if (!current()) return;
     for (const info of rooms.values())
-      if (info.kind === "content") manager.pendingJoins.delete(info.id);
+      if (info.kind === "content" || info.kind === "whiteboard")
+        manager.pendingJoins.delete(info.id);
     manager.changed();
     const active: Promise<RuntimeSession>[] = [];
     for (const session of [...manager.sessions.values()]) {

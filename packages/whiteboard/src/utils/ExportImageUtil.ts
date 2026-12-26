@@ -11,35 +11,6 @@ export type ExportImageBackgroundMode = "light" | "dark" | "transparent";
 const DARK_BACKGROUND = "#0f172a";
 const LIGHT_BACKGROUND = "#ffffff";
 
-const findElementById = (elements: BoardElement[], id: string): BoardElement | null => {
-  for (const element of elements) {
-    if (element.id === id) return element;
-    if (Array.isArray(element.children) && element.children.length > 0) {
-      const target = findElementById(element.children, id);
-      if (target) return target;
-    }
-  }
-  return null;
-};
-
-const elementContainsId = (element: BoardElement, id: string): boolean => {
-  if (element.id === id) return true;
-  if (!Array.isArray(element.children) || element.children.length === 0) {
-    return false;
-  }
-  return element.children.some(child => elementContainsId(child, id));
-};
-
-const dedupeElementsByAncestor = (elements: BoardElement[]): BoardElement[] => {
-  if (elements.length <= 1) return elements;
-  return elements.filter(element => {
-    return !elements.some(candidate => {
-      if (candidate.id === element.id) return false;
-      return elementContainsId(candidate, element.id);
-    });
-  });
-};
-
 export const resolveExportElements = (params: {
   board: Board;
   action: ExportImageAction;
@@ -50,13 +21,18 @@ export const resolveExportElements = (params: {
     return board.children;
   }
 
-  const ids = Array.isArray(selectedElementIds) ? Array.from(new Set(selectedElementIds)) : [];
-  if (ids.length === 0) return [];
-
-  const resolved = ids
-    .map(id => findElementById(board.children, id))
-    .filter((element): element is BoardElement => Boolean(element));
-  return dedupeElementsByAncestor(resolved);
+  const ids = new Set(selectedElementIds);
+  const resolved: BoardElement[] = [];
+  // 沿画布的叠放顺序收集，选中父节点后整棵子树已包含在内。
+  const collect = (elements: BoardElement[]) => {
+    for (const element of elements) {
+      if (ids.size === 0) return;
+      if (ids.delete(element.id)) resolved.push(element);
+      else if (element.children?.length) collect(element.children);
+    }
+  };
+  collect(board.children);
+  return resolved;
 };
 
 const collectBoundsRecursive = (

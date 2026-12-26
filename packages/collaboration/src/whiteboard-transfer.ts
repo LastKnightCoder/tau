@@ -77,7 +77,12 @@ export function exportWhiteboardTransfer(
   model: WhiteboardModel,
   sourceDocumentId: string,
   elementIds?: readonly string[],
-  scope: { pageIds?: readonly string[]; includeRecovery?: boolean } = {}
+  scope: {
+    pageIds?: readonly string[];
+    includeRecovery?: boolean;
+    /** 仅按选区复制时展开宿主块，整板转移和换代保持物理记录。 */
+    selectionParts?: ReadonlyMap<string, readonly WhiteboardElementSnapshot[]>;
+  } = {}
 ): WhiteboardTransfer {
   const selected = elementIds && new Set(elementIds),
     contracts: Record<string, DataContract> = {};
@@ -105,7 +110,7 @@ export function exportWhiteboardTransfer(
         ? []
         : !selected || selected.has(node.id)
           ? [convert(node)]
-          : pick(node.children)
+          : pick(scope.selectionParts?.get(node.id) ?? node.children)
     );
   if (snapshot.recovery.length && !selected && !scope.pageIds)
     throw new Error("白板仍有未确认页面归属的元素，请先处理恢复区再完整导出");
@@ -148,7 +153,16 @@ export async function prepareWhiteboardTransfer(
     targetDocumentId: string;
     knownContractIds?: ReadonlySet<string>;
     baseline?: boolean;
-    importResource?: (reference: string, sourceDocumentId: string) => Promise<string>;
+    /** 宿主聚合元素内部的组关系与普通元素共享同一批身份映射。 */
+    copyGroupFields?: (
+      node: TransferElement,
+      copyGroup: (id: string) => string
+    ) => Record<string, string> | undefined;
+    /** 仅在宿主已按目标文档权限登记附件字节时返回 uploadedReference。 */
+    importResource?: (
+      reference: string,
+      sourceDocumentId: string
+    ) => Promise<string | { uploadedReference: string }>;
   }
 ) {
   if (
@@ -256,8 +270,14 @@ export async function prepareWhiteboardTransfer(
       )
     ) {
       if (!options.importResource) throw new Error("资源须先按目标文档权限导入，原内容未改变");
-      const target = await options.importResource(ref, bundle.sourceDocumentId);
-      if (!target || !isSafeResource(target) || target === ref)
+      const result = await options.importResource(ref, bundle.sourceDocumentId);
+      const target = typeof result === "string" ? result : result.uploadedReference;
+      // 将备份导回原文档时，相同内容可去重。仅传递引用的操作仍须返回新身份。
+      if (
+        !target ||
+        !isSafeResource(target) ||
+        (target === ref && (typeof result === "string" || !owned.has(ref)))
+      )
         throw new Error("跨文档资源导入未完成");
       mapped.set(ref, target);
     }
@@ -330,6 +350,8 @@ export async function prepareWhiteboardTransfer(
     let data: Record<string, import("@tau/db-schema/content-contracts").DataJson> = {
       ...mapNodeResources(node.data, contract.resources, ref => mapped.get(ref)),
     };
+    if (!options.baseline && contract.owner === "host.whiteboard" && options.copyGroupFields)
+      Object.assign(data, options.copyGroupFields(node, copyGroup));
     if (
       !options.baseline &&
       contract.owner === "host.whiteboard" &&
@@ -439,5 +461,5 @@ export async function prepareWhiteboardTransfer(
   }
   if (!commands.length) throw new Error("白板包没有可导入内容");
   model.preflight(candidate => candidate.submitChunks(commands, null, prepared, initialBodies));
-  return { commands, prepared, ids, initialBodies };
+  return { commands, prepared, ids, initialBodies, resourceMap: mapped };
 }

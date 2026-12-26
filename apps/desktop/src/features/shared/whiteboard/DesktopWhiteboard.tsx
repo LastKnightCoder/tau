@@ -64,7 +64,7 @@ import {
   type Ref,
 } from "react";
 import { useDesktopPlugins } from "@/app/plugins/context";
-import { createWhiteboardPluginServices } from "@/app/plugins/whiteboard-services";
+import { createWhiteboardPluginServices } from "@tau/plugins/whiteboard-services";
 import Whiteboard from "@tau/whiteboard";
 import {
   type WhiteboardProps,

@@ -1,4 +1,4 @@
-import manifest from "@/assets/fonts/hand/hand-font.json";
+import manifest from "@tau/themes/hand-font.json";
 
 export const BUNDLED_FONTS = [
   {

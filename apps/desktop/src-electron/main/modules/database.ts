@@ -1274,6 +1274,13 @@ class DatabaseModule implements Module {
           this.databases.set(name, managed);
           if (this.replicaHost.configured(name)) ensureMainSchema(managed);
           finishMainSchemaDataMigrations(managed);
+          if (!joining)
+            void import("./whiteboard-documents/covers")
+              .then(({ importWhiteboardCovers }) => {
+                if (managed.open && this.databases.get(name) === managed)
+                  return importWhiteboardCovers(managed, name);
+              })
+              .catch(error => log.warn("[whiteboard] 旧封面补录未完成，保留原图", error));
           if (mode === "maintenance" && !this.replicaHost.joining(name))
             this.maintainDatabase(managed, name);
           // 先交付本机连接，再启动网络；离线不把资料库保持在加载状态。

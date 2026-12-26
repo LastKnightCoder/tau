@@ -5,7 +5,13 @@ import { canvasElement } from "./projection";
 import type { CanvasBinding } from "./binding";
 
 export function isBlocked(binding: CanvasBinding): boolean {
-  return binding.closed || !!binding.conditional || binding.options.canWrite?.() === false;
+  return (
+    binding.closed ||
+    !!binding.conditional ||
+    binding.options.canWrite?.() === false ||
+    (!!binding.ink &&
+      (binding.ink.model.building.getState() || binding.ink.model.blocks.packs.status !== "ready"))
+  );
 }
 
 export function assertWritable(binding: CanvasBinding, requirePage = true): Board {
@@ -32,9 +38,9 @@ export function canEditElement(binding: CanvasBinding, id: string): boolean {
   )
     return false;
   const node = canvasElement(binding.board.children, id);
-  const identity = binding.model.elements.get(id)?.get("identity") as
-    | { contractId: string }
-    | undefined;
+  const identity =
+    binding.ink?.model.blocks.get(id) ??
+    (binding.model.elements.get(id)?.get("identity") as { contractId: string } | undefined);
   if (!node || !identity) return false;
   const entry = binding.options.catalog?.get(identity.contractId);
   if (entry)
@@ -57,7 +63,7 @@ export function entryInstalled(binding: CanvasBinding, entry: WhiteboardContract
 }
 
 export function supportsElement(binding: CanvasBinding, id: string): boolean {
-  const node = binding.model.readElementIdentity(id);
+  const node = binding.ink?.model.blocks.get(id) ?? binding.model.readElementIdentity(id);
   if (!node) return false;
   const entry = binding.options.catalog?.get(node.contractId);
   return entry

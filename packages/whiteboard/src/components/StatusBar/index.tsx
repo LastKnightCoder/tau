@@ -70,8 +70,10 @@ const StatusBar = memo((props: StatusBarProps) => {
   if (isPresentationMode) return null;
 
   return (
-    <ChromeBar ref={ref} className="right-3 bottom-3 text-[12px]">
-      <SketchEntry />
+    <ChromeBar ref={ref} className="wb-status right-3 bottom-3 text-[12px]">
+      <span className="wb-status-extra contents">
+        <SketchEntry />
+      </span>
       <ChromeButton
         label={t("presentation.zoomOut")}
         kbd={kbdOf("tau.viewport.zoom-out")}
@@ -141,13 +143,15 @@ const StatusBar = memo((props: StatusBarProps) => {
       >
         <Maximize strokeWidth={1.75} />
       </ChromeButton>
-      <ChromeGap className="w-1" />
-      <SequenceEntry
-        sequences={liveSequences ?? sequences}
-        onStart={onStartPresentation}
-        onEdit={onEditSequence}
-        onDelete={onDeleteSequence}
-      />
+      <span className="wb-status-extra contents">
+        <ChromeGap className="w-1" />
+        <SequenceEntry
+          sequences={liveSequences ?? sequences}
+          onStart={onStartPresentation}
+          onEdit={onEditSequence}
+          onDelete={onDeleteSequence}
+        />
+      </span>
       {end && (
         <>
           <ChromeGap className="w-1" />

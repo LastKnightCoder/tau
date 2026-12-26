@@ -3,6 +3,7 @@ import { matchesCanvasContract } from "./types";
 import { canvasFields } from "./builtins";
 import { buildHandwriteElement } from "../extensions/creators/handwrite";
 import { inactiveMindRelationIds, type WhiteboardElementSnapshot } from "@tau/collaboration";
+import { projectInkChanges, type InkEdit } from "../ink/edits";
 import { ColumnUtil } from "../utils/ColumnUtil";
 import { MindUtil } from "../utils/MindUtil";
 import type { BoardElement } from "../types/element";
@@ -70,6 +71,8 @@ const modelIndexes = new WeakMap<
   Map<string, WhiteboardElementSnapshot>
 >();
 export function authorElement(binding: CanvasBinding, id: string) {
+  const stroke = binding.ink?.model.blocks.get(id);
+  if (stroke) return stroke;
   const snapshot = binding.readSnapshot();
   let index = modelIndexes.get(snapshot);
   if (!index) {
@@ -123,7 +126,19 @@ function isStrokeSegment(binding: CanvasBinding, node: WhiteboardElementSnapshot
   );
 }
 
-export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot): BoardElement {
+type StrokeFields = {
+  last?: {
+    data: WhiteboardElementSnapshot["data"];
+    style: WhiteboardElementSnapshot["style"];
+    fields: Record<string, unknown>;
+  };
+};
+
+export function project(
+  binding: CanvasBinding,
+  node: WhiteboardElementSnapshot,
+  strokes?: StrokeFields
+): BoardElement {
   const mapped = binding.options.types[node.type];
   const type = matchesCanvasContract(mapped, node.contractId) ? mapped : undefined;
   const contract = binding.model.contracts.get(node.contractId);
@@ -136,7 +151,9 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   }
   const inputs = [type, localEntity, measurement, binding.feedback.get(node.id)];
   const handwrite = type && node.type === "handwrite";
+  const packed = handwrite && binding.ink?.model.blocks.contains(node);
   const leaf =
+    packed ||
     !node.children.length ||
     (handwrite && node.children.every(child => isStrokeSegment(binding, child)));
   const cached = leaf ? leaves.get(node) : undefined;
@@ -146,8 +163,19 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   }
   const container =
     type && contract?.domain === "whiteboard-element" ? contract.structure.container : "none";
-  const visibleChildren = node.children.filter(child => !isStrokeSegment(binding, child));
-  const children = visibleChildren.map(child => project(binding, child));
+  const children = leaf
+    ? []
+    : node.children
+        .filter(child => !isStrokeSegment(binding, child))
+        .map(child => project(binding, child));
+  // 块内原笔只映射只读的样式和数据。切口、改色或换笔刷都会改变其中至少一个引用。
+  const last = packed && strokes?.last;
+  let fields;
+  if (last && last.data === node.data && last.style === node.style) fields = last.fields;
+  else {
+    fields = { ...canvasFields(node, type), ...whiteboardEditingFields(node.style) };
+    if (packed && strokes) strokes.last = { data: node.data, style: node.style, fields };
+  }
   const next: BoardElement = {
     id: node.id,
     type: node.type,
@@ -187,12 +215,26 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
     style: node.style,
     ...(node.name === undefined ? {} : { name: node.name }),
     ...(type ? binding.feedback.get(node.id) : undefined),
-    ...canvasFields(node, type),
-    ...whiteboardEditingFields(node.style),
+    ...fields,
     ...(container === "free" || container === "layout" || children.length ? { children } : {}),
   };
   const previous = binding.projections.get(node.id);
-  if (handwrite && node.data.segmented === true) {
+  if (handwrite && binding.options.readHandwrite) {
+    if (!binding.ink?.model.defer(node, next)) {
+      const source = binding.options.readHandwrite(node);
+      if (source) Object.assign(next, { points: source.points, outline: source.outline });
+    }
+    // 切口已变化时无须把原始采样点与整条轮廓都序列化一遍。
+    if (
+      previous &&
+      !binding.ink?.model.blocks.contains(node) &&
+      (previous.data === node.data || equal(previous.data, node.data)) &&
+      sameProjection(previous, next)
+    ) {
+      if (leaf) leaves.set(node, { inputs, value: previous });
+      return previous;
+    }
+  } else if (handwrite && node.data.segmented === true) {
     const stroke = JSON.stringify([next, node.children.map(segment => segment.data.points)]);
     if (previous && strokeInputs.get(previous) === stroke) {
       if (leaf) leaves.set(node, { inputs, value: previous });
@@ -219,10 +261,27 @@ export function project(binding: CanvasBinding, node: WhiteboardElementSnapshot)
   return next;
 }
 
-export function refresh(binding: CanvasBinding): void {
+export function refresh(binding: CanvasBinding, edit?: InkEdit): void {
   if (!binding.board || binding.closed) return;
   const snapshot = binding.readSnapshot();
   const page = snapshot.pages.find(page => page.id === binding.page);
+  const ink = binding.ink?.model;
+  if (
+    ink &&
+    page &&
+    !page.recovery.length &&
+    binding.board.children === ink.plainLayer &&
+    snapshot === binding.model.readIncrementalSnapshot()
+  ) {
+    const rendered = projectInkChanges(ink, binding.board.children, page.children, edit, node =>
+      project(binding, node)
+    );
+    if (rendered) {
+      binding.board.publishDocument(rendered);
+      return;
+    }
+  }
+  ink?.publishLayer();
   let layouts = layoutProjections.get(binding);
   if (!layouts) {
     layouts = new WeakMap();
@@ -238,6 +297,7 @@ export function refresh(binding: CanvasBinding): void {
   const computeLayout = (node: BoardElement): BoardElement => {
     if (!matchesCanvasContract(binding.options.types[node.type], node.contractId)) return node;
     if (node.type === "mind-node") return MindUtil.layoutProjection(node);
+    if (node.type === "handwrite" && !node.children?.length) return node;
     const children = (node.children ?? []).map(layout);
     const value = { ...node, ...(node.children ? { children } : {}) };
     if (node.type === "column")
@@ -248,9 +308,24 @@ export function refresh(binding: CanvasBinding): void {
     return node.children?.length ? value : node;
   };
   // 与整笔删除并发的新分段仍可恢复，但存储节点不能独立进入画布。
-  let children = [...(page?.children ?? []), ...(page?.recovery ?? [])]
-    .filter(node => !isStrokeSegment(binding, node))
-    .map(node => layout(project(binding, node)));
+  const roots = page?.children ?? [];
+  const visible =
+    binding.ink?.model.blocks.read(roots, id => binding.model.elements.has(id)) ?? roots;
+  const strokes: StrokeFields | undefined = ink?.blocks.active ? {} : undefined;
+  let children: BoardElement[] = [];
+  let plain = !!strokes && !page?.recovery.length;
+  const append = (node: WhiteboardElementSnapshot) => {
+    if (isStrokeSegment(binding, node)) return;
+    const element = project(binding, node, strokes);
+    if (ink?.blocks.contains(node) && ink.matches(element, node)) {
+      children.push(element);
+    } else {
+      plain = false;
+      children.push(layout(element));
+    }
+  };
+  visible.forEach(append);
+  page?.recovery.forEach(append);
   const pending = new Map<string, { entry: { key: string; id: null }; targets: string[] }>();
   const references = new Set<string>();
   for (const node of flattenModel([...(page?.children ?? []), ...(page?.recovery ?? [])])) {
@@ -296,10 +371,18 @@ export function refresh(binding: CanvasBinding): void {
   }
   for (const id of binding.localEntities.keys())
     if (!references.has(id)) binding.localEntities.delete(id);
-  children = resolveArrowBindings(binding, children, snapshot);
-  const retained = new Set(flatten(children).map(node => node.id));
-  for (const id of binding.projections.keys())
-    if (!retained.has(id)) binding.projections.delete(id);
+  if (ink && plain && children.length === visible.length) {
+    // 块展开已校验 ID 唯一性，投影时每个保留项都进入索引。
+    if (binding.projections.size !== children.length)
+      for (const id of binding.projections.keys())
+        if (!ink.blocks.get(id)) binding.projections.delete(id);
+    ink.publishLayer(children);
+  } else {
+    children = resolveArrowBindings(binding, children, snapshot);
+    const retained = new Set(flatten(children).map(node => node.id));
+    for (const id of binding.projections.keys())
+      if (!retained.has(id)) binding.projections.delete(id);
+  }
   binding.board.publishDocument(
     children,
     page?.sketch ?? { mode: "normal", level: "natural" },

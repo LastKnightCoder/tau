@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { WhiteboardModel, createWhiteboardDocument } from "@tau/collaboration";
+import {
+  WhiteboardModel,
+  createWhiteboardDocument,
+  exportWhiteboardTransfer,
+  createWhiteboardBaseline,
+  mapTransferResources,
+} from "@tau/collaboration";
 import { prepareWhiteboardContract } from "@tau/db-schema/content-contracts";
 import { prepareUnshareCandidate } from "../unshare";
 
@@ -133,4 +139,78 @@ it("仍有权限时托管图片下载失败则不结束共享；权限已失去�
   expect(failing.copyReference).toHaveBeenCalledWith("", "room", "", "local-doc", HOSTED);
   expect(detached.missing).toEqual([HOSTED, FOREIGN]);
   expect(read(detached.candidate).images).toEqual([HOSTED, FOREIGN]);
+});
+
+it("远端已换代时不把两份不同的共享根拼成关房候选", async () => {
+  const local = await sharedState();
+  const other = new Y.Doc();
+  try {
+    Y.applyUpdate(other, local);
+    other.getMap("meta").set("epoch", 1);
+    const assets = {
+      copyReference: async () => {
+        throw new Error("不能提前转移资源");
+      },
+    };
+    await expect(
+      prepareUnshareCandidate(
+        {
+          local,
+          confirmed: Y.encodeStateAsUpdate(other),
+          roomId: "room",
+          documentId: "local-doc",
+          serverUrl: "https://collab.test",
+          mode: "close",
+        },
+        assets as never
+      )
+    ).rejects.toThrow("已换代");
+  } finally {
+    other.destroy();
+  }
+});
+
+it("作者结束共享时沿用原图引用，只把房间里新增的附件转存到原稿", async () => {
+  const local = await sharedState();
+  const room = await WhiteboardModel.openCheckpoint(local);
+  const original = "tau-collab-local:44444444-4444-4444-8444-444444444444";
+  const added = "tau-collab-local:55555555-5555-4555-8555-555555555555";
+  const bundle = mapTransferResources(exportWhiteboardTransfer(room, "local-doc"), {
+    [HOSTED]: original,
+  });
+  const originalDoc = await createWhiteboardBaseline(bundle);
+  try {
+    const result = await prepareUnshareCandidate(
+      {
+        local,
+        roomId: "room",
+        documentId: "local-doc",
+        serverUrl: "https://collab.test",
+        mode: "close",
+        original: {
+          pageIds: bundle.pages.map(page => page.id),
+          state: Y.encodeStateAsUpdate(originalDoc),
+          mappings: { [original]: HOSTED },
+        },
+      },
+      {
+        copyReference: async (
+          _url: string,
+          _id: string,
+          _to: string,
+          _target: string,
+          ref: string
+        ) => {
+          if (ref !== FOREIGN) throw new Error("不应复制原图");
+          return added;
+        },
+      } as never
+    );
+    expect(read(result.candidate)).toMatchObject({ meta: null, images: [original, added] });
+    expect(result.missing).toEqual([]);
+  } finally {
+    originalDoc.destroy();
+    room.dispose();
+    room.doc.destroy();
+  }
 });

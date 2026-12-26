@@ -17,6 +17,7 @@ import { WhiteboardDetailView } from "../views/WhiteboardDetailView";
 const schema = createPageSchema({
   id: paramNumber(),
   page: paramOptional(paramNumber()),
+  roomPage: paramOptional(paramString()),
   videoElementId: paramOptional(paramString()),
   videoNoteItemId: paramOptional(paramNumber()),
   trail: paramOptional(paramString()),

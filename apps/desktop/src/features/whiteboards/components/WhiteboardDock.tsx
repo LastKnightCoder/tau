@@ -61,6 +61,7 @@ import type { Pdf, PdfAnnotation } from "@/types";
 import { useWhiteboardTabs } from "../queries";
 import { displayTitle } from "../format";
 import { useWhiteboardI18n } from "../i18n";
+import { useBoardSheets } from "../useBoardSheets";
 import { BoardCanvas } from "./BoardCanvas";
 import type { WhiteboardDockParams } from "../openInDock";
 
@@ -69,7 +70,7 @@ const WHITEBOARD_DOCK_HOST_PRIORITY = 10;
 interface DockTargetBridgeConfig {
   open: boolean;
   whiteboardId: number;
-  pageId: number;
+  pageId: number | string;
   title: string;
   databaseName: string;
 }
@@ -301,7 +302,7 @@ function WhiteboardDockTargetLayer() {
     return {
       kind: "whiteboard",
       whiteboardId: cfg.whiteboardId,
-      pageId: cfg.pageId,
+      pageId: typeof cfg.pageId === "number" ? cfg.pageId : undefined,
       title: cfg.title,
       databaseName: cfg.databaseName,
       dropPdfExcerpt,
@@ -338,27 +339,20 @@ export function WhiteboardDock({ open, onClose, back, entry, update }: AssistVie
   const setExpanded = useShellStore(s => s.setAssistExpanded);
   useOverlayDismiss(() => setExpanded(false), open && expanded);
 
-  const pages = useMemo(
-    () => (board?.whiteboardContentList ?? []).map(p => ({ id: p.id, name: p.name })),
-    [board]
+  const [selectedPageId, setSelectedPageId] = useState<number | string | undefined>(
+    params.roomPage ?? params.pageId
   );
-
-  const [selectedPageId, setSelectedPageId] = useState<number | undefined>(params.pageId);
   useEffect(() => {
-    setSelectedPageId(params.pageId);
-  }, [params.whiteboardId, params.pageId]);
-
-  const activePageId = useMemo(() => {
-    if (selectedPageId !== undefined && pages.some(p => p.id === selectedPageId)) {
-      return selectedPageId;
-    }
-    const stored = board?.activeWhiteboardContentId;
-    if (stored != null && pages.some(p => p.id === stored)) return stored;
-    return pages[0]?.id ?? null;
-  }, [selectedPageId, pages, board?.activeWhiteboardContentId]);
-
-  const activePage = pages.find(p => p.id === activePageId);
-  const shownTitle = board ? displayTitle(board, t) : "白板";
+    setSelectedPageId(params.roomPage ?? params.pageId);
+  }, [params.whiteboardId, params.roomPage, params.pageId]);
+  const {
+    pages,
+    activeId: activePageId,
+    activePage,
+    header,
+    title,
+  } = useBoardSheets(board, databaseName, selectedPageId);
+  const shownTitle = board ? displayTitle({ title }, t) : "白板";
 
   const updateEntry = useRef(update);
   updateEntry.current = update;
@@ -368,7 +362,11 @@ export function WhiteboardDock({ open, onClose, back, entry, update }: AssistVie
         label: shownTitle,
         params: {
           whiteboardId: params.whiteboardId,
-          ...(activePageId != null ? { pageId: activePageId } : {}),
+          ...(typeof activePageId === "string"
+            ? { roomPage: activePageId }
+            : activePageId != null
+              ? { pageId: activePageId }
+              : {}),
         },
       });
     }
@@ -389,7 +387,11 @@ export function WhiteboardDock({ open, onClose, back, entry, update }: AssistVie
     useShellStore.getState().closeAssist();
     openPage("whiteboard-detail", {
       id: params.whiteboardId,
-      ...(activePageId != null ? { page: activePageId } : {}),
+      ...(typeof activePageId === "string"
+        ? { roomPage: activePageId }
+        : activePageId != null
+          ? { page: activePageId }
+          : {}),
     });
   };
 
@@ -428,7 +430,7 @@ export function WhiteboardDock({ open, onClose, back, entry, update }: AssistVie
               }
             >
               {pages.map(p => (
-                <Menu.Item key={p.id} onSelect={() => setSelectedPageId(p.id)}>
+                <Menu.Item key={p.pageId ?? p.id} onSelect={() => setSelectedPageId(p.id)}>
                   {p.name}
                 </Menu.Item>
               ))}
@@ -464,7 +466,7 @@ export function WhiteboardDock({ open, onClose, back, entry, update }: AssistVie
       <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {loading ? (
           <Loading />
-        ) : !board || activePageId == null ? (
+        ) : !board || activePageId == null || !header ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center">
             <span className="text-tau-body text-ink-1 font-medium">找不到这块白板</span>
             <span className="text-tau-meta text-ink-2">它可能已被删除或尚未初始化页面</span>
@@ -472,8 +474,9 @@ export function WhiteboardDock({ open, onClose, back, entry, update }: AssistVie
         ) : (
           <WhiteboardDockBridgeContext.Provider value={bridgeConfig}>
             <BoardCanvas
-              key={`${params.whiteboardId}:${activePageId}`}
-              id={activePageId}
+              key={header.data.documentId ?? header.id}
+              id={header.id}
+              header={header}
               standalone={false}
               hostPriority={WHITEBOARD_DOCK_HOST_PRIORITY}
               hostActive={open}

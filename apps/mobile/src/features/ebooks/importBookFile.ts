@@ -1,3 +1,4 @@
+import { pdfThumbnail } from "./reader/pdfThumbnail";
 import { invoke } from "@tauri-apps/api/core";
 import { runLibraryRequest } from "../../services/database-runtime";
 import { validateEpubArchiveEntries } from "@tau/epub-engine/archive-limits";
@@ -196,32 +197,6 @@ async function extractMobiMetadata(bytes: Uint8Array): Promise<ExtractedBookMeta
     };
   } catch {
     throw new Error(ebooksT("import.invalid"));
-  }
-}
-
-async function pdfThumbnail(
-  doc: import("@embedpdf/engine").LocalDocumentHandle,
-  firstPage?: import("@embedpdf/engine").PageLayout
-) {
-  if (!firstPage) return null;
-  try {
-    // WKWebView 的 WebP 编码可能回退为 PNG，扫描件因此超出封面缓存预算。
-    const { width, height, data } = await doc.page(firstPage.ref).render.raw({
-      viewport: {
-        kind: "scale",
-        scale: 448 / Math.max(firstPage.size.width, firstPage.size.height),
-      },
-      rotation: firstPage.rotation,
-    });
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const context = canvas.getContext("2d");
-    if (!context) return null;
-    context.putImageData(new ImageData(new Uint8ClampedArray(data), width, height), 0, 0);
-    return canvas.toDataURL("image/jpeg", 0.76);
-  } catch {
-    return null;
   }
 }
 

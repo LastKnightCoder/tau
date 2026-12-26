@@ -233,12 +233,13 @@ fn upload_stage(id: &str) -> Result<UploadStage, String> {
         .ok_or_else(|| "资源上传已结束".into())
 }
 #[tauri::command]
-pub fn resource_upload_begin(
+pub async fn resource_upload_begin(
     app: AppHandle,
     window: WebviewWindow,
     file_name: String,
     mime_type: String,
     original_generation: Option<String>,
+    whiteboard_upload: Option<crate::collaboration_assets::BoardUpload>,
     capture_repair: Option<crate::database::capture_isolation::Supply>,
     database: Option<String>,
     collaboration: Option<crate::collaboration_assets::AssetContext>,
@@ -262,7 +263,14 @@ pub fn resource_upload_begin(
         ResourceProvider::Local(scope)
     } else if let Some(mut context) = collaboration {
         context.server_url = crate::collaboration::normalize_server_url(&context.server_url)?;
-        crate::collaboration_assets::validate_upload(&app, &context, &file_name, &mime_type)?;
+        if let Some(phase) = whiteboard_upload {
+            crate::collaboration_assets::authorize_board_upload(
+                &app, &context, phase, &file_name, &mime_type,
+            )
+            .await?;
+        } else {
+            crate::collaboration_assets::validate_upload(&app, &context, &file_name, &mime_type)?;
+        }
         ResourceProvider::Collaboration(context)
     } else {
         parse_resource_provider(

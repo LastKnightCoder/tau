@@ -1,8 +1,12 @@
 import {
+  canonicalContractJson,
+  prepareContentContract,
+  type DataContract,
   prepareWhiteboardContract,
   type WhiteboardContractDefinition,
   type PreparedWhiteboardContract,
 } from "@tau/db-schema/content-contracts";
+import { canUpgradeColumnContract } from "@tau/collaboration";
 import { matchesCanvasContract, type WhiteboardCanvasType } from "./types";
 
 interface BuiltinSpec extends Omit<WhiteboardContractDefinition, "type" | "dataVersion"> {
@@ -138,6 +142,8 @@ const specs: Readonly<Record<string, BuiltinSpec>> = {
     structure: { container: "free" },
   },
   handwrite: { data: ["points", "outline", "segmented"], structure: { container: "free" } },
+  "host.whiteboard.ink-block": { data: [] },
+  "host.whiteboard.ink-pack": { data: [], resources: [{ path: "source", kind: "file" }] },
   "host.whiteboard.stroke-segment": { data: ["points"] },
   image: {
     data: [
@@ -198,6 +204,54 @@ const specs: Readonly<Record<string, BuiltinSpec>> = {
     structure: { reference: "entity", joins: ["layout"] },
   },
 };
+
+// 兼容读取只允许内置契约明确声明的代次差异，不能扩大资源或正文权限。
+export function canReadPreviousBuiltin(from?: DataContract, to?: DataContract): boolean {
+  if (canUpgradeColumnContract(from, to)) return true;
+  if (
+    from?.domain !== "whiteboard-element" ||
+    to?.domain !== "whiteboard-element" ||
+    from.owner !== "host.whiteboard" ||
+    to.owner !== from.owner ||
+    from.type !== to.type ||
+    from.dataVersion !== 1 ||
+    to.dataVersion !== 2 ||
+    to.resources.length !== 1
+  )
+    return false;
+  const slot = to.resources[0];
+  if (from.type === "excerpt") {
+    // 旧摘录没有图片槽，保留原契约读写。
+    if (from.resources.length || slot.path !== "imageUrl" || slot.kind !== "image") return false;
+    return (
+      canonicalContractJson({ ...from, dataVersion: 2, resources: to.resources }) ===
+      canonicalContractJson(to)
+    );
+  }
+  return (
+    from.type === "host.whiteboard.ink-pack" &&
+    slot.kind === "file" &&
+    slot.path === "source" &&
+    canonicalContractJson({ ...from, dataVersion: 2 }) === canonicalContractJson(to)
+  );
+}
+
+export function prepareWhiteboardTextContracts(dictionary: Readonly<Record<string, DataContract>>) {
+  return Promise.all(
+    Object.values(dictionary).map(contract => {
+      if (contract.domain !== "editor-node") throw new Error("正文契约领域不符");
+      return prepareContentContract(contract.owner, {
+        type: contract.type,
+        dataVersion: contract.dataVersion,
+        kind: contract.kind,
+        isVoid: contract.isVoid,
+        collaboration: { textFields: contract.textFields },
+        resources: contract.resources,
+      });
+    })
+  );
+}
+
 export async function prepareBuiltinWhiteboardTypes(): Promise<{
   types: Record<string, WhiteboardCanvasType>;
   prepared: readonly PreparedWhiteboardContract[];
@@ -205,24 +259,25 @@ export async function prepareBuiltinWhiteboardTypes(): Promise<{
   const types: Record<string, WhiteboardCanvasType> = {};
   const prepared = await Promise.all(
     Object.entries(specs).map(async ([type, spec]) => {
+      const versioned =
+        type === "column" || type === "excerpt" || type === "host.whiteboard.ink-pack";
       const entry = await prepareWhiteboardContract("host.whiteboard", {
         type,
-        dataVersion: type === "column" || type === "excerpt" ? 2 : 1,
+        dataVersion: versioned ? 2 : 1,
         collaboration: spec.collaboration,
         resources: spec.resources,
         structure: spec.structure,
       });
-      const previous =
-        type === "column" || type === "excerpt"
-          ? await prepareWhiteboardContract("host.whiteboard", {
-              type,
-              dataVersion: 1,
-              collaboration: spec.collaboration,
-              resources: type === "excerpt" ? undefined : spec.resources,
-              structure:
-                type === "column" ? { ...spec.structure, canBeContained: false } : spec.structure,
-            })
-          : undefined;
+      const previous = versioned
+        ? await prepareWhiteboardContract("host.whiteboard", {
+            type,
+            dataVersion: 1,
+            collaboration: spec.collaboration,
+            resources: type === "excerpt" ? undefined : spec.resources,
+            structure:
+              type === "column" ? { ...spec.structure, canBeContained: false } : spec.structure,
+          })
+        : undefined;
       types[type] = {
         contractId: entry.id,
         ...(previous ? { previousContractIds: [previous.id] } : {}),

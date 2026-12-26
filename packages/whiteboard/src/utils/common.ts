@@ -1,6 +1,9 @@
 import type { EventHandler, Board, SelectArea, BBox, Point } from "../types";
 import { EHandlerPosition } from "../types/resize";
 
+export const isTouchWebKit =
+  typeof CSS !== "undefined" && CSS.supports?.("-webkit-touch-callout", "none");
+
 // 判断两个矩形是否相交
 export const isRectIntersect = (rect1: BBox, rect2: BBox) => {
   return !(

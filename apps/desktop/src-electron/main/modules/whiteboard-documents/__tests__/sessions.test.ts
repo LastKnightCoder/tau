@@ -148,6 +148,46 @@ function delta(model: WhiteboardModel, fn: () => void): Uint8Array {
 }
 
 describe("W4 主进程白板会话与耐久投影", () => {
+  it("结束共享回收已确认的各代，保留有未交原件的旧分支和其他库的同名房间", async () => {
+    const { journal } = await fixture();
+    const personal = {
+      databaseName: "A",
+      sourceId: "s",
+      baselineId: "private",
+      documentId: "doc",
+      epoch: 0,
+    };
+    const create = (epoch: number, sourceId = "s") => {
+      const state = Y.encodeStateAsUpdate(document().doc),
+        hash = stateHash(state);
+      const item = {
+        ...personal,
+        sourceId,
+        epoch,
+        baselineId: "room:r",
+        state,
+        revision: 0,
+        projectedRevision: 0,
+        hash,
+        projectedHash: hash,
+      };
+      journal.seed(item, []);
+      return item;
+    };
+    const older = create(0),
+      pending = create(1),
+      latest = create(2),
+      foreign = create(3, "other");
+    journal.stageResource(journalKey(pending), { name: "a", mime: "image/png", reference: "file" });
+    journal.retireRoom("A", "doc", "r", "stale", journalKey(personal));
+    expect(journal.contains(latest)).toBe(true);
+    journal.retireRoom("A", "doc", "r", latest.hash, journalKey(personal));
+    expect(journal.contains(older)).toBe(false);
+    expect(journal.contains(latest)).toBe(false);
+    expect(journal.contains(pending)).toBe(true);
+    expect(journal.contains(foreign)).toBe(true);
+  });
+
   it("压缩检查点落盘后中断，重开按新检查点释放墓碑持有并保留其他文档的持有", async () => {
     const f = await fixture();
     const opened = await f.sessions.open("A", f.created.contentIds[0], 1, "before-reclaim");
@@ -376,6 +416,48 @@ describe("W4 主进程白板会话与耐久投影", () => {
       n: 0,
     });
     expect(f.journal.holds("A")).toContainEqual(target);
+  });
+  it("连续取原件时仍拒绝换库、外部换代和同长度损坏，回滚不留下临时授权", async () => {
+    const f = await fixture(true);
+    const { leaseId, identity, state } = await f.sessions.open(
+      "A",
+      f.created.contentIds[0],
+      1,
+      "reader"
+    );
+    const current = () => f.sessions.resourceIdentity(leaseId, 1);
+    expect(current()).toEqual(identity);
+    expect(() => f.sessions.resourceIdentity(leaseId, 2)).toThrow("持有已失效");
+    f.swap(database());
+    expect(current).toThrow("连接代次");
+    f.swap(f.db);
+    const other = new Database(f.db.name);
+    try {
+      const epoch = other.prepare("UPDATE whiteboard_documents SET epoch=?");
+      epoch.run(identity.epoch + 1);
+      expect(current).toThrow("来源或代次");
+      epoch.run(identity.epoch);
+      expect(current()).toEqual(identity);
+    } finally {
+      other.close();
+    }
+    const damaged = Buffer.from(state);
+    damaged[damaged.length - 1] ^= 1;
+    const update = f.db.prepare("UPDATE whiteboard_documents SET state=?");
+    update.run(damaged);
+    expect(current).toThrow("摘要损坏");
+    f.db.exec("BEGIN");
+    try {
+      update.run(Buffer.from(state));
+      expect(current()).toEqual(identity);
+    } finally {
+      f.db.exec("ROLLBACK");
+    }
+    expect(current).toThrow("摘要损坏");
+    update.run(Buffer.from(state));
+    expect(current()).toEqual(identity);
+    await f.sessions.release(leaseId, 1);
+    expect(current).toThrow("持有已失效");
   });
   it("库连接替换和来源基线改变拒绝旧会话写入，不覆盖新库", async () => {
     const f = await fixture(),

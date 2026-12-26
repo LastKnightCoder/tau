@@ -257,10 +257,19 @@ const updateRootLayerCacheBySelection = (
  * 2. 非中心连接的元素（中间层）
  * 3. 交互层元素（优先放置选中元素，确保箭头/连接点交互置顶）
  */
-const useElementsSorting = (children: BoardElement[], selection: Selection) => {
+const useElementsSorting = (children: BoardElement[], selection: Selection, plainInk = false) => {
   const cacheRef = useRef<RootLayerCache | null>(null);
 
   return useMemo<ElementsSortingResult>(() => {
+    if (plainInk) {
+      cacheRef.current = null;
+      return {
+        centerConnectArrows: [],
+        noneCenterConnectArrows: children,
+        centerConnectAndSelectedArrows: [],
+        isolateStaticSelection: !selection.selectedElements.length,
+      };
+    }
     const previousCache = cacheRef.current;
     const reusable =
       previousCache &&
@@ -284,7 +293,7 @@ const useElementsSorting = (children: BoardElement[], selection: Selection) => {
       centerConnectAndSelectedArrows: nextCache.centerConnectAndSelectedArrows,
       isolateStaticSelection: !selectionInfo.hasNestedSelection && !hasNonPromotedRootSelection,
     };
-  }, [children, selection.selectedElements]);
+  }, [children, selection.selectedElements, plainInk]);
 };
 
 export default useElementsSorting;

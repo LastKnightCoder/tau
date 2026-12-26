@@ -8,9 +8,8 @@ import {
   whiteboardPublicationScope,
   WhiteboardModel,
   type WhiteboardTransfer,
-  type ContentNode,
+  mapTransferResources,
 } from "@tau/collaboration";
-import { mapNodeResources } from "@tau/db-schema/content-resources";
 import type { CollaborationClient } from "../collaboration/client";
 import type { CollaborationLocalStore } from "../collaboration/local-store";
 import {
@@ -19,41 +18,12 @@ import {
   type ResolveLibraryAsset,
 } from "../collaboration/asset-service";
 import { WhiteboardDocumentRepository } from "@tau/database-replication/main/whiteboard-repository";
+import { replicaDatabaseProfile } from "../database-replication/managed";
+import { captureOrigin, originalBytes, originKey, roomIdentity, seedRoom } from "./shared-origin";
 import { stateHash } from "./journal";
 import { WhiteboardInstallation } from "./installation";
 
 import { WhiteboardPublications, type PublicationJob } from "./publications";
-
-/** 按精确契约声明替换元素载荷与板内正文中的资源引用；未登记的引用原样保留。 */
-export function mapTransferResources(
-  source: WhiteboardTransfer,
-  mappings: Readonly<Record<string, string>>
-): WhiteboardTransfer {
-  const bundle = structuredClone(source);
-  const body = (node: ContentNode): ContentNode => ({
-    ...mapNodeResources(
-      node,
-      bundle.contracts[String(node.tauContract)]?.resources,
-      ref => mappings[ref]
-    ),
-    ...(node.children ? { children: node.children.map(body) } : {}),
-  });
-  const visit = (
-    node: WhiteboardTransfer["pages"][number]["elements"][number]
-  ): WhiteboardTransfer["pages"][number]["elements"][number] => ({
-    ...node,
-    data: mapNodeResources(
-      node.data,
-      bundle.contracts[node.contractId].resources,
-      ref => mappings[ref]
-    ),
-    ...(Array.isArray(node.body) ? { body: node.body.map(body) } : {}),
-    children: node.children.map(visit),
-  });
-  bundle.pages = bundle.pages.map(page => ({ ...page, elements: page.elements.map(visit) }));
-  bundle.resources = bundle.resources.map(ref => mappings[ref] ?? ref).sort();
-  return bundle;
-}
 
 /** 仅宿主显式调用，所有网络重试使用已经耐久固定的候选和房间身份。 */
 export class WhiteboardTransitions {
@@ -71,6 +41,24 @@ export class WhiteboardTransitions {
     ) => ReturnType<ResolveLibraryAsset>
   ) {
     this.publications = new WhiteboardPublications(store);
+  }
+  // 旧客户端中断的原位任务没有保存个人基线，进入复制后只能按旧约定保留副本。
+  private protectReplica(db: Database.Database, job: PublicationJob) {
+    if (
+      job.copy ||
+      job.origin ||
+      !this.replicatesBoard(db) ||
+      this.installation.state.installation(job.operationId)?.decision
+    )
+      return;
+    job.copy = true;
+    this.save(job);
+  }
+  private replicatesBoard(db: Database.Database) {
+    return (
+      replicaDatabaseProfile(db)?.tables.some(table => table.name === "whiteboard_documents") ===
+      true
+    );
   }
   private remoteClient() {
     return typeof this.client === "function" ? this.client() : Promise.resolve(this.client);
@@ -165,7 +153,7 @@ export class WhiteboardTransitions {
     if (job?.cancelled) throw new Error("已取消的发布不能复活");
     if (job?.completed) {
       if (!job.roomId) throw new Error("已完成的发布缺少房间号");
-      return { documentId: job.roomId, serverUrl: url };
+      return { documentId: job.roomId, serverUrl: url, ...(job.copy ? { copy: true } : {}) };
     }
     const client = await this.remoteClient();
     if (!job) {
@@ -176,6 +164,9 @@ export class WhiteboardTransitions {
       Y.applyUpdate(doc, source.state);
       const model = new WhiteboardModel(doc);
       try {
+        const snapshot = model.read();
+        if (snapshot.recovery.length || snapshot.pages.some(page => page.recovery.length))
+          throw new Error("请先处理恢复区再共享白板");
         const bundle = whiteboardPublicationScope(model, documentId, request.pageIds);
         // 保存屏障可能补入预检后的输入，固定任务前再次核验实际候选。
         await this.checkResources(bundle, documentId, db);
@@ -185,6 +176,7 @@ export class WhiteboardTransitions {
           workspaceId: name,
           documentId,
           sourceHash: source.hash,
+          origin: captureOrigin(source, request.pageIds),
           serverUrl: url,
           bundle,
           mappings: {},
@@ -197,7 +189,14 @@ export class WhiteboardTransitions {
     }
     if (!job.bundle) throw new Error("发布候选缺失，原记录已保留");
     const record = this.installation.state.installation(job.operationId);
-    if (!record?.decision && repo.read(documentId)?.hash !== job.sourceHash)
+    // 发布期间或重开时可能已接入复制。保留原候选，不把陈旧基线装回个人库。
+    this.protectReplica(db, job);
+    if (
+      !job.copy &&
+      !job.origin &&
+      !record?.decision &&
+      repo.read(documentId)?.hash !== job.sourceHash
+    )
       throw new Error("原白板已变化，发布候选已保留");
     if (!job.roomId) {
       const room = await client.request<{ id: string; status: string }>(
@@ -238,18 +237,19 @@ export class WhiteboardTransitions {
         candidate.destroy();
       }
     }
-    await this.installation.prepare(db, name, {
-      operationId: job.operationId,
-      documentId,
-      candidate: Buffer.from(job.state, "base64"),
-      target: { boardId: source.boardId, pages: [] },
-      publication: { roomId: job.roomId, serverUrl: url },
-      evidence: {
-        publication: job.roomId,
-        sourceHash: job.sourceHash,
-        selectedPages: request.pageIds,
-      },
-    });
+    if (!job.copy && !job.origin)
+      await this.installation.prepare(db, name, {
+        operationId: job.operationId,
+        documentId,
+        candidate: Buffer.from(job.state, "base64"),
+        target: { boardId: source.boardId, pages: [] },
+        publication: { roomId: job.roomId, serverUrl: url },
+        evidence: {
+          publication: job.roomId,
+          sourceHash: job.sourceHash,
+          selectedPages: request.pageIds,
+        },
+      });
     await client.request(url, `/v1/documents/${job.roomId}/publish`, "POST", {
       state: job.state,
     });
@@ -259,9 +259,40 @@ export class WhiteboardTransitions {
     }>(url, `/v1/documents/${job.roomId}/publication`);
     if (
       status.state !== "COMMITTED" ||
-      status.receipt?.candidateHash !== stateHash(Buffer.from(job.state, "base64"))
+      status.receipt?.version !== 3 ||
+      status.receipt.candidateHash !== stateHash(Buffer.from(job.state, "base64"))
     )
       throw new Error("发布结果尚未确认，候选已保留");
+    this.protectReplica(db, job);
+    if (job.origin) {
+      const current = repo.read(documentId);
+      if (!current) throw new Error("白板原稿不存在，发布结果已保留");
+      originalBytes(job.origin, current);
+      const binding = { documentId: job.roomId, serverUrl: url, personalKey: job.origin.key };
+      const key = `whiteboard-binding:${name}:${documentId}`;
+      if (this.store.get(key, null)) throw new Error("白板已绑定其他房间");
+      seedRoom(
+        this.installation.journal,
+        roomIdentity(current, binding),
+        Buffer.from(job.state, "base64")
+      );
+      const origin = { ...job.origin, mappings: job.mappings };
+      const terminal = { ...job, completed: true };
+      this.store.db.transaction(() => {
+        this.store.set(originKey(name, documentId), origin);
+        this.store.set(key, binding);
+        this.save(terminal);
+      })();
+      return { documentId: job.roomId, serverUrl: url };
+    }
+    if (job.copy) {
+      const prepared = this.installation.state.installation(job.operationId);
+      if (prepared && !prepared.decision)
+        this.installation.state.decideLocal(job.operationId, "abort");
+      job.completed = true;
+      this.save(job);
+      return { documentId: job.roomId, serverUrl: url, copy: true };
+    }
     this.store.set(`whiteboard-publication-receipt:${job.operationId}`, status.receipt);
     await this.installation.install(db, name, job.operationId);
     this.store.set(`whiteboard-binding:${name}:${documentId}`, {

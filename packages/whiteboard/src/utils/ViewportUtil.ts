@@ -3,7 +3,11 @@ import type { ViewPort } from "../types";
 export const CULL_CELL_PX = 100;
 export function viewportCellStart(position: number, zoom: number): number {
   const cell = CULL_CELL_PX / zoom;
-  return Math.floor(position / cell) * cell;
+  // 往返缩放可在格线左侧残留浮点误差，避免因此切换整格缓存。
+  const index = position / cell;
+  return (
+    (Math.abs(index - Math.round(index)) < 1e-10 ? Math.round(index) : Math.floor(index)) * cell
+  );
 }
 
 class ViewportUtil {

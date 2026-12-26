@@ -9,6 +9,7 @@ import fs from "fs-extra";
 import { createThemeBootstrapScript } from "@tau/themes";
 import { createPerfBuild, perfSymbolsPlugin } from "./scripts/perf-symbols-build.mjs";
 import { agentRuntimeWorkerPlugin } from "./scripts/build-agent-runtime-worker.mjs";
+import { inkWasmPlugin } from "../../scripts/vite-ink-wasm.mjs";
 import {
   runtimeDependencyExternals,
   mainRendererExternals,
@@ -153,6 +154,7 @@ export default defineConfig(({ mode, command }) => {
       },
     },
     plugins: [
+      inkWasmPlugin(),
       embedpdfDedupePlugin("renderer"),
       queryDatabaseWorkerPlugin(build),
       ...(perfBuild ? [perfSymbolsPlugin(perfBuild, "renderer")] : []),

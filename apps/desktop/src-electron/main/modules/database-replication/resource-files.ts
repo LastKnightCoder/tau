@@ -979,16 +979,28 @@ export class ReplicaResourceFiles {
     const blobs: string[] = [],
       chunks: string[] = [];
     for (const folder of ["blobs", "chunks"]) {
-      for (const name of await readdir(join(this.directory, folder))) {
+      const names = await readdir(join(this.directory, folder));
+      // 一次前台读取也会核算整个缓存。限制在途文件数，在每批只读元数据的前后核对会话。
+      const batch = 32;
+      for (let start = 0; start < names.length; start += batch) {
         this.checked(check);
-        const filename = join(this.directory, folder, name);
-        if (await isAppleDoubleFile(filename)) continue;
-        const info = await lstat(filename);
-        if (!info.isFile() || info.isSymbolicLink()) continue;
-        usedBytes += info.size;
-        const match = /^([a-f0-9]{64})\.(bin|part)$/.exec(name);
-        if (match?.[1] && match[2] === (folder === "blobs" ? "bin" : "part"))
-          (folder === "blobs" ? blobs : chunks).push(match[1]);
+        const group = names.slice(start, start + batch);
+        const sizes = await Promise.all(
+          group.map(async name => {
+            const filename = join(this.directory, folder, name);
+            if (await isAppleDoubleFile(filename)) return;
+            const info = await lstat(filename);
+            if (info.isFile() && !info.isSymbolicLink()) return info.size;
+          })
+        );
+        this.checked(check);
+        for (const [index, size] of sizes.entries()) {
+          if (size === undefined) continue;
+          usedBytes += size;
+          const match = /^([a-f0-9]{64})\.(bin|part)$/.exec(group[index]);
+          if (match?.[1] && match[2] === (folder === "blobs" ? "bin" : "part"))
+            (folder === "blobs" ? blobs : chunks).push(match[1]);
+        }
       }
     }
     // 尚未打开的覆盖同步原件没有本机回执，也必须进入增量上传候选。

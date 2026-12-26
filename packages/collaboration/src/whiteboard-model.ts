@@ -25,7 +25,11 @@ import {
   type NodeTreeHistoryOptions,
 } from "./node-tree-history";
 import { WHITEBOARD_LIMITS, assertWhiteboardBudget } from "./model-limits";
-import { assertWhiteboardDataPatch, assertWhiteboardJson } from "./whiteboard-contract";
+import {
+  assertWhiteboardDataPatch,
+  assertWhiteboardJson,
+  hasSmallScalarFields,
+} from "./whiteboard-contract";
 import { sharedValueEquals } from "./shared-values";
 import { waitForDocumentInput } from "./remote-updates";
 import {
@@ -71,11 +75,23 @@ function installContracts(
   });
 }
 
+function emptyTransaction(transaction: Y.Transaction) {
+  return (
+    !transaction.changed.size &&
+    !transaction.deleteSet.clients.size &&
+    transaction.afterState.size === transaction.beforeState.size &&
+    [...transaction.afterState].every(
+      ([client, clock]) => transaction.beforeState.get(client) === clock
+    )
+  );
+}
+
 const PROFILE = "whiteboard-w1-v1";
 const remoteOrigin = Object.freeze({ kind: "whiteboard-remote" });
 const identifier = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value);
-const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+const encoder = new TextEncoder();
+const bytes = (value: unknown) => encoder.encode(JSON.stringify(value)).length;
 const uuid = () => crypto.randomUUID();
 const nodePool = (name: string) =>
   name === "node-tree:nodes" || /^node-tree:roots:[A-Za-z0-9][A-Za-z0-9._-]*:nodes$/.test(name);
@@ -174,19 +190,34 @@ export class WhiteboardModel {
   private queuedBytes = 0;
   private incoming: Promise<unknown> = Promise.resolve();
   private readonly changed = (transaction: Y.Transaction) => {
-    if (
-      !transaction.changed.size &&
-      !transaction.deleteSet.clients.size &&
-      transaction.afterState.size === transaction.beforeState.size &&
-      [...transaction.afterState].every(
-        ([client, clock]) => transaction.beforeState.get(client) === clock
-      )
-    )
-      return;
+    if (emptyTransaction(transaction)) return;
     this.revision++;
     this.snapshot = undefined;
     this.pendingBase = undefined;
   };
+
+  /** 首次打开时新文档本身就是隔离候选。校验通过前不向画布、历史或订阅者发布。 */
+  static async openCheckpoint(state: Uint8Array) {
+    if (!(state instanceof Uint8Array)) throw new Error("白板基线必须是二进制");
+    assertWhiteboardBudget({ documentBytes: state.byteLength });
+    const doc = new Y.Doc({ gc: false });
+    const model = new WhiteboardModel(doc);
+    try {
+      Y.applyUpdate(doc, state, remoteOrigin);
+      if (doc.store.pendingStructs || doc.store.pendingDs) throw new Error("白板基线不完整");
+      const verified = await model.validateAndEncode();
+      model.translationBudget = {
+        revision: model.revision,
+        rootCount: doc.share.size,
+        upperBytes: verified.byteLength,
+      };
+      model.attachRoots();
+      return model;
+    } catch (error) {
+      doc.destroy();
+      throw error;
+    }
+  }
 
   constructor(readonly doc: Y.Doc) {
     if (doc.isDestroyed) throw new Error("白板文档已释放");
@@ -1026,13 +1057,18 @@ export class WhiteboardModel {
       tokens.set(value.id, value.token);
       return at;
     };
-    const trial = new WhiteboardModel(new Y.Doc({ gc: false }));
+    // 既有节点只需要结构草稿。第一次创建时才分配独立候选文档并安装新增契约。
+    let trial: WhiteboardModel | undefined;
     let newBytes = 0;
     try {
-      for (const [key, contract] of additions) trial.contracts.set(key, structuredClone(contract));
       for (const plan of plans) {
         const command = plan.command;
         if (command.type === "create") {
+          if (!trial) {
+            trial = new WhiteboardModel(new Y.Doc({ gc: false }));
+            for (const [key, contract] of additions)
+              trial.contracts.set(key, structuredClone(contract));
+          }
           if (this.elements.has(plan.id) || this.pages.has(plan.id) || created.has(plan.id))
             throw new Error("白板身份不能复用");
           this.live(this.pages, command.parent.id);
@@ -1096,8 +1132,10 @@ export class WhiteboardModel {
           command.ids.forEach(id => draft.node(id));
           draft.remove(command.ids);
           if (draft.hasOrphans()) return;
-          const newRemoved = command.ids.filter(id => created.has(id));
-          if (newRemoved.length) trial.erase(newRemoved, plan.token);
+          if (trial) {
+            const newRemoved = command.ids.filter(id => created.has(id));
+            if (newRemoved.length) trial.erase(newRemoved, plan.token);
+          }
         } else if (command.type === "set_node" && command.patch.geometry) {
           keys(command, ["type", "id", "patch"]);
           assertWhiteboardGeometry(command.patch.geometry);
@@ -1128,28 +1166,32 @@ export class WhiteboardModel {
           draft.patch(command.id, { contractId: command.contractId });
         }
       }
-      if (created.size) {
+      if (trial) {
         trial.validateState();
         trial.validateCandidate(validate, [...created]);
         newBytes =
           Y.encodeStateAsUpdate(trial.doc).byteLength +
           64 * Y.getState(trial.doc.store, trial.doc.clientID);
       } else if (additions.size) return;
-      const upperBytes =
-        proof.upperBytes +
-        newBytes +
-        plans.reduce(
-          (sum, plan) =>
-            sum + (plan.command.type === "remove_nodes" ? plan.command.ids.length * 256 : 1024),
-          0
-        );
+      // 纯标量数据只写既有 Y.Map。draftScalarPatch 已逐键计入载荷、引用和删除区间，
+      // 整个事务只需预留一次编码头，避免密集切口重复计费后退回整板预演。
+      const dataOnly = scalarBatch && plans.every(plan => plan.command.type === "set_data");
+      const overhead = dataOnly
+        ? 1024
+        : plans.reduce(
+            (sum, plan) =>
+              sum + (plan.command.type === "remove_nodes" ? plan.command.ids.length * 256 : 1024),
+            0
+          );
+      const upperBytes = proof.upperBytes + newBytes + overhead;
       if (
         upperBytes > WHITEBOARD_LIMITS.documentBytes ||
         this.elementUsage() + created.size > WHITEBOARD_LIMITS.elements
       )
         return;
       const next = draft.finish(this.revision + 1);
-      let expected: Y.Transaction["changed"] | undefined,
+      let submitted: Y.Transaction | undefined,
+        expected: Y.Transaction["changed"] | undefined,
         expectedClock = 0,
         expectedDeletes = "",
         isolated = false,
@@ -1162,6 +1204,12 @@ export class WhiteboardModel {
           ])
         );
       const verify = (tx: Y.Transaction) => {
+        // 新编辑清空重做栈时会追加空事务。后续事务只能使本次校验失效，不能替换它。
+        if (tx !== submitted) {
+          if (!emptyTransaction(tx) || this.doc.store.pendingStructs || this.doc.store.pendingDs)
+            isolated = false;
+          return;
+        }
         isolated =
           !!expected &&
           expected.size === tx.changed.size &&
@@ -1180,6 +1228,7 @@ export class WhiteboardModel {
       this.preparedMoves = moves;
       try {
         this.doc.transact(tx => {
+          submitted = tx;
           if (
             tx.changed.size ||
             tx.deleteSet.clients.size ||
@@ -1229,8 +1278,8 @@ export class WhiteboardModel {
       }
       return { createdIds: Object.freeze([...created]), isolated };
     } finally {
-      trial.dispose();
-      trial.doc.destroy();
+      trial?.dispose();
+      trial?.doc.destroy();
     }
   }
 
@@ -1533,14 +1582,25 @@ export class WhiteboardModel {
     let pageId: string, inkContract: string;
     if (
       first?.type === "create" &&
-      plans.length === 3 &&
+      plans.length >= 3 &&
       !existing &&
       first.id === strokeId &&
       first.parent.kind === "page" &&
       first.beforeId === undefined &&
       first.afterId === undefined &&
       style?.type === "set_node" &&
-      style.id === strokeId
+      style.id === strokeId &&
+      plans
+        .slice(2)
+        .every(
+          ({ command }) =>
+            command.type === "create" &&
+            command.contractId === last.contractId &&
+            command.parent.kind === "element" &&
+            command.parent.id === strokeId &&
+            command.beforeId === undefined &&
+            command.afterId === undefined
+        )
     ) {
       pageId = first.parent.id;
       inkContract = first.contractId;
@@ -1612,7 +1672,7 @@ export class WhiteboardModel {
       // 候选包含完整的新结构；每个 struct 额外留足 V1 中两端引用、时钟和删除区间的 varint 增长。
       const upperBytes =
         proof.upperBytes + encoded + 64 * Y.getState(doc.store, doc.clientID) + 1024;
-      const newElements = existing ? 1 : 2;
+      const newElements = existing ? 1 : plans.length - 1;
       if (
         upperBytes > WHITEBOARD_LIMITS.documentBytes ||
         this.elementUsage() + newElements > WHITEBOARD_LIMITS.elements
@@ -1693,30 +1753,45 @@ export class WhiteboardModel {
         trial.doc.destroy();
       }
     }
-    this.doc.transact(transaction => {
-      if (
-        proof &&
-        (transaction.changed.size ||
-          transaction.deleteSet.clients.size ||
-          proof.revision !== this.revision ||
-          proof.rootCount !== this.doc.share.size)
-      )
-        throw new Error("笔迹提交期间文档已变化，请重试");
-      const client = this.doc.clientID,
-        clock = Y.getState(this.doc.store, client);
-      for (const [id, contract] of additions) this.contracts.set(id, contract);
-      preserveNodeInitialization(transaction, {
-        client,
-        clock,
-        len: Y.getState(this.doc.store, client) - clock,
-      });
-      this.execute(plans, origin);
-    }, origin);
+    const before = proof && this.translationBudget;
+    let deltaBytes = 0;
+    const measure = (update: Uint8Array) => {
+      deltaBytes += update.byteLength;
+    };
+    if (before) this.doc.on("update", measure);
+    try {
+      this.doc.transact(transaction => {
+        if (
+          proof &&
+          (transaction.changed.size ||
+            transaction.deleteSet.clients.size ||
+            proof.revision !== this.revision ||
+            proof.rootCount !== this.doc.share.size)
+        )
+          throw new Error("笔迹提交期间文档已变化，请重试");
+        const client = this.doc.clientID,
+          clock = Y.getState(this.doc.store, client);
+        for (const [id, contract] of additions) this.contracts.set(id, contract);
+        preserveNodeInitialization(transaction, {
+          client,
+          clock,
+          len: Y.getState(this.doc.store, client) - clock,
+        });
+        this.execute(plans, origin);
+      }, origin);
+    } finally {
+      if (before) this.doc.off("update", measure);
+    }
     const isolated =
       proof && this.revision === proof.revision + 1 && proof.rootCount === this.doc.share.size;
     if (isolated) {
       stroke?.publish?.();
-      this.translationBudget = { ...proof, revision: this.revision };
+      // 小候选每次都含有独立的页面与契约。提交后只累计本笔实际的 V1 增量和顶层计数余量。
+      const upperBytes =
+        before && deltaBytes
+          ? Math.min(proof.upperBytes, before.upperBytes + deltaBytes + 64)
+          : proof.upperBytes;
+      this.translationBudget = { ...proof, upperBytes, revision: this.revision };
     }
     return Object.freeze({
       ...(isolated ? { isolatedStroke: true as const } : {}),
@@ -2198,7 +2273,11 @@ export class WhiteboardModel {
               plan.token
             );
           } else if (value === undefined) data.delete(key);
-          else data.set(key, structuredClone(value));
+          else
+            data.set(
+              key,
+              value !== null && typeof value === "object" ? structuredClone(value) : value
+            );
         };
         for (const key of command.unset ?? []) replace(key, undefined);
         for (const [key, value] of Object.entries(command.patch)) replace(key, value);
@@ -2377,11 +2456,14 @@ export class WhiteboardModel {
       if (!(record.get("data") instanceof Y.Map) || !(record.get("style") instanceof Y.Map))
         throw new Error("白板属性根无效");
       if (!unchanged?.has(elementId)) {
-        const data = readWhiteboardData(record.get("data") as Y.Map<unknown>, field =>
-          assertWhiteboardDataPatch(contract, { [field]: [] })
-        );
-        for (const [key, value] of Object.entries(data))
-          assertWhiteboardDataPatch(contract, { [key]: value });
+        const stored = record.get("data") as Y.Map<unknown>;
+        if (!hasSmallScalarFields(contract, stored)) {
+          const data = readWhiteboardData(stored, field =>
+            assertWhiteboardDataPatch(contract, { [field]: [] })
+          );
+          for (const [key, value] of Object.entries(data))
+            assertWhiteboardDataPatch(contract, { [key]: value });
+        }
         assertWhiteboardJson(Object.fromEntries(record.get("style") as Y.Map<unknown>));
       }
       for (const field of contract.textFields) {
@@ -2491,6 +2573,15 @@ export class WhiteboardModel {
     for (const field of contract.textFields)
       data[field] = (this.strings.get(bindings.data[field]) ?? "").toString();
     return structuredClone(data);
+  }
+
+  // 页签订阅只读取标题和顺序，避免为切页解码所有笔迹和正文。
+  readPageHeaders() {
+    this.active();
+    return this.visiblePageReferences().map(({ id }) => ({
+      id,
+      title: (this.record(this.pages, id).get("title") as Y.Text).toString(),
+    }));
   }
 
   readSummary(): { title: string; pageCount: number } {

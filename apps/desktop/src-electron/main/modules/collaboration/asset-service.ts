@@ -18,6 +18,7 @@ import {
   isVideoResource,
   imageMimeFromBytes,
   WHITEBOARD_FILE_LIMITS,
+  INK_PACK_BYTES,
   type WhiteboardResourceRange,
   type DeviceIdentity,
   type SharedContent,
@@ -124,6 +125,12 @@ async function mapResources(
     bannerBg: mapped.get(value.bannerBg) ?? value.bannerBg,
     content: mapContentResources(value.content, declarations, url => mapped.get(url)),
   };
+}
+
+function transferVersion(path: string, info: import("node:fs").Stats) {
+  return createHash("sha256")
+    .update(JSON.stringify([path, info.size, info.ino, info.mtimeMs, info.ctimeMs]))
+    .digest("hex");
 }
 
 export type ResolveLibraryAsset = (
@@ -488,9 +495,7 @@ export class CollaborationAssetService {
         EXTENSION_MIMES[extname(path).toLowerCase()] ||
         "application/octet-stream",
       size: info.size,
-      version: createHash("sha256")
-        .update(JSON.stringify([path, info.size, info.ino, info.mtimeMs, info.ctimeMs]))
-        .digest("hex"),
+      version: transferVersion(path, info),
     };
   }
   async inspectTransferFile(
@@ -507,6 +512,29 @@ export class CollaborationAssetService {
     );
     return { name, mime, size, version };
   }
+  // 自动封存的小原件在登记时才确定摘要。文件名和内容都从所属文档取得。
+  async readInkPack(
+    url: string,
+    documentId: string,
+    reference: string,
+    resolveLibraryAsset: ResolveLibraryAsset
+  ) {
+    const file = await this.transferFileInfo(url, documentId, reference, resolveLibraryAsset);
+    const hash = /^([a-f0-9]{64})\.ink$/.exec(file.name)?.[1];
+    if (!hash || !file.size || file.size > INK_PACK_BYTES) throw new Error("手写原件信息无效");
+    const bytes = await this.verifiedBytes(file, hash);
+    if (transferVersion(file.path, await stat(file.path)) !== file.version)
+      throw new Error("手写原件读取期间已变化");
+    return { bytes, hash };
+  }
+
+  private async verifiedBytes(file: { path: string; size: number }, hash: string) {
+    const bytes = await readFileSlice(file.path, 0, file.size);
+    if (bytes.length !== file.size || createHash("sha256").update(bytes).digest("hex") !== hash)
+      throw new Error("原件内容不一致");
+    return Uint8Array.from(bytes);
+  }
+
   async readTransferChunk(
     url: string,
     documentId: string,
@@ -525,6 +553,11 @@ export class CollaborationAssetService {
     )
       throw new Error("资源分块范围无效");
     const file = await this.transferFileInfo(url, documentId, reference, resolveLibraryAsset);
+    // 已知完整内容摘要的小原件只解析一次。仍使用同一租约与文件预算，字节不匹配直接拒绝。
+    if (/^sha256:[a-f0-9]{64}$/.test(range.version)) {
+      if (range.offset !== 0 || range.length !== file.size) throw new Error("原件大小不一致");
+      return this.verifiedBytes(file, range.version.slice(7));
+    }
     if (file.version !== range.version || range.offset + range.length > file.size)
       throw new Error("导出期间资源已变化或分块越界");
     const bytes = await readFileSlice(file.path, range.offset, range.length);

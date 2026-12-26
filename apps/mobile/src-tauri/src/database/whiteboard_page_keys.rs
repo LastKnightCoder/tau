@@ -49,6 +49,14 @@ pub(super) fn migrate(conn: &Connection) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         }
     }
+    for column in ["cover_ref", "imported_cover_ref"] {
+        if !boards.is_empty() && !boards.iter().any(|name| name == column) {
+            conn.execute_batch(&format!(
+                "ALTER TABLE white_boards ADD COLUMN {column} TEXT"
+            ))
+            .map_err(|e| e.to_string())?;
+        }
+    }
     if !columns.iter().any(|name| name == "page_key") {
         conn.execute_batch("ALTER TABLE white_board_contents ADD COLUMN page_key TEXT")
             .map_err(|e| e.to_string())?;

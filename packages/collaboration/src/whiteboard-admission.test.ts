@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { WhiteboardModel } from "./whiteboard-model";
 import {
   fixture,
   model,
@@ -79,6 +80,13 @@ describe("白板候选接纳与稳定结构", () => {
     board.elements.get(target)!.set("children", []);
     board.doc.off("update", captureSecond);
     const before = Y.encodeStateAsUpdate(peer.doc);
+    // 仅有增量时允许等待前序数据，首次打开却不能把同一份缺段材料当作完整白板。
+    await expect(WhiteboardModel.openCheckpoint(Y.mergeUpdates(second))).rejects.toThrow(
+      "白板基线不完整"
+    );
+    await expect(
+      WhiteboardModel.openCheckpoint(Y.encodeStateAsUpdate(board.doc))
+    ).rejects.toThrow();
     expect(await peer.receive(Y.mergeUpdates(second))).toEqual({ status: "pending" });
     await expect(peer.receive(Y.mergeUpdates(first))).rejects.toThrow();
     expect(Y.encodeStateAsUpdate(peer.doc)).toEqual(before);

@@ -1,7 +1,8 @@
 import type { WhiteboardAppendCandidate } from "./append-candidate";
 import { statSync } from "node:fs";
 import Database from "better-sqlite3";
-import { createWhiteboardWriteCodec } from "@tau/collaboration/replication";
+import { mergeBoardAliases } from "./resource-references";
+import { createWhiteboardWriteCodec, type ResourceAlias } from "@tau/collaboration/replication";
 import { validateContentContractsSync } from "@tau/db-schema/content-contracts-node";
 import {
   ReplicaStore,
@@ -24,7 +25,7 @@ import type { InstallationTarget } from "../database-replication/activation-work
 
 export type BoardWriteInput = { document: JournalDocument } & (
   | { prime: true }
-  | { projection: PreparedProjection; now: number }
+  | { projection: PreparedProjection; now: number; resources?: Record<string, ResourceAlias> }
 );
 export type BoardWrite = BoardWriteInput & {
   target: InstallationTarget;
@@ -140,22 +141,20 @@ export async function writeBoardReplica(
       replicaDatabaseConnection(db),
       document.databaseName
     );
+    // 在计划副本和实际写入事务里保持相同的别名合并顺序。
+    if (job.resources) mergeBoardAliases(repo.db, document.documentId, job.resources);
     repo.project(document, undefined, projection, undefined, { now, stopPreview });
   };
-  const fast = candidate.verifiedEdit(document, projection);
+  const fast = job.resources ? undefined : candidate.verifiedEdit(document, projection);
   const verifier = createWhiteboardWriteCodec(validateContentContractsSync, fast?.edit);
   const codecs = { ...desktopReplicaCodecs, "whiteboard-document@2": verifier.codec };
   try {
-    const options = {
-      ...desktopMainReplicaStoreOptions(
-        policies,
-        undefined,
-        fast && { id: document.documentId, state: document.state, model: fast.model }
-      ),
+    const options = (local?: Parameters<typeof desktopMainReplicaStoreOptions>[2]) => ({
+      ...desktopMainReplicaStoreOptions(policies, undefined, local),
       initialization: "resume" as const,
       diagnosticRole: "candidate" as const,
       previousProfiles,
-    };
+    });
     // 已核对前后状态且持有关系不变的正文或几何更新可在正式事务内捕获实际 SQL。
     let batch: Parameters<ReplicaStore["installLocalBatch"]>[3];
     if (fast) batch = { revision, inline: true, admissionReads: snapshot.admissionReads };
@@ -181,7 +180,7 @@ export async function writeBoardReplica(
         }
         if (!input.length) return false;
         copy.exec("BEGIN");
-        const plan = reader.planBatch(preview, revision, input, options, codecs);
+        const plan = reader.planBatch(preview, revision, input, options(), codecs);
         copy.exec("ROLLBACK");
         if (!plan) throw new Error("REPLICA_PLAN_STALE");
         if (!plan.delta || plan.retainedBindings?.length) return false;
@@ -191,6 +190,16 @@ export async function writeBoardReplica(
       }
     }
 
+    // 预演已对新状态做完整校验。投影器还会独立核对实际落库字节，不改变资源登记或增量准入。
+    const bytes = Buffer.from(
+      document.state.buffer,
+      document.state.byteOffset,
+      document.state.byteLength
+    );
+    const verified = fast
+      ? { state: document.state, model: fast.model }
+      : verifier.projection(state => bytes.equals(state));
+    const install = options(verified && { id: document.documentId, ...verified });
     const driver = writeConnection(local, target);
     const writer = driver.db;
     try {
@@ -204,7 +213,7 @@ export async function writeBoardReplica(
           throw new Error("REPLICA_PLAN_STALE");
       };
       await confirm({ phase: "before" });
-      const committed = reader.installLocalBatch(driver, options, codecs, batch, project, check);
+      const committed = reader.installLocalBatch(driver, install, codecs, batch, project, check);
       await confirm({ phase: "committed", commit: committed });
       await forwardWriterEvents(writer, target, rows => confirm({ phase: "events", rows }));
       check();

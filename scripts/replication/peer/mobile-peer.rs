@@ -1,9 +1,22 @@
-#[path = "../../../apps/mobile/src-tauri/src/database/capture.rs"]
-pub(crate) mod capture;
-#[path = "../../../apps/mobile/src-tauri/src/database/operation_counts.rs"]
-mod operation_counts;
-#[path = "../../../apps/mobile/src-tauri/src/database/replica_diagnostics.rs"]
-mod replica_diagnostics;
+// 独立端只安装远端变更，慢提交计时无需加载应用的本机写入捕获和迁移模块。
+mod replica_diagnostics {
+    use std::time::Duration;
+
+    pub(super) fn slow_install(
+        _: &rusqlite::Connection,
+        _: &str,
+        elapsed: Duration,
+        queue: Duration,
+        apply: Duration,
+        verify: Duration,
+        commit: Duration,
+    ) {
+        eprintln!(
+            "Native install {elapsed:?} (queue {queue:?}, apply {apply:?}, verify {verify:?}, commit {commit:?})"
+        );
+    }
+}
+
 // 独立进程只传完整 SQLite 映像，没有 Tauri 宿主的页回执缓存。
 #[path = "../../../apps/mobile/src-tauri/src/database"]
 mod replica_snapshot {
@@ -62,24 +75,6 @@ mod replica_snapshot {
             }
             pub(crate) fn after_commit(_: &Connection, _: &str) {}
         }
-    }
-}
-mod history_preparation {
-    pub struct HistoryPreparationPayload {
-        pub expected_generation: String,
-        pub expected_source_id: String,
-        pub expected_document_id: String,
-    }
-}
-mod logger {
-    pub fn info(message: impl AsRef<str>) {
-        eprintln!("{}", message.as_ref());
-    }
-}
-mod chunked_sync {
-    pub fn hash(bytes: &[u8]) -> String {
-        use sha2::{Digest, Sha256};
-        format!("{:x}", Sha256::digest(bytes))
     }
 }
 mod common {

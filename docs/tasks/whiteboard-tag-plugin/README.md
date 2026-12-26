@@ -107,7 +107,7 @@ ElementTextField(props: {
 })
 ```
 
-结构：作者入口 `packages/whiteboard/src/extensions/ElementTextField.tsx`（props 与服务标识 `IElementTextField` 在同目录 `elementTextFieldService.ts`），从插件作用域服务取实现，不加载编辑器代码（白板边界检查要求作者契约不引入 `@tau/editor`）。实现 `components/ElementFieldInput.tsx` 复用 `bindTextFieldTextarea`，经作者 API 的 `getTextBinding` 取句柄（归属与 `textFields` 校验沿用），聚焦期间登记 `isEditingElements`，失焦切分历史。桌面端在 `apps/desktop/src/app/plugins/whiteboard-services.ts` 为每个插件作用域注册实现。
+结构：作者入口 `packages/whiteboard/src/extensions/ElementTextField.tsx`（props 与服务标识 `IElementTextField` 在同目录 `elementTextFieldService.ts`），从插件作用域服务取实现，不加载编辑器代码（白板边界检查要求作者契约不引入 `@tau/editor`）。实现 `components/ElementFieldInput.tsx` 复用 `bindTextFieldTextarea`，经作者 API 的 `getTextBinding` 取句柄（归属与 `textFields` 校验沿用），聚焦期间登记 `isEditingElements`，失焦切分历史。桌面端和移动端在 `packages/plugins/src/whiteboard-services.ts` 为每个插件作用域注册实现。
 
 双击进入编辑不需要再补接口：插件元素的 React 渲染能直接收到 `onDoubleClick`，命中元素时画布不会再新建文本。
 

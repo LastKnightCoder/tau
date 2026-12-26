@@ -6,7 +6,7 @@ import { BoardUtil } from "../../utils/BoardUtil";
 import { deleteBoardElements } from "../../utils/SelectionActionUtil";
 import type { Operation } from "../../types";
 
-import { createRemovalFixture } from "./removal-fixture";
+import { createRemovalFixture, cutToClipboard } from "./removal-fixture";
 import { prepareWhiteboardContract } from "@tau/db-schema/content-contracts";
 
 const cleanup: (() => void)[] = [];
@@ -58,9 +58,7 @@ it.each(["Delete", "Backspace", "cut", "menu"])(
     );
     f.binding.splitHistory();
     if (action === "cut") {
-      const event = new Event("cut", { cancelable: true });
-      Object.defineProperty(event, "clipboardData", { value: { setData: () => undefined } });
-      f.board.onCut(event as ClipboardEvent);
+      cutToClipboard(f.board);
     } else if (action === "menu") {
       const context = {
         board: f.board,

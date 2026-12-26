@@ -4,6 +4,7 @@ import { cn } from "@tau/ui";
 import { ChromeBar, ChromeGap, ToolbarContext } from "../../chrome";
 import { useActiveTool, useBoard } from "../../hooks";
 import usePresentationState from "../../hooks/usePresentationState";
+import { HANDWRITE_TOOL_ID } from "../../constants/tools";
 import PointerModeButton from "./PointerModeButton";
 import ExtensionTools from "./ExtensionTools";
 
@@ -16,13 +17,19 @@ interface IndicatorState {
   opacity: number;
 }
 
+type ToolbarProps = {
+  compact?: boolean;
+  more?: React.ReactNode;
+  loadingInk?: boolean;
+};
+
 const HIDDEN_INDICATOR: IndicatorState = { left: 0, width: 0, opacity: 0 };
 
 /**
  * 画布顶部工具栏：激活工具由滑动指示块（accent-soft 底块）标注，
  * 按钮本体只改文字色（ChromeButton 经 ToolbarContext 感知此语境）。
  */
-const Toolbar = memo(() => {
+const Toolbar = memo(({ compact = false, more, loadingInk = false }: ToolbarProps) => {
   const board = useBoard();
   const { isPresentationMode } = usePresentationState();
   const activeTool = useActiveTool();
@@ -33,7 +40,9 @@ const Toolbar = memo(() => {
   const tools = useMemo(() => board.extensions?.tools ?? [], [board.extensions]);
   const barTools = useMemo(() => tools.filter(tool => isTauTool(tool.id)), [tools]);
   const modes = barTools.filter(tool => tool.group === "base");
-  const otherTools = barTools.filter(tool => tool.group !== "base");
+  const otherTools = barTools.filter(
+    tool => tool.group !== "base" && (!compact || tool.id === HANDWRITE_TOOL_ID)
+  );
   const hasExternalTools = useMemo(() => tools.some(tool => !isTauTool(tool.id)), [tools]);
 
   // 切换工具和画框收纳可能在同一提交内，实时读取按钮偏移会强制重排整个画布。
@@ -72,7 +81,7 @@ const Toolbar = memo(() => {
       observer.disconnect();
       cache.clear();
     };
-  }, [isPresentationMode, tools, updateIndicator]);
+  }, [isPresentationMode, tools, updateIndicator, compact]);
   useLayoutEffect(updateIndicator, [activeTool, updateIndicator]);
 
   // 首次定位不带过渡：首帧之后（rAF）再让指示块进入过渡态
@@ -94,22 +103,33 @@ const Toolbar = memo(() => {
           )}
           style={{ left: indicator.left, width: indicator.width, opacity: indicator.opacity }}
         />
-        {modes.length > 0 && <PointerModeButton modes={modes} activeTool={activeTool} />}
+        {modes.length > 0 && (
+          <span className="inline-flex inert:opacity-50" inert={loadingInk}>
+            <PointerModeButton modes={modes} activeTool={activeTool} />
+          </span>
+        )}
         {modes.length > 0 && otherTools.length > 0 && <ChromeGap />}
         {otherTools.map((tool, index) => (
           <Fragment key={tool.id}>
             {index > 0 && otherTools[index - 1].group !== tool.group && <ChromeGap />}
-            <span data-tool-id={tool.id} className="relative z-[1] inline-flex">
+            <span
+              data-tool-id={tool.id}
+              inert={loadingInk && tool.id !== HANDWRITE_TOOL_ID}
+              className="relative z-[1] inline-flex inert:opacity-50"
+            >
               {tool.component ? (
                 <tool.component run={payload => board.extensions?.runTool(tool, payload)} />
               ) : null}
             </span>
           </Fragment>
         ))}
-        {hasExternalTools && (
+        {more}
+        {!compact && hasExternalTools && (
           <>
             <ChromeGap />
-            <ExtensionTools />
+            <span className="inline-flex inert:opacity-50" inert={loadingInk}>
+              <ExtensionTools />
+            </span>
           </>
         )}
       </ChromeBar>

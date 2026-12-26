@@ -17,16 +17,20 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import overwriteResources from "@tau/db-schema/src/replication/overwrite-resources.sql?raw";
 import { resourceReferenceId } from "@tau/db-schema/replication";
 import {
   WhiteboardModel,
+  INK_PACK_BYTES,
+  InkDrafts,
+  encodeInkRows,
   createWhiteboardDocument,
   exportWhiteboardTransfer,
 } from "@tau/collaboration";
-import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import { InkBlockWriter, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import { localResourceFixture } from "../../__tests__/local-resource-fixture";
 import { CollaborationAssetService } from "../../collaboration/asset-service";
 import { CollaborationLocalStore } from "../../collaboration/local-store";
@@ -81,6 +85,12 @@ vi.mock("../../database", () => ({
     windowToDatabase: state.windowToDatabase,
     getDatabase: (name: string) => state.databases.get(name),
     replicaIncludes: () => false,
+    replicaResourceContext: () => ({ directory: state.dir, locationId: "local", home: state.dir }),
+    importReplicaResource: (name: string, path: string, check: () => void) =>
+      localResourceFixture(must(state.databases.get(name), "database"), state.dir).importFile(
+        path,
+        check
+      ),
     resolveReplicaResource: (name: string, reference: string, check: () => void) =>
       localResourceFixture(must(state.databases.get(name), "database"), state.dir).resolve(
         reference,
@@ -380,12 +390,99 @@ it("已存储的媒体按文档登记为不透明引用，错误窗口和已关�
   const reference = await call("resource-prepare", 1, view.leaseId, path);
   expect(reference).toMatch(/^tau-collab-local:/);
   expect(await resourceBytes(1, view.leaseId, reference)).toEqual(bytes);
+  const version = "sha256:" + createHash("sha256").update(bytes).digest("hex");
+  const original = (owner: number, hash = version, length = bytes.length) =>
+    call("resource-read", owner, view.leaseId, reference, { offset: 0, length, version: hash });
+  expect(await original(1)).toEqual(bytes);
+  await expect(original(1, "sha256:" + "0".repeat(64))).rejects.toThrow();
+  await expect(original(1, version, 1)).rejects.toThrow();
+  await expect(original(2)).rejects.toThrow("窗口");
   await expect(resourceBytes(2, view.leaseId, reference)).rejects.toThrow("窗口");
   await expect(call("resource-resolve", 1, view.leaseId, "/private/file")).rejects.toThrow(
     "资源标识"
   );
   await call("release", 1, view.leaseId);
   await expect(resourceBytes(1, view.leaseId, reference)).rejects.toThrow();
+  await expect(original(1)).rejects.toThrow();
+});
+it("原笔落日志后投影中断，重试拒绝换件且原批能继续投影", async () => {
+  const [view] = await opened();
+  const db = must(state.databases.get("A"), "database");
+  const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+  const model = new WhiteboardModel(source);
+  const vector = Y.encodeStateVector(source);
+  const { command, draft } = new InkBlockWriter(types).append(
+    model.read().pages[0].id,
+    undefined,
+    {
+      key: "pen",
+      geometry: { x: 0, y: 0, width: 20, height: 5, rotation: 0 },
+      rows: [0, 0, 0.1, 20, 5, 0.9],
+      style: {},
+      brush: null,
+    },
+    new InkDrafts()
+  );
+  if (!draft) throw Error("未生成原笔");
+  model.submit([command], null, prepared);
+  model.dispose();
+  const update = Y.encodeStateAsUpdate(source, vector);
+  const append = (bytes: Uint8Array) =>
+    call("append", 1, view.leaseId, "ink", update, [
+      {
+        source: draft.source,
+        bytes,
+        hash: createHash("sha256").update(bytes).digest("hex"),
+      },
+    ]);
+  const original = encodeInkRows([draft.row]);
+  const other = encodeInkRows([["other", draft.row[1]]]);
+  db.exec(
+    "CREATE TRIGGER fail_ink BEFORE UPDATE OF state ON whiteboard_documents BEGIN SELECT RAISE(ABORT,'interrupted'); END"
+  );
+  const saved = await append(original);
+  expect(saved.error).toContain("interrupted");
+  db.exec("DROP TRIGGER fail_ink");
+  await expect(append(other)).rejects.toThrow(/原件/);
+  const resumed = await append(original);
+  expect(resumed.error).toBeUndefined();
+  expect(resumed.projectedRevision).toBe(saved.revision);
+  await expect(append(other)).rejects.toThrow(/原件/);
+  expect((await append(original)).revision).toBe(saved.revision);
+  expect((await call("resource-read", 1, view.leaseId, draft.source, "byFile")).bytes).toEqual(
+    original
+  );
+});
+
+it("按文件登记的手写原件只在租约有效、长度合规且内容符合登记摘要时返回", async () => {
+  const [view] = await opened();
+  const files = localResourceFixture(must(state.databases.get("A"), "database"), state.dir);
+  const register = async (name: string, bytes: Uint8Array) => {
+    const source = await files.importFile(savedFile(name, bytes));
+    return call("resource-prepare", 1, view.leaseId, source, {
+      name,
+      mime: "application/octet-stream",
+    });
+  };
+  const read = (reference: string, owner = 1) =>
+    call("resource-read", owner, view.leaseId, reference, "byFile");
+  const bytes = new TextEncoder().encode('[1,[["pen","sample"]]]');
+  const hash = createHash("sha256").update(bytes).digest("hex");
+  const reference = await register(hash + ".ink", bytes);
+  expect(await read(reference)).toEqual({ bytes, hash });
+  await expect(read(reference, 2)).rejects.toThrow("窗口");
+  const changed = bytes.slice();
+  changed[0] ^= 1;
+  await expect(read(await register(hash + ".ink", changed))).rejects.toThrow("内容不一致");
+  const large = new Uint8Array(INK_PACK_BYTES + 1);
+  const name = createHash("sha256").update(large).digest("hex") + ".ink";
+  await expect(read(await register(name, large))).rejects.toThrow("信息无效");
+  const pending = read(reference);
+  state.windowToDatabase.set(1, "B");
+  await expect(pending).rejects.toThrow("旧资料库");
+  state.windowToDatabase.set(1, "A");
+  await call("release", 1, view.leaseId);
+  await expect(read(reference)).rejects.toThrow();
 });
 it("切走白板取消粘贴时暂存原件可读，但不会进入覆盖同步清单", async () => {
   const [a, b] = await opened();

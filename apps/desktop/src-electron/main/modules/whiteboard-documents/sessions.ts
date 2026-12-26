@@ -34,6 +34,7 @@ import {
   WhiteboardDocumentRepository,
   type WhiteboardRelationCounter,
 } from "@tau/database-replication/main/whiteboard-repository";
+import { activeRoom, seedRoom, type BoardBinding } from "./shared-origin";
 import { IdleWhiteboardReclaims } from "./idle-reclaim";
 import {
   loadWhiteboardCheckpoint,
@@ -59,7 +60,11 @@ import { setImmediate as yieldToMain } from "node:timers/promises";
 const journalDirectory = (journal: WhiteboardJournal) =>
   journal.db.memory ? join(tmpdir(), "tau-whiteboard-documents") : dirname(journal.db.name);
 
-function prepareDocumentAppend(input: AppendInput, session: Session): Promise<PreparedAppend> {
+async function prepareDocumentAppend(
+  input: AppendInput,
+  session: Session
+): Promise<PreparedAppend> {
+  if (session.warmup) await session.warmup;
   if (
     input.state.byteLength < 128 * 1024 &&
     (session.db.memory || !replicaDatabaseProfile(session.db))
@@ -73,12 +78,25 @@ function prepareDocumentAppend(input: AppendInput, session: Session): Promise<Pr
   return session.appendWorker.prepare(input);
 }
 
+function resourceVersionReader(db: Database.Database) {
+  const statements = [
+    "SELECT total_changes()",
+    "PRAGMA main.data_version",
+    "PRAGMA main.schema_version",
+    "PRAGMA temp.schema_version",
+  ].map(sql => db.prepare(sql).safeIntegers().pluck());
+  return () => statements.map(statement => statement.get()).join(":");
+}
+
 interface Session {
+  personalKey?: string;
   value: JournalDocument;
   needsReclaim: boolean;
   db: Database.Database;
   shared: boolean;
   appendWorker?: WhiteboardAppendWorker;
+  resourceVersion?: () => string;
+  warmup?: Promise<void>;
   pendingProjection?: {
     value: JournalDocument;
     prepared: PreparedProjection;
@@ -109,6 +127,7 @@ export class WhiteboardDocumentSessions {
   private sessions = new Map<string, Session>();
   private opening = new Map<string, Promise<Session>>();
   private readonly reclaims: IdleWhiteboardReclaims;
+  private readonly resourceChecks = new WeakMap<JournalDocument, string>();
   private leases = new Map<string, Lease>();
   private queue = new DocumentWriteQueue(16 * 1024 * 1024);
   private pendingWrites = new Map<string, number>();
@@ -147,7 +166,8 @@ export class WhiteboardDocumentSessions {
       state: WhiteboardResourceInput,
       pending?: Record<string, ResourceAlias>
     ) => Promise<Record<string, ResourceAlias>> = async () => ({}),
-    private readonly external: (name: string, documentId: string) => boolean = () => false
+    private readonly external: (name: string, documentId: string) => boolean | BoardBinding = () =>
+      false
   ) {
     this.reclaims = new IdleWhiteboardReclaims(
       journal,
@@ -179,6 +199,18 @@ export class WhiteboardDocumentSessions {
   private connection(session: Session) {
     const repo = this.sessionRepository(session);
     const current = repo.read(session.value.documentId, session.value);
+    if (session.personalKey) {
+      const binding = this.external(session.value.databaseName, session.value.documentId);
+      if (
+        !current ||
+        journalKey(current) !== session.personalKey ||
+        typeof binding !== "object" ||
+        binding.personalKey !== session.personalKey ||
+        session.value.baselineId !== "room:" + binding.documentId
+      )
+        throw new Error("原白板共享身份已变化");
+      return { repo, current };
+    }
     if (
       !current ||
       current.sourceId !== session.value.sourceId ||
@@ -198,6 +230,7 @@ export class WhiteboardDocumentSessions {
     };
   }
   private prepareSessionResources(session: Session, state: WhiteboardResourceInput) {
+    if (session.personalKey) return Promise.resolve({});
     return this.prepareResources(
       session.db,
       session.value.documentId,
@@ -210,10 +243,24 @@ export class WhiteboardDocumentSessions {
     prepared?: PreparedProjection,
     bodyOnly = false,
     verified?: JournalDocument,
-    additions?: Record<string, ResourceAlias>
+    preparedResources?: Record<string, ResourceAlias>
   ): Promise<void> {
     try {
+      if (session.warmup) await session.warmup;
       const value = session.value;
+      if (session.personalKey) {
+        this.connection(session);
+        if (value.projectedHash !== value.hash || value.projectedRevision !== value.revision) {
+          this.journal.markProjected(value);
+          session.value = {
+            ...value,
+            projectedHash: value.hash,
+            projectedRevision: value.revision,
+          };
+        }
+        session.error = undefined;
+        return;
+      }
       const pending = session.pendingProjection;
       if (pending && pending.value !== value) session.pendingProjection = undefined;
       if (!prepared && pending?.value === value) {
@@ -222,7 +269,7 @@ export class WhiteboardDocumentSessions {
       }
       // 崩溃或投影失败后从日志重建同一候选需要的映射。
       const resources =
-        additions ??
+        preparedResources ??
         (value.hash !== value.projectedHash
           ? await this.prepareSessionResources(session, value.state)
           : {});
@@ -238,15 +285,19 @@ export class WhiteboardDocumentSessions {
         session.value.hash === session.value.projectedHash
       )
         repo.acknowledgeReplica(session.value);
-      else if (Object.keys(resources).length) {
-        repo.db.transaction(() => {
-          mergeBoardAliases(repo.db, value.documentId, resources);
-          repo.project(value, undefined, prepared, verified);
-        })();
-        this.journal.clearPendingResources(journalKey(value), Object.keys(resources));
-      } else if (prepared && verified && this.replicated(value.databaseName)) {
-        await this.projectReplica(session, repo, prepared, verified);
-      } else repo.project(value, undefined, prepared, verified);
+      else {
+        const additions = Object.keys(resources).length ? resources : undefined;
+        if (prepared && verified && this.replicated(value.databaseName)) {
+          await this.projectReplica(session, repo, prepared, verified, additions);
+        } else if (additions) {
+          repo.db.transaction(() => {
+            mergeBoardAliases(repo.db, value.documentId, additions);
+            repo.project(value, undefined, prepared, verified);
+          })();
+        } else repo.project(value, undefined, prepared, verified);
+        if (additions)
+          this.journal.clearPendingResources(journalKey(value), Object.keys(additions));
+      }
       this.journal.markProjected(session.value);
       session.pendingProjection = undefined;
       session.value = {
@@ -274,7 +325,8 @@ export class WhiteboardDocumentSessions {
     session: Session,
     repo: WhiteboardDocumentRepository,
     prepared: PreparedProjection,
-    verified: JournalDocument
+    verified: JournalDocument,
+    resources?: Record<string, ResourceAlias>
   ) {
     const value = session.value;
     const now = Date.now();
@@ -286,6 +338,7 @@ export class WhiteboardDocumentSessions {
     };
     const commit = (preview?: boolean) => {
       check();
+      if (resources) mergeBoardAliases(repo.db, value.documentId, resources);
       repo.project(value, undefined, prepared, verified, {
         now,
         stopPreview: preview ? stopPreview : undefined,
@@ -299,7 +352,7 @@ export class WhiteboardDocumentSessions {
           try {
             installed = await session.appendWorker.project(
               repo.db,
-              { document: value, projection: prepared, now },
+              { document: value, projection: prepared, now, resources },
               check,
               attempt === 2
             );
@@ -319,7 +372,8 @@ export class WhiteboardDocumentSessions {
       if (!installed) await replicaDatabaseBatch(repo.db, "whiteboard-checkpoint", commit);
     } catch (error) {
       if (error !== stopPreview) throw error;
-      commit();
+      if (resources) repo.db.transaction(() => commit())();
+      else commit();
     }
   }
   private notify(session: Session, update?: Uint8Array, origin?: Lease): void {
@@ -469,6 +523,15 @@ export class WhiteboardDocumentSessions {
     )
       throw new Error("原白板尚未完成保存确认");
     const { repo, current: stored } = this.connection(session);
+    if (session.personalKey) {
+      const identity = {
+        ...documentIdentity(previous),
+        epoch: this.journal.nextSharedEpoch(previous),
+      };
+      const copy = recovery && repo.create(randomUUID(), recovery, "board");
+      seedRoom(this.journal, identity, Y.encodeStateAsUpdate(confirmed.doc));
+      return copy?.documentId;
+    }
     if (!stored || stored.hash !== previous.hash || stored.revision !== previous.revision)
       throw new Error("原白板保存修订已变化");
     const hash = stateHash(Y.encodeStateAsUpdate(confirmed.doc));
@@ -564,12 +627,19 @@ export class WhiteboardDocumentSessions {
       const mapping = repo.byPage(contentId);
       if (!mapping) throw new Error("白板页面尚未接入文档会话");
       pageId = mapping.pageId;
-      const key = journalKey(mapping.document);
+      const binding = this.external(databaseName, mapping.document.documentId);
+      const room =
+        typeof binding === "object" && binding.personalKey
+          ? activeRoom(this.journal, mapping.document, binding)
+          : undefined;
+      const key = journalKey(room ?? mapping.document);
       session = this.sessions.get(key);
       if (!session) {
         let pending = this.opening.get(key);
         if (!pending) {
-          pending = this.restore(repo, mapping.document, checked);
+          pending = room
+            ? this.restoreRoom(repo, room, journalKey(mapping.document))
+            : this.restore(repo, mapping.document, checked);
           this.opening.set(key, pending);
         }
         try {
@@ -612,6 +682,33 @@ export class WhiteboardDocumentSessions {
       state: new Uint8Array(session.value.state),
       ...this.receipt(session),
     };
+  }
+  private async restoreRoom(
+    repo: WhiteboardDocumentRepository,
+    value: JournalDocument,
+    personalKey: string
+  ): Promise<Session> {
+    if (this.blocked(value.databaseName, value.documentId)) throw new Error("白板共享交接尚未完成");
+    const model = await loadWhiteboardCheckpoint(value.state);
+    try {
+      const identity = readDocumentIdentity(model.doc);
+      if (value.baselineId !== "room:" + identity.documentId) throw new Error("房间日志身份不一致");
+      const session: Session = {
+        value,
+        personalKey,
+        db: repo.db,
+        shared: true,
+        needsReclaim: false,
+      };
+      this.connection(session);
+      await this.project(session);
+      if (session.error) throw new Error(session.error);
+      this.sessions.set(journalKey(value), session);
+      return session;
+    } finally {
+      model.dispose();
+      model.doc.destroy();
+    }
   }
   private async restore(
     repo: WhiteboardDocumentRepository,
@@ -699,19 +796,25 @@ export class WhiteboardDocumentSessions {
           replicaDatabaseProfile(session.db) &&
           !session.appendWorker
         ) {
-          session.appendWorker = new WhiteboardAppendWorker();
-          try {
-            await session.appendWorker.project(
-              session.db,
-              { document: session.value, prime: true },
-              () => this.sessionRepository(session)
-            );
-          } catch {
-            // 预热仅减少首次写入延迟。正式保存仍会从已验证检查点重建并校验。
-            await session.appendWorker.dispose();
-            session.appendWorker = undefined;
-          }
-          this.sessionRepository(session);
+          // 预热只读已校验的检查点。首屏可与之并行，首次写入仍与同一线程上的预热串行。
+          const worker = new WhiteboardAppendWorker();
+          session.appendWorker = worker;
+          session.warmup = worker
+            .project(session.db, { document: session.value, prime: true }, () =>
+              this.sessionRepository(session)
+            )
+            .then(
+              () => undefined,
+              async () => {
+                if (session.appendWorker === worker) {
+                  session.appendWorker = undefined;
+                  await worker.dispose();
+                }
+              }
+            )
+            .finally(() => {
+              session.warmup = undefined;
+            });
         }
       } catch (error) {
         session.appendWorker?.dispose();
@@ -772,12 +875,19 @@ export class WhiteboardDocumentSessions {
     this.connection(held.session);
     return held;
   }
+  draftOwners(leaseId: string, owner: number) {
+    const { lease } = this.require(leaseId, owner);
+    return [...this.leases.values()]
+      .filter(other => other.key === lease.key && other.id !== lease.id)
+      .map(other => other.viewId);
+  }
   async append(
     leaseId: string,
     owner: number,
     batchId: string,
     input: Uint8Array,
-    source?: "renderer"
+    source?: "renderer",
+    originals?: ReturnType<typeof import("./resources").incomingInk>
   ): Promise<WhiteboardDocumentReceipt> {
     const { lease, session } = this.heldLease(leaseId, owner, true);
     if (
@@ -790,7 +900,7 @@ export class WhiteboardDocumentSessions {
     )
       throw new Error("白板批次无效或超限");
     const update = new Uint8Array(input);
-    return this.run(lease.key, update.byteLength, async () => {
+    return this.run(lease.key, update.byteLength + (originals?.bytes ?? 0), async () => {
       this.sessionRepository(session);
       await this.mergeReplica(session);
       if (this.blocked(session.value.databaseName, session.value.documentId))
@@ -798,6 +908,7 @@ export class WhiteboardDocumentSessions {
       if (lease.seals.size) throw new Error("白板视图已经封存");
       if (this.journal.receipt(lease.key, batchId, update) !== null) {
         this.connection(session);
+        originals?.confirm(session.db, session.value.documentId, this.journal, lease.key);
         await this.project(session);
         return this.receipt(session);
       }
@@ -813,6 +924,21 @@ export class WhiteboardDocumentSessions {
         },
         session
       );
+      const checkOriginals = () => {
+        const current = this.heldLease(leaseId, owner, true);
+        if (
+          current.session !== session ||
+          session.shared ||
+          this.external(databaseName, documentId) ||
+          session.value.revision !== revision ||
+          session.value.epoch !== epoch
+        )
+          throw Error("白板手写原件所属会话已变化，已保留草稿");
+      };
+      if (originals) {
+        checkOriginals();
+        await originals.prepare(session.db, documentId, this.journal, lease.key, checkOriginals);
+      }
       const resources = await this.prepareSessionResources(
         session,
         prepared.resources ?? prepared.projection.state
@@ -826,6 +952,7 @@ export class WhiteboardDocumentSessions {
         this.blocked(databaseName, documentId)
       )
         throw new Error("白板提交期间会话已变化");
+      if (originals) checkOriginals();
       await this.commitCandidate(
         session,
         batchId,
@@ -1057,7 +1184,20 @@ export class WhiteboardDocumentSessions {
     });
   }
   resourceIdentity(leaseId: string, owner: number) {
-    const { session } = this.require(leaseId, owner);
+    const { session } = this.heldLease(leaseId, owner);
+    const { db } = this.sessionRepository(session);
+    // 一次原件读取会反复校验租约。事务中的状态可能回滚，不能沿用或签发检查点核验结果。
+    if (db.inTransaction) {
+      this.connection(session);
+      return documentIdentity(session.value);
+    }
+    // 同连接写入、其他连接提交、表结构变化和新日志版本均使整板核验失效。
+    session.resourceVersion ??= resourceVersionReader(db);
+    const version = session.resourceVersion();
+    if (this.resourceChecks.get(session.value) !== version) {
+      this.connection(session);
+      this.resourceChecks.set(session.value, version);
+    }
     return documentIdentity(session.value);
   }
   snapshot(leaseId: string, owner: number): WhiteboardDocumentOpen {
@@ -1088,6 +1228,7 @@ export class WhiteboardDocumentSessions {
       !lease.seals.size &&
       !session.uncleanRelease &&
       !this.sessions.has(lease.key) &&
+      !session.personalKey &&
       (!session.shared || confirmed !== undefined) &&
       needsReclaim
     ) {
@@ -1180,13 +1321,20 @@ export class WhiteboardDocumentSessions {
     const repo = this.repository(databaseName),
       stored = repo.read(documentId);
     if (!stored) throw new Error("白板文档已不存在");
-    const key = journalKey(stored);
+    const binding = this.external(databaseName, documentId);
+    const room =
+      typeof binding === "object" && binding.personalKey
+        ? activeRoom(this.journal, stored, binding)
+        : undefined;
+    const key = journalKey(room ?? stored);
     await this.run(key, 0, async () => {
       let session = this.sessions.get(key);
       if (!session) {
         let pending = this.opening.get(key);
         if (!pending) {
-          pending = this.restore(repo, stored);
+          pending = room
+            ? this.restoreRoom(repo, room, journalKey(stored))
+            : this.restore(repo, stored);
           this.opening.set(key, pending);
         }
         try {

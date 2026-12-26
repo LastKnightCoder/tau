@@ -1,10 +1,27 @@
 // @vitest-environment node
+import * as Y from "yjs";
+import { WhiteboardDocumentSessions } from "../../main/modules/whiteboard-documents/sessions";
+import { openWhiteboardRemoteSession } from "../../main/modules/whiteboard-documents/remote";
+import {
+  roomOrigin,
+  type BoardBinding,
+} from "../../main/modules/whiteboard-documents/shared-origin";
+import { prepareUnshareCandidate } from "../../main/modules/whiteboard-documents/unshare";
+import { InkBlockWriter, prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
+import { WhiteboardTransitions } from "../../main/modules/whiteboard-documents/transitions";
+import { WhiteboardInstallation } from "../../main/modules/whiteboard-documents/installation";
+import { WhiteboardJournal } from "../../main/modules/whiteboard-documents/journal";
+import { CollaborationLocalStore } from "../../main/modules/collaboration/local-store";
+import { CollaborationClient } from "../../main/modules/collaboration/client";
+import { CollaborationAssetService } from "../../main/modules/collaboration/asset-service";
+import { ContentLocalState } from "../../main/modules/collaboration/content-local-state";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { ReplicaStore as SharedReplicaStore } from "@tau/database-replication/store";
 import { mobileReplicaCodecs } from "../../../../mobile/src/services/replica-codecs";
 import { mobileContentReplicaProjection } from "../../../../mobile/src/services/replica-content-projection";
+import { importWhiteboardCovers } from "../../main/modules/whiteboard-documents/covers";
 import { cleanup } from "./whiteboard-host-fixture";
 import { afterEach, expect, it } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -12,7 +29,6 @@ import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import type { ReplicaStore } from "@tau/database-replication/store";
 import { readReplicaPublicationFrame } from "@tau/db-schema/replication";
-import { prepareBuiltinWhiteboardTypes } from "@tau/whiteboard/contracts";
 import { collectWhiteboardDocumentResources } from "@tau/collaboration";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import replicaSchema from "@tau/db-schema/schema/main-replica.sql?raw";
@@ -499,6 +515,8 @@ it.runIf(process.env.TAU_REPLICA_MOBILE_PEER === "1")(
       baseline = left.store.checkpoint(),
       f = await create(left.db),
       nativePath = join(path, "native");
+    const cover = "https://img.example.org/cover.webp";
+    left.db.prepare("UPDATE white_boards SET cover_ref=?").run(cover);
     mkdirSync(nativePath);
     const native = await openRustReplicaPeer(nativePath, fullLibrary ? replicaSchema : schema);
     let phone: NativeReplicaEndpoint | undefined;
@@ -534,8 +552,11 @@ it.runIf(process.env.TAU_REPLICA_MOBILE_PEER === "1")(
       update(left.db, f.model);
       for (const frame of left.store.frames()) await phone.receive(frame);
       await phone.reconcile();
-      expect(await phone.rows("SELECT title FROM white_boards")).toEqual([{ title: "电脑新标题" }]);
+      expect(await phone.rows("SELECT title,cover_ref FROM white_boards")).toEqual([
+        { title: "电脑新标题", cover_ref: cover },
+      ]);
       await phone.write(db => {
+        db.prepare("UPDATE white_boards SET cover_ref=''").run();
         const stored = repository(db).read("document");
         if (!stored) throw new Error("原生白板缺失");
         const model = board(stored.state);
@@ -555,6 +576,7 @@ it.runIf(process.env.TAU_REPLICA_MOBILE_PEER === "1")(
       });
       for (const frame of await phone.frames()) await left.store.receive(frame);
       left.store.reconcile();
+      expect(left.db.prepare("SELECT cover_ref FROM white_boards").pluck().get()).toBe("");
       expect(
         board(repository(left.db).read("document")?.state).read().pages[0].children[0].body
       ).toBe("真实白板原生写入");
@@ -801,7 +823,7 @@ it.runIf(process.env.TAU_WHITEBOARD_REPLICA_STRESS === "1")(
   120000
 );
 
-it("正式共同装配在移动WASM原位投影白板并保留双端独立编辑与页身份", async () => {
+async function desktopAndMobile() {
   const left = await peer("desktop"),
     wasm = await WasmReplicaRuntime.create(),
     driver = wasm.open();
@@ -819,6 +841,241 @@ it("正式共同装配在移动WASM原位投影白板并保留双端独立编辑
   right.reconcile();
   const created = await create(left.db);
   await exchange(left.store, right);
+  return { left, right, driver, created };
+}
+
+it("白板旧封面只补录一次，移动端新封面可反向同步，离线迟到的旧图不能撤销移除", async () => {
+  const { left, right, driver } = await desktopAndMobile();
+  const old = "https://img.example.org/old.jpg";
+  const original = repository(left.db).read("document");
+  left.db.prepare("UPDATE white_boards SET snapshot=?").run(old);
+  await importWhiteboardCovers(left.db, "desktop");
+  const frames = left.store.frames();
+  await importWhiteboardCovers(left.db, "desktop");
+  expect(left.store.frames()).toEqual(frames);
+  await exchange(left.store, right, true);
+  expect(driver.db.prepare("SELECT imported_cover_ref FROM white_boards").pluck().get()).toBe(old);
+  const phoneCover = "https://img.example.org/new.jpg";
+  right.write(() => {
+    driver.db
+      .prepare("UPDATE white_boards SET cover_ref=?,imported_cover_ref=NULL")
+      .run(phoneCover);
+  });
+  await exchange(right, left.store, true);
+  expect(left.db.prepare("SELECT cover_ref FROM white_boards").pluck().get()).toBe(phoneCover);
+  left.db.prepare("UPDATE white_boards SET cover_ref=''").run();
+  right.write(() => {
+    driver.db.prepare("UPDATE white_boards SET imported_cover_ref=?").run(old);
+  });
+  await exchange(left.store, right, true);
+  await exchange(right, left.store, true);
+  await importWhiteboardCovers(left.db, "desktop");
+  for (const db of [left.db, driver.db]) {
+    expect(db.prepare("SELECT cover_ref FROM white_boards").pluck().get()).toBe("");
+  }
+  expect(repository(left.db).read("document")).toEqual(original);
+  expect(left.store.logicalRows()).toEqual(right.logicalRows());
+});
+
+// 同步完成但双端同时丢笔也会“收敛”，必须回查原笔身份。
+it.each([true, false])(
+  "桌面原板共享与结束时移动端离线新增的笔迹仍只属于个人库，桌面先发=%s",
+  async desktopFirst => {
+    const { left, right, driver, created } = await desktopAndMobile();
+    const mobile = board(repository(driver.db).read("document")?.state);
+    const { types, prepared } = await prepareBuiltinWhiteboardTypes();
+    const stroke = new InkBlockWriter(types).append(created.page, undefined, {
+      key: "offline",
+      geometry: { x: 4, y: 8, width: 20, height: 5, rotation: 0 },
+      rows: [0, 0, 0.1, 20, 5, 0.9],
+      brush: null,
+      style: { opacity: 1 },
+    });
+    mobile.submit([stroke.command], "mobile", prepared);
+    right.write(() => update(driver.db, mobile));
+    const root = directory();
+    const cache = new CollaborationLocalStore(root);
+    const journal = new WhiteboardJournal(join(root, "journal.db"));
+    cleanup.push(() => {
+      journal.close();
+      cache.db.close();
+    });
+    const { createServer } = await import("../../../../collaboration-server/src/server");
+    const server = await createServer({ dataDir: join(root, "server"), logger: false });
+    try {
+      const serverUrl = await server.app.listen({ host: "127.0.0.1", port: 0 });
+      const client = new CollaborationClient(cache);
+      client.saveIdentity(serverUrl, server.store.register("owner"));
+      const assets = new CollaborationAssetService(cache, root, url => client.identity(url));
+      const transitions = new WhiteboardTransitions(
+        new WhiteboardInstallation(new ContentLocalState(cache.db), journal),
+        cache,
+        client,
+        assets
+      );
+      const published = await transitions.publish(left.db, "library", "document", {
+        operationId: randomUUID(),
+        serverUrl,
+        pageIds: [created.page, created.second],
+      });
+      const first = desktopFirst ? left.store : right,
+        second = desktopFirst ? right : left.store;
+      await exchange(first, second, true);
+      await exchange(second, first, true);
+      await exchange(first, second);
+      for (const db of [left.db, driver.db]) {
+        const current = board(repository(db).read("document")?.state);
+        expect(current.read().pages[0].children.filter(item => item.id === stroke.id)).toEqual(
+          mobile.read().pages[0].children.filter(item => item.id === stroke.id)
+        );
+        expect(current.elements.has(stroke.id)).toBe(true);
+        expect(current.doc.share.has("meta")).toBe(false);
+      }
+      const binding = cache.get<BoardBinding | null>("whiteboard-binding:library:document", null);
+      if (!binding) throw new Error("原入口未绑定");
+      const origin = roomOrigin(cache, "library", "document", binding);
+      if (!origin) throw new Error("缺少个人原稿");
+      const sessions = new WhiteboardDocumentSessions(
+        journal,
+        () => left.db,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        () => true,
+        undefined,
+        () => binding
+      );
+      cleanup.push(() => sessions.dispose());
+      const page = left.db
+        .prepare("SELECT content_id FROM whiteboard_document_pages WHERE page_id=?")
+        .get(created.page) as { content_id: number };
+      const lease = await sessions.open("library", Number(page.content_id), 1, "author");
+      const editor = board(lease.state);
+      expect(editor.doc.getMap("meta").get("documentId")).toBe(published.documentId);
+      expect(editor.elements.has(stroke.id)).toBe(false);
+      const vector = Y.encodeStateVector(editor.doc);
+      const sharedStroke = new InkBlockWriter(types).append(created.page, undefined, {
+        key: "shared",
+        geometry: { x: 5, y: 4, width: 40, height: 10, rotation: 0 },
+        rows: [0, 0, 0.1, 40, 10, 0.7],
+        brush: null,
+        style: { opacity: 1 },
+      });
+      editor.submit(
+        [
+          sharedStroke.command,
+          {
+            type: "edit_text",
+            id: created.id,
+            field: null,
+            edit: { offset: 4, remove: 0, text: "·共享" },
+          },
+        ],
+        null,
+        prepared
+      );
+      const delta = Y.encodeStateAsUpdate(editor.doc, vector);
+      await sessions.append(lease.leaseId, 1, "shared", delta);
+      await sessions.release(lease.leaseId, 1);
+      // 资料库切换会释放已投影的个人日志。未交还原稿的房间必须能单独恢复。
+      if (desktopFirst) journal.releaseLibrary("library");
+      const reopened = await sessions.open("library", Number(page.content_id), 1, "reopened");
+      expect(board(reopened.state).elements.has(sharedStroke.id)).toBe(true);
+      await sessions.release(reopened.leaseId, 1);
+      expect(board(repository(left.db).read("document")?.state).elements.has(sharedStroke.id)).toBe(
+        false
+      );
+      const remote = await openWhiteboardRemoteSession(
+        journal,
+        client,
+        serverUrl,
+        published.documentId
+      );
+      await remote.stage(delta);
+      await remote.flush();
+      const head = remote.snapshot().confirmed;
+      const result = await prepareUnshareCandidate(
+        {
+          local: reopened.state,
+          confirmed: head.state,
+          roomId: published.documentId,
+          documentId: "document",
+          mode: "close",
+          serverUrl,
+          original: {
+            pageIds: origin.pageIds,
+            state: Buffer.from(origin.state, "base64"),
+            mappings: origin.mappings,
+          },
+        },
+        assets
+      );
+      const install = () =>
+        transitions.installation.prepareReturn(
+          left.db,
+          "library",
+          "document",
+          origin,
+          result.candidate
+        );
+      const commit = await install();
+      const shared = server.store.loadDocument(published.documentId);
+      try {
+        expect(shared.getMap("whiteboard:elements").has(created.id)).toBe(true);
+        expect(shared.getMap("whiteboard:elements").has(stroke.id)).toBe(false);
+      } finally {
+        shared.destroy();
+      }
+      await client.request(serverUrl, "/v1/documents/" + published.documentId + "/close", "POST", {
+        expectedRevision: head.protocol.revision,
+      });
+      if (desktopFirst) {
+        // 服务器刚关闭时又收到其他设备的修改，禁止使用关闭前准备好的旧修订覆盖。
+        mobile.submit(
+          [
+            {
+              type: "edit_page_title",
+              id: created.second,
+              edit: { offset: 1, remove: 0, text: "·迟到" },
+            },
+          ],
+          null
+        );
+        right.write(() => update(driver.db, mobile));
+        await exchange(right, left.store, true);
+        await expect(commit()).rejects.toThrow("原稿已有新编辑");
+        const retry = await install();
+        await retry();
+      } else await commit();
+      const replay = await install();
+      await replay();
+      await exchange(left.store, right, true);
+      await exchange(right, left.store, true);
+      for (const db of [left.db, driver.db]) {
+        const saved = repository(db).read("document");
+        expect(saved?.epoch).toBe(created.document.epoch);
+        const reopenedBoard = board(saved?.state);
+        expect(reopenedBoard.text(created.id).toString()).toBe("真实白板·共享");
+        expect(reopenedBoard.read().pages[1].title).toBe(desktopFirst ? "二·迟到" : "二");
+        expect(
+          reopenedBoard
+            .read()
+            .pages[0].children.map(item => item.id)
+            .sort()
+        ).toEqual([created.id, stroke.id, sharedStroke.id].sort());
+        expect(reopenedBoard.doc.share.has("meta")).toBe(false);
+      }
+    } finally {
+      await server.app.close();
+    }
+  }
+);
+
+it("正式共同装配在移动WASM原位投影白板并保留双端独立编辑与页身份", async () => {
+  const { left, right, driver, created } = await desktopAndMobile();
   const pages = driver.db
     .prepare("SELECT page_id,content_id FROM whiteboard_document_pages ORDER BY page_id")
     .all();

@@ -3,11 +3,21 @@ import { BOARD_TO_CONTAINER } from "../constants/map.ts";
 
 export class ViewPortTransforms {
   private static readonly animations = new WeakMap<Board, object>();
-  static updateZoom(board: Board, newZoom: number, point?: [number, number]) {
+  static updateZoom(
+    board: Board,
+    newZoom: number,
+    point?: [number, number],
+    destination?: [number, number]
+  ) {
     const originViewPort = board.viewPort;
     const container = BOARD_TO_CONTAINER.get(board);
     if (!container) return;
     const newViewport = this.getNewViewport(originViewPort, container, newZoom, point);
+    // 捏合中心的移动和倍率变化属于同一次视口更新。
+    if (point && destination) {
+      newViewport.minX += (point[0] - destination[0]) / newZoom;
+      newViewport.minY += (point[1] - destination[1]) / newZoom;
+    }
     board.apply(
       {
         type: "set_viewport",
@@ -18,10 +28,14 @@ export class ViewPortTransforms {
     );
   }
 
-  static onContainerResize(board: Board) {
+  static onContainerResize(board: Board, anchor: "center" | "top-left" = "top-left") {
     const container = BOARD_TO_CONTAINER.get(board);
     if (!container) return;
     const newViewport = this.getNewViewport(board.viewPort, container, board.viewPort.zoom);
+    if (anchor === "center" && board.viewPort.width > 0 && board.viewPort.height > 0) {
+      newViewport.minX += (board.viewPort.width - newViewport.width) / 2;
+      newViewport.minY += (board.viewPort.height - newViewport.height) / 2;
+    }
     board.apply(
       {
         type: "set_viewport",

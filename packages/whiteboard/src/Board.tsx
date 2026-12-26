@@ -156,7 +156,7 @@ class Board {
         sketchChanged = true;
       }
       if (sequences) this.presentationManager.publishSequences(sequences);
-      this.submissionVersion++;
+      this.projectionVersion++;
       this.submissionTokens.clear();
       this.replaceChildrenSilently(children);
       if (
@@ -231,6 +231,7 @@ class Board {
     };
   }
   private submissionVersion = 0;
+  private projectionVersion = 0;
   private submissionTokens = new Map<string, symbol>();
   setActive(active: boolean) {
     if (!active) {
@@ -247,8 +248,26 @@ class Board {
       this.emit("element:move-end");
     }
   }
+  // 仅用于与现有元素无关的追加。调用方仍须核对目标页和新元素身份。
+  captureWriteSession() {
+    const version = this.submissionVersion;
+    return () => this.acceptsWrite(version);
+  }
+  private acceptsWrite(version: number) {
+    return (
+      !this.isDestroyed &&
+      !this.projectingDocument &&
+      !this.framePresentation.isNotifying() &&
+      !this.presentationManager.isPresentationMode &&
+      this.active &&
+      !this.readonly &&
+      !this.document?.isBlocked?.() &&
+      version === this.submissionVersion
+    );
+  }
   captureSubmission(element?: BoardElement) {
     const version = this.submissionVersion;
+    const projection = this.projectionVersion;
     // 删除时撤销令牌，恢复同一 id 也不会复活旧提交，且无须永久记录已删除的 id。
     let token: symbol | undefined;
     if (element) {
@@ -260,14 +279,8 @@ class Board {
       }
     }
     return () =>
-      !this.isDestroyed &&
-      !this.projectingDocument &&
-      !this.framePresentation.isNotifying() &&
-      !this.presentationManager.isPresentationMode &&
-      this.active &&
-      !this.readonly &&
-      !this.document?.isBlocked?.() &&
-      version === this.submissionVersion &&
+      this.acceptsWrite(version) &&
+      projection === this.projectionVersion &&
       (!element ||
         (this.submissionTokens.get(element.id) === token &&
           BoardUtil.getElementById(this, element.id)?.type === element.type));
@@ -321,6 +334,7 @@ class Board {
 
   /** 当前工具（"tau.select" 表示非创建模式） */
   /** 双击进入的组：点选不再扩成整组，可单选组内成员；本机状态，不进文档与历史 */
+  additiveSelection = false;
   private _enteredGroupId: string | null = null;
   get enteredGroupId() {
     return this._enteredGroupId;
@@ -795,6 +809,7 @@ class Board {
       (event.altKey && ["ArrowLeft", "ArrowRight"].includes(event.key))
     )
       return;
+    if (this.document?.ink?.keyDown?.(event)) return;
     if (this.extensions?.onKeyDown(event)) return;
     if (this.interactions.routeKeyDown(event)) return;
     if (this.holdTemporaryHand(event)) return;
