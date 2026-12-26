@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tau 白板手写体验 · 高保真交互设计原型</title>
+  <link rel="stylesheet" href="./tokens.css" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="proto-root">
+    <!-- 外部评审控制条（画板外，紧凑单行，首屏主画面留给真实白板书写场景） -->
+    <header class="proto-header" aria-label="原型视图与关键状态切换">
+      <div class="proto-brand">
+        <span class="proto-brand-dot" aria-hidden="true"></span>
+        <span>Tau 白板手写原型</span>
+      </div>
+
+      <div class="proto-group" role="group" aria-label="设备与画板尺寸">
+        <button type="button" class="proto-seg-btn" data-vp="desktop" aria-pressed="true">桌面 1440×900</button>
+        <button type="button" class="proto-seg-btn" data-vp="ipad" aria-pressed="false">iPad 1194×834</button>
+        <button type="button" class="proto-seg-btn" data-vp="split" aria-pressed="false">分屏 680px</button>
+      </div>
+
+      <div id="ipad-extra-controls" class="proto-group" style="display:none;" role="group" aria-label="iPad 手势与避让演示">
+        <button type="button" class="proto-seg-btn" id="btn-ipad-hand">右手书写</button>
+        <button type="button" class="proto-seg-btn" id="btn-ipad-wrist" aria-pressed="false">手腕避让区</button>
+        <button type="button" class="proto-seg-btn" data-keystate="ipad-edge">选区贴边翻转</button>
+      </div>
+
+      <div class="proto-group" role="group" aria-label="关键状态直达">
+        <button type="button" class="proto-seg-btn" data-keystate="brush-detail">笔刷详情</button>
+        <button type="button" class="proto-seg-btn" data-keystate="eraser-compare">局部/整笔橡皮</button>
+        <button type="button" class="proto-seg-btn" data-keystate="mixed-legacy">混合+旧笔选区</button>
+        <button type="button" class="proto-seg-btn" data-keystate="readonly">只读态</button>
+        <button type="button" class="proto-seg-btn" data-keystate="write-failed">写入受阻</button>
+      </div>
+
+      <div class="proto-spacer"></div>
+
+      <button type="button" class="proto-action-btn" id="btn-open-spec">设计说明与交互矩阵</button>
+    </header>
+
+    <!-- 首屏主体：真实白板书写画布 -->
+    <main class="proto-stage-wrap">
+      <section id="viewport-frame" class="viewport-frame mode-desktop" aria-label="Tau 应用窗口">
+        <!-- 极简桌面/iPad 顶栏 -->
+        <div class="app-chrome-top">
+          <div class="win-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+          <div class="app-breadcrumb">
+            <span>白板</span>
+            <span class="app-breadcrumb-sep">/</span>
+            <strong>高数复习 · 切线与导数</strong>
+          </div>
+          <div class="app-top-right">
+            <span id="app-next-stroke-badge">当前：压感笔 · 深炭黑</span>
+          </div>
+        </div>
+
+        <div class="app-body">
+          <!-- 桌面左侧极简导航栏占位 -->
+          <aside class="app-sidebar" aria-label="应用侧栏占位">
+            <span class="sidebar-icon-btn" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+            </span>
+            <span class="sidebar-icon-btn active" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 18v3"/></svg>
+            </span>
+            <span class="sidebar-icon-btn" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+            </span>
+          </aside>
+
+          <!-- 680px 分屏态：左侧阅读区（读题与演算同时可用，独立于白板手写层） -->
+          <section class="split-reader-pane" aria-label="桌面阅读区">
+            <div class="reader-meta">
+              <span>高等数学（上册）· 第二章 导数与微分</span>
+              <span>第 34 页 / 共 218 页</span>
+            </div>
+            <article class="reader-page-card">
+              <h4>§ 2.1 导数的几何意义与切线方程</h4>
+              <p>
+                若函数 <em>y = f(x)</em> 在点 <em>x₀</em> 处可导，则导数 <em>f′(x₀)</em> 在几何上表示曲线在点 <em>M(x₀, f(x₀))</em> 处切线的斜率，即 <em>k = tan α = f′(x₀)</em>。
+              </p>
+              <p>
+                <strong>例 3</strong>　<span class="reader-highlight">已知 f(x) = x² − 2x，在 x = 3 处求曲线的切线方程。</span>
+              </p>
+              <p style="color:var(--tau-ink-2);font-size:13px;">
+                分析：先求出导函数 f′(x) 并代入 x = 3 得切线斜率，再计算切点纵坐标 f(3)，最后由点斜式写出切线方程。
+              </p>
+              <div class="reader-excerpt-badge">已摘录至右侧白板 · 点击卡底可回跳本页</div>
+            </article>
+            <p style="font-size:12px;color:var(--tau-ink-3);margin:0;">
+              注：阅读器与白板各自独立响应笔迹与选择，同一笔绝不会同时落到阅读区和白板两处。
+            </p>
+          </section>
+
+          <!-- 白板画布区 -->
+          <div id="whiteboard-pane" class="whiteboard-pane" aria-label="高数复习 · 切线与导数 白板画布">
+            <div id="canvas-world" class="canvas-world"></div>
+            <div id="chrome-layer"></div>
+            <div id="ink-cursor-overlay" class="ink-cursor-overlay" aria-hidden="true"></div>
+            <div id="canvas-toast" class="canvas-toast" role="status" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 底部贯穿故事线 5 步快速演练条（位于画布外） -->
+    <footer class="proto-footer" aria-label="贯穿场景五步演练">
+      <span class="proto-footer-label">场景演练</span>
+      <button type="button" class="step-chip" data-step="normal" aria-pressed="false">普通白板</button>
+      <button type="button" class="step-chip" data-step="step1" aria-pressed="true"><span class="step-num">1</span>进入手写+蓝笔注释</button>
+      <button type="button" class="step-chip" data-step="step2" aria-pressed="false"><span class="step-num">2</span>局部擦5→回笔改3</button>
+      <button type="button" class="step-chip" data-step="step3" aria-pressed="false"><span class="step-num">3</span>套索挪两行+补切点</button>
+      <button type="button" class="step-chip" data-step="step4" aria-pressed="false"><span class="step-num">4</span>荧光重点+指针移卡</button>
+      <button type="button" class="step-chip" data-step="step5" aria-pressed="false"><span class="step-num">5</span>选区改色+下一笔语义</button>
+      <span class="proto-kbd-hint">
+        快捷键：<kbd>P</kbd>手写 <kbd>1/2/3</kbd>切笔 <kbd>E</kbd>橡皮 <kbd>L</kbd>套索 <kbd>V</kbd>指针 <kbd>空格</kbd>平移/速览 <kbd>⌘Z</kbd>撤销
+      </span>
+    </footer>
+  </div>
+
+  <!-- 设计说明与交互矩阵侧抽屉 -->
+  <div id="spec-drawer-backdrop" class="spec-drawer-backdrop" role="dialog" aria-modal="true" aria-label="设计说明与交互矩阵">
+    <div class="spec-drawer">
+      <div class="spec-drawer-head">
+        <h2>Tau 白板手写体验 · 交互方案与工程交接说明</h2>
+        <button type="button" class="proto-action-btn" id="btn-close-spec">关闭 (Esc)</button>
+      </div>
+      <div id="spec-drawer-body" class="spec-drawer-body"></div>
+    </div>
+  </div>
+
+  <script src="./icons.js"></script>
+  <script src="./ink-engine.js"></script>
+  <script src="./strokes-data.js"></script>
+  <script src="./state-presets.js"></script>
+  <script src="./ui-chrome.js"></script>
+  <script src="./spec-panel.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
