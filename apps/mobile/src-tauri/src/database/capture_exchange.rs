@@ -87,17 +87,23 @@ fn verify_batch(
     let id = batch_id(&receipt.id)?;
     let (transaction,raw,length,count,digest):(String,String,usize,usize,String)=db.query_row("SELECT transaction_id,configuration,byte_length,part_count,payload_hash FROM replica_capture_batches WHERE id=?1",[id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?))).map_err(|_|"REPLICA_CAPTURE_CONFLICT: 原批次已变化")?;
     let boundary = super::replica_upgrade::pending::read(db)?;
-    let configuration = match &boundary {
+    let actual = super::capture::layout::configuration(&raw)?;
+    let matches = match &boundary {
         Some(pending) if id <= pending.through => {
-            pending.check(configuration)?;
-            &pending.original
+            pending.check_writer(configuration)?;
+            actual == pending.original
         }
-        _ => configuration,
+        Some(pending) if pending.layout.is_some() => {
+            pending.check_writer(configuration)?;
+            let replay = pending.replay.as_ref().ok_or("REPLICA_UPGRADE_PENDING")?;
+            replay.verify_batch(&raw, id)?;
+            true
+        }
+        _ => actual == *configuration && !raw.contains("\"writeLayout\":"),
     };
     if transaction != receipt.transaction_id
         || digest != receipt.payload_hash
-        || serde_json::from_str::<CaptureConfiguration>(&raw).map_err(|e| e.to_string())?
-            != *configuration
+        || !matches
         || length == 0
         || length > MAX_BYTES
         || count != length.div_ceil(512 * 1024)
@@ -191,7 +197,7 @@ fn prefix_stamp(db: &Connection, expected: &str) -> Result<Option<String>, Strin
     let Some(boundary) = super::replica_upgrade::pending::read(db)? else {
         return Ok(None);
     };
-    if !boundary.has_originals(db)? {
+    if boundary.layout.is_none() && !boundary.has_originals(db)? {
         return Ok(None);
     }
     super::replica_upgrade::pending::check_stamp(db, expected, true).map(Some)
@@ -305,7 +311,11 @@ pub(super) fn confirm_except(
     held: &std::collections::HashSet<&str>,
 ) -> Result<(), String> {
     verify_configuration(db, &scope.configuration)?;
-    let state:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)",params![scope.configuration.source_id,scope.configuration.epoch,scope.configuration.actor,scope.configuration.profile_hash],|row|row.get(0)).map_err(|e|e.to_string())?;
+    let pending = super::replica_upgrade::pending::read(db)?;
+    let profile = pending
+        .as_ref()
+        .map_or(scope.configuration.profile_hash.as_str(), |b| b.profile());
+    let state:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND source_id=?1 AND epoch=?2 AND actor_id=?3 AND profile_hash=?4)",params![scope.configuration.source_id,scope.configuration.epoch,scope.configuration.actor,profile],|row|row.get(0)).map_err(|e|e.to_string())?;
     if !state {
         return Err("REPLICA_CAPTURE_CONFLICT: 转换后的事件不属于捕获来源".into());
     }
@@ -317,19 +327,28 @@ pub(super) fn confirm_except(
     {
         return Err("REPLICA_CAPTURE_CONFLICT: 捕获确认不是准确队首".into());
     }
-    if let Some(boundary) = super::replica_upgrade::pending::read(db)? {
-        boundary.check(&scope.configuration)?;
-        if receipts
-            .iter()
-            .any(|r| r.id.parse::<i64>().map_or(true, |id| id > boundary.through))
+    let segmented = pending.as_ref().is_some_and(|b| b.layout.is_some());
+    if let Some(boundary) = pending {
+        boundary.check_writer(&scope.configuration)?;
+        let archived = boundary.has_originals(db)?;
+        if receipts.iter().any(|r| {
+            r.id.parse::<i64>()
+                .map_or(true, |id| (id <= boundary.through) != archived)
+        }) || (!archived && !segmented)
+            || (segmented && (db.is_autocommit() || !held.is_empty()))
         {
-            return Err("REPLICA_CAPTURE_CONFLICT: 新编辑须等待同步升级后转换".into());
+            return Err("REPLICA_CAPTURE_CONFLICT: 捕获确认不能越过布局边界".into());
         }
     }
-    for receipt in receipts {
-        if !originals_verified {
+    if !originals_verified || segmented {
+        for receipt in receipts {
             verify_batch(db, receipt, &scope.configuration, None)?;
         }
+    }
+    if segmented {
+        super::capture::layout::confirm(db, receipts)?;
+    }
+    for receipt in receipts {
         if held.contains(receipt.id.as_str()) {
             continue;
         }
@@ -383,7 +402,8 @@ pub(crate) fn observe(
     verify_configuration(&tx, configuration)?;
     // 积压较多时只报告已完成量，避免每次观察都遍历整个队列。
     const PROGRESS_LIMIT: usize = 256;
-    let through = super::replica_upgrade::pending::read(&tx)?.map_or(i64::MAX, |p| p.through);
+    let boundary = super::replica_upgrade::pending::read(&tx)?;
+    let through = boundary.as_ref().map_or(i64::MAX, |p| p.through);
     let observed: usize = tx
         .query_row(
             "SELECT count(*) FROM (SELECT 1 FROM replica_capture_batches WHERE id<=?2 LIMIT ?1)",
@@ -426,7 +446,18 @@ pub(crate) fn observe(
         pending_batches,
         pending_local,
     };
+    // 队列缺失本身不能证明原件已确认，必须同时有对应的持久化前缀。
+    let archived = boundary.filter(|item| {
+        observed == 0
+            && item.layout.is_some()
+            && item.through > 0
+            && item.configuration() == *configuration
+            && super::capture::layout::confirmed_archive(&tx, item.through).unwrap_or(false)
+    });
     tx.commit().map_err(|e| e.to_string())?;
+    if let Some(boundary) = archived {
+        boundary.cleanup(db);
+    }
     Ok(observation)
 }
 

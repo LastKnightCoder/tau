@@ -1,4 +1,8 @@
 // @vitest-environment node
+import { mobileContentMetrics } from "../../../../mobile/src/app/plugins/content";
+import { archiveHash, fillArchive, measureReplay, replayMiB } from "./layout-replay-benchmark";
+import { businessSource, businessFiles, savePeer } from "./business-layout";
+import { seedOldUpgrade } from "./upgrade-seed";
 import { mountStorage, restrictWorker } from "./native-storage-validation";
 import { expect, it } from "vitest";
 import Database from "better-sqlite3";
@@ -24,11 +28,16 @@ import { chromium } from "@playwright/test";
 import type { WorkerReplicaReply } from "../../../../mobile/src/services/replica-worker/protocol";
 import {
   parseMainReplicaProfilePath,
+  readCapturePolicies,
+  rememberCapturePolicies,
   recoverMainReplicaProfile,
 } from "@tau/database-replication/main/profile-material";
 import { mainReplicaCaptureTables } from "@tau/database-replication/main/storage";
-import { readReplicationCatalog } from "@tau/database-replication/catalog";
-import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
+import { readReplicationCatalog, databaseProfile } from "@tau/database-replication/catalog";
+import {
+  auditMainReplicationCatalog,
+  declaredMainReplicationPolicies,
+} from "@tau/db-schema/main-replication";
 import { canonicalJson, canonicalReplicationTable } from "@tau/db-schema/replication";
 import type { ReplicaRegistration } from "@tau/database-replication/registration";
 import { nativeResourceDirectory, nativeResourcePort } from "./native-resource-port";
@@ -37,6 +46,7 @@ import {
   LoopbackReplicaProvider,
 } from "../../main/modules/database-replication/local-relay";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
+import { sealLayout } from "../../main/modules/database-replication/capture-layout";
 import { mainPublishedEventRoots, verifyPublishedFrames } from "./fixture";
 
 const validationBudget = Number(process.env.TAU_MOBILE_FULL_UPGRADE_TIMEOUT_MS ?? 1800000);
@@ -60,18 +70,100 @@ function assertPlanningFilesReleased(file: string) {
   }
 }
 
+const pageBridge = process.env.TAU_FACT_PAGE_BENCH !== "0";
+const layoutReplay = !!businessSource || process.env.TAU_MOBILE_LAYOUT_REPLAY === "1";
 const coldOnly = !!process.env.TAU_MOBILE_FULL_COLD_DB;
 if (coldOnly && process.env.TAU_MOBILE_FULL_UPGRADE_DB)
   throw new Error("queue upgrade and confirmed cold recovery require separate runs");
 
-it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FULL_COLD_DB))(
-  coldOnly
-    ? "真实全库已确认来源以当前生产构建冷恢复，原状态与资源零重传"
-    : "真实全库的既有发件经生产Worker文件升级保全，并先确认真实原生捕获",
-  async () => {
-    const source = resolve(
-      process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
-    );
+it.runIf(
+  layoutReplay || !!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FULL_COLD_DB)
+)(
+  layoutReplay
+    ? "分代回放通过生产 Worker 与 Rust 端口确认并发追加的离线编辑"
+    : coldOnly
+      ? "真实全库已确认来源以当前生产构建冷恢复，原状态与资源零重传"
+      : "真实全库的既有发件经生产Worker文件升级保全，并先确认真实原生捕获",
+  async ({ onTestFinished }) => {
+    const source = businessSource
+      ? businessFiles().source
+      : layoutReplay
+        ? resolve("../../output/replica-business", randomUUID(), "source.db")
+        : resolve(
+            process.env.TAU_MOBILE_FULL_COLD_DB ?? process.env.TAU_MOBILE_FULL_UPGRADE_DB ?? ""
+          );
+    let archive: string | undefined;
+    const reopened =
+      layoutReplay && !businessSource && !replayMiB
+        ? process.env.TAU_MOBILE_REOPEN_LAYOUT
+        : undefined;
+    const legacy =
+      layoutReplay && !businessSource && !replayMiB && process.env.TAU_MOBILE_LEGACY_LAYOUT === "1";
+    const scenario =
+      layoutReplay && !businessSource && !replayMiB
+        ? process.env.TAU_MOBILE_LAYOUT_CASE
+        : undefined;
+    const single = scenario === "same";
+    const extend = scenario === "same-multi";
+    const sameProfile = single || scenario === "same-empty" || extend;
+    const emptyWriter = scenario === "empty" || scenario === "same-empty";
+    const legacyTables = scenario === "legacy-tables";
+    const unverifiedTables = scenario === "legacy-unverified";
+    const unverifiedColumn = scenario === "legacy-unverified-column";
+    const addedTables = legacyTables || unverifiedTables;
+    const addedColumn = legacy || unverifiedColumn;
+    const released = legacy || legacyTables;
+    if (scenario && !(sameProfile || emptyWriter || addedTables || unverifiedColumn))
+      throw new Error("未识别的移动升级场景");
+    if (layoutReplay && !businessSource) {
+      mkdirSync(join(source, ".."), { recursive: true });
+      onTestFinished(() => rmSync(join(source, ".."), { recursive: true, force: true }));
+      const registration = await seedOldUpgrade(
+        source,
+        12,
+        3,
+        false,
+        sameProfile
+          ? "local-only"
+          : addedTables
+            ? "before-tables"
+            : addedColumn
+              ? "before-deletion-key"
+              : undefined
+      );
+      const seed = new Database(source);
+      if (reopened) {
+        // 上一次升级只增加了本机表，完成后旧指纹仍只保留初次登记的定义。
+        const key = "replica:definition:" + registration.profileHash;
+        const definition = JSON.parse(
+          seed.prepare("SELECT value FROM schema_meta WHERE key=?").pluck().get(key) as string
+        );
+        if (reopened === "segment")
+          rememberCapturePolicies(
+            seed,
+            await recoverMainReplicaProfile(seed, registration.profileHash),
+            registration.schemaRevision + 1
+          );
+        delete definition.policies.migration_meta;
+        definition.catalog = definition.catalog.filter(
+          (table: { name: string }) => table.name !== "migration_meta"
+        );
+        seed
+          .prepare("UPDATE schema_meta SET value=? WHERE key=?")
+          .run(canonicalJson(definition), key);
+        if (reopened === "segment") {
+          seed.exec(
+            "CREATE TABLE pad(bytes BLOB); INSERT INTO pad VALUES(zeroblob(67108864)); DROP TABLE pad"
+          );
+        }
+      }
+      if (replayMiB) archive = fillArchive(seed);
+      seed.exec("DELETE FROM replica_capture_state");
+      seed
+        .prepare("INSERT INTO schema_meta VALUES('local_generation',?,1)")
+        .run(registration.generation);
+      seed.close();
+    }
     const fullNetwork = process.env.TAU_MOBILE_FULL_NETWORK === "1";
     const resumedUpgrade = process.env.TAU_MOBILE_FULL_UPGRADE_RESUME;
     if (resumedUpgrade) {
@@ -85,6 +177,16 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       );
     }
     const localFirst = process.env.TAU_MOBILE_UPGRADE_EDITS === "1";
+    if (
+      businessSource &&
+      (fullNetwork ||
+        coldOnly ||
+        localFirst ||
+        resumedUpgrade ||
+        replayMiB ||
+        process.env.TAU_MOBILE_FULL_UPGRADE_IDLE)
+    )
+      throw new Error("业务大库仅在独立的本地回放验收中使用");
     const damagedReplay = localFirst && process.env.TAU_MOBILE_BREAK_REPLAY === "damaged";
     const restartReplay =
       damagedReplay || (localFirst && process.env.TAU_MOBILE_BREAK_REPLAY === "1");
@@ -98,7 +200,15 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
     const addTransaction = !coldOnly && !resumedUpgrade && !localFirst;
     const idle = process.env.TAU_MOBILE_FULL_UPGRADE_IDLE;
     const currentSchema = idle === "current";
-    const extraEdits = currentSchema ? 330 : Number(addTransaction);
+    const extraEdits = businessSource
+      ? 48
+      : currentSchema
+        ? 330
+        : layoutReplay
+          ? single
+            ? 0
+            : 32
+          : Number(addTransaction);
     const interruptIdle = idle === "resume" || idle === "stale-prefix";
     if (
       idle &&
@@ -115,6 +225,21 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
     const root = resolve("../../output/replica-business/mobile-full-upgrade", randomUUID());
     mkdirSync(root, { recursive: true });
     const file = join(root, "main.db");
+    if (archive || businessSource)
+      onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    let meter: ReturnType<typeof measureReplay> | undefined;
+    const edits: number[] = [];
+    const injectFaults = layoutReplay && !replayMiB && !businessSource && !reopened && !single;
+    const largeCapture = injectFaults && process.env.TAU_MOBILE_LARGE_CAPTURE === "1";
+    const layoutEdits = businessSource
+      ? 27
+      : extend
+        ? 6
+        : layoutReplay
+          ? injectFaults
+            ? 4
+            : 3
+          : 0;
     const originalHash = await sha256(source);
     const original = new Database(source, { readonly: true, fileMustExist: true });
     const sourceCookie = Number(original.pragma("schema_version", { simple: true }));
@@ -217,6 +342,17 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         tables: mainReplicaCaptureTables(profile.definition.policies),
       },
     };
+    if (reopened)
+      db.prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'").run(
+        String(revision + 1)
+      );
+    if (unverifiedColumn) {
+      // 合成未发行中间代。新列没有声明见证，不能沿用旧表规则推断其同步范围。
+      db.exec("ALTER TABLE pomodoro_presets ADD COLUMN deletion_key TEXT");
+      db.prepare("UPDATE schema_meta SET value=? WHERE key='main_schema_version'").run(
+        String(revision + 1)
+      );
+    }
     const originalCaptureConfigured = Boolean(
       db.prepare("SELECT 1 FROM replica_capture_state").get()
     );
@@ -241,18 +377,75 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         event_id: string;
       }[],
     });
+    const sealed =
+      injectFaults && !largeCapture && !addedColumn && !addedTables
+        ? canonicalJson({
+            revision,
+            profile: state.profile_hash,
+            policies: profile.definition.policies,
+          })
+        : undefined;
+    const rules = sealed ? createHash("sha256").update(sealed).digest("hex") : undefined;
+    if (layoutReplay && !reopened && !single && !released && !unverifiedTables) {
+      if (sealed)
+        db.prepare("INSERT INTO schema_meta VALUES(?,?,1)").run(
+          "replica:capture-layout:rules:" + rules,
+          sealed
+        );
+      db.prepare("INSERT INTO schema_meta VALUES('replica:mobile-pending-upgrade',?,1)").run(
+        JSON.stringify({
+          id: randomUUID(),
+          revision: unverifiedColumn ? revision + 1 : revision,
+          rules,
+          through: 0,
+          original: scope.configuration,
+          tables: scope.configuration.tables,
+          archive: null,
+        })
+      );
+    }
     const old = immutable(db);
+    const originals = () =>
+      db
+        .prepare(
+          "SELECT id,transaction_id,payload_hash,part,bytes FROM replica_capture_batches JOIN replica_capture_parts ON batch_id=id ORDER BY id,part"
+        )
+        .all();
+    let appended: ReturnType<typeof originals> = [];
+    const approvedWriter = () =>
+      db
+        .prepare(
+          `SELECT 1 FROM schema_meta WHERE key='replica:mobile-pending-upgrade'
+        AND json_extract(value,'$.replay.segment')=json_extract(value,'$.layout')`
+        )
+        .get();
+    // 当前构建也是 59，用双端共用的封口格式创建物理目录不变的下一段。
+    const sealNext = () => {
+      const marker = db
+        .prepare("SELECT value FROM schema_meta WHERE key='replica:mobile-pending-upgrade'")
+        .pluck()
+        .get() as string;
+      const pending = JSON.parse(marker);
+      const capture = { ...scope.configuration, tables: pending.tables };
+      const seal = sealLayout(db, capture, marker, pending.revision);
+      db.transaction(() => {
+        const layout = seal.install(capture, pending.revision);
+        db.prepare("UPDATE schema_meta SET value=? WHERE key='replica:mobile-pending-upgrade'").run(
+          JSON.stringify({ ...pending, layout })
+        );
+      })();
+    };
     if (coldOnly) {
       expect(existingBatches).toBe(0);
       expect(originalCaptureConfigured).toBe(true);
     }
     expect(old.outbox.length).toBeGreaterThan(0);
     const rows = Number(db.prepare("SELECT count(*) FROM replica_rows").pluck().get());
-    if (localFirst) {
+    if (localFirst || businessSource) {
       expect(statSync(source).size).toBeGreaterThan(1024 ** 3);
       expect(rows).toBeGreaterThan(18000);
       expect(old.events.length).toBeGreaterThan(5600);
-    } else expect(rows).toBeGreaterThan(600000);
+    } else if (!layoutReplay) expect(rows).toBeGreaterThan(600000);
     const audit = auditMainReplicationCatalog(readReplicationCatalog(db));
     const inspector = new ReplicaDriver();
     let originalBatchesPrivate = true;
@@ -335,23 +528,45 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         test: "database::capture::tests::native_capture_ports",
         environment: {
           TAU_NATIVE_CAPTURE_DB: file,
-          ...(localFirst ? { TAU_FACT_PAGE_BENCH: "1" } : {}),
+          ...(localFirst || (layoutReplay && (businessSource || replayMiB) && pageBridge)
+            ? { TAU_FACT_PAGE_BENCH: "1" }
+            : {}),
         },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
     let native = startNative();
-    const edit = () =>
-      native.request({
+    let writeIndex = 0;
+    const edit = async () => {
+      const index = writeIndex++;
+      const started = performance.now();
+      const result = await native.request({
         action: "business",
         kind: "transaction",
-        sql: "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
+        sql: businessSource
+          ? `UPDATE contents SET update_time=update_time+2 WHERE id=${1 + (index % 32)}; UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='${index % 8}'`
+          : layoutReplay
+            ? "UPDATE home_panel_layout SET sort=sort+1 WHERE panel_id='0'" +
+              (addedTables && index === 0
+                ? ";INSERT INTO workspace_preferences VALUES('offline','draft',1);INSERT INTO todo_recurrence_projection_state VALUES(10,1,NULL)"
+                : "") +
+              (addedColumn && index === 0
+                ? ";INSERT INTO pomodoro_presets(name,mode,create_time,update_time,deletion_key) VALUES('draft','focus',1,1,'unpublished')"
+                : "") +
+              (largeCapture && index === 0
+                ? ";INSERT INTO pomodoro_presets(name,mode,create_time,update_time) SELECT printf('%.*c',720000,column1),'focus',1,1 FROM (VALUES('x'),('y'),('z'))"
+                : "")
+            : "UPDATE contents SET update_time=update_time+1 WHERE id=(SELECT MIN(id) FROM contents)",
       });
+      if (meter) edits.push(performance.now() - started);
+      return result;
+    };
     let browser: Awaited<ReturnType<typeof chromium.launchPersistentContext>> | undefined;
     let server: Awaited<ReturnType<typeof createServer>> | undefined;
     let relay: Awaited<ReturnType<typeof startLocalReplicaRelay>> | undefined;
     const commands: { command: string; part?: string; purpose?: string; bytes?: number }[] = [];
     const report: Record<string, unknown> = {
       passed: false,
+      scenario,
       source,
       root,
       sourceBytes: statSync(source).size,
@@ -401,7 +616,7 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
           expectedSourceId: state.source_id,
           expectedDatabaseName: "library",
           expectedGeneration: generation,
-          count: 0,
+          count: mobileContentMetrics.count(content),
         };
         const write = performance.now();
         await native.request({ action: "updateContent", payload });
@@ -495,15 +710,37 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       });
     }, validationBudget);
     try {
+      if (released || unverifiedTables) {
+        const policies = declaredMainReplicationPolicies();
+        await native.request({
+          action: "upgrade",
+          payload: {
+            command: "begin",
+            scope,
+            tables: mainReplicaCaptureTables(policies),
+            policies,
+          },
+        });
+        // 已发版的旧标记没有封存声明，写入时复制指纹仍是迁移前的版本。
+        db.exec(`UPDATE schema_meta SET value=json_remove(value,'$.rules') WHERE key='replica:mobile-pending-upgrade';
+          DELETE FROM schema_meta WHERE key GLOB 'replica:capture-layout:rules:*'`);
+        if (unverifiedTables)
+          db.exec(`UPDATE schema_meta SET value=json_set(value,'$.revision',58) WHERE key='replica:mobile-pending-upgrade';
+            UPDATE schema_meta SET value='58' WHERE key='main_schema_version'`);
+      }
       if (idle !== "edit") for (let i = 0; i < extraEdits; i++) await edit();
       expect(Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())).toBe(
         existingBatches + (idle === "edit" ? 0 : extraEdits)
       );
+      if (released) {
+        sealNext();
+        await edit();
+      }
       const { required: upgradeRequired } = await native.request<{ required: boolean }>({
         action: "upgrade",
         payload: { command: "observe" },
       });
-      if (!fullNetwork) expect(upgradeRequired).toBe(!currentSchema);
+      if (!fullNetwork) expect(upgradeRequired).toBe(!currentSchema && !released);
       report.ordinaryUpgradeRequired = upgradeRequired;
       await db.backup(join(root, "before.db"));
       const site = join(root, "site");
@@ -568,7 +805,96 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
                         ? { bytes: input.payload.bytes }
                         : {}),
                     });
+                    if (
+                      extend &&
+                      !report.extended &&
+                      input.action === "upgrade" &&
+                      input.payload?.command === "handoff" &&
+                      approvedWriter()
+                    )
+                      throw new Error("before-handoff");
+                    if (
+                      injectFaults &&
+                      report.interrupted &&
+                      input.action === "upgrade" &&
+                      input.payload?.command === "handoff"
+                    ) {
+                      if (!report.storageFull) {
+                        report.storageFull = true;
+                        throw new Error("REPLICA_STORAGE_FULL");
+                      }
+                      if (!report.finalEdit) {
+                        await edit();
+                        report.finalEdit = true;
+                      }
+                    }
                     const result = await native.request(input);
+                    if (input.action === "snapshotOpen" || input.action === "snapshotRelease")
+                      meter?.sample();
+                    if (
+                      layoutReplay &&
+                      !report.interrupted &&
+                      (!extend || report.extended) &&
+                      (!(released || (sameProfile && !single)) || approvedWriter()) &&
+                      ((input.action === "bootstrapStream" &&
+                        input.payload?.command === "commit") ||
+                        (input.action === "upgrade" &&
+                          input.payload?.command === "replay" &&
+                          result !== null &&
+                          typeof result === "object" &&
+                          Reflect.get(result, "status") === "installed")) &&
+                      (sameProfile ||
+                        db.prepare("SELECT profile_hash FROM replica_state").pluck().get() !==
+                          state.profile_hash)
+                    ) {
+                      await editing;
+                      report.interrupted = true;
+                      throw new Error("layout-commit-reply-lost");
+                    }
+                    if (
+                      layoutReplay &&
+                      input.action === "upgrade" &&
+                      input.payload?.command === "begin"
+                    ) {
+                      if (reopened) {
+                        const marker = JSON.parse(
+                          db
+                            .prepare(
+                              "SELECT value FROM schema_meta WHERE key='replica:mobile-pending-upgrade'"
+                            )
+                            .pluck()
+                            .get() as string
+                        );
+                        expect(Boolean(marker.layout)).toBe(reopened === "segment");
+                        expect(Boolean(marker.archive)).toBe(reopened === "archive");
+                      }
+                      if (!emptyWriter) await edit();
+                    }
+                    if (
+                      layoutReplay &&
+                      !report.appended &&
+                      input.action === "snapshotOpen" &&
+                      input.payload?.purpose === "upgrade" &&
+                      (!emptyWriter ||
+                        !db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get())
+                    ) {
+                      report.appended = true;
+                      await edit();
+                      if (emptyWriter) {
+                        await edit();
+                        appended = originals();
+                        expect(
+                          db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get()
+                        ).toBe(2);
+                      }
+                      if (businessSource) {
+                        editing = (async () => {
+                          for (let i = 0; i < 24; i++) await edit();
+                          await saveParagraphs();
+                        })();
+                        void editing.catch(() => undefined);
+                      }
+                    }
                     if (
                       input.action === "upgrade" &&
                       input.payload?.command === "replay" &&
@@ -746,6 +1072,13 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       }
       sample();
       phase = "upgrade";
+      if (archive || businessSource)
+        meter = measureReplay(file, [
+          join(root, "main.planning-snapshots"),
+          join(root, "main.planning-changes"),
+          join(root, "browser-profile/Default/File System"),
+          join(root, "browser-profile/Default/WebStorage"),
+        ]);
       started = performance.now();
       expect(report.validationTimedOut).not.toBe(true);
       if (restartReplay) {
@@ -831,19 +1164,203 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         restarting = false;
         await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
       }
+      if (layoutReplay) {
+        const resume = () =>
+          page.evaluate(input => window.runReplicationUpgrade(input), {
+            registration,
+            localFirst: true,
+            upgradeOnly: true as const,
+            relayToken: "unused-upgrade-only",
+          });
+        if (sealed || reopened === "segment") {
+          // 即使原规则恰好可编译，也不能在写入代见证损坏时回退并确认该代。
+          const key = sealed
+            ? "replica:capture-layout:rules:" + rules
+            : `replica:definition:${state.profile_hash}:rules:${revision + 1}`;
+          const intact = db
+            .prepare("SELECT value FROM schema_meta WHERE key=?")
+            .pluck()
+            .get(key) as string;
+          const replace = db.prepare("UPDATE schema_meta SET value=? WHERE key=?");
+          const receipt = () =>
+            db
+              .prepare(
+                "SELECT id,transaction_id,payload_hash FROM replica_capture_batches ORDER BY id"
+              )
+              .all();
+          const original = receipt();
+          expect(original.length).toBeGreaterThan(0);
+          replace.run("{}", key);
+          await expect(resume()).rejects.toThrow(
+            sealed ? "REPLICA_PROFILE_MATERIAL_MISSING" : "REPLICA_PROFILE_MATERIAL_DAMAGED"
+          );
+          const retained = receipt();
+          expect(retained.slice(0, original.length)).toEqual(original);
+          expect(retained.length - original.length).toBe(writeIndex - extraEdits);
+          expect(immutable(db)).toEqual(old);
+          replace.run(intact, key);
+        }
+        if (unverifiedTables || unverifiedColumn) {
+          // 规则没有可核实的发行版本，必须留下原件且允许继续编辑。
+          const saved = originals();
+          expect(saved.length).toBeGreaterThan(0);
+          await expect(resume()).rejects.toThrow(
+            unverifiedColumn ? "REPLICA_PROFILE_CHANGED" : "REPLICA_PROFILE_MATERIAL_MISSING"
+          );
+          expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(
+            state.profile_hash
+          );
+          expect(
+            db
+              .prepare(
+                "SELECT json_extract(value,'$.replay') FROM schema_meta WHERE key='replica:mobile-pending-upgrade'"
+              )
+              .pluck()
+              .get()
+          ).toBeNull();
+          await edit();
+          if (unverifiedColumn)
+            expect(
+              db
+                .prepare("SELECT deletion_key FROM pomodoro_presets WHERE name='draft'")
+                .pluck()
+                .get()
+            ).toBe("unpublished");
+          expect(originals().slice(0, saved.length)).toEqual(saved);
+          expect(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get()).toBe(
+            writeIndex
+          );
+          expect(immutable(db)).toEqual(old);
+          assertPlanningFilesReleased(file);
+          report.passed = true;
+          return;
+        }
+        if (extend) {
+          // 已确认到核准位置，移交前的离线追加在下一版本成为未核准的历史尾部。
+          await expect(resume()).rejects.toThrow("before-handoff");
+          expect(originals()).toEqual([]);
+          expect(
+            db
+              .prepare(
+                `SELECT json_extract(m.value,'$.replay.through')=json_extract(p.value,'$.last')
+                 FROM schema_meta m, schema_meta p
+                 WHERE m.key='replica:mobile-pending-upgrade' AND p.key='replica:layout-prefix'`
+              )
+              .pluck()
+              .get()
+          ).toBe(1);
+          await edit();
+          sealNext();
+          await edit();
+          report.extended = true;
+        }
+        await expect(resume()).rejects.toThrow("layout-commit-reply-lost");
+        if (emptyWriter) {
+          expect(report.appended).toBe(true);
+          expect(appended.length).toBeGreaterThan(0);
+          expect(originals()).toEqual(appended);
+        }
+        if (sameProfile) {
+          expect(
+            commands.findLast(c => c.command === "bootstrapStream" && c.part === "open")?.bytes
+          ).toBe(0);
+          expect(db.prepare("SELECT profile_hash FROM replica_state").pluck().get()).toBe(
+            state.profile_hash
+          );
+        }
+        await browser?.close();
+        await native.close();
+        native = startNative();
+        await edit();
+        page = await openBrowser();
+        await page.waitForFunction(() => typeof window.runReplicationUpgrade === "function");
+        if (injectFaults) {
+          const queue = () =>
+            db
+              .prepare(
+                "SELECT id,transaction_id,payload_hash FROM replica_capture_batches ORDER BY id"
+              )
+              .all();
+          const pending = queue();
+          expect(pending.length).toBeGreaterThan(0);
+          await expect(resume()).rejects.toThrow("REPLICA_STORAGE_FULL");
+          expect(queue()).toEqual(pending);
+          // 模拟队首被改写，移交不能吞掉损坏的原件或在其后追加的编辑。
+          const first = pending[0] as { id: number; transaction_id: string };
+          const replace = db.prepare(
+            "UPDATE replica_capture_batches SET transaction_id=? WHERE id=?"
+          );
+          replace.run(randomUUID(), first.id);
+          await expect(resume()).rejects.toThrow("REPLICA_UPGRADE_STALE");
+          replace.run(first.transaction_id, first.id);
+          expect(queue().slice(0, pending.length)).toEqual(pending);
+          expect(queue()).toHaveLength(pending.length + 1);
+        }
+      }
       report.upgrade = await page.evaluate(input => window.runReplicationUpgrade(input), {
         registration,
-        ...(localFirst ? { localFirst: true } : { policies: audit.policies }),
+        ...(localFirst || layoutReplay ? { localFirst: true } : { policies: audit.policies }),
         relayToken: relay?.token ?? "unused-upgrade-only",
         ...(fullNetwork
           ? { drainResources: true as const, resumeCurrent: true as const }
           : { upgradeOnly: true as const }),
         ...(coldOnly ? { receiveOnly: true as const, coldSource: true as const } : {}),
+        ...(reopened === "archive" || single ? { resumeCurrent: true as const } : {}),
+        ...(sameProfile ? { expectedProfileHash: state.profile_hash } : {}),
         ...(currentSchema
           ? { resumeCurrent: true as const, expectedProfileHash: state.profile_hash }
           : {}),
       });
+      if (layoutReplay) {
+        if (emptyWriter) expect(originals().slice(0, appended.length)).toEqual(appended);
+        if (reopened) {
+          const currentHash = db
+            .prepare("SELECT profile_hash FROM replica_state")
+            .pluck()
+            .get() as string;
+          const currentRevision = Number(
+            db
+              .prepare("SELECT value FROM schema_meta WHERE key='main_schema_version'")
+              .pluck()
+              .get()
+          );
+          const installed = readCapturePolicies(db, currentHash, currentRevision);
+          if (!installed) throw new Error("收尾后写入代声明丢失");
+          expect((await databaseProfile(db, installed)).hash).toBe(currentHash);
+        }
+        expect(
+          db.prepare("SELECT key FROM schema_meta WHERE key='replica:mobile-pending-upgrade'").get()
+        ).toBeUndefined();
+        expect(
+          db
+            .prepare(
+              "SELECT count(*) FROM replica_capture_batches WHERE json_type(configuration,'$.writeLayout') IS NOT NULL"
+            )
+            .pluck()
+            .get()
+        ).toBe(0);
+        await page.evaluate(input => window.runReplicationUpgrade(input), {
+          registration,
+          policies: auditMainReplicationCatalog(readReplicationCatalog(db)).policies,
+          prepareOffline: "once" as const,
+          relayToken: "unused-upgrade-only",
+        });
+      }
       report.upgradeElapsedMs = performance.now() - started;
+      if (meter) {
+        meter.finish(
+          businessSource ? "business-mobile" : pageBridge ? "mobile-bridge" : "mobile-restart",
+          {
+            edits,
+            saves,
+            reads,
+            requests: commands.filter(c => c.command === "snapshotOpen" && c.purpose === "upgrade")
+              .length,
+          }
+        );
+        meter = undefined;
+        if (archive) expect(archiveHash(db)).toBe(archive);
+      }
       if (restartReplay) {
         const resumed = readFileSync(join(root, "worker-diagnostics.log"), "utf8")
           .split("\n")
@@ -912,7 +1429,7 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       expect(current.checkpoint).toEqual(old.checkpoint);
       const byId = new Map(current.events.map(event => [event.id, event.payload]));
       for (const event of old.events) expect(byId.get(event.id)).toBe(event.payload);
-      if (fullNetwork) {
+      if (fullNetwork || largeCapture) {
         // 来源索引随原事件保留，发布确认以提供方原字节和冷重开零PUT核验。
         const previousEvents = new Set(old.events.map(event => event.id));
         expect(current.outbox).toEqual(
@@ -925,6 +1442,13 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
             left.event_id < right.event_id ? -1 : left.event_id === right.event_id ? 0 : 1
           )
         );
+      }
+      if (largeCapture) {
+        // 流式批次可以拆成多个事件，每个新事件都须有且只有一条待发原件。
+        expect(current.events.length).toBeGreaterThanOrEqual(
+          old.events.length + originalFactBatches + extraEdits + edited.size + layoutEdits
+        );
+      } else if (fullNetwork) {
         if (coldOnly) {
           expect(current.events).toEqual(old.events);
           expect((report.upgrade as { puts: string[] }).puts).toEqual([]);
@@ -946,11 +1470,70 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
         const outbox = new Set(current.outbox.map(event => event.event_id));
         for (const event of old.outbox) expect(outbox.has(event.event_id)).toBe(true);
         expect(current.events.length).toBe(
-          old.events.length + originalFactBatches + extraEdits + edited.size
+          old.events.length + originalFactBatches + extraEdits + edited.size + layoutEdits
         );
         expect(current.outbox.length).toBe(
-          old.outbox.length + originalFactBatches + extraEdits + edited.size
+          old.outbox.length + originalFactBatches + extraEdits + edited.size + layoutEdits
         );
+      }
+      if (layoutReplay) {
+        if (businessSource) {
+          await editing;
+          expect(edited.size).toBe(25);
+          for (const [id, text] of edited)
+            expect(
+              ContentDocumentTable.read(db, id)?.content[0]?.children?.[0]?.text === text
+            ).toBe(true);
+        } else
+          expect(
+            db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='0'").pluck().get()
+          ).toBe(1 + extraEdits + layoutEdits);
+        if (legacy) {
+          expect(
+            db.prepare("SELECT deletion_key FROM pomodoro_presets WHERE name='draft'").pluck().get()
+          ).toBe("unpublished");
+          expect(
+            db
+              .prepare(
+                `SELECT json_extract(m.value,'$.fields.deletion_key.values[0].value')
+                 FROM replica_events e, json_each(CAST(e.payload AS TEXT),'$.mutations') m
+                 WHERE json_extract(m.value,'$.row.table')='pomodoro_presets'`
+              )
+              .pluck()
+              .all()
+          ).toEqual(["unpublished"]);
+        }
+        if (legacyTables) {
+          expect(
+            db.prepare("SELECT value FROM workspace_preferences WHERE key='offline'").pluck().get()
+          ).toBe("draft");
+          expect(
+            db
+              .prepare(
+                `SELECT json_extract(m.value,'$.row.table') FROM replica_events e,
+                 json_each(CAST(e.payload AS TEXT),'$.mutations') m
+                 WHERE json_extract(m.value,'$.row.table') IN ('workspace_preferences','todo_recurrence_projection_state')`
+              )
+              .pluck()
+              .all()
+          ).toEqual(["workspace_preferences"]);
+        }
+        if (largeCapture)
+          expect(
+            db
+              .prepare(
+                "SELECT substr(name,1,1) FROM pomodoro_presets WHERE length(name)=720000 AND name=printf('%.*c',720000,substr(name,1,1)) ORDER BY name"
+              )
+              .pluck()
+              .all()
+          ).toEqual(["x", "y", "z"]);
+        expect(
+          db
+            .prepare(
+              "SELECT key FROM schema_meta WHERE key='replica:layout-prefix' OR key GLOB 'replica:capture-layout:*'"
+            )
+            .all()
+        ).toEqual([]);
       }
       expect(Number(db.prepare("SELECT count(*) FROM replica_capture_batches").pluck().get())).toBe(
         0
@@ -963,11 +1546,11 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       assertPlanningFilesReleased(file);
       expect(
         commands.some(item => item.command === "snapshotOpen" && item.purpose === "upgrade")
-      ).toBe(upgradeRequired && (!idle || idle === "stale"));
+      ).toBe(released || (upgradeRequired && (!idle || idle === "stale")));
       expect(
         report.diskInstalled === true ||
           commands.some(item => item.command === "bootstrapStream" && item.part === "commit")
-      ).toBe(upgradeRequired && (!idle || idle === "stale"));
+      ).toBe(released || (upgradeRequired && (!idle || idle === "stale")));
       if (idle)
         expect(commands.some(item => item.command === "upgrade" && item.part === "addColumn")).toBe(
           !currentSchema
@@ -984,6 +1567,7 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       report.passed = true;
       report.retainedSourceRecords = current.outbox.length;
     } finally {
+      meter?.finish("mobile-interrupted", { edits });
       clearTimeout(deadline);
       clearInterval(sampling);
       sample();
@@ -1017,6 +1601,7 @@ it.runIf(!!(process.env.TAU_MOBILE_FULL_UPGRADE_DB || process.env.TAU_MOBILE_FUL
       report.commands = commands;
       writeFileSync(join(root, "summary.json"), JSON.stringify(report, null, 2));
       expect(report.sourceUnchanged).toBe(true);
+      if (businessSource && report.passed) savePeer(file, businessFiles().mobile);
       console.info("[mobile-full-upgrade]", root);
     }
   },

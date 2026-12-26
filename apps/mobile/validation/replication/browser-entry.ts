@@ -1,3 +1,4 @@
+import { deliverBusinessChanges } from "./deliver-business";
 import type { FilePlanningFixture } from "./file-planning.worker";
 import "./actor-rejoin-entry";
 import {
@@ -1571,6 +1572,7 @@ window.runReplicationBrowser = runReplicationBrowser;
 window.runReplicationUpgrade = runReplicationUpgrade;
 
 export async function runReplicationUpgrade(input: {
+  peerFrames?: string[];
   localFirst?: boolean;
   registration: ReplicaRegistration;
   prepareOffline?: "once" | "pause";
@@ -1736,6 +1738,35 @@ export async function runReplicationUpgrade(input: {
       : after.observation.capture.profileHash !== input.registration.profileHash,
     "ordinary host did not activate the expected field profile"
   );
+  if (input.peerFrames && input.policies) {
+    const worker = await createMobileReplicaWorker(
+      { database: "library", configuration: after.observation.capture },
+      {
+        policies: input.policies,
+        profileAnchor: input.registration,
+        ...mainReplicaProtocolOptions(),
+      },
+      () => undefined,
+      transport
+    );
+    try {
+      await worker.endpoint.prepareLocal?.();
+      for (;;) {
+        const publication = await worker.endpoint.flushPublications?.();
+        if (
+          !publication ||
+          publication.failed.length ||
+          (publication.pending && !publication.hasMore)
+        )
+          throw new Error("移动端发布未完成");
+        if (!publication.pending) break;
+      }
+      await deliverBusinessChanges(worker.endpoint, input.peerFrames);
+      await worker.endpoint.reconcile();
+    } finally {
+      await worker.close();
+    }
+  }
   if (input.upgradeOnly) {
     setActiveDatabase("");
     return {

@@ -12,7 +12,8 @@ const require = createRequire(join(root, "apps/desktop/package.json"));
 const { build } = require("esbuild");
 const Database = require("better-sqlite3");
 const archive = [];
-for (const tag of ["v0.77.0", "mobile-v0.12.10"]) {
+const mobileUpgrade = "mobile-v0.13.3";
+for (const tag of ["v0.77.0", "mobile-v0.12.10", mobileUpgrade]) {
   const directory = mkdtempSync(join(tmpdir(), "tau-archived-profile-"));
   const database = new Database(":memory:");
   try {
@@ -49,13 +50,25 @@ for (const tag of ["v0.77.0", "mobile-v0.12.10"]) {
     database.defaultSafeIntegers();
     database.exec(readFileSync(join(schema, "main-replica.sql"), "utf8"));
     const profile = await compile(database);
-    const material = await encodeReplicaProfileMaterial(profile);
-    archive.push({
+    const identity = {
       protocolEpoch: require(join(schema, "replication-version.json")).protocolEpoch,
       schemaRevision: require(join(schema, "main-version.json")),
       profileHash: profile.hash,
-      deflate: deflateSync(material, { level: 9 }).toString("base64"),
-    });
+    };
+    // 旧移动端标记缺写入规则。公开同步材料不含本机表，必须另存发行版声明。
+    const material =
+      tag === mobileUpgrade
+        ? Buffer.from(JSON.stringify(profile.definition.policies))
+        : await encodeReplicaProfileMaterial(profile);
+    const entry = { ...identity, deflate: deflateSync(material, { level: 9 }).toString("base64") };
+    if (tag === mobileUpgrade) {
+      if (profile.hash !== require(join(schema, "replication-baseline.json")).profile.hash)
+        throw new Error("REPLICA_PROFILE_CHANGED");
+      writeFileSync(
+        join(root, "packages/database-replication/src/main/legacy-upgrade-rules.json"),
+        JSON.stringify(entry, null, 2) + "\n"
+      );
+    } else archive.push(entry);
     console.log(tag, profile.hash, material.length);
   } finally {
     database.close();

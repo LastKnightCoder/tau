@@ -532,6 +532,7 @@ class DatabaseModule implements Module {
     const context = this.replicaControlContext(name, check);
     const result = await setDesktopReplicaControl({
       ...context,
+      backgroundUpgradeDirectory: app.getPath("userData"),
       signal,
       request,
       resourceDirectory: libraryRegistry.paths(context.name).resources,
@@ -1005,6 +1006,7 @@ class DatabaseModule implements Module {
           assertCurrentSchema: () => assertCurrentMainSchema(database),
           migrateSchema,
           backgroundUpgradeDirectory: app.getPath("userData"),
+          historicalFiles: location.historicalRoots.map(root => join(root, location.name)),
           upgradeVerification: async () => ({
             directory: app.getPath("userData"),
             eventSchema: (await import("./domain-events")).domainEventSchema(database),

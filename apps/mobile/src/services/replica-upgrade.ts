@@ -48,7 +48,11 @@ export async function prepareActiveMobileReplicaUpgrade(
   )
     throw new Error("DATABASE_REPLACED");
   const capture = observation.capture;
-  if (!capture || !observation.state || observation.state.profileHash !== capture.profileHash)
+  if (
+    !capture ||
+    !observation.state ||
+    observation.state.profileHash !== (boundary?.replay?.profile ?? capture.profileHash)
+  )
     throw new Error("REPLICA_REGISTRATION_MIGRATION_REQUIRED: 原捕获与资料库不符，原材料保留");
   if (input.localOnly) {
     const policies =
@@ -60,6 +64,7 @@ export async function prepareActiveMobileReplicaUpgrade(
           command: "begin",
           scope: { database, configuration: capture },
           tables: mainReplicaCaptureTables(policies),
+          policies,
         },
       }),
       "replica_upgrade"
@@ -103,17 +108,42 @@ export async function prepareActiveMobileReplicaUpgrade(
   if (typeof result?.resumed !== "boolean")
     throw new Error("REPLICA_REPLY_INVALID: 升级续接回执无效，原材料保留");
   check();
-  if (!result.resumed)
-    await upgradeMobileReplicaWorker(
-      { database, configuration: capture },
-      registration,
-      check,
-      transport,
-      input.policies?.(resolveReplicationCatalog(observation.catalog)),
-      boundary,
-      input.signal,
-      boundary ? observation.catalog : undefined
-    );
+  if (!result.resumed) {
+    const handoff = async () => {
+      if (!boundary?.layout) return false;
+      check();
+      await requireCurrentReplicaRegistration(registrations, registration);
+      const remaining = await trackLibraryRequest(
+        transport<{ database: string; pending: boolean }>("replica_upgrade", {
+          payload: {
+            command: "handoff",
+            scope: { database, configuration: capture },
+            id: boundary.id,
+          },
+        }),
+        "replica_upgrade"
+      );
+      check();
+      if (remaining.database !== database || typeof remaining.pending !== "boolean")
+        throw new Error("DATABASE_REPLACED");
+      return remaining.pending;
+    };
+    if (boundary?.layout && boundary.replay?.segment === boundary.layout && !(await handoff()))
+      return;
+    do {
+      check();
+      await upgradeMobileReplicaWorker(
+        { database, configuration: capture },
+        registration,
+        check,
+        transport,
+        input.policies?.(resolveReplicationCatalog(observation.catalog)),
+        boundary,
+        input.signal,
+        boundary ? observation.catalog : undefined
+      );
+    } while (await handoff());
+  }
   await requireCurrentReplicaRegistration(registrations, registration);
 }
 

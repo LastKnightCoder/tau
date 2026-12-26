@@ -599,7 +599,13 @@ pub(crate) fn respond(
         }
         if header.first() == Some(&b'{') {
             let chunk = serde_json::from_slice(header).map_err(|_| INVALID)?;
-            return super::read_upgrade_chunk(chunk, validate_upgrade).map_err(|_| STALE.into());
+            return super::read_upgrade_chunk(chunk, validate_upgrade).map_err(|error| {
+                if error == super::FULL {
+                    error
+                } else {
+                    STALE.into()
+                }
+            });
         }
         read_request(owner, serde_json::from_slice(header).map_err(|_| INVALID)?)
     })();
@@ -607,6 +613,7 @@ pub(crate) fn respond(
         Ok(bytes) => response.status(200).body(bytes).unwrap(),
         Err(error) => {
             let status = match error.as_str() {
+                super::FULL => 507,
                 STALE => 409,
                 INVALID => 400,
                 _ => 500,

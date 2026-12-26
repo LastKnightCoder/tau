@@ -23,6 +23,7 @@ dependencies = [
  "image",
  "jieba-rs",
  "jni",
+ "libc",
  "objc2",
  "objc2-ui-kit",
  "ogg",

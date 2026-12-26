@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 #[path = "replica_commit_stream.rs"]
 mod stream;
+pub(crate) use stream::visit_migration;
 use stream::PreparedStream;
 
 #[cfg(test)]

@@ -312,12 +312,13 @@ pub(crate) fn execute(
             }
             // 复制后的校验或头部改写失败时也必须退役句柄，不能留下未计入预算的副本。
             let imported = (|| -> Result<(), String> {
-                super::replica_snapshot::copy_for_planning(
+                super::replica_snapshot::import_for_planning(
                     &lease.scope,
                     &snapshot,
                     size,
                     &hash,
                     &mut m.file,
+                    &m.path,
                 )?;
                 if m.file.metadata().map_err(io)?.len() != size || digest(&mut m.file)? != hash {
                     return Err(DAMAGED.into());

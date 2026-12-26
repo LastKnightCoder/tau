@@ -27,10 +27,11 @@ pub(super) fn verify(
         return Ok(false);
     }
     let config = &scope.configuration;
+    let profile_hash = super::replica_upgrade::pending::applied_profile(db, config)?;
     let saved: Option<Vec<u8>> = db
         .query_row(
             "SELECT material FROM replica_schema_versions WHERE profile_hash=?1",
-            [&config.profile_hash],
+            [&profile_hash],
             |r| r.get(0),
         )
         .optional()
@@ -46,7 +47,7 @@ pub(super) fn verify(
         )
         .map_err(|_| INVALID)?
     };
-    if replica_json::canonical_hash(&profile)? != config.profile_hash {
+    if replica_json::canonical_hash(&profile)? != profile_hash {
         return Err(INVALID.into());
     }
     let tables = profile["tables"].as_array().ok_or(INVALID)?;

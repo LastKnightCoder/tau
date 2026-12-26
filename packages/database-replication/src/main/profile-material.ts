@@ -15,8 +15,83 @@ import {
   encodeReplicaProfileMaterial,
   type ReplicaSchemaStep,
 } from "../schema-history";
-import { encodeUtf8 } from "../bytes";
-import { quoteIdentifier } from "../catalog";
+import { unzlibSync } from "fflate";
+import { Buffer, decodeUtf8, encodeUtf8 } from "../bytes";
+import legacyUpgrade from "./legacy-upgrade-rules.json";
+import { quoteIdentifier, readReplicationCatalog } from "../catalog";
+
+const rulesDigest = (key: string, material: string) =>
+  createHash("sha256").update(key).update(material).digest("hex");
+// 本机表不参与同步指纹。同一指纹的原定义仍用于同步历史，离线捕获按写入时的结构版本取声明。
+const rulesKey = (profile: string, revision: number) =>
+  `replica:definition:${profile}:rules:${revision}`;
+const rulesBudget = 4 * 1024 * 1024;
+
+export function rememberCapturePolicies(
+  db: Database.Database,
+  profile: ReplicationProfile,
+  revision: number
+) {
+  if (!profile.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const key = rulesKey(profile.hash, revision);
+  const material = canonicalJson(profile.definition.policies);
+  const value = rulesDigest(key, material) + material;
+  if (encodeUtf8(value).byteLength > rulesBudget)
+    throw new Error("REPLICA_PROFILE_MATERIAL_CAPACITY");
+  const result = db
+    .prepare(
+      "INSERT INTO schema_meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO NOTHING"
+    )
+    .run(key, value, Date.now());
+  if (
+    !result.changes &&
+    !db.prepare("SELECT 1 FROM schema_meta WHERE key=? AND value=?").get(key, value)
+  )
+    throw new Error("REPLICA_PROFILE_MATERIAL_DAMAGED: 同一结构版本的捕获声明不符");
+}
+
+export function readCapturePolicies(db: Database.Database, profile: string, revision: number) {
+  const key = rulesKey(profile, revision);
+  const value = db
+    .prepare(
+      "SELECT CASE WHEN length(CAST(value AS BLOB))<=? THEN value END FROM schema_meta WHERE key=?"
+    )
+    .pluck()
+    .get(rulesBudget, key);
+  if (value === undefined) return;
+  if (typeof value !== "string" || value.slice(0, 64) !== rulesDigest(key, value.slice(64)))
+    throw new Error("REPLICA_PROFILE_MATERIAL_DAMAGED");
+  return JSON.parse(value.slice(64)) as NonNullable<ReplicationProfile["definition"]>["policies"];
+}
+
+// 未封存规则的移动端只发布过这一版中间布局，调用方还须用实际目录核对发行指纹。
+export function legacyMobileUpgradeRules(epoch: number, revision: number) {
+  if (legacyUpgrade.protocolEpoch !== epoch || legacyUpgrade.schemaRevision !== revision) return;
+  const raw = unzlibSync(Buffer.from(legacyUpgrade.deflate, "base64"));
+  return {
+    profile: legacyUpgrade.profileHash,
+    policies: JSON.parse(decodeUtf8(raw)) as NonNullable<
+      ReplicationProfile["definition"]
+    >["policies"],
+  };
+}
+
+// 仅用于已知写入指纹的原件。捕获清单也含本机观察表，事实、投影和编号池由重编译后的完整指纹核对。
+export function completeLegacyPolicies(db: Database.Database, historical: ReplicationProfile) {
+  if (!historical.definition) throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+  const names = new Set(readReplicationCatalog(db).map(table => table.name));
+  const prior = { ...historical.definition.policies };
+  for (const [name, policy] of Object.entries(prior)) {
+    if (policy.scope === "local" && !names.has(name)) delete prior[name];
+  }
+  for (const name of names) {
+    if (Object.hasOwn(prior, name)) continue;
+    if (historical.tables.some(table => table.name === name))
+      throw new Error("REPLICA_PROFILE_MATERIAL_MISSING");
+    prior[name] = { scope: "local" };
+  }
+  return prior;
+}
 
 const pathKey = "replica:profile-path";
 export type ProfileAnchor = Pick<

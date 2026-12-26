@@ -667,6 +667,7 @@ async function createWorkerClient(
                       id,
                       offset: Reflect.get(incoming, "offset"),
                       length: Reflect.get(incoming, "length"),
+                      consume: mode === "upgrade" && Reflect.get(incoming, "consume") === true,
                     }
                   : data.command === "replica_snapshot_check"
                     ? {
@@ -1175,26 +1176,36 @@ export async function upgradeMobileReplicaWorker(
   boundary?: WorkerReplicaCalls["upgrade"]["input"]["boundary"],
   signal?: AbortSignal,
   catalog?: WorkerReplicaCalls["upgrade"]["input"]["catalog"]
-): Promise<void> {
-  const client = await createWorkerClient(
-    "upgrade",
-    scope,
-    { policies: {} },
-    check,
-    transport,
-    signal
-  );
-  try {
-    await client.request("upgrade", {
-      scope: client.scope,
-      anchor: structuredClone(anchor),
-      policies,
-      boundary,
-      catalog,
-    });
-  } finally {
-    await client.close();
-  }
+): Promise<WorkerReplicaCalls["upgrade"]["output"]> {
+  const run = async (resumeHistory: boolean) => {
+    const client = await createWorkerClient(
+      "upgrade",
+      scope,
+      { policies: {} },
+      check,
+      transport,
+      signal
+    );
+    try {
+      return await client.request("upgrade", {
+        scope: client.scope,
+        anchor: structuredClone(anchor),
+        policies,
+        boundary,
+        catalog,
+        resumeHistory,
+      });
+    } finally {
+      await client.close();
+    }
+  };
+  const result = await run(false);
+  if (result !== "resume-history") return result;
+  // 先关闭旧队列的 WASM 与页缓存，再为历史回放分配独立工作线程。
+  check();
+  const resumed = await run(true);
+  if (resumed === "resume-history") throw new Error("REPLICA_REPLY_INVALID");
+  return resumed;
 }
 
 export async function previewMobileRepairWorker(

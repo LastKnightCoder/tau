@@ -38,7 +38,24 @@ export async function databaseProfile(
   return profile;
 }
 
+// 只绑定到已经逆放的私有副本。旧触发器和索引只参与规则编译，不执行留底里的 SQL。
+const projected = new WeakMap<Database.Database, { cookie: unknown; tables: TableDefinition[] }>();
+
+export function bindCaptureCatalog(db: Database.Database, tables: TableDefinition[]) {
+  projected.set(db, { cookie: db.pragma("schema_version", { simple: true }), tables });
+}
+
 export function readReplicationCatalog(db: Database.Database): TableDefinition[] {
+  const saved = projected.get(db);
+  if (saved) {
+    if (saved.cookie !== db.pragma("schema_version", { simple: true }))
+      throw new Error("REPLICA_UPGRADE_STALE");
+    return structuredClone(saved.tables);
+  }
+  return resolveReplicationCatalog(readReplicationCatalogTables(db));
+}
+
+export function readReplicationCatalogTables(db: Database.Database): ReplicationCatalogTable[] {
   const tables = db
     .prepare(
       "SELECT name,sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
@@ -64,15 +81,13 @@ export function readReplicationCatalog(db: Database.Database): TableDefinition[]
   );
   const indexOrigins = db.prepare("SELECT origin FROM pragma_index_list(?)");
   const foreign = db.prepare('SELECT id,seq,"table","from","to" FROM pragma_foreign_key_list(?)');
-  return resolveReplicationCatalog(
-    tables.map(table => ({
-      ...table,
-      columns: columns.all(table.name),
-      indexOrigins: indexOrigins.all(table.name),
-      foreign: foreign.all(table.name),
-      ...(byTable.get(table.name) ?? { indexes: [], triggers: [] }),
-    })) as ReplicationCatalogTable[]
-  );
+  return tables.map(table => ({
+    ...table,
+    columns: columns.safeIntegers(false).all(table.name),
+    indexOrigins: indexOrigins.all(table.name),
+    foreign: foreign.safeIntegers(false).all(table.name),
+    ...(byTable.get(table.name) ?? { indexes: [], triggers: [] }),
+  })) as ReplicationCatalogTable[];
 }
 
 /** 原生宿主只读取SQL元数据，列与隐式外键的解释由共同逻辑完成。 */

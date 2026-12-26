@@ -50,13 +50,17 @@ async function copySnapshot(entry: string, job: BackupJob, check: () => void) {
 
 /** 升级在独立只读连接上固定快照，允许受管编辑继续追加。普通整理仍拒绝任何并发提交。 */
 export async function backupDesktopRollup(
-  source: Pick<ReplicaStore, "driver">,
+  source: Pick<ReplicaStore, "driver"> & { workspace?: string },
   check: () => void,
   pin = false,
   workerEntry = join(__dirname, "replica-backup-worker.js")
 ) {
   check();
-  const directory = await mkdtemp(join(tmpdir(), "tau-replica-rollup-"));
+  const directory = await mkdtemp(
+    source.workspace
+      ? join(source.workspace, `planning-${process.pid}-`)
+      : join(tmpdir(), "tau-replica-rollup-")
+  );
   const close = () => rm(directory, { recursive: true, force: true });
   try {
     check();

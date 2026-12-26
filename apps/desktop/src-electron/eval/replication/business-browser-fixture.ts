@@ -71,8 +71,9 @@ export async function openBusinessBrowserFixture(scenario: string) {
 
 export async function createBusinessBrowserServer(
   directory: string,
-  relayUrl: string,
-  nativeRequest: (input: unknown) => Promise<unknown>
+  relayUrl: string | undefined,
+  nativeRequest: (input: unknown) => Promise<unknown>,
+  entry: "business" | "index" = "business"
 ) {
   const site = join(directory, "site");
   await build({
@@ -81,7 +82,7 @@ export async function createBusinessBrowserServer(
     logLevel: "error",
     build: {
       outDir: site,
-      rolldownOptions: { input: resolve("../mobile/validation/replication/business.html") },
+      rolldownOptions: { input: resolve("../mobile/validation/replication", entry + ".html") },
     },
   });
   return createServer({
@@ -121,7 +122,7 @@ export async function createBusinessBrowserServer(
       hmr: false,
       host: "127.0.0.1",
       port: 0,
-      proxy: { "/objects": relayUrl, "/changes": relayUrl },
+      proxy: relayUrl ? { "/objects": relayUrl, "/changes": relayUrl } : undefined,
     },
   });
 }

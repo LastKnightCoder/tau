@@ -48,6 +48,7 @@ export async function createMobileCapturePlanner(
   storage?: MobileCaptureStorage,
   upgrade?: {
     original?: CapturedSourceConfiguration;
+    frozenStamp?: string;
     waitForForeground(): Promise<void>;
     openSnapshot(backlog: boolean): ReturnType<typeof openMobileReplicaFileSnapshot>;
   }
@@ -66,6 +67,13 @@ export async function createMobileCapturePlanner(
   const yieldToHost = () => yieldReplicaWorker(upgrade?.waitForForeground);
   const storeOptions = {
     ...options.storeOptions,
+    fileCapture: {
+      ...options.storeOptions?.fileCapture,
+      async yieldToHost() {
+        await yieldToHost();
+        check();
+      },
+    },
     pageSession: overlay
       ? {
           check,
@@ -94,6 +102,14 @@ export async function createMobileCapturePlanner(
       : undefined,
   };
   let backlog = false;
+  let frozenStamp = upgrade?.frozenStamp;
+  const accept = (stamp: string | null) => {
+    if (frozenStamp) {
+      if (!stamp) throw new Error("REPLICA_UPGRADE_STALE");
+      frozenStamp = stamp;
+    }
+    return stamp;
+  };
   const access: CapturedSourceAccess = {
     localInverse: true,
     yieldToHost,
@@ -117,11 +133,12 @@ export async function createMobileCapturePlanner(
                   target: { kind: "capture", receipts, witness, recovery, isolation },
                 },
                 transport
-              ),
+              ).then(accept),
           },
         }
       : {}),
     async observe() {
+      if (frozenStamp) return { stamp: frozenStamp, pending: true };
       const result = await request<
         Awaited<ReturnType<CapturedSourceAccess["observe"]>> & {
           pendingBatches?: number | null;
@@ -160,6 +177,7 @@ export async function createMobileCapturePlanner(
       );
     },
     async tail(input) {
+      if (frozenStamp) return { status: "snapshot-required" };
       const value = await request<
         | { status: "snapshot-required" }
         | {
@@ -180,17 +198,26 @@ export async function createMobileCapturePlanner(
           };
     },
     commit: input =>
-      request("replica_capture_commit", {
+      request<string | null>("replica_capture_commit", {
         scope: frozen,
         ...input,
         bytes: Buffer.from(input.bytes).toString("base64"),
-      }),
+      }).then(accept),
     check,
   };
+  const { confirmUpgrade } = options;
   const planner = new CapturedSourcePlanner(access, {
     ...options,
     storeOptions,
-    recovery: inlineCaptureRecovery,
+    confirmUpgrade:
+      confirmUpgrade &&
+      (async stamp => {
+        if (stamp !== frozenStamp) throw new Error("REPLICA_UPGRADE_STALE");
+        const token = await confirmUpgrade(stamp);
+        accept(token);
+        return token;
+      }),
+    recovery: frozenStamp ? undefined : inlineCaptureRecovery,
     configuration: upgrade?.original ?? frozen.configuration,
     createDriver: image => runtime.open(image),
   });

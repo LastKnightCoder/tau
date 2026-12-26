@@ -65,32 +65,18 @@ impl<'a, 'input> PreparedStream<'a, 'input> {
         if applied.status != ffi::SQLITE_OK {
             return Err(format!("Native apply refused: {}", applied.status));
         }
-        let mut output = PartsWriter {
-            db: proof,
-            sequence: 0,
-        };
-        session
-            .changeset_strm(&mut output)
-            .map_err(|e| e.to_string())?;
-        drop(session);
-        let mut input = PartsReader {
-            db: proof,
-            sequence: 0,
-            current: std::io::Cursor::new(Vec::new()),
-        };
         let mut matched = 0u64;
-        if output.sequence > 0 {
-            let mut consume = proof
-                .prepare("UPDATE expected SET count=count-1 WHERE digest=?1 AND count>0")
-                .map_err(|e| e.to_string())?;
-            replica_native::visit_stream(&mut input, |row| {
-                if consume.execute([row.digest()]).map_err(|e| e.to_string())? != 1 {
-                    return Err("Unexpected native side effects; transaction rolled back".into());
-                }
-                matched += 1;
-                Ok(())
-            })?;
-        }
+        let mut consume = proof
+            .prepare("UPDATE expected SET count=count-1 WHERE digest=?1 AND count>0")
+            .map_err(|e| e.to_string())?;
+        visit_session(proof, &mut session, |row| {
+            if consume.execute([row.digest()]).map_err(|e| e.to_string())? != 1 {
+                return Err("Unexpected native side effects; transaction rolled back".into());
+            }
+            matched += 1;
+            Ok(())
+        })?;
+        drop(session);
         if matched != self.expected {
             return Err("Unexpected native side effects; transaction rolled back".into());
         }
@@ -99,6 +85,42 @@ impl<'a, 'input> PreparedStream<'a, 'input> {
         Ok((applied_at.duration_since(started), verified))
     }
 }
+pub(crate) fn visit_migration(
+    session: &mut rusqlite::session::Session<'_>,
+    visit: impl FnMut(replica_native::RowChange) -> Result<(), String>,
+) -> Result<(), String> {
+    if session.is_empty() {
+        return Ok(());
+    }
+    let proof = Connection::open("").map_err(|e| e.to_string())?;
+    proof.execute_batch("PRAGMA journal_mode=OFF;PRAGMA cache_size=-1024;CREATE TABLE actual_parts(id INTEGER PRIMARY KEY,bytes BLOB NOT NULL);BEGIN").map_err(|e| e.to_string())?;
+    visit_session(&proof, session, visit)
+}
+
+fn visit_session(
+    proof: &Connection,
+    session: &mut rusqlite::session::Session<'_>,
+    visit: impl FnMut(replica_native::RowChange) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut output = PartsWriter {
+        db: proof,
+        sequence: 0,
+    };
+    session
+        .changeset_strm(&mut output)
+        .map_err(|e| e.to_string())?;
+
+    let mut input = PartsReader {
+        db: proof,
+        sequence: 0,
+        current: std::io::Cursor::new(Vec::new()),
+    };
+    if output.sequence > 0 {
+        replica_native::visit_stream(&mut input, visit)?;
+    }
+    Ok(())
+}
+
 struct PartsWriter<'a> {
     db: &'a Connection,
     sequence: i64,

@@ -259,7 +259,7 @@ fn execute_scoped(
                     }
                     replica_bootstrap::uninitialized(db, &scope.configuration)?;
                 }
-                Target::Upgrade { .. } => super::replica_upgrade::ready(db, &scope)?,
+                Target::Upgrade { .. } => super::replica_upgrade::ready_for_window(db, &scope)?,
                 Target::Capture { .. } => {
                     super::capture::verify_configuration(db, &scope.configuration)?
                 }
