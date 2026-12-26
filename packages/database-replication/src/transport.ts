@@ -178,6 +178,12 @@ function transientRollupRead(error: unknown): boolean {
 export type ReplicaWatchState = "connected" | "reconnecting" | "disconnected" | "unsupported";
 export interface ReplicaObjectProvider {
   /** 仅显式支持成员撤权与父根条件提交的目标提供。 */
+  acknowledgeArchive?(request: {
+    command: "ack";
+    scope: ReplicaArchiveScope;
+    actor: string;
+    digest: string;
+  }): Promise<void>;
   archive?(request: ReplicaArchiveCommand): Promise<unknown>;
   /** 目标重绑后，等传输任务撤销旧轮次并清空水位再放行请求。 */
   beginRound?(reset: () => Promise<void>): Promise<void>;

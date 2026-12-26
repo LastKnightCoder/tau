@@ -36,6 +36,8 @@ export interface SyncChangeBatch {
 
 /** 与现有同步消费者保持相同的字节接口和返回语义。 */
 export interface SyncProvider {
+  /** 可选的资料库归档协商与提交。服务未为当前目标启用时仍使用普通文件接口。 */
+  archive?(request: unknown): Promise<unknown>;
   uploadFile(objectName: string, content: Uint8Array): Promise<boolean>;
   downloadFile(objectName: string): Promise<Uint8Array>;
   /** 对实际对象字节计算本轮挑战摘要，旧服务不支持时返回 null。 */

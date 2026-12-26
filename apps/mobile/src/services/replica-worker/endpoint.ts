@@ -448,6 +448,7 @@ async function createWorkerClient(
             await trackLibraryRequest(
               checkpointProvider.archive({
                 command: data.command,
+                ...(data.command === "register" ? { actor } : {}),
                 scope,
                 ...(archivePin && data.command === "register"
                   ? { pin: { target: archivePin.target, root: archivePin.root } }

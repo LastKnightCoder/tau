@@ -1,0 +1,448 @@
+// @vitest-environment node
+import { randomUUID } from "node:crypto";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { expect, it, vi } from "vitest";
+import { canonicalJson } from "@tau/db-schema/replication";
+import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
+import {
+  readReplicaArchive,
+  runReplicaArchive,
+  type ReplicaArchiveScope,
+  type ReplicaArchiveState,
+} from "@tau/database-replication/archive-coordinator";
+import { inspectArchiveProgress } from "@tau/database-replication/archive-progress";
+import { resumeReplicaArchive } from "@tau/database-replication/archive-resume";
+import {
+  AutomaticReplicaSync,
+  bytesHash,
+  libraryObjectRoot,
+  schemaHistoryObjectName,
+} from "@tau/database-replication/transport";
+import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
+import { readArchiveDirectory } from "@tau/database-replication/archive-pages";
+import { encodeReplicaSchemaHistory } from "@tau/database-replication/schema-history";
+import { ReplicaStore } from "@tau/database-replication/store";
+import type { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
+import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
+import { importReplicaRollup } from "@tau/database-replication/rollup-import";
+import { readReplicaJoinSource } from "@tau/database-replication/rollup-join";
+import { startArchiveProvider } from "./archive-provider-fixture";
+import { namespace, peer, policies, schema } from "./fixture";
+
+vi.mock("electron", () => ({ app: { getVersion: () => "0.78.4" } }));
+const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+const check = () => undefined;
+const transfer = async (
+  store: ReplicaStore,
+  provider: PluginReplicaProvider | ReplicaProviderSession,
+  revision = 1
+) => {
+  const previous = store.previousProfiles[0];
+  const session = new AutomaticReplicaSync(
+    store,
+    provider,
+    revision,
+    60000,
+    undefined,
+    previous ? { schemaRevision: 1, profile: previous.hash } : undefined
+  );
+  try {
+    await session.start();
+    await session.flush();
+  } finally {
+    await session.stop();
+  }
+};
+async function publish(
+  scope: ReplicaArchiveScope,
+  store: ReplicaStore,
+  provider: PluginReplicaProvider | ReplicaProviderSession,
+  checkInvalid = false
+) {
+  const root = libraryObjectRoot(scope.source, scope.epoch);
+  const result = await runReplicaArchive({
+    scope,
+    provider,
+    actor: store.configuration.actor,
+    check,
+    now: () => Date.now() + 31 * 86400000,
+    inspect: async state => ({
+      candidate: (await inspectArchiveProgress(store)).candidate,
+      members: state.members,
+      bytes: 0,
+    }),
+    build: async task => {
+      const id = await buildReplicaArchive({
+        store,
+        provider,
+        task,
+        policies,
+        options: { ...options, previousProfiles: store.previousProfiles },
+        schemaRevision: scope.schemaRevision,
+        check,
+      });
+      if (!id) throw new Error("未能构建正式基线");
+      if (checkInvalid) {
+        const path = root + "archive-v1/roots/";
+        const data = await provider.get(path + id + ".bin");
+        if (!data) throw new Error("缺少本次归档");
+        const invalid = JSON.parse(Buffer.from(data).toString());
+        invalid.header.currentRowCount++;
+        const raw = Buffer.from(canonicalJson(invalid));
+        const hash = bytesHash(raw);
+        await provider.putImmutable(path + hash + ".bin", raw);
+        await expect(
+          provider.archive?.({ command: "commit", scope, task, root: hash })
+        ).rejects.toThrow();
+        expect((await readReplicaArchive(provider, scope))?.parent).toBe(task.parent);
+      }
+      return id;
+    },
+  });
+  const state = await readReplicaArchive(provider, scope);
+  if (!state) throw new Error("缺少归档回执");
+  expect(state.parent).toBe(result);
+  return state;
+}
+
+it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1")(
+  "真实插件与服务按目录开放归档，校验原件后回收，旧设备和空库仍能接续",
+  async ({ onTestFinished }) => {
+    const writer = await peer(undefined, ":memory:", "desktop", { storeOptions: options });
+    const runtime = await WasmReplicaRuntime.create();
+    const slow = await peer(writer.checkpoint(), ":memory:", "phone", {
+      storeOptions: options,
+      driver: runtime.open(),
+    });
+    onTestFinished(() => {
+      writer.close();
+      slow.close();
+    });
+    const scope = {
+      ...namespace,
+      schemaRevision: 1,
+      protocolEpoch: 1,
+      profile: writer.profile.hash,
+      checkpoint: writer.checkpoint().id,
+    };
+    const root = libraryObjectRoot(scope.source, scope.epoch);
+    const f = await startArchiveProvider(scope, onTestFinished);
+    const ordinary = await f.connect("ordinary");
+    expect(ordinary.archive).toBeUndefined();
+    const example = root + "ordinary.bin";
+    const bytes = Buffer.from("plain");
+    await ordinary.putImmutable(example, bytes);
+    expect(await ordinary.get(example)).toEqual(new Uint8Array(bytes));
+    let owner = await f.connect("desktop");
+    let phone = await f.connect("phone");
+    const read = async (provider = owner) => {
+      const result = await readReplicaArchive(provider, scope);
+      if (!result) throw new Error("当前服务没有协商受控归档");
+      return result;
+    };
+    const initial = await read();
+    expect(await read(phone)).toEqual(initial);
+    const insert = (store: ReplicaStore, title: string, body: string) =>
+      store.write(db => db.prepare("INSERT INTO notes(title,body)VALUES(?,?)").run(title, body));
+    insert(writer, "old", "a".repeat(1048577));
+    writer.write(db => db.exec("UPDATE notes SET body='at cut'"));
+    await transfer(writer, owner);
+    await transfer(slow, phone);
+    await transfer(writer, owner);
+    insert(writer, "late", "b".repeat(1048577));
+    await transfer(writer, owner);
+    const events = writer
+      .frames()
+      .map(frame => root + "data/epoch-1/events/" + bytesHash(frame) + ".bin");
+    expect(slow.peerPosition().applied.desktop).toBe("2");
+    expect(events).toHaveLength(3);
+    const first = await publish(scope, writer, owner, true);
+    expect(first.covered.desktop).toBe("2");
+    const collect = (state: ReplicaArchiveState) =>
+      owner.archive?.({
+        command: "collect",
+        scope,
+        target: state.target,
+        root: state.parent,
+        revision: state.revision,
+      });
+    await expect(collect(first)).rejects.toThrow("REPLICA_DELETE_FORBIDDEN");
+    expect((await read()).reclaimed).toBe(false);
+    await f.start();
+    owner = await f.connect("desktop");
+    phone = await f.connect("phone");
+    expect(await read()).toEqual(first);
+    const archive = root + "archive-v1/";
+    const metadata = await owner.get(archive + "roots/" + first.parent + ".bin");
+    if (!metadata) throw new Error("缺少正式根");
+    const directory = JSON.parse(Buffer.from(metadata).toString()).pages.fields;
+    const field = await readArchiveDirectory(owner, archive, "fields", directory).next();
+    if (field.done) throw new Error("后段大字段未入归档");
+    for (const name of ["directories/*.bin", "pages/*.bin", "pages/" + field.value + ".bin"]) {
+      const [path] = f.files(archive + name);
+      const original = readFileSync(path);
+      try {
+        if (name.includes("*")) writeFileSync(path, Buffer.alloc(original.length));
+        else rmSync(path);
+        await expect(collect(first)).rejects.toThrow();
+        expect((await read()).reclaimed).toBe(false);
+        for (const name of events) expect(await owner.get(name)).toBeInstanceOf(Uint8Array);
+      } finally {
+        writeFileSync(path, original);
+      }
+    }
+    await collect(first);
+    expect((await read()).reclaimed).toBe(true);
+    await expect(collect(first)).resolves.toMatchObject({ deleted: 0, bytes: 0 });
+    for (const name of events.slice(0, 2)) expect(await owner.get(name)).toBeUndefined();
+    expect(await owner.get(events[2])).toBeInstanceOf(Uint8Array);
+    expect(
+      await resumeReplicaArchive({ store: writer, provider: owner, state: first, check })
+    ).toBe(true);
+    insert(slow, "offline", "preserve");
+    await transfer(slow, phone);
+    await transfer(writer, owner);
+    await transfer(slow, phone);
+    expect(slow.logicalRows()).toEqual(writer.logicalRows());
+    expect(await resumeReplicaArchive({ store: slow, provider: phone, state: first, check })).toBe(
+      true
+    );
+    const second = await publish(scope, slow, phone);
+    expect(second.covered).toMatchObject({ desktop: "3", phone: "1" });
+    await expect(collect(first)).rejects.toThrow();
+    await collect(second);
+    expect(await owner.get(root + "archive-v1/roots/" + first.parent + ".bin")).toBeUndefined();
+    const fresh = await f.connect("new");
+    const join = async (state: ReplicaArchiveState) =>
+      readReplicaJoinSource(
+        fresh,
+        {
+          sourceId: scope.source,
+          epoch: scope.epoch,
+          schemaRevision: 1,
+          profileHash: scope.profile,
+          actor: "new",
+          archive: { target: state.target, root: state.parent, checkpoint: scope.checkpoint },
+        },
+        writer.profile,
+        1
+      );
+    await expect(join(first)).rejects.toThrow();
+    expect((await read()).members).toEqual(["desktop", "phone"]);
+    const source = await join(second);
+    if (!("rollup" in source)) throw new Error("未从正式根恢复");
+    const driver = runtime.open();
+    driver.db.exec(schema);
+    const joined = await importReplicaRollup({
+      driver,
+      policies,
+      configuration: { ...namespace, actor: "new" },
+      options,
+      ...source,
+    });
+    onTestFinished(() => joined.close());
+    joined.assertOriginalReplay();
+    expect(joined.logicalRows()).toEqual(writer.logicalRows());
+    insert(joined, "new", "after join");
+    await transfer(joined, fresh);
+    await transfer(writer, owner);
+    expect(joined.logicalRows()).toEqual(writer.logicalRows());
+  },
+  90000
+);
+
+it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1").for(["相同规则", "升级规则"])(
+  "旧插件与新服务、新插件与旧服务继续普通收发，%s原目录显式切换后等待每个客户端确认",
+  { timeout: 90000 },
+  async (mode, { onTestFinished }) => {
+    let writer = await peer(undefined, ":memory:", "desktop", { storeOptions: options });
+    let slow = await peer(writer.checkpoint(), ":memory:", "phone", {
+      storeOptions: options,
+      driver: (await WasmReplicaRuntime.create()).open(),
+    });
+    onTestFinished(() => {
+      writer.close();
+      slow.close();
+    });
+    const scope = {
+      ...namespace,
+      schemaRevision: 1,
+      protocolEpoch: 1,
+      profile: writer.profile.hash,
+      checkpoint: writer.checkpoint().id,
+    };
+    const f = await startArchiveProvider(scope, onTestFinished, true);
+    const next = await f.connect("desktop");
+    expect(next.archive).toBeUndefined();
+    writer.write(db => db.exec("INSERT INTO notes(title,body) VALUES('saved','old')"));
+    await transfer(writer, next);
+    await transfer(slow, await f.connect("phone", true));
+    await transfer(writer, next);
+    expect(slow.logicalRows()).toEqual(writer.logicalRows());
+    const extra = "ALTER TABLE notes ADD COLUMN extra TEXT";
+    const index = "CREATE INDEX by_body ON notes(body)";
+    const initial = writer.profile;
+    let schemaHistory: string | undefined;
+    if (mode === "升级规则") {
+      // 桌面跳过了手机写入 extra 的中间版，主配对历史中没有该规则。
+      const upgrade = async (store: ReplicaStore, sql: string) => {
+        const { driver, configuration } = store;
+        store.close({ keepDatabase: true });
+        driver.db.exec(sql);
+        return ReplicaStore.open(
+          driver,
+          configuration,
+          policies,
+          undefined,
+          undefined,
+          {},
+          { ...options, previousProfiles: [...store.previousProfiles, store.profile] }
+        );
+      };
+      slow = await upgrade(slow, extra);
+      slow.write(db => db.exec("UPDATE notes SET extra='from v2'"));
+      await transfer(slow, await f.connect("phone", true), 2);
+      const middle = { schemaRevision: 2, profile: slow.profile.hash };
+      slow = await upgrade(slow, index);
+      writer = await upgrade(writer, extra + ";" + index);
+      writer.write(db => db.exec("UPDATE notes SET body='before migration'"));
+      await transfer(writer, next, 3);
+      const history = await encodeReplicaSchemaHistory({
+        ...namespace,
+        steps: [
+          { schemaRevision: 1, profile: initial },
+          { schemaRevision: 3, profile: writer.profile },
+        ],
+      });
+      schemaHistory = history.hash;
+      await next.putImmutable(
+        schemaHistoryObjectName(scope.source, scope.epoch, history.hash),
+        history.bytes
+      );
+      scope.schemaRevision = 3;
+      scope.profile = writer.profile.hash;
+      const path = { dataScope: { schemaRevision: 1, profile: initial.hash }, schemaHistory };
+      await f.start("invalid", path);
+      await f.start("import", { ...path, additionalProfiles: [middle] });
+    } else await f.start("import");
+    const old = await f.connect("ordinary", true);
+    expect(old.archive).toBeUndefined();
+    const root = libraryObjectRoot(scope.source, scope.epoch);
+    const name = root + "ordinary.bin";
+    await old.putImmutable(name, new Uint8Array([1]));
+    expect(await (await f.connect("ordinary")).get(name)).toEqual(new Uint8Array([1]));
+    const previous = await f.connect("desktop", true);
+    await expect(previous.putImmutable(name, new Uint8Array([1]))).rejects.toThrow("403");
+    const desktop = new ReplicaProviderSession(() => f.connect("desktop"));
+    const phone = new ReplicaProviderSession(() => f.connect("phone"));
+    onTestFinished(async () => {
+      await desktop.close();
+      await phone.close();
+    });
+    await desktop.ensureConnected();
+    expect((await readReplicaArchive(desktop, scope))?.blocked).toBe(true);
+    await transfer(writer, desktop, scope.schemaRevision);
+    expect((await readReplicaArchive(desktop, scope))?.blocked).toBe(true);
+    writer.write(db => db.exec("UPDATE notes SET body='during upgrade'"));
+    await transfer(writer, desktop, scope.schemaRevision);
+    await transfer(slow, phone, scope.schemaRevision);
+    const ready = await readReplicaArchive(desktop, scope);
+    if (!ready || ready.blocked) throw new Error("已升级的设备没有解除归档等待");
+    expect(slow.logicalRows()).toEqual(writer.logicalRows());
+    slow.write(db => db.exec("UPDATE notes SET body='returned'"));
+    await transfer(slow, phone, scope.schemaRevision);
+    await transfer(writer, desktop, scope.schemaRevision);
+    await transfer(slow, phone, scope.schemaRevision);
+    expect(writer.driver.db.prepare("SELECT body FROM notes").pluck().get()).toBe("returned");
+    expect(await readReplicaArchive(desktop, scope)).toMatchObject({
+      members: ["desktop", "phone"],
+      covered: {},
+    });
+    const expected =
+      mode === "升级规则" ? { desktop: "3", phone: "2" } : { desktop: "2", phone: "1" };
+    for (const store of [writer, slow])
+      expect((await inspectArchiveProgress(store)).candidate).toMatchObject(expected);
+    const { revision, covered, target, parent, members } = ready;
+    const task = (owner: string) => ({
+      ...scope,
+      revision,
+      covered,
+      target,
+      parent,
+      members,
+      candidate: expected,
+      owner,
+      round: randomUUID(),
+    });
+    const left = task("desktop"),
+      right = task("phone");
+    await Promise.all([
+      desktop.archive?.({ command: "claim", scope, task: left }),
+      phone.archive?.({ command: "claim", scope, task: right }),
+    ]);
+    const lease = (await readReplicaArchive(desktop, scope))?.task;
+    expect([left, right]).toContainEqual(lease);
+    expect((await readReplicaArchive(phone, scope))?.task).toEqual(lease);
+    const current =
+      lease?.owner === "desktop"
+        ? await publish(scope, writer, desktop)
+        : await publish(scope, slow, phone);
+    expect(current.covered).toEqual(expected);
+    const collect = () =>
+      desktop.archive?.({
+        command: "collect",
+        scope,
+        target: current.target,
+        root: current.parent,
+        revision: current.revision,
+      });
+
+    if (schemaHistory) {
+      const [witness] = f.files(root + "schema/epoch-1/2/*.json");
+      const raw = readFileSync(witness);
+      try {
+        rmSync(witness);
+        await expect(collect()).rejects.toThrow();
+        expect((await readReplicaArchive(desktop, scope))?.reclaimed).toBe(false);
+      } finally {
+        writeFileSync(witness, raw);
+      }
+    }
+    await collect();
+    expect((await readReplicaArchive(desktop, scope))?.reclaimed).toBe(true);
+    if (schemaHistory) {
+      const fresh = await f.connect("new");
+      const source = await readReplicaJoinSource(
+        fresh,
+        {
+          sourceId: scope.source,
+          epoch: scope.epoch,
+          profileHash: scope.profile,
+          schemaRevision: 3,
+          dataScope: { schemaRevision: 1, profile: initial.hash },
+          schemaHistory,
+          actor: "new",
+          archive: { target: current.target, root: current.parent, checkpoint: scope.checkpoint },
+        },
+        writer.profile,
+        3
+      );
+      if (!("rollup" in source)) throw new Error("未从新基线恢复");
+      const driver = (await WasmReplicaRuntime.create()).open();
+      driver.db.exec(schema + extra + ";" + index);
+      const joined = await importReplicaRollup({
+        driver,
+        configuration: { ...namespace, actor: "new" },
+        policies,
+        options: { ...options, previousProfiles: [initial] },
+        ...source,
+      });
+      onTestFinished(() => joined.close());
+      joined.assertOriginalReplay();
+      expect(driver.db.prepare("SELECT body, extra FROM notes").get()).toEqual({
+        body: "returned",
+        extra: "from v2",
+      });
+    }
+  }
+);

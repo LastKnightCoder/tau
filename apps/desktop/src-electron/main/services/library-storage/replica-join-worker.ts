@@ -76,7 +76,18 @@ export async function runReplicaJoinWorker(input: DesktopReplicaJoin, owned: () 
           bound = true;
         }
         const pin = pairing.archive;
+        const registration =
+          request.command === "register" ? await registrations.read(scope) : undefined;
+        if (
+          request.command === "register" &&
+          (!registration ||
+            registration.epoch !== pairing.epoch ||
+            registration.providerId !== enrollment.providerId)
+        )
+          throw new Error("REPLICA_SCOPE_INVALID");
+        check();
         const state = await checkpointProvider.archive({
+          ...(registration ? { actor: registration.actor } : {}),
           command: request.command,
           scope: {
             source: pairing.sourceId,

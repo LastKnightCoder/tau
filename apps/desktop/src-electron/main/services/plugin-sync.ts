@@ -87,7 +87,7 @@ export class PluginSyncSessions {
           else state?.(event.state);
         }),
       { pluginId, config }
-    );
+    ).negotiateArchive();
   }
   acceptEvent(owner: number, event: SyncRendererEvent): void {
     if (!event || typeof event.session !== "string" || typeof event.subscription !== "string")

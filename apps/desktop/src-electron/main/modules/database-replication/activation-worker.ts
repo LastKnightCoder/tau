@@ -235,6 +235,7 @@ export function runActivationWorker(
               const pin = job.anchor.archive;
               value = await handlers.join.archive({
                 command: op,
+                ...(op === "register" ? { actor: job.configuration.actor } : {}),
                 scope: {
                   source: job.configuration.source,
                   epoch: job.configuration.epoch,

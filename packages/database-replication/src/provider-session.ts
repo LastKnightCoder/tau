@@ -196,6 +196,11 @@ export class ReplicaProviderSession implements ReplicaObjectProvider {
   async ensureConnected(): Promise<void> {
     await this.request(async () => undefined);
   }
+  get acknowledgeArchive(): ReplicaObjectProvider["acknowledgeArchive"] {
+    return this.provider?.acknowledgeArchive
+      ? input => this.request(async provider => provider.acknowledgeArchive?.(input))
+      : undefined;
+  }
   get archive(): ReplicaObjectProvider["archive"] {
     return this.provider?.archive
       ? command => this.request(async provider => provider.archive?.(command))

@@ -3,13 +3,14 @@ import { createHash } from "./crypto";
 import type { ReplicaIndex, ReplicaIndexCursor } from "./transfer-receipt";
 import { isReplicaBytes } from "./bytes";
 import { recordReplicaProviderFailure } from "./diagnostics";
-import { bytesHash, ReplicaProviderCursorExpired } from "./transport";
+import { libraryObjectRoot, bytesHash, ReplicaProviderCursorExpired } from "./transport";
 import type { ReplicaObjectProvider } from "./transport";
 import { replicaHttpFailure } from "./schedule";
 import { replicaDeletionNames, deleteReplicaObjects } from "./object-deletion";
 
 type Call = (
   method:
+    | "archive"
     | "fileExists"
     | "downloadFile"
     | "proveObject"
@@ -23,6 +24,9 @@ type Call = (
 
 export class PluginReplicaProvider implements ReplicaObjectProvider {
   #closed = false;
+  #supportsArchive = false;
+  archive?: ReplicaObjectProvider["archive"];
+  acknowledgeArchive?: ReplicaObjectProvider["acknowledgeArchive"];
   #closing: Promise<void> | undefined;
   readonly targetIdentity?: string;
   readonly index?: NonNullable<ReplicaObjectProvider["index"]>;
@@ -56,6 +60,7 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
         .update(canonicalJson([root, target.pluginId, target.config]))
         .digest("hex");
     if (capabilities && typeof capabilities === "object") {
+      this.#supportsArchive = Reflect.get(capabilities, "archive") === true;
       if (Reflect.get(capabilities, "proveObject") === true)
         this.proveObject = async (name, nonce) => {
           this.name(name);
@@ -110,6 +115,37 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
             }
           );
         };
+    }
+  }
+  async negotiateArchive(): Promise<this> {
+    if (!this.#supportsArchive || this.archive) return this;
+    try {
+      const reply = await this.request("archive", [{ command: "capability", root: this.root }]);
+      if (!reply || typeof reply !== "object") throw new Error("REPLICA_ARCHIVE_INVALID");
+      const supported = Reflect.get(reply, "archive");
+      if (supported === 0) return this;
+      if (supported !== 1) throw new Error("REPLICA_ARCHIVE_INVALID");
+      const send = (
+        input:
+          | Parameters<NonNullable<ReplicaObjectProvider["archive"]>>[0]
+          | Parameters<NonNullable<ReplicaObjectProvider["acknowledgeArchive"]>>[0]
+      ) => {
+        if (libraryObjectRoot(input.scope.source, input.scope.epoch) !== this.root)
+          throw new Error("REPLICA_SCOPE_INVALID");
+        return this.request("archive", [input]);
+      };
+      this.archive = send;
+      if (Reflect.get(reply, "requiresAck") === true)
+        this.acknowledgeArchive = async input => {
+          const result = await send(input);
+          if (!result || typeof result !== "object" || Reflect.get(result, "accepted") !== true)
+            throw new Error("REPLICA_ARCHIVE_INVALID");
+          this.acknowledgeArchive = undefined;
+        };
+      return this;
+    } catch (error) {
+      await this.close().catch(() => undefined);
+      throw error;
     }
   }
   isCurrent(): boolean {

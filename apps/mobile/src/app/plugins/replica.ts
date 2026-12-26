@@ -119,5 +119,5 @@ export async function openMobileReplicaProvider(
       };
     },
     { pluginId: registration.providerId, config }
-  );
+  ).negotiateArchive();
 }

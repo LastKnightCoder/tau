@@ -1,3 +1,4 @@
+import { replicaArchiveScope } from "./archive-coordinator";
 import { replicaDeviceRetired } from "./progress";
 import { canonicalJson, decodeReplicaPeerRecord } from "@tau/db-schema/replication";
 import { PeerBundle, peerBundleName } from "./peer-bundle";
@@ -657,6 +658,16 @@ export class ReplicaPeerChannel {
       // 本轮刚确认过旧水位。新水位按内容寻址，写后仍从目标读回并核对原件。
       if (!indexed || !confirmed)
         await this.publish(record, indexed || (!confirmed && !!this.currentDigest), confirmed);
+      if (this.provider.acknowledgeArchive) {
+        const watermark = decodeReplicaPeerRecord(record);
+        if (watermark.kind === "watermark" && watermark.settled)
+          await this.provider.acknowledgeArchive({
+            command: "ack",
+            scope: replicaArchiveScope(watermark),
+            actor: watermark.actor,
+            digest: bytesHash(record),
+          });
+      }
     }
     return this.view();
   }

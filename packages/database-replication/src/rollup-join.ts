@@ -287,7 +287,7 @@ export async function readReplicaJoinSource(
         await provider.archive({
           command,
           scope,
-          ...(command === "register" ? { pin: { target: pin.target, root: pin.root } } : {}),
+          ...(command === "register" ? { actor, pin: { target: pin.target, root: pin.root } } : {}),
         }),
         scope
       );
@@ -354,7 +354,7 @@ export async function readReplicaJoinSource(
     )
       invalidArchive();
     const registered = readReplicaArchiveState(
-      await provider.archive({ command: "register", scope: initial }),
+      await provider.archive({ command: "register", scope: initial, actor: origin.actor }),
       initial
     );
     if (

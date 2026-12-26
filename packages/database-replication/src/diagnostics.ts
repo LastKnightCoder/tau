@@ -639,6 +639,7 @@ const reasons = new Set([
   "deleteObjects",
   "proveObject",
   "proveObjects",
+  "archive",
   "history-proof",
   "replay-unchanged",
   "storage-snapshot",

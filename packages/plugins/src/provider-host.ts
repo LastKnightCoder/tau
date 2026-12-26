@@ -187,6 +187,7 @@ export class RendererSyncRegistry {
       ] as const)
         if (typeof provider?.[method] !== "function") throw new Error("同步提供方实现不完整");
       const capabilities = {
+        ...(typeof provider.archive === "function" && { archive: true }),
         ...(typeof provider.proveObject === "function" && { proveObject: true }),
         ...(typeof provider.proveObjects === "function" && { proveObjects: true }),
         deleteObjects: typeof provider.deleteObjects === "function",
@@ -225,6 +226,17 @@ export class RendererSyncRegistry {
     const operation = (async () => {
       const { provider } = session,
         [name, data] = request.args;
+      if (request.method === "archive") {
+        if (
+          !provider.archive ||
+          request.args.length !== 1 ||
+          !name ||
+          typeof name !== "object" ||
+          Array.isArray(name)
+        )
+          throw new Error("REPLICA_ARCHIVE_INVALID");
+        return copyJson(await provider.archive(copyJson(name)));
+      }
       if (request.method === "listChanges") {
         if (name !== undefined && (typeof name !== "string" || !name || name.length > 4096))
           throw new Error("同步变更游标无效");

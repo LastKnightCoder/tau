@@ -40,6 +40,7 @@ export type ReplicaArchiveCommand =
   | {
       command: "read" | "register";
       scope: ReplicaArchiveScope;
+      actor?: string;
       pin?: { target: string; root: string };
     }
   | {
