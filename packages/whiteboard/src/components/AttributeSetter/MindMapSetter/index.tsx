@@ -16,7 +16,7 @@ import { Checkbox, Menu, cn } from "@tau/ui";
 
 import type { Board, MindNodeElement, ViewPort } from "../../../types";
 import { ViewPortTransforms } from "../../../transforms";
-import { BoardUtil, MindThemeUtil, MindUtil, PathUtil } from "../../../utils";
+import { commitMindTree, MindThemeUtil, MindUtil } from "../../../utils";
 import { resolveMindLayoutId, type MindLayoutId } from "../../../utils/mind-layout";
 import { useBoard } from "../../../hooks";
 import { BOARD_TO_CONTAINER } from "../../../constants";
@@ -201,12 +201,7 @@ function StyleSetter({ element, onChange }: MindMapSetterProps) {
     if (!root) return;
     setLayoutPreview(root.id, null);
     if (layout === layoutId) return;
-    const rootPath = PathUtil.getPathByElement(board, root);
-    if (!rootPath) return;
-    const next = MindUtil.layout({ ...root, layout });
-    const ops = BoardUtil.diffNode(root, next, rootPath);
-    BoardUtil.normalizeOperations(ops);
-    board.apply(ops);
+    if (!commitMindTree(board, root, MindUtil.layout({ ...root, layout }))) return;
     if (asDefault) saveDefault({ layout });
   });
 

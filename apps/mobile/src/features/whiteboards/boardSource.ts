@@ -28,6 +28,8 @@ export async function openBoardSource(
     case "whiteboard-content":
       if (source.documentId) return nav.push("whiteboard", { kind: "page", id: String(source.id) });
       break;
+    case "pdf":
+      return nav.push("ebookDetail", { kind: "pdf", id: source.id });
     case "card":
       return nav.push("contentDetail", { cardId: source.id });
     case "article":

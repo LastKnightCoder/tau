@@ -1,3 +1,8 @@
+import {
+  arrowStyleEditor,
+  changeTextStyle,
+  frameActions,
+} from "../../AttributeSetter/elementActions";
 import { produce } from "immer";
 import { attributeColor, attributeOption } from "../../../attribute-labels";
 import { useAttributeI18n, type AttributeTranslate } from "../../../attributes-i18n";
@@ -18,8 +23,7 @@ import {
 } from "../../../constants/geometry-palette";
 import { useBoard } from "../../../hooks";
 import useTheme from "../../../hooks/useTheme";
-import { useWhiteboardI18n } from "../../../i18n";
-import { colorOf, widths } from "../../../ink/preferences";
+import { TouchInkStyle } from "./TouchInkStyle";
 import type { GeometryElement, RichTextElement } from "../../../plugins";
 import {
   COLUMN_COLOR_OPTIONS,
@@ -36,14 +40,7 @@ import {
   type FrameTitlePosition,
   type ImageElement,
 } from "../../../types";
-import {
-  FrameUtil,
-  GeometryUtil,
-  ImageUtil,
-  RichTextUtil,
-  commitAttributeChange,
-  saveArrowStylePresetFromElement,
-} from "../../../utils";
+import { GeometryUtil, ImageUtil, commitAttributeChange } from "../../../utils";
 import { framePaint, geometryPaint } from "../../../utils/drawingColor";
 import {
   FONT_SCALE_PRESETS,
@@ -86,7 +83,6 @@ export function TouchStylePanel({
 }) {
   const board = useBoard();
   const { isDark } = useTheme();
-  const { t } = useWhiteboardI18n();
   const { t: ta } = useAttributeI18n();
   const runtime = board.extensions;
 
@@ -179,90 +175,7 @@ export function TouchStylePanel({
     </>
   );
 
-  // 手写笔迹（单选或多选笔迹统一经 ink.model 修改颜色、粗细与不透明度）
-  const ink = board.document?.ink;
-  if (elements.every(el => el.type === "handwrite") && ink) {
-    const targets = ink.model.selected(new Set(elements.map(el => el.id)));
-    if (targets.length > 0) {
-      const firstColor = targets[0].view.color;
-      const mixedColor = targets.some(item => item.view.color !== firstColor);
-      const firstWidth = targets[0].view.width;
-      const mixedWidth = targets.some(item => Math.abs(item.view.width - firstWidth) > 0.05);
-      const canWiden = targets.every(item => item.view.canWiden);
-      const toolKind = targets.every(item => item.view.tool === "high") ? "high" : "pen";
-      const allFaded = targets.every(item => item.view.opacity <= 0.55);
-
-      return (
-        <>
-          <div className="touch-panel-section">
-            <div className="touch-section-head">
-              <span>{t("ink.color")}</span>
-              <span>{mixedColor ? t("ink.mixed") : ""}</span>
-            </div>
-            <div className="touch-swatch-wrap">
-              {THEME_COLORS.map(c => (
-                <button
-                  key={c.id}
-                  type="button"
-                  aria-label={attributeColor(c.id, c.label, ta)}
-                  aria-pressed={!mixedColor && firstColor === c.id}
-                  className="touch-color-dot"
-                  style={{ background: colorOf(c.id, isDark) }}
-                  onClick={() => ink.model.change(targets, { color: c.id })}
-                />
-              ))}
-            </div>
-          </div>
-
-          {canWiden && (
-            <div className="touch-panel-section">
-              <div className="touch-section-head">
-                <span>{t("ink.width")}</span>
-                <span>{mixedWidth ? t("ink.mixed") : `${firstWidth}px`}</span>
-              </div>
-              <div className="touch-seg-bar">
-                {widths(toolKind).map((w, idx) => (
-                  <button
-                    key={w}
-                    type="button"
-                    aria-pressed={!mixedWidth && Math.abs(firstWidth - w) < 0.05}
-                    className="touch-seg-btn"
-                    onClick={() => ink.model.change(targets, { width: w })}
-                  >
-                    {t((["ink.thin", "ink.standard", "ink.thick", "ink.bold"] as const)[idx])}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="touch-panel-section">
-            <div className="touch-section-head">
-              <span>{t("ink.opacity")}</span>
-            </div>
-            <div className="touch-seg-bar">
-              <button
-                type="button"
-                aria-pressed={!allFaded}
-                className="touch-seg-btn"
-                onClick={() => ink.model.change(targets, { opacity: 1 })}
-              >
-                {t("touch.inkSolid")}
-              </button>
-              <button
-                type="button"
-                aria-pressed={allFaded}
-                className="touch-seg-btn"
-                onClick={() => ink.model.change(targets, { opacity: 0.5 })}
-              >
-                {t("touch.inkFaded")}
-              </button>
-            </div>
-          </div>
-        </>
-      );
-    }
-  }
+  if (elements.every(el => el.type === "handwrite")) return <TouchInkStyle elements={elements} />;
 
   if (elements.length > 1) {
     return renderSharedTail();
@@ -413,13 +326,9 @@ export function TouchStylePanel({
     const rt = el as RichTextElement;
     const cur: TextStyle = resolveTextStyle(rt);
     const applyTextStyle = (variant: TextVariant, tone?: TextTone) => {
-      const next: TextStyle = tone ? { variant, tone } : { variant };
-      RichTextUtil.save(next);
-      update(rt, d => {
-        d.variant = variant;
-        if (tone) d.tone = tone;
-        else delete d.tone;
-      });
+      changeTextStyle(rt, tone ? { variant, tone } : { variant }, next =>
+        commitAttributeChange(board, rt, next)
+      );
     };
 
     return (
@@ -482,11 +391,7 @@ export function TouchStylePanel({
 
   if (el.type === "arrow") {
     const arrow = el as ArrowElement;
-    const setArrow = (recipe: (draft: ArrowElement) => void) => {
-      const next = produce(arrow, recipe);
-      saveArrowStylePresetFromElement(next);
-      commitAttributeChange(board, arrow, next);
-    };
+    const setArrow = arrowStyleEditor(arrow, next => commitAttributeChange(board, arrow, next));
 
     if (mode === "endpoints") {
       const markers: Array<[EMarkerType, string]> = [
@@ -672,6 +577,7 @@ export function TouchStylePanel({
 
   if (el.type === "frame") {
     const frame = el as FrameElement;
+    const actions = frameActions(board, frame, next => commitAttributeChange(board, frame, next));
     const styleIdx = FRAME_DEFAULT_STYLES.findIndex(
       s => s.backgroundColor === frame.backgroundColor && s.borderColor === frame.borderColor
     );
@@ -695,16 +601,7 @@ export function TouchStylePanel({
                     borderColor: p.borderColor,
                     borderWidth: 2,
                   }}
-                  onClick={() => {
-                    FrameUtil.setLocalStorage("backgroundColor", style.backgroundColor);
-                    FrameUtil.setLocalStorage("borderColor", style.borderColor);
-                    update(frame, d => {
-                      d.backgroundColor = style.backgroundColor;
-                      d.borderColor = style.borderColor;
-                      d.borderWidth = style.borderWidth;
-                      d.borderRadius = style.borderRadius;
-                    });
-                  }}
+                  onClick={() => actions.style(idx)}
                 />
               );
             })}
@@ -728,7 +625,7 @@ export function TouchStylePanel({
                 type="button"
                 aria-pressed={(frame.borderStyle ?? FRAME_DEFAULT_BORDER_STYLE) === bs}
                 className="touch-seg-btn"
-                onClick={() => update(frame, d => void (d.borderStyle = bs))}
+                onClick={() => actions.border(bs)}
               >
                 {label}
               </button>
@@ -752,10 +649,7 @@ export function TouchStylePanel({
                 type="button"
                 aria-pressed={(frame.titlePosition ?? "top") === pos}
                 className="touch-seg-btn"
-                onClick={() => {
-                  FrameUtil.setLocalStorage("titlePosition", pos);
-                  update(frame, d => void (d.titlePosition = pos));
-                }}
+                onClick={() => actions.title(pos)}
               >
                 {label}
               </button>

@@ -327,6 +327,20 @@ function InkControls({
     return () => window.removeEventListener("pointerdown", dismiss, true);
   }, [panel]);
   useLayoutEffect(() => {
+    ink.editSelection = (targets, next) => {
+      if (!board.captureSubmission()()) {
+        failed(t(board.readonly ? "ink.readonly" : "ink.invalid"));
+        return;
+      }
+      try {
+        model.change(targets, next);
+        setError("");
+        open(null);
+        if (next === "delete") select([]);
+      } catch (error) {
+        failed(error);
+      }
+    };
     ink.dismissPanel = () => {
       if (panel) {
         open(null);
@@ -370,6 +384,7 @@ function InkControls({
       return true;
     };
     return () => {
+      ink.editSelection = undefined;
       ink.dismissPanel = undefined;
       ink.keyDown = undefined;
     };
@@ -469,15 +484,7 @@ function InkControls({
               add: append,
               setAdd: setAppend,
             }}
-            edit={next => {
-              try {
-                model.change(selected, next);
-                open(null);
-                if (next === "delete") select([]);
-              } catch (error) {
-                failed(error);
-              }
-            }}
+            edit={next => ink.editSelection?.(selected, next)}
           />
         )}
       {pending && (

@@ -254,6 +254,9 @@ export class CanvasBinding implements WhiteboardDocumentBinding {
   get onToggleProperties() {
     return this.options.onToggleProperties;
   }
+  get canLinkEntities() {
+    return !!this.options.referenceEntity;
+  }
   get onOpenSource() {
     return this.options.onOpenSource;
   }

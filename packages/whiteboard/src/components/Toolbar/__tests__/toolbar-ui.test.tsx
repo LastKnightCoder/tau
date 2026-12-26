@@ -1,5 +1,9 @@
 import { hostWhiteboardExtensions } from "../../../extensions/authorApi";
 import { useEffect } from "react";
+import { TouchSelection } from "../TouchSelection";
+import { touchSelectionStoreOf } from "../touch/touchSelectionState";
+import { buildMindRootElement } from "../../../extensions/creators/mind";
+import { createStandardWhiteboardExtensions } from "../../../extensions/builtins";
 import { defineWhiteboardExtension as defineAuthorExtension } from "../../../author";
 /**
  * @vitest-environment jsdom
@@ -636,4 +640,61 @@ it("公开作者声明的name getter保原receiver，换语不重新创建扩展
   if (!back) throw new Error("面板返回入口未挂载");
   await act(async () => back.click());
   expect(document.body.textContent).toContain(declaration.id + ":" + source.getSnapshot());
+});
+
+// 直接切换两棵导图时旧预览曾留在画布上，面板卸载还会改写刚锁定的导图。
+it("关闭预览只结算原导图，目标已锁定时丢弃草稿", async () => {
+  const { board, host } = await mountBoard([
+    ...createStandardWhiteboardExtensions(),
+    defineWhiteboardExtension({
+      id: "test.touch",
+      create: () => ({
+        layers: [
+          {
+            id: "test.touch.selection",
+            position: "canvas",
+            component: () => <TouchSelection compact={false} />,
+          },
+        ],
+      }),
+    }),
+  ]);
+  const runtime = board.extensions;
+  if (!runtime) throw new Error("白板扩展未挂载");
+  const store = touchSelectionStoreOf(board);
+  await act(async () => {
+    for (const id of ["first", "second"])
+      board.apply({
+        type: "insert_node",
+        path: [board.children.length],
+        node: { ...buildMindRootElement(100, 120, 16), id, defaultFocus: false },
+      });
+    runtime.api.select(["first"]);
+  });
+  await act(async () => {
+    store.getState().setPanel("mind-layout");
+  });
+  const preview = async (id: string) => {
+    const layout = host.querySelector<HTMLButtonElement>(
+      '[role="dialog"] [role="group"] button[aria-pressed="false"]'
+    );
+    if (!layout) throw new Error("找不到可切换布局");
+    await act(async () => layout.click());
+    const pending = board.mindThemePreviewStore.getState().layouts[id];
+    expect(pending.layout).not.toEqual(board.children.find(n => n.id === id)?.layout);
+    return pending.layout;
+  };
+  const next = await preview("first");
+  await act(async () => {
+    runtime.api.select(["second"]);
+  });
+  expect(board.children[0].layout).toBe(next);
+  expect(board.mindThemePreviewStore.getState().layouts).toEqual({});
+  const original = board.children[1].layout;
+  await preview("second");
+  await act(async () => {
+    await runtime.execute("tau.selection.toggle-lock");
+  });
+  expect(board.children[1]).toMatchObject({ locked: true, layout: original });
+  expect(board.mindThemePreviewStore.getState().layouts).toEqual({});
 });

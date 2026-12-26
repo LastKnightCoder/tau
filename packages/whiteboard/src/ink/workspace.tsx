@@ -27,6 +27,7 @@ export interface InkWorkspace {
   attachPen?: AttachPen;
   model: InkModel;
   dismissPanel?: () => boolean;
+  editSelection?: InkModel["change"];
   surface: HandwriteSurface;
   Layer: typeof InkLayer;
   previewCuts(cuts: CutPreview): void;

@@ -555,9 +555,14 @@ export function createMindKeyboardContributions(retainContent?: (contentId: numb
     if (selected.length !== 1 || selected[0].type !== "mind-node") return null;
     return selected[0] as MindNodeElement;
   };
-  const firstSelectedMind = (board: Board): MindNodeElement | null => {
-    const first = board.selection.selectedElements[0];
-    return first?.type === "mind-node" ? (first as MindNodeElement) : null;
+  const adjacentSelection = (board: Board) => {
+    const selected = board.selection.selectedElements;
+    const first = selected[0];
+    if (!first || selected.some(el => el.type !== "mind-node" || isLockedOnBoard(board, el)))
+      return null;
+    const node = first as MindNodeElement;
+    const root = MindUtil.getRoot(board, node);
+    return root && MindUtil.adjacentSiblings(root, selectedMindIds(board)) ? node : null;
   };
   const canMutate = (board: Board, node: MindNodeElement | null): node is MindNodeElement =>
     Boolean(
@@ -574,11 +579,11 @@ export function createMindKeyboardContributions(retainContent?: (contentId: numb
       id: commandId,
       enabled: api => {
         const board = boardOf(api);
-        return canMutate(board, firstSelectedMind(board));
+        return canMutate(board, adjacentSelection(board));
       },
       execute: api => {
         const board = boardOf(api);
-        const node = firstSelectedMind(board);
+        const node = adjacentSelection(board);
         if (!canMutate(board, node)) return;
         handler({ board, element: node, editor: null, retainContent });
       },

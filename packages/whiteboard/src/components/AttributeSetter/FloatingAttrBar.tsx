@@ -18,16 +18,6 @@ function getMindNodeSelfBounds({ x, y, width, height }: MindNodeElement) {
   return { minX: x, minY: y, maxX: x + width, maxY: y + height };
 }
 
-function collectVisibleMindSiblings(node: MindNodeElement, out: MindNodeElement[]) {
-  out.push(node);
-  if (MindUtil.isCollapsed(node)) return;
-  node.children.forEach((child, index) => {
-    const side = child.direction ?? (index % 2 === 0 ? "right" : "left");
-    if ((side === "left" && node.isLeftFold) || (side === "right" && node.isRightFold)) return;
-    collectVisibleMindSiblings(child, out);
-  });
-}
-
 /**
  * 属性浮动条：浮在选中元素上方 12px、水平居中；上方放不下时翻到元素下方，
  * 此时条目弹层改为向下展开（AttrBarContext.side），并避开选区（AttrBarContext.getAvoid）。拖动 / 缩放元素时隐去，松手回来。
@@ -137,8 +127,19 @@ function useFloatingBar(elements: BoardElement[], avoidMindBranches = false) {
         if (previewMap && previewMap.size > 0) {
           previewMap.forEach(n => nodes.push(n));
         } else {
-          collectVisibleMindSiblings(root, nodes);
+          MindUtil.dfs(
+            root,
+            {
+              before: node => {
+                nodes.push(node);
+              },
+            },
+            null,
+            0,
+            true
+          );
         }
+        const above = side === "top";
         let adjustedTop = top;
         for (const n of nodes) {
           if (n.id === elements[0].id) continue;
@@ -148,9 +149,15 @@ function useFloatingBar(elements: BoardElement[], avoidMindBranches = false) {
           const nTop = (n.y - viewPort.minY) * scale;
           const nBottom = (n.y + n.height - viewPort.minY) * scale;
           if (nBottom >= adjustedTop - 4 && nTop <= adjustedTop + size.h + 4) {
-            const lifted = nTop - size.h - GAP;
-            if (lifted >= reserved && box.top - (lifted + size.h) <= 96) {
-              adjustedTop = Math.min(adjustedTop, lifted);
+            const candidate = above ? nTop - size.h - GAP : nBottom + GAP;
+            if (
+              candidate >= reserved &&
+              candidate + size.h <= ch - EDGE &&
+              Math.abs(candidate - top) <= 96
+            ) {
+              adjustedTop = above
+                ? Math.min(adjustedTop, candidate)
+                : Math.max(adjustedTop, candidate);
             }
           }
         }

@@ -88,6 +88,16 @@ export class BoardUtil {
     return index;
   }
 
+  /** 和框选共享可见性与版本缓存，调用方再按控件实际锚点裁剪。 */
+  static viewportCandidates(board: Board, view: Board["viewPort"]): BoardElement[] {
+    return this.getSpatialIndex(board).queryRect(
+      view.minX,
+      view.minY,
+      view.minX + view.width,
+      view.minY + view.height
+    );
+  }
+
   static prepareHitQueries(board: Board): void {
     this.getSpatialIndex(board);
   }

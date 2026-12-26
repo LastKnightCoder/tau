@@ -441,12 +441,12 @@ const MindNode = (props: MindNodeProps) => {
   // 监听右键菜单 / 属性条触发的「新建笔记」「选择笔记」事件，仅当前节点响应
   useEffect(() => {
     const handleSelectNote = (nodeId: string) => {
-      if (nodeId === element.id) {
+      if (nodeId === element.id && ContentSelectorModal !== EmptySelector) {
         setContentSelectorOpen(true);
       }
     };
     const handleCreateNoteEvent = (nodeId: string) => {
-      if (nodeId === element.id) {
+      if (nodeId === element.id && textBinding.create) {
         handleCreateNote();
       }
     };
@@ -456,7 +456,7 @@ const MindNode = (props: MindNodeProps) => {
       board.off("tau.mind.select-note", handleSelectNote);
       board.off("tau.mind.create-note", handleCreateNoteEvent);
     };
-  }, [board, element.id, handleCreateNote]);
+  }, [board, element.id, handleCreateNote, ContentSelectorModal, textBinding.create]);
 
   // 连线与折叠按钮：按布局计算，单向布局只有一组子节点
   const placed = (child: MindNodeElement) => previewNodes?.get(child.id) ?? child;
@@ -603,10 +603,14 @@ const MindNode = (props: MindNodeProps) => {
                   color={nodeStyle.accent}
                   style={{ left: width - 30, top: 16 }}
                   onOpen={() =>
-                    board.emit("tau.note.open", element.contentId, element.contentTitle ?? "")
+                    board.document?.touchControls && board.document.onOpenSource
+                      ? board.document.onOpenSource(element)
+                      : board.emit("tau.note.open", element.contentId, element.contentTitle ?? "")
                   }
                   onUnlink={
-                    board.readonly
+                    board.readonly ||
+                    root?.locked ||
+                    (board.document?.touchControls && !board.document.canLinkEntities)
                       ? undefined
                       : () => board.emit("tau.mind.confirm-unlink-note", element.id)
                   }

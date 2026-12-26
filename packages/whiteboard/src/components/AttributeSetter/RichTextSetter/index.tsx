@@ -8,7 +8,7 @@ import { produce } from "immer";
 import { useMemoizedFn } from "ahooks";
 import { FoldHorizontal, FoldVertical } from "lucide-react";
 
-import { RichTextUtil } from "../../../utils";
+import { changeTextStyle } from "../elementActions";
 import {
   TEXT_COLORS,
   TEXT_TONES,
@@ -107,14 +107,7 @@ const RichTextSetter = (props: RichTextSetterProps) => {
   const textClassName = handTextClass(useSketch(element));
 
   const handleStyleChange = useMemoizedFn((key: string) => {
-    const next = parseKey(key);
-    const newElement = produce(element, draft => {
-      draft.variant = next.variant;
-      if (next.tone) draft.tone = next.tone;
-      else delete draft.tone;
-    });
-    if (element.type === "richtext") RichTextUtil.save(next);
-    onChange(newElement);
+    changeTextStyle(element, parseKey(key), onChange);
   });
 
   const handleFitHeight = useMemoizedFn(async () => {

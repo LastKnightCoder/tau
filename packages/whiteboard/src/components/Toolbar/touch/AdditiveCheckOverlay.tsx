@@ -7,6 +7,7 @@ import { useWhiteboardI18n } from "../../../i18n";
 import { SelectTransforms } from "../../../transforms";
 import type { BoardElement, MindNodeElement } from "../../../types";
 import {
+  BoardUtil,
   MindUtil,
   collectGroupMembers,
   expandSelectionByGroup,
@@ -20,29 +21,6 @@ interface CheckBadgeTarget {
   left: number;
   top: number;
   selected: boolean;
-}
-
-function collectMindNodes(node: MindNodeElement, out: BoardElement[]) {
-  out.push(node);
-  if (MindUtil.isCollapsed(node)) return;
-  node.children.forEach((child, index) => {
-    const side = child.direction ?? (index % 2 === 0 ? "right" : "left");
-    if ((side === "left" && node.isLeftFold) || (side === "right" && node.isRightFold)) return;
-    collectMindNodes(child, out);
-  });
-}
-
-function collectCandidates(children: readonly BoardElement[], out: BoardElement[]) {
-  for (const el of children) {
-    if (el.type === "mind-node") {
-      collectMindNodes(el as MindNodeElement, out);
-      continue;
-    }
-    out.push(el);
-    if ((el.type === "frame" || el.type === "column") && Array.isArray(el.children)) {
-      collectCandidates(el.children as BoardElement[], out);
-    }
-  }
 }
 
 /**
@@ -64,16 +42,15 @@ export function AdditiveCheckOverlay() {
   const cw = container?.clientWidth ?? 0;
   const ch = container?.clientHeight ?? 0;
   const scale = viewPort.width > 0 && cw > 0 ? cw / viewPort.width : viewPort.zoom;
-  const children = board.children;
+  const children = useSyncExternalStore(board.subscribe, () => board.children);
   const previewLayouts = useSyncExternalStore(
     board.mindThemePreviewStore.subscribe,
     () => board.mindThemePreviewStore.getState().layouts
   );
 
   const badges = useMemo(() => {
-    if (cw <= 0 || ch <= 0) return [];
-    const candidates: BoardElement[] = [];
-    collectCandidates(children, candidates);
+    if (!children.length || cw <= 0 || ch <= 0) return [];
+    const candidates = BoardUtil.viewportCandidates(board, viewPort);
     const result: CheckBadgeTarget[] = [];
     for (const el of candidates) {
       if (isLockedOnBoard(board, el) && !selectedIds.has(el.id)) continue;
@@ -106,11 +83,18 @@ export function AdditiveCheckOverlay() {
       if (result.length >= 64) break;
     }
     return result;
-  }, [board, ch, children, cw, previewLayouts, scale, selectedIds, viewPort.minX, viewPort.minY]);
+  }, [board, ch, children, cw, previewLayouts, scale, selectedIds, viewPort]);
 
   if (!badges.length) return null;
 
   const toggleElement = (target: BoardElement) => {
+    if (
+      board.readonly ||
+      !board.additiveSelection ||
+      children !== board.children ||
+      viewPort !== board.viewPort
+    )
+      return;
     let next = expandSelectionByGroup(board, board.selection.selectedElements);
     const groupId = getElementGroupId(target);
     if (groupId && groupId !== board.enteredGroupId) {

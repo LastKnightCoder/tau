@@ -2,9 +2,8 @@ import { useAttributeI18n, type AttributeTranslate } from "../../../attributes-i
 import { framePaint } from "../../../utils/drawingColor";
 import useTheme from "../../../hooks/useTheme";
 import { memo } from "react";
-import { useMemoizedFn } from "ahooks";
+import { frameActions } from "../elementActions";
 import { BoxSelect, PanelTop, Scan, Ungroup } from "lucide-react";
-import { produce } from "immer";
 
 import {
   FrameBorderStyle,
@@ -50,43 +49,7 @@ const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
     s => s.backgroundColor === element.backgroundColor && s.borderColor === element.borderColor
   );
 
-  const handleStyleChange = useMemoizedFn((styleIndex: number) => {
-    const s = FRAME_DEFAULT_STYLES[styleIndex];
-    onChange(
-      produce(element, draft => {
-        draft.backgroundColor = s.backgroundColor;
-        draft.borderColor = s.borderColor;
-        draft.borderWidth = s.borderWidth;
-        draft.borderRadius = s.borderRadius;
-      })
-    );
-    FrameUtil.setLocalStorage("backgroundColor", s.backgroundColor);
-    FrameUtil.setLocalStorage("borderColor", s.borderColor);
-    FrameUtil.setLocalStorage("borderWidth", s.borderWidth.toString());
-    FrameUtil.setLocalStorage("borderRadius", s.borderRadius.toString());
-  });
-
-  const handleTitlePositionChange = useMemoizedFn((pos: FrameTitlePosition) => {
-    onChange(produce(element, draft => void (draft.titlePosition = pos)));
-    FrameUtil.setLocalStorage("titlePosition", pos);
-  });
-
-  const handleBorderStyleChange = useMemoizedFn((style: FrameBorderStyle) => {
-    onChange(produce(element, draft => void (draft.borderStyle = style)));
-    FrameUtil.setLocalStorage("borderStyle", style);
-  });
-
-  const handleFitContent = useMemoizedFn(() => {
-    const b = FrameUtil.calculateFrameFitBounds(board, element);
-    onChange(
-      produce(element, draft => {
-        draft.x = b.x;
-        draft.y = b.y;
-        draft.width = b.width;
-        draft.height = b.height;
-      })
-    );
-  });
+  const actions = frameActions(board, element, onChange);
 
   return (
     <>
@@ -106,7 +69,7 @@ const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
             };
           })}
           value={currentStyleIndex >= 0 ? String(currentStyleIndex) : null}
-          onChange={k => handleStyleChange(Number(k))}
+          onChange={k => actions.style(Number(k))}
         />
       </AttrPopover>
       <AttrPopover
@@ -126,7 +89,7 @@ const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
             showLabel: true,
           }))}
           value={element.borderStyle ?? FRAME_DEFAULT_BORDER_STYLE}
-          onChange={handleBorderStyleChange}
+          onChange={actions.border}
         />
       </AttrPopover>
       <AttrPopover
@@ -137,7 +100,7 @@ const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
         <Seg<FrameTitlePosition>
           label={t("attributes.titlePosition")}
           value={element.titlePosition ?? "top"}
-          onChange={handleTitlePositionChange}
+          onChange={actions.title}
           options={[
             { value: "top", label: t("attributes.top") },
             { value: "inline", label: t("attributes.inline") },
@@ -147,7 +110,7 @@ const FrameSetter = memo(({ element, onChange }: FrameSetterProps) => {
       <AttrAction
         label={t("attributes.fit")}
         icon={<Scan strokeWidth={1.75} />}
-        onClick={handleFitContent}
+        onClick={actions.fit}
       />
       <AttrAction
         label={t("attributes.frame.dissolve")}

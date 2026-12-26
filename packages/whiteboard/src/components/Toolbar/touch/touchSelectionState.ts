@@ -1,8 +1,7 @@
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useSyncExternalStore } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type Board from "../../../Board";
 import { TEXT_COLORS, TEXT_TONES, resolveTextStyle } from "../../../constants";
-import type { MindThemeStyle } from "../../../constants/mind-themes";
 import { DEFAULT_ARROW_COLOR_ID } from "../../../constants/theme-colors";
 import { colorOf } from "../../../ink/preferences";
 import type { GeometryElement, RichTextElement } from "../../../plugins";
@@ -12,9 +11,17 @@ import {
   type BoardElement,
   type ColumnElement,
   type FrameElement,
+  type MindNodeElement,
 } from "../../../types";
+import { frameActions } from "../../AttributeSetter/elementActions";
+import {
+  commitElementChanges,
+  MindUtil,
+  isLockedOnBoard,
+  getLockTargets,
+  isElementLocked,
+} from "../../../utils";
 import { framePaint, geometryPaint } from "../../../utils/drawingColor";
-import type { MindLayoutId } from "../../../utils/mind-layout";
 
 export type TouchSubPanel =
   | "style"
@@ -25,24 +32,14 @@ export type TouchSubPanel =
   | "mind-theme"
   | null;
 
-export interface MindPreviewBaseline {
-  rootId: string;
-  layout: MindLayoutId;
-  themeId: string;
-  themeStyle: MindThemeStyle;
-  dirty: boolean;
-}
-
 export interface TouchSelectionStoreState {
   multi: boolean;
   panel: TouchSubPanel;
   docked: boolean;
-  mindBaseline: MindPreviewBaseline | null;
   setMulti(multi: boolean): void;
   setPanel(panel: TouchSubPanel): void;
   togglePanel(panel: Exclude<TouchSubPanel, null>): void;
   setDocked(docked: boolean): void;
-  setMindBaseline(baseline: MindPreviewBaseline | null): void;
 }
 
 const STORES = new WeakMap<Board, StoreApi<TouchSelectionStoreState>>();
@@ -54,7 +51,6 @@ export function touchSelectionStoreOf(board: Board): StoreApi<TouchSelectionStor
       multi: false,
       panel: null,
       docked: false,
-      mindBaseline: null,
       setMulti: multi => {
         board.additiveSelection = multi;
         set({ multi });
@@ -62,7 +58,6 @@ export function touchSelectionStoreOf(board: Board): StoreApi<TouchSelectionStor
       setPanel: panel => set({ panel }),
       togglePanel: next => set({ panel: get().panel === next ? null : next }),
       setDocked: docked => set({ docked }),
-      setMindBaseline: mindBaseline => set({ mindBaseline }),
     }));
     STORES.set(board, store);
   }
@@ -79,6 +74,40 @@ export function useTouchSelectionStore<T>(
     () => selector(store.getState()),
     () => selector(store.getState())
   );
+}
+
+export function selectionLocked(board: Board, elements: BoardElement[]) {
+  if (!elements.length) return false;
+  const targets = getLockTargets(board, elements);
+  return (
+    (targets.length > 0 && targets.every(isElementLocked)) ||
+    elements.every(el => isLockedOnBoard(board, el))
+  );
+}
+
+export function selectedMindRoot(board: Board, elements: BoardElement[]) {
+  if (!elements.length || !elements.every(el => el.type === "mind-node")) return null;
+  const root = MindUtil.getRoot(board, elements[0] as MindNodeElement);
+  return root && elements.every(el => MindUtil.getRoot(board, el as MindNodeElement) === root)
+    ? root
+    : null;
+}
+
+export function useSelectionPanel(board: Board, elements: BoardElement[]) {
+  const requested = useTouchSelectionStore(board, state => state.panel);
+  const mind = !!selectedMindRoot(board, elements);
+  const compatible =
+    elements.length > 0 &&
+    (requested === "more" ||
+      (requested === "style" && !mind) ||
+      (requested === "endpoints" && elements.length === 1 && elements[0].type === "arrow") ||
+      (requested === "align" && elements.length > 1 && !mind) ||
+      ((requested === "mind-theme" || requested === "mind-layout") && mind));
+  useLayoutEffect(() => {
+    const state = touchSelectionStoreOf(board).getState();
+    if (requested && !compatible && state.panel === requested) state.setPanel(null);
+  }, [board, requested, compatible]);
+  return compatible ? requested : null;
 }
 
 export function elementAccentSwatch(
@@ -117,4 +146,8 @@ export function elementAccentSwatch(
     return COLUMN_COLOR_OPTIONS.find(o => o.value === (el as ColumnElement).color)?.token;
   }
   return undefined;
+}
+
+export function fitSelectedFrame(board: Board, frame: FrameElement) {
+  frameActions(board, frame, next => commitElementChanges(board, [next], [frame])).fit();
 }

@@ -932,12 +932,15 @@ export function deleteCard(id: number, context?: ContentWriteContext) {
   );
 }
 
-export async function createContent(params: {
-  content: unknown[];
-  count?: number;
-  contracts?: ContentContractDictionary;
-}) {
-  const document = await prepareCreatedContent(params.content, params.contracts);
+export async function createContent(
+  params: {
+    content: unknown[];
+    count?: number;
+    contracts?: ContentContractDictionary;
+  },
+  context?: ContentWriteContext
+) {
+  const document = await prepareCreatedContent(params.content, params.contracts, context);
   return trackedInvoke<number>("create_content", {
     payload: { ...params, ...document, count: mobileContentMetrics.count(document.content) },
   });

@@ -1,9 +1,11 @@
+import { BoardUtil } from "../utils/BoardUtil";
+import { isLockedOnBoard } from "../utils/ElementEditUtil";
 import * as Y from "yjs";
 import { buildHandwriteElement } from "../extensions/creators/handwrite";
 import type { WhiteboardModelCommand, WhiteboardData } from "@tau/collaboration";
 import { contentResourceSlots, contentResourceValues } from "@tau/db-schema/content-resources";
 import { isSafeResource, WHITEBOARD_LIMITS } from "@tau/collaboration";
-import { flattenModel, flatten, authorElement, refresh } from "./projection";
+import { flattenModel, authorElement, refresh } from "./projection";
 import { prepareInkEdit, type InkEdit } from "../ink/edits";
 import { assertWritable, canEditElement } from "./element-access";
 import type { CanvasBinding } from "./binding";
@@ -266,30 +268,32 @@ export function cancelStroke(binding: CanvasBinding, id: string): void {
   }
 }
 
+function editableLinkTarget(binding: CanvasBinding, id: string) {
+  const board = assertWritable(binding);
+  const node = BoardUtil.getElementById(board, id);
+  if (!node || isLockedOnBoard(board, node) || !canEditElement(binding, id))
+    throw new Error("引用目标不可编辑");
+  return board.captureSubmission(node);
+}
+
 export async function linkEntity(
   binding: CanvasBinding,
   id: string,
   kind: import("@tau/db-schema/content-identities").ContentEntityKind,
   localId: number
 ): Promise<boolean> {
-  const board = assertWritable(binding),
-    valid = board.captureSubmission(flatten(board.children).find(node => node.id === id));
-  if (!canEditElement(binding, id) || !binding.options.referenceEntity)
-    throw new Error("此元素不能建立外部引用");
+  const valid = editableLinkTarget(binding, id);
+  if (!binding.options.referenceEntity) throw new Error("此元素不能建立外部引用");
   const before = JSON.stringify(authorElement(binding, id)?.entity);
   const entity = await binding.options.referenceEntity(kind, localId);
-  if (
-    !valid() ||
-    !canEditElement(binding, id) ||
-    JSON.stringify(authorElement(binding, id)?.entity) !== before
-  )
-    return false;
+  if (!valid() || JSON.stringify(authorElement(binding, id)?.entity) !== before) return false;
+  editableLinkTarget(binding, id);
   binding.submit([{ type: "set_entity", id, entity }]);
   return true;
 }
 
 export function unlinkEntity(binding: CanvasBinding, id: string): void {
-  if (!canEditElement(binding, id)) throw new Error("引用目标不可编辑");
+  editableLinkTarget(binding, id);
   binding.submit([{ type: "set_entity", id, entity: null }]);
 }
 

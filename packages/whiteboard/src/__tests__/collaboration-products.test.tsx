@@ -1023,6 +1023,21 @@ it("异步引用期间目标删除或失活不提交，不操作外部正文历�
   expect(await pending).toBe(false);
   expect(f.model.elements.get(mind.id)!.get("entity")).toBeUndefined();
 });
+it("导图锁定后不能通过关联面板替换或移除正文，解锁后可重新关联", async () => {
+  const f = await setup(undefined, { referenceEntity: async () => entity });
+  const mind = nodes[3];
+  f.insert(mind);
+  const lock = () =>
+    f.board.apply({ type: "set_node", path: [0], properties: {}, newProperties: { locked: true } });
+  lock();
+  await expect(f.binding.linkEntity(mind.id, "article", 1)).rejects.toThrow();
+  f.board.undo();
+  expect(await f.binding.linkEntity(mind.id, "article", 1)).toBe(true);
+  lock();
+  expect(() => f.binding.unlinkEntity(mind.id)).toThrow();
+  expect(f.board.children[0].entity).toEqual(entity);
+});
+
 it("演示与画风接入画布历史，远端投影不回写", async () => {
   const f = await setup();
   f.insert(nodes[0]);

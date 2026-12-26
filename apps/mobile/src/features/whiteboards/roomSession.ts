@@ -401,6 +401,7 @@ export async function openBoardRoom(
       identity,
       pageId,
       standalone: source?.standalone ?? false,
+      context,
       room: remote,
       refresh,
       async referenceEntity(): Promise<never> {

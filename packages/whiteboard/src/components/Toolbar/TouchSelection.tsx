@@ -1,72 +1,25 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { produce } from "immer";
-import {
-  BookOpen,
-  Check,
-  ChevronLeft,
-  ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Copy,
-  CornerDownRight,
-  Ellipsis,
-  ExternalLink,
-  Group,
-  Layers,
-  Lock,
-  LockOpen,
-  MoveUpRight,
-  Network,
-  Palette,
-  PanelRight,
-  Pencil,
-  Plus,
-  Scan,
-  Sparkles,
-  SquareCheckBig,
-  Trash2,
-  Ungroup,
-  X,
-  type LucideIcon,
-} from "lucide-react";
+import { selectionActions, type ActionItem } from "./touch/selectionActions";
+import { Lock, LockOpen, PanelRight, SquareCheckBig, X } from "lucide-react";
 import { stopCanvasEvents } from "../../chrome";
 import { useBoard, useSelection } from "../../hooks";
 import useTheme from "../../hooks/useTheme";
 import { useWhiteboardI18n } from "../../i18n";
-import type { BoardElement, ColumnElement, FrameElement, MindNodeElement } from "../../types";
-import {
-  ColumnUtil,
-  FrameUtil,
-  MindUtil,
-  commitElementChanges,
-  dropSelectedDescendants,
-  getLockTargets,
-  isElementLocked,
-  isLockedOnBoard,
-} from "../../utils";
+import type { BoardElement, MindNodeElement } from "../../types";
+import { dropSelectedDescendants } from "../../utils";
 import { FloatingTouchBar } from "../AttributeSetter/FloatingAttrBar";
 import { AdditiveCheckOverlay } from "./touch/AdditiveCheckOverlay";
 import { TouchMindPanel, type MindPreviewActions } from "./touch/TouchMindPanel";
 import { TouchAlignPanel, TouchMorePanel } from "./touch/TouchMorePanel";
 import { TouchStylePanel } from "./touch/TouchStylePanel";
 import {
-  elementAccentSwatch,
   touchSelectionStoreOf,
   useTouchSelectionStore,
+  useSelectionPanel,
+  selectionLocked,
+  selectedMindRoot,
   type TouchSubPanel,
 } from "./touch/touchSelectionState";
-
-interface ActionItem {
-  key: string;
-  label: string;
-  Icon?: LucideIcon;
-  swatch?: string;
-  pressed?: boolean;
-  primary?: boolean;
-  danger?: boolean;
-  disabled?: boolean;
-  onPress(): void;
-}
 
 function useIsPhoneHost(fallbackCompact: boolean, hasHostInsert: boolean) {
   const mq = useMemo(
@@ -111,11 +64,7 @@ function InspectorBody({
       <p className="text-ink-3 py-4 text-[12.5px] leading-relaxed">{t("touch.emptyInspector")}</p>
     );
   }
-  const lockTargets = getLockTargets(board, elements);
-  const allLocked =
-    (lockTargets.length > 0 && lockTargets.every(isElementLocked)) ||
-    elements.every(el => isLockedOnBoard(board, el));
-  if (allLocked) {
+  if (selectionLocked(board, elements)) {
     return (
       <div className="touch-panel-section">
         <div className="touch-section-head">
@@ -132,20 +81,19 @@ function InspectorBody({
       </div>
     );
   }
+  const root = selectedMindRoot(board, elements);
   const activePanel: Exclude<TouchSubPanel, null> =
     panel ??
-    (elements.every(el => el.type === "mind-node")
+    (root
       ? "mind-theme"
       : elements.length > 1 && elements.some(el => el.type !== "handwrite")
         ? "align"
         : "style");
 
-  if (
-    (activePanel === "mind-layout" || activePanel === "mind-theme") &&
-    elements[0].type === "mind-node"
-  ) {
+  if ((activePanel === "mind-layout" || activePanel === "mind-theme") && root) {
     return (
       <TouchMindPanel
+        key={root.id}
         element={elements[0] as MindNodeElement}
         tab={activePanel}
         compact={compact}
@@ -174,7 +122,6 @@ export function TouchInspectorDock({ onClose }: { onClose(): void }) {
   const selection = useSelection();
   const { t } = useWhiteboardI18n();
   const store = touchSelectionStoreOf(board);
-  const panel = useTouchSelectionStore(board, s => s.panel);
   const [mindActions, setMindActions] = useState<MindPreviewActions | null>(null);
 
   useEffect(() => {
@@ -188,7 +135,8 @@ export function TouchInspectorDock({ onClose }: { onClose(): void }) {
     () => dropSelectedDescendants(board, selection?.selectedElements ?? []),
     [board, selection]
   );
-  const isMind = selected.length > 0 && selected[0].type === "mind-node";
+  const panel = useSelectionPanel(board, selected);
+  const isMind = !!selectedMindRoot(board, selected);
   const effectivePanel = panel ?? (isMind ? "mind-theme" : selected.length > 1 ? "align" : "style");
 
   return (
@@ -263,7 +211,6 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   const selection = useSelection();
   const store = touchSelectionStoreOf(board);
   const multi = useTouchSelectionStore(board, s => s.multi);
-  const panel = useTouchSelectionStore(board, s => s.panel);
   const docked = useTouchSelectionStore(board, s => s.docked);
   const [mindActions, setMindActions] = useState<MindPreviewActions | null>(null);
 
@@ -272,539 +219,41 @@ export function TouchSelection({ compact }: { compact: boolean }) {
     const raw = selection?.selectedElements ?? [];
     return raw.length > 1 ? dropSelectedDescendants(board, raw) : raw;
   }, [board, selection]);
+  const panel = useSelectionPanel(board, selected);
   const empty = selected.length === 0;
 
-  const lockTargets = getLockTargets(board, selected);
-  const allLocked =
-    !empty &&
-    ((lockTargets.length > 0 && lockTargets.every(isElementLocked)) ||
-      selected.every(el => isLockedOnBoard(board, el)));
+  const allLocked = selectionLocked(board, selected);
 
   useEffect(() => {
-    if (empty) {
-      if (store.getState().multi) store.getState().setMulti(false);
-      if (store.getState().panel) store.getState().setPanel(null);
-    } else if (allLocked && store.getState().panel) {
-      store.getState().setPanel(null);
+    if (empty || allLocked) {
+      const state = store.getState();
+      if (state.multi) state.setMulti(false);
+      if (state.panel) state.setPanel(null);
     }
   }, [allLocked, empty, store]);
 
-  useEffect(() => {
-    return () => {
-      board.additiveSelection = false;
-    };
-  }, [board]);
+  useEffect(
+    () => () => {
+      const state = store.getState();
+      if (state.multi) state.setMulti(false);
+      if (!state.docked && state.panel) state.setPanel(null);
+    },
+    [store]
+  );
 
   const runtime = board.extensions;
   if (empty || selection?.selectArea || !runtime || board.readonly) return null;
 
-  const first = selected[0];
-  const single = selected.length === 1;
-
-  const runCmd = (command: string) => {
-    if (!runtime.isCommandEnabled(command)) return;
-    store.getState().setMulti(false);
-    void runtime.execute(command);
-  };
-
-  const openPanel = (target: Exclude<TouchSubPanel, null>) => {
-    if (docked) {
-      store.getState().setPanel(target);
-      return;
-    }
-    store.getState().togglePanel(target);
-  };
-
-  const swatch = elementAccentSwatch(board, selected, isDark);
-  let badge = t("touch.selectedCount", { count: selected.length });
-  const items: ActionItem[] = [];
-
-  if (allLocked) {
-    badge = t("touch.lockedBadge");
-    items.push({
-      key: "unlock",
-      label: t("touch.unlockEdit"),
-      Icon: LockOpen,
-      primary: true,
-      onPress: () => runCmd("tau.selection.toggle-lock"),
-    });
-    if (runtime.isCommandEnabled("tau.clipboard.duplicate")) {
-      items.push({
-        key: "dup",
-        label: t("touch.duplicate"),
-        Icon: Copy,
-        onPress: () => runCmd("tau.clipboard.duplicate"),
-      });
-    }
-    if (!isPhone) {
-      items.push({
-        key: "done",
-        label: t("touch.done"),
-        Icon: Check,
-        onPress: () => runtime.api.select([]),
-      });
-    }
-  } else if (selected.every(el => el.type === "handwrite")) {
-    const ink = board.document?.ink;
-    const inkTargets = ink?.model.selected(new Set(selected.map(el => el.id))) ?? [];
-    const faded = inkTargets.length > 0 && inkTargets.every(item => item.view.opacity <= 0.55);
-    badge = t("touch.strokeCount", { count: selected.length });
-    items.push(
-      {
-        key: "ink-style",
-        label: t("touch.inkStyle"),
-        swatch: swatch ?? "var(--tau-ink-1)",
-        pressed: panel === "style",
-        onPress: () => openPanel("style"),
-      },
-      {
-        key: "ink-alpha",
-        label: t(faded ? "touch.inkFaded" : "touch.inkSolid"),
-        Icon: Sparkles,
-        pressed: faded,
-        onPress: () => {
-          if (ink && inkTargets.length) {
-            ink.model.change(inkTargets, { opacity: faded ? 1 : 0.5 });
-          }
-        },
-      }
-    );
-    if (runtime.isCommandEnabled("tau.clipboard.duplicate")) {
-      items.push({
-        key: "dup",
-        label: t("touch.duplicate"),
-        Icon: Copy,
-        onPress: () => runCmd("tau.clipboard.duplicate"),
-      });
-    }
-    items.push(
-      {
-        key: "del",
-        label: t("touch.delete"),
-        Icon: Trash2,
-        danger: true,
-        onPress: () => runCmd("tau.selection.delete"),
-      },
-      {
-        key: "more",
-        label: t("touch.more"),
-        Icon: Ellipsis,
-        pressed: panel === "more",
-        onPress: () => openPanel("more"),
-      }
-    );
-  } else if (!single) {
-    const allMind = selected.every(el => el.type === "mind-node");
-    if (allMind) {
-      badge = t("touch.mindSiblings", { count: selected.length });
-      items.push(
-        {
-          key: "summary",
-          label: t("touch.summary"),
-          Icon: Group,
-          primary: true,
-          disabled: !runtime.isCommandEnabled("tau.mind.multi.mod-shift-s"),
-          onPress: () => runCmd("tau.mind.multi.mod-shift-s"),
-        },
-        {
-          key: "boundary",
-          label: t("touch.boundary"),
-          Icon: Scan,
-          disabled: !runtime.isCommandEnabled("tau.mind.multi.mod-shift-b"),
-          onPress: () => runCmd("tau.mind.multi.mod-shift-b"),
-        },
-        {
-          key: "del",
-          label: t("touch.delete"),
-          Icon: Trash2,
-          danger: true,
-          onPress: () => runCmd("tau.selection.delete"),
-        },
-        {
-          key: "more",
-          label: t("touch.more"),
-          Icon: Ellipsis,
-          pressed: panel === "more",
-          onPress: () => openPanel("more"),
-        }
-      );
-    } else {
-      const canUngroup = runtime.isCommandEnabled("tau.selection.ungroup");
-      const canGroup = runtime.isCommandEnabled("tau.selection.group");
-      items.push({
-        key: "align",
-        label: t("touch.alignArrange"),
-        Icon: Layers,
-        pressed: panel === "align",
-        onPress: () => openPanel("align"),
-      });
-      if (canUngroup || canGroup) {
-        items.push({
-          key: "group",
-          label: t(canUngroup ? "menus.edit.ungroup" : "menus.edit.group"),
-          Icon: canUngroup ? Ungroup : Group,
-          primary: !canUngroup,
-          onPress: () => runCmd(canUngroup ? "tau.selection.ungroup" : "tau.selection.group"),
-        });
-      }
-      items.push(
-        {
-          key: "style",
-          label: t("touch.batchStyle"),
-          Icon: Palette,
-          pressed: panel === "style",
-          onPress: () => openPanel("style"),
-        },
-        {
-          key: "del",
-          label: t("touch.delete"),
-          Icon: Trash2,
-          danger: true,
-          onPress: () => runCmd("tau.selection.delete"),
-        },
-        {
-          key: "more",
-          label: t("touch.more"),
-          Icon: Ellipsis,
-          pressed: panel === "more",
-          onPress: () => openPanel("more"),
-        }
-      );
-    }
-  } else if (first.type === "mind-node") {
-    const mindNode = first as MindNodeElement;
-    const isRoot = MindUtil.isRoot(mindNode);
-    badge = t(isRoot ? "touch.mindRoot" : "touch.mindBranch");
-    if (isRoot) {
-      items.push(
-        {
-          key: "child",
-          label: t("menus.mind.child"),
-          Icon: CornerDownRight,
-          primary: true,
-          disabled: !runtime.isCommandEnabled("tau.mind.key.tab"),
-          onPress: () => runCmd("tau.mind.key.tab"),
-        },
-        {
-          key: "layout",
-          label: t("touch.mindLayout"),
-          Icon: Network,
-          pressed: panel === "mind-layout",
-          onPress: () => openPanel("mind-layout"),
-        },
-        {
-          key: "theme",
-          label: t("touch.mindTheme"),
-          Icon: Palette,
-          pressed: panel === "mind-theme",
-          onPress: () => openPanel("mind-theme"),
-        },
-        {
-          key: "edit",
-          label: t("touch.editText"),
-          Icon: Pencil,
-          onPress: () => board.emit("tau.mind.edit", mindNode.id),
-        },
-        {
-          key: "more",
-          label: t("touch.more"),
-          Icon: Ellipsis,
-          pressed: panel === "more",
-          onPress: () => openPanel("more"),
-        }
-      );
-    } else {
-      const linked = Boolean(mindNode.contentId);
-      items.push(
-        {
-          key: "child",
-          label: t("menus.mind.child"),
-          Icon: CornerDownRight,
-          primary: true,
-          disabled: !runtime.isCommandEnabled("tau.mind.key.tab"),
-          onPress: () => runCmd("tau.mind.key.tab"),
-        },
-        {
-          key: "sibling",
-          label: t("touch.sibling"),
-          Icon: Plus,
-          disabled: !runtime.isCommandEnabled("tau.mind.key.enter"),
-          onPress: () => runCmd("tau.mind.key.enter"),
-        },
-        {
-          key: "edit",
-          label: t("touch.editText"),
-          Icon: Pencil,
-          onPress: () => board.emit("tau.mind.edit", mindNode.id),
-        },
-        {
-          key: "note",
-          label: t(linked ? "touch.openNote" : "touch.linkNote"),
-          Icon: BookOpen,
-          pressed: linked,
-          onPress: () => {
-            if (linked) board.emit("tau.note.open", mindNode.contentId, mindNode.contentTitle);
-            else board.emit("tau.mind.select-note", mindNode.id);
-          },
-        },
-        {
-          key: "more",
-          label: t("touch.more"),
-          Icon: Ellipsis,
-          pressed: panel === "more",
-          onPress: () => openPanel("more"),
-        }
-      );
-    }
-  } else if (first.entity || first.source?.entity || first.type === "webview") {
-    const isPdf = first.entityRef?.kind === "pdf";
-    badge = t(first.type === "excerpt" ? "touch.typeExcerpt" : "touch.typeDoc");
-    if (board.document?.onOpenSource) {
-      items.push({
-        key: "open",
-        label: t("touch.openSource"),
-        Icon: ExternalLink,
-        primary: true,
-        onPress: () => board.document?.onOpenSource?.(first),
-      });
-    }
-    if (isPdf) {
-      items.push(
-        {
-          key: "prev",
-          label: t("touch.prevPage"),
-          Icon: ChevronLeft,
-          onPress: () => runCmd("tau.document.page-prev"),
-        },
-        {
-          key: "next",
-          label: t("touch.nextPage"),
-          Icon: ChevronRight,
-          onPress: () => runCmd("tau.document.page-next"),
-        }
-      );
-    } else if (runtime.api.getShortcut("tau.document.related")) {
-      items.push({
-        key: "related",
-        label: t("touch.related"),
-        Icon: Sparkles,
-        onPress: () => runCmd("tau.document.related"),
-      });
-    } else {
-      items.push({
-        key: "style",
-        label: t("touch.style"),
-        Icon: Palette,
-        pressed: panel === "style",
-        onPress: () => openPanel("style"),
-      });
-    }
-    if (runtime.isCommandEnabled("tau.clipboard.duplicate")) {
-      items.push({
-        key: "dup",
-        label: t("touch.duplicate"),
-        Icon: Copy,
-        onPress: () => runCmd("tau.clipboard.duplicate"),
-      });
-    }
-    if (!isPdf) {
-      items.push({
-        key: "del",
-        label: t("touch.delete"),
-        Icon: Trash2,
-        danger: true,
-        onPress: () => runCmd("tau.selection.delete"),
-      });
-    }
-    items.push({
-      key: "more",
-      label: t("touch.more"),
-      Icon: Ellipsis,
-      pressed: panel === "more",
-      onPress: () => openPanel("more"),
-    });
-  } else if (first.type === "arrow") {
-    badge = t("touch.typeArrow");
-    items.push(
-      {
-        key: "style",
-        label: t("touch.lineStyle"),
-        swatch: swatch ?? "var(--tau-ink-1)",
-        pressed: panel === "style",
-        onPress: () => openPanel("style"),
-      },
-      {
-        key: "ends",
-        label: t("touch.endpoints"),
-        Icon: MoveUpRight,
-        pressed: panel === "endpoints",
-        onPress: () => openPanel("endpoints"),
-      },
-      {
-        key: "label",
-        label: t("touch.label"),
-        Icon: Pencil,
-        onPress: () => board.emit("internal:edit-text", first.id),
-      },
-      {
-        key: "del",
-        label: t("touch.delete"),
-        Icon: Trash2,
-        danger: true,
-        onPress: () => runCmd("tau.selection.delete"),
-      },
-      {
-        key: "more",
-        label: t("touch.more"),
-        Icon: Ellipsis,
-        pressed: panel === "more",
-        onPress: () => openPanel("more"),
-      }
-    );
-  } else if (first.type === "frame") {
-    badge = t("touch.typeFrame");
-    items.push(
-      {
-        key: "style",
-        label: t("touch.style"),
-        swatch: swatch ?? "var(--tau-accent)",
-        pressed: panel === "style",
-        onPress: () => openPanel("style"),
-      },
-      {
-        key: "fit",
-        label: t("touch.fitContent"),
-        Icon: Scan,
-        onPress: () => {
-          const frame = first as FrameElement;
-          const b = FrameUtil.calculateFrameFitBounds(board, frame);
-          commitElementChanges(
-            board,
-            [
-              produce(frame, d => {
-                d.x = b.x;
-                d.y = b.y;
-                d.width = b.width;
-                d.height = b.height;
-              }),
-            ],
-            [frame]
-          );
-        },
-      },
-      {
-        key: "dup",
-        label: t("touch.duplicate"),
-        Icon: Copy,
-        onPress: () => runCmd("tau.clipboard.duplicate"),
-      },
-      {
-        key: "del",
-        label: t("touch.delete"),
-        Icon: Trash2,
-        danger: true,
-        onPress: () => runCmd("tau.selection.delete"),
-      },
-      {
-        key: "more",
-        label: t("touch.more"),
-        Icon: Ellipsis,
-        pressed: panel === "more",
-        onPress: () => openPanel("more"),
-      }
-    );
-  } else if (first.type === "column") {
-    const col = first as ColumnElement;
-    badge = t("touch.typeColumn");
-    items.push(
-      {
-        key: "style",
-        label: t("touch.style"),
-        swatch: swatch ?? "var(--tau-line-1)",
-        pressed: panel === "style",
-        onPress: () => openPanel("style"),
-      },
-      {
-        key: "fold",
-        label: t(col.collapsed ? "menus.mind.expand" : "menus.mind.collapse"),
-        Icon: col.collapsed ? ChevronsUpDown : ChevronsDownUp,
-        onPress: () => ColumnUtil.toggleCollapsed(board, col),
-      },
-      {
-        key: "dup",
-        label: t("touch.duplicate"),
-        Icon: Copy,
-        onPress: () => runCmd("tau.clipboard.duplicate"),
-      },
-      {
-        key: "del",
-        label: t("touch.delete"),
-        Icon: Trash2,
-        danger: true,
-        onPress: () => runCmd("tau.selection.delete"),
-      },
-      {
-        key: "more",
-        label: t("touch.more"),
-        Icon: Ellipsis,
-        pressed: panel === "more",
-        onPress: () => openPanel("more"),
-      }
-    );
-  } else {
-    const canEditText = first.type === "geometry" || first.type === "richtext";
-    badge = t(
-      first.type === "geometry"
-        ? "touch.typeShape"
-        : first.type === "richtext"
-          ? "touch.typeNote"
-          : first.type === "image"
-            ? "touch.typeImage"
-            : "touch.typeMedia"
-    );
-    items.push({
-      key: "style",
-      label: t("touch.style"),
-      swatch,
-      Icon: swatch ? undefined : Palette,
-      pressed: panel === "style",
-      onPress: () => openPanel("style"),
-    });
-    if (canEditText) {
-      items.push({
-        key: "edit",
-        label: t(first.type === "richtext" ? "touch.editNote" : "touch.editText"),
-        Icon: Pencil,
-        primary: first.type === "richtext",
-        onPress: () => board.emit("internal:edit-text", first.id),
-      });
-    }
-    if (runtime.isCommandEnabled("tau.clipboard.duplicate")) {
-      items.push({
-        key: "dup",
-        label: t("touch.duplicate"),
-        Icon: Copy,
-        onPress: () => runCmd("tau.clipboard.duplicate"),
-      });
-    }
-    items.push(
-      {
-        key: "del",
-        label: t("touch.delete"),
-        Icon: Trash2,
-        danger: true,
-        onPress: () => runCmd("tau.selection.delete"),
-      },
-      {
-        key: "more",
-        label: t("touch.more"),
-        Icon: Ellipsis,
-        pressed: panel === "more",
-        onPress: () => openPanel("more"),
-      }
-    );
-  }
-
+  const { items, badge, swatch } = selectionActions(
+    board,
+    runtime,
+    selected,
+    panel,
+    allLocked,
+    isPhone,
+    isDark,
+    t
+  );
   const renderTile = (item: ActionItem) => (
     <button
       key={item.key}

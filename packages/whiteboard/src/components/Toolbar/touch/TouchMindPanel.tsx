@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMemoizedFn } from "ahooks";
 import { produce } from "immer";
 import { Checkbox } from "@tau/ui";
@@ -16,7 +16,7 @@ import { useMindMode, useMindThemePreviewStore } from "../../../hooks/useMindThe
 import { useWhiteboardI18n } from "../../../i18n";
 import { ViewPortTransforms } from "../../../transforms";
 import type { MindNodeElement, ViewPort } from "../../../types";
-import { BoardUtil, MindThemeUtil, MindUtil, PathUtil } from "../../../utils";
+import { BoardUtil, MindThemeUtil, MindUtil, commitMindTree } from "../../../utils";
 import { resolveMindLayoutId, type MindLayoutId } from "../../../utils/mind-layout";
 import LayoutThumbnail from "../../AttributeSetter/MindMapSetter/LayoutThumbnail";
 import ThemeThumbnail from "../../AttributeSetter/MindMapSetter/ThemeThumbnail";
@@ -55,7 +55,7 @@ export function TouchMindPanel({
   const setPreview = useMindThemePreviewStore(s => s.setPreview);
   const setLayoutPreview = useMindThemePreviewStore(s => s.setLayoutPreview);
 
-  const root = useMemo(() => MindUtil.getRoot(board, element), [board, element]);
+  const root = MindUtil.getRoot(board, element);
   const rootId = root?.id ?? "";
   const themePreview = useMindThemePreviewStore(s => (rootId ? s.previews[rootId] : undefined));
   const layoutPreview = useMindThemePreviewStore(s => (rootId ? s.layouts[rootId] : undefined));
@@ -73,23 +73,25 @@ export function TouchMindPanel({
   const dirty = Boolean(rootId && (themePreview || layoutPreview));
 
   const [asDefault, setAsDefault] = useState(false);
-  const asDefaultRef = useRef(asDefault);
-  asDefaultRef.current = asDefault;
+  const mayCommit = useRef<(() => boolean) | null>(null);
+  const startPreview = () => {
+    if (root && !dirty) mayCommit.current = board.captureSubmission(root);
+  };
 
   const commitCurrent = useMemoizedFn(() => {
     if (!rootId) return;
     const state = board.mindThemePreviewStore.getState();
     const pendingTheme = state.previews[rootId];
     const pendingLayout = state.layouts[rootId];
+    const valid = mayCommit.current;
+    mayCommit.current = null;
     if (!pendingTheme && !pendingLayout) return;
 
     setPreview(rootId, null);
     setLayoutPreview(rootId, null);
 
     const latestRoot = BoardUtil.getElementById(board, rootId) as MindNodeElement | null;
-    if (!latestRoot || board.readonly) return;
-    const rootPath = PathUtil.getPathByElement(board, latestRoot);
-    if (!rootPath) return;
+    if (!valid?.() || !latestRoot || latestRoot.type !== "mind-node" || latestRoot.locked) return;
 
     const curTheme = MindThemeUtil.getThemeOf(latestRoot);
     const basePalette = getPaletteById(curTheme.themeId).id;
@@ -112,15 +114,13 @@ export function TouchMindPanel({
       draft.layout = nextLayout;
     });
     const nextRoot = layoutChanged ? MindUtil.layout(updated) : updated;
-    const ops = BoardUtil.diffNode(latestRoot, nextRoot, rootPath);
-    BoardUtil.normalizeOperations(ops);
-    if (ops.length) board.apply(ops);
-    if (asDefaultRef.current) {
+    if (commitMindTree(board, latestRoot, nextRoot) && asDefault) {
       MindThemeUtil.saveDefault(nextThemeId, nextStyle, nextLayout);
     }
   });
 
   const revertCurrent = useMemoizedFn(() => {
+    mayCommit.current = null;
     if (!rootId) return;
     setPreview(rootId, null);
     setLayoutPreview(rootId, null);
@@ -128,17 +128,6 @@ export function TouchMindPanel({
 
   useEffect(() => {
     const store = touchSelectionStoreOf(board);
-    store.getState().setMindBaseline(
-      rootId
-        ? {
-            rootId,
-            layout: actualLayout,
-            themeId: actualPalette,
-            themeStyle: actualStyle,
-            dirty,
-          }
-        : null
-    );
     bindActions?.({
       dirty,
       revert: revertCurrent,
@@ -150,26 +139,10 @@ export function TouchMindPanel({
     return () => {
       bindActions?.(null);
     };
-  }, [
-    actualLayout,
-    actualPalette,
-    actualStyle,
-    bindActions,
-    board,
-    commitCurrent,
-    dirty,
-    docked,
-    revertCurrent,
-    rootId,
-  ]);
+  }, [bindActions, board, commitCurrent, dirty, docked, revertCurrent]);
 
-  useEffect(() => {
-    return () => {
-      if (!rootId) return;
-      commitCurrent();
-      touchSelectionStoreOf(board).getState().setMindBaseline(null);
-    };
-  }, [board, commitCurrent, rootId]);
+  // 面板按根节点挂载，切换导图与关闭面板结算同一份预览。
+  useEffect(() => () => commitCurrent(), [commitCurrent]);
 
   // 手机底部半屏面板展开或切换导图布局时，按面板真实顶边自动上移视口，关闭时平滑归位
   const panOriginRef = useRef<{ rootId: string; before: ViewPort; after: ViewPort } | null>(null);
@@ -262,6 +235,7 @@ export function TouchMindPanel({
   if (!root) return null;
 
   const pickLayout = (nextLayout: MindLayoutId) => {
+    startPreview();
     setLayoutPreview(
       root.id,
       nextLayout === actualLayout ? null : MindUtil.previewLayout(root, nextLayout)
@@ -269,6 +243,7 @@ export function TouchMindPanel({
   };
 
   const pickTheme = (patch: { themeId?: string; themeStyle?: MindThemeStyle }) => {
+    startPreview();
     const nextThemeId = patch.themeId ?? effectiveThemeId;
     const nextStyle = patch.themeStyle ?? effectiveStyle;
     if (nextThemeId === actualPalette && nextStyle === actualStyle) {
@@ -289,7 +264,7 @@ export function TouchMindPanel({
             </button>
           )}
         </div>
-        <div className="touch-grid-2">
+        <div className="touch-grid-2" role="group" aria-label={ta("attributes.layout")}>
           {LAYOUT_OPTIONS(ta).map(opt => {
             const on = effectiveLayout === opt.value;
             return (

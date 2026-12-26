@@ -828,6 +828,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   }
   return {
     client,
+    context,
     identity: initial.identity,
     pageId: initial.pageId,
     standalone: base.standalone,

@@ -110,6 +110,24 @@ export const dropSelectedDescendants = (board: Board, elements: BoardElement[]) 
   });
 };
 
+/** 导图重排涉及整棵树，按当前根节点生成同一组可撤销操作。 */
+export function commitMindTree(board: Board, root: MindNodeElement, next: MindNodeElement) {
+  if (
+    !board.captureSubmission(root)() ||
+    root.locked ||
+    MindUtil.getRoot(board, root) !== root ||
+    next.id !== root.id
+  )
+    return false;
+  const path = PathUtil.getPathByElement(board, root);
+  if (!path) return false;
+  const ops = BoardUtil.diffNode(root, next, path);
+  BoardUtil.normalizeOperations(ops);
+  if (!ops.length) return false;
+  board.apply(ops);
+  return true;
+}
+
 export function commitAttributeChange(board: Board, base: BoardElement, next: BoardElement) {
   if (base.id !== next.id || base.type !== next.type) return;
   const path = PathUtil.getPathByElement(board, base);

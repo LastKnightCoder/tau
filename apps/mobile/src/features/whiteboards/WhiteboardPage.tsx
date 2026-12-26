@@ -92,6 +92,8 @@ import { createBoardText, prepareBoardText, useBoardTextToolbar } from "./BoardT
 import { createBoardPen } from "./nativePen";
 import { BoardActions, BoardFind, type Panel, type Display } from "./BoardActions";
 import { ReferenceFace } from "./BoardReferences";
+import { BoardPdfFace, BoardPdfTurns } from "./BoardPdf";
+import { BoardMindNotes } from "./BoardMindNotes";
 import { openBoardSource } from "./boardSource";
 import { toast } from "../../components/toast";
 import { BoardPages } from "./BoardPages";
@@ -209,7 +211,23 @@ function boardExtensions(
     createHandwriteExtension(),
     createRichTextExtension(),
     createImageExtension({ Image, Tool: () => <ImageTool session={session} /> }),
-    createDocumentExtension({ Body: ReferenceFace }),
+    createDocumentExtension({
+      layers: session.room
+        ? []
+        : [
+            {
+              id: "tau.document.pdf-turn",
+              position: "canvas",
+              component: () => <BoardPdfTurns session={session} />,
+            },
+          ],
+      Body: ({ element }: { element: BoardElement }) =>
+        !session.room && element.entityRef?.kind === "pdf" ? (
+          <BoardPdfFace id={element.entityRef.id} context={session.context} />
+        ) : (
+          <ReferenceFace element={element} />
+        ),
+    }),
     createWhiteboardReferenceExtension({ Body: ReferenceFace }),
     createExcerptExtension({ Body: ReferenceFace }),
     createWebviewExtension({ Body: ReferenceFace }),
@@ -374,7 +392,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
           client.getSnapshot().phase !== "error",
         readResource: session.readResource,
         uploadResource: session.uploadResource,
-        referenceEntity: session.referenceEntity,
+        referenceEntity: session.room ? undefined : session.referenceEntity,
         resolveEntity: session.resolveEntity,
         flushFragmentWrites: () => client.flush(),
         coalesceLocalGesture: () => true,
@@ -1066,6 +1084,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         readonly={!canEdit || paused}
       />
 
+      {!room && <BoardMindNotes binding={binding} session={session} key={page} />}
       <BoardActions
         binding={binding}
         session={session}

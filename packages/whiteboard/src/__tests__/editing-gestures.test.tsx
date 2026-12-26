@@ -12,6 +12,7 @@ import {
 } from "../extensions";
 import { createRemovalFixture } from "../collaboration/__tests__/removal-fixture";
 import { FrameUtil } from "../utils/FrameUtil";
+import { BoardUtil } from "../utils/BoardUtil";
 import { ColumnUtil } from "../utils/ColumnUtil";
 import { DocumentPlugin } from "../plugins/DocumentPlugin";
 import { MindUtil } from "../utils/MindUtil";
@@ -908,4 +909,47 @@ it("切页后退出组，即使两页保留了相同的组标识", async () => {
   board.interactions.routePointerUp(pointer);
   board.interactions.routeGlobalPointerUp(pointer);
   expect(board.selection.selectedElements.map(node => node.id).sort()).toEqual(["c", "d"]);
+});
+
+// 折叠卡片曾在空白处留下可点的圆圈，导致批量删除不可见的内容。
+it("视口候选遵守折叠状态，展开后随画布版本更新", () => {
+  const column = ColumnUtil.layoutColumn({
+    ...ColumnUtil.createColumn(10, 10, 300),
+    id: "column",
+    collapsed: true,
+    children: [card("hidden", 20, 120)],
+  });
+  const { board } = setup([column, card("distant", 5000, 100)]);
+  const visible = (minX: number) =>
+    BoardUtil.viewportCandidates(board, { ...board.viewPort, minX }).map(n => n.id);
+  expect(visible(0)).toEqual(["column"]);
+  expect(visible(4900)).toEqual(["distant"]);
+  ColumnUtil.toggleCollapsed(board, column);
+  expect(visible(0)).toContain("hidden");
+});
+
+it("概要与外框只对同一父节点下连续同侧的分支启用", () => {
+  const root = (id: string) =>
+    MindUtil.layout({
+      ...buildMindRootElement(100, 100, 13),
+      id,
+      defaultFocus: false,
+      children: ["a", "b", "c"].map(suffix => ({
+        ...buildMindRootElement(0, 0, 13),
+        id: id + suffix,
+        level: 2,
+        direction: "right" as const,
+        defaultFocus: false,
+      })),
+    });
+  const { board } = setup([root("one"), root("two")]);
+  const runtime = extensionsOf(board);
+  for (const command of ["tau.mind.multi.mod-shift-s", "tau.mind.multi.mod-shift-b"]) {
+    runtime.api.select(["onea", "oneb"]);
+    expect(runtime.isCommandEnabled(command)).toBe(true);
+    runtime.api.select(["onea", "onec"]);
+    expect(runtime.isCommandEnabled(command)).toBe(false);
+    runtime.api.select(["onea", "twoa"]);
+    expect(runtime.isCommandEnabled(command)).toBe(false);
+  }
 });

@@ -35,17 +35,15 @@ import {
   Ungroup,
   Unlink,
 } from "lucide-react";
-import { produce } from "immer";
 import { useAttributeI18n } from "../../../attributes-i18n";
 import { useBoard, usePageSketch } from "../../../hooks";
 import { useWhiteboardI18n } from "../../../i18n";
 import type { BoardElement, ColumnElement, FrameElement, MindNodeElement } from "../../../types";
 import {
-  BoardUtil,
+  commitMindTree,
   ColumnUtil,
   FrameUtil,
   MindUtil,
-  PathUtil,
   alignElements,
   canMatchSize,
   commitElementChanges,
@@ -62,7 +60,7 @@ import {
   patchSketch,
   resolveSketch,
 } from "../../../utils/sketch";
-import { touchSelectionStoreOf } from "./touchSelectionState";
+import { touchSelectionStoreOf, fitSelectedFrame, selectedMindRoot } from "./touchSelectionState";
 
 const ALIGN_ITEMS: readonly {
   kind: AlignKind;
@@ -197,7 +195,7 @@ export function TouchMorePanel({
   if (allMind) {
     const mindNode = first as MindNodeElement;
     const isRoot = single && MindUtil.isRoot(mindNode);
-    const root = MindUtil.getRoot(board, mindNode);
+    const root = selectedMindRoot(board, elements);
     const sketchTargets = root ? [root] : [];
     const sketchOn =
       sketchTargets.length > 0 &&
@@ -205,18 +203,12 @@ export function TouchMorePanel({
         .enabled;
 
     const relayoutMind = () => {
-      if (!root) return;
-      const rootPath = PathUtil.getPathByElement(board, root);
-      if (!rootPath) return;
-      const next = MindUtil.layout(root);
-      const ops = BoardUtil.diffNode(root, next, rootPath);
-      BoardUtil.normalizeOperations(ops);
-      if (ops.length) board.apply(ops);
+      if (root) commitMindTree(board, root, MindUtil.layout(root));
     };
 
     return (
       <>
-        {!isRoot && (
+        {root && !isRoot && (
           <div className="touch-panel-section">
             <div className="touch-section-head">
               <span>
@@ -305,6 +297,7 @@ export function TouchMorePanel({
             </button>
             <button
               type="button"
+              disabled={!root}
               aria-pressed={sketchOn}
               className="touch-grid-tile"
               onClick={() => {
@@ -318,26 +311,31 @@ export function TouchMorePanel({
               <Sparkles size={17} />
               <span>{ta("attributes.sketch.mode.sketch")}</span>
             </button>
-            <button type="button" className="touch-grid-tile" onClick={relayoutMind}>
+            <button
+              type="button"
+              className="touch-grid-tile"
+              disabled={!root}
+              onClick={relayoutMind}
+            >
               <RotateCcw size={17} />
               <span>{t("menus.mind.relayout")}</span>
             </button>
           </div>
         </div>
 
-        {single && (
+        {single && board.document?.canLinkEntities && (
           <div className="touch-panel-section">
             <div className="touch-section-head">
               <span>{ta("attributes.note")}</span>
             </div>
             <div className="touch-row-list">
-              {mindNode.contentId ? (
+              {mindNode.contentId || first.entity ? (
                 <>
                   <button
                     type="button"
                     className="touch-row-action"
                     onClick={() => {
-                      board.emit("tau.note.open", mindNode.contentId, mindNode.contentTitle);
+                      board.document?.onOpenSource?.(first);
                       onClose();
                     }}
                   >
@@ -580,20 +578,7 @@ export function TouchMorePanel({
               type="button"
               className="touch-row-action"
               onClick={() => {
-                const frame = first as FrameElement;
-                const b = FrameUtil.calculateFrameFitBounds(board, frame);
-                commitElementChanges(
-                  board,
-                  [
-                    produce(frame, d => {
-                      d.x = b.x;
-                      d.y = b.y;
-                      d.width = b.width;
-                      d.height = b.height;
-                    }),
-                  ],
-                  [frame]
-                );
+                fitSelectedFrame(board, first as FrameElement);
                 onClose();
               }}
             >
