@@ -26,6 +26,7 @@ import { hasCacheDraftViews } from "./cache-draft-views";
 const PAGE_BYTES = 16 * 16 * 1024;
 export class NativeCacheRecovery implements CacheRecoveryPort, CacheRecoveryDiscoveryPort {
   private readonly settings = new Map<string, string>();
+  constructor(private readonly rejoinedCacheId?: string) {}
   private async read<T>(payload: Record<string, unknown>): Promise<T> {
     try {
       return await tauri.collabCacheRecoveryRead<T>(payload);
@@ -55,6 +56,7 @@ export class NativeCacheRecovery implements CacheRecoveryPort, CacheRecoveryDisc
   batches(_cacheId: string, _sourceKey: string, after: string) {
     return this.read<CacheRecoveryPage<CacheRecoveryBatch>>({
       action: "batches",
+      cacheId: this.rejoinedCacheId,
       after,
     });
   }
@@ -119,7 +121,14 @@ export class NativeCacheRecovery implements CacheRecoveryPort, CacheRecoveryDisc
         hash: string;
         bytes: number;
         paths: string;
-      } | null>({ action: "adoptions", sourceKey, baselineId, epoch, after });
+      } | null>({
+        action: "adoptions",
+        cacheId: this.rejoinedCacheId,
+        sourceKey,
+        baselineId,
+        epoch,
+        after,
+      });
       if (!value) return;
       if (value.id === after) throw new CacheRecoveryMaterialError("本机接纳回执游标没有前进");
       const records: string[] = [];
@@ -197,8 +206,13 @@ export async function recoverNativeCache(options: {
   settledDrafts?(pending: readonly tauri.CachedInputDraft[]): void;
   prepare?(reference: string, field: string, paths: ReadonlyMap<string, string>): Promise<string>;
 }) {
-  const { doc, metadata, paths, check } = options,
-    port = new NativeCacheRecovery();
+  const { doc, metadata, paths, check } = options;
+  // 旧恢复原件和接纳回执按来源共享。重新配对后还须核对含新代次的本机缓存身份。
+  const port = new NativeCacheRecovery(
+    metadata.mode === "local" && metadata.source?.generation?.startsWith("rejoin-")
+      ? metadata.id
+      : undefined
+  );
   check();
   if (
     metadata.frozen ||

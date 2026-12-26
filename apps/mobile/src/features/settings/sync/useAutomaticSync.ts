@@ -198,6 +198,8 @@ export function useAutomaticSync(database: string | null) {
             ...(collection ? { collection } : {}),
           },
         });
+        // 成功替换后由新资料库的订阅读取状态，不能回写旧页面。
+        if (device?.rejoinPairing !== undefined) return next;
         check();
         applySnapshot(next);
         return next;

@@ -566,9 +566,48 @@ export class ReplicaRegistrations {
     }
     throw new Error("REPLICA_REGISTRATION_CONFLICT: 重新加入意图同时变化，原材料保留");
   }
-  async completeActorReplacement(
+  // 原生安装端持有旧库租约，确认候选从未发布并移走目录后才能复用这个登记槽。
+  async discardRejoinCandidate(
+    scope: ReplicaRegistrationScope,
+    previous: ReplicaRegistration
+  ): Promise<void> {
+    if (
+      scope.generation !== "rejoin-" + replicaRegistrationKey(previous) ||
+      scope.sourceId !== previous.sourceId
+    )
+      throw migration();
+    await this.assertScope(scope);
+    const owner = await this.read(previous);
+    if (
+      !owner ||
+      owner.actor !== previous.actor ||
+      owner.epoch !== previous.epoch ||
+      owner.providerId !== previous.providerId ||
+      owner.intentId !== previous.intentId
+    )
+      throw migration();
+    const key = replicaRegistrationKey(scope);
+    const raw = await this.port.read(key);
+    if (raw === undefined || raw === exitedRegistration(scope)) return;
+    const candidate = readReplicaRegistration(raw, scope);
+    if (
+      candidate.initialization !== "join" ||
+      candidate.epoch !== previous.epoch ||
+      candidate.providerId !== previous.providerId ||
+      !(await this.port.compare(key, raw, exitedRegistration(scope)))
+    )
+      throw migration();
+  }
+  async alignPendingActor(intent: ReplicaActorReplacement, installedActor: string) {
+    return this.recordActor(intent, installedActor, false);
+  }
+  async completeActorReplacement(intent: ReplicaActorReplacement, installedActor: string) {
+    return this.recordActor(intent, installedActor, true);
+  }
+  private async recordActor(
     intent: ReplicaActorReplacement,
-    installedActor: string
+    installedActor: string,
+    complete: boolean
   ): Promise<ReplicaRegistration> {
     if (installedActor !== intent.actor) throw migration();
     const key = replicaRegistrationKey(intent),
@@ -607,6 +646,7 @@ export class ReplicaRegistrations {
       )
         continue;
       if (
+        !complete ||
         saved.phase === "complete" ||
         (await this.port.compare(
           intentKey,

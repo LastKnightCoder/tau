@@ -75,13 +75,15 @@ pub(crate) fn planning(
     payload: CandidatePlanningRequest,
     directory: &Path,
 ) -> Result<serde_json::Value, String> {
-    let database = leases()
+    let candidate = leases()
         .lock()
         .map_err(|_| "REPLICA_CANDIDATE_BUSY")?
         .get(owner)
         .filter(|lease| lease.id == payload.lease && lease.root == root)
-        .map(|lease| lease.scope.candidate.name.clone())
+        .map(|lease| lease.scope.candidate.clone())
         .ok_or("REPLICA_CANDIDATE_CLOSED: 原候选租约已结束")?;
+    let rejoin = candidate.name == format!("rejoin-{}.db", candidate.id);
+    let database = candidate.name;
     let is_open = payload.command == "replica_snapshot_open";
     let result = with_lease(root, owner, &payload.lease, |db, configuration| {
         let mut input = payload.payload;
@@ -98,7 +100,28 @@ pub(crate) fn planning(
                     serde_json::from_value(input).map_err(|_| "REPLICA_REQUEST_INVALID")?;
                 super::replica_storage::session(&directory.join("storage"), owner, request)
             }
+            "replica_capture_registration" if rejoin => {
+                serde_json::to_value(super::capture_registration::inspect(db, configuration)?)
+                    .map_err(|_| "REPLICA_REQUEST_INVALID".to_string())
+            }
+            "replica_capture_observe" if rejoin => {
+                serde_json::to_value(super::capture_exchange::observe(db, configuration)?)
+                    .map_err(|_| "REPLICA_REQUEST_INVALID".to_string())
+            }
+            "replica_endpoint" if rejoin => Ok(super::replica_exchange::execute_with_receipt(
+                db,
+                &serde_json::from_value(input).map_err(|_| "REPLICA_REQUEST_INVALID")?,
+                None,
+            )?
+            .value),
             "replica_snapshot_open" => {
+                if rejoin && matches!(input["purpose"].as_str(), Some("receive" | "capture")) {
+                    return super::replica_snapshot::pages::open(
+                        &*db,
+                        &serde_json::from_value(input).map_err(|_| "REPLICA_REQUEST_INVALID")?,
+                        owner,
+                    );
+                }
                 if input["purpose"] != "bootstrap" {
                     return Err("REPLICA_REQUEST_INVALID: 候选只能打开首次规划快照".into());
                 }
@@ -120,6 +143,7 @@ pub(crate) fn planning(
             }
             "replica_changeset_transfer" => {
                 if input["command"] == "open"
+                    && !(rejoin && input["target"]["kind"] == "receive")
                     && (input["target"]["kind"] != "bootstrap"
                         || input["target"].get("join").is_none()
                         || input["target"].get("preparation").is_some())
@@ -135,7 +159,7 @@ pub(crate) fn planning(
             _ => Err("REPLICA_REQUEST_INVALID: 候选规划命令无效".into()),
         }
     })?;
-    if is_open {
+    if is_open && result["status"] != "pages" {
         super::replica_snapshot::seal(result)
     } else {
         Ok(result)

@@ -100,6 +100,7 @@ pub(crate) fn attached_guard(
     );
     trace.step = "history-sessions";
     let sessions: Vec<(String,String,String,Vec<u8>)> = db.prepare("SELECT id,metadata,state_hash,state FROM history_cache.sessions WHERE json_extract(metadata,'$.mode')='local' AND json_extract(metadata,'$.source.librarySourceId')=?1 AND json_extract(metadata,'$.source.contentDocumentId')=?2
+        AND (?5 NOT GLOB 'rejoin-*' OR id=?3)
         AND NOT coalesce((
           id<>?3 AND json_extract(metadata,'$.id')=id
           AND json_type(metadata,'$.source.databaseName')='text'
@@ -397,23 +398,30 @@ fn prepare_receipts(
           AND NOT EXISTS(SELECT 1 FROM collaboration_bindings b WHERE b.content_id=c.id)
           AND (h.state_hash IS NOT s.state_hash
             OR EXISTS(SELECT 1 FROM content_history_versions v WHERE v.document_id=d.document_id AND json_extract(v.metadata,'$.kind')='edit' AND json_extract(v.metadata,'$.sealed') IS NOT 1)
-            OR EXISTS(SELECT 1 FROM history_cache.local_content_history e WHERE e.document_id=json_array(l.source_id,d.document_id) AND json_extract(e.metadata,'$.kind')!='baseline' AND NOT EXISTS(SELECT 1 FROM content_history_versions v WHERE v.document_id=d.document_id AND json_extract(v.metadata,'$.operationId')=e.operation_id))
+            OR EXISTS(SELECT 1 FROM history_cache.local_content_history e WHERE e.document_id=CASE WHEN ?3 IS NULL THEN json_array(l.source_id,d.document_id) ELSE json_array(l.source_id,d.document_id,?3) END AND json_extract(e.metadata,'$.kind')!='baseline' AND NOT EXISTS(SELECT 1 FROM content_history_versions v WHERE v.document_id=d.document_id AND json_extract(v.metadata,'$.operationId')=e.operation_id))
             OR EXISTS(SELECT 1 FROM document_history_entries e WHERE e.document_id=d.document_id AND json_extract(e.metadata,'$.kind')!='baseline' AND NOT EXISTS(SELECT 1 FROM content_history_versions v WHERE v.document_id=d.document_id AND json_extract(v.metadata,'$.operationId')=e.operation_id)))
           ORDER BY c.id LIMIT ?2").map_err(|e|e.to_string())?;
         query
-            .query_map(params![after, limit + 1], |row| {
-                Ok(HistoryPreparationPayload {
-                    expected_database_name: database.into(),
-                    expected_generation: generation.into(),
-                    content_id: row.get(0)?,
-                    expected_created_at: row.get(1)?,
-                    expected_document_id: row.get(2)?,
-                    expected_revision: row.get(3)?,
-                    expected_state_hash: row.get(4)?,
-                    cache_prefix: None,
-                    expected_source_id: row.get(5)?,
-                })
-            })
+            .query_map(
+                params![
+                    after,
+                    limit + 1,
+                    crate::content_history::archive_scope(generation)
+                ],
+                |row| {
+                    Ok(HistoryPreparationPayload {
+                        expected_database_name: database.into(),
+                        expected_generation: generation.into(),
+                        content_id: row.get(0)?,
+                        expected_created_at: row.get(1)?,
+                        expected_document_id: row.get(2)?,
+                        expected_revision: row.get(3)?,
+                        expected_state_hash: row.get(4)?,
+                        cache_prefix: None,
+                        expected_source_id: row.get(5)?,
+                    })
+                },
+            )
             .and_then(|rows| rows.collect::<rusqlite::Result<Vec<_>>>())
             .map_err(|e| e.to_string())
     })();
@@ -478,7 +486,7 @@ fn batch_receipts(db: &Connection, rows: &[HistoryPreparationPayload]) -> Result
         WHERE s.content_id=?1 AND s.state_hash=?2
         AND NOT EXISTS(SELECT 1 FROM content_document_history_receipts WHERE content_id=?1 AND state_hash=?2)
         AND NOT EXISTS(SELECT 1 FROM document_history_entries WHERE document_id=?3)
-        AND NOT EXISTS(SELECT 1 FROM history_cache.local_content_history WHERE document_id=json_array(?4,?3))
+        AND NOT EXISTS(SELECT 1 FROM history_cache.local_content_history WHERE document_id=?5)
         AND NOT EXISTS(SELECT 1 FROM history_cache.sessions WHERE json_extract(metadata,'$.source.librarySourceId')=?4 AND json_extract(metadata,'$.source.contentDocumentId')=?3)
         AND NOT EXISTS(SELECT 1 FROM content_history_versions v LEFT JOIN content_history_resources r ON r.version_id=v.id WHERE v.document_id=?3
            AND (r.version_id IS NULL OR (json_extract(v.metadata,'$.kind')='edit' AND json_extract(v.metadata,'$.sealed') IS NOT 1)))");
@@ -490,7 +498,9 @@ fn batch_receipts(db: &Connection, rows: &[HistoryPreparationPayload]) -> Result
             .table_exists(Some("history_cache"), table)
             .map_err(|e| e.to_string())?
         {
-            sql.push_str(&format!(" AND NOT EXISTS(SELECT 1 FROM history_cache.{table} WHERE cache_id=json_array(?4,?3))"));
+            sql.push_str(&format!(
+                " AND NOT EXISTS(SELECT 1 FROM history_cache.{table} WHERE cache_id=?5)"
+            ));
         }
     }
     {
@@ -502,7 +512,12 @@ fn batch_receipts(db: &Connection, rows: &[HistoryPreparationPayload]) -> Result
                         row.content_id,
                         row.expected_state_hash,
                         row.expected_document_id,
-                        row.expected_source_id
+                        row.expected_source_id,
+                        crate::content_history::archive_key(
+                            &row.expected_source_id,
+                            &row.expected_document_id,
+                            &row.expected_generation,
+                        )
                     ],
                     |r| r.get(0),
                 )

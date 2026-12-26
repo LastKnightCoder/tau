@@ -29,7 +29,10 @@ import {
   mainReplicaMaterial,
   type ReplicaCollectionTarget,
 } from "@tau/database-replication/main/registration";
-import { assertReplicaRejoinPairing } from "@tau/database-replication/registration";
+import {
+  assertReplicaRejoinPairing,
+  readReplicaPairing,
+} from "@tau/database-replication/registration";
 import { replicaDeviceRetired, throttleReplicaProgress } from "@tau/database-replication/progress";
 import {
   completeReplicaMetadataStorage,
@@ -96,10 +99,12 @@ import log from "electron-log";
 import type { DatabaseReplicaNotice } from "../../../../shared/database-reads";
 import { desktopReplicaCodecs } from "./codecs";
 import { ReplicaDriver } from "./driver";
+import { installedRejoin, downloadDesktopRejoin, type RejoinDownload } from "./rejoin";
 import { desktopReplicaJoinPages } from "./join-pages";
 import { connectReplicaQueryNotifications } from "./live";
 import {
   prepareReplicaDatabaseConnection,
+  releaseReplicaDatabase,
   replicaDatabaseConnection,
   replicaDatabasePhysicalConnection,
 } from "./managed";
@@ -147,7 +152,12 @@ export interface DesktopReplicaRegistration {
   readonly ready?: () => Promise<void>;
   readonly repairContent?: (database: Database.Database, check: () => void) => Promise<void>;
   readonly enabled?: () => Promise<boolean>;
-  readonly rejoin?: (store: ReplicaStore, check: () => void) => Promise<void>;
+  readonly pairingRequired?: boolean;
+  readonly rejoin?: (
+    store: ReplicaStore,
+    check: () => void,
+    download: RejoinDownload
+  ) => Promise<void>;
 }
 interface Session {
   checkpoints?: ReturnType<typeof desktopImageCheckpoints>;
@@ -166,7 +176,8 @@ interface Session {
   lifecycle: Promise<void>;
   generation: number;
   wanted: boolean;
-  createSync: () => AutomaticReplicaSync;
+  readonly connection: DatabaseConnection;
+  readonly policies: Readonly<Record<string, TablePolicy>>;
   stopStatus: () => void;
   recovering?: Promise<void>;
   pairingRequired?: boolean;
@@ -1135,7 +1146,9 @@ export class DesktopReplicaHost {
       const sync = createSync();
       const session: Session = {
         localCapture,
-        pairingRequired: Boolean(registration.rejoin && store.retirement()),
+        pairingRequired: Boolean(
+          registration.rejoin && (registration.pairingRequired || store.retirement())
+        ),
         activationError,
         planning: opening.planning,
         drainPlanner: incrementalPlanner?.drain,
@@ -1154,7 +1167,8 @@ export class DesktopReplicaHost {
         lifecycle: Promise.resolve(),
         generation: 0,
         wanted: false,
-        createSync,
+        connection,
+        policies,
         stopStatus: () => undefined,
       };
       capture.complete(store);
@@ -1170,7 +1184,7 @@ export class DesktopReplicaHost {
           check();
           if (this.preparation.get(key(name))?.phase === "syncing")
             this.reportPreparation(name, { stage: "registering" });
-          await registration.ready?.();
+          if (!session.pairingRequired) await registration.ready?.();
           await pages?.clear().catch(() => undefined);
           check();
         } catch (error) {
@@ -1453,6 +1467,11 @@ export class DesktopReplicaHost {
       schemaRevision: registration.schemaRevision,
     });
     const rejoin = registration.rejoin;
+    const { store, provider, connection } = session;
+    const { db } = store.driver;
+    const stamp = store.driver.stamp();
+    let installed = false;
+    let release: (() => void) | undefined;
     session.wanted = true;
     const generation = session.generation;
     const check = () => {
@@ -1471,32 +1490,81 @@ export class DesktopReplicaHost {
         check();
         await session.sync.stop();
         check();
-        await session.store.prepareTransfer?.();
-        check();
-        await rejoin(session.store, check);
-        check();
-        session.sync = session.createSync();
-        this.bindStatus(name, session);
-        this.registrations.set(key(name), {
-          ...registration,
-          configuration: session.store.configuration,
+        await rejoin(store, check, async (saved, intent, authorize) => {
+          if (process.type === "browser" && !db.memory) {
+            const { default: sessions } = await import("../pi-session-host");
+            check();
+            release = await sessions.acquireLibrary(name, true);
+          }
+          check();
+          await provider.resume();
+          check();
+          try {
+            await downloadDesktopRejoin(
+              store,
+              { ...registration, joinOrigin: readReplicaPairing(pairing.trim()) },
+              provider,
+              session.policies,
+              saved,
+              intent,
+              stamp,
+              authorize,
+              check
+            );
+          } finally {
+            installed = db.open && installedRejoin(db, intent);
+          }
         });
-        session.pairingRequired = false;
-        if (registration.enabled && !(await registration.enabled())) {
-          session.wanted = false;
-          await session.provider.pause();
-          return;
-        }
         check();
-        await session.provider.resume();
-        check();
-        await session.sync.start();
       });
     session.lifecycle = task;
     session.recovering = task;
     try {
-      await task;
+      let failure: unknown;
+      try {
+        await task;
+        check();
+      } catch (error) {
+        if (!installed || session.closing || !db.open) throw error;
+        failure = error;
+      }
+      if (failure) {
+        const { resumeRejoinDocuments } = await import("./rejoin-documents");
+        const { finishRejoinSessions } = await import("./rejoin-sessions");
+        await resumeRejoinDocuments(db);
+        finishRejoinSessions(db);
+      }
+      const actor = db
+        .prepare("SELECT actor_id FROM replica_state WHERE id='main'")
+        .pluck()
+        .get() as string;
+      await this.close(name, true);
+      releaseReplicaDatabase(db);
+      this.register(name, {
+        ...registration,
+        pairingRequired: !!failure,
+        configuration: { ...store.configuration, actor },
+        syncUpgrade: undefined,
+        verifiedUpgrade: undefined,
+        storeOptions: { ...registration.storeOptions, initialization: "resume" },
+      });
+      await this.open(name, db, connection);
+      this.notify({
+        ...connection,
+        tables: store.profile.tables.map(t => t.name),
+        revision: String(
+          db.prepare("SELECT revision FROM replica_state WHERE id='main'").pluck().get()
+        ),
+        reset: true,
+        origin: "remote",
+      });
+      if (failure) throw failure;
+      current();
+      release?.();
+      release = undefined;
+      await this.start(name);
     } finally {
+      release?.();
       session.recovering = undefined;
     }
   }

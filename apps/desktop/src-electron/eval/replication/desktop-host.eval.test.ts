@@ -1,6 +1,9 @@
 import { encodeStoredKey } from "@tau/database-replication/stored-values";
 // @vitest-environment node
 import { createInitialNodeDocument } from "@tau/collaboration";
+import { replaceReplicaActor } from "@tau/database-replication/actor-replacement";
+import { rebindMainReplicaProfileActor } from "@tau/database-replication/main/profile-material";
+import DocumentTaskIdentitiesTable from "../../main/modules/tables/document-task-identities";
 import { ContentIdentityTable } from "@tau/database-replication/main/entity-identities";
 import {
   admitReplicaHistoryGcPublication,
@@ -14,6 +17,7 @@ import { bytesHash, libraryObjectRoot } from "@tau/database-replication/transpor
 import { prepareContentContract } from "@tau/db-schema/content-contracts";
 import { auditMainReplicationCatalog } from "@tau/db-schema/main-replication";
 import { canonicalJson, type TableDefinition, type TablePolicy } from "@tau/db-schema/replication";
+import { libraryIdentityReplicationPolicy } from "@tau/db-schema/schema/main/11_content_contracts.replication.ts";
 import MAIN_SQL from "@tau/db-schema/schema/main.sql?raw";
 import METADATA_SQL from "@tau/db-schema/schema/main/54_replication.sql?raw";
 import { rootPayload, STORAGE_PROTOCOL } from "@tau/db-schema/sync-protocol";
@@ -24,7 +28,7 @@ import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { installDesktopBaseline } from "../../main/modules/database-replication/isolated-baseline";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -394,17 +398,52 @@ it("正式宿主接管原连接，普通业务写入自动传输，接收通知�
   expect(source.open).toBe(false);
 });
 
-it("退役来源仅在手动配对原库后保全离线原包并原位重新加入，登记丢确认重试后原缓存语句继续捕获", async () => {
+it("退役来源重新配对仅保留云端已确认数据，取消和后写保全原库，登记丢回执不重复安装", async () => {
   const relay = await startLocalReplicaRelay({ database: ":memory:" });
   relays.push(relay);
-  const source = database(),
+  const directory = resolve("../../output/replica-business/actor-rejoin-desktop", randomUUID());
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const source = new Database(join(directory, "data.db")),
     target = database(),
     values = new Map<string, string>();
+  source.exec(MAIN_SQL);
+  databases.push(source);
+  const sessionDir = join(directory, "sessions", "data");
+  const sessionFile = join(sessionDir, "session.jsonl");
+  const backup = join(directory, "backup", "session.jsonl");
+  const offlineSession =
+    '{"type":"session","version":3,"id":"offline","cwd":"local","timestamp":"2026-12-03T00:00:00Z"}\n';
+  mkdirSync(sessionDir, { recursive: true });
+  mkdirSync(join(directory, "backup"), { recursive: true });
+  writeFileSync(sessionFile, offlineSession);
+  writeFileSync(backup, offlineSession);
   for (const db of [source, target])
     db.exec(
       "PRAGMA foreign_keys=ON;CREATE TABLE guard_parent(id INTEGER PRIMARY KEY);CREATE TABLE guard_child(id INTEGER REFERENCES guard_parent(id) DEFERRABLE INITIALLY DEFERRED)"
     );
   ContentIdentityTable.establishBaseline(source);
+  const peerPolicies = (catalog: readonly TableDefinition[]) => ({
+    ...policies(catalog),
+    library_identity: libraryIdentityReplicationPolicy,
+  });
+  const uploads: string[] = [];
+  let onRead: (() => void) | undefined;
+  const connect = async () => {
+    const provider = new LoopbackReplicaProvider(relay.url, relay.token);
+    return {
+      get: async (name: string) => {
+        const trigger = onRead;
+        onRead = undefined;
+        trigger?.();
+        return provider.get(name);
+      },
+      list: provider.list.bind(provider),
+      putImmutable: async (name: string, bytes: Uint8Array) => {
+        uploads.push(name);
+        await provider.putImmutable(name, bytes);
+      },
+    };
+  };
   let lose = false;
   const registrations = new ReplicaRegistrations({
     read: async key => values.get(key),
@@ -428,7 +467,7 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     locationId: "rejoin-location",
     registrations,
     enrollment: { initialization: "create", providerId: "bytes" },
-    policies,
+    policies: peerPolicies,
     check: () => undefined,
   });
   registration = await registrations.update(registration, { phase: "active" });
@@ -445,16 +484,17 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     configuration: config,
     schemaRevision: registration.schemaRevision,
     join: false,
-    policies,
+    policies: peerPolicies,
     storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] },
-    provider: async () => new LoopbackReplicaProvider(relay.url, relay.token),
+    provider: connect,
     enabled: async () => (await registrations.read(original))!.enabled,
-    async rejoin(store, check) {
+    async rejoin(store, check, download) {
       registration = await rejoinDesktopReplicaActor(
         { registrations, generation: "rejoin" },
         registration,
         store,
-        check
+        check,
+        download
       );
     },
   });
@@ -478,13 +518,15 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
       .pluck()
       .get() as string
   );
+  DocumentTaskIdentitiesTable.prepare(source);
+  const previousProjection = DocumentTaskIdentitiesTable.requireReady(source);
   const insert = a.prepare("INSERT INTO home_panel_layout VALUES(?,0,0,1)");
   await left.start("data.db");
   right.register("data.db", {
     configuration: { ...config, actor: "other" },
     schemaRevision: registration.schemaRevision,
     join: true,
-    policies,
+    policies: peerPolicies,
     storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] },
     provider: async () => new LoopbackReplicaProvider(relay.url, relay.token),
   });
@@ -494,9 +536,13 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
   });
   await right.start("data.db");
   await left.start("data.db");
+  insert.run("shared");
+  await left.syncNow("data.db");
+  await right.syncNow("data.db");
   await left.pause("data.db");
+  uploads.length = 0;
   insert.run("offline-original");
-  const packet = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
+
   await right.retireDevice("data.db", config.actor);
   await expect(left.syncNow("data.db")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
   await expect(left.start("data.db")).rejects.toThrow("REPLICA_DEVICE_RETIRED");
@@ -506,10 +552,34 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     "REPLICA_PAIRING_MISMATCH"
   );
   expect(await registrations.actorReplacement(original)).toBeUndefined();
+  b.prepare("INSERT INTO home_panel_layout VALUES('tail',1,0,2)").run();
   await right.syncNow("data.db");
-  expect(b.prepare("SELECT panel_id FROM home_panel_layout").all()).toEqual([]);
+  const panels = (db: Database.Database) =>
+    db.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id").pluck().all();
+  expect(panels(target)).toEqual(["shared", "tail"]);
+  let cancelled = false;
+  onRead = () => {
+    cancelled = true;
+  };
+  await expect(
+    left.rejoin("data.db", replicaPairing(original), () => {
+      if (cancelled) throw new DOMException("cancelled", "AbortError");
+    })
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(panels(source)).toEqual(["offline-original", "shared"]);
+  expect(readFileSync(sessionFile, "utf8")).toBe(offlineSession);
+  const updated =
+    offlineSession +
+    '{"type":"message","id":"edit","parentId":null,"timestamp":"2026-12-03T00:00:01Z","message":{"role":"user","content":"local"}}\n';
+  onRead = () => writeFileSync(sessionFile, updated);
+  await expect(pair()).rejects.toThrow("REPLICA_PLAN_STALE");
+  expect(readFileSync(sessionFile, "utf8")).toBe(updated);
+  onRead = () => insert.run("during-download");
+  await expect(pair()).rejects.toThrow("REPLICA_PLAN_STALE");
+  expect(panels(source)).toEqual(["during-download", "offline-original", "shared"]);
+  const packet = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
   source.exec(
-    "CREATE TEMP TRIGGER fail_actor AFTER UPDATE OF actor_id ON replica_state BEGIN INSERT INTO guard_child VALUES(404);END"
+    "CREATE TEMP TRIGGER fail_actor AFTER INSERT ON schema_meta WHEN NEW.key='replica:rejoin' BEGIN INSERT INTO guard_child VALUES(404);END"
   );
   await expect(pair()).rejects.toThrow(/FOREIGN KEY/i);
   expect(
@@ -523,23 +593,61 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
   expect(source.prepare("SELECT actor_id FROM replica_state").pluck().get()).toBe(original.actor);
   expect(source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(packet);
   source.exec("DROP TRIGGER fail_actor");
+  expect(readFileSync(sessionFile, "utf8")).toBe(updated);
+  expect(uploads).toEqual([]);
+  // 旧版已原地换身份时，原库没有新库安装凭据，重开对齐登记也不能解除停推。
+  await source.backup(join(directory, "legacy.db"));
+  const legacy = new Database(join(directory, "legacy.db"));
+  databases.push(legacy);
+  const reopenRegistration = () => {
+    const saved = new Map(values);
+    return new ReplicaRegistrations({
+      read: async key => saved.get(key),
+      compare: async (key, expected, value) => {
+        if (saved.get(key) !== expected) return false;
+        saved.set(key, value);
+        return true;
+      },
+    });
+  };
+  const legacyRegistrations = reopenRegistration();
+  const intent = await legacyRegistrations.actorReplacement(original);
+  if (!intent) throw new Error("缺少退役意图");
+  replaceReplicaActor(
+    { db: legacy, stamp: () => "before" },
+    { ...config, profile: original.profileHash, generation: original.generation, protocolEpoch: 1 },
+    {
+      intent,
+      expected: "before",
+      rebind: db => rebindMainReplicaProfileActor(db, original, intent.actor),
+    }
+  );
+  await confirmDesktopReplicaActor({
+    database: legacy,
+    generation: original.generation,
+    registrations: legacyRegistrations,
+  });
+  expect((await legacyRegistrations.read(original))?.actor).toBe(intent.actor);
+  expect(await legacyRegistrations.actorReplacement(original)).toEqual(intent);
+  expect(legacy.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(packet);
   lose = true;
   await expect(pair()).rejects.toThrow("lost actor registration acknowledgement");
   expect(await registrations.actorReplacement(original)).toMatchObject({
     phase: "pending",
     previousActor: original.actor,
   });
-  const reopened = new Database(source.serialize()),
-    recoveredValues = new Map(values);
+  expect(uploads).toEqual([]);
+  expect(panels(source)).toEqual(["shared", "tail"]);
+  expect(existsSync(sessionFile)).toBe(false);
+  expect(readFileSync(backup, "utf8")).toBe(offlineSession);
+  insert.run("before-registration");
+  expect(panels(source)).toEqual(["before-registration", "shared", "tail"]);
+  expect(uploads).toEqual([]);
+  const installed = source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all();
+  await source.backup(join(directory, "reopened.db"));
+  const reopened = new Database(join(directory, "reopened.db"));
   databases.push(reopened);
-  const reopenedRegistrations = new ReplicaRegistrations({
-    read: async key => recoveredValues.get(key),
-    compare: async (key, expected, value) => {
-      if (recoveredValues.get(key) !== expected) return false;
-      recoveredValues.set(key, value);
-      return true;
-    },
-  });
+  const reopenedRegistrations = reopenRegistration();
   await confirmDesktopReplicaActor({
     database: reopened,
     generation: original.generation,
@@ -550,7 +658,7 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
     reopened.prepare("SELECT actor_id FROM replica_state").pluck().get()
   );
   expect(reopened.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(
-    packet
+    installed
   );
   await pair();
   expect(registration.actor).not.toBe(original.actor);
@@ -563,35 +671,44 @@ it("退役来源仅在手动配对原库后保全离线原包并原位重新加�
         .get() as string
     )
   ).toEqual({ ...pathBefore, actor: registration.actor });
-  expect(
-    source
-      .prepare("SELECT id,payload FROM replica_events WHERE actor=? ORDER BY id")
-      .all(original.actor)
-  ).toEqual(packet);
+  expect(source.prepare("SELECT id,payload FROM replica_events ORDER BY id").all()).toEqual(
+    installed
+  );
+  expect(panels(source)).toEqual(["before-registration", "shared", "tail"]);
   insert.run("after-rejoin");
-  await vi.waitFor(async () => {
-    await left.syncNow("data.db");
-    await right.syncNow("data.db");
-    expect(
-      b.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id").pluck().all()
-    ).toEqual(["after-rejoin", "offline-original"]);
-  });
-  expect(
-    source
-      .prepare("SELECT actor,sequence,lamport FROM replica_events ORDER BY lamport")
+  await left.syncNow("data.db");
+  await right.syncNow("data.db");
+  expect(panels(target)).toEqual(["after-rejoin", "before-registration", "shared", "tail"]);
+  expect(panels(source)).toEqual(panels(target));
+  const actors = (db: Database.Database) =>
+    db
+      .prepare("SELECT actor,sequence FROM replica_events ORDER BY lamport")
       .safeIntegers(true)
-      .all()
-  ).toEqual([
-    { actor: original.actor, sequence: 1n, lamport: 1n },
-    { actor: registration.actor, sequence: 1n, lamport: 2n },
+      .all();
+  expect(actors(source)).toEqual([
+    { actor: original.actor, sequence: 1n },
+    { actor: "other", sequence: 1n },
+    { actor: registration.actor, sequence: 1n },
+    { actor: registration.actor, sequence: 2n },
   ]);
-  expect(
-    source.prepare("SELECT count(*) FROM replica_outbox").safeIntegers(true).pluck().get()
-  ).toBe(2n);
+  expect(actors(target)).toEqual(actors(source));
   expect(left.attached("data.db", a)).toBe(true);
   expect(source.open).toBe(true);
-  const directory = resolve("../../output/replica-business/actor-rejoin-desktop", randomUUID());
-  mkdirSync(directory, { recursive: true });
+  expect(DocumentTaskIdentitiesTable.prepare(source)).toBe(true);
+  expect(DocumentTaskIdentitiesTable.requireReady(source)).not.toBe(previousProjection);
+  for (const [domain, column, action] of [
+    ["data_change", "operation", "upsert"],
+    ["plugin_event", "action", "updated"],
+  ]) {
+    source.exec(`UPDATE ${domain}_state SET retention=1 WHERE id='main'`);
+    const log = source.prepare(
+      `INSERT INTO ${domain}_log(domain,entity_id,${column}) VALUES('content',?,?)`
+    );
+    log.run("first", action);
+    log.run("second", action);
+    expect(source.prepare(`SELECT entity_id FROM ${domain}_log`).pluck().all()).toEqual(["second"]);
+  }
+
   writeFileSync(join(directory, "source.sqlite"), source.serialize());
   writeFileSync(join(directory, "receiver.sqlite"), target.serialize());
   writeFileSync(

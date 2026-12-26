@@ -306,9 +306,11 @@ it.runIf(process.env.TAU_JOIN_CACHE_BROWSER === "1")(
 );
 
 it.runIf(process.env.TAU_WASM_BROWSER === "1")(
-  process.env.TAU_STORAGE_ACTIVATION === "1"
-    ? "独立新库启用后真实主库已登记且快照与变化流已释放"
-    : "实际Chromium运行WASM规划器并确认Rust原生捕获，三端HTTP和完整重放保留并发输入",
+  process.env.TAU_REPLICA_ACTOR_REJOIN === "1"
+    ? "旧版手机重配断电后升级，原库可编辑且未完成身份不能发布"
+    : process.env.TAU_STORAGE_ACTIVATION === "1"
+      ? "独立新库启用后真实主库已登记且快照与变化流已释放"
+      : "实际Chromium运行WASM规划器并确认Rust原生捕获，三端HTTP和完整重放保留并发输入",
   async () => {
     const directory = resolve("../../output/replica-business/wasm-browser", randomUUID());
     mkdirSync(directory, { recursive: true });
@@ -366,6 +368,7 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
     const openNative = () =>
       nativeResourcePort(directory, join(directory, "native.log"), {
         test: "database::capture::tests::native_capture_ports",
+        executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
         environment: { TAU_NATIVE_CAPTURE_DB: file },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
@@ -544,7 +547,11 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
           value => window.runReplicationActorRejoin(value),
           fixture
         );
-        expect(result.switches).toBe(1);
+        expect(result.actor).not.toBe(result.previousActor);
+        expect(db.prepare("SELECT label,note FROM browser_facts WHERE id=1").get()).toEqual({
+          label: "offline-before-rejoin",
+          note: "pending-local",
+        });
         expect(result.coldPuts).toBe(0);
         expect(errors).toEqual([]);
         writeFileSync(join(directory, "receiver.db"), Buffer.from(result.receiver, "base64"));

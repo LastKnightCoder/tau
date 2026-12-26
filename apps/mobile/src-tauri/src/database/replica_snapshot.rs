@@ -31,10 +31,26 @@ fn copy_pages(
     destination: &Connection,
     cancelled: &AtomicBool,
 ) -> Result<(), String> {
+    backup_database(db, destination, cancelled)?;
+    // Backup会更新目标的schema cookie；隔离规划必须继续使用来源捕获见证。
+    let cookie: i64 = db
+        .pragma_query_value(None, "schema_version", |row| row.get(0))
+        .map_err(|_| FAILURE)?;
+    destination
+        .pragma_update(None, "schema_version", cookie)
+        .map_err(|_| FAILURE)?;
+    Ok(())
+}
+
+pub(super) fn backup_database(
+    db: &Connection,
+    destination: &Connection,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
     if db.is_autocommit() {
         return Err(FAILURE.into());
     }
-    // 来源读事务固定同一版本；只复制私有文件，不序列化完整映像。
+    // 来源读事务固定同一版本，失败时由 SQLite 回滚整个目标写事务。
     #[cfg(unix)]
     let destination_file = destination
         .path()
@@ -84,13 +100,6 @@ fn copy_pages(
     if status != ffi::SQLITE_DONE || finish != ffi::SQLITE_OK {
         return Err(FAILURE.into());
     }
-    // Backup会更新目标的schema cookie；隔离规划必须继续使用来源捕获见证。
-    let cookie: i64 = db
-        .pragma_query_value(None, "schema_version", |row| row.get(0))
-        .map_err(|_| FAILURE)?;
-    destination
-        .pragma_update(None, "schema_version", cookie)
-        .map_err(|_| FAILURE)?;
     Ok(())
 }
 // 只回收一次性升级副本。文件系统不支持稀疏区间时保留原占用，空间检查仍生效。

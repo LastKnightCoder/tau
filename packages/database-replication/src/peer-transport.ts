@@ -101,7 +101,8 @@ export class ReplicaPeerChannel {
     private readonly provider: ReplicaObjectProvider,
     private readonly libraryRoot: string,
     private readonly names: (prefix: string) => Promise<readonly string[]>,
-    private readonly schemaRevision: number
+    private readonly schemaRevision: number,
+    private readonly joining = false
   ) {
     this.root = `${libraryRoot}peers/`;
     this.actorHash = bytesHash(Buffer.from(endpoint.configuration.actor));
@@ -612,7 +613,7 @@ export class ReplicaPeerChannel {
     check?.();
     let current = (await this.view()).devices.find(device => device.current);
     if (retired || current?.state === "retired") throw new Error(replicaDeviceRetired);
-    if (!current?.watermark && !this.ownUnconfirmed) {
+    if (!this.joining && !current?.watermark && !this.ownUnconfirmed) {
       await this.endpoint.preparePeerHorizon?.();
       await this.publish(
         await this.endpoint.preparePeerWatermark({
@@ -644,7 +645,7 @@ export class ReplicaPeerChannel {
   }
 
   async after(publishedSequence: string | undefined, indexed = false): Promise<ReplicaPeerView> {
-    if (publishedSequence !== undefined && !this.ownUnconfirmed) {
+    if (!this.joining && publishedSequence !== undefined && !this.ownUnconfirmed) {
       await this.endpoint.preparePeerHorizon?.();
       const record = await this.endpoint.preparePeerWatermark({
         schemaRevision: this.schemaRevision,

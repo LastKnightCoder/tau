@@ -564,3 +564,161 @@ fn lost_publication_journal_cannot_recreate_the_logical_library_or_reuse_its_gen
         );
     }
 }
+
+#[test]
+fn rejoin_rejects_late_writes_and_only_installs_the_fresh_candidate_after_retry() {
+    use super::super::{actor_replacement, replica_commit};
+    use sha2::{Digest, Sha256};
+    let fixture = Fixture::new();
+    publish(&fixture.0, &fixture.1).unwrap();
+    let old = &fixture.1;
+    let open = || Connection::open(resolve(&fixture.0, &old.candidate.name).unwrap()).unwrap();
+    let retired = br#"{"actor":"mobile","epoch":"epoch","format":"tau-replica-peer","issuer":"other","kind":"retirement","sequence":"2","source":"source","updatedAt":1,"version":1}"#;
+    let digest = format!("{:x}", Sha256::digest(retired));
+    let record = |db: &Connection| {
+        db.execute("INSERT INTO replica_peer_records VALUES(?1,?2,'known','mobile','other',2,'retirement',1)",rusqlite::params![digest,&retired[..]]).unwrap();
+    };
+    let db = open();
+    record(&db);
+    let checkpoint = |db: &Connection, id: &str| {
+        db.execute(
+            "UPDATE replica_state SET checkpoint=?1",
+            [serde_json::to_vec(&serde_json::json!({"id":id})).unwrap()],
+        )
+        .unwrap();
+    };
+    checkpoint(&db, "cloud");
+    let candidate = ReplicaLibraryRequest {
+        id: "next".into(),
+        name: "rejoin-next.db".into(),
+        intent: "b".repeat(64),
+    };
+    let config = CaptureConfiguration {
+        actor: "replacement".into(),
+        generation: candidate.id.clone(),
+        ..old.configuration.clone()
+    };
+    let request = |expected: String| {
+        serde_json::from_value::<actor_replacement::ActorInstallRequest>(serde_json::json!({
+            "scope":{"database":old.candidate.name, "configuration":old.configuration},
+            "retired":{"actor":"mobile","digest":digest},
+            "expected":expected, "candidate":candidate, "configuration":config
+        }))
+        .unwrap()
+    };
+    let mut incoming = replica_library::prepare(&fixture.0, &candidate).unwrap();
+    incoming.execute_batch("INSERT INTO library_identity VALUES(1,'source','baseline',NULL,1);INSERT INTO home_panel_layout VALUES('cloud',1,0,1)").unwrap();
+    capture::configure(&mut incoming, &config).unwrap();
+    incoming.execute("INSERT INTO replica_state VALUES('main','source','epoch',?1,'replacement',0,1,0,x'CAFE',CAST('replica-rows-v3' AS BLOB))",[&config.profile_hash]).unwrap();
+    checkpoint(&incoming, "cloud");
+    drop(incoming);
+    let observed = replica_commit::token(&db).unwrap();
+    // 仅有原库移除声明，不能授权来历未核实的新库替换。
+    assert!(actor_replacement::install(&fixture.0, &db, &request(observed.clone())).is_err());
+    let incoming = replica_library::open(&fixture.0, &candidate).unwrap();
+    record(&incoming);
+    drop(incoming);
+    db.execute("INSERT INTO home_panel_layout VALUES('late',2,0,1)", [])
+        .unwrap();
+    assert!(
+        actor_replacement::install(&fixture.0, &db, &request(observed))
+            .unwrap_err()
+            .starts_with("REPLICA_ACTOR_REPLACEMENT_WAITING")
+    );
+    drop(db);
+    let db = open();
+    let panels = |db: &Connection| {
+        db.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(panels(&db), ["late", "local-input"]);
+    assert_eq!(
+        db.query_row("SELECT event_id FROM replica_outbox", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "unconfirmed"
+    );
+    // 当前配对码和退役都有效时，仍不能接受回退到缺少另一设备已确认原件的云端副本。
+    let watermark = br#"{"actor":"other","applied":{},"checkpoint":"cloud","epoch":"epoch","format":"tau-replica-peer","issuer":"other","kind":"watermark","name":"other","profile":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","protocolEpoch":1,"schemaRevision":1,"sequence":"1","settled":true,"source":"source","updatedAt":1,"version":1}"#;
+    let confirm = |db: &Connection| {
+        db.execute("INSERT INTO replica_peer_records VALUES(?1,?2,'known','other','other',1,'watermark',1)",rusqlite::params![format!("{:x}",Sha256::digest(watermark)),&watermark[..]]).unwrap();
+    };
+    confirm(&db);
+    assert!(actor_replacement::install(
+        &fixture.0,
+        &db,
+        &request(replica_commit::token(&db).unwrap())
+    )
+    .unwrap_err()
+    .starts_with("REPLICA_ACTOR_REPLACEMENT_WAITING"));
+    drop(db);
+    let incoming = replica_library::open(&fixture.0, &candidate).unwrap();
+    confirm(&incoming);
+    checkpoint(&incoming, "different");
+    drop(incoming);
+    let db = open();
+    assert!(actor_replacement::install(
+        &fixture.0,
+        &db,
+        &request(replica_commit::token(&db).unwrap())
+    )
+    .is_err());
+    drop(db);
+    let incoming = replica_library::open(&fixture.0, &candidate).unwrap();
+    checkpoint(&incoming, "cloud");
+    drop(incoming);
+    let db = open();
+    assert_eq!(panels(&db), ["late", "local-input"]);
+    let confirmed = request(replica_commit::token(&db).unwrap());
+    // 待提交的会话日志不能在重配后重新写入刚接管的库。
+    let journal =
+        crate::library_files::auxiliary_path(&fixture.0, "paired.db", "ai-journals", "paired");
+    fs::create_dir_all(&journal).unwrap();
+    let pending = journal.join("pending.json");
+    fs::write(&pending, b"unfinished").unwrap();
+    assert!(actor_replacement::install(&fixture.0, &db, &confirmed)
+        .unwrap_err()
+        .starts_with("REPLICA_REJOIN_RECOVERY_REQUIRED"));
+    assert_eq!(fs::read(&pending).unwrap(), b"unfinished");
+    assert_eq!(panels(&db), ["late", "local-input"]);
+    fs::remove_file(pending).unwrap();
+    actor_replacement::install(&fixture.0, &db, &confirmed).unwrap();
+    drop(db);
+    let db = open();
+    replica_library::verify_generation(&db, &candidate.id).unwrap();
+    capture::verify_configuration(&db, &config).unwrap();
+    assert_eq!(panels(&db), ["cloud"]);
+    assert!(!db.query_row("SELECT EXISTS(SELECT 1 FROM replica_outbox UNION ALL SELECT 1 FROM replica_capture_batches)",[],|row|row.get::<_,bool>(0)).unwrap());
+}
+
+#[test]
+fn rejoin_staging_retries_empty_directory_but_preserves_unowned_database() {
+    use super::super::actor_replacement::stage;
+    let fixture = Fixture::new();
+    let generation = &fixture.1.candidate.id;
+    let candidate = ReplicaLibraryRequest {
+        id: "interrupted".into(),
+        name: "rejoin-interrupted.db".into(),
+        intent: "f".repeat(64),
+    };
+    assert!(!stage(&fixture.0, generation, &candidate).unwrap());
+    let path = replica_library::candidate_path(&fixture.0, &candidate).unwrap();
+    // 认领成功后、归属标记持久化前断电。
+    fs::create_dir(&path).unwrap();
+    assert!(stage(&fixture.0, generation, &candidate).unwrap());
+    assert!(!path.exists());
+    fs::create_dir(&path).unwrap();
+    let library = path.join("data.db");
+    let original = Connection::open(&library).unwrap();
+    original
+        .execute_batch("CREATE TABLE notes(title TEXT); INSERT INTO notes VALUES('local')")
+        .unwrap();
+    drop(original);
+    let before = fs::read(&library).unwrap();
+    assert!(stage(&fixture.0, generation, &candidate).is_err());
+    assert_eq!(fs::read(library).unwrap(), before);
+}

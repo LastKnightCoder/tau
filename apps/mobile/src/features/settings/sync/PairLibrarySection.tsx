@@ -18,6 +18,7 @@ import { useDatabaseNameErrorText } from "../../../components/DatabaseNameInput"
 import { mobileReplicaPairings } from "../../../services/replica-registration-storage";
 import { pairMobileReplicaLibrary } from "../../../services/replica-pairing";
 import { toast } from "../../../components/toast";
+import { MobileConfirmDialog } from "../../../components/MobileConfirmDialog";
 import { GroupLabel } from "../../../components/GroupLabel";
 import { ActionButton } from "../storage/fields";
 import type { RecoveryPairing } from "../../../services/replica-recovery";
@@ -71,6 +72,7 @@ export function PairLibraryForm({
   const [pairing, setPairing] = useState("");
   const [progress, setProgress] = useState<ReplicaSyncProgress>();
   const [busy, setBusy] = useState(false);
+  const [confirmRejoin, setConfirmRejoin] = useState(false);
   const [error, setError] = useState("");
   const life = useRef({ active: true });
   const pending =
@@ -231,8 +233,19 @@ export function PairLibraryForm({
         });
       }
     } catch (failure) {
-      if (current.active) {
-        const message = failure instanceof Error ? failure.message : String(failure);
+      const message = failure instanceof Error ? failure.message : String(failure);
+      if (
+        onRejoin &&
+        /REPLICA_ACTOR_REPLACEMENT_(WAITING|INVALID)|REPLICA_REJOIN_RECOVERY_REQUIRED/.test(message)
+      ) {
+        const reason = syncTranslator.t(
+          message.includes("REPLICA_REJOIN_RECOVERY_REQUIRED")
+            ? "pair.rejoinRecovery"
+            : "pair.rejoinBlocked"
+        );
+        if (current.active) setError(reason);
+        else toast.error(reason);
+      } else if (current.active) {
         setError(
           message.includes("REPLICA_PAIRING_MISMATCH")
             ? syncTranslator.t("pair.wrongLibrary")
@@ -359,7 +372,7 @@ export function PairLibraryForm({
                   (!plugins && !recovery) ||
                   (!pending && ((!onRejoin && !name.trim()) || !pairing.trim()))
                 }
-                onClick={() => void run()}
+                onClick={() => (onRejoin ? setConfirmRejoin(true) : void run())}
               />
               {(pending || operation?.retained) && (
                 <ActionButton
@@ -381,6 +394,21 @@ export function PairLibraryForm({
         )}
       </section>
 
+      {onRejoin && (
+        <MobileConfirmDialog
+          danger
+          open={confirmRejoin}
+          title={syncTranslator.t("pair.rejoin")}
+          description={syncTranslator.t("pair.rejoinImpact")}
+          confirmText={syncTranslator.t("pair.replaceLocal")}
+          loading={busy}
+          onCancel={() => setConfirmRejoin(false)}
+          onConfirm={() => {
+            setConfirmRejoin(false);
+            void run();
+          }}
+        />
+      )}
       <PairQrScannerSheet
         open={scannerOpen}
         onClose={() => setScannerOpen(false)}

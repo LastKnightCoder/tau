@@ -3,8 +3,15 @@ import {
   ReplicaRegistrations,
   replicaRegistrationKey,
 } from "@tau/database-replication/registration";
+import { importReplicaRollup } from "@tau/database-replication/rollup-import";
+import { prepareReplicaRollupSource } from "@tau/database-replication/rollup-state";
+import { publishReplicaRollup } from "@tau/database-replication/rollup-transfer";
 import { ReplicaStore } from "@tau/database-replication/store";
-import { AutomaticReplicaSync, bytesHash } from "@tau/database-replication/transport";
+import {
+  AutomaticReplicaSync,
+  bytesHash,
+  pullReplicaRejoin,
+} from "@tau/database-replication/transport";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { canonicalJson } from "@tau/db-schema/replication";
 import { randomUUID } from "node:crypto";
@@ -138,7 +145,7 @@ it("并发确认使旧登记读取过期时，不为已完成的旧actor再创�
 });
 
 for (const platform of ["node", "wasm"] as const)
-  it(`${platform}退役后原子切换写入身份，COMMIT失败及重试保全原包／队列／基线，新旧操作继续按原身份同步`, async () => {
+  it(`${platform}旧版已完成登记的库保留原子切换写入身份，COMMIT失败及重试保全原包／队列／基线，新旧操作继续按原身份同步`, async () => {
     const f = await fixture(),
       runtime = platform === "wasm" ? await WasmReplicaRuntime.create() : undefined,
       left = runtime ? runtime.open() : new ReplicaDriver(),
@@ -301,5 +308,138 @@ for (const platform of ["node", "wasm"] as const)
       await syncB?.stop();
       a.close();
       b.close();
+    }
+  });
+
+for (const origin of ["原检查点", "滚动归档"] as const)
+  it(`被移除设备从${origin}重新加入时只读补齐云端尾部，未核实退役或缺少已确认事件时拒绝接管`, async () => {
+    const scope = { source: "rejoin", epoch: "same", actor: "other" };
+    const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+    const policies = { entries: {} };
+    const runtime = await WasmReplicaRuntime.create();
+    const sql = "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)";
+    const source = new ReplicaDriver();
+    source.db.exec(sql + ";INSERT INTO entries(title)VALUES('base')");
+    const writer = await ReplicaStore.open(
+      source,
+      scope,
+      policies,
+      undefined,
+      undefined,
+      {},
+      options
+    );
+    const objects = new Map<string, Uint8Array>();
+    const writes: string[] = [];
+    const unreadable = new Set<string>();
+    const provider = {
+      async get(name: string) {
+        return unreadable.has(name) ? undefined : objects.get(name)?.slice();
+      },
+      async list(prefix: string) {
+        return { names: [...objects.keys()].filter(name => name.startsWith(prefix)).sort() };
+      },
+      async putImmutable(name: string, bytes: Uint8Array) {
+        writes.push(name);
+        objects.set(name, bytes.slice());
+      },
+    };
+    const removed = new ReplicaDriver();
+    removed.db.exec(sql);
+    const original = await ReplicaStore.open(
+      removed,
+      { ...scope, actor: "removed" },
+      policies,
+      writer.checkpoint(),
+      undefined,
+      {},
+      options
+    );
+    const sync = new AutomaticReplicaSync(writer, provider, 1, 600000);
+    const previous = new AutomaticReplicaSync(original, provider, 1, 600000);
+    let candidate: ReplicaStore | undefined;
+    try {
+      await sync.start();
+      original.write(db => db.exec("INSERT INTO entries(title)VALUES('shared')"));
+      await previous.start();
+      await previous.stop();
+      original.write(db => db.exec("INSERT INTO entries(title)VALUES('offline')"));
+      await sync.flush();
+      await sync.retireDevice("removed");
+      const digest = writer.peerView().retirementDigests?.[0];
+      if (!digest) throw new Error("移除原件缺失");
+      const retired = { actor: "removed", digest };
+      const rollup =
+        origin === "滚动归档"
+          ? await publishReplicaRollup(provider, await prepareReplicaRollupSource(writer, 1))
+          : undefined;
+      if (rollup)
+        for (const name of objects.keys()) if (name.includes("/events/")) objects.delete(name);
+      writes.length = 0;
+      writer.write(db => db.exec("INSERT INTO entries(title)VALUES('tail')"));
+      await sync.flush();
+      await sync.stop();
+      const tail = writes.filter(name => name.includes("/events/")).at(-1);
+      if (!tail) throw new Error("未发布云端尾部");
+      const bytes = objects.get(tail);
+      if (!bytes) throw new Error("尾部原件缺失");
+      const latest = writes.filter(name => name.includes("/peers/"));
+      if (!latest.length) throw new Error("未发布云端最新水位");
+      writes.length = 0;
+      const driver = runtime.open();
+      driver.db.exec(sql);
+      const configuration = { ...scope, actor: "fresh" };
+      candidate = rollup
+        ? await importReplicaRollup({
+            driver,
+            configuration,
+            policies,
+            options,
+            rollup,
+            schemaRevision: 1,
+          })
+        : await ReplicaStore.open(
+            driver,
+            configuration,
+            policies,
+            writer.checkpoint(),
+            undefined,
+            {},
+            options
+          );
+      const pull = (store: ReplicaStore, digest: string) =>
+        pullReplicaRejoin(store, provider, 1, undefined, () => undefined, { ...retired, digest });
+      await expect(pull(candidate, "0".repeat(64))).rejects.toThrow(
+        "REPLICA_ACTOR_REPLACEMENT_WAITING"
+      );
+      objects.delete(tail);
+      // 目录中最后一份水位读不到，不能用上一份合法水位把缺失的尾部当成空集。
+      for (const name of latest) unreadable.add(name);
+      await expect(pull(candidate, digest)).rejects.toThrow("REPLICA_ACTOR_REPLACEMENT_WAITING");
+      expect(
+        candidate.peerView().devices.find(device => device.actor === "other")?.watermark?.applied
+      ).toEqual({ other: "0", removed: "1" });
+      unreadable.clear();
+      await expect(pull(candidate, digest)).rejects.toThrow("REPLICA_ACTOR_REPLACEMENT_WAITING");
+      objects.set(tail, bytes);
+      await pull(candidate, digest);
+      expect(writes).toEqual([]);
+      expect(driver.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()).toEqual([
+        "base",
+        "shared",
+        "tail",
+      ]);
+      expect(removed.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()).toEqual([
+        "base",
+        "offline",
+        "shared",
+      ]);
+      expect(candidate.peerPosition().localSequence).toBe("0");
+    } finally {
+      await previous.stop();
+      await sync.stop();
+      candidate?.close();
+      original.close();
+      writer.close();
     }
   });

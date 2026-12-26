@@ -81,14 +81,16 @@ export function discardRemoteSession(
 export function releaseReplacedSession(
   runtime: ContentSessionRuntime,
   session: RuntimeSession,
-  reason = "资料库或正文身份已变化"
+  reason = "资料库或正文身份已变化",
+  mode?: "rejoin"
 ) {
   const id = session.info.id;
-  // 先保全原始材料，磁盘失败时保留仍可重试的旧会话和视图。
-  runtime.store.db.transaction(() => {
-    if (session.dirty || session.cacheWriteFailed) runtime.store.compact(id, session.doc);
-    runtime.store.discard(id, reason);
-  })();
+  if (mode === "rejoin") runtime.store.remove(id);
+  else
+    runtime.store.db.transaction(() => {
+      if (session.dirty || session.cacheWriteFailed) runtime.store.compact(id, session.doc);
+      runtime.store.discard(id, reason);
+    })();
   for (const [viewId, view] of runtime.views)
     if (view.documentId === id) runtime.removeView(viewId);
   unregisterContentSession(session);
@@ -101,7 +103,11 @@ export function releaseReplacedSession(
   runtime.broadcast("collaboration:removed", { documentId: id, replaced: true });
 }
 
-export function releaseLibrary(runtime: ContentSessionRuntime, name: string): void {
+export function releaseLibrary(
+  runtime: ContentSessionRuntime,
+  name: string,
+  mode?: "rejoin"
+): void {
   const workspace = name.replace(/\.db$/, "");
   const names = [workspace, `${workspace}.db`] as const;
   runtime.store.db.transaction(() => {
@@ -114,7 +120,8 @@ export function releaseLibrary(runtime: ContentSessionRuntime, name: string): vo
            CASE WHEN json_valid(value) THEN json_extract(value, '$.info.source.databaseName') END IN (?,?)`
       )
       .all(contentDemotionKey("*"), ...names) as { key: string; value: string }[];
-    archiveCacheWorkspace(runtime.store.db, names, "资料库已被下载替换", demotions.length > 0);
+    if (mode !== "rejoin")
+      archiveCacheWorkspace(runtime.store.db, names, "资料库已被下载替换", demotions.length > 0);
     for (const row of inputs)
       runtime.store.delete(sourceDraftKey(row.view_id, row.node_id, row.field));
     for (const { key } of demotions) runtime.store.delete(key);
@@ -137,7 +144,8 @@ export function releaseLibrary(runtime: ContentSessionRuntime, name: string): vo
     if (info.mode !== "local" || info.source?.databaseName.replace(/\.db$/, "") !== workspace)
       continue;
     const session = runtime.sessions.get(info.id);
-    if (session) runtime.releaseReplacedSession(session);
+    if (session) releaseReplacedSession(runtime, session, undefined, mode);
+    else if (mode === "rejoin") runtime.store.remove(info.id);
     else runtime.store.discard(info.id, "资料库已被下载替换");
   }
   runtime.changed();

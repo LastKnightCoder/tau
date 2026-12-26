@@ -1,9 +1,20 @@
-use super::{capture, capture_exchange::CaptureScope, replica_commit};
+use super::{
+    capture,
+    capture_exchange::CaptureScope,
+    replica_commit,
+    replica_library::{self, ReplicaLibraryRequest},
+};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, WebviewWindow};
+use std::{
+    fs,
+    path::Path,
+    sync::{atomic::AtomicBool, Mutex},
+};
+use tauri::{AppHandle, Emitter, WebviewWindow};
 
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -19,6 +30,7 @@ pub struct ActorReplacement {
     id: String,
     phase: String,
 }
+#[cfg(test)]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActorReplacementRequest {
@@ -81,6 +93,7 @@ fn verify_retirement(
     Ok(())
 }
 
+#[cfg(test)]
 fn rebind_profile_path(
     db: &Connection,
     request: &ActorReplacementRequest,
@@ -172,6 +185,7 @@ pub struct ActorObservation {
     actor: String,
     stamp: String,
     retirement: Option<String>,
+    retry: bool,
 }
 pub(super) fn retirement_digest(
     db: &Connection,
@@ -205,26 +219,138 @@ pub(crate) fn observe(db: &Connection, scope: &CaptureScope) -> Result<ActorObse
         actor: cfg.actor.clone(),
         stamp: replica_commit::token(&tx)?,
         retirement: digest,
+        retry: false,
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObserveRequest {
+    scope: CaptureScope,
+    candidate: ReplicaLibraryRequest,
+}
+
+fn stage_name(generation: &str) -> String {
+    format!("rejoin-{:x}.json", Sha256::digest(generation.as_bytes()))
+}
+
+// 同一旧代次复用一个下载槽。先移走已经验明归属的目录，断电后仍可继续回收。
+pub(crate) fn stage(
+    root: &Path,
+    generation: &str,
+    next: &ReplicaLibraryRequest,
+) -> Result<bool, String> {
+    let directory = root.join("replica-candidates");
+    replica_library::directory(&directory)?;
+    let key = stage_name(generation);
+    let marker = directory.join(&key);
+    let path = replica_library::candidate_path(root, next)?;
+    if next.name != format!("rejoin-{}.db", next.id) || next.id == generation {
+        return Err(invalid());
+    }
+    let _owner = super::replica_library_lock::acquire_candidate(root, next)?;
+    super::replica_library_publication::assert_candidate_unpublished(root, next)?;
+    let retry = marker.try_exists().map_err(|e| e.to_string())?;
+    if retry {
+        let previous: ReplicaLibraryRequest =
+            serde_json::from_slice(&fs::read(&marker).map_err(|e| e.to_string())?)
+                .map_err(|_| invalid())?;
+        if previous.id != next.id || previous.name != next.name {
+            return Err(invalid());
+        }
+        let trash = directory.join(format!(".{key}.discard"));
+        if trash.try_exists().map_err(|e| e.to_string())? {
+            fs::remove_dir_all(&trash).map_err(|e| e.to_string())?;
+        }
+        if path.try_exists().map_err(|e| e.to_string())? {
+            if !fs::symlink_metadata(&path).map_err(|_| invalid())?.is_dir() {
+                return Err(invalid());
+            }
+            if path
+                .join("candidate.json")
+                .try_exists()
+                .map_err(|e| e.to_string())?
+            {
+                replica_library::verify_candidate(&path, &previous)?;
+            } else {
+                // 创建目录到写入身份之间可能断电。仅允许未完成的认领临时文件。
+                for entry in fs::read_dir(&path).map_err(|e| e.to_string())? {
+                    let entry = entry.map_err(|e| e.to_string())?;
+                    if !entry.file_type().map_err(|_| invalid())?.is_file()
+                        || !entry
+                            .file_name()
+                            .to_str()
+                            .and_then(|v| v.strip_suffix(".tmp"))
+                            .is_some_and(|v| uuid::Uuid::parse_str(v).is_ok())
+                    {
+                        return Err(invalid());
+                    }
+                }
+            }
+            fs::rename(&path, &trash).map_err(|e| e.to_string())?;
+            replica_library::sync_directory(&directory)?;
+            fs::remove_dir_all(trash).map_err(|e| e.to_string())?;
+        }
+        if previous == *next {
+            return Ok(true);
+        }
+    } else if path.try_exists().map_err(|e| e.to_string())? {
+        return Err(invalid());
+    }
+    let temporary = format!("{key}.next");
+    if directory
+        .join(&temporary)
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        fs::remove_file(directory.join(&temporary)).map_err(|e| e.to_string())?;
+    }
+    replica_library::claim_file(
+        &directory,
+        &temporary,
+        &serde_json::to_vec(next).map_err(|_| invalid())?,
+    )?;
+    fs::rename(directory.join(temporary), marker).map_err(|e| e.to_string())?;
+    replica_library::sync_directory(&directory)?;
+    Ok(retry)
 }
 
 #[tauri::command]
 pub async fn replica_actor_observe(
     app: AppHandle,
     window: WebviewWindow,
-    payload: CaptureScope,
+    payload: ObserveRequest,
 ) -> Result<ActorObservation, String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
+        let lock = crate::collaboration::CACHE_WRITE_LOCK
+            .lock()
+            .map_err(|_| changed())?;
+        let cache = crate::collaboration::session_store(&app)?;
+        let stamp = replica_commit::token(&cache)?;
         let db = super::schema::open_active_replica_database(&app)?;
-        if db.database_name() != payload.database {
+        if db.database_name() != payload.scope.database {
             return Err("DATABASE_REPLACED".into());
         }
-        observe(&db, &payload)
+        let mut observation = observe(&db, &payload.scope)?;
+        drop(lock);
+        observation.retry = stage(
+            &crate::setting::resolve_app_dir(&app)?,
+            &payload.scope.configuration.generation,
+            &payload.candidate,
+        )?;
+        *CACHE.lock().map_err(|_| changed())? = Some(CacheObservation {
+            candidate: payload.candidate,
+            expected: observation.stamp.clone(),
+            cache,
+            stamp,
+        });
+        Ok(observation)
     })
     .await
     .map_err(|e| e.to_string())?
 }
+#[cfg(test)]
 pub(crate) fn replace_at_epoch(
     db: &Connection,
     request: &ActorReplacementRequest,
@@ -317,30 +443,305 @@ pub(crate) fn replace_at_epoch(
     Ok(Some(token))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retired {
+    actor: String,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ActorInstallRequest {
+    scope: CaptureScope,
+    expected: String,
+    retired: Retired,
+    intent: Option<ActorReplacement>,
+    candidate: ReplicaLibraryRequest,
+    configuration: capture::CaptureConfiguration,
+}
+
+fn changed() -> String {
+    "REPLICA_ACTOR_REPLACEMENT_WAITING: 原资料库已变化，请停止编辑后重新配对".into()
+}
+
+fn checkpoint_id(db: &Connection) -> Result<String, String> {
+    let id:String = db.query_row(
+        "SELECT json_extract(CAST(checkpoint AS TEXT),'$.id') FROM replica_state WHERE id='main'",
+        [], |row|row.get(0)
+    ).map_err(|_| invalid())?;
+    if !identifier(&id) {
+        return Err(invalid());
+    }
+    Ok(id)
+}
+
+fn verify_confirmed_peers(previous: &Connection, incoming: &Connection) -> Result<(), String> {
+    let mut records = previous
+        .prepare("SELECT digest FROM replica_peer_records WHERE status='known' AND published=1")
+        .map_err(|e| e.to_string())?;
+    let mut present = incoming
+        .prepare(
+            "SELECT 1 FROM replica_peer_records WHERE digest=?1 AND status='known' AND published=1",
+        )
+        .map_err(|e| e.to_string())?;
+    let mut rows = records.query([]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        let digest: String = row.get(0).map_err(|_| invalid())?;
+        if !present.exists([digest]).map_err(|e| e.to_string())? {
+            return Err("REPLICA_ACTOR_REPLACEMENT_WAITING: 云端缺少本机已确认的设备记录".into());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn install(
+    root: &Path,
+    db: &Connection,
+    request: &ActorInstallRequest,
+) -> Result<(), String> {
+    let old = &request.scope.configuration;
+    let next = &request.configuration;
+    let candidate = &request.candidate;
+    let retired = &request.retired;
+    let name = &request.scope.database;
+    if next.generation != candidate.id
+        || next.generation == old.generation
+        || next.actor == old.actor
+        || next.actor == retired.actor
+        || next.epoch != old.epoch
+        || next.source_id != old.source_id
+        || next.profile_hash != old.profile_hash
+        || candidate.name == *name
+        || candidate.name != format!("rejoin-{}.db", candidate.id)
+    {
+        return Err(invalid());
+    }
+    if let Some(intent) = &request.intent {
+        if intent.format != "tau-replica-actor-replacement"
+            || intent.version != 1
+            || intent.phase != "pending"
+            || !identifier(&intent.id)
+            || intent.generation != old.generation
+            || intent.source_id != old.source_id
+            || intent.epoch != old.epoch
+            || intent.previous_actor != retired.actor
+            || intent.retirement != retired.digest
+            || (old.actor != retired.actor && old.actor != intent.actor)
+        {
+            return Err(invalid());
+        }
+    } else if old.actor != retired.actor {
+        return Err(invalid());
+    }
+    let store = crate::ai::store::Store {
+        root: root.into(),
+        database: name.clone(),
+    };
+    if store.has_pending_material()? {
+        return Err("REPLICA_REJOIN_RECOVERY_REQUIRED: 请先恢复尚未写完的 AI 会话".into());
+    }
+    let _target = super::replica_library_lock::acquire(root, name)?;
+    let _owner = super::replica_library_lock::acquire_candidate(root, candidate)?;
+    let incoming = replica_library::open(root, candidate)?;
+    super::replica_library_publication::mark_overwrite(root, name, &incoming)?;
+    let cleanup = serde_json::to_string(&(name, candidate, &next.source_id, &old.generation))
+        .map_err(|_| invalid())?;
+    Connection::execute(&incoming, "INSERT OR REPLACE INTO schema_meta(key,value,updated_at) VALUES('replica:rejoin-cleanup',?1,0)", [cleanup]).map_err(|e|e.to_string())?;
+    let source = incoming
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    let scope = CaptureScope {
+        database: candidate.name.clone(),
+        configuration: next.clone(),
+    };
+    super::replica_exchange::validate_state(&source, &scope)?;
+    verify_retirement(
+        &source,
+        &retired.digest,
+        &next.source_id,
+        &next.epoch,
+        &retired.actor,
+    )?;
+    let fresh: bool = source
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM replica_state WHERE id='main' AND next_sequence=0)
+        AND NOT EXISTS(SELECT 1 FROM replica_outbox)
+        AND NOT EXISTS(SELECT 1 FROM replica_peer_records WHERE actor_id=?1 OR issuer_id=?1)
+        AND EXISTS(SELECT 1 FROM library_identity WHERE id=1 AND source_id=?2)",
+            params![next.actor, next.source_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| invalid())?;
+    let integrity: String = source
+        .pragma_query_value(None, "quick_check", |row| row.get(0))
+        .map_err(|_| invalid())?;
+    if !fresh || integrity != "ok" {
+        return Err(invalid());
+    }
+
+    // 目标连接在检查事务和 backup 的写事务之间继续持有独占锁，退出时必须关闭。
+    db.execute_batch("PRAGMA synchronous=FULL; PRAGMA locking_mode=EXCLUSIVE;")
+        .map_err(|e| e.to_string())?;
+    let old_tx = Transaction::new_unchecked(db, TransactionBehavior::Exclusive)
+        .map_err(|e| e.to_string())?;
+    if replica_commit::token(&old_tx)? != request.expected {
+        return Err(changed());
+    }
+    super::replica_exchange::validate_identity(&old_tx, &request.scope)?;
+    verify_retirement(
+        &old_tx,
+        &retired.digest,
+        &old.source_id,
+        &old.epoch,
+        &retired.actor,
+    )?;
+    if checkpoint_id(&old_tx)? != checkpoint_id(&source)? {
+        return Err(invalid());
+    }
+    verify_confirmed_peers(&old_tx, &source)?;
+    old_tx.commit().map_err(|e| e.to_string())?;
+    super::replica_snapshot::backup_database(&source, db, &AtomicBool::new(false))?;
+    repair_cookie(db)
+}
+
+// SQLite backup 会推进目标文件的 schema_version。断电重开也须先恢复捕获见证。
+fn repair_cookie(db: &Connection) -> Result<(), String> {
+    db.execute("UPDATE replica_capture_state SET schema_cookie=(SELECT schema_version FROM pragma_schema_version) WHERE id='main' AND schema_cookie!=(SELECT schema_version FROM pragma_schema_version)",[]).map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+struct CacheObservation {
+    expected: String,
+    cache: Connection,
+    stamp: String,
+    candidate: ReplicaLibraryRequest,
+}
+static CACHE: Mutex<Option<CacheObservation>> = Mutex::new(None);
+
 #[tauri::command]
-pub async fn replica_actor_replace(
+pub async fn replica_actor_install(
     app: AppHandle,
     window: WebviewWindow,
-    payload: ActorReplacementRequest,
-) -> Result<Option<String>, String> {
+    payload: ActorInstallRequest,
+) -> Result<(), String> {
     crate::plugin_transport::window_allowed(&window)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let db = super::schema::open_active_replica_database(&app)?;
-        if db.database_name() != payload.scope.database {
-            return Err("DATABASE_REPLACED".into());
-        }
-        let version: Value = serde_json::from_str(include_str!(
-            "../../../../../packages/db-schema/schema/replication-version.json"
-        ))
-        .map_err(|_| invalid())?;
-        replace_at_epoch(
-            &db,
-            &payload,
-            version["protocolEpoch"].as_u64().ok_or_else(invalid)?,
-        )
+        let name = &payload.scope.database;
+        let root = crate::setting::resolve_app_dir(&app)?;
+        let _ai = crate::ai::lifecycle::maintenance(name)?;
+        crate::data_change_scope::invalidate(&root, name)?;
+        crate::ai::lifecycle::invalidate_database(name);
+        let result = crate::plugin_transport::replace_database(name, || {
+            let _lock = crate::collaboration::CACHE_WRITE_LOCK
+                .lock()
+                .map_err(|_| changed())?;
+            let cache = CACHE
+                .lock()
+                .map_err(|_| changed())?
+                .take()
+                .ok_or_else(changed)?;
+            if cache.candidate != payload.candidate
+                || cache.expected != payload.expected
+                || replica_commit::token(&cache.cache)? != cache.stamp
+            {
+                return Err(changed());
+            }
+            // 旧缓存缺代次时不能证明其归属，不能让新库自动接纳旧草稿。
+            let unresolved:bool = cache.cache.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM sessions s WHERE json_extract(metadata,'$.mode')='local'
+                      AND json_extract(metadata,'$.source.librarySourceId')=?1
+                      AND json_extract(metadata,'$.source.databaseName')=?2
+                      AND json_extract(metadata,'$.source.generation') IS NULL
+                      AND (json_extract(metadata,'$.pending')=1
+                        OR EXISTS(SELECT 1 FROM input_drafts d WHERE d.document_id=s.id AND d.applied=0)
+                        OR EXISTS(SELECT 1 FROM document_drafts d WHERE d.document_id=s.id AND d.applied=0))
+                )", params![payload.scope.configuration.source_id, name], |row|row.get(0)
+            ).map_err(|e|e.to_string())?;
+            if unresolved { return Err("REPLICA_REJOIN_RECOVERY_REQUIRED: 请先恢复尚未处理的本机草稿".into()); }
+            let db = super::schema::open_active_replica_database(&app)?;
+            if db.database_name() != name {
+                return Err("DATABASE_REPLACED".into());
+            }
+            let result = install(&root, &db, &payload);
+            db.invalidate();
+            result?;
+            let installed = Connection::open_with_flags(
+                crate::setting::resolve_database_path_at(&root, name)?,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+            )
+            .map_err(|e| e.to_string())?;
+            finish(&app, name, &installed)
+        });
+        let _ = app.emit("plugin-workspace-reset", name);
+        result
     })
     .await
-    .map_err(|_| "REPLICA_ACTOR_REPLACEMENT_INVALID: 身份切换中断，原材料保留".to_string())?
+    .map_err(|e| e.to_string())?
+}
+
+pub(super) fn finish(app: &AppHandle, name: &str, db: &Connection) -> Result<(), String> {
+    static FINISH: Mutex<()> = Mutex::new(());
+    let _finish = FINISH.lock().map_err(|_| changed())?;
+    let marker: Option<String> = db
+        .query_row(
+            "SELECT value FROM schema_meta WHERE key='replica:rejoin-cleanup'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let Some(marker) = marker else { return Ok(()) };
+    let (database, candidate, source, previous): (String, ReplicaLibraryRequest, String, String) =
+        serde_json::from_str(&marker).map_err(|_| invalid())?;
+    let root = crate::setting::resolve_app_dir(app)?;
+    let directory = replica_library::candidate_path(&root, &candidate)?;
+    if name != database || candidate.name != format!("rejoin-{}.db", candidate.id) {
+        return Err(invalid());
+    }
+    replica_library::verify_generation(db, &candidate.id)?;
+    replica_library::verify_candidate(&directory, &candidate)?;
+    let record = root.join("replica-candidates").join(stage_name(&previous));
+    let saved: ReplicaLibraryRequest =
+        serde_json::from_slice(&fs::read(&record).map_err(|_| invalid())?)
+            .map_err(|_| invalid())?;
+    if saved != candidate {
+        return Err(invalid());
+    }
+    let source_id: String = db
+        .query_row(
+            "SELECT source_id FROM library_identity WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|_| invalid())?;
+    if source != source_id {
+        return Err(invalid());
+    }
+    repair_cookie(db)?;
+    let registered =
+        crate::setting::get_database_items(&crate::setting::load_or_init_setting(app)?);
+    crate::collaboration::release_rejoined_sessions(
+        &crate::collaboration::session_store(app)?,
+        name,
+        &source,
+        &previous,
+        &registered,
+    )?;
+    let sessions = crate::ai::store::session_dir(&root, name)?;
+    if sessions.exists() {
+        std::fs::remove_dir_all(sessions).map_err(|e| e.to_string())?;
+    }
+    super::index_db::reset_index_database(app, name)?;
+    db.execute(
+        "DELETE FROM schema_meta WHERE key='replica:rejoin-cleanup' AND value=?1",
+        [marker],
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(directory);
+    let _ = fs::remove_file(record);
+    Ok(())
 }
 
 #[cfg(test)]

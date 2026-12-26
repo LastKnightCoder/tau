@@ -302,7 +302,7 @@ pub fn run() {
             database::capture_exchange::replica_bootstrap_commit,
             database::replica_changeset_transfer::replica_changeset_transfer,
             database::capture_exchange::replica_capture_extend,
-            database::actor_replacement::replica_actor_replace,
+            database::actor_replacement::replica_actor_install,
             database::actor_replacement::replica_actor_observe,
             database::capture_exchange::replica_capture_snapshot,
             database::capture_exchange::replica_capture_observe,

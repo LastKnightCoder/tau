@@ -234,8 +234,9 @@ export async function rejoinMobileReplicaDevice(
     check();
     if (owner !== current || current.lease?.closed) throw new Error("DATABASE_REPLACED");
   };
-  await current.host.rejoin(pairing, validate);
+  const prepared = await current.host.rejoin(pairing, validate);
   validate();
+  return prepared;
 }
 export async function retireMobileReplicaDevice(context: ContentWriteContext, actor: string) {
   assertContentWriteContext(context);

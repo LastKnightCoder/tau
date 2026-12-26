@@ -419,16 +419,16 @@ describe("W4 主进程白板会话与耐久投影", () => {
       ).document.revision
     ).toBe(1);
   });
+  const editRejoinTitle = (state: Uint8Array, text: string) => {
+    const client = document(state);
+    return delta(client, () =>
+      client.submit([{ type: "edit_title", edit: { offset: 0, remove: 0, text } }], {})
+    );
+  };
   it("整库被另一台设备的较新版本替换：释放旧日志后按新库打开", async () => {
     const f = await fixture(),
       a = await f.sessions.open("A", f.created.contentIds[0], 1, "a");
-    const edit = (state: Uint8Array, text: string) => {
-      const client = document(state);
-      return delta(client, () =>
-        client.submit([{ type: "edit_title", edit: { offset: 0, remove: 0, text } }], {})
-      );
-    };
-    await f.sessions.append(a.leaseId, 1, "a1", edit(a.state, "甲"));
+    await f.sessions.append(a.leaseId, 1, "a1", editRejoinTitle(a.state, "甲"));
     await f.sessions.release(a.leaseId, 1);
     // 另一台设备在同一份白板上又编辑了两次，并把整库上传；本机下载后主库领先于本机日志
     const local = must(
@@ -450,6 +450,19 @@ describe("W4 主进程白板会话与耐久投影", () => {
         .revision
     ).toBe(3);
     expect(discarded(f)).toHaveLength(1);
+  });
+  it("移除后重配清除旧白板日志，重开同一白板只显示云端版本", async () => {
+    const f = await fixture();
+    const cloud = new Database(f.db.serialize());
+    cleanups.push(() => cloud.close());
+    const old = await f.sessions.open("A", f.created.contentIds[0], 1, "old");
+    await f.sessions.append(old.leaseId, 1, "offline", editRejoinTitle(old.state, "本机"));
+    await f.sessions.release(old.leaseId, 1);
+    f.sessions.releaseLibrary("A");
+    f.swap(cloud);
+    const fresh = await f.sessions.open("A", f.created.contentIds[0], 1, "fresh");
+    expect(document(fresh.state).title.toString()).toBe(document(old.state).title.toString());
+    expect(discarded(f)).toEqual([]);
   });
   it("资料库替换前仍有未投影或在编的白板时拒绝释放日志", async () => {
     const f = await fixture(),

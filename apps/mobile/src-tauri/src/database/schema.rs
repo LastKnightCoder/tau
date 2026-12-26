@@ -15,6 +15,7 @@ pub fn ensure_database_file(app: &AppHandle, db_name: &str) -> Result<(), String
     let root = crate::setting::resolve_app_dir(app)?;
     crate::ai::install::recover(&root, db_name)?;
     let conn = ensure_main_file(&root, db_name)?;
+    super::actor_replacement::finish(app, db_name, &conn)?;
     index_db::ensure_index_database(app, db_name, &conn)?;
     Ok(())
 }
@@ -116,6 +117,7 @@ fn open_active_connection(app: &AppHandle, replica: bool) -> Result<ActiveConnec
         let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(|e| e.to_string())?;
         super::replica_library_publication::validate_existing(&root, &db_name, &connection)?;
+        super::actor_replacement::finish(app, &db_name, &connection)?;
         connection
             .execute_batch("PRAGMA foreign_keys=ON;PRAGMA busy_timeout=5000;")
             .map_err(|e| e.to_string())?;
@@ -163,6 +165,10 @@ pub struct ActiveConnection {
 }
 
 impl ActiveConnection {
+    pub(super) fn invalidate(mut self) {
+        *self._guard = None;
+    }
+
     pub fn database_name(&self) -> &str {
         &self
             ._guard

@@ -20,6 +20,8 @@ import type { ReplicaCheckpointSource, ReplicationProfile } from "@tau/db-schema
 import {
   canonicalJson,
   decodeReplicaEvent,
+  replicaVectorCovers,
+  decodeReplicaPeerRecord,
   readObject,
   readReplicaPublicationFrame,
 } from "@tau/db-schema/replication";
@@ -586,7 +588,8 @@ export class AutomaticReplicaSync {
             provider,
             this.libraryRoot,
             prefix => this.names(prefix),
-            schemaRevision
+            schemaRevision,
+            provider instanceof RejoinReader
           )
         : undefined;
   }
@@ -1692,7 +1695,8 @@ export class AutomaticReplicaSync {
             else {
               const { state, wake } = checked;
               this.#backlog = state.backlog;
-              outstanding = state.pending;
+              // 只读候选尚未发布自身首条水位。接替前另验 settled、零本机序号和完整收件。
+              outstanding = state.pending && !(this.provider instanceof RejoinReader);
               // 旧缺片可以暂缓水位确认，不能挡住新编辑。相同序号的等待不再启动传输。
               if (
                 wake !== this.#localWake ||
@@ -3913,4 +3917,115 @@ export class AutomaticReplicaSync {
     await this.#extraRead;
     this.statusChanged({ phase: "stopped" });
   }
+}
+
+// 新库确认接替原库前，不能在目标上留下新身份、进度或修复写入。
+class RejoinReader implements ReplicaObjectProvider {
+  private readonly scan: ReplicaObjectProvider["list"];
+  constructor(
+    private readonly source: ReplicaObjectProvider,
+    readonly check: () => void
+  ) {
+    this.scan = createReplicaList(source);
+  }
+  async get(name: string) {
+    this.check();
+    const bytes = await this.source.get(name);
+    this.check();
+    return bytes;
+  }
+  async list(prefix: string, after?: string) {
+    this.check();
+    const page = await this.scan(prefix, after);
+    this.check();
+    return page;
+  }
+  async putImmutable(): Promise<never> {
+    throw new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 云端资料不完整，原资料保留");
+  }
+}
+
+export async function pullReplicaRejoin(
+  endpoint: ReplicaEndpoint,
+  provider: ReplicaObjectProvider,
+  schemaRevision: number,
+  dataScope: ReplicaDataScope | undefined,
+  check: () => void,
+  retired: { actor: string; digest: string }
+): Promise<void> {
+  const target = provider.targetIdentity;
+  const reader = new RejoinReader(provider, () => {
+    check();
+    if (provider.isCurrent?.() === false || provider.targetIdentity !== target)
+      throw new ReplicaProviderSessionChanged();
+  });
+  const { source, epoch, actor } = endpoint.configuration;
+  const waiting = () => new Error("REPLICA_ACTOR_REPLACEMENT_WAITING: 云端资料或移除记录尚未核实");
+  if (
+    !supportsReplicaPeers(endpoint) ||
+    actor === retired.actor ||
+    !/^[a-f0-9]{64}$/.test(retired.digest)
+  )
+    throw waiting();
+  const root = libraryObjectRoot(source, epoch);
+  const path =
+    root + "peers/" + bytesHash(Buffer.from(retired.actor)) + "/" + retired.digest + ".json";
+  const verify = async () => {
+    const bytes = await reader.get(path);
+    if (!bytes || bytesHash(bytes) !== retired.digest) throw waiting();
+    const record = decodeReplicaPeerRecord(bytes);
+    if (
+      record.kind !== "retirement" ||
+      record.actor !== retired.actor ||
+      record.source !== source ||
+      record.epoch !== epoch
+    )
+      throw waiting();
+  };
+  await verify();
+  const sync = new AutomaticReplicaSync(
+    endpoint,
+    reader,
+    schemaRevision,
+    undefined,
+    undefined,
+    dataScope
+  );
+  try {
+    await sync.syncNow();
+    const { backlog, phase, peers } = sync.status;
+    if (
+      !peers ||
+      (peers.issue && peers.issue !== "unconfirmed") ||
+      phase !== "idle" ||
+      backlog?.invalid ||
+      backlog?.incompatible ||
+      backlog?.waiting
+    )
+      throw waiting();
+    await endpoint.preparePeerHorizon?.();
+    const view = await endpoint.peerView("maintenance");
+    const position = await endpoint.peerPosition();
+    const checkpoint = (await endpoint.checkpointSource()).header.id;
+    if (
+      !position.settled ||
+      position.localSequence !== "0" ||
+      (view.issue && view.issue !== "unconfirmed") ||
+      !view.retirementDigests?.includes(retired.digest) ||
+      !view.devices.some(d => d.actor === retired.actor && d.state === "retired") ||
+      view.devices.some(d =>
+        d.current
+          ? d.watermark || d.state !== "unconfirmed"
+          : d.state === "unconfirmed" ||
+            (d.watermark &&
+              (d.watermark.checkpoint !== checkpoint ||
+                !replicaVectorCovers(position.applied, d.watermark.applied)))
+      )
+    )
+      throw waiting();
+    await verify();
+  } finally {
+    await sync.stop();
+  }
+  reader.check();
 }

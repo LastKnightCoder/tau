@@ -14,6 +14,7 @@ import replicaVersion from "@tau/db-schema/schema/replication-version.json";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import {
   compileReplicationProfile,
+  encodeReplicaPeerRecord,
   replicaMetadataPolicies,
   type TablePolicy,
   canonicalJson,
@@ -458,16 +459,24 @@ it.runIf(process.env.TAU_MOBILE_CANDIDATE_BROWSER === "1")(
       "legacy",
       "cancel",
       "pause",
+      "rejoin",
     ];
     for (const name of names) mkdirSync(join(directory, name));
     const file = (name: string) =>
-      join(directory, name, "replica-candidates", `candidate-${name}`, "data.db");
+      join(
+        directory,
+        name,
+        "replica-candidates",
+        name === "rejoin" ? "rejoin-candidate" : `candidate-${name}`,
+        "data.db"
+      );
     let active: { name: string; port: ReturnType<typeof nativeResourcePort> } | undefined;
     let terminated = false;
     const start = (name: string) => ({
       name,
       port: nativeResourcePort(join(directory, name), join(directory, name, "native.log"), {
         test: "database::replica_library::tests::native_replica_library_ports",
+        executable: process.env.TAU_NATIVE_RESOURCE_EXECUTABLE,
         environment: {},
         marker: "TAU_NATIVE_CANDIDATE_REPLY:",
       }),
@@ -506,7 +515,7 @@ it.runIf(process.env.TAU_MOBILE_CANDIDATE_BROWSER === "1")(
               if (/^\/(objects|changes)(\/|\?|$)/.test(request.url ?? ""))
                 objectRequests.push({ method: request.method ?? "", path: request.url ?? "" });
               const match =
-                /^\/candidate-native\/(clean|commit|before|after|legacy|cancel|pause)$/.exec(
+                /^\/candidate-native\/(clean|commit|before|after|legacy|cancel|pause|rejoin)$/.exec(
                   request.url ?? ""
                 );
               if (!match) {
@@ -618,8 +627,34 @@ it.runIf(process.env.TAU_MOBILE_CANDIDATE_BROWSER === "1")(
       await restrictWorker(page, site);
       const errors: string[] = [];
       page.on("pageerror", error => errors.push(error.message));
+      let rejoinStart = Infinity;
       for (const name of names) {
+        let retired: MobileCandidateFixture["retired"];
+        if (name === "rejoin") {
+          rejoinStart = objectRequests.length;
+          const watermark = source.peerView().devices.find(device => device.current)?.watermark;
+          if (!watermark) throw new Error("缺少来源水位");
+          const actor = "removed";
+          const oldRecord = encodeReplicaPeerRecord({ ...watermark, actor, issuer: actor });
+          await provider.putImmutable(
+            libraryObjectRoot(identity.sourceId, anchor.epoch) +
+              "peers/" +
+              bytesHash(Buffer.from(actor)) +
+              "/" +
+              bytesHash(oldRecord) +
+              ".json",
+            oldRecord
+          );
+          await sourceSync.flush();
+          await sourceSync.retireDevice(actor);
+          const digest = source.peerView().retirementDigests?.[0];
+          if (!digest) throw new Error("移除原件缺失");
+          retired = { actor, digest };
+          source.write(db => db.exec("INSERT INTO home_panel_layout VALUES('rejoin-tail',17,1,0)"));
+          await sourceSync.flush();
+        }
         const fixture: MobileCandidateFixture = {
+          retired,
           name,
           pairing: JSON.stringify({
             format: "tau-replica-pairing",
@@ -658,6 +693,33 @@ it.runIf(process.env.TAU_MOBILE_CANDIDATE_BROWSER === "1")(
         expect(initial.nativeCommands).not.toContain("replica_library_bootstrap_observe");
         expect(initial.nativeCommands).not.toContain("replica_library_bootstrap_commit");
         expect(initial.leaseReleased).toBe(true);
+        if (retired) {
+          const { digest } = retired;
+          const target = new Database(file(name), { readonly: true, fileMustExist: true });
+          try {
+            expect(initial.registration.actor).not.toBe(retired.actor);
+            expect(
+              target.prepare("SELECT actor_id,next_sequence FROM replica_state").get()
+            ).toEqual({
+              actor_id: initial.registration.actor,
+              next_sequence: 0,
+            });
+            expect(
+              target
+                .prepare("SELECT panel_id FROM home_panel_layout WHERE panel_id='rejoin-tail'")
+                .pluck()
+                .get()
+            ).toBe("rejoin-tail");
+            expect(target.prepare("SELECT * FROM replica_outbox").all()).toEqual([]);
+            expect(
+              objectRequests.slice(rejoinStart).some(request => request.path.includes(digest))
+            ).toBe(true);
+          } finally {
+            target.close();
+          }
+          results.push({ initial });
+          continue;
+        }
         await page.reload();
         await page.waitForFunction(() => typeof window.runMobileCandidateBrowser === "function");
         const resumed = await page.evaluate(value => window.runMobileCandidateBrowser(value), {
@@ -785,7 +847,7 @@ it.runIf(process.env.TAU_MOBILE_CANDIDATE_BROWSER === "1")(
       expect(errors).toEqual([]);
       expect(objectRequests.length).toBeGreaterThan(0);
       const root = libraryObjectRoot(identity.sourceId, anchor.epoch);
-      for (const request of objectRequests) {
+      for (const [index, request] of objectRequests.entries()) {
         expect(request.method).toBe("GET");
         const url = new URL(request.path, "http://candidate.test");
         if (url.pathname.startsWith("/objects/")) {
@@ -795,10 +857,13 @@ it.runIf(process.env.TAU_MOBILE_CANDIDATE_BROWSER === "1")(
           expect(url.search).toBe("");
         } else {
           expect(url.pathname).toBe("/objects");
-          expect([
-            `${root}schema/`,
-            `${root}data/epoch-${replicaVersion.protocolEpoch}/rollups/manifests/`,
-          ]).toContain(url.searchParams.get("prefix"));
+          const prefix = url.searchParams.get("prefix");
+          if (index >= rejoinStart) expect(prefix?.startsWith(root)).toBe(true);
+          else
+            expect([
+              `${root}schema/`,
+              `${root}data/epoch-${replicaVersion.protocolEpoch}/rollups/manifests/`,
+            ]).toContain(prefix);
           expect(
             [...url.searchParams.keys()].every(key => key === "prefix" || key === "after")
           ).toBe(true);
