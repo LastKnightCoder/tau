@@ -639,7 +639,7 @@ export function BoardActions({
               </p>
             )}
             <div className="board-actions">
-              {editable && !session.room && (
+              {editable && !session.room && !session.client.doc.share.has("meta") && (
                 <button
                   type="button"
                   className="board-action"

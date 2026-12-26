@@ -402,7 +402,8 @@ function InkControls({
       {!readonly && (!invalid || loading) && (
         <Dock {...{ model, layout, active, mode, prefs, panel, open, change, choose, loading }} />
       )}
-      {(readonly || invalid) && (
+      {/* 触屏宿主会提示具体的只读原因，原件异常仍由笔迹层处理。 */}
+      {((readonly && !model.binding.touchControls) || invalid) && (
         <div className={"ink-notice " + (loading ? "ink-loading" : "ink-readonly")} role="status">
           <LockKeyhole size={15} />
           {waiting === "loading" ? t("ink.loading") : t(invalid ? "ink.invalid" : "ink.readonly")}

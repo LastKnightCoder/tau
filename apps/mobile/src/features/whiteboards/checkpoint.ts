@@ -4,7 +4,8 @@ import {
   bytesToBase64,
   WhiteboardModel,
 } from "@tau/collaboration";
-import type { ResourceAlias } from "@tau/collaboration/replication";
+import { checkReplicaEnvelope, type ResourceAlias } from "@tau/collaboration/replication";
+import * as Y from "yjs";
 import type { WhiteboardDocumentOpen } from "@tau/collaboration/whiteboard-session";
 import { prepareProjection } from "@tau/database-replication/main/whiteboard-snapshot";
 export type Version = Omit<WhiteboardDocumentOpen["identity"], "databaseName"> & {
@@ -38,13 +39,25 @@ export async function candidate(
   update: Uint8Array,
   staged: ReadonlyMap<string, ResourceAlias> = new Map()
 ) {
-  const model = await WhiteboardModel.openCheckpoint(base64ToBytes(base.state));
+  const state = base64ToBytes(base.state);
+  const model = await WhiteboardModel.openCheckpoint(state);
   try {
-    if (model.doc.share.has("meta")) throw new Error("共享白板暂时仅支持查看");
+    const hadEnvelope = model.doc.share.has("meta");
+    if (hadEnvelope) checkReplicaEnvelope(model);
     const previous = base.version;
     const before = model.read();
     if ((await model.receive(update)).status !== "applied")
       throw new Error("MISSING_DEPENDENCIES: 草稿依赖尚未到齐");
+    // 历史个人稿可能保留旧房间身份。普通编辑不能引入、删除或重写身份，含不可见的冲突写入。
+    if (hadEnvelope || model.doc.share.has("meta")) {
+      const original = new Y.Doc({ gc: false });
+      try {
+        Y.applyUpdate(original, state);
+        checkReplicaEnvelope(model, original);
+      } finally {
+        original.destroy();
+      }
+    }
     const after = model.read();
     const payload = projection(model, previous.documentId, previous);
     if (

@@ -83,6 +83,15 @@ mod chunked_sync {
     }
 }
 mod common {
+    pub(super) fn digest_hex(value: ring::digest::Digest) -> String {
+        use std::fmt::Write;
+        let mut result = String::with_capacity(value.as_ref().len() * 2);
+        for byte in value.as_ref() {
+            write!(result, "{byte:02x}").unwrap();
+        }
+        result
+    }
+
     pub(crate) fn now_millis() -> i64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

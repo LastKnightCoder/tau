@@ -76,6 +76,7 @@ import { IResourceService } from "@tau/shared/host-services";
 import { useMobilePlugins } from "../../app/plugins/context";
 import { mobileContentPlugins } from "../../app/plugins/content";
 import { base64ToBytes } from "@tau/collaboration";
+import { checkReplicaEnvelope } from "@tau/collaboration/replication";
 import {
   useBackHandler,
   useNavigator,
@@ -307,7 +308,16 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
     room?.subscribe ?? emptySubscribe,
     room?.status ?? localStatus
   );
-  const readonly = !room && client.doc.share.has("meta");
+  // 房间由打开会话时的本机绑定决定，个人稿里保留的历史身份不授予房间权限。
+  const invalidEnvelope = useMemo(() => {
+    if (room || !client.doc.share.has("meta")) return false;
+    try {
+      checkReplicaEnvelope(client.model);
+      return false;
+    } catch {
+      return true;
+    }
+  }, [client, room]);
   const blocked = roomStatus === "blocked";
 
   const openInsertRef = useRef<(() => void) | null>(null);
@@ -347,12 +357,12 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         onToggleProperties: () => togglePropsRef.current?.(),
         onOpenSource: el => openSourceRef.current?.(el),
         inkDraftScope: whiteboardDraftScope(session.identity),
-        inkDrafts: room || readonly ? undefined : client.inkDrafts,
+        inkDrafts: room || invalidEnvelope ? undefined : client.inkDrafts,
         // 同一页的点列会出现在文档、页面投影和前后值中，尽早让新增笔迹复用托管原件。
         inkInlineLimit: 256 * 1024,
-        canWriteInkBlocks: () => !readonly && !room && !client.doc.share.has("meta"),
+        canWriteInkBlocks: () => !room && !client.doc.share.has("meta"),
         canWrite: () =>
-          !readonly &&
+          !invalidEnvelope &&
           (!room || room.canEdit()) &&
           !client.isDisposed &&
           !client.getSnapshot().frozen &&
@@ -364,7 +374,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         flushFragmentWrites: () => client.flush(),
         coalesceLocalGesture: () => true,
       }),
-    [client, session, builtins, wasm, readonly, pen, access, catalog, room]
+    [client, session, builtins, wasm, invalidEnvelope, pen, access, catalog, room]
   );
 
   // 订阅画布缩放与当前工具，驱动手机底岛与 iPad 缩放胶囊实时刷新
@@ -452,6 +462,18 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   }, [current, pages, binding]);
 
   const failed = status.phase === "error";
+  const readOnlyReason = blocked
+    ? "whiteboard.roomBlocked"
+    : invalidEnvelope
+      ? "whiteboard.invalidIdentity"
+      : failed
+        ? "whiteboard.error"
+        : status.frozen
+          ? "whiteboard.frozen"
+          : !current
+            ? "whiteboard.missing"
+            : undefined;
+  const canEdit = readOnlyReason === undefined;
   const save = useCallback(
     () =>
       client.flush().then(
@@ -470,20 +492,9 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   }, [display, dockedOutline, find, isInkMode]);
 
   // 宽屏大纲已经从画布中分出独立区域，手写层沿用剩余画布的真实边界。
-  const nativeAllowed = !(
-    status.frozen ||
-    !current ||
-    readonly ||
-    blocked ||
-    paused ||
-    panel ||
-    pagesOpen ||
-    typing ||
-    failed ||
-    find ||
-    (display && !dockedOutline) ||
-    presenting
-  );
+  const nativeAllowed =
+    canEdit &&
+    !(paused || panel || pagesOpen || typing || find || (display && !dockedOutline) || presenting);
   useLayoutEffect(() => {
     pen.enable(nativeAllowed);
   }, [pen, nativeAllowed]);
@@ -543,7 +554,6 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
     };
   }, [save]);
 
-  const canEdit = !readonly && !blocked && !failed && !status.frozen && !!current;
   const canNavigate = () => !pen.busy && !paused && !client.isDisposed;
   const boardTitle = client.getSummary().title || t("whiteboard.title");
   const currentPageTitle = current?.title || boardTitle;
@@ -586,15 +596,11 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       data-finding={find || undefined}
       className="mobile-whiteboard mobile-kb-screen bg-surface text-ink-1 flex flex-col overflow-hidden"
     >
-      <span className="sr-only" role="status">
-        {t(
-          failed
-            ? "whiteboard.error"
-            : status.phase === "saved"
-              ? "whiteboard.saved"
-              : "whiteboard.saving"
-        )}
-      </span>
+      {canEdit && (
+        <span className="sr-only" role="status">
+          {t(status.phase === "saved" ? "whiteboard.saved" : "whiteboard.saving")}
+        </span>
+      )}
 
       {/* 全画布暖纸主舞台 */}
       <div
@@ -616,7 +622,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
               extensionServices={extensionServices}
               initData={[]}
               viewportMemory={view}
-              readonly={blocked || readonly || status.frozen || failed || !current}
+              readonly={!canEdit}
               showStatusBar={display === "grid"}
               showSidebar={display === "outline"}
               showAttributeSetter={display === "properties"}
@@ -857,20 +863,21 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
           </div>
         )}
 
-        {/* 异常保存提示条（仅出错时浮出，不常驻切屏） */}
-        {failed && (
+        {readOnlyReason && (
           <div
             role="alert"
-            className="wb-float-pill text-danger absolute top-[calc(var(--mobile-safe-top,0px)+60px)] left-1/2 z-30 flex -translate-x-1/2 items-center gap-3 px-3.5 py-2 text-[13px] font-semibold"
+            className="wb-float-pill text-danger absolute top-[calc(var(--mobile-safe-top,0px)+60px)] left-1/2 z-30 flex w-max max-w-[calc(100%-24px)] -translate-x-1/2 items-center gap-3 px-3.5 py-2 text-[13px] font-semibold"
           >
-            <span>{t("whiteboard.error")}</span>
-            <button
-              type="button"
-              onClick={() => void save()}
-              className="text-accent-text font-bold"
-            >
-              {t("whiteboard.retry")}
-            </button>
+            <span>{t(readOnlyReason)}</span>
+            {readOnlyReason === "whiteboard.error" && (
+              <button
+                type="button"
+                onClick={() => void save()}
+                className="text-accent-text font-bold"
+              >
+                {t("whiteboard.retry")}
+              </button>
+            )}
           </div>
         )}
 
@@ -1017,7 +1024,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       <MobileEditorBottomToolbar
         controller={toolbar}
         portalContainer={pageRoot}
-        readonly={blocked || readonly || status.frozen || failed || !current || paused}
+        readonly={!canEdit || paused}
       />
 
       <BoardActions
@@ -1033,7 +1040,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
           binding.board?.setActiveTool(SELECT_TOOL_ID);
           setFind(true);
         }}
-        readonly={blocked || readonly || status.frozen || failed || !current}
+        readonly={!canEdit}
         select={setPage}
       />
 
@@ -1043,9 +1050,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         current={page}
         select={setPage}
         save={save}
-        editable={
-          !blocked && !session.standalone && !readonly && !failed && !status.frozen && !!current
-        }
+        editable={canEdit && !session.standalone}
         open={pagesOpen}
         canNavigate={canNavigate}
         openManager={() => {

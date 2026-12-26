@@ -14,7 +14,11 @@ import {
   isCollaborationResource,
   WhiteboardModel,
 } from "@tau/collaboration";
-import { readResourceAliases, type ResourceAlias } from "@tau/collaboration/replication";
+import {
+  checkReplicaEnvelope,
+  readResourceAliases,
+  type ResourceAlias,
+} from "@tau/collaboration/replication";
 import { IndexedWhiteboardOutbox } from "@tau/collaboration/whiteboard-outbox";
 import {
   WhiteboardDocumentClient,
@@ -229,7 +233,7 @@ export async function updateWhiteboardInfo(
       throw new Error("WHITEBOARD_CHANGED");
     const model = await WhiteboardModel.openCheckpoint(base64ToBytes(row.state));
     try {
-      if (model.doc.share.has("meta")) throw new Error("WHITEBOARD_SHARED");
+      if (model.doc.share.has("meta")) checkReplicaEnvelope(model);
       const current = model.title.toString();
       if (board.title !== current) throw new Error("WHITEBOARD_CHANGED");
       model.submit(

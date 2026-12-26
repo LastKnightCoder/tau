@@ -21,6 +21,7 @@ import { useBoard, useSelection } from "../../hooks";
 import { stopCanvasEvents } from "../../chrome";
 import { getLockTargets, isElementLocked, isLockedOnBoard } from "../../utils";
 import { useWhiteboardI18n } from "../../i18n";
+import { FloatingTouchBar } from "../AttributeSetter/FloatingAttrBar";
 
 export function TouchSelection({ compact }: { compact: boolean }) {
   const board = useBoard();
@@ -38,15 +39,6 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   }, [board, multi, empty]);
   const runtime = board.extensions;
   if (empty || selection?.selectArea || !runtime || board.readonly) return null;
-  const { minY, zoom, height } = board.viewPort;
-  let above = Infinity,
-    below = -Infinity;
-  for (const item of selected) {
-    const box = board.getBounds(item);
-    if (!box) continue;
-    above = Math.min(above, (box.minY - minY) * zoom);
-    below = Math.max(below, (box.maxY - minY) * zoom);
-  }
   const first = selected[0],
     single = selected.length === 1;
   const hasSource =
@@ -58,15 +50,6 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   const mind = single && first.type === "mind-node";
   const unlock = getLockTargets(board, selected).every(isElementLocked);
   const ungroup = runtime.isCommandEnabled("tau.selection.ungroup");
-  const start = compact ? 64 : 76;
-  const end = Math.max(start, height * zoom - (compact ? 148 : 74));
-  const rawTop =
-    above - 70 >= start
-      ? Math.min(end, above - 70)
-      : below + 16 <= end
-        ? Math.max(start, below + 16)
-        : start;
-  const clampedTop = `clamp(calc(var(--mobile-safe-top, 0px) + ${start}px), ${Math.round(rawTop)}px, calc(100% - var(--mobile-screen-safe-bottom, 0px) - ${compact ? 156 : 76}px))`;
   function action(label: string, Icon: typeof Copy, command: string) {
     if (!runtime?.isCommandEnabled(command)) return null;
     return (
@@ -83,14 +66,8 @@ export function TouchSelection({ compact }: { compact: boolean }) {
       </button>
     );
   }
-  return (
-    <div
-      className="chrome-bar touch-selection"
-      style={{ top: clampedTop }}
-      role="toolbar"
-      aria-label={t("toolbar.selection")}
-      {...stopCanvasEvents}
-    >
+  const actions = (
+    <>
       <button
         type="button"
         className="chrome-btn"
@@ -163,6 +140,42 @@ export function TouchSelection({ compact }: { compact: boolean }) {
       )}
       {action(t("menus.clipboard.top"), BringToFront, "tau.arrange.order-top")}
       {action(t("menus.clipboard.bottom"), SendToBack, "tau.arrange.order-bottom")}
+    </>
+  );
+  if (mind)
+    return (
+      <FloatingTouchBar label={t("toolbar.selection")} elements={selected}>
+        {actions}
+      </FloatingTouchBar>
+    );
+
+  const { minY, zoom, height } = board.viewPort;
+  let above = Infinity,
+    below = -Infinity;
+  for (const item of selected) {
+    const box = board.getBounds(item);
+    if (!box) continue;
+    above = Math.min(above, (box.minY - minY) * zoom);
+    below = Math.max(below, (box.maxY - minY) * zoom);
+  }
+  const start = compact ? 64 : 76;
+  const end = Math.max(start, height * zoom - (compact ? 148 : 74));
+  const rawTop =
+    above - 70 >= start
+      ? Math.min(end, above - 70)
+      : below + 16 <= end
+        ? Math.max(start, below + 16)
+        : start;
+  const clampedTop = `clamp(calc(var(--mobile-safe-top, 0px) + ${start}px), ${Math.round(rawTop)}px, calc(100% - var(--mobile-screen-safe-bottom, 0px) - ${compact ? 156 : 76}px))`;
+  return (
+    <div
+      className="chrome-bar touch-selection"
+      style={{ top: clampedTop, left: "50%", transform: "translateX(-50%)" }}
+      role="toolbar"
+      aria-label={t("toolbar.selection")}
+      {...stopCanvasEvents}
+    >
+      {actions}
     </div>
   );
 }

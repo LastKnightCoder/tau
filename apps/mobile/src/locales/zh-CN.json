@@ -155,6 +155,8 @@
   "whiteboard.saved": "已保存",
   "whiteboard.saving": "保存中",
   "whiteboard.error": "有修改未保存",
+  "whiteboard.invalidIdentity": "白板身份信息异常，已暂停编辑，请重新打开",
+  "whiteboard.frozen": "白板正在切换版本，暂时无法编辑",
   "whiteboard.missing": "此页暂不可用",
   "whiteboard.legacy": "请在桌面端升级此白板",
   "whiteboard.open": "打开白板",

@@ -4,7 +4,7 @@ import { cn } from "@tau/ui";
 import { BOARD_TO_CONTAINER } from "../../constants";
 import { useBoard, useBoardState, useViewPort } from "../../hooks";
 import type { BoardElement, MindNodeElement } from "../../types";
-import { AttrBarContext, ChromeBar } from "../../chrome";
+import { AttrBarContext, ChromeBar, stopCanvasEvents } from "../../chrome";
 import { getRotateTargets } from "../../utils";
 
 /** 工具条占据的顶部区域（top-3 + 38px 高 + 余量）：属性条不压到它 */
@@ -23,44 +23,49 @@ function getMindNodeSelfBounds({ x, y, width, height }: MindNodeElement) {
  * 此时条目弹层改为向下展开（AttrBarContext.side），并避开选区（AttrBarContext.getAvoid）。拖动 / 缩放元素时隐去，松手回来。
  * 选区完全移出视口时不显示。
  */
-export default function FloatingAttrBar({
-  elements,
-  children,
-}: {
-  elements: BoardElement[];
-  children: ReactNode;
-}) {
+function useFloatingBar(elements: BoardElement[]) {
   const board = useBoard();
   const viewPort = useViewPort();
   const { movingStore } = useBoardState();
   const isMoving = useSyncExternalStore(movingStore.subscribe, movingStore.getBoardMoving);
   const barRef = useRef<HTMLDivElement>(null);
   const container = BOARD_TO_CONTAINER.get(board);
-  const [size, setSize] = useState({ w: 0, h: 0, cw: 0, ch: 0 });
+  const [size, setSize] = useState({ w: 0, h: 0, cw: 0, ch: 0, reserved: TOP_RESERVED });
 
   useLayoutEffect(() => {
     const el = barRef.current;
     if (!el) return;
+    const tools = board.document?.touchControls
+      ? container?.querySelector<HTMLElement>(".wb-ink .toolbar-primary")
+      : null;
     const measure = () => {
       const w = el.offsetWidth,
         h = el.offsetHeight,
         cw = container?.clientWidth ?? 0,
         ch = container?.clientHeight ?? 0;
+      const reserved = tools?.offsetHeight
+        ? Math.max(TOP_RESERVED, tools.offsetTop + tools.offsetHeight + EDGE)
+        : TOP_RESERVED;
       setSize(previous =>
-        previous.w === w && previous.h === h && previous.cw === cw && previous.ch === ch
+        previous.w === w &&
+        previous.h === h &&
+        previous.cw === cw &&
+        previous.ch === ch &&
+        previous.reserved === reserved
           ? previous
-          : { w, h, cw, ch }
+          : { w, h, cw, ch, reserved }
       );
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     if (container) ro.observe(container);
+    if (tools) ro.observe(tools);
     return () => ro.disconnect();
-  }, [container]);
+  }, [container, board]);
 
   const rotatable = getRotateTargets(board, elements).length > 0;
-  const { cw, ch } = size;
+  const { cw, ch, reserved } = size;
   const scale = viewPort.width > 0 ? cw / viewPort.width : viewPort.zoom;
 
   let minX = Infinity,
@@ -92,11 +97,11 @@ export default function FloatingAttrBar({
   let left = 0;
   if (box) {
     top = box.top - size.h - (rotatable ? ROTATE_HANDLE_GAP : GAP);
-    if (top < TOP_RESERVED) {
+    if (top < reserved) {
       side = "bottom";
       top = box.bottom + GAP;
     }
-    top = Math.max(TOP_RESERVED, Math.min(top, ch - size.h - EDGE));
+    top = Math.max(reserved, Math.min(top, ch - size.h - EDGE));
     // 垂直 clamp 可能把条压回元素上方（上下都放不下时），按最终位置回算弹层展开方向
     side = top < box.top ? "top" : "bottom";
     left = Math.max(EDGE, Math.min((box.left + box.right) / 2 - size.w / 2, cw - size.w - EDGE));
@@ -117,24 +122,61 @@ export default function FloatingAttrBar({
     };
   });
 
+  return {
+    barRef,
+    side,
+    getAvoid,
+    hidden: isMoving || offscreen || size.w === 0,
+    style: {
+      left,
+      top: board.document?.touchControls
+        ? `clamp(var(--wb-controls-top, 58px), ${top}px, calc(100% - var(--wb-controls-bottom, 0px) - ${size.h}px))`
+        : top,
+    },
+  };
+}
+
+export function FloatingTouchBar({
+  label,
+  elements,
+  children,
+}: {
+  label: string;
+  elements: BoardElement[];
+  children: ReactNode;
+}) {
+  const { barRef, style, hidden } = useFloatingBar(elements);
+  return (
+    <div
+      ref={barRef}
+      className="chrome-bar touch-selection"
+      style={{ ...style, width: "max-content", visibility: hidden ? "hidden" : undefined }}
+      role="toolbar"
+      aria-label={label}
+      {...stopCanvasEvents}
+    >
+      {children}
+    </div>
+  );
+}
+
+export default function FloatingAttrBar({
+  elements,
+  children,
+}: {
+  elements: BoardElement[];
+  children: ReactNode;
+}) {
+  const { barRef, side, getAvoid, style, hidden } = useFloatingBar(elements);
   return (
     <AttrBarContext.Provider value={{ side, getAvoid }}>
       <ChromeBar
         data-wb-inspector=""
         ref={barRef}
-        style={{
-          left,
-          top: board.document?.touchControls
-            ? "clamp(var(--wb-controls-top, 58px), " +
-              top +
-              "px, calc(100% - var(--wb-controls-bottom, 0px) - " +
-              size.h +
-              "px))"
-            : top,
-        }}
+        style={style}
         className={cn(
           "ease-tau-out z-[7] transition-opacity duration-150",
-          (isMoving || offscreen || size.w === 0) && "pointer-events-none opacity-0"
+          hidden && "pointer-events-none opacity-0"
         )}
       >
         {children}

@@ -155,6 +155,8 @@
   "whiteboard.saved": "Saved",
   "whiteboard.saving": "Saving",
   "whiteboard.error": "Unsaved changes",
+  "whiteboard.invalidIdentity": "Board identity could not be verified. Reopen the board to edit.",
+  "whiteboard.frozen": "Editing is paused while the board changes versions.",
   "whiteboard.missing": "Page unavailable",
   "whiteboard.legacy": "Upgrade this whiteboard on desktop",
   "whiteboard.open": "Open whiteboard",

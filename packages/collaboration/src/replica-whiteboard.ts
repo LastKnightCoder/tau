@@ -31,7 +31,7 @@ const roots = [
   "node-tree:contracts",
 ];
 
-export function checkReplicaEnvelope(model: WhiteboardModel) {
+export function checkReplicaEnvelope(model: WhiteboardModel, previous?: Y.Doc) {
   const { doc } = model;
   const allowed = new Set(roots);
   for (const record of model.elements.values()) {
@@ -56,6 +56,17 @@ export function checkReplicaEnvelope(model: WhiteboardModel) {
       )
     )
       throw new Error("白板共享信封类型无效");
+  }
+  if (previous) {
+    if (previous.share.has("meta") !== doc.share.has("meta"))
+      throw new Error("普通复制不能切换白板共享基线");
+    if (previous.share.has("meta")) {
+      if (
+        canonicalJson(readDocumentIdentity(previous)) !== canonicalJson(readDocumentIdentity(doc))
+      )
+        throw new Error("普通复制不能切换白板共享基线");
+      assertStableDocumentIdentity(doc, previous);
+    }
   }
 }
 
@@ -141,20 +152,7 @@ function stateCodec(
       const model = new WhiteboardModel(doc),
         dictionary = verifyContracts(model.contracts.toJSON());
       const state = model.validateWithContracts(dictionary, prior?.model);
-      checkReplicaEnvelope(model);
-      if (prior) {
-        const previous = prior.model.doc;
-        if (previous.share.has("meta") !== doc.share.has("meta"))
-          throw new Error("普通复制不能切换白板共享基线");
-        if (previous.share.has("meta")) {
-          if (
-            canonicalJson(readDocumentIdentity(previous)) !==
-            canonicalJson(readDocumentIdentity(doc))
-          )
-            throw new Error("普通复制不能切换白板共享基线");
-          assertStableDocumentIdentity(doc, previous);
-        }
-      }
+      checkReplicaEnvelope(model, prior?.model.doc);
       const board = { model, state };
       if (cache && cache.length < 4) cache.push({ bytes: encoded.value, prior, board });
       return board;
