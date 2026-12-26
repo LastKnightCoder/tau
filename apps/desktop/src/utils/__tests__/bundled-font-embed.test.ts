@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
-import manifest from "@/assets/fonts/hand/hand-font.json";
+import manifest from "@tau/themes/hand-font.json";
 
 const readBinaryFile = vi.hoisted(() => vi.fn(async () => new Uint8Array([1, 2, 3])));
 vi.mock("@/commands/file", () => ({ readBinaryFile }));

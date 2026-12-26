@@ -104,4 +104,4 @@ ls node_modules/.pnpm/node-llama-cpp@*/node_modules/@node-llama-cpp/
 - 已验证的治理手段（累计 DMG −19.8%）：由 Vite 编入的 @tau 包与编辑器扩展改为桌面开发依赖；排除 `.js.map`/`.mjs.map`/`.cjs.map`（保留数据 `.map`）；排除未消费的 pi 独立 CLI bundle 与 esbuild（保留 SDK、chord、类型与文档）；分词词典 `@node-rs/jieba/dict` 显式 external 单一来源。
 - 保留边界：Electron、全部模型 SDK、pi SDK/chord/动态扩展/文档、原生推理与媒体工具、字体和产品媒体资源。原生运行时是大头，继续裁剪需单独审核对应功能与平台。
 - 每批验证集：类型、架构门禁、完整构建、`verify:native-runtime`（真实词典加载、原生模块检查）；`verify:native-runtime` 不能代替渲染端启动时序回归。
-- 手绘字体（Shantell Sans + 小赖 SC 子集）产物在 `src/assets/fonts/hand/`，由 `scripts/build-hand-font.py` 生成并提交；小赖按 unicode-range 分片按需加载，导出经 `utils/bundled-font-embed.ts` 内嵌已加载分片。
+- 手绘字体（Shantell Sans + 小赖 SC 子集）产物在 `packages/themes/src/fonts/hand/`，由 `apps/desktop/scripts/build-hand-font.py` 生成并提交；小赖按 unicode-range 分片按需加载，导出经 `utils/bundled-font-embed.ts` 内嵌已加载分片。

@@ -383,7 +383,7 @@ const Richtext = (props: RichTextProps) => {
     observer?.observe(container, { childList: true, subtree: true });
     return () => observer?.disconnect();
   }, []);
-  const { scrolled, canScrollDown } = useScrollState(editorEl);
+  const { scrolled, canScrollDown } = useScrollState(selectByTouch ? null : editorEl);
 
   // 底板实时跟住编辑器盒子：写回元素尺寸带防抖，打字时底板会慢半拍。
   // 这里直接改 DOM，不走 state，避免每帧重渲染；编辑器卸载时还原成元素上存的尺寸
@@ -567,7 +567,7 @@ const Richtext = (props: RichTextProps) => {
                 className={cn(
                   styles.editor,
                   !autoHeight && "tau-board-text-scroll",
-                  (scrolled || canScrollDown) && "tau-board-text-mask"
+                  !selectByTouch && (scrolled || canScrollDown) && "tau-board-text-mask"
                 )}
                 initValue={collaborativeDocument ? undefined : initValue}
                 onChange={handleOnContentChange}

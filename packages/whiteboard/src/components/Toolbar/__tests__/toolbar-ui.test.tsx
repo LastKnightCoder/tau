@@ -1,5 +1,9 @@
 import { hostWhiteboardExtensions } from "../../../extensions/authorApi";
 import { useEffect } from "react";
+import { attributeMessages } from "../../../attributes-i18n";
+import { DOMSizeMeasurer } from "../../../extensions/DOMSizeMeasurer";
+import { buildRichTextElement } from "../../../extensions/creators/text";
+import { embeddedTextOptions } from "../../../extensions/text";
 import { TouchSelection } from "../TouchSelection";
 import { touchSelectionStoreOf } from "../touch/touchSelectionState";
 import { buildMindRootElement } from "../../../extensions/creators/mind";
@@ -141,6 +145,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount());
   for (const runtime of runtimes.splice(0)) runtime.dispose();
   vi.restoreAllMocks();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
@@ -642,9 +647,8 @@ it("公开作者声明的name getter保原receiver，换语不重新创建扩展
   expect(document.body.textContent).toContain(declaration.id + ":" + source.getSnapshot());
 });
 
-// 直接切换两棵导图时旧预览曾留在画布上，面板卸载还会改写刚锁定的导图。
-it("关闭预览只结算原导图，目标已锁定时丢弃草稿", async () => {
-  const { board, host } = await mountBoard([
+function mountTouchBoard(compact = false) {
+  return mountBoard([
     ...createStandardWhiteboardExtensions(),
     defineWhiteboardExtension({
       id: "test.touch",
@@ -653,12 +657,81 @@ it("关闭预览只结算原导图，目标已锁定时丢弃草稿", async () =
           {
             id: "test.touch.selection",
             position: "canvas",
-            component: () => <TouchSelection compact={false} />,
+            component: () => <TouchSelection compact={compact} />,
           },
         ],
       }),
     }),
   ]);
+}
+
+// 移动样式面板曾丢失内容框尺寸操作。只替代无布局环境下的 DOM 测量。
+it("触屏调整高度保持宽度，调整宽度后重新排版，两次操作可分别撤销", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const { board, host } = await mountTouchBoard(true);
+  const text = await buildRichTextElement(50, 60, embeddedTextOptions, board);
+  const node = {
+    ...text,
+    autoFocus: false,
+    width: 360,
+    height: 40,
+    maxWidth: 360,
+    maxHeight: 40,
+    resized: true,
+  };
+  await act(async () => {
+    board.apply({ type: "insert_node", path: [0], node });
+    board.extensions?.api.select([node.id]);
+  });
+  const style = [...host.querySelectorAll("button")].find(
+    button => button.textContent === whiteboardT(board, "touch.style")
+  );
+  if (!style) throw new Error("内容框未提供样式入口");
+  await act(async () => style.click());
+  const { t } = standaloneWhiteboardI18n.get(attributeMessages);
+  const fit = async (axis: "attributes.fitHeight" | "attributes.fitWidth") => {
+    // 独立画布会把一秒内的操作并入同一个撤销步骤。
+    vi.setSystemTime(Date.now() + 1500);
+    const action = [...host.querySelectorAll("button")].find(
+      button => button.textContent === t(axis)
+    );
+    if (!action) throw new Error("缺少尺寸调整操作 " + axis);
+    await act(async () => action.click());
+  };
+  vi.spyOn(DOMSizeMeasurer.prototype, "measureRichTextWidth").mockResolvedValue(140);
+  const height = vi
+    .spyOn(DOMSizeMeasurer.prototype, "measureRichTextHeight")
+    .mockImplementation(async (_, __, width) => (width === 360 ? 72 : 120));
+  await fit("attributes.fitHeight");
+  expect(board.children[0]).toMatchObject({ width: 360, height: 72, maxHeight: 72 });
+  await fit("attributes.fitWidth");
+  expect(board.children[0].width).toBeLessThan(360);
+  expect(board.children[0]).toMatchObject({
+    height: 120,
+    maxWidth: board.children[0].width,
+    resized: false,
+  });
+  await act(async () => board.undo());
+  expect(board.children[0]).toMatchObject({ width: 360, height: 72, resized: true });
+  await act(async () => board.undo());
+  expect(board.children[0]).toMatchObject({ width: 360, height: 40 });
+
+  let measured!: (height: number) => void;
+  height.mockReturnValueOnce(
+    new Promise(resolve => {
+      measured = resolve;
+    })
+  );
+  await fit("attributes.fitHeight");
+  await act(async () => board.extensions?.api.select([]));
+  await act(async () => measured(500));
+  expect(board.selection.selectedElements).toEqual([]);
+  expect(board.children[0].height).toBe(40);
+});
+
+// 直接切换两棵导图时旧预览曾留在画布上，面板卸载还会改写刚锁定的导图。
+it("关闭预览只结算原导图，目标已锁定时丢弃草稿", async () => {
+  const { board, host } = await mountTouchBoard();
   const runtime = board.extensions;
   if (!runtime) throw new Error("白板扩展未挂载");
   const store = touchSelectionStoreOf(board);

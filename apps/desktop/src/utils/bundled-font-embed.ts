@@ -1,5 +1,5 @@
 import { readBinaryFile } from "@/commands/file";
-import manifest from "@/assets/fonts/hand/hand-font.json";
+import manifest from "@tau/themes/hand-font.json";
 
 /**
  * 内置字体（白板手绘模式）导出内嵌。
@@ -27,7 +27,7 @@ interface ManifestEntry {
 /** 打包后的分片地址：文件名 → url */
 const SLICE_URLS = Object.fromEntries(
   Object.entries(
-    import.meta.glob<string>("../assets/fonts/hand/*.woff2", {
+    import.meta.glob<string>("../../../../packages/themes/src/fonts/hand/*.woff2", {
       query: "?url",
       import: "default",
       eager: true,

@@ -27,6 +27,7 @@
     "package-lock.json",
     "**/__fixtures__/*.md",
     "packages/ai/src/skills/internal/*.generated.ts",
+    "packages/themes/src/fonts/hand/hand-font.{css,json}",
     "apps/desktop/src/importers/__tests__/fixtures/upstream"
   ],
   "overrides": [

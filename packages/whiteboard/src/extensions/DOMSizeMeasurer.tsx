@@ -99,6 +99,7 @@ export class DOMSizeMeasurer {
   private cacheKey(
     elementId: string,
     targetWidth: number | null,
+    padding: TextBoxPadding,
     content: Descendant[],
     contentId?: number,
     textClassName?: string,
@@ -106,7 +107,8 @@ export class DOMSizeMeasurer {
   ): string {
     return [
       elementId,
-      targetWidth === null ? "natural" : Math.round(targetWidth),
+      targetWidth ?? "natural",
+      toCssPadding(padding),
       contentId ?? 0,
       contentKeyOf(content),
       textClassName ?? "",
@@ -168,7 +170,7 @@ export class DOMSizeMeasurer {
     fontFamily?: BoardElement["fontFamily"]
   ): Promise<number> {
     const key =
-      this.cacheKey(elementId, targetWidth, content, contentId, textClassName, fontScale) +
+      this.cacheKey(elementId, targetWidth, padding, content, contentId, textClassName, fontScale) +
       (fontFamily ? JSON.stringify(fontFamily) : "");
     const cachedHeight = this.heightCache.get(key);
     if (cachedHeight !== undefined) return cachedHeight;
@@ -220,7 +222,7 @@ export class DOMSizeMeasurer {
     fontFamily?: BoardElement["fontFamily"]
   ): Promise<number> {
     const key =
-      this.cacheKey(elementId, null, content, contentId, textClassName, fontScale) +
+      this.cacheKey(elementId, null, padding, content, contentId, textClassName, fontScale) +
       (fontFamily ?? "");
     const cachedWidth = this.widthCache.get(key);
     if (cachedWidth !== undefined) return cachedWidth;

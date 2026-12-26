@@ -1,7 +1,7 @@
 @import "tailwindcss" source(none);
 @import "@tau/themes/tokens.css";
 @import "@tau/themes/tailwind.css";
-@import "../../../assets/fonts/hand/hand-font.css";
+@import "@tau/themes/hand-font.css";
 @import "../../base.css";
 @source "./main.tsx";
 @source "../../../../../../packages/ui/src";

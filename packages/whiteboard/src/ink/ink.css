@@ -1096,7 +1096,7 @@
   border-color: color-mix(in srgb, var(--tau-danger) 28%, var(--tau-line-1));
 }
 
-/* ── 「+ 加选」画布元素右上角勾选圆环 ── */
+/* ── 多选时画布元素右上角的勾选圆环 ── */
 .touch-additive-layer {
   position: absolute;
   inset: 0;

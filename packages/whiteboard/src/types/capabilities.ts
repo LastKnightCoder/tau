@@ -302,6 +302,8 @@ export interface IConnectableCapability {
  * 用于需要 DOM 测量高度的元素（如富文本、图片等）
  */
 export interface IMeasurementCapability {
+  /** 不受当前文本框宽度限制的内容自然宽度。 */
+  measureNaturalWidth?: (element: BoardElement, board: Board) => Promise<number>;
   /**
    * 测量元素在指定宽度下的高度
    * 返回 Promise 因为可能需要 DOM 渲染

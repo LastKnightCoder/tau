@@ -1,3 +1,10 @@
+@import "@tau/themes/hand-font.css";
+
+/* 画布按白板坐标排版，不能继承移动端界面放大的正文字号。 */
+.board-paper [data-whiteboard-root] {
+  font-size: 14px;
+}
+
 .mobile-whiteboard {
   container-type: inline-size;
   /* WebKit 长按空白处也可能跨卡片和工具栏创建文字选区。 */

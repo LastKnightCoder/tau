@@ -244,6 +244,8 @@ export function TouchSelection({ compact }: { compact: boolean }) {
   const runtime = board.extensions;
   if (empty || selection?.selectArea || !runtime || board.readonly) return null;
 
+  const multiLabel = multi ? t("touch.multiCount", { count: selected.length }) : t("toolbar.multi");
+
   const { items, badge, swatch } = selectionActions(
     board,
     runtime,
@@ -393,11 +395,7 @@ export function TouchSelection({ compact }: { compact: boolean }) {
                   onClick={() => store.getState().setMulti(!multi)}
                 >
                   <SquareCheckBig size={12} />
-                  <span>
-                    {multi
-                      ? t("touch.addSelecting", { count: selected.length })
-                      : `+ ${t("touch.addSelect")}`}
-                  </span>
+                  <span>{multiLabel}</span>
                 </button>
               )}
               <button
@@ -446,9 +444,7 @@ export function TouchSelection({ compact }: { compact: boolean }) {
               onClick={() => store.getState().setMulti(!multi)}
             >
               <SquareCheckBig strokeWidth={1.85} />
-              <span>
-                {multi ? t("touch.addSelecting", { count: selected.length }) : t("touch.addSelect")}
-              </span>
+              <span>{multiLabel}</span>
             </button>
           </>
         )}

@@ -318,7 +318,7 @@ Board 的私有监听容器按事件保存有序注册集合，并按回调建�
 - **渲染**：`components/SketchPaths` 把输出渲染为声明式 `<path>`；`SketchRect`（圆角矩形墨迹框）与 `SketchStroke`（无端点手绘线）供画框、分栏、文本底板、导图复用；形状走 `Geometry/SketchGeometry`，连线走 `Arrow/SketchArrow`。都按几何与样式 `useMemo`，平移不重算。
 - **虚线与流动**：虚线 = 连续墨迹 × 沿中心线描的粗虚线遮罩；虚线流动只给遮罩的 `stroke-dashoffset` 加 SMIL 动画，墨迹不重算；实线流动沿摆动后的中心线跑流动点（画布底色描边，无滤镜）。
 - **文字**：生效画风为手绘的元素，文字容器加 `handTextClass(sketch)`：`font-tau-hand` + 该档位的 Shantell Sans 随性度（INFM 0 / 40 / 90）。连线标签加在 Editor 自身上（尺寸测量克隆的是 Editor 节点）。
-- **字体**：内置 Shantell Sans + 小赖 SC（`src/assets/fonts/hand/`，`scripts/build-hand-font.py` 生成，小赖按 unicode-range 分 43 片按需加载、每片独立 family）；导出时 `utils/bundled-font-embed.ts` 把已加载分片读成 data URL 经 snapdom `localFonts` 内嵌（`file://` 下 snapdom 自己 fetch 不到）。
+- **字体**：内置 Shantell Sans + 小赖 SC（`packages/themes/src/fonts/hand/`，`apps/desktop/scripts/build-hand-font.py` 生成，小赖按 unicode-range 分 43 片按需加载、每片独立 family）；导出时 `utils/bundled-font-embed.ts` 把已加载分片读成 data URL 经 snapdom `localFonts` 内嵌（`file://` 下 snapdom 自己 fetch 不到）。
 - **媒体元素**：图片 / 视频 / 网页 / 音频 / 白板引用在内容之上叠一层墨迹框（不接收指针事件）。
 - **多选**：`MultiSketchPopover` 经 `utils/sketch/batch.ts` 生成只改 `sketch` / `fillStyle` 的 `set_node`，导图归到根节点。
 - **入口**：状态栏「画风」（页面模式 + 默认笔触）；属性条「笔触」（`AttributeSetter/SketchPopover`，视频 / 网页 / 音频 / 白板引用用只含笔触的 `MediaSetter`）。

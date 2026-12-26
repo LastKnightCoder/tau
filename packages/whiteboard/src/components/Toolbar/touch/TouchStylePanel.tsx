@@ -1,9 +1,11 @@
 import {
   arrowStyleEditor,
   changeTextStyle,
+  fitRichText,
   frameActions,
 } from "../../AttributeSetter/elementActions";
 import { produce } from "immer";
+import { FoldHorizontal, FoldVertical } from "lucide-react";
 import { attributeColor, attributeOption } from "../../../attribute-labels";
 import { useAttributeI18n, type AttributeTranslate } from "../../../attributes-i18n";
 import {
@@ -325,6 +327,8 @@ export function TouchStylePanel({
   if (el.type === "richtext") {
     const rt = el as RichTextElement;
     const cur: TextStyle = resolveTextStyle(rt);
+    const fit = (axis: "width" | "height") =>
+      fitRichText(board, rt, axis, next => commitAttributeChange(board, rt, next));
     const applyTextStyle = (variant: TextVariant, tone?: TextTone) => {
       changeTextStyle(rt, tone ? { variant, tone } : { variant }, next =>
         commitAttributeChange(board, rt, next)
@@ -383,6 +387,24 @@ export function TouchStylePanel({
               ))}
             </div>
           )}
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            className="touch-row-action justify-center"
+            onClick={() => fit("height")}
+          >
+            <FoldVertical size={16} />
+            <span>{ta("attributes.fitHeight")}</span>
+          </button>
+          <button
+            type="button"
+            className="touch-row-action justify-center"
+            onClick={() => fit("width")}
+          >
+            <FoldHorizontal size={16} />
+            <span>{ta("attributes.fitWidth")}</span>
+          </button>
         </div>
         {renderSharedTail()}
       </>

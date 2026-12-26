@@ -23,10 +23,7 @@ interface CheckBadgeTarget {
   selected: boolean;
 }
 
-/**
- * 开启「+ 加选」模式时，在画布可见元素右上角叠放可直点的 ○ / ● 勾选圆环；
- * 点按圆环直接切换该元素（或其所属组合）的选中状态，点按元素本体仍走画布加选状态机。
- */
+/** 多选时，直接点圆圈可切换对象或整个组合的选中状态。 */
 export function AdditiveCheckOverlay() {
   const board = useBoard();
   const { t } = useWhiteboardI18n();
@@ -124,7 +121,7 @@ export function AdditiveCheckOverlay() {
         <button
           key={badge.id}
           type="button"
-          aria-label={t("touch.addSelect")}
+          aria-label={t("toolbar.select")}
           aria-pressed={badge.selected}
           className={badge.selected ? "touch-add-ring is-checked" : "touch-add-ring"}
           style={{ left: badge.left, top: badge.top }}
