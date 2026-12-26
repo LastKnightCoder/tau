@@ -81,7 +81,7 @@ function hotkeySignature(key: string): string | undefined {
   }
 }
 
-/** 宿主应用保留键：命令面板（mod+k/p）、对话（mod+j / mod+shift+j）、前进后退（alt+方向）、浮层退场（escape） */
+/** 宿主保留键不允许扩展声明，即使当前未绑定操作。 */
 const RESERVED_HOTKEY_SIGNATURES = new Set(
   ["mod+k", "mod+p", "mod+j", "mod+shift+j", "alt+left", "alt+right", "escape"]
     .map(hotkeySignature)

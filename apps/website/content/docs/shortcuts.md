@@ -10,7 +10,7 @@
 
 | 操作                   | macOS                                     | Windows                                         |
 | ---------------------- | ----------------------------------------- | ----------------------------------------------- |
-| 搜索或跳转（命令面板） | <kbd>⌘K</kbd> 或 <kbd>⌘P</kbd>            | <kbd>Ctrl+K</kbd> 或 <kbd>Ctrl+P</kbd>          |
+| 搜索或跳转（命令面板） | <kbd>⌘K</kbd>                             | <kbd>Ctrl+K</kbd>                               |
 | 打开快捷键速查         | <kbd>⌘?</kbd> 或 <kbd>?</kbd>             | <kbd>Ctrl+?</kbd> 或 <kbd>?</kbd>               |
 | 打开或关闭设置         | <kbd>⌘,</kbd>                             | <kbd>Ctrl+,</kbd>                               |
 | 打开或收起 AI 对话栏   | <kbd>⌘J</kbd>                             | <kbd>Ctrl+J</kbd>                               |

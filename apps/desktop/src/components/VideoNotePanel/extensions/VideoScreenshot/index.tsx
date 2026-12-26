@@ -97,8 +97,9 @@ const videoControlCommands = (
     get title() {
       return videoSurfaceT("command.togglePlay");
     },
-    run: () => {
-      videoController.togglePlay();
+    run: (_editor, { event }) => {
+      event?.preventDefault();
+      if (!event?.repeat) videoController.togglePlay();
     },
   },
 ];

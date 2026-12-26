@@ -260,7 +260,7 @@ Board 的私有监听容器按事件保存有序注册集合，并按回调建�
 
 - 快捷键是扩展贡献：`hotkeys: [{ key, command }]`（is-hotkey 键串，按 event.key 匹配）；内置的 shift+数字与 ⌥ 组合（mac 上 ⌥ 会改写 event.key）走包内键码通道（按 event.code 匹配，可带 `mod` / `alt` / `shift`，仅内置扩展可用，`extensions/hotkeys.ts` 的 InternalContributions.hotkeyCodes）。
 - 仲裁在扩展运行时（`extensions/runtime.tsx` 的 onKeyDown）：按「tau 优先 + 装配顺序」收集全部键匹配条目，第一条 enabled 的命令拦截（preventDefault + stopPropagation）并执行；命令 enabled 不满足时不拦截按键，全部不可用则放行给后续事件链。输入法组合、编辑上下文、元素编辑中与演示态整体不响应——撤销/全选因此在编辑态让位给正文编辑器（编辑器自带 slate-history）。
-- 宿主保留键不可声明（装配即拒绝）：mod+k / mod+p（命令面板）、mod+j（停靠栏）、mod+shift+j（快捷对话）、alt+left / alt+right（前进后退）、escape（浮层退场）。
+- 宿主保留键不可声明（装配即拒绝）：mod+k（命令面板）、mod+p、mod+j（停靠栏）、mod+shift+j（快捷对话）、alt+left / alt+right（前进后退）、escape（浮层退场）。
 - 内置清单见 `extensions/interactionCommands.ts`（tau.interaction）：撤销 mod+z、重做 mod+shift+z 与 mod+y、全选 mod+a、删除 delete/backspace、缩放 mod+= / mod+-、全览 mod+o / z、shift+1 全部 / shift+2 选中 / shift+0 复位缩放；回车打开文档（enter → `tau.document.open`）、空格速览（space → `tau.document.peek`，按住文档卡 250ms 也发同一事件）、PDF 卡翻页（`[` / `]` → `tau.document.page-prev` / `page-next`，发 `tau.document.turn-page`）、`/` 放入文档（→ `tau.document.insert-at-pointer`）与 R 长出相关（→ `tau.document.related`，发 `tau.document.related` 事件）在 `tau.document` 扩展，后两者装配了文档工具才登记。
 - 通用编辑命令在 `extensions/editingCommands.ts`，随 tau.interaction 装配：组合 mod+g、取消组合 mod+shift+g、锁定 / 解锁 mod+shift+l、复制样式 mod+alt+c、粘贴样式 mod+alt+v、上移 / 下移一层 mod+] / mod+[、移至顶层 / 底层 mod+alt+] / mod+alt+[、对齐与匹配尺寸（无快捷键）、工具切换单键 v h t r o a f p m（`tau.tool.*`）；R 复用最近的形状创建参数，O 选择圆形。创建副本 mod+d（`tau.clipboard.duplicate`）在 tau.clipboard，选区含导图节点时不可用，交给导图自己的复制分支。单键与选中对象的同键命令按 enabled 让位：桌面装配中 tau.document 先于 tau.interaction，选中文档卡时 R 仍是「相关」。
 - 快捷键显示文字只有一个来源：`api.getShortcut(commandId)`（`utils/hotkeyFormat.ts` 的 formatHotkey + detectHotkeyPlatform 按平台格式化）。
