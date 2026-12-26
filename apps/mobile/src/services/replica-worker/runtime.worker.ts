@@ -1,3 +1,11 @@
+import {
+  REPLICA_ARCHIVE_INSTALL_TABLES,
+  resumeReplicaArchive,
+} from "@tau/database-replication/archive-resume";
+import {
+  createMobileDeltaSpool,
+  transferMobileReplicaChanges,
+} from "../replica-changeset-transfer";
 import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
 import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
@@ -229,7 +237,42 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
           if (store.profile.hash !== profileHash) throw new Error("REPLICA_PROFILE_CHANGED");
           if (!store.peerPosition().settled || store.peerView("maintenance").localPending)
             throw new Error("REPLICA_PLAN_STALE: 有尚未结算的本机输入");
-          const { task } = request.input;
+          const { task, resume } = request.input;
+          if (resume) {
+            const { driver } = frozen;
+            driver.startDelta(REPLICA_ARCHIVE_INSTALL_TABLES);
+            try {
+              const changed = await resumeReplicaArchive({
+                store,
+                state: resume,
+                check: checkVerification,
+                provider: {
+                  get: name =>
+                    boundary<Uint8Array | undefined>(id => ({ type: "archiveObject", id, name })),
+                },
+              });
+              if (!changed) return;
+              const { spool, release } = await createMobileDeltaSpool(storage.spools);
+              try {
+                driver.writeDelta(bytes => spool.write(bytes));
+                const token = await transferMobileReplicaChanges(
+                  scope,
+                  {
+                    changes: spool.seal(),
+                    expected: frozen.stamp,
+                    target: { kind: "archive" },
+                  },
+                  transport
+                );
+                if (token) return resume.parent;
+                return;
+              } finally {
+                await release();
+              }
+            } finally {
+              driver.stopDelta();
+            }
+          }
           if (!task) return await store.buildLocalReplayBaseline();
           return await buildReplicaArchive({
             store,
@@ -477,6 +520,9 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
   const historyCollection = () =>
     new ReplicaHistoryGcEndpoint(value.collection.bind(value), SCHEMA_REVISION);
   switch (request.method) {
+    case "resetArchivePlanning":
+      localReplay = undefined;
+      return value.resetArchivePlanning();
     case "inspectArchive":
       return value.inspectArchive(request.input);
     case "setLocalReplay":

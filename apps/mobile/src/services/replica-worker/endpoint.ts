@@ -1,4 +1,7 @@
-import { readReplicaArchiveState } from "@tau/database-replication/archive-coordinator";
+import {
+  readReplicaArchive,
+  readReplicaArchiveState,
+} from "@tau/database-replication/archive-coordinator";
 import { assertArchiveObject } from "@tau/database-replication/archive-inspection";
 import type {
   ReplicaArchiveTask,
@@ -94,6 +97,7 @@ export async function removeReplicaWorkerDirectory(
 
 /** 线程只持有规划副本；原生请求由当前WebView核验作用域并纳入切库排空。 */
 interface ArchivePublication {
+  readonly resume?: { state: ReplicaArchiveState; reset(): Promise<void> };
   readonly task: ReplicaArchiveTask;
   readonly provider: ReplicaObjectProvider;
   readonly context: ReplicaMaintenanceContext;
@@ -187,6 +191,7 @@ async function createWorkerClient(
   const native = new Set<Promise<unknown>>();
   let storageTask: string | undefined;
   let archiveTask: string | undefined;
+  let archiveStamp: string | undefined;
   const snapshotScopes = new Map<string, { scope: MobileCaptureScope; purpose: string }>();
   const uploadScopes = new Map<string, MobileCaptureScope>();
   let closing: Promise<void> | undefined;
@@ -376,7 +381,7 @@ async function createWorkerClient(
       try {
         active();
         if (data.type === "archiveObject") {
-          if (!archiveOnly || !publication)
+          if (!archiveOnly || !publication || (publication.resume && data.bytes !== undefined))
             throw new Error("REPLICA_REQUEST_INVALID: 未取得归档任务");
           const { provider, task, context } = publication;
           assertArchiveObject(task, data.name, data.bytes);
@@ -651,7 +656,11 @@ async function createWorkerClient(
           });
           return;
         }
-        if (archiveOnly && !snapshotCommands.has(data.command))
+        if (
+          archiveOnly &&
+          !snapshotCommands.has(data.command) &&
+          !(publication?.resume && data.command === "replica_changeset_transfer")
+        )
           throw new Error("REPLICA_REQUEST_INVALID: 归档线程只允许读取独立快照");
         if (!nativeCommands.has(data.command))
           throw new Error("REPLICA_REQUEST_INVALID: 工作线程原生命令无效");
@@ -701,6 +710,7 @@ async function createWorkerClient(
         )
           throw new Error("REPLICA_REQUEST_INVALID: 基线候选与登记模式不符");
         let uploadScope: MobileCaptureScope | undefined;
+        let archiveUpload: unknown;
         if (data.command === "replica_changeset_transfer") {
           const command = Reflect.get(incoming, "command");
           if (!["open", "write", "commit", "release"].includes(command))
@@ -709,12 +719,34 @@ async function createWorkerClient(
             const target = Reflect.get(incoming, "target");
             const kind =
               target && typeof target === "object" ? Reflect.get(target, "kind") : undefined;
+            if (archiveOnly) {
+              if (
+                !publication?.resume ||
+                kind !== "archive" ||
+                !archiveStamp ||
+                !archiveTask ||
+                archiveStamp !== Reflect.get(incoming, "expected") ||
+                uploadScopes.size
+              )
+                throw new Error("REPLICA_REQUEST_INVALID: 归档变化流不属于当前副本");
+              const { parent: root, target, checkpoint, covered } = publication.resume.state;
+              archiveUpload = {
+                ...incoming,
+                scope: frozen,
+                target: {
+                  kind: "archive",
+                  job: archiveTask,
+                  proof: { root, target, checkpoint, covered },
+                },
+              };
+              uploadScopes.set(archiveTask, frozen);
+            }
             const capture = kind === "capture" && mode !== "bootstrap";
             const receive = kind === "receive" && mode === "open";
             const upgrade = kind === "upgrade" && mode === "upgrade";
             const bootstrap =
               kind === "bootstrap" && mode !== "upgrade" && Boolean(frozenOptions.bootstrap);
-            if (!capture && !receive && !upgrade && !bootstrap)
+            if (!archiveUpload && !capture && !receive && !upgrade && !bootstrap)
               throw new Error("REPLICA_REQUEST_INVALID: 变化流用途越出线程范围");
             if (
               bootstrap &&
@@ -835,6 +867,7 @@ async function createWorkerClient(
           }
         }
         const payload =
+          archiveUpload ??
           (uploadScope ? { ...incoming, scope: uploadScope } : undefined) ??
           snapshotPayload ??
           (data.command === "replica_upgrade"
@@ -890,7 +923,34 @@ async function createWorkerClient(
           Reflect.get(incoming, "command") === "commit";
         const invokeRequest = () =>
           trackLibraryRequest(transport<unknown>(data.command, { payload }), data.command);
-        let value = await invokeRequest();
+        let value: unknown;
+        if (trackCommit && publication?.resume) {
+          const { context, provider, resume } = publication;
+          const { state } = resume;
+          await context.yieldToSync?.();
+          active();
+          const current = await readReplicaArchive(provider, state);
+          active();
+          if (
+            !current?.committed ||
+            current.revision !== state.revision ||
+            current.target !== state.target ||
+            current.parent !== state.parent ||
+            JSON.stringify(current.members) !== JSON.stringify(state.members) ||
+            !current.members.includes(frozen.configuration.actor)
+          )
+            throw new Error("REPLICA_ARCHIVE_CHANGED");
+          const commit = async () => {
+            active();
+            try {
+              return await invokeRequest();
+            } finally {
+              // 回执丢失也必须重新读取主库，不依据消息结果沿用旧起点。
+              await resume.reset();
+            }
+          };
+          value = context.exclusive ? await context.exclusive(commit) : await commit();
+        } else value = await invokeRequest();
         if (
           data.command === "replica_capture_observe" &&
           value &&
@@ -934,7 +994,11 @@ async function createWorkerClient(
         if (data.command === "replica_changeset_transfer") {
           if (Reflect.get(incoming, "command") === "open" && uploadScope) {
             const id = value && typeof value === "object" ? Reflect.get(value, "id") : undefined;
-            if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
+            if (
+              typeof id !== "string" ||
+              !/^[a-f0-9-]{36}$/.test(id) ||
+              (archiveOnly && id !== archiveTask)
+            )
               throw new Error("REPLICA_REPLY_INVALID: 变化流暂存身份无效");
             uploadScopes.set(id, structuredClone(uploadScope));
           } else if (Reflect.get(incoming, "command") === "release")
@@ -954,6 +1018,7 @@ async function createWorkerClient(
             (archiveOnly && id !== archiveTask)
           )
             throw new Error("REPLICA_REPLY_INVALID: 快照身份无效");
+          if (archiveOnly) archiveStamp = Reflect.get(value, "stamp");
           snapshotScopes.set(id, {
             scope: structuredClone(snapshotScope),
             purpose: Reflect.get(incoming, "purpose"),
@@ -1022,6 +1087,16 @@ async function createWorkerClient(
             ]
           : []),
         ...(archiveOnly
+          ? Array.from(uploadScopes, ([id, scope]) =>
+              trackLibraryRequest(
+                transport("replica_changeset_transfer", {
+                  payload: { scope, command: "release", id },
+                }),
+                "replica_changeset_transfer"
+              )
+            )
+          : []),
+        ...(archiveOnly
           ? Array.from(snapshotScopes, ([id, lease]) =>
               trackLibraryRequest(
                 transport("replica_snapshot_release", { payload: { scope: lease.scope, id } }),
@@ -1058,7 +1133,7 @@ async function createWorkerClient(
         try {
           const root = await navigator.storage.getDirectory();
           for (const directory of archiveOnly
-            ? [replicaPlanningDirectory(frozen, true)]
+            ? [replicaPlanningDirectory(frozen, true), replicaChangesDirectory(frozen, true)]
             : [
                 replicaPlanningDirectory(frozen),
                 replicaPlanningDirectory(frozen) + "-pages",
@@ -1126,6 +1201,22 @@ export function mobileReplicaArchive(
     if (worker.closed || !isMobileForeground()) throw new DOMException("归档已暂停", "AbortError");
   };
   return {
+    async resume(state, context) {
+      if (!state.committed || state.schemaRevision !== schemaRevision) return;
+      const target = provider.targetIdentity;
+      const check = () => {
+        active();
+        context.check();
+        if (provider.targetIdentity !== target || provider.isCurrent?.() === false)
+          throw new Error("REPLICA_ARCHIVE_CHANGED");
+      };
+      await buildMobileReplicaSnapshot(scope, options, check, signal, diagnostics, transport, {
+        task: state.committed.task,
+        provider,
+        context,
+        resume: { state, reset: worker.resetArchivePlanning },
+      });
+    },
     async inspect(state, context) {
       active();
       context.check();
@@ -1210,6 +1301,7 @@ async function buildMobileReplicaSnapshot(
         scope: client.scope,
         options: client.options,
         task: publication?.task,
+        resume: publication?.resume?.state,
       });
     } finally {
       await client.close();
@@ -1379,6 +1471,7 @@ async function openMobileReplicaWorker(
       flushPageReceipt: (reason: WorkerReplicaCalls["flushPageReceipt"]["input"]) =>
         request("flushPageReceipt", reason),
       verifyLocal: client.verifyLocal,
+      resetArchivePlanning: () => request("resetArchivePlanning", undefined),
       inspectArchive: (state: ReplicaArchiveState) => request("inspectArchive", state),
       setLocalReplay: (cache: string) => request("setLocalReplay", cache),
       diagnostics: () => request("diagnostics", undefined),

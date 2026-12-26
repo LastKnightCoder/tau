@@ -168,6 +168,15 @@ export class PlannedReplicaEndpoint {
   profile!: ReplicationProfile;
   #checkpoint!: ReplicaCheckpoint;
   #archive?: import("./archive-boundary").ArchiveBoundary;
+  async resetArchivePlanning() {
+    await this.exclusive(async () => {
+      this.discardCache();
+      this.#receiptAttempt = undefined;
+      this.#blocked = undefined;
+      this.#archive = undefined;
+    });
+    await this.initialize();
+  }
   archiveStart() {
     return this.#archive;
   }
@@ -1233,7 +1242,13 @@ export class PlannedReplicaEndpoint {
         if (typeof stamp !== "string" || !stamp) throw new Error("手机原生水位无效");
         return stamp;
       });
-    return this.#frameReader.read(this.query.bind(this), after, await stamp(), stamp);
+    return this.#frameReader.read(
+      this.query.bind(this),
+      after,
+      await stamp(),
+      stamp,
+      this.#archive?.root
+    );
   }
   async knownEncodings(encodings: readonly string[]): Promise<readonly string[]> {
     const unique = [...new Set(encodings)];

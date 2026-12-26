@@ -1,4 +1,7 @@
-import type { ReplicaArchiveTask } from "@tau/database-replication/archive-coordinator";
+import type {
+  ReplicaArchiveTask,
+  ReplicaArchiveState,
+} from "@tau/database-replication/archive-coordinator";
 import type {
   RollupReplayProof,
   RollupVerification,
@@ -9,6 +12,7 @@ import type { TablePolicy } from "@tau/db-schema/replication";
 
 export interface RollupJob {
   archive?: ReplicaArchiveTask;
+  resume?: ReplicaArchiveState;
   buildLocalReplay?: boolean;
   batchProofs?: boolean;
   file: string;
@@ -33,5 +37,11 @@ export type RollupMessage =
   | { kind: "get"; id: number; name: string }
   | { kind: "put"; id: number; name: string; bytes: Uint8Array }
   | { kind: "progress"; progress: ReplicaSyncProgress }
-  | { kind: "done"; digest?: string; localReplay?: string; verification: RollupVerification }
+  | {
+      kind: "done";
+      stream?: { byteLength: number; sha256: string };
+      digest?: string;
+      localReplay?: string;
+      verification: RollupVerification;
+    }
   | { kind: "failed"; code: string };

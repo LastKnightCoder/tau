@@ -170,6 +170,12 @@ impl RowChange {
                 _ => None,
             })
     }
+    pub(crate) fn old_text(&self, column: usize) -> Option<&str> {
+        match self.old_values.get(column)? {
+            SqlValue::Text(value) => Some(value),
+            _ => None,
+        }
+    }
     pub(crate) fn new_is_null(&self, column: usize) -> bool {
         matches!(self.new_values.get(column), Some(SqlValue::Null))
     }

@@ -597,6 +597,14 @@ it("桌面自动封存共同进度，手机凭正式根加入后可以继续双�
   const state = await f.read();
   if (!state.committed) throw new Error("未正式发布");
   expect(state.committed.task.owner).toBe("desktop");
+  await vi.waitFor(() => expect(writer.archiveStart()?.root).toBe(state.committed?.root), {
+    timeout: 15000,
+  });
+  expect(
+    writer.driver.db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all()
+  ).toEqual(["desktop#4", "desktop#5"]);
+  writer.assertOriginalReplay();
+  expect(writer.replayDiagnostics.events).toBe(2);
   await rejectOldBackup();
   const pin = { target: state.target, root: state.committed.root, checkpoint: checkpoint.id };
   const joiner = f.connect("new");

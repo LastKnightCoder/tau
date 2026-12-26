@@ -1,9 +1,20 @@
 import {
+  checkArchiveDeletion,
+  REPLICA_ARCHIVE_INSTALL_TABLES,
+} from "@tau/database-replication/archive-resume";
+import { applyVerifiedChanges } from "@tau/database-replication/changeset";
+import {
+  readReplicaArchive,
+  type ReplicaArchiveState,
+} from "@tau/database-replication/archive-coordinator";
+import { canonicalJson, REPLICA_METADATA } from "@tau/db-schema/replication";
+import { createReplicaChangesetFile, openCaptureStream } from "./changeset-file";
+import {
   assertArchiveObject,
   inspectReplicaArchiveSource,
 } from "@tau/database-replication/archive-inspection";
 import type { ReplicaArchiveTask } from "@tau/database-replication/archive-coordinator";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setImmediate as yieldTask } from "node:timers/promises";
 import { utilityProcess } from "electron";
 import { frameIndexUnavailable } from "@tau/database-replication/rollup-transfer";
@@ -34,7 +45,8 @@ async function execute(
   verification: RollupVerification,
   read: RollupObjectRead,
   checkSource: () => void,
-  cache?: { save(cache: string): Promise<void> }
+  cache?: { save(cache: string): Promise<void> },
+  install?: (stream: { byteLength: number; sha256: string }) => Promise<void>
 ) {
   context.check();
   checkSource();
@@ -102,6 +114,11 @@ async function execute(
         if (message.kind === "failed") return reject(new Error(message.code));
         if (message.kind === "done") {
           checkSource();
+          if (message.stream) {
+            if (!install || !job.resume || job.resume.parent !== message.digest)
+              throw new Error("REPLICA_ARCHIVE_INVALID");
+            await install(message.stream);
+          }
           if (message.localReplay && cache) {
             context.checkArchive?.();
             await cache
@@ -146,6 +163,7 @@ async function execute(
           return;
         }
         if (job.archive) {
+          if (job.resume && message.kind !== "get") throw new Error("REPLICA_ARCHIVE_INVALID");
           assertArchiveObject(
             job.archive,
             message.name,
@@ -220,7 +238,8 @@ export async function reserveDesktopRollup(
   hasMemory = replicaMemoryAvailable,
   backupWorker?: string,
   cache?: { save(cache: string): Promise<void> },
-  archive?: ReplicaArchiveTask
+  archive?: ReplicaArchiveTask,
+  resume?: ReplicaArchiveState
 ): Promise<ReplicaRollupProcess | undefined> {
   if (reserved || replicaPlanningBusy()) return;
   reserved = true;
@@ -237,6 +256,7 @@ export async function reserveDesktopRollup(
     available();
     const history = await source.schemaHistory();
     available();
+    const stamp = source.driver.stamp();
     const snapshot = await pinDesktopRollup(source, check, backupWorker);
     const { protocolEpoch, configuration, previousProfiles, limits } = source;
     const profileHash = source.profile.hash;
@@ -251,6 +271,7 @@ export async function reserveDesktopRollup(
           {
             existing,
             archive,
+            resume,
             buildLocalReplay: !!cache && !existing && protocolEpoch < 2,
             batchProofs: !existing && !!read.prepareRollup,
             previous: verification.previous,
@@ -270,7 +291,11 @@ export async function reserveDesktopRollup(
           verification,
           read,
           snapshot.checkSource,
-          cache
+          cache,
+          resume
+            ? stream =>
+                installDesktopArchive(source, provider, resume, context, snapshot, stamp, stream)
+            : undefined
         );
       },
       async close() {
@@ -288,6 +313,91 @@ export async function reserveDesktopRollup(
   }
 }
 
+async function installDesktopArchive(
+  source: ReplicaStore,
+  provider: ReplicaObjectProvider,
+  state: ReplicaArchiveState,
+  context: ReplicaMaintenanceContext,
+  snapshot: Awaited<ReturnType<typeof pinDesktopRollup>>,
+  stamp: string,
+  stream: { byteLength: number; sha256: string }
+) {
+  await context.yieldToSync?.();
+  snapshot.checkSource();
+  const current = await readReplicaArchive(provider, state);
+  snapshot.checkSource();
+  if (
+    !current?.committed ||
+    current.revision !== state.revision ||
+    current.target !== state.target ||
+    current.parent !== state.parent ||
+    canonicalJson(current.members) !== canonicalJson(state.members) ||
+    !current.members.includes(source.configuration.actor)
+  )
+    return;
+  const apply = async () => {
+    snapshot.checkSource();
+    const { driver } = source;
+    const { db } = driver;
+    if (db.inTransaction || driver.stamp() !== stamp) return;
+    const input = openCaptureStream(snapshot.file, stream);
+    try {
+      const committed = db
+        .transaction(() => {
+          if (
+            driver.stamp() !== stamp ||
+            db.prepare("SELECT 1 FROM replica_capture_batches LIMIT 1").get()
+          )
+            return false;
+          const tables = new Set<string>(REPLICA_ARCHIVE_INSTALL_TABLES);
+          applyVerifiedChanges(
+            driver,
+            input,
+            [
+              ...new Set([
+                ...REPLICA_METADATA,
+                ...source.profile.tables.map(table => table.name),
+                ...source.projectionTables,
+                ...source.cascadeTables,
+              ]),
+            ],
+            () => createReplicaChangesetFile(dirname(snapshot.file)),
+            row => {
+              checkArchiveDeletion(row, state);
+              if (
+                !tables.has(row.table) ||
+                (row.table === "replica_state" &&
+                  (row.operation !== "update" ||
+                    row.newValues.some((value, i) => value !== undefined && i !== 7 && i !== 8)))
+              )
+                throw new Error("REPLICA_ARCHIVE_INVALID");
+            }
+          );
+          const publicState = db
+            .prepare("SELECT checkpoint FROM replica_state WHERE id='main'")
+            .pluck()
+            .get() as Uint8Array;
+          const header = JSON.parse(Buffer.from(publicState).toString("utf8"));
+          if (
+            header.id !== state.checkpoint ||
+            header.archive?.root !== state.parent ||
+            header.archive?.target !== state.target ||
+            canonicalJson(header.archive.covered) !== canonicalJson(state.covered)
+          )
+            throw new Error("REPLICA_ARCHIVE_INVALID");
+          context.check();
+          return true;
+        })
+        .immediate();
+      if (committed) source.resetArchivePlanning();
+    } finally {
+      input.close();
+    }
+  };
+  if (context.exclusive) await context.exclusive(apply);
+  else await apply();
+}
+
 export function desktopReplicaArchive(
   source: ReplicaStore,
   provider: ReplicaObjectProvider,
@@ -296,6 +406,33 @@ export function desktopReplicaArchive(
   backupWorker?: string
 ): ReplicaArchiveMaintenance {
   return {
+    async resume(state, context) {
+      if (!state.committed || source.archiveStart()?.root === state.parent) return;
+      const target = provider.targetIdentity;
+      const check = () => {
+        context.check();
+        if (provider.isCurrent?.() === false || provider.targetIdentity !== target)
+          throw new Error("REPLICA_ARCHIVE_CHANGED");
+      };
+      const process = await reserveDesktopRollup(
+        source,
+        provider,
+        policies,
+        schemaRevision,
+        check,
+        undefined,
+        backupWorker,
+        undefined,
+        state.committed.task,
+        state
+      );
+      if (!process) return;
+      try {
+        await process.execute(undefined, { ...context, check }, {});
+      } finally {
+        await process.close();
+      }
+    },
     async inspect(state, context) {
       if (!state.task && (reserved || replicaPlanningBusy() || !(await replicaMemoryAvailable())))
         return;

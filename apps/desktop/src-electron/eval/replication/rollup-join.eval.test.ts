@@ -1,5 +1,13 @@
 // @vitest-environment node
-import type { ReplicaArchiveTask } from "@tau/database-replication/archive-coordinator";
+import {
+  buildReplicaArchive,
+  openReplicaArchive,
+} from "@tau/database-replication/archive-baseline";
+import { resumeReplicaArchive } from "@tau/database-replication/archive-resume";
+import {
+  readReplicaArchiveState,
+  type ReplicaArchiveTask,
+} from "@tau/database-replication/archive-coordinator";
 import { receiveReplicaCheckpointRow } from "@tau/database-replication/large-field-transport";
 import { standaloneImage } from "@tau/database-replication/physical";
 import { importReplicaRollup } from "@tau/database-replication/rollup-import";
@@ -79,118 +87,159 @@ function objects() {
   };
 }
 
+async function archivedHistory(
+  platform: "node" | "wasm",
+  onTestFinished: (cleanup: () => void) => void
+) {
+  const runtime = platform === "wasm" ? await WasmReplicaRuntime.create() : undefined;
+  const schema = "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL)";
+  const policies = { entries: {} };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const identity = { source: "archive-" + platform, epoch: "first", actor: "writer" };
+  const incoming = { ...identity, actor: "joined" };
+  const createDriver = () => {
+    const driver = runtime ? runtime.open() : new ReplicaDriver();
+    driver.db.exec(schema);
+    onTestFinished(() => {
+      if (driver.db.open) driver.close();
+    });
+    return driver;
+  };
+  const source = createDriver();
+  source.db.exec("INSERT INTO entries(title) VALUES('initial')");
+  const writer = await ReplicaStore.open(
+    source,
+    identity,
+    policies,
+    undefined,
+    undefined,
+    {},
+    options
+  );
+  const original = writer.checkpoint();
+  const slow = await ReplicaStore.open(
+    createDriver(),
+    { ...identity, actor: "slow" },
+    policies,
+    original,
+    undefined,
+    {},
+    options
+  );
+  onTestFinished(() => {
+    writer.close();
+    slow.close();
+  });
+  const send = async (to: ReplicaStore, frames: readonly Uint8Array[]) => {
+    for (const frame of frames) expect(await to.receive(frame)).toBe("known");
+    to.reconcile();
+  };
+  const progress = (store: ReplicaStore) => {
+    const bytes = store.preparePeerWatermark({
+      now: 1,
+      schemaRevision: 1,
+      publishedSequence: store.localSequence(),
+    });
+    store.confirmPeer(bytesHash(bytes));
+    return bytes;
+  };
+  writer.write(db => db.exec("UPDATE entries SET title='one' WHERE id=1"));
+  writer.write(db => db.exec("INSERT INTO entries(title) VALUES('two')"));
+  writer.write(db => db.exec("UPDATE entries SET title='three' WHERE id=1"));
+  writer.registerPublication({ id: "paired", events: ["writer#2", "writer#3"] });
+  await send(slow, writer.frames());
+  writer.write(db => db.exec("UPDATE entries SET title='four' WHERE id=1"));
+  writer.write(db => db.exec("UPDATE entries SET title='five' WHERE id=2"));
+  progress(writer);
+  expect(writer.receivePeer(progress(slow))).toBe("known");
+  const task: ReplicaArchiveTask = {
+    source: identity.source,
+    epoch: identity.epoch,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+    profile: writer.profile.hash,
+    checkpoint: original.id,
+    parent: original.id,
+    target: "a".repeat(64),
+    owner: identity.actor,
+    round: randomUUID(),
+    revision: 1,
+    members: ["slow", "writer"],
+    covered: {},
+    candidate: { writer: "3", slow: "0" },
+  };
+  const cloud = objects();
+  const reads: string[] = [];
+  const provider = {
+    ...cloud,
+    async get(name: string) {
+      reads.push(name);
+      return cloud.get(name);
+    },
+  };
+  const queue = () =>
+    source.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all();
+  const originalFrames = writer.frames();
+  const originals = originalFrames.map(bytesHash);
+  const pending = queue();
+  const root = await buildReplicaArchive({
+    store: writer,
+    task,
+    provider,
+    schemaRevision: 1,
+    policies,
+    options,
+    check: () => undefined,
+  });
+  if (!root) throw new Error("已确认的 3 条输入未能封存");
+  expect(writer.frames().map(bytesHash)).toEqual(originals);
+  expect(queue()).toEqual(pending);
+  expect(writer.checkpoint()).toEqual(original);
+  return {
+    runtime,
+    identity,
+    incoming,
+    options,
+    policies,
+    source,
+    createDriver,
+    slow,
+    writer,
+    send,
+    progress,
+    task,
+    root,
+    provider,
+    cloud,
+    reads,
+    originalFrames,
+  };
+}
+
 for (const platform of ["node", "wasm"] as const)
   it(`${platform}从独立归档加入只恢复共同进度之后的原包，重开接续后与原端双向收敛`, async ({
     onTestFinished,
   }) => {
-    const { buildReplicaArchive, openReplicaArchive } =
-      await import("@tau/database-replication/archive-baseline");
-    const runtime = platform === "wasm" ? await WasmReplicaRuntime.create() : undefined;
-    const schema = "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL)";
-    const policies = { entries: {} };
-    const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
-    const identity = { source: "archive-" + platform, epoch: "first", actor: "writer" };
-    const incoming = { ...identity, actor: "joined" };
-    const createDriver = () => {
-      const driver = runtime ? runtime.open() : new ReplicaDriver();
-      driver.db.exec(schema);
-      onTestFinished(() => {
-        if (driver.db.open) driver.close();
-      });
-      return driver;
-    };
-    const source = createDriver();
-    source.db.exec("INSERT INTO entries(title) VALUES('initial')");
-    const writer = await ReplicaStore.open(
-      source,
+    const {
       identity,
-      policies,
-      undefined,
-      undefined,
-      {},
-      options
-    );
-    const original = writer.checkpoint();
-    const slow = await ReplicaStore.open(
-      createDriver(),
-      { ...identity, actor: "slow" },
-      policies,
-      original,
-      undefined,
-      {},
-      options
-    );
-    let receiver: ReplicaStore | undefined;
-    onTestFinished(() => {
-      receiver?.close();
-      writer.close();
-      slow.close();
-    });
-    const send = async (to: ReplicaStore, frames: readonly Uint8Array[]) => {
-      for (const frame of frames) expect(await to.receive(frame)).toBe("known");
-      to.reconcile();
-    };
-    const progress = (store: ReplicaStore) => {
-      const bytes = store.preparePeerWatermark({
-        now: 1,
-        schemaRevision: 1,
-        publishedSequence: store.localSequence(),
-      });
-      store.confirmPeer(bytesHash(bytes));
-      return bytes;
-    };
-    writer.write(db => db.exec("UPDATE entries SET title='one' WHERE id=1"));
-    writer.write(db => db.exec("INSERT INTO entries(title) VALUES('two')"));
-    writer.write(db => db.exec("UPDATE entries SET title='three' WHERE id=1"));
-    writer.registerPublication({ id: "paired", events: ["writer#2", "writer#3"] });
-    await send(slow, writer.frames());
-    writer.write(db => db.exec("UPDATE entries SET title='four' WHERE id=1"));
-    writer.write(db => db.exec("UPDATE entries SET title='five' WHERE id=2"));
-    progress(writer);
-    expect(writer.receivePeer(progress(slow))).toBe("known");
-    const task: ReplicaArchiveTask = {
-      source: identity.source,
-      epoch: identity.epoch,
-      protocolEpoch: 1,
-      schemaRevision: 1,
-      profile: writer.profile.hash,
-      checkpoint: original.id,
-      parent: original.id,
-      target: "a".repeat(64),
-      owner: identity.actor,
-      round: randomUUID(),
-      revision: 1,
-      members: ["slow", "writer"],
-      covered: {},
-      candidate: { writer: "3", slow: "0" },
-    };
-    const cloud = objects();
-    const reads: string[] = [];
-    const provider = {
-      ...cloud,
-      async get(name: string) {
-        reads.push(name);
-        return cloud.get(name);
-      },
-    };
-    const queue = () =>
-      source.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all();
-    const originalFrames = writer.frames();
-    const originals = originalFrames.map(bytesHash);
-    const pending = queue();
-    const root = await buildReplicaArchive({
-      store: writer,
-      task,
-      provider,
-      schemaRevision: 1,
-      policies,
+      incoming,
       options,
-      check: () => undefined,
-    });
-    if (!root) throw new Error("已确认的 3 条输入未能封存");
-    expect(writer.frames().map(bytesHash)).toEqual(originals);
-    expect(queue()).toEqual(pending);
-    expect(writer.checkpoint()).toEqual(original);
+      policies,
+      source,
+      createDriver,
+      slow,
+      writer,
+      send,
+      progress,
+      task,
+      root,
+      provider,
+      cloud,
+      reads,
+      originalFrames,
+    } = await archivedHistory(platform, onTestFinished);
+    let receiver: ReplicaStore | undefined;
+    onTestFinished(() => receiver?.close());
     const restore = async (driver: typeof source, key: string, expected = task) => {
       const rollup = await openReplicaArchive(provider, expected, key);
       return importReplicaRollup({
@@ -330,6 +379,243 @@ for (const platform of ["node", "wasm"] as const)
     } finally {
       latest.close();
     }
+  });
+
+function committedArchive(task: ReplicaArchiveTask, root: string) {
+  return readReplicaArchiveState(
+    {
+      ...task,
+      parent: root,
+      covered: task.candidate,
+      since: 1,
+      committed: { task, root },
+    },
+    task
+  );
+}
+
+it("旧发件游标不能跳过基线切换后重开写下的第一条原件", async ({ onTestFinished }) => {
+  const { slow, task, root, provider, policies, options } = await archivedHistory(
+    "node",
+    onTestFinished
+  );
+  // 全部事件清空后 SQLite 会复用 rowid，旧游标曾让已确认的后写丢在本机。
+  const old = await slow.framesPage();
+  expect(old.hasMore).toBe(false);
+  expect(
+    await resumeReplicaArchive({
+      store: slow,
+      state: committedArchive(task, root),
+      provider,
+      check: () => undefined,
+    })
+  ).toBe(true);
+  const driver = new ReplicaDriver({}, standaloneImage(slow.driver.db.serialize()));
+  onTestFinished(() => {
+    if (driver.db.open) driver.close();
+  });
+  const reopened = await ReplicaStore.open(
+    driver,
+    slow.configuration,
+    policies,
+    undefined,
+    undefined,
+    {},
+    { ...options, initialization: "resume" }
+  );
+  onTestFinished(() => reopened.close());
+  reopened.write(db => db.exec("INSERT INTO entries(title) VALUES('after')"));
+  const page = await reopened.framesPage(old.cursor);
+  expect(page.frames).toHaveLength(1);
+  expect(page.frames.map(bytesHash)).toEqual(reopened.frames().map(bytesHash));
+  expect((await reopened.framesPage(page.cursor)).frames).toEqual([]);
+});
+
+it("无边界摘要的早期正式根从远端补验，缺页保留旧库，同进度换根不能改写既有起点", async ({
+  onTestFinished,
+}) => {
+  const { writer, task, root, cloud, provider, reads, originalFrames } = await archivedHistory(
+    "node",
+    onTestFinished
+  );
+  const name = [...cloud.values.keys()].find(name => name.endsWith("/" + root + ".bin"));
+  if (!name) throw new Error("缺少正式根");
+  const bytes = await cloud.get(name);
+  if (!bytes) throw new Error("正式根不可读");
+  const material = JSON.parse(Buffer.from(bytes).toString("utf8"));
+  delete material.basis;
+  const legacy = Buffer.from(canonicalJson(material));
+  const key = bytesHash(legacy);
+  await cloud.putImmutable(name.replace(root, key), legacy);
+  const resume = (current: string, get = provider.get) =>
+    resumeReplicaArchive({
+      store: writer,
+      state: committedArchive(task, current),
+      provider: { get },
+      check: () => undefined,
+    });
+  const rows = canonicalJson(writer.logicalRows());
+  const queue = () =>
+    writer.driver.db.prepare("SELECT event_id FROM replica_outbox ORDER BY event_id").pluck().all();
+  const before = queue();
+  await expect(
+    resume(key, async name => (name.includes("/pages/") ? undefined : provider.get(name)))
+  ).rejects.toThrow();
+  expect(writer.archiveStart()).toBeUndefined();
+  expect(writer.frames().map(bytesHash)).toEqual(originalFrames.map(bytesHash));
+  expect(queue()).toEqual(before);
+  reads.length = 0;
+  expect(await resume(key)).toBe(true);
+  expect(reads.some(name => name.includes("/pages/"))).toBe(true);
+  const committed = writer.archiveStart();
+  expect(committed).toMatchObject({ root: key, covered: task.candidate });
+  await expect(resume(root)).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+  expect(writer.archiveStart()).toEqual(committed);
+  writer.assertOriginalReplay();
+  expect(writer.replayDiagnostics.events).toBe(2);
+  expect(canonicalJson(writer.logicalRows())).toBe(rows);
+  expect(queue()).toEqual(["writer#4", "writer#5"]);
+});
+
+for (const platform of ["node", "wasm"] as const)
+  it(`${platform}原设备推进共同基线时原子保留离线队列，重开后只重放尾部并与完整历史收敛`, async ({
+    onTestFinished,
+  }) => {
+    const {
+      runtime,
+      options,
+      policies,
+      writer,
+      slow,
+      send,
+      progress,
+      task,
+      root,
+      provider,
+      originalFrames,
+    } = await archivedHistory(platform, onTestFinished);
+    const state = committedArchive(task, root);
+    const resume = (store: ReplicaStore, current = state, check = () => undefined) =>
+      resumeReplicaArchive({ store, state: current, provider, check });
+    const ids = (store: ReplicaStore, table: string, key = "event_id") =>
+      store.driver.db.prepare(`SELECT ${key} FROM ${table} ORDER BY ${key}`).pluck().all();
+    const observation = (store: ReplicaStore) => ({
+      rows: canonicalJson(store.logicalRows()),
+      checkpoint: store.driver.db.prepare("SELECT checkpoint FROM replica_state").pluck().get(),
+      progress: store.peerPosition(),
+      events: ids(store, "replica_events", "id"),
+      inbox: ids(store, "replica_inbox"),
+      queue: ids(store, "replica_outbox"),
+      decisions: ids(store, "replica_applications"),
+      publications: ids(store, "replica_publications", "id"),
+      groups: ids(store, "replica_publication_members"),
+      frames: store.frames().map(bytesHash),
+    });
+    expect(slow.receivePeer(progress(writer))).toBe("known");
+    slow.write(db => db.exec("INSERT INTO entries(title) VALUES('offline')"));
+    const before = observation(slow);
+    expect(before.queue).toEqual(["slow#1"]);
+    expect(before.groups).toEqual(["writer#2", "writer#3"]);
+    const retired = readReplicaArchiveState({ ...state, members: ["writer"], revision: 2 }, task);
+    expect(await resume(slow, retired)).toBe(false);
+    expect(observation(slow)).toEqual(before);
+    const db = slow.driver.db;
+    await expect(
+      resumeReplicaArchive({
+        store: slow,
+        state,
+        provider: { get: async () => new Uint8Array([1]) },
+        check: () => undefined,
+      })
+    ).rejects.toThrow("REPLICA_ARCHIVE_INVALID");
+    expect(observation(slow)).toEqual(before);
+    db.exec(`CREATE TEMP TRIGGER stop_resume BEFORE DELETE ON replica_events
+      WHEN OLD.id='writer#3' BEGIN SELECT RAISE(ABORT,'interrupted resume'); END`);
+    await expect(resume(slow)).rejects.toThrow("interrupted resume");
+    db.exec("DROP TRIGGER stop_resume");
+    expect(db.inTransaction).toBe(false);
+    expect(slow.archiveStart()).toBeUndefined();
+    expect(observation(slow)).toEqual(before);
+    await expect(
+      resume(slow, state, () => {
+        if (db.inTransaction) throw new Error("target changed");
+        return undefined;
+      })
+    ).rejects.toThrow("target changed");
+    expect(db.inTransaction).toBe(false);
+    expect(slow.archiveStart()).toBeUndefined();
+    expect(observation(slow)).toEqual(before);
+    slow.assertOriginalReplay();
+    expect(await resume(slow)).toBe(true);
+    const expected = ["slow#1"];
+    const installed = observation(slow);
+    expect(installed).toMatchObject({
+      rows: before.rows,
+      events: expected,
+      queue: before.queue,
+      decisions: expected,
+      publications: [],
+      groups: [],
+    });
+    expect(installed.inbox).toEqual(before.inbox.filter(id => expected.includes(String(id))));
+    expect(installed.frames).toEqual(
+      before.frames.filter(hash => !originalFrames.slice(0, 3).map(bytesHash).includes(hash))
+    );
+    expect(slow.archiveStart()).toMatchObject({ root, covered: task.candidate });
+    slow.assertOriginalReplay();
+    expect(slow.replayDiagnostics.events).toBe(1);
+    const image = standaloneImage(db.serialize());
+    const driver = runtime ? runtime.open(image) : new ReplicaDriver({}, image);
+    onTestFinished(() => {
+      if (driver.db.open) driver.close();
+    });
+    const current = await ReplicaStore.open(
+      driver,
+      slow.configuration,
+      policies,
+      undefined,
+      undefined,
+      {},
+      { ...options, initialization: "resume" }
+    );
+    onTestFinished(() => current.close());
+    expect(current.archiveStart()).toMatchObject({ root, covered: task.candidate });
+    expect(await resume(current)).toBe(false);
+    expect(observation(current)).toEqual(installed);
+    // 发布者页内还有 4、5，未在本机接纳之前不能将它们标成已知。
+    const unseen = originalFrames.slice(3);
+    expect(current.knownEncodings(unseen.map(bytesHash))).toEqual([]);
+    await send(current, unseen);
+    current.assertOriginalReplay();
+    expect(current.replayDiagnostics.events).toBe(3);
+    // 双方尚未互见时，一端修改而另一端删除同一生命期。以未切换的完整历史为参照。
+    current.write(db => db.exec("UPDATE entries SET title='late update' WHERE title='five'"));
+    expect(current.localSequence()).toBe("2");
+    writer.write(db => db.exec("UPDATE entries SET title='six' WHERE id=1"));
+    writer.write(db => db.exec("DELETE FROM entries WHERE id=2"));
+    const future = writer.frames().slice(5);
+    await send(writer, current.frames());
+    await send(current, [...future].reverse());
+    await send(current, originalFrames);
+    writer.assertOriginalReplay();
+    current.assertOriginalReplay();
+    expect(current.replayDiagnostics.events).toBe(6);
+    expect(canonicalJson(current.logicalRows())).toEqual(canonicalJson(writer.logicalRows()));
+    expect(driver.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()).toEqual([
+      "offline",
+      "six",
+    ]);
+    expect(current.peerPosition().applied).toEqual({ writer: "7", slow: "2" });
+    expect(ids(current, "replica_outbox")).toEqual(["slow#1", "slow#2"]);
+    const beforeWriter = observation(writer);
+    expect(await resume(writer)).toBe(true);
+    const afterWriter = observation(writer);
+    expect(afterWriter.queue).toEqual(["writer#4", "writer#5", "writer#6", "writer#7"]);
+    expect(afterWriter.rows).toBe(beforeWriter.rows);
+    expect(afterWriter.events).toEqual(ids(current, "replica_events", "id"));
+    writer.write(db => db.exec("UPDATE entries SET title='eight' WHERE id=1"));
+    expect(writer.localSequence()).toBe("8");
+    expect(driver.db.pragma("foreign_key_check")).toEqual([]);
   });
 
 for (const platform of ["node", "wasm"] as const)

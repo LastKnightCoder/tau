@@ -8,6 +8,7 @@ import {
   referenceKey,
   type TablePolicy,
 } from "@tau/db-schema/replication";
+import { archiveBasis } from "./archive-basis";
 import { archiveInstallations } from "./archive-boundary";
 import { type ReplicaArchiveTask } from "./archive-coordinator";
 import { invalidArchive } from "./archive-pages";
@@ -200,8 +201,10 @@ export async function buildReplicaArchive(input: {
     }
     const pages = await publishArchivePages(scoped, source, check, previousFrames);
     source.check();
+    const basis = await archiveBasis(store, cut.changes);
     const bytes = encodeUtf8(
       canonicalJson({
+        basis,
         format: "tau-replica-archive",
         version: 1,
         task,
@@ -235,6 +238,7 @@ export async function buildReplicaArchive(input: {
         },
       });
       compareArchive(store, restored);
+      if ((await archiveBasis(restored)) !== basis) invalidArchive();
       source.check();
       check();
       return root;
@@ -253,13 +257,22 @@ export function decodeArchiveRoot(bytes: Uint8Array, task: ReplicaArchiveTask) {
   const value = readObject(JSON.parse(text));
   const pages = readArchivePages(value.pages);
   const header = headerFor(value.header, task);
-  const { clock } = value;
+  const { clock, basis } = value;
+  if (basis !== undefined && (typeof basis !== "string" || !hashPattern.test(basis)))
+    invalidArchive();
   assertCounter(clock, true);
   if (
     BigInt(clock) > BigInt(header.clock) ||
-    canonicalJson({ format: "tau-replica-archive", version: 1, task, header, clock, pages }) !==
-      text
+    canonicalJson({
+      format: "tau-replica-archive",
+      version: 1,
+      task,
+      header,
+      clock,
+      pages,
+      ...(basis === undefined ? {} : { basis }),
+    }) !== text
   )
     invalidArchive();
-  return { header, pages, clock };
+  return { header, pages, clock, basis };
 }

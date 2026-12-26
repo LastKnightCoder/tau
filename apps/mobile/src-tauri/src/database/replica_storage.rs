@@ -307,8 +307,9 @@ pub(crate) fn execute(
         && !matches!(
             op,
             Operation::Create {
-                purpose: Purpose::Plan
-            } | Operation::Read { .. }
+                purpose: Purpose::Plan | Purpose::Changes
+            } | Operation::Seal { slot: None, .. }
+                | Operation::Read { .. }
                 | Operation::Write { .. }
                 | Operation::Truncate { .. }
                 | Operation::Flush { .. }

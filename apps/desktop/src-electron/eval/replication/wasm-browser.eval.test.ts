@@ -380,6 +380,10 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         environment: { TAU_NATIVE_CAPTURE_DB: file },
         marker: "TAU_NATIVE_CAPTURE_REPLY:",
       });
+    const loseArchiveReply =
+      process.env.TAU_WASM_ARCHIVE === "1" && process.env.TAU_STORAGE_FAULT === "missing";
+    let archiveUpload: string | undefined;
+    let replyLost = false;
     let openCurrentNative = openNative;
     let port = openCurrentNative();
     let relay = await startLocalReplicaRelay({ database: join(directory, "relay.db") });
@@ -408,7 +412,11 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
                   for await (const chunk of request) body += String(chunk);
                   const input = JSON.parse(body) as {
                     action?: string;
-                    payload?: { command?: string };
+                    payload?: {
+                      command?: string;
+                      id?: string;
+                      target?: { kind?: string; job?: string };
+                    };
                   };
                   let result: unknown;
                   if (
@@ -432,6 +440,20 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
                     // 故障端口已死亡，只回收JS拥有者；原生孤儿文件由下一进程启动清理。
                     result = null;
                   } else result = await port.request(input);
+                  if (loseArchiveReply && !replyLost && input.action === "bootstrapStream") {
+                    const { command, id, target } = input.payload ?? {};
+                    if (command === "open" && target?.kind === "archive")
+                      archiveUpload = target.job;
+                    if (
+                      command === "commit" &&
+                      id &&
+                      id === archiveUpload &&
+                      typeof result === "string"
+                    ) {
+                      replyLost = true;
+                      throw new Error("原生端提交成功后回执丢失");
+                    }
+                  }
                   response.setHeader("content-type", "application/json");
                   response.end(JSON.stringify({ result }));
                 } catch (error) {
@@ -599,12 +621,28 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         await page.exposeFunction("openArchiveRelay", () => startArchiveRelay("relay.db"));
         await page.exposeFunction("waitForArchive", async () => {
           await vi.waitFor(
-            async () => expect((await head())?.committed?.task.candidate[actor]).toBe("2"),
+            async () => {
+              const committed = (await head())?.committed;
+              expect(committed?.task.candidate[actor]).toBe("2");
+              expect(
+                db
+                  .prepare(
+                    "SELECT json_extract(CAST(checkpoint AS TEXT),'$.archive.root') FROM replica_state"
+                  )
+                  .pluck()
+                  .get()
+              ).toBe(committed?.root);
+            },
             { timeout: 30000 }
           );
         });
         const through = await page.evaluate(value => window.runMobileArchive(value), fixture);
         expect(through).toBe("3");
+        expect(replyLost).toBe(loseArchiveReply);
+        expect(db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all()).toEqual(
+          [actor + "#3"]
+        );
+        expect(db.prepare("SELECT score FROM browser_facts WHERE id=1").pluck().get()).toBe(3n);
         const state = await head();
         if (!state?.committed) throw new Error("手机未提交正式基线");
         expect(state.committed.task.owner).toBe(actor);

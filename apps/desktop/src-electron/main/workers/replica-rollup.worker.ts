@@ -1,3 +1,9 @@
+import {
+  REPLICA_ARCHIVE_INSTALL_TABLES,
+  resumeReplicaArchive,
+} from "@tau/database-replication/archive-resume";
+import { dirname } from "node:path";
+import { createReplicaChangesetFile } from "../modules/database-replication/changeset-file";
 import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import Database from "better-sqlite3";
 import { constants, setPriority } from "node:os";
@@ -77,6 +83,28 @@ async function run(job: RollupJob) {
     );
     if (store.profile.hash !== job.profileHash || store.protocolEpoch !== job.protocolEpoch)
       throw new Error("REPLICA_PROFILE_CHANGED");
+    if (job.resume) {
+      driver.startDelta(REPLICA_ARCHIVE_INSTALL_TABLES);
+      try {
+        const changed = await resumeReplicaArchive({
+          store,
+          state: job.resume,
+          provider,
+          check: () => undefined,
+        });
+        if (!changed) return { verification: {} };
+        const spool = createReplicaChangesetFile(dirname(job.file), job.file + ".changes", true);
+        try {
+          driver.writeDelta(bytes => spool.write(bytes));
+          const { byteLength, sha256 } = spool.seal();
+          return { digest: job.resume.parent, verification: {}, stream: { byteLength, sha256 } };
+        } finally {
+          spool.close();
+        }
+      } finally {
+        driver.stopDelta();
+      }
+    }
     if (job.archive) {
       const digest = await buildReplicaArchive({
         store,

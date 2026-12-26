@@ -15,6 +15,7 @@ interface FrameCursor {
   publications: string;
   member: string;
   schema?: string;
+  archive?: string;
 }
 
 function readCursor(input?: string): FrameCursor {
@@ -36,6 +37,11 @@ function readCursor(input?: string): FrameCursor {
   )
     throw new Error("复制发布成员游标无效");
   if (
+    cursor.archive !== undefined &&
+    (typeof cursor.archive !== "string" || !/^[a-f0-9]{64}$/.test(cursor.archive))
+  )
+    throw new Error("复制发件归档游标无效");
+  if (
     cursor.schema !== undefined &&
     (typeof cursor.schema !== "string" || !/^[0-9]+$/.test(cursor.schema))
   )
@@ -45,6 +51,7 @@ function readCursor(input?: string): FrameCursor {
     inbox: cursor.inbox,
     publications: cursor.publications ?? "0",
     member: cursor.member ?? "",
+    ...(cursor.archive ? { archive: cursor.archive } : {}),
     ...(cursor.schema ? { schema: cursor.schema } : {}),
   };
 }
@@ -73,8 +80,15 @@ export class ReplicaFrameReader {
     query: FrameQuery,
     after: string | undefined,
     token?: string,
-    current?: () => string | undefined | Promise<string | undefined>
+    current?: () => string | undefined | Promise<string | undefined>,
+    archive?: string
   ): Promise<ReplicaFramePage> {
+    // 删除前缀后 SQLite 可复用 rowid，旧位置不能证明新一代的任何包已发出。
+    const changed = after !== undefined && readCursor(after).archive !== archive;
+    if (changed) {
+      this.end = this.continuation = undefined;
+      after = undefined;
+    }
     if (after && token && this.end?.token === token && this.end.cursor === after)
       return { frames: [], cursor: after, hasMore: false };
     const manifest =
@@ -83,9 +97,15 @@ export class ReplicaFrameReader {
         : {};
     this.continuation = undefined;
     manifest.reused = false;
-    const page = await framePage(query, after, 0, 128, token ? manifest : undefined);
+    let page = await framePage(query, after, 0, 128, token ? manifest : undefined);
     if (manifest.reused && current && (await current()) !== token)
-      return readReplicaFramePage(query, after);
+      page = await readReplicaFramePage(query, after);
+    if (archive || changed)
+      page = {
+        ...page,
+        cursor: JSON.stringify({ ...readCursor(page.cursor), archive }),
+        ...(changed ? { restarted: true } : {}),
+      };
     if (token && manifest.last && page.hasMore && !page.restarted)
       this.continuation = { token, cursor: page.cursor, manifest };
     if (token && !page.hasMore) this.end = { token, cursor: page.cursor };

@@ -28,7 +28,7 @@ import type {
 } from "@tau/database-replication/captured-source";
 import type { ReplicaStore, ReplicaLocalCapture } from "@tau/database-replication/store";
 import { createHash, randomUUID } from "node:crypto";
-import { statSync, closeSync, openSync, readSync } from "node:fs";
+import { statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
 import { tmpdir } from "node:os";
@@ -42,7 +42,7 @@ import { nativeCommand } from "./native-connection";
 import { backupDesktopRollup } from "./rollup-snapshot";
 import { hasWideReplicaField, runActivationWorker } from "./activation-worker";
 import { desktopMainReplicaStoreOptions } from "./main-storage";
-import { createReplicaChangesetFile } from "./changeset-file";
+import { createReplicaChangesetFile, openCaptureStream } from "./changeset-file";
 import {
   applyVerifiedChanges,
   captureReader,
@@ -646,17 +646,6 @@ export function desktopLocalCapture(
   return {
     pending: () => !!upgrade || queue.pending(),
     drain: () => (started ? running : undefined),
-  };
-}
-
-function openCaptureStream(file: string, stream: NonNullable<DesktopCaptureCommit["stream"]>) {
-  const fd = openSync(file + ".changes", "r");
-  return {
-    ...stream,
-    read(offset: number, capacity: number, buffer: Uint8Array = Buffer.allocUnsafe(capacity)) {
-      return buffer.subarray(0, readSync(fd, buffer, 0, capacity, offset));
-    },
-    close: () => closeSync(fd),
   };
 }
 

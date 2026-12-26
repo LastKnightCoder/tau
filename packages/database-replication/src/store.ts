@@ -3926,7 +3926,8 @@ export class ReplicaStore {
       async sql => this.driver.db.prepare(sql).all() as Record<string, unknown>[],
       after,
       this.driver.db.inTransaction ? undefined : this.driver.stamp(),
-      () => (this.driver.db.inTransaction ? undefined : this.driver.stamp())
+      () => (this.driver.db.inTransaction ? undefined : this.driver.stamp()),
+      this.archiveStart()?.root
     );
   }
   knownEncodings(encodings: readonly string[]): readonly string[] {
@@ -8429,6 +8430,16 @@ export class ReplicaStore {
     } finally {
       if (!released) db.exec("ROLLBACK TO preview_repair; RELEASE preview_repair");
     }
+  }
+  refreshArchiveBoundary() {
+    this.#archive = undefined;
+    this.#baselineIdentity = undefined;
+    this.#peerHorizon = undefined;
+    this.#replayCheckpoint = undefined;
+  }
+  resetArchivePlanning() {
+    this.refreshArchiveBoundary();
+    this.invalidatePlanning();
   }
   #archive?: ArchiveBoundary | null;
   archiveStart() {

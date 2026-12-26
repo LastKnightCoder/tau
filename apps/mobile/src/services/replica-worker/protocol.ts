@@ -151,9 +151,15 @@ export interface WorkerReplicaCalls extends PeerCalls, HistoryGcCalls {
     };
     output: void;
   };
+  resetArchivePlanning: { input: undefined; output: void };
   inspectArchive: { input: ReplicaArchiveState; output: ReplicaArchiveInspection | undefined };
   buildArchive: {
-    input: { scope: MobileCaptureScope; options: WorkerReplicaOptions; task?: ReplicaArchiveTask };
+    input: {
+      scope: MobileCaptureScope;
+      options: WorkerReplicaOptions;
+      task?: ReplicaArchiveTask;
+      resume?: ReplicaArchiveState;
+    };
     output: string | undefined;
   };
   setLocalReplay: { input: string; output: void };

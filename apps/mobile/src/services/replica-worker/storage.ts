@@ -215,7 +215,7 @@ export async function openPlanningStorage(
     return {
       runtime,
       overlay: opfsOverlay(scope),
-      spools: () => createMobileChangesetSpools(scope),
+      spools: () => createMobileChangesetSpools(scope, archiveOnly),
       pages: purpose => openMobileJoinPages(scope, purpose),
     };
   } catch (error) {
