@@ -1,3 +1,4 @@
+import { archiveAdvanced, commonReplicaProgress, inspectArchiveProgress } from "./archive-progress";
 import { packetLengthSql } from "./packet-storage";
 import { canonicalJson, replicaVectorCovers, type TablePolicy } from "@tau/db-schema/replication";
 import { readReplicationCatalog } from "./catalog";
@@ -575,7 +576,23 @@ export class ReplicaRollupMaintenance {
       const merge =
         context.rollupUnion !== undefined &&
         replicaVectorCovers(position.applied, context.rollupUnion);
-      const due = merge || Boolean(missing) || this.due(stamp, position.applied, receipt);
+      let due = merge || Boolean(missing) || this.due(stamp, position.applied, receipt);
+      // 只有普通后继可以等待共同进度。首份、缺件修复、合并、升级和已有清单核验仍按原流程。
+      if (due && receipt && !missing && !merge) {
+        const previous = JSON.parse(receipt.manifest) as VerifiedReplicaRollup["manifest"];
+        if (
+          previous.current.profile === this.source.profile.hash &&
+          previous.protocolEpoch === this.source.protocolEpoch &&
+          previous.schemaRevision === this.schemaRevision
+        ) {
+          const peers = this.source.peerView();
+          const upper = commonReplicaProgress(peers);
+          // 兼容快照仍保留全部日志，历史冲突不能永久阻塞它的更新。
+          due = !!upper.reason || archiveAdvanced(upper, previous.covered);
+          context.onArchiveProgress?.(peers, upper);
+          if (!due && upper.waiting.length) context.onRollupWait?.(peers, upper.waiting);
+        }
+      }
       if (
         !due &&
         receipt &&
@@ -639,6 +656,17 @@ export class ReplicaRollupMaintenance {
           !(await this.barrier(context, rollup, "verify"))
         )
           return deferInspection();
+        if (due && context.onArchiveProgress) {
+          const peers = this.source.peerView();
+          const progress = await inspectArchiveProgress(
+            this.source,
+            commonReplicaProgress(peers),
+            context.shouldYield
+          );
+          context.check();
+          if (progress.reason === "changed" || context.shouldYield?.()) return;
+          context.onArchiveProgress(peers, progress);
+        }
         // 建立私有副本时可以让出。已进入发布、接纳或裁剪流程的核验不能中断或省略。
         const defer = new Error("REPLICA_ROLLUP_DEFERRED");
         const checkSnapshot = () => {

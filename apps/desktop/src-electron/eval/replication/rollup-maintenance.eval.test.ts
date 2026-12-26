@@ -1190,3 +1190,100 @@ it("后台整理退出后从失败时刻退避，普通事件照常发送，之�
     source.close();
   }
 });
+
+it("前代存在已裁决冲突时共同水位停滞不重复创建归档，慢端追平后仍能生成后继", async () => {
+  const left = new ReplicaDriver(),
+    right = new ReplicaDriver();
+  for (const driver of [left, right])
+    driver.db.exec("CREATE TABLE entries(id TEXT PRIMARY KEY NOT NULL,title TEXT NOT NULL UNIQUE)");
+  const scope = { source: "common-progress", epoch: "one", actor: "desktop" };
+  const policies = { entries: {} };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const writer = await ReplicaStore.open(left, scope, policies, undefined, undefined, {}, options);
+  const phone = await ReplicaStore.open(
+    right,
+    { ...scope, actor: "phone" },
+    policies,
+    writer.checkpoint(),
+    undefined,
+    {},
+    options
+  );
+  const files = new Map<string, Uint8Array>();
+  const provider = {
+    async get(name: string) {
+      return files.get(name)?.slice();
+    },
+    async putImmutable(name: string, bytes: Uint8Array) {
+      if (files.has(name)) expect(files.get(name)).toEqual(bytes);
+      files.set(name, bytes.slice());
+    },
+    async list(prefix: string) {
+      return { names: [...files.keys()].filter(name => name.startsWith(prefix)).sort() };
+    },
+  };
+  const snapshots: string[] = [];
+  const maintenance = new ReplicaRollupMaintenance(
+    writer,
+    provider,
+    1,
+    policies,
+    options,
+    check => {
+      snapshots.push(writer.localSequence());
+      return openDesktopReplicaRollupSnapshot(writer, policies, options, check);
+    },
+    { events: 1, bytes: 1024 * 1024, intervalMs: 0 }
+  );
+  const desktopSync = new AutomaticReplicaSync(
+    writer,
+    provider,
+    1,
+    600000,
+    undefined,
+    undefined,
+    undefined,
+    context => maintenance.run(context)
+  );
+  const phoneSync = new AutomaticReplicaSync(phone, provider, 1, 600000);
+  const round = async (sync: AutomaticReplicaSync) => {
+    await sync.start();
+    await sync.stop();
+  };
+  try {
+    phone.write(db => db.exec("INSERT INTO entries VALUES('mobile-key','first')"));
+    writer.write(db => db.exec("INSERT INTO entries VALUES('desktop-key','first')"));
+    await round(phoneSync);
+    await round(desktopSync);
+    expect(writer.outcomes().some(outcome => outcome.status === "conflict")).toBe(true);
+    const first = writer.rollupReceipt();
+    if (!first) throw new Error("首份归档未生成");
+    await round(phoneSync);
+    await round(desktopSync);
+    expect(writer.peerView().devices.map(device => device.watermark?.rollup)).toEqual([
+      first.id,
+      first.id,
+    ]);
+    const before = [...snapshots];
+    writer.write(db => db.exec("INSERT INTO entries VALUES('second','later')"));
+    await round(desktopSync);
+    await round(desktopSync);
+    expect(snapshots).toEqual(before);
+    expect(writer.rollupReceipt()?.id).toBe(first.id);
+    await round(phoneSync);
+    expect(right.db.prepare("SELECT title FROM entries ORDER BY title").pluck().all()).toEqual([
+      "first",
+      "later",
+    ]);
+    await round(desktopSync);
+    const next = writer.rollupReceipt();
+    if (!next) throw new Error("共同水位推进后未生成后继");
+    expect(next.id).not.toBe(first.id);
+    expect(JSON.parse(next.manifest).covered.desktop).toBe("2");
+  } finally {
+    await desktopSync.stop();
+    await phoneSync.stop();
+    writer.close();
+    phone.close();
+  }
+});

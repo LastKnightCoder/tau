@@ -1,4 +1,5 @@
 import { createReplicaList } from "./object-listing";
+import { commonReplicaProgress, type ArchiveProgress } from "./archive-progress";
 import { frameLimit, receiveWindow } from "./receive-window";
 import type { ReplicaIndex, ReplicaIndexCursor, ReplicaTransferReceipt } from "./transfer-receipt";
 export type { ReplicaTransferReceipt } from "./transfer-receipt";
@@ -297,6 +298,7 @@ export interface ReplicaMaintenanceContext {
   check(): void;
   peers(): Promise<ReplicaPeerView>;
   peersInExclusive?(): Promise<ReplicaPeerView>;
+  onArchiveProgress?(peers: ReplicaPeerView, progress: ArchiveProgress): void;
   onRollupWait?(peers: ReplicaPeerView, actors: readonly string[]): void;
   publishAdmitted?(request: unknown): Promise<string>;
 }
@@ -359,6 +361,7 @@ export type ReplicationStatus = {
     readonly plans: readonly ReplicaResourceGcProgress[];
   };
   readonly peers?: ReplicaPeerView;
+  readonly archiveProgress?: ArchiveProgress;
   readonly rollupWaitingActors?: readonly string[];
   readonly phase: "stopped" | "idle" | "syncing" | "waiting" | "error";
   readonly error?: string;
@@ -929,6 +932,15 @@ export class AutomaticReplicaSync {
     };
     return {
       generation,
+      onArchiveProgress: (peers, archiveProgress) => {
+        check();
+        if (
+          this.#peerView &&
+          this.#status.phase === "idle" &&
+          canonicalJson(this.#peerView) === canonicalJson(peers)
+        )
+          this.statusChanged({ ...this.#status, archiveProgress });
+      },
       onDeletePermission: forbidden => {
         check();
         this.#deleteForbidden = forbidden;
@@ -1095,6 +1107,7 @@ export class AutomaticReplicaSync {
             const names = await this.names(this.libraryRoot + "peers/");
             return exclusive(() => inspectPeers(names));
           },
+          onArchiveProgress: context.onArchiveProgress,
           onRollupWait: (peers, actors) => {
             check();
             if (
@@ -1171,7 +1184,12 @@ export class AutomaticReplicaSync {
     };
     if (status.phase !== "idle" || status.peers !== this.#peerView)
       status = { ...status, rollupWaitingActors: undefined };
-    status = { ...status, peers: this.#peerView };
+    const peers = this.#peerView;
+    const archiveProgress =
+      peers && status.phase === "idle" && this.provider.isCurrent?.() !== false
+        ? (status.peers === peers && status.archiveProgress) || commonReplicaProgress(peers)
+        : undefined;
+    status = { ...status, peers, archiveProgress };
     this.#status = status;
     if (status.phase !== "syncing")
       this.diagnostics.changed(

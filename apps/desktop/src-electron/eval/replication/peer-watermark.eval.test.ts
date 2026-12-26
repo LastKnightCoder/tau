@@ -4,7 +4,11 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it } from "vitest";
-import { ReplicaPeers } from "@tau/database-replication/peers";
+import {
+  commonReplicaProgress,
+  inspectArchiveProgress,
+} from "../../../../../packages/database-replication/src/archive-progress";
+import { ReplicaPeers, type ReplicaPeerDevice } from "@tau/database-replication/peers";
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
   AutomaticReplicaSync,
@@ -134,6 +138,115 @@ it("压缩后的原事件只能由已验证检查点覆盖前缀续接，不能�
     });
   } finally {
     db.close();
+  }
+});
+
+it("归档进度按来源取共同水位，离线端照计，退役端不再阻塞但其已发布输入仍在", async () => {
+  const { watermark, close } = await peerRecovery("node");
+  try {
+    const member = (
+      actor: string,
+      applied: Record<string, string>,
+      extra: Partial<ReplicaPeerWatermark> = {}
+    ): ReplicaPeerDevice => ({
+      actor,
+      name: actor,
+      current: actor === "desktop",
+      state: "active",
+      watermark: { ...watermark(actor), settled: true, applied, ...extra },
+    });
+    const desktop = member("desktop", { desktop: "500", phone: "300", old: "9", rare: "1" });
+    const phone = member("phone", { desktop: "300", phone: "500", old: "8" }, { updatedAt: 1 });
+    const third = member("third", { desktop: "400", phone: "400", old: "9", rare: "1" });
+    const retired: ReplicaPeerDevice = { ...member("old", {}), state: "retired" };
+    const devices = [desktop, phone, third, retired];
+    const result = commonReplicaProgress({ verified: true, devices });
+    expect(result.common).toEqual({ desktop: "300", phone: "300", old: "8", rare: "0" });
+    expect([...result.waiting].sort()).toEqual(["desktop", "phone"]);
+    const advanced = commonReplicaProgress({
+      verified: true,
+      devices: [desktop, third, retired, { ...phone, state: "retired" }],
+    });
+    expect(advanced.common).toEqual({ desktop: "400", phone: "300", old: "9", rare: "1" });
+    expect(commonReplicaProgress({ verified: false, devices })).toMatchObject({
+      common: {},
+      reason: "unverified",
+    });
+    for (const change of [{ settled: false }, { checkpoint: "another" }, { epoch: "elsewhere" }]) {
+      const blocked = commonReplicaProgress({
+        verified: true,
+        devices: [desktop, member("phone", { desktop: "500" }, change)],
+      });
+      expect(blocked.common).toEqual({});
+      expect(blocked.reason).toBe(change.settled === false ? "unsettled" : "scope");
+    }
+  } finally {
+    await close();
+  }
+});
+
+it("归档候选不越过未封口输入，边界穿过同一发布组时退到完整前缀", async () => {
+  const driver = new ReplicaDriver();
+  driver.db.exec(
+    "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT); CREATE TABLE prepared(id INTEGER PRIMARY KEY)"
+  );
+  const store = await ReplicaStore.open(
+    driver,
+    { source: "archive-progress", epoch: "one", actor: "desktop" },
+    { entries: {}, prepared: { scope: "local" } },
+    undefined,
+    undefined,
+    {},
+    {
+      protocolEpoch: 1,
+      publicationPolicy: db => ({
+        scopes: event => (event.sequence === "1" ? [] : ["body"]),
+        ready: () => !!db.prepare("SELECT 1 FROM prepared").get(),
+      }),
+    }
+  );
+  try {
+    store.write(db => db.exec("INSERT INTO entries(title) VALUES('initial')"));
+    const acknowledge = (through: number) => {
+      const local = store.preparePeerWatermark({
+        schemaRevision: 1,
+        now: through,
+        publishedSequence: store.localSequence(),
+      });
+      store.confirmPeer(bytesHash(local));
+      const record = decodeReplicaPeerRecord(local);
+      if (record.kind !== "watermark") throw new Error("缺少本机日常水位");
+      store.receivePeer(
+        encodeReplicaPeerRecord({
+          ...record,
+          actor: "phone",
+          issuer: "phone",
+          sequence: String(through),
+          applied: { desktop: String(through) },
+        })
+      );
+    };
+    acknowledge(1);
+    store.write(db => db.exec("UPDATE entries SET title='edited'"));
+    expect(await inspectArchiveProgress(store)).toMatchObject({
+      candidate: { desktop: "0" },
+      reason: "unsettled",
+    });
+    store.write(db => db.exec("UPDATE entries SET title='prepared'"));
+    store.write(db => db.exec("INSERT INTO prepared VALUES(1)"));
+    await store.flushPublications();
+    acknowledge(2);
+    const preserved = store.frames();
+    expect(await inspectArchiveProgress(store)).toMatchObject({
+      common: { desktop: "2" },
+      candidate: { desktop: "1" },
+      reason: "publication",
+    });
+    acknowledge(3);
+    expect((await inspectArchiveProgress(store)).candidate).toEqual({ desktop: "3" });
+    expect(store.frames()).toEqual(preserved);
+  } finally {
+    store.close();
   }
 });
 
@@ -903,6 +1016,52 @@ it("正式自动传输发布设备水位，稳定重开0 PUT，退役来源的�
   } finally {
     await syncA.stop();
     await syncB.stop();
+    a.close();
+    b.close();
+  }
+});
+
+it("同一逻辑时钟的并发输入只确认了其中一端时，不能按设备名切开这一层", async () => {
+  const left = new ReplicaDriver(),
+    right = new ReplicaDriver();
+  const scope = { source: "archive-clock", epoch: "one", actor: "a" };
+  for (const driver of [left, right])
+    driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const options = { protocolEpoch: 1 };
+  const a = await ReplicaStore.open(left, scope, {}, undefined, undefined, {}, options);
+  const b = await ReplicaStore.open(
+    right,
+    { ...scope, actor: "b" },
+    {},
+    a.checkpoint(),
+    undefined,
+    {},
+    options
+  );
+  try {
+    a.write(db => db.exec("INSERT INTO entries(title) VALUES('A')"));
+    b.write(db => db.exec("INSERT INTO entries(title) VALUES('B')"));
+    await a.receive(b.frames()[0]);
+    a.reconcile();
+    const local = a.preparePeerWatermark({ schemaRevision: 1, now: 1, publishedSequence: "1" });
+    a.confirmPeer(bytesHash(local));
+    const record = decodeReplicaPeerRecord(local);
+    if (record.kind !== "watermark") throw new Error("缺本机已发布水位");
+    a.receivePeer(encodeReplicaPeerRecord({ ...record, actor: "b", issuer: "b" }));
+    a.receivePeer(
+      encodeReplicaPeerRecord({
+        ...record,
+        actor: "lagging",
+        issuer: "lagging",
+        applied: { a: "1" },
+      })
+    );
+    expect(await inspectArchiveProgress(a)).toMatchObject({
+      common: { a: "1", b: "0" },
+      candidate: { a: "0", b: "0" },
+      reason: "ordering",
+    });
+  } finally {
     a.close();
     b.close();
   }
