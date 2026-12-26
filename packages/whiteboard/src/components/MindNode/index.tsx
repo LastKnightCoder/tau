@@ -116,6 +116,7 @@ const MindNode = (props: MindNodeProps) => {
       : undefined;
 
   const background = nodeStyle.background;
+  const inset = nodeStyle.borderWidth / 2;
   const textColor = nodeStyle.textColor;
   const editorTheme = nodeStyle.editorTheme;
 
@@ -142,9 +143,11 @@ const MindNode = (props: MindNodeProps) => {
       color: textColor,
       borderRadius: 4,
       width: "fit-content",
+      minWidth: width,
+      minHeight: height,
       pointerEvents: "auto",
     } as React.CSSProperties;
-  }, [textColor]);
+  }, [textColor, width, height]);
 
   const handleEditorResize = useMemoizedFn((width: number, height: number) => {
     if (board.document) {
@@ -503,7 +506,7 @@ const MindNode = (props: MindNodeProps) => {
           />
         </If>
         {/* 手绘：底色与外框由墨迹框承担，放在文字之下；无边框的实色节点只留淡涂，不描同色轮廓 */}
-        {sketch.enabled && (
+        {sketch.enabled ? (
           <SketchRect
             x={x}
             y={y}
@@ -517,23 +520,24 @@ const MindNode = (props: MindNodeProps) => {
             level={sketch.level}
             seed={sketch.seed}
           />
+        ) : (
+          // WebKit 会丢失 foreignObject 内的负层级底色。与低缩放共用 SVG 底板，描边保持在节点内。
+          <rect
+            x={x + inset}
+            y={y + inset}
+            width={Math.max(0, width - nodeStyle.borderWidth)}
+            height={Math.max(0, height - nodeStyle.borderWidth)}
+            rx={nodeStyle.borderRadius - inset}
+            fill={background}
+            stroke={nodeStyle.borderWidth > 0 ? nodeStyle.borderColor : "none"}
+            strokeWidth={nodeStyle.borderWidth}
+            pointerEvents={useSimplifiedRender ? undefined : "none"}
+            className="cursor-move"
+          />
         )}
-        {/* 低缩放 LOD：仅画纯 SVG 节点块与文字骨架，避免挂载 foreignObject + Slate 编辑器 */}
+        {/* 低缩放只画文字骨架，避免挂载 foreignObject 和 Slate 编辑器 */}
         {useSimplifiedRender ? (
           <g className="cursor-move">
-            {!sketch.enabled && (
-              <rect
-                x={x}
-                y={y}
-                width={width}
-                height={height}
-                rx={nodeStyle.borderRadius}
-                ry={nodeStyle.borderRadius}
-                fill={background || "transparent"}
-                stroke={nodeStyle.borderWidth > 0 ? nodeStyle.borderColor : "none"}
-                strokeWidth={nodeStyle.borderWidth}
-              />
-            )}
             {width > 24 && height > 20 && (
               <rect
                 x={x + 14}
@@ -565,18 +569,6 @@ const MindNode = (props: MindNodeProps) => {
               onPointerDown={handlePointerDown}
               onKeyDown={isEditing ? handleEditingKeyDown : undefined}
             >
-              <div
-                className="absolute top-0 left-0 z-[-1] box-border"
-                style={{
-                  background: (!sketch.enabled && background) || "transparent",
-                  border: sketch.enabled
-                    ? "none"
-                    : `${nodeStyle.borderWidth}px solid ${nodeStyle.borderColor}`,
-                  borderRadius: nodeStyle.borderRadius,
-                  width,
-                  height,
-                }}
-              />
               <EditorThemeOverride mode={editorTheme}>
                 <Editor
                   document={collaborativeDocument}
