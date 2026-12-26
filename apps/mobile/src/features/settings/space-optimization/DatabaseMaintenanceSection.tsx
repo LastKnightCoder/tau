@@ -71,7 +71,7 @@ export function DatabaseMaintenanceSection({
   disabled?: boolean;
 }) {
   const { t, locale } = useMobileSpaceOptimizationI18n();
-  const state = useSpaceOptimization(database);
+  const state = useSpaceOptimization(database, true);
 
   if (!database) return null;
 

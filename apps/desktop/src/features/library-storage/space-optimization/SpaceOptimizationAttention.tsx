@@ -23,6 +23,21 @@ export function SpaceOptimizationAttention() {
   const active = useSettingStore(state => state.setting.database.active);
   const state = useSpaceOptimization(active);
 
+  if (
+    active &&
+    state.exception?.reason === "interrupted" &&
+    !state.exception.bannerDismissed &&
+    !state.dialogOpen
+  ) {
+    return (
+      <div className="app-region-no-drag">
+        <Button size="sm" onClick={() => expandSpaceOptimizationDialog(active)}>
+          <Info className="size-3.5" />
+          {t("ex.interrupted.title")}
+        </Button>
+      </div>
+    );
+  }
   if (!active || !isOptimizationBusy(state) || state.dialogOpen || !state.running) {
     return null;
   }
@@ -125,7 +140,7 @@ export function LocalDatabaseOptimizationBanner({ databaseName }: { databaseName
 /** 融入「当前数据库」分组底部的低负担空间优化行（运行中收起后就地展示阶段进度条）。 */
 export function LocalDatabaseOptimizationRow({ databaseName }: { databaseName: string }) {
   const { t, locale } = useDesktopSpaceOptimizationI18n();
-  const state = useSpaceOptimization(databaseName);
+  const state = useSpaceOptimization(databaseName, true);
   const busy = isOptimizationBusy(state);
 
   if (busy && state.running) {

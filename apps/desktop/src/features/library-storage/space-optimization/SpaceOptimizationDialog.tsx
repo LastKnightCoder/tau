@@ -1,5 +1,5 @@
 import "./adapter";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import clsx from "clsx";
 import { Lock } from "lucide-react";
 import { Button, Dialog, DialogBody, toast } from "@tau/ui";
@@ -13,6 +13,7 @@ import {
   retrySpaceOptimizationSync,
   startSpaceOptimization,
   useSpaceOptimization,
+  watchSpaceRecovery,
 } from "@tau/shared/space-optimization";
 import useSettingStore from "@/stores/useSettingStore";
 import { libraryDisplayName } from "../move-state";
@@ -29,6 +30,7 @@ export function SpaceOptimizationDialog() {
   const { t, locale } = useDesktopSpaceOptimizationI18n();
   const active = useSettingStore(state => state.setting.database.active);
   const state = useSpaceOptimization(active);
+  useEffect(() => watchSpaceRecovery(active), [active]);
   const [retryingSync, setRetryingSync] = useState(false);
 
   if (!active || state.phase === "idle") return null;
@@ -163,27 +165,23 @@ export function SpaceOptimizationDialog() {
   } else if (state.phase === "exception" && state.exception) {
     const reason = state.exception.reason;
 
-    if (reason === "no-need" || reason === "user-stopped") {
+    if (reason === "interrupted") {
+      footer = (
+        <Button variant="primary" onClick={() => dismissSpaceOptimizationBanner(active)}>
+          {t("action.gotIt")}
+        </Button>
+      );
+    } else if (reason === "no-need" || reason === "user-stopped") {
       footer = (
         <Button variant="primary" onClick={() => collapseSpaceOptimizationDialog(active)}>
           {reason === "no-need" ? t("action.gotIt") : t("action.done")}
         </Button>
       );
-    } else if (
-      reason === "sync-busy" ||
-      reason === "disk-full" ||
-      reason === "unconfirmed" ||
-      reason === "interrupted"
-    ) {
+    } else if (reason === "sync-busy" || reason === "disk-full" || reason === "unconfirmed") {
       footer = (
         <>
-          <Button
-            onClick={() => {
-              if (reason === "interrupted") dismissSpaceOptimizationBanner(active);
-              else collapseSpaceOptimizationDialog(active);
-            }}
-          >
-            {reason === "interrupted" ? t("action.gotIt") : t("action.close")}
+          <Button onClick={() => collapseSpaceOptimizationDialog(active)}>
+            {t("action.close")}
           </Button>
           <Button variant="primary" onClick={() => void openSpaceOptimizationPrecheck(active)}>
             {t("action.recheck")}

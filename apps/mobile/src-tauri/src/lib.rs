@@ -322,6 +322,7 @@ pub fn run() {
             database::replica_exchange::replica_diagnostic_query,
             database::local_compaction::replica_compact_batch,
             database::manual_space::space_inspect,
+            database::manual_space::space_recover,
             database::manual_space::space_run,
             database::manual_space::space_stop,
             history_preparation::prepare_content_history,

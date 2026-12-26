@@ -141,7 +141,15 @@ export interface SpaceRequest {
   runId: string;
 }
 
+export type SpaceRecoveryResult =
+  | "none"
+  | "recovered"
+  | "deferred"
+  | "attention"
+  | "attention-retry";
+
 export interface SpaceOptimizationAdapter {
+  recover?(request: SpaceRequest, signal: AbortSignal): Promise<SpaceRecoveryResult>;
   inspect(database: string, precheck: boolean): Promise<SpaceInspection>;
   run(
     request: SpaceRequest,

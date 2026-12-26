@@ -1641,7 +1641,7 @@ it("本机调度端口关闭自动网络但保留普通编辑，动态修改配�
   }
 });
 
-it("主动优化持有写入保护，恢复后原连接上的新修改仍能双向送达", async () => {
+it("自动恢复让路给编辑和切库，主动优化持有写入保护，恢复后原连接上的新修改仍能双向送达", async () => {
   const { ManualSpaceHost } =
     await import("../../main/modules/database-replication/manual-space-host");
   const { optimizeSpace } = await import("../../main/modules/database-replication/manual-space");
@@ -1677,11 +1677,13 @@ it("主动优化持有写入保护，恢复后原连接上的新修改仍能双�
     const write = a.prepare("INSERT INTO home_panel_layout VALUES(?,0,0,1)");
     const read = (db: Database.Database) =>
       db.prepare("SELECT panel_id FROM home_panel_layout ORDER BY panel_id").pluck().all();
-    write.run("earlier");
-    await vi.waitFor(() => {
-      expect(read(b)).toEqual(["earlier"]);
-      expect(left.status("data.db").phase).not.toBe("syncing");
+    const request = () => ({ database: "data.db", token: "left", runId: randomUUID() });
+    const recovery = () => ({
+      started: Promise.withResolvers<Int32Array>(),
+      release: Promise.withResolvers<void>(),
     });
+    let task = recovery();
+    let recovering = false;
     const host = new ManualSpaceHost(
       () => ({
         name: "data.db",
@@ -1691,6 +1693,7 @@ it("主动优化持有写入保护，恢复后原连接上的新修改仍能双�
         check: () => expect(source.open).toBe(true),
       }),
       async (file, control, progress) => {
+        expect(recovering).toBe(false);
         const worker = new Database(file);
         try {
           expect(() => write.run("blocked")).toThrow();
@@ -1698,12 +1701,60 @@ it("主动优化持有写入保护，恢复后原连接上的新修改仍能双�
         } finally {
           worker.close();
         }
+      },
+      async (_, control) => {
+        recovering = true;
+        task.started.resolve(control);
+        await task.release.promise;
+        recovering = false;
+        return "recovered";
       }
     );
-    const result = await host.run(
-      { database: "data.db", token: "left", runId: randomUUID() },
-      () => undefined
-    );
+    mkdirSync(source.name + ".tau-space.recovery-" + randomUUID());
+    const startRecovery = async () => {
+      await vi.waitFor(() => expect(left.status("data.db").phase).not.toBe("syncing"));
+      task = recovery();
+      const current = request();
+      const result = host.recover(current);
+      const control = await Promise.race([
+        task.started.promise,
+        result.then(status => {
+          throw Error(`Recovery ended before worker admission: ${status}`);
+        }),
+      ]);
+      return { current, result, control, release: task.release.resolve };
+    };
+
+    const editing = await startRecovery();
+    expect(host.busy).toBe(false);
+    write.run("earlier");
+    await vi.waitFor(() => {
+      expect(read(b)).toEqual(["earlier"]);
+      expect(Atomics.load(editing.control, 0)).toBe(1);
+    });
+    editing.release();
+    expect(await editing.result).toBe("deferred");
+
+    const stopping = await startRecovery();
+    expect(host.stop(request())).toBe(false);
+    expect(host.stop(stopping.current)).toBe(true);
+    expect(Atomics.load(stopping.control, 0)).toBe(1);
+    stopping.release();
+    expect(await stopping.result).toBe("deferred");
+
+    const switching = await startRecovery();
+    host.cancelRecovery();
+    expect(Atomics.load(switching.control, 0)).toBe(1);
+    switching.release();
+    expect(await switching.result).toBe("deferred");
+
+    const preempted = await startRecovery();
+    const manual = host.run(request(), () => undefined);
+    expect(Atomics.load(preempted.control, 0)).toBe(1);
+    expect(await host.recover(request())).toBe("deferred");
+    preempted.release();
+    expect(await preempted.result).toBe("deferred");
+    const result = await manual;
     expect(result.receipt).toEqual({
       databaseSafetyConfirmed: true,
       optimizationSucceededConfirmed: true,

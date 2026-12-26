@@ -274,7 +274,7 @@ impl Reader {
 }
 
 // 核验只需要页摘要，直接消费 pager 返回的页，避免每段再分配和复制整块。
-pub(super) fn visit_pages(
+pub(in crate::database) fn visit_pages(
     tx: &Connection,
     page_size: usize,
     first: u32,
@@ -331,7 +331,7 @@ pub(super) fn check_receipt(
     lease.read(id, |_| Ok(!lease.receive))
 }
 
-pub(super) fn open_reader(active: &Connection) -> Result<Connection, String> {
+pub(in crate::database) fn open_reader(active: &Connection) -> Result<Connection, String> {
     let path = active.path().ok_or(INVALID)?;
     OPENING_READER.set(true);
     let connection = Connection::open_with_flags(

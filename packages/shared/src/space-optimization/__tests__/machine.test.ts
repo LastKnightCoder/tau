@@ -1,4 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import type {
+  SpaceInspection,
+  SpaceOptimizationAdapter,
+  SpaceOptimizationProgressEvent,
+  SpaceRecoveryResult,
+} from "../types";
 import {
   applyAskStop,
   applyClockTick,
@@ -167,12 +173,10 @@ it("未确认安全和同步状态的停止回执不能作为已回退处理", (
   expect(stopped.exception?.reason).toBe("unconfirmed");
 });
 
-it("收起时仍交付结果，凭证重试使用原统计，迟到回调不能修改新任务", async () => {
-  const runtime = await import("../runtime");
-  const tasks: Array<(event: import("../types").SpaceOptimizationProgressEvent) => void> = [];
-  const key = "runtime";
-  const get = () => runtime.getSpaceOptimizationState(key);
-  runtime.registerSpaceOptimizationAdapter({
+function adapter(
+  tasks: Array<(event: SpaceOptimizationProgressEvent) => void> = []
+): SpaceOptimizationAdapter {
+  return {
     async inspect() {
       return {
         currentBytes: 5000,
@@ -207,7 +211,15 @@ it("收起时仍交付结果，凭证重试使用原统计，迟到回调不能�
     async retry() {
       return true;
     },
-  });
+  };
+}
+
+it("收起时仍交付结果，凭证重试使用原统计，迟到回调不能修改新任务", async () => {
+  const runtime = await import("../runtime");
+  const tasks: Array<(event: SpaceOptimizationProgressEvent) => void> = [];
+  const key = "runtime";
+  const get = () => runtime.getSpaceOptimizationState(key);
+  runtime.registerSpaceOptimizationAdapter(adapter(tasks));
   await runtime.openSpaceOptimizationPrecheck(key);
   runtime.startSpaceOptimization(key);
   runtime.collapseSpaceOptimizationDialog(key);
@@ -220,4 +232,195 @@ it("收起时仍交付结果，凭证重试使用原统计，迟到回调不能�
   tasks[0]!({ stage: "restore-access", taskCode: "restoring-readwrite" });
   expect(get().running?.stage).toBe("check-status");
   await vi.waitFor(() => expect(get().phase).toBe("exception"));
+});
+
+function pendingReply<T>() {
+  let reply!: (value: T) => void;
+  const result = new Promise<T>(resolve => {
+    reply = resolve;
+  });
+  return { result, reply };
+}
+
+async function recoverySession() {
+  const runtime = await import("../runtime");
+  const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+  vi.useFakeTimers();
+  const key = "active";
+  const host = adapter();
+  const info = await host.inspect(key, false);
+  const inspect = vi.fn(async () => ({ ...info }));
+  const recover = vi.fn<NonNullable<SpaceOptimizationAdapter["recover"]>>();
+  const run = vi.fn(host.run);
+  runtime.registerSpaceOptimizationAdapter({ ...host, inspect, recover, run });
+  const disposers: Array<() => void> = [];
+  const watch = (database = key) => {
+    const dispose = runtime.watchSpaceRecovery(database);
+    disposers.push(dispose);
+    return dispose;
+  };
+  onTestFinished(() => {
+    for (const dispose of disposers) dispose();
+    hidden.mockRestore();
+    vi.useRealTimers();
+  });
+  return {
+    runtime,
+    key,
+    watch,
+    hidden,
+    info,
+    inspect,
+    recover,
+    run,
+    state: () => runtime.getSpaceOptimizationState(key),
+  };
+}
+
+it("延迟检查活动库，忙时自动重试，无法确认时只提示并保留未确认状态", async () => {
+  const { watch, info, recover, run, inspect, state, key } = await recoverySession();
+  info.busy = true;
+  recover.mockResolvedValueOnce("deferred").mockResolvedValueOnce("attention");
+  watch();
+  expect(inspect).not.toHaveBeenCalled();
+  await vi.advanceTimersToNextTimerAsync();
+  expect(recover).not.toHaveBeenCalled();
+  info.busy = false;
+  await vi.advanceTimersToNextTimerAsync();
+  expect(recover.mock.calls[0]?.[0]).toMatchObject({ database: key, token: info.token });
+  expect(state().exception).toBeNull();
+  await vi.advanceTimersToNextTimerAsync();
+  expect(state()).toMatchObject({
+    dialogOpen: false,
+    completed: null,
+    exception: {
+      reason: "interrupted",
+      bannerDismissed: false,
+      receipt: {
+        databaseSafetyConfirmed: false,
+        optimizationSucceededConfirmed: false,
+        syncRecoveryConfirmed: false,
+      },
+    },
+  });
+  recover.mockImplementationOnce(async () => {
+    info.currentBytes = 2300;
+    return "recovered";
+  });
+  watch();
+  await vi.advanceTimersToNextTimerAsync();
+  expect(state()).toMatchObject({
+    phase: "idle",
+    dialogOpen: false,
+    exception: null,
+    summary: { currentBytes: 2300 },
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("输入中止核验，后台不重启，回到前台后只接收下一轮结果", async () => {
+  const { watch, recover, hidden, state } = await recoverySession();
+  const pending = pendingReply<SpaceRecoveryResult>();
+  recover.mockReturnValueOnce(pending.result).mockResolvedValueOnce("attention");
+  watch();
+  await vi.advanceTimersToNextTimerAsync();
+  document.dispatchEvent(new Event("input"));
+  expect(recover.mock.calls[0]?.[1].aborted).toBe(true);
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event("visibilitychange"));
+  pending.reply("attention");
+  await vi.runOnlyPendingTimersAsync();
+  expect(state().exception).toBeNull();
+  expect(recover).toHaveBeenCalledTimes(1);
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event("visibilitychange"));
+  await vi.advanceTimersToNextTimerAsync();
+  expect(state().exception?.reason).toBe("interrupted");
+});
+
+it("同名库重新打开后，旧核验和摘要迟到都不能覆盖新库", async () => {
+  const { runtime, key, watch, recover, info, inspect, state } = await recoverySession();
+  const pending = pendingReply<SpaceRecoveryResult>();
+  const stale = pendingReply<SpaceInspection>();
+  const oldInfo = { ...info, interrupted: true };
+  recover.mockReturnValueOnce(pending.result).mockResolvedValueOnce("none");
+  const close = watch();
+  await vi.advanceTimersToNextTimerAsync();
+  inspect.mockReturnValueOnce(stale.result);
+  const refresh = runtime.refreshSpaceOptimizationSummary(key);
+  close();
+  expect(recover.mock.calls[0]?.[1].aborted).toBe(true);
+  watch("another")();
+  info.token = "reopened";
+  info.currentBytes = 7900;
+  watch();
+  await vi.advanceTimersToNextTimerAsync();
+  expect(recover.mock.calls[1]?.[0]).toMatchObject({ database: key, token: "reopened" });
+  pending.reply("attention");
+  stale.reply(oldInfo);
+  await refresh;
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state()).toMatchObject({
+    phase: "idle",
+    exception: null,
+    summary: { currentBytes: 7900 },
+  });
+});
+
+it("手动优化抢占恢复，迟到的清理结果不能清掉待重试的同步凭据", async () => {
+  const { runtime, key, watch, recover, state } = await recoverySession();
+  const pending = pendingReply<SpaceRecoveryResult>();
+  recover.mockReturnValueOnce(pending.result);
+  watch();
+  await vi.advanceTimersToNextTimerAsync();
+  await runtime.openSpaceOptimizationPrecheck(key);
+  expect(recover.mock.calls[0]?.[1].aborted).toBe(true);
+  expect(state().phase).toBe("ready");
+  runtime.startSpaceOptimization(key);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state().exception?.reason).toBe("sync-pending");
+  pending.reply("recovered");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(state().exception?.reason).toBe("sync-pending");
+  expect(await runtime.retrySpaceOptimizationSync(key)).toBe(true);
+  expect(state().completed?.receipt.syncRecoveryConfirmed).toBe(true);
+});
+
+it("手动预检打开时暂停后台任务，收起后可继续自动恢复", async () => {
+  const { runtime, key, watch, recover, info, run, state } = await recoverySession();
+  recover.mockImplementationOnce(async () => {
+    info.currentBytes = 2100;
+    return "recovered";
+  });
+  watch();
+  await runtime.openSpaceOptimizationPrecheck(key);
+  expect(state()).toMatchObject({ phase: "ready", dialogOpen: true });
+  await vi.advanceTimersToNextTimerAsync();
+  expect(recover).not.toHaveBeenCalled();
+  runtime.collapseSpaceOptimizationDialog(key);
+  await vi.advanceTimersToNextTimerAsync();
+  expect(state()).toMatchObject({
+    dialogOpen: false,
+    summary: { currentBytes: 2100 },
+    exception: null,
+  });
+  expect(run).not.toHaveBeenCalled();
+});
+
+it("风险和暂忙同时出现时先提醒并继续重试，暂忙解除后仍保留未解决的提醒", async () => {
+  const { watch, info, recover, state } = await recoverySession();
+  recover.mockResolvedValueOnce("attention-retry").mockResolvedValueOnce("attention");
+  watch();
+  await vi.advanceTimersToNextTimerAsync();
+  expect(state()).toMatchObject({
+    dialogOpen: false,
+    exception: { reason: "interrupted", bannerDismissed: false },
+  });
+  info.currentBytes = 3600;
+  await vi.advanceTimersToNextTimerAsync();
+  expect(state()).toMatchObject({
+    dialogOpen: false,
+    summary: { currentBytes: 3600 },
+    exception: { reason: "interrupted", receipt: { databaseSafetyConfirmed: false } },
+  });
 });

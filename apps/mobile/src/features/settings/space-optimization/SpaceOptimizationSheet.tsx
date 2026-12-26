@@ -1,5 +1,5 @@
 import "./adapter";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
 import {
   askStopSpaceOptimization,
@@ -7,10 +7,12 @@ import {
   collapseSpaceOptimizationDialog,
   confirmStopSpaceOptimization,
   dismissSpaceOptimizationBanner,
+  expandSpaceOptimizationDialog,
   openSpaceOptimizationPrecheck,
   retrySpaceOptimizationSync,
   startSpaceOptimization,
   useSpaceOptimization,
+  watchSpaceRecovery,
 } from "@tau/shared/space-optimization";
 import { BottomSheet } from "../../../components/BottomSheet";
 import { toast } from "../../../components/toast";
@@ -35,7 +37,23 @@ const DANGER_BTN =
 export function SpaceOptimizationSheet({ database }: { database: string }) {
   const { t, locale } = useMobileSpaceOptimizationI18n();
   const state = useSpaceOptimization(database);
+  useEffect(() => watchSpaceRecovery(database), [database]);
   const [retryingSync, setRetryingSync] = useState(false);
+
+  const needsAttention =
+    state.exception?.reason === "interrupted" && !state.exception.bannerDismissed;
+  useEffect(() => {
+    if (!database || !needsAttention) return;
+    return toast({
+      type: "warning",
+      text: t("ex.interrupted.title"),
+      duration: 8000,
+      action: {
+        label: t("action.viewDetail"),
+        onClick: () => expandSpaceOptimizationDialog(database),
+      },
+    });
+  }, [database, needsAttention, t]);
 
   if (!database || state.phase === "idle") return null;
 
@@ -155,18 +173,23 @@ export function SpaceOptimizationSheet({ database }: { database: string }) {
   } else if (state.phase === "exception" && state.exception) {
     const reason = state.exception.reason;
 
-    if (reason === "no-need" || reason === "user-stopped") {
+    if (reason === "interrupted") {
+      footerNode = (
+        <button
+          type="button"
+          className={PRIMARY_BTN}
+          onClick={() => dismissSpaceOptimizationBanner(database)}
+        >
+          {t("action.gotIt")}
+        </button>
+      );
+    } else if (reason === "no-need" || reason === "user-stopped") {
       footerNode = (
         <button type="button" className={PRIMARY_BTN} onClick={collapse}>
           {reason === "no-need" ? t("action.gotIt") : t("action.done")}
         </button>
       );
-    } else if (
-      reason === "sync-busy" ||
-      reason === "disk-full" ||
-      reason === "unconfirmed" ||
-      reason === "interrupted"
-    ) {
+    } else if (reason === "sync-busy" || reason === "disk-full" || reason === "unconfirmed") {
       footerNode = (
         <div className="space-y-1.5 pt-1">
           <button
@@ -176,15 +199,8 @@ export function SpaceOptimizationSheet({ database }: { database: string }) {
           >
             {t("action.recheck")}
           </button>
-          <button
-            type="button"
-            className={GHOST_BTN}
-            onClick={() => {
-              if (reason === "interrupted") dismissSpaceOptimizationBanner(database);
-              else collapse();
-            }}
-          >
-            {reason === "interrupted" ? t("action.gotIt") : t("action.close")}
+          <button type="button" className={GHOST_BTN} onClick={collapse}>
+            {t("action.close")}
           </button>
         </div>
       );

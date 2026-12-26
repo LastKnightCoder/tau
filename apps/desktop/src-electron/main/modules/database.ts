@@ -745,6 +745,7 @@ class DatabaseModule implements Module {
   }
 
   private notifyDatabaseClosing(dbName: string): void {
+    this.manualSpace.cancelRecovery();
     for (const callback of this.databaseClosingCallbacks) callback(dbName);
   }
 
@@ -1415,6 +1416,11 @@ class DatabaseModule implements Module {
       checkSpaceOwner(event, name);
       return this.manualSpace.inspect(name, full);
     });
+    ipcMain.handle("database-space:recover", (event, request: SpaceRequest) => {
+      const check = () => checkSpaceOwner(event, request.database);
+      check();
+      return this.manualSpace.recover(request, check);
+    });
     ipcMain.handle("database-space:run", (event, request: SpaceRequest) => {
       checkSpaceOwner(event, request.database);
       return this.manualSpace.run(request, progress =>
@@ -1449,6 +1455,7 @@ class DatabaseModule implements Module {
       name = this.registeredDatabaseName(name);
       const ownerWindow = BrowserWindow.fromWebContents(event.sender);
       if (this.manualSpace.busy) throw Error("SPACE_BUSY");
+      this.manualSpace.cancelRecovery();
       const previousName = ownerWindow ? this.windowToDatabase.get(ownerWindow.id) : undefined;
       if (this.activations.active(name) || (previousName && this.activations.active(previousName)))
         throw new Error("REPLICA_ACTIVATION_BUSY: 正在启用增量同步，请稍后切换资料库");
