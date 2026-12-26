@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { standardReplicaCodecs } from "@tau/collaboration/replication";
 import { readReplicationCatalog } from "@tau/database-replication/catalog";
 import { ReplicaResourceGcChannel } from "@tau/database-replication/resource-gc-channel";

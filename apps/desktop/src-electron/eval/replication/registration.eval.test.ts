@@ -511,8 +511,10 @@ it.each([
     options
   );
   const objects = new Map<string, Uint8Array>(),
-    before = new Map<string, string>();
+    before = new Map<string, string>(),
+    deleted: string[] = [];
   let page = "",
+    manifestId = "",
     interrupted = false,
     returnedToDownload = false;
   const provider = {
@@ -525,6 +527,7 @@ it.each([
       objects.set(name, Uint8Array.from(bytes));
       if (name.includes("/rollups/manifests/")) {
         const manifest = JSON.parse(new TextDecoder().decode(bytes)) as ReplicaRollupManifest;
+        manifestId = bytesHash(bytes);
         const kind = manifest.parts.some(part => part.kind === fault) ? fault : "current";
         const part = manifest.parts.find(p => p.kind === kind);
         if (!part) throw new Error("缺少已核验的状态页");
@@ -533,6 +536,11 @@ it.each([
     },
     async list(prefix: string) {
       return { names: [...objects.keys()].filter(name => name.startsWith(prefix)).sort() };
+    },
+    async deleteObjects(names: readonly string[]) {
+      for (const name of names) objects.delete(name);
+      deleted.push(...names);
+      return { deleted: names };
     },
     async proveObjects(challenges: readonly { name: string; nonce: string }[]) {
       return challenges.map(({ name, nonce }) => {
@@ -592,9 +600,30 @@ it.each([
     } else {
       expect(returnedToDownload).toBe(true);
       expect(store.rollupReceipt()).toBeUndefined();
-      // 普通收发也会发现刚发布的清单，不能用本机完整的原件代替云端确认。
+      const coverage = () =>
+        store.rollupReceipt({ requireFrameIndex: true, coverageTarget: provider.targetIdentity });
+      if (fault !== "frames") {
+        // 原包页仍可核对时，轻量确认只证明事件覆盖，不能代替独立恢复核验。
+        await sync.flush();
+        expect(coverage()?.id).toBe(manifestId);
+        expect(store.rollupReceipt()).toBeUndefined();
+        expect(deleted).toEqual([]);
+        await sync.stop();
+        const index = [...objects.keys()].find(name =>
+          name.endsWith("/frame-index/" + manifestId + ".bin")
+        );
+        if (!index) throw new Error("缺少本次归档的原包索引");
+        objects.delete(index);
+        // 重绑目标不能借用旧目标的覆盖回执。
+        provider.targetIdentity = "rebound";
+        expect(coverage()).toBeUndefined();
+        await sync.start({ foreground: false });
+      }
+      // 缺少索引或无法复用原包页时必须核验远端原件。
       await expect(sync.flush()).rejects.toThrow("REPLICA_ROLLUP_INVALID");
       expect(store.rollupReceipt()).toBeUndefined();
+      expect(coverage()).toBeUndefined();
+      expect(deleted).toEqual([]);
       const frames = store.frames();
       expect(frames.length).toBeGreaterThan(0);
       for (const frame of frames)
