@@ -131,6 +131,7 @@ function* metadata(db: Database.Database): Generator<RollupItem> {
         }),
       ]);
       yield {
+        boundary: bytesHash(encodeStoredKey([sqlValue(table), ...after.map(sqlValue)])),
         fingerprint: createHash("sha256").update(key).digest("hex"),
         size: payloadSize + key.length,
         encode: () =>
@@ -207,6 +208,7 @@ export async function prepareRollupPages(
     for (const page of store.rollupRowPages())
       for (const { record, size, read } of page)
         yield {
+          boundary: bytesHash(encodeUtf8(record.row_key)),
           fingerprint: createHash("sha256")
             .update(record.row_key)
             .update(bytesHash(record.payload))
@@ -230,6 +232,7 @@ export async function prepareRollupPages(
         const ref = row.ref;
         const input = original ?? canonicalJson(ref);
         yield {
+          boundary: bytesHash(encodeUtf8(canonicalJson(ref))),
           fingerprint: createHash("sha256")
             .update(baseline ? "baseline" : "created")
             .update(input)
@@ -264,6 +267,7 @@ export async function prepareRollupPages(
     prior && sameRollupEncoding(prior.manifest, header)
       ? previousPages(prior.manifest, prior.index)
       : undefined;
+  let stable = true;
   return {
     ...(fields && fieldScratch
       ? {
@@ -276,8 +280,11 @@ export async function prepareRollupPages(
       : {}),
     header,
     check,
+    useFixedPages() {
+      stable = false;
+    },
     async *pages(kind: ReplicaRollupSection) {
-      const pages = new RollupPages(kind, previous);
+      const pages = new RollupPages(kind, stable ? previous : undefined, stable);
       if (kind === "frames") {
         const seen = store.driver.scratch();
         try {

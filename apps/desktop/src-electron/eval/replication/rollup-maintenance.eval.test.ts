@@ -9,7 +9,9 @@ import {
 import { receiveReplicaRollup } from "@tau/database-replication/rollup-receive";
 import { prepareReplicaRollupSource } from "@tau/database-replication/rollup-state";
 import {
+  encodeReplicaRollupPage,
   publishReplicaRollup,
+  readReplicaRollupPage,
   replicaRollupObjectRoot,
   type ReplicaRollupManifest,
 } from "@tau/database-replication/rollup-transfer";
@@ -26,6 +28,10 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, it, vi } from "vitest";
+import {
+  RollupPages,
+  wireItem,
+} from "../../../../../packages/database-replication/src/rollup-pages";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
 import { openDesktopReplicaRollupSnapshot } from "../../main/modules/database-replication/rollup-snapshot";
 
@@ -868,6 +874,49 @@ it("滚动核验只重放严格追加段，失去本机证明或收到迟到事�
     await sync.stop();
     offline.close();
     writer.close();
+  }
+});
+
+it("没有旧分页索引时，头插、删除页首或同键改值后仍能复用未变的尾页并按序恢复", () => {
+  const entry = (id: number, value = "原") => {
+    const text = JSON.stringify([id, value]);
+    const item = wireItem(Buffer.from(text));
+    return { id, text, item: { ...item, boundary: bytesHash(Buffer.from(String(id))) } };
+  };
+  const archive = (rows: ReturnType<typeof entry>[]) => {
+    const pages = new RollupPages("current");
+    const planned = rows.flatMap(row => [...pages.add(row.item)]);
+    planned.push(...pages.finish());
+    const restored: string[] = [];
+    const parts = planned.map(page => {
+      const records = page.materialize();
+      const { raw, bytes } = encodeReplicaRollupPage(records);
+      const part = {
+        kind: "current" as const,
+        hash: bytesHash(bytes),
+        items: records.length,
+        rawBytes: raw.length,
+        bytes: bytes.length,
+      };
+      for (const record of readReplicaRollupPage(bytes, part))
+        restored.push(Buffer.from(record).toString());
+      return part;
+    });
+    expect(restored).toEqual(rows.map(row => row.text));
+    return parts;
+  };
+  const rows = Array.from({ length: 10_000 }, (_, index) => entry(index + 1));
+  const original = archive(rows);
+  const tail = original.at(-1);
+  if (!tail || original.length < 3) throw new Error("样本需要独立的中间页和尾页");
+  const first = rows[original[0].items];
+  for (const changed of [
+    [entry(0), ...rows],
+    rows.filter(row => row !== first),
+    rows.map(row => (row === first ? entry(row.id, "新") : row)),
+  ]) {
+    const updated = archive(changed);
+    expect(updated.at(-1)?.hash).toBe(tail.hash);
   }
 });
 
