@@ -10,7 +10,7 @@ use super::pomodoro_types::{
     PomodoroCommandContext, PomodoroCyclePatch, PomodoroPreset, ReorderPomodoroPresetsPayload,
     UpdatePomodoroPresetPayload,
 };
-use crate::database::schema;
+use crate::database::{capture, schema, MainConnection};
 
 const MAX_ROUNDS: i64 = 12;
 const MAX_BREAK_MIN: i64 = 120;
@@ -69,6 +69,19 @@ pub(super) fn list_in(conn: &rusqlite::Connection) -> Result<Vec<PomodoroPreset>
     Ok(presets)
 }
 
+fn write_preset<T>(
+    conn: &MainConnection,
+    code: &str,
+    write: impl FnOnce(&capture::CapturedTransaction<'_>) -> Result<T, String>,
+) -> Result<T, String> {
+    let tx = capture::transaction(conn)
+        .map_err(|e| format_db_error(code, "begin preset transaction", e))?;
+    let result = write(&tx)?;
+    tx.commit()
+        .map_err(|e| format_db_error(code, "commit preset transaction", e))?;
+    Ok(result)
+}
+
 #[tauri::command]
 pub fn pomodoro_create_preset(
     app: AppHandle,
@@ -76,11 +89,11 @@ pub fn pomodoro_create_preset(
     context: Option<PomodoroCommandContext>,
 ) -> Result<PomodoroPreset, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
-    create_in(&conn, payload)
+    write_preset(&conn, "POMODORO_CREATE_FAILED", |tx| create_in(tx, payload))
 }
 
 pub(super) fn create_in(
-    conn: &rusqlite::Connection,
+    tx: &capture::CapturedTransaction<'_>,
     payload: CreatePomodoroPresetPayload,
 ) -> Result<PomodoroPreset, String> {
     let name = payload.name.trim();
@@ -92,7 +105,7 @@ pub(super) fn create_in(
     }
     let duration_min = payload.duration_min.unwrap_or(25).max(1);
     let now = now_millis();
-    let max_order: i64 = conn
+    let max_order: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(sort_order), 0) FROM pomodoro_presets WHERE deletion_key IS NULL",
             [],
@@ -101,7 +114,7 @@ pub(super) fn create_in(
         .map_err(|e| format_db_error("POMODORO_QUERY_FAILED", "max sort order", e))?;
     let (rounds, break_min, long_break_min, auto_advance) =
         normalize_cycle(&payload.mode, &payload.cycle, (1, 5, 15, true));
-    conn.execute(
+    tx.execute(
         "INSERT INTO pomodoro_presets (name, mode, duration_min, rounds, break_min, long_break_min, \
          auto_advance, sort_order, archived, create_time, update_time) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?9)",
@@ -118,8 +131,8 @@ pub(super) fn create_in(
         ],
     )
     .map_err(|e| format_db_error("POMODORO_CREATE_FAILED", "insert preset", e))?;
-    let id = conn.last_insert_rowid();
-    query_preset_by_id(conn, id)?.ok_or_else(|| "POMODORO_CREATE_FAILED: 建后读取失败".to_string())
+    let id = tx.last_insert_rowid();
+    query_preset_by_id(tx, id)?.ok_or_else(|| "POMODORO_CREATE_FAILED: 建后读取失败".to_string())
 }
 
 #[tauri::command]
@@ -129,14 +142,14 @@ pub fn pomodoro_update_preset(
     context: Option<PomodoroCommandContext>,
 ) -> Result<PomodoroPreset, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
-    update_in(&conn, payload)
+    write_preset(&conn, "POMODORO_UPDATE_FAILED", |tx| update_in(tx, payload))
 }
 
 pub(super) fn update_in(
-    conn: &rusqlite::Connection,
+    tx: &capture::CapturedTransaction<'_>,
     payload: UpdatePomodoroPresetPayload,
 ) -> Result<PomodoroPreset, String> {
-    let existing = query_preset_by_id(conn, payload.id)?
+    let existing = query_preset_by_id(tx, payload.id)?
         .ok_or_else(|| "POMODORO_NOT_FOUND: 预设不存在".to_string())?;
     let name = match payload.name.as_deref() {
         Some(n) => {
@@ -168,7 +181,7 @@ pub(super) fn update_in(
         ),
     );
     let now = now_millis();
-    conn.execute(
+    tx.execute(
         "UPDATE pomodoro_presets SET name = ?1, mode = ?2, duration_min = ?3, rounds = ?4, \
          break_min = ?5, long_break_min = ?6, auto_advance = ?7, update_time = MAX(update_time+1,?8) WHERE id = ?9",
         params![
@@ -184,7 +197,7 @@ pub(super) fn update_in(
         ],
     )
     .map_err(|e| format_db_error("POMODORO_UPDATE_FAILED", "update preset", e))?;
-    query_preset_by_id(conn, payload.id)?
+    query_preset_by_id(tx, payload.id)?
         .ok_or_else(|| "POMODORO_NOT_FOUND: 更新后读取失败".to_string())
 }
 
@@ -236,16 +249,76 @@ pub fn pomodoro_delete_preset(
     context: Option<PomodoroCommandContext>,
 ) -> Result<i64, String> {
     let conn = open_pomodoro_database(&app, context.as_ref())?;
-    mark_deleted(&conn, payload.id)?;
+    write_preset(&conn, "POMODORO_DELETE_FAILED", |tx| {
+        mark_deleted(tx, payload.id)
+    })?;
     Ok(payload.id)
 }
 
-pub(super) fn mark_deleted(conn: &rusqlite::Connection, id: i64) -> Result<String, String> {
-    conn.query_row(
+pub(super) fn mark_deleted(
+    tx: &capture::CapturedTransaction<'_>,
+    id: i64,
+) -> Result<String, String> {
+    tx.query_row(
         "UPDATE pomodoro_presets SET deletion_key=lower(hex(randomblob(16))),
          update_time=MAX(update_time+1,?1) WHERE id=?2 AND deletion_key IS NULL RETURNING deletion_key",
         params![now_millis(), id],
         |row| row.get(0),
     )
     .map_err(|e| format_db_error("POMODORO_DELETE_FAILED", "delete preset", e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_edits_are_captured_and_failed_deletion_can_be_retried() {
+        let mut db = rusqlite::Connection::open_in_memory().unwrap();
+        crate::database::migrator::ensure_main_schema(&db).unwrap();
+        capture::enable_for_test(&mut db, &["pomodoro_presets"]);
+        let db = MainConnection::new(db);
+        let preset = write_preset(&db, "POMODORO_CREATE_FAILED", |tx| {
+            create_in(
+                tx,
+                CreatePomodoroPresetPayload {
+                    name: "阅读".into(),
+                    mode: "countdown".into(),
+                    duration_min: None,
+                    cycle: Default::default(),
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(capture::pending_for_test(&db), 1);
+        let edited = write_preset(&db, "POMODORO_UPDATE_FAILED", |tx| {
+            update_in(
+                tx,
+                UpdatePomodoroPresetPayload {
+                    id: preset.id,
+                    name: Some("精读".into()),
+                    mode: None,
+                    duration_min: None,
+                    cycle: Default::default(),
+                },
+            )
+        })
+        .unwrap();
+        assert_eq!(edited.name, "精读");
+        assert_eq!(capture::pending_for_test(&db), 2);
+
+        let delete = || {
+            write_preset(&db, "POMODORO_DELETE_FAILED", |tx| {
+                mark_deleted(tx, preset.id)
+            })
+        };
+        db.execute_batch("CREATE TEMP TRIGGER fail_capture BEFORE INSERT ON main.replica_capture_parts BEGIN SELECT RAISE(ABORT,'capture fault'); END").unwrap();
+        assert!(delete().unwrap_err().contains("capture fault"));
+        assert_eq!(query_preset_by_id(&db, preset.id).unwrap(), Some(edited));
+        assert_eq!(capture::pending_for_test(&db), 2);
+        db.execute_batch("DROP TRIGGER fail_capture").unwrap();
+        delete().unwrap();
+        assert!(query_preset_by_id(&db, preset.id).unwrap().is_none());
+        assert_eq!(capture::pending_for_test(&db), 3);
+    }
 }

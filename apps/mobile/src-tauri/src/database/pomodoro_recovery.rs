@@ -1,5 +1,5 @@
 use super::pomodoro_common::now_millis;
-use crate::database::{calendar, plugin_data};
+use crate::database::{calendar, capture::CapturedTransaction, plugin_data};
 use rusqlite::{params, Connection, Transaction};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ fn created(conn: &Connection, table: &str, id: i64) -> Result<i64, String> {
 }
 
 pub(super) fn delete(
-    tx: &Transaction<'_>,
+    tx: &CapturedTransaction<'_>,
     plugin: &str,
     table: &str,
     id: i64,

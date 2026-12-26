@@ -282,7 +282,7 @@ fn totals(conn: &Connection, ranges: &Value) -> Result<Value, String> {
 }
 
 fn write(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &capture::CapturedTransaction<'_>,
     plugin: &str,
     active: Option<i64>,
     input: &Value,
@@ -393,7 +393,7 @@ mod tests {
         let mut db = Connection::open_in_memory().unwrap();
         crate::database::migrator::ensure_main_schema(&db).unwrap();
         db.execute_batch("INSERT INTO pomodoro_presets(id,name,mode,archived,create_time,update_time) VALUES(1,'focus','countup',1,1,1)").unwrap();
-        let tx = db.transaction().unwrap();
+        let tx = capture::transaction(&db).unwrap();
         write(
             &tx,
             "test.focus",

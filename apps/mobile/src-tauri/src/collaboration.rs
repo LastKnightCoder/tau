@@ -18,6 +18,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 
+use crate::database::{capture, MainConnection};
 use crate::setting::resolve_app_dir;
 
 mod cache_adoption;
@@ -433,7 +434,7 @@ pub(crate) fn source_version(conn: &rusqlite::Connection, id: &str) -> Result<Va
 
 fn resolve_recovery_source(
     conn: &mut rusqlite::Connection,
-    main: &rusqlite::Connection,
+    main: &MainConnection,
     id: &str,
 ) -> Result<Value, String> {
     use rusqlite::OptionalExtension;
@@ -441,7 +442,9 @@ fn resolve_recovery_source(
     let Some(mut record) = read_recovery(&tx, id)? else {
         return Ok(Value::Null);
     };
-    let source = crate::database::resolve_collaboration_source(main, &record)?;
+    let main_tx = capture::transaction(main).map_err(|e| e.to_string())?;
+    let source = crate::database::resolve_collaboration_source(&main_tx, &record)?;
+    main_tx.commit().map_err(|e| e.to_string())?;
     if source != record["source"] || !record["sourceVersion"].is_string() {
         if source.is_null() {
             record.as_object_mut().unwrap().remove("source");
@@ -1432,24 +1435,26 @@ mod cache_tests {
         }
     }
 
-    fn shared_main_database() -> rusqlite::Connection {
+    fn shared_main_database() -> MainConnection {
         let main = rusqlite::Connection::open_in_memory().unwrap();
-        main.execute_batch("CREATE TABLE library_identity(id INTEGER,source_id TEXT);
-            INSERT INTO library_identity VALUES(1,'library');
-            CREATE TABLE contents(id INTEGER,create_time INTEGER);
-            INSERT INTO contents VALUES(7,10);
-            CREATE TABLE content_documents(content_id INTEGER,document_id TEXT,revision TEXT);
-            INSERT INTO content_documents VALUES(7,'body','downloaded');
-            CREATE TABLE collaboration_bindings(content_id INTEGER,content_created_at INTEGER,
-                document_id TEXT,server_url TEXT,source_type TEXT,source_id INTEGER,source_title TEXT);
-            INSERT INTO collaboration_bindings VALUES(7,10,'doc','https://collab.test','article',1,'Title');").unwrap();
-        main
+        main.execute_batch(include_str!(
+            "../../../../packages/db-schema/schema/main.sql"
+        ))
+        .unwrap();
+        main.execute_batch("INSERT INTO library_identity VALUES(1,'library','base',NULL,1);
+            INSERT INTO contents(id,create_time,update_time) VALUES(7,10,10);
+            INSERT INTO content_documents(content_id,document_id,format_version,contract_ids,revision)
+                VALUES(7,'body',4,'[]','downloaded');
+            INSERT INTO collaboration_bindings(content_id,content_created_at,server_url,document_id,source_type,source_id,source_title)
+                VALUES(7,10,'https://collab.test','doc','article',1,'Title');").unwrap();
+        MainConnection::new(main)
     }
 
     #[test]
     fn downloading_rebinds_from_the_new_library_without_rebasing_later_conflicts() {
         let mut db = database();
-        let main = shared_main_database();
+        let mut main = shared_main_database();
+        capture::enable_for_test(&mut main, &["collaboration_bindings"]);
         write_cache_snapshot(&mut db, shared_payload()).unwrap();
         release_library_sessions(&db, "data.db", Some("library"), &[]).unwrap();
         let rebound = resolve_recovery_source(&mut db, &main, "doc").unwrap();
@@ -1459,12 +1464,22 @@ mod cache_tests {
         let observed = resolve_recovery_source(&mut db, &main, "doc").unwrap();
         assert_eq!(observed["source"]["projectionRevision"], "downloaded");
         assert_eq!(observed["sourceVersion"], rebound["sourceVersion"]);
+        assert_eq!(capture::pending_for_test(&main), 0);
         main.execute(
             "UPDATE collaboration_bindings SET content_created_at=11",
             [],
         )
         .unwrap();
+        let before = capture::pending_for_test(&main);
+        main.execute_batch("CREATE TEMP TRIGGER fail_capture BEFORE INSERT ON main.replica_capture_parts BEGIN SELECT RAISE(ABORT,'capture fault'); END").unwrap();
+        assert!(resolve_recovery_source(&mut db, &main, "doc")
+            .unwrap_err()
+            .contains("capture fault"));
+        assert_eq!(capture::pending_for_test(&main), before);
+        assert_eq!(read_recovery(&db, "doc").unwrap(), Some(observed));
+        main.execute_batch("DROP TRIGGER fail_capture").unwrap();
         let detached = resolve_recovery_source(&mut db, &main, "doc").unwrap();
+        assert_eq!(capture::pending_for_test(&main), before + 1);
         assert!(detached.get("source").is_none());
         assert_ne!(detached["sourceVersion"], rebound["sourceVersion"]);
         let invalid_binding: bool = main
