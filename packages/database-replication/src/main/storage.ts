@@ -2,7 +2,7 @@ import { localDate } from "./task-time";
 import { taskRecurrenceProjection } from "./task-recurrence-projection";
 import { entityRetentionProjection } from "./retained-references";
 import { tableReplicaProjection } from "./table-projection";
-import { replayWhiteboardGeometry } from "./whiteboard-replay";
+import { replayWhiteboardEdits } from "./whiteboard-replay";
 import { whiteboardReplicaProjection } from "./whiteboard-projection";
 import {
   mainReplicaStorageTypes,
@@ -90,7 +90,7 @@ export function mainReplicaStoreOptions(
   });
   return {
     metadataStorage: 2,
-    replayDisjoint: replayWhiteboardGeometry,
+    replayDisjoint: replayWhiteboardEdits,
     replayByRow(event) {
       return event.mutations.every(m => {
         if (m.kind !== "update" && !(m.kind === "create" && m.row.birth === "keyed")) return false;

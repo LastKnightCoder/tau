@@ -503,7 +503,7 @@ async function seedInbox(file: string, history = 1) {
   const ref = seed.logicalRows().find(row => row.ref.table === "todo_group")?.ref;
   if (!ref) throw new Error("缺少基线行");
   const profile = seed.profile.hash;
-  const frame = (n: number, title = "item" + n) =>
+  const frame = (n: number, title = "item" + n, dependencies = n === 1 ? [] : ["phone#1"]) =>
     encodeReplicaEvent({
       ...configuration,
       protocol: 1,
@@ -512,7 +512,7 @@ async function seedInbox(file: string, history = 1) {
       id: "phone#" + n,
       sequence: String(n),
       clock: String(n),
-      dependencies: n === 1 ? [] : ["phone#1"],
+      dependencies,
       mutations: [
         {
           kind: "update",
@@ -638,6 +638,101 @@ it.for([0, 65536])(
     }
   }
 );
+
+// 组的末成员晚于依赖其首成员的事务，后者要在第二轮应用。新收件仍可能排到它之前。
+it("隔离安装重排的发布组后，下一笔顺序收件仍按完整历史裁决", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "reordered.db");
+  const frame = await seedInbox(file);
+  const connect = receiptConnection(file, workers, () => ({ onReconcileNeeded: () => undefined }));
+  const target = await connect();
+  const { store } = target;
+  const db = store.driver.db;
+  try {
+    await store.prepareOpening(yieldTask);
+    const group = canonicalJson({ id: "paired", events: ["phone#2", "phone#4"] });
+    const frames = [
+      wrapReplicaPublicationFrame(frame(2), group),
+      frame(3, "dependent", ["phone#2"]),
+      wrapReplicaPublicationFrame(frame(4, "x".repeat(600 * 1024)), group),
+    ];
+    for (const item of frames) expect(await store.receive(item, 1)).toBe("known");
+    const before = db.pragma("data_version", { simple: true });
+    await store.reconcileRemote();
+    expect(db.pragma("data_version", { simple: true })).not.toBe(before);
+    expect(store.outcomes()).toContainEqual(
+      expect.objectContaining({ event: "phone#3", status: "applied" })
+    );
+    expect(await store.receive(frame(5), 1)).toBe("known");
+    await store.reconcileRemote();
+    expect(db.prepare("SELECT title FROM todo_group WHERE id=1").pluck().get()).toBe("item5");
+    expect(store.replayDiagnostics.mode).toBe("full");
+  } finally {
+    await target.close(false);
+  }
+}, 30000);
+
+// 迟到事件已证明与旧后缀无关，但交接大结果时曾丢失重判资格，隔离线程改为重放整库。
+it("已核验的迟到更新超出交接预算时在独立连接重新判定范围并安装", async ({ onTestFinished }) => {
+  const workers = await upgradeWorkers(onTestFinished);
+  const file = join(workers.directory, "late.db");
+  const image = await projectImage(1, 0, 0, db => {
+    db.exec("INSERT INTO plugin_kv VALUES('sample','position','start',1)");
+    return open(db);
+  });
+  writeFileSync(file, image);
+  let interrupt = false;
+  const connect = receiptConnection(file, workers, () => ({
+    onReconcileNeeded: () => undefined,
+    diagnostics: new ReplicaDiagnostics(configuration, event => {
+      if (interrupt && event.step === "plan-snapshot") {
+        interrupt = false;
+        store.write(db => db.exec("INSERT INTO home_panel_layout VALUES('newer',1,0,1)"));
+      }
+    }),
+  }));
+  const target = await connect();
+  const other = new Database(":memory:");
+  initializeReplicaMainSchema(other, "bench");
+  const sender = await open(other, {}, target.store.checkpoint());
+  const { store } = target;
+  const db = store.driver.db;
+  try {
+    await store.prepareOpening(yieldTask);
+    const value = "x".repeat(600 * 1024);
+    sender.write(db => db.prepare("UPDATE plugin_kv SET value=?,update_time=2").run(value));
+    for (let i = 0; i < 40; i++)
+      store.write(db =>
+        db.prepare("INSERT INTO home_panel_layout VALUES(?,?,0,1)").run("local-" + i, i)
+      );
+    const incoming = sender.frames();
+    for (const frame of incoming) expect(await store.receive(frame)).toBe("known");
+    interrupt = true;
+    await expect(store.reconcileRemote()).rejects.toThrow("REPLICA_PLAN_STALE");
+    expect(db.prepare("SELECT value FROM plugin_kv").pluck().get()).toBe("start");
+    expect(
+      db.prepare("SELECT count(*) FROM replica_inbox WHERE status='received'").pluck().get()
+    ).toBe(BigInt(incoming.length));
+    const before = db.pragma("data_version", { simple: true });
+    await store.reconcileRemote();
+    expect(db.pragma("data_version", { simple: true })).not.toBe(before);
+    expect(
+      db.prepare("SELECT sort FROM home_panel_layout WHERE panel_id='newer'").pluck().get()
+    ).toBe(1n);
+    expect(db.prepare("SELECT value FROM plugin_kv").pluck().get()).toBe(value);
+    expect(store.replayDiagnostics).toMatchObject({ mode: "window", events: incoming.length });
+  } finally {
+    sender.close();
+    await target.close(false);
+  }
+  const full = await open(new Database(file), { initialization: "resume", eventWindow: false });
+  try {
+    full.assertOriginalReplay();
+    expect(full.driver.db.pragma("foreign_key_check")).toEqual([]);
+  } finally {
+    full.close();
+  }
+}, 30000);
 
 it("同一已结算映像一次读取可分别核验两个作用域，待收件回执不携带历史提示", async ({
   onTestFinished,

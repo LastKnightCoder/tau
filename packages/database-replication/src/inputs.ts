@@ -31,7 +31,8 @@ class ReplayBodies {
   constructor(
     private readonly db: Database.Database,
     private readonly decode: (bytes: Uint8Array) => ReplicaEvent,
-    private readonly staged: boolean
+    private readonly staged: boolean,
+    private readonly stageEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined
   ) {
     this.payload = db.prepare("SELECT payload FROM replica_events WHERE id=?").pluck();
   }
@@ -52,7 +53,7 @@ class ReplayBodies {
         this.bodies.push({ index: decoded.length, size, hash: bytesHash(bytes) });
       return event;
     }
-    const deferred = this.deferred(event, bytesHash(bytes));
+    const deferred = this.deferred(event, bytesHash(bytes), this.stageEvent?.(event));
     if (this.staged && bytes.byteLength < 8192) return deferred;
     if (this.remaining > 0 || this.bodies.length) {
       const input = this.summary(event);
@@ -102,17 +103,22 @@ class ReplayBodies {
   }
   private deferred(
     { protocol, actor, sequence, clock, source, epoch, profile, id }: ReplicaEvent,
-    hash: string
+    hash: string,
+    restore?: () => ReplicaEvent
   ): ReplicaEvent {
     const header = { protocol, actor, sequence, clock, source, epoch, profile, id };
-    const load = () => {
-      if (this.last?.id === header.id && this.last.hash === hash) return this.last.event;
+    const reload = () => {
+      if (restore) return restore();
       const payload = this.payload.get(header.id) as Buffer | undefined;
       if (!payload) throw new Error("REPLICA_PLAN_STALE");
       const bytes = readPacket(this.db, payload);
       if (bytesHash(bytes) !== hash) throw new Error("REPLICA_PLAN_STALE");
+      return this.decode(bytes);
+    };
+    const load = () => {
+      if (this.last?.id === header.id && this.last.hash === hash) return this.last.event;
       replicaWork(this.db).replayReloads++;
-      const event = this.decode(bytes);
+      const event = reload();
       if (event.id !== header.id) throw new Error("REPLICA_PLAN_STALE");
       this.last = { id: header.id, hash, event };
       return event;
@@ -375,12 +381,13 @@ export function readReplicaInputs(
   reload = decode,
   staged = false,
   afterClock?: bigint,
-  archived?: Readonly<Record<string, string>>
+  archived?: Readonly<Record<string, string>>,
+  stageEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined
 ) {
   // 已决定完整重放时只读取一次全部原件，避免同时保有待接纳输入的第二份解码结果。
   const allEvents = (reason: string) => {
     beforeFull?.(reason);
-    const bodies = new ReplayBodies(db, reload, staged);
+    const bodies = new ReplayBodies(db, reload, staged, stageEvent);
     const references = new Map<ReplicaEvent, ReplicaReferenceInput>();
     const decoded: ReplicaEvent[] = [],
       quarantined: string[] = [];

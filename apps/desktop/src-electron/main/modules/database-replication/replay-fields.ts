@@ -1,3 +1,4 @@
+import { boundedSize } from "@tau/database-replication/event-window";
 import { dirname } from "node:path";
 import {
   applyVerifiedChanges,
@@ -17,6 +18,7 @@ export class ReplayFields {
   private fd?: number;
   private scratch?: Buffer;
   private length = 0;
+  private eventBudget = 64 * 1024 * 1024;
   private failure?: unknown;
   private readonly spools: ReplicaChangesetSpool[] = [];
   private readonly positions = new Map<string, number>();
@@ -137,6 +139,22 @@ export class ReplayFields {
         });
         this.check();
       },
+    };
+  }
+  // 冻结副本中的事件已核对分片并转换到当前规则。后续扫描只从本次私有文件回读该结果。
+  stageEvent(event: ReplicaEvent) {
+    if (!this.eventBudget) return;
+    const limit = Math.min(this.eventBudget, 256 * 1024);
+    const size = boundedSize(event, limit);
+    if (size > limit) return;
+    this.eventBudget -= size;
+    const read = this.store(JSON.stringify(event));
+    return () => {
+      const material = read();
+      if (typeof material !== "string") throw new Error("REPLICA_PLAN_INVALID");
+      const restored = JSON.parse(material) as ReplicaEvent;
+      this.stage(restored);
+      return restored;
     };
   }
   stage(input: ReplicaEvent | LogicalRow) {

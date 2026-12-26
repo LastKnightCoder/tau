@@ -458,6 +458,7 @@ export interface ReplicaUpgradeFacts {
 }
 export interface ReplicaStoreOptions {
   readonly stageInstall?: (driver: ReplicaDriver) => Buffer | ReplicaStreamedInstall;
+  readonly stageReplayEvent?: (event: ReplicaEvent) => (() => ReplicaEvent) | undefined;
   readonly stageReplayFields?: (input: ReplicaEvent | LogicalRow) => void;
   readonly batchReceive?: boolean;
   readonly upgradeSession?: UpgradeSession;
@@ -567,6 +568,7 @@ export interface ReplicaStoreOptions {
       readonly maintenance?: unknown;
       readonly workerMirror: boolean;
       readonly appendRevision?: bigint;
+      readonly windowRevision?: bigint;
       readonly beforeInstall?: () => void;
       readonly committed?: (notice: ReplicaCommitted) => void;
     }
@@ -577,6 +579,7 @@ export interface ReplicaStoreOptions {
         stamp: string;
         events: number;
         mode: ReplicaBackgroundPlan["mode"];
+        reordered: boolean;
       }
   >;
   readonly beforeCheckpointInstall?: () => Promise<void>;
@@ -627,6 +630,7 @@ interface PreparedData {
   readonly ancestors?: ReadonlySet<string>;
   readonly window?: ReplicaEventWindow;
   readonly windowed: boolean;
+  readonly independentWindow?: boolean;
   readonly reordered?: boolean;
   readonly adoption?: LocalAdoption;
 }
@@ -635,7 +639,7 @@ function hasPhysicalChanges(plan: Pick<PreparedData, "changeset" | "streamed">) 
 }
 /** 仅在受信任的宿主规划线程与所属连接之间传递，不能用作外部导入格式。 */
 export interface ReplicaBackgroundPlan {
-  readonly mode: "full" | "append";
+  readonly mode: "full" | "append" | "window";
   readonly privateCandidates?: PrivateCandidates;
   readonly recovery?: readonly string[];
   readonly profile: string;
@@ -675,10 +679,10 @@ export class ReplicaPlanningInputStale extends Error {
     super("REPLICA_PLAN_STALE");
   }
 }
-/** 只读线程已确认严格追加，但变更集需要在隔离连接重算和安装。 */
-export interface ReplicaIsolatedAppend {
-  readonly appendRevision: bigint;
-}
+/** 只交接同一修订的重判资格，不能把只读线程的候选或前值带到安装连接。 */
+export type ReplicaIsolatedReplay =
+  | { readonly appendRevision: bigint; readonly windowRevision?: never }
+  | { readonly windowRevision: bigint; readonly appendRevision?: never };
 export interface ReplicaIncrementalPlan {
   readonly prepared: ReplicaBackgroundPlan["prepared"];
   readonly window?: WindowSnapshot;
@@ -735,7 +739,7 @@ export interface ReplicaIncrementalPlanner {
     source: ReplicaStore,
     mirror: object,
     input: ReplicaPlanningInput
-  ): Promise<ReplicaIncrementalPlan | ReplicaIsolatedAppend | undefined>;
+  ): Promise<ReplicaIncrementalPlan | ReplicaIsolatedReplay | undefined>;
   advance(mirror: object, bytes: Uint8Array, projections: readonly CapturedRow[]): void;
   reset(): void;
 }
@@ -872,6 +876,7 @@ export class ReplicaStore {
   readonly #localReplayBaseline: ReplicaStoreOptions["localReplayBaseline"];
   #replayCheckpoint?: ReplayCheckpoint;
   readonly #stageInstall: ReplicaStoreOptions["stageInstall"];
+  readonly #stageReplayEvent: ReplicaStoreOptions["stageReplayEvent"];
   readonly #stageReplayFields: ReplicaStoreOptions["stageReplayFields"];
   readonly #replayByRow: ReplicaStoreOptions["replayByRow"];
   readonly #replayDisjoint: ReplicaStoreOptions["replayDisjoint"];
@@ -962,6 +967,7 @@ export class ReplicaStore {
     this.diagnostics = options.diagnostics ?? new ReplicaDiagnostics(configuration);
     this.#stageInstall = options.stageInstall;
     this.#localReplayBaseline = options.localReplayBaseline;
+    this.#stageReplayEvent = options.stageReplayEvent;
     this.#stageReplayFields = options.stageReplayFields;
     this.#diagnosticRole = options.diagnosticRole ?? "source";
     this.#verificationScope = options.verificationScope;
@@ -6167,16 +6173,18 @@ export class ReplicaStore {
     saveMirror: (mirror: ReplicaDriver) => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
     maintenance?: unknown,
-    appendRevision?: bigint
+    appendRevision?: bigint,
+    windowRevision?: bigint
   ): Promise<ReplicaBackgroundPlan> {
+    const revision = appendRevision ?? windowRevision;
     if (verified) {
       this.restoreVerifiedMirror(this.driver.stamp());
-      // 事实核验本身不足以复用旧发布组，只有同一修订的追加规划才允许重新走增量判定。
+      // 事实核验本身不足以复用旧发布组，追加和独立迟到输入都必须由同一修订重新证明。
       this.#publicationReplayRequired = true;
-      if (appendRevision !== undefined && maintenance === undefined) {
+      if (revision !== undefined && maintenance === undefined) {
         const state = this.state();
         if (
-          state.revision !== appendRevision ||
+          state.revision !== revision ||
           state.profile_hash !== this.profile.hash ||
           state.actor_id !== this.configuration.actor ||
           state.source_id !== this.configuration.source ||
@@ -6212,13 +6220,25 @@ export class ReplicaStore {
     let token: PreparedReplicaPlan;
     try {
       token = this.prepare();
+      const candidate = this.#prepared.get(token);
+      if (
+        candidate &&
+        (candidate.windowed || (windowRevision !== undefined && this.#replay.mode === "append")) &&
+        (windowRevision === undefined ||
+          !candidate.independentWindow ||
+          candidate.adoption ||
+          candidate.reordered)
+      ) {
+        this.#prepared.delete(token);
+        token = this.prepareOnce(false, undefined, true);
+      }
     } finally {
       this.#applyingMaintenance = undefined;
       this.#openingProgress = undefined;
     }
     const plan = this.#prepared.get(token);
     this.#prepared.delete(token);
-    if (!plan || !this.#factMirror || plan.windowed) throw new Error("REPLICA_PLAN_INVALID");
+    if (!plan || !this.#factMirror) throw new Error("REPLICA_PLAN_INVALID");
     // 在隔离连接先验证派生数据。只有零写入的结果可直接确认，实际修复仍走原事务。
     const projectionsCurrent =
       !plan.rowsChanged &&
@@ -6260,7 +6280,7 @@ export class ReplicaStore {
       recovery,
       privateCandidates: verifiedAdmissions ? this.#privateCandidates : undefined,
       window: window?.snapshot(),
-      mode: this.#replay.mode === "append" ? "append" : "full",
+      mode: this.#replay.mode,
       projectionsCurrent,
       admissions: verifiedAdmissions ? undefined : admissions,
       verifiedAdmissions,
@@ -6272,7 +6292,7 @@ export class ReplicaStore {
     yieldToHost: () => Promise<void>,
     progress?: ReplicaStoreOptions["onBootstrapProgress"],
     verifiedOpening?: VerifiedOpening,
-    append?: ReplicaIsolatedAppend & { stamp: string }
+    recheck?: ReplicaIsolatedReplay & { stamp: string }
   ) {
     if (
       !this.#backgroundPlan ||
@@ -6287,11 +6307,11 @@ export class ReplicaStore {
     const scope = this.#verificationScope?.();
     const zone = new Date().getTimezoneOffset();
     if (
-      append &&
-      (append.stamp !== stamp ||
+      recheck &&
+      (recheck.stamp !== stamp ||
         this.#verifiedFactsStamp !== stamp ||
         this.#publicationReplayRequired ||
-        this.state().revision !== append.appendRevision)
+        this.state().revision !== (recheck.appendRevision ?? recheck.windowRevision))
     )
       throw new Error("REPLICA_PLAN_STALE");
     this.requireCapturedPrefix();
@@ -6335,7 +6355,8 @@ export class ReplicaStore {
     let handoff: Awaited<ReturnType<NonNullable<ReplicaStoreOptions["backgroundPlan"]>>>;
     try {
       handoff = await this.#backgroundPlan(this, verified, progress, {
-        appendRevision: append?.appendRevision,
+        appendRevision: recheck?.appendRevision,
+        windowRevision: recheck?.windowRevision,
         workerMirror: !!this.#backgroundVerification,
         committed: change => {
           notice = change;
@@ -6372,6 +6393,7 @@ export class ReplicaStore {
         this.#eventWindow?.clear();
         this.#failedReplay = undefined;
         this.acceptVerifiedFacts(committed);
+        this.#publicationReplayRequired = handoff.reordered;
         this.#projectionScope = scope && scope + ":" + zone;
         this.#replay = { ...this.#replay, mode: handoff.mode, events: handoff.events };
         return;
@@ -6520,7 +6542,7 @@ export class ReplicaStore {
   planReadOnly(
     input: ReplicaPlanningInput,
     changes: readonly { bytes: Uint8Array; projections: readonly CapturedRow[] }[]
-  ): ReplicaIncrementalPlan | undefined {
+  ): ReplicaIncrementalPlan | ReplicaIsolatedReplay | undefined {
     const db = this.driver.db;
     if (!db.readonly || this.#diagnosticRole !== "candidate")
       throw new Error("REPLICA_PLAN_INVALID");
@@ -6534,20 +6556,33 @@ export class ReplicaStore {
       )
         throw new Error("REPLICA_PLAN_STALE");
       if (state.revision !== input.revision) throw new ReplicaPlanningInputStale();
-      // 大发布组直接交给磁盘规划，避免先在增量线程完整解码并因交接超额重算。
-      if (
-        input.localFirst &&
-        !input.warm &&
-        db
-          .prepare(
-            `SELECT 1 WHERE (SELECT SUM(${packetLengthSql("payload")}) FROM replica_events WHERE id IN (
-           SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL
-           UNION SELECT event_id FROM replica_applications WHERE status='waiting'
-         ))>4*1024*1024`
-          )
-          .get()
-      )
-        return;
+      let isolated: ReplicaIsolatedReplay | "full" | undefined;
+      // 大批迟到输入可能生成比增量大很多的整行。只请求副本重判，不在两个线程各合并一次。
+      if (input.localFirst && !input.warm) {
+        const pending = db
+          .prepare(`SELECT sum(${packetLengthSql("payload")}) AS bytes, min(lamport) AS first
+          FROM replica_events WHERE id IN (
+            SELECT event_id FROM replica_inbox WHERE status='received' AND event_id IS NOT NULL
+            UNION SELECT event_id FROM replica_applications WHERE status='waiting'
+          )`)
+          .get() as { bytes: bigint | null; first: bigint | null };
+        if (
+          pending.bytes &&
+          pending.bytes > 512n * 1024n &&
+          pending.first !== null &&
+          !input.replayRequired &&
+          input.window &&
+          pending.bytes <= BigInt(input.window.maxBytes) &&
+          db
+            .prepare(`SELECT 1 FROM replica_events e WHERE e.lamport>=? AND EXISTS
+            (SELECT 1 FROM replica_applications a WHERE a.event_id=e.id AND a.status='applied') LIMIT 1`)
+            .get(pending.first)
+        )
+          isolated = { windowRevision: input.revision };
+        else if (pending.bytes && pending.bytes > 4n * 1024n * 1024n) isolated = "full";
+      }
+      // 只读线程正常返回即确认消费变化队列。已有镜像必须先接续，避免并发写使副本失效后漏掉这一段。
+      if (isolated && !this.#factMirror) return isolated === "full" ? undefined : isolated;
       const stamp = this.driver.stamp();
       if (!this.#factMirror) this.restoreVerifiedMirror(stamp);
       else {
@@ -6568,7 +6603,8 @@ export class ReplicaStore {
         }
         this.#verifiedFactsStamp = stamp;
       }
-      if (input.warm) return;
+      if (input.warm || isolated === "full") return;
+      if (isolated) return isolated;
       if (input.ledgerGeneration === undefined) this.#ledger = undefined;
       else if (this.#ledger?.generation === input.ledgerGeneration) this.#ledger.stamp = stamp;
       else this.#ledger = { stamp, generation: input.ledgerGeneration };
@@ -6640,7 +6676,7 @@ export class ReplicaStore {
       throw new Error("REPLICA_PLAN_STALE: 规划期间资料库发生变化，保留输入并重试");
     }
     if (!result) return false;
-    if ("appendRevision" in result) return { ...result, stamp };
+    if ("appendRevision" in result || "windowRevision" in result) return { ...result, stamp };
     const token = Object.freeze({ prepared: true } as const);
     this.#prepared.set(token, {
       ...result.prepared,
@@ -7027,7 +7063,13 @@ export class ReplicaStore {
           ? {
               policy: this.#lateEventPolicy,
               byRow: verified && !this.#history.hasFutureSchema ? this.#replayByRow : undefined,
-              disjoint: this.#replayDisjoint,
+              // 仅登记增材规则并不意味着已收到未知字段。存在任何保留原件时不推断独立性。
+              disjoint:
+                verified &&
+                (!this.#history.hasFutureSchema ||
+                  !this.driver.db.prepare("SELECT 1 FROM replica_unknown_state LIMIT 1").get())
+                  ? this.#replayDisjoint
+                  : undefined,
               tail: this.#eventWindow.tail,
               current: ref => this.rowStorage.current(ref),
               baseline: ref => this.rowStorage.baseline(ref),
@@ -7049,7 +7091,8 @@ export class ReplicaStore {
         bytes => this.replayEvent(bytes),
         !!this.#stageReplayFields,
         local?.clock,
-        this.archiveStart()?.covered
+        this.archiveStart()?.covered,
+        this.#stageReplayEvent
       );
       if (pendingRepairEvents)
         inputs.decoded = inputs.decoded.filter(event => !pendingRepairEvents.has(event.id));
@@ -7663,6 +7706,7 @@ export class ReplicaStore {
         ancestors: noInstall ? undefined : relevant.ancestors,
         window: nextWindow,
         windowed: Boolean(window),
+        independentWindow: window?.previousEvents?.length === 0 && !window.waitingForMembers?.size,
         reordered: plan.reordered,
         adoption: cacheAdoption,
       });

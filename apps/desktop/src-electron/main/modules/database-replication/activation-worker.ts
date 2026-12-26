@@ -81,6 +81,7 @@ export type InstallationStep =
       phase: "committed";
       events: number;
       mode: ReplicaBackgroundPlan["mode"];
+      reordered: boolean;
     };
 
 export type ActivationJob =
@@ -131,6 +132,7 @@ export type ActivationJob =
           oldGenerationMb?: number;
           verified: boolean;
           appendRevision?: bigint;
+          windowRevision?: bigint;
           mirrorFile?: string;
           maintenance?: unknown;
           target?: InstallationTarget;
