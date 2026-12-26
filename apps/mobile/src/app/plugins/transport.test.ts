@@ -2,6 +2,8 @@
 import { definePlugin } from "@tau/plugins";
 import { PluginHost, createMemoryStorage } from "@tau/plugins/host";
 import { RendererSyncRegistry } from "@tau/plugins/provider-host";
+import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
+import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
 import { openMobileReplicaProvider } from "./replica";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -92,6 +94,63 @@ it("响应头先到达，未消费响应体时不读取；每次读取只拉下�
   expect((await reader.read()).done).toBe(true);
   expect(invoke).toHaveBeenCalledWith("plugin_fetch_read", { token: "session", id: 2 });
 });
+it.each([
+  ["plugin_fetch_response", "FETCH_CONNECT", " [ECONNREFUSED]", "ECONNREFUSED", "headers"],
+  ["plugin_fetch_response", "FETCH_DNS", "", "REPLICA_FETCH_DNS", "headers"],
+  [
+    "plugin_fetch_response",
+    "",
+    " [FETCH_REDIRECT_LIMIT]",
+    "REPLICA_FETCH_REDIRECT_LIMIT",
+    "headers",
+  ],
+  ["plugin_fetch_read", "FETCH_TIMEOUT", "", "ETIMEDOUT", "body"],
+  ["plugin_fetch_buffer", "FETCH_CONNECT", " [ECONNRESET]", "ECONNRESET", "body"],
+  ["plugin_file_read", "", "", "REPLICA_FETCH_UNKNOWN", "body"],
+  ["plugin_fetch_response", "FETCH_CANCELLED", "", "REPLICA_CANCELLED", "headers"],
+] as const)(
+  "%s 失败时插件沿用原异常，反馈保留脱敏原因 %s%s 和失败阶段",
+  async (boundary, code, suffix, errorCode, fetchStage) => {
+    const message = "下载失败 /private/file?token=hidden [PRIVATE_CODE]";
+    vi.mocked(invoke).mockImplementation(async command => {
+      if (command === boundary) throw (code ? code + ":" : "") + message + suffix;
+      if (command === "plugin_fetch_open") return 8;
+      if (command === "plugin_fetch_response") return { ...metadata, status: 200 };
+      if (command === "plugin_fetch_buffer") return { id: "spool", size: 1 };
+    });
+    const download = async () => {
+      const response = await createPluginFetch("token")(metadata.url);
+      return boundary === "plugin_fetch_read" ? response.text() : response.arrayBuffer();
+    };
+    const failure = await download().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(TypeError);
+    expect(failure).toMatchObject({ message, ...(code ? { code } : {}) });
+    expect(invoke).toHaveBeenCalledWith("plugin_fetch_cancel", { token: "token", id: 8 });
+
+    const trace = new ReplicaDiagnostics({ source: "source", epoch: "epoch", actor: "phone" });
+    trace.changed(
+      "transport",
+      "unconfirmed",
+      { trigger: "retry", step: "schema-profile-read" },
+      failure
+    );
+    const feedback = replicaFeedbackMessage(
+      "feedback",
+      {
+        ...trace.snapshot(),
+        state: { registered: true, queues: {}, watermarks: [], watermarksTruncated: false },
+      },
+      1200
+    );
+    expect(feedback).not.toContain("hidden");
+    expect(feedback).not.toContain("/private");
+    expect(feedback).not.toContain("PRIVATE_CODE");
+    const summary = JSON.parse(feedback.split("\n")[1]);
+    expect(summary.errorCode).toBe(errorCode);
+    expect(summary.fetchStage).toBe(fetchStage);
+  }
+);
+
 it("收到响应头后取消仍使响应体失败并回收原生请求", async () => {
   vi.mocked(invoke).mockImplementation(async command =>
     command === "plugin_fetch_open" ? 3 : command === "plugin_fetch_response" ? metadata : undefined

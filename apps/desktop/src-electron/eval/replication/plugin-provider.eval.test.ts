@@ -21,6 +21,12 @@ import { replicaResourceGcNames } from "@tau/database-replication/resource-gc-co
 import { replicaFeedbackMessage } from "@tau/database-replication/feedback";
 import { recentReplicaDiagnostics } from "@tau/database-replication/diagnostics";
 import { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
+import { fetchFailureReply, readFetchReply } from "../../../src/services/fetch-bridge";
+import {
+  syncFailureReply,
+  syncReplyError,
+  type SyncRendererReply,
+} from "../../../shared/sync-renderer";
 import { openMobileReplicaProvider } from "../../../../mobile/src/app/plugins/replica";
 import { setMobileSettingSnapshot } from "../../../../mobile/src/services/mobileSettingsBridge";
 import { readReplicaRegistration } from "@tau/database-replication/registration";
@@ -263,7 +269,7 @@ it("批量挑战只放行本轮逐项匹配的页，缺项直接下载，旧服�
   await expect(read(names[1])).resolves.toBeUndefined();
 });
 
-it("发布后回读规则失败，重试和摘要截断仍保留具体操作，原因变化后不沿用旧错误", async () => {
+async function publishedProfile() {
   const storage = new ObjectStorage();
   const { provider } = await plugin(storage);
   const store = await peer();
@@ -277,10 +283,6 @@ it("发布后回读规则失败，重试和摘要截断仍保留具体操作，�
   if (!original) throw new Error("未发布规则文件");
   const download = storage.downloadFile.bind(storage);
   const secret = "https://private.invalid/file?token=private-token";
-  storage.downloadFile = async name => {
-    if (name === path) throw new Error("Invalid response: 503: " + secret);
-    return download(name);
-  };
   const report = () => {
     const summary = store.diagnosticSummary();
     const text = replicaFeedbackMessage(
@@ -292,11 +294,94 @@ it("发布后回读规则失败，重试和摘要截断仍保留具体操作，�
     expect(text).not.toContain("private-token");
     expect(text).not.toContain("private.invalid");
     expect(text).not.toContain(store.profile.hash);
-    return text
+    const lines = text
       .split("\n")
       .filter(line => line.startsWith("{"))
-      .map(line => JSON.parse(line))
-      .find(event => event.action === "unconfirmed");
+      .map(line => JSON.parse(line));
+    const failure = lines.find(event => event.action === "unconfirmed");
+    expect(lines[0]).toMatchObject({
+      step: failure.step,
+      errorCode: failure.errorCode,
+      syncRound: failure.syncRound,
+    });
+    expect(lines[0].fetchStage).toBe(failure.fetchStage);
+    expect(lines[0].reason).toBe(failure.reason);
+    return failure;
+  };
+  const failDownload = async (reply: SyncRendererReply) => {
+    const restored = syncReplyError(structuredClone(reply));
+    expect(restored).toMatchObject({ name: reply.errorName, message: reply.error });
+    for (const key of ["cause", "code", "status"]) expect(restored).not.toHaveProperty(key);
+    storage.downloadFile = async name => {
+      if (name === path) throw restored;
+      return download(name);
+    };
+    await expect(sync.syncNow()).rejects.toThrow(restored.message);
+    return report();
+  };
+  return { storage, store, sync, trace, path, original, download, secret, report, failDownload };
+}
+
+// 规则下载故障经过两次 IPC 后曾只剩 Failed to fetch，导致反馈无法区分连接和响应流错误。
+it("下载失败跨两次回执后可定位原因与阶段，诊断不改变重试依据", async () => {
+  const { secret, failDownload } = await publishedProfile();
+  const network = (code: string) => new TypeError("fetch failed", { cause: { code, url: secret } });
+  for (const [failure, stage, errorCode] of [
+    [network("ENOTFOUND"), "headers", "ENOTFOUND"],
+    [network("CERT_HAS_EXPIRED"), "headers", "CERT_HAS_EXPIRED"],
+    [network("UND_ERR_SOCKET"), "headers", "UND_ERR_SOCKET"],
+    [new TypeError("terminated", { cause: network("UND_ERR_SOCKET") }), "body", "UND_ERR_SOCKET"],
+    [network(secret), "headers", "REPLICA_FETCH_UNKNOWN"],
+  ] as const) {
+    const reply = structuredClone(fetchFailureReply(failure, stage));
+    expect(JSON.stringify(reply)).not.toContain("private-token");
+    let rendererError: unknown;
+    try {
+      readFetchReply(reply);
+    } catch (error) {
+      rendererError = error;
+    }
+    expect(rendererError).toMatchObject({ name: failure.name, message: failure.message });
+    expect(await failDownload(syncFailureReply(randomUUID(), rendererError))).toMatchObject({
+      step: "schema-profile-read",
+      reason: "downloadFile",
+      errorCode,
+      fetchStage: stage,
+    });
+  }
+});
+
+it("插件仅给出通用下载错误时明确未知，结构化状态优先，异常字段不进入反馈", async () => {
+  const { secret, failDownload } = await publishedProfile();
+  const cyclic = new TypeError("Failed to fetch");
+  cyclic.cause = cyclic;
+  const unreadable = Object.defineProperty(new TypeError("Failed to fetch"), "cause", {
+    get() {
+      throw new Error(secret);
+    },
+  });
+  const forged = syncFailureReply(randomUUID(), new TypeError("Failed to fetch"));
+  Object.assign(forged, { diagnostic: { code: secret, stage: secret } });
+  const denied = Object.assign(new TypeError("Failed to fetch"), { status: 403 });
+  for (const [reply, errorCode] of [
+    [syncFailureReply(randomUUID(), new TypeError("Failed to fetch")), "REPLICA_FETCH_UNKNOWN"],
+    [syncFailureReply(randomUUID(), denied), "REPLICA_HTTP_403"],
+    [syncFailureReply(randomUUID(), cyclic), "REPLICA_FETCH_UNKNOWN"],
+    [syncFailureReply(randomUUID(), unreadable), "REPLICA_FETCH_UNKNOWN"],
+    [forged, "REPLICA_FETCH_UNKNOWN"],
+  ] as const) {
+    const failure = await failDownload(reply);
+    expect(failure).toMatchObject({ reason: "downloadFile", errorCode });
+    expect(failure.fetchStage).toBeUndefined();
+  }
+});
+
+it("发布后回读规则失败，重试和摘要截断仍保留具体操作，原因变化后不沿用旧错误", async () => {
+  const { storage, store, sync, trace, path, original, download, secret, report } =
+    await publishedProfile();
+  storage.downloadFile = async name => {
+    if (name === path) throw new Error("Invalid response: 503: " + secret);
+    return download(name);
   };
   await expect(sync.syncNow()).rejects.toThrow("503");
   await expect(sync.syncNow()).rejects.toThrow("503");
