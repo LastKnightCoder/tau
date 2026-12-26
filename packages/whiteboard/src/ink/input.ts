@@ -2,7 +2,7 @@ import { createLasso, adjustSelection, type InkCut, type InkPoint } from "@tau/i
 import { cutMask } from "@tau/ink/canvas";
 import type Board from "../Board";
 import { isTouchWebKit } from "../utils/common";
-import { moveTouches } from "../interactions/touchNavigation";
+import { createTouchNavigation } from "../interactions/touchNavigation";
 import { brushFor, detailLevel, type InkInput, type InkModel, type InkTarget } from "./model";
 import type { Mode, Preferences } from "./preferences";
 
@@ -37,6 +37,29 @@ export type FingerSample = {
   diameter: number;
   time: number;
 };
+
+/** 缩放后立即落笔时，原生采样可能还沿用上次布局的画布单位。 */
+export function nativeStrokePoints(
+  samples: Float32Array,
+  sampleZoom: number,
+  camera: Board["viewPort"]
+): Pick<InkInput, "origin" | "rows" | "pen"> {
+  const scale = sampleZoom / camera.zoom;
+  const x = samples[0],
+    y = samples[1];
+  const rows = new Array<number>(samples.length);
+  let pen = false;
+  for (let i = 0; i < samples.length; i += 4) {
+    const pressure = samples[i + 2];
+    rows[i] = (samples[i] - x) * scale;
+    rows[i + 1] = (samples[i + 1] - y) * scale;
+    // 原生的 -1 表示此点没有压力，文档只接受归一化压力值。
+    rows[i + 2] = pressure === -1 ? 0.5 : pressure;
+    rows[i + 3] = samples[i + 3];
+    if (pressure !== -1) pen = true;
+  }
+  return { origin: [camera.minX + x * scale, camera.minY + y * scale], rows, pen };
+}
 
 type InkPointer = Pick<
   PointerEvent,
@@ -364,13 +387,30 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
   }
   // iPad 普通单指触点直径可超过 60 CSS px。触控笔优先及双指取消仍独立生效。
   const maxFingerDiameter = model.binding.touchControls && isTouchWebKit ? 80 : 54;
+  const isPalm = (e: InkPointer) => Math.max(e.width, e.height) > maxFingerDiameter;
   let nativePen = false;
-  const touches = new Map<number, InkPoint>();
+  const { touches, startTouch, moveTouch } = createTouchNavigation(board);
+  // 仅单指挪纸需要区分支撑手的轻微晃动。双指和落笔都不等待。
+  let panStart: InkPoint | undefined;
+  function clearTouches() {
+    touches.clear();
+    panStart = undefined;
+  }
+  function releaseTouch(id: number) {
+    if (!touches.delete(id)) return;
+    panStart = touches.values().next().value;
+  }
   function finish(reason: FinishReason) {
     const previous = active;
     active = undefined;
     previous?.finish(reason);
-    if (previous && previous.id >= 0 && el.hasPointerCapture(previous.id))
+    // 双指接管只取消临时笔迹，释放第一指会触发 lostpointercapture 并中断捏合。
+    if (
+      previous &&
+      previous.id >= 0 &&
+      !touches.has(previous.id) &&
+      el.hasPointerCapture(previous.id)
+    )
       el.releasePointerCapture(previous.id);
   }
   function pos(e: InkPointer): InkPoint {
@@ -382,24 +422,43 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     return [v.minX + p[0] / v.zoom, v.minY + p[1] / v.zoom];
   }
   function navigate(e: InkPointer) {
-    moveTouches(board, touches, e.pointerId, pos(e));
+    const id = e.pointerId;
+    if (!touches.has(id)) return;
+    const point = pos(e);
+    if (model.binding.touchControls && touches.size === 1) {
+      // 双指缩放后剩余的手指不能续写，也不能带着画布滑走。
+      if (current().prefs.finger) {
+        touches.set(id, point);
+        return;
+      }
+      if (panStart) {
+        if (Math.hypot(point[0] - panStart[0], point[1] - panStart[1]) <= 6) {
+          touches.set(id, point);
+          return;
+        }
+        touches.set(id, panStart);
+        panStart = undefined;
+      }
+    }
+    moveTouch(id, point);
   }
   function down(e: InkPointer) {
     const s = current();
     if (nativePen || s.blocked || !board.captureSubmission()()) return;
     if (e.pointerType === "touch") {
-      if (active?.pen || touches.size >= 2 || Math.max(e.width, e.height) > maxFingerDiameter)
-        return;
+      if (active?.pen || touches.size >= 2 || isPalm(e)) return;
       if (e.pointerId >= 0) el.setPointerCapture(e.pointerId);
-      touches.set(e.pointerId, pos(e));
+      const point = pos(e);
+      startTouch(e.pointerId, point);
+      panStart = touches.size === 1 ? point : undefined;
       if (touches.size > 1) {
         finish("cancel");
         return;
       }
       if (!s.prefs.finger) return;
     } else if (e.pointerType === "pen") {
+      clearTouches();
       if (active && !active.pen) finish("cancel");
-      touches.clear();
     }
     if (active) return;
     el.closest<HTMLElement>("[data-whiteboard-root]")?.focus({ preventScroll: true });
@@ -422,11 +481,13 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     { signal }
   );
   function move(e: InkPointer) {
+    if (e.pointerType === "touch" && isPalm(e)) {
+      cancel(e.pointerId);
+      return;
+    }
     if (active?.id !== e.pointerId) {
       if (!active && touches.has(e.pointerId)) {
-        // 仅用笔时支撑手和孤立触点不能把画纸推走，双指仍可平移缩放。
-        if (!model.binding.touchControls || touches.size === 2) navigate(e);
-        else touches.set(e.pointerId, pos(e));
+        navigate(e);
       } else if (!active && current().mode === "eraser" && e.pointerType !== "touch") {
         const s = current(),
           point = world(pos(e)),
@@ -451,6 +512,9 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       return;
     }
     const rect = el.getBoundingClientRect();
+    if (e.pointerType === "touch") {
+      touches.set(e.pointerId, [e.clientX - rect.left, e.clientY - rect.top]);
+    }
     for (const step of [...(e.getCoalescedEvents?.() ?? []), e]) {
       let x = step.clientX - rect.left,
         y = step.clientY - rect.top;
@@ -481,14 +545,17 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
   }
   el.addEventListener("pointermove", move, { signal });
   function up(e: InkPointer) {
-    touches.delete(e.pointerId);
-    if (active?.id === e.pointerId) {
-      move(e);
-      finish("commit");
+    // 短划可能只有按下和抬起，先按抬起位置结算再减去这个触点。
+    if (e.pointerType === "touch") {
+      if (isPalm(e)) return cancel(e.pointerId);
+      if (!active) navigate(e);
     }
+    if (active?.id === e.pointerId) move(e);
+    releaseTouch(e.pointerId);
+    if (active?.id === e.pointerId) finish("commit");
   }
   function cancel(id: number) {
-    touches.delete(id);
+    releaseTouch(id);
     if (active?.id === id) finish("cancel");
   }
   el.addEventListener("pointerup", up, { signal });
@@ -517,8 +584,8 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
   window.addEventListener(
     "blur",
     () => {
+      clearTouches();
       finish("cancel");
-      touches.clear();
     },
     { signal }
   );
@@ -549,8 +616,8 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
       nativePen = down;
       if (down) {
         // Pencil 接管时，之前的手指预览不应成为另一笔。
+        clearTouches();
         finish("takeover");
-        touches.clear();
       }
     },
     cancelErase() {
@@ -558,6 +625,7 @@ export function installInput(el: HTMLElement, board: Board, model: InkModel, cur
     },
     dispose() {
       abort.abort();
+      clearTouches();
       finish("cancel");
     },
   };

@@ -5,39 +5,50 @@ import { ViewPortTransforms } from "../transforms/ViewPortTransforms";
 import { HAND_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
 
 type TouchPoint = [number, number];
-export function moveTouches(
-  board: Board,
-  touches: Map<number, TouchPoint>,
-  id: number,
-  point: TouchPoint
-) {
-  const before = [...touches.values()];
-  touches.set(id, point);
-  const after = [...touches.values()];
-  const center = ([a, b = a]: TouchPoint[]): TouchPoint => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  const distance = ([a, b]: TouchPoint[]) => Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]));
-  const [x, y] = center(before),
-    [u, v] = center(after);
-  if (before.length === 2)
-    ViewPortTransforms.updateZoom(
-      board,
-      Math.max(
-        MIN_ZOOM,
-        Math.min(MAX_ZOOM, (board.viewPort.zoom * distance(after)) / distance(before))
-      ),
-      [x, y]
-    );
-  const camera = board.viewPort;
-  ViewPortTransforms.moveViewPort(
-    board,
-    camera.minX + (x - u) / camera.zoom,
-    camera.minY + (y - v) / camera.zoom
-  );
+const distance = (a: TouchPoint, b: TouchPoint) =>
+  Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]));
+
+export function createTouchNavigation(board: Board) {
+  const touches = new Map<number, TouchPoint>();
+  let zoomPerPixel = 0;
+
+  function startTouch(id: number, point: TouchPoint) {
+    touches.set(id, point);
+    if (touches.size === 2) {
+      const [a, b] = touches.values();
+      // 两指平移分两次到达，不能让中途的倍率限幅改变捏合基准。
+      zoomPerPixel = board.viewPort.zoom / distance(a, b);
+    }
+  }
+
+  function moveTouch(id: number, point: TouchPoint) {
+    const before = touches.get(id);
+    if (!before) return;
+    const dx = before[0] - point[0],
+      dy = before[1] - point[1];
+    if (!dx && !dy) return;
+    touches.set(id, point);
+    if (touches.size === 2) {
+      const [a, b] = touches.values();
+      const x = (a[0] + b[0]) / 2,
+        y = (a[1] + b[1]) / 2;
+      ViewPortTransforms.updateZoom(
+        board,
+        Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomPerPixel * distance(a, b))),
+        [x + dx / 2, y + dy / 2],
+        [x, y]
+      );
+      return;
+    }
+    const { minX, minY, zoom } = board.viewPort;
+    ViewPortTransforms.moveViewPort(board, minX + dx / zoom, minY + dy / zoom);
+  }
+  return { touches, startTouch, moveTouch };
 }
 
 // 普通画布与笔盒共用缩放中心。第一指选取对象时仍交给原有交互，第二指只接管导航。
 export function installTouchNavigation(board: Board, root: HTMLElement) {
-  const touches = new Map<number, TouchPoint>();
+  const { touches, startTouch, moveTouch } = createTouchNavigation(board);
   let navigating = false;
   let tap: TouchPoint | undefined;
   let last: { id: string; time: number } | undefined;
@@ -90,7 +101,7 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
       return;
     tap = touches.size === 0 ? pos(event) : undefined;
     if (!tap) last = undefined;
-    touches.set(event.pointerId, pos(event));
+    startTouch(event.pointerId, pos(event));
     if (
       !navigating &&
       !board.readonly &&
@@ -127,7 +138,7 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
       touches.set(event.pointerId, point);
       return;
     }
-    moveTouches(board, touches, event.pointerId, point);
+    moveTouch(event.pointerId, point);
     event.stopPropagation();
     event.preventDefault();
   };
@@ -143,7 +154,7 @@ export function installTouchNavigation(board: Board, root: HTMLElement) {
       ) {
         tap = undefined;
         last = undefined;
-        moveTouches(board, touches, event.pointerId, point);
+        moveTouch(event.pointerId, point);
       }
     }
     touches.delete(event.pointerId);

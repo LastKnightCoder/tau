@@ -18,7 +18,7 @@ import { stopCanvasEvents } from "../chrome";
 import { useWhiteboardI18n } from "../i18n";
 import { Dock, SelectionBar, type Layout, type Panel } from "./Dock";
 import { InkPreview, PendingPreview } from "./Painted";
-import { installInput, type Feedback } from "./input";
+import { installInput, nativeStrokePoints, type Feedback } from "./input";
 import { readPreferences, remember, type Mode, type Preferences } from "./preferences";
 import { brushFor, type InkInput } from "./model";
 import { brushForTool, checkShortLine, usesContour } from "@tau/ink";
@@ -70,7 +70,10 @@ function InkControls({
   const { model } = ink,
     { t } = useWhiteboardI18n();
   const { isDark } = useTheme();
-  const [prefs, setPrefs] = useState(() => readPreferences(model.binding.touchControls));
+  // 已有手指书写偏好优先。首次打开时手机可直接写，平板留给单指挪纸。
+  const [prefs, setPrefs] = useState(() =>
+    readPreferences(model.binding.touchControls && Math.min(screen.width, screen.height) < 600)
+  );
   const [mode, setMode] = useState<Mode>(prefs.last);
   const [panel, open] = useState<Panel>(null);
   const [append, setAppend] = useState(false);
@@ -224,7 +227,7 @@ function InkControls({
     const page = model.page;
     const rgb = Number.parseInt(colorOf(style.color, isDark).replace("#", ""), 16);
     if (!Number.isFinite(rgb)) return;
-    let start: { minX: number; minY: number; canCommit: () => boolean } | undefined;
+    let start: { camera: typeof board.viewPort; canCommit: () => boolean } | undefined;
     const release = ink.attachPen({
       element,
       brush,
@@ -238,37 +241,20 @@ function InkControls({
       },
       contact(down) {
         if (down) {
-          const { minX, minY } = board.viewPort;
-          start = { minX, minY, canCommit: board.captureWriteSession() };
+          start = { camera: board.viewPort, canCommit: board.captureWriteSession() };
         }
         controller.current?.contact(down);
       },
       commit(samples) {
         if (!start) return false;
-        const { minX, minY, canCommit } = start;
+        const { camera, canCommit } = start;
         start = undefined;
-        // 只把相对坐标转一次画布位置。保留原始压力与时间，由共享引擎统一结算。
-        const x = samples[0],
-          y = samples[1];
-        const rows = new Array<number>(samples.length);
-        let hasPressure = false;
-        for (let i = 0; i < samples.length; i += 4) {
-          const pressure = samples[i + 2];
-          rows[i] = samples[i] - x;
-          rows[i + 1] = samples[i + 1] - y;
-          // 原生的 -1 表示此点没有压力，文档只接受归一化压力值。
-          rows[i + 2] = pressure === -1 ? 0.5 : pressure;
-          rows[i + 3] = samples[i + 3];
-          if (pressure !== -1) hasPressure = true;
-        }
         const draft: InkInput = {
           id: crypto.randomUUID(),
           page,
           style,
           tool: mode,
-          pen: hasPressure,
-          origin: [minX + x, minY + y],
-          rows,
+          ...nativeStrokePoints(samples, zoom, camera),
         };
         try {
           if (!canCommit() || page !== model.page) throw new Error("页面或写入权限已变化");

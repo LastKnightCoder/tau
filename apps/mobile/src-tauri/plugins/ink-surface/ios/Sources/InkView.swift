@@ -40,7 +40,7 @@ final class InkView: UIView {
   private var sequence = 0
   private var fingers: [UITouch: Int] = [:]
   private var fingerSequence = 0
-  private var lastPencilEnd: TimeInterval = -.infinity
+  private let maxFingerRadius: CGFloat = 40
   private let metrics = InkInputMetrics()
   private var preparedFill = false
   private var current: InkTrace?
@@ -244,7 +244,7 @@ final class InkView: UIView {
     _ = append(rows)
   }
 
-  // 手指沿用白板的无压笔刷、双指导航和命中规则。按触点分配负编号，避开浏览器指针。
+  // 手指由白板统一仲裁。按触点分配负编号，避开浏览器指针。
   private func forward(_ touch: UITouch, phase: String) {
     guard let spec, let id = fingers[touch], bounds.width > 0, bounds.height > 0 else { return }
     let p = touch.location(in: self)
@@ -273,7 +273,7 @@ final class InkView: UIView {
       return
     }
     for touch in touches where touch.type == .direct && fingers.count < 2 {
-      guard touch.timestamp - lastPencilEnd > 0.25, touch.majorRadius <= 40 else { continue }
+      guard touch.majorRadius <= maxFingerRadius else { continue }
       fingerSequence -= 1
       fingers[touch] = fingerSequence
       forward(touch, phase: "down")
@@ -284,13 +284,21 @@ final class InkView: UIView {
     if let touch = owner, touches.contains(touch) {
       metrics.count(.moved)
       sample(touch, event: event)
+      return
     }
-    for touch in touches where fingers[touch] != nil { forward(touch, phase: "move") }
+    for touch in touches where fingers[touch] != nil {
+      // 手掌边缘初次接触可能很小，识别后撤销预览并立即腾出手势名额。
+      if touch.majorRadius > maxFingerRadius {
+        forward(touch, phase: "cancel")
+        fingers.removeValue(forKey: touch)
+      } else {
+        forward(touch, phase: "move")
+      }
+    }
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
     if let touch = owner, touches.contains(touch) {
-      lastPencilEnd = touch.timestamp
       sample(touch, event: event)
       finish()
     }

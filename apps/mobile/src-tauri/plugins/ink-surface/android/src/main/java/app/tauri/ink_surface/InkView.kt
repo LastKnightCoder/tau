@@ -61,17 +61,23 @@ class InkView(context: Context) : View(context) {
         require(layout.units > 0 && layout.width > 0 && layout.height > 0)
         if (layout.epoch <= lastEpoch) return
         lastEpoch = layout.epoch
-        cancel()
+        val nextWidth = (web.width * layout.width).roundToInt()
+        val nextHeight = (web.height * layout.height).roundToInt()
+        val nextX = web.x + web.width * layout.x
+        val nextY = web.y + web.height * layout.y
+        // 缩放回执可能晚于落笔。画布区域不变时，当前笔继续使用落笔时的采样单位。
+        if (!layout.enabled || this.parent !== parent || width != nextWidth || height != nextHeight ||
+            x != nextX || y != nextY) cancel()
         if (this.parent !== parent) {
             (this.parent as? ViewGroup)?.removeView(this)
             parent.addView(this)
         }
         layoutParams = layoutParams.apply {
-            width = (web.width * layout.width).roundToInt()
-            height = (web.height * layout.height).roundToInt()
+            width = nextWidth
+            height = nextHeight
         }
-        x = web.x + web.width * layout.x
-        y = web.y + web.height * layout.y
+        x = nextX
+        y = nextY
         spec = layout
         updateControls()
         visibility = if (layout.enabled || pending.isNotEmpty()) VISIBLE else INVISIBLE
