@@ -38,6 +38,8 @@ export interface SyncChangeBatch {
 export interface SyncProvider {
   /** 可选的资料库归档协商与提交。服务未为当前目标启用时仍使用普通文件接口。 */
   archive?(request: unknown): Promise<unknown>;
+  /** 只绑定本次资料库会话，禁止写入配置或诊断。 */
+  bindArchiveDevice?(credential: string): void;
   uploadFile(objectName: string, content: Uint8Array): Promise<boolean>;
   downloadFile(objectName: string): Promise<Uint8Array>;
   /** 对实际对象字节计算本轮挑战摘要，旧服务不支持时返回 null。 */
