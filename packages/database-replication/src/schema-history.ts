@@ -38,10 +38,7 @@ export interface ReplicaSchemaHistoryScope {
   readonly target: ReplicaDataScope;
 }
 
-/** 导出事实规则及指纹见证，不发送本机完整catalog或私有声明。 */
-export async function encodeReplicaProfileMaterial(
-  profile: ReplicationProfile
-): Promise<Uint8Array> {
+export async function replicaProfileWitness(profile: ReplicationProfile): Promise<string> {
   if (!profile.definition)
     throw new Error("REPLICA_PROFILE_MATERIAL_MISSING: 缺少原规则见证，原材料保留");
   let material: Uint8Array | undefined;
@@ -55,6 +52,15 @@ export async function encodeReplicaProfileMaterial(
     }
   );
   if (!material || compiled.hash !== profile.hash) throw damaged();
+  return decodeUtf8(material);
+}
+
+/** 导出事实规则及指纹见证，不发送本机完整catalog或私有声明。 */
+export async function encodeReplicaProfileMaterial(
+  profile: ReplicationProfile
+): Promise<Uint8Array> {
+  const witness = await replicaProfileWitness(profile);
+  if (!profile.definition) throw damaged();
   const bytes = encodeUtf8(
     canonicalJson({
       version: 1,
@@ -63,7 +69,7 @@ export async function encodeReplicaProfileMaterial(
         profile.tables,
         profile.definition.catalog.map(table => table.name)
       ),
-      fingerprint: JSON.parse(decodeUtf8(material)) as unknown,
+      fingerprint: JSON.parse(witness) as unknown,
     })
   );
   decodeReplicaProfileMaterial(bytes, profile.hash);

@@ -1,4 +1,4 @@
-import { allocatedArchiveKey, archiveRetirements, retainTailTargets } from "./archive-retirement";
+import { archiveIdentityFilter, archiveRetirements, retainTailTargets } from "./archive-retirement";
 import { coveredEvent } from "./archive-boundary";
 import type { CapturedRow } from "./driver";
 import {
@@ -43,6 +43,7 @@ export function archiveDeletionGuard(store: ReplicaStore, state: ReplicaArchiveS
   const rows = new Set<bigint>(),
     identities = new Set<bigint>();
   const records = new ReplicaRowRecords(store.driver.db);
+  const eligible = archiveIdentityFilter(store, state.covered);
   return {
     check(row: CapturedRow) {
       if (
@@ -62,8 +63,7 @@ export function archiveDeletionGuard(store: ReplicaStore, state: ReplicaArchiveS
       const ref = records.identities.reference(key);
       const prior = store.logicalRow(ref);
       if (
-        !allocatedArchiveKey.test(ref.key) ||
-        !coveredEvent(state.covered, ref.birth) ||
+        !eligible(ref) ||
         (prior !== undefined &&
           (!prior.deleted || !coveredEvent(state.covered, prior.lifecycleEvent))) ||
         records.identities.address(ref) !== id
@@ -138,6 +138,7 @@ function advanceRows(
   );
   const { changes } = cut;
   const detached = new Map<string, bigint>();
+  const eligible = archiveIdentityFilter(store, covered);
   const vacant = db
     .prepare(
       "SELECT i.row_key,r.id FROM replica_identity i JOIN replica_rows r ON r.id=i.id WHERE r.baseline IS NULL AND r.materialized IS NULL AND r.baseline_order IS NULL"
@@ -145,8 +146,7 @@ function advanceRows(
     .safeIntegers();
   for (const item of vacant.iterate() as Iterable<{ row_key: Uint8Array; id: bigint }>) {
     const ref = records.identities.reference(item.row_key);
-    if (allocatedArchiveKey.test(ref.key) && coveredEvent(covered, ref.birth))
-      detached.set(referenceKey(ref), item.id);
+    if (eligible(ref)) detached.set(referenceKey(ref), item.id);
   }
   const pinned = new Set<string>();
   if (retired.size || detached.size) retainTailTargets(store, cut.clock, pinned);
@@ -167,7 +167,13 @@ function advanceRows(
       const id = records.identities.address(ref);
       if (id === undefined) invalidArchive();
       if (retired.has(referenceKey(ref))) {
-        if (typeof id !== "bigint" || !row.deleted || value !== undefined) invalidArchive();
+        if (typeof id !== "bigint" || !(value ?? row).deleted) invalidArchive();
+        if (value !== undefined) {
+          // 旧基线上的删除已封存，但本机可能在接续前用同一业务键重建。
+          if (!value || ref.birth !== "keyed") invalidArchive();
+          set.run(null, null, next, id);
+          continue;
+        }
         // 正式根发布以后本机可能新写了弱引用，继续保留它使用的本地编号。
         if (pinned.has(referenceKey(ref))) detach.run(id);
         else remove.push(id);

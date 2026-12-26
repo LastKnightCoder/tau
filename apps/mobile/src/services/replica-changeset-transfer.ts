@@ -208,7 +208,7 @@ export type MobileChangesetTarget =
       witness?: string;
       receipts: readonly import("@tau/database-replication/captured-source").CapturedSourceReceipt[];
     }
-  | { kind: "archive" }
+  | { kind: "archive"; witness?: string }
   | { kind: "receive"; sequences: Readonly<Record<string, string>> }
   | ({ kind: "bootstrap" } & Pick<
       ReplicaBootstrapCommit,

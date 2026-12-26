@@ -71,8 +71,12 @@ export async function runMobileArchive(fixture: BrowserReplicaFixture) {
         action: "write",
         sql: "UPDATE browser_facts SET score=score+1 WHERE id=1;" + change,
       });
-    await write("INSERT INTO browser_refs(owner) VALUES(1)");
-    await write("DELETE FROM browser_refs WHERE owner=1");
+    await write(`INSERT INTO browser_refs(owner) VALUES(1);
+      INSERT INTO browser_settings VALUES('mode','local');
+      INSERT INTO browser_items(name) VALUES('item');
+      INSERT INTO browser_slots(name) VALUES('page')`);
+    await write(`DELETE FROM browser_refs WHERE owner=1;
+      DELETE FROM browser_settings; DELETE FROM browser_items; DELETE FROM browser_slots`);
     sync = new AutomaticReplicaSync(
       worker.endpoint,
       provider,

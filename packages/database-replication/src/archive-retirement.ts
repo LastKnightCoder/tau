@@ -1,13 +1,64 @@
-import { referenceKey, valueReferences, type LogicalRow } from "@tau/db-schema/replication";
+import {
+  referenceKey,
+  valueReferences,
+  type LogicalRow,
+  type RowReference,
+} from "@tau/db-schema/replication";
 import { coveredEvent } from "./archive-boundary";
 import { readPacket } from "./packet-storage";
 import type { ReplicaPeerView } from "./peers";
 import { monotonicAddress } from "./retained-identity";
-import { supplementalResourceRoots } from "./retention-roots";
+import { replicaFieldReferencesTarget, supplementalResourceRoots } from "./retention-roots";
 import type { ReplicaStore } from "./store";
 
-export const allocatedArchiveKey =
-  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const allocatedArchiveKey = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+export function archiveIdentityFilter(
+  store: ReplicaStore,
+  covered: Readonly<Record<string, string>>
+) {
+  const allocated = new Set<string>();
+  const keyed = new Set<string>();
+  const restore = new Set<string>();
+  for (const table of store.profile.tables) {
+    for (const field of table.fields) {
+      const codec = field.codec ? store.codecs[field.codec] : undefined;
+      if (!codec?.restoresSql) continue;
+      if (!codec.untrackedRestoreTables) return () => false;
+      for (const target of codec.untrackedRestoreTables) restore.add(target);
+    }
+    if (table.allocator !== table.name || table.appendOnly) continue;
+    if (monotonicAddress(table)) allocated.add(table.name);
+    // 同键重建会完整覆盖普通字段，合并类型仍可能读取已删除的旧值。
+    if (table.identity === "allocated" && !table.slotKey) continue;
+    if (table.fields.some(field => field.codec)) continue;
+    // 代理编号和包含外键的自然主键无法从旧地址推回业务键。接续后仍可能新增历史引用。
+    const needsMapping =
+      table.identity !== "natural" ||
+      table.fields.some(field => field.reference && table.keyFields.includes(field.id));
+    if (
+      needsMapping &&
+      store.profile.tables.some(source =>
+        source.fields.some(
+          field =>
+            replicaFieldReferencesTarget(field, table.name) &&
+            (field.reference?.required === false ||
+              field.jsonReferences?.some(ref => ref.required !== true) ||
+              field.codecReferences?.some(ref => !ref.required))
+        )
+      )
+    )
+      continue;
+    keyed.add(table.name);
+  }
+  return (ref: RowReference) =>
+    !restore.has(ref.table) &&
+    (ref.birth === "keyed"
+      ? keyed.has(ref.table) && ref.key.startsWith("[[")
+      : allocated.has(ref.table) &&
+        allocatedArchiveKey.test(ref.key) &&
+        coveredEvent(covered, ref.birth));
+}
 
 // 删除者之后的操作已经看过删除。其他来源仍在共同边界外的修改可能还在路上。
 export function archiveRetirements(
@@ -28,18 +79,7 @@ export function archiveRetirements(
   }
   if (ahead.size > 1) return new Set<string>();
   const tables = new Map(store.profile.tables.map(table => [table.name, table]));
-  const eligible = new Set(
-    store.profile.tables
-      .filter(table => monotonicAddress(table) && !table.slotKey && table.allocator === table.name)
-      .map(table => table.name)
-  );
-  for (const table of tables.values())
-    for (const field of table.fields) {
-      const codec = field.codec ? store.codecs[field.codec] : undefined;
-      if (!codec?.restoresSql) continue;
-      if (!codec.untrackedRestoreTables) return new Set<string>();
-      for (const target of codec.untrackedRestoreTables) eligible.delete(target);
-    }
+  const eligible = archiveIdentityFilter(store, covered);
   const targets = new Set<string>();
   const candidates = new Map<string, string[]>();
   const lifetimes = new Map<string, string>();
@@ -61,16 +101,17 @@ export function archiveRetirements(
         if (!extra) return new Set<string>();
         for (const target of extra) references.push(referenceKey(target));
       }
-      if (eligible.has(ref.table) && allocatedArchiveKey.test(ref.key)) {
-        const other = lifetimes.get(ref.key);
-        if (other) {
-          targets.add(key);
-          targets.add(other);
-        } else lifetimes.set(ref.key, key);
+      if (eligible(ref)) {
+        if (ref.birth !== "keyed") {
+          const other = lifetimes.get(ref.key);
+          if (other) {
+            targets.add(key);
+            targets.add(other);
+          } else lifetimes.set(ref.key, key);
+        }
         if (
-          prior === undefined &&
+          (prior === undefined || (!publishing && ref.birth === "keyed")) &&
           row.deleted &&
-          coveredEvent(covered, ref.birth) &&
           coveredEvent(covered, row.lifecycleEvent) &&
           (!ahead.size || ahead.has(row.lifecycle.actor))
         ) {

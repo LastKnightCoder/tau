@@ -16,22 +16,15 @@ struct Claims {
     keys: Vec<usize>,
     fields: BTreeMap<usize, BTreeSet<String>>,
 }
-pub(super) fn verify(
+pub(super) fn verified_profile(
     db: &Connection,
-    scope: &CaptureScope,
-    receipts: &[CaptureReceipt],
-    install: &Install,
+    profile_hash: &str,
     witness: Option<&str>,
-) -> Result<bool, String> {
-    if install.claims.is_empty() {
-        return Ok(false);
-    }
-    let config = &scope.configuration;
-    let profile_hash = super::replica_upgrade::pending::applied_profile(db, config)?;
+) -> Result<Value, String> {
     let saved: Option<Vec<u8>> = db
         .query_row(
             "SELECT material FROM replica_schema_versions WHERE profile_hash=?1",
-            [&profile_hash],
+            [profile_hash],
             |r| r.get(0),
         )
         .optional()
@@ -50,6 +43,22 @@ pub(super) fn verify(
     if replica_json::canonical_hash(&profile)? != profile_hash {
         return Err(INVALID.into());
     }
+    Ok(profile)
+}
+
+pub(super) fn verify(
+    db: &Connection,
+    scope: &CaptureScope,
+    receipts: &[CaptureReceipt],
+    install: &Install,
+    witness: Option<&str>,
+) -> Result<bool, String> {
+    if install.claims.is_empty() {
+        return Ok(false);
+    }
+    let config = &scope.configuration;
+    let profile_hash = super::replica_upgrade::pending::applied_profile(db, config)?;
+    let profile = verified_profile(db, &profile_hash, witness)?;
     let tables = profile["tables"].as_array().ok_or(INVALID)?;
     let basis = replica_reference_storage::basis(db)?;
     let mut events: BTreeMap<i64, BTreeMap<Key, Claims>> = BTreeMap::new();

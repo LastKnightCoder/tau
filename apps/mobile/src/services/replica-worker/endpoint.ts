@@ -739,14 +739,27 @@ async function createWorkerClient(
                 uploadScopes.size
               )
                 throw new Error("REPLICA_REQUEST_INVALID: 归档变化流不属于当前副本");
-              const { parent: root, target, checkpoint, covered } = publication.resume.state;
+              const witness = Reflect.get(target as object, "witness");
+              const {
+                parent: root,
+                target: service,
+                checkpoint,
+                covered,
+              } = publication.resume.state;
               archiveUpload = {
                 ...incoming,
                 scope: frozen,
                 target: {
                   kind: "archive",
                   job: archiveTask,
-                  proof: { root, target, checkpoint, covered, collect: publication.resume.collect },
+                  proof: {
+                    root,
+                    target: service,
+                    checkpoint,
+                    covered,
+                    collect: publication.resume.collect,
+                    witness,
+                  },
                 },
               };
               uploadScopes.set(archiveTask, frozen);

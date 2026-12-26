@@ -10,6 +10,7 @@ import {
   createMobileDeltaSpool,
   transferMobileReplicaChanges,
 } from "../replica-changeset-transfer";
+import { replicaProfileWitness } from "@tau/database-replication/schema-history";
 import { buildReplicaArchive } from "@tau/database-replication/archive-baseline";
 import { throttleReplicaProgress } from "@tau/database-replication/progress";
 import wasmUrl from "@sqlite.org/sqlite-wasm/sqlite3.wasm?url";
@@ -271,7 +272,16 @@ async function call(request: WorkerReplicaCall, generation: number): Promise<unk
                   {
                     changes: spool.seal(),
                     expected: frozen.stamp,
-                    target: { kind: "archive" },
+                    target: {
+                      kind: "archive",
+                      witness:
+                        !collect &&
+                        !driver.db
+                          .prepare("SELECT 1 FROM replica_schema_versions WHERE profile_hash=?")
+                          .get(profileHash)
+                          ? await replicaProfileWitness(store.profile)
+                          : undefined,
+                    },
                   },
                   transport
                 );

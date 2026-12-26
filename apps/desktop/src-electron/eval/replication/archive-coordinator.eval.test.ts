@@ -32,7 +32,7 @@ import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import { inspectArchiveProgress } from "../../../../../packages/database-replication/src/archive-progress";
 import { readReplicaJoinSource } from "@tau/database-replication/rollup-join";
 import { importReplicaRollup } from "@tau/database-replication/rollup-import";
-import { peer, buildIncrementalReader, policies, schema } from "./fixture";
+import { peer, buildIncrementalReader, exchange, policies, schema } from "./fixture";
 import { startLocalReplicaRelay } from "../../main/modules/database-replication/local-relay";
 
 const day = 24 * 60 * 60 * 1000;
@@ -866,6 +866,143 @@ function archiveRound(
   };
   return { sync, publish, install, joinFresh, run };
 }
+
+it("不同自然键和槽位删除后不逐轮累积，旧端在接续前同键重建与全史合并一致", async () => {
+  const { directory, backup } = await archiveWorkers();
+  const extra = `
+    CREATE TABLE preferences(name TEXT NOT NULL PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE episodes(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE, value TEXT NOT NULL);
+    CREATE TABLE pages(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, value TEXT NOT NULL);
+    CREATE TABLE pinned(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL UNIQUE);
+    CREATE TABLE counters(name TEXT NOT NULL PRIMARY KEY, high INTEGER NOT NULL);
+    CREATE TABLE link_history(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, note_id INTEGER NOT NULL);`;
+  const rules: typeof policies = {
+    ...policies,
+    notes: {
+      ...policies.notes,
+      jsonReferences: { body: [{ path: ["owner"], targetTable: "pinned", required: false }] },
+    },
+    preferences: { identity: "natural" },
+    episodes: { identity: "keyed", identityKey: ["name"] },
+    pages: { slotKey: "name" },
+    pinned: { identity: "keyed", identityKey: ["name"] },
+    counters: { identity: "natural", codecs: { high: "max-integer@1" } },
+    links: { identity: "natural" },
+    link_history: {
+      references: [
+        {
+          columns: ["kind", "note_id"],
+          targetTable: "links",
+          targetColumns: ["kind", "note_id"],
+          required: false,
+        },
+      ],
+    },
+  };
+  const setup = {
+    policies: rules,
+    codecs: mainReplicaCodecs,
+    initialize: (db: import("better-sqlite3").Database) => db.exec(extra),
+    storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [], eventWindow: false as const },
+  };
+  const writer = await peer(undefined, join(directory, "desktop.db"), "desktop", setup);
+  const checkpoint = writer.checkpoint();
+  const phone = await peer(checkpoint, join(directory, "phone.db"), "phone", setup);
+  const oracle = await peer(checkpoint, ":memory:", "oracle", setup);
+  cleanup.unshift(async () => {
+    writer.close();
+    phone.close();
+    oracle.close();
+  });
+  const f = await environment(["desktop", "phone"], {
+    source: checkpoint.source,
+    epoch: checkpoint.epoch,
+    checkpoint: checkpoint.id,
+    profile: writer.profile.hash,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+  });
+  const { sync, publish, install, joinFresh } = archiveRound(f, writer, backup, rules);
+  const create = (store: typeof writer, key: string, value: string) =>
+    store.write(db => {
+      for (const table of ["preferences", "episodes", "pages"])
+        db.prepare(`INSERT INTO ${table}(name,value) VALUES(?,?)`).run(key, value);
+    });
+  const archive = async (key: string) => {
+    create(writer, key, "old");
+    writer.write(db =>
+      db.exec(
+        "DELETE FROM preferences; DELETE FROM episodes; DELETE FROM pages; DELETE FROM counters; DELETE FROM links; DELETE FROM pinned"
+      )
+    );
+    await sync(writer, phone, writer);
+    await exchange(writer, oracle);
+    return publish();
+  };
+  const deleted = (store: typeof writer) =>
+    store
+      .logicalRows()
+      .filter(row => row.deleted)
+      .map(row => row.ref.table)
+      .sort();
+  writer.write(db =>
+    db.exec(`INSERT INTO pinned(name) VALUES('history');
+    INSERT INTO notes(title,body) VALUES('keep','{"owner":1}');
+    INSERT INTO links(note_id,kind,position) VALUES(1,'history',0);
+    INSERT INTO counters VALUES('high',9)`)
+  );
+  const first = await archive("scratch");
+  await install(phone, first);
+  const retained = ["counters", "links", "pinned"];
+  for (const store of [writer, phone]) expect.soft(deleted(store)).toEqual(retained);
+  writer.write(db => db.exec("UPDATE notes SET body='{}'"));
+  const second = await archive("again");
+  expect.soft(deleted(writer)).toEqual(retained);
+  // 手机已经看见删除，但仍在旧基线上。接续不能连同旧生命期一起删掉新建行。
+  create(phone, "again", "phone");
+  await sync(phone);
+  await install(phone, second);
+  const fresh = await joinFresh(second, extra);
+  expect.soft(deleted(fresh)).toEqual(retained);
+  // 缺少旧地址时，含引用的复合主键不能只靠本机编号推导原逻辑身份。
+  phone.write(db =>
+    db.exec("INSERT INTO link_history(kind,note_id) SELECT 'history',id FROM notes")
+  );
+  create(writer, "again", "desktop");
+  await sync(phone, writer, fresh, phone);
+  // 归档时已解绑的旧编号仍可能进入新的弱引用，随后另一端才重建同键。
+  writer.write(db => db.exec(`UPDATE notes SET body='{"owner":1}'`));
+  await sync(writer, phone);
+  phone.write(db => db.exec("INSERT INTO pinned(name) VALUES('history')"));
+  await sync(phone, writer, fresh);
+  const owner = "SELECT p.name FROM pinned p JOIN notes n ON p.id=json_extract(n.body,'$.owner')";
+  expect(writer.driver.db.prepare(owner).pluck().get()).toBe("history");
+  await exchange(phone, oracle);
+  oracle.assertOriginalReplay();
+  expect(oracle.peerPosition().applied).toMatchObject({
+    desktop: writer.localSequence(),
+    phone: phone.localSequence(),
+  });
+  const live = (store: typeof writer) => new Set(store.logicalRows().filter(row => !row.deleted));
+  for (const store of [writer, phone, fresh]) {
+    store.assertOriginalReplay();
+    expect(store.peerPosition().settled).toBe(true);
+    expect(live(store)).toEqual(live(oracle));
+    for (const table of ["preferences", "episodes", "pages"])
+      expect(store.driver.db.prepare(`SELECT name,value FROM ${table}`).all()).toEqual([
+        { name: "again", value: "phone" },
+      ]);
+    expect(store.driver.db.pragma("foreign_key_check")).toEqual([]);
+    expect(
+      store.driver.db
+        .prepare(
+          "SELECT table_name FROM replica_identity WHERE table_name IN ('preferences','episodes','pages') ORDER BY table_name"
+        )
+        .pluck()
+        .all()
+    ).toEqual(["episodes", "pages", "preferences"]);
+  }
+}, 30000);
 
 it("归档释放无引用的删除身份，跳代手机和新端保留弱引用并能继续编辑", async () => {
   const { directory, backup } = await archiveWorkers();

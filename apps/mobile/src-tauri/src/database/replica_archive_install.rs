@@ -13,6 +13,7 @@ const INVALID: &str = "REPLICA_ARCHIVE_INVALID: 原资料与归档范围不符";
 pub struct Proof {
     #[serde(default)]
     collect: bool,
+    witness: Option<String>,
     root: String,
     target: String,
     checkpoint: String,
@@ -22,6 +23,36 @@ pub struct Proof {
 fn counter(value: &str) -> Option<i64> {
     let number = value.parse::<i64>().ok()?;
     (number >= 0 && number.to_string() == value).then_some(number)
+}
+
+fn verified_keyed_tables(
+    db: &Connection,
+    profile: &str,
+    witness: Option<&str>,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let rules = crate::database::replica_field_capture::verified_profile(db, profile, witness)
+        .map_err(|_| INVALID)?;
+    let mut tables = BTreeMap::new();
+    for table in rules["tables"].as_array().ok_or(INVALID)? {
+        let name = table["name"].as_str().ok_or(INVALID)?;
+        if table["allocator"] != name
+            || table["appendOnly"] == true
+            || (table["identity"] == "allocated" && !table["slotKey"].is_string())
+            || table["fields"]
+                .as_array()
+                .ok_or(INVALID)?
+                .iter()
+                .any(|f| f.get("codec").is_some())
+        {
+            continue;
+        }
+        let keys: Vec<String> =
+            serde_json::from_value(table["keyFields"].clone()).map_err(|_| INVALID)?;
+        if !keys.is_empty() {
+            tables.insert(name.to_owned(), keys);
+        }
+    }
+    Ok(tables)
 }
 
 impl Proof {
@@ -165,9 +196,32 @@ impl Proof {
             let mut current = db
                 .prepare("SELECT COALESCE(materialized,baseline) FROM replica_rows WHERE id=?1")
                 .map_err(|_| INVALID)?;
+            let mut keyed_tables = None;
             for id in erased {
                 let [table, key, birth] = lookup.reference(id)?;
-                if !self.covers(&birth)
+                if birth == "keyed" {
+                    if keyed_tables.is_none() {
+                        keyed_tables = Some(verified_keyed_tables(
+                            db,
+                            &scope.configuration.profile_hash,
+                            self.witness.as_deref(),
+                        )?);
+                    }
+                    let names = keyed_tables
+                        .as_ref()
+                        .and_then(|tables| tables.get(&table))
+                        .ok_or(INVALID)?;
+                    let parts: Vec<(String, Value)> =
+                        serde_json::from_str(&key).map_err(|_| INVALID)?;
+                    if parts.len() != names.len()
+                        || parts
+                            .iter()
+                            .zip(names)
+                            .any(|((name, value), expected)| name != expected || !value.is_object())
+                    {
+                        return Err(INVALID.into());
+                    }
+                } else if !self.covers(&birth)
                     || !key
                         .parse::<uuid::Uuid>()
                         .is_ok_and(|value| value.get_version_num() == 4)

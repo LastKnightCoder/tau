@@ -342,8 +342,15 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         },
       });
     const schema = `${replicaSql};INSERT INTO library_identity VALUES(1,'library','browser-base',NULL,1);INSERT INTO schema_meta(key,value,updated_at) VALUES('local_generation','generation',0),('main_schema_version','${SCHEMA_REVISION}',0);CREATE TABLE browser_facts(id INTEGER PRIMARY KEY AUTOINCREMENT,label TEXT NOT NULL,score INTEGER NOT NULL,note TEXT NOT NULL,bytes BLOB,wide INTEGER);CREATE TABLE browser_refs(id INTEGER PRIMARY KEY AUTOINCREMENT,owner INTEGER NOT NULL REFERENCES browser_facts(id));`;
+    const archiveSchema =
+      process.env.TAU_WASM_ARCHIVE === "1"
+        ? `CREATE TABLE browser_settings(name TEXT NOT NULL PRIMARY KEY,value TEXT NOT NULL);
+         CREATE TABLE browser_items(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL UNIQUE);
+         CREATE TABLE browser_slots(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT);`
+        : "";
     const ownedSchema =
       schema +
+      archiveSchema +
       "CREATE TABLE browser_owned(owner INTEGER PRIMARY KEY REFERENCES browser_facts(id) ON DELETE CASCADE,native_note TEXT NOT NULL DEFAULT '',remote_note TEXT NOT NULL DEFAULT '');CREATE TABLE capture_preparation_receipts(id INTEGER PRIMARY KEY,note TEXT NOT NULL);";
     const file = join(directory, "main.db"),
       db = new Database(file);
@@ -360,6 +367,11 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         table.name.startsWith("browser_") ? {} : { scope: "local" },
       ])
     );
+    if (archiveSchema) {
+      policies.browser_settings = { identity: "natural" };
+      policies.browser_items = { identity: "keyed", identityKey: ["name"] };
+      policies.browser_slots = { slotKey: "name" };
+    }
     const profile = await compileReplicationProfile(
       readReplicationCatalog(db),
       { ...policies, ...replicaMetadataPolicies },
@@ -382,8 +394,9 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
       });
     const loseArchiveReply =
       process.env.TAU_WASM_ARCHIVE === "1" && process.env.TAU_STORAGE_FAULT === "missing";
-    const retiredAddress = "SELECT id FROM replica_identity WHERE table_name='browser_refs'";
-    let retiredId: unknown;
+    const retiredAddress = `SELECT table_name,id FROM replica_identity
+      WHERE table_name IN ('browser_refs','browser_settings','browser_items','browser_slots') ORDER BY table_name`;
+    let retired: { table_name: string; id: bigint }[] | undefined;
     const archiveUploads = new Map<string, string>();
     const lostReplies = new Set<string>();
     let openCurrentNative = openNative;
@@ -447,7 +460,9 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
                     input.payload?.command === "open" &&
                     input.payload.target?.kind === "archive"
                   )
-                    retiredId ??= db.prepare(retiredAddress).pluck().get();
+                    retired ??= db
+                      .prepare<[], { table_name: string; id: bigint }>(retiredAddress)
+                      .all();
                   if (loseArchiveReply && input.action === "bootstrapStream") {
                     const { command, id, target } = input.payload ?? {};
                     if (command === "open" && target?.kind === "archive" && target.job)
@@ -702,9 +717,18 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         const through = await page.evaluate(value => window.runMobileArchive(value), fixture);
         expect(through).toBe("3");
         // 先证明手机已捕获这次删除，再核对原生事务同时移除了行和身份绑定。
-        expect(typeof retiredId).toBe("bigint");
+        if (!retired) throw new Error("归档前没有读取原生身份");
+        expect(retired.map(row => row.table_name)).toEqual([
+          "browser_items",
+          "browser_refs",
+          "browser_settings",
+          "browser_slots",
+        ]);
         expect(db.prepare(retiredAddress).get()).toBeUndefined();
-        expect(db.prepare("SELECT 1 FROM replica_rows WHERE id=?").get(retiredId)).toBeUndefined();
+        for (const { id } of retired) {
+          expect(typeof id).toBe("bigint");
+          expect(db.prepare("SELECT 1 FROM replica_rows WHERE id=?").get(id)).toBeUndefined();
+        }
         expect([...lostReplies]).toEqual(loseArchiveReply ? ["resume", "collect"] : []);
         expect(db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all()).toEqual(
           [actor + "#3"]
