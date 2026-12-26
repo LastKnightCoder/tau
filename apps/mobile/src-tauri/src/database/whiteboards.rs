@@ -303,7 +303,18 @@ fn version(r: &rusqlite::Row<'_>, id: &str) -> rusqlite::Result<Version> {
     })
 }
 
-fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
+#[derive(Deserialize)]
+pub struct KnownBoard {
+    version: Version,
+    resources: String,
+    standalone: bool,
+}
+
+fn open(
+    conn: &Connection,
+    target: Target,
+    known: Option<&KnownBoard>,
+) -> Result<Option<OpenBoard>, String> {
     let tx = conn.unchecked_transaction().map_err(db)?;
     let (id, page_id) = resolve(&tx, target)?;
     let (version, state, resources, standalone): (Version, Vec<u8>, String, bool) = tx
@@ -327,6 +338,15 @@ fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
         .optional()
         .map_err(db)?
         .ok_or("白板没有可打开的页面")?;
+    if version.hash != format!("{:x}", Sha256::digest(&state)) {
+        return Err("白板检查点不完整".into());
+    }
+    // 资料库里其他文档的同步通知也会唤醒画布。检查点与原件映射均未改变时不重复跨桥传输。
+    if known.is_some_and(|k| {
+        k.version == version && k.resources == resources && k.standalone == standalone
+    }) {
+        return Ok(None);
+    }
     // 旧移动副本只存了缓存文件名。仅从已登记的单块原件清单取独立校验依据。
     let mut legacy_digests = std::collections::BTreeMap::new();
     if resources.contains(".bin") {
@@ -351,10 +371,7 @@ fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
         }
     }
     tx.commit().map_err(db)?;
-    if version.hash != format!("{:x}", Sha256::digest(&state)) {
-        return Err("白板检查点不完整".into());
-    }
-    Ok(OpenBoard {
+    Ok(Some(OpenBoard {
         version,
         page_id,
         content_id,
@@ -362,7 +379,7 @@ fn open(conn: &Connection, target: Target) -> Result<OpenBoard, String> {
         resources,
         legacy_digests,
         standalone,
-    })
+    }))
 }
 
 #[derive(Deserialize)]
@@ -796,10 +813,11 @@ pub async fn whiteboard_open(
     app: AppHandle,
     context: DatabaseCommandContext,
     target: Target,
-) -> Result<OpenBoard, String> {
+    known: Option<KnownBoard>,
+) -> Result<Option<OpenBoard>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let conn = open_scoped_database(&app, Some(&context))?;
-        open(&conn, target)
+        open(&conn, target, known.as_ref())
     })
     .await
     .map_err(db)?
@@ -996,13 +1014,27 @@ fn delete_board(
     Ok(())
 }
 
+#[derive(Deserialize)]
+struct SaveRequest {
+    context: DatabaseCommandContext,
+    payload: WriteBoard,
+}
+
+fn decode_save(body: tauri::ipc::InvokeBody) -> Result<SaveRequest, String> {
+    match body {
+        tauri::ipc::InvokeBody::Raw(bytes) => serde_json::from_slice(&bytes).map_err(db),
+        tauri::ipc::InvokeBody::Json(value) => serde_json::from_value(value).map_err(db),
+    }
+}
+
 #[tauri::command]
 pub async fn whiteboard_save(
     app: AppHandle,
-    context: DatabaseCommandContext,
-    payload: WriteBoard,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Version, String> {
+    let body = request.body().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let SaveRequest { context, payload } = decode_save(body)?;
         let conn = open_scoped_database(&app, Some(&context))?;
         save(&conn, payload)
     })
@@ -1058,6 +1090,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn binary_and_json_saves_keep_the_same_scope_and_page_content() {
+        use tauri::ipc::InvokeBody;
+        let request = serde_json::json!({
+            "context": { "database": "隔离库", "generation": "g", "version": 1 },
+            "payload": { "documentId": "a", "title": "试写", "state": STANDARD.encode([0, 255]),
+                "snapshot": "{}", "contracts": "{}",
+                "pages": [{ "pageId": "p", "index": 0, "title": "第一页", "data": r#"{"title":"笔迹"}"# }] }
+        });
+        let bytes = serde_json::to_vec(&request).unwrap();
+        let binary = decode_save(InvokeBody::Raw(bytes.clone())).unwrap();
+        let json = decode_save(InvokeBody::Json(request)).unwrap();
+        assert_eq!(binary.context.database, json.context.database);
+        assert_eq!(binary.context.generation, json.context.generation);
+        assert_eq!(binary.payload.document_id, json.payload.document_id);
+        assert_eq!(binary.payload.pages[0].data, json.payload.pages[0].data);
+        assert_eq!(STANDARD.decode(binary.payload.state).unwrap(), [0, 255]);
+        assert!(decode_save(InvokeBody::Raw(bytes[..bytes.len() - 1].to_vec())).is_err());
+    }
+
+    #[test]
     fn stale_or_interrupted_write_preserves_page_and_checkpoint() {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(include_str!(
@@ -1109,15 +1161,36 @@ mod tests {
             Target::Document {
                 id: document_id.clone(),
             },
+            None,
         )
+        .unwrap()
         .unwrap();
+        let mut known = KnownBoard {
+            version: opened.version.clone(),
+            resources: opened.resources.clone(),
+            standalone: opened.standalone,
+        };
+        let refresh = |k: &KnownBoard| {
+            open(
+                &conn,
+                Target::Document {
+                    id: document_id.clone(),
+                },
+                Some(k),
+            )
+            .unwrap()
+        };
+        assert!(refresh(&known).is_none());
+        known.resources.push(' ');
+        assert_eq!(refresh(&known).unwrap().state, opened.state);
         let entity:String=conn.query_row("SELECT entity_id FROM entity_identities WHERE entity_kind='whiteboard-content' AND local_id=?",[opened.content_id],|r|r.get(0)).unwrap();
         assert!(open(
             &conn,
             Target::Reference {
                 source: "unrelated".into(),
                 entity: entity.clone()
-            }
+            },
+            None
         )
         .is_err());
         let target = Target::Reference {
@@ -1152,7 +1225,7 @@ mod tests {
         let rolled_back = catalog(&conn, false).unwrap().remove(0);
         assert_eq!(rolled_back.title, "笔记");
         assert!(rolled_back.tags.is_empty());
-        let after = open(&conn, target).unwrap();
+        let after = open(&conn, target, None).unwrap().unwrap();
         assert_eq!(after.version, updated);
         assert_eq!(STANDARD.decode(after.state).unwrap(), b"new");
         let marker: String = conn
@@ -1188,11 +1261,17 @@ mod tests {
         };
         let id = page();
         let hidden = page_write(added, "undo", -1).unwrap();
-        assert!(open(&conn, Target::Page { id }).is_err());
+        assert!(open(&conn, Target::Page { id }, None).is_err());
         assert!(page_write(hidden.clone(), "bad index", 0).is_err());
         page_write(hidden, "restored", 1).unwrap();
         assert_eq!(page(), id);
-        assert_eq!(open(&conn, Target::Page { id }).unwrap().page_id, "b");
+        assert_eq!(
+            open(&conn, Target::Page { id }, None)
+                .unwrap()
+                .unwrap()
+                .page_id,
+            "b"
+        );
     }
 
     #[test]

@@ -25,6 +25,7 @@ import {
   type WhiteboardDocumentOpen,
 } from "@tau/collaboration/whiteboard-session";
 import { type Version, type StoredBoard, projection, candidate } from "./checkpoint";
+import { CheckpointEncoder } from "./checkpointEncoder";
 
 import * as Y from "yjs";
 import {
@@ -112,10 +113,15 @@ const events = new Set<(event: WhiteboardDocumentEvent) => void>();
 async function request<T>(
   context: ContentWriteContext,
   command: string,
-  args: Record<string, unknown> = {}
+  args: Record<string, unknown> | ArrayBuffer = {}
 ) {
   assertContentWriteContext(context);
-  const result = await invoke<T>(command, { ...args, context });
+  // Tauri 在原生请求通道不可用时会切到 JSON 消息。避免把每个字节展开为一个数字。
+  const body =
+    args instanceof ArrayBuffer
+      ? Object.assign(args, { toJSON: () => JSON.parse(new TextDecoder().decode(args)) })
+      : { ...args, context };
+  const result = await invoke<T>(command, body);
   assertContentWriteContext(context);
   return result;
 }
@@ -580,6 +586,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   const { documentId, epoch, sourceId, baselineId } = base.version;
   const key = "whiteboard:" + documentId;
   const initial = unpack(context, base);
+  const encoder = new CheckpointEncoder(context);
   const scope = whiteboardDraftScope(initial.identity);
   let resources = aliases(base);
   type ResourceDraft = PendingWhiteboardUpdate & {
@@ -609,8 +616,17 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
     },
     remove: ids => boardOutbox.remove(ids),
   };
-  const latest = async () => {
-    const row = await read({ kind: "document", id: documentId });
+  const latest = async (conditional = false) => {
+    const target = { kind: "document", id: documentId } as const;
+    const { version, resources, standalone } = base;
+    const row = conditional
+      ? await request<StoredBoard | null>(context, "whiteboard_open", {
+          target,
+          known: { version, resources, standalone },
+        })
+      : await read(target);
+    if (row === null && conditional) return base;
+    if (!row) throw new Error("白板检查点不完整");
     const v = row.version;
     if (
       v.documentId !== documentId ||
@@ -666,14 +682,14 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
             )
               throw new Error("手写原件与已有记录不一致，草稿已保留");
           }
-          const payload = await candidate(
+          const payload = await encoder.encode(
             base,
             update,
             sealed.size ? new Map([...staged, ...sealed]) : staged
           );
           let version: Version;
           try {
-            version = await request<Version>(context, "whiteboard_save", { payload });
+            version = await request<Version>(context, "whiteboard_save", payload.request);
           } catch (error) {
             if (attempt !== 0 || !String(error).includes("WHITEBOARD_CHANGED")) throw error;
             // 复制刚安装了更新。接收新基线后只重放本次增量，二次冲突保留草稿。
@@ -718,6 +734,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   owners.add(client.viewId);
   writers.set(scope, owners);
   const releaseOwner = () => {
+    encoder.close();
     owners.delete(client.viewId);
     if (!owners.size) writers.delete(scope);
   };
@@ -733,7 +750,7 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
   const refresh = () =>
     serializeContentWrite(context, key, async () => {
       if (disposed) return;
-      const row = await latest();
+      const row = await latest(true);
       if (!disposed) {
         adopt(row);
         for (const retry of missing) retry();

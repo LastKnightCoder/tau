@@ -7,6 +7,7 @@ class InkTrace {
   let start: TimeInterval
   private var path = CGMutablePath()
   private var tail: CGMutablePath?
+  private(set) var strokeArea = CGRect.null
   private(set) var points: [Float] = []
   var raw: [Float] = []
   var cooked: [Float] = []
@@ -81,10 +82,13 @@ class InkTrace {
   }
 
   private func appendPath(_ rows: [Float], _ offset: Int, _ end: Int, _ path: CGMutablePath) {
+    guard offset < end else { return }
     for index in stride(from: offset, to: end, by: 4) {
       let x = CGFloat(rows[index])
       let y = CGFloat(rows[index + 1])
       let r = CGFloat(rows[index + 2]) / 2
+      // 切线在相邻两圆的外框内。保留旧笔锋的覆盖范围，收笔修正时一起清掉。
+      strokeArea = strokeArea.union(CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
       path.move(to: CGPoint(x: x + r, y: y))
       path.addArc(
         center: CGPoint(x: x, y: y), radius: r, startAngle: 0,

@@ -15,6 +15,14 @@ struct InkLayout: Decodable {
 }
 
 private extension InkTrace {
+  func displayRect(width: CGFloat) -> CGRect {
+    let box = strokeArea
+    guard !box.isNull else { return .null }
+    let scale = width / spec.units
+    return box.applying(CGAffineTransform(scaleX: scale, y: scale))
+      .insetBy(dx: -2, dy: -2).integral
+  }
+
   func draw(_ ctx: CGContext, width: CGFloat) {
     ctx.saveGState()
     let ratio = width / spec.units
@@ -109,13 +117,37 @@ final class InkView: UIView {
 
   override func draw(_ rect: CGRect) {
     guard let ctx = UIGraphicsGetCurrentContext() else { return }
-    for control in controls {
+    for control in controls where control.intersects(rect) {
       ctx.addRect(bounds)
       ctx.addRect(control)
       ctx.clip(using: .evenOdd)
     }
-    for stroke in pending { stroke.draw(ctx, width: bounds.width) }
-    current?.draw(ctx, width: bounds.width)
+    for stroke in pending where stroke.displayRect(width: bounds.width).intersects(rect) {
+      stroke.draw(ctx, width: bounds.width)
+    }
+    if let current, current.displayRect(width: bounds.width).intersects(rect) {
+      current.draw(ctx, width: bounds.width)
+    }
+  }
+
+  private func invalidate(_ trace: InkTrace) {
+    var rect = trace.displayRect(width: bounds.width).intersection(bounds)
+    guard !rect.isEmpty else { return }
+    // 在笔画中间裁切会改变边缘抗锯齿，重画与脏区相交的完整笔画。
+    var previous: CGRect
+    repeat {
+      previous = rect
+      if let current {
+        let box = current.displayRect(width: bounds.width)
+        if rect.intersects(box) { rect = rect.union(box) }
+      }
+      for stroke in pending {
+        let box = stroke.displayRect(width: bounds.width)
+        if rect.intersects(box) { rect = rect.union(box) }
+      }
+      rect = rect.intersection(bounds)
+    } while rect != previous
+    setNeedsDisplay(rect)
   }
 
   @objc private func background() {
@@ -129,22 +161,17 @@ final class InkView: UIView {
     channel?.send(["kind": "cancel", "epoch": trace.spec.epoch, "id": trace.id] as JsonObject)
     current = nil
     owner = nil
-    setNeedsDisplay()
+    invalidate(trace)
   }
 
   private func append(_ rows: [Float]) -> Bool {
     guard let trace = current else { return false }
-    let offset = trace.cooked.count
     guard trace.append(rows) else {
       cancel()
       channel?.send(["kind": "error", "id": trace.id, "epoch": trace.spec.epoch] as JsonObject)
       return false
     }
-    if trace.spec.alpha < 1 && !trace.spec.refine && trace.cooked.count > offset {
-      setNeedsDisplay(trace.markerBounds(from: offset, width: bounds.width))
-    } else {
-      setNeedsDisplay()
-    }
+    invalidate(trace)
     return true
   }
 
@@ -159,7 +186,7 @@ final class InkView: UIView {
     metrics.count(.ended)
     metrics.count(.samples, by: trace.raw.count / 4)
     pending.append(trace)
-    setNeedsDisplay()
+    invalidate(trace)
     channel?.send([
       "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id, "raw": trace.raw
     ] as JsonObject)
@@ -168,9 +195,9 @@ final class InkView: UIView {
   func acknowledge(id: Int, accepted: Bool) {
     guard let index = pending.firstIndex(where: { $0.id == id }) else { return }
     metrics.count(accepted ? .accepted : .rejected)
-    pending.remove(at: index)
+    let trace = pending.remove(at: index)
     if spec?.enabled == false && pending.isEmpty { isHidden = true }
-    setNeedsDisplay()
+    invalidate(trace)
   }
 
   private func sample(_ touch: UITouch, event: UIEvent?) {

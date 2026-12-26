@@ -34,7 +34,7 @@ export function projection(model: WhiteboardModel, documentId: string, previous?
 
 // 每次只接纳已进入草稿队列的批次，不能把活动画布中下一笔的半成品带进检查点。
 export async function candidate(
-  base: StoredBoard,
+  base: Pick<StoredBoard, "version" | "state" | "standalone">,
   update: Uint8Array,
   staged: ReadonlyMap<string, ResourceAlias> = new Map()
 ) {
