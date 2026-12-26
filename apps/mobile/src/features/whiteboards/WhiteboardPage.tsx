@@ -19,6 +19,7 @@ import {
   Minimize2,
   Minus,
   MousePointer2,
+  PanelRight,
   PenTool,
   Play,
   Plus,
@@ -277,7 +278,11 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   const [paused, setPaused] = useState(false);
   const [pagesOpen, setPagesOpen] = useState(false);
   const [page, setPage] = useState(session.pageId);
-  const [boardHud, setBoardHud] = useState({ zoom: 100, tool: SELECT_TOOL_ID });
+  const [boardHud, setBoardHud] = useState({
+    zoom: 100,
+    tool: SELECT_TOOL_ID,
+    hasSelection: false,
+  });
 
   const room = session.room;
   const inking = !room && !pagesOpen && !panel && boardHud.tool === HANDWRITE_TOOL_ID;
@@ -390,10 +395,11 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
       const sync = () => {
         const nextZoom = Math.max(10, Math.round(board.viewPort.zoom * 100));
         const nextTool = board.activeTool;
+        const nextHasSelection = board.selection.selectedElements.length > 0;
         setBoardHud(prev =>
-          prev.zoom === nextZoom && prev.tool === nextTool
+          prev.zoom === nextZoom && prev.tool === nextTool && prev.hasSelection === nextHasSelection
             ? prev
-            : { zoom: nextZoom, tool: nextTool }
+            : { zoom: nextZoom, tool: nextTool, hasSelection: nextHasSelection }
         );
       };
       sync();
@@ -485,16 +491,25 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
 
   const isInkMode = boardHud.tool === HANDWRITE_TOOL_ID;
   const dockedOutline = display === "outline" && windowClass === "wide";
+  const dockedInspector = display === "properties" && !isPhone;
   useLayoutEffect(() => {
     if (!isInkMode) return;
-    if (display && !dockedOutline) setDisplay(null);
+    if (display && !dockedOutline && !dockedInspector) setDisplay(null);
     if (find) setFind(false);
-  }, [display, dockedOutline, find, isInkMode]);
+  }, [display, dockedInspector, dockedOutline, find, isInkMode]);
 
-  // 宽屏大纲已经从画布中分出独立区域，手写层沿用剩余画布的真实边界。
+  // 宽屏大纲与右侧停靠属性栏已经从画布中分出独立区域，手写层沿用剩余画布的真实边界。
   const nativeAllowed =
     canEdit &&
-    !(paused || panel || pagesOpen || typing || find || (display && !dockedOutline) || presenting);
+    !(
+      paused ||
+      panel ||
+      pagesOpen ||
+      typing ||
+      find ||
+      (display && !dockedOutline && !dockedInspector) ||
+      presenting
+    );
   useLayoutEffect(() => {
     pen.enable(nativeAllowed);
   }, [pen, nativeAllowed]);
@@ -625,7 +640,9 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
               readonly={!canEdit}
               showStatusBar={display === "grid"}
               showSidebar={display === "outline"}
-              showAttributeSetter={display === "properties"}
+              showAttributeSetter={false}
+              showInspectorDock={dockedInspector}
+              onCloseInspectorDock={() => setDisplay(null)}
               onPresentationModeChange={setPresenting}
               className="h-full w-full"
             />
@@ -752,16 +769,17 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                 </div>
               </>
             ) : (
-              /* iPad 顶栏左、右两段胶囊（中段由 Dock.tsx 居中对齐呈现） */
+              /* iPad 顶栏左、右两段胶囊（中段由 Dock.tsx 居中对齐呈现，统一采用图标在上、文字在下） */
               <>
                 <div className="wb-float-pill pointer-events-auto flex min-w-0 items-center gap-0.5 p-1">
                   <button
                     type="button"
                     aria-label={t("whiteboard.back")}
                     onClick={() => nav.goBack("ui")}
-                    className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px]"
+                    className="text-ink-2 hover:bg-hover wb-ipad-top-tile"
                   >
-                    <ChevronLeft size={20} strokeWidth={2.2} />
+                    <ChevronLeft size={18} strokeWidth={2.2} />
+                    <span>{t("whiteboard.detail.backShort")}</span>
                   </button>
                   <button
                     type="button"
@@ -769,15 +787,16 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                     aria-pressed={display === "outline"}
                     onClick={() => toggleDisplay("outline")}
                     className={cn(
-                      "grid h-[38px] w-[38px] shrink-0 place-items-center rounded-[10px] transition-colors",
+                      "wb-ipad-top-tile transition-colors",
                       display === "outline"
-                        ? "bg-accent-soft text-accent-text"
+                        ? "bg-accent-soft text-accent-text font-bold"
                         : "text-ink-2 hover:bg-hover"
                     )}
                   >
-                    <ListTree size={18} />
+                    <ListTree size={17} />
+                    <span>{t("whiteboard.detail.outlineTool")}</span>
                   </button>
-                  <span className="bg-line-1 mx-0.5 h-5 w-px shrink-0" aria-hidden />
+                  <span className="bg-line-1 mx-0.5 h-6 w-px shrink-0" aria-hidden />
                   <button
                     type="button"
                     aria-label={t("whiteboard.pages")}
@@ -785,7 +804,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                     onClick={() => {
                       if (!pen.busy) setPagesOpen(true);
                     }}
-                    className="text-ink-1 hover:bg-hover wb-board-title flex h-[38px] min-w-0 items-center gap-1 rounded-[10px] px-2 text-[13.5px] font-bold"
+                    className="text-ink-1 hover:bg-hover wb-board-title flex h-[46px] min-w-0 items-center gap-1 rounded-[11px] px-2 text-[13px] font-bold"
                   >
                     <span className="truncate">{boardTitle}</span>
                     <ChevronDown size={14} className="text-ink-3 shrink-0" />
@@ -798,7 +817,7 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                       type="button"
                       onClick={handleRoom}
                       className={cn(
-                        "inline-flex h-8 items-center gap-1.5 rounded-[9px] px-2.5 text-[12px] font-bold",
+                        "inline-flex h-9 items-center gap-1.5 rounded-[10px] px-2.5 text-[12px] font-bold",
                         roomPillTone
                       )}
                     >
@@ -813,11 +832,29 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                         onClick={() => {
                           if (!pen.busy) setPanel("publish");
                         }}
-                        className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] place-items-center rounded-[10px]"
+                        className="text-ink-2 hover:bg-hover wb-ipad-top-tile"
                       >
-                        <Users size={18} />
+                        <Users size={17} />
+                        <span>{t("whiteboard.detail.shareShort")}</span>
                       </button>
                     )
+                  )}
+                  {canEdit && (
+                    <button
+                      type="button"
+                      aria-label={t("whiteboard.properties")}
+                      aria-pressed={display === "properties"}
+                      onClick={() => toggleDisplay("properties")}
+                      className={cn(
+                        "wb-ipad-top-tile transition-colors",
+                        display === "properties"
+                          ? "bg-accent-soft text-accent-text font-bold"
+                          : "text-ink-2 hover:bg-hover"
+                      )}
+                    >
+                      <PanelRight size={17} />
+                      <span>{t("whiteboard.detail.propsShort")}</span>
+                    </button>
                   )}
                   <button
                     type="button"
@@ -825,9 +862,10 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                     onClick={() => {
                       if (!pen.busy) setPanel("present");
                     }}
-                    className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] place-items-center rounded-[10px]"
+                    className="text-ink-2 hover:bg-hover wb-ipad-top-tile"
                   >
-                    <Play size={17} />
+                    <Play size={16} />
+                    <span>{t("whiteboard.detail.presentShort")}</span>
                   </button>
                   <button
                     type="button"
@@ -838,24 +876,21 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
                       setFind(false);
                       setFocusMode(true);
                     }}
-                    className="text-ink-2 hover:bg-hover grid h-[38px] w-[38px] place-items-center rounded-[10px]"
+                    className="text-ink-2 hover:bg-hover wb-ipad-top-tile"
                   >
-                    <Maximize2 size={17} />
+                    <Maximize2 size={16} />
+                    <span>{t("whiteboard.detail.focusShort")}</span>
                   </button>
                   <button
                     type="button"
-                    aria-label={t(display ? "whiteboard.detail.closePanel" : "whiteboard.actions")}
+                    aria-label={t("whiteboard.actions")}
                     onClick={() => {
-                      if (pen.busy) return;
-                      if (display) setDisplay(null);
-                      else setPanel("menu");
+                      if (!pen.busy) setPanel("menu");
                     }}
-                    className={cn(
-                      "grid h-[38px] w-[38px] place-items-center rounded-[10px]",
-                      display ? "bg-accent-soft text-accent-text" : "text-ink-2 hover:bg-hover"
-                    )}
+                    className="text-ink-2 hover:bg-hover wb-ipad-top-tile"
                   >
-                    {display ? <X size={18} /> : <Ellipsis size={19} />}
+                    <Ellipsis size={18} />
+                    <span>{t("whiteboard.detail.menuShort")}</span>
                   </button>
                 </div>
               </>
@@ -883,89 +918,93 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
 
         {find && <BoardFind key={page} binding={binding} close={() => setFind(false)} />}
 
-        {/* 手机底部 5 槽悬浮工具岛（选择 / 手写 / + 插入 / 大纲 / 适配缩放） */}
-        {isPhone && !typing && !presenting && !focusMode && (
-          <div
-            role="toolbar"
-            aria-label={t("whiteboard.actions")}
-            className="wb-float-pill wb-phone-tools absolute bottom-[calc(var(--mobile-screen-safe-bottom,0px)+12px)] left-1/2 z-25 flex -translate-x-1/2 items-center gap-1 rounded-[18px] px-1.5 py-1.5 shadow-[var(--tau-shadow-float)]"
-          >
-            <button
-              type="button"
-              aria-pressed={boardHud.tool === SELECT_TOOL_ID}
-              onClick={() => {
-                if (canNavigate()) binding.board?.setActiveTool(SELECT_TOOL_ID);
-              }}
-              className={cn(
-                "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors",
-                boardHud.tool === SELECT_TOOL_ID
-                  ? "bg-accent-soft text-accent-text"
-                  : "text-ink-2 active:bg-hover"
-              )}
+        {/* 手机底部 5 槽悬浮工具岛（未选中元素时呈现；选中元素时原位让位给上下文选区操作坞） */}
+        {isPhone &&
+          !typing &&
+          !presenting &&
+          !focusMode &&
+          !(canEdit && boardHud.hasSelection && boardHud.tool === SELECT_TOOL_ID) && (
+            <div
+              role="toolbar"
+              aria-label={t("whiteboard.actions")}
+              className="wb-float-pill wb-phone-tools absolute bottom-[calc(var(--mobile-screen-safe-bottom,0px)+12px)] left-1/2 z-25 flex -translate-x-1/2 items-center gap-1 rounded-[18px] px-1.5 py-1.5 shadow-[var(--tau-shadow-float)]"
             >
-              <MousePointer2 size={17} />
-              <span>{t("whiteboard.detail.selectTool")}</span>
-            </button>
+              <button
+                type="button"
+                aria-pressed={boardHud.tool === SELECT_TOOL_ID}
+                onClick={() => {
+                  if (canNavigate()) binding.board?.setActiveTool(SELECT_TOOL_ID);
+                }}
+                className={cn(
+                  "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors",
+                  boardHud.tool === SELECT_TOOL_ID
+                    ? "bg-accent-soft text-accent-text"
+                    : "text-ink-2 active:bg-hover"
+                )}
+              >
+                <MousePointer2 size={17} />
+                <span>{t("whiteboard.detail.selectTool")}</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={!canEdit}
-              aria-pressed={isInkMode}
-              onClick={() => {
-                if (!canNavigate()) return;
-                setDisplay(null);
-                setFind(false);
-                if (isInkMode) binding.board?.setActiveTool(SELECT_TOOL_ID);
-                else binding.board?.setActiveTool(HANDWRITE_TOOL_ID);
-              }}
-              className={cn(
-                "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors disabled:opacity-40",
-                isInkMode ? "bg-accent-soft text-accent-text" : "text-ink-2 active:bg-hover"
-              )}
-            >
-              <PenTool size={17} />
-              <span>{t("whiteboard.detail.handwriteTool")}</span>
-            </button>
+              <button
+                type="button"
+                disabled={!canEdit}
+                aria-pressed={isInkMode}
+                onClick={() => {
+                  if (!canNavigate()) return;
+                  setDisplay(null);
+                  setFind(false);
+                  if (isInkMode) binding.board?.setActiveTool(SELECT_TOOL_ID);
+                  else binding.board?.setActiveTool(HANDWRITE_TOOL_ID);
+                }}
+                className={cn(
+                  "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors disabled:opacity-40",
+                  isInkMode ? "bg-accent-soft text-accent-text" : "text-ink-2 active:bg-hover"
+                )}
+              >
+                <PenTool size={17} />
+                <span>{t("whiteboard.detail.handwriteTool")}</span>
+              </button>
 
-            <button
-              type="button"
-              disabled={!canEdit}
-              aria-label={t("whiteboard.insert")}
-              onClick={() => {
-                if (!pen.busy) setPanel("insert");
-              }}
-              className="bg-accent text-ink-inverse shadow-lift grid h-11 w-12 place-items-center rounded-[13px] transition-opacity active:opacity-90 disabled:opacity-40"
-            >
-              <Plus size={21} strokeWidth={2.5} />
-            </button>
+              <button
+                type="button"
+                disabled={!canEdit}
+                aria-label={t("whiteboard.insert")}
+                onClick={() => {
+                  if (!pen.busy) setPanel("insert");
+                }}
+                className="bg-accent text-ink-inverse shadow-lift grid h-11 w-12 place-items-center rounded-[13px] transition-opacity active:opacity-90 disabled:opacity-40"
+              >
+                <Plus size={21} strokeWidth={2.5} />
+              </button>
 
-            <button
-              type="button"
-              aria-pressed={display === "outline"}
-              onClick={() => toggleDisplay("outline")}
-              className={cn(
-                "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors",
-                display === "outline"
-                  ? "bg-accent-soft text-accent-text"
-                  : "text-ink-2 active:bg-hover"
-              )}
-            >
-              <ListTree size={17} />
-              <span>{t("whiteboard.detail.outlineTool")}</span>
-            </button>
+              <button
+                type="button"
+                aria-pressed={display === "outline"}
+                onClick={() => toggleDisplay("outline")}
+                className={cn(
+                  "flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold transition-colors",
+                  display === "outline"
+                    ? "bg-accent-soft text-accent-text"
+                    : "text-ink-2 active:bg-hover"
+                )}
+              >
+                <ListTree size={17} />
+                <span>{t("whiteboard.detail.outlineTool")}</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (canNavigate()) control.current?.fitAllElements(32, true);
-              }}
-              className="text-ink-2 active:bg-hover flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold"
-            >
-              <span className="text-[11.5px] font-bold tabular-nums">{boardHud.zoom}%</span>
-              <span>{t("whiteboard.detail.fitTool")}</span>
-            </button>
-          </div>
-        )}
+              <button
+                type="button"
+                onClick={() => {
+                  if (canNavigate()) control.current?.fitAllElements(32, true);
+                }}
+                className="text-ink-2 active:bg-hover flex h-11 min-w-[52px] flex-col items-center justify-center gap-0.5 rounded-[12px] px-2 text-[10px] font-semibold"
+              >
+                <span className="text-[11.5px] font-bold tabular-nums">{boardHud.zoom}%</span>
+                <span>{t("whiteboard.detail.fitTool")}</span>
+              </button>
+            </div>
+          )}
 
         {/* iPad 右下缩放与本页查找胶囊（展开完整网格状态栏时让位避免重叠） */}
         {!isPhone && !typing && !presenting && !focusMode && display !== "grid" && (

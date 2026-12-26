@@ -268,5 +268,11 @@
   "whiteboard.detail.roomOfflineShort": "離線",
   "whiteboard.detail.roomPendingShort": "同步中",
   "whiteboard.detail.roomBlockedShort": "需重開",
+  "whiteboard.detail.backShort": "返回",
+  "whiteboard.detail.propsShort": "屬性",
+  "whiteboard.detail.presentShort": "簡報",
+  "whiteboard.detail.focusShort": "專注",
+  "whiteboard.detail.menuShort": "選單",
+  "whiteboard.detail.shareShort": "共享",
   "feature.ebooks": "電子書"
 }

@@ -19,11 +19,28 @@
 }
 
 .board-paper {
-  --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 64px);
+  --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 70px);
   --wb-controls-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 64px);
   --wb-ink-selection-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 116px);
   touch-action: none;
   overscroll-behavior: contain;
+}
+
+.wb-ipad-top-tile {
+  min-width: 44px;
+  height: 46px;
+  padding: 2px 6px;
+  border-radius: 11px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+  flex: none;
 }
 
 /* ── 统一悬浮暖纸胶囊 Chrome ── */
@@ -41,7 +58,7 @@
 }
 
 .mobile-whiteboard .wb-board-title {
-  max-width: clamp(80px, 50cqw - 302px - var(--mobile-safe-left, 0px), 196px);
+  max-width: clamp(112px, 50cqw - 356px - var(--mobile-safe-left, 0px), 228px);
 }
 
 .board-shapes button {
@@ -56,35 +73,35 @@
   color: var(--tau-accent-text);
 }
 .board-paper .wb-ink.tablet {
-  --wb-ink-selection-top: calc(var(--ink-panel-top) + 54px);
-  --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 64px);
+  --wb-ink-selection-top: calc(var(--ink-panel-top) + 60px);
+  --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 70px);
 }
 
 .board-paper .wb-ink .ink-readonly,
 .board-paper .wb-ink .ink-error {
-  top: calc(var(--mobile-safe-top, 0px) + 64px);
+  top: calc(var(--mobile-safe-top, 0px) + 70px);
 }
 
 .board-paper .wb-ink.tablet .toolbar-primary {
   top: calc(var(--mobile-safe-top, 0px) + 8px);
   border-radius: 14px;
-  padding: 4px 6px;
+  padding: 4px 5px;
   gap: 2px;
 }
 
 .board-paper .wb-ink.tablet .toolbar-primary :is(.chrome-btn, .pen-slot-btn) {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
+  min-width: 45px;
+  height: 46px;
+  border-radius: 11px;
 }
 
 .board-paper .wb-ink.tablet .ink-tray-bar {
-  top: calc(var(--mobile-safe-top, 0px) + 62px);
+  top: calc(var(--mobile-safe-top, 0px) + 70px);
 }
 
 .board-paper .wb-ink.tablet .ink-tray-bar :is(.chrome-btn, .pen-slot-btn) {
-  width: 38px;
-  height: 36px;
+  min-width: 46px;
+  height: 44px;
 }
 
 .board-paper .wb-ink.tablet .ink-tray-bar .quick-hit {
@@ -97,26 +114,34 @@
   height: 32px;
 }
 
-/* 平板窄屏收紧间距，侧栏展开时工具栏移到下一行。 */
-@container (600px <= width < 960px) {
+/* 平板竖屏、窄横屏或左右停靠栏开启时，中段主工具栏自动沉降一行避免与左右顶栏胶囊碰撞。 */
+@container (600px <= width < 1020px) {
+  .board-paper {
+    --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
+  .mobile-whiteboard .wb-board-title {
+    max-width: clamp(
+      140px,
+      100cqw - 396px - var(--mobile-safe-left, 0px) - var(--mobile-safe-right, 0px),
+      280px
+    );
+  }
+
+  .board-paper .wb-ink.tablet {
+    --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
   .board-paper .wb-ink.tablet .toolbar-primary {
+    top: calc(var(--mobile-safe-top, 0px) + 66px);
     padding: 3px 4px;
     gap: 1px;
   }
 
   .board-paper .wb-ink.tablet .toolbar-primary :is(.chrome-btn, .pen-slot-btn) {
-    width: 34px;
-    height: 36px;
-  }
-}
-
-@container (600px <= width < 800px) {
-  .board-paper .wb-ink.tablet {
-    --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 108px);
-  }
-
-  .board-paper .wb-ink.tablet .toolbar-primary {
-    top: calc(var(--mobile-safe-top, 0px) + 60px);
+    min-width: 42px;
+    height: 44px;
+    padding-inline: 4px;
   }
 
   .board-paper .wb-ink.tablet .ink-tray-bar {
@@ -125,23 +150,43 @@
 }
 
 @container (width >= 600px) {
-  .mobile-whiteboard[data-panel="outline"] .board-paper .wb-ink.tablet {
-    --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 108px);
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"]) .wb-board-title {
+    max-width: clamp(
+      140px,
+      100cqw - 396px - var(--mobile-safe-left, 0px) - var(--mobile-safe-right, 0px),
+      280px
+    );
   }
 
-  .mobile-whiteboard[data-panel="outline"] .board-paper .wb-ink.tablet .toolbar-primary {
-    top: calc(var(--mobile-safe-top, 0px) + 60px);
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"]) .board-paper {
+    --wb-controls-top: calc(var(--mobile-safe-top, 0px) + 126px);
   }
 
-  .mobile-whiteboard[data-panel="outline"] .board-paper .wb-ink.tablet .ink-tray-bar {
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"])
+    .board-paper
+    .wb-ink.tablet {
+    --ink-panel-top: calc(var(--mobile-safe-top, 0px) + 126px);
+  }
+
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"])
+    .board-paper
+    .wb-ink.tablet
+    .toolbar-primary {
+    top: calc(var(--mobile-safe-top, 0px) + 66px);
+  }
+
+  .mobile-whiteboard:is([data-panel="outline"], [data-panel="properties"])
+    .board-paper
+    .wb-ink.tablet
+    .ink-tray-bar {
     top: var(--ink-panel-top);
   }
 }
 
-/* ── 大纲侧栏避让顶栏与底栏；手机端以暖纸抽屉浮层展开，不挤压画布视口 ── */
+/* ── 大纲侧栏与停靠属性栏避让顶栏与底栏；手机端以暖纸抽屉浮层展开，不挤压画布视口 ── */
 .mobile-whiteboard .board-paper aside[aria-label] {
   background: var(--tau-bg-surface);
-  padding-top: calc(var(--mobile-safe-top, 0px) + 56px);
+  padding-top: calc(var(--mobile-safe-top, 0px) + 66px);
   padding-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 12px);
 }
 
@@ -194,8 +239,8 @@
   }
 
   .board-paper .wb-ink.tablet .ink-tray-bar.is-compact :is(.chrome-btn, .pen-slot-btn) {
-    width: 38px;
-    height: 36px;
+    min-width: 46px;
+    height: 44px;
   }
 }
 
@@ -211,18 +256,32 @@
 
 /* 专注、输入和演示时只隐藏控件，保留手写输入层。 */
 .mobile-whiteboard[data-typing]
-  :is(.board-tabs, .wb-ink .toolbar-primary, .wb-ink .ink-tray-bar, .wb-ink .touch-selection) {
+  :is(
+    .board-tabs,
+    .wb-ink .toolbar-primary,
+    .wb-ink .ink-tray-bar,
+    .wb-ink .touch-selection,
+    .wb-ink .touch-subpanel,
+    .wb-ink .touch-additive-layer
+  ) {
   display: none;
 }
 
 .mobile-whiteboard[data-focus]
-  :is(.board-tabs, .wb-ink .chrome-bar, .wb-ink .ink-detail, [data-wb-create-hint]),
-.mobile-whiteboard[data-finding] .wb-ink :is(.toolbar-primary, .touch-selection),
+  :is(
+    .board-tabs,
+    .wb-ink .chrome-bar,
+    .wb-ink .touch-phone-sel-dock,
+    .wb-ink .touch-subpanel,
+    .wb-ink .touch-additive-layer,
+    .wb-ink .ink-detail,
+    [data-wb-create-hint]
+  ),
+.mobile-whiteboard[data-finding] .wb-ink :is(.toolbar-primary, .touch-selection, .touch-subpanel),
 .mobile-whiteboard[data-panel="grid"] :is(.board-tabs, .wb-phone-tools) {
   display: none;
 }
 
-.mobile-whiteboard[data-panel="properties"] :is(.touch-selection, .toolbar-primary),
 .mobile-whiteboard[data-panel="outline"] .board-tabs,
 .mobile-whiteboard[data-panel="grid"] .toolbar-primary,
 .mobile-whiteboard[data-presenting] .board-tabs {

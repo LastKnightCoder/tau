@@ -268,5 +268,11 @@
   "whiteboard.detail.roomOfflineShort": "Offline",
   "whiteboard.detail.roomPendingShort": "Syncing",
   "whiteboard.detail.roomBlockedShort": "Reopen",
+  "whiteboard.detail.backShort": "Back",
+  "whiteboard.detail.propsShort": "Style",
+  "whiteboard.detail.presentShort": "Play",
+  "whiteboard.detail.focusShort": "Focus",
+  "whiteboard.detail.menuShort": "Menu",
+  "whiteboard.detail.shareShort": "Share",
   "feature.ebooks": "Ebooks"
 }

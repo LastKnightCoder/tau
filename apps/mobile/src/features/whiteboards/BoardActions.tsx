@@ -63,6 +63,7 @@ import { useMobileI18n } from "../../services/i18n-react";
 import { toast } from "../../components/toast";
 import BottomSheet from "../../components/BottomSheet";
 import { useNavigator } from "../../router";
+import { useWindowClass } from "../../router/windowClass";
 import type { MobileBoardSession } from "./session";
 import { ReferencePicker } from "./BoardReferences";
 import { checkedUrl, openBoardSource } from "./boardSource";
@@ -189,6 +190,7 @@ export function BoardActions({
 }: Props) {
   const { t } = useMobileI18n();
   const nav = useNavigator();
+  const isPhone = useWindowClass() === "compact";
   const [busy, setBusy] = useState(false);
   const [value, setValue] = useState("");
   const [revision, redraw] = useState(0);
@@ -579,6 +581,7 @@ export function BoardActions({
                 display === "outline"
               )}
               {editable &&
+                !isPhone &&
                 action(
                   t("whiteboard.properties"),
                   SlidersHorizontal,

@@ -64,6 +64,7 @@ import CreateToolHint from "./components/CreateToolHint";
 import HandwriteToolBar from "./components/HandwriteToolBar";
 import ReadonlyNotice from "./components/ReadonlyNotice";
 import AttributeSetter from "./components/AttributeSetter";
+import { TouchInspectorDock } from "./components/Toolbar/TouchSelection";
 import PresentationCreator from "./components/PresentationCreator";
 import PresentationMode from "./components/PresentationMode";
 import StatusBar from "./components/StatusBar";
@@ -136,6 +137,8 @@ export interface WhiteboardProps {
   showSidebar?: boolean;
   showToolbar?: boolean;
   showAttributeSetter?: boolean;
+  showInspectorDock?: boolean;
+  onCloseInspectorDock?: () => void;
   showStatusBar?: boolean;
   /** 宿主追加在右下状态栏末尾的控件（如协作入口），演示模式下随状态栏隐藏 */
   statusBarEnd?: React.ReactNode;
@@ -283,6 +286,8 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
       showSidebar = false,
       showToolbar,
       showAttributeSetter,
+      showInspectorDock = false,
+      onCloseInspectorDock,
       showStatusBar = true,
       statusBarEnd,
       onPresentationModeChange,
@@ -1074,6 +1079,10 @@ const WhiteboardCanvas = forwardRef<WhiteboardRef, WhiteboardProps & { board: Bo
                         />
                         {extensionsRuntime.renderLayers("canvas")}
                       </div>
+
+                      {showInspectorDock && !isPresentationMode && !readonly && (
+                        <TouchInspectorDock onClose={() => onCloseInspectorDock?.()} />
+                      )}
 
                       {extensionsRuntime.renderLayers("outside")}
                     </div>

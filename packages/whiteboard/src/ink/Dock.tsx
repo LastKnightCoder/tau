@@ -67,9 +67,15 @@ type Props = {
 };
 const sizes = ["thin", "standard", "thick", "bold"] as const;
 const penIcons = { pen: PenTool, mono: Pencil, high: Highlighter };
+const penShortKeys = {
+  pen: "ink.penShort",
+  mono: "ink.monoShort",
+  high: "ink.highShort",
+} as const;
 const iconProps = { strokeWidth: 1.75, "aria-hidden": true };
 function IconButton({
   label,
+  shortLabel,
   children,
   onClick,
   disabled,
@@ -77,6 +83,7 @@ function IconButton({
   pressed,
 }: {
   label: string;
+  shortLabel?: string;
   children: ReactNode;
   onClick(): void;
   disabled?: boolean;
@@ -85,7 +92,7 @@ function IconButton({
 }) {
   return (
     <button
-      className="chrome-btn"
+      className={shortLabel ? "chrome-btn touch-labeled" : "chrome-btn"}
       type="button"
       title={label}
       aria-label={label}
@@ -95,6 +102,7 @@ function IconButton({
       onClick={onClick}
     >
       {children}
+      {shortLabel && <span className="touch-btn-caption">{shortLabel}</span>}
     </button>
   );
 }
@@ -299,10 +307,12 @@ export function Dock({
       <Ellipsis />
     </IconButton>
   );
+  const labeledTouch = Boolean(tablet && hostInsert);
   const history = (
     <>
       <IconButton
         label={t("ink.undo")}
+        shortLabel={labeledTouch ? t("ink.undo") : undefined}
         disabled={!model.binding.canUndo()}
         onClick={() => board.undo()}
       >
@@ -310,6 +320,7 @@ export function Dock({
       </IconButton>
       <IconButton
         label={t("ink.redo")}
+        shortLabel={labeledTouch ? t("ink.redo") : undefined}
         disabled={!model.binding.canRedo()}
         onClick={() => board.redo()}
       >
@@ -340,7 +351,7 @@ export function Dock({
           <button
             type="button"
             key={key}
-            className="pen-slot-btn"
+            className={labeledTouch ? "pen-slot-btn touch-labeled" : "pen-slot-btn"}
             title={`${t(`ink.${key}`)} (${i + 1}) · ${brush.width} px · ${Math.round(brush.opacity * 100)}%`}
             aria-label={t(`ink.${key}`)}
             aria-pressed={mode === key}
@@ -348,11 +359,12 @@ export function Dock({
             onClick={() => (mode === key ? toggle("brush") : choose(key))}
           >
             <Icon {...iconProps} />
+            {labeledTouch && <span className="touch-btn-caption">{t(penShortKeys[key])}</span>}
             <span
               className="pen-ink-indicator"
               style={{ backgroundColor: colorOf(brush.color, isDark) }}
             />
-            {mode === key && <span className="sub-tri" />}
+            {mode === key && !labeledTouch && <span className="sub-tri" />}
           </button>
         );
       })}
@@ -363,7 +375,7 @@ export function Dock({
           <button
             type="button"
             key={String(eraseWhole)}
-            className="pen-slot-btn"
+            className={labeledTouch ? "pen-slot-btn touch-labeled" : "pen-slot-btn"}
             aria-label={label}
             aria-pressed={selected}
             aria-expanded={selected && panel === "eraser"}
@@ -375,20 +387,27 @@ export function Dock({
             }}
           >
             <Eraser {...iconProps} fill="currentColor" fillOpacity={eraseWhole ? 0.45 : 0} />
-            <span className={eraseWhole ? "eraser-stroke" : "eraser-stroke partial"} />
-            {selected && <span className="sub-tri" />}
+            {labeledTouch ? (
+              <span className="touch-btn-caption">
+                {t(eraseWhole ? "ink.wholeEraser" : "ink.partialEraser")}
+              </span>
+            ) : (
+              <span className={eraseWhole ? "eraser-stroke" : "eraser-stroke partial"} />
+            )}
+            {selected && !labeledTouch && <span className="sub-tri" />}
           </button>
         );
       })}
       <button
         type="button"
-        className="pen-slot-btn"
+        className={labeledTouch ? "pen-slot-btn touch-labeled" : "pen-slot-btn"}
         aria-pressed={mode === "lasso"}
         title={t("ink.lasso") + " (L) · " + t(compact || tablet ? "ink.only" : "ink.hint")}
         aria-label={t("ink.lasso")}
         onClick={() => choose("lasso")}
       >
         <Lasso {...iconProps} />
+        {labeledTouch && <span className="touch-btn-caption">{t("ink.lassoShort")}</span>}
       </button>
     </>
   );
@@ -443,6 +462,7 @@ export function Dock({
   const settingsBtn = mode !== "lasso" && (
     <IconButton
       label={t(drawing ? "ink.detail" : "ink.eraserSettings")}
+      shortLabel={labeledTouch ? t("ink.settingsShort") : undefined}
       expanded={panel === "brush" || panel === "eraser"}
       onClick={() => toggle(drawing ? "brush" : "eraser")}
     >
@@ -472,6 +492,7 @@ export function Dock({
           )}
           <IconButton
             label={t("toolbar.select")}
+            shortLabel={labeledTouch ? t("toolbar.select") : undefined}
             pressed={board.activeTool === SELECT_TOOL_ID}
             onClick={() => board.setActiveTool(SELECT_TOOL_ID)}
           >
@@ -481,13 +502,14 @@ export function Dock({
             <>
               <button
                 type="button"
-                className="pen-slot-btn"
+                className="pen-slot-btn touch-labeled"
                 aria-label={t("toolbar.handwrite")}
                 title={t("toolbar.handwrite")}
                 aria-pressed={active}
                 onClick={() => (active ? board.setActiveTool(SELECT_TOOL_ID) : choose(last))}
               >
                 <PenTool {...iconProps} />
+                <span className="touch-btn-caption">{t("toolbar.handwrite")}</span>
                 <span
                   className="pen-ink-indicator"
                   style={{ backgroundColor: colorOf(pen.color, isDark) }}
@@ -495,6 +517,7 @@ export function Dock({
               </button>
               <IconButton
                 label={t("toolbar.text")}
+                shortLabel={t("toolbar.noteShort")}
                 pressed={board.activeTool === RICHTEXT_TOOL_ID}
                 onClick={() => board.setActiveTool(RICHTEXT_TOOL_ID)}
               >
@@ -502,6 +525,7 @@ export function Dock({
               </IconButton>
               <IconButton
                 label={t("toolbar.geometry")}
+                shortLabel={t("toolbar.geometry")}
                 pressed={board.activeTool === GEOMETRY_TOOL_ID}
                 expanded={panel === "geometry"}
                 onClick={() => toggle("geometry")}
@@ -512,6 +536,7 @@ export function Dock({
               </IconButton>
               <IconButton
                 label={t("toolbar.arrow")}
+                shortLabel={t("toolbar.arrowShort")}
                 pressed={board.activeTool === ARROW_TOOL_ID}
                 onClick={() => board.setActiveTool(ARROW_TOOL_ID)}
               >
@@ -520,6 +545,7 @@ export function Dock({
               {board.extensions?.isCommandEnabled("tau.tool.mind") && (
                 <IconButton
                   label={t("toolbar.mind")}
+                  shortLabel={t("toolbar.mindShort")}
                   pressed={board.activeTool === MIND_TOOL_ID}
                   onClick={() => void board.extensions?.execute("tau.tool.mind")}
                 >
@@ -528,7 +554,7 @@ export function Dock({
               )}
               <button
                 type="button"
-                className="chrome-btn insert-accent"
+                className="chrome-btn touch-labeled insert-accent"
                 aria-label={t("toolbar.insert")}
                 title={t("toolbar.insert")}
                 onClick={() => {
@@ -537,6 +563,7 @@ export function Dock({
                 }}
               >
                 <Plus />
+                <span className="touch-btn-caption">{t("toolbar.insert")}</span>
               </button>
             </>
           ) : active ? (
@@ -628,6 +655,7 @@ export function Dock({
                 {settingsBtn}
                 <IconButton
                   label={t("ink.close")}
+                  shortLabel={t("ink.closeShort")}
                   onClick={() => board.setActiveTool(SELECT_TOOL_ID)}
                 >
                   <X />

@@ -725,10 +725,405 @@
   bottom: 76px;
 }
 
-.wb-ink.tablet .touch-selection {
+.wb-ink.tablet .chrome-bar.touch-selection {
   max-width: calc(100% - 16px);
   overflow-x: auto;
   scrollbar-width: none;
+  padding: 5px 6px;
+  border-radius: 16px;
+  gap: 3px;
+  box-shadow: var(--tau-shadow-float);
+}
+
+/* ── 触屏上下文选区动作按钮（图标在上、短名在下，手机底坞与平板浮条共用语法） ── */
+.touch-act-tile {
+  min-width: 48px;
+  height: 46px;
+  padding: 2px 6px;
+  border-radius: 12px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2.5px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--tau-ink-2);
+  white-space: nowrap;
+  flex: none;
+  transition:
+    background-color 140ms var(--ease-tau),
+    color 140ms var(--ease-tau);
+}
+
+.touch-act-tile svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+}
+
+.touch-act-tile:active:not(:disabled),
+.touch-act-tile[aria-pressed="true"],
+.touch-act-tile.is-primary {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+
+.touch-act-tile.is-danger {
+  color: var(--tau-danger);
+}
+
+.touch-act-tile.is-danger:active:not(:disabled) {
+  background: var(--tau-danger-soft);
+}
+
+.touch-swatch-ring {
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--tau-ink-1) 24%, transparent);
+  flex: none;
+}
+
+/* ── 手机端底部原位上下文选区操作坞（不遮挡画布中央对象与连线） ── */
+.touch-phone-sel-dock {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 12px);
+  z-index: 26;
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 20px;
+  box-shadow: var(--tau-shadow-float);
+  padding: 5px 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.touch-sel-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 6px 4px;
+  border-bottom: 1px solid var(--tau-line-2);
+}
+
+.touch-sel-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+}
+
+.touch-sel-badge-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tau-accent);
+  flex: none;
+}
+
+.touch-mini-chip {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  color: var(--tau-ink-2);
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.touch-mini-chip[aria-pressed="true"],
+.touch-mini-chip.is-solid {
+  background: var(--tau-accent);
+  border-color: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+}
+
+.touch-sel-dock-row {
+  display: grid;
+  gap: 3px;
+  align-items: center;
+}
+
+.touch-sel-dock-row .touch-act-tile {
+  min-width: 0;
+  width: 100%;
+}
+
+/* ── 无遮罩紧凑属性半屏卡（手机立在选区坞上方，平板悬停右上角，画布实时可见） ── */
+.touch-subpanel {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 106px);
+  z-index: 29;
+  max-height: min(368px, calc(100% - var(--mobile-safe-top, 0px) - 160px));
+  background: var(--tau-bg-surface);
+  border: 1px solid var(--tau-line-1);
+  border-radius: 20px;
+  box-shadow: var(--tau-shadow-float);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.touch-subpanel.is-tablet {
+  left: auto;
+  right: 14px;
+  top: calc(var(--wb-controls-top, 70px) + 4px);
+  bottom: auto;
+  width: 336px;
+  max-height: calc(
+    100% - var(--wb-controls-top, 70px) - var(--mobile-screen-safe-bottom, 0px) - 72px
+  );
+}
+
+.touch-docked-inspector {
+  width: 296px;
+  flex: none;
+  background: var(--tau-bg-surface);
+  border-left: 1px solid var(--tau-line-1);
+  padding-top: calc(var(--mobile-safe-top, 0px) + 66px);
+  padding-bottom: calc(var(--mobile-screen-safe-bottom, 0px) + 12px);
+  display: flex;
+  flex-direction: column;
+  z-index: 21;
+}
+
+.touch-panel-head {
+  padding: 9px 13px;
+  border-bottom: 1px solid var(--tau-line-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+}
+
+.touch-panel-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--tau-ink-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.touch-panel-body {
+  padding: 10px 13px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
+.touch-panel-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.touch-panel-divider {
+  padding-top: 8px;
+  border-top: 1px solid var(--tau-line-2);
+}
+
+.touch-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--tau-ink-3);
+}
+
+.touch-inline-link {
+  color: var(--tau-accent-text);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.touch-seg-bar {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+}
+
+.touch-seg-btn {
+  min-height: 32px;
+  padding: 0 6px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--tau-ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+}
+
+.touch-seg-btn[aria-pressed="true"] {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  font-weight: 700;
+}
+
+.touch-swatch-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0;
+}
+
+.touch-color-dot {
+  width: 27px;
+  height: 27px;
+  border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--tau-ink-1) 22%, transparent);
+  outline: 2px solid transparent;
+  outline-offset: 2px;
+  flex: none;
+}
+
+.touch-color-dot[aria-pressed="true"] {
+  outline-color: var(--tau-accent);
+}
+
+.touch-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.touch-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.touch-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.touch-grid-tile,
+.touch-thumb-card {
+  min-height: 46px;
+  padding: 6px 5px;
+  border-radius: 11px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  color: var(--tau-ink-1);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.touch-thumb-card {
+  padding: 6px;
+  align-items: stretch;
+  text-align: center;
+}
+
+.touch-grid-4 .touch-thumb-card {
+  min-height: 42px;
+  padding: 5px 4px;
+}
+
+.touch-grid-tile[aria-pressed="true"],
+.touch-thumb-card[aria-pressed="true"] {
+  background: var(--tau-accent-soft);
+  color: var(--tau-accent-text);
+  border-color: color-mix(in srgb, var(--tau-accent) 42%, var(--tau-line-1));
+  font-weight: 700;
+}
+
+.touch-row-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.touch-row-action {
+  min-height: 40px;
+  padding: 0 11px;
+  border-radius: 11px;
+  border: 1px solid var(--tau-line-1);
+  background: var(--tau-bg-surface);
+  color: var(--tau-ink-1);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: start;
+}
+
+.touch-row-action:active:not(:disabled) {
+  background: var(--tau-bg-hover);
+}
+
+.touch-row-action.is-danger {
+  color: var(--tau-danger);
+  border-color: color-mix(in srgb, var(--tau-danger) 28%, var(--tau-line-1));
+}
+
+/* ── 「+ 加选」画布元素右上角勾选圆环 ── */
+.touch-additive-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 19;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.touch-add-ring {
+  position: absolute;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  pointer-events: auto;
+  border-radius: 50%;
+  background: var(--tau-bg-surface);
+  border: 2px solid var(--tau-ink-3);
+  box-shadow: var(--tau-shadow-lift);
+  display: grid;
+  place-items: center;
+  color: transparent;
+}
+
+.touch-add-ring.is-checked {
+  background: var(--tau-accent);
+  border-color: var(--tau-accent);
+  color: var(--tau-ink-inverse);
 }
 
 .wb-ink.tablet .touch-shapes {
@@ -748,8 +1143,48 @@
 }
 
 .wb-ink .chrome-btn.insert-accent {
-  background: var(--tau-accent-soft);
-  color: var(--tau-accent-text);
+  background: var(--tau-accent);
+  color: var(--tau-ink-inverse);
+}
+
+.wb-ink.tablet :is(.chrome-btn, .pen-slot-btn).touch-labeled {
+  width: auto;
+  min-width: 46px;
+  height: 46px;
+  padding: 2px 6px;
+  border-radius: 11px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+}
+
+.wb-ink.tablet :is(.chrome-btn, .pen-slot-btn).touch-labeled svg {
+  width: 17px;
+  height: 17px;
+}
+
+.wb-ink.tablet .pen-slot-btn.touch-labeled {
+  padding-bottom: 5px;
+}
+
+.wb-ink.tablet .pen-slot-btn.touch-labeled .pen-ink-indicator {
+  bottom: 2px;
+  width: 14px;
+  height: 2.5px;
+}
+
+.wb-ink .touch-btn-caption {
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.wb-ink :is(.chrome-btn, .pen-slot-btn)[aria-pressed="true"] .touch-btn-caption,
+.wb-ink .chrome-btn.insert-accent .touch-btn-caption {
+  font-weight: 700;
 }
 
 .wb-ink .ink-tray-bar {

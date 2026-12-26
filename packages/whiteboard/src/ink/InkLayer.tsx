@@ -10,6 +10,7 @@ import {
 import { createStore, useStore } from "zustand";
 import { AlertCircle, LockKeyhole, X } from "lucide-react";
 import { TouchSelection } from "../components/Toolbar/TouchSelection";
+import { touchSelectionStoreOf } from "../components/Toolbar/touch/touchSelectionState";
 import { useActiveTool, useBoard, useSelection } from "../hooks";
 import { BOARD_TO_CONTAINER } from "../constants/map";
 import { HANDWRITE_TOOL_ID, SELECT_TOOL_ID } from "../constants/tools";
@@ -327,9 +328,20 @@ function InkControls({
   }, [panel]);
   useLayoutEffect(() => {
     ink.dismissPanel = () => {
-      if (!panel) return false;
-      open(null);
-      return true;
+      if (panel) {
+        open(null);
+        return true;
+      }
+      const touchState = touchSelectionStoreOf(board).getState();
+      if (touchState.panel) {
+        touchState.setPanel(null);
+        return true;
+      }
+      if (touchState.multi) {
+        touchState.setMulti(false);
+        return true;
+      }
+      return false;
     };
     ink.keyDown = e => {
       if (
