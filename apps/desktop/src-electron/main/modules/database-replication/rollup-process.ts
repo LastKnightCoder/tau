@@ -1,7 +1,7 @@
 import { ARCHIVE_ROW_STORAGE_FORMAT } from "@tau/database-replication/rows";
 import { REPLICA_ARCHIVE_COLLECTION_TABLES } from "@tau/database-replication/archive-collection";
 import {
-  checkArchiveDeletion,
+  archiveDeletionGuard,
   REPLICA_ARCHIVE_INSTALL_TABLES,
 } from "@tau/database-replication/archive-resume";
 import { applyVerifiedChanges } from "@tau/database-replication/changeset";
@@ -375,6 +375,7 @@ async function installDesktopArchive(
             if (expected.archive?.root !== state.parent || expected.archive.cleaned) return false;
             expected.archive.cleaned = true;
           }
+          const guard = archiveDeletionGuard(source, state);
           applyVerifiedChanges(
             driver,
             input,
@@ -397,7 +398,7 @@ async function installDesktopArchive(
                       Number(row.oldValues[7]) !== 1))
                 )
                   throw new Error("REPLICA_ARCHIVE_INVALID");
-              } else checkArchiveDeletion(row, state);
+              } else guard.check(row);
               if (
                 !tables.has(row.table) ||
                 (row.table === "replica_state" &&
@@ -410,6 +411,7 @@ async function installDesktopArchive(
                 throw new Error("REPLICA_ARCHIVE_INVALID");
             }
           );
+          guard.finish();
           const after = readHeader.get() as {
             materialized: Buffer;
             checkpoint: Buffer;

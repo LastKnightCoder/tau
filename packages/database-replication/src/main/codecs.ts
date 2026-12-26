@@ -119,6 +119,24 @@ export const mainReplicaCodecs: ReplicaCodecs = {
   },
   "task-execution-origin@1": {
     ...standardReplicaCodecs["execution-origin@1"],
+    untrackedRestoreTables: [
+      "todo_item",
+      "item_reminder",
+      "calendar_event_records",
+      "todo_recurrence",
+      "todo_recurrence_completion",
+      "todo_calendar_mapping",
+      "todo_note_link",
+      "doc_task_calendar_link",
+      "todo_schedule_occurrence",
+      "todo_group",
+      "calendar",
+      "todo_recurrence_history",
+      "todo_occurrence_override",
+      "calendar_event_recurrence",
+      "calendar_event_exception",
+      "calendar_event_note_link",
+    ],
     restoresSql(before, after) {
       if (
         after.result_json?.kind !== "text" ||

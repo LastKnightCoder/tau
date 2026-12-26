@@ -14,6 +14,7 @@ import {
   type ReplicaArchiveScope,
   type ReplicaArchiveTask,
 } from "@tau/database-replication/archive-coordinator";
+import { mainReplicaCodecs } from "@tau/database-replication/main/codecs";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
 import { HttpReplicaProvider } from "@tau/database-replication/http-provider";
 import {
@@ -102,8 +103,8 @@ async function environment(members = ["desktop", "phone"], library?: ReplicaArch
     });
   const retire = () =>
     publish({ ...base, kind: "retirement", issuer: "phone", actor: "desktop", sequence: "2" });
-  const read = async () => {
-    const state = await readReplicaArchive(connect("phone"), scope);
+  const read = async (actor = "phone") => {
+    const state = await readReplicaArchive(connect(actor), scope);
     if (!state) throw new Error("未能读取受控服务的归档状态");
     return state;
   };
@@ -486,7 +487,7 @@ vi.mock("electron", () => ({
   },
 }));
 
-it("桌面自动封存共同进度，手机凭正式根加入后可以继续双向收发", async () => {
+async function archiveWorkers() {
   const { directory, backup } = await buildIncrementalReader();
   cleanup.push(async () => rmSync(directory, { recursive: true, force: true }));
   archiveWorker = join(directory, "archive-worker.cjs");
@@ -503,6 +504,20 @@ it("桌面自动封存共同进度，手机凭正式根加入后可以继续双�
       js: "process.parentPort = {on: (event,fn) => process.on(event,data=>fn({data})), postMessage: value=>process.send(value)};",
     },
   });
+  return { directory, backup };
+}
+
+it.runIf(process.env.TAU_ARCHIVE_GROWTH)(
+  "固定业务量下多轮归档、清理和重开后仍可独立恢复",
+  async () => {
+    const { runArchiveGrowth } = await import("./archive-growth");
+    await runArchiveGrowth(await archiveWorkers());
+  },
+  6 * 60 * 60 * 1000
+);
+
+it("桌面自动封存共同进度，手机凭正式根加入后可以继续双向收发", async () => {
+  const { directory, backup } = await archiveWorkers();
   const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
   const writer = await peer(undefined, join(directory, "source.db"), "desktop", {
     storeOptions: options,
@@ -750,4 +765,468 @@ it("桌面自动封存共同进度，手机凭正式根加入后可以继续双�
   await next.flush();
   expect(outbound.filter(name => name.includes("/checkpoints/"))).toEqual([]);
   expect(outbound.filter(name => name.includes("/events/"))).toEqual(sent);
+}, 30000);
+
+function archiveRound(
+  f: Awaited<ReturnType<typeof environment>>,
+  writer: Awaited<ReturnType<typeof peer>>,
+  backup: string,
+  rules = policies
+) {
+  const owner = f.connect();
+  const sync = async (...stores: (typeof writer)[]) => {
+    for (const store of stores) {
+      const transfer = new AutomaticReplicaSync(
+        store,
+        f.connect(store.configuration.actor),
+        1,
+        60000
+      );
+      try {
+        await transfer.start();
+        await transfer.flush();
+      } finally {
+        await transfer.stop();
+      }
+    }
+  };
+  const context = {
+    generation: 1,
+    dataRoot: f.root + "data/epoch-1/",
+    eventRoots: [f.root + "data/epoch-1/events/"],
+    check: () => undefined,
+    peers: async () => writer.peerView("maintenance"),
+  };
+  const maintenance = (store: typeof writer) =>
+    desktopReplicaArchive(store, f.connect(store.configuration.actor), rules, 1, backup);
+  const install = async (store: typeof writer, state: Awaited<ReturnType<typeof f.read>>) => {
+    const archive = maintenance(store);
+    const target = { ...context, peers: async () => store.peerView("maintenance") };
+    await archive.resume?.(state, target);
+    await archive.collect?.(state, target);
+    expect(store.archiveStart()).toMatchObject({ root: state.parent, cleaned: true });
+  };
+  const run = () =>
+    runReplicaArchive({
+      provider: owner,
+      actor: writer.configuration.actor,
+      scope: f.scope,
+      now: () => Date.now() + 31 * day,
+      check: context.check,
+      inspect: async state => ({
+        members: state.members,
+        bytes: 0,
+        candidate: (await inspectArchiveProgress(writer)).candidate,
+      }),
+      build: (task, check) => maintenance(writer).build(task, check, context),
+    });
+  const publish = async () => {
+    const root = await run();
+    const state = await f.read(writer.configuration.actor);
+    if (!root || root !== state.parent) throw new Error("未能正式归档");
+    await install(writer, state);
+    await owner.archive?.({
+      command: "collect",
+      scope: f.scope,
+      target: state.target,
+      revision: state.revision,
+      root,
+    });
+    return state;
+  };
+  const joinFresh = async (state: Awaited<ReturnType<typeof f.read>>, receipts = "") => {
+    const fresh = f.connect("new");
+    const selected = await readReplicaJoinSource(
+      fresh,
+      {
+        actor: "new",
+        sourceId: f.scope.source,
+        epoch: f.scope.epoch,
+        profileHash: writer.profile.hash,
+        schemaRevision: 1,
+        archive: { root: state.parent, target: state.target, checkpoint: state.checkpoint },
+      },
+      writer.profile,
+      1
+    );
+    if (!("rollup" in selected)) throw new Error("未从正式根恢复");
+    const runtime = await WasmReplicaRuntime.create();
+    const driver = runtime.open();
+    driver.db.exec(schema + receipts);
+    const joined = await importReplicaRollup({
+      driver,
+      configuration: { ...writer.configuration, actor: "new" },
+      policies: rules,
+      codecs: mainReplicaCodecs,
+      options: { protocolEpoch: 1, compatibleReadEpochs: [] },
+      ...selected,
+    });
+    cleanup.unshift(async () => joined.close());
+    return joined;
+  };
+  return { sync, publish, install, joinFresh, run };
+}
+
+it("归档释放无引用的删除身份，跳代手机和新端保留弱引用并能继续编辑", async () => {
+  const { directory, backup } = await archiveWorkers();
+  const file = join(directory, "phone.db");
+  const options = {
+    protocolEpoch: 1,
+    compatibleReadEpochs: [],
+    publicationPolicy: () => ({ scopes: () => [], ready: () => true, allReceivable: () => true }),
+  };
+  const receipts =
+    "CREATE TABLE IF NOT EXISTS receipts(id TEXT PRIMARY KEY NOT NULL, status TEXT NOT NULL, execution_origin TEXT NOT NULL, result_json TEXT NOT NULL);";
+  const rules = {
+    receipts: { codecs: { execution_origin: "task-execution-origin@1" } },
+    ...policies,
+    notes: {
+      ...policies.notes,
+      jsonReferences: { body: [{ path: ["owner"], targetTable: "folders", required: false }] },
+    },
+  };
+  const setup = {
+    storeOptions: options,
+    policies: rules,
+    codecs: mainReplicaCodecs,
+    initialize: (db: import("better-sqlite3").Database) => db.exec(receipts),
+  };
+  const writer = await peer(undefined, join(directory, "writer.db"), "desktop", setup);
+  const checkpoint = writer.checkpoint();
+  let phone = await peer(checkpoint, file, "phone", setup);
+  cleanup.unshift(async () => {
+    writer.close();
+    phone.close();
+  });
+  const f = await environment(["desktop", "phone"], {
+    source: checkpoint.source,
+    epoch: checkpoint.epoch,
+    checkpoint: checkpoint.id,
+    profile: writer.profile.hash,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+  });
+  const { sync, publish, install, joinFresh } = archiveRound(f, writer, backup, rules);
+  writer.write(db => {
+    db.exec("INSERT INTO folders(title) VALUES('history')");
+    db.prepare("INSERT INTO notes(title,body) VALUES('original',?)").run('{"owner":1}');
+  });
+  const pinned = writer.logicalRows().find(row => row.ref.table === "folders");
+  if (!pinned) throw new Error("未创建弱引用目标");
+  const audit = (store: typeof writer) => {
+    store.assertOriginalReplay();
+    const db = store.driver.db;
+    const folders = store.logicalRows().filter(row => row.ref.table === "folders");
+    expect
+      .soft(folders.map(row => ({ ref: row.ref, deleted: row.deleted })))
+      .toEqual([{ ref: pinned.ref, deleted: true }]);
+    expect
+      .soft(
+        db.prepare("SELECT count(*) FROM replica_identity WHERE table_name='folders'").pluck().get()
+      )
+      .toBe(1n);
+    expect
+      .soft(db.prepare("SELECT count(*) FROM replica_rows").pluck().get())
+      .toBe(BigInt(store.logicalRows().length));
+    expect(db.prepare("SELECT 1 FROM folders").get()).toBeUndefined();
+    expect(db.pragma("foreign_key_check")).toEqual([]);
+  };
+  const releases = () =>
+    writer.driver.db
+      .prepare(
+        "SELECT DISTINCT owner_key FROM replica_reference_index WHERE target_key GLOB '#release:*' ORDER BY owner_key"
+      )
+      .pluck()
+      .all();
+  const archive = async (round: number) => {
+    writer.write(db => db.exec("INSERT INTO folders(title) VALUES('temporary')"));
+    writer.write(db => db.exec("DELETE FROM folders"));
+    await sync(writer);
+    await sync(phone);
+    const through = writer.localSequence();
+    // 手机已确认删除，但没有安装上一轮基线。新编辑位于本轮共同进度之后。
+    if (round === 2) writer.write(db => db.exec("UPDATE notes SET title='after cut'"));
+    await sync(writer);
+    const released = "desktop#" + through;
+    const tail = "desktop#" + writer.localSequence();
+    expect(releases()).toContain(released);
+    if (tail !== released) expect(releases()).toContain(tail);
+    const state = await publish();
+    expect(state.covered.desktop).toBe(through);
+    expect(releases()).not.toContain(released);
+    if (tail !== released) expect(releases()).toContain(tail);
+    audit(writer);
+    return state;
+  };
+  const first = await archive(1);
+  await archive(2);
+  expect(
+    await f.connect().get(f.root + "archive-v1/roots/" + first.parent + ".bin")
+  ).toBeUndefined();
+  expect(phone.archiveStart()).toBeUndefined();
+  await install(phone, await f.read());
+  phone.close();
+  phone = await peer(undefined, file, "phone", setup);
+  await sync(phone);
+  audit(phone);
+  expect(phone.driver.db.prepare("SELECT title FROM notes").pluck().get()).toBe("after cut");
+
+  const joined = await joinFresh(await f.read(), receipts);
+  audit(joined);
+  expect(joined.logicalRows()).toEqual(writer.logicalRows());
+  // 恢复须沿用原逻辑键并另起生命周期，清理过头会在此悄悄降级为新建。
+  phone.write(db => {
+    const previousId = Number(
+      db.prepare("SELECT json_extract(body,'$.owner') FROM notes").pluck().get()
+    );
+    const id = Number(
+      db.prepare("INSERT INTO folders(title) VALUES('new life')").run().lastInsertRowid
+    );
+    db.prepare("INSERT INTO receipts VALUES('undo','undone','phone',?)").run(
+      JSON.stringify({ restoredRows: [{ table: "folders", id, previousId }] })
+    );
+  });
+  await sync(phone);
+  await sync(joined);
+  await sync(writer);
+  for (const store of [writer, phone, joined]) {
+    store.assertOriginalReplay();
+    expect(store.logicalRows()).toEqual(writer.logicalRows());
+    expect(
+      store.logicalRows().find(row => row.ref.table === "folders" && !row.deleted)?.ref
+    ).toEqual({
+      ...pinned.ref,
+      birth: "phone#1",
+    });
+    expect(
+      store.driver.db
+        .prepare("SELECT 1 FROM folders,notes WHERE folders.id=json_extract(notes.body,'$.owner')")
+        .get()
+    ).toBeUndefined();
+  }
+}, 30000);
+
+it("删除身份在并发修改到齐之前继续执行删除优先，所有端确认后才能回收", async () => {
+  const { directory, backup } = await archiveWorkers();
+  const setup = { storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] } };
+  const writer = await peer(undefined, join(directory, "desktop.db"), "desktop", setup);
+  const checkpoint = writer.checkpoint();
+  const phone = await peer(checkpoint, join(directory, "phone.db"), "phone", setup);
+  const slow = await peer(checkpoint, join(directory, "slow.db"), "new", setup);
+  cleanup.unshift(async () => {
+    writer.close();
+    phone.close();
+    slow.close();
+  });
+  const f = await environment(["desktop", "new", "phone"], {
+    source: checkpoint.source,
+    epoch: checkpoint.epoch,
+    checkpoint: checkpoint.id,
+    profile: writer.profile.hash,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+  });
+  const { sync, publish, install } = archiveRound(f, writer, backup);
+  writer.write(db => db.exec("INSERT INTO folders(title) VALUES('before')"));
+  await sync(writer, phone, slow);
+  // 手机尚未看到删除。先把时钟推进到和桌面删除相同的层，再产生更晚的并发更新。
+  phone.write(db => db.exec("INSERT INTO notes(title,body) VALUES('keep','unrelated')"));
+  await sync(phone);
+  writer.write(db => db.exec("DELETE FROM folders"));
+  await sync(writer, slow);
+  phone.write(db => db.exec("UPDATE folders SET title='late'"));
+  await sync(phone, writer);
+  const first = await publish();
+  expect(first.covered).toMatchObject({ desktop: "2", phone: "1" });
+  expect(slow.peerPosition().applied.phone).toBe("1");
+  await install(slow, first);
+  expect(slow.logicalRows().find(row => row.ref.table === "folders")?.deleted).toBe(true);
+  await sync(slow, phone, writer);
+  expect(slow.peerPosition()).toMatchObject({ applied: { phone: "2" }, settled: true });
+  expect(slow.driver.db.prepare("SELECT 1 FROM folders").get()).toBeUndefined();
+  slow.assertOriginalReplay();
+  const second = await publish();
+  expect(second.covered).toMatchObject({ desktop: "2", phone: "2" });
+  await install(slow, second);
+  for (const store of [writer, slow]) {
+    store.assertOriginalReplay();
+    expect(store.driver.db.prepare("SELECT title FROM notes").pluck().get()).toBe("keep");
+    expect.soft(store.logicalRows().filter(row => row.ref.table === "folders")).toEqual([]);
+    expect
+      .soft(
+        store.driver.db.prepare("SELECT 1 FROM replica_identity WHERE table_name='folders'").get()
+      )
+      .toBeUndefined();
+  }
+}, 30000);
+
+it.each(["发布前", "发布后"])(
+  "归档%s新增的弱引用能解析为已删除身份",
+  async timing => {
+    const { directory, backup } = await archiveWorkers();
+    const rules = {
+      ...policies,
+      notes: {
+        ...policies.notes,
+        jsonReferences: { body: [{ path: ["owner"], targetTable: "folders", required: false }] },
+      },
+    };
+    const setup = { policies: rules, storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] } };
+    const writer = await peer(undefined, join(directory, "desktop.db"), "desktop", setup);
+    const checkpoint = writer.checkpoint();
+    const phone = await peer(checkpoint, join(directory, "phone.db"), "phone", setup);
+    cleanup.unshift(async () => {
+      writer.close();
+      phone.close();
+    });
+    const f = await environment(["desktop", "phone"], {
+      source: checkpoint.source,
+      epoch: checkpoint.epoch,
+      checkpoint: checkpoint.id,
+      profile: writer.profile.hash,
+      protocolEpoch: 1,
+      schemaRevision: 1,
+    });
+    const { sync, publish, install, joinFresh } = archiveRound(f, writer, backup, rules);
+    writer.write(db => {
+      db.exec("INSERT INTO folders(title) VALUES('first'),('second')");
+      db.prepare("INSERT INTO notes(title,body) VALUES('log',?)").run('{"owner":1}');
+    });
+    await sync(writer, phone);
+    const address = Number(
+      phone.driver.db.prepare("SELECT id FROM folders WHERE title='second'").pluck().get()
+    );
+    writer.write(db => db.exec("DELETE FROM folders"));
+    await sync(writer, phone);
+    if (timing === "发布前") {
+      writer.write(db => db.prepare("UPDATE notes SET body=?").run('{"owner":2}'));
+    }
+    await sync(writer);
+    const before = writer.logicalRows();
+    const state = await publish();
+    expect(state.covered.desktop).toBe("2");
+    if (timing === "发布后") {
+      expect(writer.logicalRows().filter(row => row.ref.table === "folders")).toHaveLength(1);
+      phone.write(db =>
+        db.prepare("UPDATE notes SET body=?").run(JSON.stringify({ owner: address }))
+      );
+      await sync(phone, writer);
+      expect(writer.peerPosition()).toMatchObject({ settled: true, applied: { phone: "1" } });
+      writer.assertOriginalReplay();
+    }
+    await install(phone, state);
+    await sync(phone, writer);
+    if (timing === "发布前") expect(writer.logicalRows()).toEqual(before);
+    const fresh = await joinFresh(state);
+    await sync(fresh);
+    for (const store of [writer, phone, fresh]) {
+      store.assertOriginalReplay();
+      expect(store.peerPosition().settled).toBe(true);
+      expect(store.logicalRows()).toEqual(writer.logicalRows());
+      expect(store.driver.db.prepare("SELECT 1 FROM folders").get()).toBeUndefined();
+    }
+    if (timing === "发布后") {
+      const original = phone.driver.db
+        .prepare("SELECT json_extract(body,'$.owner') FROM notes")
+        .pluck()
+        .get();
+      expect(Number(original)).toBe(address);
+      phone.write(db => db.exec("UPDATE notes SET body='{}'"));
+      await sync(phone, fresh, writer);
+      const next = await publish();
+      expect(next.covered.phone).toBe("2");
+      await install(phone, next);
+      for (const store of [writer, phone]) {
+        store.assertOriginalReplay();
+        expect(
+          store.driver.db.prepare("SELECT 1 FROM replica_identity WHERE table_name='folders'").get()
+        ).toBeUndefined();
+        expect(
+          store.driver.db
+            .prepare("SELECT 1 FROM replica_rows WHERE baseline IS NULL AND materialized IS NULL")
+            .get()
+        ).toBeUndefined();
+      }
+    }
+  },
+  30000
+);
+
+it("移除前已上传但水位尚未登记的并发修改，必须收齐后才能回收删除身份", async () => {
+  const { directory, backup } = await archiveWorkers();
+  const setup = { storeOptions: { protocolEpoch: 1, compatibleReadEpochs: [] } };
+  const writer = await peer(undefined, join(directory, "desktop.db"), "desktop", setup);
+  const checkpoint = writer.checkpoint();
+  const phone = await peer(checkpoint, ":memory:", "phone", setup);
+  cleanup.unshift(async () => {
+    writer.close();
+    phone.close();
+  });
+  const f = await environment(["desktop", "phone"], {
+    source: checkpoint.source,
+    epoch: checkpoint.epoch,
+    checkpoint: checkpoint.id,
+    profile: writer.profile.hash,
+    protocolEpoch: 1,
+    schemaRevision: 1,
+  });
+  const { sync, run } = archiveRound(f, writer, backup);
+  writer.write(db => db.exec("INSERT INTO folders(title) VALUES('before')"));
+  await sync(writer, phone);
+  phone.write(db => db.exec("INSERT INTO notes(title,body) VALUES('saved','from phone')"));
+  await sync(phone);
+  writer.write(db => db.exec("DELETE FROM folders"));
+  const owner = f.connect();
+  const transfer = new AutomaticReplicaSync(writer, owner, 1, 60000);
+  try {
+    await transfer.start();
+    // 手机刚上传修改就在发布新水位前断线。桌面只刷新设备名册并移除手机。
+    phone.write(db => db.exec("UPDATE folders SET title='late'"));
+    const late = phone
+      .frames()
+      .find(frame => JSON.parse(Buffer.from(frame).toString()).id === "phone#2");
+    if (!late) throw new Error("未生成迟到修改");
+    await f.connect("phone").putImmutable(transfer.eventsRoot + bytesHash(late) + ".bin", late);
+    await transfer.retireDevice("phone");
+  } finally {
+    await transfer.stop();
+  }
+  expect(writer.peerPosition().applied).toMatchObject({ desktop: "2", phone: "1" });
+  expect(await run()).toBeUndefined();
+  const pending = await f.read("desktop");
+  expect(pending.task?.candidate).toMatchObject({ desktop: "2", phone: "1" });
+  expect(pending.committed).toBeUndefined();
+  const resumed = new AutomaticReplicaSync(
+    writer,
+    owner,
+    1,
+    60000,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    "idle",
+    desktopReplicaArchive(writer, owner, policies, 1, backup)
+  );
+  try {
+    await resumed.start();
+    await vi.waitFor(
+      async () => {
+        const head = await f.read("desktop");
+        expect(head.committed?.task.round).toBe(pending.task?.round);
+        expect(writer.archiveStart()?.root).toBe(head.parent);
+      },
+      { timeout: 15000 }
+    );
+  } finally {
+    await resumed.stop();
+  }
+  expect(writer.peerPosition()).toMatchObject({ settled: true, applied: { phone: "2" } });
+  writer.assertOriginalReplay();
+  expect(writer.driver.db.prepare("SELECT title FROM notes").pluck().get()).toBe("saved");
+  expect(writer.driver.db.prepare("SELECT 1 FROM folders").get()).toBeUndefined();
 }, 30000);

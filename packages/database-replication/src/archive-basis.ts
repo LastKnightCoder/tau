@@ -16,13 +16,15 @@ import type { ReplicaStore } from "./store";
 // 物理编号和遍历顺序由设备各自分配。证明只覆盖边界处完整逻辑行，保留重复计数。
 export async function archiveBasis(
   store: ReplicaStore,
-  changes?: ReadonlyMap<string, LogicalRow | null>
+  changes?: ReadonlyMap<string, LogicalRow | null>,
+  retired?: ReadonlySet<string>
 ) {
   const hashes: string[] = [];
   const pages = changes ? store.logicalRowPages() : store.publicationCheckpointSource().pages;
 
   for await (const page of pages)
     for (const row of page) {
+      if (retired?.size && retired.has(referenceKey(row.ref))) continue;
       const value = changes?.get(referenceKey(row.ref));
       if (value !== null)
         hashes.push(
@@ -44,7 +46,8 @@ export async function downloadArchiveBasis(
   store: ReplicaStore,
   reader: ReturnType<typeof archivePageReader>,
   count: number,
-  check: () => void
+  check: () => void,
+  candidates?: Set<string>
 ) {
   const scratch = store.driver.scratch();
   try {
@@ -71,6 +74,7 @@ export async function downloadArchiveBasis(
       }
     }
     if (rows.size !== count) invalidArchive();
+    if (candidates) for (const key of rows.keys()) candidates.delete(key);
     return finish([...rows.values()]);
   } finally {
     scratch.close();

@@ -66,10 +66,13 @@ export async function runMobileArchive(fixture: BrowserReplicaFixture) {
     const provider = new HttpReplicaProvider(location.origin, fixture.relayToken, {
       archive: { actor, token },
     });
-    const write = () =>
-      native({ action: "write", sql: "UPDATE browser_facts SET score=score+1 WHERE id=1" });
-    await write();
-    await write();
+    const write = (change = "") =>
+      native({
+        action: "write",
+        sql: "UPDATE browser_facts SET score=score+1 WHERE id=1;" + change,
+      });
+    await write("INSERT INTO browser_refs(owner) VALUES(1)");
+    await write("DELETE FROM browser_refs WHERE owner=1");
     sync = new AutomaticReplicaSync(
       worker.endpoint,
       provider,

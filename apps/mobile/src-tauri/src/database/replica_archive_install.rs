@@ -1,9 +1,10 @@
 use super::{replica_native, CaptureScope};
 use crate::database::{capture_exchange::METADATA, replica_commit, replica_exchange};
+use crate::database::{replica_reference_storage, replica_row_reencoding};
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const INVALID: &str = "REPLICA_ARCHIVE_INVALID: 原资料与归档范围不符";
 
@@ -74,6 +75,12 @@ impl Proof {
                 row.old_text(2) == Some("known") && row.old_text(6) == Some("watermark")
             }
             _ if self.collect => false,
+            ("replica_reference_index", "delete") => {
+                row.text_key(0).is_some_and(|id| self.covers(id))
+                    && row
+                        .text_key(1)
+                        .is_some_and(|target| target.starts_with("#release:"))
+            }
             ("replica_rows", "update")
             | ("replica_row_origins", "insert" | "delete")
             | ("replica_rollup_state", "delete")
@@ -121,7 +128,22 @@ impl Proof {
                AND NOT EXISTS(SELECT 1 FROM replica_peer_records f WHERE f.issuer_id=p.issuer_id AND f.status='known'
                  AND f.sequence=p.sequence AND f.digest<>p.digest)"
         ).map_err(|_|INVALID)?;
+        let mut unbound = BTreeSet::new();
+        let mut erased = BTreeSet::new();
         let prepared = replica_commit::Changes::Stream(changes).prepare(|row| {
+            if !self.collect && row.operation() == "delete" {
+                match row.table() {
+                    "replica_identity" => {
+                        unbound.insert(row.old_integer(1).ok_or(INVALID)?);
+                        return Ok(());
+                    }
+                    "replica_rows" => {
+                        erased.insert(row.integer_key(0).ok_or(INVALID)?);
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
             if row.table() == "replica_peer_records"
                 && !superseded
                     .exists([row.text_key(0).ok_or(INVALID)?])
@@ -135,6 +157,40 @@ impl Proof {
                 Err(INVALID.into())
             }
         })?;
+        if unbound != erased {
+            return Err(INVALID.into());
+        }
+        if !erased.is_empty() {
+            let mut lookup = replica_reference_storage::ReferenceLookup::new(db)?;
+            let mut current = db
+                .prepare("SELECT COALESCE(materialized,baseline) FROM replica_rows WHERE id=?1")
+                .map_err(|_| INVALID)?;
+            for id in erased {
+                let [table, key, birth] = lookup.reference(id)?;
+                if !self.covers(&birth)
+                    || !key
+                        .parse::<uuid::Uuid>()
+                        .is_ok_and(|value| value.get_version_num() == 4)
+                {
+                    return Err(INVALID.into());
+                }
+                let Some(bytes): Option<Vec<u8>> =
+                    current.query_row([id], |r| r.get(0)).map_err(|_| INVALID)?
+                else {
+                    continue;
+                };
+                let row = replica_row_reencoding::decode_logical_row(
+                    &bytes,
+                    [&table, &key, &birth],
+                    self.checkpoint.as_bytes(),
+                )?;
+                if row["deleted"] != true
+                    || !self.covers(row["lifecycleEvent"].as_str().ok_or(INVALID)?)
+                {
+                    return Err(INVALID.into());
+                }
+            }
+        }
         let state = || -> Result<(i64, i64, i64, Value), String> {
             let (revision,seq,clock,raw):(i64,i64,i64,Vec<u8>)=db
                 .query_row(
@@ -200,7 +256,7 @@ impl Proof {
                     .as_str()
                     .and_then(counter)
                     .ok_or(INVALID)?;
-                if !super::super::replica_reference_storage::archived(db)?
+                if !replica_reference_storage::archived(db)?
                     || revision.checked_add(1) != Some(next_revision)
                     || (self.collect && old != header)
                     || (!self.collect && boundary.get("cleaned").is_some())

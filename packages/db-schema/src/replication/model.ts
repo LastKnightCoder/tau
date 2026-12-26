@@ -46,6 +46,8 @@ export interface ReplicaValueCodec {
   /** 原 SQL 材料尚无声明时只留本机；不改变合法事实的网络格式。 */
   readonly localSql?: (values: readonly SqlValue[], row: ReplicaSqlRow) => boolean;
   forProfile?(profile: ReplicationProfile, codecs: ReplicaCodecs): ReplicaValueCodec;
+  /** 能用本机旧编号恢复、且未必有公开引用的表。未声明时不能丢弃删除身份。 */
+  readonly untrackedRestoreTables?: readonly string[];
   restoresSql?(
     before: ReplicaSqlRow,
     after: ReplicaSqlRow

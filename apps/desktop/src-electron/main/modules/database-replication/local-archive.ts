@@ -269,7 +269,17 @@ export function localReplicaArchive(
     requireArchive(typeof digest === "string" && /^[a-f0-9]{64}$/.test(digest));
     const bytes = object.get(archive + "roots/" + digest + ".bin") as Buffer | undefined;
     requireArchive(bytes && bytesHash(bytes) === digest);
-    const { clock } = decodeArchiveRoot(bytes, task);
+    const { clock, header } = decodeArchiveRoot(bytes, task);
+    // 移除前已上传但尚未声明水位的编辑也必须出现在负责人的固定副本里。
+    const published = db
+      .prepare("SELECT actor,MAX(sequence) AS last FROM archive_tail GROUP BY actor")
+      .safeIntegers()
+      .iterate() as Iterable<{ actor: string; last: bigint }>;
+    for (const { actor, last } of published)
+      if (!task.members.includes(actor))
+        requireArchive(
+          Object.hasOwn(header.covered, actor) && last <= BigInt(header.covered[actor])
+        );
     // 构建期间回来的低时钟旧备份也必须纳入核对，不能让新旧设备对尾段产生不同解释。
     const rows = db
       .prepare("SELECT actor,MAX(sequence) AS last FROM archive_tail WHERE clock<=? GROUP BY actor")

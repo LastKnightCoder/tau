@@ -169,7 +169,11 @@ export async function prepareRollupPages(
   store: ReplicaStore,
   schemaRevision: number,
   prior?: { manifest: ReplicaRollupManifest; index?: string },
-  cut?: { clock: bigint; changes: ReadonlyMap<string, LogicalRow | null> }
+  cut?: {
+    retired?: ReadonlySet<string>;
+    clock: bigint;
+    changes: ReadonlyMap<string, LogicalRow | null>;
+  }
 ): Promise<ReplicaRollupSource<PlannedRollupPage>> {
   const protocolEpoch = store.protocolEpoch;
   if (protocolEpoch === undefined || protocolEpoch < 1)
@@ -221,15 +225,16 @@ export async function prepareRollupPages(
   const currentPages = function* (): Generator<RollupItem> {
     for (const page of store.rollupRowPages())
       for (const { record, size, read } of page)
-        yield {
-          boundary: bytesHash(encodeUtf8(record.row_key)),
-          fingerprint: createHash("sha256")
-            .update(record.row_key)
-            .update(bytesHash(record.payload))
-            .digest("hex"),
-          size,
-          encode: () => wireRow(read()),
-        };
+        if (!cut?.retired?.has(record.row_key))
+          yield {
+            boundary: bytesHash(encodeUtf8(record.row_key)),
+            fingerprint: createHash("sha256")
+              .update(record.row_key)
+              .update(bytesHash(record.payload))
+              .digest("hex"),
+            size,
+            encode: () => wireRow(read()),
+          };
   };
   const origins = function* (): Generator<RollupItem> {
     const pages: Iterable<readonly LogicalRow[]> =
@@ -275,9 +280,11 @@ export async function prepareRollupPages(
     original: checkpoint,
     current: { ...original.header, profile: store.profile.hash },
     baselineRowCount: cut
-      ? currentRows.currentCount() - [...cut.changes.values()].filter(row => !row).length
+      ? currentRows.currentCount() -
+        (cut.retired?.size ?? 0) -
+        [...cut.changes.values()].filter(row => !row).length
       : original.rowCount,
-    currentRowCount: currentRows.currentCount(),
+    currentRowCount: currentRows.currentCount() - (cut?.retired?.size ?? 0),
     profiles: profiles.map(profile => profile.hash),
     covered: position.applied,
     clock: clock.toString(),

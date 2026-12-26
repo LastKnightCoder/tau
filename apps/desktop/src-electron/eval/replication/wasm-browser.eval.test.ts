@@ -382,6 +382,8 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
       });
     const loseArchiveReply =
       process.env.TAU_WASM_ARCHIVE === "1" && process.env.TAU_STORAGE_FAULT === "missing";
+    const retiredAddress = "SELECT id FROM replica_identity WHERE table_name='browser_refs'";
+    let retiredId: unknown;
     const archiveUploads = new Map<string, string>();
     const lostReplies = new Set<string>();
     let openCurrentNative = openNative;
@@ -440,6 +442,12 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
                     // 故障端口已死亡，只回收JS拥有者；原生孤儿文件由下一进程启动清理。
                     result = null;
                   } else result = await port.request(input);
+                  if (
+                    input.action === "bootstrapStream" &&
+                    input.payload?.command === "open" &&
+                    input.payload.target?.kind === "archive"
+                  )
+                    retiredId ??= db.prepare(retiredAddress).pluck().get();
                   if (loseArchiveReply && input.action === "bootstrapStream") {
                     const { command, id, target } = input.payload ?? {};
                     if (command === "open" && target?.kind === "archive" && target.job)
@@ -693,6 +701,10 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
         });
         const through = await page.evaluate(value => window.runMobileArchive(value), fixture);
         expect(through).toBe("3");
+        // 先证明手机已捕获这次删除，再核对原生事务同时移除了行和身份绑定。
+        expect(typeof retiredId).toBe("bigint");
+        expect(db.prepare(retiredAddress).get()).toBeUndefined();
+        expect(db.prepare("SELECT 1 FROM replica_rows WHERE id=?").get(retiredId)).toBeUndefined();
         expect([...lostReplies]).toEqual(loseArchiveReply ? ["resume", "collect"] : []);
         expect(db.prepare("SELECT id FROM replica_events ORDER BY sequence").pluck().all()).toEqual(
           [actor + "#3"]
@@ -801,6 +813,7 @@ it.runIf(process.env.TAU_WASM_BROWSER === "1")(
           joined.assertOriginalReplay();
           const audit = new Database(empty, { readonly: true, fileMustExist: true });
           try {
+            expect(audit.prepare(retiredAddress).get()).toBeUndefined();
             expect(
               audit.prepare("SELECT id FROM replica_events ORDER BY id").pluck().all()
             ).toEqual([actor + "#3", "phone-new#1"]);

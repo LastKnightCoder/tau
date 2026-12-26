@@ -170,6 +170,12 @@ impl RowChange {
                 _ => None,
             })
     }
+    pub(super) fn old_integer(&self, column: usize) -> Option<i64> {
+        match self.old_values.get(column)? {
+            SqlValue::Integer(value) => value.parse().ok(),
+            _ => None,
+        }
+    }
     pub(crate) fn old_text(&self, column: usize) -> Option<&str> {
         match self.old_values.get(column)? {
             SqlValue::Text(value) => Some(value),

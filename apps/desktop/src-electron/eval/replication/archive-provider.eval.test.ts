@@ -446,3 +446,106 @@ it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1").for(["相同规则", "升级�
     }
   }
 );
+
+it.runIf(process.env.TAU_ARCHIVE_PROVIDER === "1")(
+  "移除前已在服务落地但没有新水位的修改，须补齐该原包才能提交同一轮",
+  async ({ onTestFinished }) => {
+    const writer = await peer(undefined, ":memory:", "desktop", { storeOptions: options });
+    const mobile = await peer(writer.checkpoint(), ":memory:", "phone", { storeOptions: options });
+    onTestFinished(() => {
+      writer.close();
+      mobile.close();
+    });
+    const scope = {
+      ...namespace,
+      schemaRevision: 1,
+      protocolEpoch: 1,
+      profile: writer.profile.hash,
+      checkpoint: writer.checkpoint().id,
+    };
+    const f = await startArchiveProvider(scope, onTestFinished);
+    await f.start();
+    const owner = await f.connect("desktop"),
+      phone = await f.connect("phone");
+    writer.write(db => db.exec("INSERT INTO notes(title,body) VALUES('one','initial')"));
+    await transfer(writer, owner);
+    await transfer(mobile, phone);
+    await transfer(writer, owner);
+    mobile.write(db => db.exec("UPDATE notes SET body='uploaded before disconnect'"));
+    const late = mobile
+      .frames()
+      .find(frame => JSON.parse(Buffer.from(frame).toString()).id === "phone#1");
+    if (!late) throw new Error("未生成离线原件");
+    const root = libraryObjectRoot(scope.source, scope.epoch);
+    const object = root + "data/epoch-1/events/" + bytesHash(late) + ".bin";
+    await phone.putImmutable(object, late);
+    // 手机在发布水位之前断线，桌面只移除手机，暂未接收这次修改。
+    const record = writer.retirePeer("phone");
+    await owner.putImmutable(
+      root + "peers/" + bytesHash(Buffer.from("phone")) + "/" + bytesHash(record) + ".json",
+      record
+    );
+    writer.confirmPeer(bytesHash(record));
+    const state = await readReplicaArchive(owner, scope);
+    if (!state || !owner.archive) throw new Error("受控空间不可用");
+    expect(state.members).toEqual(["desktop"]);
+    const { revision, covered, target, parent, members } = state;
+    const task = {
+      ...scope,
+      revision,
+      covered,
+      target,
+      parent,
+      members,
+      candidate: { desktop: "1" },
+      owner: "desktop",
+      round: randomUUID(),
+    };
+    await owner.archive({ command: "claim", scope, task });
+    const id = await buildReplicaArchive({
+      store: writer,
+      provider: owner,
+      task,
+      policies,
+      options,
+      schemaRevision: 1,
+      check,
+    });
+    if (!id) throw new Error("未构建旧候选");
+    const path = root + "archive-v1/roots/";
+    const raw = await owner.get(path + id + ".bin");
+    if (!raw) throw new Error("旧候选丢失");
+    // 仅提升声明的覆盖序号仍然缺少该帧的原件见证。
+    const incomplete = JSON.parse(Buffer.from(raw).toString());
+    incomplete.header.covered.phone = "1";
+    const modified = Buffer.from(canonicalJson(incomplete));
+    await owner.putImmutable(path + bytesHash(modified) + ".bin", modified);
+    for (const digest of [id, bytesHash(modified)]) {
+      await expect(owner.archive({ command: "commit", scope, task, root: digest })).rejects.toThrow(
+        "409"
+      );
+      const pending = await readReplicaArchive(owner, scope);
+      expect(pending?.task).toEqual(task);
+      expect(pending?.committed).toBeUndefined();
+      expect(await owner.get(object)).toEqual(new Uint8Array(late));
+    }
+    await transfer(writer, owner);
+    expect(writer.peerPosition().applied.phone).toBe("1");
+    const saved = await publish(scope, writer, owner);
+    expect(saved.committed?.task.round).toBe(task.round);
+    await owner.archive({
+      command: "collect",
+      scope,
+      target: saved.target,
+      root: saved.parent,
+      revision: saved.revision,
+    });
+    expect((await readReplicaArchive(owner, scope))?.reclaimed).toBe(true);
+    // 同轮任务的切点未变，这条迟到输入在尾段仍可独立下载。
+    expect(await owner.get(object)).toEqual(new Uint8Array(late));
+    expect(writer.driver.db.prepare("SELECT body FROM notes").pluck().get()).toBe(
+      "uploaded before disconnect"
+    );
+  },
+  90000
+);

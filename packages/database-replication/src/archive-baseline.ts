@@ -8,6 +8,7 @@ import {
   referenceKey,
   type TablePolicy,
 } from "@tau/db-schema/replication";
+import { archiveRetirements } from "./archive-retirement";
 import { archiveBasis } from "./archive-basis";
 import { archiveInstallations } from "./archive-boundary";
 import { type ReplicaArchiveTask } from "./archive-coordinator";
@@ -105,7 +106,11 @@ export async function openReplicaArchive(
   return rollup;
 }
 
-function compareArchive(snapshot: ReplicaStore, restored: ReplicaStore) {
+function compareArchive(
+  snapshot: ReplicaStore,
+  restored: ReplicaStore,
+  retired: ReadonlySet<string>
+) {
   const seen = restored.driver.scratch();
   try {
     const db = seen.db;
@@ -115,7 +120,8 @@ function compareArchive(snapshot: ReplicaStore, restored: ReplicaStore) {
     db.transaction(() => {
       for (const page of snapshot.logicalRowPages())
         for (const row of page)
-          remember.run(referenceKey(row.ref), bytesHash(encodeUtf8(canonicalJson(row))));
+          if (!retired.has(referenceKey(row.ref)))
+            remember.run(referenceKey(row.ref), bytesHash(encodeUtf8(canonicalJson(row))));
       for (const page of restored.logicalRowPages())
         for (const row of page)
           if (!match.run(referenceKey(row.ref), bytesHash(encodeUtf8(canonicalJson(row)))).changes)
@@ -167,7 +173,8 @@ export async function buildReplicaArchive(input: {
     return;
   const cut = await store.archiveReplayRows(task.candidate);
   if (!cut) return;
-  const source = await prepareRollupPages(store, schemaRevision, undefined, cut);
+  const retired = archiveRetirements(store, task.candidate, cut, view);
+  const source = await prepareRollupPages(store, schemaRevision, undefined, { ...cut, retired });
   const scoped = {
     get: async (name: string) => {
       check();
@@ -201,7 +208,7 @@ export async function buildReplicaArchive(input: {
     }
     const pages = await publishArchivePages(scoped, source, check, previousFrames);
     source.check();
-    const basis = await archiveBasis(store, cut.changes);
+    const basis = await archiveBasis(store, cut.changes, retired);
     const bytes = encodeUtf8(
       canonicalJson({
         basis,
@@ -237,7 +244,7 @@ export async function buildReplicaArchive(input: {
           checkBootstrap: check,
         },
       });
-      compareArchive(store, restored);
+      compareArchive(store, restored, retired);
       if ((await archiveBasis(restored)) !== basis) invalidArchive();
       source.check();
       check();
