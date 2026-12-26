@@ -100,7 +100,9 @@ function connect(
     zy = canvas.height / viewport.height;
   let seen = new Map<string, HandwriteElement>();
   let ordered: readonly HandwriteElement[] = [];
-  let version = 0,
+  let confirmed = -1,
+    deferred = false,
+    version = 0,
     closed = false,
     resetFrame = 0;
   let previous: CutPreview = null,
@@ -132,7 +134,10 @@ function connect(
     if (closed) return;
     if ("lost" in data) fail();
     else if ("version" in data) {
-      if (data.version === version) ready(true);
+      if (data.version === version) {
+        confirmed = version;
+        if (!deferred) ready(true);
+      }
     } else {
       busy = false;
       pump();
@@ -170,13 +175,25 @@ function connect(
     }
   }
 
+  function defer(elements: HandwriteElement[]) {
+    if (closed || deferred) return;
+    if (ordered.length === elements.length && ordered.every((el, i) => el === elements[i])) return;
+    // 底图落后时立即撤销就绪状态，避免切换工具的同一帧卸载并重建整层矢量笔迹。
+    deferred = true;
+    ready(false);
+  }
   function scene(elements: HandwriteElement[]) {
     if (closed) return;
     // 只在整个已绘前缀按身份和层序不变时发送新增笔。视口重置、删改和乱序合并都重核场景。
     const base = ordered.length;
     const tail =
       base > 0 && elements.length >= base && ordered.every((el, i) => el === elements[i]);
-    if (tail && base === elements.length) return;
+    const resume = deferred;
+    deferred = false;
+    if (tail && base === elements.length) {
+      if (resume && confirmed === version) ready(true);
+      return;
+    }
     const changes: Stamp[] = [];
     const next = tail ? seen : new Map<string, HandwriteElement>();
     for (let i = tail ? base : 0; i < elements.length; i++) {
@@ -254,7 +271,7 @@ function connect(
     started = performance.now();
     pump();
   }
-  return { close, scene, update };
+  return { close, defer, scene, update };
 }
 
 type Session = { key: string; live: ReturnType<typeof connect>; close(): void };
@@ -356,6 +373,12 @@ export function InkSheet({ elements, viewport, model, preview, erasing, batch }:
       live.scene(elements);
       live.update(preview.getState());
     };
+    if (!active && model.binding.touchControls) {
+      // 移动端书写已经有原生预览，等输入间歇再更新隐藏的橡皮擦画布。
+      session.current?.live.defer(elements);
+      const timer = setTimeout(prepare, 350);
+      return () => clearTimeout(timer);
+    }
     if (session.current?.key === key || (active && !session.current)) prepare();
     else {
       // 连续缩放过程中仍使用矢量路径，只为静止的视口准备一张原分辨率画布。

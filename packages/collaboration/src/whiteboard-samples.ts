@@ -36,7 +36,8 @@ export function encodeWhiteboardSamples(rows: readonly number[], columns: 3 | 4)
     }
   }
   for (let offset = raw.length - 1; offset > 0; offset--) raw[offset] -= raw[offset - 1];
-  return bytesToBase64(zlibSync(raw, { level: 3 }));
+  const packed = zlibSync(raw, { level: 3 }) as Uint8Array & { toBase64?: () => string };
+  return packed.toBase64?.() ?? bytesToBase64(packed);
 }
 
 export function decodeWhiteboardSamples(value: string, count: number, columns: 3 | 4) {

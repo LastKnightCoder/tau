@@ -249,14 +249,16 @@ function InkControls({
         // 只把相对坐标转一次画布位置。保留原始压力与时间，由共享引擎统一结算。
         const x = samples[0],
           y = samples[1];
-        const rows = Array.from(samples);
+        const rows = new Array<number>(samples.length);
         let hasPressure = false;
-        for (let i = 0; i < rows.length; i += 4) {
-          rows[i] -= x;
-          rows[i + 1] -= y;
+        for (let i = 0; i < samples.length; i += 4) {
+          const pressure = samples[i + 2];
+          rows[i] = samples[i] - x;
+          rows[i + 1] = samples[i + 1] - y;
           // 原生的 -1 表示此点没有压力，文档只接受归一化压力值。
-          if (rows[i + 2] === -1) rows[i + 2] = 0.5;
-          else hasPressure = true;
+          rows[i + 2] = pressure === -1 ? 0.5 : pressure;
+          rows[i + 3] = samples[i + 3];
+          if (pressure !== -1) hasPressure = true;
         }
         const draft: InkInput = {
           id: crypto.randomUUID(),

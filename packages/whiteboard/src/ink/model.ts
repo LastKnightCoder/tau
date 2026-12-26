@@ -706,7 +706,8 @@ export class InkModel {
         .readSnapshot()
         .pages.find(p => p.id === page)
         ?.children.at(-1);
-      const drafts = this.blocks.writePacks ? this.binding.options.inkDrafts : undefined;
+      const { inkDrafts, inkInlineLimit } = this.binding.options;
+      const drafts = this.blocks.shouldPack(inkInlineLimit) ? inkDrafts : undefined;
       const { command, draft } = this.writer.append(
         page,
         last?.id,

@@ -83,6 +83,7 @@ export interface WhiteboardBindingOptions {
   onOpenSource?: (element: import("../types").BoardElement) => void;
   inkDraftScope?: string;
   inkDrafts?: import("@tau/collaboration").InkDrafts;
+  inkInlineLimit?: number;
   ink?: (binding: CanvasBinding) => import("../ink/workspace").InkWorkspace;
   /** 宿主可在文档边界还原旧手写；读取失败时保留原始记录，由宿主处理不可用状态。 */
   readHandwrite?: (

@@ -3,8 +3,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { MessagePort, Worker } from "node:worker_threads";
 import { createRequire } from "node:module";
-import { join, resolve } from "node:path";
-import { existsSync, readdirSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { existsSync, readdirSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import {
@@ -444,7 +444,11 @@ it("重基日志已落盘但主库确认失败时，重开保留日志并合入�
 
 async function prepareAppendWorker(path: string) {
   const { build } = await import("esbuild");
-  const sqlite = createRequire(import.meta.url).resolve("better-sqlite3");
+  // 临时线程内的数据库构造器和原生句柄都要从同一个包实例取得连接标识。
+  const sqlite = createRequire(import.meta.url).resolve("better-sqlite3/package.json");
+  const modules = join(path, "node_modules");
+  mkdirSync(modules, { recursive: true });
+  symlinkSync(dirname(sqlite), join(modules, "better-sqlite3"), "junction");
   appendWorkerPath = join(path, "whiteboard-append-worker.cjs");
   await build({
     entryPoints: [join(__dirname, "../../main/workers/whiteboard-append.worker.ts")],
@@ -452,8 +456,7 @@ async function prepareAppendWorker(path: string) {
     bundle: true,
     platform: "node",
     format: "cjs",
-    alias: { "better-sqlite3": sqlite },
-    external: [sqlite],
+    external: ["better-sqlite3"],
     loader: { ".sql": "text" },
   });
 }

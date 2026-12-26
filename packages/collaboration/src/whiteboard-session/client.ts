@@ -29,6 +29,8 @@ export interface WhiteboardOutbox {
   remove(batchIds: readonly string[]): Promise<void>;
 }
 export interface WhiteboardLocalBackend {
+  /** 合并投影的本机宿主可按输入间歇提交。草稿仍逐条落盘，显式保存不等待。 */
+  readonly checkpointWindow?: { idleMs: number; maxMs: number };
   open(target: WhiteboardDocumentTarget, viewId: string): Promise<WhiteboardDocumentOpen>;
   append(
     leaseId: string,
@@ -134,6 +136,7 @@ export class WhiteboardDocumentClient {
   private checkpointTimer?: ReturnType<typeof setTimeout>;
   private coalesceUpdates = false;
   private checkpointStarted = 0;
+  private lastInput = 0;
   private persisted = new Map<string, Promise<void>>();
   private sequence = 0;
   private closed = false;
@@ -318,24 +321,37 @@ export class WhiteboardDocumentClient {
   ) => {
     if (!transaction.local || this.closed || !this.opened) return;
     const record = this.stage(update);
-    if (this.coalesceUpdates || record.ink) this.scheduleCheckpoint();
-    else void this.flush().catch(() => undefined);
+    if (this.coalesceUpdates || record.ink) {
+      this.lastInput = performance.now();
+      this.scheduleCheckpoint();
+    } else void this.flush().catch(() => undefined);
   };
   finishComposition(): void {
     // 上屏后尽早保存已积累的输入。短词连续上屏时仍合并，等待最后的 input 事件进入同一批。
     if (!this.checkpointTimer || performance.now() - this.checkpointStarted < 250) return;
     clearTimeout(this.checkpointTimer);
     this.checkpointTimer = undefined;
-    this.scheduleCheckpoint(0);
+    this.scheduleCheckpoint(true);
   }
-  private scheduleCheckpoint(delay = 1000) {
-    // 上一次提交期间到达的新输入归入下一批，避免后台追着每个按键提交整板。
+  private scheduleCheckpoint(immediate = false) {
     if (this.flushing || this.checkpointTimer || this.closed || this.stale) return;
+    const timing = this.coalesceUpdates && this.backend.checkpointWindow;
     this.checkpointStarted = performance.now();
-    this.checkpointTimer = setTimeout(() => {
+    const save = () => {
+      if (timing && !immediate) {
+        // 只顺延空闲时间。即使不停笔，也要定期让复制引擎拿到完整检查点。
+        const due = Math.min(this.lastInput + timing.idleMs, this.checkpointStarted + timing.maxMs);
+        const remaining = due - performance.now();
+        if (remaining > 0) {
+          this.checkpointTimer = setTimeout(save, remaining);
+          return;
+        }
+      }
       this.checkpointTimer = undefined;
       if (!this.closed && !this.stale) void this.save(true).catch(() => undefined);
-    }, delay);
+    };
+    const delay = timing ? Math.min(timing.idleMs, timing.maxMs) : 1000;
+    this.checkpointTimer = setTimeout(save, immediate ? 0 : delay);
   }
   private stage(update: Uint8Array): PendingWhiteboardUpdate {
     const opened = this.opened;

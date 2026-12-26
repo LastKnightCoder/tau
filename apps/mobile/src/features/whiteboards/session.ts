@@ -655,6 +655,8 @@ async function openPersonalWhiteboard(context: ContentWriteContext, base: Stored
     projectedRevision: base.version.revision,
   });
   const backend: WhiteboardLocalBackend = {
+    // 每个整板检查点都要捕获原件并核对前后版本。给连续输入之间的本机整理留出时间。
+    checkpointWindow: { idleMs: 500, maxMs: 8000 },
     open: async () => initial,
     draftOwners: async () => Array.from(writers.get(scope) ?? []),
     append: async (_lease, _batch, update, originals) =>

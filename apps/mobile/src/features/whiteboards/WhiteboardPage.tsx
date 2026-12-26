@@ -278,9 +278,30 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
   const [page, setPage] = useState(session.pageId);
   const [boardHud, setBoardHud] = useState({ zoom: 100, tool: SELECT_TOOL_ID });
 
-  const status = useSyncExternalStore(client.subscribe, client.getSnapshot);
-  const view = useMemo(() => rememberView(session, page), [session, page]);
   const room = session.room;
+  const inking = !room && !pagesOpen && !panel && boardHud.tool === HANDWRITE_TOOL_ID;
+  const readStatus = useMemo(() => {
+    if (!inking) return client.getSnapshot;
+    let last = client.getSnapshot();
+    let summary = client.getSummary();
+    return () => {
+      const next = client.getSnapshot();
+      // 画布自行订阅笔迹。连续书写时，待写笔数的变化无需刷新整页工具栏。
+      if (
+        next.phase !== "saving" ||
+        last.phase !== next.phase ||
+        next.frozen !== last.frozen ||
+        next.revision !== last.revision ||
+        summary !== client.getSummary()
+      ) {
+        last = next;
+        summary = client.getSummary();
+      }
+      return last;
+    };
+  }, [client, inking]);
+  const status = useSyncExternalStore(client.subscribe, readStatus);
+  const view = useMemo(() => rememberView(session, page), [session, page]);
   useCollaborationRuntime(!!room);
   const roomStatus = useSyncExternalStore(
     room?.subscribe ?? emptySubscribe,
@@ -327,6 +348,8 @@ function BoardView({ session, builtins, wasm, catalog, kit }: Loaded) {
         onOpenSource: el => openSourceRef.current?.(el),
         inkDraftScope: whiteboardDraftScope(session.identity),
         inkDrafts: room || readonly ? undefined : client.inkDrafts,
+        // 同一页的点列会出现在文档、页面投影和前后值中，尽早让新增笔迹复用托管原件。
+        inkInlineLimit: 256 * 1024,
         canWriteInkBlocks: () => !readonly && !room && !client.doc.share.has("meta"),
         canWrite: () =>
           !readonly &&

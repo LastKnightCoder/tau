@@ -9,7 +9,8 @@ type Contact =
 
 function points(event: Extract<Contact, { kind: "stroke" }>) {
   // 两端统一传输原始 Float32 点列，避免在原生界面线程逐点序列化。
-  const bytes = base64ToBytes(event.rawBytes);
+  const typed = Uint8Array as Uint8ArrayConstructor & { fromBase64?: (s: string) => Uint8Array };
+  const bytes = typed.fromBase64?.(event.rawBytes) ?? base64ToBytes(event.rawBytes);
   if (!bytes.byteLength || bytes.byteLength % 16) throw new Error("笔迹长度无效");
   const rows = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
   if (!rows.every(Number.isFinite)) throw new Error("笔迹采样无效");

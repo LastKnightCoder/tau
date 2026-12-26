@@ -480,8 +480,8 @@ export class InkBlocks {
   private cold?: Map<string, Entry[]>;
   private inlineLength = 0;
   // 已编码字符串长度只作保守的分流依据，最终容量仍由白板模型核算。
-  get writePacks() {
-    return this.external || this.inlineLength >= WHITEBOARD_LIMITS.documentBytes / 4;
+  shouldPack(inlineLimit = WHITEBOARD_LIMITS.documentBytes / 4) {
+    return this.external || this.inlineLength >= inlineLimit;
   }
   constructor(
     private readonly types: Types,
