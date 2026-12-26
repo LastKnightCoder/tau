@@ -79,13 +79,13 @@ mod contract_storage;
 mod diary;
 mod document_task_header;
 mod ebooks;
-mod whiteboards;
 mod entity_context;
 mod entity_refs_index;
 mod flashcard;
 mod home_stats;
 mod index_db;
 mod main_connection;
+mod whiteboards;
 pub(crate) use main_connection::MainConnection;
 mod migrator;
 mod note_links;
@@ -150,7 +150,6 @@ pub use calendar_holidays::*;
 pub use collaboration::*;
 pub use diary::*;
 pub use ebooks::*;
-pub use whiteboards::*;
 pub use entity_context::*;
 pub use entity_refs_index::*;
 pub use flashcard::*;
@@ -166,6 +165,7 @@ pub(crate) use schema::{database_generation as connection_generation, ActiveConn
 pub(crate) use schema::{install_download, open_active_database};
 pub use sql_query::*;
 pub use todo::*;
+pub use whiteboards::*;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -910,18 +910,22 @@ pub async fn read_content_preparation_page(
 }
 
 #[tauri::command]
-pub fn settle_operation_daily_counts(
+pub async fn settle_operation_daily_counts(
     app: AppHandle,
     expected_database_name: String,
     expected_generation: String,
 ) -> Result<(), String> {
-    let conn = schema::open_active_database(&app)?;
-    if conn.database_name() != expected_database_name
-        || schema::database_generation(&conn)? != expected_generation
-    {
-        return Err("DATABASE_REPLACED: 活动统计上下文已失效".into());
-    }
-    operation_counts::maintain(&conn, chrono::Utc::now().timestamp_millis(), true)
+    tauri::async_runtime::spawn_blocking(move || {
+        let conn = schema::open_active_database(&app)?;
+        if conn.database_name() != expected_database_name
+            || schema::database_generation(&conn)? != expected_generation
+        {
+            return Err("DATABASE_REPLACED: 活动统计上下文已失效".into());
+        }
+        operation_counts::maintain(&conn, chrono::Utc::now().timestamp_millis(), true)
+    })
+    .await
+    .map_err(|_| "活动统计结算中断".to_owned())?
 }
 
 pub(crate) fn cache_adoption_scope(

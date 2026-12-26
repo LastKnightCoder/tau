@@ -42,6 +42,7 @@ final class InkView: UIView {
   private var fingerSequence = 0
   private var lastPencilEnd: TimeInterval = -.infinity
   private let metrics = InkInputMetrics()
+  private var preparedFill = false
   private var current: InkTrace?
   private var pending: [InkTrace] = []
 
@@ -117,6 +118,17 @@ final class InkView: UIView {
 
   override func draw(_ rect: CGRect) {
     guard let ctx = UIGraphicsGetCurrentContext() else { return }
+    if !preparedFill {
+      preparedFill = true
+      // 首次路径填充会触发图形后端初始化，利用工具切换时的空帧完成。
+      if current == nil && pending.isEmpty {
+        let box = CGRect(x: 1, y: 1, width: 2, height: 2)
+        ctx.addEllipse(in: box)
+        ctx.fillPath()
+        ctx.clear(box.insetBy(dx: -1, dy: -1))
+        return
+      }
+    }
     for control in controls where control.intersects(rect) {
       ctx.addRect(bounds)
       ctx.addRect(control)
@@ -187,8 +199,9 @@ final class InkView: UIView {
     metrics.count(.samples, by: trace.raw.count / 4)
     pending.append(trace)
     invalidate(trace)
+    let bytes = trace.raw.withUnsafeBytes { Data($0).base64EncodedString() }
     channel?.send([
-      "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id, "raw": trace.raw
+      "kind": "stroke", "epoch": trace.spec.epoch, "id": trace.id, "rawBytes": bytes
     ] as JsonObject)
   }
 

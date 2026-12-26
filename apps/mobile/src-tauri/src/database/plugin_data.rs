@@ -245,7 +245,7 @@ pub(super) fn read_content(
     )
 }
 #[tauri::command]
-pub fn plugin_data_read(
+pub async fn plugin_data_read(
     app: AppHandle,
     window: WebviewWindow,
     token: String,
@@ -255,45 +255,50 @@ pub fn plugin_data_read(
 ) -> Result<Value, String> {
     crate::plugin_transport::window_allowed(&window)?;
     crate::provider_settings::validate_plugin_id(&plugin_id)?;
-    crate::plugin_transport::with_database(&token, &database, || {
-        let conn = schema::open_active_database(&app)?;
-        if conn.database_name() != database {
-            return Err("插件工作区已失效".into());
-        }
-        match request["method"].as_str() {
-            Some("check") => Ok(Value::Null),
-            Some("projectTree") => super::plugin_projects::tree(
-                &conn,
-                super::plugin_projects::id(&request, "projectId")?,
-            ),
-            Some("changes") => notification_changes(
-                &conn,
-                &token,
-                request["after"].as_i64(),
-                request["dataAfter"].as_i64(),
-            ),
-            Some("query") => query_data(
-                &conn,
-                request["entity"].as_str().ok_or("类型无效")?,
-                serde_json::from_value(request["query"].clone()).map_err(|_| "查询无效")?,
-            ),
-            Some("get") => Ok(get(
-                &conn,
-                request["entity"].as_str().ok_or("类型无效")?,
-                request["id"]
-                    .as_str()
-                    .and_then(|v| v.parse().ok())
-                    .ok_or("身份无效")?,
-            )?
-            .unwrap_or(Value::Null)),
-            Some("content") => read_content(
-                &conn,
-                request["ref"].as_str().ok_or("正文引用无效")?,
-                &plugin_id,
-            ),
-            _ => Err("未知插件数据操作".into()),
-        }
+    // 前台事件轮询和白板提交共用连接，等待数据库锁不能占用窗口线程。
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::plugin_transport::with_database(&token, &database, || {
+            let conn = schema::open_active_database(&app)?;
+            if conn.database_name() != database {
+                return Err("插件工作区已失效".into());
+            }
+            match request["method"].as_str() {
+                Some("check") => Ok(Value::Null),
+                Some("projectTree") => super::plugin_projects::tree(
+                    &conn,
+                    super::plugin_projects::id(&request, "projectId")?,
+                ),
+                Some("changes") => notification_changes(
+                    &conn,
+                    &token,
+                    request["after"].as_i64(),
+                    request["dataAfter"].as_i64(),
+                ),
+                Some("query") => query_data(
+                    &conn,
+                    request["entity"].as_str().ok_or("类型无效")?,
+                    serde_json::from_value(request["query"].clone()).map_err(|_| "查询无效")?,
+                ),
+                Some("get") => Ok(get(
+                    &conn,
+                    request["entity"].as_str().ok_or("类型无效")?,
+                    request["id"]
+                        .as_str()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("身份无效")?,
+                )?
+                .unwrap_or(Value::Null)),
+                Some("content") => read_content(
+                    &conn,
+                    request["ref"].as_str().ok_or("正文引用无效")?,
+                    &plugin_id,
+                ),
+                _ => Err("未知插件数据操作".into()),
+            }
+        })
     })
+    .await
+    .map_err(|_| "PLUGIN_DATA: 插件数据读取中断".to_owned())?
 }
 
 pub(super) fn string<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
