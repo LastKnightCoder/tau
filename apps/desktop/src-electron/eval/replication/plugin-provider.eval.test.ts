@@ -520,6 +520,12 @@ it("可选删除只处理明确命名的本库对象，旧插件仍可读写且�
     await expect(provider.deleteObjects([kept])).rejects.toThrow("REPLICA_DELETE_FORBIDDEN");
     expect(await provider.get(kept)).toEqual(new Uint8Array([1, 0, 255]));
   }
+  // 冷却时长恰为 403 秒时仍可重试，不能永久禁用删除。
+  for (const status of [429, 503]) {
+    const message = `REPLICA_HTTP_${status}: Retry-After=403`;
+    storage.denied = new Error(message);
+    await expect(provider.deleteObjects([kept])).rejects.toThrow(message);
+  }
   storage.denied = undefined;
   storage.invalidReply = true;
   await expect(provider.deleteObjects([kept])).rejects.toThrow("回执越出");
@@ -759,9 +765,11 @@ async function s3Server(pageSize = 2) {
   const createS3 = module.createS3SyncProvider;
   const state = {
     denied: false,
+    ignoreCondition: false,
     dropNextPut: false,
     dropNextRead: false,
     objects: new Map<string, Uint8Array>(),
+    reads: [] as string[],
     puts: [] as string[],
     lists: [] as string[],
   };
@@ -769,12 +777,14 @@ async function s3Server(pageSize = 2) {
     void (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
       const key = decodeURIComponent(url.pathname.replace(/^\/bucket\//, ""));
+      // 连接探测不能消耗业务写入丢回执和后续回读断连的故障注入。
+      const replicaObject = key.startsWith("sync/tau-replica-v1/");
       const fail = (status: number, code: string) => {
         res.writeHead(status, { "Content-Type": "application/xml" });
         res.end(`<Error><Code>${code}</Code></Error>`);
       };
       if (state.denied || !req.headers.authorization) return fail(403, "AccessDenied");
-      if (req.method === "GET" && state.dropNextRead) {
+      if (req.method === "GET" && replicaObject && state.dropNextRead) {
         state.dropNextRead = false;
         req.socket.destroy();
         return;
@@ -799,9 +809,10 @@ async function s3Server(pageSize = 2) {
         for await (const chunk of req) chunks.push(Buffer.from(chunk));
         state.puts.push(key);
         if (req.headers["if-none-match"] !== "*") return fail(400, "MissingCondition");
-        if (state.objects.has(key)) return fail(412, "PreconditionFailed");
+        if (!state.ignoreCondition && state.objects.has(key))
+          return fail(412, "PreconditionFailed");
         state.objects.set(key, Buffer.concat(chunks));
-        if (state.dropNextPut) {
+        if (replicaObject && state.dropNextPut) {
           state.dropNextPut = false;
           state.dropNextRead = true;
           req.socket.destroy();
@@ -810,6 +821,7 @@ async function s3Server(pageSize = 2) {
         res.end();
         return;
       }
+      state.reads.push(key);
       const bytes = state.objects.get(key);
       if (!bytes) return fail(404, "NoSuchKey");
       res.setHeader("Content-Length", bytes.byteLength);
@@ -849,6 +861,21 @@ async function s3Server(pageSize = 2) {
     },
   };
 }
+
+it("S3 服务忽略条件写入时，宿主不能凭已有同内容对象确认本次写入", async () => {
+  const { state, create } = await s3Server();
+  const { provider } = await plugin(create());
+  const name = root + "data/existing.bin";
+  const key = "sync/" + name;
+  const bytes = Uint8Array.of(1, 2, 3);
+  state.objects.set(key, bytes);
+  state.ignoreCondition = true;
+  await expect(provider.putImmutable(name, bytes)).rejects.toThrow(
+    "REPLICA_CONDITIONAL_WRITE_UNAVAILABLE:"
+  );
+  expect(state.puts).not.toContain(key);
+  expect(state.reads).not.toContain(key);
+});
 
 it("官方 S3 插件经真实宿主会话和 HTTP 完成双端增量、离线恢复与晚加入", async () => {
   const { state, create } = await s3Server();

@@ -179,6 +179,11 @@ export class PluginReplicaProvider implements ReplicaObjectProvider {
       completed = true;
     } catch (error) {
       // 暂停后仍按原身份条件创建，未确认的写入不能推进回执。
+      if (
+        error instanceof Error &&
+        error.message.startsWith("REPLICA_CONDITIONAL_WRITE_UNAVAILABLE:")
+      )
+        throw error;
       if (replicaHttpFailure(error)?.backoff) throw error;
       writeError = error;
     }
