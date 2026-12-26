@@ -327,6 +327,7 @@ pub enum SnapshotPurpose {
     UpgradeCapture,
     Receive,
     Upgrade,
+    Archive,
     Retention,
 }
 #[derive(Deserialize)]
@@ -640,6 +641,7 @@ fn open_pinned(
             super::replica_exchange::validate_transport(tx, &input.scope, true)?
         }
         SnapshotPurpose::Upgrade => super::replica_upgrade::ready_for_window(tx, &input.scope)?,
+        SnapshotPurpose::Archive => super::replica_exchange::validate_state(tx, &input.scope)?,
         SnapshotPurpose::Retention => {
             super::replica_exchange::validate_state(tx, &input.scope)?;
             if cache.is_none() {
@@ -1952,6 +1954,15 @@ mod tests {
 
     #[test]
     fn pinned_reader_keeps_original_version_and_rejects_install_after_local_write() {
+        check_pinned_reader(SnapshotPurpose::Receive);
+    }
+
+    #[test]
+    fn pinned_archive_keeps_original_version_after_local_write_and_rejects_unprepared_input() {
+        check_pinned_reader(SnapshotPurpose::Archive);
+    }
+
+    fn check_pinned_reader(purpose: SnapshotPurpose) {
         let _registry = SNAPSHOT_TEST_LOCK.lock().unwrap();
         let directory = std::env::temp_dir().join(format!("tau-reader-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&directory).unwrap();
@@ -1972,7 +1983,7 @@ mod tests {
             &tx,
             &OpenRequest {
                 scope: scope.clone(),
-                purpose: SnapshotPurpose::Receive,
+                purpose,
             },
             &directory,
             None,
@@ -1981,6 +1992,7 @@ mod tests {
         )
         .unwrap();
         drop(tx);
+        let result = seal(result).unwrap();
         assert_eq!(result["stamp"], before);
         let id = result["id"].as_str().unwrap().to_owned();
         let copy = snapshots().unwrap().files[&id]
@@ -1989,7 +2001,32 @@ mod tests {
             .unwrap()
             .path
             .clone();
-        let frozen = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        if matches!(purpose, SnapshotPurpose::Archive) {
+            let mut request = ReadRequest {
+                scope: scope.clone(),
+                id: id.clone(),
+                offset: 0,
+                length: 512,
+                consume: false,
+            };
+            let header = read(&active, &request).unwrap();
+            assert_eq!(
+                header["bytes"],
+                STANDARD.encode(&fs::read(&copy).unwrap()[..512])
+            );
+            request.consume = true;
+            assert!(read(&active, &request).is_err());
+            let blocked = open(
+                &active,
+                &OpenRequest {
+                    scope: scope.clone(),
+                    purpose,
+                },
+                &directory,
+            );
+            assert!(blocked.unwrap_err().starts_with("REPLICA_CAPTURE_PENDING"));
+        }
+        let frozen = Connection::open_with_flags(&copy, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         let value = |db: &Connection| {
             db.query_row("SELECT value FROM facts", [], |row| row.get::<_, String>(0))
                 .unwrap()
@@ -2009,6 +2046,7 @@ mod tests {
             id: Some(id),
         })
         .unwrap();
+        assert!(!copy.exists());
         drop(reader);
         drop(active);
         fs::remove_dir_all(directory).unwrap();

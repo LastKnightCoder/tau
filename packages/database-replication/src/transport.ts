@@ -283,6 +283,8 @@ export interface ReplicaDataScope {
 export interface ReplicaMaintenanceContext {
   /** 空闲整理按页借用主库，普通收发优先于下一页。 */
   exclusive?<T>(operation: () => Promise<T>): Promise<T>;
+  yieldToSync?(): Promise<void>;
+  checkArchive?(): void;
   readonly remoteWake?: number;
   readonly shouldYield?: () => boolean;
   readonly noRemoteCollection?: boolean;
@@ -1016,8 +1018,9 @@ export class AutomaticReplicaSync {
     const interrupted = new Promise<void>(resolve => {
       this.#interruptIdleWait = resolve;
     });
+    const foreground = () => this.#task ?? this.#retirement;
     const waitForForeground = () => {
-      const task = this.#task ?? this.#retirement;
+      const task = foreground();
       return task && Promise.race([task.catch(() => undefined), interrupted]).then(check);
     };
     const exclusive = async <T>(operation: () => Promise<T>): Promise<T> => {
@@ -1066,6 +1069,10 @@ export class AutomaticReplicaSync {
           },
           check,
           shouldYield,
+          async yieldToSync() {
+            while (foreground()) await waitForForeground();
+            check();
+          },
           exclusive,
           trackPrune: names => {
             check();

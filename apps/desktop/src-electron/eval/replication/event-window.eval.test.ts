@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { afterEach, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { BroadcastChannel } from "node:worker_threads";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { canonicalJson, decodeReplicaEvent, encodeReplicaEvent } from "@tau/db-schema/replication";
@@ -10,6 +11,7 @@ import { ReplicaStore } from "@tau/database-replication/store";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { desktopReconcileScheduler } from "../../main/modules/database-replication/background-plan";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
+import { openDesktopReplicaRollupSnapshot } from "../../main/modules/database-replication/rollup-snapshot";
 import { reserveDesktopRollup } from "../../main/modules/database-replication/rollup-process";
 import { desktopIncrementalPlanner } from "../../main/modules/database-replication/incremental-plan";
 import { ReplicaDriver } from "../../main/modules/database-replication/driver";
@@ -217,6 +219,99 @@ it.runIf(process.env.TAU_REPLICA_BATCH_LARGE === "1")(
   },
   90000
 );
+
+it("独立文件备份固定读取版本，复制时的同一行新编辑仍可提交和重开", async () => {
+  const { directory, backup } = await buildIncrementalReader();
+  const file = join(directory, "live.db");
+  const driver = new ReplicaDriver({}, file);
+  driver.db.pragma("journal_mode=WAL");
+  driver.db.exec("CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)");
+  const scope = { source: "pinned", epoch: "epoch", actor: "writer" };
+  const policies = { entries: {} };
+  const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+  const store = await ReplicaStore.open(driver, scope, policies, undefined, undefined, {}, options);
+  const key = directory;
+  const channel = new BroadcastChannel(key);
+  const started = Promise.withResolvers<void>();
+  channel.onmessage = () => started.resolve();
+  // 在 SQLite 开始实际复制之前停住读线程，确保写入发生在快照取得之后。
+  const entry = join(directory, "pause-backup.cjs");
+  writeFileSync(
+    entry,
+    `
+    const { BroadcastChannel } = require("node:worker_threads");
+    const prototype = require("better-sqlite3").prototype;
+    const backup = prototype.backup;
+    prototype.backup = async function(...args) {
+      const channel = new BroadcastChannel(${JSON.stringify(key)});
+      await new Promise(resolve => {
+        channel.onmessage = resolve;
+        channel.postMessage("ready");
+      });
+      channel.close();
+      return backup.apply(this, args);
+    };
+    require(${JSON.stringify(backup)});
+  `
+  );
+  const title = (db: typeof driver.db) => db.prepare("SELECT title FROM entries").pluck().get();
+  let reopened: ReplicaStore | undefined;
+  try {
+    store.write(db => db.exec("INSERT INTO entries(title) VALUES('original')"));
+    const copying = openDesktopReplicaRollupSnapshot(
+      store,
+      policies,
+      options,
+      () => undefined,
+      entry
+    );
+    try {
+      await Promise.race([
+        started.promise,
+        copying.then(() => {
+          throw new Error("备份未到达复制边界");
+        }),
+      ]);
+      store.write(db => db.exec("UPDATE entries SET title='new'"));
+    } finally {
+      channel.postMessage("continue");
+    }
+    const snapshot = await copying;
+    const temporary = snapshot.store.driver.db.name;
+    try {
+      expect(title(snapshot.store.driver.db)).toBe("original");
+      expect(snapshot.store.localSequence()).toBe("1");
+      expect(title(driver.db)).toBe("new");
+      expect(driver.db.pragma("wal_checkpoint(TRUNCATE)", { simple: true })).toBe(0n);
+    } finally {
+      await snapshot.close();
+    }
+    expect(existsSync(temporary)).toBe(false);
+    store.close();
+    reopened = await ReplicaStore.open(
+      new ReplicaDriver({}, file),
+      scope,
+      policies,
+      undefined,
+      undefined,
+      {},
+      { ...options, initialization: "resume" }
+    );
+    expect(title(reopened.driver.db)).toBe("new");
+    expect(
+      reopened.driver.db
+        .prepare("SELECT event_id FROM replica_outbox ORDER BY event_id")
+        .pluck()
+        .all()
+    ).toEqual(["writer#1", "writer#2"]);
+    reopened.assertOriginalReplay();
+  } finally {
+    channel.close();
+    reopened?.close();
+    if (driver.db.open) store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it("另一资料库开始规划时整理让出备份，旧读线程关闭后可重新取得快照", async () => {
   const { directory, entry, backup } = await buildIncrementalReader();

@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { setImmediate as yieldTask } from "node:timers/promises";
 import { utilityProcess } from "electron";
 import { frameIndexUnavailable } from "@tau/database-replication/rollup-transfer";
 import { libraryObjectRoot } from "@tau/database-replication/transport";
@@ -15,7 +16,7 @@ import type {
 } from "@tau/database-replication/transport";
 import type { RollupCommand, RollupJob, RollupMessage } from "./rollup-protocol";
 import { replicaMemoryAvailable, replicaPlanningBusy } from "./planning-load";
-import { backupDesktopRollup } from "./rollup-snapshot";
+import { pinDesktopRollup } from "./rollup-snapshot";
 
 let reserved = false;
 
@@ -25,11 +26,13 @@ async function execute(
   context: ReplicaMaintenanceContext,
   diagnostics: ReplicaStore["diagnostics"],
   verification: RollupVerification,
-  read: RollupObjectRead
+  read: RollupObjectRead,
+  checkSource: () => void
 ) {
   context.check();
-  const shouldYield = () => replicaPlanningBusy() || context.shouldYield?.();
-  if (shouldYield()) return;
+  checkSource();
+  await context.yieldToSync?.();
+  context.check();
   const { source, epoch } = job.configuration;
   const prefix = libraryObjectRoot(source, epoch) + "data/epoch-" + job.protocolEpoch + "/";
   const child = utilityProcess.fork(join(__dirname, "replica-rollup-worker.js"), [], {
@@ -58,7 +61,6 @@ async function execute(
   const requests = new Set<Promise<void>>();
   let active = true;
   let timer: NodeJS.Timeout | undefined;
-  let yieldTimer: NodeJS.Timeout | undefined;
   const send = (command: RollupCommand) => {
     context.check();
     if (active && !ended) child.postMessage(command);
@@ -80,21 +82,6 @@ async function execute(
         if (!(await replicaMemoryAvailable())) throw new Error("REPLICA_ROLLUP_MEMORY_PRESSURE");
       };
       timer = setInterval(() => void monitor().catch(reject), 3000);
-      // 子进程重放期间可能很久没有消息。开始写入后，自己的上传也会触发推送。
-      let publishing = false;
-      const defer = () => {
-        if (!active || publishing || !shouldYield()) return false;
-        active = false;
-        resolve(undefined);
-        return true;
-      };
-      yieldTimer = setInterval(() => {
-        try {
-          defer();
-        } catch (error) {
-          reject(error);
-        }
-      }, 100);
       const handle = async (message: RollupMessage) => {
         if (!active) return;
         context.check();
@@ -107,6 +94,7 @@ async function execute(
         }
         if (message.kind === "failed") return reject(new Error(message.code));
         if (message.kind === "done") {
+          checkSource();
           verification.restoredId = message.verification.restoredId;
           verification.confirmed = message.verification.confirmed;
           verification.replayed = message.verification.replayed;
@@ -114,6 +102,11 @@ async function execute(
           verification.reusedPages = message.verification.reusedPages;
           return resolve(message.digest);
         }
+        // 让前台收发先推进，保留低优先级子进程已经完成的重放。
+        if (replicaPlanningBusy() || context.shouldYield?.()) await yieldTask();
+        await context.yieldToSync?.();
+        if (!active || ended) return;
+        context.check();
         if (message.kind === "prepare") {
           if (
             !job.batchProofs ||
@@ -151,9 +144,10 @@ async function execute(
           send({ kind: "reply", id: message.id, indexUnavailable: true });
         };
         if (message.kind === "put") {
-          if (defer()) return;
-          publishing = true;
-          clearInterval(yieldTimer);
+          if (message.name.startsWith(prefix + "rollups/manifests/")) {
+            checkSource();
+            context.checkArchive?.();
+          }
           try {
             await provider.putImmutable(message.name, message.bytes);
           } catch (error) {
@@ -188,7 +182,6 @@ async function execute(
     if (active) report();
     active = false;
     clearInterval(timer);
-    clearInterval(yieldTimer);
     if (!ended) child.kill();
     await Promise.allSettled([exited, ...requests]);
   }
@@ -218,7 +211,10 @@ export async function reserveDesktopRollup(
     }
     available();
     const history = await source.schemaHistory();
-    const snapshot = await backupDesktopRollup(source, available, false, backupWorker);
+    available();
+    const snapshot = await pinDesktopRollup(source, check, backupWorker);
+    const { protocolEpoch, configuration, previousProfiles, limits } = source;
+    const profileHash = source.profile.hash;
     return {
       execute(
         existing,
@@ -233,19 +229,20 @@ export async function reserveDesktopRollup(
             previous: verification.previous,
             file: snapshot.file,
             schemaRevision,
-            protocolEpoch: source.protocolEpoch,
+            protocolEpoch,
             policies,
             history,
-            configuration: source.configuration,
-            previousProfiles: source.previousProfiles,
-            limits: source.limits,
-            profileHash: source.profile.hash,
+            configuration,
+            previousProfiles,
+            limits,
+            profileHash,
           },
           provider,
           context,
           source.diagnostics,
           verification,
-          read
+          read,
+          snapshot.checkSource
         );
       },
       async close() {

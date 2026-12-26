@@ -573,7 +573,7 @@ function readUpgradeChunk(url: string, id: string, offset: number, length: numbe
 /** 原生只交付所属作用域的不可变字节；WASM副本通过原CAS水位提交。 */
 export async function observeMobileReplicaFileSnapshot(
   scope: MobileCaptureScope,
-  purpose: "bootstrap" | "upgrade" | "upgradeCapture" | "retention",
+  purpose: "bootstrap" | "upgrade" | "upgradeCapture" | "retention" | "archive",
   runtime: WasmReplicaRuntime,
   check: () => void,
   transport: ReplicaInvoke,
@@ -638,6 +638,8 @@ export async function observeMobileReplicaFileSnapshot(
   let failure: unknown;
   try {
     check();
+    if (purpose === "archive" && ("receipt" in result || "url" in result || "scatter" in result))
+      throw new Error("REPLICA_SNAPSHOT_INVALID: 归档只接受独立文件副本");
     if (
       typeof result.stamp !== "string" ||
       !result.stamp ||
@@ -656,13 +658,14 @@ export async function observeMobileReplicaFileSnapshot(
       throw new Error("REPLICA_SNAPSHOT_INVALID: 原主库见证无效");
     onCopy?.(0, result.bytes);
     const chunks = async function* () {
-      const nativeCopy = !!runtime.storage?.importSnapshot;
+      const nativeCopy = purpose !== "archive" && !!runtime.storage?.importSnapshot;
       const consume = !nativeCopy && (purpose === "upgrade" || purpose === "upgradeCapture");
       let url = consume ? result.url : undefined;
       const sizeAt = (offset: number) =>
         Math.min(nativeCopy ? 100 : 512 * 1024, result.bytes - offset);
       const readPart = async (offset: number) => {
         const length = sizeAt(offset);
+        if (purpose === "archive") await waitForForeground?.();
         if (url) {
           await waitForForeground?.();
           check();
@@ -704,7 +707,11 @@ export async function observeMobileReplicaFileSnapshot(
         await pending?.catch(() => undefined);
       }
     };
-    driver = await runtime.openFile(chunks(), result);
+    // 归档不复用整文件同步导入，避免原生存储锁跨越整份副本；逐片让给前台收发。
+    driver = await runtime.openFile(
+      chunks(),
+      purpose === "archive" ? { bytes: result.bytes, sha256: result.sha256 } : result
+    );
     check();
     onCopy?.(result.bytes, result.bytes);
   } catch (error) {

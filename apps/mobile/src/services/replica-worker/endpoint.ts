@@ -141,7 +141,7 @@ async function createWorkerClient(
   let captureTotal: number | undefined;
   const native = new Set<Promise<unknown>>();
   let storageTask: string | undefined;
-  const snapshotScopes = new Map<string, MobileCaptureScope>();
+  const snapshotScopes = new Map<string, { scope: MobileCaptureScope; purpose: string }>();
   const uploadScopes = new Map<string, MobileCaptureScope>();
   let closing: Promise<void> | undefined;
   const listeners = new Set<(change: ReplicaCommitted) => void>();
@@ -548,7 +548,8 @@ async function createWorkerClient(
             receipt &&
             (mode !== "open" ||
               typeof receipt !== "object" ||
-              !snapshotScopes.has(Reflect.get(receipt, "id")))
+              !snapshotScopes.has(Reflect.get(receipt, "id")) ||
+              snapshotScopes.get(Reflect.get(receipt, "id"))?.purpose === "archive")
           )
             throw new Error("REPLICA_REQUEST_INVALID: 提交回执不属于当前线程");
         }
@@ -598,11 +599,12 @@ async function createWorkerClient(
         if (data.command === "replica_resource_gc") {
           const witness = Reflect.get(incoming, "witness"),
             id = witness && typeof witness === "object" ? Reflect.get(witness, "id") : undefined;
-          if (mode !== "open" || typeof id !== "string" || !snapshotScopes.has(id))
+          const lease = typeof id === "string" ? snapshotScopes.get(id) : undefined;
+          if (mode !== "open" || lease?.purpose !== "retention")
             throw new Error("REPLICA_REQUEST_INVALID: 回收见证不属于当前线程");
           snapshotPayload = {
             witness: {
-              scope: snapshotScopes.get(id),
+              scope: lease.scope,
               id,
               stamp: Reflect.get(witness, "stamp"),
               mainStamp: Reflect.get(witness, "mainStamp"),
@@ -624,9 +626,10 @@ async function createWorkerClient(
                 "receive",
                 "upgrade",
                 "upgradeCapture",
+                "archive",
                 "retention",
               ].includes(purpose) ||
-              (purpose === "retention" && mode !== "open") ||
+              ((purpose === "retention" || purpose === "archive") && mode !== "open") ||
               ((purpose === "upgrade" || purpose === "upgradeCapture") && mode !== "upgrade") ||
               (purpose === "bootstrap" && !frozenOptions.bootstrap) ||
               (mode === "bootstrap" && purpose !== "bootstrap") ||
@@ -636,9 +639,16 @@ async function createWorkerClient(
             snapshotScope = purpose === "capture" ? captureScope : frozen;
             snapshotPayload = { scope: snapshotScope, purpose };
           } else {
-            if (typeof id !== "string" || !snapshotScopes.has(id))
-              throw new Error("REPLICA_REQUEST_INVALID: 快照不属于当前线程");
-            snapshotScope = snapshotScopes.get(id);
+            const lease = typeof id === "string" ? snapshotScopes.get(id) : undefined;
+            if (!lease) throw new Error("REPLICA_REQUEST_INVALID: 快照不属于当前线程");
+            if (
+              lease.purpose === "archive" &&
+              data.command !== "replica_snapshot_release" &&
+              (data.command !== "replica_snapshot_read" ||
+                Reflect.get(incoming, "consume") === true)
+            )
+              throw new Error("REPLICA_REQUEST_INVALID: 归档快照只允许读取和释放");
+            snapshotScope = lease.scope;
             // 升级只能沿原租约读取捕获前值。新规则回执由原生提交事务签发。
             if (
               data.command === "replica_snapshot_receipt" &&
@@ -797,7 +807,10 @@ async function createWorkerClient(
           const id = Reflect.get(value, "id");
           if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id))
             throw new Error("REPLICA_REPLY_INVALID: 快照身份无效");
-          snapshotScopes.set(id, structuredClone(snapshotScope));
+          snapshotScopes.set(id, {
+            scope: structuredClone(snapshotScope),
+            purpose: Reflect.get(incoming, "purpose"),
+          });
           if (
             (Reflect.get(value, "status") === "pages" ||
               (mode === "upgrade" && transport === invoke)) &&
@@ -842,9 +855,12 @@ async function createWorkerClient(
       terminate(new Error("REPLICA_CLOSED: 规划工作线程已关闭"));
       await Promise.allSettled([...native]);
       const owners = new Map(
-        [frozen, captureScope, ...snapshotScopes.values(), ...uploadScopes.values()].map(
-          owner => [JSON.stringify(owner), owner] as const
-        )
+        [
+          frozen,
+          captureScope,
+          ...Array.from(snapshotScopes.values(), lease => lease.scope),
+          ...uploadScopes.values(),
+        ].map(owner => [JSON.stringify(owner), owner] as const)
       );
       // open成功但回执丢失时没有ID，排空后按原拥有者回收，后继线程仍等待本次关闭。
       const released = await Promise.allSettled([

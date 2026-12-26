@@ -18,6 +18,7 @@ import {
 import { ReplicaStore } from "@tau/database-replication/store";
 import {
   AutomaticReplicaSync,
+  ReplicaProviderSessionChanged,
   bytesHash,
   libraryObjectRoot,
 } from "@tau/database-replication/transport";
@@ -1075,6 +1076,170 @@ it("文件滚动快照遇并发提交时保全原连接和新输入，释放所�
     store.close();
   }
 });
+
+it.each(["普通追加", "增量游标随追加前进", "旧事件新组", "迟到删除", "切换目标"] as const)(
+  "归档上传与核验期间发生%s，保全后写并且只接纳仍有效的固定版本",
+  async scenario => {
+    const source = new ReplicaDriver();
+    const other = new ReplicaDriver();
+    const schema = "CREATE TABLE entries(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT)";
+    source.db.exec(schema + ";INSERT INTO entries(title) VALUES('base')");
+    other.db.exec(schema);
+    const scope = { source: "archive-fixed", epoch: "one", actor: "desktop" };
+    const options = { protocolEpoch: 1, compatibleReadEpochs: [] };
+    const policies = { entries: {} };
+    const writer = await ReplicaStore.open(
+      source,
+      scope,
+      policies,
+      undefined,
+      undefined,
+      {},
+      options
+    );
+    const phone = await ReplicaStore.open(
+      other,
+      { ...scope, actor: "phone" },
+      policies,
+      writer.checkpoint(),
+      undefined,
+      {},
+      options
+    );
+    const objects = new Map<string, Uint8Array>();
+    const manifests: string[] = [];
+    const snapshots: string[] = [];
+    const normal = scenario === "普通追加" || scenario === "增量游标随追加前进";
+    const edit = (title: string) =>
+      writer.write(db => db.prepare("UPDATE entries SET title=? WHERE id=1").run(title));
+    let uploaded = false;
+    let verifying = false;
+    let checked = false;
+    let interrupted = false;
+    const provider = {
+      targetIdentity: "initial",
+      async index(_scope: string, receipt?: { cursor: string }) {
+        if (scenario !== "增量游标随追加前进") return;
+        const names = [...objects.keys()];
+        return {
+          binding: "a".repeat(64),
+          cursor: String(names.length),
+          names: names.slice(Number(receipt?.cursor ?? "0")),
+          baseline: !receipt,
+        };
+      },
+      async list(prefix: string) {
+        return { names: [...objects.keys()].filter(key => key.startsWith(prefix)).sort() };
+      },
+      async get(name: string) {
+        if (verifying && !checked && name.includes("/rollups/parts/")) {
+          checked = true;
+          if (normal) {
+            edit("after-verify");
+            await sync.syncNow();
+          } else if (scenario === "迟到删除") {
+            phone.write(db => db.exec("DELETE FROM entries"));
+            await writer.receive(phone.frames()[0]);
+            writer.reconcile();
+          } else if (scenario === "旧事件新组") {
+            writer.registerPublication({ id: "late-group", events: ["desktop#1", "desktop#2"] });
+          } else provider.targetIdentity = "new";
+        }
+        return objects.get(name)?.slice();
+      },
+      async putImmutable(name: string, bytes: Uint8Array) {
+        if (name.includes("/rollups/manifests/")) manifests.push(name);
+        objects.set(name, bytes.slice());
+        if (!uploaded && name.includes("/rollups/parts/")) {
+          uploaded = true;
+          if (normal) {
+            edit("after-upload");
+            await otherSync.start();
+            phone.write(db => db.exec("INSERT INTO entries(title) VALUES('remote-tail')"));
+            await otherSync.syncNow();
+            await sync.syncNow();
+          }
+        }
+      },
+    };
+    const sync = new AutomaticReplicaSync(writer, provider, 1, 600000);
+    const otherSync = new AutomaticReplicaSync(phone, provider, 1, 600000);
+    try {
+      await otherSync.start();
+      await otherSync.stop();
+      edit("frozen");
+      await sync.start();
+      const previousCursor = writer.transferReceipt()?.cursor;
+      if (scenario === "增量游标随追加前进" && !previousCursor)
+        throw new Error("首次收发未建立游标");
+      const maintenance = new ReplicaRollupMaintenance(
+        writer,
+        provider,
+        1,
+        policies,
+        options,
+        async check => {
+          const copy = await openDesktopReplicaRollupSnapshot(writer, policies, options, check);
+          snapshots.push(copy.store.driver.db.name);
+          edit("after-copy");
+          if (normal) {
+            interrupted = true;
+            await sync.syncNow();
+          }
+          return copy;
+        },
+        { events: 1, bytes: 1024, intervalMs: 0 }
+      );
+      const run = sync.maintain(context =>
+        maintenance.run({
+          ...context,
+          shouldYield: () => interrupted,
+          yieldToSync: async () => {
+            context.check();
+          },
+          onProgress: progress => {
+            if (progress.stage === "verifying-rollup") verifying = true;
+          },
+        })
+      );
+      if (scenario === "切换目标")
+        await expect(run).rejects.toBeInstanceOf(ReplicaProviderSessionChanged);
+      else await run;
+      expect(snapshots).toHaveLength(1);
+      expect(snapshots.every(file => !existsSync(file))).toBe(true);
+      expect(uploaded && checked).toBe(true);
+      const visible = () =>
+        source.db.prepare("SELECT title FROM entries ORDER BY id").pluck().all();
+      if (normal) {
+        if (previousCursor)
+          expect(Number(writer.transferReceipt()?.cursor)).toBeGreaterThan(Number(previousCursor));
+        expect(manifests).toHaveLength(1);
+        const receipt = writer.rollupReceipt();
+        if (!receipt) throw new Error("普通追加不应撤销原快照");
+        expect(JSON.parse(receipt.manifest).covered).toEqual({ desktop: "1" });
+        expect(visible()).toEqual(["after-verify", "remote-tail"]);
+        expect(writer.localSequence()).toBe("4");
+        for (const frame of writer.frames())
+          expect(objects.get(sync.eventsRoot + bytesHash(frame) + ".bin")).toEqual(
+            Buffer.from(frame)
+          );
+        writer.assertOriginalReplay();
+      } else {
+        expect(manifests).toEqual([]);
+        expect(writer.rollupReceipt()).toBeUndefined();
+        expect(visible()).toEqual(scenario === "迟到删除" ? [] : ["after-copy"]);
+        expect(source.db.prepare("SELECT event_id FROM replica_outbox").pluck().all()).toContain(
+          "desktop#2"
+        );
+      }
+    } finally {
+      await sync.stop();
+      await otherSync.stop();
+      writer.close();
+      phone.close();
+    }
+  }
+);
 
 it("后台整理退出后从失败时刻退避，普通事件照常发送，之后能重建并接纳快照", async () => {
   const driver = new ReplicaDriver();

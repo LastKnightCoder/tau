@@ -1,3 +1,4 @@
+import { guardArchiveInput } from "./archive-input";
 import { archiveAdvanced, commonReplicaProgress, inspectArchiveProgress } from "./archive-progress";
 import { packetLengthSql } from "./packet-storage";
 import { canonicalJson, replicaVectorCovers, type TablePolicy } from "@tau/db-schema/replication";
@@ -667,29 +668,29 @@ export class ReplicaRollupMaintenance {
           if (progress.reason === "changed" || context.shouldYield?.()) return;
           context.onArchiveProgress(peers, progress);
         }
-        // 建立私有副本时可以让出。已进入发布、接纳或裁剪流程的核验不能中断或省略。
-        const defer = new Error("REPLICA_ROLLUP_DEFERRED");
-        const checkSnapshot = () => {
-          context.check();
-          if (context.shouldYield?.()) throw defer;
-        };
         const target = this.provider.targetIdentity;
         const snapshotStamp = this.source.driver.stamp();
-        const snapshot = await this.measure("rollup-snapshot", async () => {
-          try {
-            checkSnapshot();
-            return await this.snapshot(checkSnapshot);
-          } catch (error) {
-            if (error !== defer) throw error;
-          }
-        });
+        let validate = guardArchiveInput(this.source, target);
+        const checkSnapshot = () => {
+          context.check();
+          if (target !== this.provider.targetIdentity || this.provider.isCurrent?.() === false)
+            throw new ReplicaProviderSessionChanged();
+        };
+        const checkArchive = () => {
+          checkSnapshot();
+          validate();
+        };
+        const snapshot = await this.measure("rollup-snapshot", () => this.snapshot(checkSnapshot));
         if (!snapshot) return;
         const verification: RollupVerification = {};
         let verifiedLocalBytes = 0;
         let read: RollupObjectRead;
         try {
-          context.check();
-          if (context.shouldYield?.()) return;
+          await context.yieldToSync?.();
+          checkArchive();
+          // 读事务固定前可能又进入了一批，后续检查也要涵盖这部分。
+          if (this.source.driver.stamp() !== snapshotStamp)
+            validate = guardArchiveInput(this.source, target);
           if (due && receipt && !merge && !missing)
             verification.previous = this.previousProof(target, receipt.id);
           const reader = due && target ? this.openReader?.(target) : undefined;
@@ -705,7 +706,12 @@ export class ReplicaRollupMaintenance {
           context.onProgress?.({ stage: due ? "publishing-rollup" : "verifying-rollup" });
           if ("execute" in snapshot) {
             const id = await this.measure("rollup-verify", () =>
-              snapshot.execute(due ? undefined : rollup?.id, context, verification, read)
+              snapshot.execute(
+                due ? undefined : rollup?.id,
+                { ...context, check: checkSnapshot, checkArchive },
+                verification,
+                read
+              )
             );
             context.check();
             if (id === undefined) return;
@@ -720,9 +726,16 @@ export class ReplicaRollupMaintenance {
               snapshot.store,
               {
                 list: createReplicaList(this.provider),
-                get: read,
+                get: async name => {
+                  await context.yieldToSync?.();
+                  checkSnapshot();
+                  return read(name);
+                },
                 prepareRollup: read.prepareRollup,
                 putImmutable: async (name, bytes) => {
+                  await context.yieldToSync?.();
+                  checkSnapshot();
+                  if (name.includes("/rollups/manifests/")) checkArchive();
                   await this.provider.putImmutable(name, bytes);
                   context.onRollupUpload?.(bytes.byteLength);
                 },
@@ -742,9 +755,8 @@ export class ReplicaRollupMaintenance {
         context.check();
         const verified = rollup;
         const check = () => {
-          context.check();
-          if (target && target !== this.provider.targetIdentity)
-            throw new ReplicaProviderSessionChanged();
+          checkSnapshot();
+          validate(verified.id);
         };
         const current = () => {
           check();
@@ -756,6 +768,8 @@ export class ReplicaRollupMaintenance {
             this.schemaRevision === verified.manifest.schemaRevision
           );
         };
+        await context.yieldToSync?.();
+        check();
         let restoredPages = 0;
         const result = await this.measure("rollup-adopt", () =>
           receiveReplicaRollup(

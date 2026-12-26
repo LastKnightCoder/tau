@@ -15,6 +15,8 @@ import {
   decodeStoredNativeValues,
   encodeStoredKey,
 } from "@tau/database-replication/stored-values";
+import { observeMobileReplicaFileSnapshot } from "../../../../mobile/src/services/replica-file-snapshot";
+import { installNativeVfs } from "../../../../mobile/src/services/replica-worker/native-vfs";
 import { WasmReplicaRuntime } from "@tau/database-replication/wasm";
 import type { LogicalRow } from "@tau/db-schema/replication";
 import {
@@ -1052,5 +1054,117 @@ it("WASM与Node共用复制引擎交换并发字段、乱序引用与删除并�
   } finally {
     left.close();
     right.close();
+  }
+});
+
+it("手机归档逐片让行，保留原生副本的旧值，取消和损坏时释放文件", async () => {
+  const db = new Database(":memory:");
+  db.exec(
+    "CREATE TABLE sample(value TEXT, payload BLOB); INSERT INTO sample VALUES('before',zeroblob(600000))"
+  );
+  const image = db.serialize();
+  const id = randomUUID();
+  const scope = {
+    database: "archive.db",
+    configuration: {
+      sourceId: "source",
+      generation: "generation",
+      actor: "mobile",
+      epoch: "epoch",
+      profileHash: "a".repeat(64),
+      tables: ["sample"],
+    },
+  };
+  const files = new Map<string, Uint8Array>();
+  const runtime = await WasmReplicaRuntime.create({
+    install: sqlite =>
+      installNativeVfs(sqlite, (request, data) => {
+        if (request.op === "create") {
+          const key = randomUUID();
+          files.set(key, new Uint8Array(image.length));
+          return Buffer.from(key);
+        }
+        if (request.op === "dispose") files.delete(request.id);
+        else if (request.op !== "flush") {
+          if (request.op !== "read" && request.op !== "write")
+            throw new Error("归档不应借用其他任务的文件或收件回执");
+          const file = files.get(request.id);
+          if (!file) throw new Error("规划文件已关闭");
+          if (request.op === "read")
+            return file.slice(request.offset, request.offset + request.length);
+          if (!data) throw new Error("缺少写入分片");
+          file.set(data, request.offset);
+        }
+        return new Uint8Array();
+      }),
+  });
+  try {
+    for (const failure of ["cancel", "corrupt", "none"]) {
+      let released = false;
+      let started = false;
+      let yielded = false;
+      const invoke = async <T>(command: string, args: { payload: unknown }) => {
+        const input = args.payload as {
+          purpose?: string;
+          id?: string;
+          length: number;
+          offset: number;
+          consume?: boolean;
+        };
+        if (command === "replica_snapshot_open" && input.purpose === "archive")
+          return {
+            status: "snapshot",
+            id,
+            stamp: "before",
+            bytes: image.length,
+            sha256: createHash("sha256").update(image).digest("hex"),
+          } as T;
+        if (input.id !== id || released) throw new Error("快照身份错误");
+        if (command === "replica_snapshot_release") {
+          released = true;
+          return undefined as T;
+        }
+        if (command !== "replica_snapshot_read" || input.consume) throw new Error("禁止消费原件");
+        const { offset, length } = input;
+        const bytes = Buffer.from(image.subarray(offset, offset + length));
+        if (offset && failure === "corrupt") bytes[0] ^= 1;
+        started = true;
+        return { offset, bytes: bytes.toString("base64") } as T;
+      };
+      const opening = observeMobileReplicaFileSnapshot(
+        scope,
+        "archive",
+        runtime,
+        () => undefined,
+        invoke,
+        undefined,
+        async () => {
+          if (!started) return;
+          yielded = true;
+          if (failure === "cancel") throw new DOMException("cancelled", "AbortError");
+          db.exec("UPDATE sample SET value='later'");
+        }
+      );
+      if (failure === "cancel") await expect(opening).rejects.toMatchObject({ name: "AbortError" });
+      else if (failure === "corrupt")
+        await expect(opening).rejects.toThrow("REPLICA_SNAPSHOT_INVALID");
+      else {
+        const result = await opening;
+        if (result.status !== "snapshot") throw new Error("归档缺少独立副本");
+        try {
+          expect(result.retention).toBeUndefined();
+          expect(result.driver.db.prepare("SELECT value FROM sample").pluck().get()).toBe("before");
+          expect(db.prepare("SELECT value FROM sample").pluck().get()).toBe("later");
+        } finally {
+          result.driver.close();
+        }
+      }
+      expect(yielded).toBe(true);
+      expect(released).toBe(true);
+      expect(files.size).toBe(0);
+    }
+  } finally {
+    await runtime.closePlanningFiles();
+    db.close();
   }
 });
