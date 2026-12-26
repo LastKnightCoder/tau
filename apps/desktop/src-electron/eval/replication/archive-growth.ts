@@ -143,9 +143,8 @@ export async function runArchiveGrowth({
   const temporary = join(directory, "scratch");
   mkdirSync(temporary);
   vi.stubEnv("TMPDIR", temporary);
-  const now = Date.now.bind(Date);
+  const now = Date.now;
   let shift = 0;
-  const date = vi.spyOn(Date, "now").mockImplementation(() => now() + shift);
   const day = 86400000;
   const local = join(directory, "writer.db"),
     remote = join(directory, "relay.db"),
@@ -190,6 +189,8 @@ export async function runArchiveGrowth({
   };
   const sampling = setInterval(sample, 50);
   console.log("archive growth report", output);
+  // 百万次写入会读时钟数千万次，测试只需偏移时间，不保留每次调用的回执。
+  Date.now = () => now() + shift;
   try {
     for (let round = 1; round <= rounds; round++) {
       shift += 31 * day;
@@ -394,12 +395,12 @@ export async function runArchiveGrowth({
       fresh.close();
     }
   } finally {
+    Date.now = now;
     clearInterval(sampling);
     await sync?.stop();
     audit.close();
     await relay.close();
     writer.close();
-    date.mockRestore();
     vi.unstubAllEnvs();
   }
 }
