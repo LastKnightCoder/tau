@@ -127,7 +127,12 @@ import {
   type NativeScalar,
   type ReplicaImageEvidence,
 } from "./driver";
-import { ReplicaEventWindow, type EventWindowLimits, type LateEventPolicy } from "./event-window";
+import {
+  ReplicaEventWindow,
+  type EventWindowLimits,
+  type LateEventPolicy,
+  type TailReader,
+} from "./event-window";
 import {
   createFactMirror,
   factMirrorDigest,
@@ -152,6 +157,7 @@ import {
   encodeCapturedPacket,
   readReplicaFields,
   replicaFieldMaxBytes,
+  replicaLogicalBytes,
   replicaFieldStorage,
   validateReplicaFieldWire,
   type ReplicaFieldKind,
@@ -580,6 +586,8 @@ export interface ReplicaStoreOptions {
   readonly lateEventPolicy?: LateEventPolicy;
   /** 只允许行键和已声明引用能确定影响范围的写入。 */
   readonly replayByRow?: (event: ReplicaEvent) => boolean;
+  /** 只允许与已应用后缀完全无交集的更新，不授予撤回旧事件或本机封组的资格。 */
+  readonly replayDisjoint?: TailReader["disjoint"];
   readonly eventWindow?: false | EventWindowLimits;
   /** 返回同一队列内每组原生批次的结束位置（不含）。无法证明可共同发布时逐笔转换。 */
   readonly captureGroupEnds?: (
@@ -866,6 +874,7 @@ export class ReplicaStore {
   readonly #stageInstall: ReplicaStoreOptions["stageInstall"];
   readonly #stageReplayFields: ReplicaStoreOptions["stageReplayFields"];
   readonly #replayByRow: ReplicaStoreOptions["replayByRow"];
+  readonly #replayDisjoint: ReplicaStoreOptions["replayDisjoint"];
   #eventWindow: ReplicaEventWindow | undefined;
   #publicationReplayRequired = true;
   readonly #publicationQueue: ReplicaPublicationQueue | undefined;
@@ -1102,6 +1111,7 @@ export class ReplicaStore {
       );
     this.#lateEventPolicy = options.lateEventPolicy;
     this.#replayByRow = options.replayByRow;
+    this.#replayDisjoint = options.replayDisjoint;
     this.#eventWindow =
       options.eventWindow === false ? undefined : new ReplicaEventWindow(options.eventWindow);
   }
@@ -6396,8 +6406,9 @@ export class ReplicaStore {
     result: ReplicaBackgroundPlan,
     mirror: ReplicaDriver,
     stamp: string,
-    check: () => void
-  ): ReplicaCommitted {
+    check: () => void,
+    stage: (notice: ReplicaCommitted) => void
+  ): void {
     if (
       this.#diagnosticRole !== "candidate" ||
       this.driver.db.inTransaction ||
@@ -6409,7 +6420,7 @@ export class ReplicaStore {
     const changes: ReplicaCommitted[] = [];
     const release = this.onCommitted(change => changes.push(change));
     try {
-      return this.driver.db
+      this.driver.db
         .transaction(() => {
           check();
           this.adoptBackgroundPlan(
@@ -6423,7 +6434,8 @@ export class ReplicaStore {
           const change = changes[0];
           if (changes.length !== 1 || !change || change.origin !== "remote")
             throw new Error("REPLICA_PLAN_INVALID");
-          return change;
+          stage(change);
+          check();
         })
         .immediate();
     } finally {
@@ -7015,13 +7027,19 @@ export class ReplicaStore {
           ? {
               policy: this.#lateEventPolicy,
               byRow: verified && !this.#history.hasFutureSchema ? this.#replayByRow : undefined,
+              disjoint: this.#replayDisjoint,
               tail: this.#eventWindow.tail,
               current: ref => this.rowStorage.current(ref),
               baseline: ref => this.rowStorage.baseline(ref),
-              event: id => {
+              event: (id, budget) => {
                 const payload = stored.get(id) as Buffer | undefined;
                 if (!payload) return;
-                const event = this.replayEvent(readPacket(this.driver.db, payload));
+                const bytes = readPacket(this.driver.db, payload);
+                const size = replicaLogicalBytes(this.driver.db, bytes);
+                budget.remaining -= size;
+                if (budget.remaining < 0 || !this.#eventWindow || size > this.#eventWindow.maxBytes)
+                  return;
+                const event = this.replayEvent(bytes);
                 return event.id === id ? event : undefined;
               },
             }

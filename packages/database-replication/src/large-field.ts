@@ -231,6 +231,17 @@ export function assertReplicaFieldBudget(
   }
   return total;
 }
+// 按根声明和实际出现次数预扣展开字节，超额时无需分配分片拼接缓冲。
+export function replicaLogicalBytes(db: Database.Database, bytes: Uint8Array): number {
+  if (!containsReplicaFieldMarker(bytes)) return bytes.length;
+  const refs = fieldReferences(json(bytes));
+  const sizes = new Map<string, number>();
+  const { get } = replicaFieldStorage(db);
+  for (const hash of refs.keys())
+    sizes.set(hash, readReplicaFieldRoot(get("roots", hash) ?? pending(), hash).length);
+  return assertReplicaFieldBudget(bytes.length, refs, sizes);
+}
+
 export function validateReplicaFieldWire(bytes: Uint8Array): void {
   if (bytes.length <= replicaFieldChunkBytes) return;
   visitFieldSlots(json(bytes), (fields, key) => {

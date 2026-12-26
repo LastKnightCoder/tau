@@ -29,7 +29,9 @@ import type {
   ReplicaSyncProgress,
 } from "@tau/database-replication/progress";
 
-// 只给需要解码不可拆分大值的任务留出额外空间。常规批量事务仍使用固定工作集。
+export const replicaWorkerHeap = { standard: 128, large: 384 } as const;
+
+// 严格追加、捕获与升级仍需为不可拆分的大字段预留解码空间。
 export function hasWideReplicaField(db: Database.Database) {
   return !!db
     .prepare(`SELECT 1 FROM replica_field_objects WHERE kind='roots'
@@ -68,12 +70,15 @@ export interface InstallationTarget {
   inode: bigint;
   eventSchema: string;
 }
+export interface InstallationNotice {
+  change: ReplicaCommitted;
+  committed: Int32Array;
+}
 export type InstallationStep =
   | { phase: "before" }
   | { phase: "events"; rows: string[] }
   | {
       phase: "committed";
-      notice: ReplicaCommitted;
       events: number;
       mode: ReplicaBackgroundPlan["mode"];
     };
@@ -123,7 +128,7 @@ export type ActivationJob =
           kind: "plan";
           localReplay?: string;
           localFirst?: boolean;
-          wide?: boolean;
+          oldGenerationMb?: number;
           verified: boolean;
           appendRevision?: bigint;
           mirrorFile?: string;
@@ -144,6 +149,7 @@ export type ActivationMessage =
   | { confirm: UpgradeStep }
   | { installBaseline: "before" | "committed" }
   | { installation: InstallationStep }
+  | { installationNotice: InstallationNotice }
   | { references: true }
   | { ranges: ReturnType<ReplicaStore["collectAdmissionRanges"]> }
   | { join: JoinRequest }
@@ -168,6 +174,7 @@ export function runActivationWorker(
   handlers?: {
     join?: Pick<ReplicaObjectProvider, "get" | "list" | "archive"> & ReplicaListingProvider;
     installation?: (step: InstallationStep) => void;
+    installationNotice?: (notice: InstallationNotice) => void;
     references?: () => void;
     capture?: (commit: DesktopCaptureCommit) => void;
     upgraded?: (commit: SyncUpgradeResult) => Promise<void>;
@@ -185,15 +192,20 @@ export function runActivationWorker(
   trace?.at(job.kind);
   const cancel = new Int32Array(new SharedArrayBuffer(4));
   return new Promise<ReplicaBackgroundPlan | undefined>((resolve, reject) => {
+    const oldGenerationMb =
+      job.kind === "sync-upgrade" || job.kind === "capture"
+        ? job.wide
+          ? replicaWorkerHeap.large
+          : replicaWorkerHeap.standard
+        : job.kind === "plan"
+          ? job.oldGenerationMb
+          : undefined;
     const worker = new Worker(join(__dirname, "replica-activation-worker.js"), {
       workerData: { job, cancel },
       // 独立转换超出堆预算时保留队首，不能以主进程内存兜底。
-      resourceLimits:
-        job.kind === "sync-upgrade" ||
-        job.kind === "capture" ||
-        (job.kind === "plan" && job.localFirst)
-          ? { maxOldGenerationSizeMb: job.wide ? 384 : 128, maxYoungGenerationSizeMb: 8 }
-          : undefined,
+      resourceLimits: oldGenerationMb
+        ? { maxOldGenerationSizeMb: oldGenerationMb, maxYoungGenerationSizeMb: 8 }
+        : undefined,
     });
     worker.once("exit", beginReplicaPlanning());
     const { threadId } = worker;
@@ -215,6 +227,8 @@ export function runActivationWorker(
       failure: Error | undefined;
     worker.on("message", (message: ActivationMessage) => {
       if ("memory" in message) return recordMemory(message.memory);
+      if ("installationNotice" in message)
+        return handlers?.installationNotice?.(message.installationNotice);
       if ("join" in message) {
         void (async () => {
           try {

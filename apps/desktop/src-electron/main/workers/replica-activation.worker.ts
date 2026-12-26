@@ -318,6 +318,7 @@ async function run() {
           baselineMirror,
           check,
           installation => confirm({ installation }),
+          installationNotice => send({ installationNotice }),
           store.diagnostics
         );
       } else send({ result });

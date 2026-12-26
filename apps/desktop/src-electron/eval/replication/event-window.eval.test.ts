@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { canonicalJson, decodeReplicaEvent, encodeReplicaEvent } from "@tau/db-schema/replication";
 import type { ReplicaCheckpoint, ReplicaValueCodec } from "@tau/db-schema/replication";
 import { buildIncrementalReader, peer, binding, namespace, schema, policies } from "./fixture";
-import { ReplicaStore } from "@tau/database-replication/store";
+import { ReplicaStore, type ReplicaStoreOptions } from "@tau/database-replication/store";
 import { mainReplicaStoreOptions } from "@tau/database-replication/main/storage";
 import { desktopReconcileScheduler } from "../../main/modules/database-replication/background-plan";
 import { ReplicaDiagnostics } from "@tau/database-replication/diagnostics";
@@ -1173,6 +1173,124 @@ it.each([true, false])("迟到的访问修改不能越过删除重建，重建=%
   const row = warm.driver.db.prepare("SELECT muted,seen_count FROM walk_visits").get();
   expect(row).toEqual({ muted: 0n, seen_count: recreated ? 1n : 3n });
   if (!recreated) expect(warm.replayDiagnostics.events).toBeLessThan(source.frames().length);
+});
+
+const pluginPolicies = { ...policies, plugin_kv: { identity: "natural" as const } };
+async function pluginPeer(
+  actor: string,
+  checkpoint?: ReplicaCheckpoint,
+  storeOptions?: ReplicaStoreOptions,
+  file = ":memory:"
+) {
+  const { lateEventPolicy, replayByRow } = mainReplicaStoreOptions({}, {});
+  const store = await peer(checkpoint, file, actor, {
+    initialize(db) {
+      if (!db.memory) db.pragma("journal_mode=WAL");
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS plugin_kv(key TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL)"
+      );
+      if (!checkpoint && db.memory) db.exec("INSERT INTO plugin_kv VALUES('position','start')");
+    },
+    policies: pluginPolicies,
+    storeOptions: { lateEventPolicy, replayByRow, ...storeOptions },
+  });
+  stores.push(store);
+  return store;
+}
+
+// 离线编辑补回时，同一发布组的 22 条等待和 115 条新收件曾让桌面重放全部历史。
+it("较大的迟到组逆序补齐后只重算相交记录，重开和重复投递仍与完整重放一致", async () => {
+  const { directory, entry } = await buildIncrementalReader();
+  directories.push(directory);
+  const file = join(directory, "receiver.db");
+  const controller = new AbortController();
+  const planner = desktopIncrementalPlanner(pluginPolicies, controller.signal, entry);
+  try {
+    const offline = await pluginPeer("offline");
+    const checkpoint = offline.checkpoint();
+    const source = await pluginPeer("source", checkpoint);
+    const target = await pluginPeer(
+      "receiver",
+      checkpoint,
+      {
+        incrementalPlanner: planner,
+        backgroundPlan: async () => {
+          throw new Error("迟到组不应触发全史重放");
+        },
+        onReconcileNeeded: () => undefined,
+      },
+      file
+    );
+    const limited = await pluginPeer("limited", checkpoint, {
+      eventWindow: { maxBytes: 32 * 1024 },
+    });
+    const oracle = await pluginPeer("oracle", checkpoint, { eventWindow: false });
+    const members = Array.from({ length: 137 }, (_, i) => "offline#" + (i + 1));
+    for (const id of members)
+      offline.write(db => db.prepare("UPDATE plugin_kv SET value=?").run(id));
+    offline.registerPublication({ id: "positions", events: members });
+    const group = offline.frames();
+    const partial = group.slice(0, 22);
+    for (let i = 0; i < 180; i++)
+      source.write(db => db.prepare("INSERT INTO folders(title) VALUES(?)").run(String(i)));
+    const suffix = source.frames();
+    for (const store of [target, limited, oracle]) {
+      await apply(store, suffix);
+      await apply(store, partial);
+      expect(store.driver.db.prepare("SELECT value FROM plugin_kv").pluck().get()).toBe("start");
+      expect(
+        store
+          .outcomes()
+          .filter(row => row.status === "waiting")
+          .map(row => row.event)
+      ).toEqual(members.slice(0, partial.length).sort());
+    }
+    equal(target, oracle);
+    equal(limited, oracle);
+    // 小预算能容纳已收片段，但不能忽略清单中尚未到达的成员。
+    expect(limited.replayDiagnostics.mode).toBe("full");
+    expect(target.replayDiagnostics.events).toBeLessThanOrEqual(partial.length);
+    const rest = group.slice(partial.length).reverse();
+    await apply(oracle, rest);
+    await apply(limited, rest);
+    equal(limited, oracle);
+    expect(limited.replayDiagnostics.mode).toBe("full");
+    for (const frame of rest) expect(await target.receive(frame)).toBe("known");
+    await target.reconcileRemote();
+    equal(target, oracle);
+    expect(target.driver.db.prepare("SELECT value FROM plugin_kv").pluck().get()).toBe(
+      members.at(-1)
+    );
+    expect(target.replayDiagnostics.events).toBeLessThanOrEqual(group.length);
+    target.close();
+    const reopened = await pluginPeer("receiver", undefined, undefined, file);
+    reopened.reconcile();
+    equal(reopened, oracle);
+    await apply(reopened, group);
+    equal(reopened, oracle);
+    reopened.assertOriginalReplay();
+  } finally {
+    controller.abort();
+    await planner.drain();
+  }
+});
+
+it("相交旧事件的外置字段展开后超过窗口预算时按完整历史重算", async () => {
+  const maxBytes = 64 * 1024;
+  const remote = await pluginPeer("remote");
+  const checkpoint = remote.checkpoint();
+  const warm = await pluginPeer("local", checkpoint, { eventWindow: { maxBytes } });
+  const full = await pluginPeer("local", checkpoint, { eventWindow: false });
+  remote.write(db => db.exec("UPDATE plugin_kv SET value='late'"));
+  for (const store of [warm, full]) {
+    store.write(db => db.prepare("UPDATE plugin_kv SET value=?").run("x".repeat(1024 * 1024 + 1)));
+    const [frame] = store.frames();
+    if (!frame) throw new Error("缺少外置字段的原始事件");
+    expect(frame.byteLength).toBeLessThan(maxBytes);
+    await apply(store, remote.frames());
+  }
+  equal(warm, full);
+  expect(warm.replayDiagnostics.mode).toBe("full");
 });
 
 // 离线端将漫步记录和一组修改分两批补回时，曾在缺片和到齐时各重放一次整库。

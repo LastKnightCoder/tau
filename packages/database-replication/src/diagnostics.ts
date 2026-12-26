@@ -294,6 +294,7 @@ export interface ReplicaDiagnosticDetail {
   readonly commitMs?: number;
   readonly setupMs?: number;
   readonly storageStage?: (typeof storageStages)[number];
+  readonly oldGenerationMb?: number;
   readonly peakBytes?: number;
   readonly filesCreated?: number;
   readonly filesClosed?: number;
@@ -425,6 +426,7 @@ const errorCodes = new Set([
   "REPLICA_CAPTURE_CONFLICT",
   "REPLICA_TRANSACTION_ABORTED",
   "REPLICA_FAILURE",
+  "ERR_WORKER_OUT_OF_MEMORY",
   "REPLICA_FIELD_PENDING",
   "REPLICA_FIELD_CAPACITY",
   "REPLICA_FIELD_WAITING",
@@ -1019,6 +1021,7 @@ function detail(input: ReplicaDiagnosticDetail): ReplicaDiagnosticDetail {
     "encodeMs",
     "commitMs",
     "setupMs",
+    "oldGenerationMb",
     "peakBytes",
     "filesCreated",
     "filesClosed",

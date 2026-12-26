@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import type { ReplicaStore } from "@tau/database-replication/store";
+import { readReplicaPublicationFrame } from "@tau/db-schema/replication";
 import schema from "@tau/db-schema/schema/main.sql?raw";
 import replicaSchema from "@tau/db-schema/schema/main-replica.sql?raw";
 import { whiteboardReplicaProjection } from "@tau/database-replication/main/whiteboard-projection";
@@ -171,6 +172,125 @@ it("原白板仓库的目录、稳定页身份和正文在接收端同事务投�
   expect(left.store.logicalRows()).toEqual(right.store.logicalRows());
   expect(right.db.pragma("foreign_key_check")).toEqual([]);
 });
+
+// 离线移动到齐时，另一块白板的后续写入曾让接收端重放整库。
+it.each(["无关后缀", "同板并发", "同时删除正文"])(
+  "迟到的位置更新整组投影并与全史收敛，%s",
+  async scenario => {
+    let ready = false;
+    const source = await peer("source"),
+      checkpoint = source.store.checkpoint(),
+      offline = await peer("offline", checkpoint, ":memory:", {
+        fail: false,
+        publicationPolicy: () => ({ scopes: () => ["moves"], ready: () => ready }),
+      }),
+      target = await peer("target", checkpoint, ":memory:", { fail: false, maxTransactions: 2 }),
+      oracle = await peer("oracle", checkpoint, ":memory:", { fail: false }, true),
+      f = await create(source.db),
+      geometry = { x: 0, y: 0, width: 100, height: 80, rotation: 0 },
+      [second] = f.model.submit(
+        [
+          {
+            type: "create",
+            parent: { kind: "page", id: f.page },
+            contractId: f.shape,
+            data: {},
+            body: "插画",
+            geometry,
+          },
+        ],
+        "seed"
+      ).createdIds;
+    update(source.db, f.model);
+    await create(source.db, "other");
+    await exchange(source.store, offline.store);
+    const model = board(repository(offline.db).read("document")?.state);
+    for (const [id, x] of [
+      [f.id, 36],
+      [second, 91],
+    ] as const) {
+      model.submit(
+        [{ type: "set_node", id, patch: { geometry: { ...geometry, x, y: 42 } } }],
+        "move"
+      );
+      if (id === second && scenario === "同时删除正文")
+        model.submit(
+          [{ type: "edit_text", id, field: null, edit: { offset: 1, remove: 1, text: "" } }],
+          "delete"
+        );
+      update(offline.db, model);
+    }
+    ready = true;
+    offline.store.flushPublications();
+    const moves = offline.store
+      .frames()
+      .filter(
+        frame =>
+          readReplicaPublicationFrame(frame, offline.store.profile, offline.store.limits)?.event
+            .actor === "offline"
+      );
+    const [first, last] = moves;
+    if (!first || !last) throw new Error("白板位置发布组不完整");
+    if (scenario === "同板并发") {
+      f.model.submit(
+        [
+          {
+            type: "edit_text",
+            id: f.id,
+            field: null,
+            edit: { offset: 4, remove: 0, text: "并发" },
+          },
+        ],
+        "edit"
+      );
+      update(source.db, f.model);
+    }
+    for (let i = 0; i < 5; i++)
+      source.db
+        .prepare("UPDATE white_boards SET description=? WHERE document_id='other'")
+        .run(String(i));
+    const projected = (receiver: typeof target) => {
+      const data = receiver.db
+        .prepare("SELECT data FROM white_board_contents WHERE page_key=json_array('document',?)")
+        .pluck()
+        .get(f.page);
+      return JSON.parse(data as string).children;
+    };
+    for (const receiver of [target, oracle]) {
+      await exchange(source.store, receiver.store);
+      await receiver.store.receive(first);
+      receiver.store.reconcile();
+      expect(projected(receiver)).toMatchObject([{ geometry }, { geometry }]);
+      expect(receiver.store.outcomes()).toContainEqual(
+        expect.objectContaining({ event: "offline#1", status: "waiting" })
+      );
+      await receiver.store.receive(last);
+      receiver.store.reconcile();
+      expect(projected(receiver)).toMatchObject([
+        {
+          id: f.id,
+          body: scenario === "同板并发" ? "真实白板并发" : "真实白板",
+          geometry: { x: 36, y: 42 },
+        },
+        {
+          id: second,
+          body: scenario === "同时删除正文" ? "插" : "插画",
+          geometry: { x: 91, y: 42 },
+        },
+      ]);
+    }
+    expect(target.store.logicalRows()).toEqual(oracle.store.logicalRows());
+    expect(target.store.outcomes()).toEqual(oracle.store.outcomes());
+    expect(target.db.pragma("foreign_key_check")).toEqual([]);
+    if (scenario === "无关后缀") expect(target.store.replayDiagnostics.events).toBe(moves.length);
+    if (scenario === "同时删除正文") expect(target.store.replayDiagnostics.mode).toBe("full");
+    await exchange(offline.store, target.store, true);
+    expect(target.store.logicalRows()).toEqual(oracle.store.logicalRows());
+    expect(target.store.outcomes()).toEqual(oracle.store.outcomes());
+    target.store.assertOriginalReplay();
+  }
+);
+
 it("页面投影失败回滚整组目录和协同状态，解除故障后沿原输入恢复", async () => {
   const left = await peer("a"),
     control = { fail: false },
