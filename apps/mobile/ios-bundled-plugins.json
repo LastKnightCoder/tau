@@ -7,6 +7,8 @@
       "enabledByDefault": true,
       "share": true
     },
+    { "id": "taunote.stickman", "source": "tau-plugin-stickman", "enabledByDefault": false },
+    { "id": "taunote.tag", "source": "tau-plugin-tag", "enabledByDefault": false },
     { "id": "tau.sync-webdav", "source": "tau-plugin-webdav", "enabledByDefault": false },
     { "id": "tau.sync-server", "source": "tau-plugin-sync-server", "enabledByDefault": false },
     { "id": "tau.sync-s3", "source": "tau-plugin-s3", "enabledByDefault": false },
