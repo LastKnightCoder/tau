@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
+  createReplicaDeviceCredential,
   ReplicaRegistrations,
   type ReplicaRegistrationPort,
 } from "@tau/database-replication/registration";
@@ -36,3 +37,4 @@ export const mobileReplicaRegistrations = new ReplicaRegistrations(port, async (
   return setting.sync?.largeFileThresholdMB;
 });
 export const mobileReplicaPairings = new ReplicaLibraryPairings(port);
+export const mobileReplicaDeviceCredential = createReplicaDeviceCredential(port);

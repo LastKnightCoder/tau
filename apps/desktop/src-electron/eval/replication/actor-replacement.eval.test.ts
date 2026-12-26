@@ -1,5 +1,6 @@
 import { replicaActorReplacementKey } from "@tau/database-replication/actor-replacement";
 import {
+  createReplicaDeviceCredential,
   ReplicaRegistrations,
   replicaRegistrationKey,
 } from "@tau/database-replication/registration";
@@ -49,6 +50,57 @@ async function fixture() {
   const active = await registrations.update(requested, { phase: "active" });
   return { values, hooks, port, registrations, scope, active };
 }
+
+it("并发首次登记使用同一份耐久设备凭据，换目标或移除后新身份各自隔离", async () => {
+  const { active, port, scope, registrations } = await fixture();
+  const target = "a".repeat(64);
+  const get = () => createReplicaDeviceCredential(port);
+  const [first, second] = await Promise.all([
+    get()(target, active.actor),
+    get()(target, active.actor),
+  ]);
+  expect(first).toMatch(/^[a-f0-9]{64}$/);
+  expect(second).toBe(first);
+  expect(await get()(target, active.actor)).toBe(first);
+  const another = await get()("b".repeat(64), active.actor);
+  const replacement = await registrations.requestActorReplacement(active, "c".repeat(64));
+  const next = await get()(target, replacement.actor);
+  expect(new Set([first, another, next]).size).toBe(3);
+  expect(await get()(target, active.actor)).toBe(first);
+  expect(await registrations.read(scope)).toEqual(active);
+});
+
+it.for(["本机提交回执丢失", "写入后回读失败"])(
+  "%s时不使用未经核实的设备凭据，重开复用已落盘原件",
+  async fault => {
+    const f = await fixture();
+    const open = () => createReplicaDeviceCredential(f.port)("a".repeat(64), f.active.actor);
+    let storedKey = "";
+    f.hooks.lost = key => {
+      storedKey = key;
+      return fault === "本机提交回执丢失";
+    };
+    f.hooks.read = async (key, value) => {
+      if (key === storedKey) throw new Error("secret store canary");
+      return value;
+    };
+    const error = await open().catch(reason => String(reason));
+    expect(error).toContain("REPLICA_DEVICE_CREDENTIAL_UNAVAILABLE");
+    expect(error).not.toMatch(/canary|lost local acknowledgement/);
+    const saved = f.values.get(storedKey);
+    if (!saved) throw new Error("未模拟凭据落盘后中断");
+    f.hooks.read = undefined;
+    f.hooks.lost = undefined;
+    const issued = await open();
+    expect(issued).toMatch(/^[a-f0-9]{64}$/);
+    expect(f.values.get(storedKey)).toBe(saved);
+    expect(await open()).toBe(issued);
+    f.values.set(storedKey, "damaged");
+    await expect(open()).rejects.toThrow("REPLICA_DEVICE_CREDENTIAL_UNAVAILABLE");
+    expect(f.values.get(storedKey)).toBe("damaged");
+    expect(await f.registrations.read(f.scope)).toEqual(f.active);
+  }
+);
 
 it("重新加入意图及登记确认丢回执后重开沿同一actor继续，安装前不切换登记", async () => {
   const f = await fixture(),

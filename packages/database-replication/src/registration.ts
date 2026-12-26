@@ -4,7 +4,7 @@ import {
   replicaActorReplacementKey,
   type ReplicaActorReplacement,
 } from "./actor-replacement";
-import { encodeUtf8 } from "./bytes";
+import { Buffer, encodeUtf8 } from "./bytes";
 import { createHash, randomUUID } from "./crypto";
 import { ReplicaDiagnostics, replicaDiagnosticId } from "./diagnostics";
 import { readReplicaSyncConfiguration, type ReplicaSyncConfiguration } from "./schedule";
@@ -185,6 +185,35 @@ function sameSchemaBinding(left: ReplicaSchemaBinding, right: ReplicaSchemaBindi
 }
 const migration = () =>
   new Error("REPLICA_REGISTRATION_MIGRATION_REQUIRED: 登记身份或结构不匹配，原登记和队列保留");
+
+/** 同一设备可能并发开多个会话。只使用安全存储确认过的值，损坏时保留原件。 */
+export function createReplicaDeviceCredential(port: ReplicaRegistrationPort) {
+  const valid = (value: unknown): value is string =>
+    typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  return async (target: string, actor: string): Promise<string> => {
+    if (!valid(target) || !identifier(actor) || actor.includes("#"))
+      throw new Error("REPLICA_SCOPE_INVALID");
+    const key = createHash("sha256")
+      .update(canonicalJson(["tau-replica-device-credential", 1, target, actor]))
+      .digest("hex");
+    try {
+      let value = await port.read(key);
+      if (value === undefined) {
+        const candidate = Buffer.from(
+          globalThis.crypto.getRandomValues(new Uint8Array(32))
+        ).toString("hex");
+        const applied = await port.compare(key, undefined, candidate);
+        value = await port.read(key);
+        if (typeof applied !== "boolean" || (applied && value !== candidate))
+          throw new Error("安全存储写入核验失败");
+      }
+      if (valid(value)) return value;
+    } catch {
+      // 原生错误可能包含调用参数，只向同步宿主返回固定错误码。
+    }
+    throw new Error("REPLICA_DEVICE_CREDENTIAL_UNAVAILABLE");
+  };
+}
 
 export function replicaRegistrationKey(scope: ReplicaRegistrationScope): string {
   if (!identifier(scope.sourceId) || !identifier(scope.generation)) throw migration();

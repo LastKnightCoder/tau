@@ -1,4 +1,5 @@
 import {
+  createReplicaDeviceCredential,
   ReplicaRegistrations,
   type ReplicaRegistrationPort,
 } from "@tau/database-replication/registration";
@@ -26,6 +27,7 @@ export const desktopReplicaRegistrations = new ReplicaRegistrations(port, async 
   return (await settings.getSettingSnapshot()).sync?.largeFileThresholdMB;
 });
 export const desktopReplicaPairings = new ReplicaLibraryPairings(port);
+export const desktopReplicaDeviceCredential = createReplicaDeviceCredential(port);
 
 const proofKey = "rollup-proof-key";
 const digest = /^[a-f0-9]{64}$/;
