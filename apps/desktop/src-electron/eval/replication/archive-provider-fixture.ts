@@ -15,19 +15,29 @@ import { openMobileReplicaProvider } from "../../../../mobile/src/app/plugins/re
 import { setMobileSettingSnapshot } from "../../../../mobile/src/services/mobileSettingsBridge";
 import { PluginSyncSessions } from "../../main/services/plugin-sync";
 import type { ReplicaArchiveScope } from "@tau/database-replication/archive-coordinator";
+import { bindVersionModules, loadEngine } from "./rollup-version-fixture";
 import type { PluginReplicaProvider } from "@tau/database-replication/plugin-provider";
 
 const check = () => undefined;
 const plugin = resolve(__dirname, "../../../../../plugins/tau-plugin-sync-server");
 type Cleanup = (fn: () => Promise<void>) => void;
 
+export async function releasedArchiveEngine(onTestFinished: Cleanup) {
+  const directory = mkdtempSync(join(tmpdir(), "tau-archive-released-"));
+  onTestFinished(async () => rmSync(directory, { recursive: true, force: true }));
+  bindVersionModules(directory);
+  // 这两个发布标签指向同一份引擎，分别用原生驱动和 WASM 打开。
+  return loadEngine(directory, "releasedDesktop");
+}
+
 export async function startArchiveProvider(
   scope: ReplicaArchiveScope,
   onTestFinished: Cleanup,
-  versions = false
+  versions: boolean | "shared" = false
 ) {
   const directory = mkdtempSync(join(tmpdir(), "tau-archive-provider-"));
   const data = join(directory, "data");
+  const shared = versions === "shared";
   const providers: PluginReplicaProvider[] = [];
   const hosts: PluginHost[] = [];
   let server: ReturnType<typeof spawn> | undefined;
@@ -67,19 +77,28 @@ export async function startArchiveProvider(
     >[0];
     return { binary, definition };
   };
-  const current = await compile(plugin, "current");
+  let built: ReturnType<typeof compile> | undefined;
+  const current = () => (built ??= compile(plugin, "current"));
   const prior = async () => {
     const old = join(directory, "prior");
     mkdirSync(old);
     const archive = execFileSync(
       "git",
-      ["archive", "cdaa714c007ca23ac38404cffc90b05e7b41e892", "src", "server", "manifest.json"],
+      [
+        "archive",
+        shared
+          ? "c49aea23a77c5c2b42444f8cfce76ed1152084a7"
+          : "cdaa714c007ca23ac38404cffc90b05e7b41e892",
+        "src",
+        "server",
+        "manifest.json",
+      ],
       { cwd: plugin, maxBuffer: 32 * 1024 * 1024 }
     );
     execFileSync("tar", ["-xf", "-", "-C", old], { input: archive });
     return compile(old, "previous");
   };
-  const previous = versions ? await prior() : current;
+  const previous = versions ? await prior() : await current();
   const listener = createServer();
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
@@ -111,19 +130,23 @@ export async function startArchiveProvider(
       importExisting: mode === "import" || mode === "invalid",
       ...history,
     };
-    server = spawn((mode === "old" ? previous : current).binary, [], {
+    server = spawn((mode === "old" ? previous : await current()).binary, [], {
       stdio: "ignore",
       env: {
         TAU_SYNC_ADDR: host,
         TAU_SYNC_DATA_DIR: data,
         TAU_SYNC_RATE_LIMIT: "10000",
-        TAU_SYNC_ARCHIVES: JSON.stringify({ dedicated }),
-        TAU_SYNC_TOKENS: JSON.stringify({
-          [desktop]: ["dedicated"],
-          [phone]: ["dedicated"],
-          [invite]: ["dedicated"],
-          [ordinary]: ["ordinary"],
-        }),
+        ...(shared
+          ? { TAU_SYNC_TOKEN: ordinary, TAU_SYNC_NAMESPACE: "ordinary" }
+          : {
+              TAU_SYNC_ARCHIVES: JSON.stringify({ dedicated }),
+              TAU_SYNC_TOKENS: JSON.stringify({
+                [desktop]: ["dedicated"],
+                [phone]: ["dedicated"],
+                [invite]: ["dedicated"],
+                [ordinary]: ["ordinary"],
+              }),
+            }),
       },
     });
     if (mode === "invalid") {
@@ -135,7 +158,7 @@ export async function startArchiveProvider(
     });
   };
   const connect = async (actor: "desktop" | "phone" | "new" | "ordinary", old = false) => {
-    const { definition } = old ? previous : current;
+    const { definition } = old ? previous : await current();
     const registry = new RendererSyncRegistry();
     const host = new PluginHost({
       workspaceId: actor,
@@ -149,8 +172,8 @@ export async function startArchiveProvider(
     await host.enable(definition.id);
     const config = {
       url,
-      token: { desktop, phone, new: invite, ordinary }[actor],
-      namespace: actor === "ordinary" ? "ordinary" : "dedicated",
+      token: shared ? ordinary : { desktop, phone, new: invite, ordinary }[actor],
+      namespace: shared || actor === "ordinary" ? "ordinary" : "dedicated",
     };
     const sessions = new PluginSyncSessions(
       async () => undefined,
@@ -183,11 +206,9 @@ export async function startArchiveProvider(
     const db = new Database(join(data, "index.db"), { readonly: true });
     try {
       return db
-        .prepare(
-          "SELECT blob FROM objects WHERE namespace='dedicated' AND key GLOB ? ORDER BY size DESC"
-        )
+        .prepare("SELECT blob FROM objects WHERE namespace=? AND key GLOB ? ORDER BY size DESC")
         .pluck()
-        .all(pattern)
+        .all(shared ? "ordinary" : "dedicated", pattern)
         .map(path => join(data, "blobs", String(path)));
     } finally {
       db.close();

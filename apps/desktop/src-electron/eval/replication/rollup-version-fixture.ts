@@ -151,7 +151,7 @@ export async function loadEngine(directory: string, version: Version): Promise<E
   return requireFromDesktop(outfile);
 }
 
-export async function startVersionServer(directory: string) {
+export function bindVersionModules(directory: string) {
   const modules = join(directory, "node_modules");
   mkdirSync(modules);
   symlinkSync(
@@ -165,6 +165,10 @@ export async function startVersionServer(directory: string) {
       JSON.stringify(join(root, "packages/database-replication/package.json")) +
       ')("@sqlite.org/sqlite-wasm").default'
   );
+}
+
+export async function startVersionServer(directory: string) {
+  bindVersionModules(directory);
   const plugin = join(directory, "plugin");
   mkdirSync(plugin);
   const archive = execFileSync("git", ["archive", serverCommit, "server", "src"], {
