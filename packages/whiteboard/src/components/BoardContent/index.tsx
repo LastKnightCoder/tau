@@ -179,24 +179,36 @@ function useVisibleLayer(
     const geometry = stable && hasCommonBounds(board.getPlugin("geometry"));
     const richtext = stable && hasCommonBounds(board.getPlugin("richtext"));
     const handwrite = stable && hasCommonBounds(board.getPlugin("handwrite"));
-    // 上次全层可见且期间只有本地擦除时，留下的笔迹也都可见。删除后仍要更新取件范围。
+    // 仅复用上次整层可见的手写层。追加时逐项核对旧投影，只对新笔做视口裁剪。
     const inkBounds = inkLayer && handwrite ? ink?.layerBounds(elements) : undefined;
     if (
       inkBounds &&
-      previous?.inkBounds === inkBounds &&
+      previous?.inkBounds &&
       previous.revision === revision &&
       viewport &&
       previous.viewport === viewport &&
       elements.length >= 64
     ) {
-      const nodes = board.document?.ink?.sheet(elements, viewport);
+      const tail = elements[elements.length - 1];
+      const appended =
+        previous.roots?.length === elements.length - 1 &&
+        previous.roots.every((element, index) => elements[index] === element) &&
+        board.filterElementsInViewport([tail], CULL_CELL_PX, viewport).length === 1;
+      const nodes =
+        (appended || previous.inkBounds === inkBounds) &&
+        board.document?.ink?.sheet(elements, viewport);
       if (nodes) {
-        const retainedAll = previous.current.size === elements.length;
-        if (!retainedAll) for (const element of elements) current.add(element.id);
+        let ids = previous.current;
+        if (appended) ids = new Set(ids).add(tail.id);
+        else if (ids.size !== elements.length) {
+          for (const element of elements) current.add(element.id);
+          ids = current;
+        }
         return {
           ...previous,
+          inkBounds,
           roots: elements,
-          current: retainedAll ? previous.current : current,
+          current: ids,
           sheet: true,
           nodes,
           geometry,
@@ -271,7 +283,7 @@ function useVisibleLayer(
       handwrite,
       roots: stable ? elements : undefined,
     };
-  }, [board, elements, viewport, liveText, stableFrames, inkLayer, revision, ink]);
+  }, [board, elements, viewport, liveText, stableFrames, inkLayer, mainLayer, revision, ink]);
   useLayoutEffect(() => {
     const previous = retained.current;
     retained.current = layer;

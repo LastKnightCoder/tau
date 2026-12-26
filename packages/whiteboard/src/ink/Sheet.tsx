@@ -1,4 +1,4 @@
-import { useMemo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useMemo, useLayoutEffect, useRef, useState } from "react";
 import { type StoreApi, useStore } from "zustand";
 import { svgScale, type InkCut } from "@tau/ink";
 import useTheme from "../hooks/useTheme";
@@ -21,7 +21,13 @@ interface SheetProps {
   erasing: StoreApi<boolean>;
 }
 
-// 整个可见层只订阅一次。复用与几何同寿命的路径，滚出缓存后不再单独持有旧路径。
+type VectorCache = WeakMap<
+  StrokeView,
+  { element: HandwriteElement; dark: boolean; cuts?: InkCut[]; svg: React.ReactElement }
+>;
+const groupSize = 64;
+
+// 整个可见层只订阅一次。按顺序分组让 React 跳过前面未改变的路径，不增加 SVG 层级。
 function Vectors({
   elements,
   model,
@@ -29,26 +35,51 @@ function Vectors({
   preview,
 }: Pick<SheetProps, "elements" | "model" | "preview"> & { dark: boolean }) {
   const current = useStore(preview);
-  const paths = useMemo(
-    () =>
-      new WeakMap<
-        StrokeView,
-        { element: HandwriteElement; dark: boolean; cuts?: InkCut[]; svg: React.ReactElement }
-      >(),
-    []
-  );
-  return elements.map(element => {
-    const cuts = current?.get(element.id);
-    if (cuts === "whole") return null;
-    const view = model.placed(element);
-    if (!view) return <g key={element.id}>{unavailableInk(element)}</g>;
-    const last = paths.get(view);
-    if (last?.element === element && last.dark === dark && last.cuts === cuts) return last.svg;
-    const svg = strokePath(element, view, dark, cuts);
-    paths.set(view, { element, dark, cuts, svg });
-    return svg;
-  });
+  const paths = useMemo<VectorCache>(() => new WeakMap(), []);
+  const groups = [];
+  for (let start = 0; start < elements.length; start += groupSize) {
+    groups.push(
+      <VectorGroup
+        key={start}
+        elements={elements.slice(start, start + groupSize)}
+        model={model}
+        dark={dark}
+        current={current}
+        paths={paths}
+      />
+    );
+  }
+  return groups;
 }
+
+type GroupProps = Pick<SheetProps, "elements" | "model"> & {
+  current: CutPreview;
+  dark: boolean;
+  paths: VectorCache;
+};
+
+const VectorGroup = memo(
+  function VectorGroup({ elements, model, current, dark, paths }: GroupProps) {
+    return elements.map(element => {
+      const cuts = current?.get(element.id);
+      if (cuts === "whole") return null;
+      const view = model.placed(element);
+      if (!view) return <g key={element.id}>{unavailableInk(element)}</g>;
+      const last = paths.get(view);
+      if (last?.element === element && last.dark === dark && last.cuts === cuts) return last.svg;
+      const svg = strokePath(element, view, dark, cuts);
+      paths.set(view, { element, dark, cuts, svg });
+      return svg;
+    });
+  },
+  (prev, next) =>
+    prev.model === next.model &&
+    prev.paths === next.paths &&
+    prev.current === next.current &&
+    prev.dark === next.dark &&
+    prev.elements.length === next.elements.length &&
+    prev.elements.every((element, index) => element === next.elements[index])
+);
 
 function strokePath(element: HandwriteElement, view: StrokeView, dark: boolean, cuts?: InkCut[]) {
   const { shape, sx, sy, color, opacity } = view;

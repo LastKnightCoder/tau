@@ -149,11 +149,11 @@ export class InkModel {
     this.visibleIds = keep;
     if (this.resident.size <= 512 && this.residentPoints <= 65536) return;
 
-    for (const [node, count] of this.resident) {
+    for (const node of this.resident.keys()) {
       if (this.resident.size <= 512 && this.residentPoints <= 65536) break;
       if (keep.has(node.id) && this.blocks.get(node.id) === node) continue;
+      this.residentPoints -= this.resident.get(node) ?? 0;
       this.resident.delete(node);
-      this.residentPoints -= count;
       this.reader.release(node);
       this.blocks.release(node);
       this.views.delete(node);
