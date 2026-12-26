@@ -599,7 +599,11 @@ export class AutomaticReplicaSync {
     private readonly encodeCheckpointPart?: CheckpointPartEncoder,
     private readonly resumePages?: ReplicaJoinPageCache & { clear(): Promise<void> },
     private readonly maintenanceSchedule: "after-transfer" | "idle" = "after-transfer",
-    private readonly archive?: ReplicaArchiveMaintenance
+    private readonly archive?: ReplicaArchiveMaintenance,
+    private readonly startCollection?: (
+      context: ReplicaMaintenanceContext,
+      peers: ReplicaPeerView
+    ) => Promise<boolean>
   ) {
     this.#configuration = readReplicaSyncConfiguration(configuration);
     if (
@@ -1108,7 +1112,7 @@ export class AutomaticReplicaSync {
       this.#dirty = true;
     } else if (result.repair) this.#repair = { scope, rollup: result.rollup };
   }
-  private startIdleMaintenance(): void {
+  private startIdleMaintenance(collect = false): void {
     if (this.#idleMaintenance) return;
     const archive = this.provider.archive && this.archive;
     const run = async (context: ReplicaMaintenanceContext) => {
@@ -1263,7 +1267,7 @@ export class AutomaticReplicaSync {
         while (this.#task || this.#retirement) await waitForForeground();
         check();
         if (shouldYield() || this.#status.phase !== "idle") return;
-        await run({
+        const idle: ReplicaMaintenanceContext = {
           generation: context.generation,
           remoteWake: this.#remoteWake,
           dataRoot: context.dataRoot,
@@ -1336,7 +1340,28 @@ export class AutomaticReplicaSync {
             check();
             return inspectPeers(await this.names(this.libraryRoot + "peers/"));
           },
-        });
+        };
+        await run(idle);
+        if (!collect || !this.startCollection || !this.#peerView || shouldYield()) return;
+        const available = () => {
+          check();
+          if (
+            shouldYield() ||
+            foreground() ||
+            this.#status.phase !== "idle" ||
+            !this.#configuration.autoSyncEnabled ||
+            this.#backgroundUntil !== undefined ||
+            this.provider.isCurrent?.() === false
+          )
+            throw new DOMException("自动整理已让出", "AbortError");
+        };
+        available();
+        if (await this.startCollection({ ...idle, check: available }, this.#peerView)) {
+          check();
+          this.#collectionSeen = true;
+          this.statusChanged(this.#status);
+          this.schedule("push");
+        }
       })
       .catch(error => {
         if (error instanceof ReplicaProviderSessionChanged) {
@@ -3558,7 +3583,12 @@ export class AutomaticReplicaSync {
         ((this.archive && this.provider.archive) ||
           (this.maintenanceSchedule === "idle" && !this.#maintenancePending))
       )
-        this.startIdleMaintenance();
+        this.startIdleMaintenance(
+          this.#configuration.autoSyncEnabled &&
+            this.#activeTrigger === "poll" &&
+            !this.#maintenancePending &&
+            !this.#resources?.pending
+        );
       if (
         (this.archive && this.provider.archive) ||
         this.maintenanceSchedule === "idle" ||

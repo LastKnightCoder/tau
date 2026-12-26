@@ -26,6 +26,8 @@ import {
   matchesReplicaGcMembership,
   missingReplicaGcReplies,
   ReplicaGcCancellations,
+  ReplicaGcExclusions,
+  replicaGcMembersRetired,
   replicaGcNonce,
   type ReplicaGcMaterial,
 } from "./gc-control";
@@ -51,7 +53,10 @@ export interface ReplicaFactGcPorts {
   readonly handler: string;
   readonly actor: string;
   local(): Iterable<ReplicaLocalResourceGcPlan> | AsyncIterable<ReplicaLocalResourceGcPlan>;
-  propose?(ids?: readonly string[]): Promise<{
+  propose?(
+    ids?: readonly string[],
+    excluded?: ReadonlySet<string>
+  ): Promise<{
     readonly scope: Scope;
     readonly complete: boolean;
     readonly position: ReplicaPeerPosition;
@@ -112,6 +117,7 @@ export class ReplicaFactGcChannel {
   private held = false;
   private requests: Promise<unknown> = Promise.resolve();
   private readonly progress = new Map<string, ReplicaFactGcProgress>();
+  private readonly settled = new Map<string, "dry-run" | "done" | "aborted">();
   private readonly cancellations = new ReplicaGcCancellations();
   private readonly acceptedReleasedSweeps = new Set<string>();
   constructor(
@@ -135,6 +141,8 @@ export class ReplicaFactGcChannel {
       ["done", "aborted", "dry-run"].includes(this.progress.get(probe.id)?.phase ?? "")
     )
       return;
+    if (phase === "done" || phase === "aborted" || phase === "dry-run")
+      this.settled.set(probe.id, phase);
     this.progress.set(probe.id, {
       id: probe.id,
       mode: probe.value.mode,
@@ -183,11 +191,19 @@ export class ReplicaFactGcChannel {
   }
   begin(
     context: ReplicaMaintenanceContext,
-    mode: "dry-run" | "execute",
+    mode: "dry-run" | "execute" | "automatic",
     ids?: readonly string[],
     trial?: ReplicaFactGcProbe
   ) {
-    const next = this.requests.then(() => this.beginOnce(context, mode, ids, trial));
+    const next = this.requests.then(() =>
+      this.beginOnce(
+        context,
+        mode === "automatic" ? "execute" : mode,
+        ids,
+        trial,
+        mode === "automatic"
+      )
+    );
     this.requests = next.catch(() => undefined);
     return next;
   }
@@ -195,10 +211,12 @@ export class ReplicaFactGcChannel {
     context: ReplicaMaintenanceContext,
     mode: "dry-run" | "execute",
     ids?: readonly string[],
-    trial?: ReplicaFactGcProbe
+    trial?: ReplicaFactGcProbe,
+    automatic = false
   ) {
     if (!this.ports.propose) throw new Error("REPLICA_FACT_GC_UNAVAILABLE: 当前端口不发起事实整理");
     context.check();
+    const prior = automatic ? new ReplicaGcExclusions(await context.peers()) : undefined;
     if (mode === "execute") {
       const released = new Set<string>();
       for await (const plan of this.ports.local()) {
@@ -214,9 +232,20 @@ export class ReplicaFactGcChannel {
         const id = /^([a-f0-9]{64})\.json$/.exec(name.slice(prefix.length))?.[1];
         const bytes = await this.provider.get(name);
         context.check();
-        if (!bytes) continue;
-        if (!id || ++count > 4096 || (total += bytes.length) > 16 * 1024 * 1024) return invalid();
+        if (!bytes && !automatic) continue;
+        if (!bytes || !id || ++count > 4096 || (total += bytes.length) > 16 * 1024 * 1024)
+          return invalid();
         const previous = readReplicaFactGcProbe(bytes, this.ports.scope, id);
+        if (prior) {
+          if (!this.settled.has(id)) throw new Error("REPLICA_FACT_GC_WAITING: 上次探测尚未结清");
+          if (previous.value.mode !== "execute") continue;
+          const records = this.settled.get(id) === "aborted" ? await this.records(id, context) : [];
+          prior.record(
+            previous.value.entries.map(entry => entry.id),
+            previous.value.horizon,
+            records.flatMap(({ value }) => (value.kind === "abort" ? [value] : []))
+          );
+        }
         if (
           previous.value.mode !== "execute" ||
           previous.value.issuer !== this.ports.actor ||
@@ -226,8 +255,22 @@ export class ReplicaFactGcChannel {
         if (!aborted(await this.records(id, context)))
           throw new Error("REPLICA_FACT_GC_WAITING: 上一事实整理尚未终结");
       }
+      if (automatic) {
+        const plans = factGcControlRoot(this.ports.scope) + "plans/";
+        let planCount = 0;
+        for await (const name of replicaResourceGcNames(this.provider, plans, context.check)) {
+          const bytes = await this.provider.get(name);
+          context.check();
+          if (!bytes) return invalid();
+          total += bytes.length;
+          planCount++;
+        }
+        // 旧端合计读取探测和计划，两者各预留一份最大原件。
+        if (count >= 4095 || planCount >= 4095 || total > 14 * 1024 * 1024)
+          throw new Error("REPLICA_FACT_GC_WAITING: 保留旧端控制目录的读取空间");
+      }
     }
-    const proposal = await this.ports.propose(ids);
+    const proposal = await this.ports.propose(ids, prior?.excluded);
     context.check();
     const peers = await context.peers();
     context.check();
@@ -242,22 +285,21 @@ export class ReplicaFactGcChannel {
       (ids && proposal.entries.some(entry => !ids.includes(entry.id)))
     )
       throw new Error("REPLICA_FACT_GC_WAITING: 缺少候选或全设备见证，原件保留");
-    const probe = await publishReplicaFactGcProbe(
-      this.provider,
-      {
-        ...header,
-        kind: "probe",
-        handler: this.ports.handler,
-        scope: proposal.scope,
-        nonce: replicaGcNonce("fact", proposal.scope, membership.actors, peers),
-        mode,
-        issuer: this.ports.actor,
-        horizon: membership.horizon,
-        actors: membership.actors,
-        entries: proposal.entries,
-      },
-      context.check
-    );
+    const proposalProbe: ReplicaFactGcProbe = {
+      ...header,
+      kind: "probe",
+      handler: this.ports.handler,
+      scope: proposal.scope,
+      nonce: replicaGcNonce("fact", proposal.scope, membership.actors, peers),
+      mode,
+      issuer: this.ports.actor,
+      horizon: membership.horizon,
+      actors: membership.actors,
+      entries: proposal.entries,
+    };
+    if (prior && proposal.entries.some(entry => prior.excluded.has(entry.id)))
+      throw new Error("REPLICA_FACT_GC_WAITING: 本批历史已探测");
+    const probe = await publishReplicaFactGcProbe(this.provider, proposalProbe, context.check);
     this.report(probe, "waiting");
     this.next = 0;
     return probe;
@@ -455,7 +497,7 @@ export class ReplicaFactGcChannel {
     let committed = await this.ports.committed({ plan: plan.bytes, issuer: value.issuer });
     context.check();
     if (!actors.includes(this.ports.actor) && !swept.length && !stopped.length && !committed) {
-      if (plan.phase === "held") {
+      if (plan.phase === "held" || replicaGcMembersRetired(await context.peers(), actors)) {
         await this.abort(id, "membership", context.check);
         await this.release(context, plan.bytes, true);
         this.report(probe, "aborted");
@@ -692,6 +734,7 @@ export class ReplicaFactGcChannel {
       this.generation = context.generation;
       this.next = 0;
       this.progress.clear();
+      this.settled.clear();
       this.acceptedReleasedSweeps.clear();
     }
     if (!this.held && Date.now() < this.next) return;

@@ -71,167 +71,244 @@ function database() {
   return db;
 }
 
-it("正式宿主分别试算和执行历史整理，两端自动参与后保留原连接和完整元信息", async () => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  const relay = await startLocalReplicaRelay({ database: ":memory:" });
-  relays.push(relay);
-  const source = new Database(":memory:"),
-    target = new Database(":memory:"),
-    left = new DesktopReplicaHost(() => undefined),
-    right = new DesktopReplicaHost(() => undefined),
-    output = resolve("../../output/replica-business/host-history-collection", randomUUID());
-  databases.push(source, target);
-  hosts.push(left, right);
-  mkdirSync(output, { recursive: true });
-  source.exec(historyGcSql + METADATA_SQL);
-  target.exec(historyGcSql + METADATA_SQL);
-  const states = seedHistoryGc(source),
-    id = (key: string) => canonicalJson(["document", key]);
-  for (const [host, actor, join] of [
-    [left, "a", false],
-    [right, "b", true],
-  ] as const)
-    host.register("data.db", {
-      configuration: { source: "host-history", epoch: "epoch", actor },
-      schemaRevision: 52,
-      join,
-      provider: async () => {
-        const provider = new LoopbackReplicaProvider(relay.url, relay.token);
-        return {
-          get: provider.get.bind(provider),
-          list: provider.list.bind(provider),
-          putImmutable: provider.putImmutable.bind(provider),
-        };
-      },
-      policies: () => historyGcPolicies,
-      storeOptions: {
-        protocolEpoch: 1,
-        projector: historyReplicaProjection,
-        admitMaintenancePublication: admitReplicaHistoryGcPublication,
-        prepareApply: prepareReplicaHistoryGcApply,
-        deferApply: deferReplicaHistoryGcApply,
-        localRoots: {
-          read: () => ({ complete: true, roots: [] }),
-          facts: () => ({ complete: true, identities: [] }),
+it.each(["旧协议试算后执行", "空闲自动完成", "自动发起端中止", "自动参与端中止"] as const)(
+  "宿主历史整理，%s，两端保留元信息且重开不重发",
+  async outcome => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.setSystemTime(Date.UTC(2026, 11, 25, 12));
+    const { defaultReplicaSyncConfiguration } = await import("@tau/database-replication/schedule");
+    const relay = await startLocalReplicaRelay({ database: ":memory:" });
+    relays.push(relay);
+    const source = new Database(":memory:"),
+      target = new Database(":memory:"),
+      left = new DesktopReplicaHost(() => undefined),
+      right = new DesktopReplicaHost(() => undefined),
+      output = resolve("../../output/replica-business/host-history-collection", randomUUID());
+    databases.push(source, target);
+    hosts.push(left, right);
+    mkdirSync(output, { recursive: true });
+    source.exec(historyGcSql + METADATA_SQL);
+    target.exec(historyGcSql + METADATA_SQL);
+    const probes = new Map<string, DesktopReplicaHost>();
+    const states = seedHistoryGc(source),
+      id = (key: string) => canonicalJson(["document", key]);
+    for (const [host, actor, join] of [
+      [left, "a", false],
+      [right, "b", true],
+    ] as const)
+      host.register("data.db", {
+        configuration: { source: "host-history", epoch: "epoch", actor },
+        schemaRevision: 52,
+        join,
+        schedule: {
+          read: async () => ({ ...defaultReplicaSyncConfiguration, pollIntervalMs: 60_000 }),
+          write: async config => config,
         },
-        publicationPolicy: () => ({ scopes: () => ["history"], ready: () => true }),
-      },
-    });
-  try {
-    const a = await left.open("data.db", source, {
-      databaseName: "data.db",
-      connectionId: "history-left",
-    });
-    a.transaction(() => {
-      for (const key of ["v0", "v1", "v2", "unused"])
-        a.prepare("INSERT INTO content_history_retirements VALUES(?,'document',?)").run(
-          id(key),
-          key
-        );
-    })();
-    await left.start("data.db");
-    const b = await right.open("data.db", target, {
-      databaseName: "data.db",
-      connectionId: "history-right",
-    });
-    await right.start("data.db");
-    const round = async () => {
-      vi.setSystemTime(Date.now() + 20000);
-      await left.syncNow("data.db");
-      await right.syncNow("data.db");
-    };
-    for (let at = 0; at < 3; at++) await round();
-    const metadata = source
-        .prepare("SELECT id,metadata FROM content_history_versions ORDER BY id")
-        .all(),
-      trial = await left.beginCollection("data.db", {
-        action: "dry-run",
-        target: "history",
+        provider: async () => {
+          const provider = new LoopbackReplicaProvider(relay.url, relay.token);
+          return {
+            get: provider.get.bind(provider),
+            list: provider.list.bind(provider),
+            async putImmutable(name, bytes) {
+              await provider.putImmutable(name, bytes);
+              if (name.includes("/facts/gc/probes/")) probes.set(bytesHash(bytes), host);
+            },
+          };
+        },
+        policies: () => historyGcPolicies,
+        storeOptions: {
+          protocolEpoch: 1,
+          projector: historyReplicaProjection,
+          admitMaintenancePublication: admitReplicaHistoryGcPublication,
+          prepareApply: prepareReplicaHistoryGcApply,
+          deferApply: deferReplicaHistoryGcApply,
+          localRoots: {
+            read: () => ({ complete: true, roots: [] }),
+            facts: () => ({ complete: true, identities: [] }),
+          },
+          publicationPolicy: () => ({ scopes: () => ["history"], ready: () => true }),
+        },
       });
-    for (
-      let at = 0;
-      at < 8 &&
-      left.status("data.db").historyCollection?.plans.find(plan => plan.id === trial.id)?.phase !==
-        "dry-run";
-      at++
-    )
+    try {
+      const a = await left.open("data.db", source, {
+        databaseName: "data.db",
+        connectionId: "history-left",
+      });
+      a.transaction(() => {
+        for (const key of ["v0", "v1", "v2", "unused"])
+          a.prepare("INSERT INTO content_history_retirements VALUES(?,'document',?)").run(
+            id(key),
+            key
+          );
+      })();
+      await left.start("data.db");
+      const b = await right.open("data.db", target, {
+        databaseName: "data.db",
+        connectionId: "history-right",
+      });
+      await right.start("data.db");
+      const round = async () => {
+        vi.setSystemTime(Date.now() + 20000);
+        await left.syncNow("data.db");
+        await right.syncNow("data.db");
+      };
+      for (let at = 0; at < 3; at++) await round();
+      const metadata = source
+        .prepare("SELECT id,metadata FROM content_history_versions ORDER BY id")
+        .all();
+      const bodies = (db: Database.Database) =>
+        db.prepare("SELECT id,state FROM content_history_versions ORDER BY id").all();
+      const original = bodies(source);
+      const pair = [left, right];
+      const idlePoll = async (active: DesktopReplicaHost[]) => {
+        const since = Date.now();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await vi.waitFor(() => {
+          for (const host of active) {
+            const status = host.status("data.db");
+            expect(status.phase).toBe("idle");
+            expect(status.recentRounds?.filter(item => item.finishedAt > since)).toContainEqual(
+              expect.objectContaining({ trigger: "poll", outcome: "no-change" })
+            );
+          }
+        });
+      };
+      // 两个相邻的轮值时段覆盖两端，不依赖哪台电脑先轮到。
+      const rotation = async (active = pair) => {
+        const first = Date.now();
+        await idlePoll(active);
+        vi.setSystemTime(first + 17 * 60_000);
+        await idlePoll(active);
+      };
+      expect(probes.size).toBe(0);
+      const legacy = outcome === "旧协议试算后执行";
+      if (legacy) {
+        await right.pause("data.db");
+        const trial = await left.beginCollection("data.db", {
+          action: "dry-run",
+          target: "history",
+        });
+        const status = () =>
+          left.status("data.db").historyCollection?.plans.find(plan => plan.id === trial.id);
+        await rotation([left]);
+        expect(status()).toMatchObject({ mode: "dry-run", phase: "waiting" });
+        expect([...probes.keys()]).toEqual([trial.id]);
+        await right.start("data.db");
+        for (let at = 0; at < 8 && status()?.phase !== "dry-run"; at++) await round();
+        expect(status()).toMatchObject({ phase: "dry-run", entries: 3 });
+        for (const db of [source, target]) {
+          expect(bodies(db)).toEqual(original);
+          expect(
+            Number(db.prepare("SELECT count(*) FROM replica_resource_gc_fences").pluck().get())
+          ).toBe(0);
+        }
+        expect([...probes.keys()]).toEqual([trial.id]);
+        probes.clear();
+        const execute = await left.beginCollection("data.db", {
+          action: "execute",
+          id: trial.id,
+          target: "history",
+        });
+        expect([...probes.keys()]).toEqual([execute.id]);
+      } else {
+        await rotation();
+        await vi.waitFor(() => expect(probes.size).toBe(1));
+      }
+      const [[probeId, issuer]] = [...probes];
+      const participant = issuer === left ? right : left;
+      const progress = (host: DesktopReplicaHost) =>
+        host.status("data.db").historyCollection?.plans.find(plan => plan.id === probeId);
+      vi.setSystemTime(Date.now() + 20_000);
+      await participant.syncNow("data.db");
+      for (const host of pair)
+        expect(progress(host)).toMatchObject({
+          mode: "execute",
+          entries: 3,
+          phase: expect.stringMatching(/^(waiting|quarantine)$/),
+        });
+      for (const db of [source, target]) {
+        expect(
+          db
+            .prepare("SELECT count(*) FROM content_history_versions WHERE state IS NULL")
+            .safeIntegers(false)
+            .pluck()
+            .get()
+        ).toBe(0);
+      }
+      const complete = legacy || outcome === "空闲自动完成";
+      if (!complete) {
+        const cancelling = outcome === "自动发起端中止" ? issuer : participant;
+        await cancelling.cancelCollection("data.db", probeId, undefined, "history");
+        expect(progress(cancelling)?.phase).toBe("aborted");
+      }
+      const terminal = complete ? "done" : "aborted";
+      for (let at = 0; at < 12 && pair.some(host => progress(host)?.phase !== terminal); at++)
+        await round();
+      for (const [at, host, db] of [
+        [0, left, source],
+        [1, right, target],
+      ] as const) {
+        expect(progress(host)).toMatchObject({ phase: terminal, entries: 3 });
+        expect(
+          db
+            .prepare(
+              "SELECT version_key FROM content_history_versions WHERE state IS NULL ORDER BY version_key"
+            )
+            .pluck()
+            .all()
+        ).toEqual(complete ? ["unused", "v0", "v1"] : []);
+        if (!complete) expect(bodies(db)).toEqual(original);
+        expect(
+          db.prepare("SELECT id,metadata FROM content_history_versions ORDER BY id").all()
+        ).toEqual(metadata);
+        expect(
+          db
+            .prepare(
+              "SELECT 1 FROM replica_resource_gc_fences f LEFT JOIN replica_resource_gc_releases r USING(plan_hash) WHERE r.phase IS NULL OR r.phase='observed'"
+            )
+            .get()
+        ).toBeUndefined();
+        expect(host.attached("data.db", at ? b : a)).toBe(true);
+        writeFileSync(join(output, `final-${at}.db`), db.serialize());
+      }
+      const reopened: Database.Database[] = [];
+      for (const [host, db, connectionId] of [
+        [left, source, "restart-left"],
+        [right, target, "restart-right"],
+      ] as const) {
+        const bytes = db.serialize();
+        await host.close("data.db");
+        const next = new Database(bytes);
+        databases.push(next);
+        reopened.push(next);
+        await host.open("data.db", next, { databaseName: "data.db", connectionId });
+        await host.start("data.db");
+      }
       await round();
-    expect(
-      left.status("data.db").historyCollection?.plans.find(plan => plan.id === trial.id)
-    ).toMatchObject({ phase: "dry-run", entries: 3 });
-    for (const db of [source, target]) {
-      expect(
-        db
-          .prepare("SELECT count(*) FROM content_history_versions WHERE state IS NULL")
-          .safeIntegers(false)
-          .pluck()
-          .get()
-      ).toBe(0);
-      expect(
-        Number(db.prepare("SELECT count(*) FROM replica_resource_gc_fences").pluck().get())
-      ).toBe(0);
-    }
-    const execute = await left.beginCollection("data.db", {
-      action: "execute",
-      id: trial.id,
-      target: "history",
-    });
-    for (
-      let at = 0;
-      at < 12 &&
-      [left, right].some(
-        host =>
-          host.status("data.db").historyCollection?.plans.find(plan => plan.id === execute.id)
-            ?.phase !== "done"
+      vi.setSystemTime(Date.now() + 24 * 60 * 60_000);
+      await rotation();
+      await round();
+      expect([...probes.keys()]).toEqual([probeId]);
+      for (const host of pair) expect(progress(host)?.phase).toBe(terminal);
+      if (!complete) for (const db of reopened) expect(bodies(db)).toEqual(original);
+      writeFileSync(
+        join(output, "host.json"),
+        JSON.stringify({
+          probeId,
+          outcome,
+          states: states.map(state => Buffer.from(state).toString("hex")),
+          left: left.status("data.db"),
+          right: right.status("data.db"),
+        })
       );
-      at++
-    )
-      await round();
-    for (const [at, host, db] of [
-      [0, left, source],
-      [1, right, target],
-    ] as const) {
-      expect(
-        host.status("data.db").historyCollection?.plans.find(plan => plan.id === execute.id)
-      ).toMatchObject({ phase: "done", entries: 3 });
-      expect(
-        db
-          .prepare(
-            "SELECT version_key FROM content_history_versions WHERE state IS NULL ORDER BY version_key"
-          )
-          .pluck()
-          .all()
-      ).toEqual(["unused", "v0", "v1"]);
-      expect(
-        db.prepare("SELECT id,metadata FROM content_history_versions ORDER BY id").all()
-      ).toEqual(metadata);
-      expect(
-        db
-          .prepare(
-            "SELECT 1 FROM replica_resource_gc_fences f LEFT JOIN replica_resource_gc_releases r USING(plan_hash) WHERE r.phase IS NULL OR r.phase='observed'"
-          )
-          .get()
-      ).toBeUndefined();
-      expect(host.attached("data.db", at ? b : a)).toBe(true);
-      writeFileSync(join(output, `final-${at}.db`), db.serialize());
+      console.info("[host-history-collection]", output);
+    } finally {
+      await left.close("data.db");
+      await right.close("data.db");
+      vi.useRealTimers();
     }
-    writeFileSync(
-      join(output, "host.json"),
-      JSON.stringify({
-        trial,
-        execute,
-        states: states.map(state => Buffer.from(state).toString("hex")),
-        left: left.status("data.db"),
-        right: right.status("data.db"),
-      })
-    );
-    console.info("[host-history-collection]", output);
-  } finally {
-    await left.close("data.db");
-    await right.close("data.db");
-    vi.useRealTimers();
   }
-});
+);
 const policies = (catalog: readonly TableDefinition[]): Record<string, TablePolicy> =>
   Object.fromEntries(
     catalog.map(table => [table.name, table.name === "home_panel_layout" ? {} : { scope: "local" }])

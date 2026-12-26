@@ -937,7 +937,7 @@ export function AutomaticSyncSection(props: {
       {activeCollections.length > 0 && (
         <>
           <GroupLabel className="flex items-center gap-1 text-[12.5px] font-medium">
-            <span>{syncTranslator.t("automatic.collection.title")}</span>
+            <span>{syncTranslator.t("automatic.collection.active")}</span>
             <SyncHelpButton topic="cloudGc" onOpen={setHelpTopic} />
           </GroupLabel>
           <section className="setting-group space-y-2.5 px-4 py-3.5">
@@ -945,9 +945,8 @@ export function AutomaticSyncSection(props: {
               {syncTranslator.t("automatic.collection.mobile")}
             </p>
             {activeCollections.map(({ target, prefix, value: collection }) =>
-              collection?.plans
-                .filter(plan => plan.phase === "waiting" || plan.phase === "quarantine")
-                .map(plan => (
+              collection?.plans.map(plan =>
+                plan.phase === "waiting" || plan.phase === "quarantine" ? (
                   <div key={plan.id} className="space-y-2">
                     <p role="status" className="text-ink-1 text-[15px] font-medium">
                       {syncTranslator.t(`${prefix}.${plan.phase}`, {
@@ -972,7 +971,8 @@ export function AutomaticSyncSection(props: {
                       </button>
                     )}
                   </div>
-                ))
+                ) : null
+              )
             )}
           </section>
         </>

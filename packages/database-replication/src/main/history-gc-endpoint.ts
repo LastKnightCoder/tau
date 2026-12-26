@@ -51,7 +51,7 @@ export class ReplicaHistoryGcEndpoint {
       return result;
     });
   }
-  propose(ids?: readonly string[]) {
+  propose(ids?: readonly string[], excluded?: ReadonlySet<string>) {
     const selected = ids && [...ids];
     return this.collect(async (store, proof) => {
       await valid(proof);
@@ -59,7 +59,8 @@ export class ReplicaHistoryGcEndpoint {
         store,
         this.schemaRevision,
         localRoots(store, proof),
-        selected
+        selected,
+        excluded
       );
       await valid(proof);
       return result;
@@ -191,7 +192,12 @@ export function replicaHistoryGcPorts(
   return {
     ...input,
     handler: "history-payload@1",
-    ...(allowPlanning ? { propose: (ids?: readonly string[]) => endpoint.propose(ids) } : {}),
+    ...(allowPlanning
+      ? {
+          propose: (ids?: readonly string[], excluded?: ReadonlySet<string>) =>
+            endpoint.propose(ids, excluded),
+        }
+      : {}),
     probe: bytes => endpoint.probe(bytes),
     participate: request => endpoint.participate(request),
     restore: request => endpoint.restore(request),

@@ -125,6 +125,48 @@ export interface ReplicaGcAbort {
   readonly issuer: string;
   readonly reason: "reference" | "membership" | "cancelled" | "changed";
 }
+// 只为非人为中止且阻塞设备已有新进度的原件留一次重新探测机会。
+export class ReplicaGcExclusions {
+  private readonly attempted = new Set<string>();
+  readonly excluded = new Set<string>();
+  constructor(private readonly peers: ReplicaPeerView) {}
+
+  record(
+    keys: readonly string[],
+    horizon: GcMembership["horizon"],
+    aborts: readonly ReplicaGcAbort[]
+  ) {
+    const retry =
+      aborts.length > 0 &&
+      this.peers.verified &&
+      aborts.every(abort => {
+        if (abort.reason === "cancelled") return false;
+        const issuer = this.peers.devices.find(device => device.actor === abort.issuer);
+        return (
+          issuer?.state === "retired" ||
+          (issuer?.state === "active" &&
+            issuer.watermark?.settled &&
+            BigInt(issuer.watermark.applied[abort.issuer] ?? "0") >
+              BigInt(horizon[abort.issuer] ?? "0"))
+        );
+      });
+    for (const key of keys) {
+      if (!retry || this.attempted.has(key)) this.excluded.add(key);
+      this.attempted.add(key);
+    }
+  }
+}
+
+export function replicaGcMembersRetired(peers: ReplicaPeerView, actors: readonly string[]) {
+  return (
+    peers.verified &&
+    !peers.localPending &&
+    actors.every(actor =>
+      peers.devices.some(device => device.actor === actor && device.state === "retired")
+    )
+  );
+}
+
 export interface ReplicaGcDone {
   readonly kind: "done";
   readonly subject: string;

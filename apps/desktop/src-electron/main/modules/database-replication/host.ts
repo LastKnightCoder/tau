@@ -46,6 +46,7 @@ import {
   replicaMetadataStorageReady,
 } from "@tau/database-replication/metadata-maintenance";
 import { ReplicaProviderSession } from "@tau/database-replication/provider-session";
+import { replicaResourceGcMembership } from "@tau/database-replication/resource-gc-control";
 import { ReplicaResourceGcChannel } from "@tau/database-replication/resource-gc-channel";
 import {
   replicaLocalFactGcPlans,
@@ -963,17 +964,18 @@ export class DesktopReplicaHost {
           )
             throw new Error("REPLICA_CLOSED");
         };
+        const collectionScope = {
+          source: activeStore.configuration.source,
+          epoch: activeStore.configuration.epoch,
+          profile: activeStore.profile.hash,
+          checkpoint: activeStore.publicationCheckpointSource().header.id,
+          protocolEpoch: activeStore.protocolEpoch ?? 0,
+          schemaRevision: registration.schemaRevision,
+        };
         const gc =
           resources && (activeStore.protocolEpoch ?? 1) >= 1
             ? new ReplicaResourceGcChannel(provider, {
-                scope: {
-                  source: activeStore.configuration.source,
-                  epoch: activeStore.configuration.epoch,
-                  profile: activeStore.profile.hash,
-                  checkpoint: activeStore.publicationCheckpointSource().header.id,
-                  protocolEpoch: activeStore.protocolEpoch ?? 0,
-                  schemaRevision: registration.schemaRevision,
-                },
+                scope: collectionScope,
                 actor: activeStore.configuration.actor,
                 local: () =>
                   replicaLocalResourceGcPlans(activeStore.driver.db, activeStore.configuration),
@@ -1049,14 +1051,7 @@ export class DesktopReplicaHost {
                 replicaHistoryGcPorts(
                   historyEndpoint,
                   {
-                    scope: {
-                      source: activeStore.configuration.source,
-                      epoch: activeStore.configuration.epoch,
-                      profile: activeStore.profile.hash,
-                      checkpoint: activeStore.publicationCheckpointSource().header.id,
-                      protocolEpoch: activeStore.protocolEpoch ?? 0,
-                      schemaRevision: registration.schemaRevision,
-                    },
+                    scope: collectionScope,
                     actor: activeStore.configuration.actor,
                     local: () =>
                       replicaLocalFactGcPlans(activeStore.driver.db, activeStore.configuration),
@@ -1066,6 +1061,8 @@ export class DesktopReplicaHost {
               )
             : undefined;
         historyCollection = historyGc;
+        let controlGeneration: number | undefined;
+        let nextCollection = 0;
         return (sync = new AutomaticReplicaSync(
           activeStore,
           provider,
@@ -1154,8 +1151,10 @@ export class DesktopReplicaHost {
           context => maintenance.run(context),
           (gc || historyGc) &&
             (async context => {
+              controlGeneration = undefined;
               await gc?.run(context);
               await historyGc?.run(context);
+              controlGeneration = context.generation;
             }),
           this.configurations.get(key(name)) ?? defaultReplicaSyncConfiguration,
           process.type === "browser" ? encodeDesktopCheckpointPart : undefined,
@@ -1163,7 +1162,50 @@ export class DesktopReplicaHost {
             ? desktopReplicaJoinPages(database.name + ".replica-rollup-pages")
             : undefined,
           "idle",
-          desktopReplicaArchive(activeStore, provider, policies, registration.schemaRevision)
+          desktopReplicaArchive(activeStore, provider, policies, registration.schemaRevision),
+          (gc || historyGc) &&
+            (async (context, peers) => {
+              const now = Date.now();
+              if (
+                now < nextCollection ||
+                controlGeneration !== context.generation ||
+                peers.localPending
+              )
+                return false;
+              const group = replicaResourceGcMembership(peers, collectionScope);
+              if (!group) return false;
+              // 错开多台电脑的发起时间，手机所在时段跳过。时钟不参与回收授权。
+              const slot = Math.floor(now / (17 * 60_000)) % group.actors.length;
+              if (group.actors[slot] !== activeStore.configuration.actor) return false;
+              const channels = Math.floor(now / 86_400_000) % 2 ? [historyGc, gc] : [gc, historyGc];
+              if (
+                channels.some(channel =>
+                  channel?.status.some(
+                    plan => plan.phase === "waiting" || plan.phase === "quarantine"
+                  )
+                )
+              )
+                return false;
+              nextCollection = now + 24 * 60 * 60_000;
+              for (const channel of channels) {
+                if (!channel?.canPlan || (channel === gc && !gc.canExecute)) continue;
+                current();
+                context.check();
+                try {
+                  await channel.begin(context, "automatic");
+                  return true;
+                } catch (error) {
+                  if (
+                    !(
+                      error instanceof Error &&
+                      /^REPLICA_(FACT|RESOURCE)_GC_WAITING:/.test(error.message)
+                    )
+                  )
+                    throw error;
+                }
+              }
+              return false;
+            })
         ));
       };
       let activationError: Error | undefined;
