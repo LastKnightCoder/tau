@@ -230,6 +230,7 @@ export function desktopBackgroundPlan(
     const { db } = source.driver;
     const frozenStamp = retryStamp ?? source.driver.stamp();
     const append = request?.appendRevision !== undefined;
+    const recheck = append || request?.windowRevision !== undefined;
     const localFirst = !!source.prepareTransfer;
     // 完整规划同时持有历史地址、裁决和引用，即使每个字段都很小也可能超过常规堆。
     const oldGenerationMb = localFirst
@@ -256,6 +257,7 @@ export function desktopBackgroundPlan(
           stamp: string;
           events: number;
           mode: ReplicaBackgroundPlan["mode"];
+          reordered: boolean;
         }
       | undefined;
     let cached: string | undefined;
@@ -278,13 +280,13 @@ export function desktopBackgroundPlan(
       durationMs: workerStart - started,
     });
     try {
-      if ((append || retryStamp !== undefined) && source.driver.stamp() !== frozenStamp)
+      if ((recheck || retryStamp !== undefined) && source.driver.stamp() !== frozenStamp)
         throw new Error("REPLICA_PLAN_STALE");
       if (
         localReplay &&
         source.protocolEpoch < 2 &&
         !request?.maintenance &&
-        !append &&
+        !recheck &&
         retryStamp === undefined &&
         db.prepare("SELECT 1 FROM replica_publications LIMIT 1").get()
       )
@@ -297,6 +299,7 @@ export function desktopBackgroundPlan(
           localFirst,
           oldGenerationMb,
           appendRevision: request?.appendRevision,
+          windowRevision: request?.windowRevision,
           file: snapshot.file,
           mirrorFile,
           verified,
@@ -330,6 +333,7 @@ export function desktopBackgroundPlan(
                 stamp: source.driver.stamp(),
                 events: step.events,
                 mode: step.mode,
+                reordered: step.reordered,
               };
             }
           },

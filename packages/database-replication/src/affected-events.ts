@@ -115,8 +115,7 @@ export function affectedEvents(
   reader: TailReader & { tail: PublicationTail }
 ): EventWindowSelection | undefined {
   const allowed = reader.byRow;
-  if (!allowed) return;
-  const byRow = pending.every(allowed);
+  const byRow = allowed && pending.every(allowed);
   if (
     !byRow &&
     (waitingForMembers.size ||
@@ -154,27 +153,39 @@ function selectAffected(
   const limits = reader.tail.limits;
   // 地址遍历和回读原件分别限额，不因无关事件挤出前值缓存就直接重放。
   const maxInspected = inspectionLimit(limits.maxBytes);
-  const rows = db
-    .prepare(`SELECT e.id, m.publication_id AS publication
-    FROM replica_events e JOIN replica_applications a ON a.event_id=e.id
-    LEFT JOIN replica_publication_members m ON m.event_id=e.id
-    WHERE e.lamport>=? AND a.status='applied' ORDER BY e.lamport,e.actor,e.sequence LIMIT ?`)
-    .all(cut, maxInspected + 1) as { id: string; publication: string | null }[];
-  if (rows.length > maxInspected) return;
-  // 跨过切点的已应用组可能通过更早成员关联其他组。只查一次每组清单，避免大组自连接。
-  if (cut > 1n) {
-    const publications = new Set<string>();
-    for (const row of rows) if (row.publication !== null) publications.add(row.publication);
-    if (
-      publications.size &&
-      db
-        .prepare(`SELECT 1 FROM json_each(?) p
-        CROSS JOIN replica_publication_members m ON m.publication_id=p.value
-        CROSS JOIN replica_events e ON e.id=m.event_id
-        WHERE e.lamport<? LIMIT 1`)
-        .get(JSON.stringify([...publications]), cut)
-    )
-      return selectAffected(db, pending, waitingForMembers, reader, allowed, 1n, affected);
+  // 发布组交错时按新覆盖的区间继续向前扩展，每个已应用地址和清单最多检查一次。
+  const incomingClock = cut;
+  const rows: { id: string; lamport: bigint; publication: string | null }[] = [];
+  const checked = new Set<string>();
+  const earlier = db
+    .prepare(`SELECT min(e.lamport) FROM json_each(?) p
+    CROSS JOIN replica_publication_members m ON m.publication_id=p.value
+    CROSS JOIN replica_events e ON e.id=m.event_id`)
+    .pluck();
+  let end: bigint | undefined;
+  for (;;) {
+    const interval = end === undefined ? "" : " AND e.lamport<?";
+    const batch = db
+      .prepare(`SELECT e.id, e.lamport, m.publication_id AS publication
+      FROM replica_events e JOIN replica_applications a ON a.event_id=e.id
+      LEFT JOIN replica_publication_members m ON m.event_id=e.id
+      WHERE e.lamport>=?${interval} AND a.status='applied' ORDER BY e.lamport,e.actor,e.sequence LIMIT ?`)
+      .all(cut, ...(end === undefined ? [] : [end]), maxInspected - rows.length + 1) as typeof rows;
+    if (rows.length + batch.length > maxInspected) return;
+    const publications: string[] = [];
+    for (const row of batch) {
+      rows.push(row);
+      if (row.publication !== null && !checked.has(row.publication)) {
+        checked.add(row.publication);
+        publications.push(row.publication);
+      }
+    }
+    if (!publications.length || cut <= 1n) break;
+    const first = earlier.get(JSON.stringify(publications)) as bigint | null;
+    if (first === null) return;
+    if (first >= cut) break;
+    end = cut;
+    cut = first;
   }
   // 逐条解码的累计流量不占用重算原件的常驻预算。单条原件、地址集合和重算内容仍各自受限。
   const scan = { remaining: Math.min(128 * 1024 * 1024, 16 * limits.maxBytes) };
@@ -191,8 +202,17 @@ function selectAffected(
     if (bytes > budget.remaining) return;
     return reader.event(id, budget);
   }
+  // 只跳过独立后缀时，扩展边界上同钟但整组都在切点前的写入仍是前缀。
+  // 其依赖严格更早，且已证明没有发布组从更早的时钟跨进此区间。
+  const prefix = !allowed && cut < incomingClock;
+  const later = new Set<string>();
+  if (prefix)
+    for (const row of rows)
+      if (row.lamport > cut && row.publication !== null) later.add(row.publication);
   const retained = new Map(reader.tail.access);
   for (const row of rows) {
+    if (prefix && row.lamport === cut && (row.publication === null || !later.has(row.publication)))
+      continue;
     let access = retained.get(row.id);
     if (!access) {
       const event = load(row.id, true);

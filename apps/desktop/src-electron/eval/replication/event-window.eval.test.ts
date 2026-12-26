@@ -1402,6 +1402,40 @@ it("迟到事件跨过完整发布组时逐条检查无关原件，组内前半�
   expect(warm.replayDiagnostics.events).toBeLessThan(source.frames().length);
 });
 
+it.each([false, true])(
+  "两组交错跨过迟到切点时，最早成员也参与独立性判断，相交=%s",
+  async overlaps => {
+    const remote = await pluginPeer("remote");
+    const checkpoint = remote.checkpoint();
+    const source = await pluginPeer("source", checkpoint);
+    const warm = await pluginPeer("warm", checkpoint, {
+      eventWindow: { maxTransactions: 2, maxBytes: 16 * 1024 },
+    });
+    const full = await pluginPeer("full", checkpoint, { eventWindow: false });
+    const unrelated = (store: ReplicaStore) =>
+      store.write(db => db.exec("INSERT INTO opaque(wide) VALUES(1)"));
+    for (let i = 0; i < 20; i++) unrelated(source);
+    for (let i = 0; i < 23; i++) unrelated(remote);
+    remote.write(db => db.exec("UPDATE plugin_kv SET value='late'"));
+    if (overlaps) source.write(db => db.exec("UPDATE plugin_kv SET value='earlier'"));
+    else unrelated(source);
+    for (let i = 0; i < 4; i++) unrelated(source);
+    // 从 24 回到 22 后，第二次扩展才能看见 21。更早的无关前缀超过检查预算。
+    source.registerPublication({ id: "inner", events: ["source#21", "source#23"] });
+    source.registerPublication({ id: "outer", events: ["source#22", "source#25"] });
+    const prefix = remote.frames();
+    const late = prefix.pop();
+    if (!late) throw new Error("缺少迟到更新");
+    for (const store of [warm, full]) {
+      await apply(store, [...prefix, ...source.frames()]);
+      await apply(store, [late]);
+    }
+    equal(warm, full);
+    if (overlaps) expect(warm.replayDiagnostics.mode).toBe("full");
+    else expect(warm.replayDiagnostics).toMatchObject({ mode: "window", events: 1 });
+  }
+);
+
 // 普通窗口已被独立后台写入挤出，迟到正文仍须以整组前值撤回另一端编辑。
 it.each([true, false])("迟到正文只重算具有完整前值的编辑组，组预算足够=%s", async fits => {
   const checkpoint = await seed();

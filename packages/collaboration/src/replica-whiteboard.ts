@@ -105,6 +105,20 @@ function stateCodec(
   edit?: WhiteboardWriteDelta
 ): ReplicaValueCodec {
   const delta = edit && sqlValue(edit.update);
+  // 合并产生的规范状态紧接着用于引用和 SQL 还原。只复用同一标量的已验证字节，不保留 Y.Doc。
+  const merged = new WeakMap<
+    SqlValue,
+    {
+      bytes: string;
+      targets: WhiteboardWriteDelta["retained"];
+    }
+  >();
+  const verifiedMerge = (value: FieldValue) => {
+    const scalar = value.kind === "values" && value.values.length === 1 && value.values[0];
+    if (!scalar || scalar.kind !== "blob") return;
+    const result = merged.get(scalar);
+    if (result?.bytes === scalar.value) return result;
+  };
   // 同一列会依次参与引用收集、合并、还原和行校验。只复用本批已逐字核对的不可变字符串。
   const checked = new WeakMap<SqlValue, { text: string; version: "before" | "after" }>();
   const version = (value?: FieldValue) => {
@@ -163,7 +177,7 @@ function stateCodec(
     if (!cache?.some(entry => entry.board === board)) disposeBoard(board);
   };
   const toSql: ReplicaValueCodec["toSql"] = value => {
-    if (version(value) && value.kind === "values") return value.values;
+    if (value.kind === "values" && (version(value) || verifiedMerge(value))) return value.values;
     const board = open(value);
     try {
       return [sqlValue(board.state)];
@@ -214,32 +228,39 @@ function stateCodec(
       let candidate: VerifiedBoard | undefined;
       try {
         candidate = open(right, before);
-        return { kind: "values", values: [sqlValue(candidate.state)] };
+        const state = sqlValue(candidate.state);
+        if (state.kind === "blob")
+          merged.set(state, {
+            bytes: state.value,
+            targets: collectWhiteboardRelations(candidate.model, true).map(ref => ref.target),
+          });
+        return { kind: "values", values: [state] };
       } finally {
         if (candidate) close(candidate);
         close(before);
       }
     },
     references(value) {
-      const board = version(value) ? undefined : open(value);
-      try {
-        const targets = board
-          ? collectWhiteboardRelations(board.model, true).map(ref => ref.target)
-          : edit!.retained;
-        return targets.map(target => ({
-          required: false,
-          target: {
-            table: "entity_identities",
-            birth: "keyed",
-            key: canonicalJson([
-              ["entity_id", { kind: "values", values: [sqlValue(target.entityId)] }],
-              ["entity_kind", { kind: "values", values: [sqlValue(target.kind)] }],
-            ]),
-          },
-        }));
-      } finally {
-        if (board) close(board);
+      let targets = version(value) ? edit?.retained : verifiedMerge(value)?.targets;
+      if (!targets) {
+        const board = open(value);
+        try {
+          targets = collectWhiteboardRelations(board.model, true).map(ref => ref.target);
+        } finally {
+          close(board);
+        }
       }
+      return targets.map(target => ({
+        required: false,
+        target: {
+          table: "entity_identities",
+          birth: "keyed",
+          key: canonicalJson([
+            ["entity_id", { kind: "values", values: [sqlValue(target.entityId)] }],
+            ["entity_kind", { kind: "values", values: [sqlValue(target.kind)] }],
+          ]),
+        },
+      }));
     },
   };
 }

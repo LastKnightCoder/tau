@@ -103,7 +103,12 @@ export async function installDesktopPlan(
       );
       Atomics.store(committed, 0, 1);
       await forwardWriterEvents(db, target, rows => confirm({ phase: "events", rows }));
-      await confirm({ phase: "committed", events: result.events, mode: result.mode });
+      await confirm({
+        phase: "committed",
+        events: result.events,
+        mode: result.mode,
+        reordered: !!result.prepared.reordered,
+      });
       current();
       if (db.pragma("data_version", { simple: true }) !== version)
         throw new Error("REPLICA_PLAN_STALE");
